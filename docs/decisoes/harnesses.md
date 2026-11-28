@@ -1337,6 +1337,21 @@ turno). Como só `idle` contava como parado, a mensagem "a" ficou em `terminal_t
 a causa do relançamento não foi achada. Trocar o pid gravado pelo do filho não serve: ele nasce depois
 da adoção, e o pid gravado entra na identidade da vida da sessão.
 
+## Lançador de terminais em crate próprio (28/11/2026)
+
+O `hangar-terminal-launch` monta o `new-session` e decide se o pane nasceu, se uma recusa do
+systemd deve ser repetida e se um timeout ainda precisa de confirmação pela chave da sessão.
+O servidor executa os comandos pelo `ProcessMux`, prepara o arquivo privado do pane e registra
+o diário. A mesma interface `Mux` alimenta os testes focados com o multiplexador falso. Os
+contratos de abertura completa e os testes que lançam processos continuam no servidor.
+
+**Medição incremental no Linux com Cargo 1.100 e dois jobs.** Com o alvo aquecido, foi feita a
+mesma edição temporária de uma linha no lançador e rodaram os mesmos 13 casos. No `676749b54`, o
+alvo `cargo test -p hangar-server --lib` levou **64,264 s** e recompilou a biblioteca de testes do
+servidor. O alvo `cargo test -p hangar-terminal-launch --lib` levou **1,146 s** e recompilou só
+`hangar-terminal-launch`. O crate usa as bibliotecas compartilhadas e os cenários de teste do
+checkout. `hangar-server` é consumidor do crate em produção.
+
 ## Antigravity (agy) com terminal (23/11/2026)
 
 Medido no `agy` 1.5.13 a 1.5.15, Linux, num servidor isolado (HOME, `TMUX_TMPDIR` e porta próprios).
