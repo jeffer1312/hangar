@@ -1438,6 +1438,9 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       return;
     }
     const revision = draftRef.current!.revision;
+    // As citações da bandeja vão antes do texto, como no Enviar; só saem da bandeja quando o envio dá certo.
+    const sentRefs = refsForMessage(contextRefsSnapshot(refsKey), value);
+    const body = sentRefs.length ? composeWithContextRefs(sentRefs, value) : value;
     sendingRef.current = true;
     setSending(true);
     setError('');
@@ -1447,7 +1450,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     try {
       // O `/steer` do agy com terminal só aperta o Alt+M da fila da TUI, sem levar o texto: ele vai pelo `/input` com
       // `steer`, como no desktop.
-      await chat.send(value, revision, isAgy && !headless ? { kind: 'direct', terminalClaude: true } : 'steer');
+      await chat.send(body, revision, isAgy && !headless ? { kind: 'direct', terminalClaude: true } : 'steer');
+      if (sentRefs.length) removeSentContextRefs(refsKey, sentRefs);
       setBar(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : m.composer_falha_envio());
@@ -1455,7 +1459,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       sendingRef.current = false;
       setSending(false);
     }
-  }, [canSteerText, origin, chat, persistText, limparUndo, cancelarAuto, setBar, isCodex, isClaude, headless, sendToPair, pairPeers, voiceActive, navigation, isAgy]);
+  }, [canSteerText, origin, chat, persistText, limparUndo, cancelarAuto, setBar, isCodex, isClaude, headless, sendToPair, pairPeers, voiceActive, navigation, isAgy, refsKey]);
 
   useEffect(() => {
     const intent = voiceSendRef.current;

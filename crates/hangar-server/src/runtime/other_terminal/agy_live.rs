@@ -13,6 +13,11 @@ use serde_json::{Map, Value};
 const TAIL: u64 = 256 * 1024;
 
 type Tool = Option<(String, Map<String, Value>)>;
+
+/// Os códigos de leitura da faixa: são diagnóstico (`problem_gate::DIAGNOSTIC`), nunca aviso na tela.
+pub const TRANSCRIPT_UNREADABLE: &str = "agy_live_transcript_unreadable";
+pub const STATUS_UNREADABLE: &str = "agy_live_status_unreadable";
+pub const SUBAGENTS_UNREADABLE: &str = "agy_live_subagents_unreadable";
 type Version = (u64, Option<SystemTime>);
 
 #[derive(Default)]
@@ -43,11 +48,12 @@ impl AgyLiveTool {
     }
 
     fn pending(&mut self, path: &Path) -> Tool {
-        let metadata = self.checked("agy_live_transcript_unreadable", std::fs::metadata(path))?;
+        let metadata = self.checked(TRANSCRIPT_UNREADABLE, std::fs::metadata(path))?;
         let key = (metadata.len(), metadata.modified().ok());
         if let Some((seen, tool)) = self.read.get(path) && *seen == key { return tool.clone(); }
-        let tool = self.checked("agy_live_transcript_unreadable", tail(path, metadata.len()))
-            .and_then(|(bytes, cut)| hangar_transcript::agy_pending_tool(&bytes, cut));
+        // Leitura que falhou não vira "sem ferramenta" guardada: a próxima rodada tenta de novo.
+        let (bytes, cut) = self.checked(TRANSCRIPT_UNREADABLE, tail(path, metadata.len()))?;
+        let tool = hangar_transcript::agy_pending_tool(&bytes, cut);
         self.read.insert(path.to_owned(), (key, tool.clone()));
         tool
     }
@@ -57,8 +63,8 @@ impl AgyLiveTool {
         use hangar_antigravity::paths::{subagent_descriptor, subagent_ids, subagents_dir};
         let Some(data) = brain.parent() else { return Vec::new() };
         let Some(path) = hangar_antigravity::status::path(data, conversation) else { return Vec::new() };
-        let Some(status) = self.checked("agy_live_status_unreadable", std::fs::metadata(&path)) else { return Vec::new() };
-        let folder = self.checked("agy_live_subagents_unreadable", std::fs::metadata(subagents_dir(brain, conversation)));
+        let Some(status) = self.checked(STATUS_UNREADABLE, std::fs::metadata(&path)) else { return Vec::new() };
+        let folder = self.checked(SUBAGENTS_UNREADABLE, std::fs::metadata(subagents_dir(brain, conversation)));
         let version = (version(&status), folder.as_ref().map(version));
         if let Some((seen, at, ids)) = &self.running && *seen == path && *at == version { return ids.clone(); }
         let roles: Vec<String> = hangar_antigravity::status::read(data, conversation).iter()
@@ -66,7 +72,7 @@ impl AgyLiveTool {
             .filter(|sub| sub["status"] == "running")
             .filter_map(|sub| sub["role"].as_str().map(str::to_owned)).collect();
         let ids = if roles.is_empty() { Vec::new() } else {
-            self.checked("agy_live_subagents_unreadable", subagent_ids(brain, conversation)).unwrap_or_default().into_iter()
+            self.checked(SUBAGENTS_UNREADABLE, subagent_ids(brain, conversation)).unwrap_or_default().into_iter()
                 .filter(|id| subagent_descriptor(brain, conversation, id)
                     .is_some_and(|descriptor| descriptor["role"].as_str().is_some_and(|role| roles.iter().any(|r| r == role))))
                 .collect()

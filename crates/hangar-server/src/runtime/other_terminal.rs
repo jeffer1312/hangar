@@ -8,6 +8,8 @@ mod deferred_episode;
 mod native;
 mod observe;
 mod agy_live;
+pub(crate) use agy_live::{STATUS_UNREADABLE as AGY_LIVE_STATUS_UNREADABLE, SUBAGENTS_UNREADABLE as AGY_LIVE_SUBAGENTS_UNREADABLE,
+    TRANSCRIPT_UNREADABLE as AGY_LIVE_TRANSCRIPT_UNREADABLE};
 mod kimi_status;
 pub(in crate::runtime) mod storage;
 pub(in crate::runtime) mod targets;
@@ -753,7 +755,7 @@ struct Observer {
     working_revision: u64,
     in_progress: bool,
     /// A faixa ao vivo do `agy`, que o sem terminal recebe pelo ACP.
-    agy_tool: agy_live::AgyLiveTool,
+    agy_tool: Arc<std::sync::Mutex<agy_live::AgyLiveTool>>,
 }
 impl Observer {
     fn new(target: &OtherTarget, options: &OtherOptions) -> Result<Self, RuntimeError> {
@@ -773,7 +775,7 @@ impl Observer {
             binding,
             working_revision: 0,
             in_progress: false,
-            agy_tool: Default::default(),
+            agy_tool: Arc::new(std::sync::Mutex::new(Default::default())),
         })
     }
     async fn round(
@@ -840,7 +842,15 @@ impl Observer {
                 };
                 // Só com o chat aberto, como a prévia: ninguém lê a faixa sem ele.
                 if target.provider == hangar_transcript::Provider::Antigravity {
-                    next.tool = if interested { self.agy_tool.text(&target.transcript, observed.state.state == "working") } else { String::new() };
+                    next.tool = if interested {
+                        // Lê arquivos: fora do executor, como a leitura da rodada; o cache segue entre as rodadas.
+                        let (band, transcript, working) = (self.agy_tool.clone(), target.transcript.clone(), observed.state.state == "working");
+                        tokio::task::spawn_blocking(move || band.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).text(&transcript, working))
+                            .await.unwrap_or_else(|_| {
+                                tracing::warn!(code = "agy_live_task_failed", "faixa ao vivo do Antigravity não lida nesta rodada");
+                                String::new()
+                            })
+                    } else { String::new() };
                 }
                 if interested
                     && let Some(preview) = &options.preview

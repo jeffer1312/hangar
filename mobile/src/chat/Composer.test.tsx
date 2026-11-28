@@ -190,6 +190,22 @@ it('Orientar no Antigravity com terminal leva o texto pelo /input com steer, com
   expect(h.chat.send).toHaveBeenCalledWith('e diga ok', expect.any(Number), { kind: 'direct', terminalClaude: true });
 });
 
+it.each([true, false])('Orientar leva as citações da bandeja e só as tira com o envio aceito (aceito: %s)', async (accepted) => {
+  vi.stubGlobal('fetch', vi.fn(async () => new Response('{"available":true}')));
+  const quote = { kind: 'quote' as const, source: 'reply-1', before: '', after: '', text: 'Trecho citado', comment: 'Veja isto' };
+  addContextRef('srv::agy', quote);
+  writeDraft('srv', 'agy', { version: 1, text: 'e diga ok', revision: 3, transcript: null, attachments: [], submission: null });
+  h.chat.use.setState({ stateEvent: { state: 'working' }, events: [] });
+  h.chat.send = vi.fn(async () => { if (!accepted) throw new Error('falhou'); });
+  const container = document.createElement('div');
+  const root = createRoot(container);
+  roots.push(root);
+  await act(async () => root.render(createElement(Composer, { ...props, name: 'agy' })));
+  await act(async () => container.querySelector<HTMLElement>(`[aria-label="${m.composer_steer_current_text()}"]`)!.click());
+  expect(h.chat.send).toHaveBeenCalledWith(composeWithContextRefs([quote], 'e diga ok'), expect.any(Number), { kind: 'direct', terminalClaude: true });
+  expect(contextRefsSnapshot('srv::agy')).toHaveLength(accepted ? 0 : 1);
+});
+
 it('Jev salvo e sem configuração avisa no envio que foi pela fila', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response('{"available":false}')));
   useDeliveryMode.setState({ mode: 'jev' });
