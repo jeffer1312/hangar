@@ -1829,7 +1829,7 @@ describe('send vai ao servidor da conversa', () => {
 type Pedido = {
   url: string;
   init?: RequestInit;
-  responder: (body: ChatEvent[] | { ok: boolean } | null, opts?: { status?: number; etag?: string }) => void;
+  responder: (body: ChatEvent[] | { ok: boolean; consumed?: boolean } | null, opts?: { status?: number; etag?: string }) => void;
 };
 
 // fetch que só responde quando o teste manda: permite resposta atrasada chegar fora de ordem.

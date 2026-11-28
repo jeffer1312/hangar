@@ -402,7 +402,9 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     }
     if super::codex::is_slash_control(&ctx.target.provider, &text) {
         let sent = super::codex::slash_sent(&ctx.target, &text).await;
-        return answer(&ctx, super::codex::slash_answer(&sent));
+        let mut result = super::codex::slash_answer(&sent);
+        if wants_conversation && result.0.is_success() { result.1["conversation"] = json!(false); }
+        return answer(&ctx, result);
     }
     let (steer, note, expected_turn) = if let Some((task, message)) = task.filter(|_| !text.trim_start().starts_with('/')) {
         let before = ctx.target.handle.snapshot().await.ok();

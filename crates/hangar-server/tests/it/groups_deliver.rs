@@ -198,10 +198,15 @@ async fn codex_slash_catalog_and_input_use_controls_without_starting_a_prompt() 
     let refused = http.post(format!("{url}/input")).bearer_auth(OWNER).json(&json!({"text":"/plan tarefa"}))
         .send().await.unwrap();
     assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
-    for (route, text) in [("input", "/goal"), ("steer", "/cwd"), ("input", "/plan")] {
-        let reply: Value = http.post(format!("{url}/{route}")).bearer_auth(OWNER).json(&json!({"text":text}))
+    for (route, payload) in [
+        ("input", json!({"text":"/goal","delivery":"conversation"})),
+        ("steer", json!({"text":"/cwd"})),
+        ("input", json!({"text":"/plan"})),
+    ] {
+        let reply: Value = http.post(format!("{url}/{route}")).bearer_auth(OWNER).json(&payload)
             .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
-        assert_eq!(reply["consumed"], true, "{text}: {reply}");
+        assert_eq!(reply["consumed"], true, "{payload}: {reply}");
+        if payload["delivery"] == "conversation" { assert_eq!(reply["conversation"], false); }
     }
     let seen = methods.lock().unwrap();
     assert!(seen.iter().any(|method| method == "thread/goal/get"));

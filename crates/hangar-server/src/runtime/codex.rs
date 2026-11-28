@@ -2034,9 +2034,10 @@ impl Engine {
                     let reserved = request_id.as_ref().and_then(|id|self.rpc.get(id)).and_then(reserved_entry);
                     let input = request_id.as_ref().and_then(|id|self.rpc.get(id)).is_some_and(input_turn);
                     let skill = request_id.as_ref().and_then(|id|self.rpc.get(id)).and_then(skill_parent);
-                    if let Some(rpc) = request_id.as_ref().and_then(|id|self.rpc.get_mut(id)).filter(|rpc|is_slash_rpc(rpc)) {
-                        // Sem recibo de escrita não há pedido de criação aguardando a consulta tardia.
-                        rpc.timed_out = true;
+                    if let Some(id) = request_id.as_ref().filter(|id|self.rpc.get(*id).is_some_and(is_slash_rpc)) {
+                        // Sem recibo, a resposta tardia fica sem continuação e o RPC sai sem depender de outro prazo.
+                        self.rpc.remove(id);
+                        if let Some(wire) = self.wires.get_mut(&operation_id) { wire.final_result = true; }
                     }
                     let agent_parent = request_id.as_ref().and_then(|id|self.rpc.get_mut(id)).and_then(|rpc| {
                         let next=rpc.continuation.as_ref().filter(|next|next["kind"].as_str().is_some_and(|kind|kind.starts_with("subagent_")))?;
@@ -2243,10 +2244,12 @@ impl Engine {
             self.changed(effects,false);
             return Ok(());
         }
-        if let Some(next) = rpc.continuation.as_ref().filter(|next|next["kind"] == "set_mode")
-            && rpc.params["threadId"] != self.thread_id.as_str() {
-            effects.push(Effect::Reply { operation_id:next["parent"].as_str().unwrap_or("").into(),
-                disposition:Disposition::Rejected,payload:json!({"error":"A conversa mudou durante a troca de modo."}) });
+        let mode_parent = rpc.continuation.as_ref().filter(|next|next["kind"] == "set_mode")
+            .and_then(|next|next["parent"].as_str());
+        if rpc.params["threadId"] != self.thread_id.as_str()
+            && (mode_parent.is_some() || rpc.method == "thread/settings/update" && rpc.continuation.is_none()) {
+            effects.push(Effect::Reply { operation_id:mode_parent.unwrap_or(&rpc.operation_id).into(),
+                disposition:Disposition::Rejected,payload:json!({"error":"A conversa mudou durante a troca de configuração."}) });
             return Ok(());
         }
         // Conversa aberta sem prova segue o caminho da recusa explícita: nunca fica pronta nem acorda a fila.

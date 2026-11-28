@@ -2251,6 +2251,32 @@ fn codex_slash_drops_an_expired_goal_creation_before_writing() {
 }
 
 #[test]
+fn codex_slash_missing_write_ack_does_not_hold_compaction() {
+    let mut engine = modeled_terminal();
+    let pending = engine.command(op("goal", OperationKind::CodexSlash, json!({"text":"/goal entregar"})), clock(13.0)).unwrap();
+    let read = frames(&pending).into_iter().find(|frame| frame["method"] == "thread/goal/get").unwrap();
+    engine.apply(EngineInput::WriteAck { operation_id: "goal".into(), outcome: WriteOutcome::Unknown }, clock(13.1)).unwrap();
+    let compact = engine.command(op("compact", OperationKind::Compact, json!({})), clock(13.2)).unwrap();
+    assert!(frames(&compact).iter().any(|frame| frame["method"] == "thread/compact/start"));
+    let late = line(&mut engine, json!({"id":read["id"],"result":{"goal":null}}), 13.3);
+    assert!(frames(&late).iter().all(|frame| frame["method"] != "thread/goal/set"));
+}
+
+#[test]
+fn codex_slash_plan_refuses_settings_acknowledged_for_a_previous_thread() {
+    let mut engine = modeled_terminal();
+    let pending = engine.command(op("plan", OperationKind::SetMode, json!({"mode":"plan"})), clock(13.0)).unwrap();
+    let read = frames(&pending).into_iter().find(|frame| frame["method"] == "thread/read").unwrap();
+    let setting = line(&mut engine, json!({"id":read["id"],"result":{"thread":{"id":"thread-1","model":"gpt-6"}}}), 13.1);
+    let update = frames(&setting).into_iter().find(|frame| frame["method"] == "thread/settings/update").unwrap();
+    line(&mut engine, json!({"method":"thread/started","params":{"thread":{"id":"thread-2","cwd":"/work","source":"cli","path":"/r/two.jsonl"}}}), 13.2);
+    assert_eq!(engine.control_view()["thread_id"], "thread-2");
+    let late = line(&mut engine, json!({"id":update["id"],"result":{}}), 13.3);
+    assert!(late.iter().any(|effect| matches!(effect,
+        Effect::Reply { operation_id, disposition: Disposition::Rejected, .. } if operation_id == "plan")));
+}
+
+#[test]
 fn conversation_terminal_read_controls_run_over_the_adopted_app_server() {
     let mut engine = modeled_terminal();
     for (id,kind,payload,method) in [

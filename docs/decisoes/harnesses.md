@@ -590,8 +590,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `conversation` (`AppendConversation`) e, com turno, a orienta sem `now`: no Claude sem terminal a CLI
   a guarda até a pausa entre ferramentas; no Codex, com e sem terminal, vai pelo `turn/steer`. No
   Claude com terminal (o Orientar ali é `ctrl+x ctrl+s`, que corta), em Pi, omp e Kimi e em comando
-  de barra, o pedido vira a fila comum, sem marca, e a resposta diz `conversation: false`. O eco
-  `isReplay` confirma a linha marcada que abriu o turno (sessão parada), como qualquer entrada; a
+  de barra, o pedido vira a fila comum, sem marca, e a resposta diz `conversation: false`. Com
+  `/goal`, `/plan`, `/pwd` e `/cwd` do Codex, a resposta também diz `conversation: false` e o controle
+  é executado sem criar uma entrada na fila. O eco `isReplay` confirma a linha marcada que abriu o turno (sessão parada), como qualquer entrada; a
   guardada à espera da pausa é confirmada pelo recibo do transcript (`queued_command`,
   `dequeue`/`remove`), relido a cada resultado de ferramenta enquanto houver mensagem guardada. A
   linha marcada já entregue (`queued_delivered`) sai do painel da fila e vai aos aparelhos com
