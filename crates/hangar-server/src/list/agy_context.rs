@@ -72,16 +72,12 @@ fn last_response(bytes: &[u8], cut: bool) -> Reading {
     None
 }
 
-/// A janela que a statusline do `agy` gravou para a conversa do transcript (`brain/<id>/…` → `hangar-status/<id>.json`).
-fn status_window(transcript: &Path) -> Option<u64> {
-    let (brain, conversation) = hangar_antigravity::paths::place_of_transcript(transcript)?;
-    hangar_antigravity::status::window(&hangar_antigravity::status::read(brain.parent()?, &conversation)?)
-}
-
 /// Uma leitura por versão do arquivo: a lista roda a cada 1,5 s e o transcript só muda por resposta.
 #[derive(Default)]
 pub struct AgyContextCache {
     entries: Capped<String, (Option<FileKey>, Reading)>,
+    /// A janela que a statusline gravou, por arquivo (`hangar-status/<id>.json`) e versão dele.
+    windows: Capped<std::path::PathBuf, (FileKey, Option<u64>)>,
 }
 
 impl AgyContextCache {
@@ -101,8 +97,21 @@ impl AgyContextCache {
         if let Some((used, window)) = acp { row.context = Some(ContextUse { used, window }); }
     }
 
+    /// A janela que a statusline do `agy` gravou para a conversa do transcript (`brain/<id>/…` →
+    /// `hangar-status/<id>.json`), relida só quando o arquivo muda.
+    fn status_window(&mut self, transcript: &Path) -> Option<u64> {
+        let (brain, conversation) = hangar_antigravity::paths::place_of_transcript(transcript)?;
+        let data = brain.parent()?;
+        let path = hangar_antigravity::status::path(data, &conversation)?;
+        let version = std::fs::metadata(&path).ok().and_then(|metadata| file_key(&metadata))?;
+        if let Some((seen, window)) = self.windows.get(&path) && *seen == version { return *window; }
+        let window = hangar_antigravity::status::read(data, &conversation).as_ref().and_then(hangar_antigravity::status::window);
+        self.windows.insert(path, (version, window));
+        window
+    }
+
     fn from_transcript(&mut self, row: &mut SessionRow, pricing_dir: &Path, jsonl: String) {
-        let status = status_window(Path::new(&jsonl));
+        let status = self.status_window(Path::new(&jsonl));
         let version = std::fs::metadata(&jsonl).ok().and_then(|metadata| file_key(&metadata));
         let cached = self.entries.get(&jsonl).filter(|(seen, _)| version.is_some() && *seen == version).map(|(_, reading)| reading.clone());
         let reading = match cached {

@@ -1465,7 +1465,10 @@ Medido no agy 1.5.19, TUI num tmux à parte, `--model gemini-3.8-flash-low` (a f
 - **Faixa ao vivo:** o ator do terminal publica o `tool` do retrato ao vivo (o mesmo evento `ferramenta` do sem
   terminal, `runtime::antigravity::live_tool`) no passo de observação, só com o chat aberto: a chamada sem saída do
   subagente que a statusline diz `running` (pelo papel, que é o que ela traz), senão a da última resposta da conversa
-  principal (`hangar_transcript::agy_pending_tool`). Transcript só é relido quando muda.
+  principal (`hangar_transcript::agy_pending_tool`); qualquer passo depois das chamadas que não seja a saída delas
+  (erro da API, cancelamento, recado) encerra a faixa. Transcript, retrato e pasta de subagentes só são relidos quando
+  mudam. Limite: uma escrita de arquivo maior que o rabo lido (256 KiB) na última resposta corta a linha dela, e a
+  faixa fica vazia até a saída chegar.
 - **Clientes:** o agy entra nos modos de entrega do nativo e do Expo, com e sem terminal; "Na conversa" é o envio
   direto, como no Kimi, porque o Alt+M e o prompt novo do ACP entram no turno sem cortá-lo. O Orientar com texto vale
   para o agy nos dois modos.

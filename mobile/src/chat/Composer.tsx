@@ -1445,7 +1445,9 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     cancelarAuto();
     revealOnSend(origin.serverId, origin.name);
     try {
-      await chat.send(value, revision, 'steer');
+      // O `/steer` do agy com terminal só aperta o Alt+M da fila da TUI, sem levar o texto: ele vai pelo `/input` com
+      // `steer`, como no desktop.
+      await chat.send(value, revision, isAgy && !headless ? { kind: 'direct', terminalClaude: true } : 'steer');
       setBar(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : m.composer_falha_envio());

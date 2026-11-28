@@ -232,18 +232,18 @@ fn user_request(content: &str) -> String {
 pub fn live_tool(name: &str, input: &Value) -> (String, Map<String, Value>) { tools::canonical(name, args(input)) }
 
 /// A ferramenta em curso no rabo de um transcript: a primeira chamada da última resposta que ainda não tem saída, com
-/// o nome e a entrada da faixa ao vivo (`live_tool`). As saídas chegam na ordem das chamadas. `cut`: o rabo começa
-/// no meio de uma linha.
+/// o nome e a entrada da faixa ao vivo (`live_tool`). As saídas chegam na ordem das chamadas; qualquer outro passo
+/// depois delas (erro da API com nova tentativa, chamada cancelada ou recusada, recado) encerra a faixa. `cut`: o rabo
+/// começa no meio de uma linha.
 pub fn pending_tool(bytes: &[u8], cut: bool) -> Option<(String, Map<String, Value>)> {
     let (mut calls, mut outputs) = (Vec::new(), 0usize);
     for (index, line) in bytes.split(|b| *b == b'\n').enumerate() {
         if cut && index == 0 { continue; }
         let Ok(value) = serde_json::from_slice::<Value>(line) else { continue };
         match value["type"].as_str() {
-            Some("USER_INPUT") => { calls.clear(); outputs = 0; }
             Some("PLANNER_RESPONSE") => { calls = value["tool_calls"].as_array().cloned().unwrap_or_default(); outputs = 0; }
             Some("GENERIC" | "RUN_COMMAND") => outputs += 1,
-            _ => {}
+            _ => { calls.clear(); outputs = 0; }
         }
     }
     let call = calls.get(outputs)?;
@@ -425,6 +425,10 @@ mod tests {
         let answered = format!("{running}{}", lines(&[json!({"type": "PLANNER_RESPONSE", "content": "pronto"})]));
         assert_eq!(pending_tool(answered.as_bytes(), false), None, "resposta sem chamada encerra a faixa");
         assert_eq!(pending_tool(b"", false), None);
+        let failed = format!("{running}{}", lines(&[json!({"type": "ERROR_MESSAGE", "error": "API error (attempt 1): x"})]));
+        assert_eq!(pending_tool(failed.as_bytes(), false), None, "o erro da API encerra a chamada em curso");
+        let told = format!("{running}{}", lines(&[json!({"type": "SYSTEM_MESSAGE", "content": "cancelado"})]));
+        assert_eq!(pending_tool(told.as_bytes(), false), None, "chamada cancelada ou recusada não fica na faixa");
     }
 
     /// Passos reais do agy 1.5.x sem rede: três tentativas da mesma falha viram um aviso só, com o texto do modo sem

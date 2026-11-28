@@ -134,7 +134,9 @@ impl OtherIo for ProcessOtherIo {
             }
             return Ok(());
         }
-        if !literal && matches!(value,"C-s"|"C-j") {
+        // As teclas da fila da TUI (Ctrl+S do Kimi, Alt+M do Antigravity) e a quebra de linha vão direto ao
+        // multiplexador, pela mesma prova do pane: a lista de teclas do teclado comum não as aceita.
+        if !literal && matches!(value,"C-s"|"C-j"|"M-m") {
             self.guarded_key(target,value,guard).await?;
             return Ok(());
         }

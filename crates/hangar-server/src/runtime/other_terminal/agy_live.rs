@@ -1,30 +1,36 @@
 //! A faixa ao vivo do `agy` com terminal, no mesmo formato do sem terminal: a ferramenta em curso de um subagente que a
 //! statusline diz rodando (`hangar_antigravity::status`), senão a da conversa principal, lidas do rabo dos transcripts.
-//! Roda no passo de observação do ator; só relê o transcript que mudou.
+//! Roda no passo de observação do ator; só relê o transcript, o retrato e a pasta de subagentes que mudaram.
 use std::collections::HashMap;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use serde_json::{Map, Value};
 
-/// A chamada em curso fica no fim; um transcript longo pesa megabytes.
+/// A chamada em curso fica no fim; um transcript longo pesa megabytes. Uma escrita de arquivo maior que isto na
+/// última resposta corta a linha dela, e a faixa fica vazia até a saída chegar.
 const TAIL: u64 = 256 * 1024;
 
 type Tool = Option<(String, Map<String, Value>)>;
+type Version = (u64, Option<SystemTime>);
 
 #[derive(Default)]
 pub struct AgyLiveTool {
-    read: HashMap<PathBuf, ((u64, Option<SystemTime>), Tool)>,
+    read: HashMap<PathBuf, (Version, Tool)>,
+    /// Os subagentes rodando, pela versão do retrato da conversa e da pasta de subagentes.
+    running: Option<(PathBuf, (Version, Option<Version>), Vec<String>)>,
+    /// Última falha de leitura avisada no log: a mesma não se repete a cada passo.
+    warned: Option<&'static str>,
 }
 
 impl AgyLiveTool {
     /// O texto do evento `ferramenta` (`{"nome","input"}`); vazio fora do turno ou sem ferramenta em curso.
     pub fn text(&mut self, transcript: &Path, working: bool) -> String {
-        if !working { self.read.clear(); return String::new(); }
+        if !working { self.read.clear(); self.running = None; return String::new(); }
         let Some((brain, conversation)) = hangar_antigravity::paths::place_of_transcript(transcript) else { return String::new() };
         let mut tool = None;
-        for sub in running_subagents(&brain, &conversation) {
+        for sub in self.running_subagents(&brain, &conversation) {
             if let Some(path) = hangar_antigravity::paths::transcript_in(&brain, &sub) && let Some(found) = self.pending(&path) {
                 tool = Some(found);
                 break;
@@ -37,36 +43,64 @@ impl AgyLiveTool {
     }
 
     fn pending(&mut self, path: &Path) -> Tool {
-        let metadata = std::fs::metadata(path).ok()?;
+        let metadata = self.checked("agy_live_transcript_unreadable", std::fs::metadata(path))?;
         let key = (metadata.len(), metadata.modified().ok());
         if let Some((seen, tool)) = self.read.get(path) && *seen == key { return tool.clone(); }
-        let tool = tail(path, metadata.len()).and_then(|(bytes, cut)| hangar_transcript::agy_pending_tool(&bytes, cut));
+        let tool = self.checked("agy_live_transcript_unreadable", tail(path, metadata.len()))
+            .and_then(|(bytes, cut)| hangar_transcript::agy_pending_tool(&bytes, cut));
         self.read.insert(path.to_owned(), (key, tool.clone()));
         tool
     }
+
+    /// Os subagentes da conversa que a statusline diz rodando, pelo papel (a statusline não traz o id do subagente).
+    fn running_subagents(&mut self, brain: &Path, conversation: &str) -> Vec<String> {
+        use hangar_antigravity::paths::{subagent_descriptor, subagent_ids, subagents_dir};
+        let Some(data) = brain.parent() else { return Vec::new() };
+        let Some(path) = hangar_antigravity::status::path(data, conversation) else { return Vec::new() };
+        let Some(status) = self.checked("agy_live_status_unreadable", std::fs::metadata(&path)) else { return Vec::new() };
+        let folder = self.checked("agy_live_subagents_unreadable", std::fs::metadata(subagents_dir(brain, conversation)));
+        let version = (version(&status), folder.as_ref().map(version));
+        if let Some((seen, at, ids)) = &self.running && *seen == path && *at == version { return ids.clone(); }
+        let roles: Vec<String> = hangar_antigravity::status::read(data, conversation).iter()
+            .flat_map(|status| status["subagents"].as_array().cloned().unwrap_or_default())
+            .filter(|sub| sub["status"] == "running")
+            .filter_map(|sub| sub["role"].as_str().map(str::to_owned)).collect();
+        let ids = if roles.is_empty() { Vec::new() } else {
+            self.checked("agy_live_subagents_unreadable", subagent_ids(brain, conversation)).unwrap_or_default().into_iter()
+                .filter(|id| subagent_descriptor(brain, conversation, id)
+                    .is_some_and(|descriptor| descriptor["role"].as_str().is_some_and(|role| roles.iter().any(|r| r == role))))
+                .collect()
+        };
+        self.running = Some((path, version, ids.clone()));
+        ids
+    }
+
+    /// Arquivo ausente é o normal (subagente ainda não gravou, statusline ainda não rodou); outra falha vai ao log uma
+    /// vez por mudança, e a faixa segue com o que dá para ler.
+    fn checked<T>(&mut self, code: &'static str, result: io::Result<T>) -> Option<T> {
+        match result {
+            Ok(value) => Some(value),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => {
+                if self.warned != Some(code) {
+                    tracing::warn!(code, kind = ?error.kind(), "faixa ao vivo do Antigravity sem um arquivo; segue com o resto");
+                    self.warned = Some(code);
+                }
+                None
+            }
+        }
+    }
 }
 
-fn tail(path: &Path, size: u64) -> Option<(Vec<u8>, bool)> {
-    let mut file = std::fs::File::open(path).ok()?;
+fn version(metadata: &std::fs::Metadata) -> Version { (metadata.len(), metadata.modified().ok()) }
+
+fn tail(path: &Path, size: u64) -> io::Result<(Vec<u8>, bool)> {
+    let mut file = std::fs::File::open(path)?;
     let start = size.saturating_sub(TAIL);
-    file.seek(SeekFrom::Start(start)).ok()?;
+    file.seek(SeekFrom::Start(start))?;
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes).ok()?;
-    Some((bytes, start > 0))
-}
-
-/// Os subagentes da conversa que a statusline diz rodando, pelo papel (a statusline não traz o id do subagente).
-fn running_subagents(brain: &Path, conversation: &str) -> Vec<String> {
-    use hangar_antigravity::paths::{subagent_descriptor, subagent_ids};
-    let Some(status) = brain.parent().and_then(|data| hangar_antigravity::status::read(data, conversation)) else { return Vec::new() };
-    let roles: Vec<&str> = status["subagents"].as_array().into_iter().flatten()
-        .filter(|sub| sub["status"] == "running")
-        .filter_map(|sub| sub["role"].as_str()).collect();
-    if roles.is_empty() { return Vec::new(); }
-    subagent_ids(brain, conversation).unwrap_or_default().into_iter()
-        .filter(|id| subagent_descriptor(brain, conversation, id)
-            .is_some_and(|descriptor| descriptor["role"].as_str().is_some_and(|role| roles.contains(&role))))
-        .collect()
+    file.read_to_end(&mut bytes)?;
+    Ok((bytes, start > 0))
 }
 
 #[cfg(test)]
