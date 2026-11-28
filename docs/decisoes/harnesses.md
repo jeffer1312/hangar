@@ -339,6 +339,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Codex: `/compact` chama `thread/compact/start`, fora da fila de prompts.** A troca entre
   terminal e sem terminal preserva a thread e suas escolhas; só confirma quando o destino
   carregou a conversa. Assinar eventos com `thread/resume` não sobrescreve sandbox nem aprovação.
+  A reaprovação antecipada dos hooks pode receber resposta tardia depois do prazo e a sessão
+  pode ficar ociosa. A compactação e os pedidos de turno sem confirmação continuam bloqueando
+  outra operação que exige a sessão ociosa.
 
 - **Codex: `/clear` abre outra conversa, nunca vira prompt.** Sem terminal, o ator chama
   `thread/start` e restaura esforço e modo antes de liberar o envio; com terminal, dirige o
@@ -2622,6 +2625,13 @@ Em 22/09/2026, com codex-cli 0.155.1 no Linux, `/compact` enviado pelo composer 
 registro `compacted` no rollout e exibiu “Compactando…” até concluir. Na troca pelo botão,
 a TUI retomou o mesmo UUID; `thread/resume` confirmou `on-request` e sandbox `readOnly`, e o
 Codex lembrou o marcador enviado antes da troca. A tela passou a mostrar “Terminal” sem recarga.
+
+Em 28/11/2026, três tentativas de `/compact` numa sessão Codex com terminal foram registradas
+sem tentativa de escrita no app-server. A reaprovação antecipada dos hooks tinha RPCs vencidas
+que permaneciam no mapa aguardando resposta tardia. A guarda exigia o mapa vazio para considerar
+a sessão ociosa. Os testes reproduzem a expiração de `hooks/list` e `config/batchWrite` e conferem
+o envio de `thread/compact/start`, além da recusa de outra compactação enquanto a primeira segue
+sem confirmação.
 
 A assinatura de eventos não pode impor Full Access: isso desfazia a permissão preservada pelo
 lançador. Monitor de estado e prévia também precisam sobreviver à troca do cliente. Falha ao
