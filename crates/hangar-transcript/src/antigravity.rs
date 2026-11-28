@@ -115,6 +115,16 @@ impl AgyStream {
                 }
             }
             Some("SYSTEM_MESSAGE") => self.message(step, ts, content, &mut events),
+            // Falha do modelo ou da API (cota, rede): o mesmo texto do modo sem terminal, como erro que bloqueia. O `agy`
+            // tenta de novo e grava cada tentativa; só a primeira vira aviso.
+            Some("ERROR_MESSAGE") => {
+                let error = value["error"].as_str().filter(|e| !e.trim().is_empty()).unwrap_or(content);
+                if let Some(message) = first_attempt(error) {
+                    let level = Map::from_iter([("level".to_owned(), Value::from("error"))]);
+                    events.push(ChatEvent { ts, text: Some(hangar_antigravity::acp::failure_text(message)), notice_meta: Some(level),
+                        ..event(ChatKind::AssistantMsg, format!("agy:{step}")) });
+                }
+            }
             // O `agy` resumiu a conversa para caber no contexto: o mesmo aviso da compactação do Claude.
             Some("CHECKPOINT") => {
                 self.pending.clear();
@@ -125,6 +135,13 @@ impl AgyStream {
         events.iter_mut().for_each(finish);
         events
     }
+}
+
+/// O texto da falha sem o prefixo da tentativa (`API error (attempt 2): …`); `None` nas tentativas depois da primeira.
+fn first_attempt(error: &str) -> Option<&str> {
+    let Some(rest) = error.trim().strip_prefix("API error (attempt ") else { return Some(error.trim()).filter(|e| !e.is_empty()) };
+    let (attempt, message) = rest.split_once("):")?;
+    (attempt.trim() == "1").then(|| message.trim())
 }
 
 impl AgyStream {
@@ -373,6 +390,22 @@ mod tests {
         assert!(results[0].1.contains("primeiro"));
         assert_eq!(results[1].0.as_deref(), Some("agy:1:1"));
         assert!(results[1].1.contains("segundo"));
+    }
+
+    /// Passos reais do agy 1.5.x sem rede: três tentativas da mesma falha viram um aviso só, com o texto do modo sem
+    /// terminal; a cota esgotada diz quando volta.
+    #[test]
+    fn an_api_error_step_is_one_blocking_notice_per_failure() {
+        let net = |n: u64| json!({"step_index": 392 + n, "source": "SYSTEM", "type": "ERROR_MESSAGE", "status": "DONE",
+            "error": format!("API error (attempt {n}): request failed: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse\": dial tcp: lookup daily-cloudcode-pa.googleapis.com: Temporary failure in name resolution"),
+            "created_at": "2026-11-25T14:36:28Z"});
+        let events = feed_all(&[net(1), net(2), net(3)]);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert_eq!(events[0].kind, ChatKind::AssistantMsg);
+        assert_eq!(events[0].text.as_deref(), Some("O Antigravity não alcançou o Google: Temporary failure in name resolution"));
+        assert_eq!(events[0].notice_meta.as_ref().and_then(|m| m.get("level")), Some(&json!("error")));
+        let quota = json!({"step_index": 9, "type": "ERROR_MESSAGE", "error": "RESOURCE_EXHAUSTED: quota. Resets in 2h10m."});
+        assert_eq!(feed_all(&[quota])[0].text.as_deref(), Some("Cota do Antigravity esgotada; volta em 2h10m"));
     }
 
     #[test]

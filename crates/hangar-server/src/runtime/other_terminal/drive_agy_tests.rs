@@ -154,6 +154,33 @@ async fn kimi_steer_waits_for_the_queued_hint_before_giving_up() {
 }
 
 
+/// Medido no agy 1.5.19: a mensagem digitada no meio do turno fica na fila da TUI com a dica do Alt+M, e a tecla a
+/// manda ao turno em curso ("Sending to agent...").
+#[tokio::test(start_paused = true)]
+async fn agy_steer_presses_alt_m_when_the_tui_queued_the_message() {
+    let mut agy = super::tests::target();
+    agy.provider = hangar_transcript::Provider::Antigravity;
+    let io = Screens::texts(&[
+        "⣯  Running command... 4s\n▸ e responda também: ok3 (alt+m to send immediately)\n────\n>\n────\n  Press up to edit queued messages      auto · Gemini 3.8 Flash · low\n",
+        "⣽  Running command... 6s\n▸ e responda também: ok3\n  ⎿  Sending to agent...\n────\n>\n────\n  Press up to edit queued messages      auto · Gemini 3.8 Flash · low\n",
+    ]);
+    let store = InteractionStore::default();
+    let reply = control(&agy, &io, &store, "op", "steer_queue", &json!({}), None).await.unwrap().reply;
+    assert_eq!(reply.payload["steered"], true, "{}", reply.payload);
+    assert_eq!(io.keys(), ["M-m"], "nunca o Ctrl+S do Kimi");
+}
+
+#[tokio::test(start_paused = true)]
+async fn agy_steer_without_the_queued_hint_presses_nothing() {
+    let mut agy = super::tests::target();
+    agy.provider = hangar_transcript::Provider::Antigravity;
+    let io = Screens::texts(&["⣯  Running command... 4s\n────\n>\n────\nesc to cancel      auto · Gemini 3.8 Flash · low\n"]);
+    let store = InteractionStore::default();
+    let reply = control(&agy, &io, &store, "op", "steer_queue", &json!({}), None).await.unwrap().reply;
+    assert_eq!(reply.payload["sem_fila"], true, "{}", reply.payload);
+    assert!(io.keys().is_empty());
+}
+
 async fn run_kimi(io: &Screens, kind: &str, payload: Value) -> RuntimeReply {
     let mut target = target();
     target.provider = hangar_transcript::Provider::Kimi;

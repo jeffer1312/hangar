@@ -1563,6 +1563,15 @@ async fn kimi_permission(context: &mut Control<'_>, payload: &Value, set: bool) 
     }
 }
 
+/// Dica e tecla da fila interna da TUI para mandar a mensagem já digitada no turno em curso: o Kimi pelo Ctrl+S, o
+/// Antigravity pelo Alt+M (`▸ <texto> (alt+m to send immediately)`).
+fn steer_key(provider: hangar_transcript::Provider) -> (&'static str, &'static str) {
+    match provider {
+        hangar_transcript::Provider::Antigravity => ("alt+m to send immediately", "M-m"),
+        _ => ("ctrl-s to steer immediately", "C-s"),
+    }
+}
+
 pub async fn control(
     target: &OtherTarget,
     io: &dyn OtherIo,
@@ -1670,9 +1679,10 @@ pub async fn control(
                 kimi_permission(&mut context, payload, kind == "set_permission_mode").await
             }
             "steer" | "steer_queue" | "steer_entry" => {
+                let (hint, key) = steer_key(target.provider);
                 // O quadro guardado pode ser de antes de a mensagem entrar na fila da TUI: relê antes de concluir.
                 let waiting = |frame: &Result<OtherFrame, RuntimeError>| {
-                    frame.as_ref().is_ok_and(|frame| !frame.text.contains("ctrl-s to steer immediately"))
+                    frame.as_ref().is_ok_and(|frame| !frame.text.contains(hint))
                 };
                 let mut before = context.frame(true, false).await;
                 for _ in 0..3 {
@@ -1692,14 +1702,14 @@ pub async fn control(
                         json!({"ok":true,"steered":false,"sem_fila":true}),
                     ));
                 }
-                context.write("C-s", false, false).await?;
-                // O Kimi tira a fila depois da resposta assíncrona à orientação. Espera o sinal,
-                // sem repetir C-s: a primeira tecla já pode ter sido aceita.
+                context.write(key, false, false).await?;
+                // A TUI tira a fila depois da resposta assíncrona à orientação. Espera o sinal,
+                // sem repetir a tecla: a primeira já pode ter sido aceita.
                 let until = Instant::now() + Duration::from_secs(5);
                 loop {
                     context.pause(PROOF_INTERVAL, false).await?;
                     let after = context.frame(false, false).await?;
-                    if !after.text.trim().is_empty() && !after.text.contains("ctrl-s to steer immediately") {
+                    if !after.text.trim().is_empty() && !after.text.contains(hint) {
                         break Ok(context.reply(RuntimeDisposition::Accepted, json!({"ok":true,"steered":true})));
                     }
                     if Instant::now() >= until { break Ok(context.unknown("other_terminal_steer_unconfirmed")); }

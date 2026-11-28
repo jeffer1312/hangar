@@ -83,8 +83,14 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   pessoa fica, e a conta fica sem cota. Nunca `agy -p` para ler a cota, nem a pedido. O grupo do Gemini
   vira `5h`/`7d` gerais e os outros grupos janelas por modelo (sem ele, todos ficam por modelo); sair da conta pelo
   Hangar apaga a cota guardada. Só com `agy` 1.5.19 ou mais novo (`version::STATUS_LINE_MIN`, a versão medida) e só na
-  conta padrão: o comando grava sempre nela, porque o `agy` com terminal ignora `GEMINI_HOME`. Ver
-  [Cota do Antigravity pela statusline](#cota-do-antigravity-pela-statusline-28112026). A tela dos Termos e a das cores do
+  conta padrão: o comando grava sempre nela, porque o `agy` com terminal ignora `GEMINI_HOME`. O mesmo comando grava o retrato da conversa
+  (`hangar-status/<conversa>.json`: janela de contexto, modelo, modo, estado, subagentes), de onde a linha da sessão
+  com terminal tira a janela do contexto. Com terminal, orientar é o Alt+M da fila da TUI (`▸ <texto> (alt+m to send
+  immediately)`), como o Ctrl+S do Kimi (`session_write::input::tui_queue`); a falha do modelo ou da API vira aviso de
+  erro pelo passo `ERROR_MESSAGE` do transcript, só a primeira tentativa, com o texto do modo sem terminal
+  (`acp::failure_text`). Ver
+  [Cota do Antigravity pela statusline](#cota-do-antigravity-pela-statusline-28112026) e
+  [Antigravity com terminal: contexto, orientar e erros](#antigravity-com-terminal-contexto-orientar-e-erros-28112026). A tela dos Termos e a das cores do
   primeiro uso viram cartão (`agy_terms`, `agy_onboarding_list`), e a tecla só sai da opção que a pessoa
   tocou; o Hangar nunca aceita os Termos sozinho. Na página de contas o aceite é pelo painel (desktop e
   Expo): o servidor abre o `agy` numa janela escondida (`term-agy-terms-`, `@cp_hidden` antes do comando),
@@ -1440,6 +1446,24 @@ Medido no `agy` 1.5.16, Linux, em sessões abertas pelo Hangar desta máquina.
 - **Desenho:** o comando regrava o arquivo só quando a cota muda ou depois de 60 s (o "visto há" da tela anda),
   porque a statusline roda a cada poucos segundos. A cota só atualiza com o `agy` aberto com terminal; o
   `agy acp` sem terminal e as contas adicionais não foram medidos e não entram na lista de cotas.
+
+## Antigravity com terminal: contexto, orientar e erros (28/11/2026)
+
+Medido no agy 1.5.19, TUI num tmux à parte, `--model gemini-3.8-flash-low` (a flag não grava o `settings.json`).
+
+- **Statusline durante o turno:** `agent_state` passa por `authenticating`, `idle` e `working`; `subagents` lista
+  `{name, role, model, status}` com `status` `running` e depois `completed`; `context_window.context_window_size`
+  vem 1.048.576 e `used_percentage` acompanha o turno; `conversation_id` é o da conversa principal, também com o
+  subagente rodando, e vem vazio antes do primeiro pedido.
+- **Fila e orientar:** mensagem mandada no meio do turno fica na fila da TUI, acima da caixa: `▸ e responda também:
+  ok2 (alt+m to send immediately)`, com `Press up to edit queued messages` no rodapé. Sem tecla, ela roda depois do
+  turno como turno novo. Com Alt+M (`M-m` no tmux) a linha vira `⎿  Sending to agent...` e entra no turno em curso
+  (a resposta saiu "pronto. ok3").
+- **Erros no transcript:** a falha da API grava `{"type":"ERROR_MESSAGE","error":"API error (attempt N): …"}`, uma
+  linha por tentativa (vistas três seguidas sem rede). A tela da TUI mostra o mesmo; o modo sem terminal recebe a
+  falha como texto do turno pelo ACP.
+- **Fica de fora:** pensamento ao vivo (o `agy` com terminal não o grava em lugar que o Hangar alcance) e a faixa ao
+  vivo da ferramenta, que no modo com terminal já aparece como cartão sem resultado assim que o passo é gravado.
 
 ## Orientar pela fila da CLI (22/11/2026)
 

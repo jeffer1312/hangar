@@ -1746,4 +1746,12 @@ fn provider_hooks_agy_statusline_records_the_quota_and_prints_nothing() {
     // Entrada quebrada não prende o agy: sai 0 e não imprime nada.
     let broken = run(root.path(), "agy-statusline", b"{ quebrado", &[]);
     assert!(broken.status.success() && broken.stdout.is_empty());
+    // Com a conversa já aberta, o retrato dela (janela de contexto, estado, subagentes) fica ao lado do transcript.
+    let id = "46681654-ba5a-46ec-a3c2-46e13eb2fafc";
+    let mut open: Value = serde_json::from_slice(payload).unwrap();
+    open["conversation_id"] = json!(id);
+    let result = run(root.path(), "agy-statusline", &serde_json::to_vec(&open).unwrap(), &[]);
+    assert!(result.status.success() && result.stdout.is_empty());
+    let status = hangar_antigravity::status::read(&data, id).expect("retrato da conversa");
+    assert_eq!(hangar_antigravity::status::window(&status), Some(1_048_576));
 }
