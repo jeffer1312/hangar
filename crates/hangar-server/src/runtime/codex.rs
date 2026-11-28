@@ -796,7 +796,20 @@ impl Engine {
         }
     }
 
-    fn idle(&self) -> bool { self.deliverable() && self.rpc.is_empty() && self.answering.is_empty() && self.async_questions.pending.is_empty() }
+    fn idle(&self) -> bool {
+        // A reaprovação antecipada vencida fica para receber a resposta tardia. Ela só mexe nos
+        // hooks da configuração, enquanto pedidos de turno continuam exigindo confirmação.
+        self.deliverable()
+            && self.rpc.values().all(|rpc| {
+                rpc.timed_out
+                    && matches!(rpc.method.as_str(), "hooks/list" | "config/batchWrite")
+                    && rpc.continuation.as_ref().is_some_and(|next| {
+                        next["kind"] == "hook_trust" && next["early"] == true
+                    })
+            })
+            && self.answering.is_empty()
+            && self.async_questions.pending.is_empty()
+    }
 
     pub fn forget_policy(&mut self,request_id:&RequestId) {
         // Pedido de status que falhou não pode barrar o próximo igual.

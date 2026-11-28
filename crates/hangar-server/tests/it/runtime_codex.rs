@@ -2274,6 +2274,42 @@ fn conversation_terminal_compact_waits_for_the_subscription_and_fast_does_not() 
 }
 
 #[test]
+fn conversation_terminal_compact_ignores_an_expired_early_hook_read() {
+    let mut engine = modeled_terminal();
+    let hooks = frames(&engine.plugins_changed());
+    assert_eq!(hooks[0]["method"], "hooks/list");
+
+    let compact = |id| op(id, OperationKind::Compact, json!({}));
+    assert!(engine.command(compact("while-reading"), clock(13.0)).is_err());
+    engine.apply(EngineInput::Tick, clock(43.0)).unwrap();
+    assert_eq!(engine.control_view()["deliverable"], true);
+
+    let effects = engine.command(compact("compact"), clock(43.1)).unwrap();
+    assert_eq!(frames(&effects)[0]["method"], "thread/compact/start");
+    assert!(engine.command(compact("duplicate"), clock(43.2)).is_err());
+    engine.apply(EngineInput::Tick, clock(74.0)).unwrap();
+    assert!(engine.command(compact("after-timeout"), clock(74.1)).is_err());
+}
+
+#[test]
+fn conversation_terminal_compact_ignores_an_expired_early_hook_write() {
+    let mut engine = modeled_terminal();
+    let hooks = frames(&engine.plugins_changed());
+    let reply = json!({"id": hooks[0]["id"], "result": {"data": [{"cwd": "/work", "hooks": [{
+        "key": "plugin:example", "currentHash": "sha256:changed", "source": "plugin",
+        "trustStatus": "modified", "enabled": true
+    }]}]}});
+    assert_eq!(frames(&line(&mut engine, reply, 13.0))[0]["method"], "config/batchWrite");
+
+    let compact = |id| op(id, OperationKind::Compact, json!({}));
+    assert!(engine.command(compact("while-writing"), clock(14.0)).is_err());
+    engine.apply(EngineInput::Tick, clock(44.0)).unwrap();
+
+    let effects = engine.command(compact("compact"), clock(44.1)).unwrap();
+    assert_eq!(frames(&effects)[0]["method"], "thread/compact/start");
+}
+
+#[test]
 fn conversation_terminal_relaunch_controls_are_refused_with_a_code() {
     use hangar_server::runtime::codex::{TERMINAL_RELAUNCH,TERMINAL_UNSUPPORTED};
     let mut engine = modeled_terminal();
