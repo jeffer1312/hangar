@@ -8,6 +8,7 @@ use std::sync::Arc;
 use crate::interactions::{ExpectedInteraction,InteractionBinding,InteractionError,InteractionKind,InteractionStore,native_target,runtime_error};
 use super::queue::Status;
 
+mod slash;
 #[path="codex_subagents.rs"]
 mod subagents;
 
@@ -273,7 +274,7 @@ fn terminal_operation(kind:OperationKind) -> bool {
     type K = OperationKind;
     matches!(kind,K::Input | K::Steer | K::Interrupt | K::Select | K::AnswerQuestions | K::SkipQuestion | K::DispatchAsyncAnswer
         | K::Compact | K::ListModels | K::ListSkills | K::ReadRateLimits | K::ReadSettings | K::SetModel | K::SetEffort | K::SetServiceTier | K::SetMode
-        | K::ReadSubagent | K::SubagentMessage | K::TerminateTerminal | K::RefreshHooks)
+        | K::ReadSubagent | K::SubagentMessage | K::TerminateTerminal | K::RefreshHooks | K::CodexSlash)
 }
 fn string(value:&Value) -> Option<String> { value.as_str().map(str::to_owned) }
 fn service_tier(value:&Value) -> Option<String> {
@@ -1126,8 +1127,8 @@ impl Engine {
             return;
         };
         if self.rpc.contains_key(&request_id) { return; }
-        // Sem a continuação da família, uma resposta restaurada de filha cairia nas regras do pai.
-        if operation_id.starts_with("subagent:") || frame["params"]["threadId"].as_str().is_some_and(|thread|thread!=self.thread_id) {
+        // Filhas e comandos locais perdem a continuação na restauração; a resposta antiga não deve ganhar outra interpretação.
+        if operation_id.starts_with("subagent:") || operation_id.starts_with("codex-slash:") || frame["params"]["threadId"].as_str().is_some_and(|thread|thread!=self.thread_id) {
             self.wires.insert(operation_id,Wire {interaction:None,request_id:Some(request_id),server_request:None,server_epoch:None,final_result:true});
             return;
         }
@@ -1755,6 +1756,7 @@ impl Engine {
             }
             OperationKind::ListModels => self.send(id,ClientRequest::ModelList(Default::default()),None,&mut effects),
             OperationKind::ListSkills => self.send(id,self.skills_list(),None,&mut effects),
+            OperationKind::CodexSlash => self.slash_command(id,payload["text"].as_str().unwrap_or(""),&mut effects)?,
             OperationKind::ReadRateLimits => self.send(id,ClientRequest::AccountRateLimitsRead,None,&mut effects),
             OperationKind::ReadSettings => self.send(id,self.thread_read(payload["include_turns"].as_bool().unwrap_or(false)),None,&mut effects),
             OperationKind::RefreshHooks => {
@@ -2032,6 +2034,10 @@ impl Engine {
                     let reserved = request_id.as_ref().and_then(|id|self.rpc.get(id)).and_then(reserved_entry);
                     let input = request_id.as_ref().and_then(|id|self.rpc.get(id)).is_some_and(input_turn);
                     let skill = request_id.as_ref().and_then(|id|self.rpc.get(id)).and_then(skill_parent);
+                    if let Some(rpc) = request_id.as_ref().and_then(|id|self.rpc.get_mut(id)).filter(|rpc|is_slash_rpc(rpc)) {
+                        // Sem recibo de escrita não há pedido de criação aguardando a consulta tardia.
+                        rpc.timed_out = true;
+                    }
                     let agent_parent = request_id.as_ref().and_then(|id|self.rpc.get_mut(id)).and_then(|rpc| {
                         let next=rpc.continuation.as_ref().filter(|next|next["kind"].as_str().is_some_and(|kind|kind.starts_with("subagent_")))?;
                         let parent=next["parent"].as_str()?.to_owned();
@@ -2111,6 +2117,14 @@ impl Engine {
                         }
                     }
                 }
+                // A resposta tardia de um controle local nunca inicia outra escrita nem prende os controles de ociosidade.
+                let wires = &mut self.wires;
+                self.rpc.retain(|request_id,rpc| {
+                    let expired = rpc.timed_out && is_slash_rpc(rpc);
+                    if expired && let Some(wire) = wires.get_mut(&rpc.operation_id)
+                        && wire.request_id.as_ref() == Some(request_id) { wire.final_result = true; }
+                    !expired
+                });
                 for entry in uncertain { self.set_reservation(&entry,ReservationState::Uncertain); }
                 if early_expired { self.early_trust_unanswered = true; }
                 if sandbox_uncertain { self.permission_resync = true; self.permission_resync_at = clock.monotonic_s; }
@@ -2224,6 +2238,17 @@ impl Engine {
             return Ok(());
         }
         if subscribe_rpc(&rpc) { self.subscribe_reply(&rpc,&line,effects); return Ok(()); }
+        if is_slash_rpc(&rpc) {
+            self.slash_reply(rpc,&line,effects);
+            self.changed(effects,false);
+            return Ok(());
+        }
+        if let Some(next) = rpc.continuation.as_ref().filter(|next|next["kind"] == "set_mode")
+            && rpc.params["threadId"] != self.thread_id.as_str() {
+            effects.push(Effect::Reply { operation_id:next["parent"].as_str().unwrap_or("").into(),
+                disposition:Disposition::Rejected,payload:json!({"error":"A conversa mudou durante a troca de modo."}) });
+            return Ok(());
+        }
         // Conversa aberta sem prova segue o caminho da recusa explícita: nunca fica pronta nem acorda a fila.
         let mut opened = None;
         let line = if line["error"].is_null() && matches!(rpc.method.as_str(),"thread/resume" | "thread/start") {
@@ -2402,7 +2427,7 @@ impl Engine {
                 }
             }
             "thread/settings/update" => {
-                if rpc.settings_revision == self.settings_revision {
+                if rpc.settings_revision == self.settings_revision && rpc.params["threadId"] == self.thread_id.as_str() {
                     if rpc.params.get("model").is_some() { self.model = string(&rpc.params["model"]); }
                     if rpc.params.get("effort").is_some() { self.effort = string(&rpc.params["effort"]); }
                     let mut patch = json!({"model":self.model,"effort":self.effort});
@@ -2945,9 +2970,16 @@ impl Engine {
                 .filter(|next|next["kind"] == "async_answer" && next["reserved"] == true)
                 .is_none_or(|next|next["request_id"].as_str().is_some_and(|id|self.async_pending(id)))
             && wire.request_id.as_ref().and_then(|id|self.rpc.get(id))
+                .filter(|rpc|is_slash_rpc(rpc))
+                .is_none_or(|rpc|!rpc.timed_out && rpc.params["threadId"] == self.thread_id.as_str())
+            && wire.request_id.as_ref().and_then(|id|self.rpc.get(id))
                 .filter(|rpc|rpc.continuation.as_ref().is_some_and(|next|next["kind"].as_str().is_some_and(|kind|kind.starts_with("subagent_"))))
                 .is_none_or(|rpc|!rpc.timed_out && self.alive && rpc.continuation.as_ref().is_some_and(|next|next["root"]==self.thread_id)))
     }
+}
+
+fn is_slash_rpc(rpc:&Rpc) -> bool {
+    rpc.continuation.as_ref().is_some_and(|next|matches!(next["kind"].as_str(),Some("slash_goal" | "slash_pwd")))
 }
 
 fn subscribe_rpc(rpc:&Rpc) -> bool { rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "subscribe") }

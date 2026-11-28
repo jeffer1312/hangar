@@ -2780,7 +2780,10 @@ impl Hangar {
             if delivery.conversation == Some(false) { self.send_queued_instead(&key, &text); }
             self.send_settled(&key, &text, delivered, cx);
         }
-        if !self.delivery.complete(&key, &text, outcome) { return; }
+        let consumed = result.as_ref().is_ok_and(|delivery| delivery.consumed);
+        let completed = if consumed { self.delivery.complete_control(&key, &text) }
+            else { self.delivery.complete(&key, &text, outcome) };
+        if !completed { return; }
         self.log_untimed_proofs();
         if let Some(note) = result.as_ref().ok().and_then(|d| d.timing_note.as_deref()) {
             let (message, warning) = match note {
@@ -2816,7 +2819,7 @@ impl Hangar {
             }).detach();
         }
         if result.is_ok() {
-            self.bridge_sending(key.clone(), cx);
+            if !consumed { self.bridge_sending(key.clone(), cx); }
             self.offer_tip("history");
         }
         self.sync_working_row(cx);

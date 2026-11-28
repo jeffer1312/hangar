@@ -17,7 +17,7 @@
   import CiteReplyDialog from '../components/CiteReplyDialog.svelte';
   import { citeDialog } from '../lib/citeDialog.svelte';
   import { contextRefsKey } from '../lib/contextRefsDraft.svelte';
-  import { composeWithContextRefs, pendingEchoDelivered, splitContextRefs, parseCodexOutput, userMessages, type ContextRef } from '@hangar/core';
+  import { composeWithContextRefs, isCodexSlashControl, pendingEchoDelivered, splitContextRefs, parseCodexOutput, userMessages, type ContextRef } from '@hangar/core';
   import { codexSubagentActivityKey, codexSubagentState, projectCodexSubagent } from '@hangar/core';
   import { itemModsCelular, modsCelular, modsNaTela } from '../lib/modsCelular.svelte';
   import { activePaneId, applyPluginUiDelta, closePluginPane, fieldSender, followLocalTab, inputPluginField, isMissingRoute, parsePluginToast, pluginFailureText, parsePluginUi, pressPluginButton, safeHref, showPluginPane, tabFollowsServer, type PluginControl, type PluginInputKind, type PluginSource, type PluginNode as PluginTree, type PluginPane as PluginPaneData, type PluginToast } from '@hangar/core';
@@ -2974,7 +2974,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
   async function handleSend(text: string, steer = false, onlyThisSession = false) {
     if (abrirBtwSe(text)) return;
     revealOnSend();
-    if (isCodex && /^\/compact(?:\s|$)/.test(text.trim())) {
+    if (isCodex && (isCodexSlashControl(text) || /^\/compact(?:\s|$)/.test(text.trim()))) {
       await sendInput(sessionName, text, sessionServer());
       return;
     }

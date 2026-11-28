@@ -56,3 +56,9 @@ export function sideQuestionOf(text: string): string | null {
   const btw = /^\/btw(?:\s+([\s\S]*))?$/i.exec(text.trim());
   return btw ? (btw[1] ?? '').trim() : null;
 }
+
+
+/** Controles que o Codex consome fora de um turno, sem eco de mensagem na conversa. */
+export function isCodexSlashControl(text: string): boolean {
+  return /^\/(?:goal|plan|pwd|cwd)(?:\s|$)/.test(text.trimStart());
+}

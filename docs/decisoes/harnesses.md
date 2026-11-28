@@ -340,6 +340,15 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   terminal e sem terminal preserva a thread e suas escolhas; só confirma quando o destino
   carregou a conversa. Assinar eventos com `thread/resume` não sobrescreve sandbox nem aprovação.
 
+- **Comandos do compositor do Codex atuam na conversa vinculada.** O catálogo da sessão inclui
+  `/goal`, `/plan` e `/pwd` (também `/cwd`), com ou sem terminal. A meta pertence ao Codex:
+  consulta, edição e estado usam `thread/goal/*`, e o compositor mostra o resultado confirmado.
+  Alterar uma meta que já existe exige `/goal edit <meta>`; essa edição conserva o estado e o
+  orçamento. A criação precedida por consulta só continua se a conversa ainda for a mesma e o
+  pedido estiver dentro do prazo. `/plan` sozinho ativa o modo Plano existente para a próxima
+  mensagem. `/pwd` lê a pasta atual de `thread/read`. Os comandos ficam fora da fila de prompts.
+  Protocolo conferido no Codex 0.170.0 e exercitado no 0.171.0.
+
 - **Codex: `/clear` abre outra conversa, nunca vira prompt.** Sem terminal, o ator chama
   `thread/start` e restaura esforço e modo antes de liberar o envio; com terminal, dirige o
   `/clear` da TUI e confirma a troca da thread. Turno, pergunta ou mensagem esperando na fila

@@ -126,11 +126,21 @@ pub fn skip_answer(sent: &Result<RuntimeReply, RuntimeError>) -> Answer {
 /// `/commands`: controles embutidos primeiro, sem skills homônimas nem caminhos locais no catálogo.
 pub fn commands_answer(sent: &Result<RuntimeReply, RuntimeError>) -> Answer {
     let Some(catalog) = accepted(sent) else { return refused() };
-    let mut commands = vec![json!({"name": "clear", "display": "/clear", "source": "builtin",
-        "description": "Limpa o histórico da conversa", "destructive": true}), json!({"name": "compact", "display": "/compact", "source": "builtin",
-        "description": "Resume e compacta o contexto", "destructive": true})];
+    const BUILTINS: &[(&str, &str, Option<&str>, bool)] = &[
+        ("clear", "Limpa o histórico da conversa", None, true),
+        ("compact", "Resume e compacta o contexto", None, true),
+        ("goal", "Consulta, define ou altera a meta da conversa", Some("[<meta> | edit <meta> | pause | resume | clear]"), false),
+        ("plan", "Ativa o modo Plano para a próxima mensagem", None, false),
+        ("pwd", "Mostra a pasta de trabalho atual do Codex", None, false),
+        ("cwd", "Mostra a pasta de trabalho atual do Codex", None, false),
+    ];
+    let mut commands: Vec<_> = BUILTINS.iter().map(|(name, description, hint, destructive)| {
+        let mut command = json!({"name":name,"display":format!("/{name}"),"source":"builtin","description":description,"destructive":destructive});
+        if let Some(hint) = hint { command["argumentHint"] = json!(hint); }
+        command
+    }).collect();
     for mut skill in crate::runtime::local_policy::skills(catalog) {
-        if matches!(skill["name"].as_str(), Some("clear" | "compact")) { continue; }
+        if BUILTINS.iter().any(|(name, ..)| skill["name"] == *name) { continue; }
         if let Some(fields) = skill.as_object_mut() { fields.remove("path"); fields.remove("native_name"); }
         commands.push(skill);
     }
@@ -148,7 +158,8 @@ pub fn compact_answer(sent: &Result<RuntimeReply, RuntimeError>) -> Answer {
         Ok(reply) if matches!(reply.disposition, Disposition::Accepted | Disposition::Deferred) => (StatusCode::OK,
             json!({"ok": true, "delivered": reply.disposition == Disposition::Accepted, "steered": false, "native": false})),
         Ok(reply) if reply.disposition == Disposition::Unknown => failed("resultado incerto; entrada conservada sem reenvio"),
-        Ok(reply) => failed(reply.payload["error"].as_str().filter(|e| !e.is_empty()).unwrap_or("entrada recusada pelo runtime")),
+        Ok(reply) => failed(reply.payload["error"].as_str().or_else(|| reply.payload["error"]["message"].as_str())
+            .filter(|e| !e.is_empty()).unwrap_or("entrada recusada pelo runtime")),
         Err(error) => failed(&error.message),
     }
 }
@@ -161,6 +172,33 @@ pub(super) async fn compact(target: &crate::runtime::gateway::WriteTarget, text:
 pub(super) async fn compact_sent(target: &crate::runtime::gateway::WriteTarget, text: &str) -> Result<RuntimeReply, RuntimeError> {
     if text.trim() != "/compact" { return Err(RuntimeError::new("codex_command", MSG_COMPACT_ARGS)); }
     target.handle.command(RuntimeCommand { operation_id: random_hex(16), kind: OperationKind::Compact, payload: json!({}) }).await
+}
+
+pub(super) fn is_slash_control(provider: &str, text: &str) -> bool {
+    provider == "codex" && matches!(text.split_whitespace().next(), Some("/goal" | "/plan" | "/pwd" | "/cwd"))
+}
+
+pub(super) fn slash_answer(sent: &Result<RuntimeReply, RuntimeError>) -> Answer {
+    let (status, mut body) = compact_answer(sent);
+    if body["delivered"] == true { body["consumed"] = json!(true); }
+    (status, body)
+}
+
+pub(super) async fn slash_sent(
+    target: &crate::runtime::gateway::WriteTarget,
+    text: &str,
+) -> Result<RuntimeReply, RuntimeError> {
+    let (kind, payload) = if text.split_whitespace().next() == Some("/plan") {
+        if text.trim() != "/plan" {
+            return Err(RuntimeError::new("codex_command", "Envie /plan sozinho e depois mande o que você quer planejar."));
+        }
+        (OperationKind::SetMode, json!({"mode":"plan"}))
+    } else {
+        (OperationKind::CodexSlash, json!({"text":text}))
+    };
+    let nonce = random_hex(16);
+    let operation_id = if kind == OperationKind::CodexSlash { format!("codex-slash:{nonce}") } else { nonce };
+    target.handle.command(RuntimeCommand { operation_id, kind, payload }).await
 }
 
 /// O `/clear` já foi digitado no terminal e a conversa nova não se confirmou: pode ter trocado.

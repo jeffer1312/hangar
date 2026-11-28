@@ -44,6 +44,7 @@ import {
   givenUpSlot,
   isInputRefusal,
   isSlashCommand,
+  isCodexSlashControl,
   type ContextRef,
 } from '@hangar/core';
 import type { ChatEvent, StateEvent, PreviewEvent, AskQuestionPayload, StatsEvent, EventSourceLike, Server, QueuePanel, QueueEdit } from '@hangar/core';
@@ -1195,6 +1196,10 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         confirmedSend = null;
         if (wasUnknown) useChatStore.setState((s) => ({ pending: s.pending.filter((p) => p.text !== trimmed) }));
         showDeliveryFeedback(null);
+        if (identity?.provider === 'codex' && isCodexSlashControl(trimmed)) {
+          await sendInputForServer(target, name, trimmed);
+          return;
+        }
         const id = `pending-${pendingSeq++}`;
         // Em idle a mensagem é digitada na hora: o eco atenuado parecia mensagem entrando na fila.
         const state = useChatStore.getState().stateEvent?.state;

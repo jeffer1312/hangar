@@ -471,7 +471,7 @@ impl Api {
             .send().await.map_err(|_| Failure::transport(true))?;
         let value: Value = self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))?;
         if value.get("ok").and_then(Value::as_bool) != Some(true) { return Err(Failure::transport(true)); }
-        Ok(Delivery { ok: true, delivered: true, ..Default::default() })
+        Ok(Delivery { ok: true, delivered: true, consumed: value["consumed"] == true, ..Default::default() })
     }
 
     /// "Na conversa". Servidor anterior recusa o campo antes de gravar: a mensagem vai pela fila comum. Outro 422 é

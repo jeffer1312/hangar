@@ -400,6 +400,10 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         let result = super::codex::compact(&ctx.target, &text).await;
         return answer(&ctx, result);
     }
+    if super::codex::is_slash_control(&ctx.target.provider, &text) {
+        let sent = super::codex::slash_sent(&ctx.target, &text).await;
+        return answer(&ctx, super::codex::slash_answer(&sent));
+    }
     let (steer, note, expected_turn) = if let Some((task, message)) = task.filter(|_| !text.trim_start().starts_with('/')) {
         let before = ctx.target.handle.snapshot().await.ok();
         let (mut direct, mut note) = super::delivery_timing::decide(&ctx.st, &ctx.name, &message, &task).await;
@@ -484,7 +488,7 @@ async fn queue_opening(st: &AppState, name: &str, key: &str, text: &str, steer: 
     if let Some(runtime)=st.state.runtime.get() && runtime.other_opening_key(name).await.is_some() {
         return match runtime.queue_other_opening(name,key,text,&random_hex(16)).await {Ok(body)=>(StatusCode::OK,body),Err(error)=>(super::failed_status(&error),detail_body(&error.code,&error.message,json!({})))};
     }
-    if is_codex_clear("codex", text) || is_codex_compact("codex", text) {
+    if is_codex_clear("codex", text) || is_codex_compact("codex", text) || super::codex::is_slash_control("codex", text) {
         let error = crate::runtime::codex_relaunch::starting();
         return (StatusCode::CONFLICT, detail_body(&error.code, &error.message, json!({})));
     }
@@ -651,6 +655,10 @@ async fn send_bound_target(st:&AppState,name:&str,key:&str,conversation:Option<&
         let sent=super::codex::compact_sent(target,text).await;
         with_receipt(super::codex::compact_answer(&sent),unproven(&sent))
     }
+    else if super::codex::is_slash_control(&target.provider, text) {
+        let sent = super::codex::slash_sent(target, text).await;
+        with_receipt(super::codex::slash_answer(&sent), unproven(&sent))
+    }
     else {send_with_receipt(st,name,target,text,false,false,None,true).await}
 }
 
@@ -678,7 +686,7 @@ async fn queue_bound_input(st:&AppState,runtime:&crate::runtime::gateway::Runtim
     let current=match &other {Some(key)=>Some(key.clone()),None=>runtime.codex_opening(name).await.and_then(Result::ok)};
     if current.as_deref()!=Some(key) {drop(held);return bound_life_changed();}
     // Mesma regra do `/input` com a conversa abrindo: `/clear` e `/compact` esperam a conversa.
-    if other.is_none() && (is_codex_clear("codex",text) || is_codex_compact("codex",text)) {
+    if other.is_none() && (is_codex_clear("codex",text) || is_codex_compact("codex",text) || super::codex::is_slash_control("codex", text)) {
         drop(held);
         let error=crate::runtime::codex_relaunch::starting();
         return (StatusCode::CONFLICT,detail_body(&error.code,&error.message,json!({})));
@@ -716,6 +724,11 @@ async fn write_input_entry(st: &AppState, name: &str, text: &str, steer: bool) -
             let result = super::codex::compact(&target, text).await;
             drop(held);
             result
+        }
+        Write::Rust(held, target) if super::codex::is_slash_control(&target.provider, text) => {
+            let sent = super::codex::slash_sent(&target, text).await;
+            drop(held);
+            super::codex::slash_answer(&sent)
         }
         Write::Rust(held, target) => {
             let (result, entry) = send_with_entry(st, name, &target, text, steer, false, None, false).await;
@@ -818,6 +831,10 @@ pub async fn steer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     let body = if bytes.is_empty() { Some(None) } else { parse_body(&bytes).map(|(text, _)| Some(text)) };
     let Some(text) = body.filter(|_| bytes.is_empty() || json_content_type(ctx.headers())) else { return invalid_body(ctx.headers()) };
     let operation_id = random_hex(16);
+    if let Some(text) = text.as_deref().filter(|text| super::codex::is_slash_control(&ctx.target.provider, text)) {
+        let sent = super::codex::slash_sent(&ctx.target, text).await;
+        return answer(&ctx, super::codex::slash_answer(&sent));
+    }
     let result = match &ctx.target.handle {
         crate::runtime::gateway::EntryHandle::Terminal { handle, .. } => {
             // Só o Kimi promove com texto; no Claude com terminal o corpo é ignorado. Com mensagem esperando no

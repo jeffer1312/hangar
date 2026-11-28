@@ -809,6 +809,28 @@ test('comando de barra no Codex trabalhando vai para o painel "Na fila": lá o s
   chat.release();
 });
 
+test('comando de meta do Codex trabalhando sai pelo input sem eco de fila', async () => {
+  vi.useFakeTimers();
+  historyResponses = [[]];
+  const chat = chatStore('srv1', 'sess');
+  chat.setIdentity({ provider: 'codex' });
+  chat.retain();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    created[0].trigger('state', JSON.stringify({ session: 'sess', state: 'working' }));
+    const requests = fetchManual();
+    const sending = chat.send('/goal pause', undefined, 'steer');
+    expect(requests[0].url).toContain('/api/sessions/sess/input');
+    expect(chat.use.getState().pending).toEqual([]);
+    requests[0].responder({ ok: true, consumed: true });
+    await sending;
+    expect(chat.use.getState().pending).toEqual([]);
+  } finally {
+    chat.release();
+    vi.useRealTimers();
+  }
+});
+
 test('/clear com a rede caindo no POST não fica para sempre: sem reset, o eco sai no prazo', async () => {
   vi.useFakeTimers();
   try {
