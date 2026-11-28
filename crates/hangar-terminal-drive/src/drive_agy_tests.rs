@@ -157,7 +157,7 @@ async fn kimi_steer_waits_for_the_queued_hint_before_giving_up() {
 /// manda ao turno em curso ("Sending to agent...").
 #[tokio::test(start_paused = true)]
 async fn agy_steer_presses_alt_m_when_the_tui_queued_the_message() {
-    let mut agy = super::tests::target();
+    let mut agy = target();
     agy.provider = hangar_transcript::Provider::Antigravity;
     let io = Screens::texts(&[
         "⣯  Running command... 4s\n▸ e responda também: ok3 (alt+m to send immediately)\n────\n>\n────\n  Press up to edit queued messages      auto · Gemini 3.8 Flash · low\n",
@@ -171,7 +171,7 @@ async fn agy_steer_presses_alt_m_when_the_tui_queued_the_message() {
 
 #[tokio::test(start_paused = true)]
 async fn agy_steer_without_the_queued_hint_presses_nothing() {
-    let mut agy = super::tests::target();
+    let mut agy = target();
     agy.provider = hangar_transcript::Provider::Antigravity;
     let io = Screens::texts(&["⣯  Running command... 4s\n────\n>\n────\nesc to cancel      auto · Gemini 3.8 Flash · low\n"]);
     let store = InteractionStore::default();
