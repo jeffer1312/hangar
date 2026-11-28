@@ -23,9 +23,12 @@ impl FakeMux {
 impl Mux for FakeMux {
     fn scope(&self) -> BoxFuture<'_, Vec<String>> { Box::pin(async { self.scope.clone() }) }
     fn run(&self, argv: Vec<String>) -> BoxFuture<'_, MuxOutput> {
-        self.seen.lock().unwrap().push(argv);
-        let mut replies = self.replies.lock().unwrap();
-        let reply = if replies.is_empty() { ok() } else { replies.remove(0) };
+        let reply = {
+            let mut seen = self.seen.lock().unwrap();
+            let mut replies = self.replies.lock().unwrap();
+            seen.push(argv);
+            if replies.is_empty() { ok() } else { replies.remove(0) }
+        };
         let delay = self.delay;
         Box::pin(async move {
             tokio::time::sleep(delay).await;
