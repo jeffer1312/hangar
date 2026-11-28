@@ -7,7 +7,7 @@ use crate::interactions::{ExpectedInteraction, InteractionError, InteractionKind
 use serde_json::{Value, json};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, future::Future, path::PathBuf, pin::Pin, sync::{Arc, LazyLock, atomic::{AtomicU64, Ordering}}, time::Duration};
-use tokio::{io::{AsyncReadExt, AsyncWriteExt}, process::Command, sync::Mutex, time::timeout};
+use tokio::{io::{AsyncReadExt, AsyncWriteExt}, sync::Mutex, time::timeout};
 
 pub type ServiceFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ServiceError>> + Send + 'a>>;
 pub type IoFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, IoFailure>> + Send + 'a>>;
@@ -155,22 +155,7 @@ pub trait TerminalIo: Send + Sync {
 #[derive(Clone)]
 pub struct ProcessIo { pub command_timeout: Duration, pub socket_timeout: Duration }
 impl Default for ProcessIo { fn default() -> Self { Self { command_timeout: Duration::from_secs(3), socket_timeout: Duration::from_secs(3) } } }
-pub(crate) fn child_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
-    let mut command = Command::new(program);
-    // O multiplexador e o clipboard não recebem a autoridade privada do servidor.
-    for name in ["HANGAR_INTERNAL_SECRET", "HANGAR_RUNTIME_INSTANCE", "HANGAR_AUTH_CONTEXT", "CP_AUTH_TOKEN"] { command.env_remove(name); }
-    #[cfg(unix)]
-    if let Some(home) = home_cwd() { command.current_dir(home).env("PWD", home); }
-    command
-}
-/// O servidor tmux herda a pasta de quem o sobe e nunca sai dela: pasta de worktree apagada faz
-/// todo pane novo nascer nela, ignorando o `-c`. No psmux o pane herda essa pasta, então fica.
-#[cfg(unix)]
-pub(crate) fn home_cwd() -> Option<&'static std::path::Path> {
-    static HOME: std::sync::LazyLock<Option<std::path::PathBuf>> =
-        std::sync::LazyLock::new(|| std::env::home_dir().filter(|home| home.is_dir()));
-    HOME.as_deref()
-}
+pub(crate) use hangar_core::terminal_process::child_command;
 /// Observador tmux somente de leitura herdado pelo `send-keys`: a recusa vem antes de qualquer tecla,
 /// e o mesmo pane com cliente vazio a contorna. Cliente explícito, outra falha e psmux ficam fora.
 fn read_only_retry(request: &CommandRequest, output: &CommandOutput, stderr: &[u8]) -> Option<CommandRequest> {
