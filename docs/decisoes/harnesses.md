@@ -1462,8 +1462,14 @@ Medido no agy 1.5.19, TUI num tmux à parte, `--model gemini-3.8-flash-low` (a f
 - **Erros no transcript:** a falha da API grava `{"type":"ERROR_MESSAGE","error":"API error (attempt N): …"}`, uma
   linha por tentativa (vistas três seguidas sem rede). A tela da TUI mostra o mesmo; o modo sem terminal recebe a
   falha como texto do turno pelo ACP.
-- **Fica de fora:** pensamento ao vivo (o `agy` com terminal não o grava em lugar que o Hangar alcance) e a faixa ao
-  vivo da ferramenta, que no modo com terminal já aparece como cartão sem resultado assim que o passo é gravado.
+- **Faixa ao vivo:** o ator do terminal publica o `tool` do retrato ao vivo (o mesmo evento `ferramenta` do sem
+  terminal, `runtime::antigravity::live_tool`) no passo de observação, só com o chat aberto: a chamada sem saída do
+  subagente que a statusline diz `running` (pelo papel, que é o que ela traz), senão a da última resposta da conversa
+  principal (`hangar_transcript::agy_pending_tool`). Transcript só é relido quando muda.
+- **Clientes:** o agy entra nos modos de entrega do nativo e do Expo, com e sem terminal; "Na conversa" é o envio
+  direto, como no Kimi, porque o Alt+M e o prompt novo do ACP entram no turno sem cortá-lo. O Orientar com texto vale
+  para o agy nos dois modos.
+- **Fica de fora:** pensamento ao vivo (o `agy` com terminal não o grava em lugar que o Hangar alcance).
 
 ## Orientar pela fila da CLI (22/11/2026)
 

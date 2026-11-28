@@ -231,6 +231,25 @@ fn user_request(content: &str) -> String {
 /// Mesmo nome e entrada do transcript, para o cliente casar o bloco ao vivo com o definitivo.
 pub fn live_tool(name: &str, input: &Value) -> (String, Map<String, Value>) { tools::canonical(name, args(input)) }
 
+/// A ferramenta em curso no rabo de um transcript: a primeira chamada da última resposta que ainda não tem saída, com
+/// o nome e a entrada da faixa ao vivo (`live_tool`). As saídas chegam na ordem das chamadas. `cut`: o rabo começa
+/// no meio de uma linha.
+pub fn pending_tool(bytes: &[u8], cut: bool) -> Option<(String, Map<String, Value>)> {
+    let (mut calls, mut outputs) = (Vec::new(), 0usize);
+    for (index, line) in bytes.split(|b| *b == b'\n').enumerate() {
+        if cut && index == 0 { continue; }
+        let Ok(value) = serde_json::from_slice::<Value>(line) else { continue };
+        match value["type"].as_str() {
+            Some("USER_INPUT") => { calls.clear(); outputs = 0; }
+            Some("PLANNER_RESPONSE") => { calls = value["tool_calls"].as_array().cloned().unwrap_or_default(); outputs = 0; }
+            Some("GENERIC" | "RUN_COMMAND") => outputs += 1,
+            _ => {}
+        }
+    }
+    let call = calls.get(outputs)?;
+    Some(live_tool(call["name"].as_str()?, &call["args"]))
+}
+
 /// Os argumentos às vezes chegam com o valor em texto JSON (`"\"ls -la\""`): desembrulha só quando o texto
 /// inteiro é uma string JSON, senão fica como veio.
 fn args(value: &Value) -> Map<String, Value> {
@@ -390,6 +409,22 @@ mod tests {
         assert!(results[0].1.contains("primeiro"));
         assert_eq!(results[1].0.as_deref(), Some("agy:1:1"));
         assert!(results[1].1.contains("segundo"));
+    }
+
+    #[test]
+    fn the_pending_tool_is_the_first_call_of_the_last_response_without_output() {
+        let lines = |values: &[Value]| values.iter().map(|v| format!("{v}\n")).collect::<String>();
+        let call = |name: &str, command: &str| json!({"name": name, "args": {"CommandLine": format!("\"{command}\""), "Cwd": "/w"}});
+        let response = json!({"type": "PLANNER_RESPONSE", "tool_calls": [call("run_command", "ls"), call("run_command", "sleep 8")]});
+        let running = lines(&[json!({"type": "USER_INPUT", "content": "x"}), response.clone(), json!({"type": "GENERIC", "content": "a b"})]);
+        let (name, input) = pending_tool(running.as_bytes(), false).expect("a segunda chamada ainda roda");
+        assert_eq!(name, "Bash");
+        assert_eq!(input["command"], "sleep 8");
+        let done = format!("{running}{}", lines(&[json!({"type": "GENERIC", "content": "fim"})]));
+        assert_eq!(pending_tool(done.as_bytes(), false), None, "toda chamada já tem saída");
+        let answered = format!("{running}{}", lines(&[json!({"type": "PLANNER_RESPONSE", "content": "pronto"})]));
+        assert_eq!(pending_tool(answered.as_bytes(), false), None, "resposta sem chamada encerra a faixa");
+        assert_eq!(pending_tool(b"", false), None);
     }
 
     /// Passos reais do agy 1.5.x sem rede: três tentativas da mesma falha viram um aviso só, com o texto do modo sem

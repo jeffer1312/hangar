@@ -10,6 +10,7 @@ pub mod drive;
 mod drive_agy_tests;
 mod native;
 mod observe;
+mod agy_live;
 mod kimi_status;
 pub(in crate::runtime) mod storage;
 pub(in crate::runtime) mod targets;
@@ -849,6 +850,8 @@ struct Observer {
     binding: crate::interactions::InteractionBinding,
     working_revision: u64,
     in_progress: bool,
+    /// A faixa ao vivo do `agy`, que o sem terminal recebe pelo ACP.
+    agy_tool: agy_live::AgyLiveTool,
 }
 impl Observer {
     fn new(target: &OtherTarget, options: &OtherOptions) -> Result<Self, RuntimeError> {
@@ -868,6 +871,7 @@ impl Observer {
             binding,
             working_revision: 0,
             in_progress: false,
+            agy_tool: Default::default(),
         })
     }
     async fn round(
@@ -932,6 +936,10 @@ impl Observer {
                     error: None,
                     ..prior.as_deref().cloned().unwrap_or_default()
                 };
+                // Só com o chat aberto, como a prévia: ninguém lê a faixa sem ele.
+                if target.provider == hangar_transcript::Provider::Antigravity {
+                    next.tool = if interested { self.agy_tool.text(&target.transcript, observed.state.state == "working") } else { String::new() };
+                }
                 if interested
                     && let Some(preview) = &options.preview
                     && let Some(event) = preview.update(OtherPreviewContext {

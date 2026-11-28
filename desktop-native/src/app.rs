@@ -3699,9 +3699,9 @@ impl Hangar {
         // Só a conversa aberta tem o painel "Na fila" à vista; a de fora vai sem histórico conhecido.
         let queued: Vec<String> = if selected { self.chat.queue_panel().entries.iter().map(|e| e.text.clone()).collect() } else { Vec::new() };
         if !self.delivery.begin_beside(key.clone(), text.clone(), known, &queued) { cx.notify(); return false; }
-        // O `/steer` do Claude com terminal ignora o texto, e o do Kimi só aperta Ctrl+S; `/input` orienta somente a
-        // entrada deste envio.
-        let typed = |provider: &str| matches!(provider, "claude" | "kimi");
+        // O `/steer` do Claude com terminal ignora o texto, e o do Kimi e do Antigravity com terminal só aperta a tecla
+        // da fila da TUI; `/input` orienta somente a entrada deste envio.
+        let typed = |provider: &str| matches!(provider, "claude" | "kimi" | "antigravity");
         let kind = self.sessions_of(&key.server).iter().find(|s| s.name == key.name).map(|s| (typed(&s.provider), s.headless))
             .or_else(|| selected.then(|| { let (provider, headless) = self.provider(); (typed(provider), headless) }));
         let terminal_claude = steer == SendTiming::Direct && kind == Some((true, false));
@@ -6139,7 +6139,7 @@ impl Hangar {
             self.composer.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
         }
         let editing = readable && self.queue_edit_active();
-        let steer_text = readable && has_input && !editing && (provider == "codex" || headless) && self.chat.state.state == "working"
+        let steer_text = readable && has_input && !editing && (provider == "codex" || provider == "antigravity" || headless) && self.chat.state.state == "working"
             && self.selected_key().is_none_or(|key| self.group_targets(&key, "").is_none());
         // Só o anexo espera o envio em voo; texto sai do campo e vai na vez dele.
         let blocked = self.dictation.send_pending() || if reopen { resuming || self.reopen_blocked(cx) } else if new_chat { !can_create } else { sending && attached || uploading.is_some() || !self.can_send() };
