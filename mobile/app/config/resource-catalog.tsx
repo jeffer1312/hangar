@@ -41,6 +41,8 @@ export default function CatalogSettings() {
   const current = result?.server === server ? result : undefined;
   const data = current?.data;
   const rows = data?.[tab] ?? [];
+  const total = rows.reduce((n, item) => item.inactive_reason ? n : n + item.catalog, 0);
+  const totalLabel = rows.some(item => item.inactive_reason) ? m.native_catalog_available_total : m.native_catalog_total;
   const filter = fold(query.trim());
   const visible = rows.filter(i => fold(i.name + ' ' + catalogSummary(i) + ' ' + i.description).includes(filter))
     .sort((a, b) => (alphabetical ? 0 : b.catalog - a.catalog) || a.name.localeCompare(b.name));
@@ -57,7 +59,7 @@ export default function CatalogSettings() {
             <Text style={bodyText}>{key === 'skills' ? m.native_catalog_skills() : m.native_catalog_mcp()} ({data[key].length})</Text>
           </Pressable>)}
         </View></TourAnchor>
-        <Text style={bodyText}>{m.native_catalog_total({ n: String(rows.reduce((n, i) => n + i.catalog, 0)) })}</Text>
+        <Text style={bodyText}>{totalLabel({ n: String(total) })}</Text>
         <TextInput accessibilityLabel={m.native_catalog_search()} placeholder={m.native_catalog_search()} placeholderTextColor={c.muted}
           style={{ padding: theme.base.space[3], ...bodyText, borderColor: c.borderStrong, borderWidth: 1, borderRadius: theme.base.radius.md }} value={query} onChangeText={setQuery} />
         <Pill label={alphabetical ? m.native_catalog_alpha() : m.native_catalog_weight()} onPress={() => setAlphabetical(v => !v)} />

@@ -641,10 +641,7 @@ impl Tools {
     pub(super) fn telemetry(&self) -> Option<&hangar_telemetry::Telemetry> { self.st.counting() }
 
     pub(super) fn whatsapp_enabled(&self) -> bool {
-        match self.st.whatsapp.get() {
-            Some(wa) => wa.is_installed(),
-            None => hangar_optional_skills::whatsapp_installed(&self.st.accounts.env.home),
-        }
+        super::whatsapp_enabled(&self.st)
     }
 
     /// O bearer também serve a agentes de convidados; só a chave da vida, a propriedade e o

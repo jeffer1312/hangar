@@ -18,6 +18,7 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use hangar_resource_catalog::InactiveReason;
 use rmcp::model::{CacheScope, CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, ListPromptsResult, ListResourceTemplatesResult,
     ListResourcesResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig, Tool};
 use rmcp::service::RequestContext;
@@ -53,10 +54,17 @@ static CATALOG: LazyLock<Vec<Tool>> = LazyLock::new(|| {
 pub(crate) async fn resource_catalog(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let owner = st.edge().owner_only(peer, &req, ("resource_catalog_owner_only", "Só o dono pode consultar o catálogo."));
     if let Err(response) = owner.await { return response; }
-    let home = st.accounts.env.home.clone();
     let result = tokio::task::spawn_blocking(move || {
-        let tools = CATALOG.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>()?;
-        hangar_resource_catalog::inventory(&home, &tools)
+        let whatsapp = whatsapp_enabled(&st);
+        let tools = CATALOG
+            .iter()
+            .map(|tool| {
+                let inactive_reason = (!whatsapp && is_whatsapp_tool(tool))
+                    .then_some(InactiveReason::WhatsappNotInstalled);
+                Ok((serde_json::to_value(tool)?, inactive_reason))
+            })
+            .collect::<Result<Vec<_>, serde_json::Error>>()?;
+        hangar_resource_catalog::inventory(&st.accounts.env.home, &tools)
     }).await;
     let error = match result {
         Ok(Ok(value)) => return hangar_core::http::json_response(StatusCode::OK, value),
@@ -77,6 +85,13 @@ struct OwnerTransport;
 pub(crate) fn tool_names() -> &'static [&'static str] { &TOOL_NAMES }
 
 fn is_whatsapp_tool(tool: &Tool) -> bool { tool.name.starts_with("whatsapp_") }
+
+fn whatsapp_enabled(st: &AppState) -> bool {
+    match st.whatsapp.get() {
+        Some(wa) => wa.is_installed(),
+        None => hangar_optional_skills::whatsapp_installed(&st.accounts.env.home),
+    }
+}
 
 fn build_instructions(with_whatsapp: bool) -> String {
     let signatures: Vec<String> = CATALOG.iter()

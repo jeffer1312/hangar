@@ -11,6 +11,7 @@ struct Resource {
     details: Option<String>,
     catalog: usize,
     load: Option<usize>,
+    inactive_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -26,12 +27,22 @@ pub(super) struct CatalogPage {
     method: bool,
 }
 
-pub(crate) fn resource_row(name: String, description: String, catalog: usize, load: Option<usize>) -> Div {
+pub(crate) fn resource_row(
+    name: String, description: String, catalog: usize, load: Option<usize>, inactive_reason: Option<&str>,
+) -> Div {
+    let status = inactive_reason.map(|reason| tr(match reason {
+        "orchestration_disabled" => "catalog_orchestration_disabled",
+        "whatsapp_not_installed" => "catalog_whatsapp_not_installed",
+        _ => "catalog_inactive",
+    }));
+    let color = if status.is_some() { theme::muted() } else { theme::text() };
     div().flex().gap_3().items_start().w_full()
         .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(name))
+            .child(div().flex().flex_wrap().items_center().gap_2()
+                .child(div().text_sm().text_color(color).font_weight(FontWeight::SEMIBOLD).child(name))
+                .when_some(status, |row, label| row.child(super::vault::chip(label, theme::muted(), theme::inset()))))
             .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(description)))
-        .child(div().w(px(85.)).text_right().text_sm().child(format!("≈ {catalog}")))
+        .child(div().w(px(85.)).text_right().text_sm().text_color(color).child(format!("≈ {catalog}")))
         .child(div().w(px(87.)).text_right().text_sm().text_color(theme::muted())
             .child(load.map_or_else(|| tr("catalog_varies"), |n| format!("+{n}"))))
 
@@ -88,7 +99,13 @@ impl Hangar {
         });
         let query = fold(input.read(cx).value().trim());
         let items = if is_tools { &data.tools } else { &data.skills };
-        let total = items.iter().map(|i| i.catalog).sum::<usize>().to_string();
+        let total_key = if items.iter().any(|i| i.inactive_reason.is_some()) {
+            "native_catalog_available_total"
+        } else {
+            "native_catalog_total"
+        };
+        let total = items.iter().filter(|i| i.inactive_reason.is_none())
+            .map(|i| i.catalog).sum::<usize>().to_string();
         let mut rows: Vec<_> = items.iter().map(|item| {
             let key = format!("resource_summary_{}", item.name.replace('-', "_"));
             let description = crate::i18n::tr_web(&key, &Default::default()).unwrap_or_else(|| item.description.clone());
@@ -97,7 +114,7 @@ impl Hangar {
             || fold(description).contains(&query) || fold(&i.description).contains(&query)).collect();
         rows.sort_by(|a,b| if self.resource_catalog.alphabetical { a.0.name.cmp(&b.0.name) }
             else { b.0.catalog.cmp(&a.0.catalog).then(a.0.name.cmp(&b.0.name)) });
-        page = page.child(tabs).child(tr_shared("native_catalog_total", &[("n", &total)]))
+        page = page.child(tabs).child(tr_shared(total_key, &[("n", &total)]))
             .child(div().flex().gap_2().child(Input::new(input).small().flex_1())
                 .child(Button::new("catalog-sort").outline().small().label(if self.resource_catalog.alphabetical { tr("catalog_alpha") } else { tr("catalog_weight") })
                     .on_click(cx.listener(|this, _, _, cx| { this.resource_catalog.alphabetical ^= true; cx.notify(); }))));
@@ -109,7 +126,7 @@ impl Hangar {
         for (index, (item, short)) in rows.into_iter().enumerate() {
             let expanded = self.resource_catalog.expanded.as_ref() == Some(&item.name);
             let name = item.name.clone();
-            let row = resource_row(name.clone(), short, item.catalog, item.load);
+            let row = resource_row(name.clone(), short, item.catalog, item.load, item.inactive_reason.as_deref());
             page = page.child(div().id(("catalog-item", index)).px_2().py_2().border_t_1().border_color(theme::border()).cursor_pointer().child(row)
                 .on_click(cx.listener(move |this, _, _, cx| { this.resource_catalog.expanded = (!expanded).then(|| name.clone()); cx.notify(); })));
             if expanded {

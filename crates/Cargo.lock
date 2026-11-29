@@ -2268,6 +2268,7 @@ name = "hangar-resource-catalog"
 version = "0.1.0"
 dependencies = [
  "hangar-core",
+ "hangar-optional-skills",
  "serde",
  "serde-saphyr",
  "serde_json",
