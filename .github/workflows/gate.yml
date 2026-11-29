@@ -210,6 +210,9 @@ jobs:
           node-version: "24"
       - run: npm install --global @openai/codex@0.161.0
       - run: tmux -V
+      # Fixtures chamam rustc durante os testes. Instale o toolchain antes de o libtest abrir threads.
+      - working-directory: crates
+        run: rustc --version
       - uses: actions/download-artifact@v4
         with:
           name: server-tests
