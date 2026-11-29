@@ -191,7 +191,8 @@ jobs:
   publica-dist:
     needs: dist
     # A beta só alimenta a `dist-commits`: o pacote dela aponta para a tela pela chave das fontes.
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')
+    # O skip de areas num push é herdado pelos dependentes. A publicação usa o resultado de dist.
+    if: ${{ !cancelled() && needs.dist.result == 'success' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
