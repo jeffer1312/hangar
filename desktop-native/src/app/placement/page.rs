@@ -496,9 +496,16 @@ impl Hangar {
 
         let saved_all = !s.machines.is_empty() && s.machines.iter().all(|m| !matches!(m.read, Read::Ready(_)) || m.saved == Some(Ok(())));
         // O Salvar grava o rascunho em todas as máquinas, mesmo sem mudança aqui: fica sempre no rodapé, com o erro ao lado.
+        // A falha de uma máquina fica junto do botão: a linha dela pode estar fora da vista, no fim da página.
+        let failed = s.machines.iter().find_map(|m| match &m.saved {
+            Some(Err(error)) => Some(format!("{}: {}", m.label, tr("placement_machine_save_failed").replace("{motivo}", error))),
+            _ => None,
+        });
         let footer = settings_footer()
             .when_some(s.error.clone(), |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error)
                 .flex_1().min_w_0().id("placement-validation").role(Role::Alert)))
+            .when_some(failed.filter(|_| s.error.is_none()), |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error)
+                .flex_1().min_w_0().id("placement-save-failed").role(Role::Alert)))
             .when(saved_all && !off, |el| el.child(div().id("placement-saved").role(Role::Status).text_sm()
                 .text_color(theme::success()).child(tr("placement_saved_all"))))
             .child(Button::new("placement-save").primary().small()

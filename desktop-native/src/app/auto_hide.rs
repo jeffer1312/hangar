@@ -274,12 +274,17 @@ impl Hangar {
         let results: Vec<_> = s.machines.iter().filter_map(|m| match &m.wrote {
             Some(Ok(())) => Some(line(format!("auto-hide-saved-{}", m.key), tr("settings_auto_hide_saved_on").replace("{server}", &m.label), theme::success_text())
                 .role(Role::Status).into_any_element()),
-            Some(Err(error)) => Some(alert(format!("auto-hide-failed-{}", m.key),
-                tr("settings_auto_hide_not_saved_on").replace("{server}", &m.label).replace("{error}", error)).into_any_element()),
-            None => None,
+            _ => None,
         }).collect();
-        // Salvar só aparece com mudança (ou gravação no ar), no rodapé fixo, fora da rolagem.
-        let footer = (busy || s.dirty()).then(|| settings_footer()
+        // A máquina que não gravou fica junto do botão: a lista do corpo pode estar fora da vista.
+        let failed: Vec<_> = s.machines.iter().filter_map(|m| match &m.wrote {
+            Some(Err(error)) => Some(alert(format!("auto-hide-failed-{}", m.key),
+                tr("settings_auto_hide_not_saved_on").replace("{server}", &m.label).replace("{error}", error))),
+            _ => None,
+        }).collect();
+        // Salvar aparece com mudança, gravação no ar ou falha a mostrar, no rodapé fixo, fora da rolagem.
+        let footer = (busy || s.dirty() || !failed.is_empty()).then(|| settings_footer()
+            .when(!failed.is_empty(), |el| el.child(div().flex_1().min_w_0().flex().flex_col().gap_1().children(failed)))
             .child(Button::new("auto-hide-save").primary().small().label(tr(if busy { "server_saving" } else { "server_save" })).loading(busy)
                 .disabled(busy || !s.dirty()).on_click(cx.listener(|this, _, _, cx| this.save_auto_hide(cx)))));
         SettingsPage::new(header, page.children(read_errors).children(results)).when_some(footer, |view, footer| view.footer(footer))

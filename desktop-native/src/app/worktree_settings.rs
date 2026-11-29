@@ -172,12 +172,11 @@ impl Hangar {
             return SettingsPage::new(header, page.child(div().id("worktree-settings-loading").role(Role::Status).aria_label(tr("loading"))
                 .text_sm().text_color(theme::muted()).child(tr("loading"))));
         }
-        if let Some(error) = &s.editor.error {
-            page = page.child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("worktree-settings-error").role(Role::Alert));
-            if s.editor.current.is_none() {
-                return SettingsPage::new(header, page.items_start().child(Button::new("worktree-settings-retry").outline().small().label(tr("server_retry"))
+        if let (Some(error), None) = (&s.editor.error, &s.editor.current) {
+            return SettingsPage::new(header, page.items_start()
+                .child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("worktree-settings-error").role(Role::Alert))
+                .child(Button::new("worktree-settings-retry").outline().small().label(tr("server_retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_worktree_settings(cx)))));
-            }
         }
         if s.inputs.is_none() && s.editor.draft.is_some() { self.make_worktree_inputs(window, cx); }
         let s = &self.worktree_settings;
@@ -229,8 +228,11 @@ impl Hangar {
             .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("worktree_settings_protection")));
         let invalid = s.editor.value().err();
         let dirty = s.editor.dirty();
-        // O rodapé só aparece com algo a dizer: mudança a salvar, gravação em curso ou o "Salvo".
-        let footer = (dirty || off || s.editor.saved || invalid.is_some()).then(|| settings_footer()
+        // O rodapé só aparece com algo a dizer: mudança a salvar, gravação em curso, o "Salvo" ou o erro, que fica junto do botão.
+        let error = s.editor.error.clone();
+        let footer = (dirty || off || s.editor.saved || invalid.is_some() || error.is_some()).then(|| settings_footer()
+            .when_some(error, |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error)
+                .flex_1().min_w_0().id("worktree-settings-error").role(Role::Alert)))
             .when_some(invalid.clone(), |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error)
                 .flex_1().min_w_0().id("worktree-settings-validation").role(Role::Alert)))
             .when(s.editor.saved, |el| el.child(div().id("worktree-settings-saved").role(Role::Status).text_sm()
