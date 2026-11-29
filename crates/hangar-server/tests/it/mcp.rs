@@ -698,7 +698,8 @@ async fn browser_verbs_go_to_the_desktop_app() {
     }).await;
     let layout = mcp.call("browser", json!({"verbo": "layout", "args": [1366, 768]})).await;
     assert_eq!((first_text(&layout), layout.get("structuredContent")), ("layout: 1366x768".to_owned(), None));
-    assert_eq!(seen.lock().unwrap()[0], json!({"chave": "casa::beta", "verbo": "layout", "args": ["1366", "768"]}));
+    // O prazo da chamada vai junto: o app desiste do verbo que passou dele na fila.
+    assert_eq!(seen.lock().unwrap()[0], json!({"chave": "casa::beta", "verbo": "layout", "args": ["1366", "768"], "deadline_ms": 45000}));
     assert!(!failed(&mcp.call("browser", json!({"verbo": "shot", "aba": 2})).await));
     let shot = seen.lock().unwrap()[1].clone();
     assert_eq!(shot["aba"], 2);

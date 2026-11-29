@@ -114,6 +114,77 @@ fn cited(cwd: &Path, path: &str) -> Option<PathBuf> {
     (real.is_file() && !real.components().any(|part| part.as_os_str() == ".git")).then_some(real)
 }
 
+/// O que o `upload` nunca manda a um site, mesmo citado na conversa: chave, credencial, a configuração do Hangar e dos
+/// agentes e o arquivo temporário do cofre. Um site com instrução escondida pode pedir isso ao agente.
+#[cfg(not(target_os = "macos"))]
+fn sensitive_upload(path: &Path) -> bool {
+    const HOME_DIRS: [&str; 11] = [".ssh", ".aws", ".gnupg", ".hangar", ".kube", ".docker", ".azure", ".password-store", ".config", ".mozilla", ".pki"];
+    const FILES: [&str; 10] = [".netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials", "credentials.json", ".pgpass", ".my.cnf", ".boto", ".htpasswd"];
+    const KEYS: [&str; 4] = ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"];
+    const EXTENSIONS: [&str; 10] = [".pem", ".key", ".p12", ".pfx", ".kdbx", ".keystore", ".ppk", ".jks", ".p8", ".tfstate"];
+    // Barra do Windows também separa: o caminho pode ser de uma sessão de outra máquina.
+    let text = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    // `.` não muda o caminho e esconderia a pasta protegida (`/home/a/./.kube/config`).
+    let parts: Vec<&str> = text.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
+    let Some((file, dirs)) = parts.split_last() else { return false };
+    // `..` desfaz a leitura por nome (`~/.hangar/worktrees/../../.ssh/x`): esse caminho não vai a site nenhum.
+    if dirs.contains(&"..") { return true; }
+    let protected_file = FILES.contains(file) || file.starts_with(".env")
+        || (KEYS.iter().any(|k| file.starts_with(k)) && !file.ends_with(".pub")) || EXTENSIONS.iter().any(|e| file.ends_with(e));
+    if protected_file || dirs.contains(&"vault-files") { return true; }
+    // As pastas de configuração contam só na pasta da pessoa: `~/.hangar/worktrees` e o `.claude` de um projeto são trabalho.
+    let rest = home_relative(&parts);
+    let (first, second) = (rest.first().copied().unwrap_or(""), rest.get(1).copied().unwrap_or(""));
+    let agent = first.starts_with(".claude") || first.starts_with(".codex");
+    (rest.len() > 1 && (HOME_DIRS.contains(&first) || agent) && !(first == ".hangar" && second == "worktrees"))
+        || (rest.len() == 1 && agent)
+        || (first == ".local" && second == "share" && rest.get(2) == Some(&"keyrings"))
+}
+
+/// O caminho dentro da pasta da pessoa: a desta máquina, `/home/<nome>`, `/Users/<nome>`, `C:/Users/<nome>` ou `/root`.
+#[cfg(not(target_os = "macos"))]
+fn home_relative<'a>(parts: &'a [&'a str]) -> &'a [&'a str] {
+    let local = std::env::home_dir().map(|h| h.to_string_lossy().replace('\\', "/").to_lowercase()).unwrap_or_default();
+    let local: Vec<&str> = local.split('/').filter(|p| !p.is_empty()).collect();
+    if !local.is_empty() && parts.starts_with(&local) { return &parts[local.len()..]; }
+    let skip = usize::from(parts.first().is_some_and(|p| p.len() == 2 && p.ends_with(':')));
+    match parts.get(skip..).unwrap_or(&[]) {
+        ["home" | "users", _, ..] => &parts[skip + 2..],
+        ["root", ..] => &parts[skip + 1..],
+        _ => &[],
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sensitive_refusal(path: &str) -> String {
+    format!("erro: upload: {path} é chave, credencial, `.env` ou configuração do Hangar ou dos agentes; o navegador não manda isso a um site")
+}
+
+/// `~/x` na pasta do usuário desta máquina, como a rota de arquivo faz; o resto como veio.
+#[cfg(not(target_os = "macos"))]
+fn expand_home(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")), std::env::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ if path == "~" => std::env::home_dir().unwrap_or_default(),
+        _ => PathBuf::from(path),
+    }
+}
+
+/// A recusa da rota de arquivo do servidor da sessão, dita para quem pediu o `upload`.
+#[cfg(not(target_os = "macos"))]
+fn upload_refusal(path: &str, failure: &Failure) -> String {
+    let code = failure.code.as_deref().unwrap_or_default();
+    match failure.status {
+        Some(403) if code.contains("git") || failure.detail.contains("git") => format!("erro: upload: {path} fica na área interna do git e não vai à página"),
+        Some(403) => format!("erro: upload: {path} não aparece nesta conversa. O navegador só entrega à página arquivo citado na conversa da sessão, \
+            a mesma regra dos arquivos do Hangar: escreva o caminho na conversa e repita"),
+        Some(404) => format!("erro: upload: {path} não existe ou não é arquivo"),
+        Some(400) => format!("erro: upload: caminho inválido: {path}"),
+        Some(status) => format!("erro: upload: o servidor da sessão recusou {path} ({status}: {})", failure.detail),
+        None => format!("erro: upload: o servidor da sessão não respondeu ao conferir {path}"),
+    }
+}
+
 /// `canonicalize` no Windows devolve `\\?\C:\...`, que o Explorer e outros programas não abrem.
 pub(super) fn plain_path(text: &str) -> String {
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") { return format!(r"\\{rest}"); }
@@ -358,6 +429,69 @@ impl Hangar {
         }).detach();
     }
 
+    /// Os arquivos do `upload` do navegador da sessão `key` (`servidor::sessão`), em caminhos desta máquina. Cada um
+    /// passa antes pela rota de arquivo do servidor da sessão: só vai à página o que ela entregaria (citado na conversa,
+    /// fora do `.git`). Sessão desta máquina usa o próprio arquivo; de outra, uma cópia baixada em `budget`.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn browser_upload_files(&self, key: &str, paths: Vec<String>, budget: Duration)
+        -> impl Future<Output = Result<Vec<String>, String>> + Send + use<> {
+        let (server, name) = key.rsplit_once("::").unwrap_or(("", key));
+        // A chave do navegador leva a máquina normalizada (`servers::norm`), a das listas.
+        let api = self.machine_api(server);
+        let cwd = self.local_cwd(api.clone(), name).map(|(_, real)| real);
+        let (name, copies) = (name.to_owned(), crate::browser::server::upload_dir(key));
+        async move {
+            let api = api.ok_or_else(|| "upload: sem conexão com o servidor da sessão".to_owned())?;
+            // Um teto para a chamada inteira: quem pediu espera o app por um prazo só, e a página não recebe nada depois.
+            let mut made = Vec::new();
+            let resolve = async {
+                let mut files = Vec::new();
+                for (n, path) in paths.iter().enumerate() {
+                    if sensitive_upload(&expand_home(path)) { return Err(sensitive_refusal(path)); }
+                    api.file_allowed(&name, path).await.map_err(|f| upload_refusal(path, &f))?;
+                    let here = match cwd.clone() {
+                        Some(cwd) => { let path = path.clone(); tokio::task::spawn_blocking(move || cited(&cwd, &path)).await.ok().flatten() }
+                        None => None,
+                    };
+                    // O caminho real também: um atalho com nome inocente pode levar a uma pasta de credenciais.
+                    if here.as_deref().is_some_and(sensitive_upload) { return Err(sensitive_refusal(path)); }
+                    let file = match here {
+                        Some(file) => file,
+                        None => {
+                            // Pasta própria por arquivo de cada chamada: duas cópias de mesmo nome nunca se sobrescrevem.
+                            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                            let copy = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+                            let dir = copies.as_ref().ok_or("upload: sem pasta do usuário para a cópia")?.join(format!("{stamp}-{copy}-{n}"));
+                            let target = dir.join(path.rsplit(['/', '\\']).next().filter(|f| !f.is_empty()).unwrap_or("arquivo"));
+                            tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("upload: pasta da cópia: {e}"))?;
+                            made.push(dir.clone());
+                            let copied = api.download(&name, &Source::Cited(path.clone()), target.clone(), |_, _| {}).await
+                                .map_err(|e| format!("upload: {path} não veio da máquina da sessão: {e:?}"))?;
+                            match copied {
+                                Some(file) => file,
+                                // Arquivo vazio não grava nada no download: a página recebe um vazio de mesmo nome.
+                                None => {
+                                    tokio::fs::write(&target, b"").await.map_err(|e| format!("upload: {e}"))?;
+                                    target
+                                }
+                            }
+                        }
+                    };
+                    files.push(plain_path(&file.to_string_lossy()));
+                }
+    Ok::<_, String>(files)
+            };
+            let resolved = tokio::time::timeout(budget, resolve).await.map_err(|_| format!("upload: a conferência e a cópia dos arquivos passaram de {} s; \
+                arquivo grande demais para entregar por cópia (sessão de outra máquina, ou app no Windows)", budget.as_secs())).and_then(|r| r);
+            // Falhou no meio: a página não recebe nada, e as cópias desta chamada não ficam.
+            if resolved.is_err() {
+                for dir in made { let _ = tokio::fs::remove_dir_all(dir).await; }
+            }
+            resolved
+        }
+    }
+
     /// Anexos da sessão aberta: da pasta desta máquina quando dá, senão pelo backend.
     pub(super) fn uploads_for(&self, key: &SessionKey) -> Uploads {
         let local = self.local_cwd(self.api_for(&key.server), &key.name).and_then(|(_, real)| {
@@ -384,9 +518,29 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     use super::{cited, pending_dirs, plain_path, resolve, safe_ext, session_id, slug, transcript_image, uploads_dir};
+    #[cfg(not(target_os = "macos"))]
+    use super::sensitive_upload;
     use crate::api::dto::SessionInfo;
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn upload_never_sends_keys_credentials_or_agent_config() {
+        for blocked in ["/home/a/.ssh/config", "/home/a/.aws/credentials", "/home/a/.config/gh/hosts.yml", "/home/a/.hangar/x.json",
+            "/home/a/.claude-work/settings.json", "/home/a/.codex/auth.json", "/run/user/1000/hangar/vault-files/s.txt",
+            "/srv/app/.env", "/srv/app/.env.local", "/home/a/chave/id_ed25519", "/tmp/cert.PEM", "/tmp/cofre.kdbx", "/home/a/.netrc"] {
+            assert!(sensitive_upload(Path::new(blocked)), "{blocked}");
+        }
+        for blocked in [r"C:\Users\x\.ssh\id_rsa", "/home/a/.claude.json", "/home/a/.local/share/keyrings/login.keyring", "/srv/x/deploy.ppk", "/root/.aws/config",
+            "/home/a/.hangar/worktrees/../../.ssh/config", "/home/a/./.kube/config"] {
+            assert!(sensitive_upload(Path::new(blocked)), "{blocked}");
+        }
+        for allowed in ["/home/a/Vídeos/demo.mp4", "/srv/app/env.md", "/home/a/docs/identidade.png", "/tmp/keyboard.png", "/home/a/configuracao.pdf",
+            "/home/a/.hangar/worktrees/hangar/x/demo.mp4", "/srv/app/.claude/worktrees/x/a.png", "/srv/app/.config/tema.png", "/tmp/id_rsa.pub"] {
+            assert!(!sensitive_upload(Path::new(allowed)), "{allowed}");
+        }
+    }
 
     #[test]
     fn local_dirs_come_from_every_list_of_this_machine_not_only_the_active_one() {

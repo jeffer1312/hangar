@@ -45,7 +45,7 @@ const JEV_OFF: &str = "o Jev não chegou ligado nesta chamada: ou a sessão nasc
 conta foi registrado antes do cabeçalho X-Hangar-Jev (rode hangar-server mcp-register e abra a sessão de novo). \
 Sem ele, use browser e browser_batch.";
 const JEV_UNCONFIGURED: &str = "o Jev não está configurado neste servidor: cadastre a chave em Configurações do servidor > Jev.";
-const NAV_VERBS: [&str; 26] = ["snapshot", "click", "fill", "type", "press", "hover", "wait", "eval", "tema", "layout", "console",
+const NAV_VERBS: [&str; 27] = ["snapshot", "click", "fill", "type", "press", "hover", "wait", "eval", "upload", "tema", "layout", "console",
     "network", "text", "url", "shot", "close", "goto", "back", "reload", "dialog", "login", "estado", "tab-list", "tab-new",
     "tab-switch", "tab-close"];
 /// O `login` espera o usuário aprovar no painel (até 110 s no app).
@@ -1928,6 +1928,7 @@ mod tests {
         assert!(verb_refusal("fill-secret").is_some_and(|e| e.starts_with("erro_cofre_so_vault_fill:")));
         assert!(verb_refusal("fill").is_none());
         assert!(verb_refusal("inventado").is_some_and(|e| e.starts_with("verbo desconhecido")));
+        assert_eq!(verb_refusal("upload"), None, "o arquivo vai à página pelo app, não por eval");
     }
 
     #[test]

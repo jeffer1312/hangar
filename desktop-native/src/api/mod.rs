@@ -707,6 +707,12 @@ impl Api {
         Ok(listing.files)
     }
 
+    /// O servidor da sessão entrega `path` pela rota de arquivo (a regra dela: citado na conversa e fora do `.git`).
+    /// Só os cabeçalhos: a resposta é largada antes do corpo.
+    pub async fn file_allowed(&self, name: &str, path: &str) -> Result<(), Failure> {
+        self.open_source(name, &Source::Cited(path.to_owned()), None).await.map(drop)
+    }
+
     // Bytes de um anexo: do cofre, de caminho citado ou de imagem do transcript, autenticados; remoto, sem token.
     pub async fn fetch(&self, name: &str, source: &Source) -> Result<Vec<u8>, Failure> { self.fetch_sized(name, source, None).await }
 
