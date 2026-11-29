@@ -393,8 +393,28 @@ fn open_any(store: &UploadStore, project: &str, session: &str, fallback: Option<
     let Some(path) = agy.and_then(|(brain, current)| hangar_antigravity::paths::find_uploaded_media(brain, current, filename)) else {
         return Err(missing);
     };
-    let file = std::fs::File::open(&path)?;
+    let file = open_no_follow(&path)?;
     Ok((path, file))
+}
+
+/// O último componente nunca segue atalho, e o tipo vem do descritor aberto, não de uma consulta anterior ao caminho.
+fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = match options.open(path) {
+        #[cfg(unix)]
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err(std::io::ErrorKind::NotFound.into()),
+        other => other?,
+    };
+    if !file.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    Ok(file)
 }
 
 pub(super) fn boolean(value: Option<&String>) -> Result<bool, ()> {
