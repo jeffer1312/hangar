@@ -5102,6 +5102,10 @@ export function putOrqContaForServer(
     { method: 'PUT', body: JSON.stringify(body) }, 10_000);
 }
 
+export function putOrqAtivoForServer(s: Server, ativo: boolean): Promise<{ ok: boolean; ativo: boolean }> {
+  return apiFetchForServer(s, '/api/orquestracao/ativo', { method: 'PUT', body: JSON.stringify({ ativo }) }, 10_000);
+}
+
 export function getDiagSummaryForServer(s: Server, signal?: AbortSignal): Promise<ResumoDiag> {
   return apiFetchForServer(s, '/api/diag', { signal: comTeto(signal, 20_000) }, 20_000);
 }

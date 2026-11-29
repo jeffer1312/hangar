@@ -84,10 +84,63 @@ srv() {
 srv mcp-register --root "$REPO"
 
 mkdir -p "$HOME/.claude/skills"
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) msys=1 ;; *) msys= ;; esac
+REPO_REAL="$(realpath "$REPO" 2>/dev/null || echo "$REPO")"
+
+whatsapp_instalado() {
+    local rec="$HOME/.hangar/whatsapp-service/install.json"
+    [ -f "$rec" ] || return 1
+    local tag bin
+    tag=$(sed -n 's/.*"tag"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$rec" | head -1)
+    bin=$(sed -n 's/.*"binary"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$rec" | head -1)
+    bin="${bin//\\\\/\\}"
+    [ -n "$tag" ] && [ -n "$bin" ] && [ -f "$bin" ]
+}
+
+orquestracao_ativa() {
+    local cfg="$HOME/.hangar/orquestracao-ativo.json"
+    [ -f "$cfg" ] || return 0
+    ! grep -Eq '"enabled"[[:space:]]*:[[:space:]]*false' "$cfg"
+}
+
+skill_habilitada() {
+    case "$1" in
+        whatsapp) whatsapp_instalado ;;
+        orquestrar|orquestrar-auto|provar-tela) orquestracao_ativa ;;
+        *) return 0 ;;
+    esac
+}
+
+link_aponta_pro_hangar() {
+    local dst="$1" target
+    [ -L "$dst" ] || return 1
+    target="$(readlink "$dst" 2>/dev/null || true)"
+    case "$target" in
+        "$REPO/skills/"*|"$REPO_REAL/skills/"*|"$HOME/.hangar/current/skills/"*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+remover_link_skill() {
+    local dst="$1"
+    if [ -n "$msys" ]; then
+        cmd //c rmdir "$(cygpath -w "$dst")" 2>/dev/null || rm -f "$dst"
+    else
+        rm -f "$dst"
+    fi
+}
+
 for skill in "$REPO"/skills/*/; do
     [ -d "$skill" ] || continue
     name=$(basename "$skill")
     dst="$HOME/.claude/skills/$name"
+    if ! skill_habilitada "$name"; then
+        if link_aponta_pro_hangar "$dst"; then
+            remover_link_skill "$dst"
+            echo "ok: ~/.claude/skills/$name removido (recurso desativado)"
+        fi
+        continue
+    fi
     # Destino que e DIRETORIO de verdade (nao symlink) tem que sair antes: o `ln` trata diretorio
     # como "ponha o link dentro" e criaria .../orquestrar/orquestrar. Isso acontece de verdade no
     # Git Bash do Windows, onde `ln -s` COPIA em vez de linkar — a primeira instalacao deixa uma
@@ -107,10 +160,19 @@ for skill in "$REPO"/skills/*/; do
     fi
 done
 
+# Limpa symlinks órfãos de skills removidas do repositório (ex.: migrar-python-rust), sem tocar em skills pessoais.
+for dst in "$HOME/.claude/skills/"*; do
+    [ -L "$dst" ] || continue
+    name=$(basename "$dst")
+    if link_aponta_pro_hangar "$dst" && [ ! -d "$REPO/skills/$name" ]; then
+        remover_link_skill "$dst"
+        echo "ok: ~/.claude/skills/$name removido (skill não existe mais no repo)"
+    fi
+done
+
 # Plugin do Hangar: entra só por `--plugin-dir` (backend e wrapper do `claude`). O link antigo na
 # pasta de skills sai, porque o mesmo nome nos dois lugares deixa um erro em todo `/plugin`.
 plugin_dst="$HOME/.claude/skills/hangar"
-case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) msys=1 ;; *) msys= ;; esac
 # Pasta `hangar` que não é o plugin é de outra pessoa e fica.
 if ! grep -qs '"name": *"hangar"' "$plugin_dst/.claude-plugin/plugin.json"; then
     if [ -e "$plugin_dst" ] || [ -L "$plugin_dst" ]; then

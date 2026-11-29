@@ -135,16 +135,23 @@ fn write_json(path: &Path, value: Value) {
 }
 
 /// Cliente MCP mínimo do transporte HTTP streamable: `initialize`, avisos e pedidos com resposta.
-struct Mcp { addr: SocketAddr, headers: Vec<(String, String)>, session: Option<String>, next: u64 }
+struct Mcp { addr: SocketAddr, headers: Vec<(String, String)>, session: Option<String>, next: u64, instructions: String }
 
 impl Mcp {
     async fn open(addr: SocketAddr, headers: &[(&str, &str)]) -> Mcp {
-        let mut mcp = Mcp { addr, headers: headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), session: None, next: 0 };
+        let mut mcp = Mcp {
+            addr,
+            headers: headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+            session: None,
+            next: 0,
+            instructions: String::new(),
+        };
         let init = mcp.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {},
             "clientInfo": {"name": "teste", "version": "0"}})).await;
         // Tools que nasceram depois do Python entram no fim do texto dele.
-        let instructions = init["result"]["instructions"].as_str().unwrap_or_default();
+        let instructions = init["result"]["instructions"].as_str().unwrap_or_default().to_owned();
         assert!(instructions.starts_with(PYTHON_INSTRUCTIONS.trim_end_matches('.')), "{init}");
+        mcp.instructions = instructions;
         let accepted = mcp.post(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).send().await.unwrap();
         assert_eq!(accepted.status(), 202);
         mcp
@@ -237,9 +244,11 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
     let names = |tools: &[Value]| tools.iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     let known = names(&python);
     let all = names(listed.as_array().unwrap());
-    for tool in ["request_secret", "vault_list", "vault_exec", "vault_file", "vault_fill", "mission",
-                 "whatsapp_chats", "whatsapp_read", "whatsapp_search", "whatsapp_request_media", "whatsapp_draft"] {
+    for tool in ["request_secret", "vault_list", "vault_exec", "vault_file", "vault_fill", "mission"] {
         assert!(all.iter().any(|n| n == tool), "falta {tool} no catálogo");
+    }
+    for tool in ["whatsapp_chats", "whatsapp_read", "whatsapp_search", "whatsapp_request_media", "whatsapp_draft"] {
+        assert!(!all.iter().any(|n| n == tool), "{tool} não deveria aparecer sem WhatsApp instalado");
     }
     let listed: Vec<Value> = listed.as_array().unwrap().iter()
         .filter(|t| t["name"].as_str().is_some_and(|n| known.iter().any(|k| k == n))).cloned().collect();
@@ -278,6 +287,35 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
         for key in ["initial_prompt", "engine_account", "omp_profile", "claude_customizations", "inherit", "remember_provider"] {
             assert!(rust["inputSchema"]["properties"][key].is_object(), "o pedido de abertura inteiro: falta {key}");
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whatsapp_tools_and_instructions_appear_only_when_installed() {
+    let s = scene().await;
+    let wa_tools = ["whatsapp_chats", "whatsapp_read", "whatsapp_search", "whatsapp_request_media", "whatsapp_draft"];
+
+    let mut off = Mcp::open(s.addr, &[]).await;
+    assert!(!off.instructions.contains("whatsapp_chats"), "instruções sem WhatsApp: {}", off.instructions);
+    assert!(!off.instructions.contains("WhatsApp do dono"), "instruções sem WhatsApp: {}", off.instructions);
+    let listed_off = off.request("tools/list", json!({})).await["result"]["tools"].clone();
+    let names_off: Vec<&str> = listed_off.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    for tool in wa_tools {
+        assert!(!names_off.contains(&tool), "{tool} deveria ficar fora sem install.json");
+    }
+
+    let bin = s.home.join(".hangar/whatsapp-service/bin/v1/hangar-whatsapp");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::write(&bin, b"ok").unwrap();
+    write_json(&s.home.join(".hangar/whatsapp-service/install.json"), json!({"tag": "v1", "binary": bin}));
+
+    let mut on = Mcp::open(s.addr, &[]).await;
+    assert!(on.instructions.contains("whatsapp_chats"), "instruções com WhatsApp: {}", on.instructions);
+    assert!(on.instructions.contains("WhatsApp do dono"), "instruções com WhatsApp: {}", on.instructions);
+    let listed_on = on.request("tools/list", json!({})).await["result"]["tools"].clone();
+    let names_on: Vec<&str> = listed_on.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    for tool in wa_tools {
+        assert!(names_on.contains(&tool), "falta {tool} com WhatsApp instalado");
     }
 }
 

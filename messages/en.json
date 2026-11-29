@@ -7761,6 +7761,8 @@
   "native_accounts_sign_in": "Sign in…",
   "native_accounts_renew": "Renew login…",
   "native_orchestration_choose_account": "Choose an account on the left.",
+  "native_orchestration_skills_enabled": "Orchestration in sessions",
+  "native_orchestration_skills_enabled_help": "On: exposes the orquestrar, orquestrar-auto and provar-tela skills (and their agents) to sessions on this machine. Off: removes them from sessions to save context.",
   "native_orchestration_can_use": "Can be used in orchestration",
   "native_orchestration_can_use_help": "Appears in the account selectors for roles.",
   "native_orchestration_can_switch": "Can switch models within it",

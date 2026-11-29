@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, Switch, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  getOrqPoliticaForServer, putOrqContaForServer,
+  getOrqPoliticaForServer, putOrqAtivoForServer, putOrqContaForServer,
   type ContaInventario, type ContaPolitica, type OrqPolitica,
 } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
@@ -91,6 +91,24 @@ export default function OrchestrationPage() {
     load();
     return () => { generation.current++; };
   }, [load, server?.id, server?.baseUrl, server?.token]);
+
+  const toggleActive = (ativo: boolean) => {
+    if (!server || !data || saving) return;
+    setSaving(true);
+    setError('');
+    setSaved(false);
+    putOrqAtivoForServer(server, ativo)
+      .then((res) => {
+        if (!res?.ok || typeof res.ativo !== 'boolean') {
+          setError(m.native_invalid_response());
+          return;
+        }
+        setData((prev) => (prev ? { ...prev, ativo: res.ativo } : prev));
+        setSaved(true);
+      })
+      .catch((cause: unknown) => setError(errorText(cause)))
+      .finally(() => setSaving(false));
+  };
 
   const send = (target: Draft, ligada: boolean) => {
     if (!server || !data || saving || reloadRequired) return;
@@ -272,6 +290,17 @@ export default function OrchestrationPage() {
     <Pagina>
       {header}
       <View style={styles.row}><Chip>{m.native_server_scope()}</Chip></View>
+      <SectionCard>
+        <View style={styles.switchRow}>
+          <View style={styles.texts}>
+            <Text style={[styles.label, { color: c.text }]}>{m.native_orchestration_skills_enabled()}</Text>
+            <Text style={muted}>{m.native_orchestration_skills_enabled_help()}</Text>
+          </View>
+          <Switch value={data.ativo ?? true} disabled={saving}
+            accessibilityLabel={m.native_orchestration_skills_enabled()}
+            onValueChange={toggleActive} />
+        </View>
+      </SectionCard>
       {data.politica.length === 0 ? <InfoNotice text={m.native_orchestration_unrestricted()} /> : null}
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       {saved && !error ? <Text accessibilityRole="text" style={[styles.text, { color: theme.tokens.status.success }]}>{m.native_orchestration_saved()}</Text> : null}

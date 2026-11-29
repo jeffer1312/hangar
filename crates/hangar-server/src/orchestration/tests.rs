@@ -37,6 +37,34 @@ async fn http_handler_future_is_send() {
     let _=send(serve(&st,request)).await;
 }
 #[tokio::test]
+async fn orchestration_active_toggle_roundtrip_and_validation() {
+    use axum::{body::{Body, to_bytes}, http::{Request, StatusCode}};
+    let temporary = tempfile::tempdir().unwrap();
+    let home = temporary.path();
+    let st = isolated_state(home);
+    assert!(hangar_core::optional_skills::orchestration_enabled(home));
+
+    let req = Request::builder().method("PUT").uri("/api/orquestracao/ativo")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"ativo": false}).to_string())).unwrap();
+    let resp = serve(&st, req).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(body, json!({"ok": true, "ativo": false}));
+    assert!(!hangar_core::optional_skills::orchestration_enabled(home));
+
+    let bad = Request::builder().method("PUT").uri("/api/orquestracao/ativo")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"ativo": "sim"}).to_string())).unwrap();
+    assert_eq!(serve(&st, bad).await.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let req = Request::builder().method("PUT").uri("/api/orquestracao/ativo")
+        .header("content-type", "application/json")
+        .body(Body::from(json!({"ativo": true}).to_string())).unwrap();
+    assert_eq!(serve(&st, req).await.status(), StatusCode::OK);
+    assert!(hangar_core::optional_skills::orchestration_enabled(home));
+}
+#[tokio::test]
 async fn or059_or065_or066_or069_http_role_writes_match_python_effects() {
     use axum::{body::{Body,to_bytes},http::Request};
     for case in array(&fixture("http-writes.json")["cases"]) {

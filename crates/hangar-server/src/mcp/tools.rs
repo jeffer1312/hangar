@@ -640,6 +640,13 @@ impl Tools {
 
     pub(super) fn telemetry(&self) -> Option<&hangar_telemetry::Telemetry> { self.st.counting() }
 
+    pub(super) fn whatsapp_enabled(&self) -> bool {
+        match self.st.whatsapp.get() {
+            Some(wa) => wa.is_installed(),
+            None => hangar_core::optional_skills::whatsapp_installed(&self.st.accounts.env.home),
+        }
+    }
+
     /// O bearer também serve a agentes de convidados; só a chave da vida, a propriedade e o
     /// compartilhamento conferidos em conjunto permitem atribuir a ação ao dono.
     pub(super) async fn owner_session(&self, headers: &HeaderMap) -> Option<(String, String)> {

@@ -133,7 +133,11 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
     (Page::WhatsApp, &[("whatsapp_intro_title", Some("whatsapp_intro")), ("whatsapp_risk_title", Some("whatsapp_risk_unofficial")),
         ("whatsapp_media_title", Some("whatsapp_media_desc")), ("whatsapp_usage_title", Some("whatsapp_usage_skill_hint")),
         ("whatsapp_remove", Some("whatsapp_remove_body"))]),
-    (Page::Orchestration, &[("orchestration_intro", None), ("orchestration_unrestricted", None)]),
+    (Page::Orchestration, &[
+        ("orchestration_intro", None),
+        ("orchestration_skills_enabled", Some("orchestration_skills_enabled_help")),
+        ("orchestration_unrestricted", None),
+    ]),
     (Page::Shortcuts, &[("shortcuts_add", Some("shortcuts_lead")), ("shortcuts_restore", Some("shortcuts_restore_help")),
         ("keyboard_title", Some("keyboard_lead")), ("keyboard_hold_title", Some("keyboard_hold_help"))]),
     (Page::Harnesses, &[("agents_subtitle", None)]),

@@ -13,16 +13,55 @@ use std::path::Path;
 pub fn sync_skills(env: &AccountEnvironment, repo: &Path) -> Value {
     skills::rebuild(env, repo, false)
 }
+
+/// Alinha `~/.claude/skills/`, os agentes das skills e as pontes dos harnesses (Pi, Kimi, Antigravity)
+/// com as opções ligadas nesta máquina (WhatsApp instalado, orquestração ativa).
+pub fn sync_optional_skills_for_env(env: &AccountEnvironment, repo: &Path) {
+    if let Err(error) = hangar_core::optional_skills::sync_claude_skills(&env.home, repo) {
+        tracing::warn!(code = "optional_skills_claude_failed", %error, "skills do Claude não sincronizadas");
+    }
+    let invocation = hangar_registration::Invocation {
+        home: env.home.clone(),
+        root: Some(repo.to_path_buf()),
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    if hangar_registration::agents_install::run(&invocation, &mut out, &mut err) != 0 {
+        tracing::warn!(
+            code = "optional_skills_agents_failed",
+            stderr = %String::from_utf8_lossy(&err).trim(),
+            "agentes das skills não sincronizados",
+        );
+    }
+    let report = skills::rebuild_report(env, repo, false);
+    if !report.errors.is_empty() {
+        tracing::warn!(code = "optional_skills_bridge_failed", errors = ?report.errors, "ponte de skills não sincronizada");
+    }
+}
+
+/// Atualiza skills/agentes locais e agenda reconciliação do Codex quando ele estiver ativo.
+pub fn sync_optional_skills_async(state: &crate::routes::AppState) {
+    let env = state.accounts.env.clone();
+    let codex = state.codex_setup.get().and_then(|r| r.as_ref().ok()).cloned();
+    tokio::spawn(async move {
+        let Some(repo) = crate::install_root::root(&env.home) else {
+            return;
+        };
+        let _ = tokio::task::spawn_blocking(move || sync_optional_skills_for_env(&env, &repo)).await;
+        if let Some(codex) = codex {
+            let _ = codex.start("optional_skills", true).await;
+        }
+    });
+}
+
 /// A cada subida: versão nova de plugin muda o caminho do cache, e checkout ou pacote trocado muda o comando dos hooks.
 pub fn sync_startup(service: &AccountService) {
     let Some(repo) = crate::install_root::root(&service.env.home) else {
         tracing::warn!(code = "harness_startup_no_root", "raiz da instalação não encontrada; hooks e skills não conferidos na subida");
         return;
     };
-    let report = skills::rebuild_report(&service.env, &repo, false);
-    if !report.errors.is_empty() {
-        tracing::warn!(code = "harness_startup_skills_failed", errors = ?report.errors, "ponte de skills não conferida na subida");
-    }
+    sync_optional_skills_for_env(&service.env, &repo);
     // Os do pós-aplicar da configuração compartilhada, menos a instalação da trava do tmux, que não é
     // da subida (a que já existe é consertada pelo próprio `reconcile`).
     let names: Vec<&str> = crate::config_sync::after::HOOKS

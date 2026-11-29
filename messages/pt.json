@@ -7761,6 +7761,8 @@
   "native_accounts_sign_in": "Entrar…",
   "native_accounts_renew": "Renovar login…",
   "native_orchestration_choose_account": "Escolha uma conta à esquerda.",
+  "native_orchestration_skills_enabled": "Orquestração nas sessões",
+  "native_orchestration_skills_enabled_help": "Ligado: expõe as skills orquestrar, orquestrar-auto e provar-tela (e seus agentes) às sessões desta máquina. Desligado: remove das sessões para economizar contexto.",
   "native_orchestration_can_use": "Pode ser usada em orquestração",
   "native_orchestration_can_use_help": "Aparece nos seletores de conta dos papéis.",
   "native_orchestration_can_switch": "Pode trocar de modelo dentro dela",

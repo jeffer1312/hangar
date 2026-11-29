@@ -27,8 +27,14 @@ pub fn run(invocation: &Invocation, out: &mut dyn Write, err: &mut dyn Write) ->
     let home = invocation.target_home();
     let codex_homes = codex_homes(&home);
     let mut all_ok = true;
-    for source in agent_sources(&root) {
-        if let Err(detail) = install(&source, &home, &codex_homes, out) {
+    for (skill_name, source) in agent_sources(&root) {
+        let enabled = hangar_core::optional_skills::skill_enabled(&home, &skill_name);
+        let result = if enabled {
+            install(&source, &home, &codex_homes, out)
+        } else {
+            remove(&source, &home, &codex_homes, out)
+        };
+        if let Err(detail) = result {
             let _ = writeln!(err, "erro: {detail}");
             all_ok = false;
         }
@@ -40,13 +46,16 @@ pub fn run(invocation: &Invocation, out: &mut dyn Write, err: &mut dyn Write) ->
 }
 
 /// O `glob("skills/*/agents/*.md")` do Python, em ordem: oculto fica de fora.
-fn agent_sources(root: &Path) -> Vec<PathBuf> {
+fn agent_sources(root: &Path) -> Vec<(String, PathBuf)> {
     let visible = |entry: &std::fs::DirEntry| !entry.file_name().to_string_lossy().starts_with('.');
-    let mut sources: Vec<PathBuf> = std::fs::read_dir(root.join("skills")).into_iter().flatten().flatten()
+    let mut sources: Vec<(String, PathBuf)> = std::fs::read_dir(root.join("skills")).into_iter().flatten().flatten()
         .filter(visible)
-        .flat_map(|skill| std::fs::read_dir(skill.path().join("agents")).into_iter().flatten().flatten())
-        .filter(|entry| visible(entry) && entry.file_name().to_string_lossy().ends_with(".md"))
-        .map(|entry| entry.path())
+        .flat_map(|skill| {
+            let skill_name = skill.file_name().to_string_lossy().into_owned();
+            std::fs::read_dir(skill.path().join("agents")).into_iter().flatten().flatten()
+                .filter(|entry| visible(entry) && entry.file_name().to_string_lossy().ends_with(".md"))
+                .map(move |entry| (skill_name.clone(), entry.path()))
+        })
         .collect();
     sources.sort();
     sources
@@ -116,6 +125,26 @@ fn install(source: &Path, home: &Path, codex_homes: &[PathBuf], out: &mut dyn Wr
         }
         std::fs::write(&target, &agent).map_err(|error| failed(error, &target))?;
         let _ = writeln!(out, "ok: {}", target.display());
+    }
+    Ok(())
+}
+
+fn remove(source: &Path, home: &Path, codex_homes: &[PathBuf], out: &mut dyn Write) -> Result<(), String> {
+    let Ok(bytes) = std::fs::read(source) else { return Ok(()) };
+    let Ok(text) = std::str::from_utf8(&bytes) else { return Ok(()) };
+    let (fields, _) = front_matter(&files::universal_newlines(text));
+    let Some(name) = fields.get("name").filter(|name| !name.is_empty()) else { return Ok(()) };
+    let destination = home.join(".claude").join("agents").join(format!("{name}.md"));
+    if std::fs::symlink_metadata(&destination).is_ok() {
+        let _ = std::fs::remove_file(&destination);
+        let _ = writeln!(out, "removido: {}", destination.display());
+    }
+    for codex_home in codex_homes {
+        let target = codex_home.join("agents").join(format!("{name}.toml"));
+        if std::fs::symlink_metadata(&target).is_ok() {
+            let _ = std::fs::remove_file(&target);
+            let _ = writeln!(out, "removido: {}", target.display());
+        }
     }
     Ok(())
 }

@@ -20,6 +20,7 @@ enum Route {
     HistoryPanel(String),
     Conductor(String),
     Policy,
+    Active,
     PolicyAccount(String),
     Team(String),
     Panel(String),
@@ -40,6 +41,9 @@ fn route(method: &Method, path: &str) -> Option<Route> {
     }
     if path == "/api/orquestracao/politica" && method == Method::GET {
         return Some(Route::Policy);
+    }
+    if path == "/api/orquestracao/ativo" && method == Method::PUT {
+        return Some(Route::Active);
     }
     if method == Method::PUT {
         if let Some(id) = path.strip_prefix("/api/orquestracao/politica/") {
@@ -481,6 +485,7 @@ pub async fn serve(st: &Arc<AppState>, req: Request) -> Response {
         }
         Route::Policy => {
             let path = policy::path(&home);
+            let ativo = hangar_core::optional_skills::orchestration_enabled(&home);
             let (content, mtime) = match blocking(move || super::read(&path)).await {
                 Ok(Ok(v)) => v,
                 Ok(Err(e)) => {
@@ -494,8 +499,41 @@ pub async fn serve(st: &Arc<AppState>, req: Request) -> Response {
             };
             let inventory = policy::inventory(st).await;
             good(
-                json!({"arquivo":policy::path(&home),"mtime":mtime,"politica":policy::read(&content),"inventario":inventory}),
+                json!({"ativo":ativo,"arquivo":policy::path(&home),"mtime":mtime,"politica":policy::read(&content),"inventario":inventory}),
             )
+        }
+        Route::Active => {
+            let value = match super::body::parse(&bytes) {
+                Ok(v) => v,
+                Err((status, v)) => return super::codec::response(status, v),
+            };
+            let ativo = value
+                .as_object()
+                .filter(|obj| obj.len() == 1)
+                .and_then(|obj| obj.get("ativo"))
+                .and_then(Value::as_bool);
+            super::codec::discard(value);
+            let Some(ativo) = ativo else {
+                return invalid();
+            };
+            let h = home.clone();
+            match blocking(move || {
+                hangar_core::optional_skills::write_orchestration_enabled(&h, ativo)
+            })
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => {
+                    return fail(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "orq_active_write_failed",
+                        &e.to_string(),
+                    );
+                }
+                Err(e) => return e,
+            }
+            crate::harness_setup::sync_optional_skills_async(st);
+            good(json!({"ok": true, "ativo": ativo}))
         }
         Route::PolicyAccount(account) => {
             let b = match body::<PolicyBody>(&bytes) {

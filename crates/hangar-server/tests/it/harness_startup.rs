@@ -484,3 +484,38 @@ fn startup_writes_hooks_and_bridges_through_the_unresolved_current() {
     assert!(codex["hooks"].get("Stop").is_none());
     assert_eq!(fs::read_link(home.join(".pi/agent/skills-bridge/from-repo")).unwrap(), current.join("skills/from-repo"));
 }
+
+#[test]
+#[cfg(unix)]
+fn optional_skills_are_filtered_in_sources_and_bridges() {
+    let (_root, env, repo, bridge) = skill_home();
+    skill(&repo.join("skills/whatsapp"));
+    skill(&repo.join("skills/orquestrar"));
+    skill(&repo.join("skills/hangar-preview"));
+
+    // Padrão: whatsapp fora, orquestrar e hangar-preview dentro.
+    harness_setup::sync_optional_skills_for_env(&env, &repo);
+    assert!(!env.home.join(".claude/skills/whatsapp").exists());
+    assert!(!bridge.join("whatsapp").exists());
+    assert!(env.home.join(".claude/skills/orquestrar").is_symlink());
+    assert!(bridge.join("orquestrar").is_symlink());
+    assert!(bridge.join("hangar-preview").is_symlink());
+
+    // Liga whatsapp e desliga orquestração.
+    let wa_bin = env.home.join(".hangar/whatsapp-service/bin/v1/hangar-whatsapp");
+    fs::create_dir_all(wa_bin.parent().unwrap()).unwrap();
+    fs::write(&wa_bin, b"ok").unwrap();
+    fs::write(
+        env.home.join(".hangar/whatsapp-service/install.json"),
+        json!({"tag": "v1", "binary": wa_bin}).to_string(),
+    )
+    .unwrap();
+    hangar_core::optional_skills::write_orchestration_enabled(&env.home, false).unwrap();
+
+    harness_setup::sync_optional_skills_for_env(&env, &repo);
+    assert!(env.home.join(".claude/skills/whatsapp").is_symlink());
+    assert!(bridge.join("whatsapp").is_symlink());
+    assert!(!env.home.join(".claude/skills/orquestrar").exists());
+    assert!(!bridge.join("orquestrar").exists());
+    assert!(bridge.join("hangar-preview").is_symlink());
+}
