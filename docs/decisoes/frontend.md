@@ -1519,4 +1519,9 @@ Decisão:
   `.git`), a mesma regra dos arquivos do Hangar: o app não decide sozinho o que vai a um site de
   terceiro. Sessão de outra máquina recebe uma cópia em `~/.hangar/nav/uploads/<pid>/`, com teto de
   25 s, apagada ao fechar o navegador ou na subida seguinte do app.
-- Corpo acima do teto é lido (até 64 MiB) antes do 413, e a recusa aponta o `upload`.
+- Corpo acima do teto é lido (até 64 MiB, só para quem tem o token) antes do 413, e a recusa aponta o `upload`.
+- A citação não segura o agente: o próprio comando já cita o caminho, e um site com instrução escondida pode
+  pedir uma chave. Por escolha do dono (29/11), o app recusa caminho sensível conhecido mesmo citado: `~/.ssh`,
+  `~/.aws`, `~/.gnupg`, `~/.config`, `~/.hangar`, pastas `.claude*`/`.codex*`, o arquivo temporário do
+  cofre, `.env*`, chaves (`id_rsa`…, `*.pem`, `*.key`) e arquivos de credencial; confere o caminho pedido e o
+  real.

@@ -114,6 +114,36 @@ fn cited(cwd: &Path, path: &str) -> Option<PathBuf> {
     (real.is_file() && !real.components().any(|part| part.as_os_str() == ".git")).then_some(real)
 }
 
+/// O que o `upload` nunca manda a um site, mesmo citado na conversa: chave, credencial, a configuração do Hangar e dos
+/// agentes e o arquivo temporário do cofre. Um site com instrução escondida pode pedir isso ao agente.
+#[cfg(not(target_os = "macos"))]
+fn sensitive_upload(path: &Path) -> bool {
+    const DIRS: [&str; 10] = [".ssh", ".aws", ".gnupg", ".hangar", ".kube", ".docker", ".azure", ".password-store", "vault-files", ".config"];
+    const FILES: [&str; 6] = [".netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials", "credentials.json"];
+    const KEYS: [&str; 4] = ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"];
+    const EXTENSIONS: [&str; 6] = [".pem", ".key", ".p12", ".pfx", ".kdbx", ".keystore"];
+    let names: Vec<String> = path.components().filter_map(|c| c.as_os_str().to_str()).map(str::to_ascii_lowercase).collect();
+    let Some((file, dirs)) = names.split_last() else { return false };
+    dirs.iter().any(|d| DIRS.contains(&d.as_str()) || d.starts_with(".claude") || d.starts_with(".codex"))
+        || FILES.contains(&file.as_str()) || file.starts_with(".env")
+        || KEYS.iter().any(|k| file.starts_with(k)) || EXTENSIONS.iter().any(|e| file.ends_with(e))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn sensitive_refusal(path: &str) -> String {
+    format!("erro: upload: {path} é chave, credencial, `.env` ou configuração do Hangar ou dos agentes; o navegador não manda isso a um site")
+}
+
+/// `~/x` na pasta do usuário desta máquina, como a rota de arquivo faz; o resto como veio.
+#[cfg(not(target_os = "macos"))]
+fn expand_home(path: &str) -> PathBuf {
+    match (path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")), std::env::home_dir()) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ if path == "~" => std::env::home_dir().unwrap_or_default(),
+        _ => PathBuf::from(path),
+    }
+}
+
 /// A recusa da rota de arquivo do servidor da sessão, dita para quem pediu o `upload`.
 #[cfg(not(target_os = "macos"))]
 fn upload_refusal(path: &str, failure: &Failure) -> String {
@@ -391,11 +421,14 @@ impl Hangar {
             let resolve = async {
                 let mut files = Vec::new();
                 for (n, path) in paths.iter().enumerate() {
+                    if sensitive_upload(&expand_home(path)) { return Err(sensitive_refusal(path)); }
                     api.file_allowed(&name, path).await.map_err(|f| upload_refusal(path, &f))?;
                     let here = match cwd.clone() {
                         Some(cwd) => { let path = path.clone(); tokio::task::spawn_blocking(move || cited(&cwd, &path)).await.ok().flatten() }
                         None => None,
                     };
+                    // O caminho real também: um atalho com nome inocente pode levar a uma pasta de credenciais.
+                    if here.as_deref().is_some_and(sensitive_upload) { return Err(sensitive_refusal(path)); }
                     let file = match here {
                         Some(file) => file,
                         None => {
@@ -459,9 +492,24 @@ impl Hangar {
 #[cfg(test)]
 mod tests {
     use super::{cited, pending_dirs, plain_path, resolve, safe_ext, session_id, slug, transcript_image, uploads_dir};
+    #[cfg(not(target_os = "macos"))]
+    use super::sensitive_upload;
     use crate::api::dto::SessionInfo;
     use std::collections::HashMap;
     use std::path::{Path, PathBuf};
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn upload_never_sends_keys_credentials_or_agent_config() {
+        for blocked in ["/home/a/.ssh/config", "/home/a/.aws/credentials", "/home/a/.config/gh/hosts.yml", "/home/a/.hangar/x.json",
+            "/home/a/.claude-work/settings.json", "/home/a/.codex/auth.json", "/run/user/1000/hangar/vault-files/s.txt",
+            "/srv/app/.env", "/srv/app/.env.local", "/home/a/chave/id_ed25519", "/tmp/cert.PEM", "/tmp/cofre.kdbx", "/home/a/.netrc"] {
+            assert!(sensitive_upload(Path::new(blocked)), "{blocked}");
+        }
+        for allowed in ["/home/a/Vídeos/demo.mp4", "/srv/app/env.md", "/home/a/docs/identidade.png", "/tmp/keyboard.png", "/home/a/configuracao.pdf"] {
+            assert!(!sensitive_upload(Path::new(allowed)), "{allowed}");
+        }
+    }
 
     #[test]
     fn local_dirs_come_from_every_list_of_this_machine_not_only_the_active_one() {

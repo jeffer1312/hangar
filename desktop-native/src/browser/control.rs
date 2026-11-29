@@ -1130,6 +1130,7 @@ impl<P: Page> Controller<P> {
         self.input_sent.set(Some(FILES_SENT));
         if let Err(e) = self.call("DOM.setFileInputFiles", json!({"files": files, "backendNodeId": chooser.node})).await {
             self.drop_quiet().await;
+            keep();
             return Ok(format!("erro: upload {shown}: a página não aceitou os arquivos: {e}"));
         }
         let names = files.iter().map(|f| file_name(f)).collect::<Vec<_>>().join(", ");
