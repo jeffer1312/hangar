@@ -164,6 +164,9 @@ impl<'a> Ctx<'a> {
 
     /// Se entra no Arquivo sem ler o cabeçalho (lista de pastas): o índice, ou o `_tem_usuario` sem prévia.
     fn listed(&self, f: &Claude) -> bool {
+        // A pasta conta o que a lista mostra: transferência ilegível ou não concluída fica fora das duas.
+        let key = crate::locate::session_key(&f.path.to_string_lossy());
+        if crate::speech::history::transfer_history::native_record(&self.st.accounts.env.home, "claude", &key).is_err() { return false; }
         match self.row(f) { Some(row) => self.row_listed(f, row), None => self.settled(f, "") || has_user_line(&f.path) }
     }
 
@@ -189,7 +192,7 @@ impl<'a> Ctx<'a> {
                     Err(_) => Facts {listed:true,preview:String::new(),cwd:record["origin_meta"]["cwd"].as_str().map(str::to_owned),last:Some(String::new())},
                 };
             }
-            Err(_) => return Facts {listed:true,preview:String::new(),cwd:None,last:Some(String::new())},
+            Err(_) => return Facts {listed:false,preview:String::new(),cwd:None,last:None},
             Ok(None) => {}
         }
 
