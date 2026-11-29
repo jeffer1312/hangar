@@ -225,10 +225,19 @@ export function summary(days: number): Summary {
   // faixas; `old` é lote de versão antiga, nas sete faixas e sem as dimensões novas. `few` grava a contagem exata, sem escalar pelo período.
   const speed: Summary["speed"] = [];
   const NEW = ["lt100ms", "lt300ms", "lt1s", "lt2s", "lt3s", "lt5s", "lt10s", "lt20s", "lt30s", "ge30s"];
-  const speedRow = (event: string, dims: Dims, os: string, total: number, peak: number, old = false) => (old ? BUCKETS : NEW).forEach((bucket, j) => {
+  const curve = (event: string, dims: Dims, os: string, total: number, peak: number, old: boolean) => (old ? BUCKETS : NEW).forEach((bucket, j) => {
     const count = Math.round(total * Math.exp(-((j - peak) ** 2) / 1.4) / 2) * Math.ceil(days / 7);
     if (count) speed.push({ event, dims, bucket, os, count, machines: Math.min(44, 3 + count) });
   });
+  // As medidas novas levam o estado da máquina: a maior parte com ela folgada, e as ocupadas e sem memória mais lentas.
+  // O app do celular não manda estado.
+  const speedRow = (event: string, dims: Dims, os: string, total: number, peak: number, old = false) => {
+    if (old || dims.client === "ios" || dims.client === "android") return curve(event, dims, os, total, peak, old);
+    const cpu = (calm: boolean): Dims => (os === "windows" ? { cpu: calm ? "lt50" : "ge80" } : { load: calm ? "lt0_5" : "ge2" });
+    curve(event, { ...dims, ...cpu(true), mem_free: "ge40" }, os, Math.round(total * 0.7), peak, false);
+    curve(event, { ...dims, ...cpu(false), mem_free: "lt40" }, os, Math.round(total * 0.2), peak + 2, false);
+    curve(event, { ...dims, ...cpu(true), mem_free: "lt10" }, os, Math.round(total * 0.1), peak + 3, false);
+  };
   const few = (event: string, dims: Dims, os: string, bucket: string, count: number) => speed.push({ event, dims, bucket, os, count, machines: count });
   const OPEN_STEPS: Record<string, [string, number][]> = {
     "claude|terminal": [["account", 0], ["worktree", 4], ["validate", 0], ["trust_folder", 1], ["prepare_command", 1], ["create_terminal", 2], ["clear_previous", 0], ["ready_wait", 3.6]],

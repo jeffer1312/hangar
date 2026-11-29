@@ -17,7 +17,20 @@ const STEP_ORDER = ["account", "worktree", "validate", "trust_folder", "prepare_
   "listen", "update_steps", "harness", "prepare_sessions", "restore", "other"];
 const ORDER: Record<string, string[]> = { step: STEP_ORDER, audio: ["lt5s", "lt15s", "lt30s", "lt1m", "lt2m", "ge2m", "unknown"],
   effort: ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "other"], history: ["0", "lt50", "lt200", "lt500", "ge500"],
-  servers: ["0", "1", "2-3", "4-9", "ge10"], cache: ["warm", "cold"], worktree: ["false", "true"] };
+  servers: ["0", "1", "2-3", "4-9", "ge10"], cache: ["warm", "cold"], worktree: ["false", "true"], machine: ["calm", "busy", "low_mem", "no_cpu", "not_sent"] };
+
+// O estado da máquina que mediu, pelas faixas do retrato da falha (`load` por núcleo, `cpu` no Windows, `mem_free` em %).
+// Memória quase cheia pesa mais que processador ocupado; sem leitura do processador não dá para dizer que estava folgada.
+// Sem nenhuma das três: o app do celular e a PWA não mandam; dos outros, é versão que ainda não mandava.
+const UNSENT_CLIENTS = ["ios", "android", "pwa"];
+export const UNTOLD = [OLD, "not_sent"];
+export function machineOf(d: Record<string, string>): string {
+  const { load, cpu, mem_free: mem } = d;
+  if (!load && !cpu && !mem) return UNSENT_CLIENTS.includes(d.client) ? "not_sent" : OLD;
+  if (mem === "lt5" || mem === "lt10") return "low_mem";
+  if (load === "lt2" || load === "ge2" || cpu === "ge80") return "busy";
+  return load || cpu ? "calm" : "no_cpu";
+}
 
 interface Def {
   event: string; ok: string; warn: string;
@@ -33,14 +46,14 @@ interface Def {
 }
 // Até `ok` é Rápido, até `warn` é Pode melhorar; depois, Lento. Medido pela faixa da mediana.
 const DEFS: Def[] = [
-  { event: "session_ready", ok: "lt1s", warn: "lt10s", split: true, keep: d => d.opened_by === "person", lines: ["prewarm", "worktree", "model"], steps: "session_open_step" },
-  { event: "first_reply", ok: "lt3s", warn: "lt10s", split: true, lines: ["model", "effort"], ack: "send_ack" },
-  { event: "session_first_send", ok: "lt3s", warn: "lt30s", split: true, lines: ["os"] },
-  { event: "app_ready", ok: "lt1s", warn: "lt3s", lines: ["client", "route", "servers"] },
-  { event: "chat_open", ok: "lt1s", warn: "lt3s", lines: ["client", "route", "cache", "history"] },
-  { event: "server_startup", ok: "lt3s", warn: "lt10s", lines: ["os"], steps: "server_startup_step" },
+  { event: "session_ready", ok: "lt1s", warn: "lt10s", split: true, keep: d => d.opened_by === "person", lines: ["prewarm", "worktree", "model", "machine"], steps: "session_open_step" },
+  { event: "first_reply", ok: "lt3s", warn: "lt10s", split: true, lines: ["model", "effort", "machine"], ack: "send_ack" },
+  { event: "session_first_send", ok: "lt3s", warn: "lt30s", split: true, lines: ["os", "machine"] },
+  { event: "app_ready", ok: "lt1s", warn: "lt3s", lines: ["client", "route", "servers", "machine"] },
+  { event: "chat_open", ok: "lt1s", warn: "lt3s", lines: ["client", "route", "cache", "history", "machine"] },
+  { event: "server_startup", ok: "lt3s", warn: "lt10s", lines: ["os", "machine"], steps: "server_startup_step" },
   // Cancelado ou com erro não é velocidade; lote antigo vem sem `status`.
-  { event: "dictation", ok: "lt3s", warn: "lt10s", keep: d => !d.status || d.status === "ok", skipped: "status", lines: ["provider", "audio", "route"] },
+  { event: "dictation", ok: "lt3s", warn: "lt10s", keep: d => !d.status || d.status === "ok", skipped: "status", lines: ["provider", "audio", "route", "machine"] },
 ];
 // Tudo o que o bloco desenha, para as outras seções não repetirem.
 export const SPEED_EVENTS = DEFS.flatMap(d => [d.event, d.steps, d.ack].filter((e): e is string => !!e));
@@ -68,12 +81,14 @@ export interface LineBlock { by: string; lines: SpeedLine[] }
 export interface SpeedCard extends Dist {
   id: string; event: string; provider: string | null; surface: string | null; machines: number; verdict: Verdict;
   blocks: LineBlock[]; ack: Dist | null;
+  // Só as medidas com a máquina folgada; `null` quando nenhuma medida do cartão disse o estado da máquina.
+  calm: Dist | null;
   // Medidas fora da mediana, pelo valor da dimensão `skipped` (ditado cancelado ou com erro).
   skipped: { key: string; count: number }[];
 }
 export interface SpeedFamily { event: string; split: boolean; hasAck: boolean; cards: SpeedCard[] }
 
-const dimOf = (r: SpeedRow, by: string) => (by === "os" ? r.os : r.dims?.[by] ?? OLD);
+const dimOf = (r: SpeedRow, by: string) => (by === "os" ? r.os : by === "machine" ? machineOf(r.dims ?? {}) : r.dims?.[by] ?? OLD);
 
 function lines(rows: SpeedRow[], by: string): SpeedLine[] {
   const groups = new Map<string, SpeedRow[]>();
@@ -107,6 +122,7 @@ export function speedFamilies(rows: SpeedRow[], system: System): SpeedFamily[] {
       // As etapas levam `opened_by` como a medida principal: abertura de agente não entra no cartão da pessoa.
       if (def.steps) blocks.push({ by: "step", lines: lines(same(def.steps).filter(r => !def.keep || def.keep(r.dims ?? {})), "step") });
       const ack = same(def.ack);
+      const told = mine.filter(r => !UNTOLD.includes(dimOf(r, "machine")));
       const [provider, surface] = def.split ? id.split("|") : [null, null];
       const verdict: Verdict = d.few ? "few" : d.level <= index(def.ok) ? "ok" : d.level <= index(def.warn) ? "warn" : "bad";
       // Máquinas por (combinação, faixa, sistema) não somam sem contar a mesma de novo: fica a maior.
@@ -114,6 +130,7 @@ export function speedFamilies(rows: SpeedRow[], system: System): SpeedFamily[] {
       return { id: def.event + ":" + id, event: def.event, provider, surface, ...d, machines, verdict,
         // Uma linha só repete o cartão; as etapas valem mesmo sozinhas.
         blocks: blocks.filter(b => (b.by === "step" ? b.lines.length > 0 : b.lines.length > 1)), ack: ack.length ? dist(ack) : null,
+        calm: told.length ? dist(told.filter(r => dimOf(r, "machine") === "calm")) : null,
         skipped: [...(out.get(id) ?? [])].map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count) };
     }).sort((a, b) => b.total - a.total);
     return { event: def.event, split: !!def.split, hasAck: !!def.ack, cards };
