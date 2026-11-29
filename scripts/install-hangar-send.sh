@@ -113,20 +113,30 @@ skill_habilitada() {
 
 link_aponta_pro_hangar() {
     local dst="$1" target
-    [ -L "$dst" ] || return 1
-    target="$(readlink "$dst" 2>/dev/null || true)"
-    case "$target" in
-        "$REPO/skills/"*|"$REPO_REAL/skills/"*|"$HOME/.hangar/current/skills/"*) return 0 ;;
-        *) return 1 ;;
-    esac
+    if [ -L "$dst" ]; then
+        target="$(readlink "$dst" 2>/dev/null || true)"
+        case "$target" in
+            /*) ;;
+            *) target="$(realpath -m "$(dirname "$dst")/$target" 2>/dev/null || printf '%s/%s' "$(dirname "$dst")" "$target")" ;;
+        esac
+        case "$target" in
+            "$REPO/skills/"*|"$REPO_REAL/skills/"*|"$HOME/.hangar/current/skills/"*) return 0 ;;
+            *) return 1 ;;
+        esac
+    fi
+    [ -d "$dst" ] && [ -f "$dst/.hangar-managed" ]
 }
 
 remover_link_skill() {
     local dst="$1"
-    if [ -n "$msys" ]; then
-        cmd //c rmdir "$(cygpath -w "$dst")" 2>/dev/null || rm -f "$dst"
-    else
-        rm -f "$dst"
+    if [ -L "$dst" ]; then
+        if [ -n "$msys" ]; then
+            cmd //c rmdir "$(cygpath -w "$dst")" 2>/dev/null || rm -f "$dst"
+        else
+            rm -f "$dst"
+        fi
+    elif [ -d "$dst" ] && [ -f "$dst/.hangar-managed" ]; then
+        rm -rf "$dst"
     fi
 }
 
@@ -156,13 +166,14 @@ for skill in "$REPO"/skills/*/; do
         # Sem symlink (MSYS sem privilegio, FS que nao suporta): copia, e DIZ que copiou — quem
         # ler isso precisa saber que um `git pull` nao vai atualizar essa skill sozinho.
         cp -r "${skill%/}" "$dst"
+        : > "$dst/.hangar-managed"
         echo "ok: ~/.claude/skills/$name (COPIA — symlink indisponivel; re-rode apos git pull)"
     fi
 done
 
-# Limpa symlinks órfãos de skills removidas do repositório (ex.: migrar-python-rust), sem tocar em skills pessoais.
+# Limpa symlinks/cópias órfãs de skills removidas do repositório (ex.: migrar-python-rust), sem tocar em skills pessoais.
 for dst in "$HOME/.claude/skills/"*; do
-    [ -L "$dst" ] || continue
+    [ -L "$dst" ] || [ -d "$dst" ] || continue
     name=$(basename "$dst")
     if link_aponta_pro_hangar "$dst" && [ ! -d "$REPO/skills/$name" ]; then
         remover_link_skill "$dst"

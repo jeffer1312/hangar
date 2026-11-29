@@ -21,7 +21,7 @@ pub fn orchestration_state_path(home: &Path) -> PathBuf {
 
 /// Se a orquestração está ligada nas sessões. Padrão (arquivo ausente): ligada (`true`).
 pub fn orchestration_enabled(home: &Path) -> bool {
-    let Ok(bytes) = fs::read(orchestration_state_path(home)) else {
+    let Ok(bytes) = crate::fs::read_replaced(&orchestration_state_path(home)) else {
         return true;
     };
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
@@ -43,7 +43,7 @@ pub fn write_orchestration_enabled(home: &Path, enabled: bool) -> io::Result<()>
 /// `true` quando o registro `~/.hangar/whatsapp-service/install.json` aponta para um binário existente.
 pub fn whatsapp_installed(home: &Path) -> bool {
     let record = home.join(".hangar").join("whatsapp-service").join("install.json");
-    let Ok(bytes) = fs::read(&record) else {
+    let Ok(bytes) = crate::fs::read_replaced(&record) else {
         return false;
     };
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
@@ -68,6 +68,7 @@ pub fn skill_enabled(home: &Path, name: &str) -> bool {
 }
 
 fn normalized(path: &Path) -> PathBuf {
+    let path = crate::fs::without_verbatim(path.to_path_buf());
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
@@ -81,8 +82,25 @@ fn normalized(path: &Path) -> PathBuf {
     out
 }
 
+fn path_key(path: &Path) -> String {
+    let text = normalized(path).to_string_lossy().into_owned();
+    if cfg!(windows) {
+        text.replace('/', "\\").to_lowercase()
+    } else {
+        text
+    }
+}
+
+fn path_under(target: &Path, root: &Path) -> bool {
+    let sep = if cfg!(windows) { '\\' } else { '/' };
+    let target = path_key(target);
+    let root = path_key(root);
+    let root = root.trim_end_matches(sep);
+    target == root || target.strip_prefix(root).is_some_and(|rest| rest.starts_with(sep))
+}
+
 fn resolved_link_target(link_path: &Path) -> Option<PathBuf> {
-    let target = fs::read_link(link_path).ok()?;
+    let target = crate::fs::without_verbatim(fs::read_link(link_path).ok()?);
     let full = if target.is_absolute() {
         target
     } else {
@@ -95,55 +113,35 @@ fn points_to_skills_root(link_path: &Path, roots: &[PathBuf]) -> bool {
     let Some(target) = resolved_link_target(link_path) else {
         return false;
     };
-    roots.iter().any(|root| target.starts_with(normalized(root)))
-}
-
-fn remove_link_or_empty(path: &Path) -> io::Result<()> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::FileTypeExt;
-        if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink_dir()) {
-            return fs::remove_dir(path);
-        }
-    }
-    fs::remove_file(path)
-}
-
-fn create_dir_link(source: &Path, dst: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    {
-        std::os::unix::fs::symlink(source, dst)
-    }
-    #[cfg(windows)]
-    {
-        std::os::windows::fs::symlink_dir(source, dst)
-    }
+    roots.iter().any(|root| path_under(&target, root))
 }
 
 fn managed_skills_roots(home: &Path, repo: &Path) -> Vec<PathBuf> {
-    let skills_root = repo.join("skills");
-    let current_skills = crate::paths::current(home).join("skills");
+    let skills_root = normalized(&repo.join("skills"));
+    let current_skills = normalized(&crate::paths::current(home).join("skills"));
     let mut managed_roots = vec![skills_root.clone()];
-    if current_skills != skills_root {
+    if path_key(&current_skills) != path_key(&skills_root) {
         managed_roots.push(current_skills);
     }
     if let Ok(canon) = fs::canonicalize(&skills_root) {
-        if !managed_roots.contains(&canon) {
+        let canon = normalized(&canon);
+        if !managed_roots.iter().any(|root| path_key(root) == path_key(&canon)) {
             managed_roots.push(canon);
         }
     }
     managed_roots
 }
 
-/// `true` quando `path` é um symlink gerenciado pelo Hangar apontando para `repo/skills/` ou `~/.hangar/current/skills/`.
+/// `true` quando `path` é um symlink ou junction gerenciado pelo Hangar apontando para
+/// `repo/skills/` ou `~/.hangar/current/skills/`.
 pub fn is_managed_skill_link(home: &Path, repo: &Path, path: &Path) -> bool {
     points_to_skills_root(path, &managed_skills_roots(home, repo))
 }
 
 /// Mantém `~/.claude/skills/` alinhado com as skills habilitadas em `repo/skills/`:
-/// cria/atualiza symlinks das habilitadas e remove apenas symlinks que apontam para `repo/skills/`
-/// (ou `~/.hangar/current/skills/`) cuja skill foi desabilitada ou removida do repositório.
-/// Nunca sobrescreve pastas ou links pessoais.
+/// cria/atualiza symlinks/junctions das habilitadas e remove apenas links que apontam para
+/// `repo/skills/` (ou `~/.hangar/current/skills/`) cuja skill foi desabilitada ou removida do
+/// repositório. Nunca sobrescreve pastas ou links pessoais.
 pub fn sync_claude_skills(home: &Path, repo: &Path) -> io::Result<()> {
     let skills_root = repo.join("skills");
     if !skills_root.is_dir() {
@@ -174,7 +172,7 @@ pub fn sync_claude_skills(home: &Path, repo: &Path) -> io::Result<()> {
         }
     }
 
-    // Remove symlinks gerenciados de skills desabilitadas ou removidas do repo.
+    // Remove links gerenciados de skills desabilitadas ou removidas do repo.
     for entry in fs::read_dir(&claude_skills)?.flatten() {
         let dst = entry.path();
         if !points_to_skills_root(&dst, &managed_roots) {
@@ -183,23 +181,23 @@ pub fn sync_claude_skills(home: &Path, repo: &Path) -> io::Result<()> {
         let name = entry.file_name().to_string_lossy().into_owned();
         let keep = enabled_sources.iter().any(|(n, _)| n == &name) && dst.exists();
         if !keep {
-            let _ = remove_link_or_empty(&dst);
+            hangar_local_server::link::remove_link(&dst)?;
         }
     }
 
-    // Cria/atualiza symlinks das skills habilitadas, preservando entradas pessoais.
+    // Cria/atualiza links das skills habilitadas, preservando entradas pessoais.
     for (name, source) in enabled_sources {
         let dst = claude_skills.join(&name);
-        if let Ok(meta) = fs::symlink_metadata(&dst) {
-            if !meta.file_type().is_symlink() || !points_to_skills_root(&dst, &managed_roots) {
+        if fs::symlink_metadata(&dst).is_ok() {
+            if !points_to_skills_root(&dst, &managed_roots) {
                 continue;
             }
-            if resolved_link_target(&dst).as_deref() == Some(normalized(&source).as_path()) {
+            if resolved_link_target(&dst).is_some_and(|target| path_key(&target) == path_key(&source)) {
                 continue;
             }
-            let _ = remove_link_or_empty(&dst);
+            hangar_local_server::link::remove_link(&dst)?;
         }
-        let _ = create_dir_link(&source, &dst);
+        hangar_local_server::link::make_link(&normalized(&source), &dst)?;
     }
 
     Ok(())

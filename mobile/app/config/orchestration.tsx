@@ -93,21 +93,29 @@ export default function OrchestrationPage() {
   }, [load, server?.id, server?.baseUrl, server?.token]);
 
   const toggleActive = (ativo: boolean) => {
-    if (!server || !data || saving) return;
+    if (!server || !data || saving || loading) return;
+    const gen = generation.current;
     setSaving(true);
     setError('');
     setSaved(false);
     putOrqAtivoForServer(server, ativo)
       .then((res) => {
+        if (gen !== generation.current) return;
         if (!res?.ok || typeof res.ativo !== 'boolean') {
           setError(m.native_invalid_response());
           return;
         }
+        generation.current++;
         setData((prev) => (prev ? { ...prev, ativo: res.ativo } : prev));
         setSaved(true);
       })
-      .catch((cause: unknown) => setError(errorText(cause)))
-      .finally(() => setSaving(false));
+      .catch((cause: unknown) => {
+        if (gen !== generation.current) return;
+        setError(errorText(cause));
+      })
+      .finally(() => {
+        if (gen === generation.current || gen + 1 === generation.current) setSaving(false);
+      });
   };
 
   const send = (target: Draft, ligada: boolean) => {
@@ -291,12 +299,12 @@ export default function OrchestrationPage() {
       {header}
       <View style={styles.row}><Chip>{m.native_server_scope()}</Chip></View>
       <SectionCard>
-        <View style={styles.switchRow}>
+        <View style={[styles.switchRow, styles.activeRow]}>
           <View style={styles.texts}>
             <Text style={[styles.label, { color: c.text }]}>{m.native_orchestration_skills_enabled()}</Text>
             <Text style={muted}>{m.native_orchestration_skills_enabled_help()}</Text>
           </View>
-          <Switch value={data.ativo ?? true} disabled={saving}
+          <Switch value={data.ativo ?? true} disabled={saving || loading}
             accessibilityLabel={m.native_orchestration_skills_enabled()}
             onValueChange={toggleActive} />
         </View>
@@ -374,6 +382,7 @@ const styles = StyleSheet.create((theme) => ({
   texts: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
   detail: { borderTopWidth: 1, paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[3], gap: theme.base.space[3] },
   switchRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3] },
+  activeRow: { paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[3] },
   check: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 40 },
   dim: { opacity: 0.5 },
   addRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },

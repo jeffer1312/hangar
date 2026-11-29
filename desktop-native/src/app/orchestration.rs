@@ -64,7 +64,7 @@ pub(super) struct Orchestration {
 pub(super) enum OrchestrationReply {
     Loaded(u64, Result<Value, Failure>),
     Saved(u64, Policy, bool, Result<Value, Failure>),
-    ActiveSaved(u64, bool, Result<Value, Failure>),
+    ActiveSaved(u64, Result<Value, Failure>),
 }
 
 pub(super) fn provider_name(provider: &str) -> &'static str {
@@ -221,7 +221,7 @@ impl Hangar {
 
     fn toggle_orchestration_active(&mut self, ativo: bool, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
-        if self.orchestration.saving { return; }
+        if self.orchestration.saving || self.orchestration.data.loading { return; }
         self.orchestration.save_seq += 1;
         let seq = self.orchestration.save_seq;
         self.orchestration.saving = true;
@@ -231,7 +231,7 @@ impl Hangar {
         self.runtime.spawn(async move {
             let result = api.server_send(reqwest::Method::PUT, &["orquestracao", "ativo"], Some(json!({"ativo": ativo})), 10).await;
             let _ = tx.send(Envelope { connection, selection: None,
-                payload: Payload::Orchestration(OrchestrationReply::ActiveSaved(seq, ativo, result)) }).await;
+                payload: Payload::Orchestration(OrchestrationReply::ActiveSaved(seq, result)) }).await;
         });
         cx.notify();
     }
@@ -278,18 +278,20 @@ impl Hangar {
                     }
                 }
             }
-            OrchestrationReply::ActiveSaved(seq, ativo, result) => {
+            OrchestrationReply::ActiveSaved(seq, result) => {
                 if seq != self.orchestration.save_seq { return; }
                 self.orchestration.saving = false;
                 match result {
-                    Ok(value) if value.get("ok").and_then(Value::as_bool) == Some(true) => {
-                        let next = value.get("ativo").and_then(Value::as_bool).unwrap_or(ativo);
-                        if let Some(Ok(data)) = &mut self.orchestration.data.value {
-                            data.ativo = next;
+                    Ok(value) => match value.get("ativo").and_then(Value::as_bool) {
+                        Some(next) if value.get("ok").and_then(Value::as_bool) == Some(true) => {
+                            if let Some(Ok(data)) = &mut self.orchestration.data.value {
+                                data.ativo = next;
+                                self.orchestration.data.seq += 1;
+                                self.orchestration.saved = true;
+                            }
                         }
-                        self.orchestration.saved = true;
-                    }
-                    Ok(_) => { self.orchestration.error = Some(tr("invalid_response")); }
+                        _ => { self.orchestration.error = Some(tr("invalid_response")); }
+                    },
                     Err(error) => { self.orchestration.error = Some(Self::fetch_failure(&error)); }
                 }
             }
@@ -333,7 +335,8 @@ impl Hangar {
                     "orchestration_skills_enabled"))
                 .child(self.mark(div().text_sm().text_color(theme::muted()).whitespace_normal()
                     .child(tr("orchestration_skills_enabled_help")), "orchestration_skills_enabled_help")))
-            .child(Switch::new("orchestration-skills-active").checked(data.ativo).disabled(self.orchestration.saving)
+            .child(Switch::new("orchestration-skills-active").checked(data.ativo)
+                .disabled(self.orchestration.saving || self.orchestration.data.loading)
                 .accessibility_label(tr("orchestration_skills_enabled"))
                 .on_click(cx.listener(|this, on: &bool, _, cx| this.toggle_orchestration_active(*on, cx)))));
         if data.policy.is_empty() {

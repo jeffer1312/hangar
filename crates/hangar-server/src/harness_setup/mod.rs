@@ -14,9 +14,13 @@ pub fn sync_skills(env: &AccountEnvironment, repo: &Path) -> Value {
     skills::rebuild(env, repo, false)
 }
 
+static OPTIONAL_SKILLS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+static OPTIONAL_SKILLS_ASYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// Alinha `~/.claude/skills/`, os agentes das skills e as pontes dos harnesses (Pi, Kimi, Antigravity)
 /// com as opções ligadas nesta máquina (WhatsApp instalado, orquestração ativa).
 pub fn sync_optional_skills_for_env(env: &AccountEnvironment, repo: &Path) {
+    let _guard = OPTIONAL_SKILLS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(error) = hangar_core::optional_skills::sync_claude_skills(&env.home, repo) {
         tracing::warn!(code = "optional_skills_claude_failed", %error, "skills do Claude não sincronizadas");
     }
@@ -40,17 +44,19 @@ pub fn sync_optional_skills_for_env(env: &AccountEnvironment, repo: &Path) {
     }
 }
 
-/// Atualiza skills/agentes locais e agenda reconciliação do Codex quando ele estiver ativo.
+/// Atualiza skills/agentes locais em ordem (sem corrida entre alternâncias rápidas) e agenda
+/// reconciliação do Codex apenas quando a sincronização dele estiver ligada.
 pub fn sync_optional_skills_async(state: &crate::routes::AppState) {
     let env = state.accounts.env.clone();
     let codex = state.codex_setup.get().and_then(|r| r.as_ref().ok()).cloned();
     tokio::spawn(async move {
+        let _guard = OPTIONAL_SKILLS_ASYNC.lock().await;
         let Some(repo) = crate::install_root::root(&env.home) else {
             return;
         };
         let _ = tokio::task::spawn_blocking(move || sync_optional_skills_for_env(&env, &repo)).await;
-        if let Some(codex) = codex {
-            let _ = codex.start("optional_skills", true).await;
+        if let Some(codex) = codex.filter(|service| service.sync_enabled()) {
+            let _ = codex.update_and_wait("optional_skills", true).await;
         }
     });
 }

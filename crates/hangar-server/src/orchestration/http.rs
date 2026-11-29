@@ -485,8 +485,13 @@ pub async fn serve(st: &Arc<AppState>, req: Request) -> Response {
         }
         Route::Policy => {
             let path = policy::path(&home);
-            let ativo = hangar_core::optional_skills::orchestration_enabled(&home);
-            let (content, mtime) = match blocking(move || super::read(&path)).await {
+            let h = home.clone();
+            let (content, mtime, ativo) = match blocking(move || {
+                super::read(&path)
+                    .map(|(content, mtime)| (content, mtime, hangar_core::optional_skills::orchestration_enabled(&h)))
+            })
+            .await
+            {
                 Ok(Ok(v)) => v,
                 Ok(Err(e)) => {
                     return fail(

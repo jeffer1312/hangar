@@ -32,7 +32,7 @@ pub fn run(invocation: &Invocation, out: &mut dyn Write, err: &mut dyn Write) ->
         let result = if enabled {
             install(&source, &home, &codex_homes, out)
         } else {
-            remove(&source, &home, &codex_homes, out)
+            remove(&source, &root, &home, &codex_homes, out)
         };
         if let Err(detail) = result {
             let _ = writeln!(err, "erro: {detail}");
@@ -129,21 +129,45 @@ fn install(source: &Path, home: &Path, codex_homes: &[PathBuf], out: &mut dyn Wr
     Ok(())
 }
 
-fn remove(source: &Path, home: &Path, codex_homes: &[PathBuf], out: &mut dyn Write) -> Result<(), String> {
-    let Ok(bytes) = std::fs::read(source) else { return Ok(()) };
-    let Ok(text) = std::str::from_utf8(&bytes) else { return Ok(()) };
-    let (fields, _) = front_matter(&files::universal_newlines(text));
+fn remove(source: &Path, root: &Path, home: &Path, codex_homes: &[PathBuf], out: &mut dyn Write) -> Result<(), String> {
+    let bytes = std::fs::read(source).map_err(|error| format!("{}: {}", source.display(), files::os_error(&error, source)))?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| format!("{}: o arquivo não é texto UTF-8", source.display()))?;
+    let (fields, body) = front_matter(&files::universal_newlines(text));
     let Some(name) = fields.get("name").filter(|name| !name.is_empty()) else { return Ok(()) };
     let destination = home.join(".claude").join("agents").join(format!("{name}.md"));
-    if std::fs::symlink_metadata(&destination).is_ok() {
-        let _ = std::fs::remove_file(&destination);
-        let _ = writeln!(out, "removido: {}", destination.display());
+    let failed = |error: std::io::Error, path: &Path| {
+        format!("{}: agente {name} não removido: {}", path.display(), files::os_error(&error, path))
+    };
+    if let Ok(meta) = std::fs::symlink_metadata(&destination) {
+        let managed = hangar_core::optional_skills::is_managed_skill_link(home, root, &destination)
+            || (!meta.file_type().is_symlink()
+                && meta.is_file()
+                && std::fs::read(&destination).ok().as_deref() == Some(bytes.as_slice()));
+        if managed {
+            match std::fs::remove_file(&destination) {
+                Ok(()) => {
+                    let _ = writeln!(out, "removido: {}", destination.display());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(failed(error, &destination)),
+            }
+        }
     }
+    let expected = codex_agent(name, fields.get("description").map_or("", String::as_str), &body);
     for codex_home in codex_homes {
         let target = codex_home.join("agents").join(format!("{name}.toml"));
-        if std::fs::symlink_metadata(&target).is_ok() {
-            let _ = std::fs::remove_file(&target);
-            let _ = writeln!(out, "removido: {}", target.display());
+        if let Ok(meta) = std::fs::symlink_metadata(&target)
+            && !meta.file_type().is_symlink()
+            && meta.is_file()
+            && std::fs::read_to_string(&target).ok().as_deref() == Some(expected.as_str())
+        {
+            match std::fs::remove_file(&target) {
+                Ok(()) => {
+                    let _ = writeln!(out, "removido: {}", target.display());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(failed(error, &target)),
+            }
         }
     }
     Ok(())
@@ -157,4 +181,53 @@ fn link(source: &Path, destination: &Path) -> std::io::Result<()> {
 #[cfg(windows)]
 fn link(source: &Path, destination: &Path) -> std::io::Result<()> {
     std::os::windows::fs::symlink_file(source, destination)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn disabled_orchestration_removes_managed_agents_and_preserves_personal_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let root = dir.path().join("repo");
+        let agent_dir = root.join("skills/orquestrar/agents");
+        std::fs::create_dir_all(&agent_dir).unwrap();
+        std::fs::create_dir_all(home.join(".codex/agents")).unwrap();
+        std::fs::write(
+            agent_dir.join("preparar-plano.md"),
+            "---\nname: preparar-plano\ndescription: desc\n---\ncorpo\n",
+        )
+        .unwrap();
+        std::fs::write(
+            agent_dir.join("pessoal.md"),
+            "---\nname: pessoal\ndescription: desc\n---\ncorpo\n",
+        )
+        .unwrap();
+
+        let inv = Invocation {
+            home: home.clone(),
+            root: Some(root.clone()),
+            ..Default::default()
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        assert_eq!(run(&inv, &mut out, &mut err), 0);
+        assert!(home.join(".claude/agents/preparar-plano.md").exists());
+        assert!(home.join(".codex/agents/preparar-plano.toml").exists());
+
+        // Sobrescreve "pessoal" com arquivo próprio do usuário (não gerenciado pelo Hangar).
+        let _ = std::fs::remove_file(home.join(".claude/agents/pessoal.md"));
+        std::fs::write(home.join(".claude/agents/pessoal.md"), "meu agente pessoal").unwrap();
+        std::fs::write(home.join(".codex/agents/pessoal.toml"), "name = \"pessoal\"\n").unwrap();
+
+        hangar_core::optional_skills::write_orchestration_enabled(&home, false).unwrap();
+        out.clear();
+        err.clear();
+        assert_eq!(run(&inv, &mut out, &mut err), 0);
+        assert!(std::fs::symlink_metadata(home.join(".claude/agents/preparar-plano.md")).is_err());
+        assert!(!home.join(".codex/agents/preparar-plano.toml").exists());
+        assert_eq!(std::fs::read_to_string(home.join(".claude/agents/pessoal.md")).unwrap(), "meu agente pessoal");
+        assert_eq!(std::fs::read_to_string(home.join(".codex/agents/pessoal.toml")).unwrap(), "name = \"pessoal\"\n");
+    }
 }

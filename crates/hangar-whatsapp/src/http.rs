@@ -339,8 +339,9 @@ fn start_install(wa: &WhatsApp, body: &Value) -> Response {
     let ctx = wa.ctx.clone();
     let hook = wa.on_install_change.get().cloned();
     drop(reservation.start(move |progress| async move {
+        let was_installed = install::current(&ctx.paths).is_some();
         let outcome = install::install(&ctx, &*progress).await;
-        if outcome.is_ok()
+        if (outcome.is_ok() || install::current(&ctx.paths).is_some() != was_installed)
             && let Some(hook) = hook {
             hook();
         }

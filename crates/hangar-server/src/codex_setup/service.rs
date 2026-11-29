@@ -30,6 +30,7 @@ impl Service {
     pub async fn session(self:&Arc<Self>)->Result<Value,String>{
         if super::sync_enabled(&self.config)&&self.needs_reconcile()?{self.start("sessao",false).await}else{self.status()}
     }
+    pub fn sync_enabled(&self)->bool{super::sync_enabled(&self.config)}
     pub fn switches(&self,mut status:Value)->Value{
         status["automatica"]=json!(crate::orchestration::truthy(&self.config.get("codex_sync")));
         status["memoria"]=json!(crate::orchestration::truthy(&self.config.get("codex_memory_import")));status
