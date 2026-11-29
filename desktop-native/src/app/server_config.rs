@@ -1986,8 +1986,8 @@ impl Hangar {
                     .child(Button::new(SharedString::from(format!("provider-{id}-remove"))).ghost().xsmall().icon(IconName::Close)
                         .label(tr("server_remove")).accessibility_label(tr("voice_provider_remove").replace("{name}", &name))
                         .on_click(cx.listener(move |this, _, window, cx| this.remove_transcription_provider(&remove, window, cx)))))
-                .children(waiting.map(|text| settings_alert_banner(theme::Alert::Warning, text)
-                    .id(SharedString::from(format!("provider-{id}-waiting"))).role(Role::Status)))
+                .children(waiting.map(|text| div().id(SharedString::from(format!("provider-{id}-waiting"))).role(Role::Status)
+                    .text_sm().text_color(theme::warning_text()).whitespace_normal().child(text)))
                 .child(kinds)
                 .children(fields)
                 .when(kind == "whisper_cpp", |el| el.children(local.and_then(|p| p.state.as_deref()).map(|state|
@@ -2023,8 +2023,8 @@ impl Hangar {
                 .child(line().py(px(10.)).flex().child(Button::new("voice-provider-add").outline().small().icon(IconName::Plus)
                     .label(tr("voice_provider_add")).on_click(cx.listener(|this, _, window, cx| this.add_transcription_provider(window, cx))))))
             .when_some(status_error, |el, error| el.child(div().mt_2().flex().items_center().gap(px(8.))
-                .child(settings_alert_banner(theme::Alert::Danger, tr("voice_providers_status_failed").replace("{error}", &error))
-                    .flex_1().min_w_0().id("voice-providers-status-error").role(Role::Alert))
+                .child(div().id("voice-providers-status-error").role(Role::Status).flex_1().min_w_0().text_sm()
+                    .text_color(theme::muted()).whitespace_normal().child(tr("voice_providers_status_failed").replace("{error}", &error)))
                 .child(Button::new("voice-providers-status-retry").outline().small().label(tr("server_retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_provider_status(cx)))))))
     }

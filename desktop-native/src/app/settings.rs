@@ -1008,11 +1008,13 @@ impl Hangar {
                 .border_l_1().border_color(theme::border()).px(px(20.)).pt(px(20.)).pb(px(36.)).child(self.render_appearance_aside(cx))));
         let footer = footer.map(|footer| div().id("settings-footer").flex_shrink_0().border_t_1().border_color(theme::border())
             .bg(theme::settings_header_bg()).child(column().py(px(12.)).child(footer)));
+        // Com o material Vidro, os dois painéis desfocam o que está atrás, como a barra da conversa.
+        let radius = px(if floating { theme::PANEL_RADIUS } else { 0. });
         // O conteúdo é o painel irmão da navegação: a mesma superfície, e na caixa solta o mesmo canto, borda e sombra.
         let panel = div().flex_1().min_w_0().h_full().flex().flex_col().bg(theme::settings_panel())
             .when(floating, |el| el.rounded(px(theme::PANEL_RADIUS)).border_1().border_color(theme::border()).shadow(theme::panel_shadow()).overflow_hidden())
             .child(header).child(middle).children(footer);
-        div().id("settings-dialog").role(Role::Dialog).aria_label(tr("settings")).size_full().flex().opacity(shown).when(floating, |el| el.p(px(10.)).gap(px(10.))).child(nav).child(panel).into_any_element()
+        div().id("settings-dialog").role(Role::Dialog).aria_label(tr("settings")).size_full().flex().opacity(shown).when(floating, |el| el.p(px(10.)).gap(px(10.))).child(chrome::glass_panel(nav, radius)).child(chrome::glass_panel(panel, radius)).into_any_element()
     }
 
     /// Resultados da busca no lugar da navegação: "Página › Linha", o marcado pelas setas em destaque.
@@ -1049,6 +1051,16 @@ impl Hangar {
         let jump = self.settings_ui.hit.is_none() && self.settings_ui.jump == Some(key);
         if !hit && !jump { return el; }
         el.relative().when(hit, |el| el.bg(theme::accent_dim())).child(reveal_here(self.settings_ui.scroll.clone(), self.settings_ui.reveal.clone()))
+    }
+
+    /// O destaque da busca para o que mora no cabeçalho fixo: não há o que rolar até ela; o corpo volta ao topo, onde a página
+    /// começa logo abaixo dela.
+    pub(super) fn mark_fixed(&self, el: Div, key: &str) -> Div {
+        let hit = self.settings_ui.hit == Some(key);
+        let jump = self.settings_ui.hit.is_none() && self.settings_ui.jump == Some(key);
+        if !hit && !jump { return el; }
+        if self.settings_ui.reveal.replace(false) { self.settings_ui.scroll.set_offset(point(px(0.), px(0.))); }
+        el.when(hit, |el| el.bg(theme::accent_dim()))
     }
 
     /// A Aparência numa caixa de 360px sobre a conversa, arrastável pelo cabeçalho; a posição fica gravada.

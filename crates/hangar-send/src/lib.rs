@@ -92,6 +92,7 @@ pub fn run(invocation: &Invocation, host: &dyn Host, out: &mut dyn Write, err: &
         Some("--contrato") => group::contract(&cx, &args[1..], out, err),
         Some("--group") => group::group(&cx, &args[1..], out, err),
         Some("--responder") => answer::run(&cx, &args[1..], out, err),
+        Some("--tasks") => tasks::run(&cx, &args[1..], out, err),
         _ => message::run(&cx, args, out, err),
     }
 }
@@ -104,6 +105,7 @@ mod identity;
 mod list;
 mod message;
 mod new;
+mod tasks;
 pub use new::create_timeout;
 
 use http::Endpoint;

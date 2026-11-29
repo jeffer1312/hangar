@@ -2,7 +2,7 @@
 use super::*;
 use super::device::Remote;
 use super::server_config::chip;
-use super::settings::{Page, PageHeader, SettingsPage, settings_alert_banner, settings_box};
+use super::settings::{Page, PageHeader, SettingsPage, settings_alert_banner, settings_box, settings_footer};
 use super::chrome::Skeleton;
 use gpui_kit::component::switch::Switch;
 use serde::Deserialize;
@@ -302,7 +302,7 @@ impl Hangar {
     pub(super) fn render_orchestration(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         let header = PageHeader::new(Page::Orchestration.title())
             .badge(chip(tr("server_scope"), theme::muted(), theme::inset()))
-            .lead(self.mark(div().rounded(px(6.)).child(tr("orchestration_intro")), "orchestration_intro"));
+            .lead(self.mark_fixed(div().rounded(px(6.)).child(tr("orchestration_intro")), "orchestration_intro"));
         let page = div().flex().flex_col().gap_4();
         if self.api.is_none() {
             return SettingsPage::new(header, page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))));
@@ -410,18 +410,19 @@ impl Hangar {
                     .child(chrome::provider_glyph(provider, 16.)).child(provider_name(provider)))
                 .children(rows));
         }
-        let detail = self.render_orchestration_detail(data, cx);
+        let (detail, save) = self.render_orchestration_detail(data, cx);
         page = page.child(div().flex().flex_wrap().items_start().gap_4().child(list).child(detail));
-        SettingsPage::new(header, page)
+        SettingsPage::new(header, page).when_some(save, |view, save| view.footer(settings_footer().child(save)))
     }
 
-    fn render_orchestration_detail(&self, data: &OrchestrationData, cx: &mut Context<Self>) -> AnyElement {
+    /// O editor da conta escolhida e o Salvar dele, que vai para o rodapé fixo da página.
+    fn render_orchestration_detail(&self, data: &OrchestrationData, cx: &mut Context<Self>) -> (AnyElement, Option<Button>) {
         let Some(draft) = self.orchestration.draft.as_ref() else {
-            return div().flex_1().min_w(px(280.)).p_4().text_color(theme::muted())
-                .child(tr("orchestration_choose_account")).into_any_element();
+            return (div().flex_1().min_w(px(280.)).p_4().text_color(theme::muted())
+                .child(tr("orchestration_choose_account")).into_any_element(), None);
         };
         let Some(account) = data.accounts.iter().find(|i| i.provider == draft.provider && i.conta == draft.conta) else {
-            return div().into_any_element();
+            return (div().into_any_element(), None);
         };
         let all = draft.modelos.iter().any(|m| m == "*");
         let mut models: Vec<(String, String)> = account.modelos.iter().filter_map(|m| {
@@ -440,7 +441,7 @@ impl Hangar {
         let trocar = draft.trocar;
         let selected_models = draft.modelos.clone();
         let disabled = self.orchestration.saving || data.mtime.is_nan();
-        settings_box().flex_1().min_w(px(280.)).p_4().gap_4()
+        let detail = settings_box().flex_1().min_w(px(280.)).p_4().gap_4()
             .child(div().flex().items_center().gap_3()
                 .child(div().size(px(44.)).rounded_full().bg(theme::inset()).flex().items_center().justify_center()
                     .font_weight(FontWeight::BOLD).text_color(theme::provider(&account.provider).0).child(initials(account.name())))
@@ -503,11 +504,12 @@ impl Hangar {
                     .on_click(cx.listener(|this, _, window, cx| this.add_orchestration_model(window, cx)))))
             .child(div().text_sm().text_color(theme::muted()).whitespace_normal()
                 .child(tr("orchestration_policy_path").replace("{arquivo}", &data.arquivo)))
-            .child(Button::new("orchestration-save").primary().label(if self.orchestration.saving {
-                tr("orchestration_saving") } else { tr("orchestration_save") })
-                .disabled(disabled || self.orchestration.reload_required)
-                .on_click(cx.listener(move |this, _, window, cx| this.save_orchestration(
-                    provider.clone(), conta.clone(), ligada, trocar, selected_models.clone(), window, cx))))
-            .into_any_element()
+            .into_any_element();
+        let save = Button::new("orchestration-save").primary().small().label(if self.orchestration.saving {
+            tr("orchestration_saving") } else { tr("orchestration_save") })
+            .disabled(disabled || self.orchestration.reload_required)
+            .on_click(cx.listener(move |this, _, window, cx| this.save_orchestration(
+                provider.clone(), conta.clone(), ligada, trocar, selected_models.clone(), window, cx)));
+        (detail, Some(save))
     }
 }

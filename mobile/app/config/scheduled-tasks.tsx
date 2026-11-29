@@ -92,6 +92,7 @@ export default function ScheduledTasks() {
     <MachineGroup><SettingRow icon="Server" label={m.scheduled_server()} value={server.label} disabled={busy} actions={ownServers(servers).map((s) => ({ id: s.id, title: s.label, state: s.id === server.id ? 'on' : 'off' }))}
       onAction={(id) => useServers.getState().setActive(id)} /></MachineGroup>
     {data ? <MachineHelp>{m.scheduled_timezone({ timezone: data.timezone })}</MachineHelp> : null}
+    {data?.automatic === false ? <Notice text={m.scheduled_automatic_off()} error /> : null}
     <MachineGroup><MachineRow title={m.scheduled_new()} action disabled={!data || busy} onPress={() => { setNotice(''); setEditor({ requestId: newId() }); }} /></MachineGroup>
     <Segmented<Filter> label={m.scheduled_title()} value={filter} minHeight={44} onChange={setFilter} options={[
       { v: 'all', label: m.scheduled_all() }, { v: 'on', label: m.scheduled_active() }, { v: 'off', label: m.scheduled_paused() },

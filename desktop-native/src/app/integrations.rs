@@ -1,7 +1,7 @@
 //! Página Integrações do servidor conectado: catálogo pronto, cadastro HTTP/stdio sem expor segredos,
 //! OAuth 2.1, teste de conexão e liberação por ferramenta.
 use super::*;
-use super::settings::{COMFORT_WIDTH, PageHeader, SettingsPage, section_head, settings_alert_banner, settings_box};
+use super::settings::{COMFORT_WIDTH, PageHeader, SettingsPage, section_head, settings_box};
 use super::vault::{alert, alert_banner, chip, field_error, muted};
 use gpui_kit::component::switch::Switch;
 use serde::{Deserialize, Serialize};
@@ -1048,7 +1048,7 @@ impl IntegrationsPage {
             .action(refresh)
             .action(custom)
             .when_some(self.notice.clone(), |header, notice| {
-                header.note(settings_alert_banner(theme::Alert::Info, notice).id("integrations-notice").role(Role::Status))
+                header.note(div().id("integrations-notice").role(Role::Status).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(notice))
             })
     }
 
@@ -2082,7 +2082,7 @@ impl Hangar {
         };
         // O cabeçalho sai da própria página, para os cliques voltarem a ela; o destaque da busca vem daqui.
         let this = &*self;
-        let header = page.update(cx, |page, cx| page.header(|el| this.mark(el, "integrations_search_row_custom"), cx));
+        let header = page.update(cx, |page, cx| page.header(|el| this.mark_fixed(el, "integrations_search_row_custom"), cx));
         SettingsPage::new(header, page)
     }
 }

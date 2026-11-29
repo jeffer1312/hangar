@@ -371,7 +371,7 @@ impl Hangar {
             .child(panel_card(Panels::Attached, cx)).child(panel_card(Panels::Floating, cx));
         let theme_body = div().pb(px(16.))
             .child(self.sublabel("settings_theme")).child(theme_cards)
-            .when_some(desktop_fallback, |el, note| el.child(div().px(inset).mt_3().child(settings_alert_banner(theme::Alert::Warning, note))))
+            .when_some(desktop_fallback, |el, note| el.child(div().px(inset).mt_3().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(note)))
             .child(div().mt(px(14.)).child(self.sublabel("settings_panels"))).child(panel_cards);
 
         // Destaque e tinta são do modo na tela; no Desktop as cores vêm do papel de parede.
@@ -686,7 +686,7 @@ impl Hangar {
                 })))
                 .child(import)
                 .child(reset);
-            header = header.action(self.mark(actions, top_key)).toolbar(self.section_tabs(cx)).when_some(note, |header, note| header.note(note));
+            header = header.action(self.mark_fixed(actions, top_key)).toolbar(self.section_tabs(cx)).when_some(note, |header, note| header.note(note));
             (None, None)
         };
         // Sem a coluna ao lado, o Estilo e a prévia ficam no corpo; a caixa ao vivo não repete a prévia, a conversa está atrás dela.

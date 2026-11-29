@@ -3,6 +3,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { AntigravityContaLogin } from './AntigravityContaLogin';
+import { onAntigravitySignedIn } from '../accounts/antigravitySignal';
 import * as m from '../../paraglide/messages';
 
 const calls = vi.hoisted(() => ({
@@ -79,6 +80,8 @@ function mount(props: Partial<Parameters<typeof AntigravityContaLogin>[0]> = {})
 describe('AntigravityContaLogin', () => {
   it('entra na conta da linha: link do Google para abrir e copiar, código colado e conclusão pelo servidor', async () => {
     const view = mount({ accountId: 'trabalho' });
+    const signedIn = vi.fn();
+    const stop = onAntigravitySignedIn(signedIn);
     try {
       await view.render();
       await flush();
@@ -95,8 +98,9 @@ describe('AntigravityContaLogin', () => {
       await flush();
       expect(calls.submit).toHaveBeenCalledWith(server, 'trabalho', 'a1', '4/0AVGzR1A');
       expect(view.onComplete).toHaveBeenCalledTimes(1);
+      expect(signedIn).toHaveBeenCalledWith('b');
       expect(view.container.textContent).toContain(m.contas_login_conectada());
-    } finally { await act(async () => view.root.unmount()); }
+    } finally { stop(); await act(async () => view.root.unmount()); }
     // Concluída, a tentativa não é cancelada ao fechar.
     expect(calls.cancel).not.toHaveBeenCalled();
   });

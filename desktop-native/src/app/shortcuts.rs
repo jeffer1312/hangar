@@ -609,10 +609,10 @@ impl Hangar {
                 .on_click(cx.listener(move |this, _, _, cx| this.shortcuts_edit(cx, |items| items.push(Item::native(action))))))));
         let open_form = matches!(&s.form, Some(form) if !form.project);
         // Adicionar e Restaurar padrão são as ações da página, no cabeçalho fixo; com o formulário aberto o Adicionar espera.
-        let add = self.mark(div().rounded(px(8.)), "shortcuts_add")
+        let add = self.mark_fixed(div().rounded(px(8.)), "shortcuts_add")
             .child(Button::new("shortcut-add").primary().small().icon(IconName::Plus).label(tr("shortcuts_add"))
                 .disabled(saving || open_form).on_click(cx.listener(|this, _, window, cx| this.open_shortcut_form(None, false, window, cx))));
-        let restore = self.mark(div().rounded(px(8.)), "shortcuts_restore")
+        let restore = self.mark_fixed(div().rounded(px(8.)), "shortcuts_restore")
             .child(Button::new("shortcuts-restore").outline().small().label(tr("shortcuts_restore")).tooltip(tr("shortcuts_restore_help"))
                 .disabled(saving).on_click(cx.listener(|this, _, _, cx| this.save_shortcuts(None, cx))));
         let header = header.action(add).action(restore);
@@ -621,6 +621,8 @@ impl Hangar {
         let form = open_form.then(|| match &s.form { Some(form) => self.render_shortcut_form(form, cx), None => div() });
         // A falha fica logo abaixo da lista (e dentro do formulário aberto), nunca só no rodapé fora da tela.
         let error_line = s.save_error.clone().map(|error| settings_alert_banner(theme::Alert::Danger, error).id("shortcuts-save-error").role(Role::Alert));
+        // Sem o formulário, a falha (do Restaurar padrão, por exemplo) fica junto das ações fixas, não depois da lista inteira.
+        let (header, error_line) = if open_form { (header, error_line) } else { (header.when_some(error_line, |header, error| header.note(error)), None) };
         let feedback = s.saved.filter(|_| s.save_error.is_none()).map(|_| div().text_size(px(12.5)).text_color(theme::success()).child(tr("shortcuts_saved")));
         // Caixa própria para mover a lista para outra máquina.
         let transfer = settings_box().child(div().px(px(16.)).py(px(12.))

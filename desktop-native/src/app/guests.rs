@@ -1177,9 +1177,13 @@ impl Hangar {
         if self.active_invite() { return SettingsPage::new(PageHeader::new(title).badge(scope()), muted(tr_shared("guests_no_server", &[]))); }
         let busy = self.guests.waiting.is_some();
         // As falhas do último salvar valem para a página toda: ficam no cabeçalho, no formulário e na lista.
-        let failures = self.guests.failures.iter().enumerate().map(|(n, text)| settings_alert_banner(theme::Alert::Danger, text.clone())
-            .id(SharedString::from(format!("guests-failure-{n}"))).role(Role::Alert)).collect::<Vec<_>>();
-        let with_failures = move |header: PageHeader| failures.into_iter().fold(header, |header, note| header.note(note));
+        // No cabeçalho fixo vai uma faixa só, com a primeira falha e quantas mais houver: uma por máquina o faria crescer sem teto.
+        let failures = &self.guests.failures;
+        let summary = failures.first().map(|first| {
+            let text = if failures.len() > 1 { format!("{first} (+{})", failures.len() - 1) } else { first.clone() };
+            settings_alert_banner(theme::Alert::Danger, text).id("guests-failure-0").role(Role::Alert)
+        });
+        let with_failures = move |header: PageHeader| header.when_some(summary, |header, note| header.note(note));
         if let Some(view) = &self.guests.legacy {
             let back = Button::new("guests-legacy-back").ghost().small().icon(IconName::ChevronLeft).label(title)
                 .disabled(busy).on_click(cx.listener(|this, _, _, cx| this.guests_close_legacy(cx)));

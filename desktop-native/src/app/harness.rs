@@ -952,7 +952,7 @@ impl Hangar {
         let running = self.harness.repair.as_ref().is_some_and(|r| r.outcome.is_none());
         let header = PageHeader::new(Page::Harnesses.title())
             .badge(chip(tr("server_scope"), theme::muted(), theme::inset()))
-            .lead(self.mark(div().rounded(px(6.)).child(tr("agents_subtitle")), "agents_subtitle"))
+            .lead(self.mark_fixed(div().rounded(px(6.)).child(tr("agents_subtitle")), "agents_subtitle"))
             .when(self.api.is_some(), |el| el.action(Button::new("harness-reload").ghost().small().icon(IconName::RefreshCw)
                 .label(tr("reload")).loading(self.harness.loading).disabled(self.harness.loading || running)
                 .on_click(cx.listener(|this, _, _, cx| {

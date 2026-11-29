@@ -340,6 +340,7 @@ impl Hangar {
                         self.accounts.terms_after_login = default;
                         self.accounts.outcome = Some((tr("accounts_agy_connected").replace("{name}", &name), false));
                         self.load_accounts(true, cx);
+                        self.recheck_new_chat_agy(true, cx);
                         self.root_focus.focus(window, cx);
                     }
                     "falhou" => {

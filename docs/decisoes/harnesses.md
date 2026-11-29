@@ -52,7 +52,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Com terminal, a TUI fica no tmux; o estado vem dos hooks `SessionStart`, `PreInvocation`,
   `PostInvocation` e `Stop` (`provider_hooks` `agy-state-hook`), nunca de `PreToolUse` ou
   `PostToolUse`, onde a resposta `{}` bloqueia a ferramenta (o único `PreToolUse` é a guarda, regra abaixo). A conversa vem do
-  `transcript_full.jsonl` (`hangar-transcript/src/antigravity.rs`); a tela diz permissão e ocupado
+  `transcript_full.jsonl` (`hangar-transcript/src/antigravity.rs`), achado pelo bilhete do hook desta vida do pane e,
+  sem ele, pelo `--conversation <id>` do argv do `agy` (a reabertura numa conversa conhecida não espera o primeiro
+  pedido para mostrar o chat); a tela diz permissão e ocupado
   (`agy_analyze`), e o rodapé (`agy_footer`) diz modo e modelo. Com terminal só existe a conta
   padrão: o `agy` ignora o `GEMINI_HOME`, e conta adicional é 409 `erro_conta_antigravity_adicional`
   na abertura, no criar conta e no login. O código de conta por pasta (`hangar-antigravity`) fica para
@@ -67,6 +69,14 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   modo ou modelo só com a sessão parada e a caixa vazia. O contexto da linha é `input_tokens +
   cache_read_tokens` da última `PLANNER_RESPONSE`, com `window: 0` (janela desconhecida). Ver
   [Antigravity com terminal](#antigravity-agy-com-terminal-23112026).
+- **Antigravity sem escolha de permissão abre como o Claude da máquina.** Sem modo no pedido nem padrão
+  salvo (ou com o `manual` salvo, que não vale com terminal), o `resolve_open()` usa o `permissions.defaultMode` do `settings.json` principal
+  (`antigravity_default`): ausente é bypass, como no Claude; `bypassPermissions`, `acceptEdits` e
+  `plan` passam; `default`, `auto`, `dontAsk` ou leitura que falha deixam o `agy` sem flag (falha
+  vira aviso da abertura). A tela mostra esse modo pelo `account_permission` de `/api/session-defaults`.
+  "Sem login" lido do `agy models` vale 5 s no servidor (logado, 60 s), e a nova conversa relê a conta
+  quando o login termina pelo Hangar, quando a janela ou o app volta e, no nativo, antes de recusar o
+  Enviar. Ver [Permissão padrão e login relido](#antigravity-permissão-padrão-e-login-relido-29112026).
 
 - **Antigravity fala com o Hangar pelo MCP `hangar` em stdio e pelos hooks, como Claude e Codex.** O `agy`
   só manda cabeçalho fixo ao MCP HTTP: o `mcp-register` grava em `~/.gemini/config/mcp_config.json` o
@@ -1445,6 +1455,18 @@ Medido no `agy` 1.5.13 a 1.5.15, Linux, num servidor isolado (HOME, `TMUX_TMPDIR
 - **Permissão com terminal:** a tela traz "Requesting permission for:" e as opções numeradas; o
   `/select` com `interaction_id` respondeu "No, cancel" e recusou um `rm -rf`.
 
+## Antigravity: permissão padrão e login relido (29/11/2026)
+
+- **Permissão:** sem modo escolhido, o `agy` abria sem flag, em `auto`, e o dono, com o Claude em
+  bypass, esperava o mesmo e viu a sessão pedir permissão. A pílula dizia "padrão (como está na conta)",
+  sem dizer qual. Agora a abertura segue o `defaultMode` do Claude principal, e a pílula escreve o modo
+  ("padrão (bypassPermissions)"). Escolha explícita e padrão salvo do Antigravity continuam vencendo; o
+  "manual" com terminal continua recusado.
+- **Login:** a tela de nova conversa leu "sem login" antes de a pessoa entrar e nunca releu; o Enviar
+  ficou travado com o texto digitado. O servidor guardava o "sem login" por 60 s, e um login feito fora
+  do Hangar não limpava essa leitura. Sem consulta periódica: a releitura vem do fim do login, da volta
+  da janela e da tentativa de envio.
+
 ## Termos do Antigravity pela página de contas (25/11/2026)
 
 Medido no `agy` 1.5.17, Windows (psmux), com HOME e pastas do usuário apontando para uma pasta vazia.
@@ -1461,6 +1483,25 @@ Medido no `agy` 1.5.17, Windows (psmux), com HOME e pastas do usuário apontando
   escolha da pessoa. Tela que não muda em 10 s falha com `termos_nao_convergiu`, sem repetir a tecla.
 - **O login encerra a tentativa**: a janela fecha e a etapa `login` fica publicada; os clientes passam ao login de
   sempre e reabrem os Termos depois.
+
+## Imagens da conversa do Antigravity (29/11/2026)
+
+- **Anexo mandado antes do transcript abre depois dele.** O anexo vai para `uploads/<projeto>/<sessão>/`, e a
+  sessão é a chave do transcript quando ele já existe; antes, é o nome. Numa conversa nova do `agy` sem terminal o
+  envio acontece antes de o `agy acp` devolver a conversa: os 7 prints da sessão `hangar` foram para
+  `uploads/hangar-5112ff/hangar/` às 07:54, e a leitura depois procurava em `uploads/hangar-5112ff/766d6ca7-…/` e
+  respondia 404 ("não carregou" no app). No Antigravity, a leitura, a lista e o áudio do `/transcribe` procuram na
+  pasta da chave e, depois, na do nome, só arquivo gravado até 10 min antes ou depois do primeiro passo da conversa
+  (`uploads/http.rs`, `Fallback`): a sessão fechada e recriada com o mesmo nome não alcança os anexos da anterior.
+- **Imagem colada no próprio `agy`.** O `agy` copia a imagem para `brain/<conversa>/.user_uploaded/uploaded_media_<n>_<ms>.<ext>`
+  e a lista no campo `media` do passo `USER_INPUT`, sem nada no texto. O leitor
+  (`hangar-transcript/src/antigravity.rs`, `with_media`) acrescenta o marcador `📎 imagem: <caminho>` só quando o
+  texto não tem marcador (a mensagem do Hangar já leva o do upload) e só para arquivo dessa pasta da conversa. Os
+  apps pedem `/uploads/<nome>`, e a rota, sem o arquivo nas pastas da sessão, procura na `.user_uploaded` da conversa
+  atual da sessão e, depois, nas outras conversas da mesma pasta `brain` (a mesma conta: histórico de antes de um
+  `/clear`), só com o nome que o `agy` gera, só arquivo comum e só se o nome estiver em uma conversa
+  (`hangar_antigravity::paths::find_uploaded_media`). O marcador só é dispensado quando o texto já tem o do Hangar
+  (`📎 imagem:`/`arquivo:` com caminho), não por qualquer 📎.
 
 ## Antigravity: MCP, hooks e sandbox (24/11/2026)
 
@@ -1485,6 +1526,20 @@ Medido no `agy` 1.5.16, Linux, em sessões abertas pelo Hangar desta máquina.
 - **Regras globais:** o `agy` corta cada arquivo de regras em 24.000 bytes; o `~/.claude/CLAUDE.md` desta
   máquina tem ~37 KB, então o `AGENTS.md` ligado a ele chega cortado (o fim, com o bloco das sessões-irmãs,
   fica de fora). O aviso de `SessionStart` cobre o que o `agy` precisa do Hangar.
+
+## Antigravity reaberto mostra a conversa antes do primeiro pedido (29/11/2026)
+
+- **Caso real (agy 1.5.20, sessão `hangar`, conversa `766d6ca7-2496-4abf-9033-ed6799cc5f51`):** às 07:56:45 a troca para
+  Bypass subiu o `agy acp` de novo com `session/resume` nessa conversa, e às 07:57:07 a troca para o terminal abriu
+  `agy --conversation 766d6ca7…` ("Resuming conversation" no log do CLI). O agy guardou tudo, mas o chat do Hangar
+  ficou vazio: o bilhete `.hangar-agy/6.json` do hook só foi gravado às 08:00:12, no pedido seguinte. A pessoa
+  achou que a conversa tinha se perdido e mandou o texto de novo (a conversa ficou com ele duas vezes).
+- **Causa:** a lista só ligava o pane do `agy` à conversa pelo bilhete do hook, que nasce no primeiro pedido.
+- **Regra:** sem bilhete desta vida do pane (ausente ou com `ts` anterior ao nascimento do processo), vale o
+  `--conversation <id>` do argv do `agy`, conferido como UUID. Bilhete desta vida vence: a pessoa pode abrir outra
+  conversa dentro da TUI. Conversa nova (`agy` sem `--conversation`) continua esperando o bilhete.
+- **Sem terminal:** o sidecar guarda o `conversation_id` entre as vidas (o `patch` só troca o que o `agy acp`
+  devolve), e as trocas com terminal → sem terminal e sem terminal → com terminal levam o mesmo id.
 
 ## Cota do Antigravity pela statusline (28/11/2026)
 

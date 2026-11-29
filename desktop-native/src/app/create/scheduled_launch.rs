@@ -2,31 +2,13 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-pub(super) const FIELDS: [&str; 18] = [
-    "cwd",
-    "provider",
-    "config_dir",
-    "codex_account",
-    "engine",
-    "engine_account",
-    "engine_binding",
-    "model",
-    "effort",
-    "service_tier",
-    "permission_mode",
-    "subagent_model",
-    "claude_customizations",
-    "jev",
-    "code_mode",
-    "omp_profile",
-    "read_only",
-    "headless",
-];
+/// A lista do servidor: campo fora dela (como o `engine_binding` da tela de criar) faz o salvar voltar 400.
+pub(super) const FIELDS: &[&str] = hangar_session_open_fields::SCHEDULED_LAUNCH;
 
 /// O que trocar de provider pode redefinir. `read_only` fica de fora: o editor não tem controle dele e o corpo de
 /// abertura nunca o leva, então marcá-lo apagaria a restrição da tarefa.
 pub(super) fn provider_fields() -> Vec<&'static str> {
-    FIELDS.into_iter().filter(|field| *field != "read_only").collect()
+    FIELDS.iter().copied().filter(|field| *field != "read_only").collect()
 }
 
 /// Trocar de provedor na tarefa nova é escolher só o provedor: a conta e o modelo que a tela preenche continuam do
@@ -108,6 +90,15 @@ mod tests {
             ),
             json!({"cwd":"/workspace/app", "provider":"omp", "jev":false, "read_only":true})
         );
+    }
+
+    /// O vínculo da conta do motor é da tela de criar: o servidor o recusa no launch da tarefa.
+    #[test]
+    fn the_engine_binding_of_the_create_screen_is_never_saved() {
+        let original = json!({"cwd":"/workspace/app", "provider":"codex"});
+        let current = json!({"cwd":"/workspace/app", "provider":"claude", "engine":"proxy", "engine_binding":"account"});
+        let changed: HashSet<&'static str> = provider_fields().into_iter().collect();
+        assert_eq!(merge(Some(&original), current, &changed), json!({"cwd":"/workspace/app", "provider":"claude", "engine":"proxy"}));
     }
 
     #[test]

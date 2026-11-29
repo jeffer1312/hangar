@@ -622,7 +622,9 @@ impl Hangar {
             Phase::Done => body.child(note(tr("devices_done"), theme::success_text())),
             Phase::Failed => {
                 let error = job.error().map(error_message).unwrap_or_else(|| unknown_error("failed"));
-                body.child(div().id("devices-job-error").role(Role::Alert).child(alert_note(theme::Alert::Danger, error)))
+                // Acompanhamento perdido não confirma que a instalação falhou: fica como nota, sem a faixa de erro.
+                let shown = if job.lost.is_some() { note(error, theme::muted()) } else { alert_note(theme::Alert::Danger, error) };
+                body.child(div().id("devices-job-error").role(Role::Alert).child(shown))
                     .child(div().px_4().pb(px(16.)).flex().child(Button::new("devices-retry").outline().small().icon(IconName::RotateCcw)
                         .label(tr("devices_retry")).on_click(cx.listener(|this, _, _, cx| this.restart_device_install(cx)))))
             }

@@ -1844,7 +1844,7 @@ impl Hangar {
             .when(super::setup::supported(), |header| header.action(Button::new("machines-setup").ghost().small().icon(IconName::Wrench)
                 .label(tr("setup_open_menu")).on_click(cx.listener(|this, _, window, cx| this.open_setup_from_menu(window, cx)))))
             .action(invite)
-            .action(self.mark(div().rounded(px(8.)).child(add), "machines_search_tailscale"))
+            .action(self.mark_fixed(div().rounded(px(8.)).child(add), "machines_search_tailscale"))
             .action(pair);
         if self.api.is_none() {
             return SettingsPage::new(header, div().text_sm().text_color(theme::muted()).child(tr("settings_offline")));

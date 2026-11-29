@@ -16,9 +16,35 @@ use std::{collections::HashMap, path::PathBuf, sync::Arc};
 pub struct Facts {
     pub cwd: PathBuf,
     pub session: String,
+    /// A pasta do nome da sessão, só no Antigravity: a conversa nova do `agy` sem terminal recebe o anexo antes de o
+    /// `agy acp` devolver a conversa, e ele fica nessa pasta.
+    pub fallback: Option<Fallback>,
+    /// A pasta `brain` do `agy` e a conversa atual da sessão (só Antigravity), para a imagem colada nele.
+    pub agy: Option<(PathBuf, String)>,
     pub root: PathBuf,
     pub retention: i64,
     pub media: String,
+}
+
+/// Até onde, antes ou depois do primeiro passo da conversa, o anexo da pasta do nome ainda é dela. Fora disso ele é de
+/// outra vida com o mesmo nome (sessão fechada e recriada) e não aparece.
+const FALLBACK_WINDOW_S: f64 = 600.0;
+
+#[derive(Clone)]
+pub struct Fallback {
+    pub name: String,
+    /// O primeiro passo da conversa atual (segundos Unix).
+    pub started: f64,
+}
+
+impl Fallback {
+    fn covers(&self, modified: Option<f64>) -> bool {
+        modified.is_some_and(|at| (at - self.started).abs() <= FALLBACK_WINDOW_S)
+    }
+}
+
+fn modified_s(meta: &std::fs::Metadata) -> Option<f64> {
+    meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs_f64())
 }
 
 fn response(value: Value, status: u16) -> Response {
@@ -136,8 +162,13 @@ pub(super) async fn facts(
     };
     // Sessão sem transcript ainda cai no nome: anexo mandado nela fica para trás num rename.
     let session = if info.session_key.is_empty() { name.to_owned() } else { info.session_key };
+    let transcript = (info.provider == "antigravity").then_some(info.jsonl.as_deref()).flatten();
+    let fallback = transcript.filter(|_| session != name).and_then(hangar_antigravity::paths::conversation_started)
+        .map(|started| Fallback { name: name.to_owned(), started });
     Ok(Facts {
         cwd,
+        fallback,
+        agy: transcript.and_then(hangar_antigravity::paths::place_of_transcript),
         session,
         root: st.hangar_dir.join("uploads"),
         retention: retention(st).await,
@@ -223,8 +254,16 @@ where S: futures_util::Stream<Item = std::io::Result<bytes::Bytes>> + Send + Unp
 
 /// Áudio já enviado, por nome solto ou caminho absoluto do mesmo projeto (só o dono).
 pub(super) async fn resolve_audio(store: &UploadStore, project: &str, facts: &Facts, filename: &str, allow_absolute: bool) -> Result<PathBuf, Response> {
-    let (store, project, session, filename) = (store.clone(), project.to_owned(), facts.session.clone(), filename.to_owned());
-    blocking(move || store.resolve_audio(&project, &session, &filename, allow_absolute)).await.map_err(|e| match e.kind() {
+    let (store, project, session, fallback, filename) =
+        (store.clone(), project.to_owned(), facts.session.clone(), facts.fallback.clone(), filename.to_owned());
+    blocking(move || match store.resolve_audio(&project, &session, &filename, allow_absolute) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            let Some(fallback) = fallback else { return Err(error) };
+            let path = store.resolve_audio(&project, &fallback.name, &filename, allow_absolute)?;
+            if fallback.covers(modified_s(&std::fs::metadata(&path)?)) { Ok(path) } else { Err(error) }
+        }
+        other => other,
+    }).await.map_err(|e| match e.kind() {
         std::io::ErrorKind::PermissionDenied => failure(403, "erro_arquivo_caminho_convidado", "convidado só transcreve áudio da pasta da sessão"),
         _ => storage_error(e, false),
     })
@@ -289,8 +328,19 @@ async fn execute(
         return response(json!({"path":path,"frames":media.frames,"transcript":media.transcript}), 200);
     }
     if tail == "uploads" {
-        let (session, retention, now) = (facts.session.clone(), facts.retention, now());
-        return match blocking(move || store.list(&project, &session, retention, now)).await {
+        let (session, fallback, retention, now) = (facts.session.clone(), facts.fallback.clone(), facts.retention, now());
+        return match blocking(move || {
+            let mut files = store.list(&project, &session, retention, now)?;
+            if let Some(fallback) = fallback {
+                for entry in store.list(&project, &fallback.name, retention, now)? {
+                    if fallback.covers(Some(entry.mtime)) && !files.iter().any(|seen| seen.filename == entry.filename) {
+                        files.push(entry);
+                    }
+                }
+            }
+            files.sort_by(|a, b| b.mtime.total_cmp(&a.mtime).then_with(|| a.filename.cmp(&b.filename)));
+            Ok(files)
+        }).await {
             Ok(files) => response(json!({"files":files}), 200),
             Err(e) => storage_error(e, false),
         };
@@ -303,8 +353,8 @@ async fn execute(
         Ok(w) => w,
         Err(r) => return r,
     };
-    let (session, name) = (facts.session.clone(), filename.to_owned());
-    let (path, file) = match blocking(move || store.open(&project, &session, &name)).await {
+    let (session, fallback, agy, name) = (facts.session.clone(), facts.fallback.clone(), facts.agy.clone(), filename.to_owned());
+    let (path, file) = match blocking(move || open_any(&store, &project, &session, fallback.as_ref(), agy.as_ref(), &name)).await {
         Ok(v) => v,
         Err(e) => return storage_error(e, false),
     };
@@ -322,6 +372,49 @@ async fn execute(
         *response.body_mut() = axum::body::Body::empty();
     }
     response
+}
+
+/// O anexo pela pasta da sessão; no Antigravity também pela pasta do nome (dentro da janela da conversa) e pela imagem
+/// colada no `agy` (só o nome que ele gera, só arquivo comum). O que não sai daí é "não existe" (404).
+fn open_any(store: &UploadStore, project: &str, session: &str, fallback: Option<&Fallback>, agy: Option<&(PathBuf, String)>,
+    filename: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+    let missing = match store.open(project, session, filename) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => error,
+        other => return other,
+    };
+    if let Some(fallback) = fallback {
+        match store.open(project, &fallback.name, filename) {
+            Ok((path, file)) if fallback.covers(modified_s(&file.metadata()?)) => return Ok((path, file)),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let Some(path) = agy.and_then(|(brain, current)| hangar_antigravity::paths::find_uploaded_media(brain, current, filename)) else {
+        return Err(missing);
+    };
+    let file = open_no_follow(&path)?;
+    Ok((path, file))
+}
+
+/// O último componente nunca segue atalho, e o tipo vem do descritor aberto, não de uma consulta anterior ao caminho.
+fn open_no_follow(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let file = match options.open(path) {
+        #[cfg(unix)]
+        Err(error) if error.raw_os_error() == Some(libc::ELOOP) => return Err(std::io::ErrorKind::NotFound.into()),
+        other => other?,
+    };
+    if !file.metadata()?.is_file() {
+        return Err(std::io::ErrorKind::NotFound.into());
+    }
+    Ok(file)
 }
 
 pub(super) fn boolean(value: Option<&String>) -> Result<bool, ()> {
@@ -350,11 +443,87 @@ mod tests {
         Facts {
             cwd: root.into(),
             session: "durable".into(),
+            fallback: None,
+            agy: None,
             root: root.join("uploads"),
             retention: 0,
             media: "application/octet-stream".into(),
         }
     }
+    /// Anexo mandado antes de a sessão ter transcript fica na pasta do nome; com a chave do transcript, a miniatura e
+    /// a lista continuam achando o arquivo.
+    #[tokio::test]
+    async fn an_upload_sent_before_the_transcript_still_opens_after_the_session_gets_its_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let st = state();
+        let mut before = facts(tmp.path());
+        before.session = "hangar".into();
+        let saved = execute(&st, "upload", Request::builder().body(Body::from("png-bytes")).unwrap(), before, "print.bin", Default::default()).await;
+        let saved: Value = serde_json::from_slice(&to_bytes(saved.into_body(), 4096).await.unwrap()).unwrap();
+        let filename = PathBuf::from(saved["path"].as_str().unwrap()).file_name().unwrap().to_str().unwrap().to_owned();
+        let written = modified_s(&std::fs::metadata(saved["path"].as_str().unwrap()).unwrap()).unwrap();
+        let after_from = |started: f64| {
+            let mut info = facts(tmp.path());
+            info.session = "766d6ca7-2496-4abf-9033-ed6799cc5f51".into();
+            info.fallback = Some(Fallback { name: "hangar".into(), started });
+            info
+        };
+        let after = || after_from(written + 2.0);
+        let opened = execute(&st, &format!("uploads/{filename}"), Request::new(Body::empty()), after(), &filename, Default::default()).await;
+        assert_eq!(opened.status(), StatusCode::OK);
+        assert_eq!(to_bytes(opened.into_body(), 4096).await.unwrap(), &b"png-bytes"[..]);
+        let list = execute(&st, "uploads", Request::new(Body::empty()), after(), "", Default::default()).await;
+        let list: Value = serde_json::from_slice(&to_bytes(list.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(list["files"][0]["filename"], filename.as_str());
+        let mut keyed = after();
+        keyed.fallback = None;
+        let missing = execute(&st, &format!("uploads/{filename}"), Request::new(Body::empty()), keyed, &filename, Default::default()).await;
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND, "sem a pasta do nome o arquivo não existe para a chave");
+        // Sessão fechada e recriada com o mesmo nome: a conversa nova começou um dia depois do anexo.
+        let recreated = execute(&st, &format!("uploads/{filename}"), Request::new(Body::empty()), after_from(written + 86_400.0), &filename, Default::default()).await;
+        assert_eq!(recreated.status(), StatusCode::NOT_FOUND, "anexo de outra vida com o mesmo nome não aparece");
+        let list = execute(&st, "uploads", Request::new(Body::empty()), after_from(written + 86_400.0), "", Default::default()).await;
+        let list: Value = serde_json::from_slice(&to_bytes(list.into_body(), 4096).await.unwrap()).unwrap();
+        assert_eq!(list["files"].as_array().map(Vec::len), Some(0));
+    }
+
+    /// Imagem colada no próprio `agy`: sai da pasta da conversa, só pelo nome que ele gera.
+    #[tokio::test]
+    async fn an_image_pasted_in_agy_opens_from_its_conversation_folder_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let st = state();
+        let brain = tmp.path().join("brain");
+        let current = "766d6ca7-2496-4abf-9033-ed6799cc5f51";
+        let media = brain.join(current).join(".user_uploaded");
+        std::fs::create_dir_all(&media).unwrap();
+        std::fs::write(media.join("uploaded_media_0_1795949695146.jpg"), b"jpeg").unwrap();
+        std::fs::write(brain.join(current).join("segredo.txt"), b"x").unwrap();
+        std::fs::create_dir_all(media.join("uploaded_media_7_1.jpg")).unwrap();
+        let earlier = brain.join("11111111-1111-1111-1111-111111111111/.user_uploaded");
+        std::fs::create_dir_all(&earlier).unwrap();
+        std::fs::write(earlier.join("uploaded_media_0_1700000000000.jpg"), b"antes").unwrap();
+        let info = || {
+            let mut info = facts(tmp.path());
+            info.agy = Some((brain.clone(), current.to_owned()));
+            info
+        };
+        let name = "uploaded_media_0_1795949695146.jpg";
+        let opened = execute(&st, &format!("uploads/{name}"), Request::new(Body::empty()), info(), name, Default::default()).await;
+        assert_eq!(opened.status(), StatusCode::OK);
+        assert_eq!(to_bytes(opened.into_body(), 4096).await.unwrap(), &b"jpeg"[..]);
+        let before_clear = "uploaded_media_0_1700000000000.jpg";
+        let opened = execute(&st, &format!("uploads/{before_clear}"), Request::new(Body::empty()), info(), before_clear, Default::default()).await;
+        assert_eq!(to_bytes(opened.into_body(), 4096).await.unwrap(), &b"antes"[..], "histórico de antes do /clear, mesma conta");
+        for bad in ["../segredo.txt", "segredo.txt", "uploaded_media_9_1.jpg"] {
+            let refused = execute(&st, &format!("uploads/{bad}"), Request::new(Body::empty()), info(), bad, Default::default()).await;
+            assert_ne!(refused.status(), StatusCode::OK, "{bad}");
+        }
+        let folder = execute(&st, "uploads/uploaded_media_7_1.jpg", Request::new(Body::empty()), info(), "uploaded_media_7_1.jpg", Default::default()).await;
+        assert_eq!(folder.status(), StatusCode::NOT_FOUND, "nome que existe mas não é arquivo comum é 404");
+        let without = execute(&st, &format!("uploads/{name}"), Request::new(Body::empty()), facts(tmp.path()), name, Default::default()).await;
+        assert_eq!(without.status(), StatusCode::NOT_FOUND, "fora do Antigravity a pasta do agy não entra");
+    }
+
     #[tokio::test]
     async fn save_lists_same_bytes_and_rejects_empty_or_over_limit() {
         let tmp = tempfile::tempdir().unwrap();

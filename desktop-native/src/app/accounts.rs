@@ -1201,8 +1201,8 @@ impl Hangar {
         let add = Button::new("accounts-add-account").primary().small().icon(IconName::Plus).label(tr("accounts_add_account"))
             .disabled(self.accounts_busy()).on_click(cx.listener(|this, _, window, cx| this.open_add_account(window, cx)));
         div().flex().items_center().gap(px(8.))
-            .child(self.mark(div().child(refresh), "accounts_refresh"))
-            .child(self.mark(div().child(density), "accounts_density"))
+            .child(self.mark_fixed(div().child(refresh), "accounts_refresh"))
+            .child(self.mark_fixed(div().child(density), "accounts_density"))
             .child(add)
     }
 
@@ -1269,7 +1269,7 @@ impl Hangar {
             }));
         let search = self.accounts.search.as_ref().map(|(input, _)| div().w(px(240.)).child(Input::new(input).small().cleanable(true)
             .aria_label(tr("accounts_list_search")).prefix(chrome::small_icon(IconName::Search, 14., theme::faint()))));
-        settings_toolbar(self.mark(filters, "accounts_subscriptions"),
+        settings_toolbar(self.mark_fixed(filters, "accounts_subscriptions"),
             div().flex().flex_wrap().items_center().gap(px(8.)).children(search).when(!wide, |el| el.child(self.accounts_sort_menu(&rows, cx))))
     }
 
