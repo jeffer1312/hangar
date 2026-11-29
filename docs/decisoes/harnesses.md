@@ -351,6 +351,19 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   pode ficar ociosa. A compactação e os pedidos de turno sem confirmação continuam bloqueando
   outra operação que exige a sessão ociosa.
 
+- **Comandos do compositor do Codex atuam na conversa vinculada.** O catálogo da sessão inclui
+  `/goal`, `/plan` e `/pwd` (também `/cwd`), com ou sem terminal. A meta pertence ao Codex:
+  consulta, edição e estado usam `thread/goal/*`, e o compositor mostra o resultado confirmado.
+  Alterar uma meta que já existe exige `/goal edit <meta>`; essa edição conserva o estado e o
+  orçamento. A criação precedida por consulta só continua se a conversa ainda for a mesma e o
+  pedido estiver dentro do prazo. `/plan` sozinho ativa o modo Plano existente para a próxima
+  mensagem. `/pwd` lê a pasta atual de `thread/read`. Os comandos ficam fora da fila de prompts.
+  O recibo `consumed: true` retira o eco de envio. A ausência dele conserva o modo de entrega e a
+  conciliação normal, inclusive quando o cliente fala com um servidor anterior. Skill com nome de
+  controle (`clear`, `compact`, `goal`, `plan`, `pwd`, `cwd`) entra no catálogo com o sufixo das
+  homônimas (`/plan:<hash>`), e o nome puro fica com o controle.
+  Protocolo conferido no Codex 0.170.0 e exercitado no 0.171.0.
+
 - **Codex: `/clear` abre outra conversa, nunca vira prompt.** Sem terminal, o ator chama
   `thread/start` e restaura esforço e modo antes de liberar o envio; com terminal, dirige o
   `/clear` da TUI e confirma a troca da thread. Turno, pergunta ou mensagem esperando na fila
@@ -592,8 +605,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `conversation` (`AppendConversation`) e, com turno, a orienta sem `now`: no Claude sem terminal a CLI
   a guarda até a pausa entre ferramentas; no Codex, com e sem terminal, vai pelo `turn/steer`. No
   Claude com terminal (o Orientar ali é `ctrl+x ctrl+s`, que corta), em Pi, omp e Kimi e em comando
-  de barra, o pedido vira a fila comum, sem marca, e a resposta diz `conversation: false`. O eco
-  `isReplay` confirma a linha marcada que abriu o turno (sessão parada), como qualquer entrada; a
+  de barra, o pedido vira a fila comum, sem marca, e a resposta diz `conversation: false`. Com
+  `/goal`, `/plan`, `/pwd` e `/cwd` do Codex, a resposta também diz `conversation: false` e o controle
+  é executado sem criar uma entrada na fila. O eco `isReplay` confirma a linha marcada que abriu o turno (sessão parada), como qualquer entrada; a
   guardada à espera da pausa é confirmada pelo recibo do transcript (`queued_command`,
   `dequeue`/`remove`), relido a cada resultado de ferramenta enquanto houver mensagem guardada. A
   linha marcada já entregue (`queued_delivered`) sai do painel da fila e vai aos aparelhos com

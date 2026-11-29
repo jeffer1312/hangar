@@ -627,6 +627,18 @@ pub fn suggestions<'a>(commands: &'a [CommandInfo], query: &str) -> Vec<&'a Comm
     ranked.into_iter().take(SUGGEST_MAX).map(|(_, c)| c).collect()
 }
 
+pub fn command_description(command: &CommandInfo) -> Option<String> {
+    let key = if command.source == "builtin" {
+        match command.name.as_str() {
+            "goal" => Some("cmd_goal"),
+            "plan" => Some("cmd_plan"),
+            "pwd" | "cwd" => Some("cmd_pwd"),
+            _ => None,
+        }
+    } else { None };
+    key.and_then(|key| crate::i18n::tr_web(key, &Default::default())).or_else(|| command.description.clone())
+}
+
 /// Comando que o texto enviado dispara, para exigir a confirmação dos destrutivos mesmo quando digitados.
 pub fn typed_command<'a>(commands: &'a [CommandInfo], text: &str) -> Option<&'a CommandInfo> {
     let name = text.trim_start().strip_prefix('/')?.split_whitespace().next()?;

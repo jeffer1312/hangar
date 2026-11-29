@@ -1,6 +1,6 @@
 import {
   comTeto, splitContextRefs, failureWithCode, parseImageMessage, parsePeerMessage,
-  isSlashCommand, probeServerResponse, sendInputForServer, type AnswerItem, type AskQuestionPayload, type ChatEvent, type Server,
+  isSlashCommand, probeServerResponse, sendInputForServer, sendInputReceiptForServer, type AnswerItem, type AskQuestionPayload, type ChatEvent, type Server,
 } from '@hangar/core';
 import * as m from '../paraglide/messages';
 
@@ -95,10 +95,15 @@ export async function readQueueJev(server: Server, signal: AbortSignal): Promise
 
 /** O "Na conversa" que o servidor mandou para a fila comum: o eco passa para o painel "Na fila". */
 export const QUEUED_INSTEAD = Symbol('queued-instead');
+export const CONTROL_CONSUMED = Symbol('control-consumed');
 
-export async function sendWithDelivery(server: Server, name: string, text: string, mode: Exclude<QueueSendMode, 'steer'>): Promise<DeliveryFeedback | null | typeof QUEUED_INSTEAD> {
+export async function sendWithDelivery(server: Server, name: string, text: string, mode: Exclude<QueueSendMode, 'steer'>): Promise<DeliveryFeedback | null | typeof QUEUED_INSTEAD | typeof CONTROL_CONSUMED> {
   if (mode.kind === 'conversation') {
     // A bolha "Em espera" na conversa já descreve o envio.
+    if (isSlashCommand(text)) {
+      const reply = await sendInputReceiptForServer(server, name, text, 'conversation');
+      return reply.consumed ? CONTROL_CONSUMED : reply.conversation ? null : QUEUED_INSTEAD;
+    }
     return await sendInputForServer(server, name, text, 'conversation') ? null : QUEUED_INSTEAD;
   }
   const steer = mode.kind === 'direct' && !mode.terminalClaude;
@@ -108,6 +113,7 @@ export async function sendWithDelivery(server: Server, name: string, text: strin
   const result = await request(server, `/api/sessions/${encodeURIComponent(name)}/${steer ? 'steer' : 'input'}`,
     { method: 'POST', signal: undefined, body: JSON.stringify(body) });
   if (!result || typeof result !== 'object' || (result as { ok?: unknown }).ok !== true) throw new Error(m.native_action_uncertain());
+  if ((result as { consumed?: unknown }).consumed === true) return CONTROL_CONSUMED;
   if (mode.kind === 'direct') {
     const reply = result as { steered?: unknown; delivered?: unknown };
     if (steer || reply.steered === true) return { text: m.native_queue_panel_steered(), warning: false };

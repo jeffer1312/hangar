@@ -81,7 +81,12 @@ async fn codex_cano(methods: Arc<std::sync::Mutex<Vec<String>>>) -> String {
             let frame: Value = serde_json::from_str(envelope["frame"].as_str().unwrap_or("{}")).unwrap();
             methods.lock().unwrap().push(frame["method"].as_str().unwrap_or("").to_owned());
             if frame["id"].is_null() { continue; }
-            let result = if frame["method"] == "turn/start" { json!({"turn":{"id":"turn-1","status":"inProgress"}}) } else { json!({"data":[]}) };
+            let result = match frame["method"].as_str() {
+                Some("turn/start") => json!({"turn":{"id":"turn-1","status":"inProgress"}}),
+                Some("thread/goal/get") => json!({"goal":null}),
+                Some("thread/read") => json!({"thread":{"id":"thread-1","cwd":"/projeto","status":{"type":"idle"},"model":"gpt-6"}}),
+                _ => json!({"data":[]}),
+            };
             let out = json!({"type":"cano_output","frame":json!({"id":frame["id"],"result":result}).to_string()});
             reader.get_mut().write_all(format!("{out}\n").as_bytes()).await.unwrap();
         }
@@ -90,11 +95,15 @@ async fn codex_cano(methods: Arc<std::sync::Mutex<Vec<String>>>) -> String {
 }
 
 pub(crate) async fn open_codex_headless(registry: &RuntimeRegistry, dir: &Path, name: &str, methods: Arc<std::sync::Mutex<Vec<String>>>) {
-    registry.open(RuntimeTarget { key: format!("k-{name}"), generation: 1, name: name.into(), provider: "codex".into(),
+    registry.open(codex_target(dir, name, methods).await).await.unwrap();
+}
+
+async fn codex_target(dir: &Path, name: &str, methods: Arc<std::sync::Mutex<Vec<String>>>) -> RuntimeTarget {
+    RuntimeTarget { key: format!("k-{name}"), generation: 1, name: name.into(), provider: "codex".into(),
         metadata: json!({"name": name, "headless": true, "thread_id": "thread-1", "initialized": true, "ready": true}),
         binding: CanoBinding { pid: 42, escuta: codex_cano(methods).await, token: "secret-test".into(), versao: 2 },
         lease_path: dir.join(format!("{name}.lock")), state_path: dir.join(format!("{name}.queue-state.json")),
-        projection_dir: dir.join(format!("{name}-projection")), transcript: dir.join(format!("{name}.jsonl")), created: 0.0 }).await.unwrap();
+        projection_dir: dir.join(format!("{name}-projection")), transcript: dir.join(format!("{name}.jsonl")), created: 0.0 }
 }
 
 /// Entrada com terminal sobre um tmux falso que aceita tudo e anota cada chamada.
@@ -164,6 +173,45 @@ async fn codex_compact_notice_is_an_engine_control_in_rust() {
     let seen = methods.lock().unwrap().clone();
     assert!(seen.iter().any(|m| m == "thread/compact/start") && !seen.iter().any(|m| m == "turn/start"), "{seen:?}");
     assert!(registry.ingress().enter("c", Duration::ZERO).await.is_ok(), "o passe foi solto");
+}
+
+#[tokio::test]
+async fn codex_slash_catalog_and_input_use_controls_without_starting_a_prompt() {
+    let (dir, registry) = (tempfile::tempdir().unwrap(), registry().await);
+    let methods = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let target = codex_target(dir.path(), "c", methods.clone()).await;
+    let sidecars = dir.path().join("sidecars");
+    std::fs::create_dir(&sidecars).unwrap();
+    std::fs::write(sidecars.join("c.json"), json!({
+        "key":target.key, "name":"c", "headless":true, "thread_id":"thread-1",
+    }).to_string()).unwrap();
+    registry.open_managed(target, sidecars).await.unwrap();
+    let (_, addr) = crate::runtime_codex_watch::serve_owner(registry).await;
+    let url = format!("http://{addr}/api/sessions/c");
+    let http = client();
+    let commands: Value = http.get(format!("{url}/commands")).bearer_auth(OWNER)
+        .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    for name in ["goal", "plan", "pwd", "cwd"] {
+        assert!(commands.as_array().unwrap().iter().any(|command| command["name"] == name && command["source"] == "builtin"), "{commands}");
+    }
+
+    let refused = http.post(format!("{url}/input")).bearer_auth(OWNER).json(&json!({"text":"/plan tarefa"}))
+        .send().await.unwrap();
+    assert_eq!(refused.status(), reqwest::StatusCode::BAD_REQUEST);
+    for (route, payload) in [
+        ("input", json!({"text":"/goal","delivery":"conversation"})),
+        ("steer", json!({"text":"/cwd"})),
+        ("input", json!({"text":"/plan"})),
+    ] {
+        let reply: Value = http.post(format!("{url}/{route}")).bearer_auth(OWNER).json(&payload)
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        assert_eq!(reply["consumed"], true, "{payload}: {reply}");
+        if payload["delivery"] == "conversation" { assert_eq!(reply["conversation"], false); }
+    }
+    let seen = methods.lock().unwrap();
+    assert!(seen.iter().any(|method| method == "thread/goal/get"));
+    assert!(seen.iter().any(|method| method == "thread/settings/update"));
+    assert!(!seen.iter().any(|method| matches!(method.as_str(), "turn/start" | "turn/steer")));
 }
 
 #[tokio::test]

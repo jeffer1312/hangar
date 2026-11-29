@@ -2777,10 +2777,16 @@ impl Hangar {
             // Entregue sem fila pelo que o servidor diz, com ou sem o Jev: a nota dele só existe quando ele decidiu.
             let delivered = delivery.delivered || matches!(delivery.timing_note.as_deref(), Some("direct" | "delivered"));
             // "Na conversa" que o servidor pôs na fila comum: o destino local passa do fim da conversa ao painel.
-            if delivery.conversation == Some(false) { self.send_queued_instead(&key, &text); }
-            self.send_settled(&key, &text, delivered, cx);
+            if delivery.consumed { self.send_consumed(&key, &text, cx); }
+            else {
+                if delivery.conversation == Some(false) { self.send_queued_instead(&key, &text); }
+                self.send_settled(&key, &text, delivered, cx);
+            }
         }
-        if !self.delivery.complete(&key, &text, outcome) { return; }
+        let consumed = result.as_ref().is_ok_and(|delivery| delivery.consumed);
+        let completed = if consumed { self.delivery.complete_control(&key, &text) }
+            else { self.delivery.complete(&key, &text, outcome) };
+        if !completed { return; }
         self.log_untimed_proofs();
         if let Some(note) = result.as_ref().ok().and_then(|d| d.timing_note.as_deref()) {
             let (message, warning) = match note {
@@ -2816,7 +2822,7 @@ impl Hangar {
             }).detach();
         }
         if result.is_ok() {
-            self.bridge_sending(key.clone(), cx);
+            if !consumed { self.bridge_sending(key.clone(), cx); }
             self.offer_tip("history");
         }
         self.sync_working_row(cx);
@@ -5984,7 +5990,7 @@ impl Hangar {
                 .into_any_element(),
             Some(Ok(list)) => {
                 let matches: Vec<&CommandInfo> = list.iter().filter(|c| query.is_empty() || c.name.to_lowercase().contains(&query)
-                    || c.description.as_deref().is_some_and(|d| d.to_lowercase().contains(&query))).collect();
+                    || composer::command_description(c).is_some_and(|d| d.to_lowercase().contains(&query))).collect();
                 if matches.is_empty() { div().px(px(8.)).text_sm().text_color(theme::muted()).child(tr("commands_empty")).into_any_element() }
                 else {
                     let mut groups = div().flex().flex_col().gap(px(2.));
@@ -5996,7 +6002,7 @@ impl Hangar {
                         // Linha do web: nome em mono e descrição embaixo; argumentos e selo da origem à direita.
                         for command in items {
                             let picked = (*command).clone();
-                            let description = command.description.clone().unwrap_or_default();
+                            let description = composer::command_description(command).unwrap_or_default();
                             groups = groups.child(popup::row(SharedString::from(format!("command-{}", command.name)), false)
                                 .child(div().w_full().flex().items_center().gap_3()
                                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
@@ -6082,7 +6088,7 @@ impl Hangar {
                     .child(Button::new(SharedString::from(format!("suggest-{}", command.name))).ghost().small().w_full()
                         .child(div().flex_shrink_0().font_family(crate::theme::MONO).child(format!("/{}", command.name)))
                         .when_some(command.argument_hint.clone(), |el, hint| el.child(div().flex_shrink_0().text_xs().text_color(theme::muted()).child(hint)))
-                        .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme::muted()).child(command.description.clone().unwrap_or_default()))
+                        .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme::muted()).child(composer::command_description(&command).unwrap_or_default()))
                         .on_click(cx.listener(move |this, _, window, cx| this.pick_command(picked.clone(), false, window, cx))))
                     .when(marked, |el| el.child(div().absolute().left_0().top(px(4.)).bottom(px(4.)).w(px(3.)).rounded(px(2.)).bg(theme::accent())))
             }))

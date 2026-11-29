@@ -173,10 +173,27 @@ async fn headless_codex_routes_match_the_python_golden() {
         if sent["body"]["interaction_id"] == "<shown>" { sent["body"]["interaction_id"] = show(&store, case); }
         let (status, body) = call(server, &sent, OWNER).await;
         let mut expected = case["expect"]["body"].clone();
-        // O modo Python conserva seu catálogo antigo; a conversa nova é controle exclusivo do Rust.
+        // Os controles adicionados no Rust estendem a captura do catálogo antigo.
         if case["route"] == "commands" && case["expect"]["status"] == 200 {
-            expected.as_array_mut().unwrap().insert(0,json!({"name":"clear","display":"/clear","source":"builtin",
+            let commands = expected.as_array_mut().unwrap();
+            commands.insert(0, json!({"name":"clear","display":"/clear","source":"builtin",
                 "description":"Limpa o histórico da conversa","destructive":true}));
+            commands.splice(2..2, [
+                json!({"name":"goal","display":"/goal","source":"builtin","destructive":false,
+                    "description":"Consulta, define ou altera a meta da conversa",
+                    "argumentHint":"[… | edit … | pause | resume | clear]"}),
+                json!({"name":"plan","display":"/plan","source":"builtin","destructive":false,
+                    "description":"Ativa o modo Plano para a próxima mensagem"}),
+                json!({"name":"pwd","display":"/pwd","source":"builtin","destructive":false,
+                    "description":"Mostra a pasta de trabalho atual do Codex"}),
+                json!({"name":"cwd","display":"/cwd","source":"builtin","destructive":false,
+                    "description":"Mostra a pasta de trabalho atual do Codex"}),
+            ]);
+            // Skill com nome de controle fica no menu com o sufixo das homônimas, em vez de sumir.
+            if case["name"] == "commands_ok" {
+                commands.insert(6, json!({"name":"compact:655795a5","display":"/compact:655795a5","source":"skill",
+                    "destructive":false,"description":"homônima do builtin"}));
+            }
         }
         assert_eq!((status, &body), (case["expect"]["status"].as_u64().unwrap() as u16, &expected), "{}", case["name"]);
         registry.close("k", 1).await.unwrap();
