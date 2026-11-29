@@ -282,7 +282,7 @@ fn stop_intent_written_before_the_restart_explains_the_next_boot() {
     let dir = tempfile::tempdir().unwrap();
     let hangar = dir.path();
     hangar_boot::life::begin(hangar, "2026-11-17T10:00:00-03:00", |_, _| false).unwrap();
-    let pid = mark_this_process_running(hangar, "2026-11-17T10:00:00-03:00");
+    let pid = mark_fake_server_running(hangar, "2026-11-17T10:00:00-03:00");
     let marked = before_restart(hangar, ExitKind::Requested, "restart_only", None, None);
     let written: Value =
         serde_json::from_slice(&std::fs::read(hangar.join(FILE)).unwrap()).unwrap();
@@ -328,7 +328,7 @@ fn stop_intent_written_before_the_restart_explains_the_next_boot() {
 fn stop_intent_is_removed_when_the_restart_fails() {
     let dir = tempfile::tempdir().unwrap();
     let hangar = dir.path();
-    mark_this_process_running(hangar, "agora");
+    mark_fake_server_running(hangar, "agora");
     before_restart(hangar, ExitKind::Update, "package", Some("1"), Some("2"))
         .settle(&Err::<(), _>("recusado"));
     assert!(
@@ -367,7 +367,7 @@ fn stop_intent_stays_when_the_restart_fails_after_the_server_left() {
     let dir = tempfile::tempdir().unwrap();
     let hangar = dir.path();
     hangar_boot::life::begin(hangar, "2026-11-17T10:00:00-03:00", |_, _| false).unwrap();
-    let pid = mark_this_process_running(hangar, "2026-11-17T10:00:00-03:00");
+    let pid = mark_fake_server_running(hangar, "2026-11-17T10:00:00-03:00");
     let marked = before_restart(hangar, ExitKind::Update, "package", Some("1"), Some("2"));
     let stopped = NOW;
     hangar_boot::life::end_with(hangar, pid, Some("sigterm"), false, stopped).unwrap();
@@ -693,7 +693,8 @@ fn update_run_needs_the_restart_step_toward_this_version() {
     assert_eq!(update_run(dir.path(), "0.1.0.9010", at + 20), Ok(None));
 }
 
-fn mark_this_process_running(hangar_dir: &Path, now: &str) -> u32 {
+/// Pid 41 só conta como de pé pelo `same_process` de `before_restart`.
+fn mark_fake_server_running(hangar_dir: &Path, now: &str) -> u32 {
     hangar_boot::life::mark_running(hangar_dir, 41, Some(41.0), None, now, |_, _| false).unwrap();
     41
 }

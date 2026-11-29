@@ -135,7 +135,7 @@ pub fn crash_cause(cause: Option<&str>, panic_at: Option<&str>) -> (&'static str
 }
 
 const EXIT_KINDS: &[&str] = &["crash", "update", "requested"];
-/// Causas que as marcas, a parada e o journal (`journal_cause`) gravam; outra sai `other`.
+/// Causas que as marcas, a parada e o journal (`journal_cause` do `hangar_restart_intent`) gravam; outra sai `other`.
 const EXIT_CAUSES: &[&str] = &["none", "package", "rollback", "checkout", "migrate", "restart_only", "dev_mode", "sigterm", "sigint",
     "serve_failed", "out_of_memory", "timeout", "signal", "exit_code", "core_dump", "watchdog", "resources", "start_limit_hit"];
 
