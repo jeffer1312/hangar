@@ -149,17 +149,19 @@ def main() -> None:
     if "--all" in sys.argv[1:]:
         areas = dict(server=True, native=True, mobile=True)
         files = None
+        gate_changed = True
     else:
         files = [line.strip() for line in sys.stdin if line.strip()]
-        every = touches(files, GATE)
+        gate_changed = touches(files, GATE)
         areas = dict(
-            server=every or touches(files, SERVER),
-            native=every or touches(files, NATIVE + tuple(native_crates())),
-            mobile=every or touches(files, MOBILE),
+            server=gate_changed or touches(files, SERVER),
+            native=gate_changed or touches(files, NATIVE + tuple(native_crates())),
+            mobile=gate_changed or touches(files, MOBILE),
         )
     for name, on in areas.items():
         print(f"{name}={'true' if on else 'false'}")
-    packages = rust_packages(None if files is None or touches(files, GATE) else files) if areas["server"] else []
+    print(f"gate_changed={'true' if gate_changed else 'false'}")
+    packages = rust_packages(None if gate_changed else files) if areas["server"] else []
     print(f"rust_packages={' '.join(packages)}")
     print(f"rust_server={'true' if 'hangar-server' in packages else 'false'}")
 
