@@ -279,6 +279,8 @@ pub fn compute(
             trees.insert(resolved(&path)?);
         }
         paths.insert(env.home.join(".claude/ecc-slim-keep.txt"));
+        paths.insert(hangar_optional_skills::orchestration_state_path(&env.home));
+        paths.insert(env.home.join(".hangar/whatsapp-service/install.json"));
     }
     if !sources {
         let registry = object(registry)?;

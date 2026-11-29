@@ -84,10 +84,73 @@ srv() {
 srv mcp-register --root "$REPO"
 
 mkdir -p "$HOME/.claude/skills"
+case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) msys=1 ;; *) msys= ;; esac
+REPO_REAL="$(realpath "$REPO" 2>/dev/null || echo "$REPO")"
+
+whatsapp_installed() {
+    local rec="$HOME/.hangar/whatsapp-service/install.json"
+    [ -f "$rec" ] || return 1
+    local tag bin
+    tag=$(sed -n 's/.*"tag"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$rec" | head -1)
+    bin=$(sed -n 's/.*"binary"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$rec" | head -1)
+    bin="${bin//\\\\/\\}"
+    [ -n "$tag" ] && [ -n "$bin" ] && [ -f "$bin" ]
+}
+
+orchestration_active() {
+    local cfg="$HOME/.hangar/orchestration-active.json"
+    [ -f "$cfg" ] || return 0
+    ! grep -Eq '"enabled"[[:space:]]*:[[:space:]]*false' "$cfg"
+}
+
+skill_enabled() {
+    case "$1" in
+        whatsapp) whatsapp_installed ;;
+        orquestrar|orquestrar-auto|provar-tela) orchestration_active ;;
+        *) return 0 ;;
+    esac
+}
+
+link_points_to_hangar() {
+    local dst="$1" target
+    if [ -L "$dst" ]; then
+        target="$(readlink "$dst" 2>/dev/null || true)"
+        case "$target" in
+            /*) ;;
+            *) target="$(realpath -m "$(dirname "$dst")/$target" 2>/dev/null || printf '%s/%s' "$(dirname "$dst")" "$target")" ;;
+        esac
+        case "$target" in
+            "$REPO/skills/"*|"$REPO_REAL/skills/"*|"$HOME/.hangar/current/skills/"*) return 0 ;;
+            *) return 1 ;;
+        esac
+    fi
+    [ -d "$dst" ] && [ -f "$dst/.hangar-managed" ]
+}
+
+remove_skill_link() {
+    local dst="$1"
+    if [ -L "$dst" ]; then
+        if [ -n "$msys" ]; then
+            cmd //c rmdir "$(cygpath -w "$dst")" 2>/dev/null || rm -f "$dst"
+        else
+            rm -f "$dst"
+        fi
+    elif [ -d "$dst" ] && [ -f "$dst/.hangar-managed" ]; then
+        rm -rf "$dst"
+    fi
+}
+
 for skill in "$REPO"/skills/*/; do
     [ -d "$skill" ] || continue
     name=$(basename "$skill")
     dst="$HOME/.claude/skills/$name"
+    if ! skill_enabled "$name"; then
+        if link_points_to_hangar "$dst"; then
+            remove_skill_link "$dst"
+            echo "ok: ~/.claude/skills/$name removido (recurso desativado)"
+        fi
+        continue
+    fi
     # Destino que e DIRETORIO de verdade (nao symlink) tem que sair antes: o `ln` trata diretorio
     # como "ponha o link dentro" e criaria .../orquestrar/orquestrar. Isso acontece de verdade no
     # Git Bash do Windows, onde `ln -s` COPIA em vez de linkar — a primeira instalacao deixa uma
@@ -103,14 +166,24 @@ for skill in "$REPO"/skills/*/; do
         # Sem symlink (MSYS sem privilegio, FS que nao suporta): copia, e DIZ que copiou — quem
         # ler isso precisa saber que um `git pull` nao vai atualizar essa skill sozinho.
         cp -r "${skill%/}" "$dst"
+        : > "$dst/.hangar-managed"
         echo "ok: ~/.claude/skills/$name (COPIA — symlink indisponivel; re-rode apos git pull)"
+    fi
+done
+
+# Limpa symlinks/cópias órfãs de skills removidas do repositório (ex.: migrar-python-rust), sem tocar em skills pessoais.
+for dst in "$HOME/.claude/skills/"*; do
+    [ -L "$dst" ] || [ -d "$dst" ] || continue
+    name=$(basename "$dst")
+    if link_points_to_hangar "$dst" && [ ! -d "$REPO/skills/$name" ]; then
+        remove_skill_link "$dst"
+        echo "ok: ~/.claude/skills/$name removido (skill não existe mais no repo)"
     fi
 done
 
 # Plugin do Hangar: entra só por `--plugin-dir` (backend e wrapper do `claude`). O link antigo na
 # pasta de skills sai, porque o mesmo nome nos dois lugares deixa um erro em todo `/plugin`.
 plugin_dst="$HOME/.claude/skills/hangar"
-case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) msys=1 ;; *) msys= ;; esac
 # Pasta `hangar` que não é o plugin é de outra pessoa e fica.
 if ! grep -qs '"name": *"hangar"' "$plugin_dst/.claude-plugin/plugin.json"; then
     if [ -e "$plugin_dst" ] || [ -L "$plugin_dst" ]; then

@@ -2138,6 +2138,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-optional-skills"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "hangar-local-server",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hangar-other-terminal-policy"
 version = "0.1.0"
 dependencies = [
@@ -2245,6 +2255,7 @@ dependencies = [
  "base64 0.23.1",
  "hangar-antigravity",
  "hangar-core",
+ "hangar-optional-skills",
  "libc",
  "proptest",
  "serde_json",
@@ -2379,6 +2390,7 @@ dependencies = [
  "hangar-omp-sync",
  "hangar-open-cli",
  "hangar-opencode-cookie",
+ "hangar-optional-skills",
  "hangar-other-terminal-policy",
  "hangar-package",
  "hangar-placement",

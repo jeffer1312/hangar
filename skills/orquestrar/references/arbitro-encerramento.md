@@ -1,13 +1,12 @@
-# Arbiter — the end of the work
+# Arbiter — closing and succession
 
-Read when the code Tasks are done (step 6 of `arbitro.md`), and when you step down. The two
-closing items are written at launch (`arbitro.md`, step 1) and executed here.
+Read after code Tasks finish (`arbitro.md` step 6) and on arbiter handover. Closing items are created at launch (`arbitro.md` step 1).
 
-`orq` below = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`.
 
-## Closing items — written at launch, before the first session
+## Closing items (written at launch)
 
-Write them to `<durable dir>/fechamento.md`; one `orq log` line points at it.
+Write to `<durable dir>/fechamento.md` and link via `orq log`:
 
 ```markdown
 ## Closing — own items, written at LAUNCH
@@ -23,96 +22,60 @@ Write them to `<durable dir>/fechamento.md`; one `orq log` line points at it.
       before moving the transcripts.
 ```
 
-- Both roles have a row in `## Quem é quem` since launch (account, model, effort). Missing row → stop and ask, like any off-plan Task.
-- The retrospective's trigger is never conditional on things having gone badly.
-- Phase 5 launched after the first approval, with findings still becoming Tasks → append the addendum to `<durable dir>/fechamento.md` at that same moment:
+- Both roles need a `## Quem é quem` row at launch (missing → stop and ask). Retrospective is unconditional.
+- If phase 5 starts while post-approval findings still become Tasks, append immediately to `<durable dir>/fechamento.md`:
 
 ```markdown
 - [ ] **Retrospective addendum** — trigger: nothing in flight. Scope: the Tasks that entered
       after `<hash of the 1st approval>`. Fresh session, numbering continuing from the last P.
 ```
 
-## The user's roteiro (`Prova: manual`)
+## Pre-branch-review proofs
 
-Every code Task approved, before the branch review: `orq batch take`; write
-`<durable dir>/roteiro-manual.md`, one section per Task it printed, in that order, each with that
-Task's roteiro whole and the commit it proves; send the user the path and test it with them.
-A failure becomes a Task through the gate (`arbitro.md`, steps 2–5).
+- **`Prova: manual`**: after all code Tasks pass, run `orq batch take`, write `<durable dir>/roteiro-manual.md` (one section per Task in printed order, full roteiro + commit hash), send path to user and test with them. Failures enter the gate (`arbitro.md` steps 2–5). Done when user has path.
+- **`Prova: lote(N)`**: run `orq batch take`; if a batch prints, run `prova-lote.md`. Done when every taken batch has `pareceres/lote-<n>.md` and any fix Task is approved.
 
-Done when the user has the path.
+## Phase 4 — branch review
 
-## The last proof batch (`Prova: lote(N)`)
+1. Trigger: every code Task approved (never "after Task N"; manual non-code Tasks excluded).
+2. Open a fresh uninvolved session (`arbitro-lancamento.md`; never a subagent of yours).
+3. Monitor via standalone watchdog (`arbitro-vigia.md`, "Arming" step 4); keep execution watchdog `-e` active for cleanup.
+4. Kick-off: role page, `Role: branch review`, `<base>..<tip>`, parallel paths to ignore, out-of-scope items, pipeline vs foreign commits (mark reviewed or out of scope; add directed question for any foreign commit serving as Task base).
+5. Open review freezes the tree (docs-only commit = `DEVOLVIDO`). If forced to touch: announce first, commit (never disk-only), send new hash + per-file diff + proof `git diff --stat <hash-under-review> <new-hash> -- <code-dirs>` (empty = prior review holds). If file changed mid-read, own it, give new hash, freeze.
+6. Findings re-enter `arbitro.md` steps 2–5. On rejection, open an executor (never edit code yourself, not even one line); record code author in contract (`eventos.jsonl` stores `veredito`'s `sessao`). If the user asked you for code directly, the request ends and you return to the gate.
+7. Two parallel final reviews: hold overlapping findings until both deliver, notifying both.
+8. Closing sentence to user: approval, foreign commits in range, and how code reaches their environment (deploy/publish/install). Push and MR are user's.
+9. Close branch-review session explicitly by opened name and verify Task-pair cleanup (`arbitro-vigia.md`, "Closing sessions").
 
-Every code Task approved, before the branch review: `orq batch take`; a batch printed → run it
-through `prova-lote.md`. Done when every batch taken has its `pareceres/lote-<n>.md` and its fix
-Task, if any, is approved.
+Done when approved, closing sentence sent, branch-review session closed, and cleanup active until clear.
 
-## Phase 4 — the branch review
+## Reopened branch
 
-1. Trigger: every code Task approved. Never "after Task N". A manual Task (asset upload, domain, third-party account) is not a code Task.
-2. Open a fresh session (recipe in `arbitro-lancamento.md`) that took part in nothing; never a subagent of yours (a per-Task reviewer may be a fresh subagent; this one may not).
-3. Keep the execution watchdog running with `-e` until cleanup of completed sessions finishes.
-   Final review outside `orq ball`: monitor it in standalone mode from `arbitro-vigia.md`,
-   with another unit name and `vigia.sh <branch-review session> <arbiter> -m 5 -d
-   <durable dir>/registro.md`; wait for ARMED. Stop only this monitor when the phase finishes.
-   Do not disarm execution cleanup at a phase transition.
-4. Kick-off: the page pointer, `Role: branch review`, the range `<base>..<tip>`, the parallel paths to ignore, what is out of scope; which commits in the range the pipeline produced and which are foreign, and whether the foreign ones are reviewed or declared out of scope. A foreign commit that is the base of a Task gets a directed question.
-5. With the review open the tree freezes (per-Task rounds too; a docs-only commit earns a DEVOLVIDO). Must touch: announce first, with what; commit, never disk-only; send the new hash and what changed file by file; say what did not change, with the proof command `git diff --stat <hash-under-review> <new-hash> -- <code-dirs>` (empty = their work stands). "The file changed between two reads" → own it, give the new hash, freeze.
-6. Findings return to the normal cycle (`arbitro.md`, steps 2–5). A rejecting final review needs a live executor: open one — the code is theirs, never yours, not even for one line. Record the author of each round's code in the contract, not only the hash (`eventos.jsonl` keeps it in the `veredito`'s `sessao` field). The user asked you for code directly → the request ends, you return to the gate.
-7. Two final reviews in parallel: hold findings that overlap until both deliver, and tell each you are holding.
-8. Closing sentence to the user carries, beyond "approved": which commits in the range came from outside the pipeline; by which step (deploy, publish, install) the approved code reaches where they will use it. Push and MR are the user's.
+- ≥2 post-approval commits in same area → fresh delta set review (same format as phase 4, delta only).
+- Review finding → normal Task. New user request → state cost first ("adds one more set review before push, or waits on its own branch after push"); user chooses.
 
-After the final verdict, explicitly close the final-review session by the name actually
-opened, checking that no work/subagent is in flight. The watchdog closes Task pairs:
-check `orq done` and the live session list. An absent candidate is closed; one still present
-is not closed. Respect group/identity protection and record closing failures.
+## Phase 5 — retrospective
 
-Done when the branch review approved, the closing sentence is sent, and its session is closed;
-remaining cleanup stays active until closure.
+1. Trigger: branch in user's hands, nothing in flight. Open fresh `retrospectiva` session (`arbitro-lancamento.md`) with closing-item kick-off fields and standalone watchdog (`arbitro-vigia.md`, "Arming" step 4).
+2. Close retrospective session explicitly, log `orq event execucao_fim --resultado <result>`, and verify cleanup (`arbitro-vigia.md`, "Closing sessions").
+3. After retrospective, `execucao_fim`, and confirming no active session/proof: run `orq podar` (dry-run list + logical bytes), then `orq podar --apply` and `orq podar --check` (keeps reports, journal, events, captures; unreadable journal fails both; active/resumed run blocks `--apply`; `--check` catches orphan sandboxes and exits 1 while anything regenerable remains). Log result via `orq log`; prune failure remains a closing impediment.
 
-## The branch reopened after approval
-
-- Two or more post-approval commits touching the same space → set review of the delta: fresh session, scope = the delta only, same format as the final review.
-- A review finding enters as a Task through the gate. A new user request is new work: state the price before accepting — "It goes in, and the cost is one more set review before the push — or it waits until after the push, on its own branch." They choose; the push is theirs. The price is the set review, not the waiting time.
-
-## Retrospective (phase 5)
-
-Fire the closing item on its trigger: the branch in the user's hands, nothing in flight. Open the fresh session by the recipe in `arbitro-lancamento.md`, on the `retrospectiva` row; the kick-off carries the lines the closing item lists. Standalone monitor: "Phase 4", step 3, with the retrospective instead of final review; stop
-only this monitor on completion. The execution watchdog remains responsible for cleanup.
-
-Explicitly close the completed retrospective session by its opened name, with no work
-in flight. Record `orq event execucao_fim --resultado <result>` and check `orq done` and the
-live session list; keep the watchdog until eligible candidates are closed. Do not close the
-current arbiter, an open Task's session or someone moved to another group/identity. Record
-and report unresolved impediments; do not declare all closed or silently disarm.
-
-Depois da retrospectiva, de `execucao_fim` e da conferência de que nenhuma sessão ou prova
-continua em andamento, rode `orq podar` para listar os diretórios regeneráveis e seus bytes
-lógicos; depois `orq podar --apply` e `orq podar --check`. A poda conserva relatórios, registro,
-eventos e capturas. Registro ilegível falha nos dois modos; execução ativa ou retomada só é
-recusada pelo `--apply`, e a simulação apenas lista o que seria removido. `--check` acusa também
-sandbox órfão e termina com código 1 enquanto houver diretório regenerável. Registre o resultado
-em `orq log`; falha na poda permanece como impedimento de encerramento.
-
-Pronto quando o patch existe em `~/.hangar/orq/<date>-<gid>.md`, `execucao_fim` está registrado,
-a poda e a limpeza foram conferidas, os monitores foram desarmados e a retrospectiva foi fechada.
+Done when patch exists at `~/.hangar/orq/<date>-<gid>.md`, `execucao_fim` logged, prune and cleanup verified, monitors disarmed, and retrospective closed.
 
 ## Arbiter succession
 
-When you leave: your context past your row's `janela` (default 50%) and your decision by cost says swap (`arbitro-vigia.md`, "Rotation"). A changed `árbitro` row applies to your successor, whenever the succession happens for another reason.
+Trigger: context past `janela` (default 50%) and cost decision favors swap (`arbitro-vigia.md`, "Rotation"). Edited `árbitro` row applies to your successor whenever succession happens for another reason.
 
-1. Finish the task at hand: the open gate closes or rejects; every background subagent of yours has returned. Dispatch no new Task.
-2. `<durable dir>/passagem.md`, headed `# Handover to the next arbiter (<output of date -Iseconds>)`: the line `my running subagents: none`; current Task and gate state; live sessions per role (name, account, model, effort, measured ctx) and which are retired; HEAD and `git status`; what is on disk uncommitted; pending items and what remains of the plan; the user's decisions not yet rules, one by one, dated; traps paid; absolute paths of plan, `regras-<gid>.md`, `licoes.md`, `eventos.jsonl`, durable dir; the last line written to `eventos.jsonl`; the closing items with who carries each. No line cap, no context copy: what the successor cannot discover from the files pointed at.
-3. Open the successor by the usual recipe on the `árbitro` row as it stands. Right after `--new`, before its kick-off: `orq event sessao_trocada --de <you> --para <successor> --motivo <reason>`; from then on `orq` and the watchdog route to the successor by themselves; the successor proves it is in the work's group (the same gid in its own sidecar) before its first act, and leaves the watchdog untouched: its `ARMED` to the successor is the channel's proof. Kick-off: invoke the `orquestrar` skill with the arbiter role; the `<durable dir>/passagem.md` path, the rules, the plan; "take over: you are the arbiter from now on; once you confirm, close me: `hangar-send --close <your name>`".
-4. Change the `árbitro` row's session name to the new name.
-5. `orq log` ("left at <ctx>, successor `<name>` took over"); stop sending work. You never close yourself: the successor does.
+1. Finish open gate and wait for all your background subagents; dispatch no new Task.
+2. Write `<durable dir>/passagem.md` headed `# Handover to the next arbiter (<date -Iseconds>)` with what the successor cannot discover from pointed files (point, never copy context; no line cap): `my running subagents: none`; current Task/gate state; live and retired sessions (name, account, model, effort, measured ctx); HEAD + `git status` + uncommitted disk; remaining plan/pending items; dated user decisions not yet in rules; traps paid; absolute paths (plan, `regras-<gid>.md`, `licoes.md`, `eventos.jsonl`, durable dir); last `eventos.jsonl` line; closing items + owners.
+3. Open successor on current `árbitro` row; log `sessao_trocada` (`arbitro-vigia.md`, "Rotation") before kick-off (`orq` and watchdog route to successor automatically; successor proves same gid in sidecar before its first act and leaves watchdog untouched — `ARMED` proves channel). Kick-off: invoke `orquestrar` with `Role: arbiter`, paths to `<durable dir>/passagem.md`, rules, and plan, and instruction to take over and run `hangar-send --close <your name>` once confirmed.
+4. Update `árbitro` row session name; run `orq log` ("left at `<ctx>`, successor `<name>` took over"); stop dispatching (never close yourself).
 
-Done when the successor confirmed the takeover and the `árbitro` row names them; the successor then closes your session.
+Done when successor confirms takeover, `árbitro` row updated, and successor closes you.
 
-Locks for every baton pass, any role:
-
-- Who leaves marks the origin of every decision written: `user, <date>` · `my decision, <date>` · `proposed, no answer`.
-- Who arrives acts on nothing marked proposed or without origin; confirms with the user, not with the session that left.
-- The handover points at the closing items and at files; it restates nothing and never says "read the previous transcript".
-- Who leaves launches no subagent after deciding to leave and hands over only once each one it launched has returned.
-- Who arrives closes the session that left only when its handover reads `my running subagents: none`; otherwise it asks that session to wait them out first.
+Baton-pass locks (any role):
+- Tag every written decision's origin: `user, <date>` · `my decision, <date>` · `proposed, no answer`.
+- Successor ignores untagged/`proposed` items until confirmed with user (never outgoing session).
+- Point to closing items and files; never restate or say "read previous transcript".
+- Launch no subagent after deciding to leave; wait out running ones.
+- Successor closes outgoing session only when handover reads `my running subagents: none`; otherwise asks it to wait them out first.
