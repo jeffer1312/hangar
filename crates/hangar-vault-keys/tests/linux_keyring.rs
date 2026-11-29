@@ -13,8 +13,9 @@ async fn system_keyring_round_trips_the_vault_and_recovery_items() {
     // O Secret Service vem pelo barramento, não pelo HOME: fora da pasta isolada, gravaria no chaveiro real.
     let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS")
         .expect("execute a prova com DBUS_SESSION_BUS_ADDRESS no barramento isolado");
+    let root = isolated.trim_end_matches('/');
     assert!(
-        bus.contains(isolated.as_str()),
+        !root.is_empty() && bus.starts_with(&format!("unix:path={root}/")),
         "o barramento {bus} fica fora de {isolated}"
     );
     let store = system();
