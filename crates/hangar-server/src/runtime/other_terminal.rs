@@ -826,6 +826,20 @@ impl Observer {
                     crate::telemetry_hooks::speed_ready(&target.name);
                 }
                 self.memory = observed.memory;
+                // Turno do Antigravity que parou numa falha (cota, rede): o mesmo aviso do sem terminal, que a pessoa vê
+                // até o próximo pedido. A tentativa que o `agy` recupera não conta.
+                if target.provider == hangar_transcript::Provider::Antigravity && observed.state.state == "idle" && observed.state.problema.is_none() {
+                    let (band, transcript) = (self.agy_tool.clone(), target.transcript.clone());
+                    let failure = tokio::task::spawn_blocking(move || band.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).failure(&transcript))
+                        .await.unwrap_or_else(|_| {
+                            tracing::warn!(code = "agy_live_task_failed", "falha do turno do Antigravity não lida nesta rodada");
+                            None
+                        });
+                    if let Some(detail) = failure {
+                        observed.state.problema = Some("headless_turno_erro".into());
+                        observed.state.problema_detalhe = Some(detail);
+                    }
+                }
                 let prior = live.borrow().clone();
                 let mut next = super::protocol::LiveState {
                     binding: Some(self.binding.clone()),

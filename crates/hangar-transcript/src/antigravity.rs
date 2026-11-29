@@ -115,16 +115,6 @@ impl AgyStream {
                 }
             }
             Some("SYSTEM_MESSAGE") => self.message(step, ts, content, &mut events),
-            // Falha do modelo ou da API (cota, rede): o mesmo texto do modo sem terminal, como erro que bloqueia. O `agy`
-            // tenta de novo e grava cada tentativa; só a primeira vira aviso.
-            Some("ERROR_MESSAGE") => {
-                let error = value["error"].as_str().filter(|e| !e.trim().is_empty()).unwrap_or(content);
-                if let Some(message) = first_attempt(error) {
-                    let level = Map::from_iter([("level".to_owned(), Value::from("error"))]);
-                    events.push(ChatEvent { ts, text: Some(hangar_antigravity::acp::failure_text(message)), notice_meta: Some(level),
-                        ..event(ChatKind::AssistantMsg, format!("agy:{step}")) });
-                }
-            }
             // O `agy` resumiu a conversa para caber no contexto: o mesmo aviso da compactação do Claude.
             Some("CHECKPOINT") => {
                 self.pending.clear();
@@ -135,13 +125,6 @@ impl AgyStream {
         events.iter_mut().for_each(finish);
         events
     }
-}
-
-/// O texto da falha sem o prefixo da tentativa (`API error (attempt 2): …`); `None` nas tentativas depois da primeira.
-fn first_attempt(error: &str) -> Option<&str> {
-    let Some(rest) = error.trim().strip_prefix("API error (attempt ") else { return Some(error.trim()).filter(|e| !e.is_empty()) };
-    let (attempt, message) = rest.split_once("):")?;
-    (attempt.trim() == "1").then(|| message.trim())
 }
 
 impl AgyStream {
@@ -232,22 +215,46 @@ fn user_request(content: &str) -> String {
 pub fn live_tool(name: &str, input: &Value) -> (String, Map<String, Value>) { tools::canonical(name, args(input)) }
 
 /// A ferramenta em curso no rabo de um transcript: a primeira chamada da última resposta que ainda não tem saída, com
-/// o nome e a entrada da faixa ao vivo (`live_tool`). As saídas chegam na ordem das chamadas; qualquer outro passo
-/// depois delas (erro da API com nova tentativa, chamada cancelada ou recusada, recado) encerra a faixa. `cut`: o rabo
-/// começa no meio de uma linha.
+/// o nome e a entrada da faixa ao vivo (`live_tool`). As saídas chegam na ordem das chamadas. Só encerra a chamada o
+/// passo que a encerra: resposta nova, erro da API ou resumo da conversa; a mensagem que a pessoa manda no meio do turno
+/// (a fila da TUI) e o recado do sistema não. `cut`: o rabo começa no meio de uma linha.
 pub fn pending_tool(bytes: &[u8], cut: bool) -> Option<(String, Map<String, Value>)> {
     let (mut calls, mut outputs) = (Vec::new(), 0usize);
-    for (index, line) in bytes.split(|b| *b == b'\n').enumerate() {
-        if cut && index == 0 { continue; }
-        let Ok(value) = serde_json::from_slice::<Value>(line) else { continue };
+    for value in tail_steps(bytes, cut) {
         match value["type"].as_str() {
             Some("PLANNER_RESPONSE") => { calls = value["tool_calls"].as_array().cloned().unwrap_or_default(); outputs = 0; }
             Some("GENERIC" | "RUN_COMMAND") => outputs += 1,
-            _ => { calls.clear(); outputs = 0; }
+            Some("ERROR_MESSAGE" | "CHECKPOINT") => { calls.clear(); outputs = 0; }
+            _ => {}
         }
     }
     let call = calls.get(outputs)?;
     Some(live_tool(call["name"].as_str()?, &call["args"]))
+}
+
+/// A falha que encerrou o último turno, com o texto do modo sem terminal (`acp::failure_text`): o último `ERROR_MESSAGE`
+/// depois do pedido, sem resposta do modelo depois dele. O `agy` grava cada tentativa; a que ele recupera (vem uma
+/// resposta depois) não é falha. Quem chama só olha com o turno parado.
+pub fn turn_failure(bytes: &[u8], cut: bool) -> Option<String> {
+    let mut failure = None;
+    for value in tail_steps(bytes, cut) {
+        match value["type"].as_str() {
+            Some("USER_INPUT" | "PLANNER_RESPONSE") => failure = None,
+            Some("ERROR_MESSAGE") => {
+                let error = value["error"].as_str().or_else(|| value["content"].as_str()).unwrap_or("").trim();
+                // `API error (attempt N): …`: a tentativa não muda o que a pessoa lê.
+                let message = error.strip_prefix("API error (attempt ").and_then(|rest| rest.split_once("):")).map_or(error, |(_, m)| m.trim());
+                failure = Some(hangar_antigravity::acp::failure_text(message)).filter(|text| !text.is_empty());
+            }
+            _ => {}
+        }
+    }
+    failure
+}
+
+fn tail_steps(bytes: &[u8], cut: bool) -> impl Iterator<Item = Value> + '_ {
+    bytes.split(|b| *b == b'\n').enumerate().filter(move |(index, _)| !(cut && *index == 0))
+        .filter_map(|(_, line)| serde_json::from_slice::<Value>(line).ok())
 }
 
 /// Os argumentos às vezes chegam com o valor em texto JSON (`"\"ls -la\""`): desembrulha só quando o texto
@@ -427,24 +434,24 @@ mod tests {
         assert_eq!(pending_tool(b"", false), None);
         let failed = format!("{running}{}", lines(&[json!({"type": "ERROR_MESSAGE", "error": "API error (attempt 1): x"})]));
         assert_eq!(pending_tool(failed.as_bytes(), false), None, "o erro da API encerra a chamada em curso");
-        let told = format!("{running}{}", lines(&[json!({"type": "SYSTEM_MESSAGE", "content": "cancelado"})]));
-        assert_eq!(pending_tool(told.as_bytes(), false), None, "chamada cancelada ou recusada não fica na faixa");
+        // A mensagem que a pessoa manda no meio do turno e o recado do sistema não encerram a chamada.
+        let steered = format!("{running}{}", lines(&[json!({"type": "USER_INPUT", "content": "<USER_REQUEST>e ok</USER_REQUEST>"}),
+            json!({"type": "SYSTEM_MESSAGE", "content": "lembrete"})]));
+        assert_eq!(pending_tool(steered.as_bytes(), false).map(|(_, input)| input["command"].clone()), Some(json!("sleep 8")));
     }
 
-    /// Passos reais do agy 1.5.x sem rede: três tentativas da mesma falha viram um aviso só, com o texto do modo sem
-    /// terminal; a cota esgotada diz quando volta.
     #[test]
-    fn an_api_error_step_is_one_blocking_notice_per_failure() {
-        let net = |n: u64| json!({"step_index": 392 + n, "source": "SYSTEM", "type": "ERROR_MESSAGE", "status": "DONE",
-            "error": format!("API error (attempt {n}): request failed: Post \"https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse\": dial tcp: lookup daily-cloudcode-pa.googleapis.com: Temporary failure in name resolution"),
-            "created_at": "2026-11-25T14:36:28Z"});
-        let events = feed_all(&[net(1), net(2), net(3)]);
-        assert_eq!(events.len(), 1, "{events:?}");
-        assert_eq!(events[0].kind, ChatKind::AssistantMsg);
-        assert_eq!(events[0].text.as_deref(), Some("O Antigravity não alcançou o Google: Temporary failure in name resolution"));
-        assert_eq!(events[0].notice_meta.as_ref().and_then(|m| m.get("level")), Some(&json!("error")));
-        let quota = json!({"step_index": 9, "type": "ERROR_MESSAGE", "error": "RESOURCE_EXHAUSTED: quota. Resets in 2h10m."});
-        assert_eq!(feed_all(&[quota])[0].text.as_deref(), Some("Cota do Antigravity esgotada; volta em 2h10m"));
+    fn the_turn_failure_is_the_last_api_error_without_an_answer_after_it() {
+        let lines = |values: &[Value]| values.iter().map(|v| format!("{v}\n")).collect::<String>();
+        let net = |n: u64| json!({"type": "ERROR_MESSAGE", "error": format!("API error (attempt {n}): request failed: Post \"https://x\": dial tcp: lookup x: Temporary failure in name resolution")});
+        let failed = lines(&[json!({"type": "USER_INPUT", "content": "x"}), net(1), net(2), net(3)]);
+        assert_eq!(turn_failure(failed.as_bytes(), false).as_deref(), Some("O Antigravity não alcançou o Google: Temporary failure in name resolution"));
+        let recovered = lines(&[json!({"type": "USER_INPUT", "content": "x"}), net(1), json!({"type": "PLANNER_RESPONSE", "content": "pronto"})]);
+        assert_eq!(turn_failure(recovered.as_bytes(), false), None, "tentativa que o agy recupera não é falha");
+        let next = format!("{failed}{}", lines(&[json!({"type": "USER_INPUT", "content": "de novo"})]));
+        assert_eq!(turn_failure(next.as_bytes(), false), None, "o pedido seguinte começa outro turno");
+        let quota = lines(&[json!({"type": "ERROR_MESSAGE", "error": "RESOURCE_EXHAUSTED: quota. Resets in 2h10m."})]);
+        assert_eq!(turn_failure(quota.as_bytes(), false).as_deref(), Some("Cota do Antigravity esgotada; volta em 2h10m"));
     }
 
     #[test]

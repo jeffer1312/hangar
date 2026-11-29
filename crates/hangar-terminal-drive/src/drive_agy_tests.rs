@@ -153,8 +153,8 @@ async fn kimi_steer_waits_for_the_queued_hint_before_giving_up() {
 }
 
 
-/// Medido no agy 1.5.19: a mensagem digitada no meio do turno fica na fila da TUI com a dica do Alt+M, e a tecla a
-/// manda ao turno em curso ("Sending to agent...").
+/// A mensagem digitada no meio do turno fica na fila da TUI com a dica do Alt+M, e a tecla a manda ao turno em curso
+/// ("Sending to agent...").
 #[tokio::test(start_paused = true)]
 async fn agy_steer_presses_alt_m_when_the_tui_queued_the_message() {
     let mut agy = target();
@@ -167,6 +167,21 @@ async fn agy_steer_presses_alt_m_when_the_tui_queued_the_message() {
     let reply = control(&agy, &io, &store, "op", "steer_queue", &json!({}), None).await.unwrap().reply;
     assert_eq!(reply.payload["steered"], true, "{}", reply.payload);
     assert_eq!(io.keys(), ["M-m"], "nunca o Ctrl+S do Kimi");
+}
+
+/// Pane estreito quebra a dica em duas linhas: ela ainda vale.
+#[tokio::test(start_paused = true)]
+async fn agy_steer_reads_the_hint_wrapped_on_a_narrow_pane() {
+    let mut agy = target();
+    agy.provider = hangar_transcript::Provider::Antigravity;
+    let io = Screens::texts(&[
+        "⣯  Running command... 4s\n▸ e responda também: ok3 (alt+m to send\nimmediately)\n────\n>\n",
+        "⣽  Running command... 6s\n▸ e responda também: ok3\n  ⎿  Sending to agent...\n────\n>\n",
+    ]);
+    let store = InteractionStore::default();
+    let reply = control(&agy, &io, &store, "op", "steer_queue", &json!({}), None).await.unwrap().reply;
+    assert_eq!(reply.payload["steered"], true, "{}", reply.payload);
+    assert_eq!(io.keys(), ["M-m"]);
 }
 
 #[tokio::test(start_paused = true)]

@@ -1555,6 +1555,11 @@ async fn kimi_permission(context: &mut Control<'_>, payload: &Value, set: bool) 
 
 /// Dica e tecla da fila interna da TUI para mandar a mensagem já digitada no turno em curso: o Kimi pelo Ctrl+S, o
 /// Antigravity pelo Alt+M (`▸ <texto> (alt+m to send immediately)`).
+/// A dica na tela, também quando o pane estreito a quebra em duas linhas.
+fn shows_hint(screen: &str, hint: &str) -> bool {
+    screen.split_whitespace().collect::<Vec<_>>().join(" ").contains(hint)
+}
+
 fn steer_key(provider: hangar_transcript::Provider) -> (&'static str, &'static str) {
     match provider {
         hangar_transcript::Provider::Antigravity => ("alt+m to send immediately", "M-m"),
@@ -1672,7 +1677,7 @@ pub async fn control(
                 let (hint, key) = steer_key(target.provider);
                 // O quadro guardado pode ser de antes de a mensagem entrar na fila da TUI: relê antes de concluir.
                 let waiting = |frame: &Result<OtherFrame, RuntimeError>| {
-                    frame.as_ref().is_ok_and(|frame| !frame.text.contains(hint))
+                    frame.as_ref().is_ok_and(|frame| !shows_hint(&frame.text, hint))
                 };
                 let mut before = context.frame(true, false).await;
                 for _ in 0..3 {
@@ -1699,7 +1704,7 @@ pub async fn control(
                 loop {
                     context.pause(PROOF_INTERVAL, false).await?;
                     let after = context.frame(false, false).await?;
-                    if !after.text.trim().is_empty() && !after.text.contains(hint) {
+                    if !after.text.trim().is_empty() && !shows_hint(&after.text, hint) {
                         break Ok(context.reply(RuntimeDisposition::Accepted, json!({"ok":true,"steered":true})));
                     }
                     if Instant::now() >= until { break Ok(context.unknown("other_terminal_steer_unconfirmed")); }

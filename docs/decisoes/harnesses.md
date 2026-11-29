@@ -93,9 +93,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   conta padrão: o comando grava sempre nela, porque o `agy` com terminal ignora `GEMINI_HOME`. O mesmo comando grava o retrato da conversa
   (`hangar-status/<conversa>.json`: janela de contexto, modelo, modo, estado, subagentes), de onde a linha da sessão
   com terminal tira a janela do contexto. Com terminal, orientar é o Alt+M da fila da TUI (`▸ <texto> (alt+m to send
-  immediately)`), como o Ctrl+S do Kimi (`session_write::input::tui_queue`); a falha do modelo ou da API vira aviso de
-  erro pelo passo `ERROR_MESSAGE` do transcript, só a primeira tentativa, com o texto do modo sem terminal
-  (`acp::failure_text`). Ver
+  immediately)`), como o Ctrl+S do Kimi (`session_write::input::tui_queue`); o turno com terminal que parou numa falha do
+  modelo ou da API (o último `ERROR_MESSAGE` sem resposta do modelo depois) ganha pelo ator o mesmo aviso
+  `headless_turno_erro` do sem terminal, com o texto dele (`acp::failure_text`); a tentativa que o `agy` recupera não
+  conta. O leitor do transcript não converte o passo: o `agy acp` grava o mesmo arquivo, e o sem terminal já avisa
+  pelo ACP. Ver
   [Cota do Antigravity pela statusline](#cota-do-antigravity-pela-statusline-28112026) e
   [Antigravity com terminal: contexto, orientar e erros](#antigravity-com-terminal-contexto-orientar-e-erros-28112026). A tela dos Termos e a das cores do
   primeiro uso viram cartão (`agy_terms`, `agy_onboarding_list`), e a tecla só sai da opção que a pessoa
@@ -1467,18 +1469,22 @@ Medido no agy 1.5.19, TUI num tmux à parte, `--model gemini-3.8-flash-low` (a f
   turno como turno novo. Com Alt+M (`M-m` no tmux) a linha vira `⎿  Sending to agent...` e entra no turno em curso
   (a resposta saiu "pronto. ok3").
 - **Erros no transcript:** a falha da API grava `{"type":"ERROR_MESSAGE","error":"API error (attempt N): …"}`, uma
-  linha por tentativa (vistas três seguidas sem rede). A tela da TUI mostra o mesmo; o modo sem terminal recebe a
+  linha por tentativa (vistas oito seguidas sem rede, e o pedido seguinte da pessoa só 20 min depois); não há passo
+  próprio da falha final, que só se sabe pelo turno parado sem resposta depois. A tela da TUI mostra o mesmo; o modo sem terminal recebe a
   falha como texto do turno pelo ACP.
 - **Faixa ao vivo:** o ator do terminal publica o `tool` do retrato ao vivo (o mesmo evento `ferramenta` do sem
   terminal, `runtime::antigravity::live_tool`) no passo de observação, só com o chat aberto: a chamada sem saída do
   subagente que a statusline diz `running` (pelo papel, que é o que ela traz), senão a da última resposta da conversa
-  principal (`hangar_transcript::agy_pending_tool`); qualquer passo depois das chamadas que não seja a saída delas
-  (erro da API, cancelamento, recado) encerra a faixa. Transcript, retrato e pasta de subagentes só são relidos quando
+  principal (`hangar_transcript::agy_pending_tool`). A resposta nova, o erro da API e o resumo da conversa encerram a
+  chamada; a mensagem mandada no meio do turno (a fila da TUI) e o recado do sistema não. Subagente só entra vivo
+  (`SUBAGENT_STATE_ALIVE`), o que escreveu por último primeiro. Transcript, retrato e pasta de subagentes só são relidos quando
   mudam. Limite: uma escrita de arquivo maior que o rabo lido (256 KiB) na última resposta corta a linha dela, e a
   faixa fica vazia até a saída chegar.
 - **Clientes:** o agy entra nos modos de entrega do nativo e do Expo, com e sem terminal; "Na conversa" é o envio
   direto, como no Kimi, porque o Alt+M e o prompt novo do ACP entram no turno sem cortá-lo. O Orientar com texto vale
   para o agy nos dois modos.
+- **Poda:** o retrato `hangar-status/<conversa>.json` sai pela poda dos sidecars (`prune_conversations`) depois de
+  7 dias sem escrita, salvo a conversa aberta; a statusline o refaz quando a conversa volta com terminal.
 - **Fica de fora:** pensamento ao vivo (o `agy` com terminal não o grava em lugar que o Hangar alcance).
 
 ## Orientar pela fila da CLI (22/11/2026)
