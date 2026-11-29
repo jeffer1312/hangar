@@ -20,37 +20,8 @@ use std::{
 #[path = "files_contract_tests.rs"]
 mod contract_tests;
 
-#[derive(Debug)]
-pub enum Error {
-    Io(io::Error),
-    Invalid(String),
-    Changed(String),
-    Displaced(String),
-}
-impl From<io::Error> for Error {
-    fn from(e: io::Error) -> Self {
-        Self::Io(e)
-    }
-}
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Io(e) => write!(f, "{e}"),
-            Self::Invalid(e) | Self::Changed(e) | Self::Displaced(e) => write!(f, "{e}"),
-        }
-    }
-}
-impl std::error::Error for Error {}
-
-pub(super) fn matches_json_record(path: &Path, windows: bool) -> bool {
-    path.file_name().is_some_and(|name| {
-        let name = name.to_string_lossy();
-        if windows {
-            static PATTERN: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
-            PATTERN.get_or_init(|| regex::Regex::new(r"(?i)\.json\z").expect("Padrão constante")).is_match(&name)
-        } else { name.ends_with(".json") }
-    })
-}
+pub use hangar_codex_instructions::Error;
+pub(super) use hangar_codex_instructions::projects::matches_json_record;
 pub fn read(path: &Path) -> Result<Option<Vec<u8>>, Error> {
     match fs::read(path) {
         Ok(b) => Ok(Some(b)),
