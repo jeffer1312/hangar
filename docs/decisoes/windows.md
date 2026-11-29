@@ -1048,7 +1048,7 @@ Windows, `sh` no resto); o caminho Windows é conferido pelo job Windows do CI.
 
 ## Terminal real do dono no Windows
 
-(06/10/2026, parte 4 da migração, Task 10.) O `term/pty.rs` usa o `portable-pty` 0.9 também no
+(06/10/2026, parte 4 da migração, Task 10.) O `hangar-terminal-pty/src/pty.rs` usa o `portable-pty` 0.9 também no
 Windows. Diferenças conferidas na fonte do crate e no `conpty.py`:
 
 - O `take_writer` do Unix tem um `Drop` que escreve `"\n"` + Ctrl-D no PTY (por isso o Unix usa

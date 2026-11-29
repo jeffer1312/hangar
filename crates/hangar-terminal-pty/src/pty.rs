@@ -266,7 +266,6 @@ fn backpressure_pauses_reader() {
     drop(receiver);
     let first_drained = signals.recv_timeout(Duration::from_secs(5));
     let drained = signals.recv_timeout(Duration::from_secs(5));
-    reader.join().unwrap();
 
     assert_eq!(full, Ok((FULL, false)));
     assert_eq!(buffered, OUTPUT_SLOTS);
@@ -274,6 +273,7 @@ fn backpressure_pauses_reader() {
     // Sem ouvinte, o leitor segue drenando até o fim do PTY.
     assert_eq!(first_drained, Ok((FIRST_DRAINED, true)));
     assert_eq!(drained, Ok((DRAINED, true)));
+    reader.join().unwrap();
 }
 
 /// Nunca o `take_writer` no Unix: o `Drop` dele escreve "\n" + EOF no PTY, e o tmux entrega ao
