@@ -338,11 +338,14 @@ impl Hangar {
             page = page.child(self.mark(settings_alert_banner(theme::Alert::Info, tr("orchestration_unrestricted")), "orchestration_unrestricted")
                 .id("orchestration-unrestricted").role(Role::Status));
         }
+        // Com o editor aberto, o desfecho do Salvar fica no rodapé, junto do botão; sem ele, no corpo.
+        let editing = self.orchestration.draft.is_some();
+        let save_error = || self.orchestration.error.as_ref().map(|error| settings_alert_banner(theme::Alert::Danger, error.clone())
+            .id("orchestration-save-error").role(Role::Alert));
+        let saved = || self.orchestration.saved.then(|| div().id("orchestration-saved").role(Role::Status).text_sm()
+            .text_color(theme::success()).child(tr("orchestration_saved")));
         page = page
-            .when_some(self.orchestration.error.as_ref(), |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error.clone())
-                .id("orchestration-save-error").role(Role::Alert)))
-            .when(self.orchestration.saved, |el| el.child(div().id("orchestration-saved").role(Role::Status).text_sm()
-                .text_color(theme::success()).child(tr("orchestration_saved"))))
+            .when(!editing, |el| el.children(save_error()).children(saved()))
             .when(self.orchestration.reload_required, |el| el.child(Button::new("orchestration-reload")
                 .outline().small().self_start().label(tr("orchestration_reload"))
                 .on_click(cx.listener(|this, _, _, cx| this.load_orchestration(cx)))));
@@ -412,7 +415,8 @@ impl Hangar {
         }
         let (detail, save) = self.render_orchestration_detail(data, cx);
         page = page.child(div().flex().flex_wrap().items_start().gap_4().child(list).child(detail));
-        SettingsPage::new(header, page).when_some(save, |view, save| view.footer(settings_footer().child(save)))
+        SettingsPage::new(header, page).when_some(save, |view, save| view.footer(settings_footer()
+            .children(save_error().map(|error| error.flex_1().min_w_0())).children(saved()).child(save)))
     }
 
     /// O editor da conta escolhida e o Salvar dele, que vai para o rodapé fixo da página.

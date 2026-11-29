@@ -1313,7 +1313,7 @@ impl IntegrationsPage {
                 .size(px(12.))
                 .rounded_full()
                 .border_2()
-                .border_color(theme::settings_card())
+                .border_color(theme::settings_card_ring())
                 .bg(status_dot(item.status)),
         );
         // Recém-criada: a página rola até ela uma vez e o fundo acende e apaga, para a pessoa ver onde ela entrou.

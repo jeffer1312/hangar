@@ -37,7 +37,7 @@ pub(crate) use proxy_update::{update_available_banner as cliproxy_update_availab
     CardView as CliproxyCardView, adopt_button as cliproxy_adopt_button, adopt_done_banner as cliproxy_adopt_done_banner,
     adopt_running_banner as cliproxy_adopt_running_banner, card_note as cliproxy_card_note, connect_button as cliproxy_connect_button,
     proxy_card_view as cliproxy_card_view};
-use super::settings::{Page, PageHeader, SettingsPage, WIDE_WIDTH, segments, settings_alert_banner, settings_box, settings_toolbar};
+use super::settings::{Page, PageHeader, SettingsPage, segments, settings_alert_banner, settings_box, settings_toolbar};
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use gpui_kit::component::menu::DropdownMenu;
 use serde::Deserialize;
@@ -1646,7 +1646,7 @@ const NAME_MIN: f32 = 300.;
 /// próprio, menos o recuo dela e o da linha, deixando ao nome da conta cerca de `NAME_MIN`; nunca menos que 5 horas,
 /// semana, reset e uma de modelo.
 fn column_room(viewport: f32) -> usize {
-    let column = (viewport - 284. - 20.).min(WIDE_WIDTH) - 56.;
+    let column = super::settings::wide_column_width(viewport);
     let free = column - 32. - 24. - ACTIONS - NAME_MIN;
     (((free + COLUMN_GAP) / (COLUMN + COLUMN_GAP)).floor().max(0.) as usize).max(4)
 }

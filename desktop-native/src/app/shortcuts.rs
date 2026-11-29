@@ -622,8 +622,10 @@ impl Hangar {
         // A falha fica logo abaixo da lista (e dentro do formulário aberto), nunca só no rodapé fora da tela.
         let error_line = s.save_error.clone().map(|error| settings_alert_banner(theme::Alert::Danger, error).id("shortcuts-save-error").role(Role::Alert));
         // Sem o formulário, a falha (do Restaurar padrão, por exemplo) fica junto das ações fixas, não depois da lista inteira.
-        let (header, error_line) = if open_form { (header, error_line) } else { (header.when_some(error_line, |header, error| header.note(error)), None) };
         let feedback = s.saved.filter(|_| s.save_error.is_none()).map(|_| div().text_size(px(12.5)).text_color(theme::success()).child(tr("shortcuts_saved")));
+        let (header, error_line, feedback) = if open_form { (header, error_line, feedback) } else {
+            (header.when_some(error_line, |header, error| header.note(error)).when_some(feedback, |header, saved| header.note(saved)), None, None)
+        };
         // Caixa própria para mover a lista para outra máquina.
         let transfer = settings_box().child(div().px(px(16.)).py(px(12.))
             .flex().flex_wrap().items_center().gap(px(8.))

@@ -581,9 +581,10 @@ impl Hangar {
     pub(super) fn open_settings_from_env(&mut self, cx: &mut Context<Self>) {
         let Ok(open) = std::env::var("HANGAR_NATIVE_OPEN") else { return };
         let Some(page) = open.strip_prefix("settings:").and_then(|key| Page::sections().find(|p| p.key() == key)) else { return };
-        if self.settings.is_some() { return; }
+        // Só na primeira conexão: fechada a página, a reconexão não a reabre. As leituras dela vêm do fluxo da reconexão.
+        static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if self.settings.is_some() || OPENED.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
         self.settings = Some(page);
-        self.settings_opened(page, cx);
         cx.notify();
     }
 
@@ -1175,6 +1176,14 @@ const COLUMN_INSET: f32 = 28.;
 /// Coluna padrão das páginas de Configurações, encostada à esquerda do painel; página nova não define largura própria.
 pub(crate) fn page_column(el: Div) -> Div {
     el.w_full().max_w(px(COMFORT_WIDTH)).px(px(COLUMN_INSET))
+}
+
+/// Largura útil da coluna larga para a janela dada: menos a navegação, as margens da caixa solta (as duas pontas e o vão
+/// entre os painéis) e o recuo da coluna. Quem decide colunas pela largura conta com isto, senão a janela grande abre
+/// colunas que a coluna larga não comporta.
+pub(crate) fn wide_column_width(window: f32) -> f32 {
+    let floating_margins = if theme::is_floating() { 30. } else { 0. };
+    (window - 284. - floating_margins).min(WIDE_WIDTH) - 2. * COLUMN_INSET
 }
 
 /// A coluna das páginas em grade de cartões.

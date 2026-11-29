@@ -967,7 +967,8 @@ impl Hangar {
             .disabled(!has_data || download.loading || self.api.is_none())
             .on_click(cx.listener(|this, _, _, cx| this.download_diary(cx)));
         // O botão de baixar mora no cabeçalho; a linha fica com o que o arquivo tem e o desfecho do download.
-        let file_box = settings_box().child(self.row_with(IconName::FileText, "settings_diary_download",
+        // A busca por "Baixar" leva ao botão do cabeçalho; a linha só diz o que o arquivo tem.
+        let file_box = settings_box().child(setting_row(false, IconName::FileText, tr("settings_diary_download"),
             // A cor mora num filho: a linha pinta a própria descrição de cinza por cima.
             div().child(div().when(failed, |el| el.text_color(theme::danger_text())).child(status)), true, div().into_any_element()));
 
@@ -1015,7 +1016,8 @@ impl Hangar {
                 cx.notify();
             })));
         let header = self.page_top("settings_page_diary", tr("settings_diary_lead").replace("{server}", &server))
-            .when_some(to_report, |header, button| header.action(button)).action(button);
+            .when_some(to_report, |header, button| header.action(button))
+            .action(self.mark_fixed(div().rounded(px(8.)).child(button), "settings_diary_download"));
         let body = div().flex().flex_col()
             .child(self.heading("settings_diary_rules").mt_0()).child(rules)
             .child(self.heading("settings_diary_file")).child(file_box)

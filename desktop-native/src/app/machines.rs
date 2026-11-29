@@ -13,7 +13,7 @@ use add::{AddMachine, Found};
 use pair::Pair;
 use super::server_config::chip;
 use crate::api::route::{RouteKind, route_kind};
-use super::settings::{section_head, setting_row, settings_alert_banner, settings_box, Page, PageHeader, SettingsPage, WIDE_WIDTH};
+use super::settings::{section_head, setting_row, settings_alert_banner, settings_box, Page, PageHeader, SettingsPage};
 use gpui_kit::component::{WindowExt, switch::Switch, tooltip::Tooltip};
 
 /// O web espera o serviço voltar por até 2 minutos, perguntando a cada 2 segundos.
@@ -70,10 +70,7 @@ fn tile(content: impl IntoElement, size: f32, fill: Hsla, dot: Option<(Hsla, boo
             .map(|d| if filled { d.bg(color) } else { d.border_2().border_color(color) })))
 }
 
-/// Largura útil da coluna larga das Configurações para a janela dada: menos a navegação (284), as margens da caixa
-/// solta e o recuo da coluna. Quem decide colunas pela largura conta com isto, senão a janela grande abre colunas que a
-/// coluna de 1240px não comporta.
-pub(super) fn settings_column_width(window: f32) -> f32 { (window - 284. - 20.).min(WIDE_WIDTH) - 56. }
+pub(super) fn settings_column_width(window: f32) -> f32 { super::settings::wide_column_width(window) }
 
 fn initial(name: &str) -> String { name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default() }
 

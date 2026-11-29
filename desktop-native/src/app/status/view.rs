@@ -118,7 +118,7 @@ fn spark_chart(id: &'static str, label: &str, spark: &Spark) -> Stateful<Div> {
         .focusable().tab_stop(true).focus_visible(|el| el.border_1().border_color(theme::accent_focus()))
         .relative().w_full().h(px(SPARK_HEIGHT)).child(chart)
         .child(div().absolute().right(px(-5.)).top(px(last_y - 5.)).size(px(10.)).rounded_full()
-            .border_2().border_color(theme::settings_card()).bg(color))
+            .border_2().border_color(theme::settings_card_ring()).bg(color))
 }
 
 impl Hangar {
@@ -281,12 +281,12 @@ pub(crate) fn status_server(s: &ServerCards, flash: bool) -> Div {
 
 fn event_mark(kind: ExitKind) -> Div {
     match kind {
-        ExitKind::Crash => div().size(px(18.)).ml(px(-9.)).top(px(14.)).rounded_full().border_2().border_color(theme::settings_card()).bg(theme::danger()),
+        ExitKind::Crash => div().size(px(18.)).ml(px(-9.)).top(px(14.)).rounded_full().border_2().border_color(theme::settings_card_ring()).bg(theme::danger()),
         // O anel na cor do cartão é um losango maior por baixo, como a borda dos círculos.
         ExitKind::Update => div().size(px(20.)).ml(px(-10.)).top(px(13.))
-            .child(div().absolute().top(px(0.)).left(px(0.)).child(diamond(20., theme::settings_card())))
+            .child(div().absolute().top(px(0.)).left(px(0.)).child(diamond(20., theme::settings_card_ring())))
             .child(div().absolute().top(px(3.)).left(px(3.)).child(diamond(14., theme::accent()))),
-        ExitKind::Requested => div().size(px(14.)).ml(px(-7.)).top(px(16.)).rounded_full().border_2().border_color(theme::settings_card()).bg(theme::muted()),
+        ExitKind::Requested => div().size(px(14.)).ml(px(-7.)).top(px(16.)).rounded_full().border_2().border_color(theme::settings_card_ring()).bg(theme::muted()),
     }
 }
 

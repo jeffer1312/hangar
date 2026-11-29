@@ -319,6 +319,9 @@ pub fn settings_card() -> Hsla {
     if c.dark { hex(c.line, 0.05) } else { hsla(0., 0., 1., 0.55) }
 }
 pub fn settings_card_border() -> Hsla { if see_through() { hex(colors().line, 0.12) } else { border() } }
+/// Anel que recorta uma marca da linha de trás dentro do cartão: sobre o vidro o cartão é quase transparente e não
+/// cobriria a linha, então o anel usa a superfície cheia do painel.
+pub fn settings_card_ring() -> Hsla { if see_through() { surface() } else { settings_card() } }
 /// Topo do cartão com o cabeçalho de seção, um tom acima das linhas.
 pub fn settings_section_head_bg() -> Hsla { hex(colors().line, 0.025) }
 

@@ -177,7 +177,7 @@ const GRID_GAP: f32 = 12.;
 struct Layout { two_columns: bool, computer_columns: u16 }
 
 /// Janela larga: computadores à esquerda (60%), celulares e site à direita. A grade cabe quantos blocos de 210 px houver.
-/// A conta é na coluna larga, que para em 1240px: janela maior não abre mais blocos do que ela comporta.
+/// A conta é na coluna larga, que tem teto (`WIDE_WIDTH`): janela maior não abre mais blocos do que ela comporta.
 fn page_layout(viewport: f32) -> Layout {
     let content = super::machines::settings_column_width(viewport).max(0.);
     let two_columns = content >= TWO_COLUMNS_FROM;
@@ -1534,7 +1534,7 @@ mod tests {
     #[test]
     fn wide_window_splits_the_page_and_fits_the_computer_grid() {
         assert_eq!(page_layout(1400.), Layout { two_columns: true, computer_columns: 2 });
-        assert_eq!(page_layout(1900.), Layout { two_columns: true, computer_columns: 3 }, "a coluna para em 1240px");
+        assert_eq!(page_layout(1900.), Layout { two_columns: true, computer_columns: 3 }, "a coluna para no teto da coluna larga");
         assert_eq!(page_layout(2560.), Layout { two_columns: true, computer_columns: 3 }, "janela maior não alarga a grade");
         assert_eq!(page_layout(1200.), Layout { two_columns: false, computer_columns: 3 });
         assert_eq!(page_layout(400.), Layout { two_columns: false, computer_columns: 1 }, "estreita demais ainda tem uma coluna");
