@@ -4,7 +4,7 @@
 //! lateral lê a mesma resolução, e o que for salvo ou lido aqui aparece lá na hora.
 use super::*;
 use super::device::Remote;
-use super::settings::{section_head, segments, settings_box};
+use super::settings::{SettingsPage, section_head, segments, settings_alert_banner, settings_box};
 use serde_json::Map;
 
 /// Os botões nativos de hoje, na ordem de hoje. Só "anexos" roda no painel nativo; os outros são preservados na ordem.
@@ -527,6 +527,8 @@ impl Hangar {
             confirm: item.as_ref().is_some_and(Item::confirm), hangar: item.as_ref().is_some_and(Item::runs_in_hangar),
             home: item.as_ref().is_none_or(Item::hangar_home), ask: item.as_ref().is_none_or(Item::answer_in_app), _subscriptions: subscriptions });
         if !shell { self.load_suggestions(); }
+        // O formulário nasce no fim do corpo: na página das Configurações, a rolagem leva até ele.
+        if self.settings == Some(super::settings::Page::Shortcuts) { self.jump_to("shortcuts_form"); }
         cx.notify();
     }
 
@@ -574,22 +576,22 @@ impl Hangar {
         true
     }
 
-    pub(super) fn render_shortcuts_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_shortcuts_page(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         let keyboard = self.render_keyboard_settings(cx);
-        let page = div().flex().flex_col().child(self.page_top("settings_page_shortcuts", tr("keyboard_page_lead")))
-            .child(keyboard);
+        let header = self.page_top("settings_page_shortcuts", tr("keyboard_page_lead"));
+        let page = div().flex().flex_col().gap(px(24.)).child(keyboard);
         let note = |text: String, color: Hsla| div().px_4().py(px(18.)).text_size(px(13.)).text_color(color).whitespace_normal().child(text);
-        if self.api.is_none() { return page.child(settings_box().mt(px(24.)).child(note(tr("settings_offline"), theme::muted()))).into_any_element(); }
+        if self.api.is_none() { return SettingsPage::new(header, page.child(settings_box().child(note(tr("settings_offline"), theme::muted())))); }
         let s = &self.shortcuts;
         match (&s.load.value, s.load.loading) {
-            (None, _) => return page.child(settings_box().mt(px(24.)).child(note(tr("shortcuts_loading"), theme::muted()))).into_any_element(),
+            (None, _) => return SettingsPage::new(header, page.child(settings_box().child(note(tr("shortcuts_loading"), theme::muted())))),
             (Some(Err(error)), loading) => {
                 let retry = Button::new("shortcuts-retry").outline().small().icon(IconName::RefreshCw)
                     .label(tr(if loading { "shortcuts_loading" } else { "shortcuts_retry" })).disabled(loading)
                     .on_click(cx.listener(|this, _, _, cx| this.load_shortcuts(cx)));
-                return page.child(settings_box().mt(px(24.))
-                    .child(note(format!("{} {error}", tr("shortcuts_load_failed")), theme::danger()))
-                    .child(div().px_4().pb(px(16.)).flex().child(retry))).into_any_element();
+                return SettingsPage::new(header, page.child(settings_box()
+                    .child(div().p_4().child(settings_alert_banner(theme::Alert::Danger, format!("{} {error}", tr("shortcuts_load_failed")))))
+                    .child(div().px_4().pb(px(16.)).flex().child(retry))));
             }
             _ => {}
         }
@@ -600,28 +602,33 @@ impl Hangar {
         for (n, item) in s.items.iter().enumerate() {
             list = list.child(self.render_shortcut_row(item, n, count, saving, false, cx));
         }
-        // Repor um nativo é adicionar um item à lista: vive no rodapé DELA, ao lado do Adicionar, não numa linha solta
-        // no meio da pilha de botões.
+        // Repor um nativo é adicionar um item à lista: vive no rodapé DELA, não numa linha solta no meio das caixas.
         let missing: Vec<&str> = NATIVES.into_iter().filter(|a| !s.items.iter().any(|i| i.kind() == "internal" && i.action() == *a)).collect();
         let restore_natives = (!missing.is_empty()).then(|| div().flex().flex_wrap().items_center().justify_end().gap(px(6.))
             .child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("shortcuts_restore_native")))
             .children(missing.into_iter().map(|action| Button::new(SharedString::from(format!("shortcut-native-{action}"))).ghost().small()
                 .icon(IconName::Plus).label(native_label(action)).disabled(saving)
                 .on_click(cx.listener(move |this, _, _, cx| this.shortcuts_edit(cx, |items| items.push(Item::native(action))))))));
-        // Adicionar é a ação da lista: botão primário no rodapé DA CAIXA, colado nela, em vez de solto embaixo com o
-        // mesmo peso de Importar, Exportar e Restaurar.
-        let add = self.mark(card_footer(), "shortcuts_add")
-            .child(Button::new("shortcut-add").primary().small().icon(IconName::Plus).label(tr("shortcuts_add"))
-                .disabled(saving).on_click(cx.listener(|this, _, window, cx| this.open_shortcut_form(None, false, window, cx))))
-            .child(div().flex_1().min_w_0().flex().justify_end().children(restore_natives));
         let open_form = matches!(&s.form, Some(form) if !form.project);
-        let list = list.when(!open_form, |el| el.child(add));
-        let form = open_form.then(|| match &s.form { Some(form) => self.render_shortcut_form(form, cx), None => div() });
+        // Adicionar e Restaurar padrão são as ações da página, no cabeçalho fixo; com o formulário aberto o Adicionar espera.
+        let add = self.mark_fixed(div().rounded(px(8.)), "shortcuts_add")
+            .child(Button::new("shortcut-add").primary().small().icon(IconName::Plus).label(tr("shortcuts_add"))
+                .disabled(saving || open_form).on_click(cx.listener(|this, _, window, cx| this.open_shortcut_form(None, false, window, cx))));
+        let restore = self.mark_fixed(div().rounded(px(8.)), "shortcuts_restore")
+            .child(Button::new("shortcuts-restore").outline().small().label(tr("shortcuts_restore")).tooltip(tr("shortcuts_restore_help"))
+                .disabled(saving).on_click(cx.listener(|this, _, _, cx| this.save_shortcuts(None, cx))));
+        let header = header.action(add).action(restore);
+        let list = list.when_some(restore_natives.filter(|_| !open_form), |el, natives| el.child(card_footer()
+            .child(div().flex_1().min_w_0().flex().justify_end().child(natives))));
+        let form = open_form.then(|| self.mark(div().relative().child(match &s.form { Some(form) => self.render_shortcut_form(form, cx), None => div() }), "shortcuts_form"));
         // A falha fica logo abaixo da lista (e dentro do formulário aberto), nunca só no rodapé fora da tela.
-        let error_line = s.save_error.clone().map(|error| div().id("shortcuts-save-error").role(Role::Alert).text_size(px(12.5))
-            .text_color(theme::danger()).whitespace_normal().child(error));
-        let feedback = s.saved.filter(|_| s.save_error.is_none()).map(|_| div().text_color(theme::success()).child(tr("shortcuts_saved")));
-        // Caixa própria para mover a lista para outra máquina; repor o padrão fica no rodapé da página.
+        let error_line = s.save_error.clone().map(|error| settings_alert_banner(theme::Alert::Danger, error).id("shortcuts-save-error").role(Role::Alert));
+        // Sem o formulário, a falha (do Restaurar padrão, por exemplo) fica junto das ações fixas, não depois da lista inteira.
+        let feedback = s.saved.filter(|_| s.save_error.is_none()).map(|_| div().text_size(px(12.5)).text_color(theme::success()).child(tr("shortcuts_saved")));
+        let (header, error_line, feedback) = if open_form { (header, error_line, feedback) } else {
+            (header.when_some(error_line, |header, error| header.note(error)).when_some(feedback, |header, saved| header.note(saved)), None, None)
+        };
+        // Caixa própria para mover a lista para outra máquina.
         let transfer = settings_box().child(div().px(px(16.)).py(px(12.))
             .flex().flex_wrap().items_center().gap(px(8.))
             .child(Button::new("shortcuts-import").outline().small().icon(IconName::Upload).label(tr("shortcuts_import"))
@@ -633,14 +640,11 @@ impl Hangar {
             .children(self.render_checks(cx)));
         let draft = self.render_import_draft(cx);
         let export = self.render_export_draft(cx);
-        let footer = self.mark(div().mt(px(8.)).pt(px(16.)), "shortcuts_restore").border_t_1().border_color(theme::border()).flex().items_center().gap(px(10.))
-            .child(Button::new("shortcuts-restore").outline().small().label(tr("shortcuts_restore")).tooltip(tr("shortcuts_restore_help"))
-                .disabled(saving).on_click(cx.listener(|this, _, _, cx| this.save_shortcuts(None, cx))))
-            .child(div().flex_1().min_w_0().flex().justify_end().text_size(px(12.5)).whitespace_normal().children(feedback));
         let project = self.render_project_shortcuts(cx);
         // Uma pilha de caixas com o mesmo vão, como Máquinas e Contas: a página deixa de ser lista + botões avulsos.
-        page.child(div().mt(px(20.)).flex().flex_col().gap(px(16.)).pb(px(8.))
-            .child(list).children(error_line).children(form).child(transfer).children(export).children(draft).child(footer).children(project)).into_any_element()
+        let body = page.child(div().flex().flex_col().gap(px(16.))
+            .child(list).children(error_line).children(feedback).children(form).child(transfer).children(export).children(draft).children(project));
+        SettingsPage::new(header, body)
     }
 
     /// Seção "Deste projeto": só com uma sessão aberta. Cada mudança grava na hora, sem o Salvar dos globais.
@@ -653,7 +657,7 @@ impl Hangar {
         // miúdo em negrito não dizia que dali para baixo era outra lista.
         let head = |title: String| section_head(IconName::Folder, title, Some(tr("shortcuts_project_lead")), None, px(16.));
         let section = div().id("project-shortcuts").flex().flex_col().gap(px(10.));
-        let save_error = p.save_error.clone().map(|error| div().text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error));
+        let save_error = p.save_error.clone().map(|error| settings_alert_banner(theme::Alert::Danger, error));
         let project = match (&p.list.value, p.list.loading) {
             (None, _) => return Some(section.child(settings_box().child(head(tr("shortcuts_project")))
                 .child(note(tr("shortcuts_project_loading"), theme::muted())))),
@@ -662,7 +666,7 @@ impl Hangar {
                     .label(tr(if loading { "shortcuts_loading" } else { "shortcuts_retry" })).disabled(loading)
                     .on_click(cx.listener(|this, _, _, cx| { this.load_project_shortcuts(); cx.notify(); }));
                 return Some(section.child(settings_box().child(head(tr("shortcuts_project")))
-                    .child(note(tr("shortcuts_project_failed").replace("{reason}", error), theme::danger()))
+                    .child(div().p_4().child(settings_alert_banner(theme::Alert::Danger, tr("shortcuts_project_failed").replace("{reason}", error))))
                     .child(div().px_4().pb(px(16.)).flex().child(retry))).children(save_error));
             }
             (Some(Ok(project)), _) => project,
@@ -679,7 +683,7 @@ impl Hangar {
             .child(Button::new("project-shortcut-add").primary().small().icon(IconName::Plus)
                 .label(tr("shortcuts_project_add")).loading(saving).disabled(saving)
                 .on_click(cx.listener(|this, _, window, cx| this.open_shortcut_form(None, true, window, cx))))));
-        let form = open_form.then(|| match &self.shortcuts.form { Some(form) => self.render_shortcut_form(form, cx), None => div() });
+        let form = open_form.then(|| self.mark(div().relative().child(match &self.shortcuts.form { Some(form) => self.render_shortcut_form(form, cx), None => div() }), "shortcuts_form"));
         Some(section.child(list).children(form).children(save_error))
     }
 
@@ -727,7 +731,7 @@ impl Hangar {
         // (o fundo da outra some no vidro). A borda entra nas duas, senão uma fica 2px mais alta que a vizinha.
         let mark = mark.map(|(text, hangar)| div().flex_shrink_0().px(px(8.)).py(px(3.)).rounded_full().text_size(px(12.)).border_1()
             .when(hangar, |el| el.bg(theme::accent().opacity(0.16)).border_color(theme::accent().opacity(0.35)).text_color(theme::accent_text()))
-            .when(!hangar, |el| el.bg(theme::raised()).border_color(theme::border()).text_color(theme::muted())).child(text));
+            .when(!hangar, |el| el.bg(theme::inset()).border_color(theme::border()).text_color(theme::muted())).child(text));
         // A linha aberta no formulário troca a marca por "editando" e ganha um realce de destaque.
         let editing = self.shortcuts.form.as_ref().is_some_and(|f| f.project == project && f.editing.as_deref() == Some(id.as_str()));
         let mark = if editing { Some(div().flex_shrink_0().text_size(px(12.)).text_color(theme::faint()).child(tr_shared("atalhos_editando", &[]))) } else { mark };
@@ -749,7 +753,7 @@ impl Hangar {
             .flex().items_center().gap(px(12.)).px(px(16.)).py(px(10.)).min_h(px(56.))
             .when(editing, |el| el.bg(theme::accent().opacity(0.06)))
             .child(chrome::small_icon(IconName::GripVertical, 16., theme::faint()))
-            .child(div().size(px(34.)).flex_shrink_0().rounded(px(9.)).bg(theme::raised()).border_1().border_color(theme::border())
+            .child(div().size(px(34.)).flex_shrink_0().rounded(px(9.)).bg(theme::inset()).border_1().border_color(theme::border())
                 .flex().items_center().justify_center().child(icon_element(icon, 17., theme::muted())))
             .child(text)
             .child(actions)
@@ -875,7 +879,7 @@ impl Hangar {
         let pair = div().flex().flex_wrap().gap(px(16.))
             .child(field("shortcuts_label", Input::new(&form.label).into_any_element()).flex_1().min_w(px(220.)))
             .child(field(if form.shell { "shortcuts_command" } else { "shortcuts_text" }, content.into_any_element()).flex_1().min_w(px(220.)));
-        settings_box().mt(px(16.)).p(px(24.)).gap(px(18.)).rounded(px(12.)).bg(theme::surface()).border_color(theme::border_strong())
+        settings_box().mt(px(16.)).p(px(24.)).gap(px(18.)).border_color(theme::border_strong())
             .child(field("shortcuts_type", div().flex().child(kind).into_any_element()))
             .child(pair)
             .child(field("shortcuts_icon", glyphs.into_any_element()))
@@ -884,8 +888,7 @@ impl Hangar {
             .children(ask)
             .children(direct)
             .child(confirm)
-            .children(form_error.map(|error| div().id("shortcut-form-error").role(Role::Alert).text_size(px(13.)).text_color(theme::danger())
-                .whitespace_normal().child(error)))
+            .children(form_error.map(|error| settings_alert_banner(theme::Alert::Danger, error).id("shortcut-form-error").role(Role::Alert)))
             .child(div().flex().justify_end().gap(px(10.))
                 .child(Button::new("shortcut-form-cancel").outline().h(px(38.)).px(px(16.)).rounded(px(8.)).label(tr("cancel")).disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.close_shortcut_form(window, cx))))

@@ -7,7 +7,8 @@ use super::device::Remote;
 use super::harness::grouped_number;
 use super::plugins::date_text;
 use super::server_config::chip;
-use super::settings::{settings_box, Page};
+use super::vault::{alert_banner, field_error};
+use super::settings::{settings_alert_banner, settings_box, Page, PageHeader, SettingsPage};
 use serde::Deserialize;
 use std::{cell::Cell, rc::Rc};
 
@@ -538,19 +539,18 @@ impl Hangar {
             });
     }
 
-    pub(super) fn render_whatsapp(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let title = div().flex().items_center().gap_2()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(Page::WhatsApp.title()))
-            .child(chip(tr("server_scope"), theme::muted(), theme::raised()));
-        let mut page = div().flex().flex_col().gap_4().child(title);
+    pub(super) fn render_whatsapp(&mut self, cx: &mut Context<Self>) -> SettingsPage {
+        let mut header = PageHeader::new(Page::WhatsApp.title()).badge(chip(tr("server_scope"), theme::muted(), theme::inset()));
+        let mut page = div().flex().flex_col().gap_4();
         if self.api.is_none() {
-            return page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))).into_any_element();
+            return SettingsPage::new(header, page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))));
         }
+        // O erro de uma ação e o aviso de tirar o aparelho no celular valem para a página: ficam à vista no cabeçalho.
         if let Some(error) = self.whatsapp.error.clone() {
-            page = page.child(alert_line("whatsapp-write-error", error));
+            header = header.note(alert_banner("whatsapp-write-error", error));
         }
         if self.whatsapp.unlink_on_phone {
-            page = page.child(notice("whatsapp-unlink-on-phone", theme::warning(), IconName::TriangleAlert, tr("whatsapp_unlink_on_phone")));
+            header = header.note(settings_alert_banner(theme::Alert::Warning, tr("whatsapp_unlink_on_phone")).id("whatsapp-unlink-on-phone").role(Role::Status));
         }
         // A releitura para com a janela na bandeja; de volta à vista, retoma.
         let awaiting = self.whatsapp.awaiting_pair.is_some_and(|until| Instant::now() < until);
@@ -559,12 +559,12 @@ impl Hangar {
         }
         let state = match &self.whatsapp.state.value {
             Some(Ok(state)) => state,
-            Some(Err(error)) => return page.child(alert_line("whatsapp-load-error", error.clone()))
+            Some(Err(error)) => return SettingsPage::new(header, page.child(alert_banner("whatsapp-load-error", error.clone()))
                 .child(div().flex().child(Button::new("whatsapp-retry-load").outline().small().label(tr("server_retry"))
-                    .on_click(cx.listener(|this, _, _, cx| { this.whatsapp.error = None; this.whatsapp_read(false, cx); })))).into_any_element(),
-            None if self.whatsapp.state.loading => return page.child(div().id("whatsapp-loading").role(Role::Status).text_sm()
-                .text_color(theme::muted()).child(tr("loading"))).into_any_element(),
-            None => return page.into_any_element(),
+                    .on_click(cx.listener(|this, _, _, cx| { this.whatsapp.error = None; this.whatsapp_read(false, cx); }))))),
+            None if self.whatsapp.state.loading => return SettingsPage::new(header, page.child(div().id("whatsapp-loading").role(Role::Status).text_sm()
+                .text_color(theme::muted()).child(tr("loading")))),
+            None => return SettingsPage::new(header, page),
         };
         let view = view_of(state);
         if let Some((kind, code)) = failed_job(state).filter(|_| view != View::Working) {
@@ -613,7 +613,7 @@ impl Hangar {
             View::Connected => page.children(self.render_whatsapp_connected(state, cx)),
         };
         if state.installed && view != View::Working { page = page.child(self.render_whatsapp_actions(view, cx)); }
-        page.into_any_element()
+        SettingsPage::new(header, page)
     }
 
     fn render_whatsapp_off(&self, cx: &mut Context<Self>) -> Vec<Div> {
@@ -686,7 +686,7 @@ impl Hangar {
                     .child(Button::new("whatsapp-request-code").primary().small().label(tr("whatsapp_pair_request_code"))
                         .loading(w.busy == Some(Act::Pair)).disabled(busy)
                         .on_click(cx.listener(|this, _, _, cx| this.whatsapp_request_code(cx)))))
-                .children(w.phone_error.clone().map(|error| alert_line("whatsapp-phone-error", error)))
+                .children(w.phone_error.clone().map(|error| field_error("whatsapp-phone-error", error)))
                 .children(pair_code.map(|code| div().id("whatsapp-pair-code").flex().flex_col().gap_1()
                     .child(div().font_family(theme::MONO).text_size(px(22.)).font_weight(FontWeight::SEMIBOLD).child(code))
                     .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("whatsapp_pair_code_note")))))
@@ -803,8 +803,8 @@ impl Hangar {
 pub(crate) fn risk_box(accept: Checkbox) -> Stateful<Div> {
     let risks = [("whatsapp_risk_unofficial_title", "whatsapp_risk_unofficial"), ("whatsapp_risk_send_title", "whatsapp_risk_send"),
         ("whatsapp_risk_local_title", "whatsapp_risk_local"), ("whatsapp_risk_who_title", "whatsapp_risk_who")];
-    let warning = theme::warning();
-    div().id("whatsapp-risk").p_4().rounded(px(14.)).border_1().border_color(warning.alpha(0.3)).bg(warning.alpha(0.08))
+    let (fill, line, _) = theme::alert_surface(theme::Alert::Warning);
+    div().id("whatsapp-risk").p_4().rounded(px(12.)).border_1().border_color(line).bg(fill)
         .flex().flex_col().gap_2()
         .child(div().flex().items_center().gap_2()
             .child(chrome::small_icon(IconName::TriangleAlert, 15., theme::warning_text()))
@@ -903,33 +903,24 @@ fn info_line(first: bool, title: String, hint: Div) -> Div {
         .flex().flex_col().gap(px(2.)).child(div().text_sm().child(title)).child(hint)
 }
 
-/// O aviso de um problema, sem ação: quem tem ação a acrescenta embaixo.
+/// O aviso de um problema, sem ação: quem tem ação a acrescenta embaixo. A receita do `settings_alert_banner`, com
+/// título e espaço para o botão.
 fn problem_box(id: &'static str, title: String, body: String) -> Stateful<Div> {
-    settings_box().id(id).role(Role::Alert).p_4().gap_2()
+    let (fill, line, ink) = theme::alert_surface(theme::Alert::Warning);
+    div().id(id).role(Role::Alert).p_4().rounded(px(12.)).border_1().border_color(line).bg(fill).flex().flex_col().gap_2()
         .child(div().flex().items_center().gap_2()
-            .child(chrome::small_icon(IconName::TriangleAlert, 15., theme::warning()))
+            .child(chrome::small_icon(IconName::TriangleAlert, 15., ink))
             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(title)))
         .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(body))
 }
 
 fn hint(text: String) -> Div { div().text_xs().text_color(theme::muted()).whitespace_normal().child(text) }
 
-fn alert_line(id: &'static str, text: String) -> Stateful<Div> {
-    div().id(id).role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(text)
-}
-
-/// A falha em vermelho com a ação que tenta de novo ao lado.
+/// A falha na faixa de erro, com a ação que tenta de novo ao lado.
 fn alert_row(id: &'static str, text: String, action: Button) -> Stateful<Div> {
-    div().id(id).role(Role::Alert).flex().items_center().gap_3()
-        .child(div().flex_1().min_w_0().text_sm().text_color(theme::danger()).whitespace_normal().child(text))
-        .child(action)
-}
-
-fn notice(id: &'static str, color: Hsla, icon: IconName, text: String) -> Stateful<Div> {
-    div().id(id).role(Role::Status).w_full().px(px(12.)).py(px(10.)).flex().items_start().gap(px(10.)).rounded(px(10.)).border_1()
-        .border_color(color.alpha(0.3)).bg(color.alpha(0.08)).text_sm()
-        .child(chrome::small_icon(icon, 15., color))
-        .child(div().flex_1().min_w_0().whitespace_normal().child(text))
+    settings_alert_banner(theme::Alert::Danger, div().flex().flex_wrap().items_center().gap_3()
+        .child(div().flex_1().min_w(px(200.)).whitespace_normal().child(text))
+        .child(action)).id(id).role(Role::Alert)
 }
 
 /// A instalação ou atualização em curso, com as etapas na ordem do `step` do servidor.

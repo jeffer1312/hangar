@@ -16,7 +16,8 @@ Only terminal sessions use the tmux pane for live **state** and input. Server pi
 
 - Lista, transcript, estado, entrada e fila das sessões Claude/Codex são do Rust. O servidor
   coordena a execução em `runtime/`, `list/` e `state/`. A persistência e os recibos da fila
-  moram em `crates/hangar-runtime-queue/`.
+  moram em `crates/hangar-runtime-queue/`. O motor que interpreta eventos e comandos do Claude
+  sem terminal fica em `crates/hangar-claude-engine/`.
 - Codex (`runtime/codex*.rs`) — um app-server WebSocket de loopback por sessão Codex; o servidor
   consome eventos JSON-RPC enquanto a TUI `codex --remote` da mesma thread roda no tmux.
   O app-server é do PANE, não do servidor. Sem terminal, ele roda em stdio
@@ -282,11 +283,13 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 - **Config e opção moram em MODAL, não em painel docado.** Só o `DesktopSessionContext` fica
   docado. Tela de config usa **container query**, nunca media query — quem aperta a linha é a
   largura do painel.
-- **Página de configuração do nativo ocupa a largura do painel.** A coluna vem de
-  `page_column` (`desktop-native/src/app/settings.rs`); página não define largura própria. Só texto
-  corrido para em `READING_WIDTH` (explicação da página, da seção e da linha, e o artigo do
-  Manual). Ao criar página, use `page_top`, `section_head` e `setting_row`, que já aplicam isso.
-  [Decisão](docs/decisoes/frontend.md#configurações-do-nativo-ocupam-a-largura-do-painel-27112026).
+- **Configurações do nativo: o conteúdo é um painel irmão da navegação, em três faixas.** A página
+  devolve `SettingsPage` (cabeçalho fixo `PageHeader`, corpo que rola, rodapé fixo do Salvar) e o
+  `render_settings` (`desktop-native/src/app/settings.rs`) monta o painel; página não põe título no
+  corpo nem define largura. Coluna encostada à esquerda: 960 px (`page_column`), 1240 px nas grades
+  (`wide_column`), `READING_WIDTH` no artigo do Manual. Cartão é `settings_box`, aviso é
+  `settings_alert_banner`, linha em seção com `section_head` não repete o ícone (`row_plain`).
+  [Decisão](docs/decisoes/frontend.md#configurações-do-nativo-painel-de-vidro-unificado-29112026).
 - **Configurações do Expo usam listas de ajustes agrupados.** Cada linha mostra o nome e o
   valor atual; o toque edita ou abre os detalhes. Agrupe opções relacionadas, com rótulos únicos
   e explicações curtas quando ajudarem a decidir. Ações frequentes ficam à vista; diagnóstico
@@ -422,7 +425,8 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 ### Harnesses — Claude, Codex, Pi, omp, Kimi, Antigravity → [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md)
 
 **Antes de mexer em** `backend/app/adapters/codex/`, `codex_*.py`, `crates/hangar-server/src/harness_setup/`,
-`crates/hangar-antigravity/`, `crates/hangar-auto-continue/`, `crates/hangar-server/src/session_write/limit_switch.rs`,
+`crates/hangar-antigravity/`, `crates/hangar-auto-continue/`, `crates/hangar-claude-engine/`,
+`crates/hangar-server/src/session_write/limit_switch.rs`,
 `crates/hangar-server/src/runtime/` (atores Claude/Codex,
 lançamento, relançamento e religação ao mesmo cano em `cano_reconnect.rs`), statusline/prévia, hooks de estado, ou em sessão sem terminal:
 **leia a seção "Regras vigentes" de `docs/decisoes/harnesses.md`**. Cada regra ali já custou um

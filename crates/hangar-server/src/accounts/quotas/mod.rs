@@ -473,14 +473,16 @@ impl AccountService {
                             // Fica fora da leitura de rede (filtro acima): a cota sai do arquivo, na saída.
                             Origin::Antigravity => (reading("indisponivel", vec![], None), None, None),
                             Origin::Other(reader) => {
-                                let outcome = other::read(
+                                let (outcome, endpoint) = other::read_source(
                                     &other_client,
                                     &reader,
                                     &service.quotas.endpoints,
+                                    &service.env,
+                                    id,
                                     now(),
                                 )
                                 .await;
-                                (outcome.value, None, Some((outcome.contact, outcome.code, reader.kind())))
+                                (outcome.value, None, Some((outcome.contact, outcome.code, reader.kind(), endpoint)))
                             }
                         };
                         for field in ["id", "label", "provedor", "ativa"] {
@@ -503,15 +505,22 @@ impl AccountService {
             if value["motivo"] == "credencial-alterada" {
                 cache.remove(&id);
             }
+            let renewed_endpoint = contact.as_ref().and_then(|(_, _, _, endpoint)| endpoint.as_deref());
+            if let Some(endpoint) = renewed_endpoint {
+                cache.set_endpoint(&id, endpoint);
+            }
             cache.update(&id, value, at);
             if let Some(signature) = signature {
                 cache.set_credential(&id, signature);
             }
-            if let Some((_, endpoint)) = endpoints.iter().find(|(other, _)| *other == id) {
+            let endpoint = renewed_endpoint.or_else(|| {
+                endpoints.iter().find(|(other, _)| *other == id).map(|(_, endpoint)| endpoint.as_str())
+            });
+            if let Some(endpoint) = endpoint {
                 cache.set_endpoint(&id, endpoint);
             }
             // Tipo de leitor e degrau da espera vão no campo de sessão: id e nome do motor ficam fora.
-            let Some((contact, code, kind)) = contact else { continue };
+            let Some((contact, code, kind, _)) = contact else { continue };
             match contact {
                 other::Contact::Answered => cache.clear_unreachable(&id),
                 other::Contact::Refused => {

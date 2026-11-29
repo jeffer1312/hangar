@@ -17,13 +17,16 @@ use crate::routes::{AppState, cors, pass};
 use crate::runtime::gateway::WriteTarget;
 use crate::runtime::protocol::{Disposition, OperationKind, RuntimeCommand, RuntimeError, RuntimeReply};
 
+pub use hangar_interaction_policy::reply::Diary;
+pub(super) use hangar_interaction_policy::reply::{
+    MSG_CONTROL_DEFERRED, MSG_CONTROL_UNCONFIRMED, MSG_STEER_REFUSED, control_failed, diary_code,
+    payload_code, runtime_failed,
+};
+
 const MSG_UNKNOWN: &str = "resultado incerto; entrada conservada sem reenvio";
 const MSG_REJECTED: &str = "entrada recusada pelo runtime";
 const MSG_CLEAR_WAIT: &str = "Espere o /clear terminar e envie de novo.";
 pub(super) const MSG_STEER_UNKNOWN: &str = "resultado incerto; a operação foi conservada sem reenvio";
-pub(super) const MSG_STEER_REFUSED: &str = "operação recusada pelo runtime";
-pub(super) const MSG_CONTROL_DEFERRED: &str = "O controle não foi executado; confira a sessão.";
-pub(super) const MSG_CONTROL_UNCONFIRMED: &str = "Não foi possível confirmar o controle; confira a sessão antes de repetir.";
 
 pub struct Params<'a> {
     pub text: &'a str,
@@ -42,18 +45,7 @@ pub enum Sent {
     Refused { code: &'static str, msg: String, params: Value },
 }
 
-/// Evento e código do diário do Python (`runtime.send_*`), só código e nome da sessão.
-pub type Diary = Option<(&'static str, String)>;
-
 fn queued(text: &str) -> bool { !text.trim_start().starts_with('/') }
-
-/// O diário só aceita `[a-z0-9_]{1,64}`; o motivo do terminal pode trazer outra coisa.
-pub(super) fn diary_code(raw: &str) -> String {
-    let code: String = raw.chars().take(60).map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() { c } else { '_' }).collect();
-    if code.is_empty() { "unknown".into() } else { code }
-}
-
-pub(super) fn payload_code(reply: &RuntimeReply) -> Option<&str> { reply.payload["code"].as_str().filter(|c| !c.is_empty()) }
 
 fn failed(code: String, msg: String) -> (Sent, Diary) {
     let refused = Sent::Refused { code: "erro_envio_falhou", params: json!({"erro": msg}), msg };
@@ -175,13 +167,6 @@ fn steer_headless_claude(with_text: bool, control: &Result<RuntimeReply, Runtime
         Disposition::Unknown => sem_turno(MSG_STEER_UNKNOWN),
         _ => sem_turno(reply.payload["error"].as_str().filter(|e| !e.is_empty()).unwrap_or(MSG_STEER_REFUSED)),
     }
-}
-
-pub(super) fn control_failed(msg: &str) -> (StatusCode, Value) { (StatusCode::CONFLICT, detail_body("erro_opcao_nao_convergiu", msg, json!({}))) }
-
-/// Falha do runtime no `/steer` com terminal: o Python deixa virar 500; aqui tem código.
-pub(super) fn runtime_failed(error: &RuntimeError) -> (StatusCode, Value) {
-    (StatusCode::BAD_GATEWAY, detail_body("erro_envio_falhou", &error.to_string(), json!({"erro": error.to_string()})))
 }
 
 /// `/steer` com terminal, 1ª metade: `Ok(promoted)` quando o controle foi aceito.

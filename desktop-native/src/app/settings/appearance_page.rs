@@ -294,7 +294,7 @@ impl Hangar {
     }
 
     /// `wide`: a página tem a coluna ao lado com a prévia e o Estilo; sem ela (janela estreita ou ao vivo), ficam no corpo.
-    pub(in crate::app) fn render_appearance(&mut self, wide: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::app) fn render_appearance(&mut self, wide: bool, cx: &mut Context<Self>) -> SettingsPage {
         let a = appearance::get();
         let compact = a == a.compact_style();
         let floating = a.panels == Panels::Floating;
@@ -371,7 +371,7 @@ impl Hangar {
             .child(panel_card(Panels::Attached, cx)).child(panel_card(Panels::Floating, cx));
         let theme_body = div().pb(px(16.))
             .child(self.sublabel("settings_theme")).child(theme_cards)
-            .when_some(desktop_fallback, |el, note| el.child(div().px(inset).mt_3().text_sm().text_color(theme::warning()).child(note)))
+            .when_some(desktop_fallback, |el, note| el.child(div().px(inset).mt_3().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(note)))
             .child(div().mt(px(14.)).child(self.sublabel("settings_panels"))).child(panel_cards);
 
         // Destaque e tinta são do modo na tela; no Desktop as cores vêm do papel de parede.
@@ -539,7 +539,7 @@ impl Hangar {
                 background_effect.into_any_element(), true)))
             .child(self.line("settings_background_scope", None, true, background_scope, false))
             .child(self.line_with("settings_image", Some(image_description), true, image_actions.into_any_element(), false))
-            .when_some(self.backdrop_note.clone(), |el, note| el.child(div().px(inset).pb(px(10.)).text_sm().text_color(theme::warning()).child(note)))
+            .when_some(self.backdrop_note.clone(), |el, note| el.child(div().px(inset).pb(px(10.)).child(settings_alert_banner(theme::Alert::Warning, note))))
             .child(glass_label)
             .child(self.slider_line("settings_transparency",
                 Some(tr(if see_through { "settings_transparency_desc" } else { "settings_transparency_off" })), Knob::Transparency, see_through, &a, false, cx))
@@ -673,38 +673,40 @@ impl Hangar {
             .on_click(cx.listener(|this, _, window, cx| this.import_electron(true, window, cx)));
         // A âncora da rolagem até os botões do topo é a faixa deles.
         let top_key = self.settings_ui.hit.filter(|k| matches!(*k, "settings_live" | "settings_reset")).unwrap_or("");
-        let top = if live { div().pt(px(12.)).flex().justify_end().child(reset) } else {
-            // Título em cima e botões embaixo, como nas outras páginas: ao lado do título eles passavam por baixo da prévia.
-            div().flex().flex_col().gap(px(14.))
-                .child(div().flex().flex_col()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(tr("settings_page_appearance")))
-                    .child(div().mt(px(6.)).text_color(theme::muted()).whitespace_normal().child(tr("settings_appearance_lead"))))
-                .child(div().flex().flex_wrap().items_center().gap_2()
-                    .child(top_button("appearance-live", "settings_live", IconName::Eye).on_click(cx.listener(|this, _, window, cx| {
-                        this.settings_ui.live = true;
-                        this.settings_ui.hit = None;
-                        this.root_focus.focus(window, cx);
-                        cx.notify();
-                    })))
-                    .child(import)
-                    .child(reset))
+        let note = self.appearance_note.clone().map(|note| settings_alert_banner(theme::Alert::Warning, note));
+        let mut header = PageHeader::new(tr("settings_page_appearance")).lead(tr("settings_appearance_lead"));
+        // Na caixa ao vivo o cabeçalho é dela (`render_live`): o Voltar ao padrão e o aviso continuam no corpo.
+        let (top, body_note) = if live { (Some(self.mark(div().pt(px(12.)).flex().justify_end().child(reset), top_key)), note) } else {
+            let actions = div().flex().flex_wrap().items_center().gap_2()
+                .child(top_button("appearance-live", "settings_live", IconName::Eye).on_click(cx.listener(|this, _, window, cx| {
+                    this.settings_ui.live = true;
+                    this.settings_ui.hit = None;
+                    this.root_focus.focus(window, cx);
+                    cx.notify();
+                })))
+                .child(import)
+                .child(reset);
+            header = header.action(self.mark_fixed(actions, top_key)).toolbar(self.section_tabs(cx)).when_some(note, |header, note| header.note(note));
+            (None, None)
         };
         // Sem a coluna ao lado, o Estilo e a prévia ficam no corpo; a caixa ao vivo não repete a prévia, a conversa está atrás dela.
-        let style = (!wide).then(|| settings_box().mt(px(18.)).child(self.row(IconName::Sparkles, "settings_style",
+        // Na página o Estilo abre o corpo, sem margem acima; ao vivo ele vem depois do Voltar ao padrão.
+        let style = (!wide).then(|| settings_box().when(live, |el| el.mt(px(18.))).child(self.row(IconName::Sparkles, "settings_style",
             Some(tr(if compact { "settings_style_applied" } else { "settings_style_hint" })), true, self.style_button(cx).into_any_element())));
-        div().flex().flex_col()
-            .child(self.mark(top, top_key))
-            .when_some(self.appearance_note.clone(), |el, note| el.child(div().mt_3().text_sm().text_color(theme::warning()).child(note)))
+        let body = div().flex().flex_col()
+            .children(top)
+            .when_some(body_note, |el, note| el.child(note.mt_3()))
             .children(style)
             .when(!wide && !live, |el| el.child(self.conversation_sample().mt(px(18.))))
-            .child(self.section(SECTIONS[0], IconName::Monitor, None, None, theme_body, cx))
+            // Com a prévia ao lado, a primeira seção é a primeira coisa do corpo: sem margem acima dela.
+            .child(self.section(SECTIONS[0], IconName::Monitor, None, None, theme_body, cx).when(wide, |el| el.mt(px(0.))))
             .child(self.section(SECTIONS[1], IconName::Palette, None, mode_head, color_body, cx))
             .child(self.section(SECTIONS[2], IconName::Image, None, None, background_body, cx))
             .child(self.section(SECTIONS[3], IconName::BookOpen, (!live).then(|| tr("settings_reading_desc")), None, reading_body, cx))
             .child(self.section(SECTIONS[4], IconName::Type, None, None, text_body, cx))
             .child(self.section(SECTIONS[5], IconName::MessageSquare, None, None, conversation_body, cx))
             .child(self.section(SECTIONS[6], IconName::PanelLeft, None, None, sidebar_body, cx))
-            .child(div().mt(px(14.)).text_size(px(12.5)).text_color(theme::faint()).child(tr("settings_web_only")))
-            .into_any_element()
+            .child(div().mt(px(14.)).text_size(px(12.5)).text_color(theme::faint()).child(tr("settings_web_only")));
+        SettingsPage::new(header, body)
     }
 }

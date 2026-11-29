@@ -2,7 +2,7 @@
 //! Claude. A escolha da máquina vale para todas as máquinas da pessoa, por isso vai a cada uma delas.
 use super::*;
 use super::super::git::{Kind as LineKind, line_row};
-use super::super::vault::{alert, muted};
+use super::super::vault::{alert, alert_banner, field_error, muted};
 use crate::editdiff::{self, Op};
 use gpui_kit::component::switch::Switch;
 use serde::{Deserialize, de::DeserializeOwned};
@@ -274,9 +274,9 @@ struct Changes {
 }
 
 impl Hangar {
-    pub(super) fn render_memory_dream(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_memory_dream(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         let Some(api) = self.api.clone() else {
-            return muted(tr("settings_offline")).into_any_element();
+            return SettingsPage::new(PageHeader::new(t("dream_title")).lead(t("dream_lead")), muted(tr("settings_offline")));
         };
         let (label, runtime) = (self.server_label(cx), self.runtime.clone());
         let this = &*self;
@@ -284,14 +284,16 @@ impl Hangar {
         let page = window.use_keyed_state(SharedString::from(format!("memory-dream-{}", api.identity())), cx, |window, cx| {
             DreamPage::new(api.clone(), runtime, this.dream_targets(label), window, cx)
         });
-        page.update(cx, |page, cx| {
+        // O cabeçalho sai da própria página: Sonhar agora e Parar mudam o estado dela.
+        let header = page.update(cx, |page, cx| {
             // Outro token no mesmo endereço: o que foi lido com o anterior não vale.
             if !page.api.same_credential(&api) {
                 page.api = api;
                 page.load(window, cx);
             }
+            page.header(cx)
         });
-        div().child(page).into_any_element()
+        SettingsPage::new(header, div().child(page))
     }
 
     /// As máquinas da pessoa (sem convite, desligada nem par externo); num servidor só sem lista, a ativa.
@@ -814,10 +816,33 @@ impl DreamPage {
             .unwrap_or_else(|| id.to_owned())
     }
 
+    /// O cabeçalho fixo: a ação principal da rodada, Sonhar agora ou, com o sonho no ar, Parar.
+    fn header(&self, cx: &mut Context<Self>) -> PageHeader {
+        let header = PageHeader::new(t("dream_title")).lead(t("dream_lead"));
+        let (Some(_), Some(status)) = (self.config.as_ref(), self.status.as_ref()) else { return header };
+        let action = match &self.progress {
+            Some(p) => Button::new("dream-stop")
+                .outline()
+                .small()
+                .icon(IconName::Square)
+                .label(t(if p.stopping { "dream_progress_stopping" } else { "dream_progress_stop" }))
+                .disabled(p.stopping || self.busy.contains("stop"))
+                .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx))),
+            None => {
+                let running = status.running.is_some() || self.busy.iter().any(|b| b.starts_with("run:"));
+                run_button("dream-run-all", status.running.is_some())
+                    .primary()
+                    .disabled(running || status.projects.is_empty())
+                    .on_click(cx.listener(|this, _, window, cx| this.run_now(None, window, cx)))
+            }
+        };
+        header.action(action)
+    }
+
     /// Dica da linha com o erro do campo logo abaixo, onde a pessoa está olhando.
     fn described(&self, hint: Option<&str>, field: Field) -> Div {
         let error = self.field_error.as_ref().filter(|(f, _)| *f == field).map(|(_, e)| e.clone());
-        div().flex().flex_col().gap(px(2.)).children(hint.map(t)).children(error.map(|e| alert(SharedString::from("dream-field-error"), e)))
+        div().flex().flex_col().gap(px(2.)).children(hint.map(t)).children(error.map(|e| field_error(SharedString::from("dream-field-error"), e)))
     }
 
     fn field_control(&self, field: Field, width: f32, label: &str) -> AnyElement {
@@ -878,13 +903,6 @@ impl DreamPage {
             let n = current.and_then(|c| active.iter().position(|x| x.id == c.id)).map_or(0, |i| i + 1);
             let title = tr_shared("dream_progress_running", &[("n", &n.to_string()), ("total", &active.len().to_string())]);
             let sub = current.map(progress_line).unwrap_or_default();
-            let stop = Button::new("dream-stop")
-                .outline()
-                .small()
-                .icon(IconName::Square)
-                .label(t(if p.stopping { "dream_progress_stopping" } else { "dream_progress_stop" }))
-                .disabled(p.stopping || self.busy.contains("stop"))
-                .on_click(cx.listener(|this, _, window, cx| this.stop(window, cx)));
             let foot = tr_shared(
                 "dream_progress_foot",
                 &[("elapsed", &span(since(&p.started_at))), ("cost", &usd(p.spent_usd)), ("idle", &span(since(&p.last_activity_at)))],
@@ -896,7 +914,8 @@ impl DreamPage {
                 .bg(theme::hover())
                 .overflow_hidden()
                 .child(div().h_full().w(relative(fraction(p))).rounded(px(3.)).bg(theme::accent()));
-            let card = card_head(pulse_dot("card", 10.), title, sub, stop.into_any_element())
+            // O Parar mora no cabeçalho fixo (`header`), à vista com a página rolada.
+            let card = card_head(pulse_dot("card", 10.), title, sub, div().into_any_element())
                 .child(bar)
                 .child(div().text_xs().text_color(theme::muted()).child(foot));
             return Some(card.id("dream-progress").role(Role::Status).into_any_element());
@@ -1039,7 +1058,7 @@ impl DreamPage {
             .on_click(cx.listener(move |this, _, window, cx| this.run_now(Some(run_id.clone()), window, cx)));
         row_frame(&project.id)
             .child(row_head(project.name.clone(), enabled, facts, switch))
-            .children(error.as_deref().map(|e| alert(SharedString::from(format!("dream-error-{}", project.id)), error_text(e))))
+            .children(error.as_deref().map(|e| field_error(SharedString::from(format!("dream-error-{}", project.id)), error_text(e))))
             .child(row_bar(picker, pair.map(IntoElement::into_any_element), run, changes, undo).children(calls))
             .into_any_element()
     }
@@ -1203,12 +1222,11 @@ pub(crate) fn file_button(id: impl Into<ElementId>, file: String, key: &str, pic
 
 impl Render for DreamPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Título, explicação e a ação da rodada moram no cabeçalho fixo (`header`).
         let page = div()
             .flex()
             .flex_col()
             .gap_4()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(t("dream_title")))
-            .child(muted(t("dream_lead")))
             .when_some(self.error.clone(), |el, error| {
                 el.child(
                     div()
@@ -1216,7 +1234,7 @@ impl Render for DreamPage {
                         .flex_col()
                         .items_start()
                         .gap(px(8.))
-                        .child(alert("dream-load-error", t("dream_load_error")))
+                        .child(alert_banner("dream-load-error", t("dream_load_error")).w_full())
                         .child(muted(error))
                         .child(
                             Button::new("dream-retry")
@@ -1254,9 +1272,9 @@ impl Render for DreamPage {
             .flex_col()
             .gap(px(2.))
             .child(t("dream_machine_hint"))
-            .children(unconfirmed.iter().map(|label| div().text_color(theme::danger()).child(tr_shared("dream_machine_unconfirmed", &[("server", label)]))))
+            .children(unconfirmed.iter().map(|label| div().text_color(theme::danger_text()).child(tr_shared("dream_machine_unconfirmed", &[("server", label)]))))
             .children(self.targets.iter().filter_map(|t| {
-                t.error.as_ref().map(|e| div().text_color(theme::danger()).whitespace_normal().child(format!("{}: {e}", t.label)))
+                t.error.as_ref().map(|e| div().text_color(theme::danger_text()).whitespace_normal().child(format!("{}: {e}", t.label)))
             }));
         let key_spent = match config.month_cap_usd {
             Some(cap) => format!("{}/{}", usd(status.month.key_usd), usd(cap)),
@@ -1277,14 +1295,8 @@ impl Render for DreamPage {
                 true, self.field_control(Field::MonthCap, 96., "dream_month_cap")))
             .child(setting_row(false, IconName::Wallet, t("dream_month_spent"), div(), true,
                 div().text_sm().text_color(theme::text()).child(spent).into_any_element()));
-        let running = self.progress.is_some() || status.running.is_some() || self.busy.iter().any(|b| b.starts_with("run:"));
+        // Sonhar agora (todos) mora no cabeçalho fixo; a seção fica só com o recarregar.
         let refresh = refresh_button(self.loading).on_click(cx.listener(|this, _, window, cx| this.load(window, cx)));
-        let run_all = self.progress.is_none().then(|| {
-            run_button("dream-run-all", status.running.is_some())
-                .primary()
-                .disabled(running || status.projects.is_empty())
-                .on_click(cx.listener(|this, _, window, cx| this.run_now(None, window, cx)))
-        });
         let projects = if status.projects.is_empty() {
             div()
                 .py(px(40.))
@@ -1298,11 +1310,10 @@ impl Render for DreamPage {
             settings_box().children(status.projects.iter().map(|p| self.project_row(p, &status, cx)))
         };
         let suggestions = (!status.suggestions.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .child(section_head(IconName::Lightbulb, t("dream_suggestions"), Some(t("dream_suggestions_hint")), None, px(0.)))
-                .child(settings_box().children(status.suggestions.iter().enumerate().map(|(n, s)| {
+            // O cabeçalho da seção no topo da caixa, com o tom que o separa das sugestões.
+            settings_box()
+                .child(section_head(IconName::Lightbulb, t("dream_suggestions"), Some(t("dream_suggestions_hint")), None, px(16.)))
+                .children(status.suggestions.iter().enumerate().map(|(n, s)| {
                     let conflict = s.conflicts_with.as_str().filter(|c| !c.is_empty());
                     div()
                         .mt(px(-1.))
@@ -1337,7 +1348,7 @@ impl Render for DreamPage {
                                 .disabled(self.busy.contains(&format!("dismiss:{n}")))
                                 .on_click(cx.listener(move |this, _, window, cx| this.dismiss(n, window, cx))),
                         )
-                })))
+                }))
         });
         page.child(settings)
             .children(self.progress_card(cx))
@@ -1345,7 +1356,7 @@ impl Render for DreamPage {
                 div()
                     .flex()
                     .flex_col()
-                    .child(projects_head(refresh, run_all))
+                    .child(projects_head(refresh, None))
                     .child(projects),
             )
             .children(suggestions)

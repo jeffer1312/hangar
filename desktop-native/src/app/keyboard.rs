@@ -1,5 +1,5 @@
 use super::*;
-use super::settings::{section_head, settings_box};
+use super::settings::{section_head, settings_alert_banner, settings_box};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -722,7 +722,7 @@ impl Hangar {
         let body = div().px_4().py_3().flex().flex_col().gap_2().border_t_1().border_color(theme::border())
             .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(title))
             .children(value.map(|value| div().font_family(theme::MONO).text_sm().font_weight(FontWeight::SEMIBOLD).child(value)))
-            .children(error.map(|error| div().id("keyboard-edit-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error)))
+            .children(error.map(|error| div().id("keyboard-edit-error").role(Role::Alert).text_sm().text_color(theme::danger_text()).whitespace_normal().child(error)))
             .child(div().flex().items_center().gap_2()
                 .child(Button::new("keyboard-save").primary().small().label(tr("keyboard_save"))
                     .disabled(candidate.is_err() || self.keyboard.busy()).loading(self.keyboard.saving)
@@ -772,8 +772,8 @@ impl Hangar {
         if self.keyboard.loading { return section.child(settings_box().child(div().p_4().text_sm().text_color(theme::muted()).child(tr("keyboard_loading")))).into_any_element(); }
         if let Some(error) = &self.keyboard.load_error {
             return section.child(settings_box().child(div().p_4().flex().flex_col().gap_3()
-                .child(div().id("keyboard-load-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(tr("keyboard_load_failed").replace("{error}", error)))
-                .children(self.keyboard.save_error.clone().map(|error| div().id("keyboard-reset-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error)))
+                .child(settings_alert_banner(theme::Alert::Danger, tr("keyboard_load_failed").replace("{error}", error)).id("keyboard-load-error").role(Role::Alert))
+                .children(self.keyboard.save_error.clone().map(|error| settings_alert_banner(theme::Alert::Danger, error).id("keyboard-reset-error").role(Role::Alert)))
                 .child(div().flex().items_center().gap_2()
                     .child(Button::new("keyboard-reload").outline().small().label(tr("keyboard_reload")).disabled(self.keyboard.saving)
                         .on_click(cx.listener(|this, _, window, cx| { this.keyboard.loading = true; begin_load(window, cx); cx.notify(); })))
@@ -821,7 +821,7 @@ impl Hangar {
         }
         section = section.child(custom);
         if let Some(error) = self.keyboard.save_error.as_ref().filter(|_| !self.keyboard.is_editing()) {
-            section = section.child(div().id("keyboard-save-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error.clone()));
+            section = section.child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("keyboard-save-error").role(Role::Alert));
         }
         section.child(settings_box().child(div().p_4().flex().flex_col().gap_3()
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr("keyboard_contextual")))

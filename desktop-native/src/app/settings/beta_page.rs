@@ -2,7 +2,7 @@
 use super::*;
 
 impl Hangar {
-    pub(in crate::app) fn render_beta(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::app) fn render_beta(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         let a = appearance::get();
         // O Code Mode já ligado pelo settings.json do Claude vale em toda sessão: a opção aparece marcada e travada.
         self.ask_code_mode_settings(cx);
@@ -25,12 +25,10 @@ impl Hangar {
             |this: &mut Hangar, index, _: &mut Window, cx| this.change_session_options(BetaChange::CodeMode(index == 1), cx), cx);
         let hint = self.settings_ui.session_options_error.clone()
             .unwrap_or_else(|| tr(if from_settings { "settings_code_mode_settings" } else { "settings_code_mode_hint" }));
-        div().flex().flex_col()
-            .child(self.page_top("settings_page_beta", tr("settings_beta_lead")))
-            .child(settings_box().mt(px(20.))
-                .child(self.row(IconName::MessageSquare, "settings_conversation_beta", Some(tr("settings_conversation_beta_hint")), true, conversation))
-                .child(self.row(IconName::Code, "settings_code_mode", Some(hint), server_beta, code_mode)))
-            .into_any_element()
+        let rows = settings_box()
+            .child(self.row(IconName::MessageSquare, "settings_conversation_beta", Some(tr("settings_conversation_beta_hint")), true, conversation))
+            .child(self.row(IconName::Code, "settings_code_mode", Some(hint), server_beta, code_mode));
+        SettingsPage::new(self.page_top("settings_page_beta", tr("settings_beta_lead")), rows)
     }
 
     /// Uma leitura por conexão das opções que o servidor aplica a toda abertura.

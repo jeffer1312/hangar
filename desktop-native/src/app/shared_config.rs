@@ -3,7 +3,7 @@
 //! A prévia e as linhas são as do `configSync.ts` do web, refeitas aqui.
 use super::*;
 use super::server_config::chip;
-use super::settings::{settings_box, Disclosure, Page};
+use super::settings::{settings_alert_banner, settings_box, Disclosure, Page, PageHeader, SettingsPage};
 use gpui_kit::component::progress::Progress;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -545,16 +545,15 @@ impl Hangar {
         cx.notify();
     }
 
-    pub(super) fn render_shared_config(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_shared_config(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         let muted = |text: String| div().text_sm().text_color(theme::muted()).whitespace_normal().child(text);
         let label = |text: String| div().text_sm().font_weight(FontWeight::MEDIUM).child(text);
-        let mut page = div().flex().flex_col().gap_4()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(Page::SharedConfig.title()))
-            .child(muted(tr_shared("shared_config_intro", &[])));
+        let header = PageHeader::new(Page::SharedConfig.title()).lead(tr_shared("shared_config_intro", &[]));
+        let mut page = div().flex().flex_col().gap_4();
         let own = self.own_servers();
         if own.len() < 2 {
-            return page.child(div().id("shared-need-two").role(Role::Status).text_sm().whitespace_normal().child(tr_shared("shared_config_need_two", &[])))
-                .into_any_element();
+            return SettingsPage::new(header, settings_alert_banner(theme::Alert::Info, tr_shared("shared_config_need_two", &[]))
+                .id("shared-need-two").role(Role::Status));
         }
         let s = &self.shared;
         let busy = s.busy;
@@ -583,11 +582,13 @@ impl Hangar {
                 }
                 menu
             });
-        page = page.child(div().flex().flex_col().gap(px(6.)).child(label(tr_shared("shared_config_origin", &[]))).child(div().flex().child(picker)));
+        // Origem, destinos e itens formam a escolha do envio: uma caixa só, com Comparar e Enviar no cabeçalho.
+        let mut choice = settings_box().p_4().gap_4()
+            .child(div().flex().flex_col().gap(px(6.)).child(label(tr_shared("shared_config_origin", &[]))).child(div().flex().child(picker)));
 
         let candidates: Vec<&ServerEntry> = own.iter().filter(|e| s.origin.as_ref() != Some(&e.id)).collect();
         let all = !candidates.is_empty() && candidates.iter().all(|c| s.target_ids.contains(&c.id));
-        page = page.child(div().flex().flex_col().gap_2().child(label(tr_shared("shared_config_targets", &[])))
+        choice = choice.child(div().flex().flex_col().gap_2().child(label(tr_shared("shared_config_targets", &[])))
             .child(Checkbox::new("shared-target-all").label(tr_shared("shared_config_all_targets", &[])).checked(all).disabled(busy)
                 .on_change(cx.listener(|this, _: &bool, _, cx| this.toggle_shared_target(None, cx))))
             .children(candidates.iter().map(|c| {
@@ -595,17 +596,18 @@ impl Hangar {
                 Checkbox::new(SharedString::from(format!("shared-target-{}", c.id))).label(c.label.clone()).checked(s.target_ids.contains(&c.id)).disabled(busy)
                     .on_change(cx.listener(move |this, _: &bool, _, cx| this.toggle_shared_target(Some(id.clone()), cx)))
             })));
-        page = page.child(div().flex().flex_col().gap_2().child(label(tr_shared("shared_config_items", &[])))
+        choice = choice.child(div().flex().flex_col().gap_2().child(label(tr_shared("shared_config_items", &[])))
             .children(ITEMS.iter().map(|&item| Checkbox::new(SharedString::from(format!("shared-item-{item}"))).label(item_label(item))
                 .checked(s.items.contains(&item)).disabled(busy)
                 .on_change(cx.listener(move |this, _: &bool, _, cx| this.toggle_shared_item(item, cx))))));
 
-        if !ready { page = page.child(muted(tr_shared("shared_config_pick", &[]))); }
-        page = page.child(div().flex().gap_2()
-            .child(Button::new("shared-compare").outline().small().label(tr_shared("shared_config_compare", &[]))
+        if !ready { choice = choice.child(muted(tr_shared("shared_config_pick", &[]))); }
+        page = page.child(choice);
+        let header = header
+            .action(Button::new("shared-compare").outline().small().label(tr_shared("shared_config_compare", &[]))
                 .disabled(!ready || busy).on_click(cx.listener(|this, _, _, cx| this.compare_shared(cx))))
-            .child(Button::new("shared-send").primary().small().label(tr_shared("shared_config_send", &[]))
-                .disabled(!ready || busy).on_click(cx.listener(|this, _, window, cx| this.confirm_send_shared(window, cx)))));
+            .action(Button::new("shared-send").primary().small().label(tr_shared("shared_config_send", &[]))
+                .disabled(!ready || busy).on_click(cx.listener(|this, _, window, cx| this.confirm_send_shared(window, cx))));
 
         if !s.progress.is_empty() { page = page.child(self.render_shared_progress()); }
         let s = &self.shared;
@@ -622,14 +624,14 @@ impl Hangar {
         for target in &targets {
             let (report, diff) = (s.reports.get(&target.id), s.diffs.get(&target.id));
             if report.is_none() && !matches!(diff, Some(Err(_))) && !(matches!(diff, Some(Ok(_))) && ok_count > 1) { continue; }
-            let error = |text: &String| div().id(SharedString::from(format!("shared-error-{}", target.id))).role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(text.clone());
+            let error = |text: &String| settings_alert_banner(theme::Alert::Danger, text.clone()).id(SharedString::from(format!("shared-error-{}", target.id))).role(Role::Alert);
             let mut card = settings_box().p_3().gap_2().child(label(target.label.clone()));
             card = match (report, diff) {
                 (Some(Err(text)), _) => card.child(error(text)),
                 (Some(Ok(report)), _) => card.children(ITEMS.iter().filter_map(|&item| report.items.get(item).map(|r| (item, r))).map(|(item, r)| {
                         let (status, color) = match r.status.as_str() {
                             "applied" => ("shared_config_status_applied", theme::muted()),
-                            "failed" => ("shared_config_status_failed", theme::danger()),
+                            "failed" => ("shared_config_status_failed", theme::danger_text()),
                             _ => ("shared_config_status_same", theme::muted()),
                         };
                         div().flex().flex_wrap().gap_x(px(12.)).text_sm()
@@ -651,14 +653,14 @@ impl Hangar {
             };
             page = page.child(card);
         }
-        page.into_any_element()
+        SettingsPage::new(header, page)
     }
 
     fn render_shared_progress(&self) -> Div {
         let rows = self.shared.progress.iter().map(|m| {
             let step = &m.step;
             let failed = matches!(step.stage, Stage::Failed | Stage::Partial);
-            let (color, bg) = if m.origin { (theme::accent_text(), theme::accent_dim()) } else { (theme::muted(), theme::raised()) };
+            let (color, bg) = if m.origin { (theme::accent_text(), theme::accent_dim()) } else { (theme::muted(), theme::inset()) };
             let role = tr_shared(if m.origin { "shared_config_role_origin" } else { "shared_config_role_target" }, &[]);
             let count = step.running().then(|| step.index.zip(step.total)).flatten().filter(|(_, total)| *total > 0);
             div().id(SharedString::from(format!("shared-progress-{}", m.id))).flex().flex_col().gap_1().px_3().py(px(10.))
@@ -666,7 +668,7 @@ impl Hangar {
                 .child(div().flex().items_center().gap_2()
                     .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(m.label.clone()))
                     .child(chip(role, color, bg))
-                    .child(div().ml_auto().text_sm().text_color(if failed { theme::danger() } else { theme::muted() }).child(step.text()))
+                    .child(div().ml_auto().text_sm().text_color(if failed { theme::danger_text() } else { theme::muted() }).child(step.text()))
                     .children(count.map(|(index, total)| div().text_xs().text_color(theme::faint())
                         .child(tr_shared("shared_config_step_count", &[("index", &(index + 1).to_string()), ("total", &total.to_string())])))))
                 .children(count.map(|(index, total)| Progress::new(SharedString::from(format!("shared-bar-{}", m.id))).xsmall()
@@ -674,7 +676,7 @@ impl Hangar {
                 // Instalar e finalizar já dizem a entrada na própria etapa.
                 .children(step.entry.as_ref().filter(|_| matches!(step.stage, Stage::Read | Stage::Apply))
                     .map(|entry| div().font_family(theme::MONO).text_xs().text_color(theme::faint()).truncate().child(entry.clone())))
-                .children(step.error.as_ref().map(|e| div().id(SharedString::from(format!("shared-progress-error-{}", m.id))).role(Role::Alert).text_xs().text_color(theme::danger()).whitespace_normal().child(e.clone())))
+                .children(step.error.as_ref().map(|e| div().id(SharedString::from(format!("shared-progress-error-{}", m.id))).role(Role::Alert).text_xs().text_color(theme::danger_text()).whitespace_normal().child(e.clone())))
         });
         div().flex().flex_col().gap_2()
             .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(tr_shared("shared_config_progress_title", &[])))
@@ -713,7 +715,7 @@ impl Hangar {
                 .children(rows.into_iter().map(|r| {
                     let key = r.key.clone();
                     let (badge, color, bg) = if r.status == Status::Added { ("shared_config_row_added", theme::accent_text(), theme::accent_dim()) }
-                        else { ("shared_config_row_changed", theme::warning(), theme::warning().alpha(0.16)) };
+                        else { ("shared_config_row_changed", theme::warning_text(), theme::warning().alpha(0.16)) };
                     let body = div().min_w_0().flex().flex_col().gap(px(2.))
                         .child(div().flex().flex_wrap().items_center().gap_2()
                             .child(div().font_family(theme::MONO).text_xs().text_color(theme::text()).child(r.name.clone()))

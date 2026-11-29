@@ -29,6 +29,7 @@ function gh(argv: readonly string[]): string | null {
   if (a === 'git branch --show-current') return 'feat/x'
   if (a === 'git rev-parse HEAD') return 'cccccccc'
   if (a.startsWith('gh pr view')) return JSON.stringify(PR)
+  if (a.startsWith('gh run list --branch')) return JSON.stringify(Object.values(RUNS).flat())
   if (a.startsWith('gh run list')) return JSON.stringify(RUNS[argv[4] ?? ''] ?? [])
   if (a.startsWith('gh run view')) return JSON.stringify({ jobs: JOBS[argv[3] ?? ''] ?? [] })
   return null
@@ -98,7 +99,7 @@ test('gh pr merge feito pela sessão passa a mostrar o build do commit de merge 
       : a === 'git branch --show-current' ? 'main'
         : a === 'git rev-parse HEAD' ? 'aaaaaaaa'
           : a.startsWith('gh pr view 106') ? JSON.stringify({ state: 'MERGED', mergeCommit: { oid: 'dddddddd' }, baseRefName: 'main' })
-            : a.startsWith('gh run list --commit dddddddd') ? JSON.stringify([run(9, 'Native', 'dddddddd', 'in_progress')])
+            : a.startsWith('gh run list --branch main') ? JSON.stringify([run(9, 'Native', 'dddddddd', 'in_progress'), run(8, 'Native', 'eeeeeeee', 'in_progress')])
               : a.startsWith('gh run view 9') ? JSON.stringify({ jobs: [] })
                 : null
     return { value: { exitCode: out === null ? 1 : 0, stdout: out ?? '', stderr: out === null ? 'no pull requests found' : '' } } as never
@@ -111,4 +112,47 @@ test('gh pr merge feito pela sessão passa a mostrar o build do commit de merge 
   const t = textos(await ui.drawn()).join('|')
   expect(t).toContain('▸ Native')
   expect(t).toContain('ddddddd')
+  // A base recebe commits de outros: só o do merge desta sessão entra.
+  expect(t).not.toContain('eeeeeee')
+})
+
+test('uma consulta lista os runs da branch numa chamada só, por mais commits que a sessão tenha empurrado', async ($, on) => {
+  mock.clock(on, { now: 1_000 })
+  mock.store(on, { 'commits:sid': { em: 1, commits: [{ sha: 'cccccccc', branch: 'feat/x' }, { sha: 'bbbbbbbb', branch: 'feat/x' }] } })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'sid' }) as never)
+  on('ui.render', () => ({ type: 'Box', props: {}, children: [] }) as never)
+  const listas: string[] = []
+  on('process.run', (_, e) => {
+    if (e.argv.join(' ').startsWith('gh run list')) listas.push(e.argv.join(' '))
+    const out = gh(e.argv)
+    return { value: { exitCode: out === null ? 1 : 0, stdout: out ?? '', stderr: '' } } as never
+  })
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'github-actions', surface: 'desktop', component: 'AbovePrompt', props: ABOVE })
+  for (let i = 0; i < 50 && !textos(await ui.drawn()).join('|').includes('passos'); i++) await ui.redraw()
+  expect(textos(await ui.drawn()).join('|')).toContain('passos')
+  expect(listas).toHaveLength(1)
+  expect(listas[0]).toContain('--branch feat/x')
+})
+
+test('branch cheia sem o commit da sessão entre os runs listados: só esse commit é lido à parte', async ($, on) => {
+  mock.clock(on, { now: 1_000 })
+  mock.store(on, { 'commits:sid': { em: 1, commits: [{ sha: 'cccccccc', branch: 'feat/x' }] } })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'sid' }) as never)
+  on('ui.render', () => ({ type: 'Box', props: {}, children: [] }) as never)
+  const outros = Array.from({ length: 100 }, (_, i) => run(1000 + i, `W${i}`, 'ffffffff', 'completed', 'success'))
+  const listas: string[] = []
+  on('process.run', (_, e) => {
+    const a = e.argv.join(' ')
+    if (a.startsWith('gh run list')) listas.push(a)
+    const out = a.startsWith('gh run list --branch') ? JSON.stringify(outros) : gh(e.argv)
+    return { value: { exitCode: out === null ? 1 : 0, stdout: out ?? '', stderr: '' } } as never
+  })
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'github-actions', surface: 'desktop', component: 'AbovePrompt', props: ABOVE })
+  for (let i = 0; i < 50 && !textos(await ui.drawn()).join('|').includes('passos'); i++) await ui.redraw()
+  expect(textos(await ui.drawn()).join('|')).toContain('passos')
+  expect(listas.filter(a => a.includes('--commit'))).toEqual([expect.stringContaining('--commit cccccccc')])
 })

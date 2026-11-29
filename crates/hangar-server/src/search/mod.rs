@@ -15,6 +15,7 @@ mod watch;
 #[cfg(test)]
 mod tests;
 
+pub use hangar_search_hits::fold;
 pub use watch::Producer;
 pub(crate) use ingest::{FileState, absorb_line, cut, internal_prefixes};
 
@@ -27,7 +28,6 @@ use std::time::{Duration, Instant};
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::accounts::environment::AccountEnvironment;
-use unicode_normalization::UnicodeNormalization;
 
 pub const FILE_NAME: &str = "busca-rust.sqlite3";
 const PER_FILE: usize = 3;
@@ -566,11 +566,6 @@ fn cap(batch: Vec<Candidate>, limit: usize, folded: &[String]) -> Vec<Row> {
     batch.sort_by(|(wa, a), (wb, b)| led.contains(&b.file_id).cmp(&led.contains(&a.file_id))
         .then(b.mtime_ns.cmp(&a.mtime_ns)).then(a.file_id.cmp(&b.file_id)).then(wb.cmp(wa)).then(a.id.cmp(&b.id)));
     batch.into_iter().take(limit).map(|(_, c)| c.row).collect()
-}
-
-/// Minúsculas e sem marca combinante: o que o trigram com `remove_diacritics` ignora.
-pub fn fold(text: &str) -> String {
-    text.nfd().filter(|c| !unicode_normalization::char::is_combining_mark(*c)).flat_map(char::to_lowercase).collect()
 }
 
 /// Passada normal leva milissegundos: só a lenta merece linha INFO no journal.

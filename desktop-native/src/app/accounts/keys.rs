@@ -797,7 +797,7 @@ impl Hangar {
                             .loading(f.naming.is_some()).disabled(busy || f.naming.is_some())
                             .on_click(cx.listener(|this, _, _, cx| this.save_management_key(cx)))));
             }
-            if let Some(error) = &f.naming_error { naming = naming.child(tone(error.clone(), theme::danger())); }
+            if let Some(error) = &f.naming_error { naming = naming.child(tone(error.clone(), theme::danger_text())); }
             body = body.child(naming);
         }
 
@@ -816,13 +816,13 @@ impl Hangar {
         let mut test_block = div().flex().flex_col().gap(px(6.)).when(short, |el| el.child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM)
             .child(tr("accounts_key_models")))).child(div().flex().child(test));
         match (&f.tested, f.models.as_ref()) {
-            (Some(Err(error)), _) => test_block = test_block.child(tone(error.clone(), theme::danger())),
+            (Some(Err(error)), _) => test_block = test_block.child(tone(error.clone(), theme::danger_text())),
             (Some(Ok(n)), _) if !short => test_block = test_block.child(tone(tr("accounts_engine_models_ok").replace("{n}", &n.to_string()), theme::success())),
             (_, Some(list)) if short && list.is_empty() => test_block = test_block.child(help(tr("accounts_key_models_none"))),
             (_, None) if short && !testing => test_block = test_block.child(help(tr("accounts_key_models_hint"))),
             _ => {}
         }
-        if d.url_moved { test_block = test_block.child(tone(tr("accounts_engine_url_moved"), theme::danger())); }
+        if d.url_moved { test_block = test_block.child(tone(tr("accounts_engine_url_moved"), theme::danger_text())); }
         body = body.child(test_block);
 
         let picks = f.picks.as_ref().filter(|_| f.models.as_ref().is_some_and(|m| !m.is_empty()));
@@ -839,7 +839,7 @@ impl Hangar {
             };
             body = body.child(field(tr("accounts_engine_model"), model)
                 .child(help(tr("accounts_engine_model_default_help")))
-                .when(d.no_vision, |el| el.child(tone(tr("accounts_engine_no_vision"), theme::danger()))));
+                .when(d.no_vision, |el| el.child(tone(tr("accounts_engine_no_vision"), theme::danger_text()))));
             let subagent = match picks {
                 Some((_, sub)) => Select::new(sub).disabled(busy).accessibility_label(tr("accounts_engine_subagent")).into_any_element(),
                 None => Input::new(&f.subagent).disabled(busy).aria_label(tr("accounts_engine_subagent")).into_any_element(),
@@ -869,17 +869,17 @@ impl Hangar {
                 .child(field(tr("accounts_engine_window"), toggle.into_any_element())
                     .child(help(state)).child(help(coded(&tr("accounts_engine_window_help")))));
         }
-        let mut panel = settings_box().mt(px(24.)).p(px(20.)).gap(px(20.)).child(head).child(body);
+        let mut panel = settings_box().p(px(20.)).gap(px(20.)).child(head).child(body);
         if !short { panel = panel.child(self.render_advanced(f, busy, cx)); }
 
         // Resultado: erro da gravação, a gravação nos outros agentes e o que ela devolveu.
         let mut result = div().flex().flex_col().gap(px(6.)).max_w(px(640.));
-        if d.bad_number { result = result.child(tone(tr("accounts_engine_bad_number"), theme::danger())); }
-        if d.names_unknown { result = result.child(tone(tr("accounts_engine_names_unknown"), theme::danger())); }
-        if let Some(error) = &f.error { result = result.child(tone(error.clone(), theme::danger())); }
+        if d.bad_number { result = result.child(tone(tr("accounts_engine_bad_number"), theme::danger_text())); }
+        if d.names_unknown { result = result.child(tone(tr("accounts_engine_names_unknown"), theme::danger_text())); }
+        if let Some(error) = &f.error { result = result.child(tone(error.clone(), theme::danger_text())); }
         if f.syncing.is_some() { result = result.child(help(tr("accounts_engine_syncing"))); }
         match &f.synced {
-            Some(Err(error)) => result = result.child(tone(error.clone(), theme::danger())),
+            Some(Err(error)) => result = result.child(tone(error.clone(), theme::danger_text())),
             Some(Ok(synced)) => {
                 result = result.child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(tr("accounts_engine_sync_title")))
                     .children(synced.lines.iter().map(|(agent, ok, why)| {
@@ -1001,7 +1001,7 @@ impl Hangar {
             .child(help(tr("accounts_cookie_how")))
             .child(field(tr("accounts_cookie_workspace"), Input::new(&c.workspace).small().disabled(saving).aria_label(tr("accounts_cookie_workspace"))))
             .child(field(tr("accounts_cookie_value"), Input::new(&c.cookie).small().disabled(saving).aria_label(tr("accounts_cookie_value"))))
-            .children(c.error.clone().map(|error| tone(error, theme::danger())))
+            .children(c.error.clone().map(|error| tone(error, theme::danger_text())))
             .child(div().flex().items_center().gap(px(6.))
                 .child(Button::new("accounts-cookie-save").primary().small().label(tr(if saving { "accounts_saving" } else { "accounts_save" }))
                     .disabled(saving || !c.ready).on_click(cx.listener(|this, _, window, cx| this.save_cookie(window, cx))))

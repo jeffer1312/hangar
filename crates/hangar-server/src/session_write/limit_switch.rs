@@ -126,13 +126,7 @@ fn last_api_error(tail:&str) -> Option<Value> {
     (last["type"] == "assistant" && last["isApiErrorMessage"] == true).then_some(last)
 }
 
-/// Erros do CLI que dizem que a conta não pode usar a API; limite e sobrecarga têm tratamento próprio.
-const AUTH_ERRORS:[&str;4] = ["authentication_failed","oauth_org_not_allowed","account_on_hold","verification_required"];
-
-pub fn auth_error(error:Option<&str>,status:Option<u64>) -> Option<String> {
-    error.filter(|error|AUTH_ERRORS.contains(error)).map(str::to_owned)
-        .or_else(||(status == Some(401)).then(||"api_401".to_owned()))
-}
+pub use hangar_claude_engine::auth_error;
 
 /// A recusa no fim do transcript e a hora em que a linha foi gravada (segundos), quando ela diz.
 pub fn transcript_auth_error(tail:&str) -> Option<(String,Option<f64>)> {

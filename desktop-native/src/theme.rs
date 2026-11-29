@@ -302,6 +302,38 @@ pub fn boxed() -> Hsla {
     hex(if floating() { c.float_boxed } else { c.boxed }, if see_through() { panel_alpha() * 0.9 } else { 1. })
 }
 pub fn inset() -> Hsla { let c = colors(); hex(c.inset, if see_through() { 0.55 } else { 1. }) }
+/// Painel do conteúdo das Configurações, irmão da navegação: translúcido como ela quando o fundo aparece. Opaco, fica um
+/// degrau ao lado da barra (no claro, mais perto do branco), para os cartões brancos se destacarem.
+pub fn settings_panel() -> Hsla {
+    if see_through() { return chrome(); }
+    let c = colors();
+    tinted(if c.dark { mix(c.bg, c.chrome, 0.35) } else { mix(c.chrome, c.bg, 0.5) }, 1.)
+}
+/// Faixa do cabeçalho e do rodapé fixos sobre o painel das Configurações.
+pub fn settings_header_bg() -> Hsla { if colors().dark { hsla(0., 0., 0., 0.14) } else { hsla(0., 0., 1., 0.65) } }
+/// Cartão dentro do painel das Configurações. Sobre o vidro é um degrau fixo acima dele, nunca cheio: a Solidez de quem
+/// está atrás continua valendo e o cartão não vira retângulo chapado sobre a imagem.
+pub fn settings_card() -> Hsla {
+    let c = colors();
+    if !see_through() { return hex(c.boxed, 1.); }
+    if c.dark { hex(c.line, 0.05) } else { hsla(0., 0., 1., 0.55) }
+}
+pub fn settings_card_border() -> Hsla { if see_through() { hex(colors().line, 0.12) } else { border() } }
+/// Anel que recorta uma marca da linha de trás dentro do cartão: sobre o vidro o cartão é quase transparente e não
+/// cobriria a linha, então o anel usa a superfície cheia do painel.
+pub fn settings_card_ring() -> Hsla { if see_through() { surface() } else { settings_card() } }
+/// Topo do cartão com o cabeçalho de seção, um tom acima das linhas.
+pub fn settings_section_head_bg() -> Hsla { hex(colors().line, 0.025) }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Alert { Danger, Warning, Info }
+
+/// Fundo, borda e texto de um aviso no meio da página: a cor do estado em véu, com o texto clareado para ler.
+pub fn alert_surface(kind: Alert) -> (Hsla, Hsla, Hsla) {
+    let (base, ink) = match kind { Alert::Danger => (danger(), danger_text()), Alert::Warning => (warning(), warning_text()), Alert::Info => (accent(), accent_text()) };
+    let (fill, line) = if colors().dark { (0.14, 0.30) } else { (0.08, 0.25) };
+    (base.alpha(fill), base.alpha(line), ink)
+}
 /// Fundo liso atrás da página HTML da conversa quando imagem ou desktop aparecem atrás: opaco, como a tela cheia.
 pub fn page_backdrop() -> Hsla { rgb(colors().inset).into() }
 /// Popovers e fundos de realce: sempre opacos, ficam sobre qualquer material.

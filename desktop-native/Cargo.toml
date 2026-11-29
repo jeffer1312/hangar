@@ -14,7 +14,7 @@ gpui-kit = { version = "=0.9.1", features = [
     "tree-sitter-tsx", "tree-sitter-typescript", "tree-sitter-yaml", "tree-sitter-zig",
 ] }
 tokio = { version = "=1.53.1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util", "process"] }
-reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "json", "stream"] }
+reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "json", "stream", "gzip"] }
 # Formatos da conversa compartilhados com o hangar-server: um tipo só dos dois lados.
 hangar-api = { path = "../crates/hangar-api" }
 hangar-workspace = { path = "../crates/hangar-workspace" }

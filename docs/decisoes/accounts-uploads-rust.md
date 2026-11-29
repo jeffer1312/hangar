@@ -40,6 +40,17 @@ nova nasce 0700. Só depois da cópia e de cada pasta criada gravadas no disco a
 `account_transcripts_merge_failed` e mantém a conta. `keep_transcripts=0` volta a
 apagar tudo; ausente vale guardar, para cliente antigo não perder conversa.
 
+### Catálogo efetivo em crate próprio (29/11/2026)
+
+`hangar-account-catalog` descobre contas, valida marcadores, resolve a identidade dos
+caminhos, lê apelidos e a lista fixa Claude e protege as contas padrão/ativas contra
+exclusão. Usa `hangar-core::account_env`; a validação comum de identificadores mora
+em `hangar-core::ids::valid_config_name`. O servidor conserva os caminhos públicos
+de `accounts::catalog`, `accounts::types` e `accounts::storage` por reexportação e
+delegação. O catálogo consulta o ambiente emprestado a cada chamada, acompanhando
+as alterações do `AccountService`. Autenticação, renovação, cotas, locks, preparo,
+criação, exclusão e composição HTTP continuam no servidor.
+
 ### Sem reserva Python (09/10/2026)
 
 Contas e cotas não têm mais reserva Python. No modo `python` (sem binário,
