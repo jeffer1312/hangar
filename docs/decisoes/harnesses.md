@@ -1462,6 +1462,25 @@ Medido no `agy` 1.5.17, Windows (psmux), com HOME e pastas do usuário apontando
 - **O login encerra a tentativa**: a janela fecha e a etapa `login` fica publicada; os clientes passam ao login de
   sempre e reabrem os Termos depois.
 
+## Imagens da conversa do Antigravity (29/11/2026)
+
+- **Anexo mandado antes do transcript abre depois dele.** O anexo vai para `uploads/<projeto>/<sessão>/`, e a
+  sessão é a chave do transcript quando ele já existe; antes, é o nome. Numa conversa nova do `agy` sem terminal o
+  envio acontece antes de o `agy acp` devolver a conversa: os 7 prints da sessão `hangar` foram para
+  `uploads/hangar-5112ff/hangar/` às 07:54, e a leitura depois procurava em `uploads/hangar-5112ff/766d6ca7-…/` e
+  respondia 404 ("não carregou" no app). No Antigravity, a leitura, a lista e o áudio do `/transcribe` procuram na
+  pasta da chave e, depois, na do nome, só arquivo gravado até 10 min antes ou depois do primeiro passo da conversa
+  (`uploads/http.rs`, `Fallback`): a sessão fechada e recriada com o mesmo nome não alcança os anexos da anterior.
+- **Imagem colada no próprio `agy`.** O `agy` copia a imagem para `brain/<conversa>/.user_uploaded/uploaded_media_<n>_<ms>.<ext>`
+  e a lista no campo `media` do passo `USER_INPUT`, sem nada no texto. O leitor
+  (`hangar-transcript/src/antigravity.rs`, `with_media`) acrescenta o marcador `📎 imagem: <caminho>` só quando o
+  texto não tem marcador (a mensagem do Hangar já leva o do upload) e só para arquivo dessa pasta da conversa. Os
+  apps pedem `/uploads/<nome>`, e a rota, sem o arquivo nas pastas da sessão, procura na `.user_uploaded` da conversa
+  atual da sessão e, depois, nas outras conversas da mesma pasta `brain` (a mesma conta: histórico de antes de um
+  `/clear`), só com o nome que o `agy` gera, só arquivo comum e só se o nome estiver em uma conversa
+  (`hangar_antigravity::paths::find_uploaded_media`). O marcador só é dispensado quando o texto já tem o do Hangar
+  (`📎 imagem:`/`arquivo:` com caminho), não por qualquer 📎.
+
 ## Antigravity: MCP, hooks e sandbox (24/11/2026)
 
 Medido no `agy` 1.5.16, Linux, em sessões abertas pelo Hangar desta máquina.

@@ -86,6 +86,42 @@ pub fn place_of_transcript(path: &Path) -> Option<(PathBuf, String)> {
     Some((path.parent()?.parent()?.parent()?.parent()?.to_path_buf(), conversation))
 }
 
+/// Onde o `agy` guarda as imagens que a pessoa mandou numa conversa; `None` para id que não é UUID.
+pub fn uploaded_media_dir(brain: &Path, conversation: &str) -> Option<PathBuf> {
+    valid_conversation_id(conversation).then(|| brain.join(conversation).join(".user_uploaded"))
+}
+
+/// O arquivo `name` dessa pasta, só com o nome que o `agy` gera (`uploaded_media_<n>_<ms>.<ext>`): nada de
+/// separador, `..` ou outro arquivo da conversa.
+pub fn uploaded_media(dir: &Path, name: &str) -> Option<PathBuf> {
+    let generated = name.starts_with("uploaded_media_") && !name.contains("..")
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    generated.then(|| dir.join(name))
+}
+
+/// A imagem colada no `agy` pelo nome que ele gera: primeiro na conversa atual da sessão, depois nas outras conversas da
+/// mesma pasta `brain` (a mesma conta), para o histórico de antes de um /clear. Só arquivo comum; nome achado em mais de
+/// uma dessas outras conversas não vale.
+pub fn find_uploaded_media(brain: &Path, current: &str, name: &str) -> Option<PathBuf> {
+    let regular = |path: &PathBuf| std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file());
+    let at = |conversation: &str| uploaded_media_dir(brain, conversation).and_then(|dir| uploaded_media(&dir, name)).filter(regular);
+    if let Some(path) = at(current) { return Some(path) }
+    let mut found = std::fs::read_dir(brain).ok()?.flatten()
+        .filter_map(|entry| entry.file_name().to_str().map(str::to_owned))
+        .filter(|conversation| conversation != current)
+        .filter_map(|conversation| at(&conversation));
+    let first = found.next()?;
+    found.next().is_none().then_some(first)
+}
+
+/// Quando a conversa começou: o `created_at` do primeiro passo do transcript.
+pub fn conversation_started(transcript: &Path) -> Option<f64> {
+    use std::io::BufRead;
+    let line = std::io::BufReader::new(std::fs::File::open(transcript).ok()?).lines().next()?.ok()?;
+    let step: serde_json::Value = serde_json::from_str(&line).ok()?;
+    crate::quota::unix_seconds(step["created_at"].as_str()?)
+}
+
 /// O transcript de uma conversa dentro da pasta `brain`; `None` para id que não é UUID.
 pub fn transcript_in(brain: &Path, conversation: &str) -> Option<PathBuf> {
     valid_conversation_id(conversation).then(|| brain.join(conversation).join(".system_generated/logs/transcript_full.jsonl"))
@@ -180,6 +216,49 @@ mod tests {
              {{\"display\":\"c\",\"workspace\":\"/w/new\",\"conversationId\":\"{ID}\"}}\n")).unwrap();
         assert_eq!(workspace_of(&Account::default(), home.path(), ID).as_deref(), Some("/w/new"));
         assert_eq!(workspace_of(&Account::default(), home.path(), "11111111-1111-1111-1111-111111111111"), None);
+    }
+
+    #[test]
+    fn only_a_generated_media_name_of_the_conversation_folder_is_a_media_file() {
+        let dir = uploaded_media_dir(Path::new("/b"), ID).unwrap();
+        assert_eq!(dir, Path::new("/b/904fd70e-847b-49ed-9999-a13d7a4d9a98/.user_uploaded"));
+        assert_eq!(uploaded_media(&dir, "uploaded_media_0_1795949695146.jpg"), Some(dir.join("uploaded_media_0_1795949695146.jpg")));
+        for bad in ["../uploaded_media_0.jpg", "uploaded_media_0/../x", "segredo.txt", "uploaded_media_..jpg"] {
+            assert_eq!(uploaded_media(&dir, bad), None, "{bad}");
+        }
+        assert_eq!(uploaded_media_dir(Path::new("/b"), "../x"), None);
+    }
+
+    #[test]
+    fn a_pasted_image_is_found_in_the_current_conversation_then_in_one_other_of_the_same_brain() {
+        const OTHER: &str = "11111111-1111-1111-1111-111111111111";
+        const THIRD: &str = "22222222-2222-2222-2222-222222222222";
+        let brain = tempfile::tempdir().unwrap();
+        let put = |conversation: &str, name: &str| {
+            let dir = uploaded_media_dir(brain.path(), conversation).unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), b"jpeg").unwrap();
+            dir.join(name)
+        };
+        let current = put(ID, "uploaded_media_0_1.jpg");
+        assert_eq!(find_uploaded_media(brain.path(), ID, "uploaded_media_0_1.jpg"), Some(current));
+        let before_clear = put(OTHER, "uploaded_media_0_2.jpg");
+        assert_eq!(find_uploaded_media(brain.path(), ID, "uploaded_media_0_2.jpg"), Some(before_clear), "histórico de antes do /clear");
+        put(OTHER, "uploaded_media_0_3.jpg");
+        put(THIRD, "uploaded_media_0_3.jpg");
+        assert_eq!(find_uploaded_media(brain.path(), ID, "uploaded_media_0_3.jpg"), None, "o mesmo nome em duas conversas não vale");
+        std::fs::create_dir_all(uploaded_media_dir(brain.path(), ID).unwrap().join("uploaded_media_0_4.jpg")).unwrap();
+        assert_eq!(find_uploaded_media(brain.path(), ID, "uploaded_media_0_4.jpg"), None, "pasta não é arquivo");
+        assert_eq!(find_uploaded_media(brain.path(), ID, "../uploaded_media_0_1.jpg"), None);
+    }
+
+    #[test]
+    fn the_conversation_starts_at_its_first_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("transcript_full.jsonl");
+        std::fs::write(&path, "{\"step_index\":0,\"created_at\":\"2026-11-29T10:54:55Z\"}\n{\"step_index\":1}\n").unwrap();
+        assert_eq!(conversation_started(&path), Some(1_795_949_695.0));
+        assert_eq!(conversation_started(&dir.path().join("nada.jsonl")), None);
     }
 
     #[test]
