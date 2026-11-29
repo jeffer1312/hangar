@@ -50,6 +50,27 @@ pub trait Sources: Send + Sync {
     /// A sessão `name` sem ator: o plugin cuja chave é `key` diz que o Claude dela roda `conversation`, e a
     /// adoção confere isso no processo. `Ok(false)`: não adotou.
     fn adopt<'a>(&'a self, name: &'a str, key: &'a str, conversation: &'a str) -> SourceFuture<'a, bool>;
+    /// De quem é a chave `key` de um `/pull` só de subagentes que não achou sessão.
+    fn unowned<'a>(&'a self, key: &'a str) -> SourceFuture<'a, Unowned>;
+}
+
+/// O dono da chave de um `/pull` só de subagentes sem sessão.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unowned {
+    /// Reserva pré-aquecida à espera da adoção: não é falha.
+    Reserved,
+    /// Entrada aberta no runtime, ainda sem o vínculo da conversa.
+    Unbound,
+    /// Sessão conhecida (spec gravado) sem entrada: o processo sobreviveu à sessão.
+    Orphan,
+    /// Chave que nenhuma sessão daqui conhece.
+    Unknown,
+}
+
+impl Unowned {
+    fn cause(self) -> &'static str {
+        match self { Self::Reserved => "prewarm_reserve", Self::Unbound => "headless_unbound", Self::Orphan => "orphan_process", Self::Unknown => "key_not_found" }
+    }
 }
 
 pub struct RouteState {
@@ -136,7 +157,7 @@ fn fail(error: ServiceError) -> Response {
     let status = match error.0 {
         "plugin_token_invalid" | "plugin_machine_key_invalid" | "plugin_loopback_required" => StatusCode::FORBIDDEN,
         "plugin_body_invalid" => StatusCode::UNPROCESSABLE_ENTITY,
-        "plugin_conversation_mismatch" | "plugin_identity_missing" | "plugin_identity_ambiguous" | "plugin_instance_conflict"
+        "plugin_conversation_mismatch" | "plugin_identity_missing" | "plugin_identity_ambiguous" | "plugin_instance_conflict" | "plugin_session_reserved"
         | "plugin_publication_conflict" | "plugin_disabled" | "erro_interacao_desatualizada" | "erro_interacao_sem_identidade" => StatusCode::CONFLICT,
         _ => StatusCode::SERVICE_UNAVAILABLE,
     };
@@ -230,45 +251,100 @@ async fn whoami(State(st): State<Arc<RouteState>>, ConnectInfo(peer): ConnectInf
         Err(error) => fail(error),
     }
 }
-/// Só o `/pull` do dono (não só `agent_message`, que é o de um `claude -p` filho com outra conversa) e com a chave
-/// no token: sem chave, o nome assinado não liga o pedido a um processo.
+fn token_key<T>(body: &Envelope<T>) -> Option<&str> { body.token.split_once('.').map(|(key, _)| key).filter(|key| !key.is_empty()) }
+
+/// Só o `/pull` do dono e com a chave no token: sem chave, o nome assinado não liga o pedido a um processo.
 async fn adopt_by_pull(st: &RouteState, body: &Envelope<Pull>) -> Result<Identity, (ServiceError, &'static str)> {
     let missing = |cause| (ServiceError("plugin_identity_missing"), cause);
-    let key = body.token.split_once('.').map(|(key, _)| key).filter(|key| !key.is_empty()).ok_or(missing("token_without_key"))?;
+    let key = token_key(body).ok_or(missing("token_without_key"))?;
     let conversation = body.body.session_id.as_deref().filter(|sid| !sid.is_empty()).ok_or(missing("pull_without_conversation"))?;
-    let owner = body.body.modos.is_empty() || body.body.modos.iter().any(|mode| mode != super::AGENT_MESSAGE_MODE);
-    if !owner { return Err(missing("pull_not_owner")); }
     // ponytail: a espera entre adoções recusadas (`ADOPTION_RETRY`) também sai `adoption_refused`; separar pede o `adopt` dizer qual foi.
     if !st.sources.adopt(&body.sessao, key, conversation).await.map_err(|error| (error, "other"))? { return Err(missing("adoption_refused")); }
     admit_explained(st, body).await
 }
-/// O `/pull` é o que prova a conversa sem o registro nativo: recusa dele vai ao log, uma vez por sessão e código,
-/// para o relatório dizer se o plugin tentou e foi recusado ou se parou de tentar.
-/// `session` só depois de autenticado: o nome que chega sem token aceito não ocupa vaga do limitador.
-fn pull_refused(session: Option<&str>, error: ServiceError, cause: &'static str) -> Response {
-    if crate::warn_limit::allow(session, &format!("plugin_pull:{}", error.0)) {
-        tracing::warn!(session, code = error.0, "plugin: /pull recusado");
-        if error.0 == "plugin_identity_missing" {
-            crate::telemetry_hooks::report_health(error.0, cause, hangar_usage_diary::Severity::Warn, session, Vec::new(), None);
+/// O `/pull` só de subagentes (o do Claude sem terminal, ou de um `claude -p` filho que herdou o ambiente) não
+/// adota nada: diz de quem é a chave. A reserva pré-aquecida espera a adoção aqui, sem log nem telemetria, e o
+/// plugin repete logo: segurar o pedido evita o `/pull` a cada 2 s e solta a reserva adotada na hora.
+async fn unowned_pull(st: &RouteState, body: &Envelope<Pull>) -> Result<Response, (ServiceError, &'static str)> {
+    let key = token_key(body).ok_or((ServiceError("plugin_identity_missing"), "token_without_key"))?;
+    let until = Instant::now() + RESERVE_HOLD;
+    let mut held = false;
+    loop {
+        match st.sources.unowned(key).await.map_err(|error| (error, "other"))? {
+            Unowned::Reserved if Instant::now() < until => { held = true; tokio::time::sleep(RESERVE_RECHECK).await }
+            // Adotada (ou descartada) durante a espera: o plugin repete na hora e entra pela sessão nova.
+            _ if held => return Ok(fail(ServiceError("plugin_session_reserved"))),
+            Unowned::Reserved => return Ok(fail(ServiceError("plugin_session_reserved"))),
+            other => return Err((ServiceError("plugin_identity_missing"), other.cause())),
         }
+    }
+}
+const RESERVE_HOLD: std::time::Duration = std::time::Duration::from_secs(25);
+const RESERVE_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Recusa que passa disto vai à telemetria; a da subida (vínculo ainda chegando) some antes.
+const REPORT_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+/// O plugin repete a recusa a cada 2 s: sem ela por mais que isto, a próxima é outro episódio.
+const EPISODE_GAP: std::time::Duration = std::time::Duration::from_secs(10);
+const REPORT_MAX: usize = 1024;
+
+/// A mesma recusa do mesmo processo (chave do token, senão nome) vai à telemetria uma vez por episódio, e só
+/// se ele durar. O tempo é o decorrido desde a subida do servidor.
+#[derive(Default)]
+struct RefusalLedger { seen: std::collections::HashMap<(String, &'static str), Episode> }
+
+struct Episode { first: std::time::Duration, last: std::time::Duration, reported: bool }
+
+impl RefusalLedger {
+    fn report(&mut self, who: &str, cause: &'static str, now: std::time::Duration) -> bool {
+        if self.seen.len() >= REPORT_MAX { self.seen.retain(|_, e| now.saturating_sub(e.last) < EPISODE_GAP); }
+        // Mais de mil processos recusados ao mesmo tempo: o log ainda vê; a telemetria não vira enxurrada.
+        if self.seen.len() >= REPORT_MAX && !self.seen.contains_key(&(who.to_owned(), cause)) { return false; }
+        let episode = self.seen.entry((who.to_owned(), cause)).or_insert(Episode { first: now, last: now, reported: false });
+        if now.saturating_sub(episode.last) > EPISODE_GAP { *episode = Episode { first: now, last: now, reported: false }; }
+        episode.last = now;
+        if episode.reported || now.saturating_sub(episode.first) < REPORT_AFTER { return false; }
+        episode.reported = true;
+        true
+    }
+}
+
+/// O `/pull` é o que prova a conversa sem o registro nativo: recusa dele vai ao log, uma vez por minuto por sessão
+/// e código, para o relatório dizer se o plugin tentou e foi recusado ou se parou de tentar.
+/// `session` só depois de autenticado: o nome que chega sem token aceito não ocupa vaga do limitador.
+fn pull_refused(session: Option<&str>, key: Option<&str>, error: ServiceError, cause: &'static str) -> Response {
+    static LEDGER: std::sync::LazyLock<(Instant, std::sync::Mutex<RefusalLedger>)> = std::sync::LazyLock::new(|| (Instant::now(), Default::default()));
+    if crate::warn_limit::allow(session, &format!("plugin_pull:{}", error.0)) {
+        tracing::warn!(session, code = error.0, cause, "plugin: /pull recusado");
+    }
+    if error.0 == "plugin_identity_missing" && let Some(who) = key.or(session)
+        && LEDGER.1.lock().unwrap_or_else(std::sync::PoisonError::into_inner).report(who, cause, LEDGER.0.elapsed()) {
+        crate::telemetry_hooks::report_health(error.0, cause, hangar_usage_diary::Severity::Warn, session, Vec::new(), None);
     }
     fail(error)
 }
 async fn pull(State(st): State<Arc<RouteState>>, Json(body): Json<Envelope<Pull>>) -> Response {
     let session = body.sessao.clone();
+    let key = token_key(&body).map(str::to_owned);
+    let refused = |error, cause| pull_refused(Some(&session), key.as_deref(), error, cause);
+    let owner = body.body.modos.is_empty() || body.body.modos.iter().any(|mode| mode != super::AGENT_MESSAGE_MODE);
     let identity = match admit(&st, &body).await {
         Ok(identity) => identity,
         // O token valeu para o nome (a recusa vem depois dele) e a sessão não tem ator: sem o registro nativo, a
         // adoção esperava uma prova que só este `/pull` traz. Ele pede a adoção com a conversa dele e entra.
-        Err(ServiceError("plugin_identity_missing")) => match adopt_by_pull(&st, &body).await {
+        Err(ServiceError("plugin_identity_missing")) if owner => match adopt_by_pull(&st, &body).await {
             Ok(identity) => identity,
-            Err((error, cause)) => return pull_refused(Some(&session), error, cause),
+            Err((error, cause)) => return refused(error, cause),
         },
-        Err(error) => return pull_refused(None, error, "other"),
+        Err(ServiceError("plugin_identity_missing")) => match unowned_pull(&st, &body).await {
+            Ok(response) => return response,
+            Err((error, cause)) => return refused(error, cause),
+        },
+        Err(error) => return pull_refused(None, None, error, "other"),
     };
-    let present = match st.sources.band_present(&identity).await { Ok(present) => present, Err(error) => return pull_refused(Some(&session), error, "other") };
+    let present = match st.sources.band_present(&identity).await { Ok(present) => present, Err(error) => return refused(error, "other") };
     let instance = body.body.instance.clone();
-    let poll = match st.store.begin_pull(&identity.binding, body.body, Instant::now()) { Ok(poll) => poll, Err(error) => return pull_refused(Some(&session), error, "other") };
+    let poll = match st.store.begin_pull(&identity.binding, body.body, Instant::now()) { Ok(poll) => poll, Err(error) => return refused(error, "other") };
     // Sem o espelho (servidor reiniciado), o plugin só reenvia o `/ui` ao ler `faixa:false`: não espera o long-poll.
     let poll = if present { poll } else { poll.cap(MIRROR_MISSING_POLL) };
     // A conversa conferida acima tem esta vida desde o nascimento da instância.
@@ -390,5 +466,18 @@ mod tests {
         assert_eq!(identity_refusal(&identity("k", "sid", ""), "s", Some("p")), Some("identity_incomplete"));
         assert_eq!(identity_refusal(&identity("k", "sid", "p"), "outra", None), Some("name_mismatch"));
         assert_eq!(identity_refusal(&identity("k", "sid", "p"), "s", Some("x")), Some("key_mismatch"));
+    }
+
+    #[test]
+    fn telemetry_reports_a_lasting_refusal_once_per_episode_and_cause() {
+        let mut ledger = RefusalLedger::default();
+        let at = std::time::Duration::from_secs;
+        let mut every_2s = |who: &str, cause: &'static str, from: u64, to: u64| (from..=to).step_by(2).filter(|s| ledger.report(who, cause, at(*s))).count();
+        assert_eq!(every_2s("k", "orphan_process", 0, 28), 0, "a recusa da subida não sai");
+        assert_eq!(every_2s("k", "orphan_process", 30, 200), 1, "a que dura 30 s sai uma vez, não uma por minuto");
+        assert_eq!(every_2s("k", "key_not_found", 200, 220), 0, "outra causa do mesmo processo conta do zero");
+        assert_eq!(every_2s("k", "headless_unbound", 1000, 1004), 0);
+        assert_eq!(every_2s("k", "headless_unbound", 5000, 5004), 0, "a recusa breve horas depois é outro episódio, não sai");
+        assert_eq!(every_2s("k", "orphan_process", 9000, 9040), 1, "a falha que volta depois sai de novo");
     }
 }

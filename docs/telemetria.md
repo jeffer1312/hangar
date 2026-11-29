@@ -234,14 +234,16 @@ ou sem configuração, máquina do par fora…) e `CLIENT_CODES` (o que os apps 
 
 Sem ação do dono por trás, com o horário de quando aconteceram. A queda do servidor que não gravou a
 parada leva a hora da subida que a viu, nunca a do começo da vida que caiu. Uma linha por minuto no
-máximo, por sessão e código.
+máximo, por sessão e código. O plugin não reconhecido é a exceção: sai uma vez por processo, causa e
+episódio (sem recusa por 10 s, a próxima é outro), e só quando a recusa dura 30 s (a da subida, com o
+vínculo ainda chegando, não sai).
 
 | Código | O que é | Causas |
 |---|---|---|
 | `state_facts_unavailable` | o estado da sessão não pôde ser lido | vínculo da sessão perdido ou trocado, plugin ou pergunta ilegível, tempo esgotado… |
 | `terminal_observacao_falhou` | a tela do terminal não pôde ser lida | tempo esgotado, observador caiu, erro de entrada e saída, multiplexador recusou… |
 | `permission_observe_failed` | o modo de permissão não se confirmou | captura velha, modo não confirmado ou desconhecido… |
-| `plugin_identity_missing` | o plugin do Claude não foi reconhecido | sessão não registrada, chave desconhecida, nome diferente, adoção recusada… |
+| `plugin_identity_missing` | o plugin do Claude não foi reconhecido | chave de nenhuma sessão (`key_not_found`), processo que sobreviveu à sessão (`orphan_process`), sessão aberta sem vínculo da conversa (`headless_unbound`), nome diferente, adoção recusada… A reserva pré-aquecida à espera da adoção não é falha e não sai. |
 | `work_review_refresh_failed` | a revisão do trabalho não foi relida | conector fora, tempo esgotado, login pedido… |
 | `limit_switch_no_room` | limite batido e nenhuma conta com folga | nenhuma outra conta, sem login, todas gastas, cota não lida, todas cheias |
 | `headless_processo_caiu`, `headless_caiu` | o processo sem terminal terminou sozinho | morto pelo sistema (`sigkill`), saída com erro, saída no meio do turno, sem login… |
