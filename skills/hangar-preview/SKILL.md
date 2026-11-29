@@ -119,7 +119,7 @@ clique que muda a lista já invalida as refs dela). A resposta é sempre
   o preenche. Sem alvo (`upload /caminho/v.mp4`), vai ao seletor que a página acabou de abrir — o
   `click` que abre um seletor avisa na resposta. Só vai arquivo citado na conversa (a mesma regra dos
   arquivos do Hangar; o próprio comando com o caminho já é a citação), fora do `.git`; relativo vale
-  contra o seu cwd. Só o caminho trafega: nunca mande conteúdo de arquivo por `eval` (comando acima
+  contra o seu cwd. No `batch`, caminho com espaço não funciona: use o comando avulso. Só o caminho trafega: nunca mande conteúdo de arquivo por `eval` (comando acima
   de 128 KB volta `erro: comando de N KB passa do limite`). Sessão de outra máquina: o app copia o
   arquivo antes, com teto de 25 s.
 - `text` — texto visível (`innerText`), com os iframes do mesmo site; iframe de outro site não dá

@@ -977,7 +977,8 @@ impl BrowserPanel {
 
     /// A página pediu arquivo (`input[type=file]`): o Chromium sem janela não mostra seletor nenhum, e o do sistema abre
     /// aqui, com o painel à vista; o que a pessoa escolher vai à página. O seletor que o `upload` do agente abriu fica
-    /// com ele, e o de painel escondido também: a resposta do clique diz ao agente como entregar os arquivos.
+    /// com ele, e também o que abre durante um verbo do agente ou com o painel escondido: a resposta do clique diz ao
+    /// agente como entregar os arquivos.
     #[cfg(not(target_os = "macos"))]
     fn listen_file_chooser(&self, cdp: &Rc<crate::browser::cdp::Cdp>, ctl: &Rc<crate::browser::control::Controller<crate::browser::control::CdpPage>>,
         cx: &mut Context<Self>) {
@@ -998,7 +999,7 @@ impl BrowserPanel {
             while let Ok(params) = choosers.recv().await {
                 let Some(node) = params["backendNodeId"].as_i64() else { continue };
                 let options = PathPromptOptions { files: true, directories: false, multiple: params["mode"] == "selectMultiple", prompt: None };
-                let Ok(prompt) = this.update(cx, |this, cx| this.shown.then(|| cx.prompt_for_paths(options))) else { break };
+                let Ok(prompt) = this.update(cx, |this, cx| (this.shown && this.agent_running == 0).then(|| cx.prompt_for_paths(options))) else { break };
                 let Some(prompt) = prompt else { continue };
                 let paths = match prompt.await {
                     Ok(Ok(Some(paths))) => paths,

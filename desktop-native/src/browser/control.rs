@@ -1091,7 +1091,8 @@ impl<P: Page> Controller<P> {
         if files.is_empty() { return Ok("erro: upload precisa de ao menos um arquivo".into()); }
         let shown = if r.is_empty() { "no seletor aberto".to_owned() } else { r.to_owned() };
         let chooser = if r.is_empty() {
-            let open = self.state.borrow_mut().chooser.take();
+            // Recusa abaixo não gasta o seletor: o agente repete com os arquivos certos.
+            let open = self.state.borrow().chooser;
             match open {
                 Some(chooser) => chooser,
                 None => return Ok(self.failed("target_missing", "erro: upload: a página não tem seletor de arquivo aberto; passe o alvo: o campo de arquivo ou o botão que abre o seletor (upload <alvo> <caminho...>)".into())),
@@ -1107,6 +1108,7 @@ impl<P: Page> Controller<P> {
         if files.len() > 1 && !chooser.multiple {
             return Ok(format!("erro: upload {shown}: o campo aceita um arquivo só, e vieram {}", files.len()));
         }
+        if r.is_empty() { self.state.borrow_mut().chooser = None; }
         let quiet = self.arm_quiet(true).await;
         self.input_sent.set(Some(FILES_SENT));
         if let Err(e) = self.call("DOM.setFileInputFiles", json!({"files": files, "backendNodeId": chooser.node})).await {
@@ -2499,7 +2501,19 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
         let c = upload_page(json!({"nodeName": "BUTTON", "attributes": []}), Some(opened));
         assert!(text(block_on(c.run("click", &s(&["@e1"])))).ends_with("entregue os arquivos com upload <caminho...>"));
         assert_eq!(text(block_on(c.run("upload", &s(&["/tmp/a", "/tmp/b"])))), "ok: upload a, b");
+        assert_eq!(code(&block_on(c.run("upload", &s(&["/tmp/a"])))), Some("target_missing"), "o seletor preenchido não vale de novo");
         assert_eq!(files_set(&c), [json!({"files": ["/tmp/a", "/tmp/b"], "backendNodeId": 9})]);
+    }
+
+    /// Seletor de um arquivo só: a recusa de dois não o gasta, e a repetição com um entra nele.
+    #[test]
+    fn a_refused_upload_keeps_the_open_chooser() {
+        let opened = json!({"frameId": "f", "mode": "selectSingle", "backendNodeId": 9});
+        let c = upload_page(json!({"nodeName": "BUTTON", "attributes": []}), Some(opened));
+        block_on(c.run("click", &s(&["@e1"])));
+        assert!(text(block_on(c.run("upload", &s(&["/tmp/a", "/tmp/b"])))).contains("aceita um arquivo só"));
+        assert_eq!(text(block_on(c.run("upload", &s(&["/tmp/a"])))), "ok: upload a");
+        assert_eq!(files_set(&c), [json!({"files": ["/tmp/a"], "backendNodeId": 9})]);
     }
 
     #[test]

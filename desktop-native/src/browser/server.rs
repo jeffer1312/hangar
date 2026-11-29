@@ -152,13 +152,13 @@ pub fn remove_uploads(key: &str) {
     }
 }
 
-/// Cópias de apps que já fecharam.
+/// Cópias de apps que já fecharam. Pid que não dá para conferir (fora do Linux) fica: pode ser outro app aberto.
 fn drop_stale_uploads() {
     let Some(dir) = nav_dir().map(|d| d.join("uploads")) else { return };
     let Ok(entries) = std::fs::read_dir(&dir) else { return };
     for path in entries.flatten().map(|e| e.path()) {
         let pid = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.parse::<u64>().ok());
-        if pid.is_some_and(|p| p != u64::from(std::process::id()) && pid_alive(p) != Some(true))
+        if pid.is_some_and(|p| p != u64::from(std::process::id()) && pid_alive(p) == Some(false))
             && let Err(e) = std::fs::remove_dir_all(&path) {
             crate::log_line(&format!("nav: copias antigas do upload em {} nao apagadas: {e}", path.display()));
         }

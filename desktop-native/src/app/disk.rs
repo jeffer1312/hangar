@@ -386,36 +386,40 @@ impl Hangar {
         let (name, copies) = (name.to_owned(), crate::browser::server::upload_dir(key));
         async move {
             let api = api.ok_or_else(|| "upload: sem conexão com o servidor da sessão".to_owned())?;
-            let mut files = Vec::new();
-            for (n, path) in paths.iter().enumerate() {
-                api.file_allowed(&name, path).await.map_err(|f| upload_refusal(path, &f))?;
-                let here = match cwd.clone() {
-                    Some(cwd) => { let path = path.clone(); tokio::task::spawn_blocking(move || cited(&cwd, &path)).await.ok().flatten() }
-                    None => None,
-                };
-                let file = match here {
-                    Some(file) => file,
-                    None => {
-                        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-                        let dir = copies.as_ref().ok_or("upload: sem pasta do usuário para a cópia")?.join(format!("{stamp}-{n}"));
-                        let target = dir.join(path.rsplit(['/', '\\']).next().filter(|f| !f.is_empty()).unwrap_or("arquivo"));
-                        tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("upload: pasta da cópia: {e}"))?;
-                        let copied = tokio::time::timeout(budget, api.download(&name, &Source::Cited(path.clone()), target.clone(), |_, _| {})).await
-                            .map_err(|_| format!("upload: {path} ainda vinha da máquina da sessão depois de {} s; arquivo grande demais para o navegador de outra máquina", budget.as_secs()))?
-                            .map_err(|e| format!("upload: {path} não veio da máquina da sessão: {e:?}"))?;
-                        match copied {
-                            Some(file) => file,
-                            // Arquivo vazio não grava nada no download: a página recebe um vazio de mesmo nome.
-                            None => {
-                                tokio::fs::write(&target, b"").await.map_err(|e| format!("upload: {e}"))?;
-                                target
+            // Um teto para a chamada inteira: quem pediu espera o app por um prazo só, e a página não recebe nada depois.
+            let resolve = async {
+                let mut files = Vec::new();
+                for (n, path) in paths.iter().enumerate() {
+                    api.file_allowed(&name, path).await.map_err(|f| upload_refusal(path, &f))?;
+                    let here = match cwd.clone() {
+                        Some(cwd) => { let path = path.clone(); tokio::task::spawn_blocking(move || cited(&cwd, &path)).await.ok().flatten() }
+                        None => None,
+                    };
+                    let file = match here {
+                        Some(file) => file,
+                        None => {
+                            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+                            let dir = copies.as_ref().ok_or("upload: sem pasta do usuário para a cópia")?.join(format!("{stamp}-{n}"));
+                            let target = dir.join(path.rsplit(['/', '\\']).next().filter(|f| !f.is_empty()).unwrap_or("arquivo"));
+                            tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("upload: pasta da cópia: {e}"))?;
+                            let copied = api.download(&name, &Source::Cited(path.clone()), target.clone(), |_, _| {}).await
+                                .map_err(|e| format!("upload: {path} não veio da máquina da sessão: {e:?}"))?;
+                            match copied {
+                                Some(file) => file,
+                                // Arquivo vazio não grava nada no download: a página recebe um vazio de mesmo nome.
+                                None => {
+                                    tokio::fs::write(&target, b"").await.map_err(|e| format!("upload: {e}"))?;
+                                    target
+                                }
                             }
                         }
-                    }
-                };
-                files.push(plain_path(&file.to_string_lossy()));
-            }
-            Ok(files)
+                    };
+                    files.push(plain_path(&file.to_string_lossy()));
+                }
+    Ok::<_, String>(files)
+            };
+            tokio::time::timeout(budget, resolve).await.map_err(|_| format!("upload: a conferência e a cópia dos arquivos passaram de {} s; \
+                arquivo grande demais para entregar por cópia (sessão de outra máquina, ou app no Windows)", budget.as_secs()))?
         }
     }
 

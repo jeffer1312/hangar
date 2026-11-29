@@ -592,12 +592,7 @@ if (VERBOS_SERVIDOR.has(cmd)) {
       cmdArgs.unshift(join(pastaShots(), `${Date.now()}.png`));
     } else cmdArgs[0] = resolve(cmdArgs[0]);
   }
-  // Arquivo relativo vale contra o cwd do agente, como no shot; o alvo (o primeiro, quando não é arquivo) vai como veio.
-  if (cmd === 'upload') {
-    const primeiro = cmdArgs[0];
-    const semAlvo = /^([/~]|[A-Za-z]:[\\/]|\\\\)/.test(primeiro) || (existsSync(primeiro) && statSync(primeiro).isFile());
-    for (let i = semAlvo ? 0 : 1; i < cmdArgs.length; i++) if (!cmdArgs[i].startsWith('~')) cmdArgs[i] = resolve(cmdArgs[i]);
-  }
+  if (cmd === 'upload') arquivosDoUpload(cmdArgs);
   process.exit(await comando(chave, cmd, cmdArgs));
 }
 
@@ -620,6 +615,17 @@ if (cmd === 'folha') {
   process.exit(0);
 }
 
+/**
+ * Arquivo relativo do `upload` vale contra o cwd do agente, como no shot; o alvo (o primeiro, quando não é
+ * arquivo) vai como veio. Um argumento só é sempre arquivo: o seletor que a página acabou de abrir.
+ */
+function arquivosDoUpload(args) {
+  const primeiro = args[0];
+  const semAlvo = args.length === 1 || /^([/~]|[A-Za-z]:[\\/]|\\\\)/.test(primeiro)
+    || (existsSync(primeiro) && statSync(primeiro).isFile());
+  for (let i = semAlvo ? 0 : 1; i < args.length; i++) if (!args[i].startsWith('~')) args[i] = resolve(args[i]);
+}
+
 if (cmd === 'batch') {
   const chave = chaveAlvo();
   const linhas = readFileSync(0, 'utf8'); // stdin inteiro
@@ -633,6 +639,7 @@ if (cmd === 'batch') {
     if (aba !== undefined && !Number.isInteger(aba)) {
       erro(`--aba precisa do numero da aba (linha ${i + 1}: ${verbo})`);
     }
+    if (verbo === 'upload') arquivosDoUpload(a);
     const codigo = await comando(chave, verbo, a, aba);
     if (codigo !== 0) {
       console.error(`hangar-preview: batch parou na linha ${i + 1} (${verbo})`);
