@@ -171,7 +171,8 @@ vi.mock('@hangar/core', async (original) => ({
   // Sonda de providers da folha nova: sem ela o teste fazia fetch de verdade para b.local.
   getProvidersForServer: calls.providers,
   getSessionDefaultsForServer: calls.defaults,
-  readSessionDefaultsForServer: async (...args: unknown[]) => ({ defaults: await calls.defaults(...args), accountPermission: calls.agyMode }),
+  readSessionDefaultsForServer: async (...args: unknown[]) => ({ defaults: await calls.defaults(...args), accountPermission: calls.agyMode,
+    accountPermissionHeadless: calls.agyMode }),
   saveSessionDefaultsForServer: calls.saveDefaults,
   setClaudeDefaultsForServer: calls.claudeDefaults,
   applySessionDefault: calls.applyDefault,

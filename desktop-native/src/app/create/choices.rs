@@ -423,7 +423,7 @@ impl NewSession {
         self.sync_customizations(window, cx);
         let seq = self.models.start();
         self.defaults_ready = false;
-        self.account_mode = None;
+        self.account_mode = Default::default();
         if self.proxy_accounts().is_none() { self.model.clear(); self.effort.clear(); }
         self.subagent.clear();
         self.service_tier = None;
@@ -450,7 +450,7 @@ impl NewSession {
             let scope: Vec<_> = scope.iter().map(|(k, v)| (*k, v.as_str())).collect();
             let (saved, account_mode) = match api.read_session_default_and_mode(&scope, legacy).await {
                 Ok((saved, mode)) => (Ok(saved), mode),
-                Err(error) => (Err(error), None),
+                Err(error) => (Err(error), Default::default()),
             };
             send(CreateReply::AccountMode(seq, account_mode)).await;
             // Sem padrão marcado no servidor, o modelo fica no padrão dele: nada lembrado neste computador entra.
@@ -766,7 +766,8 @@ impl NewSession {
 
     /// O nome do modo no seletor. O "padrão" do Antigravity diz o modo que o servidor vai usar, quando é um modo dele.
     pub(super) fn permission_shown(&self, mode: &str) -> String {
-        match self.account_mode.as_deref().filter(|_| mode.is_empty() && self.provider == "antigravity") {
+        let account = if self.headless && !self.headless_inherited() { &self.account_mode.headless } else { &self.account_mode.terminal };
+        match account.as_deref().filter(|_| mode.is_empty() && self.provider == "antigravity") {
             Some(account) => tr("create_permission_default_as").replace("{mode}", &permission_label(account, self.provider)),
             None => permission_label(mode, self.provider),
         }

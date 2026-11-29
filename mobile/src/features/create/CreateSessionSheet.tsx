@@ -274,7 +274,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const [defaultsError, setDefaultsError] = useState('');
   const [defaultsTry, setDefaultsTry] = useState(0);
   // Sem escolha nem padrão salvo, o Antigravity abre no modo que o servidor diz (o padrão do Claude da máquina).
-  const [agyDefaultMode, setAgyDefaultMode] = useState<string | null>(null);
+  const [agyDefaultMode, setAgyDefaultMode] = useState<{ terminal: string | null; headless: string | null }>({ terminal: null, headless: null });
   const engineConfig = provider === 'claude' ? motores[engine] : undefined;
   const proxyEngine = !!(engineConfig?.cliproxy_accounts || engineConfig?.cliproxy_binding);
   const boundAccount = engineConfig?.cliproxy_bound_account;
@@ -546,13 +546,13 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     setDefaultsError('');
     setLoadedDefaultsKey(null);
     setPermissao('');
-    setAgyDefaultMode(null);
+    setAgyDefaultMode({ terminal: null, headless: null });
     permissionTouched.current = false;
     const query = [active, provider, catalogEngine, controller.signal] as const;
     const request = engineAccount ? readSessionDefaultsForServer(...query, engineAccount) : readSessionDefaultsForServer(...query);
-    void request.then(({ defaults: value, accountPermission }) => {
+    void request.then(({ defaults: value, accountPermission, accountPermissionHeadless }) => {
         if (!alive) return;
-        setAgyDefaultMode(accountPermission);
+        setAgyDefaultMode({ terminal: accountPermission, headless: accountPermissionHeadless });
         if (value && !choiceTouched.current) desired.current = { model: value.model, effort: value.effort };
         if (!permissionTouched.current) setPermissao(value?.permission ?? '');
         setSavedDefault({ key: defaultsKey, value: value ?? null });
@@ -737,8 +737,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   // Um `manual` salvo como padrão não vale com terminal: a linha mostra o padrão e o pedido não o leva.
   const agyModes = permissionModes('antigravity', canHeadless && headless);
   const agyPermission = agyModes.includes(permissao) ? permissao : '';
-  const agyDefaultLabel = agyDefaultMode && agyModes.includes(agyDefaultMode)
-    ? m.criar_padrao_modo({ modo: permissionLabel(agyDefaultMode) }) : m.criar_padrao();
+  const agyDefaultShown = canHeadless && headless ? agyDefaultMode.headless : agyDefaultMode.terminal;
+  const agyDefaultLabel = agyDefaultShown && agyModes.includes(agyDefaultShown)
+    ? m.criar_padrao_modo({ modo: permissionLabel(agyDefaultShown) }) : m.criar_padrao();
   const settings: Omit<NewConversationInput['body'], 'cwd'> = provider === 'codex'
     // Permissão do Codex só vale sem terminal; o corpo só existe com o modo já conhecido.
     ? { provider: 'codex', model: modelo || null, effort: esforco || null, permission_mode: headless ? permissao || null : null, codex_account: codexAccount, ...headlessField }

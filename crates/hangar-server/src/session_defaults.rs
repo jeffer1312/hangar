@@ -171,12 +171,16 @@ pub(crate) async fn serve(state: &Arc<AppState>, request: Request) -> Response {
     }
 }
 
-/// No Antigravity, o modo que a abertura sem escolha vai usar (`account_permission`), para as telas o mostrarem no
-/// lugar de "padrão"; `null` = o padrão do próprio `agy`.
+/// No Antigravity, o modo que a abertura sem escolha vai usar, com terminal (`account_permission`) e sem
+/// (`account_permission_headless`), para as telas o mostrarem no lugar de "padrão"; `null` = o padrão do próprio `agy`.
+/// A ordem é a do `resolve_open`: o padrão salvo, que no `manual` só vale sem terminal, e depois o modo do Claude.
 fn with_account_permission(mut body: Value, claude_base: Option<&Path>) -> Value {
     if let Some(dir) = claude_base {
-        let mode = hangar_session_open_policy::antigravity_default(&crate::session_open::facts::claude_default_mode(dir));
-        body["account_permission"] = json!(mode.map(|mode| mode.name()));
+        let claude = hangar_session_open_policy::antigravity_default(&crate::session_open::facts::claude_default_mode(dir));
+        let saved = body["defaults"]["permission"].as_str().and_then(PermissionMode::antigravity);
+        let terminal = saved.filter(|mode| *mode != PermissionMode::Manual).or(claude);
+        body["account_permission"] = json!(terminal.map(|mode| mode.name()));
+        body["account_permission_headless"] = json!(saved.or(claude).map(|mode| mode.name()));
     }
     body
 }
@@ -197,6 +201,19 @@ mod tests {
         assert_eq!(with_account_permission(body(), Some(dir.path()))["account_permission"], Value::Null);
         std::fs::write(dir.path().join("settings.json"), b"{quebrado").unwrap();
         assert_eq!(with_account_permission(body(), Some(dir.path()))["account_permission"], Value::Null);
+    }
+
+    #[test]
+    fn antigravity_default_says_the_saved_mode_before_the_claude_one() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("settings.json"), r#"{"permissions":{"defaultMode":"plan"}}"#).unwrap();
+        let saved = |permission: &str| json!({"configured": true, "defaults": {"model": "", "effort": "", "permission": permission}});
+        let bypass = with_account_permission(saved("bypassPermissions"), Some(dir.path()));
+        assert_eq!((&bypass["account_permission"], &bypass["account_permission_headless"]), (&json!("bypassPermissions"), &json!("bypassPermissions")));
+        let manual = with_account_permission(saved("manual"), Some(dir.path()));
+        assert_eq!((&manual["account_permission"], &manual["account_permission_headless"]), (&json!("plan"), &json!("manual")), "manual só sem terminal");
+        let none = with_account_permission(saved(""), Some(dir.path()));
+        assert_eq!((&none["account_permission"], &none["account_permission_headless"]), (&json!("plan"), &json!("plan")));
     }
 
     #[test]

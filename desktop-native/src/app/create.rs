@@ -400,7 +400,7 @@ pub(super) enum CreateReply {
     Codex(u64, Result<Value, Failure>),
     Antigravity(u64, Result<Value, Failure>),
     /// O modo que a abertura sem escolha vai usar, lido com o padrão marcado (só o Antigravity o diz).
-    AccountMode(u64, Option<String>),
+    AccountMode(u64, crate::api::AccountMode),
     /// Passo da criação em voo; `None` é consulta que falhou, e o passo anterior fica.
     Step(u64, Option<String>),
     Created(u64, Result<Opened, String>),
@@ -619,7 +619,7 @@ pub(in crate::app) struct NewSession {
     /// Enter dado enquanto o nome sugerido ainda chegava: a sessão começa quando ele chegar.
     create_when_ready: bool,
     /// O modo que o "padrão" de permissão vai usar, dito pelo servidor (só o Antigravity).
-    pub(super) account_mode: Option<String>,
+    pub(super) account_mode: crate::api::AccountMode,
     /// Enviar recusado por "sem login": a conta foi relida e a resposta decide se a criação segue.
     send_after_agy: bool,
     /// A releitura achou a conta logada: o app tenta o Enviar de novo.
@@ -841,7 +841,7 @@ impl NewSession {
         let mut dialog = Self {
             link, purpose: SessionDialogPurpose::Create, transfer_blocked: false, compact: false, scheduled: false, scheduled_template: None, scheduled_original: None, scheduled_changed: HashSet::new(), menu: Default::default(), access_open: false, menu_query, servers: Remote::default(),
             roots: Remote::default(), root: None, dir: String::new(), scan: Remote::default(), folders: Vec::new(),
-            folder_active: None, folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None, picked_query: String::new(), picked_dir: String::new(), enter_repeat: false, create_when_ready: false, account_mode: None, send_after_agy: false, agy_send_ready: false,
+            folder_active: None, folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None, picked_query: String::new(), picked_dir: String::new(), enter_repeat: false, create_when_ready: false, account_mode: Default::default(), send_after_agy: false, agy_send_ready: false,
             checkout: Remote::default(), branch: String::new(), worktrees: Remote::default(), existing: None, picking: false, agents_open: false, base_open: false,
             preset: None, new_branch: false, base: String::new(), new_branch_name,
             git: Default::default(), git_name,
@@ -1245,6 +1245,8 @@ impl NewSession {
 
     /// Saiu do Antigravity: a lista em voo cai, senão ela relê o catálogo do provider novo.
     fn drop_agy(&mut self) {
+        // O Enviar que esperava esta leitura não volta sozinho quando a pessoa voltar ao Antigravity.
+        (self.send_after_agy, self.agy_send_ready) = (false, false);
         let seq = self.agy.seq + 1;
         self.agy = Remote::default();
         self.agy.seq = seq;

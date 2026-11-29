@@ -229,10 +229,12 @@ describe('padrões de criação do servidor', () => {
 
   it('no Antigravity a leitura traz o modo que a abertura usa sem escolha', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
-      configured: false, defaults: null, account_permission: 'bypassPermissions',
+      configured: false, defaults: null, account_permission: 'plan', account_permission_headless: 'manual',
     }))).mockResolvedValueOnce(new Response(JSON.stringify({ configured: false, defaults: null })));
-    expect(await readSessionDefaultsForServer(server, 'antigravity')).toEqual({ defaults: null, accountPermission: 'bypassPermissions' });
-    expect(await readSessionDefaultsForServer(server, 'claude')).toEqual({ defaults: null, accountPermission: null });
+    expect(await readSessionDefaultsForServer(server, 'antigravity'))
+      .toEqual({ defaults: null, accountPermission: 'plan', accountPermissionHeadless: 'manual' });
+    expect(await readSessionDefaultsForServer(server, 'claude'))
+      .toEqual({ defaults: null, accountPermission: null, accountPermissionHeadless: null });
   });
 
   it('403 de quem não é o Hangar continua falha de leitura', async () => {
