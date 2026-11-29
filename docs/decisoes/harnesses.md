@@ -159,7 +159,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   apagaria subagentes e perguntas do plugin. Sem isso, em
   06/11/2026 a lista, o chat e o recibo de entrega ficaram lendo um arquivo que não existia:
   `/history` vazio, sem aviso na tela, com o terminal normal.
-- **Evento da CLI do Claude sem terminal escolhe um canal que já existe; nenhum cai calado.** Rótulo
+- **Evento da CLI do Claude sem terminal escolhe um canal que já existe; nenhum cai calado.**
+  O `hangar-claude-engine` interpreta os eventos e os comandos da sessão. O ator do servidor
+  executa os efeitos, mantém a conexão com o cano e registra as quedas. Rótulo
   passageiro para o que some sozinho (nova tentativa da API, hook rodando há mais de 3 s); nota na
   conversa para falha ou mudança que a pessoa precisa saber; faixa só para o erro do turno; diário para
   o resto. Nota de configuração (MCP ou plugin que não subiu, aviso `high`/`immediate` da CLI) sai uma
@@ -1976,7 +1978,7 @@ CLI, troca de modelo por recusa. O `terminal_reason` do `result` também não ap
 | `model_refusal_fallback`, `model_refusal_no_fallback` | nota a cada ocorrência |
 | `result.terminal_reason` anormal | nota `Turno parado: …` e o mesmo texto no começo do detalhe da faixa de erro; fim normal e parada pela pessoa ficam de fora, e também o turno que bateu no limite de uso ou ficou sem login, que já têm aviso próprio. `stop_hook_prevented` e `hook_stopped` não viram nota: o estado leva `turn_note: "Um hook parou o turno"` por 8 s depois do fim do turno, para a linha de fim de turno dos clientes (fora do `label`, que parado ainda traz o agente em segundo plano). `blocking_limit` é o limite de **contexto** e `rapid_refill_breaker` a compactação automática em laço (lido no binário 2.1.316): o limite de uso chega como `api_error` com `api_error: "usage_limit_reached"` |
 
-Formatos lidos de um `claude -p` 2.1.316 real (fixtures em `crates/hangar-server/tests/fixtures/claude_events/`):
+Formatos lidos de um `claude -p` 2.1.316 real (fixtures em `crates/hangar-claude-engine/tests/fixtures/claude_events/`):
 `hook_name` é `Evento:matcher` ou só o evento; `exit 1` e `exit 2` chegam ambos como `outcome: "error"`,
 distintos pelo `exit_code`; hook `async` emite `hook_started` igual aos outros (não dá para separá-lo, e
 o `result` limpa o que ficar aberto); `UserPromptSubmit` emite os eventos antes do `init`; MCP com

@@ -293,7 +293,6 @@ mod plugin_loopback;
 mod proxy;
 mod runtime_actor;
 mod runtime_cano;
-mod runtime_claude;
 #[cfg(target_os = "linux")]
 mod runtime_claude_terminal;
 #[cfg(target_os = "linux")]

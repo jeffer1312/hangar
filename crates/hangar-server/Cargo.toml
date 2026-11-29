@@ -71,6 +71,7 @@ hangar-codex.workspace = true
 hangar-core.workspace = true
 hangar-other-terminal-policy.workspace = true
 hangar-runtime-queue.workspace = true
+hangar-claude-engine.workspace = true
 hangar-session-open-fields.workspace = true
 hangar-session-open-policy.workspace = true
 hangar-terminal-launch.workspace = true
