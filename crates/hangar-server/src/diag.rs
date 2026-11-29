@@ -458,8 +458,10 @@ pub fn count_startup_step(telemetry: Option<&Telemetry>, step: hangar_telemetry:
 /// A restauração das sessões da subida terminou: uma vez por vida, com quantas voltaram.
 pub fn count_restored(restored: u64) {
     static COUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    // Sem a telemetria ligada ainda, a marca fica livre para a próxima decisão da restauração.
+    let Some(telemetry) = crate::telemetry_hooks::installed() else { return };
     if COUNTED.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
-    count_startup_step(crate::telemetry_hooks::installed(), hangar_telemetry::events::StartupStep::Restore, hangar_core::clock::wall_now(),
+    count_startup_step(Some(telemetry), hangar_telemetry::events::StartupStep::Restore, hangar_core::clock::wall_now(),
         Dims::new().with("restored", hangar_telemetry::events::count_band(restored)));
 }
 

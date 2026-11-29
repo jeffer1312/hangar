@@ -91,7 +91,8 @@ export function speedFamilies(rows: SpeedRow[], system: System): SpeedFamily[] {
       const same = (event?: string) => (event ? of(event).filter(r => part(r) === id) : []);
       const d = dist(mine);
       const blocks = def.lines.map(by => ({ by, lines: lines(mine, by) }));
-      if (def.steps) blocks.push({ by: "step", lines: lines(same(def.steps), "step") });
+      // As etapas levam `opened_by` como a medida principal: abertura de agente não entra no cartão da pessoa.
+      if (def.steps) blocks.push({ by: "step", lines: lines(same(def.steps).filter(r => !def.keep || def.keep(r.dims ?? {})), "step") });
       const ack = same(def.ack);
       const [provider, surface] = def.split ? id.split("|") : [null, null];
       const verdict: Verdict = d.few ? "few" : d.level <= index(def.ok) ? "ok" : d.level <= index(def.warn) ? "warn" : "bad";

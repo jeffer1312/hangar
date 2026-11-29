@@ -247,7 +247,7 @@ export function summary(days: number): Summary {
     speedRow("session_ready", { provider: "claude", surface: "terminal", opened_by: "agent" }, os, 10, 4);
     for (const [key, steps] of Object.entries(OPEN_STEPS)) for (const [step, peak] of steps) {
       const [provider, surface] = key.split("|");
-      speedRow("session_open_step", { provider, surface, step }, os, Math.round(30 * big), peak + slow * 0.5);
+      speedRow("session_open_step", { provider, surface, opened_by: "person", step }, os, Math.round(30 * big), peak + slow * 0.5);
     }
     speedRow("server_startup", {}, os, os === "macos" ? 0 : 6, 2 + slow, true);
     speedRow("server_startup", {}, os, os === "macos" ? 0 : 8, 4 + slow);

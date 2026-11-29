@@ -25,8 +25,9 @@ pub struct Session { pub provider: Provider, pub surface: Surface }
 impl Session {
     fn dims(self) -> Dims { Dims::new().with("provider", self.provider).with("surface", self.surface) }
 
-    fn step(self, step: OpenStep, took: Duration) -> Measure {
-        Measure { event: Event::SessionOpenStep, dims: self.dims().with("step", step), took }
+    /// `opened_by` separa as etapas das aberturas da pessoa das que um agente pediu, como o `session_ready`.
+    fn step(self, opened_by: OpenedBy, step: OpenStep, took: Duration) -> Measure {
+        Measure { event: Event::SessionOpenStep, dims: self.dims().with("opened_by", opened_by).with("step", step), took }
     }
 }
 
@@ -42,7 +43,7 @@ struct Open { started: Duration, opened_by: OpenedBy, ready: bool, first_send: b
 /// `delivered` (envio dela) para a primeira resposta. `launching`: a abertura do dono ainda não voltou do lançamento
 /// (a sem terminal pode ficar pronta dentro dele, e as etapas ainda valem).
 struct Known { session: Session, profile: Option<Profile>, seen: Duration, open: Option<Open>, owner_sends: Vec<u64>,
-    delivered: Option<Duration>, last_text: Option<Duration>, launching: bool }
+    delivered: Option<Duration>, last_text: Option<Duration>, launching: Option<OpenedBy> }
 
 /// Só sessões abertas ou escritas pelo dono entram (`opened`, `touch`); sinal de outra sessão é ignorado.
 #[derive(Default)]
@@ -55,13 +56,13 @@ impl SpeedClock {
         self.make_room(started);
         let open = Some(Open { started, opened_by, ready: false, first_send, worktree, prewarm: false, launched: None, agent_up: None });
         self.0.insert(name.to_owned(), Known { session, profile: Some(profile), seen: started, open, owner_sends: Vec::new(), delivered: None,
-            last_text: None, launching: true });
+            last_text: None, launching: Some(opened_by) });
     }
 
     /// O lançamento da abertura voltou; `prewarm`: a reserva pré-aquecida foi adotada (já nasce pronta).
     pub fn launched(&mut self, name: &str, prewarm: bool, now: Duration) {
         let Some(known) = self.0.get_mut(name) else { return };
-        known.launching = false;
+        known.launching = None;
         let Some(open) = known.open.as_mut().filter(|open| !open.ready) else { return };
         open.launched = Some(now);
         open.prewarm = prewarm;
@@ -69,8 +70,8 @@ impl SpeedClock {
 
     /// Etapas do lançamento (e a worktree, antes dele): só na abertura do dono que ainda não voltou do lançamento.
     pub fn steps(&mut self, name: &str, steps: impl IntoIterator<Item = (OpenStep, Duration)>) -> Vec<Measure> {
-        let Some(known) = self.0.get(name).filter(|k| k.launching) else { return Vec::new() };
-        steps.into_iter().filter(|(_, took)| *took <= WAIT).map(|(step, took)| known.session.step(step, took)).collect()
+        let Some((known, by)) = self.0.get(name).and_then(|k| Some((k, k.launching?))) else { return Vec::new() };
+        steps.into_iter().filter(|(_, took)| *took <= WAIT).map(|(step, took)| known.session.step(by, step, took)).collect()
     }
 
     /// O servidor ligou no agente depois do lançamento: `agent_up` uma vez, se a abertura ainda espera.
@@ -81,7 +82,7 @@ impl SpeedClock {
         open.agent_up = Some(now);
         let took = now.saturating_sub(launched);
         if took > WAIT { return Vec::new(); }
-        vec![known.session.step(OpenStep::AgentUp, took)]
+        vec![known.session.step(open.opened_by, OpenStep::AgentUp, took)]
     }
 
     /// A abertura falhou.
@@ -92,7 +93,7 @@ impl SpeedClock {
     pub fn touch(&mut self, name: &str, session: Session, profile: Option<Profile>, message: u64, now: Duration) {
         if !self.0.contains_key(name) { self.make_room(now); }
         let known = self.0.entry(name.to_owned())
-            .or_insert(Known { session, profile: None, seen: now, open: None, owner_sends: Vec::new(), delivered: None, last_text: None, launching: false });
+            .or_insert(Known { session, profile: None, seen: now, open: None, owner_sends: Vec::new(), delivered: None, last_text: None, launching: None });
         known.session = session;
         if profile.is_some() { known.profile = profile; }
         known.seen = now;
@@ -120,14 +121,14 @@ impl SpeedClock {
         let Some(known) = self.0.get_mut(name) else { return Vec::new() };
         let Some(open) = known.open.as_mut().filter(|open| !open.ready) else { return Vec::new() };
         open.ready = true;
-        let (took, late) = (now.saturating_sub(open.started), since > open.started + GRACE);
+        let (took, late, opened_by) = (now.saturating_sub(open.started), since > open.started + GRACE, open.opened_by);
         let mut dims = known.session.dims().with("opened_by", open.opened_by).with("prewarm", open.prewarm).with("worktree", open.worktree);
         if let Some(profile) = known.profile { dims = dims.with("model", profile.model); }
         let wait = open.agent_up.or(open.launched).filter(|_| !open.prewarm).map(|from| now.saturating_sub(from));
         if !open.first_send { known.open = None; }
         if took > WAIT || late { return Vec::new(); }
         let mut measures = vec![Measure { event: Event::SessionReady, dims, took }];
-        measures.extend(wait.map(|wait| known.session.step(OpenStep::ReadyWait, wait)));
+        measures.extend(wait.map(|wait| known.session.step(opened_by, OpenStep::ReadyWait, wait)));
         measures
     }
 
@@ -211,11 +212,11 @@ mod tests {
         let mut clock = SpeedClock::default();
         open(&mut clock, "cx", CODEX_TERM, OpenedBy::Person, false, 0);
         clock.launched("cx", false, ms(800));
-        assert_eq!(clock.attached("cx", ms(4_800)), [CODEX_TERM.step(OpenStep::AgentUp, ms(4_000))], "do lançamento ao app-server adotado");
+        assert_eq!(clock.attached("cx", ms(4_800)), [CODEX_TERM.step(OpenedBy::Person, OpenStep::AgentUp, ms(4_000))], "do lançamento ao app-server adotado");
         assert!(clock.attached("cx", ms(5_000)).is_empty(), "uma vez");
         let ready = clock.ready("cx", ZERO, ms(6_000));
         assert_eq!(events(&ready), [Event::SessionReady, Event::SessionOpenStep]);
-        assert_eq!(ready[1], CODEX_TERM.step(OpenStep::ReadyWait, ms(1_200)), "do agente ligado até aceitar mensagem");
+        assert_eq!(ready[1], CODEX_TERM.step(OpenedBy::Person, OpenStep::ReadyWait, ms(1_200)), "do agente ligado até aceitar mensagem");
         assert_eq!(ready[0].took, ms(6_000));
     }
 
@@ -225,7 +226,7 @@ mod tests {
         assert!(clock.steps("x", [(OpenStep::CreateTerminal, ms(10))]).is_empty(), "reserva pré-aquecida ou sessão de fora");
         open(&mut clock, "x", CODEX_TERM, OpenedBy::Person, false, 0);
         assert_eq!(clock.steps("x", [(OpenStep::Account, ms(30)), (OpenStep::CreateTerminal, ms(700))]),
-            [CODEX_TERM.step(OpenStep::Account, ms(30)), CODEX_TERM.step(OpenStep::CreateTerminal, ms(700))]);
+            [CODEX_TERM.step(OpenedBy::Person, OpenStep::Account, ms(30)), CODEX_TERM.step(OpenedBy::Person, OpenStep::CreateTerminal, ms(700))]);
         clock.launched("x", false, ms(800));
         assert!(clock.steps("x", [(OpenStep::CreateTerminal, ms(10))]).is_empty(), "depois do lançamento não repete");
         open(&mut clock, "sem-terminal", CODEX, OpenedBy::Person, false, 0);
@@ -249,7 +250,7 @@ mod tests {
         open(&mut clock, "k", CLAUDE, OpenedBy::Person, false, 0);
         assert!(clock.attached("k", ms(10)).is_empty(), "sem lançamento não há agente ligado");
         clock.launched("k", false, ms(1_000));
-        assert_eq!(clock.ready("k", ZERO, ms(3_000))[1], CLAUDE.step(OpenStep::ReadyWait, ms(2_000)));
+        assert_eq!(clock.ready("k", ZERO, ms(3_000))[1], CLAUDE.step(OpenedBy::Person, OpenStep::ReadyWait, ms(2_000)));
     }
 
     #[test]

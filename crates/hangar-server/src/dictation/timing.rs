@@ -57,8 +57,9 @@ pub(crate) fn wav_duration(content: &[u8]) -> Option<std::time::Duration> {
         match id {
             b"fmt " => rate = u32_at(at + 16).filter(|r| *r > 0),
             b"data" => {
-                // Gravação ao vivo deixa o tamanho em aberto (0 ou 0xFFFFFFFF): vale o que chegou.
-                let size = if size == 0 || size == u32::MAX { (content.len() - (at + 8).min(content.len())) as u64 } else { u64::from(size) };
+                // Gravação ao vivo deixa o tamanho em aberto (0 ou 0xFFFFFFFF), e o envio cortado declara mais do que chegou.
+                let arrived = (content.len() - (at + 8).min(content.len())) as u64;
+                let size = if size == 0 { arrived } else { u64::from(size).min(arrived) };
                 return rate.map(|rate| std::time::Duration::from_secs_f64(size as f64 / f64::from(rate)));
             }
             _ => {}
@@ -256,10 +257,11 @@ mod tests {
             out.extend(vec![0u8; body]);
             out
         };
-        assert_eq!(wav_duration(&wav(32_000, 64_000, 10)), Some(std::time::Duration::from_secs(2)));
+        assert_eq!(wav_duration(&wav(32_000, 64_000, 64_000)), Some(std::time::Duration::from_secs(2)));
         assert_eq!(wav_duration(&wav(32_000, 0, 32_000)), Some(std::time::Duration::from_secs(1)), "gravação ao vivo: vale o que chegou");
         assert_eq!(wav_duration(b"\x1aE\xdf\xa3 webm"), None);
         assert_eq!(wav_duration(&wav(0, 64_000, 10)), None, "taxa zero não divide");
+        assert_eq!(wav_duration(&wav(32_000, 320_000, 32_000)), Some(std::time::Duration::from_secs(1)), "envio cortado: vale o que chegou");
     }
 
     #[test]

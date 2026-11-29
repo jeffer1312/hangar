@@ -74,14 +74,15 @@ test("menos de 5 medidas: poucos dados, na linha e no cartão", () => {
 test("etapas da abertura e entrega do Hangar no cartão do mesmo agente + terminal", () => {
   const dims = person("claude", "terminal", { prewarm: "false" });
   const rows = [row("session_ready", "lt3s", 10, "linux", dims),
-    row("session_open_step", "lt2s", 10, "linux", { provider: "claude", surface: "terminal", step: "ready_wait" }),
-    row("session_open_step", "lt100ms", 10, "linux", { provider: "claude", surface: "terminal", step: "account" }),
-    row("session_open_step", "lt10s", 10, "linux", { provider: "codex", surface: "terminal", step: "agent_up" }),
+    row("session_open_step", "lt2s", 10, "linux", { provider: "claude", surface: "terminal", opened_by: "person", step: "ready_wait" }),
+    row("session_open_step", "lt100ms", 10, "linux", { provider: "claude", surface: "terminal", opened_by: "person", step: "account" }),
+    row("session_open_step", "lt20s", 10, "linux", { provider: "claude", surface: "terminal", opened_by: "agent", step: "worktree" }),
+    row("session_open_step", "lt10s", 10, "linux", { provider: "codex", surface: "terminal", opened_by: "person", step: "agent_up" }),
     row("first_reply", "lt5s", 10, "linux", { provider: "claude", surface: "terminal", model: "opus" }),
     row("send_ack", "lt300ms", 8, "linux", { provider: "claude", surface: "terminal" }),
     row("send_ack", "lt3s", 8, "linux", { provider: "claude", surface: "headless" })];
   const steps = card(rows, "session_ready").blocks.find(b => b.by === "step")!.lines;
-  assert.deepEqual(steps.map(s => s.key), ["account", "ready_wait"], "na ordem da abertura, só do mesmo agente + terminal");
+  assert.deepEqual(steps.map(s => s.key), ["account", "ready_wait"], "na ordem da abertura, só do mesmo agente + terminal e da pessoa");
   const reply = card(rows, "first_reply");
   assert.equal(reply.ack?.usually, "menos de 300 ms");
   assert.equal(reply.ack?.total, 8);

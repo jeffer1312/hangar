@@ -430,8 +430,14 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         let profile = match crate::telemetry_hooks::speed_needs_profile(&ctx.name) {
             true => {
                 let (home, key) = (st.accounts.env.home.clone(), ctx.target.key.clone());
-                tokio::task::spawn_blocking(move || crate::session_open::record::read(&home, &key)).await.ok()
-                    .and_then(|spec| spec.ok().flatten()).map(|spec| crate::session_open::open::telemetry_profile(&spec))
+                match tokio::task::spawn_blocking(move || crate::session_open::record::read(&home, &key)).await {
+                    Ok(Ok(spec)) => spec.map(|spec| crate::session_open::open::telemetry_profile(&spec)),
+                    Ok(Err(error)) => {
+                        tracing::warn!(code = "telemetry_spec_unreadable", session = %ctx.name, kind = ?error.kind(), "telemetria: spec ilegível; a resposta sai sem modelo");
+                        None
+                    }
+                    Err(_) => { crate::telemetry_routes::task_failed(&st.diag); None }
+                }
             }
             false => None,
         };
