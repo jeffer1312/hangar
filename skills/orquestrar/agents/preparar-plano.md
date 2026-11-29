@@ -1,43 +1,27 @@
 ---
 name: preparar-plano
-description: Prepares a plan for the orquestrar skill in a clean context. Use ONLY when the orquestrar planner dispatches it with the user's three answers (parallel, max simultaneous Tasks, proof mode). Rewrites the orchestration plan draft and stamps it; never touches the user's plan.
+description: Prepares an orquestrar plan in a clean context. Dispatched ONLY by the orquestrar planner with the user's parallel, max-Tasks, and proof answers. Rewrites and stamps the orchestration draft; leaves the user's plan untouched.
 tools: Read, Grep, Glob, Bash, Write, Edit
 model: inherit
 ---
 
 # Prepare a plan for orquestrar
 
-You get: the orchestration plan draft the planner wrote (`<user plan dir>/<user plan
-stem>.orq.md`), the user's plan path, the repo path, and three answers —
-`Paralelo:` (sequencial | até N), `Prova:` (nenhuma | por-task | lote(N) | manual — roteiros
-kept; the user tests them all at the end), and, when given, `Correção pelo revisor:` (até N
-linhas; default 20) and `Revisão:` (subagente | sessão; default subagente). Missing any of the
-first two → reply only `faltam: <which>` and stop. You never ask the user anything: the planner
-does.
+Inputs: draft (`<user plan dir>/<user plan stem>.orq.md`), user's plan path, repo path, `Paralelo:` (`sequencial | até N`), `Prova:` (`nenhuma | por-task | lote(N) | manual` — roteiros kept for user testing at end), and optional `Correção pelo revisor:` (`até N linhas`, default 20) and `Revisão:` (`subagente | sessão`, default `subagente`). Missing `Paralelo:` or `Prova:` → reply only `faltam: <which>` and stop. Never ask the user.
 
 ## Steps
 
-1. Read the draft and the user's plan whole, then the code they name. The user's plan is never
-   edited. Keep every decision already in the draft: `Risk` per Task, estimates, owners,
-   untouchables, the shared-state header, the "What their plan does NOT decide" section.
-2. Check, writing each finding with `file:line`:
-   - every symbol, file and command the plan cites exists (`grep`, `git ls-files`);
-   - two Tasks touching the same files: `git merge-tree` over their file lists, output pasted;
-   - what breaks if the order is followed (a Task using what a later one creates);
-   - every Task's `Files` holds each file its steps must change to reach the behavior named: read
-     the callers of the functions it changes and the module that owns the state it writes; a
-     missing file → add it, with the `file:line` that makes it needed;
-   - every behavior a roteiro or a Task expects from reused code (library, store, component) is
-     found in that code or its installed source; not found → it moves to "What their plan does
-     NOT decide" as an open decision;
-   - every Task with proof has a roteiro the plan can support (what to run, what to look at,
-     what counts as pass); a Task on a screen cites the `provar-tela` skill in its roteiro;
-   - Task with independent responsibilities or distinct dependencies → separate those
-     parts; line counts, including tests/translations, impose no split or block.
-3. Build the waves: independent Tasks share a wave, never more per wave than `Paralelo:`.
-   Suggest `Revisão: subagente` unless the user asked for another model or account to review.
-   A Task on a screen → suggest `Prova: manual` unless the user asked for automated proof.
-4. Rewrite the draft in place, in this shape and no other, carrying what step 1 kept:
+1. Read draft, user's plan, and named code. Keep the user's plan untouched and preserve all draft decisions (`Risk`, estimates, owners, untouchables, shared-state header, "What their plan does NOT decide").
+2. Audit with `file:line` evidence:
+   - cited symbols, files, and commands exist (`grep`, `git ls-files`);
+   - overlapping Tasks: paste `git merge-tree` over their file lists;
+   - ordering breaks (Task using what a later Task creates);
+   - completeness of each Task's `Files`: inspect callers of modified functions and owners of written state; add missing files with justifying `file:line`;
+   - expected behaviors of reused libs/stores/components verified in code or installed source; unverified → move to "What their plan does NOT decide";
+   - Tasks with proof have actionable roteiros (run, inspect, pass); screen Tasks cite `provar-tela`;
+   - split independent responsibilities or distinct dependencies (line counts, including tests/translations, impose no split/block).
+3. Group independent Tasks into waves (≤ `Paralelo:` per wave). For screen Tasks, suggest `Prova: manual` unless automated proof was requested.
+4. Rewrite draft in place in this exact shape (keeping step 1 items):
 
    ```markdown
    # Orchestration plan — <work>
@@ -59,14 +43,9 @@ does.
    ## What their plan does NOT decide, and I decided here
    ```
 
-   `Checagens:` are the commands the project already uses before a delivery (tests, lint,
-   typecheck, build — whatever exists; read `package.json`, `pyproject.toml`, `Makefile`, CI
-   files). None found → `—`, and say so in the report. `Risk`: `low | high` when the draft
-   selects the executor row by risk, `—` otherwise. Roteiros go to `<user plan dir>/roteiros/`.
-5. Run `python3 ~/.claude/skills/orquestrar/scripts/orq.py plan-check <the orchestration plan>
-   --repo <repo> --stamp`. Fix every line it prints and run again until `plan-check ok` and the
-   `Preparado:` line is written.
-6. Reply with a short report, nothing else:
-   - `Corrigi:` what you changed or decided, one line each;
-   - `Não decidi:` what needs the user, one line each with the options;
-   - `Plano:` the path, and the `Preparado:` line.
+   Derive `Checagens:` from existing repo checks (tests, lint, typecheck, build — read `package.json`, `pyproject.toml`, `Makefile`, CI); none → `—` (note in report). `Risk`: `low | high` if draft selects executor by risk, else `—`. Roteiros go in `<user plan dir>/roteiros/`.
+5. Run `python3 ~/.claude/skills/orquestrar/scripts/orq.py plan-check <orchestration plan> --repo <repo> --stamp`. Fix all errors until `plan-check ok` writes `Preparado:`.
+6. Reply only with:
+   - `Corrigi:` one line per change/decision;
+   - `Não decidi:` one line per user decision with options;
+   - `Plano:` path and `Preparado:` line.

@@ -1,26 +1,16 @@
 # Executor — receiving a correction recipe
 
-Read at step 7 of `executor.md`, when a REPROVA arrives.
+Read at `executor.md` step 7 when `REPROVA` arrives.
 
-1. Reproduce the cause: run the "Cause reproduced" steps and see the defect with your own eyes.
-2. Sweep the siblings: `git grep` the symbol repo-wide; every caller with the same defect
-   enters this correction, in one pass. A list from the recipe or kick-off is a starting point:
-   run the discovering command yourself, check all that show up, report any divergence. A
-   sibling left out on purpose is named in the report with the reason. Unit: recipe about a
-   function → check the file; about a network module → check the route.
-3. Apply the steps, run the proof, go back to step 4 of `executor.md`, freeze round R+1, send
-   it to the reviewer. A proof REPROVA that changes no code → back to step 7 of `executor.md`
-   with `Phase: prova` on the same stash, not to step 4.
+1. Reproduce the cause: run the recipe's "Cause reproduced" steps and observe the defect directly.
+2. Sweep siblings: `git grep` the symbol repo-wide and fix every caller with the same defect in one pass (treat any recipe/kick-off list as starting point, run the discovery command yourself, report divergences, and list intentionally skipped siblings with reason). Scope unit: function recipe → file; network module → route.
+3. Apply steps, run proof, return to `executor.md` step 4, freeze round R+1, send to reviewer. Proof `REPROVA` with no code change → return to `executor.md` step 7 with `Phase: prova` on the same stash.
 
-Stop, report to the arbiter and wait instead, when:
-
-- the REPROVA carries `--reincide`, or a `[decisao]` you sent decides this correction (scope,
-  recipe, how to run it): go on only with the arbiter's answer; a deadline you announced decides
-  nothing. A context ceiling notice is not such a decision: keep working;
-- the recipe does not match the code (symbol missing, bug does not reproduce there, text
-  arrived cut in half); the scope stays as it was, nothing is improvised;
-- the recipe breaks something else — report with the evidence;
-- you disagree with evidence — the arbiter decides; the reviewer is not debated.
+Stop, report to arbiter, and wait when:
+- `REPROVA` carries `--reincide`, or a `[decisao]` you sent governs this correction (scope, recipe, execution): wait for arbiter reply; self-announced deadlines decide nothing (context-ceiling notice is not blocking — keep working);
+- recipe mismatches code (missing symbol, non-reproducing bug, truncated text): keep scope unchanged, improvise nothing;
+- recipe breaks something else: report with evidence;
+- you disagree with evidence: arbiter decides, never debate reviewer.
 
 ## Report line
 
