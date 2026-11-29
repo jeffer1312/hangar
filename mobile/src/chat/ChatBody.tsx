@@ -587,7 +587,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
                  recarregar={recarregavel ? { bloqueado: recarregarBloqueado, onPress: recarregar } : undefined}
                  trocarModo={modoTrocavel && !soLeitura && !codexPreThread ? { bloqueado: modoBloqueado, trocando: trocandoModo, onPress: trocarModo } : undefined} />
       <SessionPickerSheet open={pickerOpen} onClose={() => setPickerOpen(false)} atual={name} serverId={serverId} />
-      {/* As faixas ficam dentro da área que acompanha o teclado para não deslocar sua origem ao aparecer ou sumir. */}
+      {/* Faixas, lista e Composer no mesmo KAV: a lista termina acima do composer e as faixas não deslocam a origem dele. */}
       <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.body}>
         <RenameSuggestion serverId={serverId} name={name} userMessages={userMessages} />
         <HandoffBand serverId={serverId} name={name} />

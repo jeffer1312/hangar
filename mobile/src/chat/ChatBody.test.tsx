@@ -185,7 +185,8 @@ beforeEach(() => {
 });
 afterEach(() => act(() => root.unmount()));
 
-it('a sugestão de nome libera espaço enquanto se digita no Android e volta depois', async () => {
+it.each([['android', false], ['ios', true]])('%s: a sugestão de nome com o teclado aberto fica à mostra = %s, e volta quando ele fecha', async (os, shownWhileTyping) => {
+  h.os = os;
   h.session.rename_suggestion = 'novo-nome';
   const props: ChatBodyProps = { serverId: 'srv', name: 'chat', onBack: vi.fn(), deepStack: false };
   const title = () => host.querySelector(`[aria-label="${m.rename_suggest_title({ name: 'novo-nome' })}"]`);
@@ -197,7 +198,7 @@ it('a sugestão de nome libera espaço enquanto se digita no Android e volta dep
     h.keyboardVisible = true;
     for (const listener of h.keyboardListeners) listener();
   });
-  expect(title()).toBeNull();
+  expect(title() !== null).toBe(shownWhileTyping);
 
   act(() => {
     h.keyboardVisible = false;
