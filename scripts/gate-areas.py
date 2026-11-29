@@ -42,6 +42,7 @@ CI_BACKEND = ("backend/", "crates/", "plugins/", "skills/", "scripts/", "shell/"
               "docs/atualizacoes/", "VERSION", "install.sh", "install.ps1", "bootstrap.sh", "bootstrap.ps1",
               ".github/workflows/server-jobs.yml") + NODE + INLANG
 CI_FRONTEND = ("frontend/", "packages/", "assets/", "VERSION", "tsconfig.json",
+               "crates/hangar-api/tests/fixtures/status.json",
                "plugins/hangar/hooks/contextRefs.ts", "plugins/hangar/hooks/contextRefs.fixtures.ts") + NODE + INLANG
 CI_STATUSLINE = (".node-version", "scripts/configure-statusline.cjs", "scripts/test-configure-statusline.cjs")
 

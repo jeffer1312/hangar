@@ -28,6 +28,7 @@ class WorkflowAreas(unittest.TestCase):
             (("frontend/src/app.css",), "false", "true", "false"),
             (("backend/app/api.py",), "true", "false", "false"),
             (("plugins/hangar/hooks/contextRefs.ts",), "true", "true", "false"),
+            (("crates/hangar-api/tests/fixtures/status.json",), "true", "true", "false"),
             (("scripts/configure-statusline.cjs",), "true", "false", "true"),
             (("messages/pt.json",), "true", "true", "false"),
             ((".github/workflows/ci.yml",), "true", "true", "true"),
