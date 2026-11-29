@@ -41,6 +41,7 @@ path = "tests/other_terminal_lifecycle.rs"
 hangar-resource-catalog = { path = "../hangar-resource-catalog" }
 hangar-interactions.workspace = true
 hangar-terminal-drive.workspace = true
+hangar-terminal-pty.workspace = true
 hangar-scheduled-tasks.workspace = true
 hangar-dream.workspace = true
 hangar-placement.workspace = true
@@ -168,7 +169,6 @@ rusqlite.workspace = true
 rayon.workspace = true
 reqwest = { workspace = true, features = ["rustls", "multipart"] }
 # Painel de terminal real (`term/`): PTY no Unix, ConPTY no Windows.
-portable-pty = "=0.9.0"
 unicode-normalization.workspace = true
 socket2 = "=0.6.5"
 # Perfil temporário e CDP do Chromium que mede e fotografa as páginas (`pages/chrome.rs`); mesma versão que o axum puxa.
@@ -200,6 +200,9 @@ windows-sys = { workspace = true, features = ["Wdk_System_SystemInformation", "W
 
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+portable-pty.workspace = true
 
 [dev-dependencies]
 hangar-terminal-launch = { workspace = true, features = ["test-support"] }

@@ -10,7 +10,7 @@ use portable_pty::{CommandBuilder, MasterPty, PtySize};
 use tokio::sync::{mpsc, oneshot};
 
 use super::resolve::tmux;
-use super::{Slot, TermConfig};
+use super::TermConfig;
 
 /// Leitura do PTY; quadro sempre abaixo do 1 MiB do cliente nativo.
 pub(crate) const CHUNK: usize = 64 * 1024;
@@ -18,30 +18,30 @@ pub(crate) const CHUNK: usize = 64 * 1024;
 pub(crate) const OUTPUT_SLOTS: usize = 16;
 const INPUT_SLOTS: usize = 64;
 /// Tamanho da janela antes do primeiro painel, para repor na saída ou depois de uma queda.
-pub(crate) const SIZE_OPTION: &str = "@hangar_term_size";
+pub const SIZE_OPTION: &str = "@hangar_term_size";
 /// O `tmux attach` do psmux entrando na tela alternativa: o primeiro byte dele depois do preâmbulo
 /// do conhost. Tecla escrita no ConPTY antes disso some.
 const READY_MARK: &[u8] = b"\x1b[?1049h";
 const READY_WAIT: Duration = Duration::from_secs(5);
 const HELD_MAX: usize = 64 * 1024;
 
-pub(crate) struct Pty {
+pub struct Pty {
     master: Box<dyn MasterPty + Send>,
     child: Box<dyn portable_pty::Child + Send + Sync>,
     /// Vazio no Windows: o psmux não tem identidade de cliente.
     #[cfg_attr(windows, allow(dead_code))]
-    pub(crate) tty: String,
+    tty: String,
 }
 
-pub(crate) struct Opened {
-    pub(crate) pty: Pty,
-    pub(crate) output: mpsc::Receiver<Bytes>,
-    pub(crate) input: mpsc::Sender<Bytes>,
+pub struct Opened {
+    pub pty: Pty,
+    pub output: mpsc::Receiver<Bytes>,
+    pub input: mpsc::Sender<Bytes>,
     /// Código de quando a entrada segurada saiu sem o sinal de pronto (prazo ou teto).
-    pub(crate) held_failure: Option<oneshot::Receiver<&'static str>>,
+    pub held_failure: Option<oneshot::Receiver<&'static str>>,
 }
 
-pub(crate) fn clamp(cols: i64, rows: i64) -> (u16, u16) {
+pub fn clamp(cols: i64, rows: i64) -> (u16, u16) {
     (cols.clamp(20, 500) as u16, rows.clamp(5, 200) as u16)
 }
 
@@ -49,8 +49,8 @@ fn size(cols: u16, rows: u16) -> PtySize {
     PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }
 }
 
-/// Bloqueante (fork + exec): chamar em `spawn_blocking`.
-pub(crate) fn open(cfg: &TermConfig, target: &str, cols: u16, rows: u16, slot: Arc<Slot>) -> Result<Opened, &'static str> {
+/// Bloqueante (fork + exec): chamar em `spawn_blocking`. As threads mantêm a vaga do painel.
+pub fn open(cfg: &TermConfig, target: &str, cols: u16, rows: u16, slot: Arc<dyn Send + Sync>) -> Result<Opened, &'static str> {
     let mut cmd = CommandBuilder::new(&cfg.program);
     if let Some(socket) = &cfg.socket {
         cmd.arg("-S");
@@ -76,7 +76,7 @@ pub(crate) fn open(cfg: &TermConfig, target: &str, cols: u16, rows: u16, slot: A
 
 /// O PTY com `cmd` dentro, leitor e escritor nas threads. Bloqueante. `gated` segura a entrada
 /// até o sinal de pronto (o psmux joga fora o que chega antes; o tty do Unix guarda).
-pub(crate) fn spawn(cmd: CommandBuilder, cols: u16, rows: u16, slot: Arc<Slot>, gated: bool) -> Result<Opened, &'static str> {
+pub(crate) fn spawn(cmd: CommandBuilder, cols: u16, rows: u16, slot: Arc<dyn Send + Sync>, gated: bool) -> Result<Opened, &'static str> {
     let pair = portable_pty::native_pty_system().openpty(size(cols, rows)).map_err(|_| "pty_open")?;
     let child = pair.slave.spawn_command(cmd).map_err(|_| "pty_spawn")?;
     // Sem soltar o escravo aqui, o leitor nunca vê o fim quando o cliente sai.
@@ -230,6 +230,47 @@ pub(crate) fn pump(mut reader: impl Read, tx: mpsc::Sender<Bytes>) {
     }
 }
 
+#[cfg(all(test, unix))]
+#[test]
+fn backpressure_pauses_reader() {
+    struct Reader {
+        reads: usize,
+        progress: std::sync::mpsc::Sender<usize>,
+    }
+
+    const FULL: usize = OUTPUT_SLOTS + 1;
+    const DRAINED: usize = OUTPUT_SLOTS * 4;
+
+    impl Read for Reader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if self.reads == DRAINED {
+                return Ok(0);
+            }
+            self.reads += 1;
+            if matches!(self.reads, FULL | DRAINED) {
+                let _ = self.progress.send(self.reads);
+            }
+            buf.fill(b'x');
+            Ok(buf.len())
+        }
+    }
+
+    let (output, receiver) = mpsc::channel(OUTPUT_SLOTS);
+    let (progress, signals) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || pump(Reader { reads: 0, progress }, output));
+    let full = signals.recv_timeout(Duration::from_secs(5));
+    let buffered = receiver.len();
+    drop(receiver);
+    let drained = signals.recv_timeout(Duration::from_secs(5));
+    reader.join().unwrap();
+
+    assert_eq!(full, Ok(FULL));
+    assert_eq!(buffered, OUTPUT_SLOTS);
+    assert_eq!(OUTPUT_SLOTS * CHUNK, 1 << 20);
+    // Sem ouvinte, o leitor segue drenando até o fim do PTY.
+    assert_eq!(drained, Ok(DRAINED));
+}
+
 /// Nunca o `take_writer` no Unix: o `Drop` dele escreve "\n" + EOF no PTY, e o tmux entrega ao
 /// pane — fechar o painel mandaria Enter e Ctrl-D ao agente. Um `dup` do mestre só fecha.
 #[cfg(unix)]
@@ -262,7 +303,7 @@ pub(crate) fn write_loop(mut writer: impl Write, mut rx: mpsc::Receiver<Bytes>, 
 }
 
 impl Pty {
-    pub(crate) fn resize(&self, cols: u16, rows: u16) {
+    pub fn resize(&self, cols: u16, rows: u16) {
         if self.master.resize(size(cols, rows)).is_err() {
             tracing::debug!("terminal: resize do pty falhou");
         }
@@ -307,7 +348,7 @@ fn parse_size(text: &str, sep: char) -> Option<(u32, u32)> {
 
 /// Tamanho a repor na saída. Uma opção que ficou de uma queda vale mais que a janela de agora,
 /// que pode estar no tamanho do painel que caiu.
-pub(crate) async fn remember_size(cfg: &TermConfig, target: &str) -> Option<(u32, u32)> {
+pub async fn remember_size(cfg: &TermConfig, target: &str) -> Option<(u32, u32)> {
     // No psmux a janela segue o cliente anexado, e `resize-window`/`setw` voltam 0 sem fazer
     // nada: não há o que repor (`termsock._desmontar_windows`).
     if cfg!(windows) {
@@ -336,7 +377,7 @@ pub(crate) async fn remember_size(cfg: &TermConfig, target: &str) -> Option<(u32
 
 /// `resize-window` sozinho deixa a janela em tamanho manual; o par com `setw latest` devolve o
 /// normal. A opção só sai depois dos dois: é a pista que a subida seguinte usaria.
-pub(crate) async fn restore_size(cfg: &TermConfig, target: &str, (w, h): (u32, u32)) -> Result<(), &'static str> {
+pub async fn restore_size(cfg: &TermConfig, target: &str, (w, h): (u32, u32)) -> Result<(), &'static str> {
     let s = format!("={target}");
     let ok = |r: Result<std::process::Output, super::resolve::MuxDown>| r.is_ok_and(|o| o.status.success());
     if !ok(tmux(cfg, &["resize-window", "-t", &s, "-x", &w.to_string(), "-y", &h.to_string()]).await)
@@ -351,7 +392,7 @@ pub(crate) async fn restore_size(cfg: &TermConfig, target: &str, (w, h): (u32, u
 /// lista e só então repor o tamanho (antes disso o tmux reimpõe o do cliente). `Err` = o código
 /// do que ficou para trás (cliente vivo ou janela no tamanho do painel).
 #[cfg(unix)]
-pub(crate) async fn teardown(cfg: &TermConfig, target: &str, mut pty: Pty, saved: Option<(u32, u32)>) -> Result<(), &'static str> {
+pub async fn teardown(cfg: &TermConfig, target: &str, mut pty: Pty, saved: Option<(u32, u32)>) -> Result<(), &'static str> {
     // `-t <tty>`, nunca `-s`: `-s` derruba também o `tmux attach` nativo do dono.
     let _ = tmux(cfg, &["detach-client", "-t", &pty.tty]).await;
     signal(&pty, libc::SIGHUP);
@@ -387,7 +428,7 @@ pub(crate) async fn teardown(cfg: &TermConfig, target: &str, mut pty: Pty, saved
 }
 
 /// Ao subir: sessões que guardaram o tamanho e não têm painel são de um Rust que caiu no meio.
-pub(crate) async fn restore_after_crash(cfg: &TermConfig, open: impl Fn(&str) -> bool) {
+pub async fn restore_after_crash(cfg: &TermConfig, open: impl Fn(&str) -> bool) {
     let format = format!("#{{session_name}}\t#{{{SIZE_OPTION}}}");
     let Ok(out) = tmux(cfg, &["list-sessions", "-F", &format]).await else {
         tracing::warn!("terminal: multiplexador sem resposta ao repor tamanhos");
@@ -409,7 +450,7 @@ pub(crate) async fn restore_after_crash(cfg: &TermConfig, open: impl Fn(&str) ->
 /// No psmux matar o NOSSO `tmux attach` é o desmonte: não há `detach-client -t <tty>`, e `-s`
 /// derrubaria também o cliente nativo do dono.
 #[cfg(windows)]
-pub(crate) async fn teardown(_cfg: &TermConfig, _target: &str, pty: Pty, _saved: Option<(u32, u32)>) -> Result<(), &'static str> {
+pub async fn teardown(_cfg: &TermConfig, _target: &str, pty: Pty, _saved: Option<(u32, u32)>) -> Result<(), &'static str> {
     close(pty).await.map(|_| ())
 }
 
