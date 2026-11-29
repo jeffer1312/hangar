@@ -33,16 +33,35 @@ pub(crate) fn skills(path: &Path) -> std::io::Result<Vec<PathBuf>> {
         .filter(|p| p.join("SKILL.md").is_file())
         .collect())
 }
-fn version(path: &Path) -> (bool, Vec<u64>, String) {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    match name
-        .split('.')
-        .map(str::parse::<u64>)
-        .collect::<Result<Vec<_>, _>>()
-    {
-        Ok(parts) => (true, parts, String::new()),
-        Err(_) => (false, vec![], name.into_owned()),
+fn installed_skills(home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let bytes = match fs::read(home.join(".claude/plugins/installed_plugins.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(error) => return Err(error),
+    };
+    let installed: Value = serde_json::from_slice(&bytes)?;
+    let invalid = || {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "Registro de plugins instalados inválido",
+        )
+    };
+    let plugins = installed
+        .get("plugins")
+        .and_then(Value::as_object)
+        .ok_or_else(invalid)?;
+    let mut found = Vec::new();
+    for entries in plugins.values() {
+        for entry in entries.as_array().ok_or_else(invalid)? {
+            let path = entry
+                .get("installPath")
+                .and_then(Value::as_str)
+                .filter(|path| !path.is_empty())
+                .ok_or_else(invalid)?;
+            found.extend(skills(&Path::new(path).join("skills"))?);
+        }
     }
+    Ok(found)
 }
 pub(crate) fn roots(env: &AccountEnvironment, repo: &Path) -> Vec<PathBuf> {
     vec![
@@ -61,23 +80,7 @@ pub fn sources(
     for (i, root) in roots(env, repo).iter().enumerate() {
         let mut found = Vec::new();
         match i {
-            2 => {
-                for plugin in children(root)? {
-                    let mut versions = Vec::new();
-                    for sub in children(&plugin)? {
-                        versions.extend(
-                            children(&sub)?
-                                .into_iter()
-                                .filter(|v| v.join("skills").is_dir()),
-                        );
-                    }
-                    if let Some(newest) =
-                        versions.into_iter().max_by_key(|p| (version(p), p.clone()))
-                    {
-                        found.extend(skills(&newest.join("skills"))?);
-                    }
-                }
-            }
+            2 => found = installed_skills(&env.home)?,
             3 => {
                 for market in children(root)? {
                     found.extend(skills(&market.join("skills"))?);

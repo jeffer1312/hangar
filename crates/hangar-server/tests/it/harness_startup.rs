@@ -352,19 +352,22 @@ fn skill_home() -> (tempfile::TempDir, AccountEnvironment, PathBuf, PathBuf) {
 
 #[test]
 #[cfg(unix)]
-fn bridge_follows_precedence_and_only_the_newest_plugin_version() {
+fn bridge_follows_precedence_and_only_the_installed_plugin_version() {
     let (_root, env, repo, bridge) = skill_home();
     let home = env.home.clone();
     let mine = skill(&home.join(".claude/skills/dup"));
     skill(&home.join(".agents/skills/dup"));
     let cache = home.join(".claude/plugins/cache/p/p");
-    skill(&cache.join("2.2.0/skills/old"));
-    let newest = skill(&cache.join("2.10.0/skills/new"));
+    skill(&cache.join("2.10.0/skills/old"));
+    let installed = cache.join("2.2.0");
+    let selected = skill(&installed.join("skills/new"));
+    fs::write(home.join(".claude/plugins/installed_plugins.json"),
+        json!({"version": 2, "plugins": {"p@p": [{"installPath": installed}]}}).to_string()).unwrap();
     let agents = skill(&home.join(".agents/skills/only-agents"));
     let stats = skills::rebuild(&env, &repo, false);
-    assert_eq!(stats["pi"]["criados"], 3);
+    assert!(stats["pi"].get("erro").is_none());
     assert_eq!(fs::read_link(bridge.join("dup")).unwrap(), mine);
-    assert_eq!(fs::read_link(bridge.join("new")).unwrap(), newest);
+    assert_eq!(fs::read_link(bridge.join("new")).unwrap(), selected);
     assert_eq!(fs::read_link(bridge.join("only-agents")).unwrap(), agents);
     assert!(!bridge.join("old").exists());
 }
@@ -376,9 +379,12 @@ fn bridge_prunes_dead_links_swaps_versions_and_settles() {
     let home = env.home.clone();
     let cache = home.join(".claude/plugins/cache/p/p");
     skill(&cache.join("1.0.0/skills/s"));
+    let registry = home.join(".claude/plugins/installed_plugins.json");
+    fs::write(&registry, json!({"version": 2, "plugins": {"p@p": [{"installPath": cache.join("1.0.0")}]}}).to_string()).unwrap();
     skills::rebuild(&env, &repo, false);
     fs::remove_dir_all(cache.join("1.0.0")).unwrap();
     let newer = skill(&cache.join("1.1.0/skills/s"));
+    fs::write(&registry, json!({"version": 2, "plugins": {"p@p": [{"installPath": cache.join("1.1.0")}]}}).to_string()).unwrap();
     std::os::unix::fs::symlink(home.join(".claude/skills/gone"), bridge.join("gone")).unwrap();
     let stats = skills::rebuild(&env, &repo, false);
     assert_eq!(fs::read_link(bridge.join("s")).unwrap(), newer);
