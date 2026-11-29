@@ -618,6 +618,8 @@ pub struct Picked { name: String, bytes: Vec<u8> }
 
 #[derive(Clone)]
 /// `sent`: quanto já saiu do envio em curso (enviado, total).
+type NewChatSnapshot = (u64, String, Vec<u64>);
+
 struct Attachment { id: u64, name: String, bytes: Arc<Vec<u8>>, image: Option<Arc<Image>>, state: AttachState, upload: Option<Background>, sent: Option<(u64, u64)> }
 
 /// O progresso do envio do anexo `id` para a tela, sem esperar vaga na fila: o próximo aviso cobre o que se perder.
@@ -1120,6 +1122,8 @@ pub struct Hangar {
     landing: Option<landing::Landing>,
     /// A mensagem mandada da tela sem sessão, mostrada como enviada até o transcript trazer a real (`landing.rs`).
     opening: Option<landing::Opening>,
+    /// O que estava no campo da tela sem sessão no Enviar que esperou a conta do Antigravity reler.
+    agy_resend: Option<NewChatSnapshot>,
     /// O painel direito do último quadro (conversa e largura), para ver quando ele abre ou fecha.
     side_seen: Option<(Option<SessionKey>, Option<f32>)>,
     /// O painel entrando ou saindo: quando começou, se está abrindo e a largura dele.
@@ -1448,7 +1452,7 @@ impl Hangar {
             act: activity::ActivityState::new(cx), files: files::Files::new(window, cx), keyboard: keyboard::Keyboard::new(window, cx), session_picker: Default::default(),
             tree: tree::Tree::new(window, cx), find: find::Find::new(window, cx), ctl_search: controls::search_field(window, cx), panes, dossier: None, turn_seen: None, sent_until: None,
             new_chat: None, new_chat_focus: cx.focus_handle().tab_stop(true),
-            new_chat_folders: Default::default(), landing: None, opening: None, side_seen: None, side_slide: None, arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false, active_token: String::new(), ready_sessions: None,
+            new_chat_folders: Default::default(), landing: None, opening: None, agy_resend: None, side_seen: None, side_slide: None, arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false, active_token: String::new(), ready_sessions: None,
             servers: known_servers, remote: HashMap::new(), remote_tasks: Vec::new(), remote_gen: 0, servers_rev: 0, invite_ended: HashSet::new(), pending_open: None, pending_remote: None,
             external_pairs: Vec::new(), outside_names: HashMap::new(), external_seen: None, attached: HashSet::new(), external_seq: 0,
             dictation: Default::default(),
@@ -3562,6 +3566,12 @@ impl Hangar {
         self.plugin_caps.iter().any(|cap| cap == "btw")
     }
 
+    /// Conversa escolhida, texto e anexos da tela sem sessão: o reenvio só sai com tudo igual ao do Enviar.
+    fn new_chat_snapshot(&self, cx: &App) -> NewChatSnapshot {
+        let attached = self.attachments.get(&create::new_chat_key()).map(|list| list.iter().map(|a| a.id).collect()).unwrap_or_default();
+        (self.selection, self.composer.read(cx).value().to_string(), attached)
+    }
+
     // `confirmed` = a pessoa já aceitou o aviso de comando destrutivo para este mesmo texto.
     fn submit(&mut self, steer: bool, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.submit_as(steer, confirmed, false, window, cx);
@@ -3581,7 +3591,11 @@ impl Hangar {
             if text.trim().is_empty() && attached.is_empty() { return; }
             if let Some(view) = self.new_chat.clone() {
                 // Barrado só pelo "sem login" do Antigravity: relê a conta antes de recusar, e a resposta envia.
-                if view.update(cx, |view, cx| view.recheck_agy_before_send(cx)) { cx.notify(); return; }
+                if view.update(cx, |view, cx| view.recheck_agy_before_send(cx)) {
+                    self.agy_resend = Some(self.new_chat_snapshot(cx));
+                    cx.notify();
+                    return;
+                }
                 let selection = self.selection;
                 let names = attached.iter().map(|(name, ..)| name.clone()).collect();
                 view.update(cx, |view, cx| view.create(Some((selection, text.clone(), attached)), cx));
@@ -6113,7 +6127,7 @@ impl Hangar {
         let resuming = reopen && self.reopen_sending();
         let new_chat = !reopen && self.selected.is_none() && self.new_chat.is_some();
         let creating = new_chat && self.new_chat.as_ref().is_some_and(|view| view.read(cx).creating);
-        let can_create = new_chat && self.new_chat.as_ref().is_some_and(|view| view.read(cx).can_create(cx));
+        let can_create = new_chat && self.new_chat.as_ref().is_some_and(|view| { let view = view.read(cx); view.can_create(cx) || view.waits_only_for_agy_login(cx) });
         let key = self.composer_key();
         // A tela sem sessão anexa e dita antes de a sessão existir; os anexos sobem depois que ela nasce.
         let attachable = readable || (new_chat && key.is_some());

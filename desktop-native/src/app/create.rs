@@ -1532,9 +1532,16 @@ impl NewSession {
         cx.notify();
     }
 
-    pub(super) fn can_create(&self, cx: &App) -> bool {
+    pub(super) fn can_create(&self, cx: &App) -> bool { self.agy_ready() && self.ready_except_agy(cx) }
+
+    /// Só o "sem login" do Antigravity barra: o Enviar fica ativo para o clique também reler a conta.
+    pub(super) fn waits_only_for_agy_login(&self, cx: &App) -> bool {
+        self.agy_signed_out() && self.ready_except_agy(cx)
+    }
+
+    fn ready_except_agy(&self, cx: &App) -> bool {
         !self.is_transfer() && self.defaults_ready && !self.default_saving && !self.customizations.is_open() && !self.creating && !self.headless_saving && !self.jev.loading && self.picked.is_some() && !self.sessions.loading && (self.scheduled || self.compact || !self.name.read(cx).value().trim().is_empty())
-            && self.provider_ready() == Some(true) && self.codex_ready() && self.agy_ready() && self.engine_ready() && !(self.provider == "codex" && self.context_busy)
+            && self.provider_ready() == Some(true) && self.codex_ready() && self.engine_ready() && !(self.provider == "codex" && self.context_busy)
             && !self.checkout.loading && (self.scheduled || !self.typed_branch_taken(cx))
             && (!self.compact || ((self.provider != "claude" || (!self.configs.loading && self.configs.ok().is_some_and(|list| !list.is_empty())))
                 && !self.models.loading && self.models.ok().is_some()))
@@ -4053,8 +4060,9 @@ impl Hangar {
         let finished = matches!(&reply, CreateReply::Created(..) | CreateReply::CreatedWithInput(..));
         let Some(Opened { session, notes, warning }) = entity.update(cx, |d, cx| d.receive(reply, window, cx)) else {
             // A conta relida depois do Enviar barrado está logada: o Enviar da tela sem sessão vai de novo.
+            // Texto, anexo ou conversa trocados durante a releitura: o envio não sai com o que a pessoa não mandou.
             if compact && entity.update(cx, |d, _| std::mem::take(&mut d.agy_send_ready)) {
-                self.submit(false, false, window, cx);
+                if self.agy_resend.take().is_some_and(|sent| sent == self.new_chat_snapshot(cx)) { self.submit(false, false, window, cx); }
                 return;
             }
             // A tela sem sessão já mostrava a mensagem como enviada: volta com o erro dela e o texto no campo.
