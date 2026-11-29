@@ -2,7 +2,7 @@
 //! dizendo qual ficou com regras diferentes ou numa versão sem o balanceamento.
 use super::*;
 use super::super::create::choice;
-use super::super::settings::{Page, section_head, segments, setting_row, settings_box};
+use super::super::settings::{Page, PageHeader, SettingsPage, section_head, segments, setting_row_plain, settings_alert_banner, settings_box, settings_footer};
 use gpui_kit::component::{select::{Select, SelectState}, searchable_list::{SearchableListItem, SearchableVec}};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -359,26 +359,25 @@ impl Hangar {
         cx.notify();
     }
 
-    pub(in crate::app) fn render_placement(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let page = div().flex().flex_col().gap_4()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(Page::Placement.title()))
-            .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("placement_intro")));
-        if self.api.is_none() { return page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))).into_any_element(); }
-        let failure = |page: Div, text: String, cx: &mut Context<Self>| page
-            .child(div().id("placement-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(text))
+    pub(in crate::app) fn render_placement(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
+        let header = PageHeader::new(Page::Placement.title()).lead(tr("placement_intro"));
+        let page = div().flex().flex_col().gap_4();
+        if self.api.is_none() { return SettingsPage::new(header, page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline")))); }
+        let failure = |page: Div, text: String, cx: &mut Context<Self>| page.items_start()
+            .child(settings_alert_banner(theme::Alert::Danger, text).id("placement-error").role(Role::Alert))
             .child(Button::new("placement-retry").outline().small().label(tr("server_retry"))
-                .on_click(cx.listener(|this, _, _, cx| this.load_placement(cx)))).into_any_element();
+                .on_click(cx.listener(|this, _, _, cx| this.load_placement(cx))));
         match self.placement.machines.iter().find(|m| m.active).map(|m| m.read.clone()) {
-            None | Some(Read::Loading) => return page.child(div().id("placement-loading").role(Role::Status).aria_label(tr("loading"))
-                .text_sm().text_color(theme::muted()).child(tr("loading"))).into_any_element(),
-            Some(Read::Old) => return failure(page, tr("placement_old_here"), cx),
-            Some(Read::Failed(error)) => return failure(page, tr("placement_read_failed").replace("{motivo}", &error), cx),
+            None | Some(Read::Loading) => return SettingsPage::new(header, page.child(div().id("placement-loading").role(Role::Status)
+                .aria_label(tr("loading")).text_sm().text_color(theme::muted()).child(tr("loading")))),
+            Some(Read::Old) => return SettingsPage::new(header, failure(page, tr("placement_old_here"), cx)),
+            Some(Read::Failed(error)) => return SettingsPage::new(header, failure(page, tr("placement_read_failed").replace("{motivo}", &error), cx)),
             Some(Read::Ready(_)) => {}
         }
         self.placement_inputs(window, cx);
         let live = self.settings_ui.live;
         let s = &self.placement;
-        let (Some(draft), Some(inputs)) = (&s.draft, &s.inputs) else { return page.into_any_element() };
+        let (Some(draft), Some(inputs)) = (&s.draft, &s.inputs) else { return SettingsPage::new(header, page) };
         let off = s.saving > 0;
         let mode = |list: &[&str], value: &str| list.iter().position(|m| *m == value).unwrap_or(0);
         let ui_labels = ["placement_mode_off", "placement_mode_suggest", "placement_mode_ask"].map(tr);
@@ -388,20 +387,20 @@ impl Hangar {
         let agent = segments("placement-agent-mode", &agent_labels, mode(&AGENT_MODES, &draft.agent_mode), 3, off, String::new(),
             |this: &mut Hangar, n, _: &mut Window, cx| this.edit_placement(|d| d.agent_mode = AGENT_MODES[n].into(), cx), cx);
         let modes = settings_box().child(section_head(IconName::Workflow, tr("placement_when"), Some(tr("placement_when_help")), None, px(16.)))
-            .child(self.row(IconName::Monitor, "placement_ui_mode", Some(tr("placement_ui_mode_help")), true, ui))
-            .child(self.row(IconName::Bot, "placement_agent_mode", Some(tr("placement_agent_mode_help")), true, agent));
+            .child(self.row_plain("placement_ui_mode", Some(tr("placement_ui_mode_help")), true, ui))
+            .child(self.row_plain("placement_agent_mode", Some(tr("placement_agent_mode_help")), true, agent));
 
         let number = |id: &'static str, input: &Entity<InputState>, unit: &str, aria: String| div().flex().items_center().gap_2()
             .child(div().w(px(72.)).child(Input::new(input).id(id).small().disabled(off).aria_label(aria)))
             .child(div().text_sm().text_color(theme::muted()).child(unit.to_owned()));
         let limits = settings_box().child(section_head(IconName::Gauge, tr("placement_limits"), Some(tr("placement_limits_help")), None, px(16.)))
-            .child(self.row(IconName::HardDrive, "placement_limit_memory", Some(tr("placement_limit_memory_help")), true,
+            .child(self.row_plain("placement_limit_memory", Some(tr("placement_limit_memory_help")), true,
                 number("placement-mem", &inputs.mem, "%", tr("placement_limit_memory")).into_any_element()))
-            .child(self.row(IconName::Activity, "placement_limit_working", Some(tr("placement_limit_working_help")), true,
+            .child(self.row_plain("placement_limit_working", Some(tr("placement_limit_working_help")), true,
                 number("placement-working", &inputs.working, "", tr("placement_limit_working")).into_any_element()))
-            .child(self.row(IconName::Layers, "placement_limit_open", Some(tr("placement_limit_open_help")), true,
+            .child(self.row_plain("placement_limit_open", Some(tr("placement_limit_open_help")), true,
                 number("placement-open", &inputs.open, "", tr("placement_limit_open")).into_any_element()))
-            .child(self.row(IconName::Cpu, "placement_limit_cpu", Some(tr("placement_limit_cpu_help")), true,
+            .child(self.row_plain("placement_limit_cpu", Some(tr("placement_limit_cpu_help")), true,
                 number("placement-cpu", &inputs.cpu, "%", tr("placement_limit_cpu")).into_any_element()));
 
         let remove = |id: SharedString, aria: String, edit: Box<dyn Fn(&mut Config)>, cx: &mut Context<Self>|
@@ -414,7 +413,7 @@ impl Hangar {
         let project_rows = draft.project_rules.iter().enumerate().map(|(n, rule)| {
             let title = project_title(&rule.project);
             let machine = s.label_of(&rule.server);
-            setting_row(live, IconName::GitBranch, title.clone(), div().child(tr("placement_project_to").replace("{maquina}", &machine)), true,
+            setting_row_plain(live, title.clone(), div().child(tr("placement_project_to").replace("{maquina}", &machine)), true,
                 remove(SharedString::from(format!("placement-project-remove-{n}")), tr("placement_remove_rule").replace("{regra}", &title),
                     Box::new(move |d: &mut Config| { if n < d.project_rules.len() { d.project_rules.remove(n); } }), cx))
         }).collect::<Vec<_>>();
@@ -434,7 +433,7 @@ impl Hangar {
             let days = if rule.days.is_empty() { tr("placement_every_day") } else { rule.days.iter().map(|d| day_name(*d)).collect::<Vec<_>>().join(", ") };
             let title = tr("placement_schedule_row").replace("{dias}", &days).replace("{de}", &rule.from).replace("{ate}", &rule.to);
             let desc = tr("placement_schedule_avoid").replace("{maquina}", &s.label_of(&rule.avoid)).replace("{fuso}", &rule.tz);
-            setting_row(live, IconName::Clock, title.clone(), div().child(desc), true,
+            setting_row_plain(live, title.clone(), div().child(desc), true,
                 remove(SharedString::from(format!("placement-schedule-remove-{n}")), tr("placement_remove_rule").replace("{regra}", &title),
                     Box::new(move |d: &mut Config| { if n < d.schedule_rules.len() { d.schedule_rules.remove(n); } }), cx))
         }).collect::<Vec<_>>();
@@ -466,7 +465,7 @@ impl Hangar {
                         .on_click(cx.listener(|this, _, _, cx| this.add_schedule_rule(cx))))));
 
         let clone_rows = inputs.clone.iter().map(|(ident, input)| {
-            setting_row(live, IconName::FolderOpen, s.label_of(ident), div(), true,
+            setting_row_plain(live, s.label_of(ident), div(), true,
                 div().w(px(260.)).child(Input::new(input).id(SharedString::from(format!("placement-clone-{ident}"))).small().disabled(off)
                     .aria_label(tr("placement_clone_for").replace("{maquina}", &s.label_of(ident)))).into_any_element())
         }).collect::<Vec<_>>();
@@ -485,27 +484,28 @@ impl Hangar {
             }
             let saved = match &m.saved {
                 Some(Ok(())) => Some((tr("placement_machine_saved"), theme::success())),
-                Some(Err(error)) => Some((tr("placement_machine_save_failed").replace("{motivo}", error), theme::danger())),
+                Some(Err(error)) => Some((tr("placement_machine_save_failed").replace("{motivo}", error), theme::danger_text())),
                 None => None,
             };
             let title = if m.active { tr("placement_machine_this").replace("{maquina}", &m.label) } else { m.label.clone() };
-            setting_row(live, IconName::Server, title, div().child(lines.join(" · "))
+            setting_row_plain(live, title, div().child(lines.join(" · "))
                 .children(saved.map(|(text, color)| div().text_color(color).child(text))), true, div().into_any_element())
         }).collect::<Vec<_>>();
         let machines = settings_box().child(section_head(IconName::Server, tr("placement_machines"), Some(tr("placement_machines_help")), None, px(16.)))
             .children(machine_rows);
 
         let saved_all = !s.machines.is_empty() && s.machines.iter().all(|m| !matches!(m.read, Read::Ready(_)) || m.saved == Some(Ok(())));
-        page.child(modes).child(limits).child(projects).child(schedules).child(clones).child(machines)
-            .when_some(s.error.clone(), |el, error| el.child(div().id("placement-validation").role(Role::Alert)
-                .text_sm().text_color(theme::danger()).whitespace_normal().child(error)))
-            .child(div().flex().items_center().justify_end().gap_3()
-                .when(saved_all && !off, |el| el.child(div().id("placement-saved").role(Role::Status).text_sm()
-                    .text_color(theme::success()).child(tr("placement_saved_all"))))
-                .child(Button::new("placement-save").primary().small()
-                    .label(tr(if off { "server_saving" } else { "placement_save_all" })).loading(off).disabled(off)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_placement(cx)))))
-            .into_any_element()
+        // O Salvar grava o rascunho em todas as máquinas, mesmo sem mudança aqui: fica sempre no rodapé, com o erro ao lado.
+        let footer = settings_footer()
+            .when_some(s.error.clone(), |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error)
+                .flex_1().min_w_0().id("placement-validation").role(Role::Alert)))
+            .when(saved_all && !off, |el| el.child(div().id("placement-saved").role(Role::Status).text_sm()
+                .text_color(theme::success()).child(tr("placement_saved_all"))))
+            .child(Button::new("placement-save").primary().small()
+                .label(tr(if off { "server_saving" } else { "placement_save_all" })).loading(off).disabled(off)
+                .on_click(cx.listener(|this, _, _, cx| this.save_placement(cx))));
+        let page = page.child(modes).child(limits).child(projects).child(schedules).child(clones).child(machines);
+        SettingsPage::new(header, page).footer(footer)
     }
 }
 

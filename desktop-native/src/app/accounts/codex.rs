@@ -524,7 +524,7 @@ impl Hangar {
             let button = Button::new(SharedString::from(format!("accounts-codex-close-{label}"))).small().label(tr(label)).disabled(f.busy || f.opening);
             if primary { button.primary() } else { button.outline() }.on_click(cx.listener(|this, _, window, cx| this.codex_close(window, cx)))
         };
-        let mut panel = settings_box().mt(px(24.)).p(px(20.)).gap(px(16.)).child(head);
+        let mut panel = settings_box().p(px(20.)).gap(px(16.)).child(head);
         let waiting = f.attempt.as_ref().filter(|a| a.status == "waiting");
         if let Some(attempt) = waiting {
             let number = |n: &'static str| div().size(px(22.)).flex_shrink_0().rounded_full().border_1().border_color(theme::border_strong())
@@ -556,7 +556,7 @@ impl Hangar {
                         })));
                 panel = panel.child(step("2", "accounts_codex_step_code", body.into_any_element()));
             }
-            return Some(panel.children(f.error.clone().map(|e| line(e, theme::danger()))).child(footer()
+            return Some(panel.children(f.error.clone().map(|e| line(e, theme::danger_text()))).child(footer()
                 .when(f.error.is_some(), |el| el.child(Button::new("accounts-codex-reread").outline().small().label(tr("accounts_retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.codex_poll(cx)))))
                 .child(Button::new("accounts-codex-cancel").outline().small().label(tr(if f.busy { "accounts_codex_cancelling" } else { "accounts_codex_cancel" }))
@@ -580,14 +580,14 @@ impl Hangar {
         if let Some(r) = &f.result {
             panel = panel.child(match (r.ok, &f.error) {
                 (true, _) => line(tr("accounts_codex_imported"), theme::success()),
-                (false, Some(error)) => line(error.clone(), theme::danger()),
-                (false, None) => line(tr("accounts_codex_import_failed"), theme::danger()),
+                (false, Some(error)) => line(error.clone(), theme::danger_text()),
+                (false, None) => line(tr("accounts_codex_import_failed"), theme::danger_text()),
             });
             if !r.inherited.is_empty() { panel = panel.child(line(r.inherited.join(" · "), theme::muted())); }
-            panel = panel.children(r.issues.iter().map(|(text, deliberate)| line(text.clone(), if *deliberate { theme::warning() } else { theme::danger() })));
+            panel = panel.children(r.issues.iter().map(|(text, deliberate)| line(text.clone(), if *deliberate { theme::warning_text() } else { theme::danger_text() })));
             if r.trust_pending {
                 return Some(panel.child(strong(tr("accounts_codex_trust"))).child(line(tr("accounts_codex_trust_how"), theme::muted()))
-                    .children(f.error.clone().filter(|_| r.ok).map(|e| line(e, theme::danger())))
+                    .children(f.error.clone().filter(|_| r.ok).map(|e| line(e, theme::danger_text())))
                     .child(footer().child(close("accounts_codex_later", false, cx))
                         .child(Button::new("accounts-codex-session").primary().small()
                             .label(tr(if f.opening { "accounts_codex_opening" } else { "accounts_codex_open_session" })).disabled(f.opening)
@@ -607,9 +607,9 @@ impl Hangar {
                 .child(line(hint, theme::muted())));
         }
         let can_start = f.account.is_some() || !f.slug.is_empty();
-        Some(panel.children(f.attempt_error.clone().map(|e| line(e, theme::danger())))
+        Some(panel.children(f.attempt_error.clone().map(|e| line(e, theme::danger_text())))
             .when(f.attempt.as_ref().is_some_and(|a| a.status == "cancelled"), |el| el.child(line(tr("accounts_codex_cancelled"), theme::muted())))
-            .children(f.error.clone().map(|e| line(e, theme::danger())))
+            .children(f.error.clone().map(|e| line(e, theme::danger_text())))
             .child(footer().child(close("accounts_engine_close", false, cx))
                 .child(Button::new("accounts-codex-start").primary().small()
                     .label(tr(match (f.busy, f.account.is_some()) { (false, _) => "accounts_sign_in", (true, true) => "accounts_codex_requesting",
@@ -643,7 +643,7 @@ impl Hangar {
             let ok = if r.consuming { "accounts_reset_consuming" } else if r.pending { "accounts_reset_retry" } else { "accounts_reset_confirm_ok" };
             block = block.child(div().max_w(px(560.)).p(px(12.)).rounded(px(8.)).border_1().border_color(theme::border_strong()).flex().flex_col().gap(px(10.))
                 .child(div().text_size(px(13.)).whitespace_normal().child(tr("accounts_reset_confirm")))
-                .children(r.error.clone().map(|e| div().text_size(px(12.5)).whitespace_normal().child(div().text_color(theme::danger()).child(e))))
+                .children(r.error.clone().map(|e| div().text_size(px(12.5)).whitespace_normal().child(div().text_color(theme::danger_text()).child(e))))
                 .child(div().flex().gap(px(8.))
                     .child(Button::new("accounts-reset-ok").danger().small().label(tr(ok))
                         .disabled(r.consuming).on_click(cx.listener(|this, _, _, cx| this.consume_reset(cx))))

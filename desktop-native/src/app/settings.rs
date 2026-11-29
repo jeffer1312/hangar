@@ -941,7 +941,7 @@ impl Hangar {
         // O artigo do Manual é texto corrido: fica na largura de leitura, com o "Nesta página" ao lado quando cabe.
         let article = (page == Page::Manual && self.guide.article_open.is_some())
             .then(|| if self.article_wide(window) { 960. } else { READING_WIDTH });
-        let body = match page {
+        let view = match page {
             Page::Updates => self.render_updates(window, cx),
             Page::Manual => self.render_manual(window, cx),
             Page::Appearance => self.render_appearance(wide, cx),
@@ -972,22 +972,28 @@ impl Hangar {
             Page::Windows => self.render_computer(cx),
             Page::Devices => self.render_devices(window, cx),
         };
+        // Grades de cartões (máquinas, cotas, a tabela dos agentes com o painel ao lado) usam a coluna larga; o artigo do
+        // Manual, a de leitura; o resto, a confortável.
+        let grid = accounts_wide || matches!(page, Page::Status | Page::Servers | Page::Connect)
+            || (page == Page::Harnesses && self.harness.detail_open());
+        let column = move || match article { Some(width) => reading_column(div(), width), None if grid => wide_column(div()), None => page_column(div()) };
+        let SettingsPage { header, body, footer } = view;
+        let header = div().id("settings-header").flex_shrink_0().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
+            .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header));
         let scroll = div().id("settings-content").role(Role::TabPanel).aria_label(page.title())
-            .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
-            .child(div().w_full().flex().justify_center().child(motion::fade_quick(
-                match article { Some(width) => div().w(px(width)).max_w_full().px_4(), None => page_column(div()) }
-                    .pt(px(44.)).pb(px(40.)), body_in).child(body)));
-        let strip = match page { Page::Appearance => Some(self.section_tabs(cx)), Page::Manual => self.manual_tabs(cx), _ => None };
-        let tabs = strip.map(|strip| page_column(div()).flex_shrink_0().pt(px(14.)).pb(px(6.))
-            .when(page == Page::Manual, |el| el.flex().justify_center()).child(strip));
-        let content = div().flex_1().min_w_0().h_full().flex().flex_col().children(tabs).child(scroll).children(self.server_config_footer(page, cx));
-        // A prévia fica fora da rolagem: continua à vista enquanto a página desce.
-        let content = if wide {
-            div().flex_1().min_w_0().h_full().flex().child(content)
-                .child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll().pt(px(44.)).pr(px(24.)).pb(px(40.))
-                    .child(self.render_appearance_aside(cx)))
-        } else { content };
-        div().id("settings-dialog").role(Role::Dialog).aria_label(tr("settings")).size_full().flex().opacity(shown).when(floating, |el| el.p(px(10.)).gap(px(10.))).child(nav).child(content).into_any_element()
+            .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
+            .child(motion::fade_quick(column().pt(px(20.)).pb(px(36.)), body_in).child(body));
+        // A prévia fica fora da rolagem, ao lado dentro do mesmo painel: continua à vista enquanto a página desce.
+        let middle = div().flex_1().min_h_0().flex().child(scroll)
+            .when(wide, |el| el.child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll()
+                .border_l_1().border_color(theme::border()).px(px(20.)).pt(px(20.)).pb(px(36.)).child(self.render_appearance_aside(cx))));
+        let footer = footer.map(|footer| div().id("settings-footer").flex_shrink_0().border_t_1().border_color(theme::border())
+            .bg(theme::settings_header_bg()).child(column().py(px(12.)).child(footer)));
+        // O conteúdo é o painel irmão da navegação: a mesma superfície, e na caixa solta o mesmo canto, borda e sombra.
+        let panel = div().flex_1().min_w_0().h_full().flex().flex_col().bg(theme::settings_panel())
+            .when(floating, |el| el.rounded(px(theme::PANEL_RADIUS)).border_1().border_color(theme::border()).shadow(theme::panel_shadow()).overflow_hidden())
+            .child(header).child(middle).children(footer);
+        div().id("settings-dialog").role(Role::Dialog).aria_label(tr("settings")).size_full().flex().opacity(shown).when(floating, |el| el.p(px(10.)).gap(px(10.))).child(nav).child(panel).into_any_element()
     }
 
     /// Resultados da busca no lugar da navegação: "Página › Linha", o marcado pelas setas em destaque.
@@ -1049,7 +1055,7 @@ impl Hangar {
                 })))
             .child(chrome::icon_button("live-close", IconName::Close, tr("close"), cx)
                 .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx))));
-        let body = self.render_appearance(false, cx);
+        let body = self.render_appearance(false, cx).into_body();
         div().id("live-box").absolute().right(px(right)).bottom(px(bottom - 2. * (1. - shown))).opacity(shown).w(px(LIVE_WIDTH)).max_h(px(height))
             // Opaca mesmo na caixa solta: a conversa atrás não pode atravessar as linhas.
             .flex().flex_col().rounded(px(14.)).border_1().border_color(theme::border_strong()).bg(theme::raised())
@@ -1070,6 +1076,11 @@ impl Hangar {
     /// tradução, a mesma que a busca usa para destacar a linha.
     pub(super) fn row(&self, icon: IconName, title: &'static str, description: Option<String>, enabled: bool, control: AnyElement) -> Div {
         self.row_with(icon, title, description.map_or_else(div, |d| div().child(d)), enabled, control)
+    }
+
+    /// A linha sem o ícone, para dentro de uma seção com `section_head`.
+    pub(super) fn row_plain(&self, title: &'static str, description: Option<String>, enabled: bool, control: AnyElement) -> Div {
+        self.mark(setting_row_plain(self.settings_ui.live, tr(title), description.map_or_else(div, |d| div().child(d)), enabled, control), title)
     }
 
     /// Linha cuja descrição carrega um controle (o "Copiar do claro" do Destaque).
@@ -1096,44 +1107,169 @@ pub(super) fn reveal_here(scroll: ScrollHandle, reveal: Rc<Cell<bool>>) -> impl 
 /// A vista da linha de configuração, sem o destaque da busca. O título aceita um elemento: a linha de novidade leva
 /// a bolinha e o selo nele.
 pub(crate) fn setting_row(live: bool, icon: IconName, title: impl IntoElement, description: Div, enabled: bool, control: AnyElement) -> Div {
+    row_frame(live, Some(icon), title, description, enabled, control)
+}
+
+/// A linha sem a caixinha do ícone: dentro de uma seção cujo cabeçalho já mostra o ícone, ele se repetiria em cada linha.
+pub(crate) fn setting_row_plain(live: bool, title: impl IntoElement, description: Div, enabled: bool, control: AnyElement) -> Div {
+    row_frame(live, None, title, description, enabled, control)
+}
+
+fn row_frame(live: bool, icon: Option<IconName>, title: impl IntoElement, description: Div, enabled: bool, control: AnyElement) -> Div {
     // Na caixa ao vivo (360px) o controle desce para baixo do título, senão espreme o texto.
     let head = div().flex_1().min_w_0().flex().items_center().gap(px(if live { 10. } else { 14. }))
-        .child(div().size(px(if live { 28. } else { 36. })).flex_shrink_0().rounded(px(if live { 8. } else { 10. })).border_1()
-            .border_color(theme::border()).bg(theme::inset()).flex().items_center().justify_center().child(chrome::small_icon(icon, 16., theme::muted())))
+        .children(icon.map(|icon| div().size(px(if live { 28. } else { 36. })).flex_shrink_0().rounded(px(if live { 8. } else { 10. })).border_1()
+            .border_color(theme::border()).bg(theme::inset()).flex().items_center().justify_center().child(chrome::small_icon(icon, 16., theme::muted()))))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
             .child(div().font_weight(FontWeight::MEDIUM).text_color(if enabled { theme::text() } else { theme::muted() }).child(title))
             .child(description.max_w(px(READING_WIDTH)).text_size(px(13.)).text_color(theme::muted())));
-    // Divisória em cima de toda linha; a da primeira sobe 1px e some sob a borda da caixa.
-    div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex()
+    // Divisória em cima de toda linha; a da primeira sobe 1px e some sob a borda da caixa. O realce de passagem liga o
+    // rótulo, à esquerda, ao controle lá na direita.
+    div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().hover(|el| el.bg(theme::hover()))
         .map(|el| if live { el.flex_col().gap(px(10.)).px_3().py(px(12.)) } else { el.items_center().gap(px(14.)).px_4().py(px(14.)) })
         .child(head)
         // Desligado, quem esmaece é o próprio controle; esmaecer a linha também somava as duas e sumia o texto.
         // `flex` no invólucro: embaixo do título o controle fica do tamanho dele, sem esticar a borda.
-        .child(div().flex_shrink_0().when(live, |el| el.flex().pl(px(38.))).child(control))
+        .child(div().flex_shrink_0().when(live, |el| el.flex().when(icon.is_some(), |el| el.pl(px(38.)))).child(control))
 }
 
 /// Texto corrido das Configurações tem teto de largura; caixas e controles não.
 pub(crate) const READING_WIDTH: f32 = 720.;
+/// Teto da coluna das páginas: o rótulo e o controle da mesma linha ficam ao alcance do olho.
+pub(crate) const COMFORT_WIDTH: f32 = 960.;
+/// Teto das páginas em grade de cartões (máquinas, cotas, Status).
+pub(crate) const WIDE_WIDTH: f32 = 1240.;
+const COLUMN_INSET: f32 = 28.;
 
-/// Coluna padrão das páginas de Configurações; página nova não define largura própria.
+/// Coluna padrão das páginas de Configurações, encostada à esquerda do painel; página nova não define largura própria.
 pub(crate) fn page_column(el: Div) -> Div {
-    el.w_full().px(px(20.))
+    el.w_full().max_w(px(COMFORT_WIDTH)).px(px(COLUMN_INSET))
+}
+
+/// A coluna das páginas em grade de cartões.
+pub(crate) fn wide_column(el: Div) -> Div {
+    el.w_full().max_w(px(WIDE_WIDTH)).px(px(COLUMN_INSET))
+}
+
+/// A coluna do artigo do Manual: texto do começo ao fim, na largura de leitura.
+fn reading_column(el: Div, width: f32) -> Div {
+    el.w_full().max_w(px(width + 2. * COLUMN_INSET)).px(px(COLUMN_INSET))
 }
 
 pub(crate) fn settings_box() -> Div {
-    div().flex().flex_col().rounded(px(14.)).border_1().border_color(theme::border()).bg(theme::boxed()).overflow_hidden()
+    div().flex().flex_col().rounded(px(12.)).border_1().border_color(theme::settings_card_border()).bg(theme::settings_card()).overflow_hidden()
 }
 
 /// Cabeçalho de seção das Configurações: ícone no quadradinho de destaque, título e a linha que explica. É ele que faz as
-/// páginas parecerem da mesma família; seção nova usa este, não um desenho próprio.
+/// páginas parecerem da mesma família; seção nova usa este, não um desenho próprio. Com recuo, mora no topo de uma caixa
+/// e ganha o tom que o separa das linhas.
 pub(super) fn section_head(icon: IconName, title: String, subtitle: Option<String>, extra: Option<AnyElement>, inset: Pixels) -> Div {
     div().flex().items_center().gap(px(12.)).px(inset).py(px(14.))
+        .when(inset > px(0.), |el| el.bg(theme::settings_section_head_bg()))
         .child(div().size(px(32.)).flex_shrink_0().rounded(px(9.)).bg(theme::accent_dim()).flex().items_center().justify_center()
             .child(chrome::small_icon(icon, 17., theme::accent_text())))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
             .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
             .when_some(subtitle, |el, s| el.child(div().max_w(px(READING_WIDTH)).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(s))))
         .children(extra)
+}
+
+/// Uma página das Configurações em três faixas: o cabeçalho fixo, o corpo que rola e, com rascunho, o rodapé fixo do
+/// Salvar. `render_settings` monta as três no painel; a página só diz o que vai em cada uma.
+pub(crate) struct SettingsPage {
+    header: PageHeader,
+    body: AnyElement,
+    footer: Option<AnyElement>,
+}
+
+impl SettingsPage {
+    pub(crate) fn new(header: PageHeader, body: impl IntoElement) -> Self {
+        Self { header, body: body.into_any_element(), footer: None }
+    }
+
+    /// O rodapé fixo, fora da rolagem; o conteúdo dele costuma ser um `settings_footer`.
+    pub(crate) fn footer(mut self, footer: impl IntoElement) -> Self { self.footer = Some(footer.into_any_element()); self }
+
+    /// Só o corpo: a caixa ao vivo da Aparência desenha cabeçalho próprio.
+    pub(crate) fn into_body(self) -> AnyElement { self.body }
+}
+
+impl FluentBuilder for SettingsPage {}
+
+/// O cabeçalho fixo de uma página: título, explicação, ações à direita e a faixa de filtros embaixo. Fica fora da
+/// rolagem; toda página monta o seu por aqui.
+#[derive(IntoElement)]
+pub(crate) struct PageHeader {
+    back: Option<AnyElement>,
+    title: AnyElement,
+    badges: Vec<AnyElement>,
+    lead: Option<AnyElement>,
+    actions: Vec<AnyElement>,
+    toolbar: Option<AnyElement>,
+    notes: Vec<AnyElement>,
+}
+
+impl PageHeader {
+    pub(crate) fn new(title: impl IntoElement) -> Self {
+        Self { back: None, title: title.into_any_element(), badges: Vec::new(), lead: None, actions: Vec::new(), toolbar: None, notes: Vec::new() }
+    }
+
+    /// A linha que explica a página, na largura de leitura.
+    pub(crate) fn lead(mut self, lead: impl IntoElement) -> Self { self.lead = Some(lead.into_any_element()); self }
+
+    /// O voltar de uma página de detalhe, acima do título.
+    pub(crate) fn back(mut self, back: impl IntoElement) -> Self { self.back = Some(back.into_any_element()); self }
+
+    /// Selo ao lado do título (tipo da novidade, estado ao vivo, contagem).
+    pub(crate) fn badge(mut self, badge: impl IntoElement) -> Self { self.badges.push(badge.into_any_element()); self }
+
+    /// Ação da página, à direita do título; várias ficam lado a lado, na ordem em que chegam.
+    pub(crate) fn action(mut self, action: impl IntoElement) -> Self { self.actions.push(action.into_any_element()); self }
+
+    /// A faixa de filtros, abas e busca embaixo do título; costuma ser um `settings_toolbar`.
+    pub(crate) fn toolbar(mut self, toolbar: impl IntoElement) -> Self { self.toolbar = Some(toolbar.into_any_element()); self }
+
+    /// Aviso que vale para a página toda (rascunho trocado, servidor fora do ar), embaixo da faixa.
+    pub(crate) fn note(mut self, note: impl IntoElement) -> Self { self.notes.push(note.into_any_element()); self }
+}
+
+impl RenderOnce for PageHeader {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let Self { back, title, badges, lead, actions, toolbar, notes } = self;
+        let heading = div().flex().flex_wrap().items_center().gap_x(px(10.)).gap_y(px(4.))
+            .child(div().min_w_0().text_xl().font_weight(FontWeight::SEMIBOLD).child(title)).children(badges);
+        // Com pouca largura as ações descem para baixo do título em vez de espremer a explicação.
+        let text = div().flex_1().min_w(px(240.)).flex().flex_col().child(heading)
+            .children(lead.map(|lead| div().mt(px(4.)).max_w(px(READING_WIDTH)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(lead)));
+        div().flex().flex_col()
+            .children(back.map(|back| div().flex().ml(px(-8.)).mb(px(6.)).child(back)))
+            .child(div().flex().flex_wrap().items_start().justify_between().gap(px(16.)).child(text)
+                .when(!actions.is_empty(), |el| el.child(div().flex_shrink_0().flex().flex_wrap().items_center().gap(px(8.)).children(actions))))
+            .children(toolbar.map(|bar| div().mt(px(13.)).child(bar)))
+            .children(notes.into_iter().map(|note| div().mt(px(10.)).child(note)))
+    }
+}
+
+/// Faixa do cabeçalho: filtros (segmentos, abas) à esquerda; busca, ordem e selos à direita.
+pub(crate) fn settings_toolbar(left: impl IntoElement, right: impl IntoElement) -> Div {
+    div().flex().flex_wrap().items_center().gap(px(10.)).child(left)
+        .child(div().ml_auto().flex().flex_wrap().items_center().gap(px(8.)).child(right))
+}
+
+/// O conteúdo do rodapé fixo: aviso à esquerda, Descartar e Salvar à direita.
+pub(crate) fn settings_footer() -> Div {
+    div().w_full().flex().items_center().justify_end().gap(px(12.))
+}
+
+/// Aviso no meio da página: erro, alerta ou nota, com a cor do estado em véu. Nunca texto vermelho solto sobre o fundo,
+/// que some sobre uma imagem.
+pub(crate) fn settings_alert_banner(kind: theme::Alert, text: impl IntoElement) -> Div {
+    let (fill, line, ink) = theme::alert_surface(kind);
+    let icon = match kind { theme::Alert::Danger => IconName::CircleAlert, theme::Alert::Warning => IconName::TriangleAlert, theme::Alert::Info => IconName::Info };
+    div().flex().items_start().gap(px(8.)).px(px(12.)).py(px(9.)).rounded(px(8.)).border_1().border_color(line).bg(fill)
+        .text_size(px(12.5)).text_color(ink)
+        .child(div().pt(px(1.)).flex_shrink_0().child(chrome::small_icon(icon, 14., ink)))
+        .child(div().flex_1().min_w_0().whitespace_normal().child(text))
 }
 
 /// Botão que abre e fecha um trecho (seção da Voz, "por quê?"): o `AccordionTrigger` do kit anuncia aberto/fechado, que o

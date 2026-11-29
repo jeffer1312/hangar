@@ -4,7 +4,7 @@
 use super::*;
 use super::device::Remote;
 use super::server_config::chip;
-use super::settings::{settings_box, section_head, Disclosure, Page};
+use super::settings::{settings_alert_banner, settings_box, section_head, Disclosure, Page, PageHeader, SettingsPage};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 
 /// O serviço é um só: ninguém digita o endereço dele.
@@ -168,7 +168,6 @@ fn stats(machines: Option<&AccountList>, devices: Option<&[Device]>, site_open: 
 }
 
 /// O que a navegação das Configurações e as margens da página tiram da janela.
-const SETTINGS_CHROME: f32 = 350.;
 const TWO_COLUMNS_FROM: f32 = 1000.;
 const COLUMN_GAP: f32 = 16.;
 const COMPUTER_MIN: f32 = 210.;
@@ -178,8 +177,9 @@ const GRID_GAP: f32 = 12.;
 struct Layout { two_columns: bool, computer_columns: u16 }
 
 /// Janela larga: computadores à esquerda (60%), celulares e site à direita. A grade cabe quantos blocos de 210 px houver.
+/// A conta é na coluna larga, que para em 1240px: janela maior não abre mais blocos do que ela comporta.
 fn page_layout(viewport: f32) -> Layout {
-    let content = (viewport - SETTINGS_CHROME).max(0.);
+    let content = super::machines::settings_column_width(viewport).max(0.);
     let two_columns = content >= TWO_COLUMNS_FROM;
     let left = if two_columns { (content - COLUMN_GAP) * 0.6 } else { content };
     Layout { two_columns, computer_columns: computer_columns(left) }
@@ -211,8 +211,8 @@ pub(crate) fn computer_block(look: ComputerLook, corner: Option<AnyElement>, foo
             .child(div().size(px(7.)).rounded_full().flex_shrink_0().bg(if online { theme::success() } else { theme::faint() }))
             .child(tr(if online { "connect_computer_online" } else { "connect_machine_offline" }))
     };
-    div().id(SharedString::from(format!("connect-computer-{id}"))).min_w_0().flex().flex_col().gap_3().p_4().rounded(px(14.)).border_1()
-        .border_color(if this { theme::accent().alpha(0.5) } else { theme::border() }).bg(theme::boxed())
+    div().id(SharedString::from(format!("connect-computer-{id}"))).min_w_0().flex().flex_col().gap_3().p_4().rounded(px(12.)).border_1()
+        .border_color(if this { theme::accent().alpha(0.5) } else { theme::settings_card_border() }).bg(theme::settings_card())
         .child(div().flex().items_start().gap_3()
             .child(div().size(px(32.)).flex_shrink_0().rounded(px(9.)).bg(if this { theme::accent_dim() } else { theme::inset() })
                 .flex().items_center().justify_center()
@@ -223,7 +223,7 @@ pub(crate) fn computer_block(look: ComputerLook, corner: Option<AnyElement>, foo
             .children(corner))
         .when(removing, |el| el.child(div().text_xs().text_color(theme::muted()).child(tr("connect_computer_removing"))))
         .children(error.map(|error| div().id(SharedString::from(format!("connect-computer-error-{id}"))).role(Role::Alert)
-            .text_xs().text_color(theme::danger()).whitespace_normal().child(error)))
+            .text_xs().text_color(theme::danger_text()).whitespace_normal().child(error)))
         .children(footer)
 }
 
@@ -998,7 +998,7 @@ impl Hangar {
                 .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("connect_request_help")))
                 .children(detail.map(|detail| div().text_sm().font_weight(FontWeight::MEDIUM).whitespace_normal().child(detail)))
                 .children(error.map(|error| div().id(SharedString::from(format!("connect-request-error-{id}"))).role(Role::Alert)
-                    .text_sm().text_color(theme::danger()).whitespace_normal().child(error))))
+                    .text_sm().text_color(theme::danger_text()).whitespace_normal().child(error))))
             .child(actions)
             .into_any_element()
     }
@@ -1032,12 +1032,12 @@ impl Hangar {
         let pending = |id: &str| self.connect.devices.ok().is_some_and(|devices| devices.iter().any(|d| d.device_id == id && d.status == DeviceStatus::Pending));
         let section = div().flex().flex_col().gap_3()
             .child(section_head(IconName::Smartphone, tr("connect_phones_title"), Some(tr("connect_phones_help")), None, px(0.)))
-            .children(self.connect.device_error.as_ref().filter(|(id, _)| !pending(id.as_str())).map(|(_, error)| div().id("connect-device-error").role(Role::Alert)
-                .text_sm().text_color(theme::danger()).whitespace_normal().child(error.clone())));
+            .children(self.connect.device_error.as_ref().filter(|(id, _)| !pending(id.as_str())).map(|(_, error)| settings_alert_banner(theme::Alert::Danger, error.clone())
+                .id("connect-device-error").role(Role::Alert)));
         let list = match device_view(&self.connect.devices) {
             DeviceView::Loading => div().text_sm().text_color(theme::muted()).child(tr("loading")),
             DeviceView::Failed(error) => div().flex().flex_col().gap_2()
-                .child(div().id("connect-devices-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error.to_owned()))
+                .child(settings_alert_banner(theme::Alert::Danger, error.to_owned()).id("connect-devices-error").role(Role::Alert))
                 .child(div().child(Button::new("connect-devices-retry").outline().small().label(tr("server_retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_connect_devices(cx))))),
             DeviceView::Empty => div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("connect_phones_empty")),
@@ -1080,12 +1080,12 @@ impl Hangar {
         let mut section = div().flex().flex_col().gap_2()
             .child(div().flex().child(Disclosure::new("connect-local-open", open, label, false)
                 .on_change(move |open, cx| { let _ = weak.update(cx, |this, cx| { this.connect.local_open = open; cx.notify(); }); })))
-            .children(self.connect.local_error.as_ref().filter(|(id, _)| !pending(id.as_str())).map(|(_, error)| div().id("connect-local-error").role(Role::Alert)
-                .text_sm().text_color(theme::danger()).whitespace_normal().child(error.clone())));
+            .children(self.connect.local_error.as_ref().filter(|(id, _)| !pending(id.as_str())).map(|(_, error)| settings_alert_banner(theme::Alert::Danger, error.clone())
+                .id("connect-local-error").role(Role::Alert)));
         // A leitura que falhou aparece mesmo fechado: senão o "(N)" sumido não diria por quê.
         if let DeviceView::Failed(error) = device_view(&self.connect.local) {
             return section
-                .child(div().id("connect-local-devices-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error.to_owned()))
+                .child(settings_alert_banner(theme::Alert::Danger, error.to_owned()).id("connect-local-devices-error").role(Role::Alert))
                 .child(div().child(Button::new("connect-local-devices-retry").outline().small().label(tr("server_retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_local_devices(cx)))));
         }
@@ -1111,7 +1111,7 @@ impl Hangar {
         }
         if let Some((summary, error)) = self.connect.prune_note.clone() {
             section = section.child(div().id("connect-local-pruned").text_xs().text_color(theme::muted()).whitespace_normal().child(summary))
-                .children(error.map(|error| div().id("connect-local-prune-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error)));
+                .children(error.map(|error| settings_alert_banner(theme::Alert::Danger, error).id("connect-local-prune-error").role(Role::Alert)));
         }
         if !groups.peers.is_empty() {
             let rows: Vec<AnyElement> = groups.peers.iter().enumerate().map(|(at, device)| self.render_local_row(device, at == 0, cx)).collect();
@@ -1209,7 +1209,7 @@ impl Hangar {
         let id = machine.machine_id.clone();
         let failed = link.filter(|link| link.stage == "failed").and_then(|link| link.message.clone());
         Some(div().flex().flex_col().items_start().gap_1()
-            .children(failed.map(|message| div().text_xs().text_color(theme::danger()).whitespace_normal().child(message)))
+            .children(failed.map(|message| div().text_xs().text_color(theme::danger_text()).whitespace_normal().child(message)))
             .child(computer_add_button(&id, pending || self.connect.linking.as_deref() == Some(id.as_str()), pending || self.connect.linking.is_some())
                 .on_click(cx.listener(move |this, _, _, cx| this.add_account_machine(id.clone(), cx))))
             .into_any_element())
@@ -1237,12 +1237,11 @@ impl Hangar {
         let account = identity_of(host).map_or("", |(_, account)| account);
         let section = div().flex().flex_col().gap_3()
             .child(computers_head(account))
-            .children(self.connect.link_error.clone().map(|error| div().id("connect-link-error").role(Role::Alert)
-                .text_sm().text_color(theme::danger()).whitespace_normal().child(error)))
+            .children(self.connect.link_error.clone().map(|error| settings_alert_banner(theme::Alert::Danger, error).id("connect-link-error").role(Role::Alert)))
             .children(self.connect.machines_error.clone().map(|error| div().id("connect-machines-stale")
                 .text_xs().text_color(theme::muted()).whitespace_normal().child(error)))
-            .children(loose_remove_error(&self.connect.remove_error, self.connect.machines.ok()).map(|error| div().id("connect-remove-error")
-                .role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error.to_owned())));
+            .children(loose_remove_error(&self.connect.remove_error, self.connect.machines.ok()).map(|error| settings_alert_banner(theme::Alert::Danger, error.to_owned())
+                .id("connect-remove-error").role(Role::Alert)));
         let list = self.connect.machines.ok();
         let this_name = identity_of(host).map(|(machine, _)| machine.to_owned())
             .or_else(|| list.map(|list| list.this.machine_id.clone())).unwrap_or_else(|| tr("connect_computer_this"));
@@ -1252,7 +1251,7 @@ impl Hangar {
         match &self.connect.machines.value {
             None => section.child(div().text_sm().text_color(theme::muted()).child(tr("loading"))),
             Some(Err(error)) => section
-                .child(div().id("connect-machines-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error.clone()))
+                .child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("connect-machines-error").role(Role::Alert))
                 .child(div().child(Button::new("connect-machines-retry").outline().small().label(tr("server_retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_account_machines(cx))))),
             Some(Ok(_)) => section.child(div().flex().items_start().gap_2()
@@ -1296,8 +1295,7 @@ impl Hangar {
             .child(section_head(IconName::Globe, tr("connect_site_title"), None, None, px(0.)))
             .child(settings_box().p_4().gap_3()
                 .child(body)
-                .children(self.connect.preview_error.clone().map(|error| div().id("connect-preview-error").role(Role::Alert)
-                    .text_sm().text_color(theme::danger()).whitespace_normal().child(error)))
+                .children(self.connect.preview_error.clone().map(|error| settings_alert_banner(theme::Alert::Danger, error).id("connect-preview-error").role(Role::Alert)))
                 .children(stop))
             .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("connect_site_tip"))))
     }
@@ -1328,31 +1326,30 @@ impl Hangar {
                 .child(stat(numbers.site.to_string(), tr("connect_stat_site"), None))))
     }
 
-    pub(super) fn render_connect(&mut self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_connect(&mut self, width: Pixels, cx: &mut Context<Self>) -> SettingsPage {
         let layout = page_layout(f32::from(width));
-        let title = div().flex().items_center().gap_2()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(Page::Connect.title()))
-            .child(chip(tr("server_scope"), theme::muted(), theme::raised()));
-        // Fora do "ligado" a página é um formulário ou um aviso: fica na coluna de leitura de antes.
-        let narrow = |page: Div| div().w_full().flex().justify_center().child(page.w_full().max_w(px(720.))).into_any_element();
-        let mut page = div().flex().flex_col().gap_4().child(title);
+        let mut header = PageHeader::new(Page::Connect.title()).badge(chip(tr("server_scope"), theme::muted(), theme::inset()));
+        // Fora do "ligado" a página é um formulário ou um aviso: fica na largura de leitura, encostada à esquerda.
+        let narrow = |page: Div| page.w_full().max_w(px(720.));
+        let mut page = div().flex().flex_col().gap_4();
         if self.api.is_none() {
-            return narrow(page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))));
+            return SettingsPage::new(header, narrow(page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline")))));
         }
         let status = match &self.connect.status.value {
             Some(Ok(status)) => status.clone(),
-            Some(Err(error)) => return narrow(page.child(div().id("connect-load-error").role(Role::Alert).text_sm().text_color(theme::danger()).child(error.clone()))
+            Some(Err(error)) => return SettingsPage::new(header, narrow(page
+                .child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("connect-load-error").role(Role::Alert))
                 .child(div().child(Button::new("connect-retry").outline().small().label(tr("server_retry"))
-                    .on_click(cx.listener(|this, _, _, cx| { this.connect.error = None; this.load_connect(cx); }))))),
-            None => return narrow(page.child(div().text_sm().text_color(theme::muted()).child(tr("loading")))),
+                    .on_click(cx.listener(|this, _, _, cx| { this.connect.error = None; this.load_connect(cx); })))))),
+            None => return SettingsPage::new(header, narrow(page.child(div().text_sm().text_color(theme::muted()).child(tr("loading"))))),
         };
         // A subida que falhou volta no envio e também no estado: uma frase só na tela.
         if let Some(error) = status.error.as_ref().filter(|error| self.connect.error.as_ref() != Some(*error)) {
-            page = page.child(div().id("connect-run-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error.clone()));
+            header = header.note(settings_alert_banner(theme::Alert::Danger, error.clone()).id("connect-run-error").role(Role::Alert));
         }
         // O erro do último envio aparece em toda fase, inclusive sem formulário aberto.
         if let Some(error) = self.connect.error.clone() {
-            page = page.child(div().id("connect-write-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error));
+            header = header.note(settings_alert_banner(theme::Alert::Danger, error).id("connect-write-error").role(Role::Alert));
         }
         let (state, saving) = (phase(&status), self.connect.saving);
         let host = status.host.clone().unwrap_or_default();
@@ -1368,7 +1365,7 @@ impl Hangar {
                     None => page.child(self.render_connect_hero(cx)),
                     Some(entry) => page.children(self.render_connect_form(entry, false, cx)),
                 };
-                return narrow(page);
+                return SettingsPage::new(header, narrow(page));
             }
             Phase::Stopped => page = page.children(self.render_connect_form(Entry::Login, true, cx)).child(div().child(off(cx))),
             Phase::Starting => page = page.child(settings_box().p_6().items_center().gap_2()
@@ -1381,18 +1378,18 @@ impl Hangar {
         // A lista é da conta, lida com a chave desta máquina: parado ou subindo, os pedidos e os acessos continuam à mão.
         page = page.children(self.render_requests(cx));
         if state != Phase::Ready {
-            return narrow(page.child(self.render_phones(&this_machine_id, cx)));
+            return SettingsPage::new(header, narrow(page.child(self.render_phones(&this_machine_id, cx))));
         }
         let computers = self.render_computers(&host, layout.computer_columns, cx);
         let side = div().flex().flex_col().gap_6().child(self.render_phones(&this_machine_id, cx)).children(self.render_site(cx));
-        if layout.two_columns {
+        let page = if layout.two_columns {
             page.child(div().flex().items_start().gap_4()
                 .child(div().flex_basis(relative(0.6)).flex_shrink(1.).min_w_0().child(computers))
                 .child(div().flex_basis(relative(0.4)).flex_shrink(1.).min_w_0().child(side)))
-                .into_any_element()
         } else {
-            page.child(computers).child(side).into_any_element()
-        }
+            page.child(computers).child(side)
+        };
+        SettingsPage::new(header, page)
     }
 }
 
@@ -1537,7 +1534,8 @@ mod tests {
     #[test]
     fn wide_window_splits_the_page_and_fits_the_computer_grid() {
         assert_eq!(page_layout(1400.), Layout { two_columns: true, computer_columns: 2 });
-        assert_eq!(page_layout(1900.), Layout { two_columns: true, computer_columns: 4 });
+        assert_eq!(page_layout(1900.), Layout { two_columns: true, computer_columns: 3 }, "a coluna para em 1240px");
+        assert_eq!(page_layout(2560.), Layout { two_columns: true, computer_columns: 3 }, "janela maior não alarga a grade");
         assert_eq!(page_layout(1200.), Layout { two_columns: false, computer_columns: 3 });
         assert_eq!(page_layout(400.), Layout { two_columns: false, computer_columns: 1 }, "estreita demais ainda tem uma coluna");
     }

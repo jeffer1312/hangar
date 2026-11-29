@@ -593,9 +593,7 @@ impl Hangar {
                 div().flex().items_center().gap(px(8.)).text_color(if *step == Step::Done { theme::text() } else { theme::muted() })
                     .child(mark).child(label.clone())
             })));
-        let error = error.map(|text| div().mt(px(10.)).flex().items_start().gap(px(6.)).text_size(px(12.5)).text_color(theme::danger())
-            .child(div().pt(px(2.)).child(chrome::small_icon(IconName::TriangleAlert, 13., theme::danger())))
-            .child(div().flex_1().min_w_0().whitespace_normal().child(text)));
+        let error = error.map(|text| super::super::settings::settings_alert_banner(theme::Alert::Danger, text).mt(px(10.)));
         // Com agente no PATH, o conserto por ele é o caminho de destaque e o subir fica secundário, à direita (mock).
         let agents = view.phase != Phase::Starting && !self.agent_choices().is_empty();
         let button = match view.phase {

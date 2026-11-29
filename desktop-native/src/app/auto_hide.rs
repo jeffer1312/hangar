@@ -1,6 +1,6 @@
 //! Página "Sessões": a ocultação automática é uma configuração só, gravada em todas as máquinas da pessoa.
 use super::*;
-use super::settings::{Page, settings_box};
+use super::settings::{Page, PageHeader, SettingsPage, settings_alert_banner, settings_box, settings_footer};
 use gpui_kit::component::switch::Switch;
 
 /// Prazo pela tela, em horas inteiras: de 1 h a 7 dias (a rota aceita minutos para a verificação manual).
@@ -187,30 +187,33 @@ impl Hangar {
         cx.notify();
     }
 
-    pub(super) fn render_sessions_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_sessions_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         // Reconectou com a página aberta: as respostas da conexão anterior não chegam mais.
         if self.auto_hide.connection != self.connection { self.auto_hide_opened(cx); }
-        let mut page = div().flex().flex_col().gap_4().child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(Page::Sessions.title()));
+        let mut page = div().flex().flex_col().gap_4();
         let hidden = self.hidden_count(cx);
-        let see_hidden = (hidden > 0).then(|| div().flex().child(Button::new("auto-hide-see-hidden").outline().small()
+        // Atalho para as ocultas: vale em todo estado da página, até sem servidor.
+        let see_hidden = (hidden > 0).then(|| Button::new("auto-hide-see-hidden").outline().small()
             .label(tr("sidebar_see_hidden").replace("{n}", &hidden.to_string()))
-            .on_click(cx.listener(|this, _, window, cx| this.show_hidden_group(window, cx)))));
+            .on_click(cx.listener(|this, _, window, cx| this.show_hidden_group(window, cx))));
+        let header = PageHeader::new(Page::Sessions.title()).when_some(see_hidden, |header, button| header.action(button));
         let s = &self.auto_hide;
         if s.machines.is_empty() {
-            return page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))).children(see_hidden).into_any_element();
+            return SettingsPage::new(header, page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))));
         }
         let line = |id: String, text: String, color: Hsla| div().id(SharedString::from(id)).text_sm().text_color(color).whitespace_normal().child(text);
+        let alert = |id: String, text: String| settings_alert_banner(theme::Alert::Danger, text).id(SharedString::from(id)).role(Role::Alert);
         let read_errors: Vec<_> = s.machines.iter().filter_map(|m| match &m.read {
-            Some(Err(error)) => Some(line(format!("auto-hide-read-{}", m.key), format!("{}: {error}", m.label), theme::danger()).role(Role::Alert)),
+            Some(Err(error)) => Some(alert(format!("auto-hide-read-{}", m.key), format!("{}: {error}", m.label))),
             _ => None,
         }).collect();
         if s.draft.is_none() {
             if s.machines.iter().any(|m| m.read.is_none()) {
-                return page.child(div().id("auto-hide-loading").role(Role::Status).aria_label(tr("loading"))
-                    .text_sm().text_color(theme::muted()).child(tr("loading"))).into_any_element();
+                return SettingsPage::new(header, page.child(div().id("auto-hide-loading").role(Role::Status).aria_label(tr("loading"))
+                    .text_sm().text_color(theme::muted()).child(tr("loading"))));
             }
-            return page.children(read_errors).child(div().flex().child(Button::new("auto-hide-retry").outline().small().label(tr("server_retry"))
-                .on_click(cx.listener(|this, _, _, cx| this.auto_hide_opened(cx))))).children(see_hidden).into_any_element();
+            return SettingsPage::new(header, page.children(read_errors).child(div().flex().child(Button::new("auto-hide-retry").outline().small().label(tr("server_retry"))
+                .on_click(cx.listener(|this, _, _, cx| this.auto_hide_opened(cx))))));
         }
         if s.hours.is_none() {
             self.auto_hide.hours = Some(hours_input(self.auto_hide.hours_text.clone(), |p| &mut p.hours_text, window, cx));
@@ -219,7 +222,7 @@ impl Hangar {
             self.auto_hide.sleep_hours = Some(hours_input(self.auto_hide.sleep_hours_text.clone(), |p| &mut p.sleep_hours_text, window, cx));
         }
         let s = &self.auto_hide;
-        let (Some(draft), Some((input, _))) = (s.draft, &s.hours) else { return page.into_any_element() };
+        let (Some(draft), Some((input, _))) = (s.draft, &s.hours) else { return SettingsPage::new(header, page) };
         let busy = s.saving > 0;
         let value = s.value();
         let description = value.filter(|v| v.enabled).map(|v| tr("settings_auto_hide_hours").replace("{n}", &(v.after_minutes / 60).to_string()));
@@ -257,28 +260,29 @@ impl Hangar {
             .children(sleep_row));
         let s = &self.auto_hide;
         if value.is_none() {
-            page = page.child(line("auto-hide-invalid".into(), tr_shared("session_auto_hide_invalid", &[]), theme::danger()).role(Role::Alert));
+            page = page.child(alert("auto-hide-invalid".into(), tr_shared("session_auto_hide_invalid", &[])));
         }
         let differs = s.differs();
         if !differs.is_empty() {
-            page = page.child(div().flex().items_center().gap_3()
-                .child(line("auto-hide-differs".into(), tr("settings_auto_hide_differs").replace("{servers}", &differs.join(", ")), theme::warning()).flex_1())
+            // O "Aplicar em todas" mora no próprio aviso: é a saída dele.
+            let text = div().flex().flex_wrap().items_center().gap_3()
+                .child(div().flex_1().min_w(px(200.)).child(tr("settings_auto_hide_differs").replace("{servers}", &differs.join(", "))))
                 .child(Button::new("auto-hide-apply-all").outline().small().label(tr("settings_auto_hide_apply_all")).loading(busy)
-                    .disabled(busy || value.is_none()).on_click(cx.listener(|this, _, _, cx| this.save_auto_hide(cx)))));
+                    .disabled(busy || value.is_none()).on_click(cx.listener(|this, _, _, cx| this.save_auto_hide(cx))));
+            page = page.child(settings_alert_banner(theme::Alert::Warning, text).id("auto-hide-differs"));
         }
         let results: Vec<_> = s.machines.iter().filter_map(|m| match &m.wrote {
-            Some(Ok(())) => Some(line(format!("auto-hide-saved-{}", m.key), tr("settings_auto_hide_saved_on").replace("{server}", &m.label), theme::success()).role(Role::Status)),
-            Some(Err(error)) => Some(line(format!("auto-hide-failed-{}", m.key),
-                tr("settings_auto_hide_not_saved_on").replace("{server}", &m.label).replace("{error}", error), theme::danger()).role(Role::Alert)),
+            Some(Ok(())) => Some(line(format!("auto-hide-saved-{}", m.key), tr("settings_auto_hide_saved_on").replace("{server}", &m.label), theme::success_text())
+                .role(Role::Status).into_any_element()),
+            Some(Err(error)) => Some(alert(format!("auto-hide-failed-{}", m.key),
+                tr("settings_auto_hide_not_saved_on").replace("{server}", &m.label).replace("{error}", error)).into_any_element()),
             None => None,
         }).collect();
-        page.children(read_errors).children(results)
-            .child(div().flex().items_center().justify_end().gap_3()
-                .children(see_hidden)
-                .child(div().flex_1())
-                .child(Button::new("auto-hide-save").primary().small().label(tr(if busy { "server_saving" } else { "server_save" })).loading(busy)
-                    .disabled(busy || !s.dirty()).on_click(cx.listener(|this, _, _, cx| this.save_auto_hide(cx)))))
-            .into_any_element()
+        // Salvar só aparece com mudança (ou gravação no ar), no rodapé fixo, fora da rolagem.
+        let footer = (busy || s.dirty()).then(|| settings_footer()
+            .child(Button::new("auto-hide-save").primary().small().label(tr(if busy { "server_saving" } else { "server_save" })).loading(busy)
+                .disabled(busy || !s.dirty()).on_click(cx.listener(|this, _, _, cx| this.save_auto_hide(cx)))));
+        SettingsPage::new(header, page.children(read_errors).children(results)).when_some(footer, |view, footer| view.footer(footer))
     }
 }
 

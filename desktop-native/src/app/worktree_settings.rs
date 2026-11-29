@@ -1,6 +1,6 @@
 //! Preferências de worktrees do servidor selecionado.
 use super::*;
-use super::settings::{Page, settings_box};
+use super::settings::{Page, PageHeader, SettingsPage, setting_row_plain, settings_alert_banner, settings_box, settings_footer};
 use serde::{Deserialize, Serialize};
 use gpui_kit::component::{switch::Switch, select::{Select, SelectEvent, SelectState}, searchable_list::SearchableListItem};
 
@@ -163,31 +163,32 @@ impl Hangar {
         }));
         self.worktree_settings.inputs = Some(Inputs { location, days, keep, _subscriptions: subscriptions });
     }
-    pub(super) fn render_worktree_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut page = div().flex().flex_col().gap_4()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(Page::Worktrees.title()))
-            .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("worktree_settings_intro")));
-        if self.api.is_none() { return page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))).into_any_element(); }
+    pub(super) fn render_worktree_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
+        let header = PageHeader::new(Page::Worktrees.title()).lead(tr("worktree_settings_intro"));
+        let mut page = div().flex().flex_col().gap_4();
+        if self.api.is_none() { return SettingsPage::new(header, page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline")))); }
         let s = &self.worktree_settings;
         if s.editor.loading {
-            return page.child(div().id("worktree-settings-loading").role(Role::Status).aria_label(tr("loading"))
-                .text_sm().text_color(theme::muted()).child(tr("loading"))).into_any_element();
+            return SettingsPage::new(header, page.child(div().id("worktree-settings-loading").role(Role::Status).aria_label(tr("loading"))
+                .text_sm().text_color(theme::muted()).child(tr("loading"))));
         }
         if let Some(error) = &s.editor.error {
-            page = page.child(div().id("worktree-settings-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error.clone()));
+            page = page.child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("worktree-settings-error").role(Role::Alert));
             if s.editor.current.is_none() {
-                return page.child(Button::new("worktree-settings-retry").outline().small().label(tr("server_retry"))
-                    .on_click(cx.listener(|this, _, _, cx| this.load_worktree_settings(cx)))).into_any_element();
+                return SettingsPage::new(header, page.items_start().child(Button::new("worktree-settings-retry").outline().small().label(tr("server_retry"))
+                    .on_click(cx.listener(|this, _, _, cx| this.load_worktree_settings(cx)))));
             }
         }
         if s.inputs.is_none() && s.editor.draft.is_some() { self.make_worktree_inputs(window, cx); }
         let s = &self.worktree_settings;
-        let (Some(value), Some(inputs)) = (&s.editor.draft, &s.inputs) else { return page.into_any_element(); };
+        let (Some(value), Some(inputs)) = (&s.editor.draft, &s.inputs) else { return SettingsPage::new(header, page); };
         let off = s.editor.saving;
-        let location = self.row_with(IconName::Folder, "worktree_settings_location",
+        let live = self.settings_ui.live;
+        let plain_with = |key: &'static str, description: Div, control: AnyElement| self.mark(setting_row_plain(live, tr(key), description, true, control), key);
+        let location = plain_with("worktree_settings_location",
             div().whitespace_normal().child(tr("worktree_settings_location_help"))
                 .child(div().mt_2().child(Input::new(&inputs.location).id("worktree-settings-location").small().disabled(off).accessibility_id("worktree-settings-location")
-                    .aria_label(tr("worktree_settings_location")))), true, div().into_any_element());
+                    .aria_label(tr("worktree_settings_location")))), div().into_any_element());
         let inactive_control = div().flex().items_center().gap_3()
             .when(value.inactive_days.is_some(), |el| el
                 .child(div().w(px(72.)).child(Input::new(&inputs.days).id("worktree-settings-days").small().disabled(off).accessibility_id("worktree-settings-days").aria_label(tr("worktree_settings_days"))))
@@ -204,38 +205,40 @@ impl Hangar {
                     }
                     editor.changed(); cx.notify();
                 })));
-        let inactive = self.row(IconName::Clock, "worktree_settings_inactive", Some(tr("worktree_settings_inactive_help")), true, inactive_control.into_any_element());
-        let merged = self.row(IconName::GitBranch, "worktree_settings_merged", Some(tr("worktree_settings_merged_help")), true,
+        let inactive = self.row_plain("worktree_settings_inactive", Some(tr("worktree_settings_inactive_help")), true, inactive_control.into_any_element());
+        let merged = self.row_plain("worktree_settings_merged", Some(tr("worktree_settings_merged_help")), true,
             Switch::new("worktree-settings-merged").checked(value.delete_merged).disabled(off).accessibility_label(tr("worktree_settings_merged"))
                 .on_click(cx.listener(|this, on: &bool, _, cx| {
                     if this.worktree_settings.editor.saving { return; }
                     if let Some(draft) = &mut this.worktree_settings.editor.draft { draft.delete_merged = *on; }
                     this.worktree_settings.editor.changed(); cx.notify();
                 })).into_any_element());
-        let unchanged = self.row(IconName::GitBranch, "worktree_settings_unchanged", Some(tr("worktree_settings_unchanged_help")), true,
+        let unchanged = self.row_plain("worktree_settings_unchanged", Some(tr("worktree_settings_unchanged_help")), true,
             Switch::new("worktree-settings-unchanged").checked(value.delete_unchanged).disabled(off).accessibility_label(tr("worktree_settings_unchanged"))
                 .on_click(cx.listener(|this, on: &bool, _, cx| {
                     if this.worktree_settings.editor.saving { return; }
                     if let Some(draft) = &mut this.worktree_settings.editor.draft { draft.delete_unchanged = *on; }
                     this.worktree_settings.editor.changed(); cx.notify();
                 })).into_any_element());
-        let keep = self.row_with(IconName::FileText, "worktree_settings_keep",
+        let keep = plain_with("worktree_settings_keep",
             div().whitespace_normal().child(tr("worktree_settings_keep_help"))
-                .child(div().mt_2().text_color(theme::warning()).child(value.keep_when.help())), true,
+                .child(div().mt_2().text_color(theme::warning_text()).child(value.keep_when.help())),
             div().w(px(220.)).child(Select::new(&inputs.keep).id("worktree-settings-keep").small().disabled(off)
                 .accessibility_label(tr("worktree_settings_keep"))).into_any_element());
         page = page.child(settings_box().child(location).child(inactive).child(merged).child(unchanged).child(keep))
             .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("worktree_settings_protection")));
         let invalid = s.editor.value().err();
-        page.when_some(invalid.clone(), |el, error| el.child(div().id("worktree-settings-validation").role(Role::Alert)
-                .text_sm().text_color(theme::danger()).child(error)))
-            .child(div().flex().items_center().justify_end().gap_3()
-                .when(s.editor.saved, |el| el.child(div().id("worktree-settings-saved").role(Role::Status).text_sm()
-                    .text_color(theme::success()).child(tr("server_saved"))))
-                .child(Button::new("worktree-settings-save").primary().small()
-                    .label(tr(if off { "server_saving" } else { "server_save" })).loading(off).disabled(off || !s.editor.dirty() || invalid.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| this.save_worktree_settings(cx)))))
-            .into_any_element()
+        let dirty = s.editor.dirty();
+        // O rodapé só aparece com algo a dizer: mudança a salvar, gravação em curso ou o "Salvo".
+        let footer = (dirty || off || s.editor.saved || invalid.is_some()).then(|| settings_footer()
+            .when_some(invalid.clone(), |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error)
+                .flex_1().min_w_0().id("worktree-settings-validation").role(Role::Alert)))
+            .when(s.editor.saved, |el| el.child(div().id("worktree-settings-saved").role(Role::Status).text_sm()
+                .text_color(theme::success()).child(tr("server_saved"))))
+            .child(Button::new("worktree-settings-save").primary().small()
+                .label(tr(if off { "server_saving" } else { "server_save" })).loading(off).disabled(off || !dirty || invalid.is_some())
+                .on_click(cx.listener(|this, _, _, cx| this.save_worktree_settings(cx)))));
+        SettingsPage::new(header, page).when_some(footer, |view, footer| view.footer(footer))
     }
 }
 

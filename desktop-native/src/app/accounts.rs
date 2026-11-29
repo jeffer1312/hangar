@@ -37,7 +37,7 @@ pub(crate) use proxy_update::{update_available_banner as cliproxy_update_availab
     CardView as CliproxyCardView, adopt_button as cliproxy_adopt_button, adopt_done_banner as cliproxy_adopt_done_banner,
     adopt_running_banner as cliproxy_adopt_running_banner, card_note as cliproxy_card_note, connect_button as cliproxy_connect_button,
     proxy_card_view as cliproxy_card_view};
-use super::settings::{Page, segments, settings_box};
+use super::settings::{Page, PageHeader, SettingsPage, WIDE_WIDTH, segments, settings_alert_banner, settings_box, settings_toolbar};
 use chrono::{Datelike, Local, TimeZone, Timelike};
 use gpui_kit::component::menu::DropdownMenu;
 use serde::Deserialize;
@@ -1110,13 +1110,12 @@ impl Hangar {
     }
 
     /// `wide`: a janela tem largura para uma coluna por janela de cota; sem ela, a linha empilha as barras como antes.
-    pub(super) fn render_accounts(&mut self, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_accounts(&mut self, wide: bool, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         let server = self.server_label(cx);
-        let chip = div().mt(px(12.)).flex().child(div().h(px(24.)).px(px(9.)).flex().items_center().gap(px(6.)).rounded_full().border_1()
-            .border_color(theme::border_strong()).text_size(px(12.5)).text_color(theme::muted())
-            .child(chrome::small_icon(IconName::Server, 13., theme::muted())).child(tr("accounts_this_server").replace("{server}", &server)));
-        let intro = div().flex_1().min_w(px(280.)).flex().flex_col().child(self.page_top("settings_page_accounts", tr("accounts_lead"))).child(chip);
-        let top = |tools: Option<Div>| div().flex().flex_wrap().items_end().gap(px(16.)).child(intro).children(tools);
+        let chip = div().h(px(24.)).px(px(9.)).flex().items_center().gap(px(6.)).rounded_full().border_1()
+            .border_color(theme::border_strong()).text_size(px(12.5)).font_weight(FontWeight::NORMAL).text_color(theme::muted())
+            .child(chrome::small_icon(IconName::Server, 13., theme::muted())).child(tr("accounts_this_server").replace("{server}", &server));
+        let top = self.page_top("settings_page_accounts", tr("accounts_lead")).badge(chip);
         if !self.accounts.sort_loaded {
             self.accounts.sort_loaded = true;
             self.accounts.sort = appearance::accounts_sort();
@@ -1128,43 +1127,41 @@ impl Hangar {
         }
         let accounts = &self.accounts;
         if self.api.is_none() {
-            return div().flex().flex_col().child(top(None)).child(self.heading("accounts_subscriptions"))
-                .child(settings_box().child(div().px_4().py(px(18.)).text_size(px(13.)).text_color(theme::muted()).child(tr("settings_offline"))))
-                .into_any_element();
+            return SettingsPage::new(top, div().flex().flex_col().child(self.heading("accounts_subscriptions").mt(px(0.)))
+                .child(settings_box().child(div().px_4().py(px(18.)).text_size(px(13.)).text_color(theme::muted()).child(tr("settings_offline")))));
         }
-        let page = div().flex().flex_col();
         if let Some(panel) = self.render_sign_in(window, cx) {
-            let page = if self.login_view_open() { page } else { page.child(top(None)) };
-            return page.child(panel).into_any_element();
+            // A transmissão do login fica com a página: o cabeçalho guarda só o título.
+            let top = if self.login_view_open() { PageHeader::new(tr("settings_page_accounts")) } else { top };
+            return SettingsPage::new(top, panel);
         }
-        if let Some(panel) = self.render_engine_form(cx) { return page.child(top(None)).child(panel).into_any_element(); }
-        if let Some(panel) = self.render_codex(cx) { return page.child(top(None)).child(panel).into_any_element(); }
-        if let Some(panel) = self.render_agy(cx) { return page.child(top(None)).child(panel).into_any_element(); }
-        if let Some(panel) = self.render_agy_terms(cx) { return page.child(top(None)).child(panel).into_any_element(); }
-        if let Some(panel) = self.render_cliproxy_wizard(cx) { return page.child(top(None)).child(panel).into_any_element(); }
+        if let Some(panel) = self.render_engine_form(cx) { return SettingsPage::new(top, panel); }
+        if let Some(panel) = self.render_codex(cx) { return SettingsPage::new(top, panel); }
+        if let Some(panel) = self.render_agy(cx) { return SettingsPage::new(top, panel); }
+        if let Some(panel) = self.render_agy_terms(cx) { return SettingsPage::new(top, panel); }
+        if let Some(panel) = self.render_cliproxy_wizard(cx) { return SettingsPage::new(top, panel); }
         match (&accounts.list.value, accounts.list.loading) {
-            (None, _) => return page.child(top(None)).child(settings_box().mt(px(20.))
+            (None, _) => return SettingsPage::new(top, settings_box()
                 .child(div().px_4().py(px(18.)).flex().items_center().gap(px(10.)).text_size(px(13.)).text_color(theme::muted())
-                    .child(chrome::Spinner::new("accounts-loading", IconName::LoaderCircle, px(15.), theme::accent())).child(tr("accounts_loading"))))
-                .into_any_element(),
+                    .child(chrome::Spinner::new("accounts-loading", IconName::LoaderCircle, px(15.), theme::accent())).child(tr("accounts_loading")))),
             (Some(Err(error)), loading) => {
                 let retry = Button::new("accounts-retry").outline().small().icon(IconName::RefreshCw)
                     .label(tr(if loading { "accounts_loading_short" } else { "accounts_retry" })).disabled(loading)
                     .on_click(cx.listener(|this, _, _, cx| this.load_accounts(false, cx)));
-                return page.child(top(None))
-                    .child(banner(theme::danger(), IconName::CircleAlert, tr("accounts_failed").replace("{reason}", error)).mt(px(20.))
-                        .child(div().flex_shrink_0().child(retry)))
-                    .into_any_element();
+                return SettingsPage::new(top, settings_alert_banner(theme::Alert::Danger, tr("accounts_failed").replace("{reason}", error))
+                    .child(div().flex_shrink_0().child(retry)));
             }
             _ => {}
         }
         let compact = appearance::get().accounts_compact;
-        let mut page = page.child(top(Some(self.accounts_tools(compact, cx))));
+        let top = top.action(self.accounts_tools(compact, cx)).toolbar(self.accounts_bar(wide, cx));
+        // O vão entre os blocos mora no corpo: o primeiro encosta no respiro do painel.
+        let mut page = div().flex().flex_col().gap(px(12.));
         if let Some((text, error)) = &accounts.outcome {
-            let (color, icon) = if *error { (theme::danger(), IconName::CircleAlert) } else { (theme::success(), IconName::CircleCheck) };
-            page = page.child(banner(color, icon, text.clone()).mt(px(16.)));
+            page = page.child(if *error { settings_alert_banner(theme::Alert::Danger, text.clone()) }
+                else { banner(theme::success(), IconName::CircleCheck, text.clone()) });
         }
-        if let Some(proxy) = self.proxy_card(cx) { page = page.child(proxy.mt(px(16.))); }
+        if let Some(proxy) = self.proxy_card(cx) { page = page.child(proxy); }
         // Arquivo dos modelos ilegível não é "nenhum modelo": pode estar escondendo modelos de verdade.
         let engines_problem = match &accounts.engines.value {
             Some(Ok(Engines { broken_file: Some(path), .. })) => Some(tr("accounts_engines_broken").replace("{path}", path)),
@@ -1173,14 +1170,14 @@ impl Hangar {
             _ => accounts.engines_notice.as_ref().map(|error| tr("accounts_refresh_failed").replace("{reason}", error)),
         };
         let problems = [accounts.notice.as_ref().map(|notice| tr("accounts_refresh_failed").replace("{reason}", notice)), engines_problem];
-        page.child(self.accounts_summary(&build_summary(&accounts.sections))).child(self.accounts_bar(wide, cx))
-            .children(problems.into_iter().flatten().map(|text| banner(theme::danger(), IconName::TriangleAlert, text).mt(px(12.))))
+        let body = page.child(self.accounts_summary(&build_summary(&accounts.sections)))
+            .children(problems.into_iter().flatten().map(|text| settings_alert_banner(theme::Alert::Danger, text)))
             .child(self.render_accounts_list(wide, compact, window, cx))
             .when(accounts.sections.iter().flat_map(|s| &s.rows).any(|r| matches!(r.quota, QuotaView::Bars { .. })),
-                |el| el.child(div().mt(px(10.)).flex().items_center().child(legend())))
-            .child(div().mt(px(14.)).flex().items_center().gap(px(8.)).text_size(px(12.5)).text_color(theme::muted())
-            .child(chrome::small_icon(IconName::Ellipsis, 14., theme::faint())).child(tr("accounts_menu_note")))
-            .into_any_element()
+                |el| el.child(div().flex().items_center().child(legend())))
+            .child(div().flex().items_center().gap(px(8.)).text_size(px(12.5)).text_color(theme::muted())
+            .child(chrome::small_icon(IconName::Ellipsis, 14., theme::faint())).child(tr("accounts_menu_note")));
+        SettingsPage::new(top, body)
     }
 
     /// Atualizar com a idade da leitura, Completa × Compacta e Adicionar conta, no topo da página.
@@ -1213,7 +1210,7 @@ impl Hangar {
     /// as redefinições guardadas do Codex.
     fn accounts_summary(&self, summary: &Summary) -> Div {
         let tile = |key: &str| div().flex_1().min_w_0().p(px(14.)).flex().flex_col().gap(px(6.)).rounded(px(12.)).border_1()
-            .border_color(theme::border()).bg(theme::boxed()).child(div().text_size(px(12.)).text_color(theme::muted()).child(tr(key)));
+            .border_color(theme::settings_card_border()).bg(theme::settings_card()).child(div().text_size(px(12.)).text_color(theme::muted()).child(tr(key)));
         let big = |text: String, color: Hsla| div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).text_color(color).truncate().child(text);
         let small = |text: String| div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text);
         let in_use = if summary.in_use.is_empty() { tile("accounts_summary_in_use").child(small(tr("accounts_summary_in_use_none"))) } else {
@@ -1231,8 +1228,8 @@ impl Hangar {
             None => tile("accounts_summary_week_full").child(big(tr("accounts_summary_none"), theme::text())).child(small(tr("accounts_summary_week_free"))),
             Some((name, reset)) => tile("accounts_summary_week_full").child(big(accounts(summary.week_full.len()), theme::danger()))
                 .child(small(if reset.is_empty() { name.clone() } else { tr("accounts_summary_week_back").replace("{name}", name).replace("{n}", reset) }))
-                .when(summary.week_stale, |el| el.child(div().flex().items_center().gap(px(5.)).text_size(px(12.)).text_color(theme::warning())
-                    .child(chrome::small_icon(IconName::Clock, 12., theme::warning())).child(tr("accounts_summary_week_stale")))),
+                .when(summary.week_stale, |el| el.child(div().flex().items_center().gap(px(5.)).text_size(px(12.)).text_color(theme::warning_text())
+                    .child(chrome::small_icon(IconName::Clock, 12., theme::warning_text())).child(tr("accounts_summary_week_stale")))),
         };
         let login = match &summary.login {
             None => tile("accounts_summary_login").child(big("—".into(), theme::muted())).child(small(tr("accounts_summary_login_none"))),
@@ -1250,7 +1247,7 @@ impl Hangar {
                 (n, _) => n.to_string() }, if summary.resets == 0 && summary.resets_unread { theme::muted() } else { theme::text() }))
             .child(small(tr(match (summary.resets, summary.resets_unread) { (_, true) => "accounts_summary_resets_unread",
                 (0, false) => "accounts_summary_resets_none", _ => "accounts_summary_resets_rule" })));
-        div().mt(px(20.)).flex().gap(px(12.)).child(in_use).child(week).child(login).child(resets)
+        div().flex().gap(px(12.)).child(in_use).child(week).child(login).child(resets)
     }
 
     /// Filtro por agente com quantas contas cada um tem, a busca e, na página estreita (sem cabeças de coluna), o Ordenar.
@@ -1272,8 +1269,8 @@ impl Hangar {
             }));
         let search = self.accounts.search.as_ref().map(|(input, _)| div().w(px(240.)).child(Input::new(input).small().cleanable(true)
             .aria_label(tr("accounts_list_search")).prefix(chrome::small_icon(IconName::Search, 14., theme::faint()))));
-        div().mt(px(16.)).flex().flex_wrap().items_center().gap(px(10.)).child(self.mark(filters, "accounts_subscriptions")).children(search)
-            .when(!wide, |el| el.child(self.accounts_sort_menu(&rows, cx)))
+        settings_toolbar(self.mark(filters, "accounts_subscriptions"),
+            div().flex().flex_wrap().items_center().gap(px(8.)).children(search).when(!wide, |el| el.child(self.accounts_sort_menu(&rows, cx))))
     }
 
     /// Ordenar da página estreita: as mesmas colunas das cabeças, com o sentido; escolher de novo a mesma inverte.
@@ -1317,7 +1314,7 @@ impl Hangar {
         let term = accounts.search.as_ref().map(|(input, _)| input.read(cx).value().to_string()).unwrap_or_default();
         let all: Vec<&Row> = accounts.sections.iter().flat_map(|s| &s.rows).collect();
         let shown = sort_rows(all.iter().copied().filter(|r| accounts.filter.holds(r) && row_matches(r, &term)).collect(), accounts.sort.as_ref());
-        let card = self.mark(self.mark(settings_box().mt(px(12.)), "accounts_models"), "accounts_others");
+        let card = self.mark(self.mark(settings_box(), "accounts_models"), "accounts_others");
         if shown.is_empty() {
             let (icon, text) = if !term.trim().is_empty() { (IconName::Search, tr("accounts_list_search_empty").replace("{term}", term.trim())) }
                 else if accounts.filter == Filter::Other { (IconName::Key, tr("accounts_others_empty")) }
@@ -1429,7 +1426,7 @@ impl Hangar {
                 .text_color(theme::muted()).child(overflow)))
             .when(renaming.is_none() && !compact, |el| el.when(!row.subtitle.0.is_empty(),|el| el.child(subtitle))
                 .children(reset_line)
-                .children(row.login_note.clone().map(|text| div().min_w_0().text_size(px(12.5)).text_color(theme::warning())
+                .children(row.login_note.clone().map(|text| div().min_w_0().text_size(px(12.5)).text_color(theme::warning_text())
                     .whitespace_normal().child(text)))
                 .when(!row.chips.is_empty(), |el| el.child(chips)));
         let quota = div().w(px(if wide { columns_width(labels) } else { 206. })).flex_shrink_0().flex().flex_col()
@@ -1458,7 +1455,7 @@ impl Hangar {
                     } else if compact { el.child(mini_quota(bars, labels)) } else { el.children(bars.iter().map(quota_bar)) })
                     .children(stale.clone().map(|text| div().flex().items_center().gap(px(5.)).text_size(px(11.5)).text_color(theme::muted())
                         .child(chrome::small_icon(IconName::Clock, 12., theme::muted())).child(text)))
-                    .children(cause.clone().map(|text| div().flex().items_start().gap(px(5.)).text_size(px(11.5)).text_color(theme::warning())
+                    .children(cause.clone().map(|text| div().flex().items_start().gap(px(5.)).text_size(px(11.5)).text_color(theme::warning_text())
                         .child(chrome::small_icon(IconName::TriangleAlert, 12., theme::warning()).mt(px(2.)))
                         .child(div().min_w_0().whitespace_normal().child(text)))),
                 QuotaView::Note(text) => el.child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(text.clone())),
@@ -1563,7 +1560,7 @@ impl Hangar {
         let line = match renaming.and_then(|r| r.error.clone()) {
             // A cor mora num filho: a caixa pinta o texto de cinza por cima.
             Some(error) => div().child(line).child(div().px_4().pb(px(12.)).pl(px(16. + size + 12.)).text_size(px(13.))
-                .child(div().text_color(theme::danger()).child(error))),
+                .child(div().text_color(theme::danger_text()).child(error))),
             None => line,
         };
         let line = if reset_open { div().child(line).child(self.render_reset(row, row.reset.as_ref(), size, cx)) } else { line };
@@ -1645,10 +1642,12 @@ fn window_labels(rows: &[&Row]) -> Vec<String> {
 
 const NAME_MIN: f32 = 300.;
 
-/// Quantas colunas de cota cabem na página, que ocupa a largura ao lado da navegação das configurações (284 px) menos
-/// as margens, deixando ao nome da conta cerca de `NAME_MIN`; nunca menos que 5 horas, semana, reset e uma de modelo.
+/// Quantas colunas de cota cabem na página: a coluna larga das Configurações, ao lado da navegação (284 px) e com teto
+/// próprio, menos o recuo dela e o da linha, deixando ao nome da conta cerca de `NAME_MIN`; nunca menos que 5 horas,
+/// semana, reset e uma de modelo.
 fn column_room(viewport: f32) -> usize {
-    let free = viewport - 284. - 40. - 32. - 24. - ACTIONS - NAME_MIN;
+    let column = (viewport - 284. - 20.).min(WIDE_WIDTH) - 56.;
+    let free = column - 32. - 24. - ACTIONS - NAME_MIN;
     (((free + COLUMN_GAP) / (COLUMN + COLUMN_GAP)).floor().max(0.) as usize).max(4)
 }
 
@@ -1677,7 +1676,7 @@ fn quota_column(bar: Option<&Bar>, shown: Option<f64>, compact: bool, grow: f32)
     cell.child(div().text_size(px(if compact { 13. } else { 15. })).font_weight(FontWeight::SEMIBOLD)
             .text_color(if pct > 80. { level(pct) } else { theme::text() }).child(format!("{}%", pct.round())))
         .when(!compact, |el| el
-            .child(div().h(px(5.)).w_full().rounded_full().bg(theme::raised())
+            .child(div().h(px(5.)).w_full().rounded_full().bg(theme::inset())
                 .child(div().h_full().rounded_full().bg(level(pct)).w(relative(grow * (pct.clamp(0., 100.) / 100.) as f32))))
             .child(div().min_w_0().truncate().text_size(px(11.5)).text_color(theme::faint())
                 .child(if bar.reset.is_empty() { String::new() } else { tr("accounts_resets").replace("{n}", &bar.reset) })))
@@ -1691,7 +1690,7 @@ fn quota_bar(bar: &Bar) -> Div {
             .child(div().flex_1().min_w_0().truncate().text_color(theme::faint())
                 .child(if bar.reset.is_empty() { String::new() } else { tr("accounts_resets").replace("{n}", &bar.reset) }))
             .child(div().flex_shrink_0().text_color(if bar.pct > 80. { level(bar.pct) } else { theme::muted() }).child(format!("{}%", bar.pct.round()))))
-        .child(div().h(px(4.)).w_full().rounded_full().bg(theme::raised())
+        .child(div().h(px(4.)).w_full().rounded_full().bg(theme::inset())
             .child(div().h_full().rounded_full().bg(level(bar.pct)).w(relative((bar.pct.clamp(0., 100.) / 100.) as f32))))
 }
 
@@ -1720,7 +1719,8 @@ mod tests {
     fn model_windows_beyond_the_ceiling_leave_the_table() {
         let labels = ["5h", "7d", "Fable", "Claude/GPT 7d", "Claude/GPT 5h"].map(String::from).to_vec();
         assert_eq!(super::fit_columns(labels.clone(), 4), ["5h", "7d", "Fable"].map(String::from).to_vec());
-        assert_eq!(super::fit_columns(labels.clone(), super::column_room(1920.)), labels, "tela cheia mostra todas");
+        // A coluna larga tem teto: na tela cheia cabem 5 horas, semana, o reset e duas de modelo.
+        assert_eq!(super::fit_columns(labels.clone(), super::column_room(1920.)), labels[..4].to_vec(), "tela cheia vai até o teto da coluna");
         assert_eq!(super::column_room(1000.), 4);
     }
 

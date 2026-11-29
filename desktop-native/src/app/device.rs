@@ -2,7 +2,7 @@
 //! cotação, diário e atualização vêm do servidor conectado, em pedidos numerados: resposta de pedido anterior
 //! ao último é descartada. O que a tela mostra é preparado na chegada da resposta, nunca no desenho.
 use super::*;
-use super::settings::{Page, segments, settings_box};
+use super::settings::{Page, SettingsPage, segments, settings_alert_banner, settings_box};
 use crate::appearance::{self, Currency, DeliveryMode, Language};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
@@ -837,17 +837,16 @@ impl Hangar {
         cx.refresh_windows();
     }
 
-    pub(super) fn page_top(&self, title: &'static str, lead: String) -> Div {
-        div().flex().flex_col()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(tr(title)))
-            .child(div().mt(px(6.)).max_w(px(super::settings::READING_WIDTH)).text_color(theme::muted()).child(lead))
+    /// O cabeçalho fixo das páginas cujo título é uma chave de tradução, com a linha que explica a página.
+    pub(super) fn page_top(&self, title: &'static str, lead: String) -> super::settings::PageHeader {
+        super::settings::PageHeader::new(tr(title)).lead(lead)
     }
 
     pub(super) fn heading(&self, key: &'static str) -> Div {
         self.mark(div().mt(px(28.)).mb(px(10.)).rounded(px(6.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(tr(key)), key)
     }
 
-    pub(super) fn render_general(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_general(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         let a = appearance::get();
         const LANGUAGES: [Language; 3] = [Language::System, Language::Pt, Language::En];
         // Português e English com o próprio nome: quem caiu no idioma errado acha a saída sem ler o idioma da tela.
@@ -905,17 +904,16 @@ impl Hangar {
         });
         let delivery = self.render_delivery_mode(cx);
         let lead = tr(if crate::tray::SUPPORTED { "settings_general_lead_window" } else { "settings_general_lead" });
-        div().flex().flex_col()
-            .child(self.page_top("settings_page_general", lead))
-            .child(self.heading("settings_general_group"))
+        let body = div().flex().flex_col()
+            .child(self.heading("settings_general_group").mt_0())
             .child(settings_box()
                 .child(self.row(IconName::Languages, "settings_language", Some(tr("settings_language_desc")), true, language))
                 .child(self.row(IconName::Banknote, "settings_currency", Some(rate_note), true, currency)))
             .child(self.heading("settings_conversation_group"))
             .child(settings_box().child(delivery))
             .when_some(tray, |el, tray| el.child(self.heading("settings_window_group")).child(tray))
-            .when_some(autofill, |el, autofill| el.child(self.heading("settings_browser_group")).child(autofill))
-            .into_any_element()
+            .when_some(autofill, |el, autofill| el.child(self.heading("settings_browser_group")).child(autofill));
+        SettingsPage::new(self.page_top("settings_page_general", lead), body)
     }
 
     /// "Mensagem enviada com a sessão trabalhando": as quatro escolhas, com a explicação da que vale.
@@ -940,7 +938,7 @@ impl Hangar {
         self.row_with(IconName::MessageSquare, "settings_delivery_mode", below, true, div().into_any_element())
     }
 
-    pub(super) fn render_diary(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_diary(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         let diary = &self.device.diary;
         let keep = diary.ok().map(|d| d.keep).unwrap_or(7);
         let rule = |icon: IconName, text: String| div().mt(px(-1.)).border_t_1().border_color(theme::border()).px_4().py(px(12.))
@@ -966,9 +964,10 @@ impl Hangar {
         let button = Button::new("diary-download").primary().small().icon(IconName::Download).label(tr("settings_diary_download"))
             .disabled(!has_data || download.loading || self.api.is_none())
             .on_click(cx.listener(|this, _, _, cx| this.download_diary(cx)));
+        // O botão de baixar mora no cabeçalho; a linha fica com o que o arquivo tem e o desfecho do download.
         let file_box = settings_box().child(self.row_with(IconName::FileText, "settings_diary_download",
             // A cor mora num filho: a linha pinta a própria descrição de cinza por cima.
-            div().child(div().when(failed, |el| el.text_color(theme::danger())).child(status)), true, button.into_any_element()));
+            div().child(div().when(failed, |el| el.text_color(theme::danger_text())).child(status)), true, div().into_any_element()));
 
         let reload = Button::new("diary-reload").outline().small().icon(IconName::RefreshCw)
             .label(tr(if diary.loading { "settings_diary_reloading" } else { "settings_diary_reload" }))
@@ -995,25 +994,33 @@ impl Hangar {
                     .px_3().py(px(5.)).flex().gap(px(10.)).items_start()
                     .child(div().flex_shrink_0().text_color(theme::muted()).child(line.when.clone()))
                     .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD)
-                        .text_color(match line.level { Level::Warn => theme::warning(), Level::Error => theme::danger(), Level::Ok => theme::text() })
+                        .text_color(match line.level { Level::Warn => theme::warning_text(), Level::Error => theme::danger_text(), Level::Ok => theme::text() })
                         .child(line.event.clone()))
                     .child(div().flex_1().min_w_0().whitespace_normal().text_color(theme::muted()).child(line.context.clone()))))
                 .into_any_element(),
             (Some(Ok(d)), _) => note(tr(if d.missing { "diary_missing" } else { "settings_diary_empty" }), theme::muted()).into_any_element(),
-            (Some(Err(error)), false) => note(error.clone(), theme::danger()).into_any_element(),
+            (Some(Err(error)), false) => div().p_3().child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("diary-lines-error").role(Role::Alert))
+                .into_any_element(),
             _ => note(tr("settings_diary_loading"), theme::muted()).into_any_element(),
         };
         let server = self.server_label(cx);
         // Convidado não manda relatório: a rota é só do dono.
         let report = (self.api.is_some() && !self.active_invite()).then(|| self.render_report(&server, cx));
-        div().flex().flex_col()
-            .child(self.page_top("settings_page_diary", tr("settings_diary_lead").replace("{server}", &server)))
-            .child(self.heading("settings_diary_rules")).child(rules)
+        // O relatório é um formulário no meio da página: o botão do cabeçalho só leva até ele.
+        let to_report = report.is_some().then(|| Button::new("diary-report-jump").outline().small().label(tr("settings_diary_report_title"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.jump_to("settings_diary_report_title");
+                cx.notify();
+            })));
+        let header = self.page_top("settings_page_diary", tr("settings_diary_lead").replace("{server}", &server))
+            .when_some(to_report, |header, button| header.action(button)).action(button);
+        let body = div().flex().flex_col()
+            .child(self.heading("settings_diary_rules").mt_0()).child(rules)
             .child(self.heading("settings_diary_file")).child(file_box)
             .when_some(report, |el, report| el.child(self.heading("settings_diary_report_title")).child(report))
             .child(div().flex().items_end().child(div().flex_1().child(self.heading("settings_diary_recent"))).child(div().mb(px(6.)).child(reload)))
-            .child(settings_box().child(list))
-            .into_any_element()
+            .child(settings_box().child(list));
+        SettingsPage::new(header, body)
     }
 
     fn render_report(&self, server: &str, cx: &mut Context<Self>) -> Div {
@@ -1031,11 +1038,11 @@ impl Hangar {
         let button = |id: &'static str, label: &'static str| Button::new(id).primary().small().label(tr(label)).loading(sending)
             .disabled(sending || over || next == Next::Nothing).on_click(cx.listener(|this, _, _, cx| this.send_report(cx)));
         let missed_notes = |missed: &[Missed], total: usize| div().flex().flex_col().gap(px(4.))
-            .when(total > 1 && !missed.is_empty(), |el| el.child(note(tr("settings_diary_report_machines_failed"), theme::danger())))
+            .when(total > 1 && !missed.is_empty(), |el| el.child(settings_alert_banner(theme::Alert::Danger, tr("settings_diary_report_machines_failed"))))
             .children(missed.iter().filter_map(|(_, label, outcome)| match outcome {
                 Outcome::Failed { code, retry } => {
                     let reason = report_failure_text(code, *retry);
-                    Some(note(if total > 1 { tr("settings_diary_report_machine_failed").replace("{server}", label).replace("{reason}", &reason) } else { reason }, theme::danger()))
+                    Some(settings_alert_banner(theme::Alert::Danger, if total > 1 { tr("settings_diary_report_machine_failed").replace("{server}", label).replace("{reason}", &reason) } else { reason }))
                 }
                 Outcome::Sent { .. } => None,
             }));
@@ -1055,7 +1062,7 @@ impl Hangar {
                                 if let Some(Report::Done { copied, .. }) = &mut this.device.report { *copied = true; }
                                 cx.notify();
                             }))))
-                    .when(!diary_sent, |el| el.child(note(tr("settings_diary_report_diary_failed"), theme::warning())))
+                    .when(!diary_sent, |el| el.child(settings_alert_banner(theme::Alert::Warning, tr("settings_diary_report_diary_failed"))))
                     .child(missed_notes(missed, ids.len()))
                     // Envio expirado vira envio novo: repetir nele não adianta.
                     .when(next != Next::Nothing, |el| el.child(div().child(button("diary-report-retry", label))))
@@ -1091,20 +1098,20 @@ impl Hangar {
             .children(chooser)
             .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(tr("settings_diary_report_text_label")))
             .children(input.map(|input| Textarea::new(&input).aria_label(tr("settings_diary_report_text_label")).disabled(sending)))
-            .when(over, |el| el.child(note(format!("{length}/{REPORT_TEXT_MAX}"), theme::danger())))
+            .when(over, |el| el.child(note(format!("{length}/{REPORT_TEXT_MAX}"), theme::danger_text())))
             .child(note(tr("settings_diary_report_notice"), theme::muted()))
-            .when(no_target && !machines.is_empty(), |el| el.child(note(tr(if self.device.report_scope == ReportScope::Pick && machines.len() > 1
-                { "settings_diary_report_none_picked" } else { "settings_diary_report_no_target" }), theme::warning())))
+            .when(no_target && !machines.is_empty(), |el| el.child(settings_alert_banner(theme::Alert::Warning, tr(if self.device.report_scope == ReportScope::Pick && machines.len() > 1
+                { "settings_diary_report_none_picked" } else { "settings_diary_report_no_target" }))))
             .child(outcome))
     }
 
-    pub(super) fn render_about(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_about(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         let (app_version, app_local) = legible(env!("HANGAR_NATIVE_VERSION"));
         let mono = |text: String| div().font_family(theme::MONO).text_size(px(12.5)).child(text);
         let with_local = |text: String, local: bool| div().flex().flex_col().gap(px(2.)).child(mono(text))
             .when(local, |el| el.child(div().child(tr("settings_about_local"))));
-        let channel = |text: String| div().flex().items_center().gap(px(6.)).text_color(theme::warning())
-            .child(chrome::small_icon(IconName::GitBranch, 13., theme::warning())).child(text);
+        let channel = |text: String| div().flex().items_center().gap(px(6.)).text_color(theme::warning_text())
+            .child(chrome::small_icon(IconName::GitBranch, 13., theme::warning_text())).child(text);
         let updater = cx.try_global::<crate::update::Handle>().map(|handle| handle.0.clone());
         let app_channel = updater.as_ref().map(|u| u.read(cx).channel_lines()).unwrap_or_default();
         let (check, updating) = updater.as_ref().map(|u| (u.read(cx).app_check(), u.read(cx).is_busy())).unwrap_or((crate::update::AppCheck::Never, false));
@@ -1113,9 +1120,9 @@ impl Hangar {
             crate::update::AppCheck::Checking => (Some(tr("settings_about_searching")), theme::muted()),
             crate::update::AppCheck::UpToDate => (Some(tr("settings_about_app_up_to_date")), theme::muted()),
             crate::update::AppCheck::Available(version) => (Some(tr("app_update_available").replace("{version}", version)), theme::text()),
-            crate::update::AppCheck::Failed(reason) => (Some(tr("settings_about_failed").replace("{reason}", reason)), theme::danger()),
+            crate::update::AppCheck::Failed(reason) => (Some(tr("settings_about_failed").replace("{reason}", reason)), theme::danger_text()),
             // A procura respondeu, só não há app da branch: não é falha de conexão, e o app atual continua.
-            crate::update::AppCheck::NoRelease(text) => (Some(text.clone()), theme::danger()),
+            crate::update::AppCheck::NoRelease(text) => (Some(text.clone()), theme::danger_text()),
         };
         let app_control = updater.map(|updater| match &check {
             crate::update::AppCheck::Available(_) => Button::new("app-update-start").primary().small().label(tr("app_update_now")).disabled(updating)
@@ -1136,7 +1143,7 @@ impl Hangar {
             (None, ..) => div().child(tr("settings_offline")),
             (_, Some(Ok(v)), _) => with_local(v.version.clone(), v.local).children(crate::update::test_channel(&v.channel).map(channel)),
             (_, _, true) => div().child(tr("settings_about_reading")),
-            (_, Some(Err(error)), _) => div().child(div().text_color(theme::danger()).child(tr("settings_about_failed").replace("{reason}", error))),
+            (_, Some(Err(error)), _) => div().child(div().text_color(theme::danger_text()).child(tr("settings_about_failed").replace("{reason}", error))),
             (_, None, false) => div(),
         };
         let server_row = self.row_with(IconName::Server, "settings_about_server", server_desc, self.api.is_some(), div().into_any_element());
@@ -1175,19 +1182,19 @@ impl Hangar {
                 .on_click(cx.listener(|this, _, _, cx| this.load_about(true, cx)))
         };
         let update_row = self.row_with(IconName::RefreshCw, "settings_about_update",
-            div().child(div().when(search_error, |el| el.text_color(theme::danger())).child(search_text)), self.api.is_some(), control.into_any_element());
+            div().child(div().when(search_error, |el| el.text_color(theme::danger_text())).child(search_text)), self.api.is_some(), control.into_any_element());
 
         // Progresso e desfecho logo abaixo da linha que disparou.
         let progress = run.map(|run| {
             let (text, value, color) = match &run {
                 Run::Starting => (tr("update_starting"), None, theme::muted()),
-                Run::Uncertain => (tr("update_uncertain"), None, theme::warning()),
+                Run::Uncertain => (tr("update_uncertain"), None, theme::warning_text()),
                 Run::Restarting => (tr("update_restarting"), None, theme::muted()),
                 Run::Running { step, total, text } if *total > 0 => (tr("update_step").replace("{step}", &step.to_string())
                     .replace("{total}", &total.to_string()).replace("{text}", text), Some(*step as f32 * 100. / *total as f32), theme::muted()),
                 Run::Running { .. } => (tr("update_running"), None, theme::muted()),
                 Run::Done { ok: true, text } => (text.clone(), Some(100.), theme::success()),
-                Run::Done { ok: false, text } => (text.clone(), None, theme::danger()),
+                Run::Done { ok: false, text } => (text.clone(), None, theme::danger_text()),
             };
             let done = matches!(run, Run::Done { .. });
             div().mt(px(-1.)).border_t_1().border_color(theme::border()).px_4().py(px(14.)).flex().flex_col().gap(px(10.))
@@ -1196,14 +1203,13 @@ impl Hangar {
                 .child(div().text_size(px(13.)).text_color(color).whitespace_normal().child(text))
         });
         let server = self.server_label(cx);
-        div().flex().flex_col()
-            .child(self.page_top("settings_page_about", tr("settings_about_lead").replace("{server}", &server)))
-            .child(self.heading("settings_about_app_group")).child(settings_box().child(app_row).child(tour_row).child(tips_row))
+        let body = div().flex().flex_col()
+            .child(self.heading("settings_about_app_group").mt_0()).child(settings_box().child(app_row).child(tour_row).child(tips_row))
             .child(self.heading("settings_about_server_group"))
             .child(settings_box().child(server_row).child(update_row).children(progress))
             .children(self.render_dev_mode(cx).map(|row| row.mt(px(12.))))
-            .when(!self.active_invite() && !self.device.channel.unsupported, |el| el.child(self.heading("settings_channel_title")).child(self.render_channel(cx)))
-            .into_any_element()
+            .when(!self.active_invite() && !self.device.channel.unsupported, |el| el.child(self.heading("settings_channel_title")).child(self.render_channel(cx)));
+        SettingsPage::new(self.page_top("settings_page_about", tr("settings_about_lead").replace("{server}", &server)), body)
     }
 
     fn render_channel(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1246,7 +1252,7 @@ impl Hangar {
                 .aria_label(tr("settings_channel_branch")).disabled(unavailable || busy || !channel.enabled)))
             .child(controls)
             .when(!status.is_empty(), |el| el.child(div().id("update-channel-status").role(Role::Status).text_sm().whitespace_normal()
-                .text_color(if failed { theme::danger() } else if channel.applied { theme::success() } else { theme::muted() }).child(status)));
+                .text_color(if failed { theme::danger_text() } else if channel.applied { theme::success_text() } else { theme::muted() }).child(status)));
         settings_box().child(self.row_with(IconName::GitBranch, "settings_channel_title", div(), !unavailable, toggle.into_any_element()))
             .child(content).into_any_element()
     }

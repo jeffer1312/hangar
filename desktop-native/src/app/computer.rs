@@ -2,7 +2,7 @@
 use super::*;
 use super::device::Remote;
 use super::server_config::chip;
-use super::settings::{settings_box, Disclosure, Page};
+use super::settings::{settings_alert_banner, settings_box, settings_footer, Disclosure, Page, PageHeader, SettingsPage};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{IndexPath, WindowExt, select::{Select, SelectEvent, SelectState}, searchable_list::SearchableListItem};
 use serde::Deserialize;
@@ -264,8 +264,7 @@ impl Render for TargetDialog {
                         .on_click(cx.listener(|this, _, _, cx| this.start(TargetAction::Setup, cx))));
                 }
                 if let Some(error) = &self.setup_error {
-                    body = body.child(div().id("computer-setup-error").role(Role::Alert).text_sm()
-                        .text_color(theme::danger()).whitespace_normal().child(error.clone()));
+                    body = body.child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("computer-setup-error").role(Role::Alert));
                 }
             }
         }
@@ -281,7 +280,7 @@ impl Render for TargetDialog {
             body = body.child(input_row("computer_control_target_timeout", &self.timeout, busy))
                 .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("computer_control_target_timeout_hint")));
         }
-        if let Some(error) = &self.error { body = body.child(div().id("computer-target-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error.clone())); }
+        if let Some(error) = &self.error { body = body.child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("computer-target-error").role(Role::Alert)); }
         div().id("computer-target-dialog").flex().flex_col().gap_3()
             .child(scrolled("computer-target-body", &self.body_scroll, 520., body))
             .child(div().flex().justify_end().gap_2()
@@ -524,7 +523,7 @@ impl Hangar {
         div().flex().flex_col().gap_2()
             .child(div().id("computer-llm-summary").text_sm().text_color(theme::muted()).whitespace_normal().child(text))
             .child(div().flex().items_center().gap_2()
-                .when(!set, |el| el.child(chip(tr("computer_control_llm_missing"), theme::warning(), theme::raised())))
+                .when(!set, |el| el.child(chip(tr("computer_control_llm_missing"), theme::warning_text(), theme::inset())))
                 .child(Button::new("computer-llm-settings").ghost().xsmall().label(tr("computer_control_jev_change")).icon(IconName::ArrowRight)
                     .disabled(self.computer.busy.is_some())
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(Page::Jev, window, cx)))))
@@ -542,36 +541,36 @@ impl Hangar {
             .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(text))
             .child(div().flex().items_center().gap_2()
                 .child(if state.jev_key_set { chip(tr("computer_control_jev_ok"), theme::accent_text(), theme::accent_dim()) }
-                    else { chip(tr("server_jev_no_key"), theme::warning(), theme::raised()) })
+                    else { chip(tr("server_jev_no_key"), theme::warning_text(), theme::inset()) })
                 .child(Button::new("computer-jev-settings").ghost().xsmall().label(tr("computer_control_jev_change")).icon(IconName::ArrowRight)
                     .disabled(self.computer.busy.is_some())
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(Page::Jev, window, cx)))))
     }
 
-    pub(super) fn render_computer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut page = div().flex().flex_col().gap_4()
-            .child(div().flex().items_center().gap_2()
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(Page::Windows.title()))
-                .child(chip(tr("computer_control_platforms"), theme::accent_text(), theme::accent_dim()))
-                .child(chip(tr("server_scope"), theme::muted(), theme::raised())))
-            .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("computer_control_what")));
+    pub(super) fn render_computer(&self, cx: &mut Context<Self>) -> SettingsPage {
+        // O erro do Salvar fica no cabeçalho: o botão mora no rodapé, e o topo do corpo pode estar fora da vista.
+        let header = PageHeader::new(Page::Windows.title())
+            .badge(chip(tr("computer_control_platforms"), theme::accent_text(), theme::accent_dim()))
+            .badge(chip(tr("server_scope"), theme::muted(), theme::inset()))
+            .lead(tr("computer_control_what"))
+            .when_some(self.computer.error.clone().filter(|_| self.api.is_some()), |el, error|
+                el.note(settings_alert_banner(theme::Alert::Danger, error).id("computer-error").role(Role::Alert)));
+        let mut page = div().flex().flex_col().gap_4();
         if self.api.is_none() {
-            return page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))).into_any_element();
-        }
-        if let Some(error) = &self.computer.error {
-            page = page.child(div().id("computer-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error.clone()));
+            return SettingsPage::new(header, page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))));
         }
         if self.computer.state.loading {
-            return page.child(div().id("computer-loading").role(Role::Status).text_sm().text_color(theme::muted()).child(tr("loading"))).into_any_element();
+            return SettingsPage::new(header, page.child(div().id("computer-loading").role(Role::Status).text_sm().text_color(theme::muted()).child(tr("loading"))));
         }
         let state = match &self.computer.state.value {
             Some(Ok(state)) => state,
-            Some(Err(error)) => return page.child(div().id("computer-load-error").role(Role::Alert).text_sm().text_color(theme::danger()).child(error.clone()))
-                .child(div().flex().child(Button::new("computer-retry").outline().small().label(tr("server_retry"))
-                    .on_click(cx.listener(|this, _, _, cx| { this.computer.error = None; this.load_computer(true, cx); })))).into_any_element(),
-            None => return page.into_any_element(),
+            Some(Err(error)) => return SettingsPage::new(header, page.child(div().flex().flex_col().items_start().gap(px(10.))
+                .child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("computer-load-error").role(Role::Alert))
+                .child(Button::new("computer-retry").outline().small().label(tr("server_retry"))
+                    .on_click(cx.listener(|this, _, _, cx| { this.computer.error = None; this.load_computer(true, cx); }))))),
+            None => return SettingsPage::new(header, page),
         };
-        let Some(form) = &self.computer.form else { return page.into_any_element() };
+        let Some(form) = &self.computer.form else { return SettingsPage::new(header, page) };
         let busy = self.computer.busy.is_some();
         let installed = state.package_exists;
         let package = state.mode == "package";
@@ -602,11 +601,11 @@ impl Hangar {
             else { tr(if package { "computer_control_mode_package_hint" } else { "computer_control_mode_local_hint" }) };
         let program = div().flex().flex_col().gap_2()
             .child(div().text_sm().font_weight(FontWeight::MEDIUM).whitespace_normal().child(mode))
-            .when(failed, |el| el.child(div().id("computer-install-failed").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal()
-                .child(tr("computer_control_install_failed").replace("{code}", &state.install_error))))
+            .when(failed, |el| el.child(settings_alert_banner(theme::Alert::Danger, tr("computer_control_install_failed").replace("{code}", &state.install_error))
+                .id("computer-install-failed").role(Role::Alert)))
             .when(!platform && !failed, |el| el.child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(install_hint)))
-            .when(installed && !state.agent_exe.exists, |el| el.child(div().id("computer-agent-missing").role(Role::Alert).text_sm()
-                .text_color(theme::danger()).whitespace_normal().child(tr("computer_control_agent_missing_package").replace("{path}", &state.agent_exe.path))))
+            .when(installed && !state.agent_exe.exists, |el| el.child(settings_alert_banner(theme::Alert::Danger,
+                tr("computer_control_agent_missing_package").replace("{path}", &state.agent_exe.path)).id("computer-agent-missing").role(Role::Alert)))
             .when(!package && (installed || state.enabled), |el| el.child(self.mark(input_row("computer_control_dir", &form.project_dir, busy), "computer_control_dir")));
         let target = if let Some(picker) = &form.target_picker {
             div().child(Select::new(picker).small().disabled(busy || !installed).accessibility_label(tr("computer_control_target")))
@@ -635,11 +634,18 @@ impl Hangar {
                 .child(self.mark(step(2, "computer_control_step_targets", targets), "computer_control_target"))
                 .child(self.mark(step(3, "computer_control_step_jev", self.render_computer_jev(state, cx)), "computer_control_step_jev"))
                 .child(self.mark(step(4, "computer_control_llm", vision), "computer_control_llm"))
-                .child(self.mark(step(5, "computer_control_enable", enable), "computer_control_enable")))
-            .child(div().flex().child(Button::new("computer-save").primary().small()
+                .child(self.mark(step(5, "computer_control_enable", enable), "computer_control_enable")));
+        // O rodapé aparece com o que difere do servidor, gravando ou com o resultado da última gravação.
+        let dirty = self.computer.enabled != state.enabled
+            || form.project_dir.read(cx).value().trim() != state.project_dir.trim()
+            || form.agent_config.read(cx).value().trim() != state.agent_config.trim();
+        let footer = (dirty || busy || self.computer.note.is_some()).then(|| settings_footer()
+            .children(self.computer.note.clone().map(|note| div().id("computer-saved").role(Role::Status).flex_1().min_w_0().text_right()
+                .text_size(px(12.5)).text_color(theme::success_text()).child(note)))
+            .child(Button::new("computer-save").primary().small()
                 .label(tr(if matches!(self.computer.busy, Some(Write::Save)) { "computer_control_saving" } else { "computer_control_save" }))
+                .loading(matches!(self.computer.busy, Some(Write::Save)))
                 .disabled(busy || (self.computer.enabled && (!installed || target_missing))).on_click(cx.listener(|this, _, _, cx| this.save_computer(cx)))));
-        if let Some(note) = &self.computer.note { page = page.child(div().id("computer-saved").role(Role::Status).text_sm().font_weight(FontWeight::SEMIBOLD).child(note.clone())); }
-        page.into_any_element()
+        SettingsPage::new(header, page).when_some(footer, |view, footer| view.footer(footer))
     }
 }

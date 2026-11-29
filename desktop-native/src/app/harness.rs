@@ -3,7 +3,7 @@
 use super::*;
 use super::chrome::Skeleton;
 use super::server_config::chip;
-use super::settings::{Disclosure, Page, settings_box};
+use super::settings::{Disclosure, Page, PageHeader, SettingsPage, settings_alert_banner, settings_box};
 use gpui_kit::component::{progress::Progress, switch::Switch};
 use serde::Deserialize;
 use serde_json::Map;
@@ -206,6 +206,11 @@ pub(in crate::app) struct Harnesses {
     selected: Option<String>,
     /// Consertos que o "Copiar para todos" ainda vai rodar, um por vez.
     bulk: std::collections::VecDeque<(String, String, String)>,
+}
+
+impl Harnesses {
+    /// Com o painel de um agente aberto ao lado, a tabela precisa da coluna larga.
+    pub(super) fn detail_open(&self) -> bool { self.selected.is_some() }
 }
 
 pub(super) enum HarnessReply {
@@ -765,8 +770,8 @@ impl Hangar {
             .children(rows)
             .when(old, |el| el.child(div().id("harness-claude-options-old").role(Role::Status).py(px(4.)).text_size(px(12.5))
                 .text_color(theme::muted()).whitespace_normal().child(web("harness_opcoes_indisponiveis"))))
-            .children(h.options_error.clone().map(|error| div().id("harness-claude-options-error").role(Role::Alert).py(px(4.))
-                .text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error)))
+            .children(h.options_error.clone().map(|error| settings_alert_banner(theme::Alert::Danger, error).id("harness-claude-options-error")
+                .role(Role::Alert).my(px(4.))))
     }
 
     /// Integração do Codex (`HarnessSettings.svelte`): reconciliar, os dois interruptores e o andamento da última rodada.
@@ -798,8 +803,8 @@ impl Hangar {
                 .when(h.account == "default", |el| el.child(codex_status(state)));
         }
         if h.account != "default" { block = block.child(self.codex_account_status()); }
-        block.children(h.integration_error.clone().map(|error| div().id("harness-codex-error").role(Role::Alert).py(px(4.))
-            .text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error)))
+        block.children(h.integration_error.clone().map(|error| settings_alert_banner(theme::Alert::Danger, error).id("harness-codex-error")
+            .role(Role::Alert).my(px(4.))))
     }
 
     fn codex_account_choice(&self, cx: &mut Context<Self>) -> Div {
@@ -823,11 +828,10 @@ impl Hangar {
         } else {
             section = section.child(Radio::new("harness-codex-account-default").label(web("criar_padrao")).checked(true).disabled(true));
         }
-        section.children(h.accounts_error.as_ref().map(|error| div().id("harness-codex-accounts-error").role(Role::Alert)
-            .text_size(px(12.5)).text_color(theme::danger()).whitespace_normal()
-            .child(web_with("harness_codex_conta_erro", &[("erro", error.clone())]))))
-            .children(h.preference_error.as_ref().map(|error| div().id("harness-codex-preference-error").role(Role::Alert)
-                .text_size(px(12.5)).text_color(theme::danger()).child(error.clone())))
+        section.children(h.accounts_error.as_ref().map(|error| settings_alert_banner(theme::Alert::Danger,
+            web_with("harness_codex_conta_erro", &[("erro", error.clone())])).id("harness-codex-accounts-error").role(Role::Alert)))
+            .children(h.preference_error.as_ref().map(|error| settings_alert_banner(theme::Alert::Danger, error.clone())
+                .id("harness-codex-preference-error").role(Role::Alert)))
     }
 
     fn codex_account_status(&self) -> Div {
@@ -846,11 +850,11 @@ impl Hangar {
             block = block.child(line().id("harness-codex-account-status").role(Role::Status).text_color(theme::text()).child(web(status)))
                 .when(sync.trust_pending, |el| el.child(line().id("harness-codex-account-trust").role(Role::Status).child(web("harness_codex_confianca"))))
                 .children(sync.issues.iter().enumerate().map(|(i, issue)| line().id(("harness-codex-account-issue", i))
-                    .when(sync.status == "error", |el| el.role(Role::Alert).text_color(theme::danger()))
+                    .when(sync.status == "error", |el| el.role(Role::Alert).text_color(theme::danger_text()))
                     .child(account_issue_text(issue))));
         }
-        block.children(h.account_error.as_ref().map(|error| line().id("harness-codex-account-error").role(Role::Alert)
-            .text_color(theme::danger()).child(error.clone())))
+        block.children(h.account_error.as_ref().map(|error| settings_alert_banner(theme::Alert::Danger, error.clone())
+            .id("harness-codex-account-error").role(Role::Alert)))
     }
 
     fn codex_options(&self, cx: &mut Context<Self>) -> Div {
@@ -875,14 +879,14 @@ impl Hangar {
             block = block.child(div().pt(px(8.)).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(web("codex_contexto_novas")))
                 .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(web(if options.modelos.is_empty() {
                     "codex_contexto_sem_catalogo" } else { "codex_contexto_limites" })))
-                .children(options.modelos.iter().map(|model| div().flex().child(div().rounded(px(4.)).bg(theme::raised())
+                .children(options.modelos.iter().map(|model| div().flex().child(div().rounded(px(4.)).bg(theme::inset())
                     .px(px(6.)).py(px(3.)).font_family(theme::MONO).text_size(px(12.5)).text_color(theme::muted())
                     .child(format!("{}: {}", model.model, grouped_number(model.max))))))
                 .children(options.compactacao.map(|n| div().text_size(px(12.5)).text_color(theme::muted())
                     .child(web_with("codex_contexto_compactacao", &[("n", grouped_number(n))]))));
         }
-        block.children(h.codex_options_error.as_ref().map(|error| div().id("harness-codex-options-error").role(Role::Alert)
-            .text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error.clone())))
+        block.children(h.codex_options_error.as_ref().map(|error| settings_alert_banner(theme::Alert::Danger, error.clone())
+            .id("harness-codex-options-error").role(Role::Alert).mt(px(6.))))
     }
 
     /// Veredito curto e o "por quê?" que abre a explicação, como o `cfg-porque` do web.
@@ -944,13 +948,12 @@ impl Hangar {
         div().flex().flex_col().child(row).children(why).children(here.map(|r| repair_line(r, &label)))
     }
 
-    pub(super) fn render_harness(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_harness(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         let running = self.harness.repair.as_ref().is_some_and(|r| r.outcome.is_none());
-        let title = div().flex().items_center().gap_2()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(Page::Harnesses.title()))
-            .child(chip(tr("server_scope"), theme::muted(), theme::raised()))
-            .child(div().flex_1())
-            .when(self.api.is_some(), |el| el.child(Button::new("harness-reload").ghost().small().icon(IconName::RefreshCw)
+        let header = PageHeader::new(Page::Harnesses.title())
+            .badge(chip(tr("server_scope"), theme::muted(), theme::inset()))
+            .lead(self.mark(div().rounded(px(6.)).child(tr("agents_subtitle")), "agents_subtitle"))
+            .when(self.api.is_some(), |el| el.action(Button::new("harness-reload").ghost().small().icon(IconName::RefreshCw)
                 .label(tr("reload")).loading(self.harness.loading).disabled(self.harness.loading || running)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.harness.options_error = None;
@@ -961,34 +964,30 @@ impl Hangar {
                     if !this.harness.reconciling { this.read_integration(false, true, cx); }
                     this.load_harness_accounts(cx);
                 }))));
-        let mut page = div().flex().flex_col().gap_4().child(title)
-            .child(self.mark(div().rounded(px(6.)).text_sm().text_color(theme::muted()).whitespace_normal()
-                .child(tr("agents_subtitle")), "agents_subtitle"));
+        let mut page = div().flex().flex_col().gap_4();
         if self.api.is_none() {
-            return page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))).into_any_element();
+            return SettingsPage::new(header, page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))));
         }
         if let Some(error) = &self.harness.error {
-            page = page.child(div().id("harness-load-error").role(Role::Alert).text_sm().text_color(theme::danger())
-                .whitespace_normal().child(error.clone()));
+            page = page.child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("harness-load-error").role(Role::Alert));
         }
         let Some(list) = &self.harness.list else {
             if self.harness.loading {
-                return page.child(div().id("harness-loading").role(Role::Status).aria_label(tr("loading")).flex().flex_col().gap_2()
+                return SettingsPage::new(header, page.child(div().id("harness-loading").role(Role::Status).aria_label(tr("loading")).flex().flex_col().gap_2()
                     .children((0..4usize).map(|i| settings_box().id(("harness-skeleton", i)).p_3().gap_2()
                         .child(div().flex().items_center().gap_2().child(Skeleton::new(("harness-glyph", i)).size(px(22.)))
                             .child(Skeleton::new(("harness-name", i)).w(px(120.)).h(px(12.))))
-                        .child(Skeleton::new(("harness-item", i)).w(px(320.)).h(px(10.))))))
-                    .into_any_element();
+                        .child(Skeleton::new(("harness-item", i)).w(px(320.)).h(px(10.)))))));
             }
-            return page.child(Button::new("harness-retry").outline().small().label(tr("server_retry"))
-                .on_click(cx.listener(|this, _, _, cx| this.load_harness(cx)))).into_any_element();
+            return SettingsPage::new(header, page.child(div().flex().child(Button::new("harness-retry").outline().small().label(tr("server_retry"))
+                .on_click(cx.listener(|this, _, _, cx| this.load_harness(cx))))));
         };
         if list.is_empty() {
-            return page.child(div().text_sm().text_color(theme::muted()).child(tr("harness_empty"))).into_any_element();
+            return SettingsPage::new(header, page.child(div().text_sm().text_color(theme::muted()).child(tr("harness_empty"))));
         }
         let loose = self.harness.install_error.as_ref()
             .filter(|(owner, _)| !owner.as_ref().is_some_and(|o| list.iter().any(|h| h.id == *o))).map(|(_, error)| install_alert(error));
-        page.child(self.render_agents(list, cx)).children(loose).into_any_element()
+        SettingsPage::new(header, page.child(self.render_agents(list, cx)).children(loose))
     }
 
     /// CLI ausente: botão quando o servidor tem comando conferido para este sistema, senão o endereço do fornecedor.
@@ -1032,11 +1031,11 @@ impl Hangar {
             .child(line().id("harness-install-status").role(Role::Status).text_color(color).child(headline))
             .when(install.running(), |el| el.child(Progress::new("harness-install-progress").accessibility_label(web("harness_inst_progresso"))
                 .map(|bar| if install.total > 0 { bar.value(install.passo as f32 * 100. / install.total as f32) } else { bar.loading(true) })))
-            .children(install.erro.clone().map(|error| line().id("harness-install-error").role(Role::Alert).text_color(theme::danger()).child(error)))
+            .children(install.erro.clone().map(|error| settings_alert_banner(theme::Alert::Danger, error).id("harness-install-error").role(Role::Alert)))
             // Etapa pulada não vive só no log: a manchete promete "ligado ao app".
-            .when(!install.avisos.is_empty(), |el| el.child(line().id("harness-install-warnings").role(Role::Status).text_color(theme::warning())
+            .when(!install.avisos.is_empty(), |el| el.child(line().id("harness-install-warnings").role(Role::Status).text_color(theme::warning_text())
                 .flex().flex_col().gap_1().children(install.avisos.iter().map(|aviso| div().child(aviso.clone())))))
-            .when(!install.log.is_empty(), |el| el.child(div().rounded(px(6.)).bg(theme::raised()).p_2()
+            .when(!install.log.is_empty(), |el| el.child(div().rounded(px(6.)).bg(theme::inset()).p_2()
                 .child(scrolled("harness-install-log", &self.harness.install_log, 220., div().id("harness-install-log-text")
                     .aria_label(web("harness_inst_log")).font_family(theme::MONO).text_size(px(11.5)).text_color(theme::muted())
                     .whitespace_normal().children(install.log.iter().map(|l| div().child(l.clone()))))))))
@@ -1073,7 +1072,7 @@ mod tests {
 }
 
 fn install_alert(error: &str) -> Stateful<Div> {
-    div().id("harness-install-failure").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error.to_owned())
+    settings_alert_banner(theme::Alert::Danger, error.to_owned()).id("harness-install-failure").role(Role::Alert)
 }
 
 /// "Consertando X… Ns" enquanto roda; depois, o que o servidor fez ou o motivo da falha.
@@ -1083,7 +1082,7 @@ fn repair_line(repair: &Repair, label: &str) -> Stateful<Div> {
         None => line.id("harness-repairing").role(Role::Status).text_color(theme::muted())
             .child(tr("harness_fixing").replace("{item}", label).replace("{s}", &repair.started.elapsed().as_secs().to_string())),
         Some(Ok(done)) => line.id("harness-repaired").role(Role::Status).text_color(theme::success()).child(done.clone()),
-        Some(Err(error)) => line.id("harness-repair-error").role(Role::Alert).text_color(theme::danger()).child(error.clone()),
+        Some(Err(error)) => line.id("harness-repair-error").role(Role::Alert).text_color(theme::danger_text()).child(error.clone()),
     }
 }
 
@@ -1120,5 +1119,5 @@ fn codex_status(state: &Integration) -> Div {
         .when(state.confianca_pendente, |el| el.child(line().id("harness-codex-trust").role(Role::Status).child(web("harness_codex_confianca"))))
         .children(state.avisos.iter().map(|aviso| line().child(codex_text(Some(aviso)))))
         .children(state.erros.iter().enumerate().map(|(i, falha)| line().id(("harness-codex-failure", i)).role(Role::Alert)
-            .text_color(theme::danger()).child(codex_text(Some(falha)))))
+            .text_color(theme::danger_text()).child(codex_text(Some(falha)))))
 }

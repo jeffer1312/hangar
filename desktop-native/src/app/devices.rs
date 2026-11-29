@@ -3,7 +3,7 @@
 //! No Android é só o APK, pelo QR.
 use super::*;
 use super::device::Remote;
-use super::settings::{section_head, segments, settings_box};
+use super::settings::{section_head, segments, settings_alert_banner, settings_box, settings_toolbar, SettingsPage};
 use crate::api::device_install::{Device, DeviceError, Progress, Scan};
 
 pub(super) const APK_URL: &str = "https://github.com/jeffer1312/hangar/releases/download/mobile-latest/hangar.apk";
@@ -435,10 +435,10 @@ impl Hangar {
         Some(image)
     }
 
-    pub(super) fn render_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let page = div().flex().flex_col().child(self.page_top("settings_page_devices", tr("devices_lead")));
+    pub(super) fn render_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
+        let header = self.page_top("settings_page_devices", tr("devices_lead"));
         if self.devices_api().is_none() {
-            return page.child(settings_box().mt(px(20.)).child(note(tr("devices_local_only"), theme::muted()))).into_any_element();
+            return SettingsPage::new(header, settings_box().pt(px(16.)).child(note(tr("devices_local_only"), theme::muted())));
         }
         let d = &mut self.devices;
         if d.apple_id.is_none() { d.apple_id = Some(cx.new(|cx| InputState::new(window, cx).placeholder("nome@icloud.com"))); }
@@ -447,17 +447,18 @@ impl Hangar {
         let platform = d.platform;
         let picker = segments("devices-platform", &[tr("devices_ios"), tr("devices_android")], platform as usize, 2, false, String::new(),
             |this: &mut Hangar, n, _, cx| { this.devices.platform = if n == 0 { Platform::Ios } else { Platform::Android }; cx.notify(); }, cx);
-        let page = page.child(div().mt(px(20.)).flex().child(picker));
-        match platform {
-            Platform::Android => page.child(self.render_android(cx)).into_any_element(),
-            Platform::Ios => page.child(self.render_ios(cx)).into_any_element(),
-        }
+        let header = header.toolbar(settings_toolbar(picker, div()));
+        let body = match platform {
+            Platform::Android => self.render_android(cx),
+            Platform::Ios => self.render_ios(cx),
+        };
+        SettingsPage::new(header, body)
     }
 
     fn render_android(&mut self, cx: &mut Context<Self>) -> Div {
         let qr = self.qr(APK_URL);
         div().flex().flex_col()
-            .child(settings_box().mt(px(20.)).child(qr_block(qr, tr("devices_apk_qr"), APK_URL)))
+            .child(settings_box().child(qr_block(qr, tr("devices_apk_qr"), APK_URL)))
             .child(self.heading("devices_android_steps"))
             .child(steps_box(&ANDROID, 1, self.devices.enlarged, cx))
     }
@@ -471,7 +472,8 @@ impl Hangar {
             .map(|key| div().px_4().py(px(10.)).flex().items_start().gap(px(10.))
                 .child(div().pt(px(2.)).child(chrome::small_icon(IconName::Info, 14., theme::muted())))
                 .child(div().flex_1().min_w_0().text_size(px(13.)).whitespace_normal().child(tr(key)))));
-        let mut page = div().flex().flex_col().child(self.heading("devices_before_you_start")).child(warnings)
+        // O primeiro título encosta no topo do corpo: o respiro do cabeçalho fixo já separa.
+        let mut page = div().flex().flex_col().child(self.heading("devices_before_you_start").mt(px(0.))).child(warnings)
             .child(self.heading("devices_device_heading"));
         page = match phase {
             Phase::Running | Phase::Done | Phase::Failed => page.child(self.render_job(phase, cx)),
@@ -507,10 +509,10 @@ impl Hangar {
         let head = section_head(IconName::Smartphone, tr("devices_device_heading"), None, Some(search.into_any_element()), px(16.));
         let mut body = settings_box().child(head);
         match (phase, &d.scan.value) {
-            (_, Some(Err(error))) => body = body.child(note(error.clone(), theme::danger())),
+            (_, Some(Err(error))) => body = body.child(alert_note(theme::Alert::Danger, error.clone())),
             (Phase::Searching, _) => body = body.child(div().px_4().pb(px(16.)).flex().items_center().gap(px(10.)).text_size(px(13.)).text_color(theme::muted())
                 .child(chrome::Spinner::new("devices-searching", IconName::LoaderCircle, px(15.), theme::accent())).child(tr("devices_searching"))),
-            (Phase::Service, _) => body = body.child(note(tr("devices_service_missing"), theme::warning_text())),
+            (Phase::Service, _) => body = body.child(alert_note(theme::Alert::Warning, tr("devices_service_missing"))),
             (Phase::Plug, _) => body = body.child(note(tr("devices_none"), theme::muted())),
             _ => {
                 let devices = d.scan.ok().map(|s| s.devices.clone()).unwrap_or_default();
@@ -541,7 +543,7 @@ impl Hangar {
                 }
             }
         }
-        if let Some(error) = &d.trust_error { body = body.child(note(error.clone(), theme::danger())); }
+        if let Some(error) = &d.trust_error { body = body.child(alert_note(theme::Alert::Danger, error.clone())); }
         body
     }
 
@@ -555,7 +557,7 @@ impl Hangar {
             .child(field(tr("devices_apple_id"), apple_id))
             .child(field(tr("devices_password"), password))
             .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("devices_password_note")))
-            .when_some(d.form_error.clone(), |el, error| el.child(div().id("devices-form-error").role(Role::Alert).text_size(px(13.)).text_color(theme::danger()).whitespace_normal().child(error)))
+            .when_some(d.form_error.clone(), |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error).id("devices-form-error").role(Role::Alert)))
             .child(div().flex().gap(px(8.)).child(Button::new("devices-install").primary().small().label(tr("devices_install"))
                 .loading(d.starting).disabled(d.starting || d.cancelling)
                 .on_click(cx.listener(|this, _, window, cx| this.start_device_install(window, cx))))
@@ -586,7 +588,7 @@ impl Hangar {
             let wrong = job.error().map(error_message);
             body = body.child(div().border_t_1().border_color(theme::border()).p_4().flex().flex_col().gap(px(10.))
                 .child(div().text_size(px(13.)).whitespace_normal().child(tr("devices_code_prompt")))
-                .when_some(wrong.or(d.code_error.clone()), |el, error| el.child(div().id("devices-code-error").role(Role::Alert).text_size(px(13.)).text_color(theme::danger()).whitespace_normal().child(error)))
+                .when_some(wrong.or(d.code_error.clone()), |el, error| el.child(div().id("devices-code-error").role(Role::Alert).text_size(px(13.)).text_color(theme::danger_text()).whitespace_normal().child(error)))
                 .child(div().flex().items_end().gap(px(8.))
                     .child(div().w(px(160.)).child(Input::new(code).disabled(d.code_sending).aria_label(tr("devices_code"))))
                     .child(Button::new("devices-code-send").primary().small().label(tr("devices_code_send")).loading(d.code_sending).disabled(d.code_sending)
@@ -601,8 +603,8 @@ impl Hangar {
                 .children(certs.into_iter().map(|c| div().flex().flex_col().gap(px(2.))
                     .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(format!("{} · {}", c.name, c.machine_name)))
                     .child(div().font_family(theme::MONO).text_size(px(12.)).text_color(theme::muted()).child(c.serial))))
-                .child(div().text_size(px(12.5)).text_color(theme::warning_text()).whitespace_normal().child(tr("devices_certs_warning")))
-                .when_some(d.certs_error.clone(), |el, error| el.child(div().id("devices-certs-error").role(Role::Alert).text_size(px(13.)).text_color(theme::danger()).whitespace_normal().child(error)))
+                .child(settings_alert_banner(theme::Alert::Warning, tr("devices_certs_warning")))
+                .when_some(d.certs_error.clone(), |el, error| el.child(div().id("devices-certs-error").role(Role::Alert).text_size(px(13.)).text_color(theme::danger_text()).whitespace_normal().child(error)))
                 .child(div().flex().gap(px(8.))
                     .child(Button::new("devices-certs-revoke").danger().small().label(tr("devices_certs_revoke")).loading(d.certs_sending).disabled(d.certs_sending)
                         .on_click(cx.listener(|this, _, window, cx| this.confirm_revoke_certs(window, cx))))
@@ -614,13 +616,13 @@ impl Hangar {
         }
         // A recusa do cancelamento chega com o trabalho já fora das etapas canceláveis: fica fora do `if`.
         if stage.running() && let Some(error) = d.form_error.clone() {
-            body = body.child(div().id("devices-cancel-error").role(Role::Alert).child(note(error, theme::danger())));
+            body = body.child(div().id("devices-cancel-error").role(Role::Alert).child(alert_note(theme::Alert::Danger, error)));
         }
         match phase {
             Phase::Done => body.child(note(tr("devices_done"), theme::success_text())),
             Phase::Failed => {
                 let error = job.error().map(error_message).unwrap_or_else(|| unknown_error("failed"));
-                body.child(div().id("devices-job-error").role(Role::Alert).child(note(error, theme::danger())))
+                body.child(div().id("devices-job-error").role(Role::Alert).child(alert_note(theme::Alert::Danger, error)))
                     .child(div().px_4().pb(px(16.)).flex().child(Button::new("devices-retry").outline().small().icon(IconName::RotateCcw)
                         .label(tr("devices_retry")).on_click(cx.listener(|this, _, _, cx| this.restart_device_install(cx)))))
             }
@@ -637,6 +639,11 @@ fn cancel_button(cancelling: bool, cx: &mut Context<Hangar>) -> Button {
 
 fn note(text: String, color: Hsla) -> Div {
     div().px_4().pb(px(16.)).text_size(px(13.)).text_color(color).whitespace_normal().child(text)
+}
+
+/// Erro ou aviso dentro de uma caixa, com o mesmo recuo da `note`.
+fn alert_note(kind: theme::Alert, text: String) -> Div {
+    div().px_4().pb(px(16.)).child(settings_alert_banner(kind, text))
 }
 
 fn qr_block(qr: Option<Arc<Image>>, label: String, link: &str) -> Div {
