@@ -1,38 +1,24 @@
-# Planner — the team, the plan skeleton, the contract and the launch
+# Planner — team, skeletons, contract and launch
 
-Sibling of `planejamento.md`: "The team" is read at its step 3 ("Team first"), "The plan
-skeleton" at steps 4 and 5, "Phase 2" and the contract skeleton at step 7. The
-decomposition and the exit gate stay in `planejamento.md`.
+Sibling of `planejamento.md`: "The team" → step 3; "The plan skeleton" → steps 4–5; "Phase 2" + contract skeleton → step 7.
 
-`orq` below = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`.
 
-## The team: configuration belongs to this work
+## The team
 
-1. Read the allowed-account policy; it limits options and does not select the team.
-2. Read `GET /api/sessions/<work-session>/orq`. The UI and LLM use this same record.
-   Without a group, `arquivo` is this work's draft; with a group, it is its contract.
-3. Team already configured: preserve accounts, models, efforts, roles, order/rotation, window
-   and flags; propose no replacement and repeat no choices. Ask only for a missing required
-   field. Empty/- optional fields retain the provider's default; do not fill them yourself.
-4. No team: configure the user's explicit choices through the UI or POST /orq.
-   Load no default team, previous contracts or models from examples.
-5. New names use this work's `session_prefix`. Preserve names explicitly selected for it
-   and existing session links; do not close a session because the table changed.
-6. Each role has its session as configured. The arbiter row defines who launches;
-   if it is a new session, open it and transfer the approved plan and this record's reference.
-   One writer per tree; fresh, independent final review.
-7. At launch, link the SAME record to the real gid through POST /orq/grupo {gid, mtime}.
-   The contract adds its other sections without rewriting the team table. Keep no other
-   editable configuration in the plan, request or global file.
+1. Read allowed-account policy (constrains options; never selects the team).
+2. Read `GET /api/sessions/<work-session>/orq` (shared by UI and LLM: `arquivo` is draft before group, contract after).
+3. Existing team: preserve accounts, models, efforts, roles, order/rotation, window, and flags; propose no replacement, repeat no choices, and ask only for missing required fields. Leave empty/`-` optional fields at provider defaults.
+4. No team: record user's explicit choices via UI or `POST /orq` (no default team, prior contract, or example models).
+5. New session names use `session_prefix`. Keep explicitly chosen names and existing links; changing the table does not close sessions.
+6. The arbiter row defines who launches; if it's a new session, open it and hand over the approved plan and record ref. One writer per tree; fresh independent final review.
+7. At launch, link this same record to the real gid via `POST /orq/grupo {gid, mtime}`. Add contract sections without rewriting the team table; keep no second editable config elsewhere.
 
-Done when the record holds one filled row per role the route opens, final review and
-retrospective included, and each row's `abertura` is a combination the session creator
-accepts, checked now, not when the phase arrives.
+Done when every route role (including final review and retrospective) has a filled row whose `abertura` flags are accepted by the session creator (checked now).
 
 ## `## Quem é quem`
 
-This work's own table, later linked to `regras-<gid>.md`; raw values
-(`-` = selected optional default). Format example, without selecting roles/models:
+Raw machine-read values (`-` = optional default); explanations stay outside the table.
 
 ```markdown
 ## Quem é quem
@@ -46,90 +32,34 @@ This work's own table, later linked to `regras-<gid>.md`; raw values
 | retrospectiva | <work>-retro | <selected> | <selected> | <selected> | <selected-or-default> |
 ```
 
-- `provider`: `claude` | `codex` | `pi` | `kimi`. `conta`: config-dir name on Claude (`padrao`,
-  `200-01`); provider in `~/.kimi-code/config.toml` on Kimi; catalog provider on Pi;
-  `openai-codex` (default account) or the account name (`~/.codex-<name>`) on Codex. `sessão`
-  ending in `*` = one session per Task.
-- Optional `abertura` column, last: the `hangar-send --new` flags the role opens with
-  (`--headless`, `--permissao <mode>`, `--engine <engine>`, `--subagente <model>`, `--jev`);
-  `-` = defaults. The panel writes it; copy it as is.
-- Optional `janela` column, before `abertura`: the % of the session's own context window at
-  which the arbiter decides the role's handover (`60%`); `-` = 50%. A reference, never an order
-  to stop. The panel writes it; the watchdog reads it.
-- Optional `verificador` row (`<work>-verif-*`, own account/model/effort): delivers proofs; the
-  reviewer still decides. Without it the reviewer runs the tests. It enters a running contract
-  only with the user's authorization.
-- Optional `vez` column (`| papel | vez | sessão | …`), one row per value; a role uses one
-  selector: rotation (`vez` = 1, 2, 3; Task N → row `(N-1) % total`) or risk (`vez` = `low`/`high`;
-  Task N → the row its `Risk` column names). Rule in `arbitro-lancamento.md`.
-- No review round goes to the arbiter, the last one included: the reviewer row judges every
-  round, and the arbiter wakes for decisions and the next Task.
-- All pipeline roles in the table, phases 4 and 5 included. Final review with its trigger: "fires
-  when every code Task is approved", never "after Task N".
-- The table is machine-read: cells carry raw values, explanations go outside the table.
-- Below the table, one literal open command per role. Research, review, final review and
-  verification commands carry `--read-only` (`protecao.md`); declare where writing tests run and
-  where reports go; record the measurement command and its owner (`consumo.md`).
-- More than one repository: header `Repo: <one> (+ <other> from T13 on)`; each row is born in its
-  Task's repo; one writer per tree. Interfaces agreed before the sessions open:
+- `provider`: `claude` | `codex` | `pi` | `kimi`. `conta`: config-dir name (Claude: `padrao`, `200-01`), `~/.kimi-code/config.toml` provider (Kimi), catalog provider (Pi), `openai-codex` or `~/.codex-<name>` (Codex). `sessão` ending in `*` = 1 session per Task.
+- Optional columns: `janela` (before `abertura`; context % where arbiter evaluates handover, e.g. `60%`, `-` = 50%; reference only, never an order to stop, read by watchdog) and `abertura` (last; `hangar-send --new` flags like `--headless`, `--permissao`, `--engine`, `--subagente`, `--jev`; `-` = defaults; copy verbatim from panel).
+- Optional `vez` column (`| papel | vez | sessão | …`): one selector per role — rotation (`1, 2, 3`; Task N → `(N-1) % total`) or risk (`low`/`high`; matches Task's `Risk`). Rule: `arbitro-lancamento.md`.
+- Optional `verificador` row (`<work>-verif-*`, own account/model/effort): delivers proofs while reviewer decides (without it, reviewer runs tests). Mid-run addition requires user authorization.
+- Reviewer judges every round, including the last; arbiter wakes only for decisions and next Task.
+- Include phases 4 and 5 in the table. Final review trigger: "fires when every code Task is approved" (never "after Task N").
+- Below the table: one literal open command per role (`--read-only` on research/review/final/verification per `protecao.md`), where write tests run, where reports go, and measurement command + owner (`consumo.md`).
+- Multi-repo: header `Repo: <one> (+ <other> from T13 on)`; each row opens in its Task's repo (1 writer/tree); declare agreed cross-repo contracts upfront:
 
 ```markdown
 ## Interfaces combinadas
 - <route, payload, event or type agreed between the repos>
 ```
 
-- Subagents read, sessions write: editing outside the cwd requires a real session in that repo. A
-  session on another server (`servidor::sessao`) joins no group: 1:1 messages, and the agreement
-  written into the local contract by hand.
+- Subagents read, sessions write (editing outside cwd requires a session in that repo). Remote sessions (`servidor::sessao`) don't join groups: use 1:1 messages and write agreements into the local contract by hand.
 
 ## The plan skeleton
 
-The orchestration plan (`planejamento.md`, steps 4 and 5), `<user plan dir>/<user plan
-stem>.orq.md`: a second short file pointing at the user's plan, adding only what the gate needs.
-`preparar-plano` rewrites the planner's draft into this shape; roteiros go to
-`<user plan dir>/roteiros/`.
+Target shape for `<user plan dir>/<user plan stem>.orq.md`: exact template in `~/.claude/skills/orquestrar/agents/preparar-plano.md` step 4 (`preparar-plano` rewrites the draft into it; roteiros go in `<user plan dir>/roteiros/`). `orq plan-check <plan> --repo <repo> --stamp` writes `Preparado:` under the title; later edits void it.
 
-```markdown
-# Orchestration plan — <work>
-User's plan: <absolute path>   (it is in charge; this file only orchestrates)
+## Phase 2 — Launch
 
-## Projeto
-Checagens: `<cmd>` · `<cmd>`          (or —)
-Integração: `<cmd>`                   (or —)
-Prova: nenhuma | por-task | lote(N) | manual
-Paralelo: sequencial | até N
-Revisão: subagente | sessão
-Correção pelo revisor: até <N> linhas
-
-## Tasks
-| # | What it is | Where in their plan | Files | Verification | Wave | Risk | Roteiro |
-|---|---|---|---|---|---|---|---|
-| 1 | create the schema | section "Database", 2nd paragraph | `<paths>` | `<test command>` | 1 | — | — |
-
-## What their plan does NOT decide, and I decided here
-- Untouchables: <paths>.
-```
-
-`orq plan-check <plan> --repo <repo> --stamp` writes the `Preparado:` line under the title;
-editing the plan afterwards voids it. `Risk`: `low | high` when the executor row is selected by
-risk, `—` otherwise.
-
-## Phase 2 — Launch (the user's single "go ahead")
-
-- On `full`: the session selected as arbiter reads `arbitro.md` and runs the launch in
-  `arbitro-lancamento.md` ("Launch"): pre-flight, branch question, baseline, sessions, contract,
-  kick-offs.
-- On `audit`: open no session. Run the pre-flight, the branch question and the baseline of
-  `arbitro-lancamento.md`; write the contract (skeleton below; three-row table, `Route: audit`);
-  the journal goes through `orq log`; write Task 1 yourself. Open phase 4's session when the
-  last Task is committed, phase 5's after the branch is in the user's hands.
+- **`full`**: arbiter reads `arbitro.md` and runs `arbitro-lancamento.md` ("Launch"): pre-flight, branch question, baseline, sessions, contract, kick-offs.
+- **`audit`**: open no session yet. Run pre-flight, branch question, and baseline (`arbitro-lancamento.md`); write contract (below; 3-row table, `Route: audit`); log journal via `orq log`; write Task 1 yourself. Open phase 4 after last Task commits, phase 5 after branch is handed to user.
 
 ### The contract skeleton
 
-Copy into `regras-<gid>.md` and fill; a field that doesn't apply gets `n/a` and stays in place.
-Common part ≤ 8k characters; each Task's specifics in a `## Task N` section at the end, read by
-executor and reviewer through `orq read contract --task N`. History (who took over from whom,
-when, why) goes to the journal through `orq event sessao_trocada`, never here.
+Copy into `regras-<gid>.md`; unused fields get `n/a` and stay in place. Common part ≤ 8k chars; per-Task specifics go in `## Task N` at the end (`orq read contract --task N`). Session-replacement history goes to `orq event sessao_trocada`, never here.
 
 ````markdown
 <first lines: `arbitro.md`, "The four files">
@@ -158,6 +88,5 @@ Baseline: <command> → <result>, <date>.
 <date> — <decision, whose, reason in one line>
 
 ## Task N — <title>
-<that Task's specifics: its worktree, its roteiro path, untouchable exceptions, recipe path;
-on close, `Progress: <hash> · <verdict> · <who fixed>`>
+<worktree, roteiro path, untouchable exceptions, recipe path; on close: `Progress: <hash> · <verdict> · <who fixed>`>
 ````

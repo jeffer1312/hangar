@@ -219,6 +219,7 @@ export const iniciais = (nome: string) =>
     .slice(0, 2).map((p) => p[0]!.toUpperCase()).join('') || '?';
 
 export interface OrqPolitica {
+  active?: boolean;
   politica: ContaPolitica[];
   inventario: ContaInventario[];
   arquivo: string;

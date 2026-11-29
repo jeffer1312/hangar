@@ -42,6 +42,7 @@ import { PortsAnimation } from './PortsAnimation';
 import { TelemetryConsentAnimation } from './TelemetryConsentAnimation';
 import { PlacementSuggestAnimation } from './PlacementSuggestAnimation';
 import { AutoContinueAnimation } from './AutoContinueAnimation';
+import { ResourceCatalogAnimation } from './resource-catalog-animation';
 import { LinkedChildrenAnimation } from './LinkedChildrenAnimation';
 import { TourAnimation } from './TourAnimation';
 
@@ -90,6 +91,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'contagens-anonimas': TelemetryConsentAnimation,
   'maquina-sugerida': PlacementSuggestAnimation,
   'continuar-depois-da-queda': AutoContinueAnimation,
+  'skills-mcp': ResourceCatalogAnimation,
   'filhas-ligadas': LinkedChildrenAnimation,
   'tour-no-celular': TourAnimation,
 };

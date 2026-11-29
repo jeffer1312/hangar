@@ -1092,6 +1092,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .merge(crate::scheduled_tasks::router())
         .route("/api/tour-progress", axum::routing::get(crate::tour_progress::handle).put(crate::tour_progress::handle))
         // Plugins do Claude da pasta principal: só o dono, nunca repassados (o Python não tem as rotas).
+        .route("/api/resource-catalog", get(crate::mcp::resource_catalog))
         .route("/api/plugins", get(crate::plugins::state))
         .route("/api/plugins/check", axum::routing::post(crate::plugins::check))
         .route("/api/plugins/available", get(crate::plugins::available))
@@ -1161,8 +1162,16 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
                 state.mission.clone(),state.connectors.clone(),state.mission_notify.clone())).clone()))
         .merge(hangar_work_review::http::router(state.edge(), state.work_review.clone()))
         // WhatsApp: só o dono, nunca na porta do convidado (o Python não tem as rotas).
-        .merge(hangar_whatsapp::router(state.edge(),
-            state.whatsapp.get_or_init(|| hangar_whatsapp::WhatsApp::new(&state.accounts.env.home)).clone()))
+        .merge(hangar_whatsapp::router(state.edge(), {
+            let wa = state.whatsapp.get_or_init(|| hangar_whatsapp::WhatsApp::new(&state.accounts.env.home)).clone();
+            let weak = Arc::downgrade(&state);
+            wa.on_install_change(Arc::new(move || {
+                if let Some(st) = weak.upgrade() {
+                    crate::harness_setup::sync_optional_skills_async(&st);
+                }
+            }));
+            wa
+        }))
         .route("/api/claude/customizations", get(crate::claude_customizations::catalog_route).fallback(pass_registered))
         .route("/api/claude/commands", get(crate::commands::new_chat_route).fallback(pass_registered))
         // Senha do chaveiro: só o dono; o preflight do CORS cai no caminho sem rota.

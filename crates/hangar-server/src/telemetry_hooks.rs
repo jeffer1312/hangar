@@ -416,9 +416,14 @@ mod tests {
     #[tokio::test]
     async fn telemetry_action_failure_carries_its_cause_and_the_machine() {
         let home = tempfile::tempdir().unwrap();
-        let mut st = test_state(home.path(), true);
-        Arc::get_mut(&mut st).unwrap().accounts.env.home = home.path().to_path_buf();
-        let base = crate::diag::diary_base(&st).expect("diário na casa de teste");
+        let local_appdata = home.path().join("local-app-data");
+        let mut st = test_app_state(home.path(), true);
+        st.accounts.env = crate::accounts::environment::AccountEnvironment::from_pairs([
+            ("HOME", home.path().to_string_lossy()),
+            ("LOCALAPPDATA", local_appdata.to_string_lossy()),
+        ]);
+        let log_dir = if cfg!(windows) { local_appdata.join("hangar") } else { home.path().join(".hangar") };
+        let base = log_dir.join("logs").join("diario");
         let period = st.counting().and_then(Telemetry::collection).expect("coleta ligada");
         record_action(&st, period.clone(), OwnerAction::Mcp, "browser", "dispatch", Some("tool_failed"), Some("unknown_verb"),
             Some("minha-sessao"), Duration::from_millis(5)).await;

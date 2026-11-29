@@ -45,6 +45,19 @@ class BuildTest(unittest.TestCase):
                     target = target / "index.html"
                 self.assertTrue(target.exists(), f"{page}: {ref}")
 
+    def test_css_and_js_have_hashed_names_covered_by_the_immutable_rule(self):
+        for page in self.pages:
+            html = page.read_text(encoding="utf-8")
+            for kind in ("css", "js"):
+                self.assertRegex(html, rf'"/assets/site\.[0-9a-f]{{10}}\.{kind}"')
+        self.assertFalse((self.out / "assets" / "site.css").exists())
+        self.assertFalse((self.out / "assets" / "site.js").exists())
+        headers = (self.out / "_headers").read_text(encoding="utf-8")
+        self.assertRegex(headers, r"/assets/site\.\*\n\s+Cache-Control: [^\n]*immutable")
+
+    def test_missing_address_gets_a_404_page(self):
+        self.assertTrue((self.out / "404.html").exists())
+
     def test_hreflang_both_ways(self):
         for page in self.pages:
             html = page.read_text(encoding="utf-8")

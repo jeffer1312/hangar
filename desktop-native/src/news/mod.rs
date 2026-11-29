@@ -29,6 +29,7 @@ mod no_project;
 mod password_vault;
 mod placement_suggest;
 mod plugins;
+mod resource_catalog;
 mod proxy_update;
 mod adopt_cliproxy;
 mod scheduled_tasks;
@@ -134,6 +135,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "contagens-anonimas" => Some(telemetry_consent::render),
         "maquina-sugerida" => Some(placement_suggest::render),
         "continuar-depois-da-queda" => Some(auto_continue::render),
+        "skills-mcp" => Some(resource_catalog::render),
         "filhas-ligadas" => Some(linked_children::render),
         _ => None,
     }

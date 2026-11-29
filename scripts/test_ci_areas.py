@@ -1,0 +1,51 @@
+"""Confere as decisões do CI pela interface que os workflows chamam."""
+
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+
+SCRIPTS = Path(__file__).resolve().parent
+
+
+def areas(*paths: str, flags: tuple[str, ...] = ()) -> dict[str, str]:
+    output = subprocess.check_output(
+        [sys.executable, "-I", SCRIPTS / "gate-areas.py", *flags],
+        input=("\0" if "--ci" in flags else "\n").join(paths),
+        text=True,
+    )
+    return dict(line.split("=", 1) for line in output.splitlines())
+
+
+class WorkflowAreas(unittest.TestCase):
+    def test_beta_exercises_pr_gate_when_its_implementation_changes(self):
+        self.assertEqual(areas("scripts/rust-pr-tests.py").get("gate_changed"), "true")
+        self.assertEqual(areas("crates/hangar-server/src/lib.rs").get("gate_changed"), "false")
+
+    def test_ci_skips_desktop_only_and_keeps_shared_inputs(self):
+        for paths, backend, frontend, statusline in (
+            (("desktop-native/src/main.rs",), "false", "false", "false"),
+            (("frontend/src/app.css",), "false", "true", "false"),
+            (("backend/app/api.py",), "true", "false", "false"),
+            (("plugins/hangar/hooks/contextRefs.ts",), "true", "true", "false"),
+            (("crates/hangar-api/tests/fixtures/status.json",), "true", "true", "false"),
+            (("scripts/configure-statusline.cjs",), "true", "false", "true"),
+            (("messages/pt.json",), "true", "true", "false"),
+            ((".github/workflows/ci.yml",), "true", "true", "true"),
+        ):
+            with self.subTest(paths=paths):
+                selected = areas(*paths, flags=("--ci",))
+                self.assertEqual(selected.get("backend"), backend)
+                self.assertEqual(selected.get("frontend"), frontend)
+                self.assertEqual(selected.get("statusline"), statusline)
+        selected = areas(flags=("--ci", "--all"))
+        self.assertTrue(all(selected.get(name) == "true" for name in ("backend", "frontend", "statusline")))
+
+    def test_mobile_shards_only_full_suite(self):
+        self.assertEqual(areas("mobile/src/app/index.tsx").get("mobile_full"), "false")
+        self.assertEqual(areas("messages/en.json").get("mobile_full"), "true")
+        self.assertEqual(areas("mobile/vitest.config.ts").get("mobile_full"), "true")
+
+
+if __name__ == "__main__":
+    unittest.main()

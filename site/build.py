@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Gera site/public/ (PT em /, EN em /en/) a partir de src/page.html + src/strings.py."""
+import hashlib
 import html
 import json
 import pathlib
@@ -109,6 +110,13 @@ def render_downloads(i):
     return "\n".join(out)
 
 
+def asset_name(name):
+    # nome com o hash do conteúdo: o navegador guarda /assets/* por horas e serviria o CSS velho com o HTML novo
+    path = SITE / "src" / name
+    stem, ext = name.rsplit(".", 1)
+    return f"{stem}.{hashlib.sha256(path.read_bytes()).hexdigest()[:10]}.{ext}"
+
+
 def media(name):
     return f"/assets/media/{name}"
 
@@ -143,6 +151,8 @@ def render_page(i):
         "SMALL": render_small(i),
         "DOWNLOADS": render_downloads(i),
         "HANGAR_ARCS": HANGAR_ARCS,
+        "CSS_URL": f"/assets/{asset_name('site.css')}",
+        "JS_URL": f"/assets/{asset_name('site.js')}",
         "SHOWCASE": render_showcase(i),
         "AGENTS_LEAD": render_agents_lead(i),
         "FLAGS": render_flags(),
@@ -169,8 +179,8 @@ def build(out: pathlib.Path) -> list[pathlib.Path]:
         shutil.rmtree(out)
     (out / "en").mkdir(parents=True)
     shutil.copytree(SITE / "media", out / "assets" / "media")
-    shutil.copy(SITE / "src" / "site.css", out / "assets" / "site.css")
-    shutil.copy(SITE / "src" / "site.js", out / "assets" / "site.js")
+    for name in ("site.css", "site.js"):
+        shutil.copy(SITE / "src" / name, out / "assets" / asset_name(name))
     for f in (SITE / "static").iterdir():
         shutil.copy(f, out / f.name)
     pages = []

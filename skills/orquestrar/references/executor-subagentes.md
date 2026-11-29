@@ -1,23 +1,18 @@
 # Executor — subagents inside your session
 
-Read at step 3 of `executor.md` before the first subagent, and at step 4 on the first round.
+Read at `executor.md` step 3 before first subagent, and step 4 on round 1.
 
-| The steps… | Run |
+| The steps… | Execution |
 |---|---|
-| touch disjoint file sets | one subagent per set, in parallel |
-| one needs the other's output, or touch the same file | you, in series |
-| are reads (callers, flow tracing, precedents) | subagents, in parallel |
+| disjoint file sets | parallel subagents (1 per set) |
+| dependent output or shared file | you, in series |
+| read-only (callers, tracing, precedents) | parallel subagents |
 
-- Each arm receives the literal list of files it may touch.
-- Arms edit and report to you. Git, the Task's verification, plan boxes, the contract and
-  every message to another session stay with you.
-- After all return: read what each did, run the verification once (step 4), then freeze. The
-  round report says what each arm touched.
-- First round, before sending: dispatch the machine's reviewer subagents from the contract's
-  tooling table, in parallel, with the Task's explicit paths. Correction round: re-run only
-  when the fix grew beyond the recipe (new file, new symbol, a step the recipe did not name).
-- An arm returning something you do not understand, or outside its file list → undo its part
-  and redo it yourself.
+- Give each arm the literal list of files it may touch.
+- Arms only edit/read and report to you; git, verification, plan checkboxes, contract, and every message to another session stay with you.
+- After all return: inspect changes, run verification once (step 4), freeze, and list each arm's touched files in report.
+- Round 1 (before sending): dispatch contract tooling table's reviewer subagents in parallel with explicit Task paths. Correction round: re-run only if fix grew beyond recipe (new file, new symbol, unnamed step).
+- Unclear output or edits outside an arm's file list → revert its part and redo yourself.
 
 ## Report line
 

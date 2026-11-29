@@ -87,9 +87,17 @@ pub fn sources(
         }
         for source in found {
             if let Some(name) = source.file_name() {
-                result
-                    .entry(name.to_string_lossy().into_owned())
-                    .or_insert(source);
+                let name = name.to_string_lossy().into_owned();
+                if i == 1 && !hangar_optional_skills::skill_enabled(&env.home, &name) {
+                    continue;
+                }
+                // Link gerenciado pelo Hangar em ~/.claude/skills ou ~/.agents/skills aponta para
+                // repo/skills: pula aqui para que i == 1 entregue o alvo direto (sem salto duplo)
+                // e respeite o filtro de skills opcionais.
+                if i != 1 && hangar_optional_skills::is_managed_skill_link(&env.home, repo, &source) {
+                    continue;
+                }
+                result.entry(name).or_insert(source);
             }
         }
     }

@@ -1,5 +1,7 @@
 /assets/media/*
   Cache-Control: public, max-age=31536000, immutable
+/assets/site.*
+  Cache-Control: public, max-age=31536000, immutable
 /*
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin

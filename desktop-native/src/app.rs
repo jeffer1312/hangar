@@ -58,6 +58,7 @@ mod disk;
 mod player;
 mod machines;
 mod status;
+pub(crate) mod resource_catalog;
 mod orchestration;
 mod orq_roles;
 mod orq_panel;
@@ -516,6 +517,7 @@ enum Payload {
     Device(device::DeviceReply),
     // Contas e modelos da conexão atual.
     Accounts(accounts::AccountsReply),
+    ResourceCatalog(u64, Result<Value, Failure>),
     Orchestration(orchestration::OrchestrationReply),
     // Página Atalhos da conexão atual.
     Shortcuts(shortcuts::ShortcutsReply),
@@ -1051,6 +1053,7 @@ pub struct Hangar {
     grain: Arc<RenderImage>,
     device: device::Device,
     accounts: accounts::Accounts,
+    resource_catalog: resource_catalog::CatalogPage,
     orchestration: orchestration::Orchestration,
     orq_history: Option<orq_history::History>,
     orq_history_serial: u64,
@@ -1435,7 +1438,7 @@ impl Hangar {
             appearance_note: appearance_error.map(|error| tr("settings_not_loaded").replace("{error}", &error)),
             desktop_note: None,
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
-            device: device::Device::new(window, cx), accounts: accounts::Accounts::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
+            device: device::Device::new(window, cx), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
             worktree_settings: worktree_settings::WorktreeSettings::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
@@ -1848,6 +1851,7 @@ impl Hangar {
         self.shared = shared_config::SharedConfig::default();
         self.controls = std::mem::take(&mut self.controls).after_connection();
         self.accounts = accounts::Accounts::default();
+        self.resource_catalog = Default::default();
         self.orchestration = orchestration::Orchestration::default();
         self.shortcuts = shortcuts::Shortcuts::default();
         self.harness = harness::Harnesses::default();
@@ -2683,6 +2687,10 @@ impl Hangar {
             }
             Payload::Device(reply) => { self.receive_device(reply, window, cx); return; }
             Payload::Accounts(reply) => { self.receive_accounts(reply, window, cx); return; }
+            Payload::ResourceCatalog(seq, result) => {
+                self.receive_resource_catalog(seq, result, cx);
+                return;
+            }
             Payload::Orchestration(reply) => { self.receive_orchestration(reply, cx); return; }
             Payload::Shortcuts(reply) => { self.receive_shortcuts(reply, window, cx); return; }
             Payload::Harness(reply) => { self.receive_harness(reply, cx); return; }
@@ -9140,6 +9148,7 @@ impl Hangar {
     /// "Mostrar no app" do modal de novidades: o balão aponta a peça por cima do tour.
     pub(crate) fn show_news(&mut self, note: crate::tour::Note, window: &mut Window, cx: &mut Context<Self>) {
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
+        if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         self.tour.show_news(note);
         cx.notify();
     }
