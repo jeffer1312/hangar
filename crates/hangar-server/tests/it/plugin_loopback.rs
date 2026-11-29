@@ -242,6 +242,7 @@ mod held_routes {
         turn_errors: Mutex<Vec<String>>,
         adoptions: Mutex<Vec<(String, String, String)>>,
         reserve: Mutex<Option<String>>,
+        held: tokio::sync::Notify,
     }
     impl Sources for Facts {
         fn enabled(&self) -> SourceFuture<'_, bool> { Box::pin(async { Ok(self.enabled.load(Ordering::Relaxed)) }) }
@@ -270,7 +271,11 @@ mod held_routes {
             Box::pin(async move { self.adoptions.lock().unwrap().push((name.into(), key.into(), conversation.into())); Ok(false) })
         }
         fn unowned<'a>(&'a self, key: &'a str) -> SourceFuture<'a, Unowned> {
-            Box::pin(async move { Ok(if self.reserve.lock().unwrap().as_deref() == Some(key) { Unowned::Reserved } else { Unowned::Unknown }) })
+            Box::pin(async move {
+                if self.reserve.lock().unwrap().as_deref() != Some(key) { return Ok(Unowned::Unknown); }
+                self.held.notify_one();
+                Ok(Unowned::Reserved)
+            })
         }
     }
     struct Running(tokio::task::JoinHandle<()>);
@@ -280,7 +285,7 @@ mod held_routes {
             binding: InteractionBinding { key: "runtime-key".into(), conversation: "sid".into(), generation: 2 } };
         let facts = Arc::new(Facts { enabled: AtomicBool::new(true), rows: vec![Discovery { identity: identity.clone(), pane: Some("%1".into()),
             socket: Some("/tmp/tmux-socket".into()), mux_session: Some("$2".into()), psmux_pid: None }], identity,
-            rate: Mutex::new(None), context: Mutex::new(None), turn_errors: Mutex::new(Vec::new()), adoptions: Mutex::new(Vec::new()), reserve: Mutex::new(None) });
+            rate: Mutex::new(None), context: Mutex::new(None), turn_errors: Mutex::new(Vec::new()), adoptions: Mutex::new(Vec::new()), reserve: Mutex::new(None), held: tokio::sync::Notify::new() });
         let store = Arc::new(plugin::Store::new(Arc::new(InteractionStore::default())));
         store.interactions().bind(&facts.identity.binding).unwrap();
         store.bind(&facts.identity.binding).unwrap();
@@ -373,7 +378,7 @@ mod held_routes {
         *facts.reserve.lock().unwrap() = Some("reserve-key".into());
         let pull = json!({"sessao":"hangar","token":mint_keyed(OWNER,"hangar","reserve-key"),"instance":"i","modos":["agent_message"],"session_id":"sid-reserva"});
         let waiting = tokio::spawn(post(address, "pull", pull));
-        tokio::task::yield_now().await;
+        tokio::time::timeout(std::time::Duration::from_secs(10), facts.held.notified()).await.expect("o servidor perguntou de quem é a chave");
         assert!(!waiting.is_finished(), "a reserva espera a adoção no servidor, sem o plugin repetir a cada 2 s");
         *facts.reserve.lock().unwrap() = None;
         let response = tokio::time::timeout(std::time::Duration::from_secs(10), waiting).await.expect("a adoção solta o pedido").unwrap();
