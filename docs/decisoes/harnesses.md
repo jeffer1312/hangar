@@ -1991,7 +1991,7 @@ trabalho de fundo, hook ou status não renovam o cache e deixavam a conta atrasa
 
 ## Avisos do Claude sem terminal (02/11/2026)
 
-O ator do Claude sem terminal (`runtime/claude.rs`) jogava fora, no `_ => return` de `on_system`,
+O motor do Claude sem terminal (`crates/hangar-claude-engine/src/claude.rs`) jogava fora, no `_ => return` de `on_system`,
 eventos que o terminal mostra: nova tentativa da API, MCP e plugin que não subiram, hooks, avisos da
 CLI, troca de modelo por recusa. O `terminal_reason` do `result` também não aparecia. Plano e decisões:
 `docs/superpowers/plans/2026-11-02-claude-avisos-sem-terminal.md`.
