@@ -71,9 +71,10 @@ React) ou `wait @eN` invalida/renumera refs (`erro: ref @eN nao existe`). Tire n
   declarações e espera navegação se o JS navegar. Para clicar, preencher ou navegar, use
   `click`/`fill`/`goto`. Nunca mande conteúdo de arquivo por `eval`: comando acima de 128 KB volta
   `erro: comando de N KB passa do limite`.
-- **`upload <alvo> <arquivo...>`** — entrega arquivos à página: `alvo` é o `input[type=file]` ou o
-  botão que abre o seletor ("Carregar do computador"); sem alvo, o seletor que a página acabou de
-  abrir (o `click` que abre um avisa). Só vai arquivo citado na conversa (o próprio comando é a
+- **`upload <alvo> <arquivo...>`** (só no app nativo) — entrega arquivos à página: `alvo` é o
+  `input[type=file]` ou o botão que abre o seletor ("Carregar do computador", que chama
+  `input.click()`: o app clica, pega o seletor e o preenche); sem alvo, o seletor que a página
+  acabou de abrir (o `click` que abre um avisa). Só vai arquivo citado na conversa (o próprio comando é a
   citação), fora do `.git`; relativo vale contra o seu cwd; no `batch`, caminho com espaço não
   funciona. Sessão de outra máquina: o app copia antes, com teto de 25 s.
 - **`dialog accept [texto] | dialog dismiss`** — responde `alert`/`confirm`/`prompt`. Com diálogo
