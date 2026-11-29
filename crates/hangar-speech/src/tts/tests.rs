@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn preparation_matches_the_executed_python_reference() {
     let fixture: Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/speech/tts_python.json"
+        "../../tests/fixtures/tts_python.json"
     ))
     .unwrap();
     for case in fixture["preparation"].as_array().unwrap() {

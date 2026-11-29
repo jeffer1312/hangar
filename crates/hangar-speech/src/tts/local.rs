@@ -3,7 +3,7 @@ use super::{
     audio::{AudioFile, CHUNK_BYTES, Transfer},
     valid_audio,
 };
-use crate::terminal_process::{CommandTree, OwnedTree};
+use hangar_core::terminal_process::{CommandTree, OwnedTree};
 use std::{io, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWriteExt},
@@ -89,7 +89,7 @@ struct Managed<T: OwnedTree + 'static = CommandTree> {
 impl<T: OwnedTree + 'static> Managed<T> {
     async fn stop(&mut self) -> io::Result<Option<std::process::ExitStatus>> {
         if let Some(tree) = &mut self.tree {
-            crate::terminal_process::finish(tree).await;
+            hangar_core::terminal_process::finish(tree).await;
         }
         let status = match &mut self.child {
             Some(child) => Some(child.wait().await?),
@@ -121,7 +121,7 @@ impl<T: OwnedTree + 'static> Drop for Managed<T> {
         if let Ok(runtime) = tokio::runtime::Handle::try_current() {
             runtime.spawn(async move {
                 if let Some(tree) = &mut tree {
-                    crate::terminal_process::finish(tree).await;
+                    hangar_core::terminal_process::finish(tree).await;
                 }
                 if let Some(child) = &mut child {
                     let _ = child.wait().await;
@@ -175,7 +175,7 @@ pub(super) async fn run(
 
 pub(super) fn isolate(command: &mut Command) {
     // O motor escolhido pode ser um wrapper de API; só a autoridade do Hangar é retirada.
-    for key in crate::terminal_process::PRIVATE_ENV_KEYS {
+    for key in hangar_core::terminal_process::PRIVATE_ENV_KEYS {
         command.env_remove(key);
     }
 }
@@ -272,7 +272,7 @@ async fn run_inner(
             },
             audio(stdout, transfer),
             error_text(stderr),
-            crate::terminal_process::leader_exited(child),
+            hangar_core::terminal_process::leader_exited(child),
         );
         let status = owned.stop().await
             .map_err(|_| SpeechError::new(502, "Não foi possível confirmar o fim do motor de voz local."))?

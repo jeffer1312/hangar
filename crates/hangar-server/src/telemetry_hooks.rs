@@ -68,6 +68,7 @@ pub fn spawn(st: &Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
     let _ = APP.set(Arc::downgrade(st));
     hangar_usage_diary::set_build(telemetry.build());
     crate::update::stop_intent::count_previous_exits(&telemetry);
+    crate::telemetry_ctx::start_cpu_sampler();
     Some(tokio::spawn(turns(st.list.clone(), telemetry)))
 }
 
@@ -87,7 +88,7 @@ async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
         let life = epoch_now() - uptime().as_secs_f64();
         if !turn_counts(started, ended, epoch_now(), period.since.timestamp() as f64, life) || !speed_knows(&name) { continue; }
         let Ok(took) = Duration::try_from_secs_f64(ended - started) else { continue };
-        telemetry.duration(Event::TurnFinished, Dims::new().with("provider", provider), took);
+        telemetry.duration(Event::TurnFinished, crate::telemetry_ctx::with_pressure(Dims::new().with("provider", provider)), took);
     }
 }
 
@@ -131,7 +132,7 @@ fn speed<M: IntoIterator<Item = Measure>>(change: impl FnOnce(&mut SpeedClock, D
         if guard.0 != epoch { guard.1.clear(); guard.0 = epoch; }
         change(&mut guard.1, since_anchor(Instant::now())).into_iter().collect()
     };
-    for m in measures { telemetry.duration_in(epoch, m.event, m.dims, m.took); }
+    for m in measures { telemetry.duration_in(epoch, m.event, crate::telemetry_ctx::with_pressure(m.dims), m.took); }
 }
 
 /// Marca do texto, só em memória: liga a linha confirmada na fila à mensagem que o dono mandou.
