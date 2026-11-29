@@ -2253,6 +2253,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-resource-catalog"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hangar-reviews"
 version = "0.1.0"
 dependencies = [
@@ -2378,6 +2389,7 @@ dependencies = [
  "hangar-projects",
  "hangar-psmux",
  "hangar-registration",
+ "hangar-resource-catalog",
  "hangar-reviews",
  "hangar-runtime-queue",
  "hangar-scheduled-tasks",

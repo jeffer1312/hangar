@@ -5102,6 +5102,21 @@ export async function checkInviteForServer(s: Server): Promise<boolean> {
 // ── Páginas de servidor do app (Configurações): variantes com o servidor explícito ────────────
 // O menu de Configurações escolhe a máquina; ler do servidor "ativo" global trocaria de máquina calado.
 
+export interface ResourceCatalogItem {
+  details?: string;
+  name: string;
+  description: string;
+  catalog: number;
+  load: number | null;
+}
+export interface ResourceCatalog {
+  skills: ResourceCatalogItem[];
+  tools: ResourceCatalogItem[];
+}
+export function getResourceCatalog(server: Server, signal?: AbortSignal): Promise<ResourceCatalog> {
+  return apiFetchForServer(server, '/api/resource-catalog', { signal: comTeto(signal, 10_000) }, 10_000);
+}
+
 export function getOrqPoliticaForServer(s: Server, signal?: AbortSignal): Promise<import('./orquestracao').OrqPolitica> {
   return apiFetchForServer(s, '/api/orquestracao/politica', { signal: comTeto(signal, 10_000) }, 10_000);
 }
