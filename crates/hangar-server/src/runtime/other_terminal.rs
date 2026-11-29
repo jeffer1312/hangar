@@ -7,8 +7,7 @@ pub(in crate::runtime) use dispatch::send_opening;
 mod deferred_episode;
 mod native;
 mod observe;
-mod agy_live;
-pub(crate) use agy_live::{STATUS_UNREADABLE as AGY_LIVE_STATUS_UNREADABLE, SUBAGENTS_UNREADABLE as AGY_LIVE_SUBAGENTS_UNREADABLE,
+pub(crate) use hangar_agy_live::{STATUS_UNREADABLE as AGY_LIVE_STATUS_UNREADABLE, SUBAGENTS_UNREADABLE as AGY_LIVE_SUBAGENTS_UNREADABLE,
     TRANSCRIPT_UNREADABLE as AGY_LIVE_TRANSCRIPT_UNREADABLE};
 mod kimi_status;
 pub(in crate::runtime) mod storage;
@@ -755,7 +754,7 @@ struct Observer {
     working_revision: u64,
     in_progress: bool,
     /// A faixa ao vivo do `agy`, que o sem terminal recebe pelo ACP.
-    agy_tool: Arc<std::sync::Mutex<agy_live::AgyLiveTool>>,
+    agy_tool: Arc<std::sync::Mutex<hangar_agy_live::AgyLiveTool>>,
 }
 impl Observer {
     fn new(target: &OtherTarget, options: &OtherOptions) -> Result<Self, RuntimeError> {
@@ -859,7 +858,8 @@ impl Observer {
                     next.tool = if interested {
                         // Lê arquivos: fora do executor, como a leitura da rodada; o cache segue entre as rodadas.
                         let (band, transcript, working) = (self.agy_tool.clone(), target.transcript.clone(), observed.state.state == "working");
-                        tokio::task::spawn_blocking(move || band.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).text(&transcript, working))
+                        tokio::task::spawn_blocking(move || band.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).tool(&transcript, working)
+                            .map(|(name, input)| crate::runtime::antigravity::live_tool(&name, input)).unwrap_or_default())
                             .await.unwrap_or_else(|_| {
                                 tracing::warn!(code = "agy_live_task_failed", "faixa ao vivo do Antigravity não lida nesta rodada");
                                 String::new()

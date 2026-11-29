@@ -53,7 +53,8 @@ async fn round(state: Arc<AppState>) -> bool {
     let done = tokio::task::spawn_blocking(move || {
         let (bases, catalog) = bases(&accounts);
         let now = SystemTime::now();
-        let agy = discovered.as_ref().ok().map(|(rows, _, _)| agy_conversations(rows));
+        // Descoberta parcial não diz quem está aberto: os retratos do agy ficam nesta rodada.
+        let agy = discovered.as_ref().ok().filter(|found| !found.2).map(|(rows, _, _)| agy_conversations(rows));
         let mut swept = sweep(discovered, recorded, &bases, now);
         if let (Ok((report, _)), Some(live)) = (&mut swept, agy) {
             let data = hangar_antigravity::Account::default().data_dir(&accounts.env.home);

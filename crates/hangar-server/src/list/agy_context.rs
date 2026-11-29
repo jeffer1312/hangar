@@ -115,8 +115,9 @@ impl AgyContextCache {
         let path = hangar_antigravity::status::path(data, &conversation)?;
         let version = std::fs::metadata(&path).ok().and_then(|metadata| file_key(&metadata))?;
         if let Some((seen, window)) = self.windows.get(&path) && *seen == version { return window.clone(); }
-        let status = hangar_antigravity::status::read(data, &conversation);
-        let window = status.as_ref().and_then(|status| Some((hangar_antigravity::status::window(status)?, status["model"].as_str().map(str::to_owned))));
+        // Arquivo que não abriu ou fora do formato não fica guardado como "sem janela": a rodada seguinte relê.
+        let status = hangar_antigravity::status::read(data, &conversation)?;
+        let window = hangar_antigravity::status::window(&status).map(|window| (window, status["model"].as_str().map(str::to_owned)));
         self.windows.insert(path, (version, window.clone()));
         window
     }

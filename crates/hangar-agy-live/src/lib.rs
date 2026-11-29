@@ -1,7 +1,8 @@
-//! A faixa ao vivo do `agy` com terminal, no mesmo formato do sem terminal: a ferramenta em curso de um subagente que a
-//! statusline diz rodando (`hangar_antigravity::status`), senão a da conversa principal, lidas do rabo dos transcripts; e
-//! a falha que encerrou o turno, que vira o mesmo aviso do sem terminal. Roda no passo de observação do ator; só relê o
+//! A faixa ao vivo do `agy` com terminal: a ferramenta em curso de um subagente que a statusline diz rodando
+//! (`hangar_antigravity::status`), senão a da conversa principal, lidas do rabo dos transcripts; e a falha que encerrou o
+//! turno. O servidor as publica no formato do sem terminal, no passo de observação do ator; aqui só se lê, e só o
 //! transcript, o retrato e a pasta de subagentes que mudaram.
+#![forbid(unsafe_code)]
 use std::collections::HashMap;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -14,7 +15,8 @@ use serde_json::{Map, Value};
 const TAIL: u64 = 256 * 1024;
 const ALIVE: &str = "SUBAGENT_STATE_ALIVE";
 
-type Tool = Option<(String, Map<String, Value>)>;
+/// A ferramenta em curso: nome e entrada no formato da faixa ao vivo (`hangar_transcript::agy_live_tool`).
+pub type Tool = Option<(String, Map<String, Value>)>;
 type Version = (u64, Option<SystemTime>);
 
 /// Os códigos de leitura da faixa: são diagnóstico (`problem_gate::DIAGNOSTIC`), nunca aviso na tela.
@@ -36,22 +38,17 @@ pub struct AgyLiveTool {
 }
 
 impl AgyLiveTool {
-    /// O texto do evento `ferramenta` (`{"nome","input"}`); vazio fora do turno ou sem ferramenta em curso.
-    pub fn text(&mut self, transcript: &Path, working: bool) -> String {
-        if !working { self.running = None; return String::new(); }
-        let Some((brain, conversation)) = hangar_antigravity::paths::place_of_transcript(transcript) else { return String::new() };
-        let mut tool = None;
+    /// A ferramenta em curso; nenhuma fora do turno.
+    pub fn tool(&mut self, transcript: &Path, working: bool) -> Tool {
+        if !working { self.running = None; return None; }
+        let (brain, conversation) = hangar_antigravity::paths::place_of_transcript(transcript)?;
         for sub in self.running_subagents(&brain, &conversation) {
             if let Some(path) = hangar_antigravity::paths::transcript_in(&brain, &sub)
                 && let Some(found) = self.scan(&path).and_then(|scan| scan.tool) {
-                tool = Some(found);
-                break;
+                return Some(found);
             }
         }
-        match tool.or_else(|| self.scan(transcript).and_then(|scan| scan.tool)) {
-            Some((name, input)) => crate::runtime::antigravity::live_tool(&name, input),
-            None => String::new(),
-        }
+        self.scan(transcript).and_then(|scan| scan.tool)
     }
 
     /// A falha que encerrou o turno da conversa principal (`hangar_transcript::agy_turn_failure`); só com o turno parado.
@@ -64,6 +61,7 @@ impl AgyLiveTool {
         // Leitura que falhou não vira "sem ferramenta" guardada: a próxima rodada tenta de novo.
         let (bytes, cut) = self.checked(TRANSCRIPT_UNREADABLE, tail(path, metadata.len()))?;
         let scan = Scan { tool: hangar_transcript::agy_pending_tool(&bytes, cut), failure: hangar_transcript::agy_turn_failure(&bytes, cut) };
+        self.recovered(TRANSCRIPT_UNREADABLE);
         self.read.insert(path.to_owned(), (key, scan.clone()));
         Some(scan)
     }
@@ -78,41 +76,51 @@ impl AgyLiveTool {
         let folder = self.checked(SUBAGENTS_UNREADABLE, std::fs::metadata(subagents_dir(brain, conversation)));
         let at = (version(&status), folder.as_ref().map(version));
         if let Some((seen, when, ids)) = &self.running && *seen == path && *when == at { return ids.clone(); }
-        let roles: Vec<String> = hangar_antigravity::status::read(data, conversation).iter()
-            .flat_map(|status| status["subagents"].as_array().cloned().unwrap_or_default())
+        // Retrato ilegível ou pasta que não lista: nada guardado, a próxima rodada tenta de novo.
+        let Some(status) = hangar_antigravity::status::read(data, conversation) else {
+            self.warn(STATUS_UNREADABLE, None);
+            return Vec::new();
+        };
+        let roles: Vec<String> = status["subagents"].as_array().into_iter().flatten()
             .filter(|sub| sub["status"] == "running")
             .filter_map(|sub| sub["role"].as_str().map(str::to_owned)).collect();
-        let mut ids: Vec<(Option<SystemTime>, String)> = if roles.is_empty() { Vec::new() } else {
-            self.checked(SUBAGENTS_UNREADABLE, subagent_ids(brain, conversation)).unwrap_or_default().into_iter()
+        let mut ids: Vec<(Option<SystemTime>, String)> = Vec::new();
+        if !roles.is_empty() {
+            let Some(found) = self.checked(SUBAGENTS_UNREADABLE, subagent_ids(brain, conversation)) else { return Vec::new() };
+            ids = found.into_iter()
                 .filter(|id| subagent_state(brain, conversation, id).as_deref() == Some(ALIVE))
                 .filter(|id| subagent_descriptor(brain, conversation, id)
                     .is_some_and(|descriptor| descriptor["role"].as_str().is_some_and(|role| roles.iter().any(|r| r == role))))
                 .map(|id| (transcript_in(brain, &id).and_then(|t| std::fs::metadata(t).ok()).and_then(|m| m.modified().ok()), id))
-                .collect()
-        };
+                .collect();
+        }
         ids.sort_by(|a, b| b.0.cmp(&a.0));
         let ids: Vec<String> = ids.into_iter().map(|(_, id)| id).collect();
+        self.recovered(STATUS_UNREADABLE);
+        self.recovered(SUBAGENTS_UNREADABLE);
         self.running = Some((path, at, ids.clone()));
         ids
     }
 
     /// Arquivo ausente é o normal (subagente ainda não gravou, statusline ainda não rodou); outra falha vai ao log uma
-    /// vez, e de novo só depois de uma leitura boa daquele tipo. A faixa segue com o que dá para ler.
+    /// vez, e de novo só depois que a leitura inteira daquele tipo voltar a dar certo. A faixa segue com o que dá para ler.
     fn checked<T>(&mut self, code: &'static str, result: io::Result<T>) -> Option<T> {
         match result {
-            Ok(value) => {
-                if self.warned == Some(code) { self.warned = None; }
-                Some(value)
-            }
+            Ok(value) => Some(value),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => {
-                if self.warned != Some(code) {
-                    tracing::warn!(code, kind = ?error.kind(), "faixa ao vivo do Antigravity sem um arquivo; segue com o resto");
-                    self.warned = Some(code);
-                }
-                None
-            }
+            Err(error) => { self.warn(code, Some(error.kind())); None }
         }
+    }
+
+    fn warn(&mut self, code: &'static str, kind: Option<io::ErrorKind>) {
+        if self.warned != Some(code) {
+            tracing::warn!(code, ?kind, "faixa ao vivo do Antigravity sem um arquivo; segue com o resto");
+            self.warned = Some(code);
+        }
+    }
+
+    fn recovered(&mut self, code: &'static str) {
+        if self.warned == Some(code) { self.warned = None; }
     }
 }
 
@@ -152,10 +160,10 @@ mod tests {
         let main = hangar_antigravity::paths::transcript_in(&brain, MAIN).unwrap();
         write_lines(&main, &[json!({"type": "USER_INPUT", "content": "x"}), call("sleep 20")]);
         let mut band = AgyLiveTool::default();
-        let text: Value = serde_json::from_str(&band.text(&main, true)).unwrap();
-        assert_eq!(text["nome"], "Bash");
-        assert_eq!(text["input"]["command"], "sleep 20");
-        assert_eq!(band.text(&main, false), "", "fora do turno a faixa some");
+        let (name, input) = band.tool(&main, true).unwrap();
+        assert_eq!(name, "Bash");
+        assert_eq!(input["command"], "sleep 20");
+        assert_eq!(band.tool(&main, false), None, "fora do turno a faixa some");
         // O subagente que a statusline diz rodando vence: a principal espera por ele.
         let sub = hangar_antigravity::paths::transcript_in(&brain, SUB).unwrap();
         write_lines(&sub, &[call("ls -la")]);
@@ -164,15 +172,15 @@ mod tests {
         std::fs::write(registry.join(format!("{SUB}.json")), json!({"subagentDescriptor": {"typeName": "self", "role": "File Counter"}, "state": "SUBAGENT_STATE_ALIVE"}).to_string()).unwrap();
         hangar_antigravity::status::record(&json!({"conversation_id": MAIN, "agent_state": "working",
             "subagents": [{"name": "self", "role": "File Counter", "status": "running"}]}), &data).unwrap();
-        let text: Value = serde_json::from_str(&band.text(&main, true)).unwrap();
-        assert_eq!(text["input"]["command"], "ls -la");
+        let (_, input) = band.tool(&main, true).unwrap();
+        assert_eq!(input["command"], "ls -la");
         // Subagente concluído não segura a faixa.
         hangar_antigravity::status::record(&json!({"conversation_id": MAIN, "agent_state": "working",
             "subagents": [{"name": "self", "role": "File Counter", "status": "completed"}]}), &data).unwrap();
-        let text: Value = serde_json::from_str(&band.text(&main, true)).unwrap();
-        assert_eq!(text["input"]["command"], "sleep 20");
+        let (_, input) = band.tool(&main, true).unwrap();
+        assert_eq!(input["command"], "sleep 20");
         write_lines(&main, &[call("sleep 20"), json!({"type": "GENERIC", "content": "fim"})]);
-        assert_eq!(band.text(&main, true), "", "chamada com saída não fica na faixa");
+        assert_eq!(band.tool(&main, true), None, "chamada com saída não fica na faixa");
     }
 
     #[test]
@@ -190,8 +198,8 @@ mod tests {
         hangar_antigravity::status::record(&json!({"conversation_id": MAIN, "agent_state": "working",
             "subagents": [{"name": "self", "role": "File Counter", "status": "running"}]}), &data).unwrap();
         let mut band = AgyLiveTool::default();
-        let text: Value = serde_json::from_str(&band.text(&main, true)).unwrap();
-        assert_eq!(text["input"]["command"], "sleep 20", "subagente encerrado não segura a faixa");
+        let (_, input) = band.tool(&main, true).unwrap();
+        assert_eq!(input["command"], "sleep 20", "subagente encerrado não segura a faixa");
         assert_eq!(band.failure(&main), None);
         write_lines(&main, &[json!({"type": "USER_INPUT", "content": "x"}), json!({"type": "ERROR_MESSAGE", "error": "API error (attempt 1): RESOURCE_EXHAUSTED. Resets in 1h."})]);
         assert_eq!(band.failure(&main).as_deref(), Some("Cota do Antigravity esgotada; volta em 1h"));
