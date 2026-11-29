@@ -11,13 +11,7 @@ use crate::runtime::queue::{atomic_write, read_replaced, replace};
 
 fn exists(path: &Path) -> io::Result<bool> { path.try_exists() }
 
-/// Trava bloqueante de arquivo, criando a pasta dela.
-pub(crate) fn lock_file(path: &Path) -> io::Result<File> {
-    if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
-    let file = std::fs::OpenOptions::new().read(true).append(true).create(true).open(path)?;
-    file.lock()?;
-    Ok(file)
-}
+pub(crate) use hangar_core::fs::lock_file_with_parent as lock_file;
 
 /// As travas `<nome>.lock` dos dois nomes, na ordem do `sorted({Path})` do Python (sem caixa no
 /// Windows): o mesmo par travado pelos dois lados nunca se cruza.

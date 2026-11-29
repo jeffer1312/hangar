@@ -63,14 +63,7 @@ impl AccountError {
     }
 }
 
-pub fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 32
-        && (name.as_bytes()[0].is_ascii_lowercase() || name.as_bytes()[0].is_ascii_digit())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-}
+pub use hangar_core::ids::valid_config_name as valid_name;
 fn canonical(provider: Provider, path: &Path) -> Result<PathBuf, AccountError> {
     AccountKey::new(provider, path)
         .map(|key| key.canonical_home)

@@ -369,11 +369,9 @@ pub fn connect_device_revoke(entries: &super::store::Book, id: &str) -> Option<i
     let (saved, connect, id) = (pair("base_url", "token"), pair("connect_url", "connect_token"), id.to_owned());
     Some(async move { revoke_device(&id, saved, connect, &device).await })
 }
-impl super::store::OldRoute {
-    /// Caminho que saiu: o aparelho dele se revoga pelo próprio Connect, com a credencial dele.
-    pub async fn revoke(self) {
-        revoke_device(&self.id, None, Some((self.url, self.token)), &self.device).await;
-    }
+/// Caminho que saiu: o aparelho dele se revoga pelo próprio Connect, com a credencial dele.
+pub async fn revoke_old_route(route: super::store::OldRoute) {
+    revoke_device(&route.id, None, Some((route.url, route.token)), &route.device).await;
 }
 /// `DELETE /api/connect/devices/{device}`: primeiro em `saved` (endereço e senha do dono de lá); sem
 /// atender, em `connect` (endereço do Connect e a credencial do próprio aparelho, que pode revogar a si

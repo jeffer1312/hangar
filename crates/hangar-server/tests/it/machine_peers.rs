@@ -56,39 +56,6 @@ async fn peers_route_is_owned_without_python() {
     );
 }
 
-#[test]
-fn peer_writers_preserve_each_other_and_refusals_preserve_bytes() {
-    use hangar_server::machine_peers::store::Store;
-    let home = tempfile::tempdir().unwrap();
-    let path = home.path().join("peers.json");
-    std::thread::scope(|scope| {
-        for n in 0..20 {
-            let path = path.clone();
-            scope.spawn(move ||{Store::new(path).put(&json!({"id":format!("m{n}"),"base_url":"https://peer.invalid","token":"contract"})).unwrap();});
-        }
-    });
-    let store = Store::new(path.clone());
-    assert_eq!(store.list().as_array().unwrap().len(), 20);
-    let before = std::fs::read(&path).unwrap();
-    assert!(store.put(&json!({"id":"BAD"})).is_err());
-    assert_eq!(std::fs::read(&path).unwrap(), before);
-    std::fs::write(&path, b"{broken").unwrap();
-    assert!(store.app_list().is_err());
-    assert!(
-        store
-            .put(&json!({"id":"valid","base_url":"https://p","token":"t"}))
-            .is_err()
-    );
-    assert_eq!(std::fs::read(&path).unwrap(), b"{broken");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-            0o600
-        );
-    }
-}
 
 #[test]
 fn origin_respects_explicit_ports_case_and_disabled_peers() {
@@ -144,11 +111,6 @@ fn origin_respects_explicit_ports_case_and_disabled_peers() {
 }
 
 proptest::proptest! {
-    #[test]
-    fn peer_id_validation_matches_public_grammar(value in ".{0,100}") {
-        let expected=!value.is_empty()&&value.len()<=32&&value.bytes().next().is_some_and(|c|c.is_ascii_lowercase()||c.is_ascii_digit())&&value.bytes().all(|c|c.is_ascii_lowercase()||c.is_ascii_digit()||c==b'-'||c==b'_');
-        proptest::prop_assert_eq!(hangar_server::machine_peers::store::valid_id(&json!(value)).is_ok(),expected);
-    }
     #[test]
     fn arbitrary_origin_without_authority_never_authorizes(value in "[a-zA-Z0-9._ -]{0,80}") {
         let home=tempfile::tempdir().unwrap();

@@ -206,18 +206,7 @@ pub fn normalize(name: &str, data: &Map<String, Value>) -> Result<Map<String, Va
     Ok(out)
 }
 
-/// Conta pontos de código como o Python: o surrogate guardado pelo codec vale um só.
-pub fn mask(value: &str) -> String {
-    use crate::orchestration::codec;
-    let length = codec::string_length(value);
-    if length <= 8 {
-        "•".repeat(length)
-    } else {
-        let head = codec::truncate_string(value, 4);
-        let tail = &value[codec::truncate_string(value, length - 4).len()..];
-        format!("{head}{}{tail}", "•".repeat(8))
-    }
-}
+pub use hangar_core::credentials::mask_token as mask;
 
 pub fn visible(env: &AccountEnvironment) -> Map<String, Value> {
     state(env)

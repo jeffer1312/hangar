@@ -25,3 +25,16 @@ pub fn token() -> String {
 pub fn id() -> String {
     random(8).iter().map(|b| format!("{b:02x}")).collect()
 }
+
+/// Conta pontos de código como o Python: o surrogate guardado pelo codec vale um só.
+pub fn mask_token(value: &str) -> String {
+    use crate::orq_codec::codec;
+    let length = codec::string_length(value);
+    if length <= 8 {
+        "•".repeat(length)
+    } else {
+        let head = codec::truncate_string(value, 4);
+        let tail = &value[codec::truncate_string(value, length - 4).len()..];
+        format!("{head}{}{tail}", "•".repeat(8))
+    }
+}

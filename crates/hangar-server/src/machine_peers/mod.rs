@@ -79,42 +79,13 @@ pub fn resolve_identity(home: &Path, backend: Option<&Path>, inherited: Option<&
     Ok(effective)
 }
 
-#[derive(Debug, Clone)]
-pub struct Error {
-    pub status: u16,
-    pub code: &'static str,
-    pub msg: String,
-}
-impl Error {
-    pub fn invalid(msg: impl Into<String>) -> Self {
-        Self {
-            status: 400,
-            code: "peers_registro_invalido",
-            msg: msg.into(),
-        }
-    }
-    pub fn missing(msg: impl Into<String>) -> Self {
-        Self {
-            status: 404,
-            code: "peers_desconhecido",
-            msg: msg.into(),
-        }
-    }
-    pub fn unavailable() -> Self {
-        Self {
-            status: 503,
-            code: "peers_arquivo_ilegivel",
-            msg: "não foi possível ler ou gravar a configuração das máquinas".into(),
-        }
-    }
-    pub fn failed()->Self{Self{status:500,code:"peers_response_failed",msg:String::new()}}
-    pub fn response(self) -> Response {
-        if self.status==500{return crate::http_cors::internal_error();}
-        json_response(
-            StatusCode::from_u16(self.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
-            detail_body(self.code, &self.msg, json!({})),
-        )
-    }
+pub use hangar_peer_store::Error;
+fn error_response(error: Error) -> Response {
+    if error.status == 500 { return crate::http_cors::internal_error(); }
+    json_response(
+        StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+        detail_body(error.code, &error.msg, json!({})),
+    )
 }
 #[derive(Clone)]
 pub struct Service {
@@ -440,7 +411,7 @@ async fn handle_inner(
     let mut body = ValueGuard(body);
     let mut service = match Service::from_state(&st) {
         Ok(s) => s,
-        Err(e) => return e.response(),
+        Err(e) => return error_response(e),
     };
     service.request_id=crate::routes::diag_req(&request);
     service.device_caller=request.extensions().get::<crate::connect::gate::DeviceCaller>().map(|device|device.id.clone());
@@ -470,7 +441,7 @@ async fn handle_inner(
                 json!({"endereco":query.get("endereco").cloned().unwrap_or_default()}),
             ),
         ),
-        Err(e) => e.response(),
+        Err(e) => error_response(e),
     }
 }
 /// `route`: o caminho da última chamada desta máquina que a outra atendeu com 2xx; fica de fora sem chamada assim
@@ -564,7 +535,7 @@ pub async fn dispatch(
             }
             // Endereço novo pode ser outra máquina: o aparelho da antiga sai pelo Connect dela, sem segurar a resposta.
             if let Some(old) = moved {
-                tokio::spawn(old.revoke());
+                tokio::spawn(network::revoke_old_route(old));
             }
             Ok(rows)
         }
