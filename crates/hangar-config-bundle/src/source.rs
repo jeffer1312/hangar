@@ -1,12 +1,14 @@
 //! Dados e regras portáveis da origem e do destino.
-use crate::{
-    bundle::Error,
-    paths::{self, Roots},
-};
-use serde_json::{Value, json};
 use std::{
     collections::BTreeSet,
     path::{Path, PathBuf},
+};
+
+use serde_json::{Value, json};
+
+use crate::{
+    bundle::Error,
+    paths::{self, Roots},
 };
 
 pub const OWNED_SETTINGS: [&str; 5] = [
@@ -37,6 +39,25 @@ pub const NATIVE_LOCAL: [&str; 11] = [
     "skip_chat_confirmations",
     "keep_in_tray",
     "chrome_autofill",
+];
+/// Os hooks do Hangar (ficam no destino, não viajam): os subcomandos de hoje e os scripts Python que
+/// máquinas ainda não atualizadas gravam. Lista fixa: a pasta `backend/hooks` sai do pacote.
+pub const OWN_HOOKS: &[&str] = &[
+    "state-hook",
+    "preview-hook",
+    "nav-hook",
+    "askq-capture",
+    "pair-context",
+    "guard-tmux",
+    "kimi-state-hook",
+    "agy-state-hook",
+    "state_hook.py",
+    "preview_hook.py",
+    "nav_hook.py",
+    "askq_capture.py",
+    "subagent_hook.py",
+    "guard_tmux.py",
+    "kimi_state_hook.py",
 ];
 
 #[derive(Clone)]
@@ -128,26 +149,6 @@ pub fn own_skills(roots: &Roots) -> std::io::Result<BTreeSet<String>> {
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
         .collect())
 }
-/// Os hooks do Hangar (ficam no destino, não viajam): os subcomandos de hoje e os scripts Python que
-/// máquinas ainda não atualizadas gravam. Lista fixa: a pasta `backend/hooks` sai do pacote.
-pub const OWN_HOOKS: &[&str] = &[
-    "state-hook",
-    "preview-hook",
-    "nav-hook",
-    "askq-capture",
-    "pair-context",
-    "guard-tmux",
-    "kimi-state-hook",
-    "agy-state-hook",
-    "state_hook.py",
-    "preview_hook.py",
-    "nav_hook.py",
-    "askq_capture.py",
-    "subagent_hook.py",
-    "guard_tmux.py",
-    "kimi_state_hook.py",
-];
-
 pub fn own_hooks(_roots: &Roots) -> BTreeSet<String> {
     OWN_HOOKS.iter().map(|name| (*name).to_owned()).collect()
 }

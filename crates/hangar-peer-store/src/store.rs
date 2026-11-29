@@ -1,12 +1,21 @@
 //! Um arquivo para os peers e a lista dos apps; a trava cobre leitura e publicação.
-use crate::Error;
-use hangar_core::{orq_codec::codec, pycompat::truthy};
-use serde_json::{Map, Value, json};
 use std::{
     fs::File,
     io,
     path::{Path, PathBuf},
 };
+
+use serde_json::{Map, Value, json};
+
+use hangar_core::{orq_codec::codec, pycompat::truthy};
+
+use crate::Error;
+
+const CONNECT_ROUTE: [&str; 3] = ["connect_url", "connect_token", "connect_device"];
+
+/// Caminho do Connect que saiu de uma entrada: o aparelho dele segue valendo lá até ser revogado.
+#[derive(Debug, PartialEq, Eq)]
+pub struct OldRoute { pub id: String, pub url: String, pub token: String, pub device: String }
 
 #[derive(Default)]
 pub struct Book(Map<String, Value>);
@@ -317,10 +326,6 @@ impl Store {
 fn unknown(id: &str) -> Error {
     Error::missing(format!("servidor '{id}' não está no peers.json"))
 }
-const CONNECT_ROUTE: [&str; 3] = ["connect_url", "connect_token", "connect_device"];
-/// Caminho do Connect que saiu de uma entrada: o aparelho dele segue valendo lá até ser revogado.
-#[derive(Debug, PartialEq, Eq)]
-pub struct OldRoute { pub id: String, pub url: String, pub token: String, pub device: String }
 /// Tira os três campos; devolve o caminho só se der para revogá-lo.
 fn take_route(entry: &mut Map<String, Value>, id: &str) -> Option<OldRoute> {
     let mut field = |key: &str| match entry.remove(key) {

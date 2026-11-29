@@ -1,8 +1,11 @@
 //! Instalação pelo CLI do destino, preservando os registros e avisos de cada plugin.
-use crate::{Services, apply::Apply, bundle::Error, source as export};
-use hangar_core::pycompat::truthy;
-use serde_json::json;
 use std::{collections::BTreeMap, future::Future, path::Path};
+
+use serde_json::json;
+
+use hangar_core::pycompat::truthy;
+
+use crate::{Services, apply::Apply, bundle::Error, source as export};
 
 impl<S: Services> Apply<S> {
     pub async fn apply_codex_config(&mut self) -> Result<(), Error> {

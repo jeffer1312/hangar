@@ -1,15 +1,18 @@
 //! Aplicação ordenada; erros são por item, e todo arquivo substituído tem recuperação.
-use crate::Services;
-use crate::{
-    bundle::{Blob, Bundle, Error, warning},
-    files, paths,
-    source::{self as export, Context, MACHINE_MCP, OWNED_SETTINGS},
-};
-use hangar_core::pycompat::truthy;
-use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+};
+
+use serde_json::{Value, json};
+
+use hangar_core::pycompat::truthy;
+
+use crate::{
+    Services,
+    bundle::{Blob, Bundle, Error, warning},
+    files, paths,
+    source::{self as export, Context, MACHINE_MCP, OWNED_SETTINGS},
 };
 
 pub struct Apply<S> {
