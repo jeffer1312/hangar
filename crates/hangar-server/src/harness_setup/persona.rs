@@ -109,12 +109,18 @@ pub(crate) fn sync_kimi(home: &Path, kimi: &Path) {
     if !kimi.is_dir() || !source.is_file() {
         return;
     }
-    // Arquivo de verdade da pessoa fica; link quebrado ou para outro caminho é refeito.
+    // Arquivo ou link da pessoa fica; só o link quebrado, que não leva a instrução nenhuma, é refeito.
     let target = kimi.join("AGENTS.md");
-    match link(&target, &source, false) {
-        Ok(true) => {}
-        Ok(false) => tracing::info!(file = %target.display(), "AGENTS.md do Kimi é um arquivo da pessoa; não ligado ao CLAUDE.md"),
-        Err(error) => tracing::warn!(code = "kimi_persona_failed", %error, "instruções globais do Kimi não ligadas"),
+    let result = match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.file_type().is_symlink() && !target.exists() => {
+            fs::remove_file(&target).and_then(|()| create_link(&target, &source, false))
+        }
+        Ok(_) => return,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => create_link(&target, &source, false),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = result {
+        tracing::warn!(code = "kimi_persona_failed", %error, "instruções globais do Kimi não ligadas");
     }
 }
 
@@ -234,6 +240,12 @@ mod tests {
         create_link(&target, &home.path().join("caminho-antigo/CLAUDE.md"), false).unwrap();
         sync_kimi(home.path(), &kimi);
         assert_eq!(fs::read_link(&target).unwrap(), source);
+        fs::remove_file(&target).unwrap();
+        let personal = home.path().join("dotfiles-AGENTS.md");
+        fs::write(&personal, "# Link pessoal").unwrap();
+        create_link(&target, &personal, false).unwrap();
+        sync_kimi(home.path(), &kimi);
+        assert_eq!(fs::read_link(&target).unwrap(), personal);
         fs::remove_file(&target).unwrap();
         fs::write(&target, "# Regras pessoais").unwrap();
         sync_kimi(home.path(), &kimi);
