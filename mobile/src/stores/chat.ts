@@ -16,7 +16,7 @@ import {
   isTimeoutError,
   especificidade,
   donoDaLinha,
-  sendInputForServer,
+  sendInputReceiptForServer,
   steerSession,
   queuedMessages,
   registrarDiag,
@@ -44,7 +44,6 @@ import {
   givenUpSlot,
   isInputRefusal,
   isSlashCommand,
-  isCodexSlashControl,
   type ContextRef,
 } from '@hangar/core';
 import type { ChatEvent, StateEvent, PreviewEvent, AskQuestionPayload, StatsEvent, EventSourceLike, Server, QueuePanel, QueueEdit } from '@hangar/core';
@@ -52,7 +51,7 @@ import * as m from '../paraglide/messages';
 import { bindQueued, ECHO_SETTLE_MS, QUEUE_APPEAR_MS, reconcilePending, sameMessage, settleQueued, type PendingMsg } from '../chat/pending';
 import { useServers } from './servers';
 import { clearDraft, deliveredDraft, readDictation, readDraft, writeDraft, type ConversationDraft } from './drafts';
-import { QUEUED_INSTEAD, sendWithDelivery, type DeliveryFeedback, type QueueSendMode } from '../chat/queueDelivery';
+import { CONTROL_CONSUMED, QUEUED_INSTEAD, sendWithDelivery, type DeliveryFeedback, type QueueSendMode } from '../chat/queueDelivery';
 
 // Store vivo do chat de UMA sessão — porte do núcleo de frontend/src/screens/Chat.svelte
 // para zustand. Histórico janelado (cauda primeiro), merge SSE com dedup por id, preview ao
@@ -1196,10 +1195,6 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         confirmedSend = null;
         if (wasUnknown) useChatStore.setState((s) => ({ pending: s.pending.filter((p) => p.text !== trimmed) }));
         showDeliveryFeedback(null);
-        if (identity?.provider === 'codex' && isCodexSlashControl(trimmed)) {
-          await sendInputForServer(target, name, trimmed);
-          return;
-        }
         const id = `pending-${pendingSeq++}`;
         // Em idle a mensagem é digitada na hora: o eco atenuado parecia mensagem entrando na fila.
         const state = useChatStore.getState().stateEvent?.state;
@@ -1215,7 +1210,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         useChatStore.setState((s) => ({ pending: [...s.pending, { id, text: trimmed, solid, afterId, ...(conversation && { conversation }),
           ...(queue && { queue, known }) }] }));
         try {
-          if (mode === 'steer') await steerSession(name, trimmed, target);
+          let consumed = false;
+          if (mode === 'steer') consumed = (await steerSession(name, trimmed, target))?.consumed === true;
           else if (mode) {
             const sent = await sendWithDelivery(target, name, trimmed, mode);
             // Servidor que não leva "Na conversa" a esta sessão a pôs na fila comum: o eco vai para o painel.
@@ -1223,9 +1219,13 @@ function criarChatStore(serverId: string, name: string): ChatApi {
               // O evento da fila pode ter chegado antes da resposta: a entrada já listada leva o eco agora.
               const listed = useChatStore.getState().queuePanel?.entries ?? [];
               useChatStore.setState((s) => ({ pending: settleQueued(s.pending.map((p) => p.id === id ? { ...p, conversation: undefined, queue: true, known } : p), listed, []) }));
-            } else showDeliveryFeedback(sent);
+            } else if (sent === CONTROL_CONSUMED) consumed = true;
+            else showDeliveryFeedback(sent);
+          } else consumed = (await sendInputReceiptForServer(target, name, trimmed)).consumed;
+          if (consumed) {
+            useChatStore.setState((s) => ({ pending: s.pending.filter((p) => p.id !== id) }));
+            return;
           }
-          else await sendInputForServer(target, name, trimmed);
           // O /clear aceito sai no reset da conversa.
           if (command && trimmed.trim() !== '/clear') settleCommandEcho(id);
         } catch (err) {

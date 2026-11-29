@@ -17,7 +17,7 @@
   import CiteReplyDialog from '../components/CiteReplyDialog.svelte';
   import { citeDialog } from '../lib/citeDialog.svelte';
   import { contextRefsKey } from '../lib/contextRefsDraft.svelte';
-  import { composeWithContextRefs, isCodexSlashControl, pendingEchoDelivered, splitContextRefs, parseCodexOutput, userMessages, type ContextRef } from '@hangar/core';
+  import { composeWithContextRefs, pendingEchoDelivered, splitContextRefs, parseCodexOutput, userMessages, type ContextRef } from '@hangar/core';
   import { codexSubagentActivityKey, codexSubagentState, projectCodexSubagent } from '@hangar/core';
   import { itemModsCelular, modsCelular, modsNaTela } from '../lib/modsCelular.svelte';
   import { activePaneId, applyPluginUiDelta, closePluginPane, fieldSender, followLocalTab, inputPluginField, isMissingRoute, parsePluginToast, pluginFailureText, parsePluginUi, pressPluginButton, safeHref, showPluginPane, tabFollowsServer, type PluginControl, type PluginInputKind, type PluginSource, type PluginNode as PluginTree, type PluginPane as PluginPaneData, type PluginToast } from '@hangar/core';
@@ -2974,7 +2974,7 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
   async function handleSend(text: string, steer = false, onlyThisSession = false) {
     if (abrirBtwSe(text)) return;
     revealOnSend();
-    if (isCodex && (isCodexSlashControl(text) || /^\/compact(?:\s|$)/.test(text.trim()))) {
+    if (isCodex && /^\/compact(?:\s|$)/.test(text.trim())) {
       await sendInput(sessionName, text, sessionServer());
       return;
     }
@@ -2986,8 +2986,9 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     // Em idle a mensagem é digitada na hora: o eco atenuado parecia mensagem entrando na fila.
     pending = [...pending, { id: pendingId, text, solid: currentState === 'idle', afterId: userMessages(events).findLast((m) => !m.id.startsWith('queued-'))?.id }];
     try {
+      let consumed = false;
       if (steer && (sessionProvider === 'codex' || sessionHeadless)) {
-        await steerSession(sessionName, text, sessionServer());
+        consumed = (await steerSession(sessionName, text, sessionServer()))?.consumed === true;
       } else if (!onlyThisSession && sendToPair && pairPeers?.length && !text.trimStart().startsWith('/')) {
         // Slash-command nunca em broadcast (o backend rejeita; mesmo racional do /api/broadcast).
         // /broadcast responde 200 com resultado POR sessão — falha individual (pane de membro
@@ -3002,8 +3003,9 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
           );
         }
       } else {
-        await sendInput(sessionName, text, sessionServer());
+        consumed = (await sendInput(sessionName, text, sessionServer()))?.consumed === true;
       }
+      if (consumed) pending = pending.filter((p) => p.id !== pendingId);
     } catch (err) {
       console.error('sendInput error:', err);
       // Falhou o envio -> remove o pending que adicionamos (nao ficou enfileirado).

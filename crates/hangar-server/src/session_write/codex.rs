@@ -129,7 +129,7 @@ pub fn commands_answer(sent: &Result<RuntimeReply, RuntimeError>) -> Answer {
     const BUILTINS: &[(&str, &str, Option<&str>, bool)] = &[
         ("clear", "Limpa o histórico da conversa", None, true),
         ("compact", "Resume e compacta o contexto", None, true),
-        ("goal", "Consulta, define ou altera a meta da conversa", Some("[<meta> | edit <meta> | pause | resume | clear]"), false),
+        ("goal", "Consulta, define ou altera a meta da conversa", Some("[… | edit … | pause | resume | clear]"), false),
         ("plan", "Ativa o modo Plano para a próxima mensagem", None, false),
         ("pwd", "Mostra a pasta de trabalho atual do Codex", None, false),
         ("cwd", "Mostra a pasta de trabalho atual do Codex", None, false),

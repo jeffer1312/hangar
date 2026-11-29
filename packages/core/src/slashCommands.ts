@@ -1,3 +1,4 @@
+import * as m from './paraglide/messages';
 import type { CommandInfo } from './types';
 
 // Sugestões enquanto a pessoa digita `/nome`: prefixo vence substring, no máximo `max`.
@@ -57,8 +58,14 @@ export function sideQuestionOf(text: string): string | null {
   return btw ? (btw[1] ?? '').trim() : null;
 }
 
-
-/** Controles que o Codex consome fora de um turno, sem eco de mensagem na conversa. */
-export function isCodexSlashControl(text: string): boolean {
-  return /^\/(?:goal|plan|pwd|cwd)(?:\s|$)/.test(text.trimStart());
+/** Descrição traduzida dos controles do Codex. Skills homônimas conservam o texto delas. */
+export function codexCommandDescription(command: CommandInfo): string | undefined {
+  if (command.source !== 'builtin') return undefined;
+  switch (command.name) {
+    case 'goal': return m.cmd_goal();
+    case 'plan': return m.cmd_plan();
+    case 'pwd':
+    case 'cwd': return m.cmd_pwd();
+    default: return undefined;
+  }
 }

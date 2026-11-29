@@ -1035,6 +1035,10 @@ export async function rejectsDeliveryField(res: Response): Promise<boolean> {
 /** Com `delivery`, devolve se o servidor a pôs "Na conversa"; `false` é a fila comum (servidor que não leva o modo a
  *  esta sessão ou anterior a ele). */
 export async function sendInputForServer(s: Server, name: string, text: string, delivery?: 'conversation'): Promise<boolean> {
+  return (await sendInputReceiptForServer(s, name, text, delivery)).conversation;
+}
+
+export async function sendInputReceiptForServer(s: Server, name: string, text: string, delivery?: 'conversation'): Promise<{ conversation: boolean; consumed: boolean }> {
   const post = (body: Record<string, string>) => apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/input`, {
     method: 'POST',
     body: JSON.stringify(body),
@@ -1045,10 +1049,9 @@ export async function sendInputForServer(s: Server, name: string, text: string, 
   // Outro 422 é recusa de verdade e aparece, sem trocar o modo calado.
   if (delivery && res.status === 422 && await rejectsDeliveryField(res)) { res = await post({ text }); accepted = false; }
   if (!res.ok) throw await failureWithCode(res);
-  if (!accepted) return false;
   // Só o `false` dito pelo servidor é fila comum: corpo ilegível não prova nada, e a mensagem segue na conversa.
-  const body = await res.json().catch(() => null) as { conversation?: unknown } | null;
-  return body?.conversation !== false;
+  const body = await res.json().catch(() => null) as { conversation?: unknown; consumed?: unknown } | null;
+  return { conversation: accepted && body?.conversation !== false, consumed: body?.consumed === true };
 }
 
 // Responde uma opção do picker (awaiting_input) direto do card. Mesma convenção de índice do
@@ -2659,8 +2662,8 @@ export async function reorderQueuedMessage(name: string, entryId: string, before
     { method: 'POST', body: JSON.stringify({ id: entryId, before_id: beforeId }) });
 }
 
-export async function sendInput(name: string, text: string, server?: Server | null): Promise<void> {
-  await sessionFetch<{ ok: boolean }>(server, `/api/sessions/${encodeURIComponent(name)}/input`, {
+export function sendInput(name: string, text: string, server?: Server | null): Promise<{ ok: boolean; consumed?: boolean }> {
+  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/input`, {
     method: 'POST',
     body: JSON.stringify({ text }),
   });
@@ -2672,7 +2675,7 @@ export async function sendInput(name: string, text: string, server?: Server | nu
 export async function steerSession(
   name: string,
   text?: string, server?: Server | null,
-): Promise<{ ok: boolean; promoted?: boolean; confirmed?: number; queued_ids?: string[] }> {
+): Promise<{ ok: boolean; promoted?: boolean; confirmed?: number; queued_ids?: string[]; consumed?: boolean }> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/steer`, {
     method: 'POST',
     body: text === undefined ? undefined : JSON.stringify({ text }),

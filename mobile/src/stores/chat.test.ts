@@ -809,7 +809,7 @@ test('comando de barra no Codex trabalhando vai para o painel "Na fila": lá o s
   chat.release();
 });
 
-test('comando de meta do Codex trabalhando sai pelo input sem eco de fila', async () => {
+test.each([true, false])('recibo do Codex determina se o envio tem eco, com consumed=%s', async (consumed) => {
   vi.useFakeTimers();
   historyResponses = [[]];
   const chat = chatStore('srv1', 'sess');
@@ -820,11 +820,10 @@ test('comando de meta do Codex trabalhando sai pelo input sem eco de fila', asyn
     created[0].trigger('state', JSON.stringify({ session: 'sess', state: 'working' }));
     const requests = fetchManual();
     const sending = chat.send('/goal pause', undefined, 'steer');
-    expect(requests[0].url).toContain('/api/sessions/sess/input');
-    expect(chat.use.getState().pending).toEqual([]);
-    requests[0].responder({ ok: true, consumed: true });
+    expect(requests[0].url).toContain('/api/sessions/sess/steer');
+    requests[0].responder(consumed ? { ok: true, consumed: true } : { ok: true });
     await sending;
-    expect(chat.use.getState().pending).toEqual([]);
+    expect(chat.use.getState().pending.map((entry) => entry.text)).toEqual(consumed ? [] : ['/goal pause']);
   } finally {
     chat.release();
     vi.useRealTimers();

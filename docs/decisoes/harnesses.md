@@ -347,6 +347,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   orçamento. A criação precedida por consulta só continua se a conversa ainda for a mesma e o
   pedido estiver dentro do prazo. `/plan` sozinho ativa o modo Plano existente para a próxima
   mensagem. `/pwd` lê a pasta atual de `thread/read`. Os comandos ficam fora da fila de prompts.
+  O recibo `consumed: true` retira o eco de envio. A ausência dele conserva o modo de entrega e a
+  conciliação normal, inclusive quando o cliente fala com um servidor anterior.
   Protocolo conferido no Codex 0.170.0 e exercitado no 0.171.0.
 
 - **Codex: `/clear` abre outra conversa, nunca vira prompt.** Sem terminal, o ator chama
