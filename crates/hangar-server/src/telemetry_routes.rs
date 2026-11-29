@@ -32,7 +32,7 @@ const SNAPSHOT_EVERY: Duration = Duration::from_secs(60 * 60);
 /// O cliente manda `app.visible_time` neste compasso: mais que isso num evento é relógio torto ou repetição.
 const VISIBLE_CAP_MS: u64 = 5 * 60 * 1000;
 /// `detalhe` de `rota.escolhida` (`packages/core/src/rota.ts`).
-const ROUTES: &[&str] = &["principal", "rede_local", "tailscale", "connect"];
+const ROUTES: &[&str] = hangar_telemetry::events::CLIENT_ROUTES;
 /// `codigo` de `rota.falhou`, em minúsculas: nome do erro do JS ou o código do Expo.
 const ROUTE_FAILURES: &[&str] = &["error", "timeouterror", "aborterror", "typeerror", "route_timeout", "erro"];
 /// `codigo` de `app.crash`, em minúsculas: nome do erro do JS, ou `panic` do nativo.
@@ -437,14 +437,37 @@ fn screen_event(telemetry: &Telemetry, epoch: u64, item: &Value) {
             let code = Code::known(&text("codigo").to_ascii_lowercase(), ROUTE_FAILURES);
             telemetry.count_in(epoch, Event::ClientRoute, dims.with("failed", true).with("code", code), 1);
         }
-        "chat.opened" => if let Some(ms) = took { telemetry.duration_in(epoch, Event::ChatOpen, dims, Duration::from_millis(ms)); },
-        "app.pronto" => if let Some(ms) = took { telemetry.duration_in(epoch, Event::AppReady, dims, Duration::from_millis(ms)); },
+        "chat.opened" => if let Some(ms) = took {
+            let dims = chat_dims(item, dims);
+            telemetry.duration_in(epoch, Event::ChatOpen, dims, Duration::from_millis(ms));
+        },
+        "app.pronto" => if let Some(ms) = took {
+            let mut dims = route_dim(item, dims);
+            if let Some(n) = item["servers"].as_u64() { dims = dims.with("servers", hangar_telemetry::events::count_band(n)); }
+            telemetry.duration_in(epoch, Event::AppReady, dims, Duration::from_millis(ms));
+        },
         "app.crash" => {
             let code = Code::known(&text("codigo").to_ascii_lowercase(), FATAL_CODES);
             telemetry.count_in(epoch, Event::ClientFatal, dims.with("code", code), 1);
         }
         _ => {}
     }
+}
+
+/// Campo ausente fica de fora: app antigo não manda, e `other` diria que mandou outra coisa.
+fn route_dim(item: &Value, dims: Dims) -> Dims {
+    match item["route"].as_str() { Some(route) => dims.with("route", Code::known(route, ROUTES)), None => dims }
+}
+
+/// O que separa uma abertura de conversa da outra: agente, superfície, caminho, tamanho do histórico e cache.
+fn chat_dims(item: &Value, dims: Dims) -> Dims {
+    use hangar_telemetry::events::{CACHE, Provider, Surface, history_band};
+    let mut dims = route_dim(item, dims);
+    if let Some(provider) = item["provider"].as_str() { dims = dims.with("provider", Provider::parse(provider).unwrap_or(Provider::Other)); }
+    if let Some(surface) = item["surface"].as_str().and_then(Surface::parse) { dims = dims.with("surface", surface); }
+    if let Some(n) = item["history"].as_u64() { dims = dims.with("history", history_band(n)); }
+    if let Some(cache) = item["cache"].as_str() { dims = dims.with("cache", Code::known(cache, CACHE)); }
+    dims
 }
 
 /// O endereço do receptor nunca vai ao diário: só o status.
@@ -805,12 +828,40 @@ mod tests {
         assert!(has(&telemetry, Event::ClientRoute, android().with("failed", false).with("route", Code::known("tailscale", ROUTES)), Some(Bucket::Lt300ms), 1));
         assert!(has(&telemetry, Event::ClientRoute, android().with("failed", true).with("code", Code::known("timeouterror", ROUTE_FAILURES)), None, 1));
         assert!(has(&telemetry, Event::ClientRoute, android().with("failed", true).with("code", Code::OTHER), None, 1));
-        assert!(has(&telemetry, Event::ChatOpen, Dims::new().with("client", ClientKind::Native), Some(Bucket::Lt3s), 1));
+        assert!(has(&telemetry, Event::ChatOpen, Dims::new().with("client", ClientKind::Native), Some(Bucket::Lt2s), 1), "app antigo: sem as dimensões novas");
         assert!(has(&telemetry, Event::AppReady, Dims::new().with("client", ClientKind::Ios), Some(Bucket::Lt1s), 1));
         assert!(has(&telemetry, Event::ClientFatal, Dims::new().with("client", ClientKind::Other).with("code", Code::known("typeerror", FATAL_CODES)), None, 1));
         assert_eq!(telemetry.counters().len(), 7);
         let wire = serde_json::to_string(&telemetry.counters()).unwrap();
         assert!(!wire.contains("exemplo") && !wire.contains("celular"), "{wire}");
+    }
+
+    /// A abertura de conversa e a do app dizem agente, superfície, caminho, histórico e cache, só das listas.
+    #[test]
+    fn screen_timings_carry_route_agent_history_and_cache() {
+        use hangar_telemetry::buckets::Bucket;
+        use hangar_telemetry::events::{Provider, Surface};
+        let home = tempfile::tempdir().unwrap();
+        let now: DateTime<Utc> = "2026-11-27T20:00:00Z".parse().unwrap();
+        let telemetry = Telemetry::for_test(home.path(), Arc::new(move || now));
+        telemetry.set_consent(true).unwrap();
+        let body = json!({"eventos": [
+            {"evento": "chat.opened", "ms": 4_200, "cliente": "ios", "provider": "codex", "surface": "terminal", "route": "tailscale",
+                "history": 120, "cache": "warm"},
+            {"evento": "chat.opened", "ms": 700, "cliente": "android", "provider": "meu-motor", "surface": "janela", "route": "https://casa.exemplo",
+                "history": "muito", "cache": "morno"},
+            {"evento": "app.pronto", "ms": 2_500, "cliente": "native", "route": "connect", "servers": 3},
+        ]}).to_string();
+        count_screen(&telemetry, body.as_bytes(), 3, now);
+        assert!(has(&telemetry, Event::ChatOpen, Dims::new().with("client", ClientKind::Ios).with("provider", Provider::Codex)
+            .with("surface", Surface::Terminal).with("route", Code::known("tailscale", ROUTES)).with("history", Code::fixed("lt200"))
+            .with("cache", Code::fixed("warm")), Some(Bucket::Lt5s), 1));
+        assert!(has(&telemetry, Event::ChatOpen, Dims::new().with("client", ClientKind::Android).with("provider", Provider::Other)
+            .with("route", Code::OTHER).with("cache", Code::OTHER), Some(Bucket::Lt1s), 1), "fora da lista: other ou fora");
+        assert!(has(&telemetry, Event::AppReady, Dims::new().with("client", ClientKind::Native).with("route", Code::known("connect", ROUTES))
+            .with("servers", Code::fixed("2-3")), Some(Bucket::Lt3s), 1));
+        let wire = serde_json::to_string(&telemetry.counters()).unwrap();
+        assert!(!wire.contains("exemplo") && !wire.contains("motor") && !wire.contains("janela"), "{wire}");
     }
 
     #[test]

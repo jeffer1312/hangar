@@ -32,6 +32,16 @@ export interface Evento {
   quantidade?: number;
   etapa?: string;
   motivo?: string;
+  /** `chat.opened`: sessão com ou sem terminal. */
+  surface?: 'terminal' | 'headless';
+  /** `chat.opened` e `app.pronto`: o caminho até o servidor, nos nomes de `rota.escolhida`. */
+  route?: string;
+  /** `chat.opened`: quantos eventos da conversa estavam desenhados ao abrir. */
+  history?: number;
+  /** `chat.opened`: `warm` quando a conversa guardada no aparelho foi desenhada antes da resposta do servidor. */
+  cache?: 'warm' | 'cold';
+  /** `app.pronto`: servidores cadastrados no aparelho. */
+  servers?: number;
   /** Retrato das preferências (`POST /api/telemetry`): preferência → valor de lista; o diário não guarda. */
   values?: Record<string, string>;
   /** Id do aparelho para o servidor contar um retrato por dia; fica fora do diário. */

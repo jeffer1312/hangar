@@ -6283,6 +6283,18 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   pela fila: `session_first_send` mede só a sessão aberta por agente sem ela. `opened_by` sai do
   `creator` do pedido, da restauração e da tarefa agendada (`SCHEDULED_OPEN`). Reiniciar o servidor
   esquece o relógio. O painel mostra mediana e p90 como faixa, nunca número exato.
+- **Velocidade que diz por quê (29/11/2026).** Pedido do dono: a telemetria dizia que a abertura do Codex com
+  terminal levava de 3 a 10 s, mas não onde. As etapas da abertura saem do próprio diário da abertura
+  (`sessao.criar_etapa`, cada uma até a seguinte), mais a conta, a worktree, o `agent_up` (app-server do pane
+  adotado) e o `ready_wait`; o `send_ack` separa a entrega do Hangar do tempo do modelo. As faixas de 2, 5 e
+  20 s dividem as antigas sem mudar nenhum limite, e o painel junta as duas épocas pelo limite de cima. A
+  duração do ditado só sai do WAV (nativo e iPhone); o `.m4a` do Android sai `unknown`, porque decodificar o
+  áudio só para medir não vale. **`turn_finished` parado desde a 12238:** o filtro da opção B tirava do
+  arquivo do dia todo contador sem horário comprovado, e o turno entrou junto. Voltou com a prova: só turno de
+  sessão que está no relógio de velocidade (aberta ou escrita pelo dono nesta vida), começado nesta vida e no
+  período de coleta e visto terminar até 2 min antes. **Os avisos `other` da lista** eram as linhas `acao` e
+  `leitura` do `apiFetchRes` e nomes de tela fora da lista: o nome agora vem de uma lista fechada dos que os
+  apps gravam, e a rota genérica do `detalhe` vira o código do recurso.
 
 ## Servidor tmux antigo vivo não ganha outro por cima (27/11/2026)
 

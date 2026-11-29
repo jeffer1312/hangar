@@ -784,9 +784,13 @@ impl Watcher {
         metadata["created"] = json!(created as f64);
         let terminal = crate::terminal_input::TerminalBinding { name:c.name.clone(),pane:target_pane,conversation:c.thread_id.clone(),generation,created,
             mux_argv:vec![self.cfg.mux_program.to_string_lossy().into_owned()],windows:cfg!(windows),clipboard_lock_path:None };
+        let name = c.name.clone();
         let target = CodexTerminalTarget { key,generation,name:c.name,endpoint:c.endpoint,app_pid:c.app_pid,thread_id:c.thread_id,terminal,
             transcript:text(&c.meta,"rollout_path").map(PathBuf::from),metadata,lease_path,state_path,projection_dir:queue_dir,sidecar_dir:Some(sidecar_dir) };
-        registry.open_codex_terminal(target).await.map(|_|())
+        registry.open_codex_terminal(target).await?;
+        // O app-server do pane respondeu e o servidor ligou nele: a etapa `agent_up` da abertura.
+        crate::telemetry_hooks::speed_attached(&name);
+        Ok(())
     }
 }
 

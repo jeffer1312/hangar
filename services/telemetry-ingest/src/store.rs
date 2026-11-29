@@ -217,8 +217,11 @@ macro_rules! in_period {
     };
 }
 
-/// Os eventos que o bloco Velocidade do painel desenha.
-const SPEED_EVENTS: &[&str] = &["session_ready", "session_first_send", "first_reply", "app_ready", "chat_open", "server_startup"];
+/// Os eventos que o bloco Velocidade do painel desenha, com as etapas e a entrega que ele põe junto.
+const SPEED_EVENTS: &[&str] = &[
+    "session_ready", "session_open_step", "session_first_send", "first_reply", "send_ack", "turn_finished", "app_ready", "chat_open",
+    "server_startup", "server_startup_step", "dictation",
+];
 
 /// Resumo do painel dos últimos `days` dias (UTC), tudo calculado no banco. Cada soma para no maior
 /// `bigint`: o `validate` limita cada pacote, mas pacote antigo no banco não pode derrubar o resumo.

@@ -1,44 +1,118 @@
 // Roda com `npm test` (node --test, sem bundler): só a lógica pura do bloco Velocidade.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { speedCards, type SpeedRow } from "../src/lib/speed.ts";
+import { OLD, speedFamilies, type SpeedRow } from "../src/lib/speed.ts";
 
 const row = (event: string, bucket: string, count: number, os = "linux", dims: Record<string, string> = {}): SpeedRow =>
   ({ event, dims, bucket, os, count, machines: 1 });
+const family = (rows: SpeedRow[], event: string, system: "all" | "linux" | "windows" = "all") => speedFamilies(rows, system).find(f => f.event === event)!;
+const card = (rows: SpeedRow[], event: string) => family(rows, event).cards[0];
+const person = (provider: string, surface: string, extra: Record<string, string> = {}) => ({ provider, surface, opened_by: "person", ...extra });
 
 test("normalmente é a faixa da mediana e 9 em 10 a do p90", () => {
   const rows = [row("chat_open", "lt300ms", 5, "linux", { client: "native" }), row("chat_open", "lt1s", 4, "linux", { client: "native" }),
     row("chat_open", "lt3s", 1, "linux", { client: "ios" })];
-  const card = speedCards(rows, "all").find(c => c.event === "chat_open")!;
-  assert.equal(card.total, 10);
-  assert.equal(card.usually, "menos de 300 ms");
-  assert.equal(card.nine, "menos de 1 s");
-  assert.deepEqual(card.buckets, [0, 5, 4, 1, 0, 0, 0]);
-  assert.equal(card.verdict, "ok");
-  assert.deepEqual(card.rows.map(r => [r.key, r.usually]), [["native", "menos de 300 ms"], ["ios", "menos de 3 s"]]);
+  const c = card(rows, "chat_open");
+  assert.equal(c.total, 10);
+  assert.equal(c.usually, "menos de 300 ms");
+  assert.equal(c.nine, "menos de 1 s");
+  assert.deepEqual(c.buckets, [0, 5, 4, 0, 1, 0, 0, 0, 0, 0]);
+  assert.equal(c.verdict, "ok");
+  assert.deepEqual(c.blocks[0].lines.map(r => [r.key, r.usually]), [["native", "menos de 300 ms"], ["ios", "menos de 3 s"]]);
 });
 
-test("abrir conversa nova conta só o que a pessoa abriu", () => {
-  const rows = [row("session_ready", "lt10s", 8, "windows", { opened_by: "person", provider: "claude" }),
-    row("session_ready", "lt1s", 50, "linux", { opened_by: "agent", provider: "claude" })];
-  const card = speedCards(rows, "all").find(c => c.event === "session_ready")!;
-  assert.equal(card.total, 8);
-  assert.equal(card.usually, "menos de 10 s");
-  assert.equal(card.verdict, "warn");
-  assert.deepEqual(card.rows.map(r => r.key), ["windows"]);
+test("faixa antiga e nova juntas pelo limite de cima", () => {
+  // Lote antigo: 1–3 s inteiro em lt3s. Lote novo: 1–2 s em lt2s e 2–3 s em lt3s; 3–5 s em lt5s.
+  const rows = [row("first_reply", "lt3s", 4, "linux", { provider: "claude", surface: "terminal" }),
+    row("first_reply", "lt2s", 3, "linux", { provider: "claude", surface: "terminal", model: "opus" }),
+    row("first_reply", "lt5s", 2, "linux", { provider: "claude", surface: "terminal", model: "opus" }),
+    row("first_reply", "ge30s", 1, "linux", { provider: "claude", surface: "terminal", model: "opus" })];
+  const c = card(rows, "first_reply");
+  assert.deepEqual(c.buckets, [0, 0, 0, 3, 4, 2, 0, 0, 0, 1]);
+  assert.equal(c.usually, "menos de 3 s", "o acumulado até 3 s cruza a metade com as duas épocas");
+  assert.equal(c.nine, "menos de 5 s");
+  const only = card([row("first_reply", "lt2s", 6, "linux", { provider: "claude", surface: "terminal" })], "first_reply");
+  assert.equal(only.usually, "menos de 2 s", "faixa nova vira frase própria");
 });
 
-test("o filtro de sistema deixa só os pacotes dele", () => {
-  const rows = [row("first_reply", "lt3s", 4, "linux", { provider: "codex" }), row("first_reply", "ge30s", 6, "windows", { provider: "codex" })];
-  const windows = speedCards(rows, "windows").find(c => c.event === "first_reply")!;
-  assert.equal(windows.total, 6);
-  assert.equal(windows.usually, "30 s ou mais");
-  assert.equal(windows.verdict, "bad");
+test("abrir conversa: um cartão por agente + terminal, só o que a pessoa abriu", () => {
+  const rows = [row("session_ready", "lt10s", 8, "windows", person("claude", "terminal", { prewarm: "false" })),
+    row("session_ready", "lt100ms", 6, "linux", person("claude", "headless", { prewarm: "true" })),
+    row("session_ready", "lt5s", 7, "linux", person("claude", "headless", { prewarm: "false" })),
+    row("session_ready", "lt1s", 50, "linux", { opened_by: "agent", provider: "claude", surface: "terminal" })];
+  const f = family(rows, "session_ready");
+  assert.deepEqual(f.cards.map(c => [c.provider, c.surface, c.total]), [["claude", "headless", 13], ["claude", "terminal", 8]]);
+  const headless = f.cards[0];
+  assert.deepEqual(headless.blocks[0].lines.map(l => [l.key, l.usually]), [["false", "menos de 5 s"], ["true", "menos de 100 ms"]]);
+  assert.equal(f.cards[1].verdict, "warn");
 });
 
-test("sem medida o cartão fica vazio, e com poucas não julga", () => {
-  const cards = speedCards([row("app_ready", "lt1s", 2, "linux", { client: "ios" })], "all");
-  assert.equal(cards.length, 6, "os seis cartões sempre aparecem");
-  assert.equal(cards.find(c => c.event === "server_startup")!.total, 0);
-  assert.equal(cards.find(c => c.event === "app_ready")!.verdict, "few");
+test("dado antigo sem as dimensões novas fica à parte, nunca como pré-aquecida ou não", () => {
+  const rows = [row("session_ready", "lt3s", 9, "linux", { provider: "codex", surface: "terminal", opened_by: "person" }),
+    row("session_ready", "lt10s", 6, "linux", person("codex", "terminal", { prewarm: "false" })),
+    row("first_reply", "lt3s", 7, "linux", { provider: "codex" })];
+  const lines = card(rows, "session_ready").blocks.find(b => b.by === "prewarm")!.lines;
+  assert.deepEqual(lines.map(l => [l.key, l.total]), [["false", 6], [OLD, 9]], "a linha antiga vem por último");
+  const reply = card(rows, "first_reply");
+  assert.deepEqual([reply.provider, reply.surface], ["codex", OLD], "sem terminal informado é dado antigo");
+  assert.equal(reply.ack, null);
+});
+
+test("menos de 5 medidas: poucos dados, na linha e no cartão", () => {
+  const rows = [row("first_reply", "lt3s", 20, "linux", { provider: "codex", surface: "terminal", model: "gpt-6.1-sol" }),
+    row("first_reply", "lt30s", 3, "linux", { provider: "codex", surface: "terminal", model: "other" }),
+    row("first_reply", "lt10s", 1, "windows", { provider: "antigravity", surface: "terminal", model: "other" })];
+  const f = family(rows, "first_reply");
+  const codex = f.cards.find(c => c.provider === "codex")!;
+  assert.equal(codex.few, false);
+  assert.deepEqual(codex.blocks[0].lines.map(l => [l.key, l.few]), [["gpt-6.1-sol", false], ["other", true]]);
+  const antigravity = f.cards.find(c => c.provider === "antigravity")!;
+  assert.equal(antigravity.few, true);
+  assert.equal(antigravity.verdict, "few");
+});
+
+test("etapas da abertura e entrega do Hangar no cartão do mesmo agente + terminal", () => {
+  const dims = person("claude", "terminal", { prewarm: "false" });
+  const rows = [row("session_ready", "lt3s", 10, "linux", dims),
+    row("session_open_step", "lt2s", 10, "linux", { provider: "claude", surface: "terminal", opened_by: "person", step: "ready_wait" }),
+    row("session_open_step", "lt100ms", 10, "linux", { provider: "claude", surface: "terminal", opened_by: "person", step: "account" }),
+    row("session_open_step", "lt20s", 10, "linux", { provider: "claude", surface: "terminal", opened_by: "agent", step: "worktree" }),
+    row("session_open_step", "lt10s", 10, "linux", { provider: "codex", surface: "terminal", opened_by: "person", step: "agent_up" }),
+    row("first_reply", "lt5s", 10, "linux", { provider: "claude", surface: "terminal", model: "opus" }),
+    row("send_ack", "lt300ms", 8, "linux", { provider: "claude", surface: "terminal" }),
+    row("send_ack", "lt3s", 8, "linux", { provider: "claude", surface: "headless" })];
+  const steps = card(rows, "session_ready").blocks.find(b => b.by === "step")!.lines;
+  assert.deepEqual(steps.map(s => s.key), ["account", "ready_wait"], "na ordem da abertura, só do mesmo agente + terminal e da pessoa");
+  const reply = card(rows, "first_reply");
+  assert.equal(reply.ack?.usually, "menos de 300 ms");
+  assert.equal(reply.ack?.total, 8);
+});
+
+test("subida do servidor com as etapas, app e ditado por dimensão", () => {
+  const rows = [row("server_startup", "lt5s", 6), row("server_startup_step", "lt1s", 6, "linux", { step: "listen" }),
+    row("server_startup_step", "lt5s", 6, "linux", { step: "restore", restored: "2-3" }),
+    row("app_ready", "lt1s", 6, "linux", { client: "ios", route: "tailscale", servers: "2-3" }), row("app_ready", "lt3s", 6, "linux", { client: "ios" }),
+    row("dictation", "lt3s", 6, "linux", { route: "sessao", status: "ok", provider: "groq", audio: "lt15s" })];
+  const start = card(rows, "server_startup");
+  assert.deepEqual(start.blocks.map(b => b.by), ["os", "step"]);
+  assert.deepEqual(start.blocks[1].lines.map(l => l.key), ["listen", "restore"]);
+  const app = card(rows, "app_ready");
+  assert.deepEqual(app.blocks.find(b => b.by === "route")!.lines.map(l => l.key), ["tailscale", OLD]);
+  assert.deepEqual(card(rows, "dictation").blocks.map(b => [b.by, b.lines[0].key]), [["provider", "groq"], ["audio", "lt15s"]]);
+  const audio = card([row("dictation", "lt3s", 9, "linux", { provider: "groq", audio: "lt1m" }), row("dictation", "lt1s", 2, "linux", { provider: "groq", audio: "lt5s" }),
+    row("dictation", "lt1s", 7, "linux", { provider: "groq" })], "dictation").blocks.find(b => b.by === "audio")!;
+  assert.deepEqual(audio.lines.map(l => l.key), ["lt5s", "lt1m", OLD], "duração do áudio na ordem natural, antiga por último");
+});
+
+test("o filtro de sistema deixa só os pacotes dele; sem medida, família vazia", () => {
+  const rows = [row("first_reply", "lt3s", 4, "linux", { provider: "codex", surface: "terminal" }),
+    row("first_reply", "ge30s", 6, "windows", { provider: "codex", surface: "terminal" })];
+  const windows = card(rows, "first_reply");
+  assert.equal(windows.total, 10);
+  const only = family(rows, "first_reply", "windows").cards[0];
+  assert.equal(only.total, 6);
+  assert.equal(only.usually, "30 s ou mais");
+  assert.equal(only.verdict, "bad");
+  assert.equal(family(rows, "server_startup").cards.length, 0);
+  assert.equal(speedFamilies([], "all").length, 7, "as sete medidas sempre aparecem");
 });

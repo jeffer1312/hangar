@@ -3,7 +3,7 @@ import { createHash, createHmac } from 'node:crypto';
 import { apiEnv, configureApi, _resetApiEnvForTests } from './apiEnv';
 import { fetchCostsForServer, openEventStream, openEventStreamForServer, openSessionsStream, probeServerResponse } from './api';
 import { hmacSha256Hex, sha256Hex } from './hmac';
-import { baseOf, decidirRota, discoverConnectRoute, discoverRemoteRoute, esquecerRota, readConnectUrl, routeKind, subscribeRoutes, verifyServerIdentity, _resetRotasForTests } from './rota';
+import { baseOf, decidirRota, discoverConnectRoute, discoverRemoteRoute, esquecerRota, readConnectUrl, routeKind, routeLabel, subscribeRoutes, verifyServerIdentity, _resetRotasForTests } from './rota';
 import type { LanInfo, Server } from './servers';
 
 const TS = 'https://maq.tail.ts.net';
@@ -530,6 +530,7 @@ describe('rota do Connect', () => {
       rede({ [CONNECT]: maqDevice });
       await decidirRota(device());
       expect(routeKind(device())).toBe('connect');
+      expect(routeLabel(device())).toBe('connect');
     });
 
     it('says local when the proven local address wins', async () => {
@@ -538,6 +539,7 @@ describe('rota do Connect', () => {
       rede({ [TS]: { ...maqDevice, atraso: 100, lan_url: LAN }, [LAN]: maqDevice });
       await decidirRota(server);
       expect(routeKind(server)).toBe('local');
+      expect(routeLabel(server)).toBe('rede_local');
     });
 
     it('says tailscale when the learned Tailscale address answers for a saved non-Tailscale one', async () => {
@@ -547,10 +549,13 @@ describe('rota do Connect', () => {
       await decidirRota(server);
       expect(baseOf(server)).toBe(TS);
       expect(routeKind(server)).toBe('tailscale');
+      expect(routeLabel(server)).toBe('tailscale');
     });
 
     it('classifies the saved address by its host', () => {
       expect(routeKind({ ...srv(), baseUrl: TS })).toBe('tailscale');
+      // No diário o endereço salvo é `principal`, seja qual for o host.
+      expect(routeLabel({ ...srv(), baseUrl: TS })).toBe('principal');
       expect(routeKind({ ...srv(), baseUrl: 'https://pc.example' })).toBe('saved');
       expect(routeKind({ ...srv(), baseUrl: 'https://100.64.0.2:8443' })).toBe('tailscale');
       expect(routeKind({ ...srv(), baseUrl: 'https://100.128.0.1:8443' })).toBe('saved');
