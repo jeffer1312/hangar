@@ -1366,16 +1366,30 @@ export function getNewChatCommandsForServer(s: Server, cwd?: string | null, conf
 export interface ClaudeDefaultsBody { model?: string | null; effort?: string | null; permission?: string | null }
 export interface SessionDefaults { model: string; effort: string; permission: string }
 
-export async function getSessionDefaultsForServer(server: Server, provider: Provider, engine?: string | null,
-  signal?: AbortSignal, engineAccount?: string | null): Promise<SessionDefaults | null> {
+export interface SessionDefaultsRead {
+  defaults: SessionDefaults | null;
+  accountPermission: string | null;
+  accountPermissionHeadless: string | null;
+}
+
+/** O padrão salvo e, no Antigravity, o modo que a abertura sem escolha usa com terminal e sem. */
+export async function readSessionDefaultsForServer(server: Server, provider: Provider, engine?: string | null,
+  signal?: AbortSignal, engineAccount?: string | null): Promise<SessionDefaultsRead> {
   const query = new URLSearchParams({ provider, ...(engine ? { engine } : {}), ...(engineAccount ? { engine_account: engineAccount } : {}) });
-  const result = await apiFetchForServer<{ defaults: SessionDefaults | null }>(server,
+  const result = await apiFetchForServer<{ defaults: SessionDefaults | null; account_permission?: string | null;
+    account_permission_headless?: string | null }>(server,
     `/api/session-defaults?${query}`, { signal: comTeto(signal, 8000) }).catch((e: { code?: string }) => {
     // Convidado não tem padrão salvo; a recusa não é falha de leitura, que travaria a criação.
-    if (e?.code === 'erro_fora_do_convidado' || e?.code === 'session_defaults_owner_only') return { defaults: null };
+    if (e?.code === 'erro_fora_do_convidado' || e?.code === 'session_defaults_owner_only') return { defaults: null, account_permission: null, account_permission_headless: null };
     throw e;
   });
-  return result.defaults;
+  return { defaults: result.defaults, accountPermission: result.account_permission ?? null,
+    accountPermissionHeadless: result.account_permission_headless ?? null };
+}
+
+export async function getSessionDefaultsForServer(server: Server, provider: Provider, engine?: string | null,
+  signal?: AbortSignal, engineAccount?: string | null): Promise<SessionDefaults | null> {
+  return (await readSessionDefaultsForServer(server, provider, engine, signal, engineAccount)).defaults;
 }
 
 /** O padrão de criação gravado no servidor para o escopo; `null` apaga. Devolve o que ficou gravado. */

@@ -1,0 +1,20 @@
+[package]
+name = "hangar-codex-instructions"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+hangar-core.workspace = true
+regex.workspace = true
+serde_json = { workspace = true, features = ["arbitrary_precision"] }
+toml.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+tempfile.workspace = true
+
+[[example]]
+name = "read_inputs"
+path = "examples/read_inputs.rs"
+test = false

@@ -27,6 +27,10 @@ export function happened(r: FailureRecord): Happened {
 // Sigla ou nome próprio no começo da causa ("PC desligado") fica como está.
 export const lowerFirst = (s: string) => (/^[A-ZÀ-Ý]{2}/.test(s) ? s : s.charAt(0).toLowerCase() + s.slice(1));
 
+// De onde veio a falha: ferramenta do agente, servidor (saúde e ações pela API) ou a tela do app.
+export type Origin = "app" | "server" | "mcp";
+export const originOf = (r: FailureRecord): Origin => (r.event === "mcp.tool" ? "mcp" : r.event.startsWith("health.") || r.event === "http.action" ? "server" : "app");
+
 export function headline(r: FailureRecord): string {
   const f = r.fields ?? {};
   const code = text(f.codigo), cause = text(f.causa), action = r.action ?? text(f.action);
