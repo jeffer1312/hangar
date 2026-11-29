@@ -276,15 +276,16 @@ impl Store {
             task.last_status = outcome.status;
             let error: Option<String> = outcome.error.map(|s| s.chars().take(400).collect());
             // Só a falha que prova que nada saiu volta sozinha; a incerta e a manual ficam com a pessoa.
+            let regular = task.next_run_at.as_deref().and_then(|at| parse_instant(at).ok());
+            // A ocorrência regular que já vem antes da espera faz o papel da nova tentativa.
             let retry = (outcome.status == Status::Failed && !attempt.manual && task.input.enabled)
                 .then(|| RETRY_MINUTES.get(task.retries as usize).copied())
-                .flatten();
+                .flatten()
+                .filter(|wait| regular.is_none_or(|regular| regular > now + Duration::minutes(*wait)));
             task.last_error = match retry {
                 Some(wait) => {
                     task.retries += 1;
-                    let at = now + Duration::minutes(wait);
-                    let regular = task.next_run_at.as_deref().and_then(|at| parse_instant(at).ok());
-                    task.next_run_at = Some(regular.filter(|regular| *regular < at).unwrap_or(at).to_rfc3339());
+                    task.next_run_at = Some((now + Duration::minutes(wait)).to_rfc3339());
                     let note = format!(
                         "Nova tentativa automática em {wait} min ({} de {}).",
                         task.retries,

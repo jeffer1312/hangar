@@ -274,12 +274,16 @@ impl Host for SessionHost {
                             session: Some(name.clone()),
                         }
                     } else {
-                        // Só `uncertain` diz que pode ter saído; qualquer outra recusa, 5xx inclusive, veio antes da escrita.
+                        // 4xx e os 5xx destes códigos vêm antes da escrita e podem ser repetidos; outro 5xx fica incerto.
+                        let before_write = matches!(
+                            body["detail"]["code"].as_str(),
+                            Some("scheduled_runtime_unavailable" | "runtime_unhealthy" | "locate_timeout")
+                        );
                         failed(
                             body["detail"]["msg"]
                                 .as_str()
                                 .unwrap_or("Não foi possível confirmar o envio para a sessão."),
-                            false,
+                            status.is_server_error() && !before_write,
                             Some(name.clone()),
                         )
                     }

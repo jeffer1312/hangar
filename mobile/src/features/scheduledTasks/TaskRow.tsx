@@ -54,7 +54,7 @@ export const TaskRow = memo(function TaskRow({ task, timezone, disabled, onEdit,
     <Text style={[styles.detail, { color: c.faint }]}>{task.target.kind === 'session' ? task.target.name : [task.target.launch.cwd ? basename(task.target.launch.cwd) : m.scheduled_target_new(), task.target.launch.provider ? providerName(task.target.launch.provider) : ''].filter(Boolean).join(' · ')}</Text>
     <Text style={[styles.detail, { color: task.enabled ? c.accentText : c.faint }]}>{!task.enabled ? m.scheduled_status_paused() : task.next_run_at ? m.scheduled_next({ time: taskTime(task.next_run_at, timezone) }) : m.scheduled_not_scheduled()}</Text>
     <Text style={[styles.detail, { color: failed ? theme.tokens.status.error : c.muted }]}>{taskStatus(task)}{task.last_run_at ? ` · ${m.scheduled_last({ time: taskTime(task.last_run_at, timezone) })}` : ''}</Text>
-    {task.last_error ? <Text selectable style={[styles.detail, { color: theme.tokens.status.error }]}>{task.last_error}</Text> : null}
+    {task.last_error ? <Text selectable style={[styles.detail, { color: failed ? theme.tokens.status.error : c.muted }]}>{task.last_error}</Text> : null}
     {task.last_session ? <Pressable disabled={!onOpen || disabled} onPress={() => onOpen?.(task)} accessibilityRole="button" style={styles.open}>
       <Text style={[styles.detail, { color: c.accentText }]}>{m.scheduled_last_session()}</Text><Icon name="ExternalLink" size={14} color={c.accentText} />
     </Pressable> : null}

@@ -48,7 +48,10 @@ impl Engine {
         work: impl FnOnce(&Store) -> Result<R, Error> + Send + 'static,
     ) -> Result<R, Error> {
         let store = self.store.clone();
-        tokio::task::spawn_blocking(move || work(&store)).await.map_err(|_| Error::unavailable())?
+        tokio::task::spawn_blocking(move || work(&store)).await.map_err(|error| {
+            tracing::error!(code = "scheduled_store_task_failed", %error, "chamada ao armazenamento das tarefas parou");
+            Error::unavailable()
+        })?
     }
     fn mutated<R>(&self, result: Result<R, Error>) -> Result<R, Error> {
         if result.is_ok() {
