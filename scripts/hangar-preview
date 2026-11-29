@@ -616,11 +616,15 @@ if (cmd === 'folha') {
 }
 
 /**
- * Arquivo relativo do `upload` vale contra o cwd do agente, como no shot; o alvo vai como veio, mesmo com arquivo
- * de mesmo nome aqui. Sem alvo: um argumento só, ou o primeiro já absoluto (a regra do app).
+ * Arquivo relativo do `upload` vale contra o cwd do agente, como no shot; o alvo vai como veio. `@eN` e `css=` são
+ * sempre alvo, mesmo com arquivo de mesmo nome aqui; fora deles, o primeiro é arquivo quando é absoluto, quando é o
+ * único ou quando existe aqui.
  */
 function arquivosDoUpload(args) {
-  const semAlvo = args.length === 1 || /^([/~]|[A-Za-z]:[\\/]|\\\\)/.test(args[0]);
+  const primeiro = args[0];
+  const alvo = /^@e\d+$/.test(primeiro) || primeiro.startsWith('css=');
+  const semAlvo = !alvo && (args.length === 1 || /^([/~]|[A-Za-z]:[\\/]|\\\\)/.test(primeiro)
+    || (existsSync(primeiro) && statSync(primeiro).isFile()));
   for (let i = semAlvo ? 0 : 1; i < args.length; i++) if (!args[i].startsWith('~')) args[i] = resolve(args[i]);
 }
 

@@ -387,6 +387,7 @@ impl Hangar {
         async move {
             let api = api.ok_or_else(|| "upload: sem conexão com o servidor da sessão".to_owned())?;
             // Um teto para a chamada inteira: quem pediu espera o app por um prazo só, e a página não recebe nada depois.
+            let mut made = Vec::new();
             let resolve = async {
                 let mut files = Vec::new();
                 for (n, path) in paths.iter().enumerate() {
@@ -401,9 +402,11 @@ impl Hangar {
                             // Pasta própria por arquivo de cada chamada: duas cópias de mesmo nome nunca se sobrescrevem.
                             static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                             let copy = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let dir = copies.as_ref().ok_or("upload: sem pasta do usuário para a cópia")?.join(format!("{copy}-{n}"));
+                            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+                            let dir = copies.as_ref().ok_or("upload: sem pasta do usuário para a cópia")?.join(format!("{stamp}-{copy}-{n}"));
                             let target = dir.join(path.rsplit(['/', '\\']).next().filter(|f| !f.is_empty()).unwrap_or("arquivo"));
                             tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("upload: pasta da cópia: {e}"))?;
+                            made.push(dir.clone());
                             let copied = api.download(&name, &Source::Cited(path.clone()), target.clone(), |_, _| {}).await
                                 .map_err(|e| format!("upload: {path} não veio da máquina da sessão: {e:?}"))?;
                             match copied {
@@ -420,8 +423,13 @@ impl Hangar {
                 }
     Ok::<_, String>(files)
             };
-            tokio::time::timeout(budget, resolve).await.map_err(|_| format!("upload: a conferência e a cópia dos arquivos passaram de {} s; \
-                arquivo grande demais para entregar por cópia (sessão de outra máquina, ou app no Windows)", budget.as_secs()))?
+            let resolved = tokio::time::timeout(budget, resolve).await.map_err(|_| format!("upload: a conferência e a cópia dos arquivos passaram de {} s; \
+                arquivo grande demais para entregar por cópia (sessão de outra máquina, ou app no Windows)", budget.as_secs())).and_then(|r| r);
+            // Falhou no meio: a página não recebe nada, e as cópias desta chamada não ficam.
+            if resolved.is_err() {
+                for dir in made { let _ = tokio::fs::remove_dir_all(dir).await; }
+            }
+            resolved
         }
     }
 
