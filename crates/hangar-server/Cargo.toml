@@ -38,6 +38,7 @@ name = "other_terminal_lifecycle"
 path = "tests/other_terminal_lifecycle.rs"
 
 [dependencies]
+hangar-account-catalog.workspace = true
 hangar-harness-hooks.workspace = true
 hangar-codex-instructions.workspace = true
 hangar-guest-schema.workspace = true
