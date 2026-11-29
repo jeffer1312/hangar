@@ -6917,7 +6917,7 @@
   "native_catalog_alpha": "Name: A to Z",
   "native_catalog_weight": "Most tokens",
   "native_catalog_method": "How tokens are estimated",
-  "native_catalog_explanation": "Estimates use four characters per token. For skills, the catalog counts the header and loading adds the main instructions. For MCP tools, the estimate covers each tool definition. Unavailable resources, references, shared instructions, arguments, and results are excluded from the total. Loading varies by agent.",
+  "native_catalog_explanation": "Estimates use four characters per token. For skills, the catalog counts the header and loading adds the main instructions. For MCP tools, the estimate covers each tool definition. Resources marked as unavailable, references, shared instructions, arguments, and results are excluded from the total. Loading varies by agent.",
   "native_tour_tip_catalog_title": "See how much context each resource needs",
   "native_tour_tip_catalog_body": "Compare the skills and MCP tools provided by this server.",
   "native_settings_page_orchestration": "Orchestration",

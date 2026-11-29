@@ -6917,7 +6917,7 @@
   "native_catalog_alpha": "Nome: A a Z",
   "native_catalog_weight": "Mais tokens",
   "native_catalog_method": "Como os tokens são estimados",
-  "native_catalog_explanation": "A estimativa usa quatro caracteres por token. Para skills, o catálogo conta o cabeçalho e o uso acrescenta as instruções do arquivo principal. Para MCP, conta a definição de cada ferramenta. Recursos indisponíveis, referências, instruções compartilhadas, argumentos e resultados ficam fora do total. O carregamento varia conforme o agente.",
+  "native_catalog_explanation": "A estimativa usa quatro caracteres por token. Para skills, o catálogo conta o cabeçalho e o uso acrescenta as instruções do arquivo principal. Para MCP, conta a definição de cada ferramenta. Recursos marcados como indisponíveis, referências, instruções compartilhadas, argumentos e resultados ficam fora do total. O carregamento varia conforme o agente.",
   "native_tour_tip_catalog_title": "Quanto contexto cada recurso ocupa",
   "native_tour_tip_catalog_body": "Compare as skills e ferramentas MCP fornecidas por este servidor.",
   "native_settings_page_orchestration": "Orquestração",
