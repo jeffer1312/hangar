@@ -2775,6 +2775,10 @@ codificam ordem temporal; além disso, a escolha única juntava plugins diferent
 A seleção agora usa cada `installPath` do registro de instalação, conservando a precedência das
 skills pessoais. Cache sem registro não é fonte de plugins. Erro de leitura ou de formato interrompe
 a descoberta antes de alterar os espelhos; pasta instalada ausente não autoriza escolher outra versão.
+O `installPath` gravado por uma conta passa pela pasta dela (`~/.claude-<nome>/plugins/cache/…`, link
+para a principal); a descoberta o resolve e o reescreve sob `~/.claude/plugins/cache`, senão a ponte
+toma o link por pessoal e nunca mais o troca. Caminho que não cai no cache fica de fora. Entre
+entradas do mesmo plugin, a de escopo de usuário vence a de projeto.
 O reconciliador de skills e o fingerprint do Codex consomem essa mesma descoberta. A instalação de
 plugins nativos do Codex continua usando o catálogo e os comandos do próprio CLI.
 

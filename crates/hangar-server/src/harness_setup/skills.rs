@@ -34,31 +34,57 @@ pub(crate) fn skills(path: &Path) -> std::io::Result<Vec<PathBuf>> {
         .collect())
 }
 fn installed_skills(home: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let bytes = match fs::read(home.join(".claude/plugins/installed_plugins.json")) {
+    let registry = home.join(".claude/plugins/installed_plugins.json");
+    let bytes = match fs::read(&registry) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
         Err(error) => return Err(error),
     };
-    let installed: Value = serde_json::from_slice(&bytes)?;
-    let invalid = || {
+    let invalid = |detail: String| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "Registro de plugins instalados inválido",
+            format!("Registro de plugins instalados inválido ({}): {detail}", registry.display()),
         )
     };
+    let installed: Value =
+        serde_json::from_slice(&bytes).map_err(|error| invalid(error.to_string()))?;
     let plugins = installed
         .get("plugins")
         .and_then(Value::as_object)
-        .ok_or_else(invalid)?;
+        .ok_or_else(|| invalid("sem o objeto plugins".into()))?;
+    // O link precisa cair dentro de `roots`: fora dele a ponte o toma por pessoal e nunca o troca.
+    let cache = home.join(".claude/plugins/cache");
+    let canonical_cache = match fs::canonicalize(&cache) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(error) => return Err(error),
+    };
     let mut found = Vec::new();
-    for entries in plugins.values() {
-        for entry in entries.as_array().ok_or_else(invalid)? {
+    for (id, entries) in plugins {
+        let entries = entries
+            .as_array()
+            .ok_or_else(|| invalid(format!("{id} não é uma lista")))?;
+        let mut paths = Vec::new();
+        for entry in entries {
             let path = entry
                 .get("installPath")
                 .and_then(Value::as_str)
                 .filter(|path| !path.is_empty())
-                .ok_or_else(invalid)?;
-            found.extend(skills(&Path::new(path).join("skills"))?);
+                .ok_or_else(|| invalid(format!("{id} sem installPath")))?;
+            let user = entry.get("scope").and_then(Value::as_str).is_none_or(|scope| scope == "user");
+            paths.push((!user, path));
+        }
+        // A instalação do usuário vence a de um projeto quando as versões divergem.
+        paths.sort_by_key(|(project, _)| *project);
+        for (_, path) in paths {
+            let canonical = match fs::canonicalize(path) {
+                Ok(path) => path,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            if let Ok(relative) = canonical.strip_prefix(&canonical_cache) {
+                found.extend(skills(&cache.join(relative).join("skills"))?);
+            }
         }
     }
     Ok(found)
