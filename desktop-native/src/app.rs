@@ -1992,6 +1992,8 @@ impl Hangar {
                 let selection = self.selection;
                 self.session_task = Some(self.runtime.spawn(forward_stream(api, Some(session.name), connection, Some(selection), tx)));
             }
+            // Junto com o stream, não depois dele: esperar o stream conectar somava uma ida e volta à abertura.
+            self.load_history(cx);
         }
         self.conversation = Default::default();
         self.sync_activity(cx);
@@ -2103,6 +2105,7 @@ impl Hangar {
         let etag = self.etag.clone();
         let tx = self.tx.clone();
         self.history_task = Some(self.runtime.spawn(async move {
+            api::route::ensure(&api).await;
             let result = api.history(&name, limit, etag.as_deref()).await;
             let _ = tx.send(Envelope { connection, selection: Some(selection), payload: Payload::History(revision, limit, result) }).await;
         }));
@@ -2542,7 +2545,7 @@ impl Hangar {
                 let _ = frame.applied.send(applied);
             }
             Payload::History(revision, limit, result) if revision == self.revision && limit == self.history_limit
-                && result.is_ok() && !self.history_installed && !self.stream_caught_up && self.chat_online && self.held_history.is_none() => {
+                && result.is_ok() && !self.history_installed && !self.stream_caught_up && self.held_history.is_none() => {
                 api::open_trace(|| "history held".into());
                 self.held_history = Some(Envelope { connection: envelope.connection, selection: envelope.selection,
                     payload: Payload::History(revision, limit, result) });
