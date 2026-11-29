@@ -246,8 +246,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 
 - **Observação terminal tem uma captura canônica por rodada, sem grade auxiliar.** O controle
   tmux confere sessão/pane a cada leitura; a análise acompanha esse quadro. Em Claude com
-  terminal e o Rust de pé, o estado temporal é do `Monitor` do Rust, que pega o quadro do pool em
-  processo; Pi, omp e Kimi usam o quadro compartilhado do ator em `runtime/other_terminal/`,
+  terminal e o Rust de pé, o estado temporal é do `Monitor` do crate `hangar-terminal-monitor`,
+  integrado pelo `Sources` do servidor, que pega o quadro do pool em processo; Pi, omp e Kimi
+  usam o quadro compartilhado do ator em `runtime/other_terminal/`,
   sem observador Python ou HTTP para os fatos. O `hangar-other-terminal-policy` interpreta o quadro
   e a caixa de digitação. O ator confere a identidade, escreve e confirma a entrega. O cliente da
   ponte do observador usa somente HTTP sem proxy/redirect
@@ -6324,3 +6325,20 @@ preparadas e recuperaram um marcador presente só no histórico. O desktop foi c
 os componentes reais e uma API de dados isolada; a recuperação usa regressões do coordenador.
 Isso não comprova uma transferência física completa de uma sessão Antigravity; esse limite
 fica explícito no PR.
+
+## Monitor de terminal em crate próprio (29/11/2026)
+
+O `hangar-terminal-monitor` reúne o monitor, as transições temporais, as bordas de entrega,
+a memória de permissões, a projeção dos cartões do plugin e a política de prévia. Depende do
+`hangar-core`, dos contratos de API e de interações, sem depender do servidor.
+
+O `hangar-server` implementa `Sources` e conserva a captura no pool ou no subprocesso,
+a leitura de sidecars e do transcript, a ligação ao runtime, o hub e a publicação. A classificação
+de diagnósticos e o registro de resposta visível chegam pela fonte; não há segunda tabela de
+códigos nem outro produtor de telemetria. Os caminhos públicos de `state` reexportam os mesmos
+tipos, preservando os consumidores e os formatos de eventos.
+
+Os testes da política acompanham a implementação; a prova de um monitor por hub continua no
+servidor, junto da composição que ela exercita. A comparação incremental usa uma edição de
+comentário no monitor, o mesmo teste de contagem de rodadas, perfil de teste e um job, com cache
+aquecido; os tempos e o alcance da prova ficam no relato da extração.
