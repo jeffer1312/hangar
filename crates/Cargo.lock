@@ -1721,6 +1721,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-codex-instructions"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "proptest",
+ "regex",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "hangar-codex-transfer"
 version = "0.1.0"
 dependencies = [
@@ -2367,6 +2379,7 @@ dependencies = [
  "hangar-cliproxy-setup",
  "hangar-codex",
  "hangar-codex-account-sync",
+ "hangar-codex-instructions",
  "hangar-codex-transfer",
  "hangar-computer-control-setup",
  "hangar-connect",
