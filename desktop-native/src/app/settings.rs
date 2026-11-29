@@ -1280,6 +1280,32 @@ pub(crate) fn settings_alert_banner(kind: theme::Alert, text: impl IntoElement) 
         .child(div().flex_1().min_w_0().whitespace_normal().child(text))
 }
 
+/// Cabeçalho de uma tabela dentro de `settings_box`. Cada coluna é `(rótulo, largura)`: `None` estica, `Some` é fixa
+/// e alinhada à direita, para números.
+pub(crate) fn settings_table_head(columns: &[(String, Option<f32>)]) -> Div {
+    table_line(columns.iter().map(|(_, width)| *width), columns.iter().map(|(label, _)| label.clone().into_any_element()))
+        .py(px(10.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint())
+        .bg(theme::inset()).border_b_1().border_color(theme::border())
+}
+
+/// Linha da tabela, com as larguras do cabeçalho.
+pub(crate) fn settings_table_row(widths: &[Option<f32>], cells: impl IntoIterator<Item = AnyElement>) -> Div {
+    table_line(widths.iter().copied(), cells).mt(px(-1.)).border_t_1().border_color(theme::border()).py(px(12.)).hover(|el| el.bg(theme::hover()))
+}
+
+fn table_line(widths: impl Iterator<Item = Option<f32>>, cells: impl IntoIterator<Item = AnyElement>) -> Div {
+    div().flex().items_center().gap(px(14.)).px(px(18.))
+        .children(widths.zip(cells).map(|(width, cell)| match width {
+            None => div().flex_1().min_w_0().child(cell),
+            Some(width) => div().w(px(width)).flex_shrink_0().flex().justify_end().child(cell),
+        }))
+}
+
+/// Número de tabela, em fonte de largura fixa para as colunas alinharem.
+pub(crate) fn table_number(text: impl Into<SharedString>) -> Div {
+    div().font_family(theme::MONO).text_size(px(12.5)).text_color(theme::text()).child(text.into())
+}
+
 /// Botão que abre e fecha um trecho (seção da Voz, "por quê?"): o `AccordionTrigger` do kit anuncia aberto/fechado, que o
 /// `Button` não expõe, e o foco próprio — guardado pelo kit entre desenhos, como o do `Button` — o põe no Tab com Enter e Espaço.
 #[derive(IntoElement)]

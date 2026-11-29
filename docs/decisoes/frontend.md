@@ -456,6 +456,7 @@ que o próprio painel e sumia, e com a coluna na largura toda o controle de uma 
 - Dentro de seção com `section_head` a linha não repete o ícone (`setting_row_plain` /
   `row_plain`). Erro e aviso de página ou de bloco são `settings_alert_banner` (véu da cor do estado
   a 14 %, borda a 30 %, texto clareado), nunca texto vermelho solto, que some sobre imagem.
+- Tabelas (Skills / MCP): `settings_table_head`/`settings_table_row`, números em `theme::MONO`.
 - A caixa "Ver ao vivo" da Aparência (360 px, opaca, sobre a conversa) não muda: usa só o corpo da
   página (`SettingsPage::into_body`).
 
