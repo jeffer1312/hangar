@@ -2483,6 +2483,7 @@ dependencies = [
  "hangar-terminal-drive",
  "hangar-terminal-launch",
  "hangar-terminal-monitor",
+ "hangar-terminal-pty",
  "hangar-ticket-actions",
  "hangar-transcript",
  "hangar-update-news",
@@ -2709,6 +2710,18 @@ dependencies = [
  "tokio",
  "tracing",
  "unicode-width",
+]
+
+[[package]]
+name = "hangar-terminal-pty"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "hangar-core",
+ "libc",
+ "portable-pty",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
