@@ -22,7 +22,7 @@ export function ResourceCatalogAnimation({ width }: { width: number }) {
     ? { name: 'sessions', description: m.native_catalog_sample_sessions(), catalog: 160, load: null }
     : { name: 'hangar-preview', description: m.native_catalog_sample_preview(), catalog: 300, load: 3200 };
   return <View style={{ width, minHeight: 155, padding: theme.base.space[3] }} accessible={false}>
-    <Text style={{ color: c.text }}>{tool ? m.native_catalog_mcp() : m.native_catalog_skills()}</Text>
+    <Text style={{ color: c.text, fontSize: theme.base.text.sm }}>{tool ? m.native_catalog_mcp() : m.native_catalog_skills()}</Text>
     <Animated.View key={item.name} entering={still ? undefined : FadeIn.duration(180)}>
       <ResourceCatalogRow item={item} expanded />
     </Animated.View>

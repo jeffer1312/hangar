@@ -8,6 +8,7 @@ use serde::Deserialize;
 struct Resource {
     name: String,
     description: String,
+    details: Option<String>,
     catalog: usize,
     load: Option<usize>,
 }
@@ -109,10 +110,17 @@ impl Hangar {
         for (index, (item, short)) in rows.into_iter().enumerate() {
             let expanded = self.resource_catalog.expanded.as_ref() == Some(&item.name);
             let name = item.name.clone();
-            let summary = item.description.split_whitespace().collect::<Vec<_>>().join(" ");
-            let row = resource_row(name.clone(), if expanded { summary } else { short }, item.catalog, item.load);
+            let row = resource_row(name.clone(), short, item.catalog, item.load);
             page = page.child(div().id(("catalog-item", index)).px_2().py_2().border_t_1().border_color(theme::border()).cursor_pointer().child(row)
                 .on_click(cx.listener(move |this, _, _, cx| { this.resource_catalog.expanded = (!expanded).then(|| name.clone()); cx.notify(); })));
+            if expanded {
+                let details = item.details.as_deref().unwrap_or(&item.description).to_owned();
+                if item.load.is_some() {
+                    page = page.child(super::settings::markdown_block(format!("catalog-details-{}", item.name), details));
+                } else {
+                    page = page.child(div().px_2().text_sm().whitespace_normal().child(details));
+                }
+            }
         }
         page.child(div().flex().child(refresh)).child(Button::new("catalog-method").small().outline().label(tr("catalog_method"))
             .on_click(cx.listener(|this, _, _, cx| { this.resource_catalog.method ^= true; cx.notify(); })))

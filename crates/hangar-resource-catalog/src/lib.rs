@@ -7,6 +7,7 @@ use std::{fs, io, path::Path};
 pub struct Item {
     name: String,
     description: String,
+    details: String,
     catalog: usize,
     load: Option<usize>,
 }
@@ -46,6 +47,7 @@ pub fn inventory(home: &Path, tools: &[Value]) -> io::Result<Value> {
         skills.push(Item {
             name: meta.name,
             description: meta.description,
+            details: body.to_owned(),
             catalog: tokens(header),
             load: Some(tokens(body)),
         });
@@ -56,6 +58,7 @@ pub fn inventory(home: &Path, tools: &[Value]) -> io::Result<Value> {
         .map(|tool| Item {
             name: tool["name"].as_str().unwrap_or_default().into(),
             description: tool["description"].as_str().unwrap_or_default().into(),
+            details: format!("{tool:#}"),
             catalog: tokens(&tool.to_string()),
             load: None,
         })

@@ -13,6 +13,7 @@ mod appearance_page;
 mod beta_page;
 pub(crate) mod memory_dream;
 mod guide;
+pub(super) use guide::markdown_block;
 mod manual_page;
 mod updates_page;
 

@@ -5103,6 +5103,7 @@ export async function checkInviteForServer(s: Server): Promise<boolean> {
 // O menu de Configurações escolhe a máquina; ler do servidor "ativo" global trocaria de máquina calado.
 
 export interface ResourceCatalogItem {
+  details?: string;
   name: string;
   description: string;
   catalog: number;

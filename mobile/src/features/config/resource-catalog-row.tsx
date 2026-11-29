@@ -14,7 +14,7 @@ export function ResourceCatalogRow({ item, expanded }: { item: ResourceCatalogIt
   const c = useSettingsColors();
   return <View style={[styles.row, { borderColor: c.border }]}>
     <Text style={[styles.name, { color: c.text }]}>{item.name}</Text>
-    <Text style={{ color: c.muted }} numberOfLines={expanded ? undefined : 2}>{expanded ? item.description : catalogSummary(item)}</Text>
+    <Text style={[styles.description, { color: c.muted }]} numberOfLines={expanded ? undefined : 2}>{catalogSummary(item)}</Text>
     <Text style={[styles.cost, { color: c.text }]}>{m.native_catalog_listed()} ≈ {item.catalog}
       {'   ·   '}{item.load === null ? m.native_catalog_variable() : m.native_catalog_used() + ' +' + item.load}</Text>
   </View>;
@@ -23,5 +23,6 @@ export function ResourceCatalogRow({ item, expanded }: { item: ResourceCatalogIt
 const styles = StyleSheet.create(theme => ({
   row: { borderTopWidth: 1, paddingVertical: theme.base.space[3], gap: theme.base.space[1] },
   name: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
+  description: { fontSize: theme.base.text.sm },
   cost: { fontSize: theme.base.text.xs, fontVariant: ['tabular-nums'] },
 }));

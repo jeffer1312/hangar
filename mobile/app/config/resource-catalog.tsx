@@ -1,4 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
+import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
+import { mkMarkdownStyle } from '../../src/chat/AssistantBubble';
 import { useUnistyles } from 'react-native-unistyles';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import { getResourceCatalog, type ResourceCatalog } from '@hangar/core';
@@ -14,6 +16,9 @@ export default function CatalogSettings() {
   const server = useServers(s => s.active());
   const c = useSettingsColors();
   const { theme } = useUnistyles();
+  const markdown = useMemo(() => mkMarkdownStyle(theme), [theme]);
+  const mutedText = { color: c.muted, fontSize: theme.base.text.sm };
+  const bodyText = { color: c.text, fontSize: theme.base.text.sm };
   const [result, setResult] = useState<{ server: typeof server; data?: ResourceCatalog; error?: string }>();
   const [revision, setRevision] = useState(0);
   const [tab, setTab] = useState<keyof ResourceCatalog>('skills');
@@ -40,27 +45,35 @@ export default function CatalogSettings() {
   const visible = rows.filter(i => (i.name + ' ' + catalogSummary(i) + ' ' + i.description).toLocaleLowerCase().includes(filter))
     .sort((a, b) => (alphabetical ? 0 : b.catalog - a.catalog) || a.name.localeCompare(b.name));
   return <Pagina>
-    <Text style={{ color: c.muted }}>{m.native_catalog_intro()}</Text>
+    <Text style={mutedText}>{m.native_catalog_intro()}</Text>
     {server && <View style={{ alignSelf: 'flex-start' }}>
       <Pill label={m.native_catalog_refresh()} icon="RefreshCw" onPress={() => setRevision(i => i + 1)} />
     </View>}
-    {!server || !data ? <Text style={{ color: c.muted }}>{!server ? m.native_settings_offline() : current?.error ?? m.native_loading()}</Text> :
+    {!server || !data ? <Text style={mutedText}>{!server ? m.native_settings_offline() : current?.error ?? m.native_loading()}</Text> :
       <>
         <TourAnchor id="settings-resource-catalog"><View style={{ flexDirection: 'row', gap: theme.base.space[2] }}>
           {(['skills', 'tools'] as const).map(key => <Pressable key={key} accessibilityRole="tab" accessibilityState={{ selected: key === tab }}
             onPress={() => { setTab(key); setExpanded(''); setQuery(''); }} style={{ padding: theme.base.space[3], borderBottomWidth: 2, borderColor: key === tab ? c.accent : c.border }}>
-            <Text style={{ color: c.text }}>{key === 'skills' ? m.native_catalog_skills() : m.native_catalog_mcp()} ({data[key].length})</Text>
+            <Text style={bodyText}>{key === 'skills' ? m.native_catalog_skills() : m.native_catalog_mcp()} ({data[key].length})</Text>
           </Pressable>)}
         </View></TourAnchor>
-        <Text style={{ color: c.text }}>{m.native_catalog_total({ n: String(rows.reduce((n, i) => n + i.catalog, 0)) })}</Text>
+        <Text style={bodyText}>{m.native_catalog_total({ n: String(rows.reduce((n, i) => n + i.catalog, 0)) })}</Text>
         <TextInput accessibilityLabel={m.native_catalog_search()} placeholder={m.native_catalog_search()} placeholderTextColor={c.muted}
-          style={{ padding: theme.base.space[3], color: c.text, borderColor: c.borderStrong, borderWidth: 1, borderRadius: theme.base.radius.md }} value={query} onChangeText={setQuery} />
+          style={{ padding: theme.base.space[3], ...bodyText, borderColor: c.borderStrong, borderWidth: 1, borderRadius: theme.base.radius.md }} value={query} onChangeText={setQuery} />
         <Pill label={alphabetical ? m.native_catalog_alpha() : m.native_catalog_weight()} onPress={() => setAlphabetical(v => !v)} />
-        <View>{visible.map(item => <Pressable key={item.name} accessibilityRole="button" accessibilityState={{ expanded: expanded === item.name }}
-          onPress={() => setExpanded(expanded === item.name ? '' : item.name)}><ResourceCatalogRow item={item} expanded={expanded === item.name} /></Pressable>)}</View>
-        {visible.length === 0 && <Text style={{ color: c.muted }}>{m.native_catalog_empty()}</Text>}
+        <View>{visible.map(item => {
+          const open = expanded === item.name;
+          const details = item.details ?? item.description;
+          return <View key={item.name}>
+            <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }}
+              onPress={() => setExpanded(open ? '' : item.name)}><ResourceCatalogRow item={item} expanded={open} /></Pressable>
+            {open && (item.load === null ? <Text selectable style={bodyText}>{details}</Text>
+              : <EnrichedMarkdownText markdown={details} markdownStyle={markdown} flavor="github" />)}
+          </View>;
+        })}</View>
+        {visible.length === 0 && <Text style={mutedText}>{m.native_catalog_empty()}</Text>}
         <Pill label={m.native_catalog_method()} onPress={() => setMethod(v => !v)} />
-        {method && <Text style={{ color: c.muted }}>{m.native_catalog_explanation()}</Text>}
+        {method && <Text style={mutedText}>{m.native_catalog_explanation()}</Text>}
       </>}
   </Pagina>;
 }
