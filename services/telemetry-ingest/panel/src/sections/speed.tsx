@@ -32,10 +32,11 @@ const TEXT: Record<string, { title: string; explain: string; icon: LucideIcon; u
 const BLOCK: Record<string, string> = { os: "Por sistema", prewarm: "Reserva pré-aquecida", model: "Por modelo", client: "Por app",
   route: "Por caminho até o servidor", provider: "Por serviço de transcrição", audio: "Por duração do áudio", worktree: "Em worktree",
   effort: "Por esforço", cache: "Conversa já no aparelho", history: "Por tamanho da conversa", servers: "Por servidores no app",
-  "dictation:route": "Por onde ditou" };
+  "dictation:route": "Por onde ditou", machine: "Pelo estado da máquina que mediu" };
 // Rótulo curto do seletor quando o cartão tem mais de uma divisão.
 const PICK: Record<string, string> = { os: "Sistema", prewarm: "Pré-aquecida", worktree: "Worktree", model: "Modelo", effort: "Esforço", client: "App",
-  route: "Caminho", "dictation:route": "Origem", cache: "Cache", history: "Tamanho", servers: "Servidores", provider: "Serviço", audio: "Áudio" };
+  route: "Caminho", "dictation:route": "Origem", cache: "Cache", history: "Tamanho", servers: "Servidores", provider: "Serviço", audio: "Áudio",
+  machine: "Máquina" };
 const SKIPPED: Record<string, [string, string]> = { cancelled: ["cancelado", "cancelados"], error: ["com erro", "com erro"], warning: ["com aviso", "com aviso"] };
 const STEP_BLOCK: Record<string, string> = { session_ready: "Etapas da abertura · quanto cada uma leva", server_startup: "Etapas da subida · desde o servidor começar" };
 const VERDICT: Record<Exclude<Verdict, "few">, { label: string; icon: LucideIcon; className: string }> = {
@@ -54,6 +55,7 @@ const LINE_VALUES: Record<string, Record<string, string>> = {
   worktree: { true: "em worktree", false: "sem worktree" },
   effort: { default: "padrão", none: "sem esforço", minimal: "mínimo", low: "baixo", medium: "médio", high: "alto", xhigh: "muito alto", max: "máximo", other: "outro" },
   cache: { warm: "já estava no aparelho", cold: "veio do servidor", other: "outro" },
+  machine: { calm: "máquina folgada", busy: "processador ocupado", low_mem: "memória quase cheia" },
   history: { "0": "vazia", lt50: "menos de 50 itens", lt200: "50 a 200 itens", lt500: "200 a 500 itens", ge500: "500 itens ou mais" },
   servers: { "0": "nenhum", "1": "1 servidor", "2-3": "2 a 3 servidores", "4-9": "4 a 9 servidores", ge10: "10 ou mais servidores" },
   provider: { openai: "OpenAI", groq: "Groq", elevenlabs: "ElevenLabs", whisper_cpp: "whisper.cpp (local)", other: "outro serviço" },
@@ -138,6 +140,17 @@ function Headline({ card, unit, caption }: { card: SpeedCard; unit: [string, str
 }
 const upperFirst = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 
+// O mesmo tempo só com a máquina folgada: o que sobra de lentidão é do Hangar, não da máquina.
+function Calm({ calm }: { calm: Dist }) {
+  return (
+    <div className={cn("rounded-lg border border-dashed px-3 py-2 text-[13px]", calm.few && "opacity-55")}>
+      <span className="text-muted-foreground">Com a máquina folgada, </span>
+      {calm.few ? <span className="text-faint">{fewText(calm.total)}</span>
+        : <><b className="font-semibold tabular">{calm.usually}</b><span className="text-faint"> · 9 em 10: {calm.nine}</span></>}
+    </div>
+  );
+}
+
 // A parte do Hangar dentro da primeira resposta.
 function Ack({ ack }: { ack: Dist | null }) {
   return (
@@ -174,6 +187,7 @@ function Card({ family, card, index, searching }: { family: SpeedFamily; card: S
       ) : <Title event={card.event} />}
       <Headline card={card} unit={t.unit} caption={family.hasAck ? "O modelo respondeu em" : undefined} />
       {family.hasAck ? <Ack ack={card.ack} /> : null}
+      {card.calm && card.calm.total > 0 && card.calm.total < card.total ? <Calm calm={card.calm} /> : null}
       {card.skipped.length ? (
         <p className="text-[12px] text-faint">Fora da conta: {card.skipped.map(s => fmt.format(s.count) + " " + (SKIPPED[s.key]?.[s.count === 1 ? 0 : 1] ?? s.key)).join(" · ")}.</p>
       ) : null}

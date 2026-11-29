@@ -6295,6 +6295,17 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   período de coleta e visto terminar até 2 min antes. **Os avisos `other` da lista** eram as linhas `acao` e
   `leitura` do `apiFetchRes` e nomes de tela fora da lista: o nome agora vem de uma lista fechada dos que os
   apps gravam, e a rota genérica do `detalhe` vira o código do recurso.
+- **Estado da máquina nas medidas de tempo (29/11/2026).** Pedido do dono: o `chat_open` do desktop no Linux tinha
+  ~5% das aberturas entre 1 e 10 s e duas acima de 20 s, com duas máquinas em 10% e 14% acima de 1 s, e nada
+  dizia se era o Hangar ou a máquina. Toda medida de tempo leva `load` (no Windows, `cpu`) e `mem_free`, nas
+  faixas do retrato da falha, lidos quando a medida termina; duas dimensões em poucas faixas, porque cada uma
+  multiplica as combinações dos contadores, e uma máquina num dia passa por poucas. O servidor lê só memória e
+  carga (`telemetry_ctx::with_pressure`, sem disco) a cada medida; o desktop manda os números e o servidor põe
+  nas faixas (`events::with_pressure`). No Windows, uma amostra do processador a cada 5 s numa tarefa só: a
+  diferença entre duas leituras avulsas era a média desde a medida anterior, horas às vezes; o retrato da falha
+  passou a ler a mesma amostra. O Expo não manda: ler carga ou memória lá pede módulo nativo e binário novo. O
+  painel junta as faixas em três estados (folgada; processador ocupado: carga ≥ 1 por núcleo ou uso ≥ 80%;
+  memória quase cheia: menos de 10% livre, que vence o processador) e mostra o tempo só com a máquina folgada.
 
 ## Servidor tmux antigo vivo não ganha outro por cima (27/11/2026)
 
