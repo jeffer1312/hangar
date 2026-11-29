@@ -582,15 +582,15 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         onTogglePanel={onTogglePanel}
         panelOpen={panelOpen}
       />
-      <RenameSuggestion serverId={serverId} name={name} userMessages={userMessages} />
-      <HandoffBand serverId={serverId} name={name} />
       <MoreSheet open={moreOpen} onClose={() => setMoreOpen(false)} serverId={serverId} name={name} orq={orq}
                  provider={provider} semTerminal={semTerminal} temPergunta={!!askPayload}
                  recarregar={recarregavel ? { bloqueado: recarregarBloqueado, onPress: recarregar } : undefined}
                  trocarModo={modoTrocavel && !soLeitura && !codexPreThread ? { bloqueado: modoBloqueado, trocando: trocandoModo, onPress: trocarModo } : undefined} />
       <SessionPickerSheet open={pickerOpen} onClose={() => setPickerOpen(false)} atual={name} serverId={serverId} />
-      {/* Lista e Composer dentro do mesmo KAV: ambos sobem com o teclado e a lista termina acima do composer */}
+      {/* As faixas ficam dentro da área que acompanha o teclado para não deslocar sua origem ao aparecer ou sumir. */}
       <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.body}>
+        <RenameSuggestion serverId={serverId} name={name} userMessages={userMessages} />
+        <HandoffBand serverId={serverId} name={name} />
         <ComposerViewport>
         {stateEvent?.codex_buffering ? (
           <Text style={styles.notice} accessibilityLiveRegion="polite">{m.chat_codex_buffering()}</Text>
