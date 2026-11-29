@@ -10,8 +10,11 @@ const recolhida = atom({ plugin: 'github-actions', key: 'recolhida' } as const, 
 const abertos = atom({ plugin: 'github-actions', key: 'abertos' } as const, [] as string[])
 
 const INTERVALO_MS = 60_000
-// Runs mais novos da branch lidos por consulta: cobre os commits lembrados (MAX_COMMITS) e seus workflows.
-const RUNS_DA_BRANCH = 30
+// Enquanto o run de um push não aparece, relê mais cedo: o prazo dele é PRAZO_PUSH_MS.
+const INTERVALO_AGUARDANDO_MS = 15_000
+// Runs mais novos da branch lidos numa chamada. Branch movimentada (a base, num merge) pode deixar o commit
+// da sessão fora da janela: aí só ele é lido à parte.
+const RUNS_DA_BRANCH = 100
 // Depois de um push o run novo leva alguns segundos para aparecer na API.
 const ESPERA_PUSH_MS = 3_000
 const PRAZO_PUSH_MS = 120_000
@@ -152,7 +155,20 @@ async function consultar($: EngineInterface, antes: GhView | null): Promise<GhVi
   let porCommit: RunGh[][] = []
   if (shas.length) {
     const runs = lerJson<RunGh[]>(runSaida, runArgv)
-    porCommit = shas.map(sha => runs.filter(r => r.headSha === sha))
+    const fora = runs.length >= RUNS_DA_BRANCH ? shas.filter(sha => !runs.some(r => r.headSha === sha)) : []
+    const avulsos = await Promise.all(fora.map(async sha => {
+      const argv = ['gh', 'run', 'list', '--commit', sha, '--limit', '20',
+        '--json', 'databaseId,workflowName,status,conclusion,headSha,url,startedAt,updatedAt']
+      try {
+        return lerJson<RunGh[]>(await sh($, argv), argv)
+      } catch (err) {
+        if (err instanceof SemGh) throw err
+        erro = piorErro(erro, String(err))
+        return []
+      }
+    }))
+    const todos = [...runs, ...avulsos.flat()]
+    porCommit = shas.map(sha => todos.filter(r => r.headSha === sha))
   }
   const visiveis = runsVisiveis(porCommit)
   if (aguardando && visiveis.some(r => r.headSha === aguardando?.sha)) aguardando = null
@@ -220,7 +236,9 @@ async function atualizar($: EngineInterface): Promise<void> {
       agendar($, ESPERA_LIMITE_MS)
     } else if (falhou || v?.falha) {
       agendar($, INTERVALO_MS)
-    } else if (aguardando || precisaConsultar(v)) {
+    } else if (aguardando) {
+      agendar($, INTERVALO_AGUARDANDO_MS)
+    } else if (precisaConsultar(v)) {
       agendar($, INTERVALO_MS)
     }
   }

@@ -135,3 +135,24 @@ test('uma consulta lista os runs da branch numa chamada só, por mais commits qu
   expect(listas).toHaveLength(1)
   expect(listas[0]).toContain('--branch feat/x')
 })
+
+test('branch cheia sem o commit da sessão entre os runs listados: só esse commit é lido à parte', async ($, on) => {
+  mock.clock(on, { now: 1_000 })
+  mock.store(on, { 'commits:sid': { em: 1, commits: [{ sha: 'cccccccc', branch: 'feat/x' }] } })
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('session.id', () => ({ value: 'sid' }) as never)
+  on('ui.render', () => ({ type: 'Box', props: {}, children: [] }) as never)
+  const outros = Array.from({ length: 100 }, (_, i) => run(1000 + i, `W${i}`, 'ffffffff', 'completed', 'success'))
+  const listas: string[] = []
+  on('process.run', (_, e) => {
+    const a = e.argv.join(' ')
+    if (a.startsWith('gh run list')) listas.push(a)
+    const out = a.startsWith('gh run list --branch') ? JSON.stringify(outros) : gh(e.argv)
+    return { value: { exitCode: out === null ? 1 : 0, stdout: out ?? '', stderr: '' } } as never
+  })
+  await $.session.start({ cwd: '/tmp', surface: 'terminal', isInteractive: true })
+  const ui = await $.ui.mount({ plugin: 'github-actions', surface: 'desktop', component: 'AbovePrompt', props: ABOVE })
+  for (let i = 0; i < 50 && !textos(await ui.drawn()).join('|').includes('passos'); i++) await ui.redraw()
+  expect(textos(await ui.drawn()).join('|')).toContain('passos')
+  expect(listas.filter(a => a.includes('--commit'))).toEqual([expect.stringContaining('--commit cccccccc')])
+})
