@@ -2,7 +2,7 @@ use std::fs::OpenOptions;
 use std::path::Path;
 use std::sync::Mutex;
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{DateTime, Duration, TimeZone, Utc};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::schedule::{parse_instant, validate_schedule};
@@ -11,6 +11,9 @@ use crate::{Attempt, Error, Outcome, Schedule, Status, Target, Task, TaskInput, 
 pub struct Store {
     connection: Mutex<Connection>,
 }
+
+/// Espera de cada nova tentativa depois de um envio que comprovadamente não saiu, em minutos.
+const RETRY_MINUTES: [i64; 3] = [1, 5, 15];
 
 impl Store {
     pub fn open(path: &Path) -> Result<Self, Error> {
@@ -52,6 +55,11 @@ impl Store {
         Ok(Self {
             connection: Mutex::new(connection),
         })
+    }
+
+    pub fn get(&self, id: &str) -> Result<Task, Error> {
+        let connection = self.connection.lock().map_err(|_| Error::unavailable())?;
+        read(&connection, id)
     }
 
     pub fn list(&self) -> Result<Vec<Task>, Error> {
@@ -104,6 +112,7 @@ impl Store {
                 last_error: None,
                 last_session: None,
                 attempt: None,
+                retries: 0,
             };
             let count: i64 = tx
                 .query_row("SELECT COUNT(*) FROM scheduled_tasks", [], |row| row.get(0))
@@ -142,6 +151,7 @@ impl Store {
             }
             if rescheduled || task.input.enabled != input.enabled {
                 task.next_run_at = scheduled(&input, now, zone)?;
+                task.retries = 0;
             }
             task.input = input;
             task.revision += 1;
@@ -164,6 +174,7 @@ impl Store {
             if task.input.enabled != enabled {
                 task.input.enabled = enabled;
                 task.next_run_at = scheduled(&task.input, now, zone)?;
+                task.retries = 0;
             }
             task.revision += 1;
             write(tx, &task)?;
@@ -212,20 +223,23 @@ impl Store {
             let id = hangar_core::ids::random_hex(16);
             task.attempt = Some(id.clone());
             task.last_run_at = Some(now.to_rfc3339());
+            // A execução não sobe a revisão: ela protege a edição da pessoa, e o editor aberto seguiria valendo.
             task.last_status = Status::Dispatching;
             task.last_error = None;
-            task.revision += 1;
             // A próxima ocorrência parte da volta do servidor; intervalos perdidos não formam uma fila.
             task.next_run_at = match task.input.schedule {
                 // "Executar agora" antes da data não cancela a execução marcada.
-                Schedule::Once { .. } if manual => task
+                // A nova tentativa marcada é a mesma execução: a manual a substitui, senão o pedido sai duas vezes.
+                Schedule::Once { .. } if manual && task.retries == 0 => task
                     .next_run_at
                     .take()
                     .filter(|at| parse_instant(at).is_ok_and(|at| at > now)),
+                Schedule::Once { .. } if manual => None,
                 Schedule::Once { .. } => None,
                 _ => scheduled(&task.input, now, zone)?,
             };
             let session_name = format!("task-{}-{}", &task.id[..8], &id[..12]);
+            let previous_session = task.last_session.clone();
             task.last_session = Some(match &task.input.target {
                 Target::Session { name, .. } => name.clone(),
                 Target::New { .. } => session_name.clone(),
@@ -235,14 +249,16 @@ impl Store {
                 task,
                 id,
                 session_name,
+                manual,
+                previous_session,
             })
         })
     }
 
-    pub fn finish(&self, attempt: &Attempt, outcome: Outcome) -> Result<bool, Error> {
+    pub fn finish(&self, attempt: &Attempt, outcome: Outcome, now: DateTime<Utc>) -> Result<bool, Error> {
         if !matches!(
             outcome.status,
-            Status::Sent | Status::Failed | Status::Uncertain
+            Status::Sent | Status::Failed | Status::Uncertain | Status::Skipped
         ) {
             return Err(Error::invalid("Resultado de envio inválido."));
         }
@@ -258,7 +274,29 @@ impl Store {
                 return Ok(false);
             }
             task.last_status = outcome.status;
-            task.last_error = outcome.error.map(|s| s.chars().take(512).collect());
+            let error: Option<String> = outcome.error.map(|s| s.chars().take(400).collect());
+            // Só a falha que prova que nada saiu volta sozinha; a incerta e a manual ficam com a pessoa.
+            let retry = (outcome.status == Status::Failed && !attempt.manual && task.input.enabled)
+                .then(|| RETRY_MINUTES.get(task.retries as usize).copied())
+                .flatten();
+            task.last_error = match retry {
+                Some(wait) => {
+                    task.retries += 1;
+                    let at = now + Duration::minutes(wait);
+                    let regular = task.next_run_at.as_deref().and_then(|at| parse_instant(at).ok());
+                    task.next_run_at = Some(regular.filter(|regular| *regular < at).unwrap_or(at).to_rfc3339());
+                    let note = format!(
+                        "Nova tentativa automática em {wait} min ({} de {}).",
+                        task.retries,
+                        RETRY_MINUTES.len()
+                    );
+                    Some(error.map_or(note.clone(), |error| format!("{error} {note}")))
+                }
+                None => {
+                    task.retries = 0;
+                    error
+                }
+            };
             // Resultado sem sessão conserva a que a reserva gravou, salvo a conversa nova que comprovadamente não abriu.
             if outcome.session.is_some() {
                 task.last_session = outcome.session;
@@ -268,7 +306,6 @@ impl Store {
                 task.last_session = None;
             }
             task.attempt = None;
-            task.revision += 1;
             write(tx, &task)?;
             Ok(true)
         })
@@ -284,7 +321,6 @@ impl Store {
                             .into(),
                     );
                     task.attempt = None;
-                    task.revision += 1;
                     write(tx, &task)?;
                 }
             }
@@ -449,11 +485,7 @@ fn validate(input: &TaskInput) -> Result<(), Error> {
             session_key,
             conversation,
         } => {
-            if name.is_empty()
-                || name.len() > 64
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            if !hangar_core::ids::valid_session_name(name)
                 || session_key
                     .as_ref()
                     .is_none_or(|key| key.is_empty() || key.len() > 128)

@@ -54,6 +54,11 @@ pub fn next_run<T: TimeZone>(
     }
 }
 
+/// O fuso das tarefas: o da máquina, ou UTC quando ele não pode ser lido.
+pub fn zone_or_utc(name: Option<&str>) -> chrono_tz::Tz {
+    name.and_then(|name| name.parse().ok()).unwrap_or(chrono_tz::UTC)
+}
+
 pub(crate) fn parse_instant(at: &str) -> Result<DateTime<Utc>, Error> {
     DateTime::parse_from_rfc3339(at)
         .map(|dt| dt.with_timezone(&Utc))

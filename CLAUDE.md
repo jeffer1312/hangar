@@ -887,6 +887,11 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [envio](docs/decisoes/plataforma.md#whatsapp-envio-por-rascunho-aprovado-24112026) e
   [edição](docs/decisoes/plataforma.md#whatsapp-foto-conversa-e-edição-no-cartão-26112026) e
   [atualização](docs/decisoes/plataforma.md#whatsapp-atualiza-sozinho-26112026).
+- **Tarefas agendadas (`hangar-scheduled-tasks`): o despachante dorme até a próxima ocorrência, o
+  SQLite roda fora das threads do servidor e a execução não sobe a revisão.** Intervalo com conversa
+  nova não abre outra com a anterior aberta (`skipped`); falha comprovada se repete em 1, 5 e 15 min,
+  incerta nunca; agentes usam a tool `scheduled_tasks` ou `hangar-send --tasks`.
+  [Regras](docs/decisoes/plataforma.md#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026).
 - **Nada nasce no Python: o objetivo é tirá-lo do projeto.** Rota, ponte, poller, integração e
   qualquer recurso novo vão para o Rust (`crates/`). Sem pedido explícito do usuário, no
   `backend/app/` só se apaga código. Toda linha que ACRESCENTA no Python — lógica, releitura,

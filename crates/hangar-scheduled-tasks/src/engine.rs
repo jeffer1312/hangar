@@ -5,13 +5,15 @@ use std::sync::Arc;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 
-use crate::{Attempt, Error, Outcome, Store, Target, Task, TaskInput};
+use crate::{Attempt, Error, Outcome, Schedule, Status, Store, Target, Task, TaskInput, TaskPatch};
 
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub trait Host: Send + Sync {
     fn prepare_target(&self, target: Target) -> HostFuture<'_, Result<Target, Error>>;
     fn dispatch(&self, attempt: Attempt) -> HostFuture<'_, Outcome>;
+    /// Se a sessão `name` ainda está aberta (viva ou adormecida).
+    fn is_open(&self, name: &str) -> HostFuture<'_, Result<bool, Error>>;
 }
 
 pub trait Clock: Send + Sync {
@@ -29,42 +31,49 @@ pub struct Engine {
     pub timezone: Tz,
     host: Arc<dyn Host>,
     clock: Arc<dyn Clock>,
+    /// Acorda o despachante quando a lista muda: ele dorme até a próxima ocorrência.
+    pub(crate) changed: tokio::sync::Notify,
 }
 
 impl Engine {
-    pub fn new(
-        store: Arc<Store>,
-        timezone: Tz,
-        host: Arc<dyn Host>,
-        clock: Arc<dyn Clock>,
-    ) -> Self {
-        Self {
-            store,
-            timezone,
-            host,
-            clock,
-        }
+    pub fn new(store: Arc<Store>, timezone: Tz, host: Arc<dyn Host>, clock: Arc<dyn Clock>) -> Self {
+        Self { store, timezone, host, clock, changed: tokio::sync::Notify::new() }
     }
     pub fn now(&self) -> DateTime<Utc> {
         self.clock.now()
+    }
+    /// O SQLite trava a thread enquanto espera o disco ou a trava do arquivo: fora das threads do servidor.
+    async fn blocking<R: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Store) -> Result<R, Error> + Send + 'static,
+    ) -> Result<R, Error> {
+        let store = self.store.clone();
+        tokio::task::spawn_blocking(move || work(&store)).await.map_err(|_| Error::unavailable())?
+    }
+    fn mutated<R>(&self, result: Result<R, Error>) -> Result<R, Error> {
+        if result.is_ok() {
+            self.changed.notify_one();
+        }
+        result
+    }
+    pub async fn list(&self) -> Result<Vec<Task>, Error> {
+        self.blocking(Store::list).await
     }
     pub async fn create(&self, input: TaskInput) -> Result<Task, Error> {
         self.create_with_request(input, None).await
     }
     /// A repetição responde antes de conferir o destino, que pode ter mudado desde a primeira criação.
-    pub async fn create_with_request(
-        &self,
-        mut input: TaskInput,
-        request_id: Option<&str>,
-    ) -> Result<Task, Error> {
-        if let Some(request_id) = request_id
-            && let Some(task) = self.store.find_request(request_id)?
+    pub async fn create_with_request(&self, mut input: TaskInput, request_id: Option<&str>) -> Result<Task, Error> {
+        let request_id = request_id.map(str::to_owned);
+        if let Some(request_id) = request_id.clone()
+            && let Some(task) = self.blocking(move |store| store.find_request(&request_id)).await?
         {
             return crate::store::repeated(task, &input);
         }
         self.prepare(&mut input).await?;
-        self.store
-            .create_with_request(input, request_id, self.now(), &self.timezone)
+        let (now, zone) = (self.now(), self.timezone);
+        let created = self.blocking(move |store| store.create_with_request(input, request_id.as_deref(), now, &zone)).await;
+        self.mutated(created)
     }
     async fn prepare(&self, input: &mut TaskInput) -> Result<(), Error> {
         unbind_clear(input);
@@ -72,29 +81,78 @@ impl Engine {
         unbind_clear(input);
         Ok(())
     }
-    pub async fn update(
-        &self,
-        id: &str,
-        mut input: TaskInput,
-        revision: u64,
-    ) -> Result<Task, Error> {
+    /// A edição traz só o que muda; o resto vem da tarefa gravada nessa mesma revisão.
+    pub async fn update(&self, id: &str, patch: TaskPatch, revision: u64) -> Result<Task, Error> {
+        let key = id.to_owned();
+        let stored = self.blocking(move |store| store.get(&key)).await?;
+        if stored.revision != revision {
+            return Err(Error::conflict());
+        }
+        let mut input = patch.apply(stored.input);
         self.prepare(&mut input).await?;
-        self.store
-            .update(id, input, revision, self.now(), &self.timezone)
+        let (key, now, zone) = (id.to_owned(), self.now(), self.timezone);
+        let updated = self.blocking(move |store| store.update(&key, input, revision, now, &zone)).await;
+        self.mutated(updated)
     }
-    pub fn reserve(&self, id: &str, manual: bool) -> Result<Attempt, Error> {
-        self.store.reserve(id, self.now(), &self.timezone, manual)
+    pub async fn set_enabled(&self, id: &str, enabled: bool, revision: u64) -> Result<Task, Error> {
+        let (key, now, zone) = (id.to_owned(), self.now(), self.timezone);
+        let saved = self.blocking(move |store| store.set_enabled(&key, enabled, revision, now, &zone)).await;
+        self.mutated(saved)
+    }
+    pub async fn delete(&self, id: &str, revision: u64) -> Result<(), Error> {
+        let key = id.to_owned();
+        let deleted = self.blocking(move |store| store.delete(&key, revision)).await;
+        self.mutated(deleted)
+    }
+    pub async fn recover(&self) -> Result<(), Error> {
+        let recovered = self.blocking(Store::recover).await;
+        self.mutated(recovered)
+    }
+    pub async fn reserve(&self, id: &str, manual: bool) -> Result<Attempt, Error> {
+        let (key, now, zone) = (id.to_owned(), self.now(), self.timezone);
+        let reserved = self.blocking(move |store| store.reserve(&key, now, &zone, manual)).await;
+        self.mutated(reserved)
     }
     pub async fn dispatch(&self, attempt: Attempt) -> bool {
-        let outcome = self.host.dispatch(attempt.clone()).await;
+        let outcome = match self.skipped(&attempt).await {
+            Some(outcome) => outcome,
+            None => self.host.dispatch(attempt.clone()).await,
+        };
         self.finish(&attempt, outcome).await
+    }
+    /// Intervalo que abre conversa nova não empilha conversas: espera a da execução anterior ser fechada.
+    async fn skipped(&self, attempt: &Attempt) -> Option<Outcome> {
+        let input = &attempt.task.input;
+        if attempt.manual || !matches!((&input.schedule, &input.target), (Schedule::Interval { .. }, Target::New { .. })) {
+            return None;
+        }
+        let previous = attempt.previous_session.clone()?;
+        match self.host.is_open(&previous).await {
+            Ok(false) => None,
+            Ok(true) => Some(Outcome {
+                status: Status::Skipped,
+                error: Some(format!(
+                    "A conversa {previous} da execução anterior ainda está aberta. Feche-a para a tarefa abrir outra."
+                )),
+                session: Some(previous),
+            }),
+            Err(error) => Some(Outcome {
+                status: Status::Failed,
+                error: Some(format!("Não foi possível conferir a conversa anterior: {}", error.message)),
+                session: Some(previous),
+            }),
+        }
     }
     /// O envio já aconteceu: falha do armazenamento repete só a gravação, senão a reserva prende a tarefa.
     pub async fn finish(&self, attempt: &Attempt, outcome: Outcome) -> bool {
         let mut wait = std::time::Duration::from_secs(1);
         loop {
-            match self.store.finish(attempt, outcome.clone()) {
-                Ok(saved) => return saved,
+            let (attempt, outcome, now) = (attempt.clone(), outcome.clone(), self.now());
+            match self.blocking(move |store| store.finish(&attempt, outcome, now)).await {
+                Ok(saved) => {
+                    self.changed.notify_one();
+                    return saved;
+                }
                 Err(error) => {
                     tracing::warn!(code = error.code, "resultado da tarefa agendada não gravado; nova tentativa");
                     tokio::time::sleep(wait).await;
