@@ -1559,7 +1559,7 @@ async fn a_cancelled_whatsapp_draft_is_declined_unless_already_approved() {
         let s = scene_shared(false, None, false, "", true).await;
         let fake = fake_whatsapp(&s.home, 2, json!({"state": "sending"})).await;
         let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
-        let canceller = Mcp { addr: mcp.addr, headers: mcp.headers.clone(), session: mcp.session.clone(), next: 0 };
+        let canceller = Mcp { addr: mcp.addr, headers: mcp.headers.clone(), session: mcp.session.clone(), next: 0, instructions: String::new() };
         let request = mcp.next + 1;
         let task = tokio::spawn(async move { mcp.request("tools/call", json!({"name": "whatsapp_draft",
             "arguments": {"chat": "5564999", "text": "oi"}})).await });
@@ -1576,7 +1576,7 @@ async fn a_cancelled_whatsapp_draft_is_declined_unless_already_approved() {
         if approved {
             // A ausência se prova por um rascunho de controle, pendente, na mesma sessão MCP e cancelado depois: o
             // cancelamento dos dois passa em ordem pelo mesmo laço, e a recusa do controle chega pelo mesmo caminho.
-            let mut other = Mcp { addr: canceller.addr, headers: canceller.headers.clone(), session: canceller.session.clone(), next: 99 };
+            let mut other = Mcp { addr: canceller.addr, headers: canceller.headers.clone(), session: canceller.session.clone(), next: 99, instructions: String::new() };
             let control = tokio::spawn(async move { other.request("tools/call", json!({"name": "whatsapp_draft",
                 "arguments": {"chat": "5564998", "text": "controle"}})).await });
             let control_id = until(&fake, || fake.drafts.lock().unwrap().get(1).and_then(|d| d["id"].as_str().map(str::to_owned))).await;
@@ -1607,7 +1607,7 @@ async fn a_draft_born_after_the_call_was_cancelled_is_declined() {
     let s = scene_shared(false, None, false, "", true).await;
     let fake = fake_whatsapp(&s.home, 2, json!({})).await;
     let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
-    let canceller = Mcp { addr: mcp.addr, headers: mcp.headers.clone(), session: mcp.session.clone(), next: 0 };
+    let canceller = Mcp { addr: mcp.addr, headers: mcp.headers.clone(), session: mcp.session.clone(), next: 0, instructions: String::new() };
     let request = mcp.next + 1;
     let task = tokio::spawn(async move { mcp.request("tools/call", json!({"name": "whatsapp_draft",
         "arguments": {"chat": "lento", "text": "oi"}})).await });
