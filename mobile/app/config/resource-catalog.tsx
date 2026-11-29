@@ -3,7 +3,7 @@ import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { mkMarkdownStyle } from '../../src/chat/AssistantBubble';
 import { useUnistyles } from 'react-native-unistyles';
 import { Pressable, Text, TextInput, View } from 'react-native';
-import { getResourceCatalog, type ResourceCatalog } from '@hangar/core';
+import { fold, getResourceCatalog, type ResourceCatalog } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { Pill } from '../../src/features/config/PageHeader';
 import { useSettingsColors } from '../../src/features/config/colors';
@@ -41,8 +41,8 @@ export default function CatalogSettings() {
   const current = result?.server === server ? result : undefined;
   const data = current?.data;
   const rows = data?.[tab] ?? [];
-  const filter = query.trim().toLocaleLowerCase();
-  const visible = rows.filter(i => (i.name + ' ' + catalogSummary(i) + ' ' + i.description).toLocaleLowerCase().includes(filter))
+  const filter = fold(query.trim());
+  const visible = rows.filter(i => fold(i.name + ' ' + catalogSummary(i) + ' ' + i.description).includes(filter))
     .sort((a, b) => (alphabetical ? 0 : b.catalog - a.catalog) || a.name.localeCompare(b.name));
   return <Pagina>
     <Text style={mutedText}>{m.native_catalog_intro()}</Text>

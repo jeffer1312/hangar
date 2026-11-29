@@ -1,7 +1,7 @@
 //! Catálogo de recursos distribuídos pela versão do servidor selecionado.
 use super::*;
 use super::device::Remote;
-use super::settings::Page;
+use super::settings::{Page, fold};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -87,15 +87,15 @@ impl Hangar {
             let sub = cx.subscribe_in(&input, window, |_: &mut Hangar, _, _: &InputEvent, _, cx| cx.notify());
             (input, sub)
         });
-        let query = input.read(cx).value().trim().to_lowercase();
+        let query = fold(input.read(cx).value().trim());
         let items = if is_tools { &data.tools } else { &data.skills };
         let total = items.iter().map(|i| i.catalog).sum::<usize>().to_string();
         let mut rows: Vec<_> = items.iter().map(|item| {
             let key = format!("resource_summary_{}", item.name.replace('-', "_"));
             let description = crate::i18n::tr_web(&key, &Default::default()).unwrap_or_else(|| item.description.clone());
             (item, description)
-        }).filter(|(i, description)| query.is_empty() || i.name.to_lowercase().contains(&query)
-            || description.to_lowercase().contains(&query) || i.description.to_lowercase().contains(&query)).collect();
+        }).filter(|(i, description)| query.is_empty() || fold(&i.name).contains(&query)
+            || fold(description).contains(&query) || fold(&i.description).contains(&query)).collect();
         rows.sort_by(|a,b| if self.resource_catalog.alphabetical { a.0.name.cmp(&b.0.name) }
             else { b.0.catalog.cmp(&a.0.catalog).then(a.0.name.cmp(&b.0.name)) });
         page = page.child(tabs).child(tr_shared("native_catalog_total", &[("n", &total)]))
