@@ -2023,8 +2023,8 @@ impl Hangar {
                 .child(line().py(px(10.)).flex().child(Button::new("voice-provider-add").outline().small().icon(IconName::Plus)
                     .label(tr("voice_provider_add")).on_click(cx.listener(|this, _, window, cx| this.add_transcription_provider(window, cx))))))
             .when_some(status_error, |el, error| el.child(div().mt_2().flex().items_center().gap(px(8.))
-                .child(div().id("voice-providers-status-error").role(Role::Status).flex_1().min_w_0().text_sm()
-                    .text_color(theme::muted()).whitespace_normal().child(tr("voice_providers_status_failed").replace("{error}", &error)))
+                .child(div().id("voice-providers-status-error").role(Role::Alert).flex_1().min_w_0().text_sm()
+                    .text_color(theme::danger_text()).whitespace_normal().child(tr("voice_providers_status_failed").replace("{error}", &error)))
                 .child(Button::new("voice-providers-status-retry").outline().small().label(tr("server_retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_provider_status(cx)))))))
     }

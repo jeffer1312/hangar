@@ -1177,11 +1177,11 @@ impl Hangar {
         if self.active_invite() { return SettingsPage::new(PageHeader::new(title).badge(scope()), muted(tr_shared("guests_no_server", &[]))); }
         let busy = self.guests.waiting.is_some();
         // As falhas do último salvar valem para a página toda: ficam no cabeçalho, no formulário e na lista.
-        // No cabeçalho fixo vai uma faixa só, com a primeira falha e quantas mais houver: uma por máquina o faria crescer sem teto.
+        // No cabeçalho fixo vai uma faixa só, com todas as falhas e altura limitada: uma por máquina o faria crescer sem teto.
         let failures = &self.guests.failures;
-        let summary = failures.first().map(|first| {
-            let text = if failures.len() > 1 { format!("{first} (+{})", failures.len() - 1) } else { first.clone() };
-            settings_alert_banner(theme::Alert::Danger, text).id("guests-failure-0").role(Role::Alert)
+        let summary = (!failures.is_empty()).then(|| {
+            let lines = div().flex().flex_col().gap(px(4.)).children(failures.iter().map(|text| div().child(text.clone())));
+            settings_alert_banner(theme::Alert::Danger, lines).id("guests-failures").role(Role::Alert).max_h(px(96.)).overflow_y_scroll()
         });
         let with_failures = move |header: PageHeader| header.when_some(summary, |header, note| header.note(note));
         if let Some(view) = &self.guests.legacy {
