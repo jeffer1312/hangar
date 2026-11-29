@@ -16,6 +16,8 @@ mod tools;
 const REQUEST_OPEN: &str = "<USER_REQUEST>";
 const REQUEST_CLOSE: &str = "</USER_REQUEST>";
 static EXIT_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Command exited with code (-?\d+)").unwrap());
+/// O marcador de anexo que o Hangar escreve na mensagem (`📎 imagem: <caminho>`), também em inglês.
+static ATTACHMENT_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"📎\s*(?:imagem|arquivo|image|file):\s*\S").unwrap());
 static LAUNCH_UNREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static EXIT_UNREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Como aparece, nos recados dentro de um subagente, a conversa que o lançou.
@@ -57,7 +59,7 @@ impl AgyStream {
             Some("USER_INPUT") => {
                 self.pending.clear();
                 let mut text = user_request(content);
-                if !text.contains('📎') { text = with_media(text, &value["media"], self.place.as_ref()); }
+                if !ATTACHMENT_MARK.is_match(&text) { text = with_media(text, &value["media"], self.place.as_ref()); }
                 if !py::strip(&text).is_empty() {
                     events.push(ChatEvent { ts, text: Some(text), ..event(ChatKind::UserMsg, format!("agy:{step}")) });
                 }
@@ -323,6 +325,8 @@ mod tests {
         assert_eq!(text(pasted), Some(format!("olha isso — 📎 imagem: {own}")));
         let alone = stream.feed(&step(1, "", json!([{"mime_type": "image/jpeg", "uri": own}])));
         assert_eq!(text(alone), Some(format!("📎 imagem: {own}")));
+        let clip = stream.feed(&step(3, "o 📎 da tela", json!([{"mime_type": "image/jpeg", "uri": own}])));
+        assert_eq!(text(clip), Some(format!("o 📎 da tela — 📎 imagem: {own}")), "um 📎 solto no texto não é marcador");
         let from_hangar = "legenda — 📎 imagem: /h/.hangar/uploads/p/hangar/1795949692-2a9949.png";
         let sent = stream.feed(&step(2, from_hangar, json!([{"mime_type": "image/jpeg", "uri": own}])));
         assert_eq!(text(sent).as_deref(), Some(from_hangar));
