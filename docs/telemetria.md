@@ -51,17 +51,22 @@ e 20 s entraram depois e só dividem as de antes: o `lt3s` de uma versão anteri
 
 | Evento | Dimensões | O que conta |
 |---|---|---|
-| `app_visible_minutes` | `client` (`ios`, `android`) | Minutos com o Expo na tela. Só conta se o início e o fim da medida caem no período ativo e no mesmo dia UTC; no máximo 5 min por aviso ao servidor ativo |
+| `app_visible_minutes` | `client` (`native`, `ios`, `android`) | Minutos com o desktop nativo ou o Expo na tela. Só conta se o início e o fim da medida caem no período ativo e no mesmo dia UTC. No desktop, uma medida que atravessa meia-noite UTC só envia o tempo visível a partir da virada. Cada aviso ao servidor ativo leva até 5 min |
 | `message_sent` | `provider`, `surface` (`terminal`, `headless`), `steer` (sim/não), `origin` (`person`, ou `session` quando a mensagem é recado de outra sessão) | Mensagem que você mandou pelo app ou pela API |
 | `session_opened` (faixa) | `provider`, `surface`, `model` (lista curta de modelos; motor do `engines.json` sai `engine`, nunca o nome), `effort`, `permission`, `opened_by` (`person`, `agent`, `restore`, `scheduled`, `other`), e sim/não para `restore`, `jev`, `prewarm`, `worktree` | Sessão que você abriu, com o tempo que levou. `opened_by` diz quem pediu: você pela tela, um agente (pedido com sessão criadora, pelo MCP ou pelo `hangar-send --new` de dentro de uma sessão), a restauração depois de reboot ou uma tarefa agendada. Sessão aberta por convidado não conta |
-| `feature_used` | `feature` (código da lista `FEATURE_ROUTES`, como `session.rename` ou `search`) | Ação sua que deu certo numa rota da lista. Leituras que os apps repetem sozinhos (lista, conversa, status) não contam |
+| `feature_used` | `feature` (código da lista `FEATURE_ROUTES` ou `session.upload`) | Ação sua que deu certo, como renomear, buscar ou enviar um anexo. Leituras que os apps repetem sozinhos (lista, conversa, status) não contam |
 | `mcp_tool` | `tool` (nome da tool do MCP `hangar`), `error` (sim/não) | Chamada de tool do MCP `hangar` por um agente. Sessão de convidado com login não conta |
 | `voice_call` (faixa) | — | Duração da chamada de voz |
-| `dictation` (faixa) | `route` (`ditado`, `relimpar`, `sessao`), `status` (`ok`, `warning`, `error`, `cancelled`), `provider` (`openai`, `groq`, `elevenlabs`, `whisper_cpp`, `other`; o nome que você deu ao serviço não sai), `audio` (duração do áudio: `lt5s`, `lt15s`, `lt30s`, `lt1m`, `lt2m`, `ge2m`, ou `unknown` quando o formato não diz, como o `.m4a`) | Ditado, com o tempo total. Sem transcrição (cancelado antes do serviço), sem `provider` |
+| `dictation` (faixa) | `route` (`ditado`, `relimpar`, `sessao`), `status` (`ok`, `warning`, `error`, `cancelled`), `provider` (`openai`, `groq`, `elevenlabs`, `whisper_cpp`, `other`; o nome que você deu ao serviço não sai), `audio` (duração do áudio: `lt5s`, `lt15s`, `lt30s`, `lt1m`, `lt2m`, `ge2m`, ou `unknown` quando não dá para ler a duração) | Ditado, com o tempo total. WAV e MP4/M4A informam a duração pelo cabeçalho. Sem transcrição (cancelado antes do serviço), sem `provider` |
 | `turn_finished` (faixa) | `provider` | Turno do agente, do começo do trabalho até parar, só em sessão que você abriu ou para a qual escreveu desde a subida do servidor, começado nesta vida do servidor e no período de coleta e visto terminar na hora |
 | `session_placed` | `outcome` (`here`, `elsewhere`, `refused`), `reason` (`same_folder`, `unpublished`, `plain_dir`, `project_rule`, `local_within_limits`, `least_loaded`, `no_candidate`, `not_balanced`), `clone` (sim/não) | Sessão que você pediu com a escolha automática de máquina: onde ela ficou e por quê. A sugestão que a tela mostra antes não conta; máquina e projeto não saem |
 
 `provider` é `claude`, `codex`, `pi`, `omp`, `kimi`, `antigravity` ou `other`.
+
+Entre as ações contadas estão `session.auto_continue`, `session.baton`, `session.rename_suggestion`,
+`session.codex_permissions`, `session.mod_press`, `placement.clone`, `plugins.update`, `plugins.enable`,
+`plugins.disable`, `plugins.uninstall`, `plugins.marketplace_add`, `integrations.add` e `resource_catalog`.
+O diário também reconhece as telas `anexos`, `conversa`, `integrations`, `servidores` e `work_review`.
 
 ### Erros
 
@@ -170,6 +175,10 @@ O canal de atualização não entra aqui: ele já vai em `env` em todo pacote.
 ### Ambiente da máquina
 
 Lido na subida e uma vez por dia, vai em `machine` de cada pacote.
+
+No receptor, `/panel/data` conta os donos distintos em `period.owners` e agrega o último pacote de
+cada máquina no período em `machine_env`. A instalação ausente aparece como `unknown`. As CLIs
+instaladas aparecem como `cli_installed`, com o nome da CLI, sem separar por versão.
 
 | Chave | Valores |
 |---|---|
