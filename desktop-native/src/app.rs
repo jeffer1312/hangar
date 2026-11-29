@@ -2623,8 +2623,12 @@ impl Hangar {
                                 });
                             }
                         }
-                        self.history_installed = true;
-                        for update in std::mem::take(&mut self.pending_chat) { self.apply_chat_update(update, window, cx); }
+                        // Primeira página que falhou antes do stream conectar: o `Online` pede de novo.
+                        if !self.chat_online && !self.history_installed { self.history_started = false; }
+                        else {
+                            self.history_installed = true;
+                            for update in std::mem::take(&mut self.pending_chat) { self.apply_chat_update(update, window, cx); }
+                        }
                         self.error = Some(Self::failure(&error));
                     }
                 }
