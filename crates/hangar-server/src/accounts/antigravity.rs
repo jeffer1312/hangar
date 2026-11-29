@@ -24,6 +24,12 @@ const PREFIX: &str = "/api/antigravity-contas";
 pub const DEFAULT_ID: &str = "default";
 const PROBE_LIMIT: Duration = Duration::from_secs(20);
 const SIGNED_TTL: Duration = Duration::from_secs(60);
+/// "Sem login" vale pouco: o login também acontece fora do Hangar (o `/login` do próprio `agy`), e a tela
+/// precisa ver a conta entrar na próxima leitura.
+const SIGNED_OUT_TTL: Duration = Duration::from_secs(5);
+
+/// Quanto a leitura guardada do login vale: o "logado" um minuto, o resto poucos segundos.
+fn signed_ttl(value: Option<bool>) -> Duration { if value == Some(true) { SIGNED_TTL } else { SIGNED_OUT_TTL } }
 
 /// Uma tentativa de login por conta: (attempt_id, início, processo do agy --login).
 static ATTEMPTS: LazyLock<Mutex<HashMap<String, (String, Instant, login::Attempt)>>> = LazyLock::new(Default::default);
@@ -221,7 +227,7 @@ async fn list(state: &crate::routes::AppState, home: &Path) -> Response {
 /// "logado" com cache curto. Falha ou prazo estourado vira desconhecido (null), nunca "não logado".
 fn signed_in(program: &Path, home: &Path, account: &Account, keys: Vec<String>) -> Option<bool> {
     let dir = account.gemini_dir(home);
-    if let Some((at, value)) = SIGNED.lock().unwrap_or_else(|e| e.into_inner()).get(&dir).copied() && at.elapsed() < SIGNED_TTL {
+    if let Some((at, value)) = SIGNED.lock().unwrap_or_else(|e| e.into_inner()).get(&dir).copied() && at.elapsed() < signed_ttl(value) {
         return value;
     }
     let env = hangar_antigravity::env::process_env(account, keys);
@@ -239,7 +245,7 @@ fn signed_in(program: &Path, home: &Path, account: &Account, keys: Vec<String>) 
 
 /// Só o que a tela de contas já guardou: a lista de credenciais não roda o agy.
 pub(crate) fn cached_signed(account: &Account, home: &Path) -> Option<bool> {
-    SIGNED.lock().unwrap_or_else(|e| e.into_inner()).get(&account.gemini_dir(home)).and_then(|(at, value)| (at.elapsed() < SIGNED_TTL).then_some(*value)).flatten()
+    SIGNED.lock().unwrap_or_else(|e| e.into_inner()).get(&account.gemini_dir(home)).and_then(|(at, value)| (at.elapsed() < signed_ttl(*value)).then_some(*value)).flatten()
 }
 
 /// Nome da conta nas listas: "Google (padrão)" ou o nome da pasta adicional.
@@ -544,6 +550,14 @@ fn in_use(_account: &Account) -> bool { false }
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_signed_out_reading_is_kept_only_a_few_seconds() {
+        assert_eq!(signed_ttl(Some(true)), SIGNED_TTL);
+        assert_eq!(signed_ttl(Some(false)), SIGNED_OUT_TTL);
+        assert_eq!(signed_ttl(None), SIGNED_OUT_TTL);
+        assert!(SIGNED_OUT_TTL < SIGNED_TTL);
+    }
 
     #[test]
     fn the_routes_are_only_the_account_family() {

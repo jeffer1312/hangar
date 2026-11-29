@@ -37,6 +37,7 @@ const calls = vi.hoisted(() => ({
   branches: vi.fn(),
   commands: vi.fn(),
   agy: vi.fn(),
+  agyMode: null as string | null,
   placement: vi.fn(),
   ruleOffer: vi.fn(),
   // O que o aparelho "guardou" na chave pedida; undefined cai no localStorage do teste.
@@ -170,6 +171,7 @@ vi.mock('@hangar/core', async (original) => ({
   // Sonda de providers da folha nova: sem ela o teste fazia fetch de verdade para b.local.
   getProvidersForServer: calls.providers,
   getSessionDefaultsForServer: calls.defaults,
+  readSessionDefaultsForServer: async (...args: unknown[]) => ({ defaults: await calls.defaults(...args), accountPermission: calls.agyMode }),
   saveSessionDefaultsForServer: calls.saveDefaults,
   setClaudeDefaultsForServer: calls.claudeDefaults,
   applySessionDefault: calls.applyDefault,
@@ -215,7 +217,7 @@ vi.mock('../../paraglide/messages', () => ({
   criar_conta_aria: () => 'criar_conta_aria', criar_criando: () => 'criar_criando', criar_ja_existe: () => 'criar_ja_existe',
   criar_lista_reduzida: () => 'criar_lista_reduzida', criar_modelos_erro: () => 'criar_modelos_erro',
   criar_nome_placeholder: () => 'criar_nome_placeholder', criar_outra_pasta: () => 'criar_outra_pasta',
-  criar_padrao: () => 'criar_padrao', criar_permissao: () => 'criar_permissao', criar_permissao_padrao: () => 'criar_permissao_padrao',
+  criar_padrao: () => 'criar_padrao', criar_padrao_modo: ({ modo }: { modo: string }) => `criar_padrao_modo:${modo}`, criar_permissao: () => 'criar_permissao', criar_permissao_padrao: () => 'criar_permissao_padrao',
   criar_raciocinio: () => 'criar_raciocinio', criar_retomar: () => 'criar_retomar', criar_retomar_acao: () => 'criar_retomar_acao',
   criar_retomar_escolha: () => 'criar_retomar_escolha', criar_sessao_erro: () => 'criar_sessao_erro', criar_usar: () => 'criar_usar',
   criar_verificando: () => 'criar_verificando', criar_sessao: () => 'criar_sessao', sessao_nova: () => 'sessao_nova',
@@ -315,6 +317,7 @@ import { CreateSessionSheet } from './CreateSessionSheet';
 import { _resetNewConversationForTests } from '../../stores/newConversation';
 import { _resetCarriedForTests } from './NewConversation';
 import { useSessions } from '../../stores/sessions';
+import { announceAntigravitySignedIn } from '../accounts/antigravitySignal';
 
 const connected = { id: 'work', credential_id: 'codex:/work', name: 'Trabalho', home: '/work', is_default: false, auth: { method: 'oauth', status: 'connected', email: 'work@example.com', plan: 'Plus' }, sync: { status: 'ready', trust_pending: false, issues: [] } };
 const defaultAccount = { id: 'default', credential_id: 'codex:/default', name: 'Padrão', home: '/default', is_default: true, auth: { method: 'oauth', status: 'connected', email: 'default@example.com', plan: 'Plus' }, sync: { status: 'ready', trust_pending: false, issues: [] } };
@@ -363,6 +366,7 @@ describe('CreateSessionSheet Codex', () => {
     calls.dismiss = null;
     calls.appState = 'active';
     calls.appListeners.clear();
+    calls.agyMode = null;
     calls.focused = true;
     calls.pickerActive = 0;
     calls.pickerPeak = 0;
@@ -2056,6 +2060,49 @@ describe('CreateSessionSheet Codex', () => {
       await send(container);
       expect(calls.create).not.toHaveBeenCalled();
       expect(container.textContent).toContain('mobile_antigravity_sign_in_first');
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('Antigravity sem escolha mostra o modo que o servidor vai usar', async () => {
+    calls.providers.mockResolvedValue({ antigravity: { disponivel: true, default: true } });
+    calls.defaults.mockResolvedValue(null);
+    calls.agyMode = 'bypassPermissions';
+    calls.agy.mockResolvedValue({ instalado: true, contas: [
+      { id: 'default', padrao: true, pasta: '/h/.gemini', credencial: 'antigravity:/h/.gemini', logado: true, termos_aceitos: true, em_uso: false },
+    ] });
+    calls.models.mockResolvedValue({ kind: 'antigravity', reduced: false, models: [{ id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' }] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+      expect(container.textContent).toContain('criar_padrao_modo:bypassPermissions');
+      await send(container);
+      expect(calls.create.mock.calls[0][1]).toEqual(expect.objectContaining({ provider: 'antigravity', permission_mode: null }));
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('Antigravity sem login relê a conta ao voltar ao app e ao entrar pela tela de Contas', async () => {
+    calls.providers.mockResolvedValue({ antigravity: { disponivel: true, default: true } });
+    const signedOut = { id: 'default', padrao: true, pasta: '/h/.gemini', credencial: 'antigravity:/h/.gemini', logado: false, termos_aceitos: true, em_uso: false };
+    calls.agy.mockResolvedValue({ instalado: true, contas: [signedOut] });
+    calls.models.mockResolvedValue({ kind: 'antigravity', reduced: false, models: [{ id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' }] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+      expect(container.textContent).toContain('mobile_antigravity_sign_in_first');
+      const before = calls.agy.mock.calls.length;
+      await act(async () => { for (const listener of calls.appListeners) listener('background'); });
+      await act(async () => { for (const listener of calls.appListeners) listener('active'); });
+      for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+      expect(calls.agy.mock.calls.length).toBe(before + 1);
+      calls.agy.mockResolvedValue({ instalado: true, contas: [{ ...signedOut, logado: true }] });
+      await act(async () => announceAntigravitySignedIn('outra-maquina'));
+      expect(calls.agy.mock.calls.length).toBe(before + 1);
+      await act(async () => announceAntigravitySignedIn(server.id));
+      for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+      expect(calls.agy.mock.calls.length).toBe(before + 2);
+      expect(container.textContent).not.toContain('mobile_antigravity_sign_in_first');
+      await send(container);
+      expect(calls.create).toHaveBeenCalledWith(server, expect.objectContaining({ provider: 'antigravity' }));
     } finally { act(() => root.unmount()); }
   });
 

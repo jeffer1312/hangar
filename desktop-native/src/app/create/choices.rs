@@ -423,6 +423,7 @@ impl NewSession {
         self.sync_customizations(window, cx);
         let seq = self.models.start();
         self.defaults_ready = false;
+        self.account_mode = None;
         if self.proxy_accounts().is_none() { self.model.clear(); self.effort.clear(); }
         self.subagent.clear();
         self.service_tier = None;
@@ -447,7 +448,11 @@ impl NewSession {
         self.request(cx, move |api, send| Box::pin(async move {
             let legacy = tokio::task::spawn_blocking(move || crate::appearance::harness_default(&default_key)).await.unwrap_or_default();
             let scope: Vec<_> = scope.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            let saved = api.read_session_default(&scope, legacy).await;
+            let (saved, account_mode) = match api.read_session_default_and_mode(&scope, legacy).await {
+                Ok((saved, mode)) => (Ok(saved), mode),
+                Err(error) => (Err(error), None),
+            };
+            send(CreateReply::AccountMode(seq, account_mode)).await;
             // Sem padrão marcado no servidor, o modelo fica no padrão dele: nada lembrado neste computador entra.
             let remembered = saved.as_ref().ok().and_then(|saved| saved.as_ref())
                 .map(|(m, e, _)| (m.clone(), e.clone())).unwrap_or_default();
@@ -759,6 +764,14 @@ impl NewSession {
         self.effort_pick = Some(picker(choices, at, false, |this, id, _, _| { this.scheduled_touch(&["effort"]); this.model_choice_touched = true; this.effort = id; }, window, cx));
     }
 
+    /// O nome do modo no seletor. O "padrão" do Antigravity diz o modo que o servidor vai usar, quando é um modo dele.
+    pub(super) fn permission_shown(&self, mode: &str) -> String {
+        match self.account_mode.as_deref().filter(|_| mode.is_empty() && self.provider == "antigravity") {
+            Some(account) => tr("create_permission_default_as").replace("{mode}", &permission_label(account, self.provider)),
+            None => permission_label(mode, self.provider),
+        }
+    }
+
     /// O `manual` salvo do Antigravity, descartado porque a lista chegou antes do modo do servidor, volta quando passa a caber.
     /// Só nele: o catálogo dele sempre é lido de fato, então, terminada a leitura, o padrão guardado é o dele, e não o do agente
     /// de antes (o Codex sem conta termina a leitura sem ler nada).
@@ -772,7 +785,7 @@ impl NewSession {
         let Some(modes) = self.permissions() else { self.permission_pick = None; return };
         // O `manual` escolhido sem terminal não vai para o agy com terminal, que recusaria a abertura.
         if self.provider == "antigravity" && !self.permission.is_empty() && !modes.contains(&self.permission.as_str()) { self.permission.clear(); }
-        let choices: Vec<ModelChoice> = std::iter::once(ModelChoice { id: String::new(), label: tr("create_permission_default"), hint: String::new() })
+        let choices: Vec<ModelChoice> = std::iter::once(ModelChoice { id: String::new(), label: self.permission_shown(""), hint: String::new() })
             .chain(modes.iter().map(|m| ModelChoice { id: (*m).into(), label: if self.provider == "kimi" { permission_label(m, self.provider) } else { (*m).into() }, hint: String::new() })).collect();
         let at = Self::pick_at(&choices, &self.permission);
         self.permission_pick = Some(picker(choices, at, false, |this, id, _, _| { this.scheduled_touch(&["permission_mode"]); (this.permission, this.permission_touched) = (id, true); }, window, cx));
@@ -842,7 +855,7 @@ impl NewSession {
             let current = self.permission.clone();
             let rows = std::iter::once(String::new()).chain(self.permissions().unwrap_or_default().iter().map(|m| (*m).to_owned()))
                 .map(|mode| picker::row_view(SharedString::from(format!("new-chat-permission-{mode}")), "",
-                        name(&format!("permission-{mode}"), permission_label(&mode, self.provider), String::new()), current == mode, false, None, None)
+                        name(&format!("permission-{mode}"), self.permission_shown(&mode), String::new()), current == mode, false, None, None)
                     .disabled(self.creating)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.scheduled_touch(&["permission_mode"]);
@@ -911,7 +924,7 @@ impl NewSession {
         let center = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).px(px(4.)).children(engine)
             .when(!access_open, |el| el.child(search)).child(list);
         let access = self.permissions().map(|_| {
-            let shown = permission_label(&self.permission, self.provider);
+            let shown = self.permission_shown(&self.permission);
             Button::new("new-chat-access").ghost().small().selected(access_open).disabled(self.creating)
                 .accessibility_label(format!("{}: {shown}", tr("create_permission")))
                 .child(div().flex().items_center().gap(px(6.)).text_size(px(13.5)).text_color(theme::muted())

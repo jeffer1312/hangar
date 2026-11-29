@@ -163,15 +163,41 @@ pub(crate) async fn serve(state: &Arc<AppState>, request: Request) -> Response {
         Some(save)
     } else { None };
     let path = path(&state.accounts.env.home);
-    match tokio::task::spawn_blocking(move || selection(&path, &key, save)).await {
-        Ok(Ok(selection)) => json_response(StatusCode::OK, json!(selection)),
+    let claude_base = (scope.provider == "antigravity").then(|| state.accounts.env.claude_base.clone());
+    match tokio::task::spawn_blocking(move || selection(&path, &key, save)
+        .map(|selection| with_account_permission(json!(selection), claude_base.as_deref()))).await {
+        Ok(Ok(body)) => json_response(StatusCode::OK, body),
         _ => failure(StatusCode::SERVICE_UNAVAILABLE, "session_defaults_unavailable", "não foi possível ler ou guardar o padrão da abertura"),
     }
+}
+
+/// No Antigravity, o modo que a abertura sem escolha vai usar (`account_permission`), para as telas o mostrarem no
+/// lugar de "padrão"; `null` = o padrão do próprio `agy`.
+fn with_account_permission(mut body: Value, claude_base: Option<&Path>) -> Value {
+    if let Some(dir) = claude_base {
+        let mode = hangar_session_open_policy::antigravity_default(&crate::session_open::facts::claude_default_mode(dir));
+        body["account_permission"] = json!(mode.map(|mode| mode.name()));
+    }
+    body
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn antigravity_says_the_mode_its_default_will_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = || json!({"configured": false, "defaults": null});
+        assert!(with_account_permission(body(), None).get("account_permission").is_none(), "só o Antigravity leva o campo");
+        assert_eq!(with_account_permission(body(), Some(dir.path()))["account_permission"], "bypassPermissions", "sem settings, como o Claude");
+        std::fs::write(dir.path().join("settings.json"), r#"{"permissions":{"defaultMode":"plan"}}"#).unwrap();
+        assert_eq!(with_account_permission(body(), Some(dir.path()))["account_permission"], "plan");
+        std::fs::write(dir.path().join("settings.json"), r#"{"permissions":{"defaultMode":"default"}}"#).unwrap();
+        assert_eq!(with_account_permission(body(), Some(dir.path()))["account_permission"], Value::Null);
+        std::fs::write(dir.path().join("settings.json"), b"{quebrado").unwrap();
+        assert_eq!(with_account_permission(body(), Some(dir.path()))["account_permission"], Value::Null);
+    }
 
     #[test]
     fn an_explicit_save_replaces_an_unreadable_options_file() {

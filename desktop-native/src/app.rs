@@ -1490,6 +1490,7 @@ impl Hangar {
                 return;
             }
             this.refresh_desktop_palette(cx);
+            this.recheck_new_chat_agy(cx);
             // Página do navegador escondida por um diálogo que levou outra janela à frente: sem foco não há quadro, e é
             // no quadro que ela volta ao lugar. A volta do foco pede esse quadro.
             if !this.side.browsers.is_empty() { cx.notify(); }
@@ -3579,6 +3580,8 @@ impl Hangar {
                 .unwrap_or_default();
             if text.trim().is_empty() && attached.is_empty() { return; }
             if let Some(view) = self.new_chat.clone() {
+                // Barrado só pelo "sem login" do Antigravity: relê a conta antes de recusar, e a resposta envia.
+                if view.update(cx, |view, cx| view.recheck_agy_before_send(cx)) { cx.notify(); return; }
                 let selection = self.selection;
                 let names = attached.iter().map(|(name, ..)| name.clone()).collect();
                 view.update(cx, |view, cx| view.create(Some((selection, text.clone(), attached)), cx));

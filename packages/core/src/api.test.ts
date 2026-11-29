@@ -12,7 +12,7 @@ function overwriteGetLocale(fn: () => 'en' | 'pt') {
 import { configureApi } from './apiEnv';
 // `getHistoryDesde` veio da main junto com o histórico condicional (304 + ETag).
 import { getConfig, getConfigForServer, patchConfig, patchConfigForServer, createSession, getHistory, getHistoryDesde, isAbortError, transcribeFile, transcribeFileForServer, transcribeUploaded, transcribeUploadedForServer, uploadFile, uploadFileForServer, uploadFromDiskForServer, uploadTimeoutMs, waitUploadMediaForServer, getModelOptions, setEngineModel, rotaGenerica, pairSession } from './api';
-import { createSessionForServer, getSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, commitsLeftOut, resumeArchivedConversation } from './api';
+import { createSessionForServer, getSessionDefaultsForServer, readSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, commitsLeftOut, resumeArchivedConversation } from './api';
 import { logoutWhatsApp, uninstallWhatsApp, updateWhatsApp, wipeWhatsApp } from './api';
 import { mensagemDeErro, formataErro } from './errosApi';
 import { passarBastao, getSyncSetupForServer, setupSyncForServer, disableSyncForServer, getNewChatCommandsForServer } from './api';
@@ -225,6 +225,14 @@ describe('padrões de criação do servidor', () => {
   it.each(['erro_fora_do_convidado', 'session_defaults_owner_only'])('convidado fica sem padrão, sem falha: %s', async (code) => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ detail: { code, message: 'x' } }), { status: 403 }));
     expect(await getSessionDefaultsForServer(server, 'claude')).toBeNull();
+  });
+
+  it('no Antigravity a leitura traz o modo que a abertura usa sem escolha', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
+      configured: false, defaults: null, account_permission: 'bypassPermissions',
+    }))).mockResolvedValueOnce(new Response(JSON.stringify({ configured: false, defaults: null })));
+    expect(await readSessionDefaultsForServer(server, 'antigravity')).toEqual({ defaults: null, accountPermission: 'bypassPermissions' });
+    expect(await readSessionDefaultsForServer(server, 'claude')).toEqual({ defaults: null, accountPermission: null });
   });
 
   it('403 de quem não é o Hangar continua falha de leitura', async () => {

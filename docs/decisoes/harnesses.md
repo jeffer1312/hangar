@@ -67,6 +67,14 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   modo ou modelo só com a sessão parada e a caixa vazia. O contexto da linha é `input_tokens +
   cache_read_tokens` da última `PLANNER_RESPONSE`, com `window: 0` (janela desconhecida). Ver
   [Antigravity com terminal](#antigravity-agy-com-terminal-23112026).
+- **Antigravity sem escolha de permissão abre como o Claude da máquina.** Sem modo no pedido nem padrão
+  salvo, o `resolve_open()` usa o `permissions.defaultMode` do `settings.json` principal
+  (`antigravity_default`): ausente é bypass, como no Claude; `bypassPermissions`, `acceptEdits` e
+  `plan` passam; `default`, `auto`, `dontAsk` ou leitura que falha deixam o `agy` sem flag (falha
+  vira aviso da abertura). A tela mostra esse modo pelo `account_permission` de `/api/session-defaults`.
+  "Sem login" lido do `agy models` vale 5 s no servidor (logado, 60 s), e a nova conversa relê a conta
+  quando o login termina pelo Hangar, quando a janela ou o app volta e, no nativo, antes de recusar o
+  Enviar. Ver [Permissão padrão e login relido](#antigravity-permissão-padrão-e-login-relido-29112026).
 
 - **Antigravity fala com o Hangar pelo MCP `hangar` em stdio e pelos hooks, como Claude e Codex.** O `agy`
   só manda cabeçalho fixo ao MCP HTTP: o `mcp-register` grava em `~/.gemini/config/mcp_config.json` o
@@ -1427,6 +1435,18 @@ Medido no `agy` 1.5.13 a 1.5.15, Linux, num servidor isolado (HOME, `TMUX_TMPDIR
   cota e serve de prova de login.
 - **Permissão com terminal:** a tela traz "Requesting permission for:" e as opções numeradas; o
   `/select` com `interaction_id` respondeu "No, cancel" e recusou um `rm -rf`.
+
+## Antigravity: permissão padrão e login relido (29/11/2026)
+
+- **Permissão:** sem modo escolhido, o `agy` abria sem flag, em `auto`, e o dono, com o Claude em
+  bypass, esperava o mesmo e viu a sessão pedir permissão. A pílula dizia "padrão (como está na conta)",
+  sem dizer qual. Agora a abertura segue o `defaultMode` do Claude principal, e a pílula escreve o modo
+  ("padrão (bypassPermissions)"). Escolha explícita e padrão salvo do Antigravity continuam vencendo; o
+  "manual" com terminal continua recusado.
+- **Login:** a tela de nova conversa leu "sem login" antes de a pessoa entrar e nunca releu; o Enviar
+  ficou travado com o texto digitado. O servidor guardava o "sem login" por 60 s, e um login feito fora
+  do Hangar não limpava essa leitura. Sem consulta periódica: a releitura vem do fim do login, da volta
+  da janela e da tentativa de envio.
 
 ## Termos do Antigravity pela página de contas (25/11/2026)
 
