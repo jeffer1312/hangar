@@ -897,6 +897,18 @@ impl UploadStore {
         Ok(entries)
     }
 
+    /// A primeira das pastas de sessão que tem o arquivo, na ordem dada; erro que não é "não existe" para na hora.
+    pub fn open_first(&self, project: &str, sessions: &[String], filename: &str) -> io::Result<(PathBuf, File)> {
+        let mut missing = io::Error::from(io::ErrorKind::NotFound);
+        for session in sessions {
+            match self.open(project, session, filename) {
+                Err(error) if error.kind() == io::ErrorKind::NotFound => missing = error,
+                other => return other,
+            }
+        }
+        Err(missing)
+    }
+
     /// Valida o caminho legado. Quem precisar reter identidade usa open, não reabre o path.
     pub fn resolve(&self, project: &str, session: &str, filename: &str) -> io::Result<PathBuf> {
         let (path, _) = self.open(project, session, filename)?;

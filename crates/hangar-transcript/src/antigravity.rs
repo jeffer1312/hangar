@@ -56,7 +56,8 @@ impl AgyStream {
         match value["type"].as_str() {
             Some("USER_INPUT") => {
                 self.pending.clear();
-                let text = user_request(content);
+                let mut text = user_request(content);
+                if !text.contains('📎') { text = with_media(text, &value["media"], self.place.as_ref()); }
                 if !py::strip(&text).is_empty() {
                     events.push(ChatEvent { ts, text: Some(text), ..event(ChatKind::UserMsg, format!("agy:{step}")) });
                 }
@@ -204,6 +205,24 @@ fn background_task(content: &str) -> Option<(String, String)> {
 
 /// O texto da pessoa vem dentro de `<USER_REQUEST>`, seguido de metadados que o CLI acrescenta (hora, troca de
 /// modelo). Sem a marca, o conteúdo inteiro é o pedido.
+/// Imagem colada no próprio `agy` só existe no `media` do passo: vira o marcador de anexo que os apps já desenham,
+/// com o arquivo da pasta da conversa, que a rota de anexos serve pelo nome. Arquivo de fora dela fica de fora.
+fn with_media(text: String, media: &Value, place: Option<&(PathBuf, String)>) -> String {
+    let Some(dir) = place.and_then(|(brain, conversation)| hangar_antigravity::paths::uploaded_media_dir(brain, conversation)) else { return text };
+    let marks: Vec<String> = media.as_array().into_iter().flatten().filter_map(|item| {
+        let path = Path::new(item["uri"].as_str()?);
+        let name = path.file_name()?.to_str()?;
+        if path.parent() != Some(dir.as_path()) || hangar_antigravity::paths::uploaded_media(&dir, name).is_none() { return None }
+        let kind = if item["mime_type"].as_str().is_some_and(|m| m.starts_with("image/")) { "imagem" } else { "arquivo" };
+        Some(format!("📎 {kind}: {}", path.display()))
+    }).collect();
+    match (marks.is_empty(), text.trim_end()) {
+        (true, _) => text,
+        (false, "") => marks.join(" "),
+        (false, caption) => format!("{caption} — {}", marks.join(" ")),
+    }
+}
+
 fn user_request(content: &str) -> String {
     let Some(start) = content.find(REQUEST_OPEN) else { return content.to_owned() };
     let rest = &content[start + REQUEST_OPEN.len()..];
@@ -285,6 +304,28 @@ mod tests {
         std::fs::read_to_string(&path).unwrap().lines().map(|l| serde_json::from_str::<Value>(l).unwrap())
             .filter(|l| l["step_index"].as_u64().is_some_and(|s| s >= from_step))
             .flat_map(|l| stream.feed(&l)).collect()
+    }
+
+    /// Imagem colada no próprio `agy`: o `media` do passo vira o marcador de anexo, só com arquivo da pasta da
+    /// conversa; a mensagem do Hangar, que já leva o marcador do upload, fica como está.
+    #[test]
+    fn the_media_of_an_agy_message_becomes_the_attachment_marker() {
+        let conversation = "766d6ca7-2496-4abf-9033-ed6799cc5f51";
+        let transcript = PathBuf::from(format!("/g/antigravity-cli/brain/{conversation}/.system_generated/logs/transcript_full.jsonl"));
+        let mut stream = AgyStream::for_transcript(Some(&transcript));
+        let own = format!("/g/antigravity-cli/brain/{conversation}/.user_uploaded/uploaded_media_0_1795949695146.jpg");
+        let step = |n: u64, text: &str, media: Value| json!({"step_index": n, "type": "USER_INPUT", "status": "DONE",
+            "created_at": "2026-11-29T10:54:55Z", "media": media,
+            "content": format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe user has uploaded 1 image(s):\n- {own}\n</ADDITIONAL_METADATA>")});
+        let text = |events: Vec<ChatEvent>| events.into_iter().find(|e| e.kind == ChatKind::UserMsg).and_then(|e| e.text);
+        let pasted = stream.feed(&step(0, "olha isso", json!([{"mime_type": "image/jpeg", "uri": own},
+            {"mime_type": "image/png", "uri": "/etc/outra.png"}])));
+        assert_eq!(text(pasted), Some(format!("olha isso — 📎 imagem: {own}")));
+        let alone = stream.feed(&step(1, "", json!([{"mime_type": "image/jpeg", "uri": own}])));
+        assert_eq!(text(alone), Some(format!("📎 imagem: {own}")));
+        let from_hangar = "legenda — 📎 imagem: /h/.hangar/uploads/p/hangar/1795949692-2a9949.png";
+        let sent = stream.feed(&step(2, from_hangar, json!([{"mime_type": "image/jpeg", "uri": own}])));
+        assert_eq!(text(sent).as_deref(), Some(from_hangar));
     }
 
     fn task_end(events: &[ChatEvent], id: &str) -> bool {

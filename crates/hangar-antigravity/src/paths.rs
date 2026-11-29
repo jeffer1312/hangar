@@ -86,6 +86,19 @@ pub fn place_of_transcript(path: &Path) -> Option<(PathBuf, String)> {
     Some((path.parent()?.parent()?.parent()?.parent()?.to_path_buf(), conversation))
 }
 
+/// Onde o `agy` guarda as imagens que a pessoa mandou numa conversa; `None` para id que não é UUID.
+pub fn uploaded_media_dir(brain: &Path, conversation: &str) -> Option<PathBuf> {
+    valid_conversation_id(conversation).then(|| brain.join(conversation).join(".user_uploaded"))
+}
+
+/// O arquivo `name` dessa pasta, só com o nome que o `agy` gera (`uploaded_media_<n>_<ms>.<ext>`): nada de
+/// separador, `..` ou outro arquivo da conversa.
+pub fn uploaded_media(dir: &Path, name: &str) -> Option<PathBuf> {
+    let generated = name.starts_with("uploaded_media_") && !name.contains("..")
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'));
+    generated.then(|| dir.join(name))
+}
+
 /// O transcript de uma conversa dentro da pasta `brain`; `None` para id que não é UUID.
 pub fn transcript_in(brain: &Path, conversation: &str) -> Option<PathBuf> {
     valid_conversation_id(conversation).then(|| brain.join(conversation).join(".system_generated/logs/transcript_full.jsonl"))
@@ -180,6 +193,17 @@ mod tests {
              {{\"display\":\"c\",\"workspace\":\"/w/new\",\"conversationId\":\"{ID}\"}}\n")).unwrap();
         assert_eq!(workspace_of(&Account::default(), home.path(), ID).as_deref(), Some("/w/new"));
         assert_eq!(workspace_of(&Account::default(), home.path(), "11111111-1111-1111-1111-111111111111"), None);
+    }
+
+    #[test]
+    fn only_a_generated_media_name_of_the_conversation_folder_is_a_media_file() {
+        let dir = uploaded_media_dir(Path::new("/b"), ID).unwrap();
+        assert_eq!(dir, Path::new("/b/904fd70e-847b-49ed-9999-a13d7a4d9a98/.user_uploaded"));
+        assert_eq!(uploaded_media(&dir, "uploaded_media_0_1795949695146.jpg"), Some(dir.join("uploaded_media_0_1795949695146.jpg")));
+        for bad in ["../uploaded_media_0.jpg", "uploaded_media_0/../x", "segredo.txt", "uploaded_media_..jpg"] {
+            assert_eq!(uploaded_media(&dir, bad), None, "{bad}");
+        }
+        assert_eq!(uploaded_media_dir(Path::new("/b"), "../x"), None);
     }
 
     #[test]
