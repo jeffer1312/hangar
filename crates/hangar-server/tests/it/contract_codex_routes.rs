@@ -189,6 +189,11 @@ async fn headless_codex_routes_match_the_python_golden() {
                 json!({"name":"cwd","display":"/cwd","source":"builtin","destructive":false,
                     "description":"Mostra a pasta de trabalho atual do Codex"}),
             ]);
+            // Skill com nome de controle fica no menu com o sufixo das homônimas, em vez de sumir.
+            if case["name"] == "commands_ok" {
+                commands.insert(6, json!({"name":"compact:655795a5","display":"/compact:655795a5","source":"skill",
+                    "destructive":false,"description":"homônima do builtin"}));
+            }
         }
         assert_eq!((status, &body), (case["expect"]["status"].as_u64().unwrap() as u16, &expected), "{}", case["name"]);
         registry.close("k", 1).await.unwrap();
