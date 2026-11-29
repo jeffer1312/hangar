@@ -65,6 +65,8 @@ pub struct ImportedContext {
     pub source_digest: String,
     pub max_output_bytes: usize,
     pub source_limitations: Vec<String>,
+    /// Mensagens com imagem cuja imagem não vai ao destino; a conversa avisa quem continuou.
+    pub omitted_images: usize,
 }
 
 pub fn convert_snapshot(path: &Path) -> Result<ImportedContext> {
@@ -335,6 +337,7 @@ pub fn convert_bytes(source: &[u8]) -> Result<ImportedContext> {
         source_digest: digest(source),
         max_output_bytes,
         source_limitations: limitations,
+        omitted_images: 0,
     })
 }
 

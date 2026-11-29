@@ -186,6 +186,13 @@ fn reloaded_choice(catalog: &[ModelOption], provider: &str, local_proxy: bool,
     (model, effort)
 }
 
+fn explicit_transfer_model(catalog:&[ModelOption],current:&str,preferred:Option<&str>) -> String {
+    let selectable=|model:&&ModelOption| model.id != "default" && !model.value().is_empty();
+    catalog.iter().filter(selectable).find(|model|model.value() == current)
+        .or_else(||preferred.and_then(|preferred|catalog.iter().filter(selectable).find(|model|model.value() == preferred)))
+        .or_else(||catalog.iter().find(selectable)).map(ModelOption::value).unwrap_or_default()
+}
+
 fn creation_tier(tier: Option<&str>, available: bool, ultrafast: bool, fresh: bool) -> Option<&str> {
     tier.filter(|tier| available && fresh && (matches!(*tier, "default" | "priority") || (*tier == "ultrafast" && ultrafast)))
 }
@@ -600,6 +607,7 @@ impl NewSession {
         if let Err(error) = &saved { self.error = Some(tr("create_default_failed").replace("{erro}", &Hangar::fetch_failure(error))); }
         let result = saved.as_ref().map_err(Clone::clone).and(result);
         let saved = saved.ok().flatten();
+        let preferred_model=result.as_ref().ok().and_then(|value|value["default"].as_str()).map(str::to_owned);
         let catalog = result.map_err(|e| Hangar::fetch_failure(&e)).and_then(|v| {
             let mut models: Vec<ModelOption> = serde_json::from_value(v.get("models").cloned().unwrap_or_default()).map_err(|_| tr("invalid_response"))?;
             // O picker do Claude dá o mesmo id (`opus`) às versões antigas: escolher "Opus 4.6" abriria o Opus atual.
@@ -621,6 +629,12 @@ impl NewSession {
             (self.model, self.effort) = reloaded_choice(self.catalog(), self.provider, self.proxy_accounts().is_some(),
                 (self.model.clone(), self.effort.clone()), remembered);
         }
+        if self.is_transfer() && self.provider == "claude" && self.models.ok().is_some() {
+            let preferred=self.saved_default.as_ref().map(|saved|saved.0.as_str())
+                .filter(|model|self.catalog().iter().any(|row|row.value() == *model)).or(preferred_model.as_deref());
+            self.model=explicit_transfer_model(self.catalog(),&self.model,preferred);
+            if !self.levels().contains(&self.effort) {self.effort.clear();}
+        }
         if self.scheduled && self.models.ok().is_some() && !self.configs.loading && !self.codex.loading && (self.provider != "claude" || self.engine.is_empty() || !self.engines.loading) {
             if let Some(template) = self.scheduled_template.take().filter(|_| !self.model_choice_touched) {
                 if let Some(model) = template["model"].as_str().filter(|wanted| self.catalog().iter().any(|model| model.value() == *wanted)) { self.model = model.to_owned(); }
@@ -638,8 +652,9 @@ impl NewSession {
     pub(super) fn has_transfer_models(&self) -> bool { self.models.ok().is_some_and(|c| !c.models.is_empty()) }
 
     pub(super) fn transfer_quota_pct(&self) -> Option<f64> {
-        let credential = self.codex.ok()?.iter().find(|a| a.id == self.codex_account)?.credential_id.as_deref()?;
-        let quota = self.quota_of(credential)?;
+        let credential = if self.provider == "claude" { format!("claude:{}", self.config.as_deref()?) }
+            else { self.codex.ok()?.iter().find(|a| a.id == self.codex_account)?.credential_id.clone()? };
+        let quota = self.quota_of(&credential)?;
         if quota.state != "lida" { return None; }
         let now = chrono::Local::now().timestamp() as f64;
         quota.windows().filter(|(w, _)| matches!(w.label.as_str(), "5h" | "7d") && w.reset_ts.is_none_or(|r| r > now))
@@ -861,6 +876,7 @@ impl NewSession {
                 let provider = self.provider;
                 let rows = std::iter::once((String::new(), tr("create_default"), String::new()))
                     .chain(self.catalog().iter().filter(|m| m.id != "default").map(|m| (m.value(), m.label(), m.hint())))
+                    .filter(|(id, _, _)| !(self.is_transfer() && provider == "claude" && id.is_empty()))
                     .filter(|(_, label, hint)| wanted(&query, label, hint))
                     .map(|(id, label, hint)| {
                         let on = self.model == id || matched_model(self.catalog(), self.provider, self.proxy_accounts().is_some(), &self.model)
@@ -954,7 +970,7 @@ impl NewSession {
 
     /// A troca por cota vale para a conta Claude da tela sem sessão; motor, retomada e agendamento ficam de fora.
     fn quota_rule_applies(&self) -> bool {
-        self.provider == "claude" && self.engine.is_empty() && self.target().is_none() && !self.scheduled
+        self.provider == "claude" && self.engine.is_empty() && self.target().is_none() && !self.scheduled && !self.is_transfer()
     }
 
     /// A conta de mais folga para `path` a 95% ou mais (`quota_switch`); `None` = fica nela.
@@ -1054,7 +1070,7 @@ impl NewSession {
     /// A conversa fechada não passa por aqui: lá o envio fica bloqueado. `true` quando trocou.
     pub(super) fn leave_exhausted_account(&mut self) -> bool {
         // Com o menu de conta aberto, a lista não muda debaixo do clique: fechar ou a próxima cota reavalia.
-        if self.account_touched || self.menu.get() == Some(Menu::Account) || self.reopen_config.is_some() || self.creating || self.account_busy
+        if self.is_transfer() || self.account_touched || self.menu.get() == Some(Menu::Account) || self.reopen_config.is_some() || self.creating || self.account_busy
             || self.provider != "claude" || !self.engine.is_empty() || self.target().is_some() { return false; }
         let Some(path) = self.quota_target(self.config.as_deref()) else { return false };
         // A conta mostrada é a que vai no pedido; sem isso o servidor refaz a troca e avisa como se ninguém tivesse escolhido.
@@ -1509,6 +1525,15 @@ impl NewSession {
 #[cfg(test)]
 mod tests {
     use super::{ModelOption, QuotaLine, exhausted, quota_switch, until};
+
+    #[test]
+    fn transfer_models_resolve_a_concrete_default_without_replacing_an_explicit_choice() {
+        let models:Vec<ModelOption>=serde_json::from_value(serde_json::json!([{"id":"default"},{"id":"first"},{"id":"preferred"}])).unwrap();
+        assert_eq!(super::explicit_transfer_model(&models,"",Some("preferred")),"preferred");
+        assert_eq!(super::explicit_transfer_model(&models,"",None),"first");
+        assert_eq!(super::explicit_transfer_model(&models,"first",Some("preferred")),"first");
+        assert_eq!(super::explicit_transfer_model(&[],"",None),"");
+    }
 
     #[test]
     fn fast_creation_requires_an_advertised_priority_tier() {

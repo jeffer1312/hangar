@@ -258,6 +258,13 @@ fn for_session(reader: &mut Reader, home: &Path, row: &SessionRow, parked: bool)
             return Ok(Some(r));
         }
     }
+    if matches!(row.provider.as_str(),"claude" | "codex") && let Some(path) = row.jsonl.as_deref() {
+        let conversation = crate::locate::session_key(path);
+        if let Some(record) = hangar_conversation_transfer::Store::new(reader.base.clone()).for_conversation(&row.provider,&conversation)
+            .map_err(|e|e.code)? {
+            return decode(&serde_json::to_value(record).map_err(|_|"transfer_record_json")?).map(Some);
+        }
+    }
     Ok(None)
 }
 
@@ -356,13 +363,13 @@ pub fn transfers(rows: &[SessionRow], dirs: &Dirs) -> Result<(Vec<SessionRow>, H
         let row = &mut out[i];
         let origin = &r.origin;
         row.cwd = origin.get("cwd").and_then(Value::as_str).map(str::to_owned);
-        row.jsonl = r.source_path.clone().or_else(|| origin.get("jsonl").and_then(Value::as_str).map(str::to_owned));
-        row.provider = "claude".into();
+        row.jsonl = origin.get("jsonl").and_then(Value::as_str).map(str::to_owned).or_else(||r.source_path.clone());
+        row.provider = origin.get("provider").and_then(Value::as_str).filter(|p| matches!(*p,"claude" | "antigravity")).unwrap_or("claude").into();
         row.headless = origin.get("headless").and_then(Value::as_bool).unwrap_or(false);
         row.engine = origin.get("engine").and_then(Value::as_str).map(str::to_owned);
         row.codex_home = None;
         let cdir = origin.get("config_dir").and_then(text).map(PathBuf::from).unwrap_or_else(|| dirs.home.join(".claude"));
-        row.conta = Some(format!("claude:{}", super::links::resolve_lenient(&cdir).to_string_lossy()));
+        row.conta = Some(format!("{}:{}", row.provider, super::links::resolve_lenient(&cdir).to_string_lossy()));
         row.lifecycle_id = Some(r.source_life.clone());
         row.transfer_id = Some(r.id.clone());
         row.transfer_phase = Some(r.phase.clone());

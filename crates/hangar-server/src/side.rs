@@ -461,7 +461,7 @@ impl From<Bytes> for Queued {
 }
 
 fn transfer_context(ctx:&SideCtx,name:&str,provider:Provider)->Option<crate::speech::history::transfer_history::LiveContext> {
-    if provider!=Provider::Codex {return None;}
+    if !matches!(provider,Provider::Codex | Provider::Claude) {return None;}
     let runtime=ctx.runtime.get()?;
     Some(crate::speech::history::transfer_history::LiveContext::new(runtime.codex_environment().home,name.into()))
 }

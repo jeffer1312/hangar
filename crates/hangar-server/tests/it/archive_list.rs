@@ -1031,3 +1031,25 @@ async fn antigravity_conversations_of_every_account_enter_by_the_history_folder(
         assert_eq!(agy.map(|f| (f["count"].clone(), f["cwd"].clone())), Some((json!(2), json!("/tmp/agy-prova"))));
     }
 }
+
+#[tokio::test]
+async fn transferred_claude_without_a_snapshot_remains_listed_without_injected_preview() {
+    let project="-transfer-unreadable";let sid="11111111-1111-4111-8111-111111111111";
+    let h=Harness::with(Mode::NoIndex,|home| {
+        use hangar_conversation_transfer::{ConversationSource,ImportBoundary,Store,TransferPhase,TransferRecord,digest};
+        let source=home.join("source.jsonl");let raw=b"{\"uuid\":\"u\",\"parentUuid\":null,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Pedido original\"}}\n";
+        std::fs::write(&source,raw).unwrap();
+        let context=hangar_conversation_transfer::portable_context(raw,&source.to_string_lossy(),16000).unwrap();
+        let prefix=hangar_conversation_transfer::claude_history(&context,sid,"/project","opus","2026-11-29T10:00:00Z").unwrap();
+        let path=home.join(".claude-a/projects").join(project).join(format!("{sid}.jsonl"));std::fs::create_dir_all(path.parent().unwrap()).unwrap();std::fs::write(&path,&prefix).unwrap();
+        Store::new(home.join(".hangar/conversation-transfers")).save(&TransferRecord {id:sid.into(),name:"transferred".into(),source_life:"k:key".into(),phase:TransferPhase::Complete,
+            source:Some(ConversationSource {path:source.to_string_lossy().into_owned(),provider:"claude".into(),digest:digest(raw),selected_uuids:vec!["u".into()]}),
+            origin_meta:json!({"provider":"antigravity","key":"key","cwd":"/project"}),destination_meta:Some(json!({"provider":"claude","session_id":sid,"jsonl":path})),
+            boundary:Some(ImportBoundary {thread_id:sid.into(),rollout_path:path.to_string_lossy().into_owned(),min_offset:prefix.len() as u64,imported_item_ids:Vec::new(),prefix_digest:Some(digest(&prefix))}),error_code:None}).unwrap();
+        std::fs::remove_file(source).unwrap();
+    }).await;
+    let (status,folders)=h.get("/api/archive").await;assert_eq!(status,200);
+    assert_eq!(folders.as_array().unwrap().iter().find(|folder|folder["project"] == project).unwrap()["count"],1);
+    let (status,items)=h.get(&format!("/api/archive/{project}")).await;assert_eq!(status,200);assert_eq!(items.as_array().unwrap().len(),1);
+    assert_eq!(items[0]["preview"],"");assert_eq!(items[0]["ultima"],"");
+}
