@@ -2421,6 +2421,7 @@ dependencies = [
  "hangar-transcript",
  "hangar-update-news",
  "hangar-usage-diary",
+ "hangar-vault-keys",
  "hangar-whatsapp",
  "hangar-work-review",
  "hangar-workflows",
@@ -2666,6 +2667,20 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
+]
+
+[[package]]
+name = "hangar-vault-keys"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "hangar-core",
+ "ring",
+ "tokio",
+ "tracing",
+ "windows-sys 0.61.2",
+ "zbus",
+ "zeroize",
 ]
 
 [[package]]

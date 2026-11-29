@@ -5239,7 +5239,7 @@ de novo em 1 h, não no dia seguinte.
 **Windows: a chave no Gerenciador de Credenciais (12/11/2026).** No Windows a chave e o item da
 senha de recuperação são credenciais genéricas do usuário (`hangar/vault-key` e
 `hangar/vault-backup-key`, `CRED_PERSIST_LOCAL_MACHINE`), gravadas por `CredWriteW` e lidas por
-`CredReadW` (`vault/key.rs`, módulo `credman`). A DPAPI as cifra com o login do Windows; o mesmo
+`CredReadW` (`hangar-vault-keys/src/key.rs`, módulo `credman`). A DPAPI as cifra com o login do Windows; o mesmo
 usuário as lê sem prompt, o mesmo limite do `login` aberto no Linux. Não existe estado trancado: a
 credencial abre com a sessão do usuário. A persistência local, e não a `ENTERPRISE`, mantém a chave
 fora do perfil itinerante do domínio. Fora de Linux e Windows (macOS) o cofre segue sem chaveiro.
@@ -5250,6 +5250,13 @@ cofre, a senha gravada voltou igual, e depois de matar o servidor o novo process
 (`ERROR_NO_SUCH_LOGON_SESSION`): esse logon não tem Gerenciador de Credenciais. Servidor subido fora da
 sessão do usuário vê a máquina como sem chaveiro (`KeyError::Unsupported`, não "tente de novo"), e a
 credencial só se confere ou apaga pela sessão gráfica.
+
+**Extração da gestão de chaves (29/11/2026).** O crate `hangar-vault-keys`, sobre o
+`hangar-core`, contém a implementação do Secret Service e do Credential Manager, o contrato
+`KeyStore` e a abertura e criação da chave. O servidor conserva `vault::key` por reexportação;
+HTTP, autorização, estado do cofre e formato do `vault.bin` continuam no servidor. O código de produção
+foi movido sem alterações: atributos Linux, nomes de credenciais Windows, prazos e fila preservados.
+Os testes do Credential Manager acompanham a implementação; os testes do cofre continuam no consumidor.
 
 **`vault_fill`: o que a árvore de acessibilidade mostra. Medição (30/10/2026, Chromium 149.0.7827.55
 do Playwright, sem janela, perfil temporário):** página com um `input type=text` e dois
