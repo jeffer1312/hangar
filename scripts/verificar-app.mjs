@@ -65,5 +65,7 @@ if (faltando.length) {
   );
 }
 
-const r = spawnSync('npm', ['run', script], { cwd: app, stdio: 'inherit', shell: process.platform === 'win32' });
+const testArgs = process.argv.slice(3);
+const npmArgs = testArgs.length ? ['run', script, '--', ...testArgs] : ['run', script];
+const r = spawnSync('npm', npmArgs, { cwd: app, stdio: 'inherit', shell: process.platform === 'win32' });
 process.exit(r.status ?? 1);

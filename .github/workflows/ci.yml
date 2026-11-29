@@ -7,8 +7,43 @@ on:
     branches: [main, beta]
   pull_request:
 
+# Push novo no PR substitui o run anterior; na main e no canal cada push tem o próprio (package.yml depende do backend).
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('ci-pr-{0}', github.event.pull_request.number) || format('ci-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  areas:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      backend: ${{ steps.areas.outputs.backend }}
+      frontend: ${{ steps.areas.outputs.frontend }}
+      statusline: ${{ steps.areas.outputs.statusline }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: areas
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          # Sem uma base comparável, é mais seguro rodar todas as partes.
+          if ! git merge-base "$BASE" "$HEAD_SHA" >/dev/null; then
+            python3 -I scripts/gate-areas.py --ci --all | tee -a "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff --no-renames --name-only -z "$BASE...$HEAD_SHA" \
+            | python3 -I scripts/gate-areas.py --ci | tee -a "$GITHUB_OUTPUT"
+
   statusline:
+    needs: areas
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.areas.outputs.statusline == 'true') }}
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -23,16 +58,17 @@ jobs:
       - run: node --test scripts/test-configure-statusline.cjs
 
   backend:
+    needs: areas
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.areas.outputs.backend == 'true') }}
     runs-on: ubuntu-latest
     # Sem incremental, como no server.yml; a depuração reduzida vem do perfil dev do crates/Cargo.toml.
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/crates/target
       CARGO_INCREMENTAL: "0"
-    # So roda teste/build — nao escreve nada no repo. Declarado explicito pra nao herdar
-    # o padrao do repositorio, que pode ser write. `actions: write` so apaga as copias antigas do cache dele.
+    # Só roda teste/build — não escreve nada no repo. Declarado explícito para não herdar
+    # o padrão do repositório, que pode ser write.
     permissions:
       contents: read
-      actions: write
     defaults:
       run:
         working-directory: backend
@@ -48,7 +84,8 @@ jobs:
       # ripgrep NAO e opcional: a busca entre sessoes (app/search.py) chama `rg` de verdade, e sem
       # ele os testes de busca voltavam ZERO acerto — falha que so aparecia aqui, porque a maquina
       # de quem desenvolve tem o rg como requisito do instalador.
-      - run: sudo apt-get update && sudo apt-get install -y tmux ripgrep
+      # mold acelera o link dos binários Rust sem mudar o fingerprint do cache do Cargo.
+      - run: sudo apt-get update && sudo apt-get install -y tmux ripgrep mold
       - name: Instalar OMP oficial para provas de extensões
         run: |
           mkdir -p "$RUNNER_TEMP/omp"
@@ -64,57 +101,34 @@ jobs:
           sha256sum --check --ignore-missing SHA256SUMS.txt
           sudo install -m 755 omp-linux-x64 /usr/local/bin/omp
       - run: uv sync
-      # Só a main grava (o passo `cache/save` lá embaixo); as outras branches leem o dela. Cada branch
-      # gravando a própria cópia estourava o limite de cache do repositório e o GitHub despejava a da main.
+      # Reaproveita o cache dev que o server-jobs.yml grava na main (mesmas dev-dependencies pelo `--example`),
+      # sem manter uma segunda cópia no limite de cache do repositório.
       - uses: actions/cache/restore@v4
         id: cache-rust
         with:
-          path: &cache-backend |
+          path: |
             ~/.cargo/registry
             ~/.cargo/git
-            crates/target
-          key: backend-rust-v3-${{ runner.os }}-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
-          restore-keys: backend-rust-v3-${{ runner.os }}-
+            crates/target/debug
+          key: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
+          restore-keys: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-
       - name: Compilar contratos Rust usados pelo pytest
         working-directory: crates
+        # Uma invocação única evita compilar hangar-server e hangar-auth duas vezes por divergência de dev-dependencies.
         run: |
-          cargo build --locked -p hangar-server -p hangar-auth
-          cargo build --locked -p hangar-server --example orq_contract
+          mold -run cargo build --locked -p hangar-server -p hangar-auth --bin hangar-server --example orq_contract --lib
           python3 ../scripts/pin-auth-pair.py --server target/debug/hangar-server --library target/debug/libhangar_auth.so
       # Um arquivo inteiro por processo (há testes com nome fixo de sessão tmux), como no scripts/verificar-local.
       # O runner tem 4 vCPUs. basetemp no RUNNER_TEMP: o omp extrai centenas de MB por caso.
       - run: uv run pytest -q -n 4 --dist loadfile --basetemp="$RUNNER_TEMP/pytest"
-      # Depois do pytest, que usa os binários do workspace: a poda os tira e fica só o que o cache poupa.
-      - if: &grava-backend always() && github.ref == 'refs/heads/main' && steps.cache-rust.outputs.cache-hit != 'true'
-        run: ../scripts/podar-target --cache ../crates/target
-      - uses: actions/cache/save@v4
-        if: *grava-backend
-        with:
-          path: *cache-backend
-          key: ${{ steps.cache-rust.outputs.cache-primary-key }}
-      # Chave nova não substitui a velha: sem apagar, cada mudança no Cargo.lock deixava outra cópia até o teto
-      # de 10 GB do repositório, e o GitHub despejava o cache que a main estava usando.
-      # Por último e sem derrubar o job: falha aqui só deixa as cópias antigas, com aviso. Só apaga com a chave
-      # nova já gravada (o `cache/save` que falha só avisa, e apagar então deixaria o próximo push sem cache).
-      - name: Apagar cópias antigas do cache
-        if: *grava-backend
-        continue-on-error: true
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PREFIXO: backend-rust-v3-${{ runner.os }}-
-          CHAVE: ${{ steps.cache-rust.outputs.cache-primary-key }}
-        run: |
-          set -o pipefail
-          lista() { gh cache list --repo "$GITHUB_REPOSITORY" --ref refs/heads/main --key "$1" --limit 100 --json key --jq '.[].key'; }
-          gravada=$(lista "$CHAVE") || { echo "::warning::não consegui listar o cache $CHAVE; as cópias antigas ficam"; exit 0; }
-          grep -qxF -- "$CHAVE" <<<"$gravada" || { echo "::warning::o cache $CHAVE não aparece gravado; as cópias antigas ficam"; exit 0; }
-          antigas=$(lista "$PREFIXO") || { echo "::warning::não consegui listar o cache $PREFIXO; as cópias antigas ficam"; exit 0; }
-          while IFS= read -r k; do
-            [ -z "$k" ] || [ "$k" = "$CHAVE" ] || gh cache delete "$k" --repo "$GITHUB_REPOSITORY" || echo "::warning::não apaguei o cache $k"
-          done <<<"$antigas"
 
   frontend:
+    needs: areas
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.areas.outputs.frontend == 'true') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: ubuntu-latest
     # So roda teste/build — nao escreve nada no repo. Declarado explicito pra nao herdar
     # o padrao do repositorio, que pode ser write.
@@ -137,15 +151,20 @@ jobs:
       # Aqui a lista é explícita: o CI compila front e backend, e o app é assunto do Expo.
       - run: npm ci --workspace=@hangar/core --workspace=frontend
       - run: npm run check -w @hangar/core
+        if: matrix.shard == 1
       - run: npm run check -w frontend
+        if: matrix.shard == 1
       # Os vitest.config limitam a 2 forks para várias suítes locais não encherem a RAM; o runner roda só
       # esta e tem 4 vCPUs, como o scripts/verificar-local.
       - run: npm run test -w @hangar/core -- --maxWorkers=4
-      - run: npm run test -w frontend -- --maxWorkers=4
+        if: matrix.shard == 1
+      - run: npm run test -w frontend -- --maxWorkers=4 --shard=${{ matrix.shard }}/2
 
   # Build em job proprio: teste vermelho no `frontend` nao pode segurar a tela publicada, senao
   # quem atualiza recebe o codigo novo com a tela do ultimo commit verde.
   dist:
+    needs: areas
+    if: ${{ !cancelled() && (github.event_name == 'push' || needs.areas.outputs.frontend == 'true') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -172,7 +191,8 @@ jobs:
   publica-dist:
     needs: dist
     # A beta só alimenta a `dist-commits`: o pacote dela aponta para a tela pela chave das fontes.
-    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta')
+    # O skip de areas num push é herdado pelos dependentes. A publicação usa o resultado de dist.
+    if: ${{ !cancelled() && needs.dist.result == 'success' && github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/beta') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -234,3 +254,35 @@ jobs:
                 gh release delete-asset dist-commits "$velho" --repo "$GITHUB_REPOSITORY" -y || true
                 gh release delete-asset dist-commits "$velho.sha256" --repo "$GITHUB_REPOSITORY" -y || true
               done
+
+  ci-gate:
+    needs: [areas, backend, frontend, dist, statusline]
+    if: always() && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          AREAS: ${{ needs.areas.result }}
+          BACKEND_ON: ${{ needs.areas.outputs.backend }}
+          FRONTEND_ON: ${{ needs.areas.outputs.frontend }}
+          STATUSLINE_ON: ${{ needs.areas.outputs.statusline }}
+          BACKEND: ${{ needs.backend.result }}
+          FRONTEND: ${{ needs.frontend.result }}
+          DIST: ${{ needs.dist.result }}
+          STATUSLINE: ${{ needs.statusline.result }}
+        run: |
+          set -u
+          [ "$AREAS" = success ] || { echo "::error::não consegui decidir as partes do CI ($AREAS)"; exit 1; }
+          failed=0
+          check() {
+            local name=$1 active=$2 result=$3
+            case "$active:$result" in
+              true:success|false:skipped) echo "$name: $result" ;;
+              *) echo "::error::$name: seleção $active, resultado $result"; failed=1 ;;
+            esac
+          }
+          check backend "$BACKEND_ON" "$BACKEND"
+          check frontend "$FRONTEND_ON" "$FRONTEND"
+          check dist "$FRONTEND_ON" "$DIST"
+          check statusline "$STATUSLINE_ON" "$STATUSLINE"
+          exit "$failed"
