@@ -563,7 +563,7 @@ function HandoffLine({ event }: { event: ChatEvent }) {
   const to = modelDisplay(h.to_provider, h.to_model);
   return (
     // Título e rota em linhas separadas: nome longo de modelo ou texto ampliado não passa da largura da conversa.
-    <View style={styles.handoff} accessible accessibilityLabel={`${m.handoff_divider()}: ${from} → ${to}`}>
+    <View style={styles.handoff} accessible accessibilityLabel={`${m.handoff_divider()}: ${from} → ${to}${h.images_omitted ? `. ${m.handoff_images_omitted()}` : ''}`}>
       <View style={styles.handoffRow}>
         <View style={styles.handoffRule} />
         <Icon name="RefreshCw" size={13} color={theme.tokens.text.muted} />
@@ -577,6 +577,7 @@ function HandoffLine({ event }: { event: ChatEvent }) {
         <ProviderGlyph provider={h.to_provider ?? ''} size={14} />
         <Text style={styles.handoffModel} numberOfLines={1}>{to}</Text>
       </View>
+      {h.images_omitted ? <Text style={styles.handoffNote}>{m.handoff_images_omitted()}</Text> : null}
     </View>
   );
 }
@@ -639,6 +640,11 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
     fontSize: theme.base.text.xs,
     color: theme.tokens.text.muted,
+  },
+  handoffNote: {
+    fontSize: theme.base.text.xs,
+    color: theme.tokens.text.muted,
+    textAlign: 'center',
   },
   turnNote: {
     fontSize: theme.base.text.xs,

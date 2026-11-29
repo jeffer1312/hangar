@@ -113,7 +113,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   As origens são normalizadas pelo `hangar-conversation-transfer`, com o mesmo leitor do chat;
   a seleção segue o T3 Code: itens inteiros, pedido original e mensagens recentes primeiro,
   ordem e papéis preservados, com referência à fonte completa. Pensamentos, anexos e estado
-  executável de ferramenta ficam fora do contexto enviado. O Codex recebe `thread/inject_items`;
+  executável de ferramenta ficam fora do contexto enviado. Imagem que ficou de fora não recusa a troca:
+  o registro grava `images_omitted` e o divisor da conversa avisa no nativo e no Expo
+  (`handoff_images_omitted`), em toda troca, inclusive a pedida pelo seletor de modelos. O Codex recebe `thread/inject_items`;
   o Claude retoma uma conversa preparada com texto atribuído. Nenhuma inferência começa na troca.
   O histórico publicado combina a fonte integral com os turnos novos, sem a cópia injetada.
   Antigravity → Claude/Codex exige origem parada, identidade conferida e fila vazia; uma falha

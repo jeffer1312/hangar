@@ -518,3 +518,13 @@ fn transferred_history_is_composed_while_the_destination_is_publishing() {
     let events=published_history(home,"original",&info,20).unwrap().expect("a publicação já tem a fronteira");
     assert_eq!(events.iter().filter_map(|event|event.text.as_deref()).collect::<Vec<_>>(),["Pedido na origem","Continuação no Codex"]);
 }
+
+#[test]
+fn handoff_divider_says_when_the_images_stayed_behind() {
+    let with = json!({"origin_meta":{"provider":"claude"},"destination_meta":{"provider":"codex","images_omitted":true}});
+    assert!(handoff_divider(&with,"id").handoff.unwrap().images_omitted);
+    let without = json!({"origin_meta":{"provider":"claude"},"destination_meta":{"provider":"codex"}});
+    let divider = handoff_divider(&without,"id");
+    assert!(!divider.handoff.as_ref().unwrap().images_omitted);
+    assert!(serde_json::to_value(&divider).unwrap()["handoff"].get("images_omitted").is_none(),"divisor sem imagens fica com o formato de antes");
+}

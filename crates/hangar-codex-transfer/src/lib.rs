@@ -738,6 +738,7 @@ mod tests {
                 source_digest: String::new(),
                 max_output_bytes: 0,
                 source_limitations: vec![],
+                omitted_images: 0,
             };
             let options = ImportOptions {
                 cwd,

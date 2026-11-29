@@ -10221,6 +10221,7 @@
   "session_transfer_queue_unavailable": "The queued messages could not move to Codex; the conversation stays in Claude.",
   "session_handoff_not_waiting": "There is no context handoff waiting in this session.",
   "handoff_divider": "Context handoff",
+  "handoff_images_omitted": "Images from this conversation were not carried over to the new agent; they remain in the history.",
   "handoff_waiting": "Context handoff pending",
   "handoff_waiting_turn": "Context handoff after this turn",
   "handoff_running": "Handing off",

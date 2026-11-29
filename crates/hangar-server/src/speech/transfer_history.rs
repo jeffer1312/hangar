@@ -362,7 +362,8 @@ fn handoff_divider(record: &Value, id: &str) -> ChatEvent {
     let text = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     let (origin, destination) = (&record["origin_meta"], &record["destination_meta"]);
     let handoff = HandoffDivider { from_provider: text(&origin["provider"]).or_else(||text(&record["source"]["provider"])), from_model: text(&origin["model"]),
-        to_provider: text(&destination["provider"]).or_else(||Some("codex".into())), to_model: text(&destination["model"]), to_effort: text(&destination["effort"]) };
+        to_provider: text(&destination["provider"]).or_else(||Some("codex".into())), to_model: text(&destination["model"]), to_effort: text(&destination["effort"]),
+        images_omitted: destination["images_omitted"] == true };
     ChatEvent { kind: ChatKind::Other("handoff".into()), id: format!("transfer:{id}:handoff"), handoff: Some(handoff), ..ChatEvent::default() }
 }
 

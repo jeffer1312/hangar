@@ -748,6 +748,7 @@ impl RuntimeRegistry {
             record=store.load(&record.id)?.ok_or_else(||error("session_transfer_invalid_record"))?;
             let mut meta=record.destination_meta.clone().ok_or_else(||error("session_transfer_invalid_record"))?;
             for (key,value) in [("name",json!(name)),("provider",json!("codex")),("key",json!(current.spec.key)),("headless",json!(current.spec.surface==Surface::Headless)),("jev",json!(current.spec.jev)),("lifecycle_id",json!(format!("k:{}",current.spec.key))),("previous_non_plan",if collaboration=="plan" {json!(permission)} else {Value::Null})] {meta[key]=value;}
+            if context.omitted_images > 0 {meta["images_omitted"]=json!(true);}
             record.destination_meta=Some(meta.clone());record.phase=TransferPhase::Imported;store.save(&record)?;
             meta["collaboration_mode"]=json!(collaboration);
             let watcher=self.watcher_ref().ok_or_else(||error("session_transfer_native_unavailable"))?;
@@ -768,7 +769,7 @@ impl RuntimeRegistry {
             let mut complete=record.clone();complete.phase=TransferPhase::Complete;
             crate::speech::history::transfer_history::verify_boundary(&serde_json::to_value(&complete).map_err(|_|error("session_transfer_invalid_record"))?,Path::new(&prepared.rollout_path),&account.home).map_err(|_|error("session_transfer_import_persistence_mismatch"))?;
             record.phase=TransferPhase::Complete;store.save(&record)?;
-            Ok(json!({"ok":true,"provider":"codex","conta":request.credential_id,"model":prepared.model,"effort":prepared.effort,"transfer_id":record.id}))
+            Ok(json!({"ok":true,"provider":"codex","conta":request.credential_id,"model":prepared.model,"effort":prepared.effort,"transfer_id":record.id,"images_omitted":context.omitted_images > 0}))
         }.await;
         if let Err(cause) = outcome {
             record = match store.load(&record.id) {
@@ -1245,6 +1246,7 @@ impl RuntimeRegistry {
             self.capture_transfer_source(store,&mut record,&source,&current).await?;
             let context = hangar_conversation_transfer::portable_snapshot(Path::new(&record.source.as_ref().ok_or_else(||error("session_transfer_invalid_record"))?.path),hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET)?;
             record.source.as_mut().unwrap().selected_uuids = context.selected_uuids.iter().cloned().collect();
+            if context.omitted_images > 0 && let Some(meta) = record.destination_meta.as_mut() {meta["images_omitted"] = json!(true);}
             let raw = hangar_conversation_transfer::claude_history(&context,&id,&next.cwd,next.model.as_deref().unwrap_or_default(),&chrono::Utc::now().to_rfc3339())?;
             record.boundary = Some(ImportBoundary {thread_id:id.clone(),rollout_path:destination.to_string_lossy().into_owned(),min_offset:raw.len() as u64,
                 imported_item_ids:Vec::new(),prefix_digest:Some(digest(&raw))});
@@ -1257,7 +1259,7 @@ impl RuntimeRegistry {
             self.start_claude(name,&next,start,&id).await.map_err(destination_error)?;
             self.finish_leave_headless(name,&current.spec.key).await;
             record.phase = TransferPhase::Complete; store.save(&record)?;
-            Ok(json!({"ok":true,"provider":"claude","conta":request.credential_id,"model":next.model,"effort":next.effort,"transfer_id":id,"warnings":warnings}))
+            Ok(json!({"ok":true,"provider":"claude","conta":request.credential_id,"model":next.model,"effort":next.effort,"transfer_id":id,"warnings":warnings,"images_omitted":context.omitted_images > 0}))
         }.await;
         if let Err(cause) = outcome {
             record.error_code = Some(cause.code.clone());

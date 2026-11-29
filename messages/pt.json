@@ -10221,6 +10221,7 @@
   "session_transfer_queue_unavailable": "As mensagens na fila não puderam ir para o Codex; a conversa continua no Claude.",
   "session_handoff_not_waiting": "Não há troca de contexto esperando nesta sessão.",
   "handoff_divider": "Troca de contexto",
+  "handoff_images_omitted": "As imagens desta conversa não foram levadas ao novo agente; continuam no histórico.",
   "handoff_waiting": "Troca de contexto pendente",
   "handoff_waiting_turn": "Troca de contexto quando o turno acabar",
   "handoff_running": "Trocando de agente",

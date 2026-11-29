@@ -38,6 +38,7 @@ pub fn portable_context(
         .collect::<Result<_, _>>()?;
     let chain = reconstruct_chain(&records)?;
     let mut messages = Vec::new();
+    let mut omitted_images = 0;
     for row in &chain {
         let Some(original_role @ ("user" | "assistant")) = row["type"].as_str() else {
             continue;
@@ -50,6 +51,11 @@ pub fn portable_context(
             .as_str()
             .ok_or_else(|| TransferError::new("session_transfer_invalid_source_schema"))?;
         let blocks = &row["message"]["content"];
+        let image = |block: &Value| block["type"] == "image";
+        if blocks.as_array().into_iter().flatten()
+            .any(|block| image(block) || block["content"].as_array().into_iter().flatten().any(image)) {
+            omitted_images += 1;
+        }
         let mut texts = Vec::new();
         if let Some(text) = blocks.as_str() {
             texts.push(text.to_owned());
@@ -155,6 +161,7 @@ pub fn portable_context(
         source_limitations: vec![
             "Seleção portável de contexto; a origem completa permanece disponível.".into(),
         ],
+        omitted_images,
     })
 }
 
@@ -302,5 +309,17 @@ mod tests {
                 "last".into()
             ])
         );
+    }
+
+    #[test]
+    fn portable_context_counts_the_messages_whose_images_stay_behind() {
+        let raw = concat!(
+            "{\"uuid\":\"a\",\"parentUuid\":null,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"text\",\"text\":\"Veja o print\"},{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"data\":\"AA==\"}}]}}\n",
+            "{\"uuid\":\"b\",\"parentUuid\":\"a\",\"type\":\"assistant\",\"message\":{\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"Vi\"}]}}\n",
+            "{\"uuid\":\"c\",\"parentUuid\":\"b\",\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"tool_use_id\":\"t\",\"content\":[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"data\":\"AA==\"}}]}]}}\n"
+        );
+        assert_eq!(portable_context(raw.as_bytes(), "/archive/source.jsonl", 16000).unwrap().omitted_images, 2);
+        let text_only = "{\"uuid\":\"a\",\"parentUuid\":null,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Pedido\"}}\n";
+        assert_eq!(portable_context(text_only.as_bytes(), "/archive/source.jsonl", 16000).unwrap().omitted_images, 0);
     }
 }
