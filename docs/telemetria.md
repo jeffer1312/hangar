@@ -234,8 +234,9 @@ ou sem configuração, máquina do par fora…) e `CLIENT_CODES` (o que os apps 
 
 Sem ação do dono por trás, com o horário de quando aconteceram. A queda do servidor que não gravou a
 parada leva a hora da subida que a viu, nunca a do começo da vida que caiu. Uma linha por minuto no
-máximo, por sessão e código. O plugin não reconhecido é a exceção: sai uma vez por processo e causa, e
-só quando a recusa dura 30 s (a da subida, com o vínculo ainda chegando, não sai).
+máximo, por sessão e código. O plugin não reconhecido é a exceção: sai uma vez por processo, causa e
+episódio (sem recusa por 10 s, a próxima é outro), e só quando a recusa dura 30 s (a da subida, com o
+vínculo ainda chegando, não sai).
 
 | Código | O que é | Causas |
 |---|---|---|

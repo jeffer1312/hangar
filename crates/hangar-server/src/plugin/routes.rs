@@ -284,21 +284,27 @@ const RESERVE_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// Recusa que passa disto vai à telemetria; a da subida (vínculo ainda chegando) some antes.
 const REPORT_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+/// O plugin repete a recusa a cada 2 s: sem ela por mais que isto, a próxima é outro episódio.
+const EPISODE_GAP: std::time::Duration = std::time::Duration::from_secs(10);
 const REPORT_MAX: usize = 1024;
 
-/// A mesma recusa do mesmo processo (chave do token, senão nome) vai à telemetria uma vez, e só se durar.
+/// A mesma recusa do mesmo processo (chave do token, senão nome) vai à telemetria uma vez por episódio, e só
+/// se ele durar. O tempo é o decorrido desde a subida do servidor.
 #[derive(Default)]
-/// O tempo é o decorrido desde a subida do servidor.
-struct RefusalLedger { seen: std::collections::HashMap<(String, &'static str), (std::time::Duration, bool)> }
+struct RefusalLedger { seen: std::collections::HashMap<(String, &'static str), Episode> }
+
+struct Episode { first: std::time::Duration, last: std::time::Duration, reported: bool }
 
 impl RefusalLedger {
     fn report(&mut self, who: &str, cause: &'static str, now: std::time::Duration) -> bool {
-        if self.seen.len() >= REPORT_MAX { self.seen.retain(|_, (first, _)| now.saturating_sub(*first) < std::time::Duration::from_secs(3600)); }
-        // ponytail: cheio de recusas recentes, registra sem guardar; perder a falha nova é pior que repeti-la.
-        if self.seen.len() >= REPORT_MAX { return true; }
-        let (first, reported) = self.seen.entry((who.to_owned(), cause)).or_insert((now, false));
-        if *reported || now.saturating_sub(*first) < REPORT_AFTER { return false; }
-        *reported = true;
+        if self.seen.len() >= REPORT_MAX { self.seen.retain(|_, e| now.saturating_sub(e.last) < EPISODE_GAP); }
+        // Mais de mil processos recusados ao mesmo tempo: o log ainda vê; a telemetria não vira enxurrada.
+        if self.seen.len() >= REPORT_MAX && !self.seen.contains_key(&(who.to_owned(), cause)) { return false; }
+        let episode = self.seen.entry((who.to_owned(), cause)).or_insert(Episode { first: now, last: now, reported: false });
+        if now.saturating_sub(episode.last) > EPISODE_GAP { *episode = Episode { first: now, last: now, reported: false }; }
+        episode.last = now;
+        if episode.reported || now.saturating_sub(episode.first) < REPORT_AFTER { return false; }
+        episode.reported = true;
         true
     }
 }
@@ -463,15 +469,15 @@ mod tests {
     }
 
     #[test]
-    fn telemetry_reports_a_lasting_refusal_once_per_process_and_cause() {
+    fn telemetry_reports_a_lasting_refusal_once_per_episode_and_cause() {
         let mut ledger = RefusalLedger::default();
         let at = std::time::Duration::from_secs;
-        assert!(!ledger.report("k", "orphan_process", at(0)), "a recusa da subida não sai");
-        assert!(!ledger.report("k", "orphan_process", at(29)));
-        assert!(ledger.report("k", "orphan_process", at(30)), "a que dura 30 s sai");
-        assert!(!ledger.report("k", "orphan_process", at(90)), "e só uma vez, não uma por minuto");
-        assert!(!ledger.report("k", "key_not_found", at(90)), "outra causa do mesmo processo conta do zero");
-        assert!(ledger.report("k", "key_not_found", at(120)));
-        assert!(!ledger.report("outro", "orphan_process", at(120)), "outro processo também");
+        let mut every_2s = |who: &str, cause: &'static str, from: u64, to: u64| (from..=to).step_by(2).filter(|s| ledger.report(who, cause, at(*s))).count();
+        assert_eq!(every_2s("k", "orphan_process", 0, 28), 0, "a recusa da subida não sai");
+        assert_eq!(every_2s("k", "orphan_process", 30, 200), 1, "a que dura 30 s sai uma vez, não uma por minuto");
+        assert_eq!(every_2s("k", "key_not_found", 200, 220), 0, "outra causa do mesmo processo conta do zero");
+        assert_eq!(every_2s("k", "headless_unbound", 1000, 1004), 0);
+        assert_eq!(every_2s("k", "headless_unbound", 5000, 5004), 0, "a recusa breve horas depois é outro episódio, não sai");
+        assert_eq!(every_2s("k", "orphan_process", 9000, 9040), 1, "a falha que volta depois sai de novo");
     }
 }
