@@ -23,6 +23,9 @@ impl HubFake {
 }
 
 impl Sources for HubFake {
+    fn is_diagnostic(&self, code: &str) -> bool { crate::problem_gate::is_diagnostic(code) }
+    fn preview_seen(&self) {}
+
     fn name(&self) -> &str { "s" }
     fn sid(&self) -> Option<String> { self.hub.upgrade()?.session_key() }
     fn epoch(&self) -> u64 { self.hub.upgrade().and_then(|h| h.generation()).unwrap_or(u64::MAX) }
