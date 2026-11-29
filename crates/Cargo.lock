@@ -1810,6 +1810,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-config-bundle"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "hangar-core",
+ "hangar-placement",
+ "hangar-workspace",
+ "regex",
+ "serde_json",
+ "tar",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "hangar-connect"
 version = "0.1.0"
 dependencies = [
@@ -2284,6 +2299,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-peer-store"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "proptest",
+ "reqwest",
+ "ring",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-placement"
 version = "0.1.0"
 dependencies = [
@@ -2526,6 +2554,7 @@ dependencies = [
  "hangar-codex-instructions",
  "hangar-codex-transfer",
  "hangar-computer-control-setup",
+ "hangar-config-bundle",
  "hangar-connect",
  "hangar-connectors",
  "hangar-conversation-transfer",
@@ -2556,6 +2585,7 @@ dependencies = [
  "hangar-other-terminal-policy",
  "hangar-package",
  "hangar-pane-list",
+ "hangar-peer-store",
  "hangar-placement",
  "hangar-plugin-state",
  "hangar-plugins",

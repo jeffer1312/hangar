@@ -200,7 +200,7 @@ async fn enroll(service: &Service, id: &str, link: &str, machines: &[AccountMach
         Ok(Ok(previous)) => {
             // Caminho que já estava lá foi substituído: o aparelho dele se revoga pelo próprio Connect.
             if let Some(old) = previous {
-                old.revoke().await;
+                super::network::revoke_old_route(old).await;
             }
             return Ok(Enrolled::Done);
         }

@@ -1,0 +1,398 @@
+use crate::{
+    Services,
+    bundle::{Blob, Bundle, Error},
+    files,
+    paths::{self, Roots},
+    source::Context,
+};
+use serde_json::{Value, json};
+use std::{collections::BTreeSet, path::Path};
+
+type Apply = crate::apply::Apply<UnusedServices>;
+struct UnusedServices;
+impl Services for UnusedServices {
+    fn new(_: &Context) -> Self {
+        Self
+    }
+    fn valid_account_name(_: &str) -> bool {
+        panic!("serviço de conta inesperado")
+    }
+    fn is_own_hook(_: &str, _: &BTreeSet<String>) -> bool {
+        panic!("serviço de hook inesperado")
+    }
+    fn apply_account(_: &mut Apply, _: &str, _: &Value) -> Result<(), Error> {
+        panic!("serviço de conta inesperado")
+    }
+    fn apply_preferences(_: &mut Apply) -> Result<(), Error> {
+        panic!("serviço de preferências inesperado")
+    }
+    async fn edit_codex(&self, _: &Context, _: &Path, _: &Value) -> Result<Vec<String>, Error> {
+        panic!("serviço Codex inesperado")
+    }
+}
+
+fn roots(home: &std::path::Path) -> Roots {
+    Roots {
+        home: home.display().to_string(),
+        claude: home.join(".claude").display().to_string(),
+        codex: home.join(".codex").display().to_string(),
+        hangar: home.join("checkout").display().to_string(),
+    }
+}
+
+#[test]
+fn malformed_warnings_are_discarded_before_application() {
+    let mut source = Bundle::default();
+    source.warnings.insert("engines".into(), json!("invalid"));
+    source
+        .warnings
+        .insert("codex".into(), json!([{"code":"kept"}]));
+    let mut decoded = Bundle::unpack(&source.pack().unwrap()).unwrap();
+    assert!(!decoded.warnings.contains_key("engines"));
+    decoded.warn("engines", "added", json!({}));
+    assert_eq!(decoded.warnings["codex"], source.warnings["codex"]);
+    assert_eq!(decoded.warnings["engines"][0]["code"], "added");
+}
+
+#[test]
+fn declared_background_without_blob_fails_without_writing() {
+    let home = tempfile::tempdir().unwrap();
+    let context = Context::new(roots(home.path()));
+    let native = context.native.clone();
+    let mut bundle = Bundle::default();
+    bundle.items.insert(
+        "hangar_appearance".into(),
+        json!({"background":{"name":"image.png"},"native":{"theme":"dark"}}),
+    );
+    let mut apply = Apply::new(context, bundle, "review", Default::default());
+    let error = apply.apply_item("hangar_appearance").unwrap_err();
+    assert_eq!(error.code, "config_sync_invalid_bundle");
+    assert!(!native.exists());
+}
+
+#[test]
+fn canonical_paths_require_both_boundaries() {
+    let roots = roots(std::path::Path::new("/users/example"));
+    for tail in ["/notes", "/.hangar/versions/v1/scripts/tool"] {
+        let path = format!("{}{tail}", roots.home);
+        assert_eq!(
+            paths::canonicalize(&format!("prefix{path}"), &roots),
+            format!("prefix{path}")
+        );
+        for prefix in ["", "--file=", "\"", "file://"] {
+            let value = paths::canonicalize(&format!("{prefix}{path}"), &roots);
+            assert!(value.starts_with(&format!("{prefix}⟦")), "{value}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn unchanged_bytes_still_tighten_private_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tempfile::tempdir().unwrap();
+    let path = home.path().join("private.json");
+    std::fs::write(&path, b"secret").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let incoming = [(
+        String::new(),
+        Blob {
+            data: b"secret".to_vec(),
+            mode: 0o600,
+        },
+    )]
+    .into();
+    let (changed, _) = files::write_entry(
+        &path,
+        "file",
+        &incoming,
+        &roots(home.path()),
+        &home.path().join("backups"),
+    )
+    .unwrap();
+    assert!(changed);
+    assert_eq!(files::mode(&path).unwrap(), 0o600);
+    assert_eq!(std::fs::read(&path).unwrap(), b"secret");
+}
+
+#[test]
+fn json_application_reports_and_retains_the_external_last_window_write() {
+    let home = tempfile::tempdir().unwrap();
+    let target = home.path().join("settings.json");
+    std::fs::write(&target, br#"{"original":true}"#).unwrap();
+    let outside = target.clone();
+    let error = files::with_publication_race(
+        &target,
+        move || {
+            std::fs::write(&outside, br#"{"external":true}"#).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o640)).unwrap();
+            }
+        },
+        || {
+            files::edit_json(&target, &home.path().join("backups"), |value| {
+                value["generated"] = json!(true);
+                Ok(())
+            })
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "config_sync_changed");
+    let saved = retained_version(home.path(), &error.message, br#"{"external":true}"#);
+    #[cfg(unix)]
+    assert_eq!(files::mode(&saved).unwrap(), 0o640);
+    std::fs::write(&target, b"third writer").unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"third writer");
+    assert_eq!(std::fs::read(saved).unwrap(), br#"{"external":true}"#);
+}
+
+#[test]
+fn json_application_does_not_replace_a_concurrently_created_file() {
+    let home = tempfile::tempdir().unwrap();
+    let target = home.path().join("settings.json");
+    let outside = target.clone();
+    let error = files::with_publication_race(
+        &target,
+        move || std::fs::write(outside, b"external creation").unwrap(),
+        || {
+            files::edit_json(&target, &home.path().join("backups"), |value| {
+                value["generated"] = json!(true);
+                Ok(())
+            })
+        },
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "config_sync_changed");
+    assert_eq!(std::fs::read(target).unwrap(), b"external creation");
+}
+
+fn retained_version(folder: &std::path::Path, error: &str, expected: &[u8]) -> std::path::PathBuf {
+    let saved = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".hangar-recovery-")
+        })
+        .expect("versão deslocada retida");
+    assert!(error.contains(saved.to_str().unwrap()), "{error}");
+    assert_eq!(std::fs::read(&saved).unwrap(), expected);
+    saved
+}
+
+#[test]
+fn package_application_resolves_destination_paths_and_preserves_local_settings() {
+    let home = tempfile::tempdir().unwrap();
+    let context = Context::new(roots(home.path()));
+    let settings = Path::new(&context.roots.claude).join("settings.json");
+    std::fs::create_dir_all(settings.parent().unwrap()).unwrap();
+    let original = br#"{"model":"local","hooks":{"Stop":[]},"env":{"LOCAL":"kept"}}"#;
+    std::fs::write(&settings, original).unwrap();
+    let mut bundle = Bundle::default();
+    bundle.items.insert("claude_settings".into(), json!({"settings":{
+        "model":"incoming","hooks":{"Stop":[{"hooks":[{"command":"unexpected"}]}]},"env":{"REMOTE":"ignored"}
+    }}));
+    bundle.items.insert(
+        "claude_skills".into(),
+        json!({"entries":{
+            "skills/custom":{"kind":"dir","files":["SKILL.md","asset.bin"],"text":["SKILL.md"]}
+        }}),
+    );
+    for (name, data) in [
+        (
+            "SKILL.md",
+            b"Use \xe2\x9f\xa6HOME\xe2\x9f\xa7/data".to_vec(),
+        ),
+        (
+            "asset.bin",
+            b"\xff\x00\xe2\x9f\xa6HOME\xe2\x9f\xa7".to_vec(),
+        ),
+    ] {
+        bundle.files.insert(
+            format!("files/claude_skills/skills/custom/{name}"),
+            Blob { data, mode: 0o600 },
+        );
+    }
+    let decoded = Bundle::unpack(&bundle.pack().unwrap()).unwrap();
+    let mut apply = Apply::new(context.clone(), decoded, "application", Default::default());
+    for item in ["claude_settings", "claude_skills"] {
+        let result = apply.apply_item(item);
+        apply.finish_item(item, result);
+        assert_eq!(apply.report()["items"][item]["status"], "applied");
+    }
+    let actual = crate::source::read_json(&settings).unwrap();
+    assert_eq!(actual["model"], "incoming");
+    assert_eq!(actual["env"]["LOCAL"], "kept");
+    assert!(actual["env"].get("REMOTE").is_none());
+    assert!(actual["hooks"]["Stop"].as_array().unwrap().is_empty());
+    let skill = Path::new(&context.roots.claude).join("skills/custom");
+    assert_eq!(
+        std::fs::read_to_string(skill.join("SKILL.md")).unwrap(),
+        format!("Use {}/data", context.roots.home.replace('\\', "/"))
+    );
+    assert_eq!(
+        std::fs::read(skill.join("asset.bin")).unwrap(),
+        b"\xff\x00\xe2\x9f\xa6HOME\xe2\x9f\xa7"
+    );
+    let backup = std::fs::read_dir(apply.backups.join("json"))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path();
+    let saved = crate::source::read_json(&backup).unwrap();
+    assert_eq!(
+        saved["conteudo_hex"],
+        original
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    );
+    let mut again = Apply::new(context, apply.bundle, "same", Default::default());
+    for item in ["claude_settings", "claude_skills"] {
+        let result = again.apply_item(item);
+        again.finish_item(item, result);
+        assert_eq!(again.report()["items"][item]["status"], "same");
+    }
+}
+
+#[test]
+fn invalid_skill_entry_is_reported_without_writing_outside_the_destination() {
+    let home = tempfile::tempdir().unwrap();
+    let mut bundle = Bundle::default();
+    bundle.items.insert(
+        "claude_skills".into(),
+        json!({"entries":{
+            "skills/custom":{"kind":"dir","files":["../../outside"],"text":[]}
+        }}),
+    );
+    let mut apply = Apply::new(
+        Context::new(roots(home.path())),
+        bundle,
+        "invalid",
+        Default::default(),
+    );
+    apply.apply_item("claude_skills").unwrap();
+    assert_eq!(
+        apply.report["claude_skills"]["warnings"][0]["code"],
+        "config_sync_invalid_entry"
+    );
+    assert!(!home.path().join("outside").exists());
+    assert!(
+        !Path::new(&apply.context.roots.claude)
+            .join("skills/custom")
+            .exists()
+    );
+}
+
+#[test]
+fn malformed_input_preserves_skills_with_an_invalid_file_list() {
+    let home = tempfile::tempdir().unwrap();
+    let context = Context::new(roots(home.path()));
+    let skill = Path::new(&context.roots.claude).join("skills");
+    let mut bundle = Bundle::default();
+    bundle.items.insert(
+        "claude_skills".into(),
+        json!({"entries":{
+            "skills/missing":{"kind":"dir"},
+            "skills/not-array":{"kind":"dir","files":"SKILL.md"},
+            "skills/mixed":{"kind":"dir","files":["README.md",false]},
+            "skills/empty":{"kind":"dir","files":[]}
+        }}),
+    );
+    bundle.files.insert(
+        "files/claude_skills/skills/mixed/README.md".into(),
+        Blob {
+            data: b"incoming".to_vec(),
+            mode: 0o644,
+        },
+    );
+    for name in ["missing", "not-array", "mixed", "empty"] {
+        std::fs::create_dir_all(skill.join(name)).unwrap();
+        std::fs::write(skill.join(name).join("SKILL.md"), b"local").unwrap();
+    }
+    let decoded = Bundle::unpack(&bundle.pack().unwrap()).unwrap();
+    let mut apply = Apply::new(context, decoded, "invalid-files", Default::default());
+    apply.apply_item("claude_skills").unwrap();
+    let warnings = apply.report["claude_skills"]["warnings"]
+        .as_array()
+        .unwrap();
+    for name in ["missing", "not-array", "mixed"] {
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning["code"] == "config_sync_invalid_entry"
+                    && warning["params"]["entry"] == format!("skills/{name}")),
+            "{name}"
+        );
+        assert_eq!(
+            std::fs::read(skill.join(name).join("SKILL.md")).unwrap(),
+            b"local"
+        );
+    }
+    assert!(skill.join("empty").is_dir());
+    assert!(!skill.join("empty/SKILL.md").exists());
+}
+
+#[test]
+fn malformed_input_refuses_hook_groups_before_writing_files() {
+    let home = tempfile::tempdir().unwrap();
+    let context = Context::new(roots(home.path()));
+    let script = Path::new(&context.roots.claude).join("hooks/script.sh");
+    let mut bundle = Bundle::default();
+    bundle.items.insert(
+        "claude_hooks".into(),
+        json!({
+            "entries":{"hooks/script.sh":{"kind":"file","files":[""],"text":[]}},
+            "hooks":{"Stop":[17]}
+        }),
+    );
+    bundle.files.insert(
+        "files/claude_hooks/hooks/script.sh".into(),
+        Blob {
+            data: b"incoming".to_vec(),
+            mode: 0o644,
+        },
+    );
+    let decoded = Bundle::unpack(&bundle.pack().unwrap()).unwrap();
+    let mut apply = Apply::new(context, decoded, "invalid-hooks", Default::default());
+    let error = apply.apply_item("claude_hooks").unwrap_err();
+    assert_eq!(error.code, "config_sync_invalid_bundle");
+    assert!(!script.exists());
+}
+
+#[test]
+fn malformed_input_does_not_ignore_a_broken_local_skill_catalog() {
+    let home = tempfile::tempdir().unwrap();
+    let context = Context::new(roots(home.path()));
+    std::fs::create_dir_all(&context.roots.hangar).unwrap();
+    std::fs::write(
+        Path::new(&context.roots.hangar).join("skills"),
+        b"not a directory",
+    )
+    .unwrap();
+    let skill = Path::new(&context.roots.claude).join("skills/custom/SKILL.md");
+    let mut bundle = Bundle::default();
+    bundle.items.insert(
+        "claude_skills".into(),
+        json!({"entries":{
+            "skills/custom":{"kind":"dir","files":["SKILL.md"],"text":[]}
+        }}),
+    );
+    bundle.files.insert(
+        "files/claude_skills/skills/custom/SKILL.md".into(),
+        Blob {
+            data: b"incoming".to_vec(),
+            mode: 0o644,
+        },
+    );
+    let decoded = Bundle::unpack(&bundle.pack().unwrap()).unwrap();
+    let mut apply = Apply::new(context, decoded, "broken-catalog", Default::default());
+    let error = apply.apply_item("claude_skills").unwrap_err();
+    assert_eq!(error.code, "config_sync_io");
+    assert!(!skill.exists());
+}

@@ -38,9 +38,11 @@ name = "other_terminal_lifecycle"
 path = "tests/other_terminal_lifecycle.rs"
 
 [dependencies]
+hangar-peer-store.workspace = true
 hangar-account-catalog.workspace = true
 hangar-search-hits.workspace = true
 hangar-pane-list.workspace = true
+hangar-config-bundle.workspace = true
 hangar-harness-hooks.workspace = true
 hangar-codex-instructions.workspace = true
 hangar-guest-schema.workspace = true
@@ -159,7 +161,7 @@ axum = { workspace = true, features = ["matched-path"] }
 bytes = { workspace = true }
 flate2 = { workspace = true }
 # Tela web baixada da release (`ui::fetch`); a mesma versão do `hangar-package`, sem xattr.
-tar = { version = "=0.4.46", default-features = false }
+tar.workspace = true
 form_urlencoded = { workspace = true }
 futures-util = { workspace = true }
 hyper = { workspace = true }
