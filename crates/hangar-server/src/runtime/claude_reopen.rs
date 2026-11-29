@@ -151,7 +151,15 @@ fn tree_from(procs:&dyn ProcessView,root:i64) -> Result<Vec<(i64,f64)>,RuntimeEr
             _=>return Err(unread()),
         }
     }
-    Ok(lives)
+    // Reaproveitamento de PID ou mudança de pai durante a leitura não autoriza matar outro processo.
+    let fresh=procs.children(Duration::ZERO).map_err(|_|unread())?;
+    let owned=crate::list::discover::descendants(root,&fresh);
+    let mut confirmed=Vec::new();
+    for (pid,birth) in lives {
+        if owned.contains(&pid) {confirmed.push((pid,birth));}
+        else if !super::lifecycle::process_absent(procs,pid,birth)? {return Err(unread());}
+    }
+    Ok(confirmed)
 }
 
 fn cleanup_uncertain(detail: &str) -> RuntimeError {
@@ -1624,7 +1632,7 @@ mod tests {
 mod tree_identity_tests {
     use super::*;
     use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
-    struct Snapshot {gone:AtomicBool,permission:bool,vanish_on_read:bool}
+    struct Snapshot {gone:AtomicBool,permission:bool,vanish_on_read:bool,moved:bool}
     impl ProcessView for Snapshot {
         fn children(&self,_:Duration)->std::io::Result<Arc<crate::list::procs::ChildrenMap>> {
             Ok(Arc::new([(0,vec![1]),(1,if self.gone.load(Ordering::SeqCst) {Vec::new()} else {vec![2]})].into()))
@@ -1632,19 +1640,24 @@ mod tree_identity_tests {
         fn argv(&self,_:i64)->Vec<String> {Vec::new()}
         fn cwd(&self,_:i64)->Option<PathBuf> {None}
         fn env_var(&self,_:i64,_:&str)->std::io::Result<Option<std::ffi::OsString>> {Ok(None)}
-        fn start_time(&self,pid:i64)->Option<f64> {(pid == 1).then_some(10.0)}
-        fn recipe(&self,_:i64)->std::io::Result<crate::list::procs::ProcessRecipe> {
+        fn start_time(&self,pid:i64)->Option<f64> {
+            if pid == 1 {Some(10.0)} else if self.moved {self.gone.store(true,Ordering::SeqCst);Some(20.0)} else {None}
+        }
+        fn recipe(&self,pid:i64)->std::io::Result<crate::list::procs::ProcessRecipe> {
+            if self.moved {return Ok(crate::list::procs::ProcessRecipe {pid,birth:20.,executable:"program".into(),cwd:"/".into(),argv:Vec::new(),environ:Vec::new(),cgroup:None});}
             if self.permission {Err(std::io::ErrorKind::PermissionDenied.into())}
             else {if self.vanish_on_read {self.gone.store(true,Ordering::SeqCst);}Err(std::io::ErrorKind::NotFound.into())}
         }
     }
     #[test]
     fn a_process_with_unreadable_birth_is_not_silently_omitted_from_the_tree() {
-        let blocked=Snapshot {gone:AtomicBool::new(false),permission:true,vanish_on_read:false};
+        let blocked=Snapshot {gone:AtomicBool::new(false),permission:true,vanish_on_read:false,moved:false};
         assert_eq!(tree_from(&blocked,1).unwrap_err().code,"lifecycle_process_read");
-        let vanished=Snapshot {gone:AtomicBool::new(false),permission:false,vanish_on_read:true};
+        let vanished=Snapshot {gone:AtomicBool::new(false),permission:false,vanish_on_read:true,moved:false};
         assert_eq!(tree_from(&vanished,1).unwrap(),vec![(1,10.0)]);
-        let present=Snapshot {gone:AtomicBool::new(false),permission:false,vanish_on_read:false};
+        let present=Snapshot {gone:AtomicBool::new(false),permission:false,vanish_on_read:false,moved:false};
         assert_eq!(tree_from(&present,1).unwrap_err().code,"lifecycle_process_read");
+        let moved=Snapshot {gone:AtomicBool::new(false),permission:false,vanish_on_read:false,moved:true};
+        assert_eq!(tree_from(&moved,1).unwrap_err().code,"lifecycle_process_read","um PID vivo fora da árvore não autoriza encerramento");
     }
 }
