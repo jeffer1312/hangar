@@ -287,10 +287,10 @@ impl RuntimeRegistry {
         self.adopt_other(name).await
     }
     pub(super) async fn adopt_other(&self, name: &str) -> Option<Result<(), RuntimeError>> {
-        self.other.get()?;
-        let _pass = match self.ingress.enter(name, Duration::ZERO).await {
-            Ok(pass) => pass,
-            Err(_) => return Some(Err(failure("session_transfer_busy"))),
+        let config = self.other.get()?;
+        let Ok(_pass) = self.ingress.enter(name, Duration::ZERO).await else {
+            // Porta fechada responde ocupada só para outro agente; Claude e Codex seguem sem resposta daqui.
+            return (config.discovery.find)(name.into()).await.map(|_| Err(failure("session_transfer_busy")));
         };
         self.adopt_other_entered(name).await
     }
@@ -904,5 +904,19 @@ mod transfer_adoption_tests {
         assert_eq!(registry.adopt_other_entered("source").await.unwrap().unwrap_err().code,"probe_reached");
         assert!(registry.ingress.enter("source",Duration::ZERO).await.is_err(),"adotar internamente não libera escritores externos");
         registry.ingress.release_transfer("source");
+    }
+
+    #[tokio::test]
+    async fn closed_gate_does_not_answer_for_a_session_of_another_agent() {
+        let registry = Arc::new(RuntimeRegistry::new("fixture".into()));
+        let options = OtherOptions::new(crate::terminal_control::TerminalPool::new(),crate::provider_models::inbox::Store::new(),
+            Arc::new(crate::list::procs::SystemProcs::default()),Arc::new(crate::interactions::InteractionStore::default()));
+        registry.bind_other(options,OtherDiscovery {
+            find:Arc::new(|_|Box::pin(async {None})),
+            names:Arc::new(||Box::pin(async {Ok(Vec::new())})),
+        }).unwrap();
+        registry.ingress.hold_transfer("claude-only",Duration::ZERO).await.unwrap();
+        assert!(registry.ensure_other("claude-only").await.is_none(),"sessão que não é de outro agente segue para a própria resposta");
+        registry.ingress.release_transfer("claude-only");
     }
 }

@@ -6,6 +6,7 @@ import { SettingsList } from '../ui/SettingsList';
 import { semEsforco } from '../features/pills/pills';
 import { toast } from '../ui/Toast';
 import { SessionAccountCard } from './SessionAccountCard';
+import { effortLabel } from './effortLabel';
 import type { AccountSession } from './sessionAccountOptions';
 import * as m from '../paraglide/messages';
 
@@ -121,7 +122,7 @@ export function ConversationTransfer({ server, source, idle }: { server: Server;
       <SettingsList comfortable items={models.map(row => ({ id: row.id, label: row.name || row.id, selected: row.id === model, disabled: busy }))}
         onPick={id => { setModel(id); setEffort(models.find(row => row.id === id)?.default_effort ?? ''); }} />
       {efforts.length ? <><Text accessibilityRole="header" style={styles.label}>{m.composer_esforco()}</Text>
-        <SettingsList comfortable searchable={false} items={efforts.map(id => ({ id, label: id, selected: id === effort, disabled: busy }))} onPick={setEffort} /></> : null}
+        <SettingsList comfortable searchable={false} items={efforts.map(id => ({ id, label: effortLabel(id), selected: id === effort, disabled: busy }))} onPick={setEffort} /></> : null}
       <Pressable accessibilityRole="button" accessibilityLabel={m.provider_transfer_confirm({ agent: providerName(chosen.tipo) })} disabled={!ready} onPress={confirm} style={[styles.button, !ready && styles.disabled]}>
         {busy ? <ActivityIndicator color={theme.tokens.text.muted} /> : <Text style={styles.action}>{m.provider_transfer_confirm({ agent: providerName(chosen.tipo) })}</Text>}
       </Pressable>

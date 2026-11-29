@@ -858,7 +858,8 @@ impl RuntimeRegistry {
         }
         self.restore_transfer_record(&store, &mut record).await?;
         self.ingress().release_transfer(&record.name);
-        Ok(json!({"ok":true,"provider":"claude","transfer_id":record.id}))
+        let provider = record.origin_meta["provider"].as_str().unwrap_or("claude").to_owned();
+        Ok(json!({"ok":true,"provider":provider,"transfer_id":record.id}))
     }
 
     async fn restore_transfer_record(
@@ -1114,6 +1115,12 @@ impl RuntimeRegistry {
             self.drop_failed_headless(&record.name,&spec.key).await.map_err(transfer_error)?;
             self.drop_failed_terminal(&record.name,&spec.key).await.map_err(transfer_error)?;
             self.remove_claude_sidecar(&record.name).await.map_err(transfer_error)?;
+            // A tentativa que não passou do contexto importado sai: sem isso o Arquivo, a busca e o /resume veem uma conversa órfã.
+            let destination = record.destination_meta.as_ref().and_then(|meta|meta["jsonl"].as_str());
+            let prefix = record.boundary.as_ref().and_then(|boundary|boundary.prefix_digest.as_deref());
+            if let (Some(path),Some(prefix)) = (destination,prefix) && std::fs::read(path).is_ok_and(|raw|digest(&raw) == prefix) {
+                std::fs::remove_file(path).map_err(|_|error("session_transfer_restore_failed"))?;
+            }
         }
         crate::session_open::record::write(&env.home,spec).map_err(|_|error("session_transfer_restore_failed"))?;
         if spec.surface == Surface::Headless {
@@ -1141,13 +1148,19 @@ impl RuntimeRegistry {
                 let _ = self.adopt_other_entered(&record.name).await;
                 if let Some(target) = self.writable(&record.name).await {
                     if target.key != spec.key || target.provider != "antigravity" {return Err(error("session_transfer_restore_failed"));}
-                    let confirmed = target.handle.command(super::super::protocol::RuntimeCommand {
-                        operation_id:format!("restore-mode:{}",crate::mods::state::random_hex(8)),
-                        kind:super::super::protocol::OperationKind::SetPermissionMode,
-                        payload:json!({"mode":spec.permission_mode.unwrap_or(PermissionMode::Manual).name()}),
-                    }).await;
-                    if confirmed.is_ok_and(|reply|reply.disposition == super::super::protocol::Disposition::Accepted
-                        && reply.payload["current"] == spec.permission_mode.unwrap_or(PermissionMode::Manual).name()) {break;}
+                    // A chave não prova a conversa: o modo só é confirmado no transcript salvo.
+                    let transcript = self.other_info(&record.name).await.and_then(|info|info.jsonl);
+                    if transcript.as_deref() == private["source_path"].as_str().map(Path::new) {
+                        // O bypass só entra pela flag da abertura: o pane vivo recusa trocar para ele.
+                        if spec.permission_mode == Some(PermissionMode::BypassPermissions) {break;}
+                        let confirmed = target.handle.command(super::super::protocol::RuntimeCommand {
+                            operation_id:format!("restore-mode:{}",crate::mods::state::random_hex(8)),
+                            kind:super::super::protocol::OperationKind::SetPermissionMode,
+                            payload:json!({"mode":spec.permission_mode.unwrap_or(PermissionMode::Manual).name()}),
+                        }).await;
+                        if confirmed.is_ok_and(|reply|reply.disposition == super::super::protocol::Disposition::Accepted
+                            && reply.payload["current"] == spec.permission_mode.unwrap_or(PermissionMode::Manual).name()) {break;}
+                    }
                 }
                 if tokio::time::Instant::now() >= deadline {return Err(error("session_transfer_restore_failed"));}
                 tokio::time::sleep(Duration::from_millis(250)).await;

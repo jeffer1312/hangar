@@ -124,7 +124,8 @@ fn read_claude_transfer(row:&SessionRow,home:&Path,info:&InternalInfo,limit:usiz
     let Some(id) = row.transfer_id.as_deref() else {return Ok(None)};
     let record = hangar_conversation_transfer::Store::new(home.join(".hangar/conversation-transfers")).load(id)
         .map_err(|_|invalid("O registro da transferência está ilegível."))?.ok_or_else(||invalid("A transferência desapareceu."))?;
-    if record.phase != hangar_conversation_transfer::TransferPhase::Complete
+    // A fronteira existe desde a importação: o chat aberto durante a publicação já lê o histórico composto.
+    if !matches!(record.phase, hangar_conversation_transfer::TransferPhase::Imported | hangar_conversation_transfer::TransferPhase::Publishing | hangar_conversation_transfer::TransferPhase::Complete)
         || record.destination_meta.as_ref().is_none_or(|meta|meta["provider"] != "claude") { return Err(invalid("A transferência não pertence à sessão.")); }
     let record = serde_json::to_value(record).map_err(|_|invalid("O registro da transferência está inválido."))?;
     let Some(path) = info.jsonl.as_deref() else {return Ok(None)};
@@ -216,7 +217,7 @@ fn read_once(
     .map_err(|_| invalid("O registro da transferência está ilegível."))?;
     if record["id"].as_str() != Some(id)
         || record["name"].as_str() != Some(&row.name)
-        || record["phase"] != "complete"
+        || !matches!(record["phase"].as_str(), Some("imported" | "publishing" | "complete"))
     {
         return Err(invalid(
             "A transferência não possui uma conversa concluída desta sessão.",

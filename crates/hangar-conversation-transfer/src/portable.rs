@@ -192,6 +192,9 @@ pub fn claude_history(
             .filter_map(|block| block["text"].as_str())
             .collect::<Vec<_>>()
             .join("\n");
+        if text.trim().is_empty() {
+            return Err(TransferError::new("session_transfer_invalid_source_schema"));
+        }
         let mut message = json!({"role":role,"content":[{"type":"text","text":text}]});
         if role == "assistant" {
             message["id"] = json!(format!("msg_{uuid}"));
@@ -278,5 +281,17 @@ mod tests {
                 "last".into()
             ])
         );
+    }
+    #[test]
+    fn claude_history_refuses_an_item_without_text() {
+        let context = ImportedContext {
+            items: vec![json!({"role":"user","content":[{"type":"input_text"}]})],
+            selected_uuids: Default::default(),
+            source_digest: String::new(),
+            max_output_bytes: 0,
+            source_limitations: Vec::new(),
+        };
+        let error = claude_history(&context, "s", "/project", "opus", "2026-11-29T10:00:00Z").unwrap_err();
+        assert_eq!(error.code, "session_transfer_invalid_source_schema");
     }
 }

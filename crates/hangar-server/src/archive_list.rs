@@ -185,10 +185,11 @@ impl<'a> Ctx<'a> {
                         let preview = record["source"]["path"].as_str().map(|path|read_head(Path::new(path)).preview).unwrap_or_default();
                         Facts {listed:true,preview,cwd:record["origin_meta"]["cwd"].as_str().map(str::to_owned),last:Some(last_message(events.iter().rev()).unwrap_or_default())}
                     }
-                    Err(_) => Facts {listed:false,preview:String::new(),cwd:None,last:None},
+                    // A pasta já conta esta conversa: ela aparece, sem a cópia injetada como prévia.
+                    Err(_) => Facts {listed:true,preview:String::new(),cwd:record["origin_meta"]["cwd"].as_str().map(str::to_owned),last:Some(String::new())},
                 };
             }
-            Err(_) => return Facts {listed:false,preview:String::new(),cwd:None,last:None},
+            Err(_) => return Facts {listed:true,preview:String::new(),cwd:None,last:Some(String::new())},
             Ok(None) => {}
         }
 

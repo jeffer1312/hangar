@@ -599,6 +599,7 @@ impl NewSession {
         self.defaults_ready = saved.is_ok();
         if let Err(error) = &saved { self.error = Some(tr("create_default_failed").replace("{erro}", &Hangar::fetch_failure(error))); }
         let result = saved.as_ref().map_err(Clone::clone).and(result);
+        let catalog_default = result.as_ref().ok().and_then(|v| v.get("default")).and_then(Value::as_str).map(str::to_owned);
         let saved = saved.ok().flatten();
         let catalog = result.map_err(|e| Hangar::fetch_failure(&e)).and_then(|v| {
             let mut models: Vec<ModelOption> = serde_json::from_value(v.get("models").cloned().unwrap_or_default()).map_err(|_| tr("invalid_response"))?;
@@ -620,6 +621,12 @@ impl NewSession {
         if self.models.ok().is_some() {
             (self.model, self.effort) = reloaded_choice(self.catalog(), self.provider, self.proxy_accounts().is_some(),
                 (self.model.clone(), self.effort.clone()), remembered);
+        }
+        // A troca para o Claude exige modelo: sem escolha lembrada, entra o padrão do catálogo.
+        if self.is_transfer() && self.provider == "claude" && self.model.is_empty() {
+            let models = || self.catalog().iter().filter(|m| m.id != "default");
+            let picked = models().find(|m| catalog_default.as_deref() == Some(m.id.as_str())).or_else(|| models().next()).map(|m| m.value().to_owned());
+            if let Some(model) = picked { self.model = model; }
         }
         if self.scheduled && self.models.ok().is_some() && !self.configs.loading && !self.codex.loading && (self.provider != "claude" || self.engine.is_empty() || !self.engines.loading) {
             if let Some(template) = self.scheduled_template.take().filter(|_| !self.model_choice_touched) {
@@ -860,7 +867,8 @@ impl NewSession {
                 |this, window, cx| this.load_models(window, cx), cx),
             _ => {
                 let provider = self.provider;
-                let rows = std::iter::once((String::new(), tr("create_default"), String::new()))
+                // Na troca para o Claude o modelo vai explícito: "Padrão" travaria a confirmação.
+                let rows = std::iter::once((String::new(), tr("create_default"), String::new())).filter(|_| !(self.is_transfer() && provider == "claude"))
                     .chain(self.catalog().iter().filter(|m| m.id != "default").map(|m| (m.value(), m.label(), m.hint())))
                     .filter(|(_, label, hint)| wanted(&query, label, hint))
                     .map(|(id, label, hint)| {
