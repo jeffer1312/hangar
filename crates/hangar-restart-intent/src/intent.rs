@@ -10,11 +10,11 @@ use hangar_boot::life::Previous;
 
 pub const FILE: &str = "stop-intent.json";
 /// A marca só explica uma saída que veio logo depois dela.
-pub const VALID_FOR: Duration = Duration::from_secs(600);
+pub(crate) const VALID_FOR: Duration = Duration::from_secs(600);
 
 /// A marca de intenção lida na subida.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Intent {
+pub(crate) struct Intent {
     pub kind: ExitKind,
     pub cause: String,
     pub from: Option<String>,
@@ -186,7 +186,7 @@ fn before_restart(
 }
 
 /// Lê e apaga a marca: cada subida a usa uma vez, e uma que não vale para esta vida não valerá depois.
-pub fn take(hangar_dir: &Path) -> Result<Option<Intent>, std::io::ErrorKind> {
+pub(crate) fn take(hangar_dir: &Path) -> Result<Option<Intent>, std::io::ErrorKind> {
     let path = hangar_dir.join(FILE);
     let raw = match std::fs::read(&path) {
         Ok(raw) => raw,
@@ -281,7 +281,7 @@ fn utc_text(text: &str) -> Option<String> {
 /// o reinício pedido. Sem marca: parada gravada sem falha é pedida (causa = o sinal); o resto é
 /// queda, com a causa do journal quando há. O instante é o da parada gravada; sem ela, o da marca;
 /// sem as duas (queda), o começo da vida, o único que o `server-life.json` guarda dela.
-pub fn classify(
+pub(crate) fn classify(
     previous: &Previous,
     intent: Option<&Intent>,
     journal: Option<&str>,
