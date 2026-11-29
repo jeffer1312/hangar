@@ -1620,6 +1620,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-archive-resume"
+version = "0.1.0"
+dependencies = [
+ "hangar-antigravity",
+ "hangar-core",
+ "hangar-session-open-policy",
+ "hangar-workspace",
+ "regex",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-auth"
 version = "0.1.0"
 dependencies = [
@@ -1717,6 +1733,18 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "toml",
+]
+
+[[package]]
+name = "hangar-codex-instructions"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "proptest",
+ "regex",
+ "serde_json",
+ "tempfile",
  "toml",
 ]
 
@@ -1948,6 +1976,24 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "hangar-guest-schema"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "hangar-core",
+ "proptest",
+ "serde_json",
+]
+
+[[package]]
+name = "hangar-harness-hooks"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde_json",
 ]
 
 [[package]]
@@ -2361,6 +2407,7 @@ dependencies = [
  "hangar-agy-live",
  "hangar-antigravity",
  "hangar-api",
+ "hangar-archive-resume",
  "hangar-auth",
  "hangar-auto-continue",
  "hangar-boot",
@@ -2368,6 +2415,7 @@ dependencies = [
  "hangar-cliproxy-setup",
  "hangar-codex",
  "hangar-codex-account-sync",
+ "hangar-codex-instructions",
  "hangar-codex-transfer",
  "hangar-computer-control-setup",
  "hangar-connect",
@@ -2380,6 +2428,8 @@ dependencies = [
  "hangar-docs",
  "hangar-dream",
  "hangar-guest-accounts",
+ "hangar-guest-schema",
+ "hangar-harness-hooks",
  "hangar-http-file",
  "hangar-install-setup",
  "hangar-integrations",
@@ -2418,6 +2468,7 @@ dependencies = [
  "hangar-telemetry",
  "hangar-terminal-drive",
  "hangar-terminal-launch",
+ "hangar-terminal-monitor",
  "hangar-ticket-actions",
  "hangar-transcript",
  "hangar-update-news",
@@ -2607,6 +2658,21 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+]
+
+[[package]]
+name = "hangar-terminal-monitor"
+version = "0.1.0"
+dependencies = [
+ "hangar-api",
+ "hangar-core",
+ "hangar-interactions",
+ "regex",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "unicode-width",
 ]
 
 [[package]]
