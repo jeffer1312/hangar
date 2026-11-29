@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
-import { alvosMerge, classificarFalha, disparaRun, piorErro, ehGithub, ehPush, emAndamento, textoAviso, iso, jobs, lembrarCommit, ms, pr, precisaConsultar, runsVisiveis, situacao } from './gh'
-import type { AlvoMerge, Empurrado, Falha, Situacao } from './gh'
+import { alvosMerge, classificarFalha, disparaRun, piorErro, ehGithub, ehPush, textoAviso, jobs, lembrarCommit, ms, pr, precisaConsultar, runsVisiveis, situacao } from './gh'
+import type { AlvoMerge, Empurrado, Falha } from './gh'
 import type { GhView, Job, JobGh, PrGh, RunGh, Workflow } from './gh'
 import { desenharFaixa } from './faixa'
 
@@ -9,7 +9,12 @@ const view = atom({ plugin: 'github-actions', key: 'view' } as const, null as Gh
 const recolhida = atom({ plugin: 'github-actions', key: 'recolhida' } as const, false)
 const abertos = atom({ plugin: 'github-actions', key: 'abertos' } as const, [] as string[])
 
-const INTERVALO_MS = 15_000
+const INTERVALO_MS = 60_000
+// Enquanto o run de um push não aparece, relê mais cedo: o prazo dele é PRAZO_PUSH_MS.
+const INTERVALO_AGUARDANDO_MS = 15_000
+// Runs mais novos da branch lidos numa chamada. Branch movimentada (a base, num merge) pode deixar o commit
+// da sessão fora da janela: aí só ele é lido à parte.
+const RUNS_DA_BRANCH = 100
 // Depois de um push o run novo leva alguns segundos para aparecer na API.
 const ESPERA_PUSH_MS = 3_000
 const PRAZO_PUSH_MS = 120_000
@@ -23,11 +28,6 @@ const MAX_SESSOES = 30
 const SALVO = 'commits:'
 
 type Salvo = { em: number; commits: Empurrado[] }
-
-// Volta da situação ao par do gh, para remontar o run de um commit que não respondeu.
-const CONCLUSAO: Record<Situacao, string> = {
-  ok: 'success', falhou: 'failure', pulado: 'skipped', cancelado: 'cancelled', rodando: '', esperando: '',
-}
 
 type Timer = { cancel: () => void }
 
@@ -143,37 +143,33 @@ async function consultar($: EngineInterface, antes: GhView | null): Promise<GhVi
   const branch = await texto($, ['git', 'branch', '--show-current'])
   if (!remoto || !branch || !ehGithub(remoto)) return null
   // Só os desta branch: trocou de branch, os runs da outra não se misturam ao PR desta.
+  // Ordem dos commits lembrados (mais novo primeiro): é a que o runsVisiveis espera.
   const shas = (await commitsDaSessao($)).filter(c => c.branch === branch).map(c => c.sha)
   const prArgv = ['gh', 'pr', 'view', branch,
     '--json', 'number,title,url,state,isDraft,reviewDecision,statusCheckRollup']
-  const [prSaida, ...lidos] = await Promise.all([
-    sh($, prArgv),
-    ...shas.map(async sha => {
+  // Uma chamada pela branch inteira, não uma por commit: cada sessão aberta consulta, e a cota do gh é por conta.
+  const runArgv = ['gh', 'run', 'list', '--branch', branch, '--limit', String(RUNS_DA_BRANCH),
+    '--json', 'databaseId,workflowName,status,conclusion,headSha,url,startedAt,updatedAt']
+  const [prSaida, runSaida] = await Promise.all([sh($, prArgv), shas.length ? sh($, runArgv) : null])
+  let erro: string | null = null
+  let porCommit: RunGh[][] = []
+  if (shas.length) {
+    const runs = lerJson<RunGh[]>(runSaida, runArgv)
+    const fora = runs.length >= RUNS_DA_BRANCH ? shas.filter(sha => !runs.some(r => r.headSha === sha)) : []
+    const avulsos = await Promise.all(fora.map(async sha => {
       const argv = ['gh', 'run', 'list', '--commit', sha, '--limit', '20',
         '--json', 'databaseId,workflowName,status,conclusion,headSha,url,startedAt,updatedAt']
-      return { sha, saida: await sh($, argv), argv }
-    }),
-  ])
-  // Commit que falhou fica com os runs da leitura anterior; todos falhando, a leitura inteira fica.
-  const porCommit: RunGh[][] = []
-  let falhas = 0
-  let erro: string | null = null
-  for (const { sha, saida, argv } of lidos) {
-    try {
-      porCommit.push(lerJson<RunGh[]>(saida, argv))
-    } catch (err) {
-      if (err instanceof SemGh) throw err
-      falhas++
-      erro = piorErro(erro, String(err))
-      $.ui.log(`github-actions: ${String(err)}`, { to: 'debug' })
-      porCommit.push((antes?.workflows ?? []).filter(w => w.sha === sha).map(w => ({
-        databaseId: w.id, workflowName: w.nome, headSha: w.sha, url: w.url,
-        status: emAndamento(w.situacao) ? 'in_progress' : 'completed', conclusion: CONCLUSAO[w.situacao],
-        startedAt: iso(w.inicio), updatedAt: iso(w.fim),
-      })))
-    }
+      try {
+        return lerJson<RunGh[]>(await sh($, argv), argv)
+      } catch (err) {
+        if (err instanceof SemGh) throw err
+        erro = piorErro(erro, String(err))
+        return []
+      }
+    }))
+    const todos = [...runs, ...avulsos.flat()]
+    porCommit = shas.map(sha => todos.filter(r => r.headSha === sha))
   }
-  if (lidos.length && falhas === lidos.length) throw new Error(erro ?? 'gh run list falhou')
   const visiveis = runsVisiveis(porCommit)
   if (aguardando && visiveis.some(r => r.headSha === aguardando?.sha)) aguardando = null
   const lidosRuns = await Promise.all(visiveis.map(r => workflowDe($, r, antes?.workflows.find(w => w.id === r.databaseId))))
@@ -240,7 +236,9 @@ async function atualizar($: EngineInterface): Promise<void> {
       agendar($, ESPERA_LIMITE_MS)
     } else if (falhou || v?.falha) {
       agendar($, INTERVALO_MS)
-    } else if (aguardando || precisaConsultar(v)) {
+    } else if (aguardando) {
+      agendar($, INTERVALO_AGUARDANDO_MS)
+    } else if (precisaConsultar(v)) {
       agendar($, INTERVALO_MS)
     }
   }

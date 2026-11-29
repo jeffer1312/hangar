@@ -2,7 +2,7 @@
 //! são entidades próprias: o `open_dialog` desenha na hora, com o `Hangar` em atualização, e as respostas voltam a elas.
 //! A senha revelada só vive na memória da página enquanto ela está aberta; nunca vai a log nem a disco.
 use super::*;
-use super::settings::{Page, section_head, settings_box};
+use super::settings::{Page, PageHeader, SettingsPage, section_head, settings_alert_banner, settings_box};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -79,17 +79,20 @@ pub(super) fn vault_failure(error: &Failure) -> String {
     Hangar::fetch_failure(error)
 }
 
-/// Título da página e a linha abaixo dele, como o `page_top` das outras páginas.
-fn top(lead: String) -> Div {
-    div().flex().flex_col()
-        .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(Page::Vault.title()))
-        .child(div().mt(px(6.)).text_color(theme::muted()).whitespace_normal().child(lead))
-}
-
 pub(super) fn muted(text: String) -> Div { div().text_sm().text_color(theme::muted()).whitespace_normal().child(text) }
 
 pub(super) fn alert(id: impl Into<ElementId>, text: String) -> Stateful<Div> {
     div().id(id).role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(text)
+}
+
+/// Erro de página ou de bloco, na faixa com a cor do estado: texto vermelho solto some sobre o papel de parede.
+pub(super) fn alert_banner(id: impl Into<ElementId>, text: String) -> Stateful<Div> {
+    settings_alert_banner(theme::Alert::Danger, text).id(id).role(Role::Alert)
+}
+
+/// Erro miúdo grudado num campo ou numa linha; o bloco inteiro usa `alert_banner`.
+pub(super) fn field_error(id: impl Into<ElementId>, text: String) -> Stateful<Div> {
+    div().id(id).role(Role::Alert).text_sm().text_color(theme::danger_text()).whitespace_normal().child(text)
 }
 
 pub(super) fn chip(text: String, color: Hsla, bg: Hsla) -> Div {
@@ -367,32 +370,40 @@ impl VaultPage {
         self.load_entries(window, cx);
     }
 
+    /// O cabeçalho fixo: o Adicionar mora aqui, à vista enquanto a lista rola; o erro de uma ação vale para a página.
+    fn header(&self, cx: &mut Context<Self>) -> PageHeader {
+        let open = self.status_ok().is_some_and(|s| s.state == "open");
+        let add = open.then(|| Button::new("vault-add").primary().small().icon(IconName::Plus).label(tr("vault_add")).disabled(self.writer.is_none())
+            .on_click(cx.listener(|this, _, window, cx| this.open_form(None, window, cx))));
+        PageHeader::new(Page::Vault.title()).lead(tr("vault_intro"))
+            .when_some(add, |header, add| header.action(add))
+            .when_some(self.error.clone(), |header, error| header.note(alert_banner("vault-error", error)))
+    }
+
     fn retry(&self, id: &'static str, cx: &mut Context<Self>) -> Button {
         Button::new(id).outline().small().label(tr("retry")).on_click(cx.listener(|this, _, window, cx| this.load(window, cx)))
     }
 
     fn render_entries(&self, cx: &mut Context<Self>) -> AnyElement {
-        let read_only = self.writer.is_none();
-        let add = Button::new("vault-add").primary().small().icon(IconName::Plus).label(tr("vault_add")).disabled(read_only)
-            .on_click(cx.listener(|this, _, window, cx| this.open_form(None, window, cx)));
-        let head = section_head(IconName::KeyRound, tr("vault_entries"), Some(tr("vault_entries_hint")), Some(add.into_any_element()), px(16.));
-        let mut section = div().flex().flex_col().gap_2().child(head);
-        if read_only {
+        let head = section_head(IconName::KeyRound, tr("vault_entries"), Some(tr("vault_entries_hint")), None, px(16.));
+        let mut section = settings_box().child(head);
+        if self.writer.is_none() {
             let owner = self.status_ok().and_then(|s| s.owner.clone()).unwrap_or_default();
-            section = section.child(muted(tr("vault_read_only").replace("{owner}", &owner)));
+            section = section.child(div().px_4().py_3().child(muted(tr("vault_read_only").replace("{owner}", &owner))));
         }
         let entries = match &self.entries {
-            None => return section.child(div().id("vault-entries-loading").role(Role::Status).child(muted(tr("loading")))).into_any_element(),
-            Some(Err(error)) => return section.child(alert("vault-entries-error", error.clone()))
+            None => return section.child(div().id("vault-entries-loading").role(Role::Status).px_4().py(px(14.)).child(muted(tr("loading")))).into_any_element(),
+            Some(Err(error)) => return section.child(div().px_4().py(px(14.)).flex().flex_col().gap_2()
+                .child(alert_banner("vault-entries-error", error.clone()))
                 .child(div().child(Button::new("vault-entries-retry").outline().small().label(tr("retry"))
-                    .on_click(cx.listener(|this, _, window, cx| this.load_entries(window, cx))))).into_any_element(),
+                    .on_click(cx.listener(|this, _, window, cx| this.load_entries(window, cx)))))).into_any_element(),
             Some(Ok(entries)) => entries,
         };
         if entries.is_empty() {
-            return section.child(settings_box().px_4().py(px(18.)).child(muted(tr("vault_empty")))).into_any_element();
+            return section.child(div().px_4().py(px(18.)).child(muted(tr("vault_empty")))).into_any_element();
         }
         let rows = entries.iter().map(|entry| self.render_entry(entry, cx));
-        section.child(settings_box().id("vault-entries").role(Role::List).aria_label(tr("vault_entries")).children(rows)).into_any_element()
+        section.child(div().id("vault-entries").role(Role::List).aria_label(tr("vault_entries")).flex().flex_col().children(rows)).into_any_element()
     }
 
     fn render_entry(&self, entry: &Entry, cx: &mut Context<Self>) -> AnyElement {
@@ -417,7 +428,7 @@ impl VaultPage {
             .child(button("delete", IconName::Trash, named("vault_delete"))
                 .on_click(cx.listener(move |this, _, window, cx| this.confirm_delete(delete_entry.clone(), window, cx))));
         div().id(SharedString::from(format!("vault-entry-{id}"))).role(Role::ListItem).aria_label(entry.name.clone())
-            .mt(px(-1.)).border_t_1().border_color(theme::border()).px_4().py(px(12.)).flex().items_center().gap(px(14.))
+            .mt(px(-1.)).border_t_1().border_color(theme::border()).px_4().py(px(12.)).flex().items_center().gap(px(14.)).hover(|el| el.bg(theme::hover()))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(div().flex().items_center().gap_2()
                     .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(entry.name.clone()))
@@ -444,10 +455,10 @@ impl VaultPage {
             _ => (tr("invalid_response"), true),
         };
         let warn = status.state != "absent" || status.role == "remote";
+        let text = div().flex().flex_col().gap_1().child(text)
+            .when_some(status.detail.clone(), |el, detail| el.child(div().text_color(theme::muted()).child(detail)));
         div().id("vault-closed").role(if warn { Role::Alert } else { Role::Status }).flex().flex_col().gap_2()
-            .child(settings_box().px_4().py(px(14.)).gap_1()
-                .child(div().text_sm().whitespace_normal().text_color(if warn { theme::warning() } else { theme::text() }).child(text))
-                .when_some(status.detail.clone(), |el, detail| el.child(muted(detail))))
+            .child(settings_alert_banner(if warn { theme::Alert::Warning } else { theme::Alert::Info }, text))
             .when(retry, |el| el.child(div().child(self.retry("vault-closed-retry", cx))))
             .into_any_element()
     }
@@ -468,7 +479,7 @@ impl VaultPage {
     fn peers_or_note(&self, peers: Vec<Button>) -> Div {
         if !peers.is_empty() { return div().flex().flex_wrap().gap_2().children(peers); }
         match &self.peers_error {
-            Some(error) => div().text_sm().text_color(theme::danger()).whitespace_normal().child(tr("vault_peers_failed").replace("{error}", error)),
+            Some(error) => div().text_sm().text_color(theme::danger_text()).whitespace_normal().child(tr("vault_peers_failed").replace("{error}", error)),
             None => muted(tr("vault_backup_no_peers")),
         }
     }
@@ -484,8 +495,7 @@ impl VaultPage {
         }
         let last = match &status.backup {
             None => muted(tr("vault_backup_off")),
-            Some(Backup { last_error: Some(error), .. }) => div().text_sm().text_color(theme::danger()).whitespace_normal()
-                .child(tr("vault_backup_failed").replace("{error}", error)),
+            Some(Backup { last_error: Some(error), .. }) => settings_alert_banner(theme::Alert::Danger, tr("vault_backup_failed").replace("{error}", error)),
             Some(Backup { last_ok_at: Some(at), .. }) => muted(tr("vault_backup_last")
                 .replace("{when}", &super::side::ago(chrono::Local::now().timestamp() as f64 - at))),
             Some(_) => muted(tr("vault_backup_never")),
@@ -494,15 +504,15 @@ impl VaultPage {
         let status_line = if self.recovery_saved { Some((tr("vault_recovery_saved"), theme::success())) } else { None };
         settings_box().id("vault-backup")
             .child(section_head(IconName::RotateCcwClock, tr("vault_backup"), Some(tr("vault_backup_hint")), None, px(16.)))
-            .child(div().px_4().pb(px(16.)).flex().flex_col().gap_3()
+            .child(div().px_4().pt_3().pb(px(16.)).flex().flex_col().gap_3()
                 .child(div().flex().flex_col().gap_2().child(label("vault_backup_peer"))
                     .child(self.peers_or_note(peers))
                     .child(div().id("vault-backup-last").role(Role::Status).child(last)))
                 .child(div().flex().flex_col().gap_2().child(label("vault_recovery"))
-                    .child(div().text_sm().text_color(theme::warning()).whitespace_normal().child(tr("vault_recovery_hint")))
+                    .child(settings_alert_banner(theme::Alert::Warning, tr("vault_recovery_hint")))
                     .child(Input::new(&self.fields.recovery).small().mask_toggle().disabled(off).aria_label(tr("vault_recovery_new")))
                     .child(Input::new(&self.fields.confirm).small().mask_toggle().disabled(off).aria_label(tr("vault_recovery_confirm")))
-                    .children(self.recovery_error.clone().map(|error| alert("vault-recovery-error", error)))
+                    .children(self.recovery_error.clone().map(|error| field_error("vault-recovery-error", error)))
                     .child(div().flex().items_center().gap_3()
                         .child(Button::new("vault-recovery-save").primary().small().label(tr("vault_recovery_save")).loading(off).disabled(off)
                             .on_click(cx.listener(|this, _, window, cx| this.set_recovery(window, cx))))
@@ -518,14 +528,14 @@ impl VaultPage {
             |this, id, _, cx| { this.restore_peer = Some(id); cx.notify(); }, cx);
         settings_box().id("vault-restore")
             .child(section_head(IconName::RefreshCw, tr("vault_restore"), Some(tr("vault_restore_hint")), None, px(16.)))
-            .child(div().px_4().pb(px(16.)).flex().flex_col().gap_2()
+            .child(div().px_4().pt_3().pb(px(16.)).flex().flex_col().gap_2()
                 .child(label("vault_restore_peer"))
                 .child(self.peers_or_note(peers))
                 .child(label("vault_restore_server"))
                 .child(Input::new(&self.fields.restore_server).small().disabled(off).aria_label(tr("vault_restore_server")))
                 .child(label("vault_recovery_password"))
                 .child(Input::new(&self.fields.restore_password).small().mask_toggle().disabled(off).aria_label(tr("vault_recovery_password")))
-                .children(self.restore_error.clone().map(|error| alert("vault-restore-error", error)))
+                .children(self.restore_error.clone().map(|error| field_error("vault-restore-error", error)))
                 .child(div().child(Button::new("vault-restore-go").primary().small().label(tr("vault_restore_go")).loading(off).disabled(off)
                     .on_click(cx.listener(|this, _, window, cx| this.restore(window, cx))))))
             .into_any_element()
@@ -556,21 +566,21 @@ impl VaultPage {
         let choices = make_here.is_some() || !peers.is_empty() || leave.is_some();
         settings_box()
             .child(section_head(IconName::Server, tr("vault_where"), Some(text), None, px(16.)))
-            .when(choices, |el| el.child(div().px_4().pb(px(14.)).flex().flex_wrap().gap_2().children(make_here).children(peers).children(leave)))
+            .when(choices, |el| el.child(div().px_4().pt_3().pb(px(14.)).flex().flex_wrap().gap_2().children(make_here).children(peers).children(leave)))
             // Na dona e sem dona, a falha já aparece na lista da cópia ou da restauração.
-            .when_some(self.peers_error.clone().filter(|_| status.role == "remote"), |el, error| el.child(div().px_4().pb(px(14.))
-                .child(alert("vault-peers-error", tr("vault_peers_failed").replace("{error}", &error)))))
+            .when_some(self.peers_error.clone().filter(|_| status.role == "remote"), |el, error| el.child(div().px_4().pt_3().pb(px(14.))
+                .child(alert_banner("vault-peers-error", tr("vault_peers_failed").replace("{error}", &error)))))
             .into_any_element()
     }
 }
 
 impl Render for VaultPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut page = div().flex().flex_col().gap_4().child(top(tr("vault_intro")));
-        if let Some(error) = self.error.clone() { page = page.child(alert("vault-error", error)); }
+        // Título, explicação, Adicionar e o erro de uma ação moram no cabeçalho fixo (`header`).
+        let page = div().flex().flex_col().gap_4();
         let status = match &self.status {
             None => return page.child(div().id("vault-loading").role(Role::Status).child(muted(tr("loading")))),
-            Some(Err(error)) => { let error = error.clone(); return page.child(alert("vault-status-error", error)).child(div().child(self.retry("vault-retry", cx))); }
+            Some(Err(error)) => { let error = error.clone(); return page.child(alert_banner("vault-status-error", error)).child(div().child(self.retry("vault-retry", cx))); }
             Some(Ok(status)) => status.clone(),
         };
         let body = if status.state == "open" { self.render_entries(cx) } else { self.render_closed(&status, cx) };
@@ -683,16 +693,21 @@ impl Render for VaultForm {
 
 impl Hangar {
     /// A página é refeita a cada abertura e a cada conexão: nada revelado sobrevive à saída.
-    pub(super) fn render_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_vault(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         let Some(api) = self.api.clone() else {
-            return top(tr("settings_offline")).into_any_element();
+            return SettingsPage::new(PageHeader::new(Page::Vault.title()).lead(tr("vault_intro")), muted(tr("settings_offline")));
         };
         if self.vault_page.as_ref().is_none_or(|(connection, _)| *connection != self.connection) {
             let (runtime, hangar) = (self.runtime.clone(), cx.entity().downgrade());
             let page = cx.new(|cx| VaultPage::new(api, runtime, hangar, window, cx));
             self.vault_page = Some((self.connection, page));
         }
-        self.vault_page.as_ref().map(|(_, page)| page.clone().into_any_element()).unwrap_or_else(|| div().into_any_element())
+        let Some(page) = self.vault_page.as_ref().map(|(_, page)| page.clone()) else {
+            return SettingsPage::new(PageHeader::new(Page::Vault.title()), div());
+        };
+        // O cabeçalho sai da própria página: os cliques dele voltam a ela, como os do corpo.
+        let header = page.update(cx, |page, cx| page.header(cx));
+        SettingsPage::new(header, page)
     }
 
     /// A máquina deste aparelho que é a dona, pelo endereço que o `peers.json` do servidor conectado dá a ela.

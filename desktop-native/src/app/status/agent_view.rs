@@ -476,7 +476,7 @@ pub(crate) fn stop_button() -> Button {
 }
 
 pub(crate) fn working_head(agent: &str, sub: String, stop: Button, stop_failed: bool) -> Div {
-    let stop_failed = stop_failed.then(|| div().mt(px(8.)).text_size(px(12.5)).text_color(theme::danger()).whitespace_normal()
+    let stop_failed = stop_failed.then(|| div().mt(px(8.)).text_size(px(12.5)).text_color(theme::danger_text()).whitespace_normal()
         .child(tr("status_agent_stop_failed")));
     let title = fill(tr("status_agent_working_title"), &[("agent", agent)]);
     settings_box().flex_row().items_start().gap(px(16.)).p(px(16.))

@@ -38,14 +38,7 @@ pub struct PaneSession {
     pub repl_sid: Option<String>,
 }
 
-/// Falha que a descoberta contornou e que vai ao diário. `reason` é frase fixa do código e diz o
-/// campo; `key` é o arquivo, o pid ou a sessão, nunca texto lido do disco.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DiscoveryProblem {
-    pub code: &'static str,
-    pub key: String,
-    pub reason: &'static str,
-}
+pub use hangar_pane_list::ReadProblem as DiscoveryProblem;
 
 /// Teto por rodada: a lista roda a cada 1,5 s.
 pub const PROBLEMS_CAP: usize = 64;

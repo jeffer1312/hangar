@@ -283,7 +283,7 @@ impl Render for AddAccount {
                         .child(Input::new(&self.name).disabled(saving).aria_label(tr("accounts_add_name")))
                         .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(hint))
                         .child(div().text_size(px(12.)).text_color(theme::muted()).whitespace_normal().child(tr("accounts_add_login_later")))
-                        .children(self.error.clone().map(|error| div().text_size(px(13.)).child(div().text_color(theme::danger()).whitespace_normal().child(error))))
+                        .children(self.error.clone().map(|error| div().text_size(px(13.)).child(div().text_color(theme::danger_text()).whitespace_normal().child(error))))
                         .child(div().mt(px(6.)).flex().justify_end().child(Button::new("accounts-add-create").primary().small()
                             .label(tr(if saving { "accounts_add_creating" } else { "accounts_add_create" })).disabled(saving || self.slug.is_empty())
                             .on_click(cx.listener(|this, _, window, cx| this.create(window, cx)))))
@@ -896,11 +896,11 @@ impl Hangar {
         let status = if !view.can_input {
             let text = view.notice.filter(|notice| *notice == "accounts_login_view_activate_failed").map(tr)
                 .unwrap_or_else(|| tr("accounts_login_view_no_input").replace("{machine}", machine));
-            status.child(div().flex_1().min_w_0().text_color(theme::warning()).child(text))
+            status.child(div().flex_1().min_w_0().text_color(theme::warning_text()).child(text))
                 .child(Button::new("accounts-login-view-activate").outline().xsmall().label(tr("accounts_login_view_activate"))
                     .on_click(cx.listener(|this, _, _, cx| this.activate_login_view(cx))))
         } else if let Some(notice) = view.notice.filter(|_| view.frame.is_some()) {
-            status.child(div().flex_1().min_w_0().truncate().text_color(theme::warning()).child(tr(notice)))
+            status.child(div().flex_1().min_w_0().truncate().text_color(theme::warning_text()).child(tr(notice)))
         } else {
             status.child(div().flex_1().min_w_0().truncate().text_color(theme::muted()).child(tr("accounts_login_view_hint")))
         };
@@ -928,7 +928,7 @@ impl Hangar {
                 .child(div().text_size(px(12.5)).text_color(theme::muted()).child(tr("accounts_login_server").replace("{server}", &self.server_label(cx)))));
         let line = |text: String, color: Hsla| div().text_size(px(13.)).whitespace_normal().child(div().text_color(color).child(text));
         let footer = || div().mt(px(4.)).flex().justify_end().gap(px(8.));
-        let mut panel = settings_box().mt(px(24.)).p(px(20.)).gap(px(16.)).child(head);
+        let mut panel = settings_box().p(px(20.)).gap(px(16.)).child(head);
         if let Some(choosing) = &s.choosing {
             let heading = login_heading;
             let mut list = div().flex().flex_col().gap(px(2.));
@@ -979,13 +979,13 @@ impl Hangar {
                     .child(chrome::small_icon(IconName::Check, 15., theme::success()))
                     .child(div().child(tr("accounts_login_ready").replace("{name}", &s.name))))
                 .children(fact("accounts_login_email", email)).children(fact("accounts_login_plan", plan))
-                .children(self.accounts.notice.as_ref().map(|_| line(tr("accounts_login_refresh_failed"), theme::danger())))
+                .children(self.accounts.notice.as_ref().map(|_| line(tr("accounts_login_refresh_failed"), theme::danger_text())))
                 .child(footer().child(Button::new("accounts-login-done").primary().small().label(tr("accounts_login_done"))
                     .on_click(cx.listener(|this, _, window, cx| this.close_sign_in(window, cx)))));
             return Some(panel);
         }
-        panel = panel.children(s.error.clone().map(|error| line(error, theme::danger())))
-            .when(s.step_failed, |el| el.child(line(tr("accounts_login_step_failed"), theme::danger())));
+        panel = panel.children(s.error.clone().map(|error| line(error, theme::danger_text())))
+            .when(s.step_failed, |el| el.child(line(tr("accounts_login_step_failed"), theme::danger_text())));
         let waiting = s.open && !s.failed;
         let locked = s.sending || s.stopping;
         // Do clique no perfil em diante a tela já nasce completa: nada aparece depois empurrando o resto.
@@ -997,7 +997,7 @@ impl Hangar {
             let state = s.browser.as_ref().and_then(|browser| browser["state"].as_str()).unwrap_or("opening");
             if state == "error" {
                 let reason = s.browser.as_ref().and_then(|browser| browser["reason"].as_str());
-                panel = panel.child(line(tr("accounts_login_browser_error").replace("{machine}", machine).replace("{reason}", &tr(browser_reason(reason))), theme::danger()));
+                panel = panel.child(line(tr("accounts_login_browser_error").replace("{machine}", machine).replace("{reason}", &tr(browser_reason(reason))), theme::danger_text()));
             } else {
                 let open = state == "open";
                 panel = panel.child(line(
@@ -1005,7 +1005,8 @@ impl Hangar {
                     if open { theme::text() } else { theme::muted() },
                 ));
                 if let Some(view) = &s.view {
-                    let height = (window.viewport_size().height - px(340.)).max(px(320.));
+                    // Desconta também o cabeçalho fixo da página, que fica acima da transmissão.
+                    let height = (window.viewport_size().height - px(400.)).max(px(320.));
                     return Some(panel.child(self.render_login_view(view, machine, height, cx))
                         .child(footer().child(Button::new("accounts-login-cancel").outline().small().label(tr("cancel")).disabled(locked)
                             .on_click(cx.listener(|this, _, window, cx| this.stop_sign_in(false, window, cx))))));

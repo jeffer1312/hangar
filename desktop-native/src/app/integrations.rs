@@ -1,8 +1,8 @@
 //! Página Integrações do servidor conectado: catálogo pronto, cadastro HTTP/stdio sem expor segredos,
 //! OAuth 2.1, teste de conexão e liberação por ferramenta.
 use super::*;
-use super::settings::{section_head, settings_box};
-use super::vault::{alert, chip, muted};
+use super::settings::{COMFORT_WIDTH, PageHeader, SettingsPage, section_head, settings_box};
+use super::vault::{alert, alert_banner, chip, field_error, muted};
 use gpui_kit::component::switch::Switch;
 use serde::{Deserialize, Serialize};
 use std::cell::Cell;
@@ -1024,6 +1024,34 @@ impl IntegrationsPage {
         }
     }
 
+    /// O cabeçalho fixo: Atualizar e a integração própria à direita, o aviso da última ação embaixo. `mark` é o destaque
+    /// da busca, que mora no `Hangar`; ler o `Hangar` daqui, no meio do desenho dele, não daria.
+    fn header(&self, mark: impl FnOnce(Div) -> Div, cx: &mut Context<Self>) -> PageHeader {
+        let custom = mark(div().child(
+            Button::new("integrations-add-custom")
+                .primary()
+                .small()
+                .icon(IconName::Plus)
+                .label(tr_shared("integrations_add_custom", &[]))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.open_form(FormMode::Custom, window, cx);
+                })),
+        ));
+        let refresh = Button::new("integrations-refresh")
+            .outline()
+            .small()
+            .icon(IconName::RefreshCw)
+            .label(tr_shared("integrations_refresh", &[]))
+            .on_click(cx.listener(|this, _, window, cx| this.load(window, cx)));
+        PageHeader::new(tr_shared("integrations_title", &[]))
+            .lead(tr_shared("integrations_subtitle", &[]))
+            .action(refresh)
+            .action(custom)
+            .when_some(self.notice.clone(), |header, notice| {
+                header.note(div().id("integrations-notice").role(Role::Status).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(notice))
+            })
+    }
+
     fn render_configured(&self, items: &[IntegrationItem], window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let head = self.mark_section(
             section_head(
@@ -1036,17 +1064,20 @@ impl IntegrationsPage {
             "integrations_search_row_configured",
             cx,
         );
+        // O cabeçalho da seção mora no topo da caixa, com o tom que o separa das linhas.
         let body = if items.is_empty() {
-            settings_box()
+            div()
                 .px_4()
                 .py(px(18.))
                 .child(muted(tr_shared("integrations_empty", &[])))
                 .into_any_element()
         } else {
-            settings_box()
+            div()
                 .id("integrations-configured")
                 .role(Role::List)
                 .aria_label(tr_shared("integrations_configured_heading", &[]))
+                .flex()
+                .flex_col()
                 .children(items.iter().flat_map(|item| {
                     let open = self.open_tools.contains(&item.id);
                     std::iter::once(self.render_item(item, open, window, cx))
@@ -1054,7 +1085,7 @@ impl IntegrationsPage {
                 }))
                 .into_any_element()
         };
-        div().flex().flex_col().gap_2().child(head).child(body).into_any_element()
+        settings_box().child(head).child(body).into_any_element()
     }
 
     fn render_item(
@@ -1282,7 +1313,7 @@ impl IntegrationsPage {
                 .size(px(12.))
                 .rounded_full()
                 .border_2()
-                .border_color(theme::boxed())
+                .border_color(theme::settings_card_ring())
                 .bg(status_dot(item.status)),
         );
         // Recém-criada: a página rola até ela uma vez e o fundo acende e apaga, para a pessoa ver onde ela entrou.
@@ -1349,7 +1380,7 @@ impl IntegrationsPage {
                     .child(transport_summary),
             )
             .when_some(shown_error, |el, err| {
-                el.child(alert(SharedString::from(format!("integrations-item-err-{id}")), err))
+                el.child(field_error(SharedString::from(format!("integrations-item-err-{id}")), err))
             })
             .when_some(info, |el, text| {
                 el.child(
@@ -1403,7 +1434,7 @@ impl IntegrationsPage {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(alert(
+                .child(field_error(
                     SharedString::from(format!("integrations-tools-err-{id}")),
                     tr_shared("integrations_tools_load_error", &[("reason", reason)]),
                 ))
@@ -1535,7 +1566,8 @@ impl IntegrationsPage {
                 tr_shared("integrations_catalog_heading", &[]),
                 Some(tr_shared("integrations_catalog_hint", &[])),
                 None,
-                px(16.),
+                // Fora de caixa: os cartões da grade é que levam a superfície.
+                px(0.),
             ),
             "integrations_search_row_catalog",
             cx,
@@ -1546,19 +1578,15 @@ impl IntegrationsPage {
                 .py(px(14.))
                 .child(muted(tr_shared("integrations_loading", &[])))
                 .into_any_element(),
-            Some(Err(err)) => settings_box()
-                .px_4()
-                .py(px(14.))
-                .child(alert("integrations-catalog-error", err.clone()))
-                .into_any_element(),
+            Some(Err(err)) => alert_banner("integrations-catalog-error", err.clone()).into_any_element(),
             Some(Ok(presets)) if presets.is_empty() => settings_box()
                 .px_4()
                 .py(px(14.))
                 .child(muted(tr_shared("integrations_catalog_empty", &[])))
                 .into_any_element(),
             Some(Ok(presets)) => {
-                // Colunas pela largura do painel ao lado da navegação; cada cartão tem no mínimo ~300px.
-                let room = f32::from(window.viewport_size().width) - 330.;
+                // Colunas pela largura da coluna da página (navegação e recuos fora, com teto); cada cartão tem no mínimo ~300px.
+                let room = (f32::from(window.viewport_size().width) - 340.).min(COMFORT_WIDTH - 56.);
                 let columns = ((room / 300.).floor() as u16).clamp(1, 4);
                 div()
                     .id("integrations-catalog")
@@ -1591,10 +1619,10 @@ impl IntegrationsPage {
             .role(Role::ListItem)
             .aria_label(preset.name.clone())
             .p_4()
-            .rounded(px(14.))
+            .rounded(px(12.))
             .border_1()
-            .border_color(theme::border())
-            .bg(theme::boxed())
+            .border_color(theme::settings_card_border())
+            .bg(theme::settings_card())
             .hover(|style| style.border_color(theme::accent().opacity(0.6)))
             .flex()
             .flex_col()
@@ -2035,19 +2063,10 @@ impl IntegrationForm {
 
 impl Hangar {
     /// A página é refeita a cada abertura e a cada conexão: nenhum rascunho ou dado de formulário sobrevive à saída.
-    pub(super) fn render_integrations(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_integrations(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
+        let top = || PageHeader::new(tr_shared("integrations_title", &[])).lead(tr_shared("integrations_subtitle", &[]));
         let Some(api) = self.api.clone() else {
-            return div()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .text_xl()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child(tr_shared("integrations_title", &[])),
-                )
-                .child(div().mt(px(6.)).text_color(theme::muted()).child(tr("settings_offline")))
-                .into_any_element();
+            return SettingsPage::new(top(), muted(tr("settings_offline")));
         };
         if self
             .integrations_page
@@ -2058,90 +2077,35 @@ impl Hangar {
             let page = cx.new(|cx| IntegrationsPage::new(api, runtime, hangar, window, cx));
             self.integrations_page = Some((self.connection, page));
         }
-        self.integrations_page
-            .as_ref()
-            .map(|(_, page)| page.clone().into_any_element())
-            .unwrap_or_else(|| div().into_any_element())
+        let Some(page) = self.integrations_page.as_ref().map(|(_, page)| page.clone()) else {
+            return SettingsPage::new(top(), div());
+        };
+        // O cabeçalho sai da própria página, para os cliques voltarem a ela; o destaque da busca vem daqui.
+        let this = &*self;
+        let header = page.update(cx, |page, cx| page.header(|el| this.mark_fixed(el, "integrations_search_row_custom"), cx));
+        SettingsPage::new(header, page)
     }
 }
 
 impl Render for IntegrationsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let custom_btn = self.mark_section(
-            div().child(
-                Button::new("integrations-add-custom")
-                    .primary()
-                    .small()
-                    .icon(IconName::Plus)
-                    .label(tr_shared("integrations_add_custom", &[]))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_form(FormMode::Custom, window, cx);
-                    })),
-            ),
-            "integrations_search_row_custom",
-            cx,
-        );
-        let refresh_btn = Button::new("integrations-refresh")
-            .outline()
-            .small()
-            .icon(IconName::RefreshCw)
-            .label(tr_shared("integrations_refresh", &[]))
-            .on_click(cx.listener(|this, _, window, cx| this.load(window, cx)));
-
-        let header = div()
-            .flex()
-            .flex_wrap()
-            .items_start()
-            .gap_3()
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(220.))
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(tr_shared("integrations_title", &[])),
-                    )
-                    .child(
-                        div()
-                            .mt(px(6.))
-                            .max_w(px(super::settings::READING_WIDTH))
-                            .text_color(theme::muted())
-                            .whitespace_normal()
-                            .child(tr_shared("integrations_subtitle", &[])),
-                    ),
-            )
-            .child(div().flex().items_center().gap_2().child(refresh_btn).child(custom_btn));
-
-        let mut page = div().flex().flex_col().gap_4().child(header);
-        if let Some(notice) = self.notice.clone() {
-            page = page.child(
-                div()
-                    .id("integrations-notice")
-                    .role(Role::Status)
-                    .px_3()
-                    .py_2()
-                    .rounded(px(8.))
-                    .border_1()
-                    .border_color(theme::border())
-                    .bg(theme::inset())
-                    .text_sm()
-                    .text_color(theme::text())
-                    .whitespace_normal()
-                    .child(notice),
-            );
-        }
+        // Título, Atualizar, a integração própria e o aviso da última ação moram no cabeçalho fixo (`header`).
+        let mut page = div().flex().flex_col().gap_4();
         if let Some(handoff) = &self.handoff {
             let reason = handoff.reason.clone();
+            let (fill, line, _) = theme::alert_surface(theme::Alert::Warning);
             page = page.child(
-                settings_box()
+                div()
                     .id("integrations-oauth-handoff")
+                    .flex()
+                    .flex_col()
                     .px_4()
                     .py(px(12.))
                     .gap_2()
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(line)
+                    .bg(fill)
                     .child(
                         div()
                             .text_sm()
@@ -2195,7 +2159,7 @@ impl Render for IntegrationsPage {
                     err.clone()
                 };
                 return page
-                    .child(alert("integrations-load-error", err_text))
+                    .child(alert_banner("integrations-load-error", err_text))
                     .child(
                         div().child(
                             Button::new("integrations-retry")

@@ -150,7 +150,7 @@ pub struct RuntimeEngine {
 
 impl RuntimeEngine {
     pub fn new(provider:&str,metadata:Value,generation:u64,clock:ClockSample) -> Result<Self,RuntimeError> {
-        let core = match provider { "claude"=>Core::Claude(ClaudeEngine::new(metadata,generation,clock)),
+        let core = match provider { "claude"=>Core::Claude(ClaudeEngine::new(metadata,generation,clock).with_crash_reporter(report_crash)),
             "codex"=>Core::Codex(CodexEngine::new_checked(metadata,generation,clock)?),
             "antigravity"=>Core::Antigravity(AntigravityEngine::new_checked(metadata,generation,clock)?),_=>return Err(failure("provider")) };
         Ok(Self { interactions:None,write_sources:Default::default(),async_guards:Default::default(),core,launch:None,policy:None,publisher:None,revision:Arc::new(AtomicU64::new(0)),mods:None,mods_life:0,live:None,lifecycle:None,reconnect_waits:Default::default(),cano_birth:None })

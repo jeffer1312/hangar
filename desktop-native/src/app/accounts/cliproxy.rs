@@ -217,7 +217,7 @@ pub(crate) fn account_row(brand: Brand, email: &str) -> Div {
 }
 
 fn pill(text: String) -> Div {
-    div().px(px(9.)).py(px(3.)).rounded(px(7.)).bg(theme::raised()).text_color(theme::text()).font_weight(FontWeight::MEDIUM).child(text)
+    div().px(px(9.)).py(px(3.)).rounded(px(7.)).bg(theme::inset()).text_color(theme::text()).font_weight(FontWeight::MEDIUM).child(text)
 }
 
 /// A faixa que mostra como o motor aparece na criação de sessão.
@@ -810,7 +810,7 @@ impl Hangar {
             WizardStep::Connect => self.wizard_connect_body(w, cx),
             WizardStep::Name => self.wizard_name_body(w, cx),
         };
-        Some(settings_box().mt(px(24.)).p(px(20.)).gap(px(20.)).max_w(px(600.))
+        Some(settings_box().p(px(20.)).gap(px(20.)).max_w(px(600.))
             .capture_action(cx.listener(|this, _: &Escape, window, cx| { cx.stop_propagation(); this.close_cliproxy_wizard(window, cx); }))
             .child(head).child(steps).child(div().min_h(px(190.)).flex().flex_col().gap(px(12.)).child(body)))
     }
@@ -976,7 +976,7 @@ impl Hangar {
                 let paste = div().flex().flex_col().gap(px(8.)).pt(px(2.))
                     .child(help(tr("cliproxy_wizard_other_help")))
                     .child(div().font_family(theme::MONO).child(Input::new(&w.callback).small().disabled(w.sending).aria_label(tr("cliproxy_wizard_other_computer"))))
-                    .children(w.callback_error.clone().map(|error| tone(error, theme::danger())))
+                    .children(w.callback_error.clone().map(|error| tone(error, theme::danger_text())))
                     .child(div().flex().child(Button::new("cliproxy-wizard-callback").outline().small().label(tr("cliproxy_wizard_callback_send"))
                         .loading(w.sending).disabled(w.sending || !ready).on_click(cx.listener(|this, _, _, cx| this.wizard_callback(cx)))));
                 let failed = !w.polling && w.login_error.is_some();
@@ -988,7 +988,7 @@ impl Hangar {
                         .child(help(tr("cliproxy_wizard_waiting_help")))
                         .child(div().flex().child(other))
                         .when(w.other_open, |el| el.child(paste))
-                        .children(w.login_error.clone().map(|error| tone(error, theme::danger())))))
+                        .children(w.login_error.clone().map(|error| tone(error, theme::danger_text())))))
                     .child(footer()
                         .child(Button::new("cliproxy-wizard-back").ghost().small().icon(IconName::ArrowLeft).label(tr("cliproxy_wizard_back"))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1051,14 +1051,14 @@ impl Hangar {
         let name_field = match &w.name {
             Some(input) => field(tr("cliproxy_wizard_name"), Input::new(input).disabled(busy).aria_label(tr("cliproxy_wizard_name")))
                 .child(name_preview(&name))
-                .children(w.name_error.clone().map(|error| tone(error, theme::danger()))),
+                .children(w.name_error.clone().map(|error| tone(error, theme::danger_text()))),
             None => div(),
         };
         let retry = |cx: &mut Context<Self>| Button::new("cliproxy-wizard-models-retry").outline().small().icon(IconName::RefreshCw)
             .label(tr("cliproxy_wizard_retry")).loading(w.reading).disabled(w.reading || busy)
             .on_click(cx.listener(|this, _, _, cx| this.wizard_read(Purpose::Models, cx)));
         let model: AnyElement = match (&w.models_error, &w.models, &w.picker) {
-            (Some(error), _, _) => div().flex().flex_col().gap(px(8.)).child(tone(error.clone(), theme::danger())).child(div().flex().child(retry(cx))).into_any_element(),
+            (Some(error), _, _) => div().flex().flex_col().gap(px(8.)).child(tone(error.clone(), theme::danger_text())).child(div().flex().child(retry(cx))).into_any_element(),
             (None, Some(list), _) if list.is_empty() => div().flex().flex_col().gap(px(8.)).child(help(tr("cliproxy_wizard_models_empty")))
                 .child(div().flex().child(retry(cx))).into_any_element(),
             (None, Some(_), Some(picker)) => Select::new(picker).disabled(busy).accessibility_label(tr("cliproxy_wizard_model")).into_any_element(),
@@ -1074,7 +1074,7 @@ impl Hangar {
                         if let Some(w) = this.accounts.cliproxy.as_mut() { w.fast = *on; }
                         cx.notify();
                     })))))
-            .children(w.save_error.clone().map(|error| tone(error, theme::danger())))
+            .children(w.save_error.clone().map(|error| tone(error, theme::danger_text())))
             .child(footer().child(spacer()).child(Button::new("cliproxy-wizard-save").primary().small()
                 .label(tr(if busy { "cliproxy_wizard_saving" } else { "cliproxy_wizard_finish" })).loading(busy).disabled(!can_save)
                 .on_click(cx.listener(|this, _, _, cx| this.wizard_save(cx)))))

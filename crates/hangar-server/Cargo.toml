@@ -39,6 +39,9 @@ path = "tests/other_terminal_lifecycle.rs"
 
 [dependencies]
 hangar-peer-store.workspace = true
+hangar-account-catalog.workspace = true
+hangar-search-hits.workspace = true
+hangar-pane-list.workspace = true
 hangar-harness-hooks.workspace = true
 hangar-codex-instructions.workspace = true
 hangar-guest-schema.workspace = true
@@ -51,6 +54,7 @@ hangar-restart-intent.workspace = true
 hangar-group-store.workspace = true
 hangar-resource-catalog = { path = "../hangar-resource-catalog" }
 hangar-interactions.workspace = true
+hangar-interaction-policy.workspace = true
 hangar-terminal-drive.workspace = true
 hangar-terminal-pty.workspace = true
 hangar-scheduled-tasks.workspace = true
@@ -83,6 +87,7 @@ hangar-codex.workspace = true
 hangar-core.workspace = true
 hangar-other-terminal-policy.workspace = true
 hangar-runtime-queue.workspace = true
+hangar-claude-engine.workspace = true
 hangar-session-open-fields.workspace = true
 hangar-session-open-policy.workspace = true
 hangar-terminal-launch.workspace = true
@@ -217,6 +222,7 @@ portable-pty.workspace = true
 
 [dev-dependencies]
 hangar-speech = { workspace = true, features = ["test-support"] }
+hangar-pane-list = { workspace = true, features = ["test-support"] }
 hangar-terminal-launch = { workspace = true, features = ["test-support"] }
 hangar-core = { workspace = true, features = ["test-support"] }
 # `Telemetry::for_test`: o motor dos testes, sem o ambiente da máquina.

@@ -13,7 +13,7 @@ use add::{AddMachine, Found};
 use pair::Pair;
 use super::server_config::chip;
 use crate::api::route::{RouteKind, route_kind};
-use super::settings::{section_head, setting_row, settings_box, Page};
+use super::settings::{section_head, setting_row, settings_alert_banner, settings_box, Page, PageHeader, SettingsPage};
 use gpui_kit::component::{WindowExt, switch::Switch, tooltip::Tooltip};
 
 /// O web espera o serviço voltar por até 2 minutos, perguntando a cada 2 segundos.
@@ -69,6 +69,8 @@ fn tile(content: impl IntoElement, size: f32, fill: Hsla, dot: Option<(Hsla, boo
         .when_some(dot, |el, (color, filled)| el.child(div().absolute().right(px(-2.)).bottom(px(-2.)).size(px(10.)).rounded_full()
             .map(|d| if filled { d.bg(color) } else { d.border_2().border_color(color) })))
 }
+
+pub(super) fn settings_column_width(window: f32) -> f32 { super::settings::wide_column_width(window) }
 
 fn initial(name: &str) -> String { name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default() }
 
@@ -1273,8 +1275,7 @@ impl Hangar {
         let choice = setting.remote.ok().copied().flatten();
         let read_error = setting.remote.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !setting.remote.loading).cloned();
         let toggle = Switch::new(ids.switch).on_click(cx.listener(move |this, on: &bool, window, cx| this.change_consent(kind, *on, window, cx)));
-        let alert = |id: &'static str, text: String| div().id(id).role(Role::Alert).flex_1().text_size(px(12.5)).text_color(theme::danger())
-            .whitespace_normal().child(text);
+        let alert = |id: &'static str, text: String| settings_alert_banner(theme::Alert::Danger, text).flex_1().id(id).role(Role::Alert);
         let row = consent_row(kind, self.settings_ui.live, choice, setting.remote.loading, setting.saving, read_error.is_some(), toggle);
         let mark = match kind { Consent::AutoReport => "auto_report_title", Consent::Telemetry => "telemetry_setting" };
         Some(settings_box().child(self.mark(row, mark))
@@ -1811,12 +1812,11 @@ impl Hangar {
         }
     }
 
-    /// O detalhe da máquina escolhida fica num painel ao lado da lista; com a janela pequena demais para as duas colunas, ele
+    /// O detalhe da máquina escolhida fica num painel ao lado da lista; com a coluna estreita demais para as duas, ele
     /// desce para baixo da lista. `width` é a largura da janela.
-    pub(super) fn render_machines(&mut self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let width = f32::from(width);
-        let wide = width >= 1320.;
-        let list_w = (width >= 1100.).then_some(if wide { 400. } else { 320. });
+    pub(super) fn render_machines(&mut self, width: Pixels, cx: &mut Context<Self>) -> SettingsPage {
+        let usable = settings_column_width(f32::from(width));
+        let list_w = (usable >= 740.).then_some(if usable >= 960. { 400. } else { 320. });
         self.machines.stacked = list_w.is_none();
         let offline = self.api.is_none();
         // Os dois abrem diálogo: o foco volta a eles no Esc.
@@ -1836,21 +1836,15 @@ impl Hangar {
             .label(crate::i18n::tr_shared("convite_colar_titulo", &[])), open: Rc::new(move |window, cx| {
                 let _ = this.update(cx, |this, cx| this.open_invite_dialog(None, window, cx));
             }) };
-        // Título em cima e botões embaixo, o topo de toda página das Configurações.
-        let top = div().flex().flex_col().gap(px(14.))
-            .child(div().flex().flex_col().gap(px(4.))
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(Page::Servers.title()))
-                .child(div().text_size(px(13.5)).text_color(theme::muted()).whitespace_normal().child(tr("machines_subtitle"))))
-            .child(div().flex().flex_wrap().items_center().gap(px(8.))
-                // Consertar ou acrescentar agentes e Tailscale: o assistente roda na pasta já instalada.
-                .when(super::setup::supported(), |el| el.child(Button::new("machines-setup").ghost().small().icon(IconName::Wrench)
-                    .label(tr("setup_open_menu")).on_click(cx.listener(|this, _, window, cx| this.open_setup_from_menu(window, cx)))))
-                .child(invite)
-                .child(self.mark(div().rounded(px(8.)).child(add), "machines_search_tailscale"))
-                .child(pair));
+        let header = PageHeader::new(Page::Servers.title()).lead(tr("machines_subtitle"))
+            // Consertar ou acrescentar agentes e Tailscale: o assistente roda na pasta já instalada.
+            .when(super::setup::supported(), |header| header.action(Button::new("machines-setup").ghost().small().icon(IconName::Wrench)
+                .label(tr("setup_open_menu")).on_click(cx.listener(|this, _, window, cx| this.open_setup_from_menu(window, cx)))))
+            .action(invite)
+            .action(self.mark_fixed(div().rounded(px(8.)).child(add), "machines_search_tailscale"))
+            .action(pair);
         if self.api.is_none() {
-            return div().flex().flex_col().child(top).child(div().mt_4().text_sm().text_color(theme::muted()).child(tr("settings_offline")))
-                .into_any_element();
+            return SettingsPage::new(header, div().text_sm().text_color(theme::muted()).child(tr("settings_offline")));
         }
         // O painel mostra a máquina aberta; sem uma (ou se ela saiu da lista), este servidor.
         let open_line = self.machines.peer_open.clone()
@@ -1886,7 +1880,7 @@ impl Hangar {
                             .font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted()).child(id.clone()))))
                     .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(summary))
                     .when_some(update, |el, text| el.child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text)))
-                    .when(no_id, |el| el.child(div().text_size(px(12.5)).text_color(theme::warning())
+                    .when(no_id, |el| el.child(div().text_size(px(12.5)).text_color(theme::warning_text())
                         .child(tr("machines_no_id_short")))))
                 .child(chrome::small_icon(IconName::ChevronRight, 16., if this_selected { theme::accent_text() } else { theme::muted() })));
         let this = cx.entity().downgrade();
@@ -1898,11 +1892,10 @@ impl Hangar {
             .child(section_head(IconName::Plug, tr("machines_this_server"), Some(tr("machines_this_server_lead")), None, px(16.)))
             .child(div().px(px(6.)).pb(px(6.)).child(card))
             .when_some(m.id.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !m.id.loading).cloned(), |el, error| el.child(div()
-                .id("machines-id-read-error").role(Role::Alert).px_4().pb(px(12.)).text_size(px(12.5)).text_color(theme::danger()).child(error)));
+                .px_4().pb(px(12.)).child(settings_alert_banner(theme::Alert::Danger, error).id("machines-id-read-error").role(Role::Alert))));
         let sign_out_error = m.leave_error.clone().filter(|(leave, _)| *leave == Leave::SignOut).map(|(_, error)| error);
         let actions = div().flex().flex_col().gap(px(8.))
-            .when_some(sign_out_error, |el, error| el.child(div().id("machines-sign-out-error").role(Role::Alert)
-                .text_size(px(12.5)).text_color(theme::danger()).child(error)))
+            .when_some(sign_out_error, |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error).id("machines-sign-out-error").role(Role::Alert)))
             .child(div().flex().items_center().justify_between()
                 .child(self.mark(div().rounded(px(8.)).child(Button::new("machines-reconnect").ghost().small().icon(IconName::RefreshCw)
                     .label(tr("machines_reconnect")).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx)))), "machines_reconnect"))
@@ -1917,10 +1910,10 @@ impl Hangar {
         let pane = self.mark(div().flex_1().min_w_0().p(px(22.)).rounded(px(16.)).border_1().border_color(theme::border())
             .bg(theme::inset()).child(detail), "machines_detail").id("machines-detail-pane");
         let body = match list_w {
-            Some(w) => div().mt(px(24.)).flex().items_start().gap(px(24.)).child(div().w(px(w)).flex_shrink_0().child(list)).child(pane),
-            None => div().mt(px(24.)).flex().flex_col().gap(px(24.)).child(list).child(pane),
+            Some(w) => div().flex().items_start().gap(px(24.)).child(div().w(px(w)).flex_shrink_0().child(list)).child(pane),
+            None => div().flex().flex_col().gap(px(24.)).child(list).child(pane),
         };
-        div().flex().flex_col().child(top).child(body).into_any_element()
+        SettingsPage::new(header, body)
     }
 
     /// "Máquinas neste aparelho": as outras máquinas deste servidor, e as que não respondem recolhidas embaixo (ListaMaquinas.svelte).
@@ -1941,7 +1934,7 @@ impl Hangar {
         let head = self.mark(section_head(IconName::Server, tr("machines_others"), count, update, px(16.)), "machines_others");
         let rows = div().px(px(6.)).pb(px(6.)).flex().flex_col().gap(px(2.))
             .when_some(error, |el, error| el.child(div().id("machines-peers-error").role(Role::Alert).flex().items_center().gap(px(10.)).px(px(10.)).py(px(10.))
-                .child(div().flex_1().text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error))
+                .child(settings_alert_banner(theme::Alert::Danger, error).flex_1())
                 .child(Button::new("machines-peers-retry").outline().small().label(tr("server_retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_peers(cx))))))
             .map(|el| if shown.is_empty() {
@@ -1951,8 +1944,8 @@ impl Hangar {
                 el.children(shown.iter().map(|(line, row)| self.peer_row(line, *row, false, open == Some(line.open_key()), cx)).collect::<Vec<_>>())
             });
         let list = div().flex().flex_col().gap(px(8.)).child(settings_box().child(head).child(rows))
-            .when(m.far_failed, |el| el.child(div().id("machines-far-failed").role(Role::Status).px(px(6.)).text_size(px(12.5)).text_color(theme::warning())
-                .whitespace_normal().child(tr("machines_remove_far_failed"))));
+            .when(m.far_failed, |el| el.child(settings_alert_banner(theme::Alert::Warning, tr("machines_remove_far_failed"))
+                .id("machines-far-failed").role(Role::Status)));
         let open_silent = m.silent_open;
         let this = cx.entity().downgrade();
         let silent_block = (!silent.is_empty()).then(|| div().mt(px(12.)).flex().flex_col().gap(px(8.))
@@ -1969,8 +1962,8 @@ impl Hangar {
         let (light, color, phrase) = match row {
             Row::Shown => (Light::Ok, theme::success(), tr("machines_row_shown")),
             Row::Testing => (Light::Test, theme::muted(), tr("machines_testing")),
-            Row::TokenRefused => (Light::No, theme::danger(), tr("machines_row_token_refused")),
-            Row::NoToken => (Light::Ok, theme::warning(), tr("machines_peer_no_token")),
+            Row::TokenRefused => (Light::No, theme::danger_text(), tr("machines_row_token_refused")),
+            Row::NoToken => (Light::Ok, theme::warning_text(), tr("machines_peer_no_token")),
             Row::Off => (Light::Neutral, theme::muted(), tr("machines_peer_off")),
             Row::OffHere => (Light::Neutral, theme::muted(), tr("machines_row_off_here")),
             Row::Silent => (Light::Neutral, theme::muted(),
@@ -2002,7 +1995,7 @@ impl Hangar {
                 update.clone()]
                 .into_iter().flatten().collect::<Vec<_>>().join(". "))
             .child(div().w_full().flex().items_center().gap(px(12.))
-                .child(tile(face, 38., theme::raised(), Some(dot)))
+                .child(tile(face, 38., theme::inset(), Some(dot)))
                 .child(div().flex_1().min_w_0().flex().flex_col().items_start().gap(px(3.))
                     .child(div().flex().flex_wrap().items_center().gap(px(8.)).child(div().font_weight(FontWeight::MEDIUM).child(name))
                         .when_some(chip, |el, chip| el.child(div().px(px(8.)).rounded_full().border_1().border_color(theme::border())
@@ -2010,7 +2003,7 @@ impl Hangar {
                     .child(div().text_size(px(12.5)).text_color(color).whitespace_normal().child(phrase))
                     .when_some(route, |el, text| el.child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text)))
                     .when_some(update, |el, text| el.child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text)))
-                    .when_some(repeated, |el, text| el.child(div().text_size(px(12.5)).text_color(theme::warning()).child(text))))
+                    .when_some(repeated, |el, text| el.child(div().text_size(px(12.5)).text_color(theme::warning_text()).child(text))))
                 .when(!silent, |el| el.child(chrome::small_icon(IconName::ChevronRight, 16., if selected { theme::accent_text() } else { theme::muted() }))));
         let this = cx.entity().downgrade();
         let open_id = id.clone();
@@ -2033,7 +2026,7 @@ impl Hangar {
         div().flex().flex_col()
             .child(div().flex().items_center().child(div().flex_1().min_w_0().child(line)).child(div().pr(px(8.)).flex_shrink_0().child(remove)))
             .when_some(self.peer_error_at(&id, Spot::Row), |el, error| el.child(div().id(SharedString::from(format!("machines-peer-{id}-error")))
-                .role(Role::Alert).px(px(12.)).pb(px(10.)).text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error)))
+                .role(Role::Alert).px(px(12.)).pb(px(10.)).text_size(px(12.5)).text_color(theme::danger_text()).whitespace_normal().child(error)))
     }
 
     /// Detalhe de outra máquina (DetalheServidor.svelte): o que o aparelho guarda dela, os recados e o avançado.
@@ -2060,8 +2053,8 @@ impl Hangar {
         let setting = |title: String, help: String| div().border_t_1().border_color(theme::border()).flex().items_center().gap(px(14.)).px_4().py(px(12.))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().font_weight(FontWeight::MEDIUM).child(title)).child(muted(help)));
         let error = |id: &str, error: Option<String>| error.map(|error| div().id(SharedString::from(id.to_owned())).role(Role::Alert).px_4().pb(px(12.))
-            .text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error));
-        let scope = || chip(tr("server_scope"), theme::muted(), theme::raised());
+            .text_size(px(12.5)).text_color(theme::danger_text()).whitespace_normal().child(error));
+        let scope = || chip(tr("server_scope"), theme::muted(), theme::inset());
         let peer_id = line.peer.as_ref().map(|p| p.id.clone());
         let adopting = peer_id.is_some() && m.adopting == peer_id;
         let adopt_error = m.adopt_error.as_ref().filter(|(id, _)| Some(id) == peer_id.as_ref()).map(|(_, e)| e.clone()).filter(|_| !adopting);
@@ -2102,7 +2095,7 @@ impl Hangar {
         let device = settings_box().child(section_head(IconName::Monitor, tr("machines_peer_on_device"), None, None, px(16.))).child(setting(tr("machines_peer_show_sessions"), legend).child(div().flex_shrink_0().child(follow)))
             .children(error("machines-peer-adopt-error", adopt_error.clone()))
             .children(entries)
-            .when(line.entries.len() > 1, |el| el.child(div().px_4().pb(px(12.)).text_size(px(12.5)).text_color(theme::warning()).whitespace_normal()
+            .when(line.entries.len() > 1, |el| el.child(div().px_4().pb(px(12.)).text_size(px(12.5)).text_color(theme::warning_text()).whitespace_normal()
                 .child(tr("machines_saved_explain").replace("{n}", &line.entries.len().to_string()))));
 
         // Recados: ligar registra as duas pontas com o token deste aparelho; desligar é remover, com a mesma pergunta do Remover.
@@ -2156,13 +2149,13 @@ impl Hangar {
                         _ => el,
                     })
                     .when_some(back_going.as_ref().and_then(|(g, _)| g.error.clone()), |el, error| el.child(div().id("machines-peer-back-error")
-                        .text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error))),
+                        .text_size(px(12.5)).text_color(theme::danger_text()).whitespace_normal().child(error))),
                 Card::BackOther => el.child(phrase(fill("machines_peer_back_other"))).child(muted(tr("machines_peer_back_other_p")
                     .replace("{endereco}", back_going.as_ref().map(|(_, url)| url.as_str()).unwrap_or_default())
                     .replace("{outro}", back_going.as_ref().map(|(g, _)| g.answered_as.as_str()).unwrap_or_default()))),
                 Card::GoingFailed => el.child(phrase(fill("machines_peer_going_failed"))).child(muted(tr("machines_peer_going_failed_p")))
                     .when_some(going.as_ref().and_then(|g| g.error.clone()), |el, error| el.child(div().id("machines-peer-check-error")
-                        .text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error))),
+                        .text_size(px(12.5)).text_color(theme::danger_text()).whitespace_normal().child(error))),
                 Card::GoingOther => el.child(phrase(fill("machines_peer_going_other"))).child(muted(fill("machines_peer_going_other_p")
                     .replace("{endereco}", line.peer.as_ref().map(|p| p.url.as_str()).unwrap_or_default())
                     .replace("{outro}", going.as_ref().map(|g| g.answered_as.as_str()).unwrap_or_default()))),
@@ -2172,14 +2165,14 @@ impl Hangar {
                         .on_click(cx.listener(move |this, _, _, cx| if let Some(id) = turn_on.clone() {
                             this.write_peer(id, Spot::TurnOn, PeerWrite::Enabled(true), cx) }))))
                     .when_some(peer_id.as_deref().and_then(|id| self.peer_error_at(id, Spot::TurnOn)), |el, error| el.child(div()
-                        .id("machines-peer-turn-on-error").role(Role::Alert).text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error))),
+                        .id("machines-peer-turn-on-error").role(Role::Alert).text_size(px(12.5)).text_color(theme::danger_text()).whitespace_normal().child(error))),
                 Card::NoOwnId => el.child(phrase(fill("machines_peer_no_own_id"))).child(muted(fill("machines_peer_no_own_id_p"))),
                 Card::NoTheirId => el.child(phrase(fill("machines_peer_no_their_id"))).child(muted(tr("machines_peer_no_their_id_p"))),
                 Card::NoAnswer => el.child(phrase(fill("machines_peer_no_answer"))).child(muted(tr("machines_peer_no_answer_p"))),
                 Card::Off => el,
             })
             .when_some(adopt_error.filter(|_| card == Card::MissingToken), |el, error| el.child(div().id("machines-peer-use-token-error")
-                .role(Role::Alert).text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error)))
+                .role(Role::Alert).text_size(px(12.5)).text_color(theme::danger_text()).whitespace_normal().child(error)))
             // Os dois sentidos medidos viram o desenho de ida e volta; faltando um, cada medida é uma linha.
             .when_some(going.as_ref().zip(back_going.as_ref()).filter(|_| card == Card::Ok).and_then(|(g, (b, _))| g.ms.zip(b.ms)),
                 |el, (go, back)| el.child(two_way(&here, &name, go, back)))
@@ -2196,7 +2189,7 @@ impl Hangar {
             .child(section_head(IconName::MessageSquare, tr("machines_peer_messages"), None, Some(scope().flex_shrink_0().into_any_element()), px(16.)))
             .child(setting(fill("machines_peer_messages_title"), fill(if card == Card::Off { "machines_peer_messages_off" } else { "machines_peer_messages_legend" }))
                 .child(div().flex_shrink_0().child(messages_switch)))
-            .when(!has_id && !no_token, |el| el.child(div().px_4().pb(px(12.)).text_size(px(12.5)).text_color(theme::warning()).whitespace_normal()
+            .when(!has_id && !no_token, |el| el.child(div().px_4().pb(px(12.)).text_size(px(12.5)).text_color(theme::warning_text()).whitespace_normal()
                 .child(tr("machines_no_id_short"))))
             // Pelo identificador da linha: antes de ligar ainda não há registro com o id.
             .children(error("machines-peer-messages-error", line.ident.as_deref().and_then(|id| self.peer_error_at(id, Spot::Messages))))
@@ -2244,7 +2237,7 @@ impl Hangar {
         }) };
         let footer = div().flex().flex_col().items_end().gap(px(6.))
             .children(peer_id.as_deref().and_then(|id| self.peer_error_at(id, Spot::Footer)).map(|error| div().id("machines-peer-remove-error")
-                .role(Role::Alert).text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error)))
+                .role(Role::Alert).text_size(px(12.5)).text_color(theme::danger_text()).whitespace_normal().child(error)))
             .child(remove);
 
         let chip_id = line.ident.clone().filter(|ident| *ident != name);
@@ -2258,7 +2251,7 @@ impl Hangar {
         let tag_title = format!("{} · {name}", tr_shared("tags_machine_title", &[]));
         div().flex().flex_col().gap(px(16.)).pb(px(8.))
             .child(div().mb(px(4.)).flex().items_center().gap(px(14.))
-                .child(tile(face, 46., theme::raised(), Some(head_dot)))
+                .child(tile(face, 46., theme::inset(), Some(head_dot)))
                 .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
                     .child(div().flex().items_center().gap(px(8.)).child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
                         .when_some(chip_id, |el, id| el.child(div().px(px(8.)).rounded_full().border_1().border_color(theme::border())
@@ -2324,12 +2317,12 @@ impl Hangar {
                 .text_size(px(12.5)).text_color(color).whitespace_normal().child(text);
             let lines: Vec<Stateful<Div>> = match &m.announced {
                 None => Vec::new(),
-                Some(Err(error)) => vec![line("error", error.clone(), theme::danger())],
+                Some(Err(error)) => vec![line("error", error.clone(), theme::danger_text())],
                 Some(Ok(list)) if list.is_empty() => vec![line("none", tr("machines_announce_none"), theme::muted())],
                 Some(Ok(list)) => list.iter().map(|(peer, ok, why)| if *ok {
                     line(peer, tr("machines_announce_ok").replace("{maquina}", peer), theme::success())
                 } else {
-                    line(peer, tr("machines_announce_failed").replace("{maquina}", peer).replace("{erro}", why), theme::danger())
+                    line(peer, tr("machines_announce_failed").replace("{maquina}", peer).replace("{erro}", why), theme::danger_text())
                 }).collect(),
             };
             div().flex().flex_col().gap(px(4.))
@@ -2340,23 +2333,22 @@ impl Hangar {
         });
         let identifier = div().flex().flex_col().gap(px(8.))
             .when(id_ready && id.is_empty(), |el| el.child(muted(tr("machines_id_legend")))
-                .child(div().text_size(px(12.5)).text_color(theme::warning()).whitespace_normal().child(tr("machines_id_unset"))))
+                .child(div().text_size(px(12.5)).text_color(theme::warning_text()).whitespace_normal().child(tr("machines_id_unset"))))
             .child(id_row)
             .children(id_state)
             .children(announce)
             .when_some(m.id_error.clone(), |el, error| el.child(div().id("machines-id-error").role(Role::Alert).text_size(px(12.5))
-                .text_color(theme::danger()).whitespace_normal().child(error)))
+                .text_color(theme::danger_text()).whitespace_normal().child(error)))
             // Sem leitura boa o campo não grava: o vazio de uma falha apagaria o nome que o servidor tem.
             .when_some(id_read_error, |el, error| el.child(div().flex().items_center().gap(px(10.))
-                .child(div().id("machines-id-load-error").role(Role::Alert).flex_1().text_size(px(12.5)).text_color(theme::danger())
-                    .whitespace_normal().child(error))
+                .child(settings_alert_banner(theme::Alert::Danger, error).flex_1().id("machines-id-load-error").role(Role::Alert))
                 .child(Button::new("machines-id-retry").outline().small().label(tr("server_retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_machine_id(cx))))));
 
         // Endereços medidos pelo servidor; enquanto a medida não chega, as duas linhas que todo servidor tem aparecem testando.
         let line = |reach: &Reach, a: &Address, n: usize| {
             let light = reach.light(a);
-            let text_color = match light { Light::Ok => theme::success(), Light::No => theme::danger(), _ => theme::muted() };
+            let text_color = match light { Light::Ok => theme::success(), Light::No => theme::danger_text(), _ => theme::muted() };
             let copy = (a.status == Status::Ok && a.kind != Kind::Here).then(|| {
                 let url = a.url.clone();
                 Button::new(SharedString::from(format!("machines-copy-{n}"))).ghost().small().icon(IconName::Copy).label(tr("machines_copy"))
@@ -2385,7 +2377,7 @@ impl Hangar {
         let reach_error = m.reach.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !m.reach.loading).cloned();
         let addresses = settings_box().child(section_head(IconName::Wifi, tr("machines_addresses"), None, None, px(16.))).map(|el| match (&reach, &reach_error) {
             (_, Some(error)) => el.child(div().id("machines-reach-error").role(Role::Alert).flex().items_center().gap(px(10.)).px_4().py(px(12.))
-                .child(div().flex_1().text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error.clone()))
+                .child(settings_alert_banner(theme::Alert::Danger, error.clone()).flex_1())
                 .child(Button::new("machines-reach-retry").outline().small().label(tr("server_retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_reach(cx))))),
             (Some(reach), None) => el.children(reach.addresses.iter().filter(|a| reach.main(a)).enumerate().map(|(n, a)| line(reach, a, n))
@@ -2449,7 +2441,7 @@ impl Hangar {
                 .replace("{step}", &step.to_string()).replace("{total}", &total.to_string()).replace("{text}", text))
                 .unwrap_or_else(|| tr("update_running")), theme::muted()))
         } else if let Some(at) = &u.at { Some((tr("machines_updated").replace("{hora}", at), theme::success())) }
-        else if u.manual { Some((tr("update_done_manual"), theme::warning())) } else { None };
+        else if u.manual { Some((tr("update_done_manual"), theme::warning_text())) } else { None };
         let upgrade_error = u.error.clone();
         let upgrade_warnings = (!u.busy() && !u.warnings.is_empty()).then(|| u.warnings.clone());
         // A ponte do app do computador só existe no Electron; o web a mostra para o servidor desta máquina, depois de um erro
@@ -2459,10 +2451,7 @@ impl Hangar {
             .unwrap_or(false);
         let desktop_note = tr("settings_next_version");
         let service = div().flex().flex_col().gap(px(8.))
-            .when_some(outdated, |el, text| el.child(div().id("machines-server-outdated").role(Role::Status).flex().items_start().gap(px(6.))
-                .text_size(px(12.5)).text_color(theme::warning())
-                .child(div().pt(px(2.)).flex_shrink_0().child(Icon::new(IconName::TriangleAlert).size(px(14.)).text_color(theme::warning())))
-                .child(div().flex_1().min_w_0().whitespace_normal().child(text))))
+            .when_some(outdated, |el, text| el.child(settings_alert_banner(theme::Alert::Warning, text).id("machines-server-outdated").role(Role::Status)))
             .child(muted(tr("machines_service_help")))
             .child(div().flex().flex_wrap().items_center().gap(px(10.))
                 .child(Button::new("machines-restart").primary().small().icon(IconName::RotateCw)
@@ -2478,17 +2467,12 @@ impl Hangar {
                     .text_color(theme::success()).child(tr("machines_restarted").replace("{hora}", &at)))))
             .when_some(upgrade_status, |el, (text, color)| el.child(div().id("machines-update-status").role(Role::Status)
                 .text_size(px(12.5)).text_color(color).whitespace_normal().child(text)))
-            .when_some(upgrade_warnings, |el, warnings| el.child(div().id("machines-update-warnings").role(Role::Status)
-                .flex().flex_col().gap(px(4.)).text_size(px(12.5)).text_color(theme::warning())
-                .child(div().flex().items_start().gap(px(6.))
-                    .child(div().pt(px(2.)).flex_shrink_0().child(Icon::new(IconName::TriangleAlert).size(px(14.)).text_color(theme::warning())))
-                    .child(div().flex_1().min_w_0().whitespace_normal().child(tr_shared("atualizar_com_avisos", &[]))))
-                .children(warnings.into_iter().map(|w| div().pl(px(20.)).whitespace_normal().text_color(theme::text())
-                    .child(format!("• {w}"))))))
-            .when_some(upgrade_error, |el, error| el.child(div().id("machines-update-error").role(Role::Alert).text_size(px(12.5))
-                .text_color(theme::danger()).whitespace_normal().child(error)))
-            .when_some(r.error.clone(), |el, error| el.child(div().id("machines-restart-error").role(Role::Alert).text_size(px(12.5))
-                    .text_color(theme::danger()).whitespace_normal().child(error))
+            .when_some(upgrade_warnings, |el, warnings| el.child(settings_alert_banner(theme::Alert::Warning, div().flex().flex_col().gap(px(4.))
+                .child(tr_shared("atualizar_com_avisos", &[]))
+                .children(warnings.into_iter().map(|w| div().whitespace_normal().text_color(theme::text()).child(format!("• {w}")))))
+                .id("machines-update-warnings").role(Role::Status)))
+            .when_some(upgrade_error, |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error).id("machines-update-error").role(Role::Alert)))
+            .when_some(r.error.clone(), |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error).id("machines-restart-error").role(Role::Alert))
                 .when(!r.refused, |el| el.child(muted(tr("machines_restart_stuck"))))
                 .when(!r.refused && local, |el| el.child(div().flex().items_center().gap(px(8.))
                     .child(Button::new("machines-restart-desktop").outline().small().label(tr("machines_restart_desktop")).disabled(true)
@@ -2508,8 +2492,7 @@ impl Hangar {
             let toggle = Switch::new("machines-web-ui").checked(on.unwrap_or(false)).accessibility_label(tr("web_ui_title"))
                 .disabled(on.is_none() || m.web_ui.loading || m.web_ui_saving)
                 .on_click(cx.listener(|this, on: &bool, _, cx| this.save_web_ui(*on, cx)));
-            let alert = |id: &'static str, text: String| div().id(id).role(Role::Alert).flex_1().text_size(px(12.5)).text_color(theme::danger())
-                .whitespace_normal().child(text);
+            let alert = |id: &'static str, text: String| settings_alert_banner(theme::Alert::Danger, text).flex_1().id(id).role(Role::Alert);
             settings_box().child(self.row_with(IconName::Globe, "web_ui_title", div().whitespace_normal().child(status), on.is_some(), toggle.into_any_element()))
                 .when_some(read_error, |el, error| el.child(div().flex().items_center().gap(px(10.)).px_4().pb_4()
                     .child(alert("machines-web-ui-load-error", error))
@@ -2542,7 +2525,7 @@ impl Hangar {
         let remove_error = m.leave_error.clone().filter(|(leave, _)| *leave == Leave::Remove).map(|(_, error)| error);
         let remove = div().flex().flex_col().items_end().gap(px(6.))
             .when_some(remove_error, |el, error| el.child(div().id("machines-remove-error").role(Role::Alert)
-                .text_size(px(12.5)).text_color(theme::danger()).child(error)))
+                .text_size(px(12.5)).text_color(theme::danger_text()).child(error)))
             .child(Button::new("machines-remove").ghost().small().label(tr("machines_remove_here")).text_color(theme::danger())
                 .on_click(cx.listener(|this, _, window, cx| this.confirm_leave(Leave::Remove, window, cx))));
 
@@ -2565,7 +2548,7 @@ impl Hangar {
                 }))))
             .when(!id.is_empty(), |el| el.child(div().flex_shrink_0().px(px(10.)).py(px(2.)).rounded_full().border_1().border_color(theme::border())
                 .font_family(theme::MONO).text_size(px(12.)).text_color(theme::muted()).child(id.clone())));
-        let scope_env = chip(tr("machines_scope_env"), theme::muted(), theme::raised()).flex_shrink_0().into_any_element();
+        let scope_env = chip(tr("machines_scope_env"), theme::muted(), theme::inset()).flex_shrink_0().into_any_element();
         div().flex().flex_col().gap(px(16.)).pb(px(8.))
             .child(head)
             .children(rename_editor)
@@ -2612,10 +2595,9 @@ impl Hangar {
         let toggle = Switch::new("machines-dev-mode").checked(developer || lost).accessibility_label(tr("dev_mode_title"))
             .disabled((mode.is_none() && !lost) || m.dev_mode.loading || busy || no_folder)
             .on_click(cx.listener(|this, on: &bool, window, cx| this.confirm_dev_mode(*on, window, cx)));
-        let done = if d.manual { Some((tr("dev_mode_done_manual"), theme::warning())) }
+        let done = if d.manual { Some((tr("dev_mode_done_manual"), theme::warning_text())) }
             else { d.at.as_ref().map(|_| (tr("dev_mode_done"), theme::success())) };
-        let alert = |id: &'static str, text: String| div().id(id).role(Role::Alert).flex_1().text_size(px(12.5)).text_color(theme::danger())
-            .whitespace_normal().child(text);
+        let alert = |id: &'static str, text: String| settings_alert_banner(theme::Alert::Danger, text).flex_1().id(id).role(Role::Alert);
         Some(settings_box().child(self.row_with(IconName::SquareTerminal, "dev_mode_title", div().whitespace_normal().child(status), mode.is_some() || lost,
                 toggle.into_any_element()))
             .when_some(folder, |el, input| el.child(div().px_4().pb_4().flex().flex_col().gap(px(6.))

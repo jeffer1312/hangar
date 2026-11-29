@@ -1,0 +1,12 @@
+[package]
+name = "hangar-interaction-policy"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+bytes.workspace = true
+hangar-core.workspace = true
+hangar-interactions.workspace = true
+http.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
