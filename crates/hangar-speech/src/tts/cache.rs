@@ -110,7 +110,7 @@ pub(super) fn store(directory: &Path, hash: &str, audio: AudioFile) -> Result<()
         "mp3"
     };
     // O produtor já fechou e sincronizou o temporário; a publicação é uma única troca atômica.
-    crate::runtime::queue::replace(
+    hangar_core::fs::replace(
         audio.data.path.as_ref(),
         &directory.join(format!("{hash}.{extension}")),
     )

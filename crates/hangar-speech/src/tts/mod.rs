@@ -95,7 +95,7 @@ fn hash_value(
 ) -> String {
     let mut value = format!(
         "{provider}\0{voice}\0{}\0{text}",
-        crate::orchestration::codec::dumps(adjustments, true)
+        hangar_core::orq_codec::codec::dumps(adjustments, true)
     );
     if !instruction.is_empty() {
         value.push('\0');
@@ -119,7 +119,7 @@ fn effective_hash(
     let settings = if provider == "local" {
         // O argv define a voz real; só o digest entra na identidade persistida.
         let args = local::arguments(config)?;
-        let command = crate::orchestration::codec::dumps(&json!(args), true);
+        let command = hangar_core::orq_codec::codec::dumps(&json!(args), true);
         let digest = ring::digest::digest(&ring::digest::SHA256, command.as_bytes());
         let fingerprint: String = digest.as_ref().iter().map(|v| format!("{v:02x}")).collect();
         json!({"local_command_v1": fingerprint})
@@ -152,8 +152,8 @@ fn valid_audio(audio: &[u8]) -> bool {
 }
 
 impl Service {
-    #[cfg(test)]
-    pub(crate) fn at(api: String) -> Self {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn at(api: String) -> Self {
         Self {
             api,
             flights: Mutex::default(),

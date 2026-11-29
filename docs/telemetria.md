@@ -93,7 +93,7 @@ O diário também reconhece as telas `anexos`, `conversa`, `integrations`, `serv
 | `client_route` (faixa quando há tempo) | `client`, `failed` (sim/não), e `route` (`principal`, `rede_local`, `tailscale`, `connect`) ou `code` da falha | Caminho que o app escolheu para chegar ao servidor |
 | `server_startup` (faixa) | — | Tempo de subida do servidor |
 | `server_startup_step` (faixa) | `step` (`listen`: porta aberta; `update_steps`: passos da atualização; `harness`: hooks e skills; `prepare_sessions`: sessões preparadas; `restore`: sessões com terminal restauradas), e na `restore` `restored` (`0`, `1`, `2-3`, `4-9`, `ge10`) | Cada etapa da subida, contada do nascimento do processo até ela terminar, uma vez por vida |
-| `chat_open` (faixa) | `client`, e quando o app manda: `provider`, `surface`, `route` (`principal`, `rede_local`, `tailscale`, `connect`), `history` (itens carregados: `0`, `lt50`, `lt200`, `lt500`, `ge500`), `cache` (`warm`: a conversa já estava no aparelho; `cold`: veio do servidor; só o celular manda) | Tempo para abrir uma conversa |
+| `chat_open` (faixa) | `client`, e quando o app manda: `provider`, `surface`, `route` (`principal`, `rede_local`, `tailscale`, `connect`), `history` (itens carregados: `0`, `lt50`, `lt200`, `lt500`, `ge500`), `cache` (`warm`: a conversa já estava no aparelho; `cold`: veio do servidor; só o celular manda), `load`/`cpu` e `mem_free` (veja "Estado da máquina nas medidas de tempo") | Tempo para abrir uma conversa |
 
 ### Velocidade
 
@@ -108,7 +108,22 @@ em 10 min cai, sem número.
 | `session_first_send` (faixa) | `provider`, `surface` | Só sessão aberta por um agente sem primeira tarefa: do início da abertura até a primeira mensagem de outra sessão chegar ao agente (a linha da fila confirmada na conversa, não a resposta do envio). A primeira tarefa da abertura não passa pela fila e fica de fora |
 | `send_ack` (faixa) | `provider`, `surface` | Da mensagem que você mandou pela API até o agente confirmar que recebeu: a parte do Hangar na resposta. Mesmas regras do `first_reply` (orientação no meio do turno e comando não contam), e a confirmação precisa chegar até 15 s depois do envio |
 | `first_reply` (faixa) | `provider`, `surface`, `model` e `effort` (das listas do `session_opened`, lidos da sessão) | Da mensagem que você mandou pela API até o primeiro texto da resposta, contada quando o agente confirma que recebeu (até 15 s depois do envio e antes de qualquer texto dele). Comando (`/cost`), orientação no meio do turno, mensagem de convidado e de outro agente pelo MCP não contam. Sem terminal e Codex com terminal: sempre. Claude com terminal: só com a conversa já aberta num app antes da mensagem, porque é o app aberto que faz o servidor ler a prévia. Pi, omp, Kimi e Antigravity com terminal: não medem (a prévia deles também só existe com a conversa aberta, e começa a ser lida no meio da resposta) |
-| `app_ready` (faixa) | `client`, e quando o app manda: `route` (como no `chat_open`) e `servers` (servidores cadastrados no app: `0`, `1`, `2-3`, `4-9`, `ge10`) | Do app começar a abrir até a lista de sessões aparecer pela primeira vez, uma vez por abertura. Desktop: do início do processo até a lista desenhada. Celular: do carregamento do JavaScript até a primeira lista do servidor ativo, sem o tempo da tela de abertura do sistema. Primeira lista que falhou não conta |
+| `app_ready` (faixa) | `client`, e quando o app manda: `route` (como no `chat_open`), `servers` (servidores cadastrados no app: `0`, `1`, `2-3`, `4-9`, `ge10`), `load`/`cpu` e `mem_free` | Do app começar a abrir até a lista de sessões aparecer pela primeira vez, uma vez por abertura. Desktop: do início do processo até a lista desenhada. Celular: do carregamento do JavaScript até a primeira lista do servidor ativo, sem o tempo da tela de abertura do sistema. Primeira lista que falhou não conta |
+
+### Estado da máquina nas medidas de tempo
+
+Para separar a lentidão do Hangar da máquina sobrecarregada, as medidas de tempo levam o estado da máquina
+que mediu, lido quando a medida termina, nas mesmas faixas do retrato da falha. São no máximo duas dimensões:
+
+- `load`: carga de 1 min dividida pelos núcleos (`lt0_5`, `lt1`, `lt2`, `ge2`). O Windows não tem carga
+  média: no lugar vai `cpu`, o uso do processador nos últimos 5 s (`lt50`, `lt80`, `ge80`);
+- `mem_free`: memória livre em porcentagem da total (`lt5`, `lt10`, `lt20`, `lt40`, `ge40`).
+
+O servidor põe o estado dele em `session_opened`, `session_ready`, `session_open_step`, `session_first_send`,
+`send_ack`, `first_reply`, `turn_finished`, `dictation`, `server_startup` e `server_startup_step`. No
+`chat_open` e no `app_ready`, o desktop nativo manda o da máquina dele (no Windows, só `mem_free`); o app do
+celular não manda. Leitura que falhou fica de fora, e nenhum número exato sai: o servidor põe nas faixas.
+Medida de versão anterior vem sem essas dimensões.
 
 ### Preferências
 
@@ -200,7 +215,7 @@ entrega mais de 30 s depois de acontecer leva só `up`: o resto já seria o esta
 | `up` | servidor de pé há `lt1m`, `lt10m`, `lt1h`, `lt1d`, `ge1d`; `down` quando a falha da tela aconteceu com o servidor fora |
 | `mem_free` | memória livre: `lt5`, `lt10`, `lt20`, `lt40`, `ge40` (%) |
 | `disk_free` | disco livre da pasta do usuário: `lt1g`, `lt5g`, `lt20g`, `ge20g` |
-| `load`, `cpu` | carga de 1 min por núcleo (`lt0_5`, `lt1`, `lt2`, `ge2`); no Windows, uso do processador (`lt50`, `lt80`, `ge80`) |
+| `load`, `cpu` | carga de 1 min por núcleo (`lt0_5`, `lt1`, `lt2`, `ge2`); no Windows, uso do processador nos últimos 5 s (`lt50`, `lt80`, `ge80`) |
 | `sessions`, `working`, `sessions.<provider>.<terminal\|headless>` | sessões vivas, trabalhando e por provedor e superfície, nas faixas de contagem |
 | `provider`, `surface`, `model`, `state`, `cli` | da sessão da falha: provedor, superfície, modelo da lista curta (motor sai `engine`), estado (`working`, `idle`, `awaiting_input`) e versão da CLI dela |
 | `client`, `client_version`, `resumed` | falha de app: qual (`ios`, `android`, `native`, `pwa`), a versão em números e se ele tinha acabado de voltar à tela (`lt5s`, `lt30s`, `no`) |

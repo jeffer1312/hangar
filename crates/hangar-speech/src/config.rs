@@ -15,7 +15,7 @@ pub struct SpeechConfig {
 impl SpeechConfig {
     pub fn load(home: &Path, claude_dir: &Path, backend: Option<&Path>) -> Result<Self, SpeechError> {
         let path = claude_dir.join("runtime-config.json");
-        let mut values = match crate::runtime::queue::read_replaced(&path) {
+        let mut values = match hangar_core::fs::read_replaced(&path) {
             Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
                 Ok(Value::Object(map)) => Value::Object(map),
                 _ => return Err(SpeechError::new(503, "A configuração de voz está inválida.")),
@@ -28,7 +28,7 @@ impl SpeechConfig {
                 if let Ok(value) = std::env::var(name) { return Ok(Some(value)); }
             }
             for name in names {
-                let value = crate::user_data::env_value(home, backend, name)
+                let value = hangar_core::user_data::env_value(home, backend, name)
                     .map_err(|_| SpeechError::new(503, "Não foi possível ler o ambiente da configuração de voz."))?;
                 if value.is_some() { return Ok(value); }
             }
@@ -53,7 +53,7 @@ impl SpeechConfig {
     }
 
     pub fn integer(&self, key: &str, default: i64) -> i64 {
-        let Some(value) = self.values.get(key).and_then(crate::orchestration::coerced_integer) else { return default };
+        let Some(value) = self.values.get(key).and_then(hangar_core::orq_codec::integers::coerced_integer) else { return default };
         value.0.clamp(num_bigint::BigInt::from(i64::MIN), num_bigint::BigInt::from(i64::MAX))
             .to_string().parse().unwrap_or(default)
     }

@@ -37,6 +37,32 @@ fn host() -> Option<HostBlock> {
     block
 }
 
+/// A carga e a memória livre de agora nas dimensões de uma medida de tempo: sem disco, barato a cada medida.
+pub(crate) fn with_pressure(dims: events::Dims) -> events::Dims {
+    let (load, cpu, mem) = pressure();
+    events::with_pressure(dims, load, cpu, mem)
+}
+
+#[cfg(not(test))]
+fn pressure() -> (Option<f64>, Option<f32>, Option<u64>) {
+    use sysinfo::{CpuRefreshKind, MemoryRefreshKind, System};
+    static SYSTEM: LazyLock<Mutex<System>> = LazyLock::new(|| {
+        let mut system = System::new();
+        system.refresh_cpu_list(CpuRefreshKind::nothing());
+        Mutex::new(system)
+    });
+    let mut system = SYSTEM.lock().unwrap_or_else(|e| e.into_inner());
+    system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+    let mem = (system.total_memory() > 0).then(|| system.available_memory().saturating_mul(100) / system.total_memory());
+    let cpus = system.cpus().len();
+    let load = (!cfg!(windows) && cpus > 0).then(|| System::load_average().one / cpus as f64);
+    (load, load.is_none().then(cpu_pct).flatten(), mem)
+}
+
+/// O teste não lê a máquina de verdade: a faixa sairia diferente a cada rodada.
+#[cfg(test)]
+fn pressure() -> (Option<f64>, Option<f32>, Option<u64>) { (None, None, None) }
+
 /// Servidor de pé há, memória e disco livres, carga e sessões vivas por provedor e superfície.
 pub(crate) fn machine(st: &AppState) -> Vec<(&'static str, String)> { machine_later(st)() }
 
@@ -164,13 +190,36 @@ fn public_version(text: &str) -> Option<String> {
     })
 }
 
-/// O Windows não tem carga média: uso entre esta leitura e a anterior (a primeira não tem base).
+/// O Windows não tem carga média: uso dos últimos segundos, de uma amostra a cada 5 s numa tarefa só. Medir entre
+/// duas leituras avulsas daria a média desde a falha ou a medida anterior, que pode ter sido horas antes.
+#[cfg(windows)]
+static CPU_PCT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32::MAX);
+
+/// Liga a amostra do processador no runtime principal (um runtime de vida curta a levaria junto ao acabar).
+#[cfg(windows)]
+pub(crate) fn start_cpu_sampler() {
+    static SAMPLER: std::sync::Once = std::sync::Once::new();
+    SAMPLER.call_once(|| drop(tokio::spawn(async {
+        let mut system = sysinfo::System::new();
+        let mut tick = tokio::time::interval(std::time::Duration::from_secs(5));
+        tick.tick().await;
+        system.refresh_cpu_usage();
+        loop {
+            tick.tick().await;
+            // Coleta desligada: ninguém lê a amostra; a primeira depois de religar sai da média desde a última.
+            if crate::telemetry_hooks::installed().is_none() { continue; }
+            system.refresh_cpu_usage();
+            CPU_PCT.store(system.global_cpu_usage().to_bits(), std::sync::atomic::Ordering::Relaxed);
+        }
+    })));
+}
+
+#[cfg(not(windows))]
+pub(crate) fn start_cpu_sampler() {}
+
 #[cfg(windows)]
 fn cpu_pct() -> Option<f32> {
-    static CPU: LazyLock<Mutex<(sysinfo::System, bool)>> = LazyLock::new(Default::default);
-    let mut cpu = CPU.lock().unwrap_or_else(|e| e.into_inner());
-    cpu.0.refresh_cpu_usage();
-    std::mem::replace(&mut cpu.1, true).then(|| cpu.0.global_cpu_usage())
+    Some(CPU_PCT.load(std::sync::atomic::Ordering::Relaxed)).filter(|bits| *bits != u32::MAX).map(f32::from_bits)
 }
 
 #[cfg(not(windows))]

@@ -11,8 +11,7 @@ use tokio::{io::{AsyncReadExt, AsyncWriteExt}, sync::Mutex, time::timeout};
 
 pub type ServiceFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, ServiceError>> + Send + 'a>>;
 pub type IoFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, IoFailure>> + Send + 'a>>;
-#[derive(Clone, Copy, Debug)]
-pub struct ServiceError(pub &'static str);
+pub use hangar_plugin_state::{PluginMode, PluginReply, PluginRequest, ServiceError};
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NativeMessage {
@@ -61,17 +60,6 @@ impl InputFacts {
         })
     }
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-/// `Focus` não entrega texto: o plugin devolve o teclado ao prompt, de onde estiver nos mods, sem mexer no
-/// rascunho nem na aba que a pessoa vê.
-pub enum PluginMode { Fill, User, Focus }
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PluginRequest { pub id: String, pub text: String, pub mode: PluginMode }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum PluginReply { Unavailable, NotWritten, Filled, Accepted, Unknown }
 pub trait TerminalServices: Send + Sync {
     fn facts<'a>(&'a self, binding: &'a TerminalBinding) -> ServiceFuture<'a, InputFacts>;
     fn publish<'a>(&'a self, binding: &'a TerminalBinding, request: PluginRequest) -> ServiceFuture<'a, PluginReply>;

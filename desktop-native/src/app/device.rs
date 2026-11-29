@@ -1458,6 +1458,21 @@ fn chat_opened_batch(took: Duration, session: &SessionInfo, route: Option<RouteK
     telemetry_batch(event)
 }
 
+/// Carga de 1 min por núcleo e memória livre em % desta máquina, lidas na hora da medida (o servidor põe nas faixas).
+/// O Windows não tem carga média: vai só a memória.
+/// Os núcleos são os do sistema inteiro, como no servidor: a carga média também é do sistema inteiro.
+fn with_machine_state(mut body: Value) -> Value {
+    use sysinfo::{CpuRefreshKind, MemoryRefreshKind, System};
+    let Some(event) = body["eventos"].get_mut(0) else { return body };
+    let mut system = System::new();
+    system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+    system.refresh_cpu_list(CpuRefreshKind::nothing());
+    if system.total_memory() > 0 { event["mem_free"] = Value::from(system.available_memory().saturating_mul(100) / system.total_memory()); }
+    let cpus = system.cpus().len();
+    if !cfg!(windows) && cpus > 0 { event["load"] = Value::from(System::load_average().one / cpus as f64); }
+    body
+}
+
 /// Os nomes do `rota.escolhida` do Expo: aqui o Tailscale só existe como o endereço salvo, que lá é `principal`.
 fn route_name(kind: RouteKind) -> &'static str {
     match kind {
@@ -1563,7 +1578,10 @@ impl Hangar {
         let Some(api) = self.api.clone() else { return };
         let (runtime, unsent) = (self.runtime.clone(), self.client_telemetry.unsent.clone());
         let (route, servers) = (route_kind(&api.identity()), self.servers.iter().filter(|s| !s.ephemeral).count());
-        window.on_next_frame(move |_, _| send_telemetry(&runtime, api, app_ready_batch(crate::STARTED.elapsed(), route, servers), unsent, |_| {}));
+        window.on_next_frame(move |_, _| {
+            let batch = with_machine_state(app_ready_batch(crate::STARTED.elapsed(), route, servers));
+            send_telemetry(&runtime, api, batch, unsent, |_| {});
+        });
     }
 
     /// Começa a medir a abertura da conversa, na máquina dela; convite fica de fora.
@@ -1582,14 +1600,14 @@ impl Hangar {
         let (runtime, unsent) = (self.runtime.clone(), self.client_telemetry.unsent.clone());
         window.on_next_frame(move |_, _| {
             // A medida vale para aquela abertura: perdida, não volta.
-            send_telemetry(&runtime, api, chat_opened_batch(started.elapsed(), &session, route, history), unsent, |_| {});
+            send_telemetry(&runtime, api, with_machine_state(chat_opened_batch(started.elapsed(), &session, route, history)), unsent, |_| {});
         });
     }
 }
 
 #[cfg(test)]
 mod telemetry_tests {
-    use super::{ClientTelemetry, app_ready_batch, chat_opened_batch, millis, settings_values, visible_time_batch};
+    use super::{ClientTelemetry, app_ready_batch, chat_opened_batch, millis, settings_values, visible_time_batch, with_machine_state};
     use chrono::{DateTime, Utc};
     use crate::api::route::RouteKind;
     use std::sync::atomic::Ordering;
@@ -1669,6 +1687,14 @@ mod telemetry_tests {
         let terminal = crate::api::dto::SessionInfo { name: "x".into(), ..Default::default() };
         let event = &chat_opened_batch(Duration::ZERO, &terminal, Some(RouteKind::Connect), 0)["eventos"][0];
         assert_eq!((event["surface"].as_str(), event["route"].as_str(), event.get("provider")), (Some("terminal"), Some("connect"), None));
+    }
+
+    #[test]
+    fn telemetry_timings_carry_this_machine_load_and_free_memory_as_numbers() {
+        let event = &with_machine_state(app_ready_batch(Duration::ZERO, None, 1))["eventos"][0];
+        assert!(event["mem_free"].as_u64().is_some_and(|pct| pct <= 100), "{event}");
+        assert_eq!(event["load"].as_f64().is_some(), !cfg!(windows), "{event}");
+        assert_eq!(event["evento"], "app.pronto");
     }
 
     #[test]
