@@ -1,6 +1,7 @@
-use super::{LiveBuffer, protocol::*};
-use crate::mods::{model::{ModsCall,ModsError,SurfaceEffect,missing},surface::Surface};
-use crate::interactions::{ExpectedInteraction,InteractionBinding,InteractionError,InteractionKind,InteractionStore,native_target,runtime_error};
+use crate::live_buffer::{LiveBuffer, live_tool_text};
+use crate::protocol::*;
+use crate::{model::{ModsCall,ModsError,SurfaceEffect,missing},surface::Surface};
+use hangar_interactions::{ExpectedInteraction,InteractionBinding,InteractionError,InteractionKind,InteractionStore,native_target};
 use std::sync::Arc;
 use hangar_api::state::StateEvent;
 use serde_json::{Map, Value, json};
@@ -22,6 +23,7 @@ struct Wire {
 }
 
 pub struct ClaudeEngine {
+    crash_reporter: Option<fn(&'static str, &str, &Value, bool)>,
     interactions: Option<(String, Arc<InteractionStore>)>,
     metadata: Value,
     generation: u64,
@@ -184,7 +186,7 @@ impl ClaudeEngine {
         if let Some(intent) = effort_intent.as_mut() {
             if intent["status"] == "dispatching" { intent["status"] = json!("unknown"); }
         }
-        let mut engine = Self { interactions:None,generation,clock,counter:metadata["runtime_counter"].as_u64().unwrap_or(0),alive:true,transport_up:true,
+        let mut engine = Self { crash_reporter:None,interactions:None,generation,clock,counter:metadata["runtime_counter"].as_u64().unwrap_or(0),alive:true,transport_up:true,
             initialized:metadata["initialized"] == true,initializing:metadata["initialized"] != true,
             init_warning:None,in_progress:false,state,model:string(&metadata["model"]),effort:string(&metadata["effort"]),
             permission_mode,previous_non_plan,restore_plan:None,pending:Vec::new(),question:None,
@@ -204,6 +206,11 @@ impl ClaudeEngine {
             }
         }
         engine
+    }
+
+    pub fn with_crash_reporter(mut self, reporter: fn(&'static str, &str, &Value, bool)) -> Self {
+        self.crash_reporter = Some(reporter);
+        self
     }
 
     pub fn write_interaction(&self,id:&str) -> Option<&ExpectedInteraction> { self.wires.get(id)?.interaction.as_ref() }
@@ -294,7 +301,7 @@ impl ClaudeEngine {
             "idle_compacted":self.idle_compact.auto && self.idle_compact.done})
     }
 
-    pub(super) fn input_frame(operation_id:&str,payload:&Value) -> Value {
+    pub fn input_frame(operation_id:&str,payload:&Value) -> Value {
         let content=payload.get("content").cloned().unwrap_or_else(||json!([{"type":"text","text":payload["text"]}]));
         json!({"type":"user","uuid":echo_uuid(operation_id),"session_id":"","parent_tool_use_id":null,
             "message":{"role":"user","content":content}})
@@ -370,26 +377,26 @@ impl ClaudeEngine {
             (Ok(id),_) => state.interaction_id = Some(id),
             // Sem ID a resposta seria recusada: o cartão não pode parecer respondível.
             (Err(error),_) => {
-                crate::interactions::mark_unidentified(state,error);
+                crate::protocol::mark_unidentified(state,error);
                 state.options = None; state.codex_question = None; state.claude_plan_pending = None; state.interaction_id = None;
             }
         }
     }
 
-    pub(super) fn deliverable(&self) -> bool { self.alive && self.transport_up && self.initialized && !self.initializing && !self.in_progress
+    pub fn deliverable(&self) -> bool { self.alive && self.transport_up && self.initialized && !self.initializing && !self.in_progress
         && self.pending.is_empty() && self.question.is_none() && self.active_input.is_none() }
 
     /// O `conversation` da vista, para quem só precisa dele.
-    pub(super) fn conversation(&self) -> &str { self.metadata["session_id"].as_str().unwrap_or("") }
+    pub fn conversation(&self) -> &str { self.metadata["session_id"].as_str().unwrap_or("") }
 
     pub fn forget_policy(&mut self,request_id:&RequestId) {
         // Pedido de status que falhou não pode barrar o próximo igual.
         if self.policies.remove(request_id).as_deref() == Some("format_status") { self.format_gate.reset(); }
     }
 
-    pub(super) fn queue_problem(&mut self,detail:Option<String>) -> Vec<Effect> {
+    pub fn queue_problem(&mut self,detail:Option<String>) -> Vec<Effect> {
         let mut effects = Vec::new();
-        if super::queue::queue_problem(&mut self.state,detail) { self.changed(&mut effects,false); }
+        if hangar_runtime_queue::queue_problem(&mut self.state,detail) { self.changed(&mut effects,false); }
         effects
     }
 
@@ -627,7 +634,7 @@ impl ClaudeEngine {
         Ok(effects)
     }
 
-    pub(super) fn advance_generation(&mut self,generation:u64)->Result<(),RuntimeError> {
+    pub fn advance_generation(&mut self,generation:u64)->Result<(),RuntimeError> {
         if self.generation.checked_add(1)!=Some(generation) {return Err(error("geração da conversa mudou"));}
         self.generation=generation;
         self.bind_interactions(self.metadata["session_id"].as_str().unwrap_or(""))
@@ -1149,7 +1156,7 @@ impl ClaudeEngine {
                 }
                 let subtype = event["subtype"].as_str().unwrap_or("");
                 let turn_error = self.turn_error.take();
-                if let Some(code) = crate::session_write::limit_switch::auth_error(turn_error.as_ref().and_then(|line|line["error"].as_str()),event["api_error_status"].as_u64()) {
+                if let Some(code) = auth_error(turn_error.as_ref().and_then(|line|line["error"].as_str()),event["api_error_status"].as_u64()) {
                     effects.push(Effect::AuthFailed { code });
                 }
                 let mut stop_reason = event["terminal_reason"].as_str().and_then(|reason|terminal_reason_text(reason,&event));
@@ -1214,7 +1221,9 @@ impl ClaudeEngine {
             "conversation_reset" => { self.reset_conversation(effects); self.changed(effects,true); }
             "cano_saiu" => {
                 let working = self.in_progress || !self.pending.is_empty() || self.question.is_some();
-                super::actor::report_crash("headless_processo_caiu",&self.state.session,&event,working);
+                if let Some(report) = self.crash_reporter {
+                    report("headless_processo_caiu", &self.state.session, &event, working);
+                }
                 self.alive = false; self.in_progress = false; self.initializing = false;
                 self.turn_start = None; self.label_deadline = None; self.init_warning = None; self.effort_deadline = None;
                 self.pending.clear(); self.question = None; self.steer_now = None; self.gentle.clear(); self.clear_streams(effects);
@@ -1497,7 +1506,7 @@ impl ClaudeEngine {
         // prompt barrado já aparece como bolha retida; nos outros a CLI o mostraria só à pessoa, e sem terminal sumiria.
         let shown = ["PreToolUse","PostToolUse","Stop","SubagentStop","UserPromptSubmit"].contains(&name.split(':').next().unwrap_or(""));
         if event["outcome"] != "error" || (event["exit_code"].as_i64() == Some(2) && shown) { return; }
-        let reason = crate::transcript::hook_failure_reason(["stderr","output"].iter().filter_map(|field|event[*field].as_str()),
+        let reason = hangar_transcript::hook_failure_reason(["stderr","output"].iter().filter_map(|field|event[*field].as_str()),
             event["exit_code"].as_i64());
         // Por nome, não por motivo: o `stderr` muda a cada chamada (arquivo, linha) e viraria uma nota por ferramenta.
         if let Some(fails) = self.hook_fails.get_mut(&name) {
@@ -1648,7 +1657,7 @@ impl ClaudeEngine {
                         self.tool_input.clear(); self.tool_name = string(&block["name"]);
                         self.tool_visible = true;
                         self.label = Some(tool_label(self.tool_name.as_deref().unwrap_or("tool"),&json!({})));
-                        self.publish("tool",super::live_tool_text(self.tool_name.as_deref().unwrap_or("tool"),&json!({})),effects);
+                        self.publish("tool",live_tool_text(self.tool_name.as_deref().unwrap_or("tool"),&json!({})),effects);
                     }
                     _ => {},
                 }
@@ -1691,7 +1700,7 @@ impl ClaudeEngine {
         let input = partial_input(&text);
         self.label = Some(tool_label(&name,&input));
         self.tool_visible = true;
-        self.publish("tool",super::live_tool_text(&name,&input),effects);
+        self.publish("tool",live_tool_text(&name,&input),effects);
         self.changed(effects,true);
     }
 
@@ -1791,6 +1800,14 @@ impl ClaudeEngine {
 
 /// Por que o turno parou, quando não foi o fim normal nem a pessoa parando.
 const NORMAL_TERMINAL:[&str;5] = ["completed","aborted_streaming","aborted_tools","background_requested","tool_deferred"];
+
+/// Erros do CLI que dizem que a conta não pode usar a API; limite e sobrecarga têm tratamento próprio.
+const AUTH_ERRORS:[&str;4] = ["authentication_failed","oauth_org_not_allowed","account_on_hold","verification_required"];
+
+pub fn auth_error(error:Option<&str>,status:Option<u64>) -> Option<String> {
+    error.filter(|error|AUTH_ERRORS.contains(error)).map(str::to_owned)
+        .or_else(||(status == Some(401)).then(||"api_401".to_owned()))
+}
 
 /// Por que o turno parou, e a linha em que parou. Só a linha de erro da API passa pela lista do que é
 /// passageiro; a interrupção (`aborted_*`) não é resposta, e o resto que não acabou bem nunca continua.

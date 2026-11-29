@@ -184,3 +184,17 @@ async fn ui_requests_that_do_not_fit_are_dropped_without_touching_the_conversati
     assert_eq!(ids,["wire:1"]);
     io.stop().await;
 }
+
+#[test]
+fn relaunch_helper_failure_says_its_kind_before_exiting() {
+    let bin = env!("CARGO_BIN_EXE_hangar-server");
+    let run = |args: &[&str]| std::process::Command::new(bin).args(args).stdin(std::process::Stdio::null()).output().unwrap();
+    let bad = run(&["--session-relaunch"]);
+    assert_eq!(bad.status.code(), Some(126));
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("InvalidInput"), "{}", String::from_utf8_lossy(&bad.stderr));
+    #[cfg(unix)] {
+        let gone = run(&["--session-relaunch", "/nonexistent/hangar-relaunch.sock"]);
+        assert_eq!(gone.status.code(), Some(126));
+        assert!(String::from_utf8_lossy(&gone.stderr).contains("NotFound"), "{}", String::from_utf8_lossy(&gone.stderr));
+    }
+}

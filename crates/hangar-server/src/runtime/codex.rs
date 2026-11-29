@@ -255,9 +255,7 @@ pub struct Engine {
 }
 
 fn error(message:&str) -> RuntimeError { RuntimeError::new("codex_command",message) }
-/// Resposta que não serve para a pergunta (vazia, fora das opções, já respondida): o erro é de quem
-/// respondeu, não do envio — a rota a mostra como resposta inválida (409), como o `ValueError` do Python.
-pub const INVALID_ANSWER:&str = "codex_answer_invalid";
+pub use hangar_interaction_policy::reply::INVALID_ANSWER;
 fn invalid_answer(message:&str) -> RuntimeError { RuntimeError::new(INVALID_ANSWER,message) }
 
 /// Recusa com terminal do que só existe relançando o app-server (reinício, sandbox/permissão, troca de modo de abertura).

@@ -1574,6 +1574,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-account-catalog"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hangar-agent-hooks"
 version = "0.1.0"
 dependencies = [
@@ -1690,6 +1700,27 @@ dependencies = [
  "serde_json",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "hangar-claude-engine"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hangar-api",
+ "hangar-auto-continue",
+ "hangar-codex",
+ "hangar-core",
+ "hangar-interactions",
+ "hangar-notice-actions",
+ "hangar-plugins",
+ "hangar-runtime-queue",
+ "hangar-transcript",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha1_smol",
+ "tracing",
 ]
 
 [[package]]
@@ -2064,6 +2095,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-interaction-policy"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "hangar-core",
+ "hangar-interactions",
+ "http",
+ "serde_json",
+]
+
+[[package]]
 name = "hangar-interactions"
 version = "0.1.0"
 dependencies = [
@@ -2228,6 +2270,17 @@ dependencies = [
  "serde_json",
  "tar",
  "tempfile",
+]
+
+[[package]]
+name = "hangar-pane-list"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "hangar-psmux",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -2412,6 +2465,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-search-hits"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "memchr",
+ "proptest",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "hangar-send"
 version = "0.1.0"
 dependencies = [
@@ -2443,6 +2508,7 @@ dependencies = [
  "flate2",
  "form_urlencoded",
  "futures-util",
+ "hangar-account-catalog",
  "hangar-agent-hooks",
  "hangar-agy-live",
  "hangar-antigravity",
@@ -2452,6 +2518,7 @@ dependencies = [
  "hangar-auto-continue",
  "hangar-boot",
  "hangar-browser-host",
+ "hangar-claude-engine",
  "hangar-cliproxy-setup",
  "hangar-codex",
  "hangar-codex-account-sync",
@@ -2474,6 +2541,7 @@ dependencies = [
  "hangar-http-file",
  "hangar-install-setup",
  "hangar-integrations",
+ "hangar-interaction-policy",
  "hangar-interactions",
  "hangar-local-server",
  "hangar-mcp-stdio",
@@ -2486,6 +2554,7 @@ dependencies = [
  "hangar-optional-skills",
  "hangar-other-terminal-policy",
  "hangar-package",
+ "hangar-pane-list",
  "hangar-placement",
  "hangar-plugin-state",
  "hangar-plugins",
@@ -2500,6 +2569,7 @@ dependencies = [
  "hangar-reviews",
  "hangar-runtime-queue",
  "hangar-scheduled-tasks",
+ "hangar-search-hits",
  "hangar-send",
  "hangar-session-open-fields",
  "hangar-session-open-policy",
