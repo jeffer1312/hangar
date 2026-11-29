@@ -230,7 +230,7 @@ async fn stopping_allows_a_restart_on_the_same_public_and_bridge_port() {
 mod held_routes {
     use super::*;
     use std::sync::{Mutex, atomic::{AtomicBool, Ordering}};
-    use hangar_server::{auth::TrustedHosts, interactions::{InteractionBinding, InteractionStore}, plugin::{self, routes::{Discovery, Identity, MeasuredContext, RouteState, SourceFuture, Sources, Whoami}, PermissionGate, ServiceError}};
+    use hangar_server::{auth::TrustedHosts, interactions::{InteractionBinding, InteractionStore}, plugin::{self, routes::{Discovery, Identity, MeasuredContext, RouteState, SourceFuture, Sources, Unowned, Whoami}, PermissionGate, ServiceError}};
     use hangar_server::mods::bridge::{machine_key, mint_keyed};
 
     struct Facts {
@@ -241,6 +241,7 @@ mod held_routes {
         context: Mutex<Option<(u64, u64)>>,
         turn_errors: Mutex<Vec<String>>,
         adoptions: Mutex<Vec<(String, String, String)>>,
+        reserve: Mutex<Option<String>>,
     }
     impl Sources for Facts {
         fn enabled(&self) -> SourceFuture<'_, bool> { Box::pin(async { Ok(self.enabled.load(Ordering::Relaxed)) }) }
@@ -268,6 +269,9 @@ mod held_routes {
         fn adopt<'a>(&'a self, name: &'a str, key: &'a str, conversation: &'a str) -> SourceFuture<'a, bool> {
             Box::pin(async move { self.adoptions.lock().unwrap().push((name.into(), key.into(), conversation.into())); Ok(false) })
         }
+        fn unowned<'a>(&'a self, key: &'a str) -> SourceFuture<'a, Unowned> {
+            Box::pin(async move { Ok(if self.reserve.lock().unwrap().as_deref() == Some(key) { Unowned::Reserved } else { Unowned::Unknown }) })
+        }
     }
     struct Running(tokio::task::JoinHandle<()>);
     impl Drop for Running { fn drop(&mut self) { self.0.abort(); } }
@@ -276,7 +280,7 @@ mod held_routes {
             binding: InteractionBinding { key: "runtime-key".into(), conversation: "sid".into(), generation: 2 } };
         let facts = Arc::new(Facts { enabled: AtomicBool::new(true), rows: vec![Discovery { identity: identity.clone(), pane: Some("%1".into()),
             socket: Some("/tmp/tmux-socket".into()), mux_session: Some("$2".into()), psmux_pid: None }], identity,
-            rate: Mutex::new(None), context: Mutex::new(None), turn_errors: Mutex::new(Vec::new()), adoptions: Mutex::new(Vec::new()) });
+            rate: Mutex::new(None), context: Mutex::new(None), turn_errors: Mutex::new(Vec::new()), adoptions: Mutex::new(Vec::new()), reserve: Mutex::new(None) });
         let store = Arc::new(plugin::Store::new(Arc::new(InteractionStore::default())));
         store.interactions().bind(&facts.identity.binding).unwrap();
         store.bind(&facts.identity.binding).unwrap();
@@ -361,6 +365,21 @@ mod held_routes {
         assert_eq!(post(address, "pull", pull(json!(["agent_message"]), json!("sid-filho"))).await.status().as_u16(), 409);
         assert_eq!(post(address, "pull", pull(json!(["fill"]), Value::Null)).await.status().as_u16(), 409);
         assert_eq!(facts.adoptions.lock().unwrap().len(), 1, "/pull só de subagente ou sem conversa não pede adoção");
+    }
+
+    #[tokio::test]
+    async fn plugin_loopback_pull_of_a_prewarm_reserve_waits_for_the_adoption_and_answers_its_own_code() {
+        let (_store, facts, address, _server) = start().await;
+        *facts.reserve.lock().unwrap() = Some("reserve-key".into());
+        let pull = json!({"sessao":"hangar","token":mint_keyed(OWNER,"hangar","reserve-key"),"instance":"i","modos":["agent_message"],"session_id":"sid-reserva"});
+        let waiting = tokio::spawn(post(address, "pull", pull));
+        tokio::task::yield_now().await;
+        assert!(!waiting.is_finished(), "a reserva espera a adoção no servidor, sem o plugin repetir a cada 2 s");
+        *facts.reserve.lock().unwrap() = None;
+        let response = tokio::time::timeout(std::time::Duration::from_secs(10), waiting).await.expect("a adoção solta o pedido").unwrap();
+        assert_eq!(response.status().as_u16(), 409);
+        assert_eq!(value(response).await["detail"]["code"], "plugin_session_reserved");
+        assert!(facts.adoptions.lock().unwrap().is_empty(), "/pull só de subagente nunca pede adoção");
     }
 
     #[tokio::test]

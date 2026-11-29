@@ -12,7 +12,9 @@ const BACKOFF_DONO_MS = 30000;
 /** 409 da sessão reabrindo no Hangar (vínculo trocando): passa em segundos. O resto do 409 é de outra instância ou de
  *  outra conversa e não muda insistindo. */
 const SHORT_409 = ["erro_interacao_desatualizada", "plugin_identity_missing"];
-const wait409 = (text: string) => SHORT_409.some((code) => text.includes(code)) ? BACKOFF_MS : BACKOFF_DONO_MS;
+/** A reserva pré-aquecida: o servidor já segurou o pedido até ela ser adotada ou o prazo passar. */
+const wait409 = (text: string) => text.includes("plugin_session_reserved") ? REARM_MS
+  : SHORT_409.some((code) => text.includes(code)) ? BACKOFF_MS : BACKOFF_DONO_MS;
 
 /** Entrada sem `tmux send-keys` digitando: o backend segura a resposta até ter
  *  texto na fila e diz COMO entregar.

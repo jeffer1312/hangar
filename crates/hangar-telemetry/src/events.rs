@@ -583,7 +583,7 @@ pub const HEALTH: &[Health] = &[
     Health { code: "plugin_identity_missing", event: "health.plugin", description: "O plugin da sessão Claude não foi reconhecido pelo servidor.",
         causes: &["no_runtime_entry", "duplicate_entry", "terminal_target_stale", "headless_unbound", "name_lookup_failed",
             "key_not_found", "identity_incomplete", "name_mismatch", "key_mismatch", "token_without_key",
-            "pull_without_conversation", "pull_not_owner", "adoption_cooldown", "adoption_refused"] },
+            "pull_without_conversation", "orphan_process", "adoption_cooldown", "adoption_refused"] },
     Health { code: "work_review_refresh_failed", event: "health.work_review", description: "A revisão do trabalho não pôde ser relida no conector.",
         causes: &["timeout", "unavailable", "auth_required", "permission_denied", "protocol_error", "invalid_params",
             "connector_disabled", "registry_invalid", "registry_unavailable", "mission_unavailable", "mission_unreadable"] },
