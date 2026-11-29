@@ -1,11 +1,11 @@
 //! Página Plugins do servidor conectado: os plugins do Claude Code da máquina, o que dá para instalar e os marketplaces.
 //! Entidade própria, como o Cofre: as respostas voltam a ela, e ela some ao sair das Configurações.
 use super::*;
-use super::settings::{Disclosure, Page, settings_box};
+use super::settings::{Disclosure, Page, PageHeader, SettingsPage, segments_where, settings_box, settings_toolbar};
 use super::side::{notice, notice_button};
 use super::accounts::fold;
 use super::harness::grouped_number;
-use super::vault::{alert, chip, muted};
+use super::vault::{alert_banner, chip, field_error, muted};
 use gpui_kit::component::switch::Switch;
 
 // A CLI baixa repositórios nas mudanças longas; o servidor tem o teto dele um pouco abaixo destes.
@@ -476,6 +476,42 @@ impl PluginsPage {
         cx.notify();
     }
 
+    /// O cabeçalho fixo: Verificar à direita, as abas e os filtros da aba aberta na faixa, a faixa de reabrir e o erro
+    /// da última ação embaixo.
+    fn header(&self, cx: &mut Context<Self>) -> PageHeader {
+        let state = self.state.as_ref().and_then(|s| s.as_ref().ok());
+        let checked = state.map(|s| checked_label(s.checked_at.as_deref(), &chrono::Local::now()));
+        let check = Button::new("plugins-check").outline().small().label(tr(if self.checking { "plugins_checking" } else { "plugins_check" }))
+            .loading(self.checking).disabled(self.locked() || self.state.is_none())
+            .on_click(cx.listener(|this, _, window, cx| this.check(window, cx)));
+        let tabs = [tr("plugins_tab_installed"), tr("plugins_tab_discover"), tr("plugins_tab_marketplaces")];
+        let tabs = segments_where("plugins-tabs", &tabs, &[], self.tab, &[true; 3], false, String::new(),
+            |this: &mut PluginsPage, n, window, cx| this.select_tab(n, window, cx), cx);
+        let search = |input: &Entity<InputState>, label: String| div().w(px(220.)).max_w_full()
+            .child(Input::new(input).small().cleanable(true).aria_label(label).prefix(chrome::small_icon(IconName::Search, 14., theme::faint())));
+        let filters: AnyElement = match (self.tab, state) {
+            (TAB_INSTALLED, Some(state)) => {
+                let updates = state.plugins.iter().filter(|p| has_update(p)).count();
+                let labels = [tr("plugins_filter_all"), tr("plugins_filter_enabled"), tr("plugins_filter_disabled"),
+                    tr("plugins_filter_updates").replace("{n}", &updates.to_string())];
+                let selected = Filter::ALL.iter().position(|f| *f == self.filter).unwrap_or(0);
+                div().flex().flex_wrap().items_center().gap(px(8.))
+                    .child(segments_where("plugins-filter", &labels, &[], selected, &[true; 4], false, String::new(),
+                        |this: &mut PluginsPage, n, _, cx| { this.filter = Filter::ALL[n]; cx.notify(); }, cx))
+                    .child(search(&self.query, tr("plugins_filter_placeholder")))
+                    .into_any_element()
+            }
+            (TAB_DISCOVER, _) => search(&self.discover_query, tr("plugins_tab_discover")).into_any_element(),
+            _ => div().into_any_element(),
+        };
+        PageHeader::new(Page::Plugins.title()).lead(tr("plugins_subtitle"))
+            .when_some(checked, |header, text| header.action(div().id("plugins-checked").role(Role::Status).text_sm().text_color(theme::muted()).child(text)))
+            .action(check)
+            .toolbar(settings_toolbar(tabs, filters))
+            .when_some(self.render_reopen(cx), |header, reopen| header.note(reopen))
+            .when_some(self.error.clone(), |header, error| header.note(alert_banner("plugins-error", error)))
+    }
+
     fn retry(&self, id: &'static str, cx: &mut Context<Self>) -> Button {
         Button::new(id).outline().small().label(tr("plugins_retry")).on_click(cx.listener(|this, _, window, cx| this.load(window, cx)))
     }
@@ -490,19 +526,9 @@ impl PluginsPage {
     }
 
     fn render_installed(&self, state: &PluginsState, cx: &mut Context<Self>) -> AnyElement {
-        let updates = state.plugins.iter().filter(|p| has_update(p)).count();
-        let labels = [tr("plugins_filter_all"), tr("plugins_filter_enabled"), tr("plugins_filter_disabled"),
-            tr("plugins_filter_updates").replace("{n}", &updates.to_string())];
-        let selected = Filter::ALL.iter().position(|f| *f == self.filter).unwrap_or(0);
-        let segments = TabBar::new("plugins-filter").segmented().small().selected_index(selected)
-            .children(labels.into_iter().map(|l| Tab::new().label(l)))
-            .on_click(cx.listener(|this, ix: &usize, _, cx| { this.filter = Filter::ALL[*ix]; cx.notify(); }));
-        let bar = div().flex().flex_wrap().items_center().gap_2()
-            .child(div().flex_1().min_w(px(180.)).child(Input::new(&self.query).small().cleanable(true).aria_label(tr("plugins_filter_placeholder"))))
-            .child(segments);
         let query = self.query.read(cx).value().to_string();
         let list = shown(&state.plugins, self.filter, &query);
-        let body = if state.plugins.is_empty() {
+        if state.plugins.is_empty() {
             settings_box().px_4().py(px(18.)).child(muted(tr("plugins_empty_installed"))).into_any_element()
         } else if list.is_empty() {
             let key = if self.filter == Filter::Updates && query.trim().is_empty() { "plugins_all_latest" } else { "plugins_empty_filter" };
@@ -513,8 +539,7 @@ impl PluginsPage {
                     let open = self.open.as_ref() == Some(&p.id);
                     std::iter::once(self.render_plugin(p, open, cx)).chain(open.then(|| self.render_detail(p, cx)))
                 })).into_any_element()
-        };
-        div().flex().flex_col().gap_3().child(bar).child(body).into_any_element()
+        }
     }
 
     fn render_plugin(&self, plugin: &InstalledPlugin, open: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -557,7 +582,7 @@ impl PluginsPage {
         };
         let (content, tokens): (AnyElement, AnyElement) = match self.details.get(&id) {
             None => (muted(tr("loading")).into_any_element(), muted(tr("loading")).into_any_element()),
-            Some(Err(error)) => (alert(SharedString::from(format!("plugins-detail-error-{id}")), error.clone()).into_any_element(), div().into_any_element()),
+            Some(Err(error)) => (field_error(SharedString::from(format!("plugins-detail-error-{id}")), error.clone()).into_any_element(), div().into_any_element()),
             Some(Ok(details)) => (
                 div().flex().flex_wrap().gap_1().children(inventory_labels(&details.inventory).into_iter()
                     .map(|l| chip(l, theme::muted(), theme::inset()))).into_any_element(),
@@ -598,11 +623,10 @@ impl PluginsPage {
     }
 
     fn render_discover(&self, state: &PluginsState, cx: &mut Context<Self>) -> AnyElement {
-        let input = Input::new(&self.discover_query).small().cleanable(true).aria_label(tr("plugins_tab_discover"));
+        // A busca do Descobrir mora na faixa do cabeçalho (`header`).
         let list = match &self.available {
-            None => return div().flex().flex_col().gap_3().child(input)
-                .child(div().id("plugins-available-loading").role(Role::Status).child(muted(tr("plugins_loading")))).into_any_element(),
-            Some(Err(error)) => return div().flex().flex_col().gap_3().child(input).child(alert("plugins-available-error", error.clone()))
+            None => return div().id("plugins-available-loading").role(Role::Status).child(muted(tr("plugins_loading"))).into_any_element(),
+            Some(Err(error)) => return div().flex().flex_col().gap_3().child(alert_banner("plugins-available-error", error.clone()))
                 .child(div().child(Button::new("plugins-available-retry").outline().small().label(tr("plugins_retry"))
                     .on_click(cx.listener(|this, _, window, cx| this.load_available(window, cx))))).into_any_element(),
             Some(Ok(list)) => list,
@@ -611,7 +635,7 @@ impl PluginsPage {
         let folded = fold(query.trim());
         let hits: Vec<&AvailablePlugin> = list.iter().filter(|p| found(&p.name, p.description.as_deref(), &folded)).collect();
         let installed: HashSet<&str> = state.plugins.iter().map(|i| i.id.as_str()).collect();
-        let body = if list.is_empty() {
+        if list.is_empty() {
             settings_box().px_4().py(px(18.)).child(muted(tr("plugins_discover_none"))).into_any_element()
         } else if hits.is_empty() {
             settings_box().px_4().py(px(18.)).child(muted(tr("plugins_discover_empty").replace("{query}", query.trim()))).into_any_element()
@@ -631,8 +655,7 @@ impl PluginsPage {
                     })
                     .into_any_element()
             })).into_any_element()
-        };
-        div().flex().flex_col().gap_3().child(input).child(body).into_any_element()
+        }
     }
 
     fn render_marketplaces(&self, state: &PluginsState, cx: &mut Context<Self>) -> AnyElement {
@@ -648,7 +671,7 @@ impl PluginsPage {
                 .children(state.marketplaces.iter().map(|m| self.render_marketplace(m, cx))).into_any_element()
         };
         div().flex().flex_col().gap_3().child(bar)
-            .children(self.source_error.clone().map(|e| alert("plugins-source-error", e)))
+            .children(self.source_error.clone().map(|e| field_error("plugins-source-error", e)))
             .child(body).into_any_element()
     }
 
@@ -682,24 +705,11 @@ impl PluginsPage {
 impl Render for PluginsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.request_details(window, cx);
-        let top = div().flex().flex_col()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(Page::Plugins.title()))
-            .child(div().mt(px(6.)).text_color(theme::muted()).whitespace_normal().child(tr("plugins_subtitle")));
-        let checked = self.state.as_ref().and_then(|s| s.as_ref().ok()).map(|s| checked_label(s.checked_at.as_deref(), &chrono::Local::now()));
-        let tabs = TabBar::new("plugins-tabs").underline().small().selected_index(self.tab)
-            .children([Tab::new().label(tr("plugins_tab_installed")), Tab::new().label(tr("plugins_tab_discover")), Tab::new().label(tr("plugins_tab_marketplaces"))])
-            .on_click(cx.listener(|this, ix: &usize, window, cx| this.select_tab(*ix, window, cx)));
-        let bar = div().flex().flex_wrap().items_center().gap_3()
-            .child(div().flex_1().min_w_0().child(tabs))
-            .children(checked.map(|text| div().id("plugins-checked").role(Role::Status).text_sm().text_color(theme::muted()).child(text)))
-            .child(Button::new("plugins-check").outline().small().label(tr(if self.checking { "plugins_checking" } else { "plugins_check" }))
-                .loading(self.checking).disabled(self.locked() || self.state.is_none())
-                .on_click(cx.listener(|this, _, window, cx| this.check(window, cx))));
-        let mut page = div().flex().flex_col().gap_4().child(top).child(bar).children(self.render_reopen(cx));
-        if let Some(error) = self.error.clone() { page = page.child(alert("plugins-error", error)); }
+        // Título, Verificar, abas, filtros, a faixa de reabrir e o erro da última ação moram no cabeçalho fixo (`header`).
+        let page = div().flex().flex_col().gap_4();
         let state = match &self.state {
             None => return page.child(div().id("plugins-loading").role(Role::Status).child(muted(tr("plugins_loading")))),
-            Some(Err(error)) => { let error = error.clone(); return page.child(alert("plugins-state-error", error)).child(div().child(self.retry("plugins-retry", cx))); }
+            Some(Err(error)) => { let error = error.clone(); return page.child(alert_banner("plugins-state-error", error)).child(div().child(self.retry("plugins-retry", cx))); }
             Some(Ok(state)) => state,
         };
         let body = match self.tab {
@@ -713,16 +723,20 @@ impl Render for PluginsPage {
 
 impl Hangar {
     /// A página é refeita a cada abertura e a cada conexão.
-    pub(super) fn render_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_plugins(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
+        let top = || PageHeader::new(Page::Plugins.title()).lead(tr("plugins_subtitle"));
         let Some(api) = self.api.clone() else {
-            return div().text_color(theme::muted()).child(tr("settings_offline")).into_any_element();
+            return SettingsPage::new(top(), muted(tr("settings_offline")));
         };
         if self.plugins_page.as_ref().is_none_or(|(connection, _)| *connection != self.connection) {
             let (runtime, hangar) = (self.runtime.clone(), cx.entity().downgrade());
             let page = cx.new(|cx| PluginsPage::new(api, runtime, hangar, window, cx));
             self.plugins_page = Some((self.connection, page));
         }
-        self.plugins_page.as_ref().map(|(_, page)| page.clone().into_any_element()).unwrap_or_else(|| div().into_any_element())
+        let Some(page) = self.plugins_page.as_ref().map(|(_, page)| page.clone()) else { return SettingsPage::new(top(), div()); };
+        // O cabeçalho sai da própria página: abas, filtros e Verificar mudam o estado dela, como o corpo.
+        let header = page.update(cx, |page, cx| page.header(cx));
+        SettingsPage::new(header, page)
     }
 }
 

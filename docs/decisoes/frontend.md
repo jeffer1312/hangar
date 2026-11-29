@@ -430,24 +430,35 @@ Decisão de desenho de 2026-07-30, vale
   Tailscale no servidor). O interruptor nunca muda sozinho: `checked` é o dado, o `onchange` repõe
   o dado e chama a ação, e a ação confirmada é quem muda a lista.
 
-## Configurações do nativo ocupam a largura do painel (27/11/2026)
+## Configurações do nativo: painel de vidro unificado (29/11/2026)
 
-Decisão do dono: as páginas de configuração do app nativo usam a largura que o painel ao lado da
-navegação tem. Antes, `render_settings` (`desktop-native/src/app/settings.rs`) centralizava uma
-coluna fixa de 720 px (1040 em Servidores, 960 no artigo do Manual, largura toda só em Status,
-Agentes e Contas), e a mesma largura se repetia na faixa de abas e no rodapé do Salvar
-(`server_config.rs`). Numa janela de 1920 px sobravam cerca de 400 px vazios de cada lado.
+Decisão do dono, sobre o mock comparativo das propostas A, B e C (aprovada a A). Antes, o lado
+direito das Configurações era um `div` nu sobre o papel de parede: o título rolava junto com a
+página, `settings_box` usava `boxed()` (`panel_alpha() * 0.9`) e sobre imagem ficava mais fraco
+que o próprio painel e sumia, e com a coluna na largura toda o controle de uma linha ficava a mais de
+1.500 px do rótulo numa janela de 1920 px. Substitui a [decisão de 27/11](superado.md#configurações-do-nativo-ocupam-a-largura-do-painel-27112026).
 
-- A coluna de toda página sai de `page_column` (largura toda, recuo de 20 px, o mesmo que
-  Status e Contas já usavam). Página nova não define largura: nasce assim.
-- Texto corrido mantém largura de leitura: `READING_WIDTH` (720 px) limita a explicação de
-  `page_top`, o subtítulo de `section_head` e a descrição de `setting_row`. Caixas, listas,
-  tabelas e controles não têm teto.
-- O artigo do Manual é texto do começo ao fim: fica em `READING_WIDTH` (960 com o
-  "Nesta página" ao lado).
-- Fica de fora, sem teto de leitura: cabeçalhos montados à mão em cada página (título + linha
-  de explicação próprios) e textos vindos de fora, como a descrição dos plugins. As quebras de
-  Contas e Servidores continuam lendo a largura da janela, não a do painel.
+- O conteúdo é um painel irmão da navegação (`render_settings`, `desktop-native/src/app/settings.rs`):
+  na caixa solta, a mesma superfície (`theme::chrome()`), canto de 24 px, borda e sombra; colado, com
+  fundo "em tudo", a mesma `chrome()` translúcida; colado e liso, `theme::settings_panel()`, um degrau
+  ao lado da barra (escuro `#141117`-ish, claro entre a barra e o fundo, para o cartão branco aparecer).
+- Três faixas: cabeçalho fixo fora da rolagem (`PageHeader`: título, explicação na largura de leitura,
+  ações à direita, faixa de filtros/abas/busca e avisos da página), corpo que rola e rodapé fixo do
+  Salvar quando há rascunho. A página devolve `SettingsPage`; título no corpo e margem de topo do
+  primeiro bloco não existem mais.
+- Coluna encostada à esquerda com teto: 960 px (`page_column`), 1240 px nas grades de cartões
+  (`wide_column`: Status, Servidores, Connect e Contas larga) e `READING_WIDTH` no artigo do Manual
+  (960 com o "Nesta página"). O painel em si ocupa toda a largura ao lado da navegação.
+- Cartão (`settings_box`): `theme::settings_card()`. Sobre o vidro é um degrau fixo acima do painel
+  (escuro: tinta clara a 5 %, borda a 12 %; claro: branco a 55 %), nunca cheio, para a Solidez continuar
+  valendo; opaco, o `boxed` da paleta com borda nítida. `section_head` dentro da caixa ganha um tom de
+  topo; as linhas ganham realce de passagem.
+- Dentro de seção com `section_head` a linha não repete o ícone (`setting_row_plain` /
+  `row_plain`). Erro e aviso de página ou de bloco são `settings_alert_banner` (véu da cor do estado
+  a 14 %, borda a 30 %, texto clareado), nunca texto vermelho solto, que some sobre imagem.
+- Tabelas (Skills / MCP): `settings_table_head`/`settings_table_row`, números em `theme::MONO`.
+- A caixa "Ver ao vivo" da Aparência (360 px, opaca, sobre a conversa) não muda: usa só o corpo da
+  página (`SettingsPage::into_body`).
 
 ## Bloco rolável dentro da conversa é `position: relative`, ou o `.sr-only` dele vaza pra lista
 

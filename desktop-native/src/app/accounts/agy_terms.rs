@@ -330,7 +330,7 @@ impl Hangar {
             TermsAction::SignIn => button.on_click(cx.listener(|this, _, window, cx| this.agy_terms_sign_in(window, cx))),
             TermsAction::OpenTerminal => button.on_click(cx.listener(|this, _, window, cx| this.agy_terms_open_terminal(window, cx))),
         });
-        Some(terms_panel(&f.stage, f.error.clone(), &self.server_label(cx), buttons).mt(px(24.)))
+        Some(terms_panel(&f.stage, f.error.clone(), &self.server_label(cx), buttons))
     }
 }
 
@@ -372,10 +372,10 @@ pub(crate) fn terms_panel(stage: &TermsStage, error: Option<String>, server: &st
         }
         TermsStage::Answering => panel.child(waiting("accounts-agy-terms-answering", terms_tr("answering"))),
         TermsStage::Login => panel.child(line(terms_tr("login"))),
-        TermsStage::Failed(code) => panel.child(line(failed_text(code.as_deref())).text_color(theme::danger())),
+        TermsStage::Failed(code) => panel.child(line(failed_text(code.as_deref())).text_color(theme::danger_text())),
         TermsStage::Done => panel,
     };
-    panel.children(error.map(|e| line(e).text_color(theme::danger())))
+    panel.children(error.map(|e| line(e).text_color(theme::danger_text())))
         .child(div().mt(px(4.)).flex().flex_wrap().justify_end().gap(px(8.)).children(buttons))
 }
 

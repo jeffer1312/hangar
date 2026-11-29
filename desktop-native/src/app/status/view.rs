@@ -8,6 +8,7 @@ use hangar_api::status::ExitKind;
 use super::*;
 use super::model::{Block, Chip, ChipIcon, Days, Health, Host, Machines, Outside, ServerCards, Sessions, Seg, Slow, Spark, TileIcon, Tone};
 use super::super::chrome::Skeleton;
+use super::super::settings::{PageHeader, SettingsPage};
 
 /// O losango da atualização, desenhado por SVG: `div` não gira. Só a forma importa, a cor vem do `text_color`.
 const DIAMOND: &[u8] = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 1 23 12 12 23 1 12Z" fill="black"/></svg>"#;
@@ -117,11 +118,11 @@ fn spark_chart(id: &'static str, label: &str, spark: &Spark) -> Stateful<Div> {
         .focusable().tab_stop(true).focus_visible(|el| el.border_1().border_color(theme::accent_focus()))
         .relative().w_full().h(px(SPARK_HEIGHT)).child(chart)
         .child(div().absolute().right(px(-5.)).top(px(last_y - 5.)).size(px(10.)).rounded_full()
-            .border_2().border_color(theme::boxed()).bg(color))
+            .border_2().border_color(theme::settings_card_ring()).bg(color))
 }
 
 impl Hangar {
-    pub(in crate::app) fn render_status(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::app) fn render_status(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         self.status_ensure();
         // Servidor fora do ar: o painel dele no lugar dos blocos (o retrato não chega de um servidor parado).
         let down = if self.api.is_some() && !self.active_invite() { self.status_down_body(cx) } else { None };
@@ -130,10 +131,9 @@ impl Hangar {
         let page = &self.device.status;
         let note = |text: String| settings_box().px_4().py(px(18.)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(text);
         let ready = matches!(page.view.value, Some(Ok(_)));
-        let top = div().flex().items_baseline().gap(px(10.))
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(tr("status_title")))
-            .when(ready && page.live, |el| el.child(div().ml_auto().flex().items_center().gap(px(6.)).text_size(px(11.5)).text_color(theme::faint())
-                .child(div().size(px(6.)).rounded_full().bg(theme::success())).child(tr("status_live"))));
+        let top = PageHeader::new(tr("status_title"))
+            .when(ready && page.live, |el| el.badge(div().flex().items_center().gap(px(6.)).text_size(px(11.5)).font_weight(FontWeight::NORMAL)
+                .text_color(theme::faint()).child(div().size(px(6.)).rounded_full().bg(theme::success())).child(tr("status_live"))));
         let body: Vec<AnyElement> = match (&self.api, &page.view.value) {
             (None, _) => vec![note(tr("settings_offline")).into_any_element()],
             _ if self.active_invite() => vec![note(tr("status_owner_only")).into_any_element()],
@@ -143,7 +143,7 @@ impl Hangar {
             (_, Some(Err(text))) => vec![self.status_error(text.clone(), page.detail.clone(), cx)],
             (_, None) => self.status_loading(),
         };
-        div().flex().flex_col().gap(px(12.)).child(top).children(body).into_any_element()
+        SettingsPage::new(top, div().flex().flex_col().gap(px(12.)).children(body))
     }
 
     fn status_block(&self, block: &Block, cx: &mut Context<Self>) -> AnyElement {
@@ -281,12 +281,12 @@ pub(crate) fn status_server(s: &ServerCards, flash: bool) -> Div {
 
 fn event_mark(kind: ExitKind) -> Div {
     match kind {
-        ExitKind::Crash => div().size(px(18.)).ml(px(-9.)).top(px(14.)).rounded_full().border_2().border_color(theme::boxed()).bg(theme::danger()),
+        ExitKind::Crash => div().size(px(18.)).ml(px(-9.)).top(px(14.)).rounded_full().border_2().border_color(theme::settings_card_ring()).bg(theme::danger()),
         // O anel na cor do cartão é um losango maior por baixo, como a borda dos círculos.
         ExitKind::Update => div().size(px(20.)).ml(px(-10.)).top(px(13.))
-            .child(div().absolute().top(px(0.)).left(px(0.)).child(diamond(20., theme::boxed())))
+            .child(div().absolute().top(px(0.)).left(px(0.)).child(diamond(20., theme::settings_card_ring())))
             .child(div().absolute().top(px(3.)).left(px(3.)).child(diamond(14., theme::accent()))),
-        ExitKind::Requested => div().size(px(14.)).ml(px(-7.)).top(px(16.)).rounded_full().border_2().border_color(theme::boxed()).bg(theme::muted()),
+        ExitKind::Requested => div().size(px(14.)).ml(px(-7.)).top(px(16.)).rounded_full().border_2().border_color(theme::settings_card_ring()).bg(theme::muted()),
     }
 }
 

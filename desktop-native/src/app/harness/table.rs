@@ -79,7 +79,7 @@ fn status(h: &Cli) -> (Hsla, String) {
 
 fn agent_glyph(id: &str, size: f32) -> Div {
     if id == "tmux" {
-        return div().size(px(size)).flex_shrink_0().rounded(px(size * 0.22)).bg(theme::raised()).flex().items_center().justify_center()
+        return div().size(px(size)).flex_shrink_0().rounded(px(size * 0.22)).bg(theme::inset()).flex().items_center().justify_center()
             .text_size(px(size * 0.5)).font_weight(FontWeight::BOLD).text_color(theme::muted()).child("⌗");
     }
     chrome::provider_glyph(id, size)
@@ -149,7 +149,7 @@ impl Hangar {
         let off = agents.iter().filter(|h| !h.instalado).count();
         let ready = agents.iter().filter(|h| h.instalado && !h.itens.iter().any(|i| i.ok == Some(false))).count();
         let fix = agents.len() - ready - off;
-        let bar = div().w(px(180.)).h(px(8.)).flex_shrink_0().flex().rounded_full().overflow_hidden().bg(theme::raised())
+        let bar = div().w(px(180.)).h(px(8.)).flex_shrink_0().flex().rounded_full().overflow_hidden().bg(theme::inset())
             .children([(ready, theme::success()), (fix, theme::warning()), (off, theme::faint())].into_iter().filter(|(n, _)| *n > 0)
                 .map(|(n, color)| div().h_full().flex_basis(px(0.)).flex_grow(n as f32).bg(color)));
         let legend = div().flex().flex_wrap().gap_x_3().text_size(px(12.5)).text_color(theme::muted())

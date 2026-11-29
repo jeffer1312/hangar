@@ -6,6 +6,7 @@ use super::sync::{decrypt_json, derive_keys, secure_setup, sync_field};
 use super::create::{Root, Scan, choice, crumbs, scan_of};
 use super::device::Remote;
 use super::server_config::chip;
+use super::settings::{settings_alert_banner, settings_box, settings_footer, PageHeader, SettingsPage};
 use super::servers::{ServerEntry, norm};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui_kit::component::switch::Switch;
@@ -974,7 +975,7 @@ impl Hangar {
     fn render_folder_browser(browser: &FolderBrowser, chosen: &str, busy: bool, cx: &mut Context<Self>) -> Div {
         let muted = |text: String| div().text_sm().text_color(theme::muted()).whitespace_normal().child(text);
         let loading = |id: &'static str| div().id(id).role(Role::Status).text_sm().text_color(theme::muted()).child(tr_shared("comum_carregando", &[]));
-        let alert = |id: &'static str, text: String| div().id(id).role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(text);
+        let alert = |id: &'static str, text: String| div().id(id).role(Role::Alert).text_sm().text_color(theme::danger_text()).whitespace_normal().child(text);
         let retry = |id: &'static str| Button::new(id).outline().small().label(tr_shared("lista_tentar_novamente", &[])).disabled(busy);
         let frame = div().flex().flex_col().gap_2().p_2().rounded(px(8.)).border_1().border_color(theme::border());
         // Fechar no meio do mkdir descartaria a resposta: a pasta nasceria sem ninguém saber.
@@ -1055,23 +1056,23 @@ impl Hangar {
                 .child(close))
     }
 
-    /// Linha da lista: nome em cima, resumo embaixo e a seta; a linha inteira abre.
+    /// Linha da lista dentro de `settings_box`: nome em cima, resumo embaixo e a seta; a linha inteira abre.
     fn guest_row(id: SharedString, title: String, summary: String, danger: bool, busy: bool, on_click: impl Fn(&mut Hangar, &mut Window, &mut Context<Hangar>) + 'static,
         cx: &mut Context<Self>) -> Stateful<Div> {
-        div().id(id).role(Role::Button).aria_label(title.clone()).flex().items_center().gap_3().px_3().py_2().rounded(px(8.)).border_1()
+        div().id(id).role(Role::Button).aria_label(title.clone()).flex().items_center().gap_3().px_4().py(px(12.)).mt(px(-1.)).border_t_1()
             .border_color(theme::border())
             .when(!busy, |el| el.cursor_pointer().hover(|el| el.bg(theme::hover()))
                 .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx))))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(title))
-                .child(div().text_sm().truncate().text_color(if danger { theme::danger() } else { theme::muted() }).child(summary)))
+                .child(div().text_sm().truncate().text_color(if danger { theme::danger_text() } else { theme::muted() }).child(summary)))
             .child(Icon::new(IconName::ChevronRight).size(px(14.)).text_color(theme::faint()))
     }
 
-    fn render_guest_form(&self, form: &GuestForm, busy: bool, cx: &mut Context<Self>) -> Div {
-        let alert = |id: &'static str, text: String| div().id(id).role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(text);
+    /// O formulário no corpo e o Salvar no rodapé fixo, que fica à vista com a lista de servidores comprida.
+    fn render_guest_form(&self, form: &GuestForm, busy: bool, cx: &mut Context<Self>) -> (Div, Div) {
         let machines = self.guest_machines();
-        let mut servers = div().flex().flex_col().gap_2().p_3().rounded(px(8.)).border_1().border_color(theme::border())
+        let mut servers = settings_box().gap_2().p_3()
             .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(tr_shared("convidados_servidores", &[])));
         for machine in &machines {
             let root = form.roots.iter().find(|(id, _)| *id == machine.id).map(|(_, path)| path.as_str());
@@ -1092,36 +1093,33 @@ impl Hangar {
                     })))
         };
         let editing = form.editing.clone();
-        let heading = tr_shared(if editing.is_some() { "guests_edit_title" } else { "convidados_adicionar" }, &[]);
-        div().flex().flex_col().gap_3()
-            .child(div().child(Button::new("guests-back").ghost().small().icon(IconName::ChevronLeft).label(tr_shared("convidados_titulo", &[]))
-                .disabled(busy).on_click(cx.listener(|this, _, _, cx| { this.guests.form = None; this.guests.failures.clear(); cx.notify(); }))))
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(heading))
+        let body = div().flex().flex_col().gap_3()
             // O nome é a chave da conta e do login dela: editar não o troca.
             .child(sync_field(tr("login_usuario"), &form.user, busy || editing.is_some()))
             .child(sync_field(tr_shared(if editing.is_some() { "guests_password_keep" } else { "login_senha" }, &[]), &form.password, busy))
             .child(servers)
             .child(div().flex().flex_col()
                 .child(toggle("guests-sees-owner", tr_shared("convidados_ve_minhas", &[]), form.sees_owner, |f, on| f.sees_owner = on, cx))
-                .child(toggle("guests-owner-sees", tr_shared("convidados_eu_vejo", &[]), form.owner_sees, |f, on| f.owner_sees = on, cx)))
-            .when_some(form.error.clone(), |el, error| el.child(alert("guests-form-error", error)))
-            .child(div().flex().items_center().gap_2()
-                .child(Button::new("guests-save").primary().disabled(busy).loading(busy)
-                    .label(tr_shared(if busy { "convidados_salvando" } else { "convidados_salvar" }, &[]))
-                    .on_click(cx.listener(|this, _, _, cx| this.guests_submit(cx))))
-                .child(div().flex_1())
-                .when_some(editing, |el, guest| el.child(Button::new("guests-remove").ghost().text_color(theme::danger()).label(tr_shared("convidados_remover", &[]))
-                    .disabled(busy).on_click(cx.listener(move |this, _, window, cx| this.guests_confirm_remove(guest.clone(), window, cx))))))
+                .child(toggle("guests-owner-sees", tr_shared("convidados_eu_vejo", &[]), form.owner_sees, |f, on| f.owner_sees = on, cx)));
+        // O erro do Salvar mora ao lado do botão, à vista de quem clicou.
+        let footer = settings_footer()
+            .when_some(editing, |el, guest| el.child(Button::new("guests-remove").ghost().small().text_color(theme::danger_text())
+                .label(tr_shared("convidados_remover", &[]))
+                .disabled(busy).on_click(cx.listener(move |this, _, window, cx| this.guests_confirm_remove(guest.clone(), window, cx)))))
+            .child(div().flex_1().min_w_0().flex().justify_end()
+                .children(form.error.clone().map(|error| div().id("guests-form-error").role(Role::Alert).text_size(px(12.5))
+                    .text_color(theme::danger_text()).whitespace_normal().text_right().child(error))))
+            .child(Button::new("guests-save").primary().small().disabled(busy).loading(busy)
+                .label(tr_shared(if busy { "convidados_salvando" } else { "convidados_salvar" }, &[]))
+                .on_click(cx.listener(|this, _, _, cx| this.guests_submit(cx))));
+        (body, footer)
     }
 
     fn render_legacy(&self, view: &LegacyView, busy: bool, cx: &mut Context<Self>) -> Div {
         let muted = |text: String| div().text_sm().text_color(theme::muted()).whitespace_normal().child(text);
-        let mut page = div().flex().flex_col().gap_3()
-            .child(div().child(Button::new("guests-legacy-back").ghost().small().icon(IconName::ChevronLeft).label(tr_shared("convidados_titulo", &[]))
-                .disabled(busy).on_click(cx.listener(|this, _, _, cx| this.guests_close_legacy(cx)))))
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(tr_shared("guests_legacy_title", &[])));
-        let errors = view.errors.iter().enumerate().map(|(n, text)| div().id(SharedString::from(format!("guests-legacy-error-{n}"))).role(Role::Alert)
-            .text_sm().text_color(theme::danger()).whitespace_normal().child(text.clone())).collect::<Vec<_>>();
+        let mut page = div().flex().flex_col().gap_3();
+        let errors = view.errors.iter().enumerate().map(|(n, text)| settings_alert_banner(theme::Alert::Danger, text.clone())
+            .id(SharedString::from(format!("guests-legacy-error-{n}"))).role(Role::Alert)).collect::<Vec<_>>();
         if let Some(form) = &view.login {
             return page.child(muted(tr_shared("guests_legacy_login_help", &[("servidor", &view.hub.label)])))
                 .child(sync_field(tr("login_usuario"), &form.user, busy))
@@ -1152,51 +1150,75 @@ impl Hangar {
                         }))));
         }
         if session.guests.is_empty() { page = page.child(muted(tr_shared("guests_legacy_empty", &[]))); }
-        for admin in &session.guests {
-            let pick = admin.clone();
-            page = page.child(div().flex().items_center().gap_3().px_3().py_2().rounded(px(8.)).border_1().border_color(theme::border())
-                .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(admin.user.clone()))
-                    .child(div().text_sm().text_color(theme::muted()).child(tr_shared("guests_legacy_account", &[]))))
-                .child(Button::new(SharedString::from(format!("guests-legacy-bring-{}", admin.user))).outline().small()
-                    .label(tr_shared("guests_legacy_bring", &[])).disabled(busy).loading(busy)
-                    .on_click(cx.listener(move |this, _, window, cx| this.guests_pick_legacy(pick.clone(), window, cx)))));
+        else {
+            let mut rows = settings_box();
+            for admin in &session.guests {
+                let pick = admin.clone();
+                rows = rows.child(div().flex().items_center().gap_3().px_4().py(px(12.)).mt(px(-1.)).border_t_1().border_color(theme::border())
+                    .hover(|el| el.bg(theme::hover()))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(admin.user.clone()))
+                        .child(div().text_sm().text_color(theme::muted()).child(tr_shared("guests_legacy_account", &[]))))
+                    .child(Button::new(SharedString::from(format!("guests-legacy-bring-{}", admin.user))).outline().small()
+                        .label(tr_shared("guests_legacy_bring", &[])).disabled(busy).loading(busy)
+                        .on_click(cx.listener(move |this, _, window, cx| this.guests_pick_legacy(pick.clone(), window, cx)))));
+            }
+            page = page.child(rows);
         }
         page.children(errors)
     }
 
-    pub(super) fn render_guests_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let title = div().flex().items_center().gap_2()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(tr_shared("convidados_titulo", &[])))
-            .child(chip(tr("server_scope"), theme::muted(), theme::raised()));
-        let mut page = div().flex().flex_col().gap_4().child(title);
+    pub(super) fn render_guests_page(&mut self, cx: &mut Context<Self>) -> SettingsPage {
+        let title = tr_shared("convidados_titulo", &[]);
+        let scope = || chip(tr("server_scope"), theme::muted(), theme::inset());
         let muted = |text: String| div().text_sm().text_color(theme::muted()).whitespace_normal().child(text);
-        if self.api.is_none() { return page.child(muted(tr("settings_offline"))).into_any_element(); }
+        if self.api.is_none() { return SettingsPage::new(PageHeader::new(title).badge(scope()), muted(tr("settings_offline"))); }
         // Convite é máquina de outra pessoa: não guarda convidado deste dono.
-        if self.active_invite() { return page.child(muted(tr_shared("guests_no_server", &[]))).into_any_element(); }
+        if self.active_invite() { return SettingsPage::new(PageHeader::new(title).badge(scope()), muted(tr_shared("guests_no_server", &[]))); }
         let busy = self.guests.waiting.is_some();
-        for (n, text) in self.guests.failures.iter().enumerate() {
-            page = page.child(div().id(SharedString::from(format!("guests-failure-{n}"))).role(Role::Alert).text_sm().text_color(theme::danger())
-                .whitespace_normal().child(text.clone()));
+        // As falhas do último salvar valem para a página toda: ficam no cabeçalho, no formulário e na lista.
+        // No cabeçalho fixo vai uma faixa só, com todas as falhas e altura limitada: uma por máquina o faria crescer sem teto.
+        let failures = &self.guests.failures;
+        let summary = (!failures.is_empty()).then(|| {
+            let lines = div().flex().flex_col().gap(px(4.)).children(failures.iter().map(|text| div().child(text.clone())));
+            settings_alert_banner(theme::Alert::Danger, lines).id("guests-failures").role(Role::Alert).max_h(px(96.)).overflow_y_scroll()
+        });
+        let with_failures = move |header: PageHeader| header.when_some(summary, |header, note| header.note(note));
+        if let Some(view) = &self.guests.legacy {
+            let back = Button::new("guests-legacy-back").ghost().small().icon(IconName::ChevronLeft).label(title)
+                .disabled(busy).on_click(cx.listener(|this, _, _, cx| this.guests_close_legacy(cx)));
+            let header = with_failures(PageHeader::new(tr_shared("guests_legacy_title", &[])).back(back));
+            return SettingsPage::new(header, self.render_legacy(view, busy, cx));
         }
-        if let Some(view) = &self.guests.legacy { return page.child(self.render_legacy(view, busy, cx)).into_any_element(); }
-        if let Some(form) = &self.guests.form { return page.child(self.render_guest_form(form, busy, cx)).into_any_element(); }
-        page = page.child(muted(tr_shared("guests_connect_description", &[])));
+        if let Some(form) = &self.guests.form {
+            let back = Button::new("guests-back").ghost().small().icon(IconName::ChevronLeft).label(title)
+                .disabled(busy).on_click(cx.listener(|this, _, _, cx| { this.guests.form = None; this.guests.failures.clear(); cx.notify(); }));
+            let heading = tr_shared(if form.editing.is_some() { "guests_edit_title" } else { "convidados_adicionar" }, &[]);
+            let header = with_failures(PageHeader::new(heading).back(back));
+            let (body, footer) = self.render_guest_form(form, busy, cx);
+            return SettingsPage::new(header, body).footer(footer);
+        }
+        // Convidar só com a lista lida: sem ela não dá para conferir nome repetido.
+        let loaded = matches!(self.guests.list, Some(Ok(_)));
+        let header = with_failures(PageHeader::new(title).badge(scope()).lead(tr_shared("guests_connect_description", &[])))
+            .when(loaded, |header| header.action(Button::new("guests-add").primary().small().icon(IconName::Plus)
+                .label(tr_shared("convidados_adicionar", &[])).disabled(busy)
+                .on_click(cx.listener(|this, _, window, cx| this.guests_open(None, window, cx)))));
+        let mut page = div().flex().flex_col().gap_4();
         if let Some(notice) = self.guests.notice.clone() {
-            page = page.child(div().id("guests-notice").role(Role::Status).text_sm().font_weight(FontWeight::SEMIBOLD).child(notice));
+            page = page.child(div().id("guests-notice").role(Role::Status).text_sm().text_color(theme::muted()).whitespace_normal().child(notice));
         }
         let list = match &self.guests.list {
-            None => return page.child(div().id("guests-loading").role(Role::Status).text_sm().text_color(theme::muted()).child(tr_shared("comum_carregando", &[])))
-                .into_any_element(),
-            Some(Err(error)) => return page.child(div().id("guests-load-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal()
-                    .child(error.clone()))
-                .child(div().child(Button::new("guests-retry").outline().small().label(tr_shared("lista_tentar_novamente", &[])).disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.guests_reload(cx)))))
-                .into_any_element(),
+            None => return SettingsPage::new(header, page.child(div().id("guests-loading").role(Role::Status).text_sm().text_color(theme::muted())
+                .child(tr_shared("comum_carregando", &[])))),
+            Some(Err(error)) => return SettingsPage::new(header, page.child(div().flex().flex_col().items_start().gap(px(10.))
+                .child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("guests-load-error").role(Role::Alert))
+                .child(Button::new("guests-retry").outline().small().label(tr_shared("lista_tentar_novamente", &[])).disabled(busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.guests_reload(cx)))))),
             Some(Ok(list)) => list.clone(),
         };
-        let mut rows = div().flex().flex_col().gap_2();
-        if list.is_empty() { rows = rows.child(muted(tr_shared("convidados_vazio", &[]))); }
+        let mut rows = settings_box();
+        if list.is_empty() { rows = rows.child(muted(tr_shared("convidados_vazio", &[])).px_4().py(px(14.))); }
         for guest in list {
             let count = guest.servers.len().to_string();
             let summary = if guest.name_taken { tr_shared("guests_name_taken", &[]) } else {
@@ -1206,19 +1228,19 @@ impl Hangar {
             let (id, title, taken) = (SharedString::from(format!("guests-row-{}", guest.user)), guest.user.clone(), guest.name_taken);
             rows = rows.child(Self::guest_row(id, title, summary, taken, busy, move |this, window, cx| this.guests_open(Some(guest.clone()), window, cx), cx));
         }
-        page = page.child(rows).child(div().child(Button::new("guests-add").primary().icon(IconName::Plus).label(tr_shared("convidados_adicionar", &[]))
-            .disabled(busy).on_click(cx.listener(|this, _, window, cx| this.guests_open(None, window, cx)))));
+        page = page.child(rows);
         if !self.guests.legacy_hubs.is_empty() {
-            let mut legacy = div().flex().flex_col().gap_2().pt_2()
-                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr_shared("guests_legacy_title", &[])));
+            let mut hubs = settings_box();
             for hub in self.guests.legacy_hubs.clone() {
                 let summary = tr_shared("guests_legacy_server_help", &[("usuario", &hub.user)]);
                 let (id, title) = (SharedString::from(format!("guests-legacy-{}", hub.server)), hub.label.clone());
-                legacy = legacy.child(Self::guest_row(id, title, summary, false, busy, move |this, window, cx| this.guests_open_legacy(hub.clone(), window, cx), cx));
+                hubs = hubs.child(Self::guest_row(id, title, summary, false, busy, move |this, window, cx| this.guests_open_legacy(hub.clone(), window, cx), cx));
             }
-            page = page.child(legacy);
+            page = page.child(div().flex().flex_col().gap_2().pt_2()
+                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr_shared("guests_legacy_title", &[])))
+                .child(hubs));
         }
-        page.into_any_element()
+        SettingsPage::new(header, page)
     }
 }
 

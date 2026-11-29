@@ -2,7 +2,7 @@
 //! que vale para o desktop. As duas páginas dividem o estado: uma abre o detalhe da outra.
 use super::*;
 use crate::app::device::Remote;
-use crate::app::vault::{alert, muted};
+use crate::app::vault::muted;
 use chrono::Datelike;
 use serde::Deserialize;
 
@@ -308,11 +308,12 @@ impl Hangar {
     /// Carregando, erro (com o motivo e tentar de novo) ou sem servidor; `None` quando há dados para desenhar.
     pub(super) fn guide_wait<T>(&self, remote: &Remote<T>, id: &'static str, retry: fn(&mut Hangar, &mut Context<Hangar>),
         cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.guide.api.is_none() { return Some(div().mt(px(18.)).child(muted(tr("settings_offline"))).into_any_element()); }
+        if self.guide.api.is_none() { return Some(muted(tr("settings_offline")).into_any_element()); }
         match &remote.value {
             Some(Ok(_)) => None,
-            None => Some(div().id(SharedString::from(format!("{id}-loading"))).role(Role::Status).mt(px(18.)).child(muted(tr("loading"))).into_any_element()),
-            Some(Err(error)) => Some(div().mt(px(18.)).flex().flex_col().gap_3().child(alert(SharedString::from(format!("{id}-error")), error.clone()))
+            None => Some(div().id(SharedString::from(format!("{id}-loading"))).role(Role::Status).child(muted(tr("loading"))).into_any_element()),
+            Some(Err(error)) => Some(div().flex().flex_col().items_start().gap_3()
+                .child(settings_alert_banner(theme::Alert::Danger, error.clone()).id(SharedString::from(format!("{id}-error"))).role(Role::Alert))
                 .child(div().child(Button::new(SharedString::from(format!("{id}-retry"))).outline().small().label(tr("retry")).loading(remote.loading)
                     .on_click(cx.listener(move |this, _, _, cx| retry(this, cx)))))
                 .into_any_element()),
