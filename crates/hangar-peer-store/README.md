@@ -1,8 +1,8 @@
 # Catálogo persistente de servidores pares
 
 `Store` lê e altera o `peers.json` indicado pelo chamador, incluindo a lista dos aplicativos.
-A leitura, a mudança e a publicação usam uma trava de arquivo; a gravação atômica e o codec JSON
-vêm do `hangar-core`. Formatos, revisão da lista, máscaras de tokens e códigos de erro são os
+Cada `change` lê, altera e publica sob uma trava de arquivo; as leituras avulsas (`read`, `list`,
+`app_list`, `token`) não pegam a trava. A gravação atômica e o codec JSON vêm do `hangar-core`. Formatos, revisão da lista, máscaras de tokens e códigos de erro são os
 mesmos usados pelo servidor.
 
 O `hangar-server` conserva a autenticação HTTP, a descoberta de caminhos, a identidade da máquina
