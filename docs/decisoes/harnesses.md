@@ -5,6 +5,12 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 
 ## Regras vigentes
 
+- **Reconhecimento e reconciliação de entradas de hooks são do `hangar-harness-hooks`.**
+  O crate recebe JSON, caminhos, seleção e plataforma; contas concretas, descoberta,
+  trava e gravação ficam na composição de `harness_setup/hooks.rs` do servidor.
+  A fachada conserva os consumidores e os formatos existentes. Os testes da lógica
+  acompanham o crate; os testes de instalação permanecem no servidor.
+
 - **O condutor dos agentes com terminal é do `hangar-terminal-drive`.** Pi, omp, Kimi e
   Antigravity usam o mesmo condutor de envio e controle. O Codex aberto diretamente no terminal
   usa a entrada física desse condutor. O `hangar-server` mantém a descoberta, a fila, a observação
@@ -69,6 +75,14 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   modo ou modelo só com a sessão parada e a caixa vazia. O contexto da linha é `input_tokens +
   cache_read_tokens` da última `PLANNER_RESPONSE`, com `window: 0` (janela desconhecida). Ver
   [Antigravity com terminal](#antigravity-agy-com-terminal-23112026).
+- **Antigravity sem escolha de permissão abre como o Claude da máquina.** Sem modo no pedido nem padrão
+  salvo (ou com o `manual` salvo, que não vale com terminal), o `resolve_open()` usa o `permissions.defaultMode` do `settings.json` principal
+  (`antigravity_default`): ausente é bypass, como no Claude; `bypassPermissions`, `acceptEdits` e
+  `plan` passam; `default`, `auto`, `dontAsk` ou leitura que falha deixam o `agy` sem flag (falha
+  vira aviso da abertura). A tela mostra esse modo pelo `account_permission` de `/api/session-defaults`.
+  "Sem login" lido do `agy models` vale 5 s no servidor (logado, 60 s), e a nova conversa relê a conta
+  quando o login termina pelo Hangar, quando a janela ou o app volta e, no nativo, antes de recusar o
+  Enviar. Ver [Permissão padrão e login relido](#antigravity-permissão-padrão-e-login-relido-29112026).
 
 - **Antigravity fala com o Hangar pelo MCP `hangar` em stdio e pelos hooks, como Claude e Codex.** O `agy`
   só manda cabeçalho fixo ao MCP HTTP: o `mcp-register` grava em `~/.gemini/config/mcp_config.json` o
@@ -246,8 +260,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 
 - **Observação terminal tem uma captura canônica por rodada, sem grade auxiliar.** O controle
   tmux confere sessão/pane a cada leitura; a análise acompanha esse quadro. Em Claude com
-  terminal e o Rust de pé, o estado temporal é do `Monitor` do Rust, que pega o quadro do pool em
-  processo; Pi, omp e Kimi usam o quadro compartilhado do ator em `runtime/other_terminal/`,
+  terminal e o Rust de pé, o estado temporal é do `Monitor` do crate `hangar-terminal-monitor`,
+  integrado pelo `Sources` do servidor, que pega o quadro do pool em processo; Pi, omp e Kimi
+  usam o quadro compartilhado do ator em `runtime/other_terminal/`,
   sem observador Python ou HTTP para os fatos. O `hangar-other-terminal-policy` interpreta o quadro
   e a caixa de digitação. O ator confere a identidade, escreve e confirma a entrega. O cliente da
   ponte do observador usa somente HTTP sem proxy/redirect
@@ -1446,6 +1461,18 @@ Medido no `agy` 1.5.13 a 1.5.15, Linux, num servidor isolado (HOME, `TMUX_TMPDIR
   cota e serve de prova de login.
 - **Permissão com terminal:** a tela traz "Requesting permission for:" e as opções numeradas; o
   `/select` com `interaction_id` respondeu "No, cancel" e recusou um `rm -rf`.
+
+## Antigravity: permissão padrão e login relido (29/11/2026)
+
+- **Permissão:** sem modo escolhido, o `agy` abria sem flag, em `auto`, e o dono, com o Claude em
+  bypass, esperava o mesmo e viu a sessão pedir permissão. A pílula dizia "padrão (como está na conta)",
+  sem dizer qual. Agora a abertura segue o `defaultMode` do Claude principal, e a pílula escreve o modo
+  ("padrão (bypassPermissions)"). Escolha explícita e padrão salvo do Antigravity continuam vencendo; o
+  "manual" com terminal continua recusado.
+- **Login:** a tela de nova conversa leu "sem login" antes de a pessoa entrar e nunca releu; o Enviar
+  ficou travado com o texto digitado. O servidor guardava o "sem login" por 60 s, e um login feito fora
+  do Hangar não limpava essa leitura. Sem consulta periódica: a releitura vem do fim do login, da volta
+  da janela e da tentativa de envio.
 
 ## Termos do Antigravity pela página de contas (25/11/2026)
 
@@ -6324,3 +6351,20 @@ preparadas e recuperaram um marcador presente só no histórico. O desktop foi c
 os componentes reais e uma API de dados isolada; a recuperação usa regressões do coordenador.
 Isso não comprova uma transferência física completa de uma sessão Antigravity; esse limite
 fica explícito no PR.
+
+## Monitor de terminal em crate próprio (29/11/2026)
+
+O `hangar-terminal-monitor` reúne o monitor, as transições temporais, as bordas de entrega,
+a memória de permissões, a projeção dos cartões do plugin e a política de prévia. Depende do
+`hangar-core`, dos contratos de API e de interações, sem depender do servidor.
+
+O `hangar-server` implementa `Sources` e conserva a captura no pool ou no subprocesso,
+a leitura de sidecars e do transcript, a ligação ao runtime, o hub e a publicação. A classificação
+de diagnósticos e o registro de resposta visível chegam pela fonte; não há segunda tabela de
+códigos nem outro produtor de telemetria. Os caminhos públicos de `state` reexportam os mesmos
+tipos, preservando os consumidores e os formatos de eventos.
+
+Os testes da política acompanham a implementação; a prova de um monitor por hub continua no
+servidor, junto da composição que ela exercita. A comparação incremental usa uma edição de
+comentário no monitor, o mesmo teste de contagem de rodadas, perfil de teste e um job, com cache
+aquecido; os tempos e o alcance da prova ficam no relato da extração.

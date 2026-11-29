@@ -142,3 +142,18 @@ fn kimi_permissions_saved_default_applies_when_inheritance_has_no_mode() {
         );
     }
 }
+
+#[test]
+fn antigravity_default_follows_the_claude_default_mode() {
+    use crate::{PermissionMode, antigravity_default};
+    let mode = |raw: &str| antigravity_default(&Ok(Some(raw.to_owned())));
+    assert_eq!(mode("bypassPermissions"), Some(PermissionMode::BypassPermissions));
+    assert_eq!(mode("acceptEdits"), Some(PermissionMode::AcceptEdits));
+    assert_eq!(mode("plan"), Some(PermissionMode::Plan));
+    assert_eq!(mode("default"), None, "o manual do Claude fica no padrão do agy");
+    assert_eq!(mode("auto"), None);
+    assert_eq!(mode("dontAsk"), None);
+    assert_eq!(mode("desconhecido"), None);
+    assert_eq!(antigravity_default(&Ok(None)), Some(PermissionMode::BypassPermissions), "sem defaultMode, como a sessão Claude");
+    assert_eq!(antigravity_default(&Err("JSON inválido".into())), None);
+}

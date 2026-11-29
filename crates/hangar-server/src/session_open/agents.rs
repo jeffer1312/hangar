@@ -37,18 +37,7 @@ fn checked<'a>(provider: AgentProvider, id: &'a str) -> Result<&'a str, OpenErro
     ok.then_some(id).ok_or_else(invalid_id)
 }
 
-fn text<'a>(env: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> { env.get(key).map(String::as_str).filter(|v| !v.is_empty()) }
-
-/// `omp_dirs.agent_dir`: com perfil, `~/<PI_CONFIG_DIR ou .omp>/profiles/<perfil>/agent`; sem ele, o
-/// `PI_CODING_AGENT_DIR` do servidor ou `~/<…>/agent`. `default` é a ausência de perfil.
-// ponytail: o OMP_PROFILE/PI_PROFILE do ambiente do servidor não vale para a sessão: o pane só tem o perfil que o spec pôs.
-pub fn omp_agent_dir(home: &Path, env: &BTreeMap<String, String>, profile: Option<&str>) -> PathBuf {
-    let base = home.join(text(env, "PI_CONFIG_DIR").unwrap_or(".omp"));
-    match profile.map(str::trim).filter(|p| !p.is_empty() && *p != "default") {
-        Some(p) => base.join("profiles").join(p).join("agent"),
-        None => text(env, "PI_CODING_AGENT_DIR").map_or_else(|| base.join("agent"), PathBuf::from),
-    }
-}
+pub use hangar_archive_resume::{kimi_home, omp_agent_dir};
 
 fn mtime(path: &Path) -> std::time::SystemTime {
     path.metadata().and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH)
@@ -193,11 +182,6 @@ pub fn agy_pretrust(home: &Path, env: &BTreeMap<String, String>, account: &Accou
         tracing::warn!(file = %path.display(), %error, "statusline do Antigravity não gravada; a cota da conta não atualiza");
     }
     crate::harness_setup::persona::sync_agy(home);
-}
-
-/// `KIMI_CODE_HOME` do servidor ou `~/.kimi-code`.
-pub fn kimi_home(home: &Path, env: &BTreeMap<String, String>) -> PathBuf {
-    text(env, "KIMI_CODE_HOME").map_or_else(|| home.join(".kimi-code"), PathBuf::from)
 }
 
 /// `kimi_sessions.pretrust_cwd`: sem o `workspace-trust` a TUI nasce presa no "Trust this folder?".
