@@ -27,7 +27,7 @@ pub(crate) async fn configuration(state: &AppState) -> Result<ConfigSnapshot, Tr
 pub(crate) async fn transcribe_here(state: &AppState, content: bytes::Bytes, filename: Option<String>, profile: Profile)
     -> Result<super::model::Transcription, TranscriptionError> {
     let (started, bytes) = (std::time::Instant::now(), content.len());
-    crate::dictation::timing::received(bytes, crate::dictation::timing::wav_duration(&content));
+    crate::dictation::timing::received(bytes, crate::dictation::timing::audio_duration(&content));
     // Os provedores configurados (tipo:modelo), nunca chave nem endereço: o erro não diz qual foi tentado.
     let mut providers = String::new();
     let result = match state.transcription_slots.clone().try_acquire_owned() {

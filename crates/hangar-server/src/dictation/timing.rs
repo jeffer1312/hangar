@@ -1,6 +1,6 @@
 //! `dictation.timing`: quanto cada etapa de um pedido de ditado levou, para achar onde vai o tempo
 //! entre parar de falar e o texto aparecer. Sem texto, chave nem caminho.
-use std::{cell::RefCell, future::Future};
+use std::{cell::RefCell, future::Future, time::Duration};
 
 use tokio::time::Instant;
 
@@ -47,26 +47,62 @@ pub(crate) fn received(bytes: usize, audio: Option<std::time::Duration>) {
     note(|t| { t.bytes = Some(bytes); t.audio = audio; });
 }
 
-/// Duração de um WAV pelo cabeçalho (bytes do bloco `data` sobre bytes por segundo). Outro formato não diz sem
-/// decodificar: `None`.
-pub(crate) fn wav_duration(content: &[u8]) -> Option<std::time::Duration> {
+/// Duração pelo cabeçalho, sem decodificar o áudio.
+pub(crate) fn audio_duration(content: &[u8]) -> Option<Duration> {
+    wav_duration(content).or_else(|| mp4_duration(content))
+}
+
+fn wav_duration(content: &[u8]) -> Option<Duration> {
     if content.len() < 12 || &content[..4] != b"RIFF" || &content[8..12] != b"WAVE" { return None; }
-    let u32_at = |at: usize| content.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let bytes4 = |at: usize| at.checked_add(4).and_then(|end| content.get(at..end));
+    let u32_at = |at: usize| bytes4(at).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
     let (mut at, mut rate) = (12usize, None);
-    while let (Some(id), Some(size)) = (content.get(at..at + 4), u32_at(at + 4)) {
+    while let (Some(id), Some(size)) = (bytes4(at), at.checked_add(4).and_then(u32_at)) {
         match id {
-            b"fmt " => rate = u32_at(at + 16).filter(|r| *r > 0),
+            b"fmt " => rate = at.checked_add(16).and_then(u32_at).filter(|r| *r > 0),
             b"data" => {
                 // Gravação ao vivo deixa o tamanho em aberto (0 ou 0xFFFFFFFF), e o envio cortado declara mais do que chegou.
-                let arrived = (content.len() - (at + 8).min(content.len())) as u64;
+                let arrived = content.len().saturating_sub(at.saturating_add(8)) as u64;
                 let size = if size == 0 { arrived } else { u64::from(size).min(arrived) };
-                return rate.map(|rate| std::time::Duration::from_secs_f64(size as f64 / f64::from(rate)));
+                return rate.map(|rate| Duration::from_secs_f64(size as f64 / f64::from(rate)));
             }
             _ => {}
         }
-        at = at.checked_add(8 + size as usize + (size as usize & 1))?;
+        at = at.checked_add(8)?.checked_add(size as usize)?.checked_add(size as usize & 1)?;
     }
     None
+}
+
+fn mp4_duration(content: &[u8]) -> Option<Duration> {
+    let moov = mp4_box(content, b"moov")?;
+    let mvhd = mp4_box(moov, b"mvhd")?;
+    let (timescale, ticks, unknown) = match mvhd.first()? {
+        0 => (mp4_u32(mvhd, 12)?, u64::from(mp4_u32(mvhd, 16)?), u64::from(u32::MAX)),
+        1 => (mp4_u32(mvhd, 20)?, u64::from_be_bytes(mvhd.get(24..32)?.try_into().ok()?), u64::MAX),
+        _ => return None,
+    };
+    if timescale == 0 || ticks == 0 || ticks == unknown { return None; }
+    Duration::try_from_secs_f64(ticks as f64 / f64::from(timescale)).ok()
+}
+
+/// Só descemos de `moov` para `mvhd`: os outros boxes são pulados pelo tamanho declarado.
+fn mp4_box<'a>(mut boxes: &'a [u8], wanted: &[u8; 4]) -> Option<&'a [u8]> {
+    while !boxes.is_empty() {
+        let kind = boxes.get(4..8)?;
+        let (size, header) = match mp4_u32(boxes, 0)? {
+            0 => (boxes.len(), 8),
+            1 => (usize::try_from(u64::from_be_bytes(boxes.get(8..16)?.try_into().ok()?)).ok()?, 16),
+            size => (usize::try_from(size).ok()?, 8),
+        };
+        let payload = boxes.get(header..size)?;
+        if kind == wanted { return Some(payload); }
+        boxes = &boxes[size..];
+    }
+    None
+}
+
+fn mp4_u32(bytes: &[u8], offset: usize) -> Option<u32> {
+    Some(u32::from_be_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?))
 }
 
 /// O que só quem transcreve sabe: provedor (nome de exibição e tipo) e código da falha.
@@ -153,7 +189,7 @@ impl<R: FnOnce(serde_json::Value)> Line<R> {
             "provider": timing.provider, "bytes": timing.bytes, "config_ms": timing.config_ms, "read_ms": timing.read_ms,
             "store_ms": timing.store_ms, "stt_ms": timing.stt_ms,
             "organize_ms": timing.organize_ms, "total_ms": self.started.elapsed().as_millis() as u64,
-            "provider_kind": timing.kind, "audio_ms": timing.audio.map(|d| d.as_millis() as u64)}));
+            "provider_kind": timing.kind, "audio_ms": timing.audio.map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))}));
     }
 }
 
@@ -257,11 +293,38 @@ mod tests {
             out.extend(vec![0u8; body]);
             out
         };
-        assert_eq!(wav_duration(&wav(32_000, 64_000, 64_000)), Some(std::time::Duration::from_secs(2)));
-        assert_eq!(wav_duration(&wav(32_000, 0, 32_000)), Some(std::time::Duration::from_secs(1)), "gravação ao vivo: vale o que chegou");
-        assert_eq!(wav_duration(b"\x1aE\xdf\xa3 webm"), None);
-        assert_eq!(wav_duration(&wav(0, 64_000, 10)), None, "taxa zero não divide");
-        assert_eq!(wav_duration(&wav(32_000, 320_000, 32_000)), Some(std::time::Duration::from_secs(1)), "envio cortado: vale o que chegou");
+        assert_eq!(audio_duration(&wav(32_000, 64_000, 64_000)), Some(Duration::from_secs(2)));
+        assert_eq!(audio_duration(&wav(32_000, 0, 32_000)), Some(Duration::from_secs(1)), "gravação ao vivo: vale o que chegou");
+        assert_eq!(audio_duration(b"\x1aE\xdf\xa3 webm"), None);
+        assert_eq!(audio_duration(&wav(0, 64_000, 10)), None, "taxa zero não divide");
+        assert_eq!(audio_duration(&wav(32_000, 320_000, 32_000)), Some(Duration::from_secs(1)), "envio cortado: vale o que chegou");
+    }
+
+    #[test]
+    fn audio_duration_reads_mp4_movie_headers() {
+        let v0 = b"\0\0\0\x10ftypM4A \0\0\0\0\0\0\0\x24moov\0\0\0\x1cmvhd\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x03\xe8\0\0\x09\xc4";
+        assert_eq!(audio_duration(v0), Some(Duration::from_millis(2500)));
+
+        // `moov` tem tamanho de 64 bits, e `mvhd` ocupa o restante desse box.
+        let v1 = b"\0\0\0\x01moov\0\0\0\0\0\0\0\x38\0\0\0\0mvhd\x01\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x01\0\0\0\0\0\x01\0\0\x80\0";
+        assert_eq!(audio_duration(v1), Some(Duration::from_millis(65_536_500)));
+
+        let mut zero_scale = *v0;
+        zero_scale[44..48].fill(0);
+        assert_eq!(audio_duration(&zero_scale), None);
+        let mut zero_ticks = *v0;
+        zero_ticks[48..52].fill(0);
+        assert_eq!(audio_duration(&zero_ticks), None, "fMP4 com duração 0 fica unknown");
+        let mut unknown_v0 = *v0;
+        unknown_v0[48..52].fill(0xff);
+        assert_eq!(audio_duration(&unknown_v0), None, "duração indeterminada v0 fica unknown");
+        let mut unknown_v1 = *v1;
+        unknown_v1[48..56].fill(0xff);
+        assert_eq!(audio_duration(&unknown_v1), None, "duração indeterminada v1 fica unknown");
+        assert_eq!(audio_duration(&v0[..v0.len() - 1]), None);
+        assert_eq!(audio_duration(b"\0\0\0\x04free"), None, "box menor que o cabeçalho não avança");
+        assert_eq!(audio_duration(b"\0\0\0\x01moov\xff\xff\xff\xff\xff\xff\xff\xff"), None);
+        assert_eq!(audio_duration(b"invalid"), None);
     }
 
     #[test]

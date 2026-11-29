@@ -33,6 +33,9 @@ impl Host for ProofHost {
             })
         })
     }
+    fn is_open(&self, _name: &str) -> HostFuture<'_, Result<bool, Error>> {
+        Box::pin(async { Ok(false) })
+    }
     fn dispatch(&self, attempt: Attempt) -> HostFuture<'_, Outcome> {
         Box::pin(async move {
             let session = match &attempt.task.input.target {

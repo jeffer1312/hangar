@@ -150,7 +150,7 @@ const RECORDS = ((): Omit<FailureRecord, "daily" | "count" | "first" | "last">[]
   ...(k < 4 ? {
     trail_last: [["tela.ver:chat", "session.interrupt", "app.oculto", "app.visivel"], ["tela.ver:chat", "browser", "send", "browser"], ["app.oculto", "app.visivel"], []][k],
     ctx_first: k === 0 ? { ...CTX[0], mem_free: "lt20", load: "lt1" } : CTX[k], ctx_last: CTX[k],
-    after: ["recovered", "other_action", "recovered", "none"][k], capped: false,
+    after: [null, "other_action", "recovered", null][k], capped: false,
     batch: { version: "0.45.0", commit: k === 2 ? "dev" : "a1b2c3d", install: k === 2 ? "checkout" : "package", os: k === 2 ? "windows" : "linux",
       clock_skew_s: [3, -15, 185, null][k], machine: MACHINE_ENV[k === 2 ? 1 : 0] },
   } : { trail_last: [], ctx_first: {}, ctx_last: {}, after: null, capped: false,
@@ -213,9 +213,12 @@ export function summary(days: number): Summary {
   const trail_days: TrailDay[] = [];
   for (let i = 0; i < Math.min(days, 10); i++) for (const m of MACHINES.slice(0, 8 - (i % 3))) trail_days.push({ machine: m.id, label: m.id.slice(0, 8),
     day: dayOf(i), os: m.os, version: m.version, steps: 80 + ((i * 37 + m.id.charCodeAt(0)) % 300), problems: (i + m.id.charCodeAt(1)) % 4 });
-  const env = ["version", "os", "channel"].flatMap(k => {
+  const active = { machines_7d: 37, machines_30d: 44, owners_7d: 26, owners_30d: 31 };
+  const periodMachines = MACHINES.slice(0, days <= 7 ? active.machines_7d - 2 * (7 - days) : Math.min(active.machines_30d, active.machines_7d + days - 7));
+  const owners = days <= 7 ? active.owners_7d - (7 - days) : Math.min(active.owners_30d, active.owners_7d + days - 7);
+  const env = (["version", "os", "channel"] as const).flatMap(k => {
     const c = new Map<string, number>();
-    for (const m of MACHINES.slice(0, 44)) c.set((m as Record<string, string>)[k], (c.get((m as Record<string, string>)[k]) ?? 0) + 1);
+    for (const m of periodMachines) c.set(m[k], (c.get(m[k]) ?? 0) + 1);
     return [...c].sort((a, b) => b[1] - a[1]).map(([value, machines]) => ({ key: k, value, machines }));
   });
   // Velocidade: faixas por sistema, com a forma de cada medida (abrir conversa mais lento no Windows). As medidas novas usam as dez
@@ -276,9 +279,11 @@ export function summary(days: number): Summary {
   // Versão antiga de app_ready e chat_open: só o app.
   speedRow("app_ready", { client: "ios" }, "linux", 20, 3, true);
   speedRow("chat_open", { client: "native" }, "linux", 30, 1, true);
-  for (const [provider, audio, peak] of [["groq", "lt15s", 2.4], ["groq", "lt30s", 3.2], ["openai", "lt15s", 4], ["openai", "lt1m", 5],
-    ["whisper_cpp", "lt30s", 5.6], ["whisper_cpp", "unknown", 6]] as [string, string, number][])
-    speedRow("dictation", { route: "sessao", status: "ok", provider, audio }, "linux", 10, peak);
+  for (const [provider, audio, route, peak] of [["groq", "lt15s", "sessao", 2.4], ["groq", "lt30s", "ditado", 3.2], ["openai", "lt15s", "sessao", 4],
+    ["openai", "lt1m", "ditado", 5], ["whisper_cpp", "lt30s", "relimpar", 5.6], ["whisper_cpp", "unknown", "sessao", 6]] as [string, string, string, number][])
+    speedRow("dictation", { route, status: "ok", provider, audio }, "linux", 10, peak);
+  speedRow("dictation", { route: "sessao", status: "cancelled", provider: "groq", audio: "lt15s" }, "linux", 8, 5);
+  speedRow("dictation", { route: "ditado", status: "error", provider: "openai", audio: "lt30s" }, "linux", 3, 6);
   speedRow("dictation", { route: "sessao", status: "ok" }, "linux", 12, 3, true);
   // Poucos dados (< 5): uma abertura do Antigravity, três do Kimi e um ditado pelo ElevenLabs.
   few("session_ready", { provider: "antigravity", surface: "terminal", opened_by: "person", prewarm: "false", worktree: "false", model: "other" }, "linux", "ge30s", 1);
@@ -287,13 +292,33 @@ export function summary(days: number): Summary {
   few("send_ack", { provider: "kimi", surface: "terminal" }, "linux", "lt1s", 2);
   few("dictation", { route: "sessao", status: "ok", provider: "elevenlabs", audio: "lt5s" }, "linux", "lt2s", 2);
   const p = daily.filter(d => d.day >= from);
+  const machineEnv = new Map<string, NonNullable<Summary["machine_env"]>[number]>();
+  const addEnv = (key: string, value: string) => {
+    const group = `${key}:${value}`;
+    const row = machineEnv.get(group) ?? { key, value, machines: 0 };
+    row.machines++;
+    machineEnv.set(group, row);
+  };
+  for (const [i, machine] of periodMachines.entries()) {
+    addEnv("install", i % 13 === 0 ? "unknown" : machine.install);
+    if (i % 13 === 0) continue;
+    const facts = MACHINE_ENV[machine.os === "windows" ? 1 : 0];
+    addEnv("os_name", machine.os === "macos" ? "macos" : machine.os === "linux" && i % 3 === 0 ? "ubuntu" : facts.os_name);
+    for (const key of ["cpus", "ram_total", "connect", "tailscale"]) addEnv(key, facts[key]);
+    addEnv("mux", machine.os === "macos" ? "none" : facts.mux);
+    for (const [key, value] of Object.entries(facts)) {
+      if (key.startsWith("accounts.")) addEnv(key, value);
+      if (key.startsWith("cli.") && value !== "absent") addEnv("cli_installed", key.slice(4));
+    }
+  }
   return {
     speed,
     records, records_total: records.length, transitions, transitions_total: transitions.length + 18, trail_days, trail_days_total: trail_days.length,
     refusals: { declined: days >= 30 ? 9 : 3, revoked: days >= 30 ? 2 : 1 }, days,
-    active: { machines_7d: 37, machines_30d: 44, owners_7d: 26, owners_30d: 31 },
-    period: { batches: p.reduce((s, d) => s + d.machines, 0), machines: Math.min(44, 20 + days), partial_batches: 6 },
-    machines: MACHINES.slice(0, 44).map(m => ({ label: m.id.slice(0, 8), os: m.os, version: m.version, channel: m.channel, install: m.install, last: m.last })), published: published(),
+    active,
+    period: { batches: p.reduce((s, d) => s + d.machines, 0), machines: periodMachines.length, owners, partial_batches: 6 },
+    machines: periodMachines.map((m, i) => ({ label: m.id.slice(0, 8), os: m.os, version: m.version, channel: m.channel, install: i % 13 === 0 ? null : m.install, last: m.last })), published: published(),
+    machine_env: [...machineEnv.values()].sort((a, b) => a.key.localeCompare(b.key) || b.machines - a.machines || a.value.localeCompare(b.value)),
     daily: p, env, per_owner: [{ machines: 1, owners: 22 }, { machines: 2, owners: 6 }, { machines: 3, owners: 2 }, { machines: 4, owners: 1 }],
     by_dims, by_bucket, logs, trend, counters,
   };

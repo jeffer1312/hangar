@@ -2,7 +2,8 @@ import { ArrowRight, CalendarX, Info, MessagesSquare, Monitor, TriangleAlert, Us
 import { Area, AreaChart } from "recharts";
 import { BarList, Block, Empty, Num, Section } from "@/components/kit";
 import { DailyArea } from "@/components/charts";
-import type { Derived } from "@/lib/derive";
+import { recordKey, type Derived } from "@/lib/derive";
+import { happened, headline, lowerFirst } from "@/lib/failure";
 import { compact, fmt, pct0, quantity } from "@/lib/format";
 import { section } from "@/lib/sections";
 import type { Summary } from "@/lib/types";
@@ -76,6 +77,29 @@ export function Overview({ data, d }: { data: Summary; d: Derived }) {
   }
   const partial = data.period.partial_batches || 0, dropped = d.droppedRecords + d.droppedSteps;
   const onlyRecords = !d.failTotal && data.records.length > 0;
+  // Receptor antigo não manda as pessoas do período: os cartões ficam nos 30 dias.
+  const legacy = data.period.owners == null, days = data.days;
+  const inPeriod = (n7: number) => "nos últimos " + days + " dias" + (days === 7 ? "" : " · " + n7 + " em 7");
+  const machinesKpi = legacy ? { value: a.machines_30d, note: a.machines_7d + " nos últimos 7 dias" } : { value: data.period.machines, note: inPeriod(a.machines_7d) };
+  const ownersKpi = legacy ? { value: a.owners_30d, note: a.owners_7d + " nos últimos 7 dias" } : { value: data.period.owners ?? 0, note: inPeriod(a.owners_7d) };
+  // As falhas com detalhe dizem o que aconteceu; receptor antigo sem elas fica com os contadores.
+  const topRecords = [...data.records].sort((x, y) => y.count - x.count).slice(0, 5);
+  const titleCounts = new Map<string, number>();
+  for (const r of topRecords) { const h = headline(r); titleCounts.set(h, (titleCounts.get(h) ?? 0) + 1); }
+  const recordLabel = (r: Summary["records"][number]) => {
+    const h = headline(r);
+    if ((titleCounts.get(h) ?? 0) <= 1) return h;
+    const extra = happened(r).cause?.replace(/\.$/, "") ?? r.codigo ?? r.event;
+    return extra ? h + " (" + lowerFirst(extra) + ")" : h;
+  };
+  const common = topRecords.length
+    ? topRecords.map(r => { const label = recordLabel(r); return { key: recordKey(r), label, text: label, value: r.count, machines: r.machines }; })
+    : d.failures.slice(0, 5).map(f => ({ ...f, text: f.label }));
+  const commonTotal = data.records.length ? data.records.reduce((s, r) => s + r.count, 0) : d.failTotal;
+  const truncated = data.records.length > 0 && (data.records_total ?? data.records.length) > data.records.length;
+  const commonLink = truncated
+    ? "Ver mais de " + fmt.format(commonTotal) + " falhas"
+    : commonTotal === 1 ? "Ver a falha" : "Ver as " + fmt.format(commonTotal) + " falhas";
   const notes = [
     partial ? "Dados parciais: " + quantity(partial, "pacote ainda não é final", "pacotes ainda não são finais") + "." : "",
     dropped ? "Corte no envio: " + [d.droppedRecords ? quantity(d.droppedRecords, "registro de falha não coube", "registros de falha não couberam") : "",
@@ -89,29 +113,29 @@ export function Overview({ data, d }: { data: Summary; d: Derived }) {
         </p>
       ) : null}
       <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-        <Kpi href="#s-machines" icon={Monitor} hue={section("machines").hue} label="Máquinas ativas" value={a.machines_30d}
-          note={a.machines_7d + " nos últimos 7 dias"} trend={d.machinesDaily} />
-        <Kpi href="#s-machines" icon={Users} hue={s.hue} label="Pessoas" value={a.owners_30d} note={a.owners_7d + " nos últimos 7 dias"} />
+        <Kpi href="#s-machines" icon={Monitor} hue={section("machines").hue} label="Máquinas ativas" value={machinesKpi.value}
+          note={machinesKpi.note} trend={d.machinesDaily} />
+        <Kpi href="#s-machines" icon={Users} hue={s.hue} label="Pessoas" value={ownersKpi.value} note={ownersKpi.note} />
         <Kpi href="#s-agents" icon={MessagesSquare} hue={section("agents").hue} label="Mensagens enviadas" value={d.messages}
           note={fmt.format(d.turns) + " respostas do agente"} trend={d.agentDays.map(r => ({ value: r.total }))} />
         <Kpi href={onlyRecords ? "#failure-details" : "#s-problems"} icon={TriangleAlert} hue={section("problems").hue} bad={d.failTotal > 0}
           label={onlyRecords ? "Falhas nos contadores" : "Falhas"} value={d.failTotal}
-          note={onlyRecords ? "Ver falhas com detalhe" : d.failTotal ? quantity(d.failures.length, "tipo de falha", "tipos de falha") : "nenhuma no período"} />
+          note={onlyRecords ? "Ver falhas com detalhe" : d.failTotal ? quantity(d.failures.length, "tipo de falha", "tipos de falha") : "nenhuma no período"}
+          trend={d.failuresDaily} />
       </div>
       <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
         <Block title="Máquinas ativas por dia" explain="Quantas máquinas mandaram pacote em cada dia (UTC).">
           <DailyArea rows={d.machinesDaily} unit={["máquina", "máquinas"]} color={section("machines").hue} label="Máquinas ativas por dia" height={230} />
         </Block>
         <Block title="Falhas mais comuns" explain="O que mais deu errado no período.">
-          {d.failTotal ? (
+          {common.length ? (
             <div style={{ "--hue": section("problems").hue } as React.CSSProperties} className="flex flex-1 flex-col">
-              <BarList items={d.failures.slice(0, 5).map(f => ({ ...f, text: f.label }))} />
-              <a href="#s-problems" className="mt-auto inline-flex min-h-11 items-center gap-1 pt-2 text-[13px] text-primary hover:underline">
-                Ver as {fmt.format(d.failTotal)} falhas<ArrowRight className="size-3.5" />
+              <BarList items={common} />
+              <a href={data.records.length ? "#failure-details" : "#s-problems"} className="mt-auto inline-flex min-h-11 items-center gap-1 pt-2 text-[13px] text-primary hover:underline">
+                {commonLink}<ArrowRight className="size-3.5" />
               </a>
             </div>
-          ) : onlyRecords ? <Empty icon={Info}>Há falhas com detalhe que não aparecem nos contadores do período. <a className="text-primary" href="#failure-details">Ver em Problemas</a></Empty>
-            : <Empty tone="ok">Nenhuma falha no período.</Empty>}
+          ) : <Empty tone="ok">Nenhuma falha no período.</Empty>}
         </Block>
       </div>
       <Acceptance data={data} />

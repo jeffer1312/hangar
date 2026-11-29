@@ -9,7 +9,7 @@ use axum::response::Response;
 use chrono_tz::Tz;
 use hangar_scheduled_tasks::{
     DispatchHandle, Dispatcher, Engine, Error, Host, HostFuture, Outcome, Status, Store,
-    SystemClock, Target, Task, TaskInput,
+    SystemClock, Target, Task, TaskInput, TaskPatch,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -23,18 +23,22 @@ pub struct Service {
     /// Só a abertura que deu certo fica guardada: a que falhou tenta de novo no próximo pedido.
     engine: OnceCell<Arc<Engine>>,
     dispatch: std::sync::OnceLock<DispatchHandle>,
+    /// Se o despachante executa sozinho (`CP_AUTOMACOES`); vazio antes de ele nascer.
+    automatic: std::sync::OnceLock<bool>,
 }
 impl Service {
     /// Costura para servidor isolado, sem inicializar produtores, sessões ou hooks da máquina.
     pub fn with_engine(engine: Arc<Engine>, dispatch: DispatchHandle) -> Self {
         let service = Self::from_engine(engine);
         let _ = service.dispatch.set(dispatch);
+        let _ = service.automatic.set(true);
         service
     }
     pub fn from_engine(engine: Arc<Engine>) -> Self {
         Self {
             engine: OnceCell::new_with(Some(engine)),
             dispatch: std::sync::OnceLock::new(),
+            automatic: std::sync::OnceLock::new(),
         }
     }
 
@@ -43,10 +47,12 @@ impl Service {
             .get_or_try_init(|| async {
                 let home = state.accounts.env.home.clone();
                 let (store, timezone) = tokio::task::spawn_blocking(move || {
-                    let timezone = iana_time_zone::get_timezone()
-                        .map_err(|_| Error::unavailable())?
-                        .parse::<Tz>()
-                        .map_err(|_| Error::unavailable())?;
+                    // Fuso ilegível não trava o agendador: vale UTC, que a lista mostra a quem agenda.
+                    let name = iana_time_zone::get_timezone().ok();
+                    let timezone: Tz = hangar_scheduled_tasks::zone_or_utc(name.as_deref());
+                    if name.as_deref() != Some(timezone.name()) {
+                        tracing::warn!(code = "scheduled_timezone_fallback", "fuso da máquina ilegível; tarefas em UTC");
+                    }
                     Ok::<_, Error>((
                         Store::open(&home.join(".hangar/scheduled-tasks.sqlite3"))?,
                         timezone,
@@ -73,16 +79,25 @@ pub(crate) fn spawn(
     tokio::spawn(run_after_restoration(state, restoration))
 }
 
-/// Só publica o despachante depois do restauro e da preparação efetiva dos provedores.
+/// Quanto o despachante espera o restauro das sessões antes de nascer mesmo assim.
+const RESTORATION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Só publica o despachante depois do restauro e da preparação efetiva dos provedores. Restauro que
+/// não termina não deixa a máquina sem tarefas: passado o prazo, ele nasce e avisa no log.
 pub async fn run_after_restoration(state: Arc<AppState>, restoration: crate::startup::Readiness) {
-    state.startup.wait().await;
-    restoration.wait().await;
+    let ready = async {
+        state.startup.wait().await;
+        restoration.wait().await;
+    };
+    if tokio::time::timeout(RESTORATION_DEADLINE, ready).await.is_err() {
+        tracing::warn!(code = "scheduled_restoration_timeout", "restauro das sessões sem fim; agendador segue sem ele");
+    }
     // Falha de abertura ou recuperação pode ser passageira (disco, trava do SQLite): o despachante
     // só nasce depois da recuperação, então a subida insiste com espera crescente.
     let mut wait = std::time::Duration::from_secs(1);
     let engine = loop {
         let ready = match state.scheduled_tasks.engine(&state).await {
-            Ok(engine) => engine.store.recover().map(|()| engine),
+            Ok(engine) => engine.recover().await.map(|()| engine),
             Err(error) => Err(error),
         };
         match ready {
@@ -116,6 +131,7 @@ pub async fn run_after_restoration(state: Arc<AppState>, restoration: crate::sta
     if state.scheduled_tasks.dispatch.set(handle).is_err() {
         return;
     }
+    let _ = state.scheduled_tasks.automatic.set(automatic);
     dispatcher.run().await;
 }
 
@@ -142,12 +158,7 @@ impl Host for SessionHost {
                     session_key,
                     conversation: expected_conversation,
                 } => {
-                    if name.is_empty()
-                        || name.len() > 64
-                        || !name
-                            .bytes()
-                            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-                    {
+                    if !hangar_core::ids::valid_session_name(&name) {
                         return Err(Error::invalid("Nome de sessão inválido."));
                     }
                     let home = state.accounts.env.home.clone();
@@ -216,6 +227,21 @@ impl Host for SessionHost {
             }
         })
     }
+    fn is_open(&self, name: &str) -> HostFuture<'_, Result<bool, Error>> {
+        let name = name.to_owned();
+        Box::pin(async move {
+            let state = self.0.upgrade().ok_or_else(Error::unavailable)?;
+            if let Some(runtime) = state.state.runtime.get()
+                && runtime.asleep(&name).await.is_some()
+            {
+                return Ok(true);
+            }
+            // Pane no multiplexador (com terminal, de qualquer agente) ou sidecar (sem terminal).
+            let home = state.accounts.env.home.clone();
+            let local = crate::mcp::identity::Local { home: &home, mux: &state.list.env().mux };
+            Ok(crate::mcp::identity::exists(&local, &name).await)
+        })
+    }
     fn dispatch(&self, attempt: hangar_scheduled_tasks::Attempt) -> HostFuture<'_, Outcome> {
         Box::pin(async move {
             let Some(state) = self.0.upgrade() else {
@@ -248,11 +274,16 @@ impl Host for SessionHost {
                             session: Some(name.clone()),
                         }
                     } else {
+                        // 4xx e os 5xx destes códigos vêm antes da escrita e podem ser repetidos; outro 5xx fica incerto.
+                        let before_write = matches!(
+                            body["detail"]["code"].as_str(),
+                            Some("scheduled_runtime_unavailable" | "runtime_unhealthy" | "locate_timeout")
+                        );
                         failed(
                             body["detail"]["msg"]
                                 .as_str()
                                 .unwrap_or("Não foi possível confirmar o envio para a sessão."),
-                            status.is_server_error(),
+                            status.is_server_error() && !before_write,
                             Some(name.clone()),
                         )
                     }
@@ -322,15 +353,10 @@ impl Host for SessionHost {
     }
 }
 
+/// Os campos permitidos o armazenamento confere ao gravar; aqui só a forma do pedido de abertura.
 fn validate_launch(launch: &Value) -> Result<SessionOpenRequest, Error> {
-    let Some(object) = launch.as_object() else {
+    if !launch.is_object() {
         return Err(Error::invalid("Opções de abertura inválidas."));
-    };
-    let allowed = hangar_session_open_fields::SCHEDULED_LAUNCH;
-    if object.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(Error::invalid(
-            "As opções contêm campos internos ou segredos.",
-        ));
     }
     SessionOpenRequest::parse(
         &serde_json::to_vec(launch).map_err(|_| Error::invalid("Opções inválidas."))?,
@@ -377,6 +403,7 @@ fn task_value(task: Task) -> Value {
     let mut value = serde_json::to_value(task).unwrap_or(Value::Null);
     if let Some(object) = value.as_object_mut() {
         object.remove("attempt");
+        object.remove("retries");
     }
     value
 }
@@ -486,17 +513,20 @@ async fn inner(
             .and_then(|(_, value)| value.parse::<u64>().ok())
     });
     if matches!(method, Method::GET | Method::HEAD) && id.is_none() {
-        return Ok((
-            StatusCode::OK,
-            json!({"tasks":engine.store.list()?.into_iter().map(task_value).collect::<Vec<_>>(),"server_time":engine.now().to_rfc3339(),"timezone":engine.timezone.name()}),
-        ));
+        let mut body = json!({"tasks":engine.list().await?.into_iter().map(task_value).collect::<Vec<_>>(),"server_time":engine.now().to_rfc3339(),"timezone":engine.timezone.name()});
+        if let Some(automatic) = state.scheduled_tasks.automatic.get() {
+            body["automatic"] = json!(automatic);
+        }
+        return Ok((StatusCode::OK, body));
     }
     if method == Method::DELETE {
-        engine.store.delete(
-            id.as_deref()
-                .ok_or_else(|| Error::invalid("Identificador ausente."))?,
-            revision.ok_or_else(|| Error::invalid("Informe a revisão da tarefa."))?,
-        )?;
+        engine
+            .delete(
+                id.as_deref()
+                    .ok_or_else(|| Error::invalid("Identificador ausente."))?,
+                revision.ok_or_else(|| Error::invalid("Informe a revisão da tarefa."))?,
+            )
+            .await?;
         return Ok((StatusCode::OK, json!({"ok":true})));
     }
     if action == Some("run") {
@@ -514,7 +544,8 @@ async fn inner(
             .run_now(
                 id.as_deref()
                     .ok_or_else(|| Error::invalid("Identificador ausente."))?,
-            )?;
+            )
+            .await?;
         return Ok((StatusCode::ACCEPTED, json!({"ok":true})));
     }
     let bytes = to_bytes(req.into_body(), 192 * 1024)
@@ -533,13 +564,11 @@ async fn inner(
             .map_err(|_| Error::invalid("Informe enabled e revision."))?;
         return Ok((
             StatusCode::OK,
-            task_value(engine.store.set_enabled(
-                id.as_deref().unwrap_or_default(),
-                patch.enabled,
-                patch.revision,
-                engine.now(),
-                &engine.timezone,
-            )?),
+            task_value(
+                engine
+                    .set_enabled(id.as_deref().unwrap_or_default(), patch.enabled, patch.revision)
+                    .await?,
+            ),
         ));
     }
     let revision = if method == Method::PUT {
@@ -557,15 +586,19 @@ async fn inner(
         Some(_) if method == Method::POST => return Err(Error::request_id()),
         Some(_) => None,
     };
-    let input: TaskInput = serde_json::from_value(body)
-        .map_err(|_| Error::invalid("Informe todos os campos da tarefa no formato esperado."))?;
     let task = if method == Method::POST {
+        let input: TaskInput = serde_json::from_value(body).map_err(|_| {
+            Error::invalid("Informe todos os campos da tarefa no formato esperado.")
+        })?;
         engine
             .create_with_request(input, request_id.as_deref())
             .await?
     } else {
+        // A edição pode trazer só o que muda: o agente não precisa reenviar a tarefa inteira.
+        let patch: TaskPatch = serde_json::from_value(body)
+            .map_err(|_| Error::invalid("Os campos da edição não estão no formato esperado."))?;
         engine
-            .update(id.as_deref().unwrap_or_default(), input, revision)
+            .update(id.as_deref().unwrap_or_default(), patch, revision)
             .await?
     };
     Ok((
