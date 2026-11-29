@@ -7,6 +7,8 @@ pub(in crate::runtime) use dispatch::send_opening;
 mod deferred_episode;
 mod native;
 mod observe;
+pub(crate) use hangar_agy_live::{STATUS_UNREADABLE as AGY_LIVE_STATUS_UNREADABLE, SUBAGENTS_UNREADABLE as AGY_LIVE_SUBAGENTS_UNREADABLE,
+    TRANSCRIPT_UNREADABLE as AGY_LIVE_TRANSCRIPT_UNREADABLE};
 mod kimi_status;
 pub(in crate::runtime) mod storage;
 pub(in crate::runtime) mod targets;
@@ -751,6 +753,8 @@ struct Observer {
     binding: crate::interactions::InteractionBinding,
     working_revision: u64,
     in_progress: bool,
+    /// A faixa ao vivo do `agy`, que o sem terminal recebe pelo ACP.
+    agy_tool: Arc<std::sync::Mutex<hangar_agy_live::AgyLiveTool>>,
 }
 impl Observer {
     fn new(target: &OtherTarget, options: &OtherOptions) -> Result<Self, RuntimeError> {
@@ -770,6 +774,7 @@ impl Observer {
             binding,
             working_revision: 0,
             in_progress: false,
+            agy_tool: Arc::new(std::sync::Mutex::new(Default::default())),
         })
     }
     async fn round(
@@ -820,6 +825,20 @@ impl Observer {
                     crate::telemetry_hooks::speed_ready(&target.name);
                 }
                 self.memory = observed.memory;
+                // Turno do Antigravity que parou numa falha (cota, rede): o mesmo aviso do sem terminal, que a pessoa vê
+                // até o próximo pedido. A tentativa que o `agy` recupera não conta.
+                if target.provider == hangar_transcript::Provider::Antigravity && observed.state.state == "idle" && observed.state.problema.is_none() {
+                    let (band, transcript) = (self.agy_tool.clone(), target.transcript.clone());
+                    let failure = tokio::task::spawn_blocking(move || band.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).failure(&transcript))
+                        .await.unwrap_or_else(|_| {
+                            tracing::warn!(code = "agy_live_task_failed", "falha do turno do Antigravity não lida nesta rodada");
+                            None
+                        });
+                    if let Some(detail) = failure {
+                        observed.state.problema = Some("headless_turno_erro".into());
+                        observed.state.problema_detalhe = Some(detail);
+                    }
+                }
                 let prior = live.borrow().clone();
                 let mut next = super::protocol::LiveState {
                     binding: Some(self.binding.clone()),
@@ -834,6 +853,19 @@ impl Observer {
                     error: None,
                     ..prior.as_deref().cloned().unwrap_or_default()
                 };
+                // Só com o chat aberto, como a prévia: ninguém lê a faixa sem ele.
+                if target.provider == hangar_transcript::Provider::Antigravity {
+                    next.tool = if interested {
+                        // Lê arquivos: fora do executor, como a leitura da rodada; o cache segue entre as rodadas.
+                        let (band, transcript, working) = (self.agy_tool.clone(), target.transcript.clone(), observed.state.state == "working");
+                        tokio::task::spawn_blocking(move || band.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).tool(&transcript, working)
+                            .map(|(name, input)| crate::runtime::antigravity::live_tool(&name, input)).unwrap_or_default())
+                            .await.unwrap_or_else(|_| {
+                                tracing::warn!(code = "agy_live_task_failed", "faixa ao vivo do Antigravity não lida nesta rodada");
+                                String::new()
+                            })
+                    } else { String::new() };
+                }
                 if interested
                     && let Some(preview) = &options.preview
                     && let Some(event) = preview.update(OtherPreviewContext {

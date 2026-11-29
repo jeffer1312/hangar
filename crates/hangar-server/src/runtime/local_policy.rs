@@ -575,12 +575,16 @@ fn codex_status(payload: &Value, now: f64) -> Value {
 
 // ---- skill_catalog ----
 
-/// Habilitadas com nome e caminho; homônimas ganham `:<sha256(path)[:8]>`; ordenadas por nome.
+/// Habilitadas com nome e caminho; homônimas e as com nome de controle ganham `:<sha256(path)[:8]>`; ordenadas por nome.
 fn skill_catalog(payload: &Value) -> Result<Value, RuntimeError> {
     let catalog = payload.get("catalog").filter(|catalog| catalog.is_object()).ok_or_else(|| error("policy_input"))?;
     let found = skills(catalog).into_iter().find(|skill| payload.get("name").is_some_and(|wanted| &skill["name"] == wanted));
     Ok(json!({"skill": found}))
 }
+
+/// Comandos que o compositor do Codex trata como controle. Skill com um desses nomes ganha o sufixo das
+/// homônimas para continuar alcançável.
+pub const CODEX_CONTROLS: &[&str] = &["clear", "compact", "goal", "plan", "pwd", "cwd"];
 
 /// O `skills_do_catalogo` do Python sobre a resposta do `skills/list`.
 pub fn skills(catalog: &Value) -> Vec<Value> {
@@ -594,7 +598,7 @@ pub fn skills(catalog: &Value) -> Vec<Value> {
     for skill in by_path.values() { *counts.entry(skill["name"].as_str().unwrap_or("")).or_default() += 1; }
     let mut skills: Vec<Value> = by_path.iter().map(|(path, skill)| {
         let native = skill["name"].as_str().unwrap_or("");
-        let name = if counts[native] > 1 {
+        let name = if counts[native] > 1 || CODEX_CONTROLS.contains(&native) {
             let hash = digest::digest(&digest::SHA256, path.as_bytes());
             format!("{native}:{}", hash.as_ref()[..4].iter().map(|byte| format!("{byte:02x}")).collect::<String>())
         } else { native.to_owned() };

@@ -91,6 +91,27 @@ wire!(pub struct ThreadTurnsListParams {
     #[serde(skip_serializing_if = "Option::is_none")] pub items_view:Option<String>,
 });
 wire!(pub struct ThreadCompactStartParams { pub thread_id:String });
+wire!(pub struct ThreadGoalGetParams { pub thread_id:String });
+wire!(pub struct ThreadGoalSetParams {
+    pub thread_id:String,
+    pub origin:String,
+    #[serde(skip_serializing_if = "Option::is_none")] pub objective:Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub status:Option<String>,
+});
+wire!(pub struct ThreadGoalClearParams { pub thread_id:String, pub origin:String });
+wire!(pub struct ThreadGoalGetResponse { pub goal:Option<ThreadGoal> });
+wire!(pub struct ThreadGoalSetResponse { pub goal:ThreadGoal });
+wire!(pub struct ThreadGoalClearResponse { pub cleared:bool });
+
+#[derive(Clone,Debug,Default,PartialEq,Serialize,Deserialize)]
+#[cfg_attr(test,derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct ThreadGoal {
+    pub thread_id:String,
+    pub objective:String,
+    pub status:String,
+}
+
 wire!(pub struct ThreadUnsubscribeParams { pub thread_id:String });
 wire!(pub struct ThreadBackgroundTerminalsTerminateParams { pub thread_id:String, pub process_id:String });
 // `Settings` do `collaborationMode` é snake_case no schema; não usa a macro.
@@ -134,6 +155,9 @@ pub enum ClientRequest {
     #[serde(rename = "thread/turns/list")] ThreadTurnsList(ThreadTurnsListParams),
     #[serde(rename = "thread/settings/update")] ThreadSettingsUpdate(ThreadSettingsUpdateParams),
     #[serde(rename = "thread/compact/start")] ThreadCompactStart(ThreadCompactStartParams),
+    #[serde(rename = "thread/goal/get")] ThreadGoalGet(ThreadGoalGetParams),
+    #[serde(rename = "thread/goal/set")] ThreadGoalSet(ThreadGoalSetParams),
+    #[serde(rename = "thread/goal/clear")] ThreadGoalClear(ThreadGoalClearParams),
     #[serde(rename = "thread/unsubscribe")] ThreadUnsubscribe(ThreadUnsubscribeParams),
     #[serde(rename = "thread/backgroundTerminals/terminate")] ThreadBackgroundTerminalsTerminate(ThreadBackgroundTerminalsTerminateParams),
     #[serde(rename = "turn/start")] TurnStart(TurnStartParams),
@@ -149,7 +173,7 @@ pub enum ClientRequest {
 
 impl ClientRequest {
     pub const METHODS:&[&str] = &["initialize","thread/start","thread/resume","thread/read","thread/turns/list","thread/settings/update",
-        "thread/compact/start","thread/unsubscribe","thread/backgroundTerminals/terminate","turn/start","turn/steer",
+        "thread/compact/start","thread/goal/get","thread/goal/set","thread/goal/clear","thread/unsubscribe","thread/backgroundTerminals/terminate","turn/start","turn/steer",
         "turn/interrupt","model/list","skills/list","account/rateLimits/read","account/read","account/login/start","account/login/cancel"];
 
     pub fn into_parts(self) -> (&'static str,Value) {
@@ -183,6 +207,7 @@ pub enum ThreadStatus {
 #[serde(rename_all = "camelCase", default)]
 pub struct Thread {
     pub id:String,
+    pub cwd:Option<String>,
     pub path:Option<String>,
     pub status:ThreadStatus,
     pub turns:Vec<Turn>,
@@ -536,6 +561,7 @@ mod tests {
         use ClientRequest as C;
         let all = vec![C::Initialize(Default::default()),C::ThreadStart(Default::default()),C::ThreadResume(Default::default()),
             C::ThreadRead(Default::default()),C::ThreadTurnsList(Default::default()),C::ThreadSettingsUpdate(Default::default()),C::ThreadCompactStart(Default::default()),
+            C::ThreadGoalGet(Default::default()),C::ThreadGoalSet(Default::default()),C::ThreadGoalClear(Default::default()),
             C::ThreadUnsubscribe(Default::default()),C::ThreadBackgroundTerminalsTerminate(Default::default()),C::TurnStart(Default::default()),
             C::TurnSteer(Default::default()),C::TurnInterrupt(Default::default()),C::ModelList(Default::default()),
             C::SkillsList(Default::default()),C::AccountRateLimitsRead,C::AccountRead(Default::default()),
@@ -543,7 +569,7 @@ mod tests {
         // Sem curinga: variante nova não compila até entrar na lista acima.
         for request in &all {
             match request { C::Initialize(_)|C::ThreadStart(_)|C::ThreadResume(_)|C::ThreadRead(_)|C::ThreadTurnsList(_)|C::ThreadSettingsUpdate(_)
-                |C::ThreadCompactStart(_)|C::ThreadUnsubscribe(_)|C::ThreadBackgroundTerminalsTerminate(_)|C::TurnStart(_)
+                |C::ThreadCompactStart(_)|C::ThreadGoalGet(_)|C::ThreadGoalSet(_)|C::ThreadGoalClear(_)|C::ThreadUnsubscribe(_)|C::ThreadBackgroundTerminalsTerminate(_)|C::TurnStart(_)
                 |C::TurnSteer(_)|C::TurnInterrupt(_)|C::ModelList(_)|C::SkillsList(_)|C::AccountRateLimitsRead|C::AccountRead(_)
                 |C::AccountLoginStart(_)|C::AccountLoginCancel(_) => {} }
         }

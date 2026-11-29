@@ -67,6 +67,8 @@ pub enum OperationKind {
     SetMode, SkipQuestion, Restart, OpenTerminal, Reload, Cwd, Detach, RefreshHooks,
     /// Codex: encerra um comando que ficou rodando (`thread/backgroundTerminals/terminate`).
     TerminateTerminal,
+    /// Comandos locais do compositor do Codex.
+    CodexSlash,
     /// Claude: para uma tarefa (subagente ou shell em fundo) pelo `stop_task` da CLI.
     StopTask,
     ReadSubagent, SubagentMessage,

@@ -2,8 +2,9 @@
 //! `PLANNER_RESPONSE`), o modelo vem do rodapé do `agy` publicado pelo ator, que já mostra a troca por `/model`
 //! antes da próxima resposta.
 //!
-//! A janela do modelo vem do cache do models.dev (`costs::pricing::context_window`): o `agy` não a diz. Modelo
-//! fora do cache leva `window: 0`, e as telas mostram o número sem porcentagem.
+//! A janela do modelo vem da statusline do `agy` (`hangar_antigravity::status`, gravada ao lado da conversa); sem ela,
+//! do cache do models.dev (`costs::pricing::context_window`). Modelo fora dos dois leva `window: 0`, e as telas mostram
+//! o número sem porcentagem.
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
@@ -71,10 +72,22 @@ fn last_response(bytes: &[u8], cut: bool) -> Reading {
     None
 }
 
+/// O modelo da statusline (`Gemini 3.8 Flash (Low)`, `Orchestrator (Neon)`) e o da linha (`gemini-3.8-flash-low`,
+/// `gemini-pro-orchestrator-neon`) são o mesmo quando um nome, só com letras e números, contém o outro.
+fn same_model(status: Option<&str>, row: Option<&str>) -> bool {
+    let key = |text: &str| text.chars().filter(char::is_ascii_alphanumeric).map(|c| c.to_ascii_lowercase()).collect::<String>();
+    match (status.map(key), row.map(key)) {
+        (Some(status), Some(row)) if !status.is_empty() && !row.is_empty() => row.contains(&status) || status.contains(&row),
+        _ => false,
+    }
+}
+
 /// Uma leitura por versão do arquivo: a lista roda a cada 1,5 s e o transcript só muda por resposta.
 #[derive(Default)]
 pub struct AgyContextCache {
     entries: Capped<String, (Option<FileKey>, Reading)>,
+    /// A janela e o modelo que a statusline gravou, por arquivo (`hangar-status/<id>.json`) e versão dele.
+    windows: Capped<std::path::PathBuf, (FileKey, Option<(u64, Option<String>)>)>,
 }
 
 impl AgyContextCache {
@@ -94,7 +107,23 @@ impl AgyContextCache {
         if let Some((used, window)) = acp { row.context = Some(ContextUse { used, window }); }
     }
 
+    /// A janela que a statusline do `agy` gravou para a conversa do transcript (`brain/<id>/…` →
+    /// `hangar-status/<id>.json`), relida só quando o arquivo muda.
+    fn status_window(&mut self, transcript: &Path) -> Option<(u64, Option<String>)> {
+        let (brain, conversation) = hangar_antigravity::paths::place_of_transcript(transcript)?;
+        let data = brain.parent()?;
+        let path = hangar_antigravity::status::path(data, &conversation)?;
+        let version = std::fs::metadata(&path).ok().and_then(|metadata| file_key(&metadata))?;
+        if let Some((seen, window)) = self.windows.get(&path) && *seen == version { return window.clone(); }
+        // Arquivo que não abriu ou fora do formato não fica guardado como "sem janela": a rodada seguinte relê.
+        let status = hangar_antigravity::status::read(data, &conversation)?;
+        let window = hangar_antigravity::status::window(&status).map(|window| (window, status["model"].as_str().map(str::to_owned)));
+        self.windows.insert(path, (version, window.clone()));
+        window
+    }
+
     fn from_transcript(&mut self, row: &mut SessionRow, pricing_dir: &Path, jsonl: String) {
+        let status = self.status_window(Path::new(&jsonl));
         let version = std::fs::metadata(&jsonl).ok().and_then(|metadata| file_key(&metadata));
         let cached = self.entries.get(&jsonl).filter(|(seen, _)| version.is_some() && *seen == version).map(|(_, reading)| reading.clone());
         let reading = match cached {
@@ -115,7 +144,10 @@ impl AgyContextCache {
         };
         let answered = reading.as_ref().and_then(|(_, model)| model.as_deref());
         row.model = row_model(row.model.as_deref(), answered);
-        let window = row.model.as_deref().and_then(|model| crate::costs::pricing::context_window(pricing_dir, model)).unwrap_or(0);
+        // A janela gravada vale para o modelo dela: trocado o modelo, até a statusline seguinte, vale a do models.dev.
+        let window = status.filter(|(_, model)| same_model(model.as_deref(), row.model.as_deref())).map(|(window, _)| window)
+            .or_else(|| row.model.as_deref().and_then(|model| crate::costs::pricing::context_window(pricing_dir, model)))
+            .unwrap_or(0);
         row.context = reading.as_ref().filter(|(used, _)| *used > 0).map(|(used, _)| ContextUse { used: *used, window });
     }
 }
@@ -192,5 +224,30 @@ mod tests {
         cache.decorate(&mut row, &pricing, None);
         assert_eq!(row.context, Some(ContextUse { used: 9395, window: 1048576 }), "a janela do modelo base vale para o esforço");
         assert_eq!(row.model.as_deref(), Some("gemini-4-neon-medium"), "o rodapé novo vence o transcript antigo");
+    }
+
+    /// Com terminal a janela vem da statusline do `agy`, gravada ao lado da conversa, mesmo com modelo fora do models.dev.
+    #[test]
+    fn with_a_terminal_the_status_line_gives_the_window() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = "46681654-ba5a-46ec-a3c2-46e13eb2fafc";
+        let data = dir.path().join("antigravity-cli");
+        let path = data.join("brain").join(id).join(".system_generated/logs/transcript_full.jsonl");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, line(json!({"type":"PLANNER_RESPONSE","model":"gemini-3.8-flash-low","input_tokens":40000,"cache_read_tokens":8392}))).unwrap();
+        let payload = json!({"conversation_id": id, "model": {"id": "Gemini 3.8 Flash (Low)"},
+            "context_window": {"context_window_size": 1048576, "used_percentage": 4.6}, "agent_state": "idle"});
+        hangar_antigravity::status::record(&payload, &data).unwrap();
+        let mut row: SessionRow = serde_json::from_value(json!({"name": "agy", "provider": "antigravity", "jsonl": path.to_string_lossy()})).unwrap();
+        let mut cache = AgyContextCache::default();
+        cache.decorate(&mut row, &dir.path().join("pricing"), None);
+        assert_eq!(row.context, Some(ContextUse { used: 48392, window: 1048576 }));
+        // Modelo trocado e a statusline ainda com o antigo: a janela gravada não vale.
+        let mut other = payload.clone();
+        other["model"]["id"] = json!("Claude Opus 5.5 (High)");
+        hangar_antigravity::status::record(&other, &data).unwrap();
+        let mut row: SessionRow = serde_json::from_value(json!({"name": "agy", "provider": "antigravity", "jsonl": path.to_string_lossy()})).unwrap();
+        cache.decorate(&mut row, &dir.path().join("pricing"), None);
+        assert_eq!(row.context, Some(ContextUse { used: 48392, window: 0 }));
     }
 }

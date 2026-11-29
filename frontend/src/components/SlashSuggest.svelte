@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { slashMatches, type CommandInfo } from '@hangar/core';
+  import { codexCommandDescription, slashMatches, type CommandInfo } from '@hangar/core';
   import * as m from '../paraglide/messages';
 
   // Tira inline de autocomplete acima do textarea. Aparece enquanto a palavra sob o cursor e um
@@ -61,11 +61,12 @@
 {#if matches.length > 0}
   <div class="suggest" id={listboxId} role="listbox" aria-label={m.slash_sugestoes()}>
     {#each matches as c, index (c.name)}
+      {@const description = codexCommandDescription(c) ?? c.description}
       <button bind:this={rows[index]} class="row" class:selected={c === selected} role="option"
         id="{listboxId}-{index}" tabindex="-1" aria-selected={c === selected}
         onmouseenter={() => (selectedName = c.name)} onclick={() => onPick(c)}>
         <span class="name">{c.display}</span>
-        {#if c.description}<span class="desc">{c.description}</span>{/if}
+        {#if description}<span class="desc">{description}</span>{/if}
         <span class="badge badge--{c.source}">{badge(c.source)}</span>
       </button>
     {/each}

@@ -11,6 +11,7 @@ pub mod paths;
 pub mod probe;
 pub mod quota;
 pub mod settings;
+pub mod status;
 pub mod terms;
 pub mod version;
 

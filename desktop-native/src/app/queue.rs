@@ -122,11 +122,12 @@ pub(super) fn row_place() -> Option<Bounds<Pixels>> {
 }
 
 /// Quem entra no turno em andamento por mensagem: os modos de entrega valem para ele.
-pub(super) fn steers_by_message(provider: &str) -> bool { matches!(provider, "claude" | "codex" | "kimi") }
+pub(super) fn steers_by_message(provider: &str) -> bool { matches!(provider, "claude" | "codex" | "kimi" | "antigravity") }
 
-/// O modo que vale para o agente: o Ctrl+S do Kimi entra no turno sem cortá-lo, e lá "Na conversa" é o envio direto.
+/// O modo que vale para o agente: o Ctrl+S do Kimi e o Alt+M do Antigravity com terminal entram no turno sem cortá-lo,
+/// como o prompt novo do ACP no Antigravity sem terminal; neles "Na conversa" é o envio direto.
 pub(super) fn effective_mode(mode: DeliveryMode, provider: &str) -> DeliveryMode {
-    if mode == DeliveryMode::Conversation && provider == "kimi" { DeliveryMode::Direct } else { mode }
+    if mode == DeliveryMode::Conversation && matches!(provider, "kimi" | "antigravity") { DeliveryMode::Direct } else { mode }
 }
 
 /// "Mandar direto": só com o agente trabalhando.
@@ -560,11 +561,13 @@ mod tests {
         assert!(!sends_direct(false, "working", "claude"), "desligada, a mensagem espera na fila");
         assert!(!sends_direct(true, "idle", "claude"), "parado, o envio comum já entra na hora");
         assert!(!sends_direct(true, "working", "pi"), "o Pi não orienta por mensagem");
+        assert!(sends_direct(true, "working", "antigravity"), "o Alt+M do agy com terminal e o prompt do ACP entram no turno");
     }
 
     #[test]
-    fn conversation_is_a_direct_send_only_for_kimi() {
+    fn conversation_is_a_direct_send_only_for_kimi_and_antigravity() {
         assert_eq!(effective_mode(DeliveryMode::Conversation, "kimi"), DeliveryMode::Direct);
+        assert_eq!(effective_mode(DeliveryMode::Conversation, "antigravity"), DeliveryMode::Direct);
         assert_eq!(effective_mode(DeliveryMode::Conversation, "claude"), DeliveryMode::Conversation);
         assert_eq!(effective_mode(DeliveryMode::Jev, "kimi"), DeliveryMode::Jev);
     }

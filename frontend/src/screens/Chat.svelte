@@ -2986,8 +2986,9 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
     // Em idle a mensagem é digitada na hora: o eco atenuado parecia mensagem entrando na fila.
     pending = [...pending, { id: pendingId, text, solid: currentState === 'idle', afterId: userMessages(events).findLast((m) => !m.id.startsWith('queued-'))?.id }];
     try {
+      let consumed = false;
       if (steer && (sessionProvider === 'codex' || sessionHeadless)) {
-        await steerSession(sessionName, text, sessionServer());
+        consumed = (await steerSession(sessionName, text, sessionServer()))?.consumed === true;
       } else if (!onlyThisSession && sendToPair && pairPeers?.length && !text.trimStart().startsWith('/')) {
         // Slash-command nunca em broadcast (o backend rejeita; mesmo racional do /api/broadcast).
         // /broadcast responde 200 com resultado POR sessão — falha individual (pane de membro
@@ -3002,8 +3003,9 @@ import ShareSessionSheet from '../components/ShareSessionSheet.svelte';
           );
         }
       } else {
-        await sendInput(sessionName, text, sessionServer());
+        consumed = (await sendInput(sessionName, text, sessionServer()))?.consumed === true;
       }
+      if (consumed) pending = pending.filter((p) => p.id !== pendingId);
     } catch (err) {
       console.error('sendInput error:', err);
       // Falhou o envio -> remove o pending que adicionamos (nao ficou enfileirado).

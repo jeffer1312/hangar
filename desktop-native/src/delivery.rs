@@ -201,6 +201,13 @@ impl DeliveryTracker {
         self.records.get(key).and_then(|record| record.outcome.as_ref())
     }
 
+    /// O servidor confirmou um comando local que não produz bolha de usuário.
+    pub fn complete_control(&mut self, key: &SessionKey, text: &str) -> bool {
+        if self.records.get(key).is_none_or(|record| !record.pending || record.text != text) { return false; }
+        self.records.remove(key);
+        true
+    }
+
     pub fn complete(&mut self, key: &SessionKey, text: &str, outcome: SendOutcome) -> bool {
         let Some(record) = self.records.get_mut(key) else { return false; };
         if !record.pending || record.text != text { return false; }
@@ -424,6 +431,18 @@ mod tests {
         assert!(tracker.complete(&key("one"), "hello", SendOutcome::Delivered));
         assert!(!tracker.pending(&key("one")));
         assert!(tracker.outcome(&key("one")).is_none());
+    }
+
+    #[test]
+    fn codex_slash_control_completes_without_waiting_for_a_chat_echo() {
+        let key = key("sessão");
+        let mut tracker = DeliveryTracker::default();
+        assert!(tracker.begin(key.clone(), "/goal pause".into(), HashSet::new()));
+        assert!(!tracker.complete_control(&key, "/goal resume"));
+        assert!(tracker.pending(&key));
+        assert!(tracker.complete_control(&key, "/goal pause"));
+        assert!(!tracker.pending(&key));
+        assert!(!tracker.has_unconfirmed(&key));
     }
 
     #[test]

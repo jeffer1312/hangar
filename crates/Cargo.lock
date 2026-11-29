@@ -1592,6 +1592,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-agy-live"
+version = "0.1.0"
+dependencies = [
+ "hangar-antigravity",
+ "hangar-transcript",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-antigravity"
 version = "0.1.0"
 dependencies = [
@@ -2253,6 +2264,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-resource-catalog"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hangar-reviews"
 version = "0.1.0"
 dependencies = [
@@ -2334,6 +2356,7 @@ dependencies = [
  "form_urlencoded",
  "futures-util",
  "hangar-agent-hooks",
+ "hangar-agy-live",
  "hangar-antigravity",
  "hangar-api",
  "hangar-auth",
@@ -2378,6 +2401,7 @@ dependencies = [
  "hangar-projects",
  "hangar-psmux",
  "hangar-registration",
+ "hangar-resource-catalog",
  "hangar-reviews",
  "hangar-runtime-queue",
  "hangar-scheduled-tasks",

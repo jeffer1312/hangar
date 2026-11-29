@@ -428,13 +428,22 @@ impl Hangar {
 
     /// O envio falhou: o destino local some (o texto volta ao campo por quem trata a falha).
     pub(super) fn send_failed(&mut self, key: &SessionKey, text: &str, cx: &mut Context<Self>) {
+        self.drop_local_send(key, text, "send failed", cx);
+    }
+
+    /// O servidor consumiu um comando que não vira mensagem (`/goal`, `/pwd`): a bolha local sai na hora.
+    pub(super) fn send_consumed(&mut self, key: &SessionKey, text: &str, cx: &mut Context<Self>) {
+        self.drop_local_send(key, text, "command consumed by the server", cx);
+    }
+
+    fn drop_local_send(&mut self, key: &SessionKey, text: &str, why: &'static str, cx: &mut Context<Self>) {
         let same = |local: &Option<Local>| local.as_ref().is_some_and(|l| l.key == *key && l.text == text.trim());
         if !same(&self.local_send) && !same(&self.local_queue) { return; }
-        trace(|| "local destination dropped: the send failed".into());
+        trace(|| format!("local destination dropped: {why}"));
         if same(&self.local_send) { self.local_send = None; }
         if same(&self.local_queue) { self.local_queue = None; }
         self.idle_sends.retain(|send| !(send.key == *key && send.text == text.trim()));
-        self.send_abort("send failed", cx);
+        self.send_abort(why, cx);
         self.sync_tail_rows(cx);
         self.redraw(Area::Conversation, cx);
         self.redraw(Area::Bottom, cx);
