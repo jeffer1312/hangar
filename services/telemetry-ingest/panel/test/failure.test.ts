@@ -2,8 +2,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { afterText, happened, headline, lowerFirst, skewText, stateRows, stepText } from "../src/lib/failure.ts";
-import { CAUSES, CLIENT_CODE_LABEL } from "../src/lib/labels.ts";
+import { afterText, happened, headline, lowerFirst, originOf, skewText, stateRows, stepText } from "../src/lib/failure.ts";
+import { CAUSES, CLIENT_CODE_LABEL, FEATURE_ICON, SCREEN_LABEL, TOOLS, VALUES } from "../src/lib/labels.ts";
 import type { FailureRecord } from "../src/lib/types.ts";
 
 const rec = (over: Partial<FailureRecord>): FailureRecord => ({ level: "warn", event: "health.state", codigo: null, etapa: null, erro_tipo: null,
@@ -120,4 +120,39 @@ test("toda falha que o servidor projeta tem título próprio, nunca o texto do d
   for (const [, feature] of events.matchAll(/\("(?:GET|POST|PUT|PATCH|DELETE)", "[^"]+", "([a-z_.]+)"\)/g)) {
     assert.ok(!headline(rec({ event: "http.action", action: feature, fields: { codigo: "http_409" } })).startsWith("Uma ação"), feature);
   }
+});
+
+test("telas, recursos e ferramentas novos em português", () => {
+  assert.deepEqual(stepText("tela.ver:work_review"), { text: "Abriu a tela: revisão do trabalho", known: true });
+  assert.deepEqual(stepText("tela.ver:integrations"), { text: "Abriu a tela: integrações", known: true });
+  assert.deepEqual(stepText("session.upload"), { text: "Pediu: mandar anexo", known: true });
+  assert.deepEqual(stepText("child_answer"), { text: "Chamou a ferramenta Responder a filha", known: true });
+  const call = rec({ level: "error", event: "mcp.tool", action: "integration_call", fields: { codigo: "tool_failed" } });
+  assert.equal(headline(call), "Chamar integração falhou");
+  for (const tool of ["child_status", "child_answer", "integrations_list", "integration_tools", "integration_call"]) assert.ok(TOOLS[tool], tool);
+});
+
+test("toda tela e todo recurso têm rótulo, e os recursos novos têm ícone", () => {
+  const diary = readFileSync(new URL("../../../../crates/hangar-telemetry/src/diary.rs", import.meta.url), "utf8");
+  const block = diary.slice(diary.indexOf("const SCREENS"), diary.indexOf("];", diary.indexOf("const SCREENS")));
+  const screens = [...block.matchAll(/"([a-z_]+)"/g)].map(m => m[1]);
+  assert.ok(screens.includes("work_review"));
+  for (const s of screens) assert.ok(Object.hasOwn(SCREEN_LABEL, s), s);
+  const events = readFileSync(new URL("../../../../crates/hangar-telemetry/src/events.rs", import.meta.url), "utf8");
+  const routes = events.slice(events.indexOf("pub const FEATURE_ROUTES"), events.indexOf("];", events.indexOf("pub const FEATURE_ROUTES")));
+  const features = [...routes.matchAll(/\("[A-Z]+", "[^"]+", "([a-z_.]+)"\)/g)].map(m => m[1]);
+  features.push(events.match(/SESSION_UPLOAD_FEATURE: &str = "([a-z_.]+)"/)![1]);
+  assert.ok(features.length > 40);
+  for (const f of features) assert.ok(Object.hasOwn(VALUES.feature, f), "rótulo de " + f);
+  for (const f of ["session.upload", "session.auto_continue", "session.baton", "session.rename_suggestion", "session.codex_permissions", "session.mod_press",
+    "placement.clone", "plugins.update", "plugins.enable", "plugins.disable", "plugins.uninstall", "plugins.marketplace_add", "integrations.add", "resource_catalog"]) {
+    assert.ok(Object.hasOwn(FEATURE_ICON, f), "ícone de " + f);
+  }
+});
+
+test("origem da falha: ferramenta do agente, servidor ou app", () => {
+  assert.equal(originOf(rec({ event: "mcp.tool" })), "mcp");
+  assert.equal(originOf(rec({ event: "health.state" })), "server");
+  assert.equal(originOf(rec({ event: "http.action" })), "server");
+  assert.equal(originOf(rec({ event: "sse.caiu" })), "app");
 });

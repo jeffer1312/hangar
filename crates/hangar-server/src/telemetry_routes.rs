@@ -793,6 +793,25 @@ mod tests {
         telemetry.counters().contains(&hangar_telemetry::wire::Counter::new(event, dims, bucket, count))
     }
 
+    #[test]
+    fn telemetry_counts_a_native_visible_slice_in_its_utc_day() {
+        let home = tempfile::tempdir().unwrap();
+        let now: DateTime<Utc> = "2026-11-29T00:04:00Z".parse().unwrap();
+        let since = "2026-11-28T23:55:00Z".parse().unwrap();
+        let clock = Arc::new(std::sync::Mutex::new(since));
+        let reading = clock.clone();
+        let telemetry = Telemetry::for_test(home.path(), Arc::new(move || *reading.lock().unwrap()));
+        telemetry.set_consent(true).unwrap();
+        *clock.lock().unwrap() = now;
+        let period = telemetry.collection().unwrap();
+        let body = br#"{"eventos":[
+            {"evento":"app.visible_time","cliente":"native","ms":120000,"started_at":"2026-11-29T00:00:00+00:00","ts":"2026-11-29T00:02:00+00:00"},
+            {"evento":"app.visible_time","cliente":"native","ms":120000,"started_at":"2026-11-28T23:59:00+00:00","ts":"2026-11-29T00:01:00+00:00"}
+        ]}"#;
+        count_screen_in_period(&telemetry, &period, telemetry.consent_epoch(), now, body, 2);
+        assert!(has(&telemetry, Event::AppVisibleMinutes, Dims::new().with("client", ClientKind::Native), None, 2));
+    }
+
     fn count_screen(telemetry: &Telemetry, body: &[u8], accepted: usize, now: DateTime<Utc>) {
         let period = telemetry.collection().unwrap();
         let mut body: Value = serde_json::from_slice(body).unwrap();
