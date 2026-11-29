@@ -1,5 +1,6 @@
 import { useContext } from 'react';
 import { Text, View } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
 import Animated, { FadeIn, useReducedMotion } from 'react-native-reanimated';
 import { useIsFocused } from 'expo-router/react-navigation';
 import { useSettingsColors } from '../config/colors';
@@ -10,6 +11,7 @@ import * as m from '../../paraglide/messages';
 
 const steps = [3];
 export function ResourceCatalogAnimation({ width }: { width: number }) {
+  const { theme } = useUnistyles();
   const c = useSettingsColors();
   const reduced = useReducedMotion();
   const covered = useContext(WorkingMarkPaused);
@@ -19,7 +21,7 @@ export function ResourceCatalogAnimation({ width }: { width: number }) {
   const item = tool
     ? { name: 'sessions', description: m.native_catalog_sample_sessions(), catalog: 160, load: null }
     : { name: 'hangar-preview', description: m.native_catalog_sample_preview(), catalog: 300, load: 3200 };
-  return <View style={{ width, minHeight: 155, padding: 12 }} accessible={false}>
+  return <View style={{ width, minHeight: 155, padding: theme.base.space[3] }} accessible={false}>
     <Text style={{ color: c.text }}>{tool ? m.native_catalog_mcp() : m.native_catalog_skills()}</Text>
     <Animated.View key={item.name} entering={still ? undefined : FadeIn.duration(180)}>
       <ResourceCatalogRow item={item} expanded />

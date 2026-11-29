@@ -21,7 +21,7 @@ export function ResourceCatalogRow({ item, expanded }: { item: ResourceCatalogIt
 }
 
 const styles = StyleSheet.create(theme => ({
-  row: { borderTopWidth: 1, paddingVertical: 12, gap: 5 },
-  name: { fontSize: theme.base.text.sm, fontWeight: '600' },
+  row: { borderTopWidth: 1, paddingVertical: theme.base.space[3], gap: theme.base.space[1] },
+  name: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold },
   cost: { fontSize: theme.base.text.xs, fontVariant: ['tabular-nums'] },
 }));

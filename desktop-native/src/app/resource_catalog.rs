@@ -72,7 +72,10 @@ impl Hangar {
         for (id, tools, label, n) in [("catalog-skills", false, tr("catalog_skills"), data.skills.len()),
             ("catalog-tools", true, tr("catalog_mcp"), data.tools.len())] {
             tabs = tabs.child(Button::new(id).small().selected(is_tools == tools).label(format!("{label} ({n})"))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if let Some((input, _)) = &this.resource_catalog.filter {
+                        input.update(cx, |input, cx| input.set_value("", window, cx));
+                    }
                     this.resource_catalog.tools = tools;
                     this.resource_catalog.expanded = None;
                     cx.notify();
