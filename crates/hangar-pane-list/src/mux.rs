@@ -2,7 +2,8 @@
 use std::ffi::OsString;
 use std::time::Duration;
 
-/// Falha contornada durante a leitura; os campos descrevem o diagnóstico sem saída bruta.
+/// Falha que a descoberta contornou e que vai ao diário. `reason` é frase fixa do código e diz o
+/// campo; `key` é o arquivo, o pid ou a sessão, nunca texto lido do disco.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadProblem {
     pub code: &'static str,
