@@ -1,5 +1,5 @@
 //! Escrita e leitura de arquivo que sobrevivem à troca concorrente, inclusive no Windows.
-use std::fs::{File, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -228,4 +228,30 @@ pub fn lock_file(path: &Path) -> io::Result<File> {
     let file = options.open(path)?;
     file.lock()?;
     Ok(file)
+}
+
+pub fn remove_tree(path: &Path) -> io::Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::FileTypeExt;
+            if meta.file_type().is_symlink_dir() {
+                return fs::remove_dir(path);
+            }
+        }
+        return fs::remove_file(path);
+    }
+    if meta.is_dir() {
+        // Por descritor: uma subpasta trocada por link no meio da remoção não leva o que fica fora.
+        fs::remove_dir_all(path)
+    } else {
+        #[cfg(windows)]
+        if meta.permissions().readonly() {
+            let mut permissions = meta.permissions();
+            permissions.set_readonly(false);
+            fs::set_permissions(path, permissions)?;
+        }
+        fs::remove_file(path)
+    }
 }

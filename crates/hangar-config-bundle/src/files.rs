@@ -26,7 +26,7 @@ pub fn write_file(path: &Path, blob: &Blob) -> Result<(), Error> {
     file.write_all(&blob.data)?;
     file.as_file().sync_all()?;
     chmod(file.path(), blob.mode & 0o777)?;
-    crate::runtime::queue::replace(file.path(), path)?;
+    hangar_core::fs::replace(file.path(), path)?;
     Ok(())
 }
 pub fn backup_target(path: &Path, roots: &Roots, backups: &Path) -> Result<PathBuf, Error> {
@@ -69,7 +69,7 @@ pub fn move_path(src: &Path, dst: &Path) -> Result<(), Error> {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
             copy_tree(src, dst)?;
-            crate::accounts::storage::remove_tree(src)?;
+            hangar_core::fs::remove_tree(src)?;
             Ok(())
         }
         Err(e) => Err(e.into()),
@@ -202,7 +202,7 @@ pub fn write_entry(
 }
 
 fn optional_read(path: &Path) -> Result<Option<Vec<u8>>, Error> {
-    match crate::runtime::queue::read_replaced(path) {
+    match hangar_core::fs::read_replaced(path) {
         Ok(raw) => Ok(Some(raw)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound && !path.is_symlink() => Ok(None),
         Err(e) => Err(e.into()),
@@ -246,7 +246,7 @@ pub fn edit_json(
         std::fs::create_dir_all(parent)?;
     }
     // A trava coordena os escritores participantes; rename não é CAS contra editores externos.
-    let _guard = crate::session_open::claude::lock_config(path)
+    let _guard = hangar_core::config_lock::lock_config(path)
         .map_err(|message| Error::new("config_sync_changed", message, json!({})))?;
     for _ in 0..3 {
         let link = std::fs::read_link(path).ok();
@@ -327,9 +327,9 @@ fn replace_checked(
             callback();
         }
     });
-    crate::codex_setup::files::replace_preserving(source, target, expected, link).map_err(|error| {
+    hangar_core::fs_replace::replace(source, target, expected, link).map_err(|error| {
         match error {
-            crate::codex_setup::files::Error::Io(error) => error.into(),
+            hangar_core::fs_replace::Error::Io(error) => error.into(),
             error => Error::new("config_sync_changed", error.to_string(), json!({})),
         }
     })

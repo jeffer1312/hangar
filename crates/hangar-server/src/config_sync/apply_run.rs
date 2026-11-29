@@ -19,7 +19,7 @@ pub async fn run_items(mut context:Apply,requested:&[String])->Result<Apply,Erro
         }).await.map_err(|_|Error::new("config_sync_failed","falha ao aplicar a configuração",json!({"item":item})))?;
         if result.is_ok() {
             if *item=="claude_plugins" {
-                let env=next.accounts.env.clone();
+                let env=next.services.accounts.env.clone();
                 result=next.install_plugins_with(move |args|command::run(args,env.clone(),Duration::from_secs(180))).await;
             }else if *item=="codex" {
                 result=next.apply_codex_config().await;

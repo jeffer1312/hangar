@@ -1,0 +1,16 @@
+[package]
+name = "hangar-config-bundle"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+hangar-core.workspace = true
+hangar-placement.workspace = true
+hangar-workspace.workspace = true
+serde_json.workspace = true
+flate2.workspace = true
+regex.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+tokio = { workspace = true, features = ["sync"] }
