@@ -2325,6 +2325,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-search-hits"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "memchr",
+ "proptest",
+ "serde",
+ "serde_json",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "hangar-send"
 version = "0.1.0"
 dependencies = [
@@ -2406,6 +2418,7 @@ dependencies = [
  "hangar-reviews",
  "hangar-runtime-queue",
  "hangar-scheduled-tasks",
+ "hangar-search-hits",
  "hangar-send",
  "hangar-session-open-fields",
  "hangar-session-open-policy",
