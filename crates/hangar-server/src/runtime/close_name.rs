@@ -155,19 +155,26 @@ async fn read(dir:&Path,name:&str) -> Result<Option<Meta>,RuntimeError> {
 /// O cano e os filhos diretos dele (o agente), com o nascimento de cada um. Neto que saiu do grupo não
 /// conta: o Python esperava só o cano, e um processo solto seguraria o fechamento para sempre.
 async fn cano_and_agent(pid:i64) -> Result<Vec<(i64,f64)>,()> {
-    tokio::task::spawn_blocking(move || {
-        let procs = SystemProcs::default();
-        let children = procs.children(Duration::ZERO).map_err(|_|())?;
-        let mut lives = Vec::new();
-        for pid in std::iter::once(pid).chain(children.get(&pid).into_iter().flatten().copied()) {
-            match procs.recipe(pid) {
-                Ok(recipe)=>lives.push((pid,recipe.birth)),
-                Err(error) if exited(&error) || error.kind() == std::io::ErrorKind::NotFound=>{},
-                Err(_)=>return Err(()),
-            }
+    tokio::task::spawn_blocking(move || process_lives(&SystemProcs::default(), pid))
+        .await.map_err(|_|())?
+}
+
+fn process_lives(procs: &dyn ProcessView, pid: i64) -> Result<Vec<(i64, f64)>, ()> {
+    let children = procs.children(Duration::ZERO).map_err(|_| ())?;
+    let mut lives = Vec::new();
+    for pid in std::iter::once(pid).chain(children.get(&pid).into_iter().flatten().copied()) {
+        // No Linux, o stat já comprova o nascimento, inclusive durante a saída do filho.
+        if cfg!(target_os = "linux") && let Some(birth) = procs.start_time(pid) {
+            lives.push((pid, birth));
+            continue;
         }
-        Ok(lives)
-    }).await.map_err(|_|())?
+        match procs.recipe(pid) {
+            Ok(recipe) => lives.push((pid, recipe.birth)),
+            Err(error) if exited(&error) || error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return Err(()),
+        }
+    }
+    Ok(lives)
 }
 
 /// O cano do sidecar (relido agora: o ator pode tê-lo trocado) morre com o agente; só então o sidecar e a
@@ -225,6 +232,22 @@ async fn forget(queue_dir:&Path,name:&str) -> Result<(),RuntimeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn parked_close_identifies_processes_without_reading_their_command_lines() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("stat"), "btime 1700000000\n").unwrap();
+        for (pid, parent) in [(42, 1), (43, 42)] {
+            let dir = root.path().join(pid.to_string());
+            std::fs::create_dir(&dir).unwrap();
+            let stat = format!("{pid} (teste) S {parent} {}\n", ["0"; 18].join(" "));
+            std::fs::write(dir.join("stat"), stat).unwrap();
+            std::fs::create_dir(dir.join("cmdline")).unwrap();
+        }
+        let procs = crate::list::procs::ProcFs::with_root(root.path());
+        assert_eq!(process_lives(&procs, 42), Ok(vec![(42, 1_700_000_000.0), (43, 1_700_000_000.0)]));
+    }
 
     /// R1-19: a abertura e o fechamento do mesmo nome se excluem: com a abertura em curso o fechamento é
     /// `erro_nome_em_uso`, e com o fechamento em curso a abertura recusa; acabado um, o outro passa.
