@@ -2391,6 +2391,7 @@ dependencies = [
  "hangar-status",
  "hangar-telemetry",
  "hangar-terminal-drive",
+ "hangar-terminal-launch",
  "hangar-ticket-actions",
  "hangar-transcript",
  "hangar-update-news",
@@ -2565,6 +2566,21 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "hangar-terminal-launch"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "hangar-core",
+ "hangar-session-open-policy",
+ "libc",
+ "regex",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
