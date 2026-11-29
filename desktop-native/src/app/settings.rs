@@ -1286,7 +1286,9 @@ impl RenderOnce for PageHeader {
             .child(div().flex().flex_wrap().items_start().justify_between().gap(px(16.)).child(text)
                 .when(!actions.is_empty(), |el| el.child(div().max_w_full().flex().flex_wrap().items_center().gap(px(8.)).children(actions))))
             .children(toolbar.map(|bar| div().mt(px(13.)).child(bar)))
-            .children(notes.into_iter().map(|note| div().mt(px(10.)).child(note)))
+            // Os avisos têm teto e rolagem própria: muitos, ou numa janela baixa, não podem tirar a altura do corpo.
+            .when(!notes.is_empty(), |el| el.child(div().id("settings-header-notes").mt(px(10.)).max_h(px(160.)).overflow_y_scroll()
+                .flex().flex_col().gap(px(10.)).children(notes)))
     }
 }
 

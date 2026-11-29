@@ -1206,7 +1206,7 @@ impl Hangar {
                 .on_click(cx.listener(|this, _, window, cx| this.guests_open(None, window, cx)))));
         let mut page = div().flex().flex_col().gap_4();
         if let Some(notice) = self.guests.notice.clone() {
-            page = page.child(settings_alert_banner(theme::Alert::Info, notice).id("guests-notice").role(Role::Status));
+            page = page.child(div().id("guests-notice").role(Role::Status).text_sm().text_color(theme::muted()).whitespace_normal().child(notice));
         }
         let list = match &self.guests.list {
             None => return SettingsPage::new(header, page.child(div().id("guests-loading").role(Role::Status).text_sm().text_color(theme::muted())

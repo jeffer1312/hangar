@@ -527,6 +527,8 @@ impl Hangar {
             confirm: item.as_ref().is_some_and(Item::confirm), hangar: item.as_ref().is_some_and(Item::runs_in_hangar),
             home: item.as_ref().is_none_or(Item::hangar_home), ask: item.as_ref().is_none_or(Item::answer_in_app), _subscriptions: subscriptions });
         if !shell { self.load_suggestions(); }
+        // O formulário nasce no fim do corpo: na página das Configurações, a rolagem leva até ele.
+        if self.settings == Some(super::settings::Page::Shortcuts) { self.jump_to("shortcuts_form"); }
         cx.notify();
     }
 
@@ -618,7 +620,7 @@ impl Hangar {
         let header = header.action(add).action(restore);
         let list = list.when_some(restore_natives.filter(|_| !open_form), |el, natives| el.child(card_footer()
             .child(div().flex_1().min_w_0().flex().justify_end().child(natives))));
-        let form = open_form.then(|| match &s.form { Some(form) => self.render_shortcut_form(form, cx), None => div() });
+        let form = open_form.then(|| self.mark(div().relative().child(match &s.form { Some(form) => self.render_shortcut_form(form, cx), None => div() }), "shortcuts_form"));
         // A falha fica logo abaixo da lista (e dentro do formulário aberto), nunca só no rodapé fora da tela.
         let error_line = s.save_error.clone().map(|error| settings_alert_banner(theme::Alert::Danger, error).id("shortcuts-save-error").role(Role::Alert));
         // Sem o formulário, a falha (do Restaurar padrão, por exemplo) fica junto das ações fixas, não depois da lista inteira.
@@ -681,7 +683,7 @@ impl Hangar {
             .child(Button::new("project-shortcut-add").primary().small().icon(IconName::Plus)
                 .label(tr("shortcuts_project_add")).loading(saving).disabled(saving)
                 .on_click(cx.listener(|this, _, window, cx| this.open_shortcut_form(None, true, window, cx))))));
-        let form = open_form.then(|| match &self.shortcuts.form { Some(form) => self.render_shortcut_form(form, cx), None => div() });
+        let form = open_form.then(|| self.mark(div().relative().child(match &self.shortcuts.form { Some(form) => self.render_shortcut_form(form, cx), None => div() }), "shortcuts_form"));
         Some(section.child(list).children(form).children(save_error))
     }
 
