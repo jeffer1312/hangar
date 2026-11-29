@@ -1,7 +1,6 @@
-use crate::mods_support;
 
-use hangar_server::runtime::{claude::ClaudeEngine, protocol::*};
-use hangar_server::mods::model::{ModsCall,SurfaceEffect};
+use hangar_claude_engine::{ClaudeEngine, protocol::*};
+use hangar_claude_engine::model::{ModsCall,SurfaceEffect};
 use serde_json::{Value, json};
 
 #[test]
@@ -17,7 +16,7 @@ fn model_effort_intent_is_not_an_extra_cli_model_field() {
 #[test]
 fn hydrated_reader_requests_usage_and_reload_stamp_without_viewers() {
     let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
-    let snapshot = CanoSnapshot::parse(mods_support::cano_snapshot_json()).unwrap();
+    let snapshot = CanoSnapshot::parse(cano_snapshot_json()).unwrap();
     let effects = engine.hydrate(snapshot).unwrap();
     for service in ["last_usage","reload_stamp"] {
         assert!(effects.iter().any(|effect|matches!(effect,Effect::Policy { kind,.. } if kind == service)));
@@ -203,7 +202,7 @@ fn pending_plan_rules() {
 
 /// Sem terminal, o cartão publicado é o que o app responde: o ID sai do próprio estado.
 fn identified(engine:&mut ClaudeEngine) {
-    engine.set_interactions("key".into(),std::sync::Arc::new(hangar_server::interactions::InteractionStore::default())).unwrap();
+    engine.set_interactions("key".into(),std::sync::Arc::new(hangar_interactions::InteractionStore::default())).unwrap();
 }
 fn shown_id(engine:&ClaudeEngine) -> Option<String> { engine.view()["public_state"]["interaction_id"].as_str().map(str::to_owned) }
 fn ack(engine:&mut ClaudeEngine,operation_id:&str) {
@@ -282,7 +281,7 @@ fn headless_card_without_identity_store_is_shown_unanswerable() {
 
 #[test]
 fn headless_identity_error_keeps_the_existing_problem_and_its_own_code() {
-    use hangar_server::interactions::{InteractionBinding, InteractionStore};
+    use hangar_interactions::{InteractionBinding, InteractionStore};
     let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
     let store = std::sync::Arc::new(InteractionStore::default());
     engine.set_interactions("key".into(),store.clone()).unwrap();
@@ -298,7 +297,7 @@ fn headless_identity_error_keeps_the_existing_problem_and_its_own_code() {
 
 #[test]
 fn question_validates_current_request() {
-    use hangar_server::interactions::{InteractionBinding, InteractionKind, InteractionStore, native_target};
+    use hangar_interactions::{InteractionBinding, InteractionKind, InteractionStore, native_target};
     let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
     let store = std::sync::Arc::new(InteractionStore::default());
     engine.set_interactions("key".into(),store.clone()).unwrap();
@@ -542,7 +541,11 @@ fn surface_engine(metadata:Value) -> ClaudeEngine { let mut engine = engine(meta
 fn surface_writes(effects:&[Effect]) -> Vec<Value> {
     effects.iter().filter_map(|e|match e { Effect::Surface { effect:SurfaceEffect::Write { frame, .. } }=>Some(frame.clone()),_=>None }).collect()
 }
-fn snapshot() -> CanoSnapshot { CanoSnapshot::parse(mods_support::cano_snapshot_json()).unwrap() }
+fn cano_snapshot_json() -> Value {
+    serde_json::from_str(include_str!("fixtures/fresh_cano.json")).unwrap()
+}
+
+fn snapshot() -> CanoSnapshot { CanoSnapshot::parse(cano_snapshot_json()).unwrap() }
 /// Motor com a superfície ligada e a faixa já desenhada (nenhum desenho em voo).
 fn attached() -> ClaudeEngine {
     let mut engine = surface_engine(json!({"name":"session","initialized":true}));
@@ -580,7 +583,7 @@ fn hydrated_initialized_session_attaches_again() {
 fn hydrate_with_the_process_gone_does_not_attach() {
     // A15: com `saiu` no retrato, o `ui_attach` iria a um processo morto e venceria em 15 s.
     let mut engine = surface_engine(json!({"name":"session","initialized":true}));
-    let mut gone = mods_support::cano_snapshot_json();
+    let mut gone = cano_snapshot_json();
     gone["saiu"] = json!(0);
     assert!(surface_writes(&engine.hydrate(CanoSnapshot::parse(gone).unwrap()).unwrap()).is_empty());
     // Não iniciada: a ligação espera o `initialize` dizer se o processo aceita a superfície.
@@ -881,7 +884,7 @@ fn an_answer_made_while_the_socket_was_down_is_not_written_after_reattach_and_ca
     engine.transport_lost(&Default::default());
     let effects = engine.command(command(OperationKind::Select,json!({"option":1,"interaction_id":shown})),clock(11.0)).unwrap();
     assert_eq!(writes(&effects).len(),1);
-    let mut snapshot = mods_support::cano_snapshot_json();
+    let mut snapshot = cano_snapshot_json();
     snapshot["pendentes"] = json!([request.to_string()]);
     let effects = engine.reattach(CanoSnapshot::parse(snapshot).unwrap()).unwrap();
     let answer = replies(&effects).into_iter().find(|(id,_,_)|id == "op-1").expect("a resposta tem desfecho na religação");
@@ -978,20 +981,6 @@ fn events_outside_a_turn_do_not_open_one() {
     }
 }
 
-#[test]
-fn relaunch_helper_failure_says_its_kind_before_exiting() {
-    let bin = env!("CARGO_BIN_EXE_hangar-server");
-    let run = |args: &[&str]| std::process::Command::new(bin).args(args).stdin(std::process::Stdio::null()).output().unwrap();
-    let bad = run(&["--session-relaunch"]);
-    assert_eq!(bad.status.code(), Some(126));
-    assert!(String::from_utf8_lossy(&bad.stderr).contains("InvalidInput"), "{}", String::from_utf8_lossy(&bad.stderr));
-    #[cfg(unix)] {
-        let gone = run(&["--session-relaunch", "/nonexistent/hangar-relaunch.sock"]);
-        assert_eq!(gone.status.code(), Some(126));
-        assert!(String::from_utf8_lossy(&gone.stderr).contains("NotFound"), "{}", String::from_utf8_lossy(&gone.stderr));
-    }
-}
-
 fn usage_limits(effects:&[Effect]) -> Vec<UsageLimit> {
     effects.iter().filter_map(|e|match e { Effect::UsageLimit { limit }=>Some(limit.clone()),_=>None }).collect()
 }
@@ -1003,7 +992,7 @@ fn feed(engine:&mut ClaudeEngine,lines:&str,seconds:f64) -> Vec<Effect> {
 #[test]
 fn usage_limit_ends_the_turn_with_its_window_and_reset() {
     let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
-    let effects = feed(&mut engine,include_str!("fixtures/usage_limit/claude_stream_five_hour.jsonl"),11.0);
+    let effects = feed(&mut engine,include_str!("fixtures/claude_stream_five_hour.jsonl"),11.0);
     assert_eq!(usage_limits(&effects),vec![UsageLimit { window:"five_hour".into(),resets_at:Some(1791577800.0) }]);
 }
 
@@ -1122,7 +1111,7 @@ fn notice_init_many_servers_are_one_note() {
 
 #[test]
 fn notice_init_hydrate_does_not_repeat() {
-    let mut snapshot = mods_support::cano_snapshot_json();
+    let mut snapshot = cano_snapshot_json();
     snapshot["init"] = json!(fixture("init.jsonl").remove(0).to_string());
     let mut adopted = notice_engine();
     let effects = adopted.hydrate(CanoSnapshot::parse(snapshot).unwrap()).unwrap();
@@ -1414,7 +1403,7 @@ fn notice_hook_label_leaves_on_reattach() {
     line(&mut engine,hooks[2].clone(),10.0);
     tick(&mut engine,13.5);
     assert!(shown_label(&engine).starts_with("Rodando hook"));
-    engine.reattach(CanoSnapshot::parse(mods_support::cano_snapshot_json()).unwrap()).unwrap();
+    engine.reattach(CanoSnapshot::parse(cano_snapshot_json()).unwrap()).unwrap();
     assert!(!shown_label(&engine).contains("Rodando hook"),"{}",shown_label(&engine));
 }
 
@@ -1510,7 +1499,7 @@ fn notice_terminal_reason_context_limits() {
 #[test]
 fn notice_terminal_reason_skips_usage_limit_and_login() {
     let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
-    let stream = include_str!("fixtures/usage_limit/claude_stream_five_hour.jsonl").lines()
+    let stream = include_str!("fixtures/claude_stream_five_hour.jsonl").lines()
         .map(|row|{ let mut event:Value = serde_json::from_str(row).unwrap();
             if event["type"] == "result" { event["terminal_reason"] = json!("api_error"); } event }).collect::<Vec<_>>();
     let effects:Vec<Effect> = stream.into_iter().flat_map(|event|line(&mut engine,event,11.0)).collect();

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::model::*;
 use super::tree;
-use crate::runtime::protocol::RequestId;
+use crate::protocol::RequestId;
 
 /// Prazo do desenho: a árvore de 398 KB veio em 0,35 s; a folga cobre máquina ocupada.
 const RENDER_S: f64 = 10.0;

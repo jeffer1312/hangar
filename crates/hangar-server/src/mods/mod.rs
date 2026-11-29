@@ -4,9 +4,9 @@
 //! terminal que o Rust atende, em que o plugin do Hangar manda a faixa pela ponte e o servidor lê a
 //! tela e clica pelo executor do terminal).
 pub mod model;
-pub mod tree;
+pub use hangar_claude_engine::tree;
 pub mod state;
-pub mod surface;
+pub use hangar_claude_engine::surface;
 pub mod routes;
 pub mod bridge;
 pub mod click;

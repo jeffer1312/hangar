@@ -12,3 +12,12 @@ pub use queue::{
     discard, legacy_rows, oldest_waiting, projection_path, queue_text_ok, refusal, waiting_ids,
 };
 pub use receipt::{DispatchCursor, Occurrence, ReceiptIndex, ReceiptProof, image_receipt};
+
+pub fn queue_problem(state: &mut hangar_api::state::StateEvent, detail: Option<String>) -> bool {
+    if state.problema.as_deref().is_some_and(|code| code != BATCH_TOO_LARGE) { return false; }
+    let code = detail.as_ref().map(|_| BATCH_TOO_LARGE.to_owned());
+    if state.problema == code && state.problema_detalhe == detail { return false; }
+    state.problema = code;
+    state.problema_detalhe = detail;
+    true
+}

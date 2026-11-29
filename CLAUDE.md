@@ -16,7 +16,8 @@ Only terminal sessions use the tmux pane for live **state** and input. Server pi
 
 - Lista, transcript, estado, entrada e fila das sessões Claude/Codex são do Rust. O servidor
   coordena a execução em `runtime/`, `list/` e `state/`. A persistência e os recibos da fila
-  moram em `crates/hangar-runtime-queue/`.
+  moram em `crates/hangar-runtime-queue/`. O motor que interpreta eventos e comandos do Claude
+  sem terminal fica em `crates/hangar-claude-engine/`.
 - Codex (`runtime/codex*.rs`) — um app-server WebSocket de loopback por sessão Codex; o servidor
   consome eventos JSON-RPC enquanto a TUI `codex --remote` da mesma thread roda no tmux.
   O app-server é do PANE, não do servidor. Sem terminal, ele roda em stdio
@@ -424,7 +425,8 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 ### Harnesses — Claude, Codex, Pi, omp, Kimi, Antigravity → [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md)
 
 **Antes de mexer em** `backend/app/adapters/codex/`, `codex_*.py`, `crates/hangar-server/src/harness_setup/`,
-`crates/hangar-antigravity/`, `crates/hangar-auto-continue/`, `crates/hangar-server/src/session_write/limit_switch.rs`,
+`crates/hangar-antigravity/`, `crates/hangar-auto-continue/`, `crates/hangar-claude-engine/`,
+`crates/hangar-server/src/session_write/limit_switch.rs`,
 `crates/hangar-server/src/runtime/` (atores Claude/Codex,
 lançamento, relançamento e religação ao mesmo cano em `cano_reconnect.rs`), statusline/prévia, hooks de estado, ou em sessão sem terminal:
 **leia a seção "Regras vigentes" de `docs/decisoes/harnesses.md`**. Cada regra ali já custou um

@@ -1703,6 +1703,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-claude-engine"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hangar-api",
+ "hangar-auto-continue",
+ "hangar-codex",
+ "hangar-core",
+ "hangar-interactions",
+ "hangar-notice-actions",
+ "hangar-plugins",
+ "hangar-runtime-queue",
+ "hangar-transcript",
+ "regex",
+ "serde",
+ "serde_json",
+ "sha1_smol",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-cliproxy-setup"
 version = "0.1.0"
 dependencies = [
@@ -2497,6 +2518,7 @@ dependencies = [
  "hangar-auto-continue",
  "hangar-boot",
  "hangar-browser-host",
+ "hangar-claude-engine",
  "hangar-cliproxy-setup",
  "hangar-codex",
  "hangar-codex-account-sync",
