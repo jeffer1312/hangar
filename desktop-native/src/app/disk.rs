@@ -126,6 +126,8 @@ fn sensitive_upload(path: &Path) -> bool {
     let text = path.to_string_lossy().replace('\\', "/").to_lowercase();
     let parts: Vec<&str> = text.split('/').filter(|p| !p.is_empty()).collect();
     let Some((file, dirs)) = parts.split_last() else { return false };
+    // `..` desfaz a leitura por nome (`~/.hangar/worktrees/../../.ssh/x`): esse caminho não vai a site nenhum.
+    if dirs.contains(&"..") { return true; }
     let protected_file = FILES.contains(file) || file.starts_with(".env")
         || (KEYS.iter().any(|k| file.starts_with(k)) && !file.ends_with(".pub")) || EXTENSIONS.iter().any(|e| file.ends_with(e));
     if protected_file || dirs.contains(&"vault-files") { return true; }
@@ -529,7 +531,8 @@ mod tests {
             "/srv/app/.env", "/srv/app/.env.local", "/home/a/chave/id_ed25519", "/tmp/cert.PEM", "/tmp/cofre.kdbx", "/home/a/.netrc"] {
             assert!(sensitive_upload(Path::new(blocked)), "{blocked}");
         }
-        for blocked in [r"C:\Users\x\.ssh\id_rsa", "/home/a/.claude.json", "/home/a/.local/share/keyrings/login.keyring", "/srv/x/deploy.ppk", "/root/.aws/config"] {
+        for blocked in [r"C:\Users\x\.ssh\id_rsa", "/home/a/.claude.json", "/home/a/.local/share/keyrings/login.keyring", "/srv/x/deploy.ppk", "/root/.aws/config",
+            "/home/a/.hangar/worktrees/../../.ssh/config"] {
             assert!(sensitive_upload(Path::new(blocked)), "{blocked}");
         }
         for allowed in ["/home/a/Vídeos/demo.mp4", "/srv/app/env.md", "/home/a/docs/identidade.png", "/tmp/keyboard.png", "/home/a/configuracao.pdf",
