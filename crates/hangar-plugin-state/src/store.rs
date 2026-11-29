@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot, watch};
 
-use crate::interactions::{InteractionBinding, InteractionKind, InteractionStore, InteractionTarget, plugin_target, plugin_semantic};
+use hangar_interactions::{InteractionBinding, InteractionKind, InteractionStore, InteractionTarget, plugin_target, plugin_semantic};
 use super::{PluginMode, PluginReply, PluginRequest, ServiceError};
 
 const POLL: Duration = Duration::from_secs(25);

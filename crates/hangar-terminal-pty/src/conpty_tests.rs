@@ -6,7 +6,6 @@ use bytes::Bytes;
 use portable_pty::CommandBuilder;
 use tokio::sync::mpsc;
 
-use super::Slot;
 use super::pty;
 
 const PROMPT: &str = "HGP>";
@@ -15,7 +14,7 @@ const DSR: &str = "\x1b[6n";
 fn open(cols: u16, rows: u16) -> pty::Opened {
     let mut cmd = CommandBuilder::new("cmd.exe");
     cmd.args(["/d", "/k", "prompt HGP$G"]);
-    pty::spawn(cmd, cols, rows, Arc::new(Slot(Arc::default())), false).expect("o ConPTY abre")
+    pty::spawn(cmd, cols, rows, Arc::new(()), false).expect("o ConPTY abre")
 }
 
 /// Lê até `done` valer ou o prazo acabar. Responde ao pedido de posição do cursor que o
@@ -112,7 +111,7 @@ async fn held_input_reaches_the_child_after_ready() {
     let mut cmd = CommandBuilder::new("cmd.exe");
     cmd.args(["/d", "/k", "prompt $E[?1049hHGP$G"]);
     let pty::Opened { pty, mut output, input, held_failure } =
-        pty::spawn(cmd, 80, 24, Arc::new(Slot(Arc::default())), true).expect("o ConPTY abre");
+        pty::spawn(cmd, 80, 24, Arc::new(()), true).expect("o ConPTY abre");
     input.send(Bytes::from_static(b"prompt HGP$G\recho hangar-^cedo\r")).await.unwrap();
     let mut seen = Vec::new();
     assert!(read_until(&mut output, Some(&input), &mut seen, Duration::from_secs(4), |s| count(s, "hangar-cedo") >= 1).await,

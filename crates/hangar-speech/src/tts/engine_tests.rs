@@ -92,7 +92,7 @@ fn command(directory: &Path, mode: &str, paths: &[&Path]) -> String {
     if !program.exists() {
         let output = std::process::Command::new("rustc")
             .args(["--edition=2024", "--crate-name", "speech_fixture"])
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/speech/tts/fixture.rs"))
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tts/fixture.rs"))
             .arg("-o")
             .arg(&program)
             .output()
@@ -106,7 +106,7 @@ fn command(directory: &Path, mode: &str, paths: &[&Path]) -> String {
     std::iter::once(program.to_string_lossy().into_owned())
         .chain(std::iter::once(mode.to_owned()))
         .chain(paths.iter().map(|p| p.to_string_lossy().into_owned()))
-        .map(|v| crate::orchestration::roles::quote(&v))
+        .map(|v| hangar_terminal_launch::quote(&v, false))
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -114,7 +114,7 @@ fn command(directory: &Path, mode: &str, paths: &[&Path]) -> String {
 #[test]
 fn hashes_match_python_bytes_including_float_spacing_and_empty_instruction() {
     let fixture: Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/speech/tts_python.json"
+        "../../tests/fixtures/tts_python.json"
     ))
     .unwrap();
     for case in fixture["hashes"].as_array().unwrap() {
@@ -135,7 +135,7 @@ fn hashes_match_python_bytes_including_float_spacing_and_empty_instruction() {
 #[test]
 fn local_argv_matches_python_shlex_including_quoted_dollar_and_unicode_spaces() {
     let fixture: Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/speech/tts_commands_python.json"
+        "../../tests/fixtures/tts_commands_python.json"
     ))
     .unwrap();
     for case in fixture["commands"].as_array().unwrap() {
@@ -163,7 +163,7 @@ async fn local_api_wrappers_keep_provider_credentials_but_never_hangar_authority
     ] {
         process.env(key, "fixture-provider-value");
     }
-    for key in crate::terminal_process::PRIVATE_ENV_KEYS {
+    for key in hangar_core::terminal_process::PRIVATE_ENV_KEYS {
         process.env(key, "fixture-authority-value");
     }
     local::isolate(&mut process);

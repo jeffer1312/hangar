@@ -22,7 +22,7 @@ async fn response(
             "Chave da ElevenLabs não configurada — abra Configurações do servidor.",
         ));
     }
-    let client = crate::http_client()
+    let client = hangar_core::net::http_client()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(Duration::from_secs(120))
         .user_agent("hangar/1.0")

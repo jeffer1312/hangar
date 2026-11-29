@@ -1,0 +1,16 @@
+[package]
+name = "hangar-restart-intent"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+hangar-api.workspace = true
+hangar-boot.workspace = true
+hangar-core.workspace = true
+chrono.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

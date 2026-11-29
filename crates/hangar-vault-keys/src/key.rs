@@ -320,12 +320,16 @@ mod credman {
 
         /// Apaga os dois itens; o teste limpa o que gravou.
         #[cfg(test)]
-        pub fn remove_all(&self) {
+        pub fn remove_all(&self) -> Result<(), KeyError> {
             for kind in [VAULT_KEY, RECOVERY_KEY] {
                 let target = self.target(kind);
                 // SAFETY: `target` termina em 0 e vive até o fim da chamada.
-                unsafe { windows_sys::Win32::Security::Credentials::CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };
+                if unsafe { windows_sys::Win32::Security::Credentials::CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) } == 0 {
+                    let error = unsafe { GetLastError() };
+                    if error != ERROR_NOT_FOUND { return Err(refused("CredDeleteW", error)); }
+                }
             }
+            Ok(())
         }
 
         fn target(&self, kind: &str) -> Vec<u16> { wide(&format!("{}/{kind}", self.prefix)) }
