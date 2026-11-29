@@ -339,7 +339,8 @@ impl Hangar {
                 .id("orchestration-unrestricted").role(Role::Status));
         }
         // Com o editor aberto, o desfecho do Salvar fica no rodapé, junto do botão; sem ele, no corpo.
-        let editing = self.orchestration.draft.is_some();
+        let (detail, save) = self.render_orchestration_detail(data, cx);
+        let editing = save.is_some();
         let save_error = || self.orchestration.error.as_ref().map(|error| settings_alert_banner(theme::Alert::Danger, error.clone())
             .id("orchestration-save-error").role(Role::Alert));
         let saved = || self.orchestration.saved.then(|| div().id("orchestration-saved").role(Role::Status).text_sm()
@@ -413,7 +414,6 @@ impl Hangar {
                     .child(chrome::provider_glyph(provider, 16.)).child(provider_name(provider)))
                 .children(rows));
         }
-        let (detail, save) = self.render_orchestration_detail(data, cx);
         page = page.child(div().flex().flex_wrap().items_start().gap_4().child(list).child(detail));
         SettingsPage::new(header, page).when_some(save, |view, save| view.footer(settings_footer()
             .children(save_error().map(|error| error.flex_1().min_w_0())).children(saved()).child(save)))
