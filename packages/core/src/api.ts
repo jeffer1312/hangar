@@ -1375,7 +1375,7 @@ export async function readSessionDefaultsForServer(server: Server, provider: Pro
   const result = await apiFetchForServer<{ defaults: SessionDefaults | null; account_permission?: string | null }>(server,
     `/api/session-defaults?${query}`, { signal: comTeto(signal, 8000) }).catch((e: { code?: string }) => {
     // Convidado não tem padrão salvo; a recusa não é falha de leitura, que travaria a criação.
-    if (e?.code === 'erro_fora_do_convidado' || e?.code === 'session_defaults_owner_only') return { defaults: null };
+    if (e?.code === 'erro_fora_do_convidado' || e?.code === 'session_defaults_owner_only') return { defaults: null, account_permission: null };
     throw e;
   });
   return { defaults: result.defaults, accountPermission: result.account_permission ?? null };

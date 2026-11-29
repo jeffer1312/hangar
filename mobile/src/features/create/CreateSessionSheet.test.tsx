@@ -2074,6 +2074,7 @@ describe('CreateSessionSheet Codex', () => {
     const { container, root } = await renderSheet(false, false);
     try {
       for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+      await openSettings(container);
       expect(container.textContent).toContain('criar_padrao_modo:native_mode_bypassPermissions');
       await send(container);
       expect(calls.create.mock.calls[0][1]).toEqual(expect.objectContaining({ provider: 'antigravity', permission_mode: null }));
