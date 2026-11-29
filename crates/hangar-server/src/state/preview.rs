@@ -129,7 +129,7 @@ mod tests {
         assert_eq!(committed_from_frame(&tail_frame("user_msg", "oi")), None);
         // O aviso da CLI sai depois da resposta, no mesmo formato: não pode tomar o lugar dela.
         let note = crate::tail::sse_frame("message", &serde_json::json!({"kind": "assistant_msg", "id": "retry-ok:u1",
-            "text": "A API voltou na 3ª tentativa"}).to_string(), Some("k:2"));
+            "text": "⚙️ A API voltou na 3ª tentativa"}).to_string(), Some("k:2"));
         assert_eq!(committed_from_frame(&note), None);
     }
 
