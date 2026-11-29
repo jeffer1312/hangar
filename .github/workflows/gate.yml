@@ -31,6 +31,7 @@ jobs:
       rust_packages: ${{ steps.areas.outputs.rust_packages }}
       rust_server: ${{ steps.areas.outputs.rust_server }}
       pr_checks: ${{ github.event_name == 'pull_request' || (github.ref == 'refs/heads/beta' && steps.areas.outputs.gate_changed == 'true') }}
+      mobile_shards: ${{ steps.areas.outputs.mobile_full == 'true' && '[1,2]' || '[0]' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -50,9 +51,8 @@ jobs:
             exit 0
           fi
           # Sem `--no-renames` a mudança de pasta só traz o destino, e a área de onde o arquivo saiu não roda.
-          git diff --no-renames --name-only "$BASE...$HEAD_SHA" > "$RUNNER_TEMP/mudados"
-          echo "arquivos mudados: $(wc -l < "$RUNNER_TEMP/mudados")"
-          python3 -I scripts/gate-areas.py < "$RUNNER_TEMP/mudados" | tee -a "$GITHUB_OUTPUT"
+          git diff --no-renames --name-only -z "$BASE...$HEAD_SHA" \
+            | python3 -I scripts/gate-areas.py --null | tee -a "$GITHUB_OUTPUT"
 
   # As regras que se conferem pelo diff, sem compilar, e a trava de texto da interface.
   regras:
@@ -78,6 +78,7 @@ jobs:
           fi
       - run: python3 -I scripts/test_check_rules.py
       - run: python3 -I scripts/test_ci_areas.py
+      - run: python3 -I scripts/test_rust_pr_tests.py
       - name: Regras do diff
         if: always() && steps.base.outputs.sha != ''
         run: python3 -I scripts/check-rules.py "${{ steps.base.outputs.sha }}" "$HEAD_SHA"
@@ -260,6 +261,10 @@ jobs:
     if: needs.areas.outputs.mobile == 'true' && needs.areas.outputs.pr_checks == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.areas.outputs.mobile_shards) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -278,29 +283,26 @@ jobs:
       # As mensagens compiladas não vêm no repositório: sem elas o typecheck do app não acha as chaves.
       - run: npm run i18n:compile -w @hangar/core
       - run: npm run i18n:compile --prefix mobile
+        if: matrix.shard != 2
       - run: python3 -I scripts/rule-tests.py mobile
+        if: matrix.shard != 2
       - run: npm run check:app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard != 2 }}
+      - run: npm run test:app -- --shard=${{ matrix.shard }}/2
+        if: ${{ !cancelled() && matrix.shard != 0 }}
       # Os testes ligados aos arquivos do app que o PR muda. Dependência, configuração, core ou mensagens
       # mudados valem para o app inteiro: não há "relacionado" a eles.
       - name: Testes do que mudou no app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard == 0 }}
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            npm run test:app
-            exit 0
-          fi
-          tudo=0 app=()
-          git diff --no-renames --name-only "$BASE...$HEAD_SHA" > "$RUNNER_TEMP/mudados"
-          while IFS= read -r f; do
+          app=()
+          git diff --no-renames --name-only -z "$BASE...$HEAD_SHA" > "$RUNNER_TEMP/mudados"
+          while IFS= read -r -d '' f; do
             case "$f" in
-              mobile/package.json|mobile/package-lock.json|mobile/tsconfig*.json|mobile/vitest*.ts|mobile/babel.config.js|\
-              mobile/metro.config.js|mobile/app.json|mobile/eas.json|mobile/plugins/*|packages/core/*|messages/*|\
-              project.inlang/*|package.json|package-lock.json|.node-version|scripts/i18n-compile.mjs|scripts/verificar-app.mjs) tudo=1 ;;
               mobile/*)
                 [ -f "$f" ] || continue
                 app+=("$GITHUB_WORKSPACE/$f")
@@ -308,19 +310,21 @@ jobs:
                 while IFS= read -r t; do app+=("$GITHUB_WORKSPACE/$t"); done < <(grep -rlF --include='*.test.*' "$(basename "$f")" mobile/src || true) ;;
             esac
           done < "$RUNNER_TEMP/mudados"
-          if (( tudo )); then
-            npm run test:app
-          elif (( ${#app[@]} )); then
+          if (( ${#app[@]} )); then
             cd mobile && npx vitest related --run --passWithNoTests "${app[@]}"
           else
             echo "nenhum arquivo do app mudou"
           fi
 
-  # A suíte do app inteiro, que nenhum outro workflow roda: só no push, o PR não espera por ela.
+  # No push a suíte do app roda para qualquer mudança de mobile, inclusive as que só pedem related no PR.
   mobile-suite:
     needs: areas
     if: needs.areas.outputs.mobile == 'true' && needs.areas.outputs.pr_checks != 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     permissions:
       contents: read
     steps:
@@ -341,7 +345,8 @@ jobs:
       - run: npm run i18n:compile -w @hangar/core
       - run: npm run i18n:compile --prefix mobile
       - run: npm run check:app
-      - run: npm run test:app
+        if: matrix.shard == 1
+      - run: npm run test:app -- --shard=${{ matrix.shard }}/2
 
   merge-gate:
     needs: [areas, regras, server, server-prepare, server-tests, native, mobile, mobile-suite]

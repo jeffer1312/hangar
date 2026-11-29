@@ -220,13 +220,21 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `scripts/rule-tests.py`, que falha se um deles não rodar. Regra nova que a máquina confere entra num
   dos dois, nunca como check à parte. O `scripts/gate-areas.py` decide quais travas o diff aciona;
   mexer no próprio portão aciona todas. No PR rodam os testes dos crates mudados e dos que dependem
-  deles (o `hangar-server` em três fatias, `scripts/rust-pr-tests.py`, pelo crc32 do nome do teste
-  de unidade e um em três dos executáveis de `tests/`), o desktop inteiro e os testes do Expo
-  ligados aos arquivos mudados, com o `check:app`. As suítes inteiras do servidor (Linux e Windows) e
-  do Expo rodam no push da main e do canal. Evidência em
+  deles, o desktop inteiro e os testes do Expo ligados aos arquivos mudados, com o `check:app`.
+  Um job compila os testes do `hangar-server` e envia os executáveis para três fatias
+  (`scripts/rust-pr-tests.py`). As fatias usam o CRC32 do nome nos executáveis de unidade e integração
+  maiores. Os executáveis menores são distribuídos inteiros. As suítes inteiras do servidor (Linux e
+  Windows) e do Expo rodam no push da main e do canal. Mudança no próprio Portão também exercita
+  na `beta` os jobs usados pelo PR. Evidência em
   [Portão do PR compila e testa o que mudou](#portão-do-pr-compila-e-testa-o-que-mudou-24112026). Linha nova em `backend/app` com autorização do dono leva
   `HANGAR_PYTHON_AUTORIZADO: <motivo>` na mensagem de um commit. Evidência em
   [Portão de merge](#portão-de-merge-22112026).
+- **O workflow `CI` cancela o run substituído no PR e seleciona os jobs pelo diff com a base.**
+  A seleção mora no `scripts/gate-areas.py --ci`; base ilegível aciona todos os jobs.
+  O `ci-gate` confere a conclusão de cada job selecionado e o skip dos outros. Os pushes da
+  `main` e da `beta` mantêm todos os jobs, inclusive o `backend` que libera o pacote do commit
+  e o `dist` que alimenta a tela publicada. Web e Expo dividem a suíte inteira do Vitest em duas
+  fatias. Os testes relacionados do Expo rodam num job.
 - **No Linux a verificação prepara uma vez e roda os passos em duas faixas (cargo e o resto); o
   registro é por passo.** Faixa que abre com a memória disponível abaixo de
   `HANGAR_VERIFICAR_MEM_GB` (padrão 6) espera a anterior terminar, com os mesmos passos. Quando o
