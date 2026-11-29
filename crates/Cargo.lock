@@ -2299,6 +2299,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-peer-store"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "proptest",
+ "reqwest",
+ "ring",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-placement"
 version = "0.1.0"
 dependencies = [
@@ -2572,6 +2585,7 @@ dependencies = [
  "hangar-other-terminal-policy",
  "hangar-package",
  "hangar-pane-list",
+ "hangar-peer-store",
  "hangar-placement",
  "hangar-plugin-state",
  "hangar-plugins",

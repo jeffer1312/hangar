@@ -255,3 +255,11 @@ pub fn remove_tree(path: &Path) -> io::Result<()> {
         fs::remove_file(path)
     }
 }
+
+/// Trava bloqueante de arquivo, criando a pasta dela e preservando as permissões de criação do chamador.
+pub fn lock_file_with_parent(path: &Path) -> io::Result<File> {
+    if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
+    let file = std::fs::OpenOptions::new().read(true).append(true).create(true).open(path)?;
+    file.lock()?;
+    Ok(file)
+}

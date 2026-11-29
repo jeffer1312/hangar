@@ -38,6 +38,7 @@ name = "other_terminal_lifecycle"
 path = "tests/other_terminal_lifecycle.rs"
 
 [dependencies]
+hangar-peer-store.workspace = true
 hangar-account-catalog.workspace = true
 hangar-search-hits.workspace = true
 hangar-pane-list.workspace = true
