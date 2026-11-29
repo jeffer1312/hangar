@@ -342,36 +342,48 @@ fn kimi_transcript(pane_id: &str, pid: Option<i64>, cwd: &str, procs: &dyn Proce
 
 /// O transcript do `agy` pelo bilhete do hook (`.hangar-agy/<pane>.json`). O caminho é recalculado pela conta do
 /// processo (`GEMINI_HOME`), nunca tirado do bilhete: o id passa pela conferência de UUID antes de virar caminho.
-/// Sem bilhete desta vida do pane, vale a conversa que o Hangar mandou retomar (`agy --conversation <id>`): o hook só
-/// grava o bilhete no primeiro pedido, e até lá o chat da sessão reaberta ficava vazio.
+/// Sem bilhete desta vida do pane, vale a conversa retomada (`agy --conversation <id>`): o hook só grava o bilhete no
+/// primeiro pedido.
 fn agy_transcript(pane_id: &str, pid: Option<i64>, procs: &dyn ProcessView, dirs: &Dirs, problems: &mut Problems) -> Option<String> {
-    let sid = agy_ticket_conversation(pane_id, pid, procs, dirs, problems)
-        .or_else(|| pid.and_then(|p| agy_resumed_conversation(&procs.argv(p))))?;
+    let sid = match agy_ticket_conversation(pane_id, pid, procs, dirs, problems) {
+        AgyTicket::Valid(sid) => sid,
+        AgyTicket::Absent => pid.and_then(|p| agy_resumed_conversation(&procs.argv(p)))?,
+        // Bilhete que não dá para datar pode ser de outra conversa aberta na TUI: o argv mostraria a antiga.
+        AgyTicket::Undated => return None,
+    };
     let account = pid.and_then(|p| env(procs, p, "GEMINI_HOME"))
         .map_or_else(hangar_antigravity::Account::default, |home| hangar_antigravity::Account::extra(PathBuf::from(home)));
     account.transcript_path(&dirs.home, &sid).map(|p| p.to_string_lossy().into_owned())
 }
 
-/// A conversa do bilhete do hook gravado nesta vida do pane; bilhete de antes do nascimento do processo não vale.
-fn agy_ticket_conversation(pane_id: &str, pid: Option<i64>, procs: &dyn ProcessView, dirs: &Dirs, problems: &mut Problems) -> Option<String> {
+enum AgyTicket { Valid(String), Absent, Undated }
+
+/// O bilhete do hook gravado nesta vida do pane. Ausente, ilegível ou de antes do nascimento do processo é `Absent`;
+/// bilhete válido sem nascimento ou sem `ts` para conferir é `Undated`.
+fn agy_ticket_conversation(pane_id: &str, pid: Option<i64>, procs: &dyn ProcessView, dirs: &Dirs, problems: &mut Problems) -> AgyTicket {
     let base = pid.and_then(|p| config_dir_of(procs, p)).unwrap_or_else(|| dirs.default_claude());
     let ticket = base.join(".hangar-agy").join(format!("{}.json", ticket_key(pane_id, pid, procs)));
-    let data = ticket_object(&ticket, problems)?;
-    let sid = data.get("session_id").and_then(Value::as_str).filter(|s| hangar_antigravity::paths::valid_conversation_id(s))?;
+    let Some(data) = ticket_object(&ticket, problems) else { return AgyTicket::Absent };
+    let Some(sid) = data.get("session_id").and_then(Value::as_str).filter(|s| hangar_antigravity::paths::valid_conversation_id(s))
+        else { return AgyTicket::Absent };
     let born = pid.and_then(|p| procs.start_time(p));
     match (born, number(data.get("ts"))) {
-        (None, _) => { warn_limited(pane_id, "list_agy_ticket_refused", "nascimento"); return None }
-        (_, None) => { warn_limited(pane_id, "list_agy_ticket_refused", "ts"); return None }
-        (Some(born), Some(ts)) if ts < born - TICKET_SLACK => return None,
-        _ => {}
+        (None, _) => { warn_limited(pane_id, "list_agy_ticket_refused", "nascimento"); AgyTicket::Undated }
+        (_, None) => { warn_limited(pane_id, "list_agy_ticket_refused", "ts"); AgyTicket::Undated }
+        (Some(born), Some(ts)) if ts < born - TICKET_SLACK => AgyTicket::Absent,
+        _ => AgyTicket::Valid(sid.to_owned()),
     }
-    Some(sid.to_owned())
 }
 
-/// O id de `agy --conversation <id>` no argv do processo do pane, só quando é um UUID.
+/// O id de `agy --conversation <id>` (ou `--conversation=<id>`) no argv, só quando é um UUID. Um argumento pode trazer o
+/// comando inteiro (`sh -c "… agy --conversation <id> …"` do só leitura), por isso cada um é quebrado em palavras.
 fn agy_resumed_conversation(argv: &[String]) -> Option<String> {
-    argv.windows(2).find(|pair| pair[0] == "--conversation").map(|pair| pair[1].clone())
-        .filter(|id| hangar_antigravity::paths::valid_conversation_id(id))
+    let words: Vec<&str> = argv.iter().flat_map(|arg| arg.split_whitespace()).collect();
+    words.iter().enumerate().find_map(|(at, word)| match word.strip_prefix("--conversation") {
+        Some("") => words.get(at + 1).copied(),
+        Some(rest) => rest.strip_prefix('='),
+        None => None,
+    }).map(str::to_owned).filter(|id| hangar_antigravity::paths::valid_conversation_id(id))
 }
 
 fn kimi_wire(session_dir: &Path) -> String {
@@ -1023,14 +1035,15 @@ mod tests {
     }
 
     /// O processo do pane do `agy`, nascido em 100 s, com o argv dado.
-    struct AgyPane { argv: Vec<String> }
+    #[derive(Clone)]
+    struct AgyPane { argv: Vec<String>, born: Option<f64> }
 
     impl ProcessView for AgyPane {
         fn children(&self, _: Duration) -> std::io::Result<Arc<ChildrenMap>> { unreachable!() }
         fn argv(&self, _: i64) -> Vec<String> { self.argv.clone() }
         fn cwd(&self, _: i64) -> Option<PathBuf> { None }
         fn env_var(&self, _: i64, _: &str) -> std::io::Result<Option<OsString>> { Ok(None) }
-        fn start_time(&self, _: i64) -> Option<f64> { Some(100.0) }
+        fn start_time(&self, _: i64) -> Option<f64> { self.born }
         fn fds(&self, _: i64) -> Vec<PathBuf> { Vec::new() }
     }
 
@@ -1041,7 +1054,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let dirs = dirs_at(tmp.path());
         let path = |id: &str| hangar_antigravity::Account::default().transcript_path(&dirs.home, id).unwrap().to_string_lossy().into_owned();
-        let pane = AgyPane { argv: ["agy", "--conversation", RESUMED, "--mode", "auto"].map(String::from).to_vec() };
+        let pane = AgyPane { argv: ["agy", "--conversation", RESUMED, "--mode", "auto"].map(String::from).to_vec(), born: Some(100.0) };
         let found = |procs: &AgyPane| ticket_transcript("antigravity", "%6", Some(3000), "/w", procs, &dirs, &mut Problems::default());
         assert_eq!(found(&pane), Some(path(RESUMED)), "sem bilhete, a conversa do --conversation");
         let ticket = dirs.default_claude().join(".hangar-agy/6.json");
@@ -1049,9 +1062,14 @@ mod tests {
         assert_eq!(found(&pane), Some(path(RESUMED)), "bilhete de antes do nascimento do pane não vale");
         write(&ticket, &serde_json::json!({"session_id": OTHER, "ts": 150.0}).to_string());
         assert_eq!(found(&pane), Some(path(OTHER)), "o bilhete desta vida vence: a pessoa abriu outra conversa na TUI");
+        assert_eq!(found(&AgyPane { born: None, ..pane.clone() }), None, "bilhete sem nascimento para conferir não cai na conversa antiga");
         std::fs::remove_file(&ticket).unwrap();
-        assert_eq!(found(&AgyPane { argv: vec!["agy".into()] }), None, "conversa nova: espera o bilhete");
-        assert_eq!(found(&AgyPane { argv: ["agy", "--conversation", "../x"].map(String::from).to_vec() }), None);
+        let at = |argv: &[&str]| found(&AgyPane { argv: argv.iter().map(|a| (*a).to_owned()).collect(), born: Some(100.0) });
+        assert_eq!(at(&["agy"]), None, "conversa nova: espera o bilhete");
+        assert_eq!(at(&["agy", "--conversation", "../x"]), None);
+        assert_eq!(at(&["agy", &format!("--conversation={RESUMED}")]), Some(path(RESUMED)), "forma com =");
+        let sh = format!("exec env -u GEMINI_HOME agy --conversation {RESUMED} --mode auto");
+        assert_eq!(at(&["bwrap", "--ro-bind", "/", "/", "/bin/sh", "-c", &sh]), Some(path(RESUMED)), "só leitura: o comando vem numa string só");
     }
 
     /// Árvore com sid opcional por sessão: sem sid a resolução cai no marcador por pid.
