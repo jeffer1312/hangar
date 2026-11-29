@@ -156,7 +156,11 @@ pub fn remove_uploads(key: &str) {
 fn drop_stale_uploads() {
     let Some(dir) = nav_dir().map(|d| d.join("uploads")) else { return };
     let Ok(entries) = std::fs::read_dir(&dir) else { return };
-    for path in entries.flatten().map(|e| e.path()) {
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(e) => { crate::log_line(&format!("nav: copias antigas do upload em {} nao lidas: {e}", dir.display())); continue }
+        };
         let pid = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.parse::<u64>().ok());
         if pid.is_some_and(|p| p != u64::from(std::process::id()) && pid_alive(p) == Some(false))
             && let Err(e) = std::fs::remove_dir_all(&path) {

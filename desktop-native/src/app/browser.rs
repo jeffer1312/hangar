@@ -995,11 +995,15 @@ impl BrowserPanel {
             let intercept = cdp.call("Page.setInterceptFileChooserDialog", serde_json::json!({"enabled": true}));
             cx.spawn(async move |_, _| if let Err(e) = intercept.await { eprintln!("[nav] seletor de arquivo sem interceptação: {e}") }).detach();
         }
+        // O `backendNodeId` só vale na página que abriu o seletor: motor refeito no meio descarta o pedido.
+        let (origin_ctl, origin_cdp) = (Rc::downgrade(ctl), Rc::downgrade(cdp));
+        let same = move |this: &Self| this.controller.as_ref().is_some_and(|c| origin_ctl.upgrade().is_some_and(|o| Rc::ptr_eq(c, &o)))
+            && this.cdp.as_ref().is_some_and(|c| origin_cdp.upgrade().is_some_and(|o| Rc::ptr_eq(c, &o)));
         cx.spawn(async move |this, cx| {
             while let Ok(params) = choosers.recv().await {
                 let Some(node) = params["backendNodeId"].as_i64() else { continue };
                 let options = PathPromptOptions { files: true, directories: false, multiple: params["mode"] == "selectMultiple", prompt: None };
-                let Ok(prompt) = this.update(cx, |this, cx| (this.shown && this.agent_running == 0).then(|| {
+                let Ok(prompt) = this.update(cx, |this, cx| (same(this) && this.shown && this.agent_running == 0).then(|| {
                     if let Some(ctl) = &this.controller { ctl.forget_chooser(); }
                     cx.prompt_for_paths(options)
                 })) else { break };
@@ -1011,7 +1015,7 @@ impl BrowserPanel {
                     Err(_) => continue,
                 };
                 let files: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
-                let Ok(call) = this.update(cx, |this, _| this.cdp.as_ref()
+                let Ok(call) = this.update(cx, |this, _| this.cdp.as_ref().filter(|_| same(this))
                     .map(|cdp| cdp.call("DOM.setFileInputFiles", serde_json::json!({"files": files, "backendNodeId": node})))) else { break };
                 if let Some(call) = call && let Err(e) = call.await {
                     let _ = this.update(cx, |this, cx| { this.local_notice = Some(tr("browser_upload_failed").replace("{e}", &e)); cx.notify(); });

@@ -124,7 +124,8 @@ fn sensitive_upload(path: &Path) -> bool {
     const EXTENSIONS: [&str; 10] = [".pem", ".key", ".p12", ".pfx", ".kdbx", ".keystore", ".ppk", ".jks", ".p8", ".tfstate"];
     // Barra do Windows também separa: o caminho pode ser de uma sessão de outra máquina.
     let text = path.to_string_lossy().replace('\\', "/").to_lowercase();
-    let parts: Vec<&str> = text.split('/').filter(|p| !p.is_empty()).collect();
+    // `.` não muda o caminho e esconderia a pasta protegida (`/home/a/./.kube/config`).
+    let parts: Vec<&str> = text.split('/').filter(|p| !p.is_empty() && *p != ".").collect();
     let Some((file, dirs)) = parts.split_last() else { return false };
     // `..` desfaz a leitura por nome (`~/.hangar/worktrees/../../.ssh/x`): esse caminho não vai a site nenhum.
     if dirs.contains(&"..") { return true; }
@@ -532,7 +533,7 @@ mod tests {
             assert!(sensitive_upload(Path::new(blocked)), "{blocked}");
         }
         for blocked in [r"C:\Users\x\.ssh\id_rsa", "/home/a/.claude.json", "/home/a/.local/share/keyrings/login.keyring", "/srv/x/deploy.ppk", "/root/.aws/config",
-            "/home/a/.hangar/worktrees/../../.ssh/config"] {
+            "/home/a/.hangar/worktrees/../../.ssh/config", "/home/a/./.kube/config"] {
             assert!(sensitive_upload(Path::new(blocked)), "{blocked}");
         }
         for allowed in ["/home/a/Vídeos/demo.mp4", "/srv/app/env.md", "/home/a/docs/identidade.png", "/tmp/keyboard.png", "/home/a/configuracao.pdf",
