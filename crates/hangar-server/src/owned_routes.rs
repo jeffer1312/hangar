@@ -23,7 +23,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || crate::speech::http::matches(method, path) { return true; }
     // O serviço MCP responde também aos métodos recusados, sem repasse ao Python.
     if matches!(path, "/mcp" | "/mcp/") { return true; }
-    if *method == Method::GET && path == "/api/whoami" { return true; }
+    if *method == Method::GET && matches!(path, "/api/whoami" | "/api/resource-catalog") { return true; }
     if matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/auto-report" | "/api/session-defaults" | "/api/session-options" | "/api/tags" | "/api/notice-ignores" | "/api/tour-progress" | "/api/web-ui" | "/api/session-auto-hide" | "/api/telemetry") { return true; }
     if (*method == Method::GET && path == "/api/telemetry/owner") || (*method == Method::POST && path == "/api/telemetry") { return true; }
     if (matches!(*method, Method::GET | Method::PUT) && path == "/api/update-channel") { return true; }
