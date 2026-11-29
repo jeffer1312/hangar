@@ -235,7 +235,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   O `ci-gate` confere a conclusão de cada job selecionado e o skip dos outros. Os pushes da
   `main` e da `beta` mantêm todos os jobs, inclusive o `backend` que libera o pacote do commit
   e o `dist` que alimenta a tela publicada. Web e Expo dividem a suíte inteira do Vitest em duas
-  fatias. Os testes relacionados do Expo rodam num job.
+  fatias. Os testes relacionados do Expo rodam num job. Evidência em
+  [CI seleciona os jobs pelo diff e reaproveita a compilação](#ci-seleciona-os-jobs-pelo-diff-e-reaproveita-a-compilação-29112026).
 - **No Linux a verificação prepara uma vez e roda os passos em duas faixas (cargo e o resto); o
   registro é por passo.** Faixa que abre com a memória disponível abaixo de
   `HANGAR_VERIFICAR_MEM_GB` (padrão 6) espera a anterior terminar, com os mesmos passos. Quando o
@@ -1622,6 +1623,20 @@ está no CI) não exercitam a atualização nem a criação de sessão.
   executável, que só a suíte do workspace compilava. A divisão expôs um teste de log que dependia dos
   vizinhos (`connect_account_devices`, interesse do `tracing` em cache; 1 falha em 3 rodadas, 0 em 6
   depois de refazer o cache) e, rodando sobre o merge com a main, um teste que a main quebrou (#503).
+
+## CI seleciona os jobs pelo diff e reaproveita a compilação (29/11/2026)
+
+- **Caso.** O Portão compilava os mesmos testes do `hangar-server` nas três fatias, e o `CI` rodava
+  backend, web e statusline em todo PR, com o run anterior disputando runners a cada push (PR #603).
+- **Medido no GitHub Actions** (referência anterior → beta com a mudança): job de backend 10m55s →
+  8m19s; compilação dos contratos Rust do backend 8m20s → 5m16s; caminho Rust do Portão 18m30s →
+  14m41s; soma dos runners dos jobs Rust do Portão 58m44s → 41m07s; Vitest web, maior fatia, 4m27s →
+  2m07s; Vitest Expo, maior fatia, 4m50s → 4m04s. A fila dos runners varia entre execuções.
+- **Por que o push mantém tudo.** O `package.yml` só publica o pacote com o `backend` verde num run de
+  push do mesmo commit, e o `dist` alimenta a tela publicada; pular qualquer um deles no push da `main`
+  ou da `beta` seguraria a publicação.
+- **Custo.** As fatias dependem do arquivo de executáveis da própria execução (~2 GB na beta, expira em
+  um dia), baixado antes dos testes.
 
 ## Portão de merge (22/11/2026)
 

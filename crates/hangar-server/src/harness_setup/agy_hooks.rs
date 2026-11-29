@@ -141,7 +141,7 @@ mod tests {
         assert!(changed.iter().any(|path| Path::new(path) == settings), "comando antigo do Hangar é trocado");
         let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
         let command = doc["statusLine"]["command"].as_str().unwrap();
-        assert!(command != old && command.ends_with(STATUSLINE_MODE), "{command}");
+        assert!(!command.to_lowercase().contains("pasta antiga") && command.ends_with(STATUSLINE_MODE), "{command}");
         let own = r#"{"statusLine":{"type":"command","command":"echo agy-statusline"}}"#;
         std::fs::write(&settings, own).unwrap();
         assert!(!sync(home.path(), MEASURED).unwrap().iter().any(|path| Path::new(path) == settings));

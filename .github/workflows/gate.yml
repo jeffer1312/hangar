@@ -146,7 +146,7 @@ jobs:
         working-directory: crates
         run: mold -run cargo test --locked -p hangar-server --lib --no-run
       - run: python3 -I scripts/rule-tests.py server
-      - if: needs.areas.outputs.rust_server == 'true'
+      - if: ${{ !cancelled() && needs.areas.outputs.rust_server == 'true' }}
         working-directory: crates
         run: cargo test --locked -p hangar-server --lib --no-fail-fast
       - name: Testes dos crates mudados e dos que dependem deles
@@ -392,7 +392,7 @@ jobs:
           }
           confere regras true "$REGRAS"
           confere servidor "$SERVER_ON" "$SERVER"
-          confere build-dos-testes-do-servidor "$SERVER_TESTS_ON" "$SERVER_PREPARE"
+          confere build-e-doctests-do-servidor "$SERVER_TESTS_ON" "$SERVER_PREPARE"
           confere testes-do-servidor "$SERVER_TESTS_ON" "$SERVER_TESTS"
           confere desktop "$NATIVE_ON" "$NATIVE"
           confere expo "$MOBILE_ON" "$MOBILE"

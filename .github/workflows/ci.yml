@@ -102,7 +102,7 @@ jobs:
           sudo install -m 755 omp-linux-x64 /usr/local/bin/omp
       - run: uv sync
       # Reaproveita o cache dev que o server-jobs.yml grava na main (mesmas dev-dependencies pelo `--example`),
-      # sem manter uma segunda cópia de ~460 MB no limite de cache do repositório.
+      # sem manter uma segunda cópia no limite de cache do repositório.
       - uses: actions/cache/restore@v4
         id: cache-rust
         with:
