@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::input::{
     Diary, MSG_CODEX_CONTROL, MSG_CONTROL_DEFERRED, MSG_CONTROL_UNCONFIRMED, MSG_STEER_REFUSED, MSG_STEER_UNKNOWN, answer, codex_control,
-    control_failed, diary_code, json_content_type, payload_code, runtime_failed, sem_turno,
+    control_failed, json_content_type, payload_code, runtime_failed, sem_turno,
 };
 use super::{Ctx, Write, WriteRoute, admit, busy_body, detail_body, failed_status, invalid_body, json_response, route_write};
 use crate::mods::state::random_hex;
@@ -27,18 +27,17 @@ use crate::runtime::gateway::{EntryHandle, RuntimeRegistry, WriteTarget};
 use crate::runtime::protocol::{Disposition, OperationKind, RuntimeCommand, RuntimeError, RuntimeReply};
 use crate::runtime::queue::{Action, queue_text_ok};
 
+use hangar_interaction_policy::selection::{parse_option, parse_submit};
+pub use hangar_interaction_policy::selection::{
+    no_terminal, panel_open_refusal, plan_interaction, select_headless_answer, select_plan,
+    select_terminal_answer, submit_answer, submit_headless,
+};
+pub(super) use hangar_interaction_policy::reply::{MSG_UNCONFIRMED_ANSWER, interaction_failure, interaction_result};
+
 type Answer = (StatusCode, Value);
 
 const MSG_NO_TURN: &str = "Não há turno ativo para interromper.";
 const MSG_CODEX_NO_TURN: &str = "Não há turno Codex ativo para interromper.";
-const MSG_PERM_OPTION: &str = "opção fora do pedido de permissão";
-const MSG_PANEL_OPEN: &str = "Terminal aberto nesta sessao. Feche o painel pra responder por aqui.";
-const MSG_NOT_SENT: &str = "não consegui responder pelo terminal — opção NÃO enviada";
-pub(super) const MSG_UNCONFIRMED_ANSWER: &str = "resposta enviada, mas nao deu pra confirmar a tempo — confira na sessao antes de responder de novo";
-const MSG_NOT_MARKED: &str = "não consegui marcar essa opção no terminal — tente de novo";
-const MSG_NOT_SUBMITTED: &str = "não consegui enviar as opções marcadas — tente de novo";
-const MSG_PLAN_GONE: &str = "o terminal não mostra mais a aprovação do plano — nada foi enviado";
-const MSG_NO_PERMISSION: &str = "nenhum pedido de permissão pendente";
 const MSG_NOT_IN_QUEUE: &str = "entrada não está na fila";
 const GIVE_UP_COMPOSER_BUSY_CODE: &str = "erro_fila_campo_ocupado";
 const MSG_COMPOSER_BUSY: &str = "Há texto no campo do terminal: apague ou envie para a fila andar";
@@ -50,19 +49,6 @@ const MSG_COMPOSER_UNREAD: &str = "Não deu para ler o campo do terminal agora; 
 
 fn ok() -> Answer { (StatusCode::OK, json!({"ok": true})) }
 
-pub(super) fn interaction_failure(error: InteractionError) -> Answer {
-    (error.status(), detail_body(error.code(), error.message(), json!({})))
-}
-
-pub(super) fn interaction_result(sent: &Result<RuntimeReply, RuntimeError>) -> Option<Answer> {
-    let code = match sent {
-        Err(error) => error.code.as_str(),
-        Ok(reply) if reply.disposition == Disposition::Rejected => payload_code(reply)?,
-        _ => return None,
-    };
-    InteractionError::from_code(code).map(interaction_failure)
-}
-
 pub(super) async fn expected(ctx: &Ctx, supplied: Option<&str>) -> Result<ExpectedInteraction, Answer> {
     if supplied.is_none_or(str::is_empty) { return Err(interaction_failure(InteractionError::Missing)); }
     let runtime = ctx.st.state.runtime.get().ok_or_else(|| interaction_failure(InteractionError::Unavailable))?;
@@ -73,129 +59,11 @@ pub(super) async fn expected(ctx: &Ctx, supplied: Option<&str>) -> Result<Expect
 
 fn failure(code: &str, msg: &str, params: Value) -> Answer { (StatusCode::CONFLICT, detail_body(code, msg, params)) }
 
-/// O painel de terminal anexado trunca o pane: quem conta linha nele escolheria errado.
-pub fn panel_open_refusal() -> Answer { failure("erro_terminal_aberto", MSG_PANEL_OPEN, json!({})) }
-
-// ── /select ─────────────────────────────────────────────────────────────────────────────────────
-
-pub fn select_plan(expected: &ExpectedInteraction, option: u64, panel_open: bool) -> Result<Value, Answer> {
-    if expected.target.kind == crate::interactions::InteractionKind::Question { return Err(interaction_failure(InteractionError::Changed)); }
-    let permission = expected.target.request_key.starts_with("plugin:perm:");
-    if permission && !matches!(option, 1 | 2) { return Err(failure("erro_opcao_nao_convergiu", MSG_PERM_OPTION, json!({}))); }
-    if !permission && panel_open { return Err(panel_open_refusal()); }
-    Ok(json!({"option": option, "interaction_id": expected.interaction_id}))
-}
-
-pub fn select_terminal_answer(sent: &Result<RuntimeReply, RuntimeError>) -> (Answer, Diary) {
-    if let Some(failed) = interaction_result(sent) { return (failed, None); }
-    let reply = match sent {
-        Ok(reply) => reply,
-        // Antes da entrega: nada chegou ao pane.
-        Err(error) => return ((StatusCode::SERVICE_UNAVAILABLE, detail_body("erro_opcao_nao_convergiu", MSG_NOT_SENT, json!({"detalhe": error.to_string()}))), None),
-    };
-    match reply.disposition {
-        Disposition::Accepted => (ok(), None),
-        Disposition::Deferred => (control_failed(MSG_CONTROL_DEFERRED), None),
-        Disposition::Unknown => (failure("erro_sem_confirmacao_resposta", MSG_UNCONFIRMED_ANSWER, json!({})), None),
-        Disposition::Rejected if payload_code(reply) == Some("plan_dialog_missing") => (failure("erro_plano_fora_da_tela", MSG_PLAN_GONE, json!({})), None),
-        Disposition::Rejected => {
-            let code = payload_code(reply).unwrap_or("rejected");
-            (failure("erro_opcao_nao_convergiu", MSG_NOT_MARKED, json!({"detalhe": code})), Some(("opcao.nao_convergiu", diary_code(code))))
-        }
-    }
-}
-
-/// Sem terminal a opção responde ao pedido de permissão em aberto (1 permite, 2 nega).
-pub fn select_headless_answer(sent: &Result<RuntimeReply, RuntimeError>) -> Answer {
-    if let Some(failed) = interaction_result(sent) { return failed; }
-    let not_answered = |msg: &str| (StatusCode::SERVICE_UNAVAILABLE, detail_body("erro_opcao_nao_convergiu", &format!("não consegui responder: {msg}"), json!({})));
-    match sent {
-        // O ator recusa a opção sem permissão em aberto com este código (não como resposta).
-        Err(error) if error.code == "no_pending_permission" => failure("erro_opcao_nao_convergiu", MSG_NO_PERMISSION, json!({})),
-        // Opção que o cartão do Codex não tem: erro de quem respondeu, não falha de envio.
-        Err(error) if error.code == crate::runtime::codex::INVALID_ANSWER => failure("erro_codex_resposta_invalida", &error.message, json!({})),
-        Err(error) => not_answered(&error.to_string()),
-        Ok(reply) => match reply.disposition {
-            Disposition::Accepted => ok(),
-            Disposition::Unknown => failure("erro_sem_confirmacao_resposta", MSG_UNCONFIRMED_ANSWER, json!({})),
-            Disposition::Rejected => not_answered(reply.payload["error"].as_str().filter(|e| !e.is_empty()).unwrap_or(MSG_STEER_REFUSED)),
-            Disposition::Deferred => not_answered(MSG_STEER_REFUSED),
-        },
-    }
-}
-
-/// Formas normalizáveis e inválidas seguem intactas ao FastAPI, inclusive o ID recebido.
-/// `text` vazio vale como ausente; com texto, só a terceira opção do plano (o retorno a Claude), numa linha.
-fn parse_option(bytes: &Bytes) -> Option<(u64, Option<String>, Option<String>)> {
-    let object = serde_json::from_slice::<Value>(bytes).ok()?;
-    let object = object.as_object()?;
-    if object.keys().any(|key| key != "option" && key != "interaction_id" && key != "text") { return None; }
-    let field = |name: &str| match object.get(name) {
-        None | Some(Value::Null) => Some(None),
-        Some(Value::String(s)) => Some(Some(s.clone())),
-        _ => None,
-    };
-    let (supplied, text) = (field("interaction_id")?, field("text")?.filter(|t| !t.trim().is_empty()));
-    let option = object.get("option")?.as_u64().filter(|n| (1..=50).contains(n))?;
-    if text.as_deref().is_some_and(|t| option != 3 || t.chars().any(char::is_control)) { return None; }
-    Some((option, supplied, text))
-}
-
-/// Diálogo do `ExitPlanMode`: o cartão vem do aviso do plugin, a resposta são as teclas do diálogo.
-pub fn plan_interaction(expected: &ExpectedInteraction) -> bool { expected.target.request_key.starts_with("plugin:plan:") }
-
-fn parse_submit(bytes: &Bytes) -> Option<Option<String>> {
-    let object = if bytes.is_empty() { json!({}) } else { serde_json::from_slice::<Value>(bytes).ok()? };
-    let object = object.as_object()?;
-    if object.keys().any(|key| key != "interaction_id") { return None; }
-    match object.get("interaction_id") {
-        None | Some(Value::Null) => Some(None),
-        Some(Value::String(id)) => Some(Some(id.clone())),
-        _ => None,
-    }
-}
-
-// ── /select/submit ──────────────────────────────────────────────────────────────────────────────
-
-const MSG_NO_TERMINAL: &str = "esta sessão não tem terminal; nada foi enviado";
-const MSG_NO_MULTI_PICKER: &str = "nao ha picker de multipla escolha na tela — nada enviado";
-
-/// Tecla ou texto de terminal numa sessão sem terminal: nada sai, com o 502 do Python.
-pub fn no_terminal() -> Answer {
-    (StatusCode::BAD_GATEWAY, detail_body("erro_envio_falhou", MSG_NO_TERMINAL, json!({"erro": MSG_NO_TERMINAL})))
-}
-
 /// Tecla fora da lista do terminal é a validação do Python (400), com ou sem pane para recebê-la.
 pub(crate) fn key_refused(key: Option<&str>, interactive: bool) -> Option<Answer> {
     key.filter(|key| !key.is_empty() && crate::terminal_input::allowed_key(key, interactive).is_none())
         .map(|_| (StatusCode::BAD_REQUEST, json!({"detail": "tecla não permitida"})))
 }
-
-/// A aba Submit só existe num pane: o Claude sem terminal recusa como o picker ausente do Python, o
-/// Codex sem terminal com o 502 dele.
-pub fn submit_headless(provider: &str) -> Answer {
-    if provider == "codex" { return no_terminal(); }
-    failure("erro_opcao_nao_convergiu", MSG_NOT_SUBMITTED, json!({"detalhe": MSG_NO_MULTI_PICKER}))
-}
-
-pub fn submit_answer(sent: &Result<RuntimeReply, RuntimeError>) -> (Answer, Diary) {
-    if let Some(failed) = interaction_result(sent) { return (failed, None); }
-    let reply = match sent {
-        Ok(reply) => reply,
-        Err(error) => return (runtime_failed(error), None),
-    };
-    match reply.disposition {
-        Disposition::Accepted => (ok(), None),
-        Disposition::Deferred => (control_failed(MSG_CONTROL_DEFERRED), None),
-        Disposition::Unknown => (failure("erro_sem_confirmacao_resposta", MSG_UNCONFIRMED_ANSWER, json!({})), None),
-        Disposition::Rejected => {
-            let code = payload_code(reply).unwrap_or("rejected");
-            (failure("erro_opcao_nao_convergiu", MSG_NOT_SUBMITTED, json!({"detalhe": code})), Some(("opcao.envio_falhou", diary_code(code))))
-        }
-    }
-}
-
-// ── /interrupt, /keys, /term-input ──────────────────────────────────────────────────────────────
 
 /// Um controle de terminal que só responde ok ou recusa; a tecla ou o texto que o ator recusa é a
 /// validação do Python (`ValueError` → 400 com texto puro).
