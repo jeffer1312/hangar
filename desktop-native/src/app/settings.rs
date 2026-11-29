@@ -998,7 +998,8 @@ impl Hangar {
             || (page == Page::Harnesses && self.harness.detail_open());
         let column = move || match article { Some(width) => reading_column(div(), width), None if grid => wide_column(div()), None => page_column(div()) };
         let SettingsPage { header, body, footer } = view;
-        let header = div().id("settings-header").flex_shrink_0().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
+        // O cabeçalho tem teto relativo ao painel e rola sozinho: numa janela baixa o corpo nunca fica sem altura.
+        let header = div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
             .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header));
         let scroll = div().id("settings-content").role(Role::TabPanel).aria_label(page.title())
             .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
