@@ -445,6 +445,24 @@ pub fn record_running(hangar_dir: &std::path::Path, health: std::net::SocketAddr
     record_blocking(diary_dir().as_deref(), &[line], "subida");
 }
 
+/// `server_startup_step`: do nascimento do processo até `at` (hora de parede em que a etapa terminou), em faixa.
+pub fn count_startup_step(telemetry: Option<&Telemetry>, step: hangar_telemetry::events::StartupStep, at: f64, dims: Dims) {
+    static BIRTH: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    let birth = *BIRTH.get_or_init(|| crate::terminal_facts::agent_birth(std::process::id()));
+    let (Some(telemetry), Some(birth)) = (telemetry, birth) else { return };
+    if let Ok(took) = Duration::try_from_secs_f64(at - birth) {
+        telemetry.duration(Event::ServerStartupStep, dims.with("step", step), took);
+    }
+}
+
+/// A restauração das sessões da subida terminou: uma vez por vida, com quantas voltaram.
+pub fn count_restored(restored: u64) {
+    static COUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if COUNTED.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
+    count_startup_step(crate::telemetry_hooks::installed(), hangar_telemetry::events::StartupStep::Restore, hangar_core::clock::wall_now(),
+        Dims::new().with("restored", hangar_telemetry::events::count_band(restored)));
+}
+
 /// Do nascimento do processo até a marca de pé, em faixa.
 fn count_startup(telemetry: Option<&Telemetry>, birth: Option<f64>, now: f64) {
     let (Some(telemetry), Some(birth)) = (telemetry, birth) else { return };

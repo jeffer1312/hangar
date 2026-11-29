@@ -8,8 +8,8 @@ use axum::extract::{MatchedPath, Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 use hangar_telemetry::{Collection, Telemetry};
-use hangar_telemetry::events::{Dims, Event, OpenedBy, Provider, Surface};
-use hangar_telemetry::speed::{Measure, Session, SpeedClock};
+use hangar_telemetry::events::{Dims, Event, OpenStep, OpenedBy, Provider, Surface};
+use hangar_telemetry::speed::{Measure, Profile, Session, SpeedClock};
 use hangar_usage_diary::OwnerAction;
 
 use crate::list::bridge::ListBridge;
@@ -55,16 +55,29 @@ async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
             Err(RecvError::Lagged(_)) => continue,
             Err(RecvError::Closed) => return,
         };
-        let Some(took) = clock.on(&event) else { continue };
-        if !telemetry.enabled() { continue; }
-        telemetry.duration(Event::TurnFinished, Dims::new().with("provider", provider_of(&list, &event.sid)), took);
+        let Some((started, ended)) = clock.on(&event) else { continue };
+        let Some(period) = telemetry.collection() else { continue };
+        let Some((name, provider)) = session_of_conversation(&list, &event.sid) else { continue };
+        let life = epoch_now() - uptime().as_secs_f64();
+        if !turn_counts(started, ended, epoch_now(), period.since.timestamp() as f64, life) || !speed_knows(&name) { continue; }
+        let Ok(took) = Duration::try_from_secs_f64(ended - started) else { continue };
+        telemetry.duration(Event::TurnFinished, Dims::new().with("provider", provider), took);
     }
 }
 
-/// O provedor da conversa pela última lista boa, sem pedir rodada; fora dela, `other`.
-fn provider_of(list: &ListBridge, sid: &str) -> Provider {
-    list.last_rows().and_then(|rows| rows.iter().find(|row| row.jsonl.as_deref().is_some_and(|jsonl| crate::locate::session_key(jsonl) == sid))
-        .and_then(|row| Provider::parse(&row.provider))).unwrap_or(Provider::Other)
+/// O turno só prova horário quando começou nesta vida e nesta coleta e terminou agora: a marca relida na subida
+/// traria a hora de antes, e o tempo parado no meio.
+fn turn_counts(started: f64, ended: f64, now: f64, collection_since: f64, life_since: f64) -> bool {
+    const LATE: f64 = 120.0;
+    const SKEW: f64 = 5.0;
+    started >= collection_since && started >= life_since && ended >= started && ended <= now + SKEW && ended >= now - LATE
+}
+
+/// Nome e provedor da conversa pela última lista boa, sem pedir rodada; fora dela, `None`.
+fn session_of_conversation(list: &ListBridge, sid: &str) -> Option<(String, Provider)> {
+    let rows = list.last_rows()?;
+    let row = rows.iter().find(|row| row.jsonl.as_deref().is_some_and(|jsonl| crate::locate::session_key(jsonl) == sid))?;
+    Some((row.name.clone(), Provider::parse(&row.provider).unwrap_or(Provider::Other)))
 }
 
 /// O relógio e a época de consentimento em que ele começou: aceite novo zera o que ficou pendente.
@@ -84,15 +97,15 @@ fn epoch_to_anchor(epoch: f64, now: Duration) -> Duration {
     now.saturating_sub(Duration::try_from_secs_f64(epoch_now() - epoch).unwrap_or(Duration::ZERO))
 }
 
-fn speed(change: impl FnOnce(&mut SpeedClock, Duration) -> Option<Measure>) {
+fn speed<M: IntoIterator<Item = Measure>>(change: impl FnOnce(&mut SpeedClock, Duration) -> M) {
     let Some(telemetry) = installed() else { return };
     let epoch = telemetry.consent_epoch();
-    let measure = {
+    let measures: Vec<Measure> = {
         let mut guard = SPEED.lock().unwrap_or_else(|e| e.into_inner());
         if guard.0 != epoch { guard.1.clear(); guard.0 = epoch; }
-        change(&mut guard.1, since_anchor(Instant::now()))
+        change(&mut guard.1, since_anchor(Instant::now())).into_iter().collect()
     };
-    if let Some(m) = measure { telemetry.duration_in(epoch, m.event, m.dims, m.took); }
+    for m in measures { telemetry.duration_in(epoch, m.event, m.dims, m.took); }
 }
 
 /// Marca do texto, só em memória: liga a linha confirmada na fila à mensagem que o dono mandou.
@@ -101,17 +114,39 @@ fn message_mark(text: &str) -> u64 {
     BuildHasherDefault::<DefaultHasher>::default().hash_one(text.trim())
 }
 
-/// Abertura do dono, antes do lançamento, do `started` da abertura.
-pub(crate) fn speed_opened(name: &str, provider: Provider, surface: Surface, opened_by: OpenedBy, first_send: bool, started: Instant) {
-    speed(|clock, _| { clock.opened(name, Session { provider, surface }, opened_by, first_send, since_anchor(started)); None });
+/// Abertura do dono, antes do lançamento, do `started` da abertura. `worktree`: quanto a worktree nova levou, antes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn speed_opened(name: &str, provider: Provider, surface: Surface, profile: Profile, worktree: Option<Duration>, opened_by: OpenedBy,
+                           first_send: bool, started: Instant) {
+    let session = Session { provider, surface };
+    speed(|clock, _| {
+        clock.opened(name, session, profile, worktree.is_some(), opened_by, first_send, since_anchor(started));
+        clock.steps(name, worktree.map(|took| (OpenStep::Worktree, took)))
+    });
 }
+
+/// As etapas do lançamento, na ordem; só contam na abertura do dono que ainda espera o lançamento.
+pub(crate) fn speed_steps(name: &str, steps: impl IntoIterator<Item = (OpenStep, Duration)>) {
+    speed(|clock, _| clock.steps(name, steps));
+}
+
+/// O lançamento da abertura voltou; `prewarm`: a reserva pré-aquecida foi adotada.
+pub(crate) fn speed_launched(name: &str, prewarm: bool) { speed(|clock, now| { clock.launched(name, prewarm, now); None }); }
+
+/// O servidor ligou no agente depois do lançamento (Codex com terminal: app-server do pane adotado).
+pub(crate) fn speed_attached(name: &str) { speed(|clock, now| clock.attached(name, now)); }
 
 pub(crate) fn speed_forget(name: &str) { speed(|clock, _| { clock.forget(name); None }); }
 
+/// O relógio ainda não tem modelo e esforço da sessão: quem escreve lê o spec uma vez.
+pub(crate) fn speed_needs_profile(name: &str) -> bool {
+    installed().is_some() && !SPEED.lock().unwrap_or_else(|e| e.into_inner()).1.has_profile(name)
+}
+
 /// Mensagem do dono pela API; comando (`/cost`) não tem resposta para medir.
-pub(crate) fn speed_touch(name: &str, provider: Provider, surface: Surface, text: &str) {
+pub(crate) fn speed_touch(name: &str, provider: Provider, surface: Surface, profile: Option<Profile>, text: &str) {
     if text.trim_start().starts_with('/') { return; }
-    speed(|clock, now| { clock.touch(name, Session { provider, surface }, message_mark(text), now); None });
+    speed(|clock, now| { clock.touch(name, Session { provider, surface }, profile, message_mark(text), now); None });
 }
 
 /// O envio da mensagem foi recusado.
@@ -170,12 +205,12 @@ pub(crate) fn speed_replied_seen(name: &str) {
     speed(|clock, now| clock.replied(name, since, now));
 }
 
-/// Início do turno de cada conversa: `working` abre, `idle` fecha e dá a duração.
+/// Início do turno de cada conversa: `working` abre, `idle` fecha e dá o começo e o fim (hora de parede).
 #[derive(Default)]
 struct TurnClock(HashMap<String, f64>);
 
 impl TurnClock {
-    fn on(&mut self, event: &TurnEvent) -> Option<Duration> {
+    fn on(&mut self, event: &TurnEvent) -> Option<(f64, f64)> {
         match event.state.as_str() {
             "working" => {
                 // ponytail: conversa que morre trabalhando fica aqui; o teto limpa tudo de uma vez.
@@ -183,7 +218,7 @@ impl TurnClock {
                 self.0.entry(event.sid.clone()).or_insert(event.ts);
                 None
             }
-            "idle" => self.0.remove(&event.sid).and_then(|started| Duration::try_from_secs_f64((event.ts - started).max(0.0)).ok()),
+            "idle" => self.0.remove(&event.sid).map(|started| (started, event.ts.max(started))),
             _ => None,
         }
     }
@@ -445,7 +480,28 @@ mod tests {
         assert_eq!(clock.on(&event("a", "working", 10.0)), None);
         assert_eq!(clock.on(&event("a", "awaiting_input", 11.0)), None);
         assert_eq!(clock.on(&event("a", "working", 12.0)), None, "o mesmo turno segue do primeiro");
-        assert_eq!(clock.on(&event("a", "idle", 12.5)), Some(Duration::from_millis(2_500)));
+        assert_eq!(clock.on(&event("a", "idle", 12.5)), Some((10.0, 12.5)));
         assert_eq!(clock.on(&event("a", "idle", 13.0)), None, "um fim por turno");
+    }
+
+    /// Causa do `turn_finished` sumido: o filtro da opção B descartava o contador porque o turno não provava
+    /// horário. Só o que começou nesta vida e nesta coleta e acabou agora conta.
+    #[test]
+    fn telemetry_turn_counts_only_when_it_proves_its_time() {
+        let (now, since, life) = (10_000.0, 9_000.0, 9_500.0);
+        assert!(turn_counts(9_600.0, 9_990.0, now, since, life));
+        assert!(!turn_counts(8_900.0, 9_990.0, now, since, life), "começou antes da coleta");
+        assert!(!turn_counts(9_400.0, 9_990.0, now, since, life), "começou na vida anterior (marca relida na subida)");
+        assert!(!turn_counts(9_600.0, 9_700.0, now, since, life), "fim visto muito depois: marca velha");
+        assert!(!turn_counts(9_600.0, 10_100.0, now, since, life), "fim no futuro");
+        assert!(turn_counts(9_600.0, 10_003.0, now, since, life), "relógio torto por poucos segundos passa");
+    }
+
+    #[test]
+    fn telemetry_only_owner_sessions_are_in_the_turn_clock() {
+        installed_for_test();
+        assert!(!speed_knows("turno-de-fora"));
+        speed_touch("turno-do-dono", Provider::Codex, Surface::Headless, None, "oi");
+        assert!(speed_knows("turno-do-dono"), "mensagem do dono põe a sessão no relógio");
     }
 }

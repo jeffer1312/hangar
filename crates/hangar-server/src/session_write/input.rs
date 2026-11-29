@@ -426,7 +426,16 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     // Antes do envio: a fila pode confirmar a linha antes de a resposta voltar.
     if counted && st.counting().is_some() {
         let (provider, surface) = wire_session(&ctx.target.provider, ctx.target.terminal);
-        crate::telemetry_hooks::speed_touch(&ctx.name, provider, surface, &text);
+        // O spec só é lido na primeira mensagem da sessão nesta vida: o relógio guarda modelo e esforço dela.
+        let profile = match crate::telemetry_hooks::speed_needs_profile(&ctx.name) {
+            true => {
+                let (home, key) = (st.accounts.env.home.clone(), ctx.target.key.clone());
+                tokio::task::spawn_blocking(move || crate::session_open::record::read(&home, &key)).await.ok()
+                    .and_then(|spec| spec.ok().flatten()).map(|spec| crate::session_open::open::telemetry_profile(&spec))
+            }
+            false => None,
+        };
+        crate::telemetry_hooks::speed_touch(&ctx.name, provider, surface, profile, &text);
     }
     let mut result = send_with_receipt(&ctx.st, &ctx.name, &ctx.target, &text, steer, conversation, expected_turn, false).await;
     if counted && !result.0.is_success() { crate::telemetry_hooks::speed_untouch(&ctx.name, &text); }

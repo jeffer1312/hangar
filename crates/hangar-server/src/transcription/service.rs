@@ -99,7 +99,7 @@ impl TranscriptionService {
                     let aviso = if reasons.is_empty() { None } else {
                         Some(format!("Transcrito pelo {name}: {}", reasons.join("; ")))
                     };
-                    return Ok(Transcription { text, provider: name, aviso });
+                    return Ok(Transcription { text, provider: name, kind: telemetry_kind(&provider), aviso });
                 }
                 Err(failure) => {
                     if failure.error.code == "whisper_stopping" { return Err(failure.error); }
@@ -136,6 +136,14 @@ impl TranscriptionService {
     pub async fn shutdown(&self) {
         self.local.shutdown().await;
     }
+}
+
+/// O serviço nas listas da telemetria: o Groq usa o formato da OpenAI e se distingue pelo endereço.
+fn telemetry_kind(provider: &super::model::ProviderConfig) -> &'static str {
+    let groq = reqwest::Url::parse(provider.base_url.trim()).ok()
+        .and_then(|url| url.host_str().map(|host| host == "groq.com" || host.ends_with(".groq.com"))).unwrap_or(false);
+    if provider.kind == "openai" && groq { return "groq"; }
+    hangar_telemetry::events::Code::known(&provider.kind, hangar_telemetry::events::DICTATION_PROVIDERS).as_str()
 }
 
 #[cfg(test)]

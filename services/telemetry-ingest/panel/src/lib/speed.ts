@@ -4,22 +4,41 @@ export type SpeedRow = { event: string; dims: Record<string, string>; bucket: st
 export type Verdict = "ok" | "warn" | "bad" | "few";
 export type System = "all" | "windows" | "linux" | "macos";
 
-export const SPEED_BUCKETS = ["lt100ms", "lt300ms", "lt1s", "lt3s", "lt10s", "lt30s", "ge30s"];
-const UPPER = ["100 ms", "300 ms", "1 s", "3 s", "10 s", "30 s"];
-// Menos que isto de medidas e o selo não julga: a mediana de 3 vezes não diz nada.
-const FEW = 5;
+// Pelo limite de cima. As faixas de 2, 5 e 20 s só dividem as antigas: o lote antigo põe 1–3 s inteiro em lt3s, e o
+// acumulado até cada limite antigo continua certo nas duas épocas.
+export const SPEED_BUCKETS = ["lt100ms", "lt300ms", "lt1s", "lt2s", "lt3s", "lt5s", "lt10s", "lt20s", "lt30s", "ge30s"];
+const UPPER = ["100 ms", "300 ms", "1 s", "2 s", "3 s", "5 s", "10 s", "20 s", "30 s"];
+// Menos que isto de medidas e não há padrão: a mediana de 3 vezes não diz nada.
+export const FEW = 5;
+// Linha sem a dimensão: veio de versão que ainda não a mandava.
+export const OLD = "_old";
+// Listas com ordem natural (etapas na ordem em que acontecem, áudio do mais curto ao mais longo); valor novo vai para o fim.
+const STEP_ORDER = ["account", "worktree", "validate", "trust_folder", "prepare_command", "create_terminal", "clear_previous", "agent_up", "ready_wait",
+  "listen", "update_steps", "harness", "prepare_sessions", "restore", "other"];
+const ORDER: Record<string, string[]> = { step: STEP_ORDER, audio: ["lt5s", "lt15s", "lt30s", "lt1m", "lt2m", "ge2m", "unknown"] };
 
-interface Def { event: string; by: "os" | "provider" | "client"; ok: string; warn: string; keep?: (dims: Record<string, string>) => boolean }
+interface Def {
+  event: string; ok: string; warn: string;
+  // Um cartão por agente + com/sem terminal.
+  split?: boolean;
+  keep?: (dims: Record<string, string>) => boolean;
+  // Dimensões das listas do cartão ("os" é o sistema do pacote).
+  lines: string[];
+  // Medida das etapas (dimensão `step`) e a da entrega pelo Hangar, casadas pelo mesmo agente + terminal.
+  steps?: string; ack?: string;
+}
 // Até `ok` é Rápido, até `warn` é Pode melhorar; depois, Lento. Medido pela faixa da mediana.
 const DEFS: Def[] = [
-  { event: "session_ready", by: "os", ok: "lt1s", warn: "lt10s", keep: d => d.opened_by === "person" },
-  { event: "session_first_send", by: "provider", ok: "lt3s", warn: "lt30s" },
-  { event: "first_reply", by: "provider", ok: "lt3s", warn: "lt10s" },
-  { event: "app_ready", by: "client", ok: "lt1s", warn: "lt3s" },
-  { event: "chat_open", by: "client", ok: "lt1s", warn: "lt3s" },
-  { event: "server_startup", by: "os", ok: "lt3s", warn: "lt10s" },
+  { event: "session_ready", ok: "lt1s", warn: "lt10s", split: true, keep: d => d.opened_by === "person", lines: ["prewarm"], steps: "session_open_step" },
+  { event: "first_reply", ok: "lt3s", warn: "lt10s", split: true, lines: ["model"], ack: "send_ack" },
+  { event: "session_first_send", ok: "lt3s", warn: "lt30s", split: true, lines: ["os"] },
+  { event: "app_ready", ok: "lt1s", warn: "lt3s", lines: ["client", "route"] },
+  { event: "chat_open", ok: "lt1s", warn: "lt3s", lines: ["client", "route"] },
+  { event: "server_startup", ok: "lt3s", warn: "lt10s", lines: ["os"], steps: "server_startup_step" },
+  { event: "dictation", ok: "lt3s", warn: "lt10s", lines: ["provider", "audio"] },
 ];
-export const SPEED_EVENTS = DEFS.map(d => d.event);
+// Tudo o que o bloco desenha, para as outras seções não repetirem.
+export const SPEED_EVENTS = DEFS.flatMap(d => [d.event, d.steps, d.ack].filter((e): e is string => !!e));
 
 const index = (bucket: string) => SPEED_BUCKETS.indexOf(bucket);
 export const bucketPhrase = (i: number) => (i >= UPPER.length ? "30 s ou mais" : "menos de " + UPPER[i]);
@@ -31,32 +50,56 @@ function quantile(buckets: number[], q: number) {
   return buckets.length - 1;
 }
 
-export interface SpeedLine { key: string; usually: string; level: number; total: number }
-export interface SpeedCard {
-  event: string; by: Def["by"]; total: number; machines: number; buckets: number[];
-  usually: string; nine: string; verdict: Verdict; rows: SpeedLine[];
+export interface Dist { total: number; buckets: number[]; level: number; usually: string; nine: string; few: boolean }
+function dist(rows: SpeedRow[]): Dist {
+  const buckets = SPEED_BUCKETS.map(() => 0);
+  for (const r of rows) buckets[index(r.bucket)] += r.count;
+  const total = buckets.reduce((s, n) => s + n, 0), level = quantile(buckets, 0.5);
+  return { total, buckets, level, usually: bucketPhrase(level), nine: bucketPhrase(quantile(buckets, 0.9)), few: total < FEW };
 }
 
-export function speedCards(rows: SpeedRow[], system: System): SpeedCard[] {
+export interface SpeedLine extends Dist { key: string }
+export interface LineBlock { by: string; lines: SpeedLine[] }
+export interface SpeedCard extends Dist {
+  id: string; event: string; provider: string | null; surface: string | null; machines: number; verdict: Verdict;
+  blocks: LineBlock[]; ack: Dist | null;
+}
+export interface SpeedFamily { event: string; split: boolean; hasAck: boolean; cards: SpeedCard[] }
+
+const dimOf = (r: SpeedRow, by: string) => (by === "os" ? r.os : r.dims?.[by] ?? OLD);
+
+function lines(rows: SpeedRow[], by: string): SpeedLine[] {
+  const groups = new Map<string, SpeedRow[]>();
+  for (const r of rows) { const k = dimOf(r, by); (groups.get(k) ?? groups.set(k, []).get(k)!).push(r); }
+  const order = ORDER[by];
+  const rank = (k: string) => (k === OLD ? 1000 : order ? (order.indexOf(k) + 1 || order.length + 1) : 0);
+  return [...groups].map(([key, g]) => ({ key, ...dist(g) })).sort((a, b) => rank(a.key) - rank(b.key) || b.total - a.total);
+}
+
+export function speedFamilies(rows: SpeedRow[], system: System): SpeedFamily[] {
+  const valid = rows.filter(r => index(r.bucket) >= 0 && (system === "all" || r.os === system));
   return DEFS.map(def => {
-    const mine = rows.filter(r => r.event === def.event && index(r.bucket) >= 0 && (system === "all" || r.os === system) && (!def.keep || def.keep(r.dims ?? {})));
-    const buckets = SPEED_BUCKETS.map(() => 0);
-    const groups = new Map<string, number[]>();
-    for (const r of mine) {
-      buckets[index(r.bucket)] += r.count;
-      const key = def.by === "os" ? r.os : r.dims?.[def.by] ?? "other";
-      const g = groups.get(key) ?? groups.set(key, SPEED_BUCKETS.map(() => 0)).get(key)!;
-      g[index(r.bucket)] += r.count;
+    const part = (r: SpeedRow) => (def.split ? dimOf(r, "provider") + "|" + dimOf(r, "surface") : "");
+    const of = (event: string) => valid.filter(r => r.event === event);
+    const parts = new Map<string, SpeedRow[]>();
+    for (const r of of(def.event)) {
+      if (def.keep && !def.keep(r.dims ?? {})) continue;
+      (parts.get(part(r)) ?? parts.set(part(r), []).get(part(r))!).push(r);
     }
-    const total = buckets.reduce((s, n) => s + n, 0);
-    const median = quantile(buckets, 0.5), p90 = quantile(buckets, 0.9);
-    const verdict: Verdict = total < FEW ? "few" : median <= index(def.ok) ? "ok" : median <= index(def.warn) ? "warn" : "bad";
-    const lines = [...groups].map(([key, g]) => {
-      const level = quantile(g, 0.5);
-      return { key, usually: bucketPhrase(level), level, total: g.reduce((s, n) => s + n, 0) };
+    // ponytail: etapa ou entrega sem a medida principal do mesmo agente + terminal não ganha cartão.
+    const cards = [...parts].map(([id, mine]): SpeedCard => {
+      const same = (event?: string) => (event ? of(event).filter(r => part(r) === id) : []);
+      const d = dist(mine);
+      const blocks = def.lines.map(by => ({ by, lines: lines(mine, by) }));
+      if (def.steps) blocks.push({ by: "step", lines: lines(same(def.steps), "step") });
+      const ack = same(def.ack);
+      const [provider, surface] = def.split ? id.split("|") : [null, null];
+      const verdict: Verdict = d.few ? "few" : d.level <= index(def.ok) ? "ok" : d.level <= index(def.warn) ? "warn" : "bad";
+      // Máquinas por (combinação, faixa, sistema) não somam sem contar a mesma de novo: fica a maior.
+      const machines = mine.reduce((m, r) => Math.max(m, r.machines), 0);
+      return { id: def.event + ":" + id, event: def.event, provider, surface, ...d, machines, verdict,
+        blocks: blocks.filter(b => b.lines.length), ack: ack.length ? dist(ack) : null };
     }).sort((a, b) => b.total - a.total);
-    // Máquinas por (combinação, faixa, sistema) não somam sem contar a mesma de novo: fica a maior.
-    const machines = mine.reduce((m, r) => Math.max(m, r.machines), 0);
-    return { event: def.event, by: def.by, total, machines, buckets, usually: bucketPhrase(median), nine: bucketPhrase(p90), verdict, rows: lines };
+    return { event: def.event, split: !!def.split, hasAck: !!def.ack, cards };
   });
 }

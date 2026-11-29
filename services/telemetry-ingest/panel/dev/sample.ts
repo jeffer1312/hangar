@@ -218,29 +218,74 @@ export function summary(days: number): Summary {
     for (const m of MACHINES.slice(0, 44)) c.set((m as Record<string, string>)[k], (c.get((m as Record<string, string>)[k]) ?? 0) + 1);
     return [...c].sort((a, b) => b[1] - a[1]).map(([value, machines]) => ({ key: k, value, machines }));
   });
-  // Velocidade: faixas por sistema, com a forma de cada medida (abrir conversa mais lento no Windows).
+  // Velocidade: faixas por sistema, com a forma de cada medida (abrir conversa mais lento no Windows). As medidas novas usam as dez
+  // faixas; `old` é lote de versão antiga, nas sete faixas e sem as dimensões novas. `few` grava a contagem exata, sem escalar pelo período.
   const speed: Summary["speed"] = [];
-  const speedRow = (event: string, dims: Dims, os: string, total: number, peak: number) => BUCKETS.forEach((bucket, j) => {
+  const NEW = ["lt100ms", "lt300ms", "lt1s", "lt2s", "lt3s", "lt5s", "lt10s", "lt20s", "lt30s", "ge30s"];
+  const speedRow = (event: string, dims: Dims, os: string, total: number, peak: number, old = false) => (old ? BUCKETS : NEW).forEach((bucket, j) => {
     const count = Math.round(total * Math.exp(-((j - peak) ** 2) / 1.4) / 2) * Math.ceil(days / 7);
     if (count) speed.push({ event, dims, bucket, os, count, machines: Math.min(44, 3 + count) });
   });
+  const few = (event: string, dims: Dims, os: string, bucket: string, count: number) => speed.push({ event, dims, bucket, os, count, machines: count });
+  const OPEN_STEPS: Record<string, [string, number][]> = {
+    "claude|terminal": [["account", 0], ["worktree", 4], ["validate", 0], ["trust_folder", 1], ["prepare_command", 1], ["create_terminal", 2], ["clear_previous", 0], ["ready_wait", 3.6]],
+    "claude|headless": [["account", 0], ["validate", 0], ["prepare_command", 1], ["ready_wait", 3]],
+    "codex|terminal": [["account", 0], ["validate", 0], ["trust_folder", 1], ["prepare_command", 1.4], ["create_terminal", 2], ["agent_up", 5.2], ["ready_wait", 4]],
+  };
   for (const [os, slow] of [["linux", 0], ["windows", 1], ["macos", 0]] as [string, number][]) {
-    speedRow("session_ready", { provider: "claude", surface: "terminal", opened_by: "person" }, os, os === "linux" ? 40 : 14, 3 + slow);
-    speedRow("session_ready", { provider: "claude", surface: "terminal", opened_by: "agent" }, os, 10, 3);
-    speedRow("server_startup", {}, os, os === "macos" ? 0 : 6, 2 + slow);
-    for (const [p, peak] of [["claude", 3.6], ["codex", 3.2], ["kimi", 4.2]] as [string, number][])
+    const big = os === "linux" ? 1 : 0.35;
+    const open = (provider: string, surface: string, extra: Dims, total: number, peak: number) =>
+      speedRow("session_ready", { provider, surface, opened_by: "person", worktree: "false", model: "other", ...extra }, os, Math.round(total * big), peak + slow);
+    open("claude", "terminal", { prewarm: "false", model: "opus" }, 40, 4);
+    open("claude", "terminal", { prewarm: "false", worktree: "true", model: "sonnet" }, 10, 5);
+    open("claude", "headless", { prewarm: "true", model: "opus" }, 30, 0.4);
+    open("claude", "headless", { prewarm: "false", model: "opus" }, 12, 4.4);
+    open("codex", "terminal", { prewarm: "false", model: "gpt-6.1-sol" }, 20, 6);
+    open("codex", "headless", { prewarm: "false", model: "gpt-6.1-sol" }, 8, 4);
+    // Versão antiga: sem prewarm, worktree e model, e nas faixas antigas.
+    speedRow("session_ready", { provider: "claude", surface: "terminal", opened_by: "person" }, os, Math.round(24 * big), 3, true);
+    speedRow("session_ready", { provider: "claude", surface: "terminal", opened_by: "agent" }, os, 10, 4);
+    for (const [key, steps] of Object.entries(OPEN_STEPS)) for (const [step, peak] of steps) {
+      const [provider, surface] = key.split("|");
+      speedRow("session_open_step", { provider, surface, step }, os, Math.round(30 * big), peak + slow * 0.5);
+    }
+    speedRow("server_startup", {}, os, os === "macos" ? 0 : 6, 2 + slow, true);
+    speedRow("server_startup", {}, os, os === "macos" ? 0 : 8, 4 + slow);
+    if (os !== "macos") for (const [step, peak, extra] of [["listen", 1], ["update_steps", 2.4], ["harness", 3.6], ["prepare_sessions", 4.4], ["restore", 5.2, { restored: "4-9" }]] as [string, number, Dims?][])
+      speedRow("server_startup_step", { step, ...extra }, os, 8, peak + slow);
+    for (const [p, peak] of [["claude", 4.6], ["codex", 4.2], ["kimi", 5.6]] as [string, number][])
       speedRow("session_first_send", { provider: p, surface: "headless" }, os, os === "linux" ? 9 : 3, peak + slow * 0.4);
-    for (const [p, peak] of [["claude", 3], ["codex", 3.2], ["pi", 2.6]] as [string, number][])
-      speedRow("first_reply", { provider: p, surface: "terminal" }, os, os === "linux" ? 120 : 40, peak);
-    for (const [c, peak] of [["native", 1.6], ["ios", 2.1], ["android", 2.7]] as [string, number][]) {
-      speedRow("app_ready", { client: c }, os, c === "native" ? 30 : 0, peak + slow * 0.5);
-      speedRow("chat_open", { client: c }, os, c === "native" ? 60 : 0, peak - 0.8);
+    for (const [p, surface, model, effort, peak, ack] of [["claude", "terminal", "opus", "high", 4.4, 1], ["claude", "terminal", "sonnet", "medium", 3.6, 1],
+      ["claude", "headless", "opus", "xhigh", 4.8, 0.4], ["codex", "terminal", "gpt-6.1-sol", "high", 5, 2], ["codex", "headless", "gpt-6.1-sol", "medium", 4.6, 1.4],
+      ["pi", "terminal", "engine", "low", 3.8, -1]] as [string, string, string, string, number, number][]) {
+      speedRow("first_reply", { provider: p, surface, model, effort }, os, Math.round(120 * big), peak);
+      if (ack >= 0 && model !== "sonnet") speedRow("send_ack", { provider: p, surface }, os, Math.round(110 * big), ack + slow * 0.5);
+    }
+    // Versão antiga do first_reply: sem model e effort.
+    speedRow("first_reply", { provider: "claude", surface: "terminal" }, os, Math.round(60 * big), 3, true);
+    for (const [c, peak] of [["native", 2.2], ["ios", 3], ["android", 4]] as [string, number][]) {
+      speedRow("app_ready", { client: c, route: c === "native" ? "principal" : "tailscale", servers: "2-3" }, os, c === "native" ? 30 : 0, peak + slow * 0.5);
+      speedRow("chat_open", { client: c, route: "principal", provider: "claude", surface: "terminal", history: "lt200", cache: "warm" }, os, c === "native" ? 60 : 0, peak - 1.2);
     }
   }
-  for (const [c, peak] of [["ios", 2.1], ["android", 2.7]] as [string, number][]) {
-    speedRow("app_ready", { client: c }, "linux", 25, peak);
-    speedRow("chat_open", { client: c }, "linux", 40, peak - 0.6);
+  for (const [c, peak] of [["ios", 3], ["android", 4]] as [string, number][]) {
+    speedRow("app_ready", { client: c, route: "rede_local", servers: "1" }, "linux", 14, peak - 1);
+    speedRow("app_ready", { client: c, route: "connect", servers: "4-9" }, "linux", 8, peak + 1.4);
+    speedRow("chat_open", { client: c, route: "tailscale", provider: "codex", surface: "headless", history: "lt500", cache: "cold" }, "linux", 40, peak - 0.6);
   }
+  // Versão antiga de app_ready e chat_open: só o app.
+  speedRow("app_ready", { client: "ios" }, "linux", 20, 3, true);
+  speedRow("chat_open", { client: "native" }, "linux", 30, 1, true);
+  for (const [provider, audio, peak] of [["groq", "lt15s", 2.4], ["groq", "lt30s", 3.2], ["openai", "lt15s", 4], ["openai", "lt1m", 5],
+    ["whisper_cpp", "lt30s", 5.6], ["whisper_cpp", "unknown", 6]] as [string, string, number][])
+    speedRow("dictation", { route: "sessao", status: "ok", provider, audio }, "linux", 10, peak);
+  speedRow("dictation", { route: "sessao", status: "ok" }, "linux", 12, 3, true);
+  // Poucos dados (< 5): uma abertura do Antigravity, três do Kimi e um ditado pelo ElevenLabs.
+  few("session_ready", { provider: "antigravity", surface: "terminal", opened_by: "person", prewarm: "false", worktree: "false", model: "other" }, "linux", "ge30s", 1);
+  few("session_ready", { provider: "kimi", surface: "terminal", opened_by: "person", prewarm: "false", worktree: "false", model: "other" }, "linux", "lt10s", 3);
+  few("first_reply", { provider: "kimi", surface: "terminal", model: "other", effort: "default" }, "linux", "lt20s", 2);
+  few("send_ack", { provider: "kimi", surface: "terminal" }, "linux", "lt1s", 2);
+  few("dictation", { route: "sessao", status: "ok", provider: "elevenlabs", audio: "lt5s" }, "linux", "lt2s", 2);
   const p = daily.filter(d => d.day >= from);
   return {
     speed,

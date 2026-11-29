@@ -1,12 +1,15 @@
 // Cada falha com detalhe em português: o que aconteceu, em que estado a máquina estava e os passos até ela.
 // Importa com a extensão: o teste roda direto no node, sem bundler.
-import { AFTER_LABEL, AGENTS, CAUSES, CLI_LABEL, CLIENT_CODE_LABEL, CONTEXT_LABEL, HEALTH_CODES, INSTALL_LABEL, MACHINE_LABEL, OS_LABEL,
-  SCREEN_FAILURE_TITLE, SCREEN_LABEL, STEP_LABEL, TOOLS, VALUES } from "./labels.ts";
+import { AFTER_LABEL, AGENTS, CAUSES, CLI_LABEL, CLIENT_CODE_LABEL, CLIENT_READ_LABEL, CONTEXT_LABEL, HEALTH_CODES, INSTALL_LABEL, MACHINE_LABEL,
+  OS_LABEL, SCREEN_FAILURE_TITLE, SCREEN_FAMILY_TITLE, SCREEN_LABEL, STEP_LABEL, TOOLS, VALUES } from "./labels.ts";
 import type { FailureRecord } from "./types";
 
 export const has = (o: object, k: string) => Object.hasOwn(o, k);
 const say = (values: Record<string, string> | null, v: string) => (values && has(values, v) ? values[v] : v);
 const text = (v: unknown) => (typeof v === "string" && v ? v : null);
+
+// O recurso de um pedido do app: ação que deu certo (VALUES.feature) ou leitura repetida dos apps.
+const actionLabel = (action: string) => (has(VALUES.feature, action) ? VALUES.feature[action] : has(CLIENT_READ_LABEL, action) ? CLIENT_READ_LABEL[action] : null);
 
 export interface Happened { summary: string; tool: string | null; cause: string | null; technical: string }
 
@@ -14,7 +17,7 @@ export function happened(r: FailureRecord): Happened {
   const f = r.fields ?? {};
   const code = text(f.codigo), cause = text(f.causa), action = r.action ?? text(f.action);
   const summary = text(f.detalhe) ?? (code && has(HEALTH_CODES, code) ? HEALTH_CODES[code] : "Falha em " + r.event + ".");
-  const tool = action ? (has(TOOLS, action) ? TOOLS[action][0] : has(VALUES.feature, action) ? VALUES.feature[action] : null) : null;
+  const tool = action ? (has(TOOLS, action) ? TOOLS[action][0] : actionLabel(action)) : null;
   // A causa explica; sem ela, o código do app diz o que houve na rede.
   const said = cause ? (has(CAUSES, cause) ? CAUSES[cause] : null) : code && has(CLIENT_CODE_LABEL, code) ? CLIENT_CODE_LABEL[code] : null;
   return { summary, tool, cause: said, technical: [r.event, action, code, cause].filter(Boolean).join(" · ") };
@@ -35,7 +38,11 @@ export function headline(r: FailureRecord): string {
   else if (r.event === "http.action") {
     line = withWhy((action && has(VALUES.feature, action) ? VALUES.feature[action] : "Uma ação no app") + " falhou", code && has(CAUSES, code) ? CAUSES[code] : null);
   } else if (r.event.startsWith("health.")) line = code && has(HEALTH_CODES, code) ? bare(HEALTH_CODES[code]) : "O servidor teve uma falha sem frase neste painel";
-  else if (has(SCREEN_FAILURE_TITLE, r.event)) line = SCREEN_FAILURE_TITLE[r.event];
+  else if (r.event === "acao" || r.event === "leitura") {
+    const what = action ? actionLabel(action) : null;
+    line = withWhy(SCREEN_FAILURE_TITLE[r.event] + (what ? " (" + what + ")" : ""), why ?? (code && has(CLIENT_CODE_LABEL, code) ? CLIENT_CODE_LABEL[code] : null));
+  } else if (has(SCREEN_FAILURE_TITLE, r.event)) line = SCREEN_FAILURE_TITLE[r.event];
+  else if (has(SCREEN_FAMILY_TITLE, r.event.split(".")[0])) line = SCREEN_FAMILY_TITLE[r.event.split(".")[0]];
   else line = "Falha sem frase neste painel";
   return line.charAt(0).toUpperCase() + line.slice(1);
 }

@@ -72,6 +72,13 @@ export function routeKind(s: Server): RouteKind {
   return tailscaleHost(s.baseUrl) !== null ? 'tailscale' : 'saved';
 }
 
+/** O caminho em uso nos nomes de `rota.escolhida`, para o diário; sem rota provada, nenhum. */
+export function routeLabel(s: Server): 'principal' | 'rede_local' | 'tailscale' | 'connect' | undefined {
+  const base = baseOf(s);
+  if (base === UNCONFIRMED_BASE || base === REMOVED_BASE) return undefined;
+  return base === s.baseUrl ? 'principal' : base === s.remote?.url ? 'tailscale' : base === s.connect?.url ? 'connect' : 'rede_local';
+}
+
 export function rotaDecidida(id: string, server?: Server): boolean {
   const route = rotas.get(id);
   return !!route && (!server || route.connection === connectionKey(server));
