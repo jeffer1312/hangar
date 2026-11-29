@@ -575,6 +575,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Onde existe `AGENTS.md` de verdade, ele deixa de ser lido.
 - **A ponte de skills é a ÚNICA dona das pastas de ponte**, é stdlib-only, e só mexe em symlink
   cujo alvo está numa fonte conhecida. Config alheia é conferida, nunca editada.
+- **A versão das skills de um plugin é a registrada em `installed_plugins.json`.** Kimi,
+  Antigravity, Pi e a ponte do Codex usam os `installPath` do registro do Claude, sem ordenar
+  nomes de pastas do cache. Registro ilegível interrompe a descoberta e preserva os espelhos.
+  Ver [seleção da versão instalada](#skills-seguem-a-versão-instalada-28112026).
 - **Motor de modelo: `engines.py` é stdlib-only**, é `ANTHROPIC_AUTH_TOKEN` (nunca `_API_KEY`),
   o env entra por `execvpe` dentro do pane (nunca `tmux -e`, que expõe a chave no `cmdline`), e a
   janela é `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
@@ -2758,8 +2762,8 @@ O drain resolve o adapter na hora para não enviar teclas à TUI errada.
 Sem a ponte, cada um mantinha uma fazenda de symlinks à mão apontando pro
   cache VERSIONADO dos plugins (`plugins/cache/ecc/ecc/2.2.0/skills/...`): bump de versão =
   dezenas de links pendurados, calados (03/09/2026: 3 fazendas manuais, 99/119/157 links, todas
-  com podres). A ponte varre as fontes (`~/.claude/skills`, `skills/` do repo, cache — só a
-  versão MAIS NOVA de cada plugin —, marketplaces, `~/.agents/skills`), dedup por nome na ordem
+  com podres). A ponte varre as fontes (`~/.claude/skills`, `skills/` do repo, os `installPath`
+  de `~/.claude/plugins/installed_plugins.json`, marketplaces, `~/.agents/skills`), dedup por nome na ordem
   de precedência, e materializa symlinks nas pontes: pi → `~/.pi/agent/skills-bridge`, kimi →
   `~/.kimi-code/skills-bridge`. Harness novo = uma linha em `TARGETS`;
   o omp fica fora de propósito (descobre nativo), e o Codex tem reconciliador próprio desde
@@ -2777,6 +2781,24 @@ Sem a ponte, cada um mantinha uma fazenda de symlinks à mão apontando pro
   does not exist", e o backend as recriava no restart seguinte: 67 criados, todo dia). Hoje esse
   script cuida da persona do Pi/Kimi e dos pacotes do Pi, e chama a ponte no fim. Ele não escreve
   mais no Codex: nem hooks, nem persona, nem symlinks de skills.
+
+## Skills seguem a versão instalada (28/11/2026)
+
+A descoberta escolhia o maior nome de pasta do cache por marketplace. Revisões com hash não
+codificam ordem temporal; além disso, a escolha única juntava plugins diferentes da mesma origem.
+A seleção agora usa cada `installPath` do registro de instalação, conservando a precedência das
+skills pessoais. Cache sem registro não é fonte de plugins. Erro de leitura ou de formato interrompe
+a descoberta antes de alterar os espelhos; pasta instalada ausente não autoriza escolher outra versão.
+O `installPath` gravado por uma conta passa pela pasta dela (`~/.claude-<nome>/plugins/cache/…`, link
+para a principal); a descoberta o resolve e o reescreve sob `~/.claude/plugins/cache`, senão a ponte
+toma o link por pessoal e nunca mais o troca. Caminho que não cai no cache fica de fora. Entre
+entradas do mesmo plugin, a de escopo de usuário vence a de projeto.
+O reconciliador de skills e o fingerprint do Codex consomem essa mesma descoberta. A instalação de
+plugins nativos do Codex continua usando o catálogo e os comandos do próprio CLI.
+
+A regressão verifica uma versão instalada menor que a do cache, dois plugins do mesmo marketplace
+(incluindo revisão com hash), a troca de links antigos e a remoção de skills obsoletas nas pontes
+Kimi/Antigravity e no Codex. A CLI de sincronização é conferida com diretórios isolados.
 
 ## Preparo parcial abre a sessão (31/10/2026)
 
