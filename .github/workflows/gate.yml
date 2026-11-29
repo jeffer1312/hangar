@@ -139,14 +139,16 @@ jobs:
             crates/target/debug
           key: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
           restore-keys: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-
-      - env:
-          SERVER_PREPARED: ${{ needs.areas.outputs.rust_server }}
-        run: |
-          if [ "$SERVER_PREPARED" = true ]; then
-            python3 -I scripts/rule-tests.py server-support
-          else
-            python3 -I scripts/rule-tests.py server
-          fi
+      # A biblioteca de teste compila em paralelo com a normal usada pela integração em server-prepare.
+      - if: needs.areas.outputs.rust_server == 'true'
+        run: sudo apt-get update && sudo apt-get install -y mold
+      - if: needs.areas.outputs.rust_server == 'true'
+        working-directory: crates
+        run: mold -run cargo test --locked -p hangar-server --lib --no-run
+      - run: python3 -I scripts/rule-tests.py server
+      - if: needs.areas.outputs.rust_server == 'true'
+        working-directory: crates
+        run: cargo test --locked -p hangar-server --lib --no-fail-fast
       - name: Testes dos crates mudados e dos que dependem deles
         if: ${{ !cancelled() }}
         env:

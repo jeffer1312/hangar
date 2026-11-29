@@ -4,8 +4,7 @@
 O filtro do cargo e o do vitest passam verdes com zero testes: um teste renomeado tiraria a trava do
 portão (gate.yml) sem ninguém ver. Por isso a lista é por nome, e nome que não rodou é falha.
 
-Uso: rule-tests.py <server|server-support|native|mobile|frontend>
-     rule-tests.py server-binary <libtest>
+Uso: rule-tests.py <server|native|mobile|frontend>
 """
 import json
 import re
@@ -50,8 +49,8 @@ FRONTEND = {"src/lib/i18nGuard.test.ts": []}
 CORE = {"src/contextRefs.test.ts": []}
 
 
-def rust_tests(folder: str, command: list[str], names: list[str]) -> list[str]:
-    command = [*command, "--exact", "--test-threads=1", *names]
+def cargo(folder: str, args: list[str], names: list[str]) -> list[str]:
+    command = ["cargo", "test", "--locked", "--no-fail-fast", *args, "--", "--exact", "--test-threads=1", *names]
     print("+", " ".join(command), flush=True)
     child = subprocess.Popen(command, cwd=ROOT / folder, stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace")
     ran: dict[str, str] = {}
@@ -63,17 +62,14 @@ def rust_tests(folder: str, command: list[str], names: list[str]) -> list[str]:
     code = child.wait()
     problems = [f"{name}: {ran.get(name, 'não rodou')}" for name in names if ran.get(name) != "ok"]
     if code and not problems:
-        problems.append(f"{command[0]} saiu com {code}")
+        problems.append(f"cargo test saiu com {code}")
     return problems
 
 
-def cargo(folder: str, args: list[str], names: list[str]) -> list[str]:
-    return rust_tests(folder, ["cargo", "test", "--locked", "--no-fail-fast", *args, "--"], names)
-
-
-def server_support() -> list[str]:
+def server() -> list[str]:
     return (
-        cargo("crates", ["-p", "hangar-send", "--test", "open_fields"], ["new_says_every_open_field"])
+        cargo("crates", ["-p", "hangar-server", "--lib"], SERVER)
+        + cargo("crates", ["-p", "hangar-send", "--test", "open_fields"], ["new_says_every_open_field"])
         + cargo("crates", ["-p", "hangar-session-open-fields", "--lib"], ["tests::the_scheduled_launch_only_keeps_open_fields"])
     )
 
@@ -106,8 +102,7 @@ def vitest(folder: str, files: dict[str, list[str]]) -> list[str]:
 
 
 AREAS = {
-    "server": lambda: cargo("crates", ["-p", "hangar-server", "--lib"], SERVER) + server_support(),
-    "server-support": server_support,
+    "server": server,
     "native": lambda: cargo("desktop-native", [], NATIVE),
     "mobile": lambda: vitest("mobile", MOBILE),
     "frontend": lambda: vitest("frontend", FRONTEND) + vitest("packages/core", CORE),
@@ -115,13 +110,10 @@ AREAS = {
 
 
 def main() -> int:
-    if len(sys.argv) == 3 and sys.argv[1] == "server-binary":
-        problems = rust_tests("crates/hangar-server", [str(Path(sys.argv[2]).resolve())], SERVER)
-    elif len(sys.argv) == 2 and sys.argv[1] in AREAS:
-        problems = AREAS[sys.argv[1]]()
-    else:
-        print(__doc__.split("\n\n")[-1], file=sys.stderr)
+    if len(sys.argv) != 2 or sys.argv[1] not in AREAS:
+        print(f"uso: rule-tests.py <{'|'.join(AREAS)}>", file=sys.stderr)
         return 2
+    problems = AREAS[sys.argv[1]]()
     for problem in problems:
         print(f"::error title=Regra descumprida::{problem}")
     return 1 if problems else 0

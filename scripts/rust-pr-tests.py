@@ -2,7 +2,7 @@
 """Compila e distribui os testes Rust do Portão.
 
 Uso: rust-pr-tests.py rest <pacote>...             crates afetados, menos o hangar-server
-     rust-pr-tests.py prepare <arquivo.tar.zst>    compila e arquiva o hangar-server
+     rust-pr-tests.py prepare <arquivo.tar.zst>    compila e arquiva os testes de integração
      rust-pr-tests.py server <fatia> <total>       executa uma fatia do arquivo extraído em crates/
 """
 
@@ -30,16 +30,14 @@ def rest(packages: list[str]) -> int:
 
 
 def prepare(archive: Path) -> int:
-    for args in (
-        ("build", "-p", "hangar-cano", "-p", "hangar-integrations", "--bin", "hangar-cano", "--bin", "hangar-fixture-mcp"),
-        # Compilar a biblioteca de teste e a normal juntas estoura a memória do runner.
-        ("test", "-p", SERVER, "--lib", "--no-run"),
-    ):
-        subprocess.run(["mold", "-run", "cargo", *args, "--locked"], cwd=CRATES, check=True)
-
+    subprocess.run(
+        ["mold", "-run", "cargo", "build", "--locked", "-p", "hangar-cano", "-p", "hangar-integrations",
+         "--bin", "hangar-cano", "--bin", "hangar-fixture-mcp"],
+        cwd=CRATES, check=True,
+    )
     command = [
         "mold", "-run", "cargo", "test", "--locked", "-p", SERVER,
-        "--lib", "--tests", "--bins", "--examples", "--no-run", "--message-format=json",
+        "--test", "*", "--bins", "--examples", "--no-run", "--message-format=json",
     ]
     tests: dict[str, str] = {}
     files = {Path("target/debug") / name for name in ("hangar-cano", "hangar-fixture-mcp")}
@@ -58,18 +56,13 @@ def prepare(archive: Path) -> int:
         if build.wait():
             return 1
 
-    lib = "lib:hangar_server"
     manifest = tomllib.loads((CRATES / SERVER / "Cargo.toml").read_text())
-    expected = {lib} | {f"test:{target['name']}" for target in manifest.get("test", [])}
+    expected = {f"test:{target['name']}" for target in manifest.get("test", [])}
     missing = expected - tests.keys()
     if missing:
         print(f"::error::executáveis de teste ausentes: {', '.join(sorted(missing))}")
         return 1
 
-    subprocess.run(
-        [sys.executable, "-I", ROOT / "scripts/rule-tests.py", "server-binary", CRATES / tests[lib]],
-        check=True,
-    )
     subprocess.run(["cargo", "test", "--locked", "-p", SERVER, "--doc"], cwd=CRATES, check=True)
     # Os testes de integração guardam caminhos absolutos e usam target/tmp.
     (CRATES / "target/tmp").mkdir(exist_ok=True)
@@ -91,22 +84,15 @@ def server(part: int, total: int) -> int:
         return 1
     tests = manifest["tests"]
     package = CRATES / SERVER
-    failed = False
-    ran = False
-    for target in ("lib:hangar_server", "test:it"):
-        binary = CRATES / tests[target]
-        listing = subprocess.check_output(
-            [binary, "--list", "--format", "terse"], cwd=package, text=True,
-        )
-        names = [line.removesuffix(": test") for line in listing.splitlines() if line.endswith(": test")]
-        if not names:
-            print(f"::error::a lista de testes de {target} veio vazia")
-            return 1
-        mine = [name for name in names if zlib.crc32(name.encode()) % total == part]
-        print(f"fatia {part}/{total}: {len(mine)} de {len(names)} testes de {target}", flush=True)
-        if mine:
-            ran = True
-            failed |= subprocess.run([binary, "--exact", *mine], cwd=package).returncode != 0
+    binary = CRATES / tests["test:it"]
+    listing = subprocess.check_output([binary, "--list", "--format", "terse"], cwd=package, text=True)
+    names = [line.removesuffix(": test") for line in listing.splitlines() if line.endswith(": test")]
+    if not names:
+        print("::error::a lista dos testes de integração do servidor veio vazia")
+        return 1
+    mine = [name for name in names if zlib.crc32(name.encode()) % total == part]
+    print(f"fatia {part}/{total}: {len(mine)} de {len(names)} testes de integração", flush=True)
+    failed = bool(mine) and subprocess.run([binary, "--exact", *mine], cwd=package).returncode != 0
 
     small = sorted(k for k in tests if k.startswith("test:") and k != "test:it")
     extra = small[part::total]
@@ -114,11 +100,11 @@ def server(part: int, total: int) -> int:
         extra += sorted(k for k in tests if k.startswith(("bin:", "example:")))
     for target in extra:
         print(f"fatia {part}/{total}: {target}", flush=True)
-        ran = True
         failed |= subprocess.run([CRATES / tests[target]], cwd=package).returncode != 0
-    if not ran:
+    if not (mine or extra):
         print(f"::error::a fatia {part}/{total} ficou sem teste")
-    return int(failed or not ran)
+        return 1
+    return int(failed)
 
 
 def main() -> int:

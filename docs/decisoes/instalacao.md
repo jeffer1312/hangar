@@ -221,9 +221,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   dos dois, nunca como check à parte. O `scripts/gate-areas.py` decide quais travas o diff aciona;
   mexer no próprio portão aciona todas. No PR rodam os testes dos crates mudados e dos que dependem
   deles, o desktop inteiro e os testes do Expo ligados aos arquivos mudados, com o `check:app`.
-  Um job compila os testes do `hangar-server` e envia os executáveis para três fatias
-  (`scripts/rust-pr-tests.py`). As fatias usam o CRC32 do nome nos executáveis de unidade e integração
-  maiores. Os executáveis menores são distribuídos inteiros. As suítes inteiras do servidor (Linux e
+  O job `server` roda os testes de unidade do `hangar-server`. Ao lado dele, `server-prepare` compila
+  a integração uma vez e envia os executáveis para três fatias (`scripts/rust-pr-tests.py`).
+  As fatias dividem o executável `it` pelo CRC32 do nome de cada teste e distribuem os outros
+  executáveis inteiros. As suítes inteiras do servidor (Linux e
   Windows) e do Expo rodam no push da main e do canal. Mudança no próprio Portão também exercita
   na `beta` os jobs usados pelo PR. Evidência em
   [Portão do PR compila e testa o que mudou](#portão-do-pr-compila-e-testa-o-que-mudou-24112026). Linha nova em `backend/app` com autorização do dono leva

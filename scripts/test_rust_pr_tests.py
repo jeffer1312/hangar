@@ -23,8 +23,7 @@ class ArchivedRustTests(unittest.TestCase):
             target = crates / "target"
             target.mkdir()
 
-            tests = {"lib:hangar_server": "target/unit", "test:it": "target/integration",
-                     "test:small": "target/small"}
+            tests = {"test:it": "target/integration", "test:small": "target/small"}
             for relative in tests.values():
                 binary = crates / relative
                 binary.write_text(
@@ -50,7 +49,7 @@ class ArchivedRustTests(unittest.TestCase):
                     )
                     self.assertEqual(result.returncode, 0, result.stderr)
                     selected = {line for line in result.stdout.splitlines() if line.startswith("fixture:")}
-                    expected = {f"fixture: unit --exact {name}", f"fixture: integration --exact {name}"}
+                    expected = {f"fixture: integration --exact {name}"}
                     if shard == 0:
                         expected.add("fixture: small")
                     self.assertEqual(selected, expected)

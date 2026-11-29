@@ -112,9 +112,9 @@ arquivos tocados (`cd backend && uv run pytest tests/test_x.py tests/test_y.py`,
 Pedido o completo: `npm run check` na raiz, `vitest` e `pytest` inteiros. **Quem trava o PR é o CI, não a
 máquina**: o check `merge-gate` (`.github/workflows/gate.yml`) barra regra descumprida
 (`scripts/check-*` e os testes de `scripts/rule-tests.py`) e o que não compila ou quebra teste do que o
-PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`; os testes do
-`hangar-server` são compilados num job e executados em três fatias, `scripts/rust-pr-tests.py`), o desktop
-inteiro e os testes do Expo ligados aos arquivos mudados. O workflow `CI` também seleciona os jobs pelo
+PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`), o desktop inteiro e os
+testes do Expo ligados aos arquivos mudados. A integração do `hangar-server` compila uma vez para
+três fatias (`scripts/rust-pr-tests.py`). O workflow `CI` também seleciona os jobs pelo
 diff do PR. As suítes inteiras e a publicação continuam no push da `main` e da `beta`. Push e
 `gh pr create` não exigem nada local. Regra que a máquina confere ganha trava no portão; a que pede
 julgamento é checagem do CodeRabbit (`.coderabbit.yaml`), que só avisa. A marca
