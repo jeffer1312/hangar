@@ -694,6 +694,26 @@ async fn terminal_permission(ctx: &Ctx, action: PermissionAction) -> Answer {
 
 #[cfg(test)]
 mod tests {
+    /// Skill com nome de controle do Codex continua no menu, com o sufixo das homônimas, e o controle fica com o nome.
+    #[test]
+    fn a_skill_named_like_a_codex_control_stays_reachable() {
+        use crate::runtime::protocol::{Disposition, RuntimeReply};
+        let catalog = serde_json::json!({"data":[{"skills":[
+            {"name":"plan","path":"/skills/plan/SKILL.md","enabled":true,"description":"minha skill"},
+            {"name":"review","path":"/skills/review/SKILL.md","enabled":true,"description":"outra"},
+        ]}]});
+        let sent = Ok(RuntimeReply { operation_id: String::new(), disposition: Disposition::Accepted, payload: catalog });
+        let (_, commands) = super::commands_answer(&sent);
+        let commands = commands.as_array().unwrap();
+        let named = |name: &str| commands.iter().filter(|c| c["name"] == name).count();
+        assert_eq!(named("plan"), 1, "/plan continua sendo o controle do Codex");
+        assert!(commands.iter().any(|c| c["name"] == "plan" && c["source"] == "builtin"));
+        let skill = commands.iter().find(|c| c["source"] == "skill" && c["name"].as_str().is_some_and(|n| n.starts_with("plan:")))
+            .expect("a skill plan continua no menu com o sufixo");
+        assert_eq!(skill["display"], format!("/{}", skill["name"].as_str().unwrap()));
+        assert_eq!(named("review"), 1, "skill sem conflito fica com o próprio nome");
+    }
+
     /// O arquivo que não deu para conferir é 503 com código, nunca a resposta de "não há arquivo".
     #[test]
     fn an_unchecked_sidecar_is_503_not_absent() {

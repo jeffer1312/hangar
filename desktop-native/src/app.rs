@@ -2777,8 +2777,11 @@ impl Hangar {
             // Entregue sem fila pelo que o servidor diz, com ou sem o Jev: a nota dele só existe quando ele decidiu.
             let delivered = delivery.delivered || matches!(delivery.timing_note.as_deref(), Some("direct" | "delivered"));
             // "Na conversa" que o servidor pôs na fila comum: o destino local passa do fim da conversa ao painel.
-            if delivery.conversation == Some(false) && !delivery.consumed { self.send_queued_instead(&key, &text); }
-            self.send_settled(&key, &text, delivered, cx);
+            if delivery.consumed { self.send_consumed(&key, &text, cx); }
+            else {
+                if delivery.conversation == Some(false) { self.send_queued_instead(&key, &text); }
+                self.send_settled(&key, &text, delivered, cx);
+            }
         }
         let consumed = result.as_ref().is_ok_and(|delivery| delivery.consumed);
         let completed = if consumed { self.delivery.complete_control(&key, &text) }
