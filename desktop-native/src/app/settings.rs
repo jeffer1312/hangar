@@ -576,6 +576,17 @@ impl Hangar {
         cx.notify();
     }
 
+    /// Só para fotografar no build de debug: `HANGAR_NATIVE_OPEN=settings:<chave da página>` abre a página quando o servidor conecta.
+    #[cfg(debug_assertions)]
+    pub(super) fn open_settings_from_env(&mut self, cx: &mut Context<Self>) {
+        let Ok(open) = std::env::var("HANGAR_NATIVE_OPEN") else { return };
+        let Some(page) = open.strip_prefix("settings:").and_then(|key| Page::sections().find(|p| p.key() == key)) else { return };
+        if self.settings.is_some() { return; }
+        self.settings = Some(page);
+        self.settings_opened(page, cx);
+        cx.notify();
+    }
+
     /// Idioma trocado: o texto guardado no campo de busca acompanha.
     pub(super) fn relabel_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_ui.search.update(cx, |input, cx| input.set_placeholder(tr("settings_search"), window, cx));
@@ -1252,7 +1263,7 @@ impl RenderOnce for PageHeader {
         div().flex().flex_col()
             .children(back.map(|back| div().flex().ml(px(-8.)).mb(px(6.)).child(back)))
             .child(div().flex().flex_wrap().items_start().justify_between().gap(px(16.)).child(text)
-                .when(!actions.is_empty(), |el| el.child(div().flex_shrink_0().flex().flex_wrap().items_center().gap(px(8.)).children(actions))))
+                .when(!actions.is_empty(), |el| el.child(div().max_w_full().flex().flex_wrap().items_center().gap(px(8.)).children(actions))))
             .children(toolbar.map(|bar| div().mt(px(13.)).child(bar)))
             .children(notes.into_iter().map(|note| div().mt(px(10.)).child(note)))
     }

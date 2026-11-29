@@ -1741,6 +1741,8 @@ impl Hangar {
                 }
             });
             self.costs_reconnected(cx);
+            #[cfg(debug_assertions)]
+            self.open_settings_from_env(cx);
             self.worktrees_reconnected(cx);
             self.reviews_reconnected(cx);
             self.search_reconnected(cx);
