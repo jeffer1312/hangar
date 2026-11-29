@@ -37,6 +37,7 @@ struct ScriptedHost {
     calls: Mutex<Vec<String>>,
     results: Mutex<VecDeque<Status>>,
     open: Mutex<HashSet<String>>,
+    dispatched: tokio::sync::Notify,
 }
 impl ScriptedHost {
     fn with(results: &[Status]) -> Arc<Self> {
@@ -53,6 +54,7 @@ impl Host for ScriptedHost {
     fn dispatch(&self, attempt: Attempt) -> HostFuture<'_, Outcome> {
         Box::pin(async move {
             self.calls.lock().unwrap().push(attempt.session_name.clone());
+            self.dispatched.notify_one();
             let status = self.results.lock().unwrap().pop_front().unwrap_or(Status::Sent);
             if status == Status::Sent {
                 self.open.lock().unwrap().insert(attempt.session_name.clone());
@@ -239,12 +241,17 @@ async fn dispatcher_sleeps_until_the_next_run_and_wakes_when_the_list_changes() 
     let woke = clock.reads() - before;
     assert!(woke < 60, "o despachante acordou {woke} vezes em 10 min sem nada a fazer");
     assert_eq!(host.calls(), 0);
-    // Criada com o despachante dormindo, a tarefa roda na hora dela, sem esperar a próxima da lista.
+    // Criada com o despachante dormindo, a tarefa roda na hora dela, sem esperar a próxima da lista. O
+    // relógio pausado só avança sozinho quando nada corre, nem o SQLite em spawn_blocking.
+    let created = tokio::time::Instant::now();
     engine.create(new_conversation(Schedule::Once { at: "2026-11-12T12:12:00Z".into() })).await.unwrap();
-    advance_until(110, || host.calls() > 0).await;
-    assert_eq!(host.calls(), 0, "rodou antes da hora");
-    advance_until(30, || host.calls() > 0).await;
-    assert_eq!(host.calls(), 1, "a tarefa nova não rodou na hora dela");
+    tokio::time::timeout(std::time::Duration::from_secs(600), host.dispatched.notified())
+        .await
+        .expect("a tarefa nova não rodou");
+    let waited = created.elapsed();
+    assert!(waited >= std::time::Duration::from_secs(110), "rodou antes da hora: {waited:?}");
+    assert!(waited <= std::time::Duration::from_secs(130), "a tarefa nova não rodou na hora dela: {waited:?}");
+    assert_eq!(host.calls(), 1);
     worker.abort();
 }
 
