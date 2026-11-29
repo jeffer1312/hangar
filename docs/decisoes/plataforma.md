@@ -5996,6 +5996,11 @@ curvas, linha do tempo, cartões de máquina, barra dividida, colunas por hora e
   sessões a cada 15 s, peers a cada 30 s. O amostrador do processo roda sempre (60 pontos, um por
   minuto) para a média da última hora existir. As rotas da tela não entram na linha `api.servidor`
   do diário: a espera dela não pode aparecer como lentidão nos números que ela mesma mostra.
+- **Intenção de reinício em crate próprio.** `hangar-restart-intent` registra e consome a marca,
+  classifica a saída e lê o estado do executor sobre `hangar-core` e `hangar-boot`, sem depender do
+  servidor. Relógio, identidade do processo e journal entram por injeção; o journal do systemd,
+  a leitura do nascimento, o estado global de pânico e a telemetria permanecem na composição em
+  `hangar-server/src/update/stop_intent.rs`. Os formatos persistidos e as linhas do diário são os mesmos.
 - **Motivo da parada gravado na parada, nunca cruzando horário.** Antes de todo
   `restarter.restart()` o executor grava `~/.hangar/stop-intent.json` (tipo, causa, pid do servidor
   substituído); vale só para esse pid e por 10 min, e reinício recusado com o servidor ainda de pé

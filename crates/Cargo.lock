@@ -2276,6 +2276,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-restart-intent"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hangar-api",
+ "hangar-boot",
+ "hangar-core",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-reviews"
 version = "0.1.0"
 dependencies = [
@@ -2403,6 +2416,7 @@ dependencies = [
  "hangar-psmux",
  "hangar-registration",
  "hangar-resource-catalog",
+ "hangar-restart-intent",
  "hangar-reviews",
  "hangar-runtime-queue",
  "hangar-scheduled-tasks",
