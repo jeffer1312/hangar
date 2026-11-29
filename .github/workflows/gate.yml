@@ -199,7 +199,7 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev \
-            libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev rpm
+            libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev rpm mold
       # Só lê o cache que o native-check.yml grava na main: mesmos caminhos e mesma chave de lá.
       - uses: actions/cache/restore@v4
         id: cache-check
@@ -214,8 +214,9 @@ jobs:
       - name: Reaproveitar o vendor do cache
         if: steps.cache-check.outputs.cache-hit == 'true'
         run: git ls-files -z vendor | xargs -0 touch -t 200001010000
+      - run: mold -run cargo test --locked --no-run
       - run: python3 -I ../scripts/rule-tests.py native
-      # A suíte do desktop inteira: as travas acima já compilaram os testes dela.
+      # A suíte do desktop inteira: os testes já foram compilados acima com mold.
       - if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast
 
