@@ -95,11 +95,13 @@ mod tests {
     #[test]
     fn a_broken_settings_file_does_not_fail_the_hooks() {
         let home = tempfile::tempdir().unwrap();
-        let data = home.path().join(".gemini/antigravity-cli");
+        let gemini = home.path().join(".gemini");
+        let data = gemini.join("antigravity-cli");
         std::fs::create_dir_all(&data).unwrap();
         std::fs::write(data.join("settings.json"), "{ quebrado").unwrap();
         let changed = sync(home.path(), MEASURED).expect("os hooks seguem");
-        assert_eq!(changed, [home.path().join(".gemini/config/hooks.json").display().to_string()]);
+        let [hook] = changed.as_slice() else { panic!("só o hooks.json deve mudar: {changed:?}") };
+        assert_eq!(Path::new(hook), gemini.join("config").join("hooks.json"));
     }
 
     #[test]
@@ -125,18 +127,24 @@ mod tests {
     #[test]
     fn sync_replaces_an_old_hangar_status_line_and_keeps_the_one_of_the_person() {
         let home = tempfile::tempdir().unwrap();
-        let data = home.path().join(".gemini/antigravity-cli");
+        let data = home.path().join(".gemini").join("antigravity-cli");
         std::fs::create_dir_all(&data).unwrap();
         let settings = data.join("settings.json");
-        let old = r#"{"statusLine":{"type":"command","command":"\"/velho/bin/hangar-server\" agy-statusline"}}"#;
-        std::fs::write(&settings, old).unwrap();
-        assert!(sync(home.path(), MEASURED).unwrap().contains(&settings.display().to_string()), "comando antigo do Hangar é trocado");
+        let old = if cfg!(windows) {
+            r#""C:\Pasta antiga\hangar-server.exe" agy-statusline"#
+        } else {
+            r#""/pasta antiga/hangar-server" agy-statusline"#
+        };
+        let legacy = serde_json::json!({"statusLine": {"type": "command", "command": old}});
+        std::fs::write(&settings, legacy.to_string()).unwrap();
+        let changed = sync(home.path(), MEASURED).unwrap();
+        assert!(changed.iter().any(|path| Path::new(path) == settings), "comando antigo do Hangar é trocado");
         let doc: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&settings).unwrap()).unwrap();
         let command = doc["statusLine"]["command"].as_str().unwrap();
-        assert!(!command.contains("/velho/") && command.ends_with(STATUSLINE_MODE), "{command}");
+        assert!(command != old && command.ends_with(STATUSLINE_MODE), "{command}");
         let own = r#"{"statusLine":{"type":"command","command":"echo agy-statusline"}}"#;
         std::fs::write(&settings, own).unwrap();
-        assert!(!sync(home.path(), MEASURED).unwrap().contains(&settings.display().to_string()));
+        assert!(!sync(home.path(), MEASURED).unwrap().iter().any(|path| Path::new(path) == settings));
         assert_eq!(std::fs::read_to_string(&settings).unwrap(), own, "a barra da pessoa fica");
     }
 }
