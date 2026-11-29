@@ -400,6 +400,8 @@ pub(super) enum CreateReply {
     Customizations(u64, customizations::CustomizationContext, Result<Value, Failure>),
     Codex(u64, Result<Value, Failure>),
     Antigravity(u64, Result<Value, Failure>),
+    /// O modo que a abertura sem escolha vai usar, lido com o padrão marcado (só o Antigravity o diz).
+    AccountMode(u64, crate::api::AccountMode),
     /// Passo da criação em voo; `None` é consulta que falhou, e o passo anterior fica.
     Step(u64, Option<String>),
     Created(u64, Result<Opened, String>),
@@ -617,6 +619,12 @@ pub(in crate::app) struct NewSession {
     enter_repeat: bool,
     /// Enter dado enquanto o nome sugerido ainda chegava: a sessão começa quando ele chegar.
     create_when_ready: bool,
+    /// O modo que o "padrão" de permissão vai usar, dito pelo servidor (só o Antigravity).
+    pub(super) account_mode: crate::api::AccountMode,
+    /// Enviar recusado por "sem login": a conta foi relida e a resposta decide se a criação segue.
+    send_after_agy: bool,
+    /// A releitura achou a conta logada: o app tenta o Enviar de novo.
+    pub(super) agy_send_ready: bool,
     checkout: Remote<Option<Checkout>>,
     branch: String,
     /// Worktrees do repositório da pasta, para abrir a sessão numa que já existe.
@@ -834,7 +842,7 @@ impl NewSession {
         let mut dialog = Self {
             link, purpose: SessionDialogPurpose::Create, transfer_blocked: false, compact: false, scheduled: false, scheduled_template: None, scheduled_original: None, scheduled_changed: HashSet::new(), menu: Default::default(), access_open: false, menu_query, servers: Remote::default(),
             roots: Remote::default(), root: None, dir: String::new(), scan: Remote::default(), folders: Vec::new(),
-            folder_active: None, folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None, picked_query: String::new(), picked_dir: String::new(), enter_repeat: false, create_when_ready: false,
+            folder_active: None, folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None, picked_query: String::new(), picked_dir: String::new(), enter_repeat: false, create_when_ready: false, account_mode: Default::default(), send_after_agy: false, agy_send_ready: false,
             checkout: Remote::default(), branch: String::new(), worktrees: Remote::default(), existing: None, picking: false, agents_open: false, base_open: false,
             preset: None, new_branch: false, base: String::new(), new_branch_name,
             git: Default::default(), git_name,
@@ -1251,6 +1259,8 @@ impl NewSession {
 
     /// Saiu do Antigravity: a lista em voo cai, senão ela relê o catálogo do provider novo.
     fn drop_agy(&mut self) {
+        // O Enviar que esperava esta leitura não volta sozinho quando a pessoa voltar ao Antigravity.
+        (self.send_after_agy, self.agy_send_ready) = (false, false);
         let seq = self.agy.seq + 1;
         self.agy = Remote::default();
         self.agy.seq = seq;
@@ -1420,6 +1430,35 @@ impl NewSession {
             && self.codex.ok().and_then(|list| list.iter().find(|a| a.id == self.codex_account)).is_some_and(|a| a.auth.status == "connected"))
     }
 
+    /// A conta padrão do Antigravity lida como sem login.
+    fn agy_signed_out(&self) -> bool {
+        self.provider == "antigravity" && !self.agy.loading
+            && self.agy.ok().and_then(|list| default_agy_account(list)).is_some_and(|a| a.signed_in == Some(false))
+    }
+
+    /// Relê a conta do Antigravity quando ela estava sem login (login feito em Contas ou fora do Hangar, foco que
+    /// voltou à janela). `true` quando pediu a leitura.
+    pub(super) fn recheck_agy(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.agy_signed_out() || self.creating { return false; }
+        self.load_agy(cx);
+        cx.notify();
+        true
+    }
+
+    /// A sequência nova descarta a resposta da leitura em voo, então não há duas respostas aplicadas.
+    pub(super) fn reload_agy_after_login(&mut self, cx: &mut Context<Self>) {
+        if self.provider != "antigravity" || self.creating { return; }
+        self.load_agy(cx);
+        cx.notify();
+    }
+
+    /// O Enviar barrado só pelo "sem login": relê a conta uma vez antes de recusar.
+    pub(super) fn recheck_agy_before_send(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.can_create(cx) || !self.recheck_agy(cx) { return false; }
+        self.send_after_agy = true;
+        true
+    }
+
     /// Antigravity: a conta padrão existe e o agy não disse que ela está sem login.
     fn agy_ready(&self) -> bool {
         self.provider != "antigravity" || (!self.agy.loading
@@ -1516,9 +1555,16 @@ impl NewSession {
         cx.notify();
     }
 
-    pub(super) fn can_create(&self, cx: &App) -> bool {
+    pub(super) fn can_create(&self, cx: &App) -> bool { self.agy_ready() && self.ready_except_agy(cx) }
+
+    /// Só o "sem login" do Antigravity barra: o Enviar fica ativo para o clique também reler a conta.
+    pub(super) fn waits_only_for_agy_login(&self, cx: &App) -> bool {
+        self.agy_signed_out() && self.ready_except_agy(cx)
+    }
+
+    fn ready_except_agy(&self, cx: &App) -> bool {
         !self.is_transfer() && self.defaults_ready && !self.default_saving && !self.customizations.is_open() && !self.creating && !self.headless_saving && !self.jev.loading && self.picked.is_some() && !self.sessions.loading && (self.scheduled || self.compact || !self.name.read(cx).value().trim().is_empty())
-            && self.provider_ready() == Some(true) && self.codex_ready() && self.agy_ready() && self.engine_ready() && !(self.provider == "codex" && self.context_busy)
+            && self.provider_ready() == Some(true) && self.codex_ready() && self.engine_ready() && !(self.provider == "codex" && self.context_busy)
             && !self.checkout.loading && (self.scheduled || !self.typed_branch_taken(cx))
             && (!self.compact || ((self.provider != "claude" || (!self.configs.loading && self.configs.ok().is_some_and(|list| !list.is_empty())))
                 && !self.models.loading && self.models.ok().is_some()))
@@ -1933,6 +1979,20 @@ impl NewSession {
                 let list = result.map_err(|e| Hangar::fetch_failure(&e))
                     .and_then(|v| serde_json::from_value::<AgyList>(v).map(|l| l.accounts).map_err(|_| tr("invalid_response")));
                 if !self.agy.finish(seq, list) { return None; }
+                // O Enviar que esperou a conta reler: logada agora, a criação segue pelo mesmo caminho. Na tela sem
+                // sessão quem envia é o app, que leva o texto do compositor.
+                if std::mem::take(&mut self.send_after_agy) {
+                    if self.agy_ready() {
+                        if self.compact { self.agy_send_ready = true; } else { self.submit(cx); }
+                    } else if let Some(Err(error)) = self.agy.value.as_ref() {
+                        // A releitura falhou ou passou do prazo: o Enviar diz por que não saiu.
+                        self.error = Some(tr("create_agy_recheck_failed").replace("{erro}", error));
+                    }
+                }
+            }
+            CreateReply::AccountMode(seq, mode) => {
+                if seq != self.models.seq { return None; }
+                self.account_mode = mode;
             }
             reply @ (CreateReply::Models(..) | CreateReply::Engines(..) | CreateReply::Config(..) | CreateReply::Quotas(..)
                 | CreateReply::Context(..) | CreateReply::Account(..) | CreateReply::Spread(..)) => self.receive_extra(reply, window, cx),
@@ -2268,6 +2328,7 @@ impl NewSession {
         if !self.scheduled && self.target().is_some() { return self.resume(cx); }
         if self.can_create(cx) { self.create(None, cx); }
         else if self.sessions.loading && !self.creating { self.create_when_ready = true; }
+        else { self.recheck_agy_before_send(cx); }
     }
 
     /// Enter no campo de busca escolhe a realçada; sem realce, com algo digitado, a primeira que casou.
@@ -4006,6 +4067,15 @@ impl Hangar {
         query.update(cx, |input, cx| input.focus(window, cx));
     }
 
+    /// O login do Antigravity pode ter mudado (Contas, o `agy` fora do Hangar, a janela de volta ao foco): a tela de
+    /// criação que leu "sem login" relê a conta.
+    /// `after_login`: relê mesmo com uma leitura em voo, que pode ter saído antes do login.
+    pub(super) fn recheck_new_chat_agy(&mut self, after_login: bool, cx: &mut Context<Self>) {
+        for view in [self.new_chat.clone(), self.new_session.clone()].into_iter().flatten() {
+            view.update(cx, |view, cx| { if after_login { view.reload_agy_after_login(cx); } else { view.recheck_agy(cx); } });
+        }
+    }
+
     pub(super) fn receive_create(&mut self, dialog: EntityId, reply: CreateReply, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entity) = self.new_session.iter().chain(self.new_chat.iter()).find(|d| d.entity_id() == dialog).cloned() else { return };
         let compact = entity.read(cx).compact;
@@ -4015,6 +4085,12 @@ impl Hangar {
         };
         let finished = matches!(&reply, CreateReply::Created(..) | CreateReply::CreatedWithInput(..));
         let Some(Opened { session, notes, warning }) = entity.update(cx, |d, cx| d.receive(reply, window, cx)) else {
+            // A conta relida depois do Enviar barrado está logada: o Enviar da tela sem sessão vai de novo.
+            // Texto, anexo ou conversa trocados durante a releitura: o envio não sai com o que a pessoa não mandou.
+            if compact && entity.update(cx, |d, _| std::mem::take(&mut d.agy_send_ready)) {
+                if self.agy_resend.take().is_some_and(|sent| sent == self.new_chat_snapshot(cx)) { self.submit(false, false, window, cx); }
+                return;
+            }
             // A tela sem sessão já mostrava a mensagem como enviada: volta com o erro dela e o texto no campo.
             if compact && finished && !entity.read(cx).creating { self.fail_opening(window, cx); cx.notify(); }
             return;

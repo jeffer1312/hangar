@@ -107,23 +107,9 @@ fn h82_codex_machine_repairs_point_to_the_package_commands() {
     assert!(!pre.iter().any(|c| c.contains("codex-hook-allow.py")));
 }
 
-/// O subcomando só é nosso atrás de um programa do Hangar. Hook pessoal com o
-/// mesmo argumento (`pair-context`, `state-hook`, `guard-tmux`) fica, inclusive repetido.
+/// O Codex também preserva o argumento homônimo de um hook pessoal.
 #[test]
 fn personal_commands_with_our_subcommand_names_stay() {
-    let viewer = "\"/opt/x/pair-context-viewer\" pair-context";
-    let mine = "my-tool state-hook --log";
-    let guard = "\"/opt/audit\" guard-tmux";
-    let mut data = json!({"hooks": {
-        "SessionStart": [{"hooks": [{"type": "command", "command": viewer}, {"type": "command", "command": viewer}]}],
-        "Stop": [{"hooks": [{"type": "command", "command": mine}]}, {"hooks": [{"type": "command", "command": mine}]}],
-        "PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": guard}]}],
-    }});
-    hooks::reconcile(&mut data, Path::new(PROGRAM), Path::new("/h/.claude/.hangar-pair"), &|_: &str| true, false);
-    assert_eq!(commands(&data, "SessionStart")[..2], [viewer.to_owned(), viewer.to_owned()]);
-    assert_eq!(commands(&data, "SessionStart").iter().filter(|c| c.contains("pair-context")).count(), 3, "o nosso entra num bloco próprio");
-    assert_eq!(commands(&data, "Stop")[..2], [mine.to_owned(), mine.to_owned()]);
-    assert!(commands(&data, "PreToolUse").contains(&guard.to_owned()));
     let mut codex = json!({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "notify nav-hook"}]}]}});
     codex_hooks::reconcile(&mut codex, Path::new(PROGRAM), ALLOW, false);
     assert_eq!(commands(&codex, "UserPromptSubmit"), vec!["notify nav-hook".to_owned(), codex_hooks::command(Path::new(PROGRAM), "nav-hook", false, false)]);

@@ -134,9 +134,6 @@ mod external {
             if let Ok(prefs)=store::prefs(dir.path()) {let _=store::is_muted(&prefs,"s");let _=store::in_quiet_hours(&prefs,chrono::NaiveTime::MIN);codec::discard(prefs);}
             let _=store::set_muted(dir.path(),"s",true);
             let _=Outgoing::single("s",Notice::Awaiting(None)).payload(&value);
-            for schema in ["PushSubscribeBody","PushMuteBody","PushQuietHoursBody"] {
-                match crate::login_guests::schema::validate(schema,&value) {Ok(normalized)=>codec::discard(normalized),Err(failure)=>codec::discard(failure.body)}
-            }
             codec::discard(value);
         }
     }

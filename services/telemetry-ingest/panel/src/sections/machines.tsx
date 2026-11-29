@@ -3,6 +3,8 @@ import { useState } from "react";
 import { BarList, Block, Empty, ErrorBox, Group, Mono, Section } from "@/components/kit";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
+import { envGroups } from "@/lib/environment";
 import { bucketLabel, dimsLabel, type Derived } from "@/lib/derive";
 import { fmt, localStamp } from "@/lib/format";
 import { OS_LABEL, VALUES } from "@/lib/labels";
@@ -35,6 +37,15 @@ export function Machines({ data, d }: { data: Summary; d: Derived }) {
             items={shown.map(p => ({ key: String(p.machines), label: p.machines + " máquina" + (p.machines === 1 ? "" : "s"), value: p.owners }))} /> : <Empty>Sem dados.</Empty>}
         </Block>
       </div>
+      {envGroups(data.machine_env ?? []).map(g => (
+        <Group key={g.title} title={g.title}>
+          {g.cards.map(c => (
+            <Block key={c.key} title={c.title} explain={c.explain + " Pelo último pacote de cada máquina no período."} items={c.bars} text={b => b.label}>
+              {shown => <BarList items={shown.map(b => ({ ...b, text: b.label }))} unit={["máquina", "máquinas"]} limit={8} />}
+            </Block>
+          ))}
+        </Group>
+      ))}
       {d.health.length ? (
         <Group title="Saúde do servidor">
           {d.health.map(c => (
@@ -53,6 +64,10 @@ const TIERS: [Exclude<Tier, "none">, string, string][] = [["ok", "Na mais atual"
 const CHIP: Record<Tier, string> = { ok: "bg-ok/15 text-ok", near: "bg-warn/15 text-warn", far: "bg-destructive/15 text-destructive", none: "bg-secondary text-muted-foreground" };
 const LIST_LIMIT = 12;
 const TITLE = "Em dia com a última versão";
+type Filter = "all" | "late" | "checkout";
+const FILTERS: [Filter, string][] = [["all", "Todas"], ["late", "Atrasadas"], ["checkout", "Checkout"]];
+const passes = (f: Filter, r: { tier: Tier; standing: { kind: string } }) =>
+  f === "all" || (f === "late" ? r.tier === "near" || r.tier === "far" : r.standing.kind === "checkout");
 
 // Sem a comparação (versões publicadas não lidas, receptor antigo): só as versões de cada máquina.
 function VersionsOnly({ data, children }: { data: Summary; children: React.ReactNode }) {
@@ -66,6 +81,7 @@ function VersionsOnly({ data, children }: { data: Summary; children: React.React
 
 function Versions({ data }: { data: Summary }) {
   const [all, setAll] = useState(false);
+  const [filter, setFilter] = useState<Filter>("all");
   const { machines, published } = data;
   if (!machines || !published) {
     return <VersionsOnly data={data}><ErrorBox message="O receptor não mandou as versões publicadas, então não dá para dizer quem está atrás." /></VersionsOnly>;
@@ -112,28 +128,36 @@ function Versions({ data }: { data: Summary }) {
         {published.error ? <p className="text-[12px] text-muted-foreground">A última leitura no GitHub falhou ({published.error}); os canais já lidos usam a leitura anterior.</p> : null}
       </Block>
       <Block title="Cada máquina" explain="As máquinas são anônimas: o código é o começo do identificador dela." items={rows} text={r => r.text}>
-        {shown => (
+        {found => { const shown = found.filter(r => passes(filter, r)); const whole = filter === "all" && found.length === rows.length; return (
           <div>
-            <ul className="divide-y">
-              {(all || shown.length < rows.length ? shown : shown.slice(0, LIST_LIMIT)).map(r => (
-                <li key={r.machine.label + r.machine.os} className="flex min-h-12 items-center gap-3 py-2.5 text-[13px]">
-                  <div className="min-w-0 flex-1">
-                    <Mono>{r.machine.label}</Mono> · {osName(r.machine.os)}
-                    <div className="text-[12px] text-muted-foreground"><Mono>{r.machine.version}</Mono> · último envio {localStamp(r.machine.last)}</div>
-                  </div>
-                  <span className={cn("shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[12px] font-medium", CHIP[r.tier])}>
-                    {r.tier === "ok" ? "✓ " : ""}{standingText(r.standing)}
-                  </span>
-                </li>
+            <ToggleGroup type="single" value={filter} onValueChange={v => v && setFilter(v as Filter)} variant="outline" size="sm" aria-label="Filtrar máquinas"
+              className="mb-1 flex-wrap justify-start">
+              {FILTERS.map(([value, label]) => (
+                <ToggleGroupItem key={value} value={value} className="h-10 px-3 sm:h-8">{label} · {found.filter(r => passes(value, r)).length}</ToggleGroupItem>
               ))}
-            </ul>
-            {rows.length > LIST_LIMIT && shown.length === rows.length ? (
+            </ToggleGroup>
+            {shown.length ? (
+              <ul className="divide-y">
+                {(all || !whole ? shown : shown.slice(0, LIST_LIMIT)).map(r => (
+                  <li key={r.machine.label + r.machine.os} className="flex min-h-12 items-center gap-3 py-2.5 text-[13px]">
+                    <div className="min-w-0 flex-1">
+                      <Mono>{r.machine.label}</Mono> · {osName(r.machine.os)}
+                      <div className="text-[12px] text-muted-foreground"><Mono>{r.machine.version}</Mono> · último envio {localStamp(r.machine.last)}</div>
+                    </div>
+                    <span className={cn("shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[12px] font-medium", CHIP[r.tier])}>
+                      {r.tier === "ok" ? "✓ " : ""}{standingText(r.standing)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            ) : <Empty>Nenhuma máquina com esse filtro.</Empty>}
+            {rows.length > LIST_LIMIT && whole ? (
               <Button variant="ghost" size="sm" className="h-9 text-muted-foreground" onClick={() => setAll(a => !a)} aria-expanded={all}>
                 {all ? "Mostrar só " + LIST_LIMIT : "Mostrar todas as " + fmt.format(rows.length)}
               </Button>
             ) : null}
           </div>
-        )}
+        ); }}
       </Block>
     </div>
   );

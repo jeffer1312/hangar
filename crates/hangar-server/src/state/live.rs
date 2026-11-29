@@ -318,6 +318,9 @@ impl Drop for LiveSources {
 }
 
 impl Sources for LiveSources {
+    fn is_diagnostic(&self, code: &str) -> bool { crate::problem_gate::is_diagnostic(code) }
+    fn preview_seen(&self) { crate::telemetry_hooks::speed_replied_seen(&self.name); }
+
     fn name(&self) -> &str { &self.name }
     fn sid(&self) -> Option<String> { self.hub.upgrade()?.session_key() }
     /// Hub fechado não tem época: `u64::MAX` invalida a rodada, e a publicação seguinte encerra.

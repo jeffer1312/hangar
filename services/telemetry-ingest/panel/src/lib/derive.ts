@@ -1,6 +1,6 @@
 // Tudo o que as seções desenham, calculado uma vez a partir de /panel/data.
 import { AGENT_ORDER, agentKey, type AgentKey } from "./agents";
-import { BAD, BUCKET_LABEL, BUCKETS, EFFORTS, EVENTS, FIELD_LABEL, FLAGS, KEYS, SETTING_GROUPS, SETTINGS, SETTING_VALUES, AGENTS, VALUES } from "./labels";
+import { BAD, BUCKET_LABEL, BUCKETS, EFFORTS, EVENTS, FIELD_LABEL, FLAGS, KEYS, SETTING_GROUPS, SETTINGS, SETTING_VALUES, AGENTS, TOOLS, VALUES } from "./labels";
 import { fmt, quantity } from "./format";
 import { afterText, happened, has, stateRows, stepText } from "./failure";
 import { SPEED_EVENTS } from "./speed";
@@ -52,6 +52,13 @@ export function timeSentence(buckets: Map<string, number>) {
   return "Metade das vezes " + say(quantileBucket(buckets, 0.5)) + "; 9 em cada 10 " + say(quantileBucket(buckets, 0.9)) + ".";
 }
 
+// Ferramenta do agente que falhou pelo nome dela, não pelo evento genérico.
+export function failureLabel(event: string, dims: Dims) {
+  if (event !== "mcp_tool" || typeof dims.tool !== "string") return eventTitle(event) + " · " + dimsLabel(dims);
+  const { tool, error: _e, ok: _o, ...rest } = dims;
+  const name = has(TOOLS, tool) ? TOOLS[tool][0] : tool;
+  return name.charAt(0).toUpperCase() + name.slice(1) + " falhou" + (Object.keys(rest).length ? " · " + dimsLabel(rest) : "");
+}
 export const eventTitle = (event: string) => (has(EVENTS, event) ? EVENTS[event][0] : event);
 // Falha é o evento de falha inteiro, ou a linha que diz que deu errado. Atualização que falha conta uma vez, pelo código.
 export const isFailure = (event: string, dims: Dims) => BAD.has(event)
@@ -76,7 +83,7 @@ export function derive(data: Summary) {
   const total = (e: string) => (byEvent.get(e)?.dims ?? []).reduce((s, d) => s + d.value, 0);
 
   const failures: Bar[] = data.by_dims.filter(c => isFailure(c.event, c.dims ?? {}))
-    .map(c => ({ key: c.event + JSON.stringify(c.dims), label: eventTitle(c.event) + " · " + dimsLabel(c.dims), value: c.count, machines: c.machines }))
+    .map(c => ({ key: c.event + JSON.stringify(c.dims), label: failureLabel(c.event, c.dims ?? {}), value: c.count, machines: c.machines }))
     .sort((x, y) => y.value - x.value);
   const failTotal = failures.reduce((s, f) => s + f.value, 0);
 
