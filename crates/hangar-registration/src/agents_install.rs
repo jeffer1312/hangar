@@ -113,8 +113,9 @@ fn install(source: &Path, home: &Path, codex_homes: &[PathBuf], refresh: bool, o
     if let Some(dir) = destination.parent() {
         std::fs::create_dir_all(dir).map_err(|error| failed(error, dir))?;
     }
-    let present = std::fs::symlink_metadata(&destination).is_ok();
-    if present && refresh {
+    // `exists` segue o link: link quebrado conta como ausente e é refeito também pelo servidor.
+    let present = destination.exists();
+    if std::fs::symlink_metadata(&destination).is_ok() && (refresh || !present) {
         std::fs::remove_file(&destination).map_err(|error| failed(error, &destination))?;
     }
     if refresh || !present {

@@ -216,7 +216,8 @@ pub fn sync_claude_skills(home: &Path, repo: &Path) -> io::Result<()> {
     for (name, source) in enabled_sources {
         let dst = claude_skills.join(&name);
         if fs::symlink_metadata(&dst).is_ok() {
-            if !is_managed(&dst, &managed_roots) {
+            // A cópia só existe porque o link falhou no instalador: trocá-la arriscaria ficar sem nada.
+            if !is_managed(&dst, &managed_roots) || is_managed_copy(&dst) {
                 continue;
             }
             if resolved_link_target(&dst).is_some_and(|target| path_key(&target) == path_key(&source)) {
