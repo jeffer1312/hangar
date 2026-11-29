@@ -1693,7 +1693,7 @@ mod tests {
     #[test]
     fn transfer_refusals_show_specific_localized_reasons_without_private_message() {
         for (code, pt, en) in [
-            ("session_transfer_context_budget_exceeded", "excede a capacidade", "exceeds the selected"),
+            ("session_transfer_context_budget_exceeded", "não cabe na capacidade", "does not fit"),
             ("session_transfer_model_capacity_unknown", "confirmar a capacidade", "capacity could not be verified"),
             ("session_transfer_model_media_unsupported", "não aceita as imagens", "does not support the images"),
             ("session_transfer_codex_version_unsupported", "versão instalada", "installed Codex version"),
