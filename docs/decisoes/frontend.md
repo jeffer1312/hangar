@@ -1521,7 +1521,8 @@ Decisão:
   25 s, apagada ao fechar o navegador ou na subida seguinte do app.
 - Corpo acima do teto é lido (até 64 MiB, só para quem tem o token) antes do 413, e a recusa aponta o `upload`.
 - A citação não segura o agente: o próprio comando já cita o caminho, e um site com instrução escondida pode
-  pedir uma chave. Por escolha do dono (29/11), o app recusa caminho sensível conhecido mesmo citado: `~/.ssh`,
-  `~/.aws`, `~/.gnupg`, `~/.config`, `~/.hangar`, pastas `.claude*`/`.codex*`, o arquivo temporário do
-  cofre, `.env*`, chaves (`id_rsa`…, `*.pem`, `*.key`) e arquivos de credencial; confere o caminho pedido e o
-  real.
+  pedir uma chave. Por escolha do dono (29/11), o app recusa caminho sensível conhecido mesmo citado. Pastas
+  só na pasta da pessoa (desta máquina ou `/home/<nome>`, `C:/Users/<nome>` de outra): `.ssh`, `.aws`,
+  `.gnupg`, `.config`, `.hangar` (menos `worktrees`), `.claude*`/`.codex*`; em qualquer lugar, o arquivo
+  temporário do cofre, `.env*`, chaves privadas e arquivos de credencial. Confere o caminho pedido e, na sessão
+  desta máquina, o real; na de outra, o atalho só é visto pelo nome.

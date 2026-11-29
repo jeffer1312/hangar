@@ -118,15 +118,38 @@ fn cited(cwd: &Path, path: &str) -> Option<PathBuf> {
 /// agentes e o arquivo temporário do cofre. Um site com instrução escondida pode pedir isso ao agente.
 #[cfg(not(target_os = "macos"))]
 fn sensitive_upload(path: &Path) -> bool {
-    const DIRS: [&str; 10] = [".ssh", ".aws", ".gnupg", ".hangar", ".kube", ".docker", ".azure", ".password-store", "vault-files", ".config"];
-    const FILES: [&str; 6] = [".netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials", "credentials.json"];
+    const HOME_DIRS: [&str; 11] = [".ssh", ".aws", ".gnupg", ".hangar", ".kube", ".docker", ".azure", ".password-store", ".config", ".mozilla", ".pki"];
+    const FILES: [&str; 10] = [".netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials", "credentials.json", ".pgpass", ".my.cnf", ".boto", ".htpasswd"];
     const KEYS: [&str; 4] = ["id_rsa", "id_ed25519", "id_ecdsa", "id_dsa"];
-    const EXTENSIONS: [&str; 6] = [".pem", ".key", ".p12", ".pfx", ".kdbx", ".keystore"];
-    let names: Vec<String> = path.components().filter_map(|c| c.as_os_str().to_str()).map(str::to_ascii_lowercase).collect();
-    let Some((file, dirs)) = names.split_last() else { return false };
-    dirs.iter().any(|d| DIRS.contains(&d.as_str()) || d.starts_with(".claude") || d.starts_with(".codex"))
-        || FILES.contains(&file.as_str()) || file.starts_with(".env")
-        || KEYS.iter().any(|k| file.starts_with(k)) || EXTENSIONS.iter().any(|e| file.ends_with(e))
+    const EXTENSIONS: [&str; 10] = [".pem", ".key", ".p12", ".pfx", ".kdbx", ".keystore", ".ppk", ".jks", ".p8", ".tfstate"];
+    // Barra do Windows também separa: o caminho pode ser de uma sessão de outra máquina.
+    let text = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    let parts: Vec<&str> = text.split('/').filter(|p| !p.is_empty()).collect();
+    let Some((file, dirs)) = parts.split_last() else { return false };
+    let protected_file = FILES.contains(file) || file.starts_with(".env")
+        || (KEYS.iter().any(|k| file.starts_with(k)) && !file.ends_with(".pub")) || EXTENSIONS.iter().any(|e| file.ends_with(e));
+    if protected_file || dirs.contains(&"vault-files") { return true; }
+    // As pastas de configuração contam só na pasta da pessoa: `~/.hangar/worktrees` e o `.claude` de um projeto são trabalho.
+    let rest = home_relative(&parts);
+    let (first, second) = (rest.first().copied().unwrap_or(""), rest.get(1).copied().unwrap_or(""));
+    let agent = first.starts_with(".claude") || first.starts_with(".codex");
+    (rest.len() > 1 && (HOME_DIRS.contains(&first) || agent) && !(first == ".hangar" && second == "worktrees"))
+        || (rest.len() == 1 && agent)
+        || (first == ".local" && second == "share" && rest.get(2) == Some(&"keyrings"))
+}
+
+/// O caminho dentro da pasta da pessoa: a desta máquina, `/home/<nome>`, `/Users/<nome>`, `C:/Users/<nome>` ou `/root`.
+#[cfg(not(target_os = "macos"))]
+fn home_relative<'a>(parts: &'a [&'a str]) -> &'a [&'a str] {
+    let local = std::env::home_dir().map(|h| h.to_string_lossy().replace('\\', "/").to_lowercase()).unwrap_or_default();
+    let local: Vec<&str> = local.split('/').filter(|p| !p.is_empty()).collect();
+    if !local.is_empty() && parts.starts_with(&local) { return &parts[local.len()..]; }
+    let skip = usize::from(parts.first().is_some_and(|p| p.len() == 2 && p.ends_with(':')));
+    match parts.get(skip..).unwrap_or(&[]) {
+        ["home" | "users", _, ..] => &parts[skip + 2..],
+        ["root", ..] => &parts[skip + 1..],
+        _ => &[],
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -506,7 +529,11 @@ mod tests {
             "/srv/app/.env", "/srv/app/.env.local", "/home/a/chave/id_ed25519", "/tmp/cert.PEM", "/tmp/cofre.kdbx", "/home/a/.netrc"] {
             assert!(sensitive_upload(Path::new(blocked)), "{blocked}");
         }
-        for allowed in ["/home/a/Vídeos/demo.mp4", "/srv/app/env.md", "/home/a/docs/identidade.png", "/tmp/keyboard.png", "/home/a/configuracao.pdf"] {
+        for blocked in [r"C:\Users\x\.ssh\id_rsa", "/home/a/.claude.json", "/home/a/.local/share/keyrings/login.keyring", "/srv/x/deploy.ppk", "/root/.aws/config"] {
+            assert!(sensitive_upload(Path::new(blocked)), "{blocked}");
+        }
+        for allowed in ["/home/a/Vídeos/demo.mp4", "/srv/app/env.md", "/home/a/docs/identidade.png", "/tmp/keyboard.png", "/home/a/configuracao.pdf",
+            "/home/a/.hangar/worktrees/hangar/x/demo.mp4", "/srv/app/.claude/worktrees/x/a.png", "/srv/app/.config/tema.png", "/tmp/id_rsa.pub"] {
             assert!(!sensitive_upload(Path::new(allowed)), "{allowed}");
         }
     }
