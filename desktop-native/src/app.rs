@@ -1494,7 +1494,7 @@ impl Hangar {
                 return;
             }
             this.refresh_desktop_palette(cx);
-            this.recheck_new_chat_agy(cx);
+            this.recheck_new_chat_agy(false, cx);
             // Página do navegador escondida por um diálogo que levou outra janela à frente: sem foco não há quadro, e é
             // no quadro que ela volta ao lugar. A volta do foco pede esse quadro.
             if !this.side.browsers.is_empty() { cx.notify(); }

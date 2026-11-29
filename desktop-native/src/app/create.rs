@@ -1429,6 +1429,13 @@ impl NewSession {
         true
     }
 
+    /// A sequência nova descarta a resposta da leitura em voo, então não há duas respostas aplicadas.
+    pub(super) fn reload_agy_after_login(&mut self, cx: &mut Context<Self>) {
+        if self.provider != "antigravity" || self.creating { return; }
+        self.load_agy(cx);
+        cx.notify();
+    }
+
     /// O Enviar barrado só pelo "sem login": relê a conta uma vez antes de recusar.
     pub(super) fn recheck_agy_before_send(&mut self, cx: &mut Context<Self>) -> bool {
         if self.can_create(cx) || !self.recheck_agy(cx) { return false; }
@@ -4044,9 +4051,10 @@ impl Hangar {
 
     /// O login do Antigravity pode ter mudado (Contas, o `agy` fora do Hangar, a janela de volta ao foco): a tela de
     /// criação que leu "sem login" relê a conta.
-    pub(super) fn recheck_new_chat_agy(&mut self, cx: &mut Context<Self>) {
+    /// `after_login`: relê mesmo com uma leitura em voo, que pode ter saído antes do login.
+    pub(super) fn recheck_new_chat_agy(&mut self, after_login: bool, cx: &mut Context<Self>) {
         for view in [self.new_chat.clone(), self.new_session.clone()].into_iter().flatten() {
-            view.update(cx, |view, cx| { view.recheck_agy(cx); });
+            view.update(cx, |view, cx| { if after_login { view.reload_agy_after_login(cx); } else { view.recheck_agy(cx); } });
         }
     }
 
