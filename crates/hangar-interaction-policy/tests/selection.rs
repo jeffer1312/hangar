@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use http::StatusCode;
 use serde_json::{Value, json};
 
@@ -7,33 +9,84 @@ use hangar_interactions::{
     ExpectedInteraction, InteractionBinding, InteractionKind, plugin_target,
 };
 
+const OP: &str = "OP";
+
 fn golden() -> Vec<Value> {
-    let cases = include_str!("../../../backend/tests/fixtures/contract/session_write/control.json");
-    serde_json::from_str(cases).unwrap()
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../backend/tests/fixtures/contract/session_write/control.json");
+    serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-fn rust_reply(case: &Value) -> Result<RuntimeReply, RuntimeError> {
-    let reply = &case["reply"];
-    if let Some(failure) = reply.as_str() {
-        let (code, message) = failure
-            .strip_prefix("!erro: ")
-            .unwrap()
-            .split_once(": ")
-            .unwrap();
+/// A resposta do ator no golden: `{disposition,payload}`, `!unknown` (resultado incerto), ou
+/// `!erro: codigo: mensagem` (falha do runtime antes da entrega).
+fn reply(v: &Value) -> Result<RuntimeReply, RuntimeError> {
+    let text = v.as_str();
+    if text == Some("!no_pending") {
+        return Err(RuntimeError::new(
+            "no_pending_permission",
+            "nenhuma permissão pendente",
+        ));
+    }
+    if text == Some("!unknown") {
+        return Ok(RuntimeReply {
+            operation_id: OP.into(),
+            disposition: Disposition::Unknown,
+            payload: json!({}),
+        });
+    }
+    if let Some(text) = text {
+        let (code, message) = text.trim_start_matches("!erro: ").split_once(": ").unwrap();
         return Err(RuntimeError::new(code, message));
     }
     Ok(RuntimeReply {
-        operation_id: "OP".into(),
-        disposition: serde_json::from_value(reply["disposition"].clone()).unwrap(),
-        payload: reply["payload"].clone(),
+        operation_id: OP.into(),
+        disposition: serde_json::from_value(v["disposition"].clone()).unwrap(),
+        payload: v["payload"].clone(),
     })
 }
 
+/// O que o Rust recebe do ator: o `rust_reply` do caso, quando o Python decidiu antes de perguntar.
+fn rust_reply(case: &Value) -> Result<RuntimeReply, RuntimeError> {
+    reply(if case["rust_reply"].is_null() {
+        &case["reply"]
+    } else {
+        &case["rust_reply"]
+    })
+}
+
+/// O `detalhe` é o texto da falha de cada lado (Python e Rust escrevem diferente).
+fn plain(mut body: Value) -> Value {
+    if let Some(params) = body
+        .pointer_mut("/detail/params")
+        .and_then(Value::as_object_mut)
+    {
+        params.remove("detalhe");
+    }
+    body
+}
+
 fn check(name: &str, got: (StatusCode, Value), case: &Value) {
+    let want = (
+        case["expect"]["status"].as_u64().unwrap() as u16,
+        plain(case["expect"]["body"].clone()),
+    );
+    assert_eq!((got.0.as_u16(), plain(got.1)), want, "{name}");
+}
+
+fn events(case: &Value) -> Vec<&str> {
+    case["diary"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e.as_str().unwrap())
+        .collect()
+}
+
+fn check_diary(name: &str, diary: &Option<(&'static str, String)>, case: &Value) {
     assert_eq!(
-        json!({"status": got.0.as_u16(), "body": got.1}),
-        case["expect"],
-        "{name}"
+        diary.iter().map(|d| d.0).collect::<Vec<_>>(),
+        events(case),
+        "{name}: diário"
     );
 }
 
@@ -103,8 +156,7 @@ fn submit_answers_match_the_python_golden() {
             continue;
         }
         check(name, answer, &case);
-        let events: Vec<_> = diary.iter().map(|(event, _)| *event).collect();
-        assert_eq!(json!(events), case["diary"], "{name}");
+        check_diary(name, &diary, &case);
     }
 }
 
