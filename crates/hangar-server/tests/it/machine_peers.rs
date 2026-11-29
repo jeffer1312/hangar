@@ -56,7 +56,6 @@ async fn peers_route_is_owned_without_python() {
     );
 }
 
-
 #[test]
 fn origin_respects_explicit_ports_case_and_disabled_peers() {
     use hangar_server::machine_peers::origin_allowed;
