@@ -25,10 +25,12 @@ test("estado da máquina: corte próprio e o tempo só com ela folgada", () => {
   const rows = [row("chat_open", "lt300ms", 8, "linux", { client: "native", load: "lt0_5", mem_free: "ge40" }),
     row("chat_open", "lt5s", 3, "linux", { client: "native", load: "ge2", mem_free: "lt40" }),
     row("chat_open", "lt10s", 2, "windows", { client: "native", cpu: "lt50", mem_free: "lt5" }),
-    row("chat_open", "lt1s", 4, "linux", { client: "ios" })];
+    row("chat_open", "lt5s", 5, "windows", { client: "native", mem_free: "ge40" }),
+    row("chat_open", "lt1s", 4, "linux", { client: "ios" }), row("chat_open", "lt1s", 1, "linux", { client: "native" })];
   const c = card(rows, "chat_open");
-  assert.deepEqual(c.blocks.find(b => b.by === "machine")!.lines.map(l => [l.key, l.total]), [["calm", 8], ["busy", 3], ["low_mem", 2], [OLD, 4]],
-    "memória quase cheia vence a carga baixa; sem estado é versão antiga");
+  assert.deepEqual(c.blocks.find(b => b.by === "machine")!.lines.map(l => [l.key, l.total]),
+    [["calm", 8], ["busy", 3], ["low_mem", 2], ["no_cpu", 5], ["not_sent", 4], [OLD, 1]],
+    "memória quase cheia vence a carga baixa; sem processador não é folgada; o celular não manda; o resto é versão antiga");
   assert.equal(c.calm!.total, 8);
   assert.equal(c.calm!.usually, "menos de 300 ms");
   assert.equal(card([row("chat_open", "lt1s", 6, "linux", { client: "ios" })], "chat_open").calm, null, "nenhuma medida disse o estado");

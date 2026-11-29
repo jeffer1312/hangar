@@ -55,7 +55,7 @@ const LINE_VALUES: Record<string, Record<string, string>> = {
   worktree: { true: "em worktree", false: "sem worktree" },
   effort: { default: "padrão", none: "sem esforço", minimal: "mínimo", low: "baixo", medium: "médio", high: "alto", xhigh: "muito alto", max: "máximo", other: "outro" },
   cache: { warm: "já estava no aparelho", cold: "veio do servidor", other: "outro" },
-  machine: { calm: "máquina folgada", busy: "processador ocupado", low_mem: "memória quase cheia" },
+  machine: { calm: "máquina folgada", busy: "processador ocupado", low_mem: "memória quase cheia", no_cpu: "processador não medido", not_sent: "o app não manda" },
   history: { "0": "vazia", lt50: "menos de 50 itens", lt200: "50 a 200 itens", lt500: "200 a 500 itens", ge500: "500 itens ou mais" },
   servers: { "0": "nenhum", "1": "1 servidor", "2-3": "2 a 3 servidores", "4-9": "4 a 9 servidores", ge10: "10 ou mais servidores" },
   provider: { openai: "OpenAI", groq: "Groq", elevenlabs: "ElevenLabs", whisper_cpp: "whisper.cpp (local)", other: "outro serviço" },

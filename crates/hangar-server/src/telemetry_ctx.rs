@@ -206,6 +206,8 @@ pub(crate) fn start_cpu_sampler() {
         system.refresh_cpu_usage();
         loop {
             tick.tick().await;
+            // Coleta desligada: ninguém lê a amostra; a primeira depois de religar sai da média desde a última.
+            if crate::telemetry_hooks::installed().is_none() { continue; }
             system.refresh_cpu_usage();
             CPU_PCT.store(system.global_cpu_usage().to_bits(), std::sync::atomic::Ordering::Relaxed);
         }

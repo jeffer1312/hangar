@@ -6306,6 +6306,8 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   passou a ler a mesma amostra. O Expo não manda: ler carga ou memória lá pede módulo nativo e binário novo. O
   painel junta as faixas em três estados (folgada; processador ocupado: carga ≥ 1 por núcleo ou uso ≥ 80%;
   memória quase cheia: menos de 10% livre, que vence o processador) e mostra o tempo só com a máquina folgada.
+  Sem leitura do processador (desktop no Windows, servidor no Windows nos primeiros 5 s) a medida não é
+  "folgada": fica em "processador não medido". O celular e a PWA ficam em "o app não manda", não em "versão antiga".
 
 ## Servidor tmux antigo vivo não ganha outro por cima (27/11/2026)
 

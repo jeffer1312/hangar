@@ -1460,13 +1460,15 @@ fn chat_opened_batch(took: Duration, session: &SessionInfo, route: Option<RouteK
 
 /// Carga de 1 min por núcleo e memória livre em % desta máquina, lidas na hora da medida (o servidor põe nas faixas).
 /// O Windows não tem carga média: vai só a memória.
+/// Os núcleos são os do sistema inteiro, como no servidor: a carga média também é do sistema inteiro.
 fn with_machine_state(mut body: Value) -> Value {
-    use sysinfo::{MemoryRefreshKind, System};
+    use sysinfo::{CpuRefreshKind, MemoryRefreshKind, System};
+    let Some(event) = body["eventos"].get_mut(0) else { return body };
     let mut system = System::new();
     system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
-    let event = &mut body["eventos"][0];
+    system.refresh_cpu_list(CpuRefreshKind::nothing());
     if system.total_memory() > 0 { event["mem_free"] = Value::from(system.available_memory().saturating_mul(100) / system.total_memory()); }
-    let cpus = std::thread::available_parallelism().map_or(0, std::num::NonZero::get);
+    let cpus = system.cpus().len();
     if !cfg!(windows) && cpus > 0 { event["load"] = Value::from(System::load_average().one / cpus as f64); }
     body
 }

@@ -17,16 +17,19 @@ const STEP_ORDER = ["account", "worktree", "validate", "trust_folder", "prepare_
   "listen", "update_steps", "harness", "prepare_sessions", "restore", "other"];
 const ORDER: Record<string, string[]> = { step: STEP_ORDER, audio: ["lt5s", "lt15s", "lt30s", "lt1m", "lt2m", "ge2m", "unknown"],
   effort: ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "other"], history: ["0", "lt50", "lt200", "lt500", "ge500"],
-  servers: ["0", "1", "2-3", "4-9", "ge10"], cache: ["warm", "cold"], worktree: ["false", "true"], machine: ["calm", "busy", "low_mem"] };
+  servers: ["0", "1", "2-3", "4-9", "ge10"], cache: ["warm", "cold"], worktree: ["false", "true"], machine: ["calm", "busy", "low_mem", "no_cpu", "not_sent"] };
 
 // O estado da máquina que mediu, pelas faixas do retrato da falha (`load` por núcleo, `cpu` no Windows, `mem_free` em %).
-// Memória quase cheia pesa mais que processador ocupado; sem nenhuma das três, a medida veio de versão que não mandava.
+// Memória quase cheia pesa mais que processador ocupado; sem leitura do processador não dá para dizer que estava folgada.
+// Sem nenhuma das três: o app do celular e a PWA não mandam; dos outros, é versão que ainda não mandava.
+const UNSENT_CLIENTS = ["ios", "android", "pwa"];
+export const UNTOLD = [OLD, "not_sent"];
 export function machineOf(d: Record<string, string>): string {
   const { load, cpu, mem_free: mem } = d;
-  if (!load && !cpu && !mem) return OLD;
+  if (!load && !cpu && !mem) return UNSENT_CLIENTS.includes(d.client) ? "not_sent" : OLD;
   if (mem === "lt5" || mem === "lt10") return "low_mem";
   if (load === "lt2" || load === "ge2" || cpu === "ge80") return "busy";
-  return "calm";
+  return load || cpu ? "calm" : "no_cpu";
 }
 
 interface Def {
@@ -119,7 +122,7 @@ export function speedFamilies(rows: SpeedRow[], system: System): SpeedFamily[] {
       // As etapas levam `opened_by` como a medida principal: abertura de agente não entra no cartão da pessoa.
       if (def.steps) blocks.push({ by: "step", lines: lines(same(def.steps).filter(r => !def.keep || def.keep(r.dims ?? {})), "step") });
       const ack = same(def.ack);
-      const told = mine.filter(r => dimOf(r, "machine") !== OLD);
+      const told = mine.filter(r => !UNTOLD.includes(dimOf(r, "machine")));
       const [provider, surface] = def.split ? id.split("|") : [null, null];
       const verdict: Verdict = d.few ? "few" : d.level <= index(def.ok) ? "ok" : d.level <= index(def.warn) ? "warn" : "bad";
       // Máquinas por (combinação, faixa, sistema) não somam sem contar a mesma de novo: fica a maior.
