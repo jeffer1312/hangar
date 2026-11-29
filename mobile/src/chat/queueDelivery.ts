@@ -1,6 +1,6 @@
 import {
   comTeto, splitContextRefs, failureWithCode, parseImageMessage, parsePeerMessage,
-  isSlashCommand, probeServerResponse, sendInputReceiptForServer, type AnswerItem, type AskQuestionPayload, type ChatEvent, type Server,
+  isSlashCommand, probeServerResponse, sendInputForServer, sendInputReceiptForServer, type AnswerItem, type AskQuestionPayload, type ChatEvent, type Server,
 } from '@hangar/core';
 import * as m from '../paraglide/messages';
 
@@ -96,8 +96,11 @@ export const CONTROL_CONSUMED = Symbol('control-consumed');
 export async function sendWithDelivery(server: Server, name: string, text: string, mode: Exclude<QueueSendMode, 'steer'>): Promise<DeliveryFeedback | null | typeof QUEUED_INSTEAD | typeof CONTROL_CONSUMED> {
   if (mode.kind === 'conversation') {
     // A bolha "Em espera" na conversa já descreve o envio.
-    const reply = await sendInputReceiptForServer(server, name, text, 'conversation');
-    return reply.consumed ? CONTROL_CONSUMED : reply.conversation ? null : QUEUED_INSTEAD;
+    if (isSlashCommand(text)) {
+      const reply = await sendInputReceiptForServer(server, name, text, 'conversation');
+      return reply.consumed ? CONTROL_CONSUMED : reply.conversation ? null : QUEUED_INSTEAD;
+    }
+    return await sendInputForServer(server, name, text, 'conversation') ? null : QUEUED_INSTEAD;
   }
   const steer = mode.kind === 'direct' && !mode.terminalClaude;
   const body = mode.kind === 'jev' ? { text, jev_task: mode.task, jev_message: mode.message }

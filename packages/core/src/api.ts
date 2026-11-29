@@ -1035,10 +1035,17 @@ export async function rejectsDeliveryField(res: Response): Promise<boolean> {
 /** Com `delivery`, devolve se o servidor a pôs "Na conversa"; `false` é a fila comum (servidor que não leva o modo a
  *  esta sessão ou anterior a ele). */
 export async function sendInputForServer(s: Server, name: string, text: string, delivery?: 'conversation'): Promise<boolean> {
-  return (await sendInputReceiptForServer(s, name, text, delivery)).conversation;
+  const { response, accepted } = await postInputForServer(s, name, text, delivery);
+  return accepted && (await readInputReceipt(response))?.conversation !== false;
 }
 
 export async function sendInputReceiptForServer(s: Server, name: string, text: string, delivery?: 'conversation'): Promise<{ conversation: boolean; consumed: boolean }> {
+  const { response, accepted } = await postInputForServer(s, name, text, delivery);
+  const body = await readInputReceipt(response);
+  return { conversation: accepted && body?.conversation !== false, consumed: body?.consumed === true };
+}
+
+async function postInputForServer(s: Server, name: string, text: string, delivery?: 'conversation') {
   const post = (body: Record<string, string>) => apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/input`, {
     method: 'POST',
     body: JSON.stringify(body),
@@ -1049,9 +1056,12 @@ export async function sendInputReceiptForServer(s: Server, name: string, text: s
   // Outro 422 é recusa de verdade e aparece, sem trocar o modo calado.
   if (delivery && res.status === 422 && await rejectsDeliveryField(res)) { res = await post({ text }); accepted = false; }
   if (!res.ok) throw await failureWithCode(res);
-  // Só o `false` dito pelo servidor é fila comum: corpo ilegível não prova nada, e a mensagem segue na conversa.
-  const body = await res.json().catch(() => null) as { conversation?: unknown; consumed?: unknown } | null;
-  return { conversation: accepted && body?.conversation !== false, consumed: body?.consumed === true };
+  return { response: res, accepted };
+}
+
+// Só o `false` dito pelo servidor é fila comum: corpo ilegível não prova nada, e a mensagem segue na conversa.
+async function readInputReceipt(response: Response) {
+  return await response.json().catch(() => null) as { conversation?: unknown; consumed?: unknown } | null;
 }
 
 // Responde uma opção do picker (awaiting_input) direto do card. Mesma convenção de índice do

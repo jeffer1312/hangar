@@ -16,6 +16,7 @@ import {
   isTimeoutError,
   especificidade,
   donoDaLinha,
+  sendInputForServer,
   sendInputReceiptForServer,
   steerSession,
   queuedMessages,
@@ -1221,7 +1222,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
               useChatStore.setState((s) => ({ pending: settleQueued(s.pending.map((p) => p.id === id ? { ...p, conversation: undefined, queue: true, known } : p), listed, []) }));
             } else if (sent === CONTROL_CONSUMED) consumed = true;
             else showDeliveryFeedback(sent);
-          } else consumed = (await sendInputReceiptForServer(target, name, trimmed)).consumed;
+          } else if (identity?.provider === 'codex' && isSlashCommand(trimmed)) {
+            consumed = (await sendInputReceiptForServer(target, name, trimmed)).consumed;
+          } else await sendInputForServer(target, name, trimmed);
           if (consumed) {
             useChatStore.setState((s) => ({ pending: s.pending.filter((p) => p.id !== id) }));
             return;
