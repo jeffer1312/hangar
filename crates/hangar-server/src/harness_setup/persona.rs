@@ -21,18 +21,22 @@ fn link(path: &Path, target: &Path, directory: bool) -> std::io::Result<bool> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
+    create_link(path, target, directory)?;
+    Ok(true)
+}
+
+fn create_link(path: &Path, target: &Path, directory: bool) -> std::io::Result<()> {
     #[cfg(unix)]
     {
         let _ = directory;
-        std::os::unix::fs::symlink(target, path)?;
+        std::os::unix::fs::symlink(target, path)
     }
     #[cfg(windows)]
     if directory {
-        std::os::windows::fs::symlink_dir(target, path)?;
+        std::os::windows::fs::symlink_dir(target, path)
     } else {
-        std::os::windows::fs::symlink_file(target, path)?;
+        std::os::windows::fs::symlink_file(target, path)
     }
-    Ok(true)
 }
 /// O `agy` trunca cada arquivo de regras em 24.000 bytes.
 const AGY_RULES_LIMIT: u64 = 24_000;
@@ -97,6 +101,19 @@ pub fn sync_agy(home: &Path) {
     if fs::metadata(&source).is_ok_and(|meta| meta.len() > AGY_RULES_LIMIT) {
         tracing::warn!(code = "agy_persona_truncated", bytes = fs::metadata(&source).map_or(0, |m| m.len()),
             "o CLAUDE.md passa de 24.000 bytes; o agy lê só o começo dele");
+    }
+}
+
+pub(crate) fn sync_kimi(home: &Path, kimi: &Path) {
+    let source = home.join(".claude/CLAUDE.md");
+    if !kimi.is_dir() || !source.is_file() {
+        return;
+    }
+    // A preparação automática preserva qualquer arquivo ou link que já esteja no destino.
+    if let Err(error) = create_link(&kimi.join("AGENTS.md"), &source, false)
+        && error.kind() != std::io::ErrorKind::AlreadyExists
+    {
+        tracing::warn!(code = "kimi_persona_failed", %error, "instruções globais do Kimi não ligadas");
     }
 }
 
@@ -197,6 +214,25 @@ mod tests {
         fs::write(&rules, "minhas regras").unwrap();
         sync_agy(home.path());
         assert_eq!(fs::read_to_string(&rules).unwrap(), "minhas regras");
+    }
+
+    #[test]
+    fn kimi_global_link_uses_the_active_home_and_preserves_personal_instructions() {
+        let home = tempfile::tempdir().unwrap();
+        let source = home.path().join(".claude/CLAUDE.md");
+        fs::create_dir_all(source.parent().unwrap()).unwrap();
+        fs::write(&source, "# Regras compartilhadas").unwrap();
+        let kimi = home.path().join("kimi-config");
+        sync_kimi(home.path(), &kimi);
+        assert!(!kimi.exists());
+        fs::create_dir(&kimi).unwrap();
+        sync_kimi(home.path(), &kimi);
+        let target = kimi.join("AGENTS.md");
+        assert_eq!(fs::read_link(&target).unwrap(), source);
+        fs::remove_file(&target).unwrap();
+        fs::write(&target, "# Regras pessoais").unwrap();
+        sync_kimi(home.path(), &kimi);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "# Regras pessoais");
     }
 
     #[test]

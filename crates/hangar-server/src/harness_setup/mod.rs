@@ -41,6 +41,7 @@ pub fn sync_startup(service: &AccountService) {
     if let Err(error) = kimi_hooks::repair(&service.env) {
         tracing::warn!(code = "harness_startup_kimi_hooks_failed", %error, "hooks do Kimi não conferidos na subida");
     }
+    persona::sync_kimi(&service.env.home, &files::directory(&service.env, "kimi"));
     // Versões antigas levavam os motores ao Kimi; o login dele recusa a configuração com eles.
     match crate::engines::mirrors::purge_kimi(&service.env) {
         Ok(names) if !names.is_empty() => tracing::info!(?names, "motores tirados do config do Kimi"),

@@ -5,7 +5,11 @@ use super::reading;
 use crate::accounts::environment::AccountEnvironment;
 use reqwest::header::HeaderValue;
 use serde_json::{Map, Value, json};
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
 pub const COMMANDCODE_URL: &str = "https://api.commandcode.ai/alpha/billing/credits";
 pub const OPENCODE_URL: &str = "https://opencode.ai/workspace/{}/go";
@@ -196,14 +200,44 @@ fn kimi_providers(text: Option<&str>, home: &Path, problems: &mut Vec<&'static s
 
 /// O token do provedor OAuth com `storage = "file"`: `credentials/<nome do oauth.key>.json` na pasta do Kimi.
 fn kimi_oauth_token(provider: &toml::Table, home: &Path) -> Option<String> {
+    kimi_access(&kimi_oauth_file(provider, home)?).map(|(token, _)| token)
+}
+
+fn kimi_oauth_file(provider: &toml::Table, home: &Path) -> Option<PathBuf> {
     let oauth = provider.get("oauth")?.as_table()?;
     if oauth.get("storage").and_then(toml::Value::as_str) != Some("file") {
         return None;
     }
     let name = Path::new(oauth.get("key")?.as_str()?).file_name()?.to_str()?;
-    let bytes = std::fs::read(home.join("credentials").join(format!("{name}.json"))).ok()?;
-    let token = parse_json(&bytes)?.get("access_token")?.as_str()?.to_owned();
-    (!token.is_empty()).then_some(token)
+    Some(home.join("credentials").join(format!("{name}.json")))
+}
+
+fn kimi_access(credential: &Path) -> Option<(String, Option<f64>)> {
+    let data = parse_json(&std::fs::read(credential).ok()?)?;
+    let token = data.get("access_token")?.as_str().filter(|token| !token.is_empty())?;
+    Some((token.to_owned(), data["expires_at"].as_f64()))
+}
+
+#[derive(Debug, PartialEq)]
+enum KimiRenewalError {
+    Unavailable,
+    Http(u16),
+}
+
+async fn current_kimi_access_token(
+    credential: &Path,
+    now: f64,
+    renew: impl Future<Output = Result<(), KimiRenewalError>>,
+) -> Result<Option<String>, KimiRenewalError> {
+    let Some((token, expires)) = kimi_access(credential) else { return Ok(None) };
+    if expires.is_none_or(|expires| expires > now) {
+        return Ok(Some(token));
+    }
+    renew.await?;
+    kimi_access(credential)
+        .filter(|(_, expires)| expires.is_some_and(|expires| expires > now))
+        .map(|(token, _)| Some(token))
+        .ok_or(KimiRenewalError::Unavailable)
 }
 
 /// `^[a-z0-9][a-z0-9_-]{0,31}$` do Python, cujo `$` também casa antes de uma quebra final.
@@ -777,9 +811,135 @@ pub async fn read(client: &reqwest::Client, reader: &Reader, endpoints: &Endpoin
     Outcome { value: reading("lida", windows, None), contact: Contact::Answered, code: None }
 }
 
+pub(super) async fn read_source(
+    client: &reqwest::Client,
+    reader: &Reader,
+    endpoints: &Endpoints,
+    env: &AccountEnvironment,
+    id: &str,
+    now: f64,
+) -> (Outcome, Option<String>) {
+    let lookup = || async { read(client, reader, endpoints, now).await };
+    let Reader::Kimi { key, base } = reader else { return (lookup().await, None) };
+    if id != "kimi:managed:kimi-code" {
+        return (lookup().await, None);
+    }
+    let config = kimi_config(env);
+    let credential = (|| {
+        let table: toml::Table = std::fs::read_to_string(&config).ok()?.parse().ok()?;
+        let provider = table.get("providers")?.get("managed:kimi-code")?.as_table()?;
+        if provider.get("base_url")?.as_str()? != base {
+            return None;
+        }
+        kimi_oauth_file(provider, config.parent()?)
+    })();
+    let Some(credential) = credential else { return (lookup().await, None) };
+    match current_kimi_access_token(&credential, now, renew_kimi(env)).await {
+        Ok(Some(token)) if token != *key => {
+            let renewed = Reader::Kimi { key: token, base: base.clone() };
+            let outcome = read(client, &renewed, endpoints, now).await;
+            (outcome, Some(renewed.fingerprint(endpoints)))
+        }
+        Ok(_) => (lookup().await, None),
+        Err(error) => {
+            let (reason, contact, code) = match error {
+                KimiRenewalError::Http(status) => (format!("http-{status}"), Contact::Answered, None),
+                KimiRenewalError::Unavailable => (
+                    "sem-resposta".to_owned(), Contact::Silent, Some("quota_kimi_oauth_refresh_failed"),
+                ),
+            };
+            (Outcome { value: reading("indisponivel", vec![], Some(&reason)), contact, code }, None)
+        }
+    }
+}
+
+/// A renovação é do Kimi, que coordena a rotação com as sessões abertas.
+/// O servidor auxiliar usa porta efêmera e uma pasta de trabalho vazia.
+async fn renew_kimi(env: &AccountEnvironment) -> Result<(), KimiRenewalError> {
+    use crate::terminal_process::{self, CommandTree};
+    use KimiRenewalError::Unavailable;
+
+    let mut env = env.clone();
+    let path = crate::provider_discovery::login_path(&env).await;
+    env.base.insert("PATH".into(), path);
+    let program = crate::cli_probe::resolve_program("kimi", &env).ok_or(Unavailable)?;
+    let kimi_home = std::path::absolute(kimi_config(&env).parent().ok_or(Unavailable)?)
+        .map_err(|_| Unavailable)?;
+    let cwd = tempfile::tempdir().map_err(|_| Unavailable)?;
+    let mut command = tokio::process::Command::new(program);
+    command
+        .args(["server", "--json", "--port", "0"])
+        .current_dir(cwd.path())
+        .env_clear()
+        .envs(env.base.iter().filter(|(name, _)| {
+            !terminal_process::PRIVATE_ENV_KEYS.contains(&name.to_ascii_uppercase().as_str())
+        }))
+        .env("KIMI_CODE_HOME", kimi_home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    terminal_process::die_with_parent(&mut command);
+    let mut tree = CommandTree::configure(&mut command).map_err(|_| Unavailable)?;
+    let mut child = command.spawn().map_err(|_| Unavailable)?;
+    if tree.attach(&child).is_err() {
+        let _ = child.kill().await;
+        return Err(Unavailable);
+    }
+    let result = tokio::time::timeout(Duration::from_secs(12), async {
+        let stdout = child.stdout.take().ok_or(Unavailable)?;
+        let mut stdout = BufReader::new(stdout.take(8192));
+        let mut line = Vec::new();
+        stdout.read_until(b'\n', &mut line).await.map_err(|_| Unavailable)?;
+        let ready = parse_json(&line).ok_or(Unavailable)?;
+        let port = ready["origin"].as_str()
+            .and_then(|origin| origin.strip_prefix("http://127.0.0.1:"))
+            .and_then(|port| port.parse::<u16>().ok())
+            .filter(|port| *port != 0).ok_or(Unavailable)?;
+        let token = ready["token"].as_str().filter(|token| !token.is_empty()).ok_or(Unavailable)?;
+        let client = reqwest::Client::builder().no_proxy()
+            .redirect(reqwest::redirect::Policy::none()).build().map_err(|_| Unavailable)?;
+        let url = format!("http://127.0.0.1:{port}/api/v1/oauth/usage");
+        let headers = [("authorization", format!("Bearer {token}"))];
+        match get(&client, &url, &headers).await {
+            Fetch::Body(_, body) => {
+                let body = parse_json(&body).ok_or(Unavailable)?;
+                let usage = &body["data"];
+                if usage["kind"] == "ok" {
+                    Ok(())
+                } else {
+                    Err(usage["status"].as_u64().and_then(|status| u16::try_from(status).ok())
+                        .map_or(Unavailable, KimiRenewalError::Http))
+                }
+            }
+            Fetch::Status(status) => Err(KimiRenewalError::Http(status)),
+            _ => Err(Unavailable),
+        }
+    }).await.unwrap_or(Err(Unavailable));
+    terminal_process::finish(&mut tree).await;
+    let _ = child.wait().await;
+    result
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn expired_kimi_access_token_is_renewed_before_reading_quota() {
+        let temp = tempfile::tempdir().unwrap();
+        let credential = temp.path().join("oauth.json");
+        std::fs::write(&credential, r#"{"access_token":"anterior","expires_at":99}"#).unwrap();
+        let renew = async {
+            std::fs::write(&credential, r#"{"access_token":"novo","expires_at":200}"#).unwrap();
+            Ok(())
+        };
+        assert_eq!(current_kimi_access_token(&credential, 100.0, renew).await, Ok(Some("novo".into())));
+        assert_eq!(
+            current_kimi_access_token(&credential, 100.0, std::future::ready(Err(KimiRenewalError::Unavailable))).await,
+            Ok(Some("novo".into()))
+        );
+    }
 
     /// Resposta real do `/usages`: a janela de 5 h vem em `limits[]`; o plano mensal, em `usages`.
     #[test]

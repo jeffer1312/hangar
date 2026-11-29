@@ -1076,7 +1076,9 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
             spec.cwd.clone(), host.terminal().windows).await { diary.trust_failed(&error); },
         AgentProvider::Kimi => {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-            agents::kimi_pretrust(&agents::kimi_home(host.home(), host.env()), &spec.cwd, now);
+            let kimi = agents::kimi_home(host.home(), host.env());
+            agents::kimi_pretrust(&kimi, &spec.cwd, now);
+            crate::harness_setup::persona::sync_kimi(host.home(), &kimi);
         }
         AgentProvider::Antigravity => agents::agy_pretrust(host.home(), host.env(), &spec.account, &spec.cwd),
         // A conta adicional confia pelo preparo que o lançador pede antes da TUI.
