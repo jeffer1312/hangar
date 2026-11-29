@@ -1288,7 +1288,7 @@ impl RenderOnce for PageHeader {
             .children(toolbar.map(|bar| div().mt(px(13.)).child(bar)))
             // Os avisos têm teto e rolagem própria: muitos, ou numa janela baixa, não podem tirar a altura do corpo.
             .when(!notes.is_empty(), |el| el.child(div().id("settings-header-notes").mt(px(10.)).max_h(px(160.)).overflow_y_scroll()
-                .flex().flex_col().gap(px(10.)).children(notes)))
+                .flex().flex_col().gap(px(10.)).children(notes.into_iter().map(|note| div().flex_shrink_0().child(note)))))
     }
 }
 
