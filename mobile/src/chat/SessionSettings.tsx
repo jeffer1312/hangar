@@ -25,7 +25,7 @@ import { haptic } from '../ui/haptics';
 import { usePermissionControl } from '../features/pills/permissionControl';
 import { approvalShortLabel, useCodexApproval } from '../features/pills/codexApproval';
 import { permissionLabel } from '../features/pills/permissionLabel';
-import { reconcileChosen, type Chosen } from '../features/pills/pills';
+import { effortLabel, reconcileChosen, type Chosen } from '../features/pills/pills';
 
 interface Props {
   serverId: string;
@@ -41,17 +41,13 @@ const MODE_ICON: Record<string, IconName> = {
   yolo: 'ShieldCheck', manual: 'Hand', auto: 'Sparkles', acceptEdits: 'Pencil', plan: 'Diamond', bypassPermissions: 'Zap', dontAsk: 'ShieldOff',
 };
 const APPROVAL_ICON: Record<string, IconName> = { 'Ask for approval': 'Hand', 'Approve for me': 'Sparkles', 'Full Access': 'Zap' };
-const LEVEL: Record<string, () => string> = {
-  low: m.reasoning_level_low, medium: m.reasoning_level_medium, high: m.reasoning_level_high,
-  xhigh: m.reasoning_level_xhigh, max: m.reasoning_level_max, ultra: m.reasoning_level_ultra,
-};
-const effortLabel = (lv: string) => LEVEL[lv.toLowerCase()]?.() ?? lv.charAt(0).toUpperCase() + lv.slice(1);
+
 
 export function SessionSettingsButton({ serverId, name, provider, headless, openRequest, tourAnchor }: Props) {
   const router = useRouter();
   const server = useServers((s) => s.servers.find((row) => row.id === serverId) ?? null);
-  const canSwitchAccount = provider === 'claude' && !!server && !server.removed && !server.invite && !server.inviteEnded;
   const session = useSessions((s) => s.rows.find((row) => row.serverId === serverId && row.name === name) ?? null);
+  const canSwitchAccount = (provider === 'claude' || provider === 'antigravity') && session?.guest_kind !== 'pair' && !!server && !server.removed && !server.invite && !server.inviteEnded;
   const account = session ? sessionAccountLabel(session) : null;
   const chat = chatStore(serverId, name);
   const statusLine = chat.use((s) => s.statusLine);
@@ -61,8 +57,8 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const [tab, setTab] = useState<'model' | 'session' | 'usage'>('model');
   const [detail, setDetail] = useState<'models' | 'effort' | 'mode' | 'approval' | 'providers' | null>(null);
   const [providerBusy, setProviderBusy] = useState(false);
-  const providerInventory = useClaudeProviderEngines(server, open && canSwitchAccount && !!session?.lifecycle_id);
-  const source = session?.lifecycle_id && session.jsonl && !session.guest_kind && canSwitchAccount
+  const providerInventory = useClaudeProviderEngines(server, open && provider === 'claude' && canSwitchAccount && !!session?.lifecycle_id);
+  const source = provider === 'claude' && session?.lifecycle_id && session.jsonl && !session.guest_kind && canSwitchAccount
     ? { lifecycle_id: session.lifecycle_id, jsonl: session.jsonl, headless: !!session.headless, engine: session.engine ?? null,
       engine_account: session.engine_account ?? null, engine_binding: session.engine_binding ?? null } : null;
   const providerCatalog = source && server && providerInventory.result?.inventory?.claude_provider_switch ? providerInventory.result.inventory : null;

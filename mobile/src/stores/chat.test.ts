@@ -5,6 +5,7 @@ import type { ChatEvent } from '@hangar/core';
 import { chatStore, resetCreatedChat, syncChatTranscripts, _resetChatsForTests, filaCount, setChatsForeground, submitConversationDraft, isSubmitting } from './chat';
 import * as m from '../paraglide/messages';
 import { attachDictationPath, readDraft, writeDraft } from './drafts';
+import { takeChatOpenFields } from '../net/chatOpen';
 const disk = vi.hoisted(() => ({ values: new Map<string, string>(), fail: false }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({
   getString: (key: string) => disk.values.get(key),
@@ -115,6 +116,26 @@ afterEach(() => {
   configureDiag({ registrar: () => {}, novoReq: () => '' });
   _resetChatsForTests();
   vi.unstubAllGlobals();
+});
+
+test('abrir entrega ao chat.opened provedor, superfície, rota, histórico e se a conversa já estava no aparelho', async () => {
+  vi.useFakeTimers();
+  try {
+    const fields: unknown[] = [];
+    configureApi({ getBaseUrl: () => 'http://10.0.0.1:8765', getToken: () => 'tok', onUnauthorized: () => {}, origin: null,
+      createEventSource: ((url: string) => { fields.push(takeChatOpenFields()); return fakeCreateEventSource(url); }) as never });
+    syncChatTranscripts([{ serverId: 'srv1', name: 'aberta', provider: 'codex', headless: true }]);
+    historyResponses = [[ev({ id: 'a:1' }), ev({ id: 'a:2' })]];
+    const chat = chatStore('srv1', 'aberta');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    chat.release();
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    chat.release();
+    const opened = { provider: 'codex', surface: 'headless', route: 'principal', history: 2 };
+    expect(fields).toEqual([{ ...opened, cache: 'cold' }, { ...opened, cache: 'warm' }]);
+  } finally { vi.useRealTimers(); }
 });
 
 test('reabrir uma sessão com histórico vazio descarta a conversa anterior', async () => {

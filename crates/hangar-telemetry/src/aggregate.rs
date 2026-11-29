@@ -108,9 +108,10 @@ impl Day {
     }
 
     fn file(&self) -> DayFile {
-        // Os produtores antigos desses contadores não comprovam autoria ou horário da ocorrência.
+        // Os produtores antigos desses contadores não comprovam autoria ou horário da ocorrência. O `turn_finished`
+        // voltou: só conta turno de sessão do dono, começado e terminado nesta coleta (`telemetry_hooks::turns`).
         let counters = self.to_counters().into_iter().filter(|counter| !matches!(counter.event.as_str(),
-            "turn_finished" | "limit_switch" | "problem_hidden" | "problem_shown" | "session_fallen" | "server_exit"))
+            "limit_switch" | "problem_hidden" | "problem_shown" | "session_fallen" | "server_exit"))
             .collect();
         DayFile { day: self.day.clone(), counters, snapshot_keys: self.snapshot_keys.clone(), ..DayFile::default() }
     }
@@ -644,6 +645,16 @@ pub(crate) mod tests {
     use super::*;
     use crate::events::{Provider, Surface};
     use chrono::TimeZone;
+
+    /// O `turn_finished` voltou ao arquivo do dia (o produtor prova horário e dono); os outros contadores antigos não.
+    #[test]
+    fn telemetry_turn_finished_is_written_and_old_unproven_counters_are_not() {
+        let mut day = Day::new("2026-11-26".into());
+        day.add(Counter::new(Event::TurnFinished, Dims::new().with("provider", Provider::Codex), Some(crate::buckets::Bucket::Lt5s), 1));
+        day.add(Counter::new(Event::LimitSwitch, Dims::new(), None, 1));
+        let events: Vec<String> = day.file().counters.into_iter().map(|c| c.event).collect();
+        assert_eq!(events, ["turn_finished"]);
+    }
 
     pub(crate) struct Fixture {
         pub(crate) home: tempfile::TempDir,

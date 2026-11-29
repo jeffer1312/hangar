@@ -21,6 +21,7 @@ vi.mock('react-native-unistyles', async original => {
     return { ...value, theme: new Proxy(value.theme, {}) };
   } };
 });
+vi.mock('sonner-native', () => ({ toast: Object.assign(vi.fn(), { success: vi.fn(), error: vi.fn() }), Toaster: () => null }));
 vi.mock('expo-secure-store', () => ({ getItemAsync: async () => null, setItemAsync: async () => {} }));
 vi.mock('../stores/sessions', async () => {
   const { create } = await import('zustand');
@@ -135,6 +136,7 @@ beforeEach(() => {
     claudeCredential('/home/u/.claude-alpha', 'alpha'), claudeCredential('/home/u/.claude-low', 'low')]);
   network = vi.fn((url: string, init?: RequestInit) => {
     if (url === `https://replacement.test/api/sessions/${source.name}/conta`) return init?.method === 'POST' ? postReply() : listReply();
+    if (url.startsWith(`${own.baseUrl}/api/model-options?`)) return Promise.resolve(json({ models: [{ id: 'fixture-model', name: 'modelo-fixture', efforts: ['high'], default_effort: 'high' }], default: 'fixture-model' }));
     if (url === `${own.baseUrl}/api/engines`) return engineReply();
     if ([`${own.baseUrl}/api/credenciais`, `${own.baseUrl}/api/credenciais?proxy_accounts=true`].includes(url)) return credentialsReply();
     if (url.startsWith(`${own.baseUrl}/api/sessions/`) && url.endsWith('/conta')) return init?.method === 'POST' ? postReply() : listReply();
@@ -764,4 +766,47 @@ describe('F1 leitura', () => {
     expect(network.mock.calls.some(([url]) => url === 'https://owner.test/api/sessions')).toBe(true);
     expect(button(container, 'beta')).not.toBeNull();
   });
+});
+
+
+describe('Transferência portável do Antigravity', () => {
+  it('escolhe a conta Claude e envia modelo e identidade sem trocar a máquina ativa', async () => {
+    const agy: AccountSession = { ...source, provider: 'antigravity', conta: 'antigravity:/google', lifecycle_id: 'k:agy:g:1', jsonl: '/brain/transcript_full.jsonl' };
+    setSession(agy);
+    sessionReply = async () => json([agy]);
+    credentialsReply = async () => json([claudeCredential('/home/u/.claude-beta', 'beta')]);
+    postReply = async () => json({ ok: true, provider: 'claude', conta: 'claude:/home/u/.claude-beta', model: 'fixture-model', effort: 'high', transfer_id: 'transfer-fixture' });
+    const { container } = await mount();
+    const account = container.querySelector<HTMLButtonElement>('[aria-label*="Claude · beta"]');
+    expect(account).not.toBeNull();
+    await act(async () => account!.click());
+    expect(button(container, m.reasoning_level_high())).not.toBeNull();
+    await click(container, m.provider_transfer_confirm({ agent: 'Claude' }));
+    expect(posts()).toHaveLength(0);
+    await act(async () => confirm()());
+    expect(posts()).toHaveLength(1);
+    const [url, init] = posts()[0];
+    expect(url).toBe('https://owner.test/api/sessions/same-conversation/conta');
+    expect(JSON.parse(init.body)).toEqual({ credential_id: 'claude:/home/u/.claude-beta', source_life: 'k:agy:g:1', source_jsonl: '/brain/transcript_full.jsonl', model: 'fixture-model', effort: 'high' });
+    expect(useServers.getState().activeId).toBe('other');
+  });
+});
+
+it('mantém a falha visível quando a restauração do Antigravity troca a vida da sessão', async () => {
+  const agy: AccountSession = { ...source, provider: 'antigravity', conta: 'antigravity:/google', lifecycle_id: 'k:agy:g:1', jsonl: '/brain/transcript_full.jsonl' };
+  setSession(agy);
+  sessionReply = async () => json([agy]);
+  credentialsReply = async () => json([claudeCredential('/home/u/.claude-beta', 'beta')]);
+  postReply = async () => {
+    setSession({ ...agy, lifecycle_id: 'k:agy:g:2' });
+    return json({ detail: 'destination-fixture-failed' }, 502);
+  };
+  const { container } = await mount();
+  const account = container.querySelector<HTMLButtonElement>('[aria-label*="Claude · beta"]');
+  expect(account).not.toBeNull();
+  await act(async () => account!.click());
+  await click(container, m.provider_transfer_confirm({ agent: 'Claude' }));
+  await act(async () => confirm()());
+  expect(container.textContent).toContain('destination-fixture-failed');
+  expect(posts()).toHaveLength(1);
 });

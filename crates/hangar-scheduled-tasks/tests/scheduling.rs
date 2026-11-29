@@ -1,5 +1,5 @@
 use chrono::{DateTime, FixedOffset, Utc};
-use hangar_scheduled_tasks::{Schedule, next_run};
+use hangar_scheduled_tasks::{Schedule, next_run, zone_or_utc};
 fn at(s: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
 }
@@ -103,4 +103,10 @@ fn scheduling_invalid_dates_days_and_intervals_are_rejected() {
             "{schedule:?}"
         );
     }
+}
+#[test]
+fn scheduling_unreadable_machine_zone_falls_back_to_utc() {
+    assert_eq!(zone_or_utc(Some("America/Sao_Paulo")), chrono_tz::America::Sao_Paulo);
+    assert_eq!(zone_or_utc(Some("Etc/Desconhecido")), chrono_tz::UTC);
+    assert_eq!(zone_or_utc(None), chrono_tz::UTC);
 }

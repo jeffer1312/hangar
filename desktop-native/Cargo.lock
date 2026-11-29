@@ -3708,6 +3708,7 @@ dependencies = [
  "hangar-api",
  "hangar-connect-client",
  "hangar-local-server",
+ "hangar-session-open-fields",
  "hangar-video",
  "hangar-workspace",
  "image",
@@ -3743,6 +3744,10 @@ dependencies = [
  "zbus",
  "zune-jpeg 0.5.15",
 ]
+
+[[package]]
+name = "hangar-session-open-fields"
+version = "0.1.0"
 
 [[package]]
 name = "hangar-video"

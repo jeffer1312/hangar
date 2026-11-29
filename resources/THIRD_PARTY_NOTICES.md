@@ -29,3 +29,10 @@ warranty. If any source link above stops working, ask in
 
 Hangar does not ship libmpv there. The installer asks the system package manager (`mpv`, `libmpv2` or `mpv-libs`)
 or Homebrew (`mpv`) to install it, under the license of that package.
+
+## Seleção portável de contexto — T3 Code
+
+A seleção de mensagens em `hangar-conversation-transfer/src/portable.rs` foi adaptada de
+[`handoffBudget.ts` do T3 Code](https://github.com/pingdotgg/t3code/blob/2933415fd/packages/provider-core/src/server/handoffBudget.ts),
+publicado sob a licença MIT por T3 Tools Inc. A atribuição e o texto integral da licença estão em
+[`crates/hangar-conversation-transfer/LICENSE-T3`](../crates/hangar-conversation-transfer/LICENSE-T3).

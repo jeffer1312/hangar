@@ -9,6 +9,7 @@ import { useSessions } from '../stores/sessions';
 import { sessionAccountLabel } from './sessionAccountLabel';
 import { accountOptions, isCurrentAccount, sessionCredential, type AccountSession, type SwitchTarget } from './sessionAccountOptions';
 import { SessionAccountCard } from './SessionAccountCard';
+import { ConversationTransfer } from './ConversationTransfer';
 import { Icon } from '../ui/Icon';
 import * as m from '../paraglide/messages';
 
@@ -213,6 +214,7 @@ export function SessionAccount({ serverId, name }: { serverId: string; name: str
       <SessionAccountCard current label={noBinding ? m.cliproxy_no_bound_account() : activeTarget?.label || activeCredential?.apelido || activeCredential?.nome || label || m.native_invalid_response()}
         context={displayedSession?.engine ? label : null} credential={activeCredential} path={displayedSession?.conta?.replace(/^(claude|codex):/, '')} />
       {!session ? sessionError ? failure(sessionError) : listed ? <Text style={styles.error}>{m.chat_sessao_encerrada()}</Text> : bucket?.error ? failure(bucket.error) : loading
+        : session.provider === 'antigravity' && session.guest_kind !== 'pair' && server ? <ConversationTransfer server={server} source={session} idle={idle} />
         : session.provider !== 'claude' || session.guest_kind === 'pair' ? <Text style={styles.text}>{m.conta_mesma_so_claude()}</Text>
           : <>
             <View style={styles.explanation}><Icon name="ArrowLeftRight" size={18} color={theme.tokens.text.muted} /><Text style={[styles.text, styles.grow]}>{m.conta_mesma_conversa_sub()}</Text></View>

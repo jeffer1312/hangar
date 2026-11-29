@@ -68,6 +68,9 @@ named_enum!(Event {
     SessionFirstSend => "session_first_send",
     FirstReply => "first_reply",
     AppReady => "app_ready",
+    SessionOpenStep => "session_open_step",
+    SendAck => "send_ack",
+    ServerStartupStep => "server_startup_step",
 });
 
 named_enum!(
@@ -197,6 +200,58 @@ pub const PLACEMENT_REASONS: &[&str] = &[
 dim_enum!(PeerKind {
     Lan => "lan", Tailscale => "tailscale", Connect => "connect", Public => "public", Disabled => "disabled",
 });
+
+dim_enum!(
+    /// Etapa da abertura, na ordem em que acontece. `agent_up`: o servidor ligou no agente (Codex com terminal: o
+    /// app-server do pane foi adotado); `ready_wait`: do fim do lançamento (ou do `agent_up`) até a sessão aceitar mensagem.
+    OpenStep {
+        Account => "account", Worktree => "worktree", Validate => "validate", TrustFolder => "trust_folder",
+        PrepareCommand => "prepare_command", CreateTerminal => "create_terminal", ClearPrevious => "clear_previous",
+        AgentUp => "agent_up", ReadyWait => "ready_wait", Other => "other",
+    }
+);
+
+impl OpenStep {
+    /// A etapa com o nome que o diário da abertura (`sessao.criar_etapa`) grava.
+    pub fn from_diary(step: &str) -> OpenStep {
+        match step {
+            "validar" => OpenStep::Validate,
+            "confiar_pasta" => OpenStep::TrustFolder,
+            "preparar_comando" => OpenStep::PrepareCommand,
+            "criar_terminal" => OpenStep::CreateTerminal,
+            "limpar_estado_anterior" => OpenStep::ClearPrevious,
+            _ => OpenStep::Other,
+        }
+    }
+}
+
+dim_enum!(
+    /// Etapa da subida do servidor; cada uma conta do nascimento do processo até ela terminar.
+    StartupStep {
+        Listen => "listen", UpdateSteps => "update_steps", Harness => "harness", PrepareSessions => "prepare_sessions",
+        Restore => "restore",
+    }
+);
+
+/// Caminho que o app usou para chegar ao servidor (`client_route`, `chat_open`, `app_ready`).
+pub const CLIENT_ROUTES: &[&str] = &["principal", "rede_local", "tailscale", "connect"];
+/// Esforço do pedido de abertura, como o spec grava.
+pub const EFFORTS: &[&str] = &["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// A conversa aberta já estava guardada no aparelho (`warm`) ou veio inteira do servidor (`cold`).
+pub const CACHE: &[&str] = &["cold", "warm"];
+/// Serviço de transcrição pelo `kind` da configuração; a chave Groq antiga sem lista sai `groq`.
+pub const DICTATION_PROVIDERS: &[&str] = &["openai", "groq", "elevenlabs", "whisper_cpp"];
+
+/// Itens do histórico carregado ao abrir a conversa.
+pub fn history_band(n: u64) -> Code {
+    Code::fixed(match n { 0 => "0", 1..50 => "lt50", 50..200 => "lt200", 200..500 => "lt500", _ => "ge500" })
+}
+
+/// Duração do áudio do ditado; `unknown` quando o formato não diz (só o WAV tem a duração no cabeçalho).
+pub fn audio_band(duration: Option<std::time::Duration>) -> Code {
+    let Some(secs) = duration.map(|d| d.as_secs()) else { return Code::fixed("unknown") };
+    Code::fixed(match secs { 0..5 => "lt5s", 5..15 => "lt15s", 15..30 => "lt30s", 30..60 => "lt1m", 60..120 => "lt2m", _ => "ge2m" })
+}
 
 // ponytail: lista curta, sem id completo de modelo; id novo cai em `other` até entrar aqui.
 const CLAUDE_MODELS: &[&str] = &["default", "best", "opus", "opusplan", "sonnet", "haiku", "fable"];
@@ -603,6 +658,21 @@ mod tests {
         assert_eq!(cpus_band(12).as_str(), "9-16");
         assert_eq!(ram_band(31 << 30).as_str(), "16-32g");
         assert_eq!(io_kind(std::io::ErrorKind::TimedOut).as_str(), "timed_out");
+        assert_eq!(history_band(0).as_str(), "0");
+        assert_eq!(history_band(49).as_str(), "lt50");
+        assert_eq!(history_band(120).as_str(), "lt200");
+        assert_eq!(history_band(5_000).as_str(), "ge500");
+        assert_eq!(audio_band(None).as_str(), "unknown");
+        assert_eq!(audio_band(Some(std::time::Duration::from_secs(4))).as_str(), "lt5s");
+        assert_eq!(audio_band(Some(std::time::Duration::from_secs(45))).as_str(), "lt1m");
+        assert_eq!(audio_band(Some(std::time::Duration::from_secs(600))).as_str(), "ge2m");
+    }
+
+    #[test]
+    fn open_steps_follow_the_diary_names() {
+        assert_eq!(OpenStep::from_diary("criar_terminal"), OpenStep::CreateTerminal);
+        assert_eq!(OpenStep::from_diary("confiar_pasta"), OpenStep::TrustFolder);
+        assert_eq!(OpenStep::from_diary("etapa_nova"), OpenStep::Other);
     }
 
     #[test]
@@ -637,6 +707,9 @@ mod tests {
         names.extend(UpdateStepName::ALL.iter().map(|v| v.as_str()));
         names.extend(UpdateOrigin::ALL.iter().map(|v| v.as_str()));
         names.extend(PeerKind::ALL.iter().map(|v| v.as_str()));
+        names.extend(OpenStep::ALL.iter().map(|v| v.as_str()));
+        names.extend(StartupStep::ALL.iter().map(|v| v.as_str()));
+        names.extend([CLIENT_ROUTES, EFFORTS, CACHE, DICTATION_PROVIDERS].concat());
         names.extend(PlacementOutcome::ALL.iter().map(|v| v.as_str()));
         names.extend(PLACEMENT_REASONS);
         names.extend(LogLevel::ALL.iter().map(|v| v.as_str()));

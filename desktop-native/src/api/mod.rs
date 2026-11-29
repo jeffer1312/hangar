@@ -7,7 +7,7 @@ pub use recent::RecentFailure;
 pub mod route;
 pub mod sse;
 mod session_defaults;
-pub use session_defaults::SessionOptions;
+pub use session_defaults::{AccountMode, SessionOptions};
 mod tour_progress;
 
 use std::time::Duration;
@@ -705,6 +705,12 @@ impl Api {
             .send().await.map_err(|_| Failure::transport(false))?;
         let listing: Listing = self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))?;
         Ok(listing.files)
+    }
+
+    /// O servidor da sessão entrega `path` pela rota de arquivo (a regra dela: citado na conversa e fora do `.git`).
+    /// Só os cabeçalhos: a resposta é largada antes do corpo.
+    pub async fn file_allowed(&self, name: &str, path: &str) -> Result<(), Failure> {
+        self.open_source(name, &Source::Cited(path.to_owned()), None).await.map(drop)
     }
 
     // Bytes de um anexo: do cofre, de caminho citado ou de imagem do transcript, autenticados; remoto, sem token.
@@ -1693,7 +1699,7 @@ mod tests {
     #[test]
     fn transfer_refusals_show_specific_localized_reasons_without_private_message() {
         for (code, pt, en) in [
-            ("session_transfer_context_budget_exceeded", "excede a capacidade", "exceeds the selected"),
+            ("session_transfer_context_budget_exceeded", "não cabe na capacidade", "does not fit"),
             ("session_transfer_model_capacity_unknown", "confirmar a capacidade", "capacity could not be verified"),
             ("session_transfer_model_media_unsupported", "não aceita as imagens", "does not support the images"),
             ("session_transfer_codex_version_unsupported", "versão instalada", "installed Codex version"),

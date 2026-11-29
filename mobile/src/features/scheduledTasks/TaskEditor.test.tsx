@@ -113,6 +113,17 @@ it('grava o provedor quando a pessoa o escolhe', async () => {
   expect(writes[0]).toMatchObject({ target: { kind: 'new', launch: { cwd: '/projeto', provider: 'claude' } } });
 });
 
+it('trocar de agente conserva a tarefa só de leitura', async () => {
+  await mount({ ...task, target: { kind: 'new', launch: { cwd: '/projeto', provider: 'codex', model: 'gpt', read_only: true }, worktree: false } });
+  const row = [...host.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.getAttribute('aria-label')?.startsWith(`${m.scheduled_agent()}:`))!;
+  await act(async () => row.click());
+  const claude = [...host.querySelectorAll<HTMLElement>('button, [role="button"], [role="menuitem"]')].find((b) => b.getAttribute('aria-label') === 'Claude' || b.textContent === 'Claude')!;
+  await act(async () => claude.click());
+  for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+  await act(async () => save().click());
+  expect((writes[0].target as { launch: object }).launch).toEqual({ cwd: '/projeto', provider: 'claude', read_only: true });
+});
+
 it('oferece o Antigravity como agente da conversa nova, com o catálogo dele', async () => {
   providers = { ...providers, antigravity: { disponivel: true } };
   await mount({ ...task, target: { kind: 'new', launch: { cwd: '/projeto' }, worktree: false } });

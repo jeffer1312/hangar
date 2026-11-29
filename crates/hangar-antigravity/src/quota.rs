@@ -85,7 +85,7 @@ fn group_label(group: &str) -> &str {
 }
 
 /// `AAAA-MM-DDTHH:MM:SSZ` em segundos Unix, sem depender de crate de datas.
-fn unix_seconds(text: &str) -> Option<f64> {
+pub(crate) fn unix_seconds(text: &str) -> Option<f64> {
     let text = text.strip_suffix('Z')?;
     let (date, time) = text.split_once('T')?;
     let mut d = date.split('-').map(|p| p.parse::<i64>().ok());

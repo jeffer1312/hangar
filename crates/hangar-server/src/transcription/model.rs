@@ -30,6 +30,9 @@ pub struct ConfigSnapshot {
 pub struct Transcription {
     pub text: String,
     pub provider: String,
+    /// O tipo do serviço para a telemetria (`events::DICTATION_PROVIDERS`); o nome exibido pode ser escolha da pessoa.
+    #[serde(skip)]
+    pub kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub aviso: Option<String>,
 }

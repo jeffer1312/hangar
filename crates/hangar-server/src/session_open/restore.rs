@@ -1088,6 +1088,8 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
     // A última recusa por servidor antigo vivo que foi ao diário: uma linha por situação, não uma por passada.
     let mut told: Option<Lost> = None;
     let mut revives = 0;
+    // Sessões que voltaram nesta subida, para a etapa `restore` da telemetria.
+    let mut restored = 0u64;
     loop {
         waiting = recheck(&st, &program, std::mem::take(&mut waiting)).await;
         let (current, count) = mux_now(&program).await;
@@ -1125,7 +1127,7 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
                 let signaled = matches!(lost, Lost::Revive(pid) if revive(pid));
                 if matches!(lost, Lost::Revive(_)) { revives += 1; }
                 if told != Some(lost) { note_previous_alive(lost, signaled, snap.sessions.len()); told = Some(lost); }
-                readiness.finish();
+                finish(&readiness, restored);
                 if lost == Lost::Leave && let MuxStart::Started(at) = current {
                     let old = match previous { Previous::Alive(pid) => Some(pid), _ => snap.mux_pid };
                     strand(&mut snap, old, at, now_pid);
@@ -1140,7 +1142,7 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
         (told, revives) = (None, 0);
         match (same, live.and_then(|live| to_restore(&snap, current, &live))) {
             (true, _) => {
-                if discovered && waiting.is_empty() {readiness.finish();}
+                if discovered && waiting.is_empty() {finish(&readiness, restored);}
                 last_count = count;
                 if let Some(alive) = alive(&st, &home, &program, &mut known).await {
                     // O psmux não decide o restore pela hora do servidor; ela fica para dizer depois se a máquina reiniciou.
@@ -1167,7 +1169,7 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
             // Sem a lista ou sem o multiplexador não se sabe o que existe: nada é reaberto por cima.
             (false, None) => tracing::warn!(code = "session_restore_undecided", "sem a lista ou o multiplexador; o restore espera"),
             (false, Some(_)) if ended_by_itself(&mut snap, last_count.take(), stopping().await) => {
-                readiness.finish();
+                finish(&readiness, restored);
                 tracing::info!("a última sessão do multiplexador terminou sozinha; nada a restaurar");
                 if let MuxStart::Started(at) = current { (snap.mux_started, snap.mux_pid) = (Some(at), server_pid(&program).await); }
                 if let Err(error) = write(&home, &snap) {
@@ -1196,6 +1198,7 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
                         results.push((key.clone(), result));
                     }
                 }
+                restored += results.iter().filter(|(_, result)| result.is_ok()).count() as u64;
                 // Só com nada mais a tentar o servidor de agora (o restore pode tê-lo subido) passa a ser o da
                 // fotografia; antes disso as entradas ficam, e um reinício só do Rust não reabre nada.
                 if settle(&results, &mut attempts, &mut done) {
@@ -1203,7 +1206,7 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
                         legacy = true;
                         super::legacy_restore::after_restore(&st, &home, &program).await;
                     }
-                    if waiting.is_empty() {readiness.finish();}
+                    if waiting.is_empty() {finish(&readiness, restored);}
                     if cfg!(windows) {
                         windows = Some(false);
                         attempts.clear();
@@ -1218,6 +1221,12 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
         }
         tokio::time::sleep(EVERY).await;
     }
+}
+
+/// A restauração da subida decidiu: libera quem espera e conta a etapa uma vez por vida.
+fn finish(readiness: &crate::startup::Readiness, restored: u64) {
+    readiness.finish();
+    crate::diag::count_restored(restored);
 }
 
 /// A sessão que abriu sem o agente aparecer, as passadas já feitas e o boot do turno a continuar.

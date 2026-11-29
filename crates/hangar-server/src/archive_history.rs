@@ -86,7 +86,11 @@ fn find(st: &AppState, project: &str, sid: &str, a: &Asked) -> Result<(PathBuf, 
         .as_array().into_iter().flatten().filter_map(|row| row["path"].as_str().map(str::to_owned)).collect();
     let w = archive::Where { home: &env.home, env: &env.base, server_projects: &server_projects, config_dirs: &config_dirs, live: &[] };
     let (path, codex_home) = archive::locate(&w, project, sid, a.config_dir.as_deref(), a.provider, a.codex_account.as_deref())?;
-    let Some(codex_home) = codex_home else { return Ok((path, None)) };
+    let Some(codex_home) = codex_home else {
+        let record = transfer::native_record(&env.home,a.provider.name(),&crate::locate::session_key(&path.to_string_lossy()))
+            .map_err(|e|transfer_failed(st,&path,e))?;
+        return Ok((path,record.map(|record|(record,env.home.clone()))));
+    };
     let record = transfer::archive_record(&env.home, &codex_home, &crate::locate::session_key(&path.to_string_lossy()))
         .map_err(|e| transfer_failed(st, &path, e))?;
     Ok((path, record.map(|r| (r, codex_home))))
@@ -211,6 +215,13 @@ pub async fn history(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
 
 /// O histórico inteiro ou as últimas `tail` mensagens com texto.
 pub(crate) fn read_history(st: &AppState, path: &Path, provider: AgentProvider, tail: Option<usize>) -> io::Result<Vec<ChatEvent>> {
+    if let Some(record) = transfer::native_record(&st.accounts.env.home,provider.name(),&crate::locate::session_key(&path.to_string_lossy()))? {
+        let owner = record["destination_meta"]["codex_home"].as_str().map(Path::new).unwrap_or(&st.accounts.env.home);
+        let mut events = transfer::archived_history(&record,path,owner)?;
+        if let Some(n) = tail {events.retain(is_message);events.drain(..events.len().saturating_sub(n));}
+        return Ok(events);
+    }
+
     if provider == AgentProvider::Claude {
         // Nome de fila que não existe: só o transcript, como o `merged_history("__archive__")`.
         let req = HistoryRequest { provider: Provider::Claude, jsonl: path.to_owned(),
@@ -318,8 +329,8 @@ pub async fn image(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
                 _ => e,
             })?;
             match transfer {
-                Some((record, _)) => transfer::historical_image(&record, &uuid, idx).map_err(|e| transfer_failed(&worker, &path, e))?,
-                None => match crate::session_media::find_image(&path, &uuid, idx) {
+                Some((record, _)) if record["destination_meta"]["provider"] != "claude" => transfer::historical_image(&record, &uuid, idx).map_err(|e| transfer_failed(&worker, &path, e))?,
+                _ => match crate::session_media::find_image(&path, &uuid, idx) {
                     Ok(found) => found.map(|(raw, media)| (raw, media.to_owned())),
                     Err(e) => {
                         note(&worker, "arquivo.transcript_ilegivel", &path.to_string_lossy(), e);

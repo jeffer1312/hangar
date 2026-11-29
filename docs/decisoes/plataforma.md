@@ -6283,6 +6283,18 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   pela fila: `session_first_send` mede só a sessão aberta por agente sem ela. `opened_by` sai do
   `creator` do pedido, da restauração e da tarefa agendada (`SCHEDULED_OPEN`). Reiniciar o servidor
   esquece o relógio. O painel mostra mediana e p90 como faixa, nunca número exato.
+- **Velocidade que diz por quê (29/11/2026).** Pedido do dono: a telemetria dizia que a abertura do Codex com
+  terminal levava de 3 a 10 s, mas não onde. As etapas da abertura saem do próprio diário da abertura
+  (`sessao.criar_etapa`, cada uma até a seguinte), mais a conta, a worktree, o `agent_up` (app-server do pane
+  adotado) e o `ready_wait`; o `send_ack` separa a entrega do Hangar do tempo do modelo. As faixas de 2, 5 e
+  20 s dividem as antigas sem mudar nenhum limite, e o painel junta as duas épocas pelo limite de cima. A
+  duração do ditado só sai do WAV (nativo e iPhone); o `.m4a` do Android sai `unknown`, porque decodificar o
+  áudio só para medir não vale. **`turn_finished` parado desde a 12238:** o filtro da opção B tirava do
+  arquivo do dia todo contador sem horário comprovado, e o turno entrou junto. Voltou com a prova: só turno de
+  sessão que está no relógio de velocidade (aberta ou escrita pelo dono nesta vida), começado nesta vida e no
+  período de coleta e visto terminar até 2 min antes. **Os avisos `other` da lista** eram as linhas `acao` e
+  `leitura` do `apiFetchRes` e nomes de tela fora da lista: o nome agora vem de uma lista fechada dos que os
+  apps gravam, e a rota genérica do `detalhe` vira o código do recurso.
 
 ## Servidor tmux antigo vivo não ganha outro por cima (27/11/2026)
 
@@ -6318,3 +6330,44 @@ antigo, preso num servidor tmux que ninguém mais alcançava.
   (`restore_already_open`); fora do tmux, ela recua (`restore_conversation_open`). Pid reaproveitado por outro programa não conta.
 - **Não confirmado:** por que o servidor tmux parou de atender naquela janela. A memória da máquina
   estava sob pressão, e os comandos ao tmux já falhavam por tempo antes da restauração.
+
+## Tarefas agendadas: limite, nova tentativa e acesso dos agentes (29/11/2026)
+
+Os cinco achados deixados pelo PR #406 eram reais no código de 29/11. As regras de agora:
+
+- **Intervalo com conversa nova não empilha conversas.** A ocorrência automática não abre outra
+  enquanto a conversa da execução anterior ainda está aberta: pane no multiplexador (com terminal, de
+  qualquer agente), sidecar (sem terminal) ou marca de adormecida. Ela sai com o estado `skipped` ("Pulada") e o nome da conversa no
+  `last_error`. "Executar agora" abre mesmo assim. Antes, uma tarefa a cada 5 min abria 288 sessões
+  por dia, e 288 worktrees com a opção ligada. Horário semanal e data única ficam como eram.
+- **Envio que não saiu é repetido três vezes, em 1, 5 e 15 min.** Só a falha comprovada
+  (`failed`) é repetida, nunca a incerta (`uncertain`) nem a execução manual; a tarefa única deixou
+  de perder a única execução. A espera usa a ocorrência regular quando ela vem antes; a quarta falha
+  encerra as tentativas, e a próxima ocorrência regular recomeça a conta, assim como editar o horário
+  ou ligar e desligar. "Executar agora" na tarefa única com nova tentativa marcada a substitui, para
+  o pedido não sair duas vezes. No envio para sessão, só
+  `uncertain: true` na resposta é incerteza: 503 do runtime que ainda não abriu, sessão com
+  problema ou conversa que não pôde ser conferida vêm antes de qualquer escrita e contam como falha.
+- **A execução não sobe a revisão.** A revisão protege a edição da pessoa. Antes, cada execução a
+  subia duas vezes, e o editor aberto durante uma rodada só podia descartar o rascunho (409).
+- **A edição traz só o que muda.** `PUT /api/scheduled-tasks/{id}` aceita qualquer subconjunto de
+  `name`, `prompt`, `enabled`, `schedule` e `target`, com a revisão; o resto vem da tarefa gravada
+  nessa revisão. Os clientes continuam mandando a tarefa inteira.
+- **O despachante dorme até a próxima ocorrência.** Ele relia o banco a cada segundo; agora lê só
+  quando a lista muda (criar, editar, ligar, apagar, reservar, gravar resultado) ou quando chega a
+  hora, com teto de 60 s sem ler o banco, porque a suspensão da máquina e o NTP movem o relógio sem
+  o tokio ver. Toda chamada ao SQLite roda em `spawn_blocking`, fora das threads do servidor.
+- **Restauro com prazo e fuso com reserva.** O agendador espera o restauro das sessões por até
+  5 min e depois nasce mesmo assim (`scheduled_restoration_timeout` no log). Fuso da máquina
+  ilegível vale UTC (`scheduled_timezone_fallback`), e a lista mostra o fuso usado; antes, a subida
+  tentava para sempre.
+- **Uma lista de campos de abertura.** `SCHEDULED_LAUNCH` (`hangar-session-open-fields`) é a única;
+  o nativo a importa, e o `SCHEDULED_LAUNCH_FIELDS` do `packages/core` é conferido contra ela por
+  teste. A cópia do nativo tinha `engine_binding`, que o servidor recusa: editar uma tarefa e trocar
+  para um motor do CLIProxy com conta fixa dava 400 no salvar.
+- **Automação desligada aparece.** A lista leva `automatic` (`CP_AUTOMACOES`); com `false`, nativo
+  e Expo avisam que as tarefas só rodam por "Executar agora".
+- **Agentes alcançam as tarefas.** A tool MCP `scheduled_tasks` (`action`: list, create, update,
+  enable, disable, delete, run) chama as rotas de `/api/scheduled-tasks` dentro do processo, como o
+  dono; `hangar-send --tasks` é a reserva para sessão sem a tool. Criar sem `target` agenda na
+  própria sessão de quem chama. Antes, o dono criava à mão o que um agente pedia.

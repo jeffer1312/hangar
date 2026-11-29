@@ -45,7 +45,7 @@ const JEV_OFF: &str = "o Jev não chegou ligado nesta chamada: ou a sessão nasc
 conta foi registrado antes do cabeçalho X-Hangar-Jev (rode hangar-server mcp-register e abra a sessão de novo). \
 Sem ele, use browser e browser_batch.";
 const JEV_UNCONFIGURED: &str = "o Jev não está configurado neste servidor: cadastre a chave em Configurações do servidor > Jev.";
-const NAV_VERBS: [&str; 26] = ["snapshot", "click", "fill", "type", "press", "hover", "wait", "eval", "tema", "layout", "console",
+const NAV_VERBS: [&str; 27] = ["snapshot", "click", "fill", "type", "press", "hover", "wait", "eval", "upload", "tema", "layout", "console",
     "network", "text", "url", "shot", "close", "goto", "back", "reload", "dialog", "login", "estado", "tab-list", "tab-new",
     "tab-switch", "tab-close"];
 /// O `login` espera o usuário aprovar no painel (até 110 s no app).
@@ -149,6 +149,45 @@ struct Contract { conteudo: Option<String>, #[serde(default)] mtime: Option<Stri
 
 #[derive(Deserialize)]
 struct Close { alvo: String }
+
+/// Uma ação sobre `/api/scheduled-tasks`; `task` é o corpo da rota (na edição, só os campos que mudam).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduledTasks { action: String, #[serde(default)] id: Option<String>, #[serde(default)] revision: Option<u64>,
+    #[serde(default)] task: Option<Map<String, Value>>, #[serde(default)] request_id: Option<String> }
+
+/// A rota de cada ação, sem efeito: criar sem destino agenda na própria sessão de quem chama.
+fn scheduled_request(a: ScheduledTasks, me: &str, voice: bool) -> Result<(Method, String, Option<Value>), String> {
+    const ROOT: &str = "/api/scheduled-tasks";
+    let action = a.action.as_str();
+    let id = || a.id.as_deref().filter(|id| !id.is_empty()).map(segment)
+        .ok_or_else(|| format!("scheduled_tasks {action}: informe `id` (o `id` da tarefa no `list`)"));
+    let revision = || a.revision
+        .ok_or_else(|| format!("scheduled_tasks {action}: informe `revision` (a da tarefa no `list`)"));
+    Ok(match action {
+        "list" => (Method::GET, ROOT.to_owned(), None),
+        "create" => {
+            let mut task = a.task.clone().ok_or("scheduled_tasks create: informe `task` com name, prompt e schedule")?;
+            if !task.contains_key("target") {
+                if voice { return Err("scheduled_tasks create: a voz não é sessão; informe `task.target`".into()); }
+                task.insert("target".into(), json!({"kind": "session", "name": me}));
+            }
+            task.entry("enabled").or_insert(json!(true));
+            if let Some(request_id) = &a.request_id { task.insert("request_id".into(), json!(request_id)); }
+            (Method::POST, ROOT.to_owned(), Some(Value::Object(task)))
+        }
+        "update" => {
+            let mut task = a.task.clone().ok_or("scheduled_tasks update: informe em `task` os campos que mudam")?;
+            task.insert("revision".into(), json!(revision()?));
+            (Method::PUT, format!("{ROOT}/{}", id()?), Some(Value::Object(task)))
+        }
+        "enable" | "disable" => (Method::PATCH, format!("{ROOT}/{}/enabled", id()?),
+            Some(json!({"enabled": action == "enable", "revision": revision()?}))),
+        "delete" => (Method::DELETE, format!("{ROOT}/{}?revision={}", id()?, revision()?), None),
+        "run" => (Method::POST, format!("{ROOT}/{}/run", id()?), None),
+        other => return Err(format!("scheduled_tasks: ação desconhecida `{other}` (list, create, update, enable, disable, delete, run)")),
+    })
+}
 
 #[derive(Deserialize)]
 struct ChildStatus { alvo: String, #[serde(default)] offset: Option<usize>, #[serde(default)] answer_key: Option<String> }
@@ -584,6 +623,7 @@ impl Tools {
             "browser_check" => match args(name, raw) { Ok(a) => self.browser_check(headers, a).await, Err(e) => Err(e) },
             "request_secret" => match args(name, raw) { Ok(a) => self.request_secret(headers, a).await, Err(e) => Err(e) },
             "mission" => match args(name, raw) { Ok(a) => self.mission(headers, a).await, Err(e) => Err(e) },
+            "scheduled_tasks" => match args(name, raw) { Ok(a) => self.scheduled_tasks(headers, a).await, Err(e) => Err(e) },
             "vault_list" => self.vault_list(headers).await,
             "vault_exec" => match args(name, raw) { Ok(a) => self.vault_exec(headers, a).await, Err(e) => Err(e) },
             "vault_file" => match args(name, raw) { Ok(a) => self.vault_file(headers, a).await, Err(e) => Err(e) },
@@ -890,6 +930,13 @@ impl Tools {
         if (200..300).contains(&status) { return Ok(dict(value)); }
         // O código vai na frente: `erro_contrato_mudou` é o sinal de ler de novo antes de gravar.
         Err(coded(status, &value))
+    }
+
+    async fn scheduled_tasks(&self, headers: &HeaderMap, a: ScheduledTasks) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        let (method, path, body) = scheduled_request(a, &me, voice)
+            .inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
+        self.answer(Some(&me), method, &path, body, coded).await.map(dict)
     }
 
     async fn new_session(&self, headers: &HeaderMap, mut a: NewSession) -> Outcome {
@@ -1752,6 +1799,29 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_tasks_maps_each_action_to_its_route() {
+        let call = |raw: Value, voice: bool| scheduled_request(serde_json::from_value(raw).unwrap(), "pai", voice)
+            .map(|(method, path, body)| (method.to_string(), path, body));
+        assert_eq!(call(json!({"action": "list"}), false).unwrap(), ("GET".into(), "/api/scheduled-tasks".into(), None));
+        let (_, _, body) = call(json!({"action": "create", "task": {"name": "n", "prompt": "p", "schedule": {"kind": "interval", "minutes": 5}},
+            "request_id": "r1"}), false).unwrap();
+        let body = body.unwrap();
+        assert_eq!((&body["target"], &body["enabled"], &body["request_id"]), (&json!({"kind": "session", "name": "pai"}), &json!(true), &json!("r1")),
+            "sem destino a tarefa vem para quem chamou");
+        assert!(call(json!({"action": "create", "task": {"name": "n"}}), true).is_err(), "a voz não é sessão");
+        assert_eq!(call(json!({"action": "update", "id": "a/b", "revision": 4, "task": {"prompt": "q"}}), false).unwrap(),
+            ("PUT".into(), "/api/scheduled-tasks/a%2Fb".into(), Some(json!({"prompt": "q", "revision": 4}))));
+        assert_eq!(call(json!({"action": "disable", "id": "t", "revision": 2}), false).unwrap(),
+            ("PATCH".into(), "/api/scheduled-tasks/t/enabled".into(), Some(json!({"enabled": false, "revision": 2}))));
+        assert_eq!(call(json!({"action": "delete", "id": "t", "revision": 9}), false).unwrap().1, "/api/scheduled-tasks/t?revision=9");
+        assert_eq!(call(json!({"action": "run", "id": "t"}), false).unwrap().1, "/api/scheduled-tasks/t/run");
+        for missing in [json!({"action": "delete", "id": "t"}), json!({"action": "run"}), json!({"action": "update", "id": "t", "revision": 1}),
+            json!({"action": "apagar"})] {
+            assert!(call(missing.clone(), false).is_err(), "{missing}");
+        }
+    }
+
+    #[test]
     fn a_wrong_argument_lists_every_field_of_the_tool() {
         let raw = json!({"to": "s", "message": "oi"}).as_object().unwrap().clone();
         assert_eq!(args::<Send>("send", raw).err().as_deref(),
@@ -1925,6 +1995,7 @@ mod tests {
         assert!(verb_refusal("fill-secret").is_some_and(|e| e.starts_with("erro_cofre_so_vault_fill:")));
         assert!(verb_refusal("fill").is_none());
         assert!(verb_refusal("inventado").is_some_and(|e| e.starts_with("verbo desconhecido")));
+        assert_eq!(verb_refusal("upload"), None, "o arquivo vai à página pelo app, não por eval");
     }
 
     #[test]

@@ -11,11 +11,40 @@ use crate::events::{CLIENT_CODES, CONTEXT, Code, FEATURE_ROUTES, HEALTH, MCP_CAU
 use crate::state::Collection;
 use crate::wire::{MAX_COUNT, MAX_RECORD_FIELDS, MAX_RECORD_TRAIL, MAX_RECORDS, MAX_TRAIL_STEPS, Record, Step};
 
+/// Nomes fixos que os apps gravam (`registrarDiag`, `telemetry_batch`); nome novo sai `other` até entrar aqui.
 const SCREEN_EVENTS: &[&str] = &[
-    "app.abriu", "app.crash", "app.oculto", "app.visivel", "api.sem_rede", "api.voltou", "app.pronto", "chat.opened", "chat.sincronia_falhou",
-    "dictation.recording_failed", "dictation.upload_failed", "js.fatal", "lista.falhou", "lista.retentativa", "lista.voltou",
-    "login.falhou", "machines.request_failed", "rota.escolhida", "rota.falhou", "servidor.parado", "servidor.voltou",
-    "sse.abrir", "sse.caiu", "sse.reconectando", "sse.retentativa", "sse.voltou", "tela.ver", "update.arrived_failed",
+    "acao", "activity.subagents_failed", "anexos.cache_falhou", "anexos.entrega_falhou", "anexos.miniatura_falhou",
+    "aparelho.atrasou", "api.sem_rede", "api.voltou", "app.abriu", "app.crash", "app.oculto", "app.pronto",
+    "app.visivel", "atualizacao.pronto", "atualizacao.sw_timeout", "atualizacao.tique", "atualizacao.tique.erro",
+    "atualizar.reabrir_falhou", "busca.arquivo_conta", "chat.opened", "chat.reset", "chat.sincronia_falhou",
+    "chat.vazio_no_fim", "connect.aparelho_falhou", "connect.aparelho_recusado", "connect.conta_ilegivel",
+    "connect.conta_nao_apagada", "connect.identidade_falhou", "connect.install_id_invalid",
+    "connect.install_id_no_random", "connect.install_id_unreadable", "connect.install_id_unsaved",
+    "connect.leitura_falhou", "connect.rota_nao_gravada", "connect.screen_failed", "connect.vouch_failed",
+    "cota.agy_falhou", "cotacao.falhou", "dictation.audio_unattached", "dictation.background_unavailable",
+    "dictation.ceiling_stale", "dictation.pieces_fallback", "dictation.recording_failed", "dictation.upload_failed",
+    "dictation.wav_unavailable", "docs.refresh_failed", "esfriamento.estado_invalido", "esfriamento.reconexao_falhou",
+    "esfriamento.sem_armazem", "gallery.meta_failed", "guests.legacy_unreadable", "integrations.oauth_browser_opened",
+    "integrations.tools_refresh_failed", "js.erro", "js.fatal", "js.promessa", "leitura", "lista.abrir",
+    "lista.falhou", "lista.identificador_falhou", "lista.par_ligar_falhou", "lista.pares_falhou", "lista.reconectar",
+    "lista.retentativa", "lista.voltou", "login.concluido", "login.falhou", "login.iniciado", "login.restaurado",
+    "login.validacao", "machines.request_failed", "machines.warning_unreadable", "rede.offline", "rede.voltou",
+    "rota.descoberta_falhou", "rota.escolhida", "rota.falhou", "rota.ouvinte_falhou", "servidor.checagem_falhou",
+    "servidor.parado", "servidor.voltou", "servidores.cofre_falhou", "sse.abrir", "sse.caiu", "sse.conectou",
+    "sse.mudo", "sse.quadro_falhou", "sse.reconectando", "sse.retentativa", "sse.voltou", "status.evento_invalido",
+    "status.leitura_falhou", "sync.cofre_ilegivel", "sync.cofre_sem_blob", "sync.falhou", "sync.pedido", "tela.ver",
+    "telemetry.doc_open_failed", "tour.sync_failed", "update.arrived_absent", "update.arrived_failed",
+    "update.arrived_seen_failed", "update_all.identity_failed", "update_all.notes_failed", "update_all.search_failed",
+    "voice.cleanup_failed", "voice.stop_failed", "voz.peers_falhou", "work_review.asset_failed",
+    "work_review.draft_failed", "work_review.reread_failed",
+];
+/// Leituras que os apps repetem e que não são recurso de `FEATURE_ROUTES`: só a falha delas chega ao diário.
+const CLIENT_READS: &[(&str, &str, &str)] = &[
+    ("GET", "/api/sessions", "sessions.list"), ("GET", "/api/sessions/{name}/history", "session.history"),
+    ("GET", "/api/sessions/{name}/events", "session.events"), ("GET", "/api/sessions/events", "sessions.events"),
+    ("POST", "/api/sessions/{name}/input", "session.input"), ("POST", "/api/sessions", "session.create"),
+    ("POST", "/api/sessions/{name}/upload", "session.upload"), ("POST", "/api/transcribe", "transcribe"),
+    ("GET", "/api/me", "me"), ("GET", "/api/status", "status"), ("GET", "/api/update/arrived", "update.arrived"),
 ];
 const SCREENS: &[&str] = &["chat", "lista", "sessions", "settings", "machines", "servers", "login", "board", "canvas", "archive", "search", "status", "mobile", "desktop", "celular"];
 /// O mesmo passo que deu certo até este tempo depois da última falha conta como recuperação.
@@ -74,12 +103,10 @@ pub fn project(line: &Value, day: &str, build: &str, period: &Collection, now: D
             let event = Code::known(text("evento"), SCREEN_EVENTS).as_str();
             let screen = ["tela", "vista"].iter().map(|key| text(key)).find(|value| !value.is_empty())
                 .map(|value| Code::known(value, SCREENS).as_str());
-            let stage = match event {
-                "login.falhou" => "authenticate", "rota.falhou" | "api.sem_rede" => "connect",
-                "sse.caiu" | "chat.sincronia_falhou" => "stream", "dictation.recording_failed" => "record",
-                "dictation.upload_failed" => "upload", "lista.falhou" => "request",
-                "app.crash" | "js.fatal" => "runtime", _ => "other",
-            };
+            let stage = screen_stage(event);
+            // O pedido do app à API: a rota genérica do `detalhe` vira o código do recurso, e o código do servidor, a causa.
+            let request = matches!(event, "acao" | "leitura").then(|| client_request(text("detalhe")));
+            if let Some((_, reason)) = request { cause = reason; }
             let description = match event {
                 "api.sem_rede" | "rota.falhou" => "O aplicativo não conseguiu conectar ao servidor.",
                 "sse.caiu" => "O fluxo de eventos do servidor foi interrompido.",
@@ -89,13 +116,15 @@ pub fn project(line: &Value, day: &str, build: &str, period: &Collection, now: D
                 "login.falhou" => "O aplicativo não conseguiu concluir a autenticação.",
                 "dictation.recording_failed" => "O aplicativo não conseguiu gravar o áudio do ditado.",
                 "dictation.upload_failed" => "O aplicativo não conseguiu enviar o áudio do ditado.",
+                "acao" => "Um pedido do aplicativo ao servidor não deu certo.",
+                "leitura" => "O aplicativo não conseguiu ler um dado do servidor.",
                 _ => "",
             };
             for (key, field) in [("client", "cliente"), ("client_version", "versao")] {
                 if let Some(value) = closed(CONTEXT, key, text(field)).filter(|_| !text(field).is_empty()) { ctx.insert(key.into(), value); }
             }
             device = Some(text("cli")).filter(|cli| !cli.is_empty()).map(str::to_owned);
-            (event, screen, None, stage, client_code(text("codigo")), description)
+            (event, screen, request.map(|(action, _)| action), stage, client_code(text("codigo")), description)
         }
         "owner_http" if text("evento") == "http.action" => {
             let action = FEATURE_ROUTES.iter().find(|(_, _, name)| *name == text("action")).map_or("other", |(_, _, name)| *name);
@@ -119,6 +148,49 @@ pub fn project(line: &Value, day: &str, build: &str, period: &Collection, now: D
     };
     Some(Entry { at, event, level, screen, action, code, stage, description, ms: line["ms"].as_u64().map(|ms| ms.min(3_600_000)),
         cause, ctx, device, health })
+}
+
+/// A etapa de uma linha de tela pela família do nome; nunca o texto da linha.
+fn screen_stage(event: &str) -> &'static str {
+    match event {
+        "acao" | "leitura" | "lista.falhou" => "request",
+        "app.crash" | "js.fatal" | "js.erro" | "js.promessa" => "runtime",
+        "dictation.recording_failed" => "record",
+        "dictation.upload_failed" => "upload",
+        "chat.sincronia_falhou" => "stream",
+        _ => match event.split_once('.').map_or(event, |(family, _)| family) {
+            "login" => "authenticate",
+            "rota" | "api" | "rede" | "servidor" | "servidores" | "esfriamento" | "connect" => "connect",
+            "sse" => "stream",
+            "lista" | "machines" | "status" | "cotacao" | "cota" | "busca" | "docs" | "gallery" => "request",
+            "anexos" => "attachment",
+            "dictation" | "voice" | "voz" => "voice",
+            "sync" | "tour" | "guests" => "sync",
+            "update" | "update_all" | "atualizacao" | "atualizar" => "update",
+            _ => "other",
+        },
+    }
+}
+
+/// `detalhe` do pedido do app (`MÉTODO /rota/genérica — código`): o recurso da rota e o código do servidor, só das
+/// listas. A rota genérica troca o segmento opaco por `*`; o modelo do axum o tem como `{x}`.
+fn client_request(detail: &str) -> (&'static str, Option<&'static str>) {
+    let (route, reason) = detail.split_once(" — ").unwrap_or((detail, ""));
+    let Some((method, path)) = route.split_once(' ') else { return ("other", None) };
+    let same = |template: &str| {
+        let (mut a, mut b) = (template.split('/'), path.split('/'));
+        loop {
+            match (a.next(), b.next()) {
+                (None, None) => return true,
+                (Some(t), Some(p)) if t == p || (t.starts_with('{') && !p.is_empty()) => {}
+                _ => return false,
+            }
+        }
+    };
+    let action = FEATURE_ROUTES.iter().chain(CLIENT_READS).find(|(m, template, _)| *m == method && same(template))
+        .map_or("other", |(_, _, code)| *code);
+    let reason = server_failure(reason).0;
+    (action, (reason != "other").then_some(reason))
 }
 
 /// O retrato que o servidor gravou na linha (`ctx`), só com chaves e valores da tabela `CONTEXT`.
@@ -348,6 +420,33 @@ mod tests {
     fn detail_of(rows: &[Value]) -> DayDetail {
         let now = "2026-11-27T23:00:00Z".parse().unwrap();
         build(rows.iter().filter_map(|row| project(row, "2026-11-27", "0.42.0-abc1234", &period(), now, &["browser"])).collect())
+    }
+
+    /// Os 227 avisos `other` da triagem eram estas linhas: o pedido do app, com a rota e o status.
+    #[test]
+    fn telemetry_client_requests_say_the_route_and_the_server_code_never_the_detail() {
+        let screen = |at: &str, event: &str, level: &str, extra: Value| line(at, "owner_screen", event, level, extra);
+        let rows = [
+            screen("2026-11-27T10:00:00Z", "acao", "aviso", json!({"cliente": "android", "codigo": "409",
+                "detalhe": "POST /api/sessions/*/answer — erro_interacao_desatualizada", "ms": 95})),
+            screen("2026-11-27T10:00:01Z", "leitura", "aviso", json!({"cliente": "ios", "codigo": "404",
+                "detalhe": "GET /api/sessions/*/history — codigo_privado_qualquer"})),
+            screen("2026-11-27T10:00:02Z", "acao", "ok", json!({"codigo": "200", "detalhe": "POST /api/sessions/*/tasks/t-9f/stop"})),
+            screen("2026-11-27T10:00:03Z", "acao", "erro", json!({"codigo": "500", "detalhe": "POST /api/rota/que/nao/existe"})),
+            screen("2026-11-27T10:00:04Z", "sse.mudo", "aviso", json!({"codigo": "silencio", "tela": "lista"})),
+        ];
+        let detail = detail_of(&rows);
+        let answer = &detail.records[0];
+        assert_eq!((answer.event.as_str(), answer.fields["action"].as_str(), answer.fields["etapa"].as_str(), answer.fields["codigo"].as_str()),
+            ("acao", "session.answer", "request", "http_4xx"));
+        assert_eq!(answer.fields["causa"], "erro_interacao_desatualizada");
+        let history = &detail.records[1];
+        assert_eq!((history.fields["action"].as_str(), history.fields.get("causa")), ("session.history", None), "código fora da lista não sai");
+        assert_eq!(detail.records[2].fields["action"], "other");
+        assert_eq!((detail.records[3].event.as_str(), detail.records[3].fields["etapa"].as_str()), ("sse.mudo", "stream"));
+        assert_eq!(detail.trail.iter().map(|s| s.event.as_str()).collect::<Vec<_>>(), ["session.answer", "session.history", "session.task_stop", "other", "sse.mudo"]);
+        let body = serde_json::to_string(&detail).unwrap();
+        assert!(!body.contains("codigo_privado") && !body.contains("t-9f") && !body.contains("/api/"), "{body}");
     }
 
     #[test]

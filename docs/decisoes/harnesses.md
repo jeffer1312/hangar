@@ -52,7 +52,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Com terminal, a TUI fica no tmux; o estado vem dos hooks `SessionStart`, `PreInvocation`,
   `PostInvocation` e `Stop` (`provider_hooks` `agy-state-hook`), nunca de `PreToolUse` ou
   `PostToolUse`, onde a resposta `{}` bloqueia a ferramenta (o único `PreToolUse` é a guarda, regra abaixo). A conversa vem do
-  `transcript_full.jsonl` (`hangar-transcript/src/antigravity.rs`); a tela diz permissão e ocupado
+  `transcript_full.jsonl` (`hangar-transcript/src/antigravity.rs`), achado pelo bilhete do hook desta vida do pane e,
+  sem ele, pelo `--conversation <id>` do argv do `agy` (a reabertura numa conversa conhecida não espera o primeiro
+  pedido para mostrar o chat); a tela diz permissão e ocupado
   (`agy_analyze`), e o rodapé (`agy_footer`) diz modo e modelo. Com terminal só existe a conta
   padrão: o `agy` ignora o `GEMINI_HOME`, e conta adicional é 409 `erro_conta_antigravity_adicional`
   na abertura, no criar conta e no login. O código de conta por pasta (`hangar-antigravity`) fica para
@@ -67,6 +69,14 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   modo ou modelo só com a sessão parada e a caixa vazia. O contexto da linha é `input_tokens +
   cache_read_tokens` da última `PLANNER_RESPONSE`, com `window: 0` (janela desconhecida). Ver
   [Antigravity com terminal](#antigravity-agy-com-terminal-23112026).
+- **Antigravity sem escolha de permissão abre como o Claude da máquina.** Sem modo no pedido nem padrão
+  salvo (ou com o `manual` salvo, que não vale com terminal), o `resolve_open()` usa o `permissions.defaultMode` do `settings.json` principal
+  (`antigravity_default`): ausente é bypass, como no Claude; `bypassPermissions`, `acceptEdits` e
+  `plan` passam; `default`, `auto`, `dontAsk` ou leitura que falha deixam o `agy` sem flag (falha
+  vira aviso da abertura). A tela mostra esse modo pelo `account_permission` de `/api/session-defaults`.
+  "Sem login" lido do `agy models` vale 5 s no servidor (logado, 60 s), e a nova conversa relê a conta
+  quando o login termina pelo Hangar, quando a janela ou o app volta e, no nativo, antes de recusar o
+  Enviar. Ver [Permissão padrão e login relido](#antigravity-permissão-padrão-e-login-relido-29112026).
 
 - **Antigravity fala com o Hangar pelo MCP `hangar` em stdio e pelos hooks, como Claude e Codex.** O `agy`
   só manda cabeçalho fixo ao MCP HTTP: o `mcp-register` grava em `~/.gemini/config/mcp_config.json` o
@@ -108,6 +118,19 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   terminal" fica como saída. Janela que não fecha no fim (o psmux responde 0 ao `kill-session` com ela viva)
   fica registrada no diário e sai na próxima tentativa ou na subida. Ver [Termos pela página de contas](#termos-do-antigravity-pela-página-de-contas-25112026). Ver
   [MCP, hooks e sandbox do Antigravity](#antigravity-mcp-hooks-e-sandbox-24112026).
+
+- **Troca entre agentes usa contexto portável; trocar só a conta Claude mantém a conversa nativa.**
+  As origens são normalizadas pelo `hangar-conversation-transfer`, com o mesmo leitor do chat;
+  a seleção segue o T3 Code: itens inteiros, pedido original e mensagens recentes primeiro,
+  ordem e papéis preservados, com referência à fonte completa. Pensamentos, anexos e estado
+  executável de ferramenta ficam fora do contexto enviado. Imagem que ficou de fora não recusa a troca:
+  o registro grava `images_omitted` e o divisor da conversa avisa no nativo e no Expo
+  (`handoff_images_omitted`), em toda troca, inclusive a pedida pelo seletor de modelos. O Codex recebe `thread/inject_items`;
+  o Claude retoma uma conversa preparada com texto atribuído. Nenhuma inferência começa na troca.
+  O histórico publicado combina a fonte integral com os turnos novos, sem a cópia injetada.
+  Antigravity → Claude/Codex exige origem parada, identidade conferida e fila vazia; uma falha
+  tenta restaurar a origem pelo registro durável; se não conseguir, informa a falha para recuperação
+  manual. Ver [contexto portável](#contexto-portável-na-troca-de-agente-29112026).
 
 - **Troca de agente pelo seletor de modelos espera o turno e segura a fila.** `POST /conta` com
   `when_idle` registra a troca (`RuntimeRegistry::hold_handoff`) e responde 202 na hora; a fila
@@ -575,6 +598,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Onde existe `AGENTS.md` de verdade, ele deixa de ser lido.
 - **A ponte de skills é a ÚNICA dona das pastas de ponte**, é stdlib-only, e só mexe em symlink
   cujo alvo está numa fonte conhecida. Config alheia é conferida, nunca editada.
+- **A versão das skills de um plugin é a registrada em `installed_plugins.json`.** Kimi,
+  Antigravity, Pi e a ponte do Codex usam os `installPath` do registro do Claude, sem ordenar
+  nomes de pastas do cache. Registro ilegível interrompe a descoberta e preserva os espelhos.
+  Ver [seleção da versão instalada](#skills-seguem-a-versão-instalada-28112026).
 - **Motor de modelo: `engines.py` é stdlib-only**, é `ANTHROPIC_AUTH_TOKEN` (nunca `_API_KEY`),
   o env entra por `execvpe` dentro do pane (nunca `tmux -e`, que expõe a chave no `cmdline`), e a
   janela é `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
@@ -1428,6 +1455,18 @@ Medido no `agy` 1.5.13 a 1.5.15, Linux, num servidor isolado (HOME, `TMUX_TMPDIR
 - **Permissão com terminal:** a tela traz "Requesting permission for:" e as opções numeradas; o
   `/select` com `interaction_id` respondeu "No, cancel" e recusou um `rm -rf`.
 
+## Antigravity: permissão padrão e login relido (29/11/2026)
+
+- **Permissão:** sem modo escolhido, o `agy` abria sem flag, em `auto`, e o dono, com o Claude em
+  bypass, esperava o mesmo e viu a sessão pedir permissão. A pílula dizia "padrão (como está na conta)",
+  sem dizer qual. Agora a abertura segue o `defaultMode` do Claude principal, e a pílula escreve o modo
+  ("padrão (bypassPermissions)"). Escolha explícita e padrão salvo do Antigravity continuam vencendo; o
+  "manual" com terminal continua recusado.
+- **Login:** a tela de nova conversa leu "sem login" antes de a pessoa entrar e nunca releu; o Enviar
+  ficou travado com o texto digitado. O servidor guardava o "sem login" por 60 s, e um login feito fora
+  do Hangar não limpava essa leitura. Sem consulta periódica: a releitura vem do fim do login, da volta
+  da janela e da tentativa de envio.
+
 ## Termos do Antigravity pela página de contas (25/11/2026)
 
 Medido no `agy` 1.5.17, Windows (psmux), com HOME e pastas do usuário apontando para uma pasta vazia.
@@ -1444,6 +1483,25 @@ Medido no `agy` 1.5.17, Windows (psmux), com HOME e pastas do usuário apontando
   escolha da pessoa. Tela que não muda em 10 s falha com `termos_nao_convergiu`, sem repetir a tecla.
 - **O login encerra a tentativa**: a janela fecha e a etapa `login` fica publicada; os clientes passam ao login de
   sempre e reabrem os Termos depois.
+
+## Imagens da conversa do Antigravity (29/11/2026)
+
+- **Anexo mandado antes do transcript abre depois dele.** O anexo vai para `uploads/<projeto>/<sessão>/`, e a
+  sessão é a chave do transcript quando ele já existe; antes, é o nome. Numa conversa nova do `agy` sem terminal o
+  envio acontece antes de o `agy acp` devolver a conversa: os 7 prints da sessão `hangar` foram para
+  `uploads/hangar-5112ff/hangar/` às 07:54, e a leitura depois procurava em `uploads/hangar-5112ff/766d6ca7-…/` e
+  respondia 404 ("não carregou" no app). No Antigravity, a leitura, a lista e o áudio do `/transcribe` procuram na
+  pasta da chave e, depois, na do nome, só arquivo gravado até 10 min antes ou depois do primeiro passo da conversa
+  (`uploads/http.rs`, `Fallback`): a sessão fechada e recriada com o mesmo nome não alcança os anexos da anterior.
+- **Imagem colada no próprio `agy`.** O `agy` copia a imagem para `brain/<conversa>/.user_uploaded/uploaded_media_<n>_<ms>.<ext>`
+  e a lista no campo `media` do passo `USER_INPUT`, sem nada no texto. O leitor
+  (`hangar-transcript/src/antigravity.rs`, `with_media`) acrescenta o marcador `📎 imagem: <caminho>` só quando o
+  texto não tem marcador (a mensagem do Hangar já leva o do upload) e só para arquivo dessa pasta da conversa. Os
+  apps pedem `/uploads/<nome>`, e a rota, sem o arquivo nas pastas da sessão, procura na `.user_uploaded` da conversa
+  atual da sessão e, depois, nas outras conversas da mesma pasta `brain` (a mesma conta: histórico de antes de um
+  `/clear`), só com o nome que o `agy` gera, só arquivo comum e só se o nome estiver em uma conversa
+  (`hangar_antigravity::paths::find_uploaded_media`). O marcador só é dispensado quando o texto já tem o do Hangar
+  (`📎 imagem:`/`arquivo:` com caminho), não por qualquer 📎.
 
 ## Antigravity: MCP, hooks e sandbox (24/11/2026)
 
@@ -1468,6 +1526,20 @@ Medido no `agy` 1.5.16, Linux, em sessões abertas pelo Hangar desta máquina.
 - **Regras globais:** o `agy` corta cada arquivo de regras em 24.000 bytes; o `~/.claude/CLAUDE.md` desta
   máquina tem ~37 KB, então o `AGENTS.md` ligado a ele chega cortado (o fim, com o bloco das sessões-irmãs,
   fica de fora). O aviso de `SessionStart` cobre o que o `agy` precisa do Hangar.
+
+## Antigravity reaberto mostra a conversa antes do primeiro pedido (29/11/2026)
+
+- **Caso real (agy 1.5.20, sessão `hangar`, conversa `766d6ca7-2496-4abf-9033-ed6799cc5f51`):** às 07:56:45 a troca para
+  Bypass subiu o `agy acp` de novo com `session/resume` nessa conversa, e às 07:57:07 a troca para o terminal abriu
+  `agy --conversation 766d6ca7…` ("Resuming conversation" no log do CLI). O agy guardou tudo, mas o chat do Hangar
+  ficou vazio: o bilhete `.hangar-agy/6.json` do hook só foi gravado às 08:00:12, no pedido seguinte. A pessoa
+  achou que a conversa tinha se perdido e mandou o texto de novo (a conversa ficou com ele duas vezes).
+- **Causa:** a lista só ligava o pane do `agy` à conversa pelo bilhete do hook, que nasce no primeiro pedido.
+- **Regra:** sem bilhete desta vida do pane (ausente ou com `ts` anterior ao nascimento do processo), vale o
+  `--conversation <id>` do argv do `agy`, conferido como UUID. Bilhete desta vida vence: a pessoa pode abrir outra
+  conversa dentro da TUI. Conversa nova (`agy` sem `--conversation`) continua esperando o bilhete.
+- **Sem terminal:** o sidecar guarda o `conversation_id` entre as vidas (o `patch` só troca o que o `agy acp`
+  devolve), e as trocas com terminal → sem terminal e sem terminal → com terminal levam o mesmo id.
 
 ## Cota do Antigravity pela statusline (28/11/2026)
 
@@ -2758,8 +2830,8 @@ O drain resolve o adapter na hora para não enviar teclas à TUI errada.
 Sem a ponte, cada um mantinha uma fazenda de symlinks à mão apontando pro
   cache VERSIONADO dos plugins (`plugins/cache/ecc/ecc/2.2.0/skills/...`): bump de versão =
   dezenas de links pendurados, calados (03/09/2026: 3 fazendas manuais, 99/119/157 links, todas
-  com podres). A ponte varre as fontes (`~/.claude/skills`, `skills/` do repo, cache — só a
-  versão MAIS NOVA de cada plugin —, marketplaces, `~/.agents/skills`), dedup por nome na ordem
+  com podres). A ponte varre as fontes (`~/.claude/skills`, `skills/` do repo, os `installPath`
+  de `~/.claude/plugins/installed_plugins.json`, marketplaces, `~/.agents/skills`), dedup por nome na ordem
   de precedência, e materializa symlinks nas pontes: pi → `~/.pi/agent/skills-bridge`, kimi →
   `~/.kimi-code/skills-bridge`. Harness novo = uma linha em `TARGETS`;
   o omp fica fora de propósito (descobre nativo), e o Codex tem reconciliador próprio desde
@@ -2777,6 +2849,24 @@ Sem a ponte, cada um mantinha uma fazenda de symlinks à mão apontando pro
   does not exist", e o backend as recriava no restart seguinte: 67 criados, todo dia). Hoje esse
   script cuida da persona do Pi/Kimi e dos pacotes do Pi, e chama a ponte no fim. Ele não escreve
   mais no Codex: nem hooks, nem persona, nem symlinks de skills.
+
+## Skills seguem a versão instalada (28/11/2026)
+
+A descoberta escolhia o maior nome de pasta do cache por marketplace. Revisões com hash não
+codificam ordem temporal; além disso, a escolha única juntava plugins diferentes da mesma origem.
+A seleção agora usa cada `installPath` do registro de instalação, conservando a precedência das
+skills pessoais. Cache sem registro não é fonte de plugins. Erro de leitura ou de formato interrompe
+a descoberta antes de alterar os espelhos; pasta instalada ausente não autoriza escolher outra versão.
+O `installPath` gravado por uma conta passa pela pasta dela (`~/.claude-<nome>/plugins/cache/…`, link
+para a principal); a descoberta o resolve e o reescreve sob `~/.claude/plugins/cache`, senão a ponte
+toma o link por pessoal e nunca mais o troca. Caminho que não cai no cache fica de fora. Entre
+entradas do mesmo plugin, a de escopo de usuário vence a de projeto.
+O reconciliador de skills e o fingerprint do Codex consomem essa mesma descoberta. A instalação de
+plugins nativos do Codex continua usando o catálogo e os comandos do próprio CLI.
+
+A regressão verifica uma versão instalada menor que a do cache, dois plugins do mesmo marketplace
+(incluindo revisão com hash), a troca de links antigos e a remoção de skills obsoletas nas pontes
+Kimi/Antigravity e no Codex. A CLI de sincronização é conferida com diretórios isolados.
 
 ## Preparo parcial abre a sessão (31/10/2026)
 
@@ -6231,3 +6321,26 @@ levou **288,972 s** e compilou seis unidades do servidor. Com a extração,
 `cargo test -p hangar-terminal-drive --lib -- --skip drive_agy_tests` levou **0,922 s** e compilou
 uma unidade do crate novo. Os 15 casos adicionais de controle do Antigravity e do Kimi também rodam no alvo normal
 `cargo test -p hangar-terminal-drive --lib`.
+
+
+## Contexto portável na troca de agente (29/11/2026)
+
+Pedido: continuar uma conversa do Antigravity no Claude ou no Codex e preparar a separação de
+origem e destino para outros agentes. O usuário escolheu explicitamente o comportamento do T3
+Code depois da leitura da `main` dele no commit `2933415fd`, preservando o mecanismo de troca
+entre contas Claude.
+
+A referência é `packages/provider-core/src/server/handoffBudget.ts` e
+`apps/server/src/orchestration-v2/ContextHandoffDelivery.ts` do T3 Code. O algoritmo de seleção
+foi adaptado para Rust, com a licença em `hangar-conversation-transfer/LICENSE-T3`.
+O limite inicial é de 16.000 bytes, limitado a 64.000, cobrando conservadoramente o JSON e a
+atribuição; a importação Codex ainda confere a capacidade efetiva e reserva espaço para continuar.
+A fonte completa fica em disco e é citada no contexto, permitindo recuperar o que ficou fora.
+Não há resumo gerado por outro modelo.
+
+As provas focadas separam conversão, seleção, serialização retomável do Claude, publicação do
+histórico completo e seleção da conta pelo aplicativo. Claude e Codex retomaram conversas
+preparadas e recuperaram um marcador presente só no histórico. O desktop foi conferido com
+os componentes reais e uma API de dados isolada; a recuperação usa regressões do coordenador.
+Isso não comprova uma transferência física completa de uma sessão Antigravity; esse limite
+fica explícito no PR.

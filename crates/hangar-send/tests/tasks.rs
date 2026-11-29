@@ -1,0 +1,61 @@
+//! `--tasks`: cada ação vai à rota de `/api/scheduled-tasks` com o corpo da tarefa, e a resposta sai crua.
+
+mod common;
+
+use common::{FakeServer, Home, Route, plain_host};
+use serde_json::{Value, json};
+
+fn body(server: &FakeServer) -> Value {
+    serde_json::from_slice(&server.requests()[0].body).unwrap()
+}
+
+#[test]
+fn the_list_prints_the_route_answer() {
+    let server = FakeServer::start(vec![Route::new("GET", "/api/scheduled-tasks", 200, r#"{"tasks": [], "timezone": "UTC"}"#)]);
+    let done = Home::new(server.port, "").run(&["--tasks"], &[], &plain_host());
+    assert_eq!((done.code, done.stdout.as_str()), (0, "{\"tasks\": [], \"timezone\": \"UTC\"}\n"), "{}", done.stderr);
+    assert_eq!(server.requests()[0].header("authorization"), Some("Bearer tok"));
+}
+
+#[test]
+fn an_update_sends_only_the_changed_fields_with_the_revision() {
+    let server = FakeServer::start(vec![Route::new("PUT", "/api/scheduled-tasks/", 200, "{}")]);
+    let done = Home::new(server.port, "").run(&["--tasks", "update", "ab c", "7", r#"{"prompt": "Revise de novo."}"#], &[], &plain_host());
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    assert_eq!(server.requests()[0].path, "/api/scheduled-tasks/ab%20c");
+    assert_eq!(body(&server), json!({"prompt": "Revise de novo.", "revision": 7}));
+}
+
+#[test]
+fn enable_delete_and_run_reach_their_routes() {
+    let server = FakeServer::start(vec![Route::new("*", "/api/scheduled-tasks/", 200, "{\"ok\": true}")]);
+    let home = Home::new(server.port, "");
+    for args in [["--tasks", "disable", "t1", "3"].as_slice(), &["--tasks", "delete", "t1", "4"], &["--tasks", "run", "t1"]] {
+        assert_eq!(home.run(args, &[], &plain_host()).code, 0);
+    }
+    let seen: Vec<(String, String)> = server.requests().into_iter().map(|r| (r.method, r.path)).collect();
+    assert_eq!(seen, [("PATCH".into(), "/api/scheduled-tasks/t1/enabled".into()), ("DELETE".into(), "/api/scheduled-tasks/t1?revision=4".into()),
+        ("POST".into(), "/api/scheduled-tasks/t1/run".into())]);
+    assert_eq!(serde_json::from_slice::<Value>(&server.requests()[0].body).unwrap(), json!({"enabled": false, "revision": 3}));
+}
+
+#[test]
+fn a_create_outside_a_session_needs_a_target_and_sends_nothing() {
+    let server = FakeServer::start(vec![Route::new("POST", "/api/scheduled-tasks", 201, "{}")]);
+    let home = Home::new(server.port, "");
+    let task = r#"{"name": "Lembrete", "prompt": "Confira o CI.", "schedule": {"kind": "interval", "minutes": 60}}"#;
+    let refused = home.run(&["--tasks", "create", task], &[], &plain_host());
+    assert_eq!(refused.code, 2, "{}", refused.stderr);
+    assert!(server.requests().is_empty());
+    let targeted = r#"{"name": "Lembrete", "prompt": "Confira o CI.", "schedule": {"kind": "interval", "minutes": 60}, "target": {"kind": "session", "name": "s1"}}"#;
+    assert_eq!(home.run(&["--tasks", "create", targeted], &[], &plain_host()).code, 0);
+    assert_eq!(body(&server)["enabled"], json!(true), "criar sem enabled liga a tarefa");
+}
+
+#[test]
+fn a_bad_revision_is_a_usage_error() {
+    let server = FakeServer::start(vec![]);
+    let done = Home::new(server.port, "").run(&["--tasks", "delete", "t1", "x"], &[], &plain_host());
+    assert_eq!(done.code, 2);
+    assert!(server.requests().is_empty());
+}
