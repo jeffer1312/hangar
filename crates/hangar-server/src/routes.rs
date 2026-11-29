@@ -1625,12 +1625,11 @@ async fn dispatch(st: Arc<AppState>, peer: SocketAddr, mut req: Request, registe
     // Valores próprios: um `&Request` vivo através de `await` tira o `Send` do handler.
     let (session, method) = (req.extensions().get::<SessionPath>().map(|p| p.session.clone()), req.method().clone());
     let session_ok = |who: &Option<Caller>| who.as_ref().is_some_and(|c| session.as_ref().is_some_and(|s| c.can(s, &method)));
-    if (uploads || crate::accounts::http::matches(req.method(), req.uri().path()))
-        && match (match who(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) }).1 {
-            Some(Caller::Owner) => true,
-            guest => uploads && session_ok(&guest),
-        }
-    {
+    let caller = if uploads || crate::accounts::http::matches(req.method(), req.uri().path()) {
+        match who(&st, peer, &req).await { Ok((_, caller)) => caller, Err(e) => return crate::auth::unavailable(e) }
+    } else { None };
+    if matches!(&caller, Some(Caller::Owner)) || (uploads && session_ok(&caller)) {
+        let upload_epoch = crate::telemetry_hooks::upload_epoch(&st, &req, caller.as_ref());
         let headers = req.headers().clone();
         let path = req.uri().path().to_owned();
         let mut response = if uploads {
@@ -1640,6 +1639,7 @@ async fn dispatch(st: Arc<AppState>, peer: SocketAddr, mut req: Request, registe
         };
         // Sem o Python nessas rotas, a falha só chega ao diário exportável por aqui.
         if uploads {
+            crate::telemetry_hooks::count_upload(&st, upload_epoch, response.status());
             let session = crate::uploads::http::tail(&path).map_or("", |(name, _)| name);
             st.diag.report_response("rust.uploads_failed", session, &response, "a operação de anexo falhou");
         } else {

@@ -1,8 +1,9 @@
 //! Gravação no Postgres: um pacote por transação, `batch_id` como chave da repetição.
 use std::collections::HashMap;
 
-use hangar_telemetry::wire::{Batch, Refusal};
-use sqlx::PgPool;
+use hangar_telemetry::events::{MACHINE, closed};
+use hangar_telemetry::wire::{Batch, INSTALLS, Refusal};
+use sqlx::{PgConnection, PgPool};
 use sqlx::types::Json;
 
 /// Dias guardados; o mais antigo sai na tarefa diária.
@@ -223,18 +224,52 @@ const SPEED_EVENTS: &[&str] = &[
     "server_startup", "server_startup_step", "dictation",
 ];
 
-/// Resumo do painel dos últimos `days` dias (UTC), tudo calculado no banco. Cada soma para no maior
+/// Resumo do painel dos últimos `days` dias (UTC). Cada soma dos contadores para no maior
 /// `bigint`: o `validate` limita cada pacote, mas pacote antigo no banco não pode derrubar o resumo.
 pub async fn summary(pool: &PgPool, days: i32) -> Result<serde_json::Value, sqlx::Error> {
     // Uma foto só do banco: um pacote que chega no meio não descasa os números entre si.
     let mut tx = pool.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY").execute(&mut *tx).await?;
-    let pool = &mut *tx;
+    let data = summary_in(&mut tx, days).await?;
+    tx.commit().await?;
+    Ok(data)
+}
+
+fn machine_environment(rows: Vec<(String, String, i64)>) -> Vec<(String, String, i64)> {
+    // O banco aceita pacotes antigos. Só os valores fechados entram na nova projeção.
+    let mut counts = HashMap::new();
+    for (key, raw, machines) in rows {
+        let (key, value) = if key == "install" {
+            let value = if raw == "unknown" || INSTALLS.contains(&raw.as_str()) { raw } else { "other".to_owned() };
+            (key, value)
+        } else {
+            let Some(value) = closed(MACHINE, &key, &raw) else { continue; };
+            if let Some(cli) = key.strip_prefix("cli.") {
+                if matches!(value.as_str(), "absent" | "other") { continue; }
+                ("cli_installed".to_owned(), cli.to_owned())
+            } else { (key, value) }
+        };
+        *counts.entry((key, value)).or_insert(0i64) += machines;
+    }
+    let mut rows: Vec<_> = counts.into_iter().map(|((key, value), machines)| (key, value, machines)).collect();
+    rows.sort_unstable_by(|a, b| a.0.cmp(&b.0).then(b.2.cmp(&a.2)).then(a.1.cmp(&b.1)));
+    rows
+}
+
+async fn summary_in(pool: &mut PgConnection, days: i32) -> Result<serde_json::Value, sqlx::Error> {
     let active: (i64, i64, i64, i64) = sqlx::query_as("SELECT machines_7d, machines_30d, owners_7d, owners_30d FROM v_active")
         .fetch_one(&mut *pool)
         .await?;
     let (batches, machines, partial_batches): (i64, i64, i64) = sqlx::query_as(concat!(
         "SELECT count(*), count(DISTINCT machine_id), count(*) FILTER (WHERE partial) FROM batches WHERE ", in_period!("day")
+    ))
+    .bind(days)
+    .fetch_one(&mut *pool)
+    .await?;
+    let owners: i64 = sqlx::query_scalar(concat!(
+        "WITH last AS (SELECT DISTINCT ON (machine_id) owner_id FROM batches WHERE ", in_period!("day"), "
+                       ORDER BY machine_id, day DESC, received_at DESC, batch_id DESC)
+         SELECT count(DISTINCT owner_id) FROM last"
     ))
     .bind(days)
     .fetch_one(&mut *pool)
@@ -248,8 +283,24 @@ pub async fn summary(pool: &PgPool, days: i32) -> Result<serde_json::Value, sqlx
     // Versão, sistema e canal de cada máquina pelo último pacote dela no período.
     let env: Vec<(String, String, i64)> = sqlx::query_as(concat!(
         "WITH last AS (SELECT DISTINCT ON (machine_id) version, os, channel FROM batches WHERE ", in_period!("day"), "
-                       ORDER BY machine_id, day DESC, received_at DESC)
+                       ORDER BY machine_id, day DESC, received_at DESC, batch_id DESC)
          SELECT k, v, count(*) FROM last, LATERAL (VALUES ('version', version), ('os', os), ('channel', channel)) AS x(k, v)
+         GROUP BY k, v ORDER BY k, 3 DESC, v"
+    ))
+    .bind(days)
+    .fetch_all(&mut *pool)
+    .await?;
+    let machine_env: Vec<(String, String, i64)> = sqlx::query_as(concat!(
+        "WITH last AS (SELECT DISTINCT ON (machine_id) install, machine FROM batches WHERE ", in_period!("day"), "
+                       ORDER BY machine_id, day DESC, received_at DESC, batch_id DESC)
+         SELECT k, v, count(*) FROM last, LATERAL (
+             SELECT 'install', coalesce(install, 'unknown')
+             UNION ALL
+             SELECT key, value
+             FROM jsonb_each_text(coalesce(machine, '{}'::jsonb))
+             WHERE value IS NOT NULL AND (key IN ('os_name', 'cpus', 'ram_total', 'mux', 'connect', 'tailscale')
+                OR key LIKE 'accounts.%' OR (key LIKE 'cli.%' AND value <> 'absent'))
+         ) AS x(k, v)
          GROUP BY k, v ORDER BY k, 3 DESC, v"
     ))
     .bind(days)
@@ -259,7 +310,7 @@ pub async fn summary(pool: &PgPool, days: i32) -> Result<serde_json::Value, sqlx
     let last_batches: Vec<(String, String, String, String, Option<String>, String)> = sqlx::query_as(concat!(
         "SELECT DISTINCT ON (machine_id) left(machine_id, 8), os, version, channel, install,
                 to_char(received_at AT TIME ZONE 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')
-         FROM batches WHERE ", in_period!("day"), " ORDER BY machine_id, day DESC, received_at DESC"
+         FROM batches WHERE ", in_period!("day"), " ORDER BY machine_id, day DESC, received_at DESC, batch_id DESC"
     ))
     .bind(days)
     .fetch_all(&mut *pool)
@@ -427,7 +478,6 @@ pub async fn summary(pool: &PgPool, days: i32) -> Result<serde_json::Value, sqlx
     .bind(days)
     .fetch_one(&mut *pool)
     .await?;
-    tx.commit().await?;
     use serde_json::json;
     Ok(json!({
         "records": records.into_iter().map(|r| {
@@ -452,9 +502,10 @@ pub async fn summary(pool: &PgPool, days: i32) -> Result<serde_json::Value, sqlx
         "refusals": {"declined": refusals.0, "revoked": refusals.1},
         "days": days,
         "active": {"machines_7d": active.0, "machines_30d": active.1, "owners_7d": active.2, "owners_30d": active.3},
-        "period": {"batches": batches, "machines": machines, "partial_batches": partial_batches},
+        "period": {"batches": batches, "machines": machines, "owners": owners, "partial_batches": partial_batches},
         "daily": daily.into_iter().map(|(day, machines)| json!({"day": day, "machines": machines})).collect::<Vec<_>>(),
         "env": env.into_iter().map(|(key, value, machines)| json!({"key": key, "value": value, "machines": machines})).collect::<Vec<_>>(),
+        "machine_env": machine_environment(machine_env).into_iter().map(|(key, value, machines)| json!({"key": key, "value": value, "machines": machines})).collect::<Vec<_>>(),
         "machines": last_batches.into_iter().map(|(label, os, version, channel, install, last)|
             json!({"label": label, "os": os, "version": version, "channel": channel, "install": install, "last": last})).collect::<Vec<_>>(),
         "per_owner": per_owner.into_iter().map(|(machines, owners)| json!({"machines": machines, "owners": owners})).collect::<Vec<_>>(),
@@ -509,4 +560,51 @@ pub async fn prune(pool: &PgPool) -> Result<u64, sqlx::Error> {
         .execute(pool)
         .await?;
     Ok(result.rows_affected())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "precisa de TELEMETRY_TEST_DATABASE_URL"]
+    async fn panel_summary_counts_period_owners_and_only_the_latest_environment_per_machine() {
+        let url = std::env::var("TELEMETRY_TEST_DATABASE_URL").expect("TELEMETRY_TEST_DATABASE_URL");
+        let pool = sqlx::postgres::PgPoolOptions::new().connect(&url).await.unwrap();
+        migrate(&pool).await.unwrap();
+        // O relógio do Postgres fica fixo na transação. A tabela temporária isola as contagens.
+        let mut tx = pool.begin().await.unwrap();
+        sqlx::query("CREATE TEMP TABLE batches (LIKE batches INCLUDING ALL) ON COMMIT DROP").execute(&mut *tx).await.unwrap();
+        sqlx::query(r#"
+            INSERT INTO batches (batch_id, machine_id, owner_id, day, version, "commit", os, arch, channel, received_at, install, machine)
+            SELECT id, machine_id, owner_id, (now() AT TIME ZONE 'utc')::date + age,
+                   '0.42.0', 'dev', 'linux', 'x86_64', 'latest', now() + receipt * interval '1 hour', install, env::jsonb
+            FROM (VALUES
+                ('early', 'pc', 'before-merge', 0, -1, 'checkout', '{"cpus":"5-8","cli.pi":"1.0"}'),
+                ('latest', 'pc', 'one', 0, 0, 'package', '{"cpus":"9-16","cli.codex":"1.0","cli.pi":"absent","accounts.codex":"2-3"}'),
+                ('older_day', 'pc', 'one', -1, 1, 'checkout', '{"cpus":"1-2"}'),
+                ('laptop', 'laptop', 'one', 0, 0, 'package', '{"cpus":"9-16","cli.codex":"2.0","other":"ignored","cli.invented":"1.0","accounts.invented":"1","os_name":"192.0.2.1"}'),
+                ('legacy', 'legacy', 'two', 0, 0, NULL, '{}'),
+                ('outside', 'outside', 'three', -10, 0, 'checkout', '{"cpus":"ge33"}')
+            ) AS rows(id, machine_id, owner_id, age, receipt, install, env)
+        "#).execute(&mut *tx).await.unwrap();
+
+        let data = summary_in(&mut tx, 7).await.unwrap();
+        assert_eq!(data["period"]["machines"], 3);
+        assert_eq!(data["period"]["owners"], 2);
+        let env = data["machine_env"].as_array().unwrap();
+        let machines = |key: &str, value: &str| env.iter().find(|row| row["key"] == key && row["value"] == value)
+            .and_then(|row| row["machines"].as_u64());
+        for (key, value, expected) in [
+            ("cpus", "9-16", Some(2)), ("cpus", "5-8", None), ("cpus", "1-2", None), ("cpus", "ge33", None),
+            ("install", "package", Some(2)), ("install", "unknown", Some(1)), ("install", "checkout", None),
+            ("accounts.codex", "2-3", Some(1)), ("cli_installed", "codex", Some(2)), ("cli_installed", "pi", None),
+            ("other", "ignored", None), ("cli_installed", "invented", None), ("accounts.invented", "1", None),
+            ("os_name", "192.0.2.1", None), ("os_name", "other", Some(1)),
+        ] {
+            assert_eq!(machines(key, value), expected, "{key}={value}");
+        }
+        assert_eq!(summary_in(&mut tx, 30).await.unwrap()["period"]["owners"], 3);
+        tx.rollback().await.unwrap();
+    }
 }

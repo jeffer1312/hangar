@@ -8,7 +8,9 @@ use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::checkbox::Checkbox;
 use crate::update::confirm::{Acceptance, Launch};
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use chrono::{DateTime, Utc};
 use crate::api::route::{RouteKind, route_kind};
 
 /// Um pedido ao servidor e o último resultado: carregando, erro, vazio e com dados saem daqui.
@@ -1261,8 +1263,8 @@ const VISIBLE_EVERY: Duration = Duration::from_secs(5 * 60);
 /// escolha do dono. Fica fora do `Device`, que nasce de novo a cada conexão.
 pub(super) struct ClientTelemetry {
     /// Tempo à vista ainda não mandado, e desde quando a janela está fora da bandeja (`shown` na abertura).
-    visible: Duration,
-    visible_since: Option<Instant>,
+    visible: VisibleTime,
+    visible_since: Option<(Instant, DateTime<Utc>)>,
     /// A conversa aberta esperando aparecer: quando o clique veio e a máquina dela.
     chat_open: Option<(Instant, Api)>,
     /// `app.pronto` ainda pode sair: só a primeira lista da execução decide.
@@ -1272,11 +1274,29 @@ pub(super) struct ClientTelemetry {
     unsent: Arc<Unsent>,
 }
 
+#[derive(Default)]
+struct VisibleTime {
+    elapsed: Duration,
+    started_at: Option<DateTime<Utc>>,
+}
+
+impl VisibleTime {
+    fn add(&mut self, elapsed: Duration, started_at: DateTime<Utc>) {
+        if elapsed.is_zero() { return; }
+        self.started_at = Some(match self.started_at {
+            Some(previous) if previous.date_naive() > started_at.date_naive() => return,
+            Some(previous) if previous.date_naive() == started_at.date_naive() => previous.min(started_at),
+            _ => { self.elapsed = Duration::ZERO; started_at }
+        });
+        self.elapsed += elapsed;
+    }
+}
+
 /// O que ainda não chegou ao servidor, dividido com a tarefa do envio: o `POST` que falha devolve aqui
 /// o valor dele, e ele sai no próximo envio.
 #[derive(Default)]
 struct Unsent {
-    ms: AtomicU64,
+    visible: Mutex<VisibleTime>,
     /// A execução anterior caiu: sai um `app.crash` na primeira conexão.
     crashed: AtomicBool,
     /// Já houve falha desde o último envio bom: o `native.log` só leva a primeira da sequência.
@@ -1311,28 +1331,49 @@ impl ClientTelemetry {
     /// Do pânico só fica o "houve": o texto leva caminho e mensagem.
     pub(super) fn new(crash: Option<&str>) -> Self {
         let unsent = Unsent { crashed: AtomicBool::new(crash.is_some()), ..Unsent::default() };
-        Self { visible: Duration::ZERO, visible_since: None, chat_open: None, app_ready_pending: true, settings_probe: 0, settings_day: HashMap::new(), unsent: Arc::new(unsent) }
+        Self { visible: VisibleTime::default(), visible_since: None, chat_open: None, app_ready_pending: true, settings_probe: 0, settings_day: HashMap::new(), unsent: Arc::new(unsent) }
     }
     pub(super) fn hidden(&mut self, now: Instant) {
-        if let Some(since) = self.visible_since.take() { self.visible += now.saturating_duration_since(since); }
+        if let Some(since) = self.visible_since.take() { self.add_visible(since, now, Utc::now()); }
     }
-    pub(super) fn shown(&mut self, now: Instant) { if self.visible_since.is_none() { self.visible_since = Some(now); } }
-    fn take_visible(&mut self, now: Instant) -> Duration {
-        if let Some(since) = self.visible_since.as_mut() {
-            self.visible += now.saturating_duration_since(*since);
-            *since = now;
+    pub(super) fn shown(&mut self, now: Instant) {
+        if self.visible_since.is_none() { self.visible_since = Some((now, Utc::now())); }
+    }
+    fn add_visible(&mut self, (since, started_at): (Instant, DateTime<Utc>), now_mono: Instant, now_utc: DateTime<Utc>) {
+        // O servidor só aceita o dia UTC do envio, e o tempo na bandeja não pode entrar no corte.
+        let midnight = now_utc.date_naive().and_hms_opt(0, 0, 0).unwrap().and_utc();
+        let started_at = started_at.max(midnight);
+        let Ok(wall_elapsed) = (now_utc - started_at).to_std() else { return; };
+        self.visible.add(now_mono.saturating_duration_since(since).min(wall_elapsed), started_at);
+    }
+    fn take_visible_slice(&mut self, now_mono: Instant, now_utc: DateTime<Utc>) -> Option<(u64, DateTime<Utc>, DateTime<Utc>)> {
+        if let Some(since) = self.visible_since {
+            self.add_visible(since, now_mono, now_utc);
+            self.visible_since = Some((now_mono, now_utc));
         }
-        self.take_slice()
+        let returned = std::mem::take(&mut *self.unsent.visible.lock().unwrap());
+        if let Some(start) = returned.started_at.filter(|start| start.date_naive() == now_utc.date_naive()) {
+            self.visible.add(returned.elapsed, start);
+        }
+        let started_at = self.visible.started_at?;
+        if started_at.date_naive() != now_utc.date_naive() {
+            self.visible = VisibleTime::default();
+            return None;
+        }
+        let Ok(wall_elapsed) = (now_utc - started_at).to_std() else {
+            self.visible = VisibleTime::default();
+            return None;
+        };
+        let ms = millis(self.visible.elapsed.min(VISIBLE_EVERY).min(wall_elapsed));
+        self.visible.elapsed -= Duration::from_millis(ms);
+        if self.visible.elapsed.is_zero() {
+            self.visible.started_at = None;
+        } else {
+            // A sobra não pode carregar para sempre um horário anterior ao aceite.
+            self.visible.started_at = Some(started_at + chrono::TimeDelta::milliseconds(ms as i64));
+        }
+        (ms > 0).then_some((ms, started_at, now_utc))
     }
-    /// O servidor corta cada evento em `VISIBLE_EVERY`: o resto espera o próximo.
-    fn take_slice(&mut self) -> Duration {
-        self.visible += self.returned_visible();
-        let sent = self.visible.min(VISIBLE_EVERY);
-        self.visible -= sent;
-        sent
-    }
-    /// O tempo à vista que um envio que falhou devolveu.
-    fn returned_visible(&self) -> Duration { Duration::from_millis(self.unsent.ms.swap(0, Ordering::SeqCst)) }
     /// Captura só em período ativo; a marca fica para a confirmação do servidor.
     fn capture_settings(&self, key: &str, now: chrono::DateTime<chrono::Utc>, consent: &Value,
         read: impl FnOnce() -> Value, device: impl FnOnce() -> Option<String>) -> Option<((String, String), Value)> {
@@ -1389,10 +1430,16 @@ fn settings_values(a: &appearance::Appearance, seen: &crate::tour::state::Seen) 
 fn telemetry_batch(mut event: Value) -> Value {
     event["cliente"] = Value::from("native");
     // Sem `ts`, o servidor não marca a linha para a coleta do dono.
-    if matches!(event["evento"].as_str(), Some("settings.snapshot" | "chat.opened" | "app.crash" | "app.pronto")) {
+    if event["ts"].is_null()
+        && matches!(event["evento"].as_str(), Some("settings.snapshot" | "chat.opened" | "app.crash" | "app.pronto")) {
         event["ts"] = Value::from(chrono::Utc::now().to_rfc3339());
     }
     serde_json::json!({"eventos": [event]})
+}
+
+fn visible_time_batch(ms: u64, started_at: DateTime<Utc>, ts: DateTime<Utc>) -> Value {
+    telemetry_batch(serde_json::json!({"evento": "app.visible_time", "ms": ms,
+        "started_at": started_at.to_rfc3339(), "ts": ts.to_rfc3339()}))
 }
 
 /// `servers`: as entradas guardadas (a de par externo, que não é guardada, fica fora).
@@ -1456,10 +1503,11 @@ impl Hangar {
     /// Só à máquina ativa: o tempo é do app, e mandado a todas contaria várias vezes.
     fn send_visible_time(&mut self) {
         let Some(api) = self.api.clone().filter(|_| !self.active_invite()) else { return };
-        let ms = millis(self.client_telemetry.take_visible(Instant::now()));
-        if ms > 0 {
-            let body = telemetry_batch(serde_json::json!({"evento": "app.visible_time", "ms": ms}));
-            send_telemetry(&self.runtime, api, body, self.client_telemetry.unsent.clone(), move |u| { u.ms.fetch_add(ms, Ordering::SeqCst); });
+        if let Some((ms, started_at, ts)) = self.client_telemetry.take_visible_slice(Instant::now(), Utc::now()) {
+            let body = visible_time_batch(ms, started_at, ts);
+            send_telemetry(&self.runtime, api, body, self.client_telemetry.unsent.clone(), move |u| {
+                u.visible.lock().unwrap().add(Duration::from_millis(ms), started_at);
+            });
         }
     }
 
@@ -1541,7 +1589,8 @@ impl Hangar {
 
 #[cfg(test)]
 mod telemetry_tests {
-    use super::{ClientTelemetry, app_ready_batch, chat_opened_batch, millis, settings_values};
+    use super::{ClientTelemetry, app_ready_batch, chat_opened_batch, millis, settings_values, visible_time_batch};
+    use chrono::{DateTime, Utc};
     use crate::api::route::RouteKind;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
@@ -1639,38 +1688,73 @@ mod telemetry_tests {
         let mut telemetry = ClientTelemetry::new(Some("pânico"));
         assert!(telemetry.take_crash().is_some());
         assert!(telemetry.unsent.failed(false, |u| u.crashed.store(true, Ordering::SeqCst)).is_some(), "a primeira falha vai ao log");
-        assert!(telemetry.unsent.failed(false, |u| { u.ms.fetch_add(90_000, Ordering::SeqCst); }).is_none(), "as seguintes, não");
+        assert!(telemetry.unsent.failed(false, |u| u.crashed.store(true, Ordering::SeqCst)).is_none(), "as seguintes, não");
         assert!(telemetry.take_crash().is_some(), "a queda sai de novo");
-        assert_eq!(telemetry.returned_visible(), Duration::from_secs(90));
-        assert_eq!(telemetry.returned_visible(), Duration::ZERO);
+        assert!(telemetry.take_crash().is_none());
     }
 
-    #[test]
-    fn telemetry_visible_time_leaves_in_slices_of_five_minutes() {
+    #[tokio::test(start_paused = true)]
+    async fn telemetry_visible_time_leaves_in_slices_of_five_minutes() {
         let mut telemetry = ClientTelemetry::new(None);
-        telemetry.unsent.ms.store(300_000, Ordering::SeqCst);
-        telemetry.visible = Duration::from_secs(240);
-        assert_eq!(telemetry.take_slice(), Duration::from_secs(300));
-        assert_eq!(telemetry.take_slice(), Duration::from_secs(240), "o resto sai no envio seguinte");
-        assert_eq!(telemetry.take_slice(), Duration::ZERO);
+        let want_start: DateTime<Utc> = "2026-11-29T12:00:00Z".parse().unwrap();
+        let now = "2026-11-29T12:09:00Z".parse().unwrap();
+        let mono = tokio::time::Instant::now().into_std();
+        let now_mono = mono + Duration::from_secs(240);
+        telemetry.unsent.visible.lock().unwrap().add(Duration::from_secs(300), want_start);
+        telemetry.visible_since = Some((mono, "2026-11-29T12:05:00Z".parse().unwrap()));
+        let (ms, start, end) = telemetry.take_visible_slice(now_mono, now).unwrap();
+        assert_eq!(ms, 300_000);
+        let event = &visible_time_batch(ms, start, end)["eventos"][0];
+        let date = |key: &str| DateTime::parse_from_rfc3339(event[key].as_str().unwrap()).unwrap().to_utc();
+        assert_eq!(event["cliente"], "native");
+        assert_eq!((date("started_at"), date("ts")), (want_start, now));
+        assert_eq!(telemetry.take_visible_slice(now_mono, now), Some((240_000, "2026-11-29T12:05:00Z".parse().unwrap(), now)));
+        assert!(telemetry.take_visible_slice(now_mono, now).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn telemetry_visible_time_advances_the_start_of_leftover_time() {
+        let mut telemetry = ClientTelemetry::new(None);
+        let mono = tokio::time::Instant::now().into_std();
+        telemetry.visible_since = Some((mono, "2026-11-29T12:00:00Z".parse().unwrap()));
+        let first = mono + Duration::from_micros(300_000_500);
+        let now = "2026-11-29T12:05:00.000500Z".parse().unwrap();
+        assert_eq!(telemetry.take_visible_slice(first, now).unwrap().0, 300_000);
+        let next = "2026-11-29T12:06:00.001Z".parse().unwrap();
+        assert_eq!(telemetry.take_visible_slice(first + Duration::from_micros(60_000_500), next),
+            Some((60_001, "2026-11-29T12:05:00Z".parse().unwrap(), next)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn telemetry_visible_time_trims_the_slice_at_utc_midnight() {
+        let mut telemetry = ClientTelemetry::new(None);
+        let mono = tokio::time::Instant::now().into_std();
+        let previous = "2026-11-29T23:59:00Z".parse().unwrap();
+        let now = "2026-11-30T00:02:00Z".parse().unwrap();
+        telemetry.unsent.visible.lock().unwrap().add(Duration::from_secs(60), previous);
+        telemetry.visible_since = Some((mono, previous));
+        let slice = telemetry.take_visible_slice(mono + Duration::from_secs(180), now);
+        assert_eq!(slice, Some((120_000, "2026-11-30T00:00:00Z".parse().unwrap(), now)));
     }
 
     #[test]
     fn telemetry_batch_the_server_keeps_refusing_comes_back_three_times_then_is_dropped() {
         let telemetry = ClientTelemetry::new(None);
-        let give_back = |u: &super::Unsent| { u.ms.fetch_add(1_000, Ordering::SeqCst); };
+        let started = "2026-11-29T12:00:00Z".parse().unwrap();
+        let give_back = |u: &super::Unsent| u.visible.lock().unwrap().add(Duration::from_secs(1), started);
+        let returned = || std::mem::take(&mut *telemetry.unsent.visible.lock().unwrap()).elapsed;
         assert!(telemetry.unsent.failed(true, give_back).is_some(), "a primeira falha vai ao log");
         assert!(telemetry.unsent.failed(true, give_back).is_none());
         assert!(telemetry.unsent.failed(true, give_back).is_none());
-        assert_eq!(telemetry.returned_visible(), Duration::from_secs(3), "voltou três vezes");
+        assert_eq!(returned(), Duration::from_secs(3), "voltou três vezes");
         assert!(telemetry.unsent.failed(true, give_back).is_some_and(|line| line.contains("descartado")), "o descarte vai ao log uma vez");
         assert!(telemetry.unsent.failed(true, give_back).is_none());
-        assert_eq!(telemetry.returned_visible(), Duration::ZERO, "descartado, não volta");
+        assert_eq!(returned(), Duration::ZERO, "descartado, não volta");
         assert!(telemetry.unsent.failed(false, give_back).is_none(), "sem resposta ainda volta");
-        assert_eq!(telemetry.returned_visible(), Duration::from_secs(1));
+        assert_eq!(returned(), Duration::from_secs(1));
         telemetry.unsent.sent();
         assert!(telemetry.unsent.failed(true, give_back).is_some(), "o envio bom recomeça a conta");
-        assert_eq!(telemetry.returned_visible(), Duration::from_secs(1));
+        assert_eq!(returned(), Duration::from_secs(1));
     }
 
     #[test]

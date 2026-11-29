@@ -104,7 +104,7 @@ export const VALUES: Record<string, Record<string, string>> = {
   result: { updated: "atualizou", updated_manual: "atualizou (à mão)", up_to_date: "já estava em dia", failed: "falhou" },
   step: { download: "baixar", swap: "trocar a versão", steps: "rodar os passos", restart: "reiniciar", other: "outra" },
   route: { principal: "endereço principal", rede_local: "rede local", tailscale: "Tailscale", connect: "Hangar Connect",
-    ditado: "ditado", relimpar: "refazer limpeza", sessao: "na sessão" },
+    ditado: "ditado", relimpar: "refazer limpeza", sessao: "na sessão", other: "outro" },
   channel: { latest: "estável", beta: "testes", other: "outro" },
   status: { ok: "deu certo", warning: "com aviso", error: "com erro", cancelled: "cancelado" },
   effort: { low: "esforço baixo", medium: "esforço médio", high: "esforço alto", xhigh: "esforço muito alto", max: "esforço máximo" },
@@ -126,7 +126,12 @@ export const VALUES: Record<string, Record<string, string>> = {
     "session.group_message": "recado ao grupo", "session.share": "compartilhar sessão", "archive.resume": "retomar do arquivo",
     "plugins.install": "instalar plugin", "vault.add": "guardar senha", "vault.use": "usar senha do cofre",
     keyring_unlock: "destrancar chaveiro", diag_report: "reportar problema", device_install: "instalar no aparelho",
-    config_sync: "sincronizar configuração", "push.mute": "silenciar notificações" },
+    config_sync: "sincronizar configuração", "push.mute": "silenciar notificações",
+    "session.upload": "mandar anexo", "session.auto_continue": "continuar sozinho", "session.baton": "passar o bastão",
+    "session.rename_suggestion": "sugerir nome", "session.codex_permissions": "permissões do Codex", "session.mod_press": "botão de mod",
+    "placement.clone": "clonar em outra máquina", "plugins.update": "atualizar plugin", "plugins.enable": "ligar plugin",
+    "plugins.disable": "desligar plugin", "plugins.uninstall": "remover plugin", "plugins.marketplace_add": "adicionar loja de plugins",
+    "integrations.add": "adicionar integração", resource_catalog: "abrir o catálogo de recursos" },
 };
 export const KEYS: Record<string, string> = { from: "de", to: "para", tool: "ferramenta", code: "código", model: "modelo", effort: "esforço", permission: "permissão", status: "resultado" };
 // Sim/não que só vale dizer quando é "sim" (ou quando "não" é a notícia).
@@ -144,7 +149,11 @@ export const FEATURE_ICON: Record<string, IconName> = { search: "search", ask_hi
   "session.interrupt": "square", "session.task_stop": "square", "session.pair": "link", "session.pair_external": "link", "session.queue": "list",
   diag_report: "bug", "session.rename": "pencil", "vault.use": "key", "vault.add": "key", keyring_unlock: "key", "session.close": "x",
   "session.browser": "globe", "session.group_message": "send", "session.share": "users", "session.reopen": "refresh", "session.resume": "refresh",
-  "archive.resume": "refresh", "session.reload": "refresh", "session.shell": "terminal", "session.open_terminal": "terminal", "plugins.install": "plus" };
+  "archive.resume": "refresh", "session.reload": "refresh", "session.shell": "terminal", "session.open_terminal": "terminal", "plugins.install": "plus",
+  "session.upload": "file", "session.auto_continue": "refresh", "session.baton": "send", "session.rename_suggestion": "pencil",
+  "session.codex_permissions": "key", "session.mod_press": "square", "placement.clone": "plus", "plugins.update": "refresh",
+  "plugins.enable": "check", "plugins.disable": "x", "plugins.uninstall": "x", "plugins.marketplace_add": "plus", "integrations.add": "link",
+  resource_catalog: "list" };
 export const TOOLS: Record<string, [label: string, icon: IconName]> = { browser: ["Navegador", "globe"], browser_open: ["Abrir navegador", "external"], browser_batch: ["Navegador em lote", "globe"],
   browser_goal: ["Objetivo no navegador", "globe"], browser_check: ["Conferir no navegador", "globe"], send: ["Recado entre sessões", "send"],
   group: ["Aviso ao grupo", "send"], sessions: ["Ver sessões", "list"], who_am_i: ["Quem sou eu", "users"], pair: ["Parear sessões", "link"],
@@ -153,11 +162,13 @@ export const TOOLS: Record<string, [label: string, icon: IconName]> = { browser:
   request_secret: ["Pedir senha", "key"], vault_list: ["Listar o cofre", "key"], vault_fill: ["Preencher senha", "key"],
   vault_exec: ["Comando com senha", "key"], vault_file: ["Arquivo com senha", "key"], mission: ["Etapa do ticket", "check"],
   whatsapp_chats: ["WhatsApp: conversas", "chat"], whatsapp_read: ["WhatsApp: ler", "chat"], whatsapp_search: ["WhatsApp: buscar", "chat"],
-  whatsapp_request_media: ["WhatsApp: mídia", "chat"], whatsapp_draft: ["WhatsApp: rascunho", "chat"], other: ["outra ferramenta", "wrench"] };
+  whatsapp_request_media: ["WhatsApp: mídia", "chat"], whatsapp_draft: ["WhatsApp: rascunho", "chat"], child_status: ["Estado da filha", "list"], child_answer: ["Responder a filha", "reply"],
+  integrations_list: ["Listar integrações", "link"], integration_tools: ["Ferramentas da integração", "wrench"],
+  integration_call: ["Chamar integração", "zap"], other: ["outra ferramenta", "wrench"] };
 
 // Esforço do mais leve ao maior, numa rampa de anil; valor fora da lista fica cinza.
 export const EFFORTS: [string, string][] = [["minimal", "#e4e6fc"], ["low", "#c9cdf8"], ["medium", "#a8aff3"], ["high", "#8b93f0"], ["xhigh", "#6670d9"], ["max", "#4a52b8"], ["ultra", "#353b8f"]];
-export const MODEL_LABEL: Record<string, string> = { engine: "motor próprio", other: "outro modelo", "": "sem modelo" };
+export const MODEL_LABEL: Record<string, string> = { default: "padrão", engine: "motor próprio", other: "outro modelo", "": "sem modelo" };
 
 // A tela e a cópia mostram só a projeção conhecida, mesmo se o receptor guardar outros campos.
 export const FIELD_LABEL: Record<string, string> = { action: "Ação", codigo: "Código", etapa: "Etapa", erro_tipo: "Tipo do erro", ms: "Duração (ms)", tela: "Tela",
@@ -491,7 +502,8 @@ export const CLIENT_READ_LABEL: Record<string, string> = {
 };
 export const SCREEN_LABEL: Record<string, string> = { chat: "conversa", lista: "lista de sessões", sessions: "sessões", settings: "configurações",
   machines: "máquinas", servers: "servidores", login: "entrada", board: "quadro", canvas: "canvas", archive: "arquivo", search: "busca",
-  status: "status", mobile: "celular", desktop: "PC", celular: "celular", other: "outra tela" };
+  status: "status", mobile: "celular", desktop: "PC", celular: "celular", anexos: "anexos", conversa: "conversa", integrations: "integrações",
+  servidores: "servidores", work_review: "revisão do trabalho", other: "outra tela" };
 export const AFTER_LABEL: Record<string, string> = {
   recovered: "Recuperou sozinho: o mesmo passo deu certo em até 2 minutos.",
   other_action: "A pessoa fez outra coisa depois; o mesmo passo não voltou a dar certo em 2 minutos.",
