@@ -3,10 +3,9 @@ import { ActivityIndicator, Alert, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { effortLevels, fetchSessionsForServer, getCredentialsForServer, modelOptionsForServer, providerName, transferConversation, type Credencial, type ModelOption, type Server } from '@hangar/core';
 import { SettingsList } from '../ui/SettingsList';
-import { semEsforco } from '../features/pills/pills';
+import { effortLabel, semEsforco } from '../features/pills/pills';
 import { toast } from '../ui/Toast';
 import { SessionAccountCard } from './SessionAccountCard';
-import { effortLabel } from './effortLabel';
 import type { AccountSession } from './sessionAccountOptions';
 import * as m from '../paraglide/messages';
 

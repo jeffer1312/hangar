@@ -185,15 +185,20 @@ pub fn claude_history(
             &hash[17..20],
             &hash[20..32]
         );
-        let text = item["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|block| block["text"].as_str())
-            .collect::<Vec<_>>()
+        let invalid = || TransferError::new("session_transfer_invalid_source_schema");
+        let blocks = item["content"].as_array().ok_or_else(invalid)?;
+        let text = blocks
+            .iter()
+            .map(|block| {
+                if !matches!(block["type"].as_str(), Some("input_text" | "output_text")) {
+                    return Err(invalid());
+                }
+                block["text"].as_str().ok_or_else(invalid)
+            })
+            .collect::<Result<Vec<_>, _>>()?
             .join("\n");
         if text.trim().is_empty() {
-            return Err(TransferError::new("session_transfer_invalid_source_schema"));
+            return Err(invalid());
         }
         let mut message = json!({"role":role,"content":[{"type":"text","text":text}]});
         if role == "assistant" {
@@ -251,6 +256,22 @@ mod tests {
     }
 
     #[test]
+    fn claude_history_rejects_a_message_without_text() {
+        let raw = b"{\"uuid\":\"u\",\"parentUuid\":null,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Pedido\"}}\n";
+        let mut context = portable_context(raw, "/archive/source.jsonl", 16000).unwrap();
+        context.items = vec![json!({"role":"user","content":[{"type":"input_text"}]})];
+        let error = claude_history(
+            &context,
+            "11111111-1111-4111-8111-111111111111",
+            "/project",
+            "opus",
+            "2026-11-29T10:00:00Z",
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "session_transfer_invalid_source_schema");
+    }
+
+    #[test]
     fn portable_history_keeps_first_and_recent_messages_without_replaying_private_state() {
         let records = [
             json!({"uuid":"first","parentUuid":null,"type":"user","message":{"role":"user","content":[{"type":"text","text":"Pedido original"}]}}),
@@ -281,17 +302,5 @@ mod tests {
                 "last".into()
             ])
         );
-    }
-    #[test]
-    fn claude_history_refuses_an_item_without_text() {
-        let context = ImportedContext {
-            items: vec![json!({"role":"user","content":[{"type":"input_text"}]})],
-            selected_uuids: Default::default(),
-            source_digest: String::new(),
-            max_output_bytes: 0,
-            source_limitations: Vec::new(),
-        };
-        let error = claude_history(&context, "s", "/project", "opus", "2026-11-29T10:00:00Z").unwrap_err();
-        assert_eq!(error.code, "session_transfer_invalid_source_schema");
     }
 }

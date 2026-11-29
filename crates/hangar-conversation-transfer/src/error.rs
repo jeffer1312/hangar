@@ -24,7 +24,7 @@ impl TransferError {
     }
     pub fn public(&self) -> Value {
         let mut message=match self.code.as_str() {
-            "session_transfer_destination_failed" => "O agente de destino não abriu: {error}",
+            "session_transfer_destination_failed" => "Não foi possível abrir o agente de destino. Confira a sessão antes de tentar novamente.",
             "session_transfer_source_changed" => "A conversa mudou; abra a seleção de conta novamente.",
             "session_transfer_restore_failed" => "A troca falhou e o agente de origem não voltou. Use Recarregar para tentar recuperar.",
             "session_transfer_busy" => "A sessão está trocando de agente; tente novamente quando terminar.",
@@ -68,9 +68,6 @@ impl TransferError {
             "session_transfer_invalid_record" => "O registro da transferência não corresponde à conversa solicitada.",
             _ => "Não foi possível transferir a conversa.",
         }.to_owned();
-        if self.code == "session_transfer_destination_failed" {
-            message = message.replace("{error}",self.params["error"].as_str().unwrap_or("falha não detalhada"));
-        }
         if self.code == "session_transfer_restore_failed" {
             message.push(' ');
             message.push_str(match self.params["phase"].as_str().unwrap_or_default() {

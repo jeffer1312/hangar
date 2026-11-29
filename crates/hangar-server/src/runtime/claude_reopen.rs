@@ -132,9 +132,34 @@ pub trait Between: Send + Sync {
 
 /// Árvore do processo com o nascimento de cada um: some quando todos saíram (ou foram reaproveitados).
 fn tree(root:i64) -> Result<Vec<(i64,f64)>,RuntimeError> {
-    let procs=SystemProcs::default();
-    let children=procs.children(Duration::ZERO).map_err(|_|refused("lifecycle_process_read","os processos da máquina não puderam ser lidos"))?;
-    Ok(crate::list::discover::descendants(root,&children).into_iter().filter_map(|pid|procs.start_time(pid).map(|birth|(pid,birth))).collect())
+    tree_from(&SystemProcs::default(),root)
+}
+
+fn tree_from(procs:&dyn ProcessView,root:i64) -> Result<Vec<(i64,f64)>,RuntimeError> {
+    let unread=||refused("lifecycle_process_read","a identidade dos processos não pôde ser confirmada");
+    let children=procs.children(Duration::ZERO).map_err(|_|unread())?;
+    let mut lives=Vec::new();
+    for pid in crate::list::discover::descendants(root,&children) {
+        if let Some(birth)=procs.start_time(pid).filter(|birth|birth.is_finite() && *birth > 0.) {lives.push((pid,birth));continue;}
+        match procs.recipe(pid) {
+            Ok(recipe) if recipe.birth.is_finite() && recipe.birth > 0.=>lives.push((pid,recipe.birth)),
+            Err(error) if crate::list::procs::exited(&error)=>{},
+            Err(error) if error.kind()==std::io::ErrorKind::NotFound=>{
+                let fresh=procs.children(Duration::ZERO).map_err(|_|unread())?;
+                if fresh.values().any(|children|children.contains(&pid)) {return Err(unread());}
+            },
+            _=>return Err(unread()),
+        }
+    }
+    // Reaproveitamento de PID ou mudança de pai durante a leitura não autoriza matar outro processo.
+    let fresh=procs.children(Duration::ZERO).map_err(|_|unread())?;
+    let owned=crate::list::discover::descendants(root,&fresh);
+    let mut confirmed=Vec::new();
+    for (pid,birth) in lives {
+        if owned.contains(&pid) {confirmed.push((pid,birth));}
+        else if !super::lifecycle::process_absent(procs,pid,birth)? {return Err(unread());}
+    }
+    Ok(confirmed)
 }
 
 fn cleanup_uncertain(detail: &str) -> RuntimeError {
@@ -1222,14 +1247,13 @@ impl RuntimeRegistry {
         let before=Stop::Before;
         match &current.life {
             Life::Antigravity { meta, root, .. } => {
+                let lives=if *root > 0 {tree(*root).map_err(before)?} else {Vec::new()};
                 if meta.is_some() {
                     self.stop_antigravity_transfer(name, &current.spec.key, current.generation).await.map_err(Stop::Alive)?;
                 } else {
-                    // Fechar o pane confirma só o agente: o que ele abriu sai pela árvore lida antes.
-                    let lives=if *root>0 {tree(*root).map_err(before)?} else {Vec::new()};
                     self.stop_other_for_switch(name).await.map_err(Stop::Alive)?;
-                    stop_tree(lives).await.map_err(Stop::Alive)?;
                 }
+                stop_tree(lives).await.map_err(Stop::Alive)?;
             },
             Life::Terminal { target }=>{
                 let io=crate::terminal_input::ProcessIo::default();
@@ -1601,5 +1625,39 @@ mod tests {
     fn an_unreadable_environment_refuses_instead_of_guessing_not_read_only() {
         let error=spec_of(&Sealed,7,"k","s1","/w".into(),0.0).unwrap_err();
         assert_eq!(error.code,"lifecycle_process_read");
+    }
+}
+
+#[cfg(test)]
+mod tree_identity_tests {
+    use super::*;
+    use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
+    struct Snapshot {gone:AtomicBool,permission:bool,vanish_on_read:bool,moved:bool}
+    impl ProcessView for Snapshot {
+        fn children(&self,_:Duration)->std::io::Result<Arc<crate::list::procs::ChildrenMap>> {
+            Ok(Arc::new([(0,vec![1]),(1,if self.gone.load(Ordering::SeqCst) {Vec::new()} else {vec![2]})].into()))
+        }
+        fn argv(&self,_:i64)->Vec<String> {Vec::new()}
+        fn cwd(&self,_:i64)->Option<PathBuf> {None}
+        fn env_var(&self,_:i64,_:&str)->std::io::Result<Option<std::ffi::OsString>> {Ok(None)}
+        fn start_time(&self,pid:i64)->Option<f64> {
+            if pid == 1 {Some(10.0)} else if self.moved {self.gone.store(true,Ordering::SeqCst);Some(20.0)} else {None}
+        }
+        fn recipe(&self,pid:i64)->std::io::Result<crate::list::procs::ProcessRecipe> {
+            if self.moved {return Ok(crate::list::procs::ProcessRecipe {pid,birth:20.,executable:"program".into(),cwd:"/".into(),argv:Vec::new(),environ:Vec::new(),cgroup:None});}
+            if self.permission {Err(std::io::ErrorKind::PermissionDenied.into())}
+            else {if self.vanish_on_read {self.gone.store(true,Ordering::SeqCst);}Err(std::io::ErrorKind::NotFound.into())}
+        }
+    }
+    #[test]
+    fn a_process_with_unreadable_birth_is_not_silently_omitted_from_the_tree() {
+        let blocked=Snapshot {gone:AtomicBool::new(false),permission:true,vanish_on_read:false,moved:false};
+        assert_eq!(tree_from(&blocked,1).unwrap_err().code,"lifecycle_process_read");
+        let vanished=Snapshot {gone:AtomicBool::new(false),permission:false,vanish_on_read:true,moved:false};
+        assert_eq!(tree_from(&vanished,1).unwrap(),vec![(1,10.0)]);
+        let present=Snapshot {gone:AtomicBool::new(false),permission:false,vanish_on_read:false,moved:false};
+        assert_eq!(tree_from(&present,1).unwrap_err().code,"lifecycle_process_read");
+        let moved=Snapshot {gone:AtomicBool::new(false),permission:false,vanish_on_read:false,moved:true};
+        assert_eq!(tree_from(&moved,1).unwrap_err().code,"lifecycle_process_read","um PID vivo fora da árvore não autoriza encerramento");
     }
 }

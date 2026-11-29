@@ -13039,5 +13039,7 @@
   "native_kimi_mode_auto": "Never Ask",
   "provider_transfer_title": "Switch “{name}” to {agent}",
   "provider_transfer_confirm": "Switch to {agent}",
-  "session_transfer_destination_failed": "The destination agent did not start: {error}"
+  "session_transfer_destination_failed": "The destination agent could not be opened. Check the session before trying again.",
+  "reasoning_level_none": "None",
+  "reasoning_level_minimal": "Minimal"
 }

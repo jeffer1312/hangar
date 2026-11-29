@@ -186,6 +186,13 @@ fn reloaded_choice(catalog: &[ModelOption], provider: &str, local_proxy: bool,
     (model, effort)
 }
 
+fn explicit_transfer_model(catalog:&[ModelOption],current:&str,preferred:Option<&str>) -> String {
+    let selectable=|model:&&ModelOption| model.id != "default" && !model.value().is_empty();
+    catalog.iter().filter(selectable).find(|model|model.value() == current)
+        .or_else(||preferred.and_then(|preferred|catalog.iter().filter(selectable).find(|model|model.value() == preferred)))
+        .or_else(||catalog.iter().find(selectable)).map(ModelOption::value).unwrap_or_default()
+}
+
 fn creation_tier(tier: Option<&str>, available: bool, ultrafast: bool, fresh: bool) -> Option<&str> {
     tier.filter(|tier| available && fresh && (matches!(*tier, "default" | "priority") || (*tier == "ultrafast" && ultrafast)))
 }
@@ -599,8 +606,8 @@ impl NewSession {
         self.defaults_ready = saved.is_ok();
         if let Err(error) = &saved { self.error = Some(tr("create_default_failed").replace("{erro}", &Hangar::fetch_failure(error))); }
         let result = saved.as_ref().map_err(Clone::clone).and(result);
-        let catalog_default = result.as_ref().ok().and_then(|v| v.get("default")).and_then(Value::as_str).map(str::to_owned);
         let saved = saved.ok().flatten();
+        let preferred_model=result.as_ref().ok().and_then(|value|value["default"].as_str()).map(str::to_owned);
         let catalog = result.map_err(|e| Hangar::fetch_failure(&e)).and_then(|v| {
             let mut models: Vec<ModelOption> = serde_json::from_value(v.get("models").cloned().unwrap_or_default()).map_err(|_| tr("invalid_response"))?;
             // O picker do Claude dá o mesmo id (`opus`) às versões antigas: escolher "Opus 4.6" abriria o Opus atual.
@@ -622,11 +629,11 @@ impl NewSession {
             (self.model, self.effort) = reloaded_choice(self.catalog(), self.provider, self.proxy_accounts().is_some(),
                 (self.model.clone(), self.effort.clone()), remembered);
         }
-        // A troca para o Claude exige modelo: sem escolha lembrada, entra o padrão do catálogo.
-        if self.is_transfer() && self.provider == "claude" && self.model.is_empty() {
-            let models = || self.catalog().iter().filter(|m| m.id != "default");
-            let picked = models().find(|m| catalog_default.as_deref() == Some(m.id.as_str())).or_else(|| models().next()).map(|m| m.value().to_owned());
-            if let Some(model) = picked { self.model = model; }
+        if self.is_transfer() && self.provider == "claude" && self.models.ok().is_some() {
+            let preferred=self.saved_default.as_ref().map(|saved|saved.0.as_str())
+                .filter(|model|self.catalog().iter().any(|row|row.value() == *model)).or(preferred_model.as_deref());
+            self.model=explicit_transfer_model(self.catalog(),&self.model,preferred);
+            if !self.levels().contains(&self.effort) {self.effort.clear();}
         }
         if self.scheduled && self.models.ok().is_some() && !self.configs.loading && !self.codex.loading && (self.provider != "claude" || self.engine.is_empty() || !self.engines.loading) {
             if let Some(template) = self.scheduled_template.take().filter(|_| !self.model_choice_touched) {
@@ -867,9 +874,9 @@ impl NewSession {
                 |this, window, cx| this.load_models(window, cx), cx),
             _ => {
                 let provider = self.provider;
-                // Na troca para o Claude o modelo vai explícito: "Padrão" travaria a confirmação.
-                let rows = std::iter::once((String::new(), tr("create_default"), String::new())).filter(|_| !(self.is_transfer() && provider == "claude"))
+                let rows = std::iter::once((String::new(), tr("create_default"), String::new()))
                     .chain(self.catalog().iter().filter(|m| m.id != "default").map(|m| (m.value(), m.label(), m.hint())))
+                    .filter(|(id, _, _)| !(self.is_transfer() && provider == "claude" && id.is_empty()))
                     .filter(|(_, label, hint)| wanted(&query, label, hint))
                     .map(|(id, label, hint)| {
                         let on = self.model == id || matched_model(self.catalog(), self.provider, self.proxy_accounts().is_some(), &self.model)
@@ -1518,6 +1525,15 @@ impl NewSession {
 #[cfg(test)]
 mod tests {
     use super::{ModelOption, QuotaLine, exhausted, quota_switch, until};
+
+    #[test]
+    fn transfer_models_resolve_a_concrete_default_without_replacing_an_explicit_choice() {
+        let models:Vec<ModelOption>=serde_json::from_value(serde_json::json!([{"id":"default"},{"id":"first"},{"id":"preferred"}])).unwrap();
+        assert_eq!(super::explicit_transfer_model(&models,"",Some("preferred")),"preferred");
+        assert_eq!(super::explicit_transfer_model(&models,"",None),"first");
+        assert_eq!(super::explicit_transfer_model(&models,"first",Some("preferred")),"first");
+        assert_eq!(super::explicit_transfer_model(&[],"",None),"");
+    }
 
     #[test]
     fn fast_creation_requires_an_advertised_priority_tier() {

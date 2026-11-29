@@ -162,12 +162,16 @@ impl<'a> Ctx<'a> {
     /// descobrir custaria ler o começo de cada transcript, o que o Python não fazia.
     fn row_listed(&self, f: &Claude, row: &ArchiveRow) -> bool { (row.has_user || self.settled(f, &row.preview)) && !row.internal }
 
-    /// Se entra no Arquivo sem ler o cabeçalho (lista de pastas): o índice, ou o `_tem_usuario` sem prévia.
+    fn transfer_record(&self,f:&Claude) -> std::io::Result<Option<Value>> {
+        crate::speech::history::transfer_history::native_record(&self.st.accounts.env.home,"claude",&crate::locate::session_key(&f.path.to_string_lossy()))
+    }
+
+    /// Uma transferência concluída continua localizável quando a origem fica indisponível.
     fn listed(&self, f: &Claude) -> bool {
-        // A pasta conta o que a lista mostra: transferência ilegível ou não concluída fica fora das duas.
-        let key = crate::locate::session_key(&f.path.to_string_lossy());
-        if crate::speech::history::transfer_history::native_record(&self.st.accounts.env.home, "claude", &key).is_err() { return false; }
-        match self.row(f) { Some(row) => self.row_listed(f, row), None => self.settled(f, "") || has_user_line(&f.path) }
+        match self.transfer_record(f) {
+            Ok(Some(_))=>true,Err(_)=>false,
+            Ok(None)=>match self.row(f) {Some(row)=>self.row_listed(f,row),None=>self.settled(f,"") || has_user_line(&f.path)},
+        }
     }
 
     /// O cwd do índice; fora dele, o do cabeçalho.
@@ -177,10 +181,10 @@ impl<'a> Ctx<'a> {
     /// lido do disco (`_head_info`).
     fn facts(&self, f: &Claude) -> Facts {
         let home = &self.st.accounts.env.home;
-        match crate::speech::history::transfer_history::native_record(home,"claude",&crate::locate::session_key(&f.path.to_string_lossy())) {
+        match self.transfer_record(f) {
             Ok(Some(record)) => {
                 if let Some(row) = self.row(f) {
-                    return Facts {preview:row.preview.clone(),cwd:row.cwd.clone(),listed:row.has_user,last:Some(row.last_text.clone())};
+                    return Facts {preview:row.preview.clone(),cwd:row.cwd.clone(),listed:true,last:Some(row.last_text.clone())};
                 }
                 let composed = crate::speech::history::transfer_history::archived_claude_tail(&record,&f.path,home,1);
                 return match composed {
@@ -188,7 +192,6 @@ impl<'a> Ctx<'a> {
                         let preview = record["source"]["path"].as_str().map(|path|read_head(Path::new(path)).preview).unwrap_or_default();
                         Facts {listed:true,preview,cwd:record["origin_meta"]["cwd"].as_str().map(str::to_owned),last:Some(last_message(events.iter().rev()).unwrap_or_default())}
                     }
-                    // A pasta já conta esta conversa: ela aparece, sem a cópia injetada como prévia.
                     Err(_) => Facts {listed:true,preview:String::new(),cwd:record["origin_meta"]["cwd"].as_str().map(str::to_owned),last:Some(String::new())},
                 };
             }
