@@ -2114,6 +2114,14 @@ impl Hangar {
 
     /// Instala o histórico que esperava o stream assentar; sem nada guardado, não faz nada. Depois do prazo ou da queda
     /// a espera acabou: o stream conta como assentado, senão a mesma guarda reteria o histórico de novo.
+    fn arm_history_hold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (selection, revision) = (self.selection, self.revision);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(HISTORY_HOLD_MAX).await;
+            let _ = this.update_in(cx, |this, window, cx| if this.selection == selection && this.revision == revision { this.release_held_history(window, cx) });
+        }).detach();
+    }
+
     fn release_held_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.stream_caught_up = true;
         if let Some(envelope) = self.held_history.take() {
@@ -2412,6 +2420,7 @@ impl Hangar {
                     self.chat_online = true;
                     self.error = None;
                     if !self.history_started { self.load_history(cx); }
+                    if self.held_history.is_some() { self.arm_history_hold(window, cx); }
                 } else {
                     let back = !self.list_online;
                     self.list_online = true;
@@ -2549,11 +2558,8 @@ impl Hangar {
                 api::open_trace(|| "history held".into());
                 self.held_history = Some(Envelope { connection: envelope.connection, selection: envelope.selection,
                     payload: Payload::History(revision, limit, result) });
-                let (selection, revision) = (self.selection, self.revision);
-                cx.spawn_in(window, async move |this, cx| {
-                    cx.background_executor().timer(HISTORY_HOLD_MAX).await;
-                    let _ = this.update_in(cx, |this, window, cx| if this.selection == selection && this.revision == revision { this.release_held_history(window, cx) });
-                }).detach();
+                // Antes do stream conectar o prazo não corre: ele mede a entrega inicial, que ainda não começou.
+                if self.chat_online { self.arm_history_hold(window, cx); }
                 visible = false;
             }
             Payload::History(revision, limit, result) if revision == self.revision && limit == self.history_limit => {
@@ -2584,7 +2590,8 @@ impl Hangar {
                         self.history_installed = true;
                         for update in std::mem::take(&mut self.pending_chat) { self.apply_chat_update(update, window, cx); }
                         api::open_trace(|| "pending applied".into());
-                        self.error = None;
+                        // Stream que caiu enquanto a página vinha: o aviso dele fica.
+                        if self.chat_online { self.error = None; }
                         self.ensure_commands(false, cx);
                         self.discover_plan();
                         // A primeira conta de subagentes espera a conversa chegar, como o `aoAquecer` do web.

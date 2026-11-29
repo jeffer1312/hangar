@@ -188,17 +188,34 @@ struct HookFails {
 
 const HOOK_FAILURE: &str = "hook_non_blocking_error";
 
-/// Varredura de `[0, to)` de um transcript: as linhas de falha de hook (byte de início e json) e os últimos bytes
-/// lidos, que provam na volta que o arquivo só cresceu.
+/// Varredura de `[0, to)` de um transcript: cada falha de hook (byte de início, hook e, na primeira do hook, id e
+/// detalhe da nota) e os últimos bytes lidos, que provam na volta que o arquivo só cresceu.
+#[derive(Clone)]
 struct HookScan {
     to: u64,
     tail: Vec<u8>,
-    lines: Vec<(u64, Map<String, Value>)>,
+    lines: Vec<HookLine>,
+}
+
+#[derive(Clone)]
+struct HookLine {
+    at: u64,
+    name: String,
+    first: Option<(String, String)>,
 }
 
 static HOOK_SCANS: LazyLock<std::sync::Mutex<HashMap<std::path::PathBuf, HookScan>>> = LazyLock::new(Default::default);
 const HOOK_SCANS_MAX: usize = 256;
-const HOOK_SCAN_TAIL: u64 = 64;
+const HOOK_SCAN_TAIL: usize = 64;
+
+/// Hook e detalhe da nota de uma linha de falha de hook; `None` para as outras linhas.
+fn hook_fields(obj: &Map<String, Value>) -> Option<(&Map<String, Value>, String, String)> {
+    let att = obj.get("attachment").and_then(Value::as_object).filter(|att| att.get("type").and_then(Value::as_str) == Some(HOOK_FAILURE))?;
+    let name = att.get("hookName").or_else(|| att.get("hookEvent")).and_then(Value::as_str).unwrap_or("hook").to_owned();
+    let reason = hook_failure_reason(att.get("stderr").and_then(Value::as_str), att.get("exitCode").and_then(Value::as_i64));
+    let detail = format!("{name}: {reason}");
+    Some((att, name, detail))
+}
 
 /// Continua a varredura guardada até `to`; arquivo menor ou com outros bytes no ponto guardado é relido do começo.
 fn hook_scan(path: &std::path::Path, cached: Option<HookScan>, to: u64) -> std::io::Result<HookScan> {
@@ -219,6 +236,7 @@ fn hook_scan(path: &std::path::Path, cached: Option<HookScan>, to: u64) -> std::
     }
     file.seek(SeekFrom::Start(scan.to))?;
     let mut rd = std::io::BufReader::new(file);
+    let mut seen: std::collections::HashSet<String> = scan.lines.iter().map(|line| line.name.clone()).collect();
     let (mut at, mut raw) = (scan.to, Vec::new());
     while at < to {
         raw.clear();
@@ -229,12 +247,15 @@ fn hook_scan(path: &std::path::Path, cached: Option<HookScan>, to: u64) -> std::
         }
         if memchr::memmem::find(&raw, HOOK_FAILURE.as_bytes()).is_some()
             && let Some(Value::Object(obj)) = pyjson::loads_lossless(&String::from_utf8_lossy(&raw))
-            && obj.get("entrypoint").and_then(Value::as_str) == Some("cli") && obj.get("type").and_then(Value::as_str) == Some("attachment") {
-            scan.lines.push((at, obj));
+            && obj.get("entrypoint").and_then(Value::as_str) == Some("cli") && obj.get("type").and_then(Value::as_str) == Some("attachment")
+            && let Some((_, name, detail)) = hook_fields(&obj) {
+            let first = seen.insert(name.clone()).then(|| (format!("hookfail:{}", obj.get("uuid").and_then(Value::as_str).unwrap_or("")), detail));
+            scan.lines.push(HookLine { at, name, first });
         }
         at += n as u64;
-        let keep = (n as u64).min(HOOK_SCAN_TAIL) as usize;
-        scan.tail = raw[raw.len() - keep..].to_vec();
+        let keep = n.min(HOOK_SCAN_TAIL);
+        scan.tail.clear();
+        scan.tail.extend_from_slice(&raw[raw.len() - keep..]);
     }
     scan.to = at;
     Ok(scan)
@@ -259,10 +280,12 @@ impl NoticeFold {
         if self.hooks_known {
             return Ok(());
         }
-        let cached = HOOK_SCANS.lock().ok().and_then(|mut scans| scans.remove(path));
+        // Cópia, não retirada: leitores do mesmo arquivo ao mesmo tempo (o ao vivo e o `/history`) aproveitam a varredura.
+        let cached = HOOK_SCANS.lock().ok().and_then(|scans| scans.get(path).cloned());
         let scan = hook_scan(path, cached, to)?;
-        for (_, obj) in scan.lines.iter().take_while(|(at, _)| *at < to) {
-            self.hook_failure(obj, obj.get("uuid").and_then(Value::as_str).unwrap_or(""), None);
+        for line in scan.lines.iter().take_while(|line| line.at < to) {
+            if let Some(fails) = self.hooks.get_mut(&line.name) { fails.count += 1; }
+            else if let Some((id, detail)) = &line.first { self.hooks.insert(line.name.clone(), HookFails { id: id.clone(), detail: detail.clone(), count: 1 }); }
         }
         self.hooks_known = true;
         if let Ok(mut scans) = HOOK_SCANS.lock() {
@@ -363,14 +386,11 @@ impl NoticeFold {
 
     /// A primeira falha de cada hook no arquivo vira nota; as seguintes só somam nela.
     fn hook_failure(&mut self, obj: &Map<String, Value>, uid: &str, at: Option<f64>) -> Option<ChatEvent> {
-        let att = obj.get("attachment").and_then(Value::as_object).filter(|att| att.get("type").and_then(Value::as_str) == Some(HOOK_FAILURE))?;
-        let name = att.get("hookName").or_else(|| att.get("hookEvent")).and_then(Value::as_str).unwrap_or("hook").to_owned();
+        let (att, name, detail) = hook_fields(obj)?;
         if let Some(fails) = self.hooks.get_mut(&name) {
             fails.count += 1;
             return None;
         }
-        let reason = hook_failure_reason(att.get("stderr").and_then(Value::as_str), att.get("exitCode").and_then(Value::as_i64));
-        let detail = format!("{name}: {reason}");
         let id = format!("hookfail:{uid}");
         let command = att.get("command").and_then(Value::as_str);
         let event = hook_note(id.clone(), &name, detail.clone(), command, at);
@@ -1052,6 +1072,37 @@ fn assistant(obj: &Map<String, Value>, msg: &Map<String, Value>, uid: &str, item
 mod tests {
     use hangar_api::chat::{ChatEvent, ChatKind, PatchHunk};
     use serde_json::{json, Value};
+
+    fn hook_fail(uuid: &str) -> String {
+        json!({"type":"attachment","entrypoint":"cli","uuid":uuid,
+            "attachment":{"type":"hook_non_blocking_error","hookName":"Stop","stderr":"boom","exitCode":1}}).to_string() + "\n"
+    }
+
+    fn seeded(path: &std::path::Path, to: u64) -> Option<(String, u32)> {
+        let mut fold = super::NoticeFold::new(false);
+        fold.seed_hooks(path, to).unwrap();
+        fold.hooks.get("Stop").map(|fails| (fails.id.clone(), fails.count))
+    }
+
+    #[test]
+    fn hook_seed_reads_only_what_grew_and_rereads_a_rewritten_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let other = "{\"type\":\"user\"}\n";
+        let body = format!("{}{other}{}", hook_fail("a"), hook_fail("b"));
+        std::fs::write(&path, &body).unwrap();
+        let len = body.len() as u64;
+        assert_eq!(seeded(&path, len), Some(("hookfail:a".into(), 2)));
+        // Pedido que começa antes do já lido conta só o que vem antes dele.
+        assert_eq!(seeded(&path, hook_fail("a").len() as u64), Some(("hookfail:a".into(), 1)));
+        let grown = format!("{body}{}{other}", hook_fail("c"));
+        std::fs::write(&path, &grown).unwrap();
+        assert_eq!(seeded(&path, grown.len() as u64), Some(("hookfail:a".into(), 3)));
+        // Regravado com outro conteúdo: a varredura guardada não vale mais.
+        let rewritten = format!("{other}{}{other}{other}{other}{other}", hook_fail("z"));
+        std::fs::write(&path, &rewritten).unwrap();
+        assert_eq!(seeded(&path, rewritten.len() as u64), Some(("hookfail:z".into(), 1)));
+    }
 
     use super::super::{LineParser, Provider};
 
