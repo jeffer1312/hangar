@@ -5122,6 +5122,7 @@ export interface ResourceCatalogItem {
   description: string;
   catalog: number;
   load: number | null;
+  inactive_reason?: string;
 }
 export interface ResourceCatalog {
   skills: ResourceCatalogItem[];

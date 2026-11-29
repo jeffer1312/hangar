@@ -11,6 +11,7 @@ struct Resource {
     details: Option<String>,
     catalog: usize,
     load: Option<usize>,
+    inactive_reason: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -29,12 +30,22 @@ pub(super) struct CatalogPage {
 /// Nome e descrição à esquerda; o peso no catálogo e o custo ao usar, em colunas de número.
 const COLUMNS: [Option<f32>; 3] = [None, Some(88.), Some(88.)];
 
-pub(crate) fn resource_row(name: String, description: String, catalog: usize, load: Option<usize>) -> Div {
+pub(crate) fn resource_row(
+    name: String, description: String, catalog: usize, load: Option<usize>, inactive_reason: Option<&str>,
+) -> Div {
+    let status = inactive_reason.map(|reason| match reason {
+        "orchestration_disabled" => tr("catalog_orchestration_disabled"),
+        "whatsapp_not_installed" => tr("catalog_whatsapp_not_installed"),
+        _ => tr("catalog_inactive"),
+    });
+    let color = if status.is_some() { theme::muted() } else { theme::text() };
     settings_table_row(&COLUMNS, [
         div().flex().flex_col().gap(px(2.))
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(name))
+            .child(div().flex().flex_wrap().items_center().gap_2()
+                .child(div().text_sm().text_color(color).font_weight(FontWeight::SEMIBOLD).child(name))
+                .when_some(status, |row, label| row.child(super::vault::chip(label, theme::muted(), theme::inset()))))
             .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(description)).into_any_element(),
-        table_number(format!("≈ {catalog}")).into_any_element(),
+        table_number(format!("≈ {catalog}")).text_color(color).into_any_element(),
         table_number(load.map_or_else(|| tr("catalog_varies"), |n| format!("+{n}"))).text_color(theme::muted()).into_any_element(),
     ]).items_start()
 }
@@ -89,7 +100,13 @@ impl Hangar {
         });
         let query = fold(input.read(cx).value().trim());
         let items = if is_tools { &data.tools } else { &data.skills };
-        let total = items.iter().map(|i| i.catalog).sum::<usize>().to_string();
+        let total_key = if items.iter().any(|i| i.inactive_reason.is_some()) {
+            "native_catalog_available_total"
+        } else {
+            "native_catalog_total"
+        };
+        let total = items.iter().filter(|i| i.inactive_reason.is_none())
+            .map(|i| i.catalog).sum::<usize>().to_string();
         let mut rows: Vec<_> = items.iter().map(|item| {
             let key = format!("resource_summary_{}", item.name.replace('-', "_"));
             let description = crate::i18n::tr_web(&key, &Default::default()).unwrap_or_else(|| item.description.clone());
@@ -100,7 +117,7 @@ impl Hangar {
             else { b.0.catalog.cmp(&a.0.catalog).then(a.0.name.cmp(&b.0.name)) });
         // O total do catálogo é o número que a pessoa compara entre as abas: fica à vista, junto da busca.
         let total = div().px(px(10.)).py(px(5.)).rounded(px(8.)).border_1().border_color(theme::border()).bg(theme::inset())
-            .text_size(px(12.)).text_color(theme::muted()).font_family(theme::MONO).child(tr_shared("native_catalog_total", &[("n", &total)]));
+            .text_size(px(12.)).text_color(theme::muted()).font_family(theme::MONO).child(tr_shared(total_key, &[("n", &total)]));
         let sort = Button::new("catalog-sort").outline().small()
             .label(if self.resource_catalog.alphabetical { tr("catalog_alpha") } else { tr("catalog_weight") })
             .on_click(cx.listener(|this, _, _, cx| { this.resource_catalog.alphabetical ^= true; cx.notify(); }));
@@ -117,7 +134,7 @@ impl Hangar {
         for (index, (item, short)) in rows.into_iter().enumerate() {
             let expanded = self.resource_catalog.expanded.as_ref() == Some(&item.name);
             let name = item.name.clone();
-            table = table.child(resource_row(name.clone(), short, item.catalog, item.load).id(("catalog-item", index)).cursor_pointer()
+            table = table.child(resource_row(name.clone(), short, item.catalog, item.load, item.inactive_reason.as_deref()).id(("catalog-item", index)).cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| { this.resource_catalog.expanded = (!expanded).then(|| name.clone()); cx.notify(); })));
             if expanded {
                 let details = item.details.as_deref().unwrap_or(&item.description).to_owned();

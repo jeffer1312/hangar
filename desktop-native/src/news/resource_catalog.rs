@@ -13,5 +13,5 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     };
     div().w(width).p_4().h(px(155.)).flex().flex_col().gap_3().text_color(theme::text())
         .child(if tool { tr("catalog_mcp") } else { tr("catalog_skills") })
-        .child(resource_row(name.to_owned(), description, size, load)).into_any_element()
+        .child(resource_row(name.to_owned(), description, size, load, None)).into_any_element()
 }
