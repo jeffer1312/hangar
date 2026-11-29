@@ -30,11 +30,11 @@ pub(super) struct CatalogPage {
 pub(crate) fn resource_row(
     name: String, description: String, catalog: usize, load: Option<usize>, inactive_reason: Option<&str>,
 ) -> Div {
-    let status = inactive_reason.map(|reason| tr(match reason {
-        "orchestration_disabled" => "catalog_orchestration_disabled",
-        "whatsapp_not_installed" => "catalog_whatsapp_not_installed",
-        _ => "catalog_inactive",
-    }));
+    let status = inactive_reason.map(|reason| match reason {
+        "orchestration_disabled" => tr("catalog_orchestration_disabled"),
+        "whatsapp_not_installed" => tr("catalog_whatsapp_not_installed"),
+        _ => tr("catalog_inactive"),
+    });
     let color = if status.is_some() { theme::muted() } else { theme::text() };
     div().flex().gap_3().items_start().w_full()
         .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
