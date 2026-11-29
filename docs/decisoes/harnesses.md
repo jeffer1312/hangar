@@ -5,6 +5,12 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 
 ## Regras vigentes
 
+- **Reconhecimento e reconciliação de entradas de hooks são do `hangar-harness-hooks`.**
+  O crate recebe JSON, caminhos, seleção e plataforma; contas concretas, descoberta,
+  trava e gravação ficam na composição de `harness_setup/hooks.rs` do servidor.
+  A fachada conserva os consumidores e os formatos existentes. Os testes da lógica
+  acompanham o crate; os testes de instalação permanecem no servidor.
+
 - **O condutor dos agentes com terminal é do `hangar-terminal-drive`.** Pi, omp, Kimi e
   Antigravity usam o mesmo condutor de envio e controle. O Codex aberto diretamente no terminal
   usa a entrada física desse condutor. O `hangar-server` mantém a descoberta, a fila, a observação
