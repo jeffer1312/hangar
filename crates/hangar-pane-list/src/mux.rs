@@ -1,0 +1,400 @@
+//! Listagem e identificação dos panes do multiplexador, com leitura direta conferida do psmux.
+use std::ffi::OsString;
+use std::time::Duration;
+
+/// Falha contornada durante a leitura; os campos descrevem o diagnóstico sem saída bruta.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReadProblem {
+    pub code: &'static str,
+    pub key: String,
+    pub reason: &'static str,
+}
+
+/// Os 8 campos de `list_panes_all` e o endereço do pane no psmux, numa chamada só.
+pub const LIST_PANES_FORMAT: &str = "#{session_name}\t#{pane_active}\t#{pane_pid}\t#{pane_current_path}\t#{pane_id}\t#{@cp_hidden}\t#{CP_PROVIDER}\t#{session_created}\t#{window_index}\t#{pane_index}\t#{pane_dead}";
+const PROVIDERS: [&str; 6] = ["claude", "codex", "pi", "omp", "kimi", "antigravity"];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pane {
+    pub session: String,
+    pub active: bool,
+    pub pid: Option<u32>,
+    pub cwd: String,
+    pub pane_id: String,
+    pub hidden: bool,
+    pub provider: Option<String>,
+    pub session_created: Option<u64>,
+    pub window_index: Option<u32>,
+    pub pane_index: Option<u32>,
+    pub dead: bool,
+}
+
+impl Pane {
+    /// Endereço que mira este pane. O psmux numera `%N` por SESSÃO, e `-t %N` lá cai na sessão de
+    /// quem chama (`tmux.py:alvo_de_pane`); `None` = sem alvo preciso, quem chama usa `=<sessão>:`.
+    pub fn target(&self) -> Option<String> {
+        if cfg!(windows) { self.psmux_target() } else { Some(self.pane_id.clone()) }
+    }
+
+    fn psmux_target(&self) -> Option<String> {
+        Some(format!("={}:{}.{}", self.session, self.window_index?, self.pane_index?))
+    }
+}
+
+/// O multiplexador não respondeu: a lista é desconhecida, não vazia.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MuxUnavailable { pub code: &'static str }
+
+impl std::fmt::Display for MuxUnavailable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.code) }
+}
+impl std::error::Error for MuxUnavailable {}
+
+/// Uma linha por pane, e quantas linhas não vazias ficaram de fora por terem menos de 5 campos
+/// (cwd com `\n` parte o pane em dois). Os demais campos podem faltar (opção de usuário que o
+/// multiplexador não interpola): faltando, a sessão aparece como sempre.
+pub fn parse_list_panes(output: &str) -> (Vec<Pane>, usize) {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let mut dropped = 0;
+    let panes = output.lines().filter_map(|line| {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 5 {
+            dropped += usize::from(!line.trim().is_empty());
+            return None;
+        }
+        let field = |i: usize| parts.get(i).copied().unwrap_or("");
+        Some(Pane {
+            session: parts[0].to_string(),
+            active: parts[1] == "1",
+            pid: if digits(parts[2]) { parts[2].parse().ok() } else { None },
+            cwd: live_cwd(parts[3]),
+            pane_id: parts[4].to_string(),
+            hidden: field(5) == "1",
+            provider: PROVIDERS.contains(&field(6)).then(|| field(6).to_string()),
+            session_created: if digits(field(7)) { field(7).parse().ok().filter(|n| *n > 0) } else { None },
+            window_index: if digits(field(8)) { field(8).parse().ok() } else { None },
+            pane_index: if digits(field(9)) { field(9).parse().ok() } else { None },
+            dead: field(10) == "1",
+        })
+    }).collect();
+    (panes, dropped)
+}
+
+/// Pasta apagada com o processo dentro: o Linux devolve o caminho com " (deleted)" no fim, e com
+/// ele a pasta da conversa (`projects/<cwd>`) não é achada.
+fn live_cwd(cwd: &str) -> String {
+    match cwd.strip_suffix(" (deleted)") {
+        Some(base) if !std::path::Path::new(cwd).exists() => base.to_string(),
+        _ => cwd.to_string(),
+    }
+}
+
+use hangar_core::terminal_process::mux_absence as is_absence;
+
+pub struct Mux { program: OsString, timeout: Duration, direct: Option<Direct>, revalidate: Duration, direct_budget: Duration, shared: SharedPanes }
+
+/// Os panes que a lista acabou de ler, com a hora da leitura.
+type SharedPanes = std::sync::Arc<std::sync::Mutex<Option<(std::time::Instant, std::sync::Arc<Vec<Pane>>)>>>;
+
+/// A leitura é do programa, não do `Mux`: a lista e a vigia do Codex criam cada uma o seu.
+fn shared_panes(program: &OsString) -> SharedPanes {
+    static SHARED: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<OsString, SharedPanes>>> =
+        std::sync::LazyLock::new(Default::default);
+    SHARED.lock().unwrap_or_else(|e| e.into_inner()).entry(program.clone()).or_default().clone()
+}
+
+/// Leitura direta do psmux (Windows): vale só para os servidores que uma comparação com o CLI
+/// conferiu; servidor novo, recriado ou falha voltam ao CLI.
+struct Direct { dir: std::path::PathBuf, gate: std::sync::Arc<std::sync::Mutex<Gate>> }
+
+type GateKey = (OsString, std::path::PathBuf);
+
+/// Motivo de cada tentativa sem conferência, por pasta de dados: diagnóstico dos testes.
+#[cfg(test)]
+static MISSES: std::sync::Mutex<Vec<(std::path::PathBuf, &'static str)>> = std::sync::Mutex::new(Vec::new());
+/// Uma entrada por leitura direta concluída, por pasta de dados: o que os testes contam.
+#[cfg(test)]
+static DIRECT_READS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// A conferência é do programa e da pasta de dados, não do `Mux`: quem cria um por pedido a reaproveita.
+type Gates = std::collections::HashMap<GateKey, std::sync::Arc<std::sync::Mutex<Gate>>>;
+static GATES: std::sync::LazyLock<std::sync::Mutex<Gates>> = std::sync::LazyLock::new(Default::default);
+
+fn shared_gate(program: &OsString, dir: &std::path::Path) -> std::sync::Arc<std::sync::Mutex<Gate>> {
+    GATES.lock().unwrap_or_else(|e| e.into_inner()).entry((program.clone(), dir.to_path_buf()))
+        .or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(Gate::Unchecked))).clone()
+}
+
+/// A pasta do psmux cuja leitura direta de `program` está conferida agora para o servidor `base`. A
+/// escrita da entrada só vai direto com isso: o servidor responde `OK` até a alvo errado, e só a
+/// conferência da lista contra o CLI prova que aquele registro é o do programa.
+pub fn verified_direct(program: &std::ffi::OsStr, base: &str) -> Option<std::path::PathBuf> {
+    let gates: Vec<_> = GATES.lock().unwrap_or_else(|e| e.into_inner()).iter()
+        .filter(|((p, _), _)| p.as_os_str() == program).map(|((_, dir), gate)| (dir.clone(), gate.clone())).collect();
+    gates.into_iter().find(|(_, gate)| matches!(&*gate.lock().unwrap_or_else(|e| e.into_inner()),
+        Gate::Verified { servers, at } if at.elapsed() < REVALIDATE && servers.iter().any(|s| s.base == base)))
+        .map(|(dir, _)| dir)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub fn verify_for_test(program: &str, dir: &std::path::Path, servers: Vec<hangar_psmux::Server>) {
+    *shared_gate(&program.into(), dir).lock().unwrap() = Gate::Verified { servers, at: std::time::Instant::now() };
+}
+
+#[derive(Clone, Debug)]
+enum Gate {
+    /// Versão do programa ainda não lida.
+    Unchecked,
+    /// Comparações que não bateram (ou leituras que falharam) desde a última conferência.
+    Trying(u8),
+    /// Vale para estes servidores até `REVALIDATE` depois de `at`.
+    Verified { servers: Vec<hangar_psmux::Server>, at: std::time::Instant },
+    /// Versão fora da lista, `-V` sem resposta ou tentativas esgotadas; tenta de novo após `REVALIDATE`.
+    Off { at: std::time::Instant },
+}
+
+/// A cada intervalo o CLI roda de novo: confere a versão do programa (que pode ter sido trocado no
+/// mesmo caminho) e a leitura direta, e mantém a faxina de registro que o psmux faz ao iniciar.
+const REVALIDATE: Duration = Duration::from_secs(30);
+
+/// Parte do prazo do `list-panes` que a leitura direta pode gastar; o resto fica para o CLI.
+/// Curto: um servidor ocupado não pode somar muito à espera do CLI que vem depois.
+const DIRECT_BUDGET: Duration = Duration::from_millis(250);
+const DIRECT_TRIES: u8 = 3;
+
+enum DirectRead { Served(String), Compare(hangar_psmux::Listing), Skip }
+
+impl Direct {
+    fn gate(&self) -> Gate { self.gate.lock().unwrap_or_else(|e| e.into_inner()).clone() }
+    fn set(&self, gate: Gate) { *self.gate.lock().unwrap_or_else(|e| e.into_inner()) = gate; }
+    /// Uma tentativa sem conferência; a terceira seguida desliga o direto nesta vida do servidor.
+    fn missed(&self, code: &'static str) {
+        #[cfg(test)]
+        MISSES.lock().unwrap().push((self.dir.clone(), code));
+        let tries = match self.gate() { Gate::Trying(n) => n + 1, _ => 1 };
+        if tries < DIRECT_TRIES { self.set(Gate::Trying(tries)); return; }
+        self.set(Gate::Off { at: std::time::Instant::now() });
+        tracing::warn!(code, "psmux: leitura direta desligada; a lista segue pelo CLI");
+    }
+}
+
+impl Default for Mux {
+    fn default() -> Self { Self::with_program("tmux", Duration::from_secs(5)) }
+}
+
+impl Mux {
+    pub fn with_program(program: impl Into<OsString>, timeout: Duration) -> Self {
+        let dir = if cfg!(windows) { hangar_psmux::data_dir(|name| std::env::var_os(name)) } else { None };
+        match dir {
+            Some(dir) => Self::with_direct(program, timeout, dir),
+            None => {
+                let program = program.into();
+                Self { shared: shared_panes(&program), program, timeout, direct: None, revalidate: REVALIDATE, direct_budget: DIRECT_BUDGET }
+            }
+        }
+    }
+
+    /// A lista publica os panes que acabou de ler, para outro leitor do mesmo multiplexador não abrir o
+    /// programa de novo logo em seguida. `at` é de antes da leitura: o que ela mostra pode ser dali.
+    pub fn share(&self, at: std::time::Instant, panes: std::sync::Arc<Vec<Pane>>) {
+        *self.shared.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, panes));
+    }
+
+    /// Os panes publicados há menos de `max_age`. Servem para dizer que uma sessão está viva; o que falta
+    /// neles não prova ausência (linha descartada, sessão que nasceu depois).
+    pub fn shared(&self, max_age: Duration) -> Option<std::sync::Arc<Vec<Pane>>> {
+        let shared = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+        shared.as_ref().filter(|(at, _)| at.elapsed() < max_age).map(|(_, panes)| panes.clone())
+    }
+
+    /// Como `with_program`, lendo os servidores do psmux em `dir` direto quando o portão aceitar.
+    pub fn with_direct(program: impl Into<OsString>, timeout: Duration, dir: std::path::PathBuf) -> Self {
+        let program = program.into();
+        let gate = shared_gate(&program, &dir);
+        Self { shared: shared_panes(&program), program, timeout, direct: Some(Direct { dir, gate }), revalidate: REVALIDATE, direct_budget: DIRECT_BUDGET }
+    }
+
+    /// Valor de uma variável no ambiente da sessão (`show-environment`); ausente ou erro = `None`.
+    pub async fn session_env(&self, session: &str, var: &str) -> Option<String> {
+        // O psmux não aceita o `=` de casamento exato nesse comando.
+        let target = if cfg!(windows) { session.to_owned() } else { format!("={session}") };
+        let mut command = hangar_core::terminal_process::child_command(&self.program);
+        command.args(["show-environment", "-t", &target, var]).stdin(std::process::Stdio::null()).kill_on_drop(true);
+        let out = tokio::time::timeout(self.timeout, command.output()).await.ok()?.ok()?;
+        if !out.status.success() { return None; }
+        let prefix = format!("{var}=");
+        String::from_utf8_lossy(&out.stdout).lines().find_map(|line| line.trim().strip_prefix(prefix.as_str()).map(str::to_owned))
+    }
+
+    /// `tmux -V` (o psmux responde ao mesmo); `None` sem programa, no prazo estourado ou na recusa.
+    pub async fn version(&self) -> Option<String> {
+        self.version_until(tokio::time::Instant::now() + self.timeout).await
+    }
+
+    async fn version_until(&self, deadline: tokio::time::Instant) -> Option<String> {
+        // O `timeout_at` sonda o futuro antes do prazo: vencido, o processo nem começa.
+        if tokio::time::Instant::now() >= deadline { return None; }
+        let mut command = hangar_core::terminal_process::child_command(&self.program);
+        command.arg("-V").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
+        let out = tokio::time::timeout_at(deadline, command.output()).await.ok()?.ok()?;
+        if !out.status.success() { return None; }
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_owned()).filter(|v| !v.is_empty())
+    }
+
+    pub async fn list_panes(&self) -> Result<Vec<Pane>, MuxUnavailable> {
+        self.list_panes_checked().await.map(|(panes, _)| panes)
+    }
+
+    /// Os panes e, se linhas do `list-panes` ficaram de fora, o problema para o diário: a sessão
+    /// delas some da lista enquanto a lista em si responde.
+    pub async fn list_panes_checked(&self) -> Result<(Vec<Pane>, Option<ReadProblem>), MuxUnavailable> {
+        // Um prazo só para a leitura direta e o CLI que a confere ou substitui.
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        let mut unverified = None;
+        if let Some(direct) = &self.direct {
+            match self.read_direct(direct, deadline).await {
+                // Resposta autenticada que não vira pane inteiro volta ao CLI, nunca vira lista parcial.
+                DirectRead::Served(text) => match panes_of(&text) {
+                    Ok((panes, None)) => return Ok((panes, None)),
+                    _ => direct.missed("psmux_direct_unparsed"),
+                },
+                DirectRead::Compare(listing) => unverified = Some(listing),
+                DirectRead::Skip => {}
+            }
+        }
+        if tokio::time::Instant::now() >= deadline { return Err(unavailable("mux_timeout", None, None)); }
+        let mut command = hangar_core::terminal_process::child_command(&self.program);
+        command.args(["list-panes", "-a", "-F", LIST_PANES_FORMAT])
+            .stdin(std::process::Stdio::null()).kill_on_drop(true);
+        let out = match tokio::time::timeout_at(deadline, command.output()).await {
+            Err(_) => return Err(unavailable("mux_timeout", None, None)),
+            // Sem o programa não há sessão de terminal nenhuma; quem só pergunta por nome lê assim.
+            Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => return Err(unavailable("mux_missing", Some(&error), None)),
+            Ok(Err(error)) => return Err(unavailable("mux_spawn_failed", Some(&error), None)),
+            Ok(Ok(out)) => out,
+        };
+        if let (Some(direct), Some(listing)) = (&self.direct, unverified) {
+            // Conferido byte a byte, e só para estes servidores: outro `-L` ou outra pasta não bate.
+            if out.status.success() && !listing.servers.is_empty() && listing.text.as_bytes() == out.stdout.as_slice() {
+                direct.set(Gate::Verified { servers: listing.servers, at: std::time::Instant::now() });
+            } else {
+                #[cfg(test)]
+                MISSES.lock().unwrap().push((direct.dir.clone(), Box::leak(format!("cli {:?} {:?} x direto {:?}",
+                    out.status.code(), String::from_utf8_lossy(&out.stdout), listing.text).into_boxed_str())));
+                direct.missed("psmux_direct_mismatch");
+            }
+        }
+        if out.status.success() {
+            return panes_of(&String::from_utf8_lossy(&out.stdout));
+        }
+        // O Python lia qualquer recusa como "zero sessões"; só a ausência conhecida vira vazio.
+        if out.status.code() == Some(1) && is_absence(&String::from_utf8_lossy(&out.stderr)) {
+            Ok((Vec::new(), None))
+        } else {
+            Err(unavailable("mux_refused", None, out.status.code()))
+        }
+    }
+
+    /// Intervalo entre conferências completas (versão do programa e CLI contra a leitura direta).
+    pub fn revalidating(mut self, every: Duration) -> Self { self.revalidate = every; self }
+
+    #[cfg(test)]
+    fn direct_budget(mut self, budget: Duration) -> Self { self.direct_budget = budget; self }
+
+    /// Estado do portão e motivos das falhas desta pasta, para a mensagem de um teste que falhou.
+    #[cfg(test)]
+    fn why(&self) -> String {
+        let Some(direct) = &self.direct else { return "sem leitura direta".into() };
+        let misses: Vec<_> = MISSES.lock().unwrap().iter().filter(|(d, _)| *d == direct.dir).map(|(_, c)| *c).collect();
+        format!("portão {:?}, falhas {misses:?}", direct.gate())
+    }
+
+    async fn read_direct(&self, direct: &Direct, deadline: tokio::time::Instant) -> DirectRead {
+        let mut gate = direct.gate();
+        match &gate {
+            Gate::Off { at } if at.elapsed() < self.revalidate => return DirectRead::Skip,
+            Gate::Off { .. } => gate = Gate::Unchecked,
+            Gate::Verified { at, .. } if at.elapsed() >= self.revalidate => gate = Gate::Unchecked,
+            _ => {}
+        }
+        if matches!(gate, Gate::Unchecked) {
+            // É a versão do programa chamado; a dos servidores vivos fica provada só pela comparação.
+            // Tem o orçamento da leitura direta: um `-V` lento não tira o prazo do CLI.
+            let (_, probe) = direct_window(tokio::time::Instant::now(), deadline, self.direct_budget);
+            let version = self.version_until(probe).await;
+            let code = match &version {
+                Some(v) if hangar_psmux::known_version(v) => None,
+                Some(_) => Some("psmux_direct_version"),
+                None => Some("psmux_direct_version_unread"),
+            };
+            gate = match code { None => Gate::Trying(0), Some(_) => Gate::Off { at: std::time::Instant::now() } };
+            direct.set(gate.clone());
+            if let Some(code) = code {
+                if hangar_core::warn_limit::allow(None, code) {
+                    let version = version.as_deref().map(|v| v.split_whitespace().collect::<Vec<_>>().join(" "));
+                    tracing::warn!(code, ?version, "psmux: versão do programa não conferida; a lista segue pelo CLI");
+                }
+                return DirectRead::Skip;
+            }
+        }
+        let (until, wait) = direct_window(tokio::time::Instant::now(), deadline, self.direct_budget);
+        let dir = direct.dir.clone();
+        let read = tokio::time::timeout_at(wait,
+            tokio::task::spawn_blocking(move || hangar_psmux::list_panes(&dir, LIST_PANES_FORMAT, until))).await;
+        let code = match read {
+            // Sem servidor no registro, a ausência (ou o registro sujo) é resposta do CLI.
+            Ok(Ok(Ok(listing))) if listing.servers.is_empty() => return DirectRead::Skip,
+            Ok(Ok(Ok(listing))) => {
+                #[cfg(test)]
+                DIRECT_READS.lock().unwrap().push(direct.dir.clone());
+                return match gate {
+                    Gate::Verified { servers, .. } if servers == listing.servers => DirectRead::Served(listing.text),
+                    _ => DirectRead::Compare(listing),
+                };
+            }
+            Ok(Ok(Err(failure))) => failure.code,
+            Ok(Err(_)) => "psmux_direct_panicked",
+            Err(_) => "psmux_direct_timeout",
+        };
+        if hangar_core::warn_limit::allow(None, code) {
+            tracing::warn!(code, "psmux: leitura direta falhou; o pedido segue pelo CLI");
+        }
+        direct.missed(code);
+        DirectRead::Skip
+    }
+}
+
+/// Até quando a leitura direta pode ir (metade do que falta, no máximo `budget`) e até quando
+/// esperar por ela: um pouco depois, para o erro do próprio cliente chegar, nunca além do prazo geral.
+fn direct_window(now: tokio::time::Instant, deadline: tokio::time::Instant, budget: Duration) -> (std::time::Instant, tokio::time::Instant) {
+    let until = now + budget.min(deadline.saturating_duration_since(now) / 2);
+    (until.into_std(), (until + Duration::from_millis(50)).min(deadline))
+}
+
+/// Saída do `list-panes`, do CLI ou da leitura direta, que deram os mesmos bytes ao serem conferidas.
+fn panes_of(stdout: &str) -> Result<(Vec<Pane>, Option<ReadProblem>), MuxUnavailable> {
+    let (panes, dropped) = parse_list_panes(stdout);
+    if panes.is_empty() && !stdout.trim().is_empty() {
+        return Err(unavailable("mux_unparsed", None, None));
+    }
+    let problem = if dropped > 0 && hangar_core::warn_limit::allow(Some("list-panes"), "mux_unparsed") {
+        let problem = ReadProblem { code: "mux_unparsed", key: "list-panes".to_owned(),
+            reason: "linha do list-panes com menos de 5 campos; sessão fora da lista" };
+        tracing::warn!(code = problem.code, key = problem.key, reason = problem.reason, "list: descoberta contornou uma falha");
+        Some(problem)
+    } else { None };
+    Ok((panes, problem))
+}
+
+/// Só código, tipo de erro e retorno: o stderr pode repetir o argv.
+fn unavailable(code: &'static str, error: Option<&std::io::Error>, exit: Option<i32>) -> MuxUnavailable {
+    if hangar_core::warn_limit::allow(None, code) {
+        tracing::warn!(code, io_kind = ?error.map(|e| e.kind()), os_error = ?error.and_then(|e| e.raw_os_error()),
+            exit = ?exit, "list-panes sem resposta");
+    }
+    MuxUnavailable { code }
+}
+
+#[cfg(test)]
+mod tests;

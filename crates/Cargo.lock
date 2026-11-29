@@ -2170,6 +2170,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-pane-list"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "hangar-psmux",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-placement"
 version = "0.1.0"
 dependencies = [
@@ -2394,6 +2405,7 @@ dependencies = [
  "hangar-optional-skills",
  "hangar-other-terminal-policy",
  "hangar-package",
+ "hangar-pane-list",
  "hangar-placement",
  "hangar-plugins",
  "hangar-port-preview",
