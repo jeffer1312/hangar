@@ -185,13 +185,21 @@ pub fn claude_history(
             &hash[17..20],
             &hash[20..32]
         );
-        let text = item["content"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|block| block["text"].as_str())
-            .collect::<Vec<_>>()
+        let invalid = || TransferError::new("session_transfer_invalid_source_schema");
+        let blocks = item["content"].as_array().ok_or_else(invalid)?;
+        let text = blocks
+            .iter()
+            .map(|block| {
+                if !matches!(block["type"].as_str(), Some("input_text" | "output_text")) {
+                    return Err(invalid());
+                }
+                block["text"].as_str().ok_or_else(invalid)
+            })
+            .collect::<Result<Vec<_>, _>>()?
             .join("\n");
+        if text.trim().is_empty() {
+            return Err(invalid());
+        }
         let mut message = json!({"role":role,"content":[{"type":"text","text":text}]});
         if role == "assistant" {
             message["id"] = json!(format!("msg_{uuid}"));
@@ -245,6 +253,22 @@ mod tests {
         assert_eq!(rows[2]["message"]["model"], "opus");
         assert_eq!(reconstruct_chain(&rows).unwrap().len(), 3);
         assert!(String::from_utf8(bytes).unwrap().contains("azul-42"));
+    }
+
+    #[test]
+    fn claude_history_rejects_a_message_without_text() {
+        let raw = b"{\"uuid\":\"u\",\"parentUuid\":null,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Pedido\"}}\n";
+        let mut context = portable_context(raw, "/archive/source.jsonl", 16000).unwrap();
+        context.items = vec![json!({"role":"user","content":[{"type":"input_text"}]})];
+        let error = claude_history(
+            &context,
+            "11111111-1111-4111-8111-111111111111",
+            "/project",
+            "opus",
+            "2026-11-29T10:00:00Z",
+        )
+        .unwrap_err();
+        assert_eq!(error.code, "session_transfer_invalid_source_schema");
     }
 
     #[test]

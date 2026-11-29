@@ -780,6 +780,7 @@ describe('Transferência portável do Antigravity', () => {
     const account = container.querySelector<HTMLButtonElement>('[aria-label*="Claude · beta"]');
     expect(account).not.toBeNull();
     await act(async () => account!.click());
+    expect(button(container, m.reasoning_level_high())).not.toBeNull();
     await click(container, m.provider_transfer_confirm({ agent: 'Claude' }));
     expect(posts()).toHaveLength(0);
     await act(async () => confirm()());

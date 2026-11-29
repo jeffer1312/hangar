@@ -13039,5 +13039,7 @@
   "native_kimi_mode_auto": "Nunca perguntar",
   "provider_transfer_title": "Trocar “{name}” para {agent}",
   "provider_transfer_confirm": "Trocar para {agent}",
-  "session_transfer_destination_failed": "O agente de destino não abriu: {error}"
+  "session_transfer_destination_failed": "Não foi possível abrir o agente de destino. Confira a sessão antes de tentar novamente.",
+  "reasoning_level_none": "Sem raciocínio",
+  "reasoning_level_minimal": "Mínimo"
 }

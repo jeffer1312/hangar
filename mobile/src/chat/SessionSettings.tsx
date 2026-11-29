@@ -25,7 +25,7 @@ import { haptic } from '../ui/haptics';
 import { usePermissionControl } from '../features/pills/permissionControl';
 import { approvalShortLabel, useCodexApproval } from '../features/pills/codexApproval';
 import { permissionLabel } from '../features/pills/permissionLabel';
-import { reconcileChosen, type Chosen } from '../features/pills/pills';
+import { effortLabel, reconcileChosen, type Chosen } from '../features/pills/pills';
 
 interface Props {
   serverId: string;
@@ -41,11 +41,7 @@ const MODE_ICON: Record<string, IconName> = {
   yolo: 'ShieldCheck', manual: 'Hand', auto: 'Sparkles', acceptEdits: 'Pencil', plan: 'Diamond', bypassPermissions: 'Zap', dontAsk: 'ShieldOff',
 };
 const APPROVAL_ICON: Record<string, IconName> = { 'Ask for approval': 'Hand', 'Approve for me': 'Sparkles', 'Full Access': 'Zap' };
-const LEVEL: Record<string, () => string> = {
-  low: m.reasoning_level_low, medium: m.reasoning_level_medium, high: m.reasoning_level_high,
-  xhigh: m.reasoning_level_xhigh, max: m.reasoning_level_max, ultra: m.reasoning_level_ultra,
-};
-const effortLabel = (lv: string) => LEVEL[lv.toLowerCase()]?.() ?? lv.charAt(0).toUpperCase() + lv.slice(1);
+
 
 export function SessionSettingsButton({ serverId, name, provider, headless, openRequest, tourAnchor }: Props) {
   const router = useRouter();

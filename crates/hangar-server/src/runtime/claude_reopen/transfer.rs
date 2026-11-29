@@ -34,7 +34,7 @@ fn transfer_error(e: RuntimeError) -> TransferError {
     })
 }
 fn destination_error(failure:RuntimeError) -> TransferError {
-    error("session_transfer_destination_failed").with_status(502).with_params(json!({"error":failure.message,"runtime_code":failure.code}))
+    error("session_transfer_destination_failed").with_status(502).with_params(json!({"runtime_code":failure.code,"stage":"destination"}))
 }
 
 pub(crate) fn store(home: &Path) -> Store {
@@ -102,6 +102,12 @@ fn permission(current: &Current) -> Result<(&'static str, &'static str), Transfe
         _ => return Err(error("session_transfer_invalid_permission_mode")),
     };
     Ok((permission, if mode == "plan" { "plan" } else { "default" }))
+}
+
+fn verify_restored_antigravity_conversation(info:&crate::transcript::InternalInfo,sid:&str,expected:&Path) -> Result<(),TransferError> {
+    if info.provider == "antigravity" && info.session_key == sid && info.jsonl.as_deref().and_then(|path|path.canonicalize().ok())
+        .zip(expected.canonicalize().ok()).is_some_and(|(actual,expected)|actual == expected) {Ok(())}
+    else {Err(error("session_transfer_restore_failed"))}
 }
 
 // Uma segunda recuperação não pode disputar os processos da primeira.
@@ -856,28 +862,30 @@ impl RuntimeRegistry {
                 .await
                 .map_err(|_| error("session_transfer_gate_unavailable"))?;
         }
-        self.restore_transfer_record(&store, &mut record).await?;
+        let provider=self.restore_transfer_record(&store, &mut record).await?;
         self.ingress().release_transfer(&record.name);
-        Ok(json!({"ok":true,"provider":"claude","transfer_id":record.id}))
+        Ok(json!({"ok":true,"provider":provider.name(),"transfer_id":record.id}))
     }
 
     async fn restore_transfer_record(
         &self,
         store: &Store,
         record: &mut TransferRecord,
-    ) -> Result<(), TransferError> {
+    ) -> Result<crate::session_open::AgentProvider, TransferError> {
         if let Some(failure) = store.begin_restore(record)? {
             tracing::warn!(transfer=%record.id,code=%failure.code,cause=?record.error_code,"etapa de restauração não gravada; origem ainda será recuperada");
         }
         let restored = self.restore_transfer_inner(store, record).await;
-        store.finish_restore(record, restored)
+        let provider=restored.as_ref().ok().copied();
+        store.finish_restore(record,restored.map(|_|()))?;
+        provider.ok_or_else(||error("session_transfer_restore_failed"))
     }
 
     async fn restore_transfer_inner(
         &self,
         store: &Store,
         record: &TransferRecord,
-    ) -> Result<(), TransferError> {
+    ) -> Result<crate::session_open::AgentProvider, TransferError> {
         let mut private = store.runtime(&record.id)?;
         if private["import_launching"] == true {
             return Err(error("session_transfer_import_cleanup_unconfirmed"));
@@ -958,7 +966,8 @@ impl RuntimeRegistry {
             }
         }
         if spec.provider == crate::session_open::AgentProvider::Antigravity {
-            return self.restore_antigravity_transfer(store,record,&private,&spec).await;
+            self.restore_antigravity_transfer(store,record,&private,&spec).await?;
+            return Ok(spec.provider);
         }
         let sid = record.origin_meta["session_id"]
             .as_str()
@@ -978,7 +987,7 @@ impl RuntimeRegistry {
                 _ => false,
             };
             if alive {
-                return Ok(());
+                return Ok(spec.provider);
             }
         }
         // Na subida a origem ainda não foi adotada; sem parada confirmada, a raiz viva prova que ela segue.
@@ -986,7 +995,7 @@ impl RuntimeRegistry {
             && let Some(root) = private["root_pid"].as_i64()
             && recorded_alive(&private["processes"], root)?
         {
-            return Ok(());
+            return Ok(spec.provider);
         }
         stop_recorded(&private["processes"]).await?;
         let generation = self
@@ -1016,7 +1025,7 @@ impl RuntimeRegistry {
             .map_err(|_| error("session_transfer_restore_failed"))?;
         crate::session_open::record::write(&env.home, &spec)
             .map_err(|_| error("session_transfer_restore_failed"))?;
-        Ok(())
+        Ok(spec.provider)
     }
 }
 
@@ -1136,18 +1145,26 @@ impl RuntimeRegistry {
             let pane = crate::session_open::agents::pane(&launch_spec,crate::session_open::agents::Conversation::Resume(sid),&ctx)
                 .map_err(|_|error("session_transfer_restore_failed"))?;
             crate::session_open::terminal::spawn(&watcher.spawn_mux(),&terminal,&pane).await.map_err(|_|error("session_transfer_restore_failed"))?;
+            let expected=Path::new(private["source_path"].as_str().or_else(||record.origin_meta["jsonl"].as_str()).ok_or_else(||error("session_transfer_invalid_record"))?);
             let deadline = tokio::time::Instant::now() + STARTUP_WAIT;
             loop {
-                let _ = self.adopt_other_entered(&record.name).await;
-                if let Some(target) = self.writable(&record.name).await {
+                let adopted=self.adopt_other_entered(&record.name).await;
+                if matches!(adopted,Some(Ok(()))) && let Some(target) = self.writable(&record.name).await {
                     if target.key != spec.key || target.provider != "antigravity" {return Err(error("session_transfer_restore_failed"));}
+                    let info=self.other_info(&record.name).await.ok_or_else(||error("session_transfer_restore_failed"))?;
+                    verify_restored_antigravity_conversation(&info,sid,expected)?;
                     let confirmed = target.handle.command(super::super::protocol::RuntimeCommand {
                         operation_id:format!("restore-mode:{}",crate::mods::state::random_hex(8)),
                         kind:super::super::protocol::OperationKind::SetPermissionMode,
                         payload:json!({"mode":spec.permission_mode.unwrap_or(PermissionMode::Manual).name()}),
                     }).await;
                     if confirmed.is_ok_and(|reply|reply.disposition == super::super::protocol::Disposition::Accepted
-                        && reply.payload["current"] == spec.permission_mode.unwrap_or(PermissionMode::Manual).name()) {break;}
+                        && reply.payload["current"] == spec.permission_mode.unwrap_or(PermissionMode::Manual).name())
+                        && matches!(self.adopt_other_entered(&record.name).await,Some(Ok(()))) {
+                        let info=self.other_info(&record.name).await.ok_or_else(||error("session_transfer_restore_failed"))?;
+                        verify_restored_antigravity_conversation(&info,sid,expected)?;
+                        break;
+                    }
                 }
                 if tokio::time::Instant::now() >= deadline {return Err(error("session_transfer_restore_failed"));}
                 tokio::time::sleep(Duration::from_millis(250)).await;
@@ -1256,6 +1273,13 @@ mod tests {
     use super::*;
 
     #[cfg(unix)]
+    struct TestProcessGuard(std::process::Child);
+    #[cfg(unix)]
+    impl Drop for TestProcessGuard {
+        fn drop(&mut self) {let _=self.0.kill();let _=self.0.wait();}
+    }
+
+    #[cfg(unix)]
     #[tokio::test]
     async fn recovery_never_kills_an_unowned_terminal_that_reused_the_name() {
         use std::os::unix::fs::PermissionsExt;
@@ -1341,6 +1365,22 @@ esac
         let launched = std::fs::read_to_string(home.join("launch.argv")).expect("a recuperação tentou reabrir a origem");
         assert!(launched.contains("--mode plan"),"Manual deve nascer em Plano até confirmar o rodapé: {launched}");
         assert!(!launched.contains("--mode auto"));
+    }
+
+    #[test]
+    fn restored_antigravity_requires_both_the_saved_conversation_and_its_transcript() {
+        let dir=tempfile::tempdir().unwrap();let expected=dir.path().join("saved.jsonl");let other=dir.path().join("other.jsonl");std::fs::write(&expected,b"").unwrap();std::fs::write(&other,b"").unwrap();
+        let mut info:crate::transcript::InternalInfo=serde_json::from_value(json!({"provider":"antigravity","session_key":"saved","jsonl":expected})).unwrap();
+        verify_restored_antigravity_conversation(&info,"saved",&expected).unwrap();
+        info.session_key="other".into();assert_eq!(verify_restored_antigravity_conversation(&info,"saved",&expected).unwrap_err().code,"session_transfer_restore_failed");
+        info.session_key="saved".into();info.jsonl=Some(other);assert!(verify_restored_antigravity_conversation(&info,"saved",&expected).is_err());
+    }
+
+    #[test]
+    fn destination_failure_keeps_process_output_out_of_the_public_payload() {
+        let failure=destination_error(RuntimeError::new("reopen_terminal_spawn","conteúdo-privado-do-cli"));
+        assert_eq!(failure.params["runtime_code"],"reopen_terminal_spawn");
+        assert!(!failure.public().to_string().contains("conteúdo-privado-do-cli"));
     }
 
     #[test]
@@ -1494,42 +1534,49 @@ esac
     #[cfg(unix)]
     #[tokio::test]
     async fn startup_recovery_keeps_a_source_that_was_never_stopped() {
-        let dir = tempfile::tempdir().unwrap();
-        let home = dir.path();
-        let env = crate::accounts::environment::AccountEnvironment::from_map(
-            [("HOME".into(), home.to_string_lossy().into_owned())].into(),
-        );
-        let runtime = RuntimeRegistry::new("fixture".into())
-        .with_codex_environment(env);
-        let mut source = std::process::Command::new("sleep").arg("30").spawn().unwrap();
-        let root = i64::from(source.id());
-        let origin = json!({"name":"session","provider":"claude","key":"11111111111111111111111111111111","cwd":home,"config_dir":home.join(".claude"),"session_id":"original","jsonl":home.join("original.jsonl"),"headless":true,"permission_mode":"default"});
-        let spec = crate::session_open::record::claude_from_meta(&origin, "session", 1.0).unwrap();
-        let record = TransferRecord {
-            id: "51234567-89ab-4cde-8fab-0123456789ab".into(),
-            name: "session".into(),
-            source_life: format!("k:{}", spec.key),
-            phase: TransferPhase::Preparing,
-            source: None,
-            origin_meta: origin.clone(),
-            destination_meta: None,
-            boundary: None,
-            error_code: None,
-        };
-        let store = store(home);
-        store.save(&record).unwrap();
-        store
-            .prepare_runtime(&record.id, origin, processes(root).unwrap())
-            .unwrap();
-        let mut private = store.runtime(&record.id).unwrap();
-        private["spec"] = serde_json::to_value(spec).unwrap();
-        private["root_pid"] = json!(root);
-        store.write_runtime(&record.id, &private).unwrap();
-        // A sessão ainda não foi adotada: só a identidade gravada da raiz diz que ela segue viva.
-        runtime.recover_transfer(record).await.unwrap();
-        assert!(source.try_wait().unwrap().is_none(), "a origem viva não é encerrada");
-        let _ = source.kill();
-        let _ = source.wait();
+        for provider in ["claude","antigravity"] {
+            let dir = tempfile::tempdir().unwrap();
+            let home = dir.path();
+            let env = crate::accounts::environment::AccountEnvironment::from_map(
+                [("HOME".into(), home.to_string_lossy().into_owned())].into(),
+            );
+            let runtime = RuntimeRegistry::new("fixture".into())
+            .with_codex_environment(env);
+            let mut source=TestProcessGuard(std::process::Command::new("/usr/bin/cat").stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap());
+            let _input=source.0.stdin.take().unwrap();
+            let root=i64::from(source.0.id());
+            let mut origin = json!({"name":"session","provider":"claude","key":"11111111111111111111111111111111","cwd":home,"config_dir":home.join(".claude"),"session_id":"original","jsonl":home.join("original.jsonl"),"headless":true,"permission_mode":"default"});
+            let mut spec = crate::session_open::record::claude_from_meta(&origin, "session", 1.0).unwrap();
+            if provider == "antigravity" {spec.provider=crate::session_open::AgentProvider::Antigravity;spec.account=Account::Antigravity {gemini_home:None};origin["provider"]=json!(provider);}
+            let record = TransferRecord {
+                id: "51234567-89ab-4cde-8fab-0123456789ab".into(),
+                name: "session".into(),
+                source_life: format!("k:{}", spec.key),
+                phase: TransferPhase::Preparing,
+                source: None,
+                origin_meta: origin.clone(),
+                destination_meta: None,
+                boundary: None,
+                error_code: None,
+            };
+            let store = store(home);
+            store.save(&record).unwrap();
+            store
+                .prepare_runtime(&record.id, origin, processes(root).unwrap())
+                .unwrap();
+            let mut private = store.runtime(&record.id).unwrap();
+            private["spec"] = serde_json::to_value(spec).unwrap();
+            private["root_pid"] = json!(root);
+            store.write_runtime(&record.id, &private).unwrap();
+            // A sessão ainda não foi adotada: só a identidade gravada da raiz diz que ela segue viva.
+            let result=runtime.recover_transfer(record).await;
+            let alive=source.0.try_wait().unwrap().is_none();
+            if alive {source.0.kill().unwrap();}
+            source.0.wait().unwrap();
+            assert!(alive,"a origem viva não é encerrada");
+            assert_eq!(result.unwrap()["provider"],provider);
+        }
     }
 
     #[tokio::test]

@@ -1,3 +1,4 @@
+import * as m from '../../paraglide/messages';
 import type { StatusFields } from '@hangar/core';
 
 // Escolha otimista da linha do composer: vale até a statusline confirmar (modelo) ou para sempre
@@ -44,4 +45,18 @@ export function claudeEfforts(model: string | null | undefined): string[] {
   if (semEsforco(model)) return [];
   if (model?.toLowerCase().includes('sonnet')) return ['low', 'medium', 'high', 'max'];
   return CLAUDE_EFFORTS;
+}
+
+export function effortLabel(level: string): string {
+  switch (level.toLowerCase()) {
+    case 'none': return m.reasoning_level_none();
+    case 'minimal': return m.reasoning_level_minimal();
+    case 'low': return m.reasoning_level_low();
+    case 'medium': return m.reasoning_level_medium();
+    case 'high': return m.reasoning_level_high();
+    case 'xhigh': return m.reasoning_level_xhigh();
+    case 'max': return m.reasoning_level_max();
+    case 'ultra': return m.reasoning_level_ultra();
+    default: return level.charAt(0).toUpperCase() + level.slice(1);
+  }
 }

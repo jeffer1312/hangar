@@ -1221,12 +1221,14 @@ impl RuntimeRegistry {
         let key=current.spec.key.clone();
         let before=Stop::Before;
         match &current.life {
-            Life::Antigravity { meta, .. } => {
+            Life::Antigravity { meta, root, .. } => {
+                let lives=if *root > 0 {tree(*root).map_err(before)?} else {Vec::new()};
                 if meta.is_some() {
                     self.stop_antigravity_transfer(name, &current.spec.key, current.generation).await.map_err(Stop::Alive)?;
                 } else {
                     self.stop_other_for_switch(name).await.map_err(Stop::Alive)?;
                 }
+                stop_tree(lives).await.map_err(Stop::Alive)?;
             },
             Life::Terminal { target }=>{
                 let io=crate::terminal_input::ProcessIo::default();

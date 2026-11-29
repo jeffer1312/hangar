@@ -117,7 +117,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   o Claude retoma uma conversa preparada com texto atribuído. Nenhuma inferência começa na troca.
   O histórico publicado combina a fonte integral com os turnos novos, sem a cópia injetada.
   Antigravity → Claude/Codex exige origem parada, identidade conferida e fila vazia; uma falha
-  restaura a origem pelo registro durável. Ver [contexto portável](#contexto-portável-na-troca-de-agente-29112026).
+  tenta restaurar a origem pelo registro durável; se não conseguir, informa a falha para recuperação
+  manual. Ver [contexto portável](#contexto-portável-na-troca-de-agente-29112026).
 
 - **Troca de agente pelo seletor de modelos espera o turno e segura a fila.** `POST /conta` com
   `when_idle` registra a troca (`RuntimeRegistry::hold_handoff`) e responde 202 na hora; a fila

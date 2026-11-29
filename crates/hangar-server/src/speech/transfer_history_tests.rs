@@ -482,3 +482,21 @@ fn portable_claude_history_keeps_the_full_source_and_hides_the_injected_copy() {
     assert!(serialized.contains("Histórico completo") && serialized.contains("Continuação no Claude"));
     assert!(!serialized.contains("cópia injetada"));
 }
+
+#[test]
+fn transferred_codex_history_survives_a_session_rename() {
+    use hangar_conversation_transfer::{ConversationSource,ImportBoundary,Store,TransferPhase,TransferRecord};
+    let dir=tempfile::tempdir().unwrap();let home=dir.path();let owner=home.join("account");std::fs::create_dir_all(&owner).unwrap();
+    let source=home.join("source.jsonl");let raw=encoded(&[json!({"uuid":"root","parentUuid":null,"type":"user","message":{"role":"user","content":"Pedido na origem"}})]);std::fs::write(&source,&raw).unwrap();
+    let path=owner.join("thread.jsonl");
+    let prefix=encoded(&[json!({"type":"session_meta","payload":{"id":"thread"}}),json!({"type":"response_item","payload":{"id":"seed","type":"message","role":"user","content":[{"type":"input_text","text":"cópia injetada"}]}})]);
+    let mut native=prefix.clone();native.extend(encoded(&[json!({"type":"response_item","payload":{"id":"new","type":"message","role":"assistant","content":[{"type":"output_text","text":"Continuação no Codex"}]}})]));std::fs::write(&path,native).unwrap();
+    let id="11111111-1111-4111-8111-111111111111";
+    Store::new(home.join(".hangar/conversation-transfers")).save(&TransferRecord {id:id.into(),name:"original".into(),source_life:"k:key".into(),phase:TransferPhase::Complete,
+        source:Some(ConversationSource {path:source.to_string_lossy().into_owned(),provider:"claude".into(),digest:sha(&raw),selected_uuids:vec!["root".into()]}),
+        origin_meta:json!({"provider":"claude","key":"key"}),destination_meta:Some(json!({"provider":"codex","codex_home":owner,"thread_id":"thread"})),
+        boundary:Some(ImportBoundary {thread_id:"thread".into(),rollout_path:path.to_string_lossy().into_owned(),min_offset:prefix.len() as u64,imported_item_ids:vec!["seed".into()],prefix_digest:Some(sha(&prefix))}),error_code:None}).unwrap();
+    let info:InternalInfo=serde_json::from_value(json!({"provider":"codex","jsonl":path,"session_key":"thread","history":{}})).unwrap();
+    let events=published_history(home,"renamed",&info,20).unwrap().unwrap();
+    assert_eq!(events.iter().filter_map(|event|event.text.as_deref()).collect::<Vec<_>>(),["Pedido na origem","Continuação no Codex"]);
+}

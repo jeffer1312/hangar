@@ -215,7 +215,7 @@ fn read_once(
     )?)
     .map_err(|_| invalid("O registro da transferência está ilegível."))?;
     if record["id"].as_str() != Some(id)
-        || record["name"].as_str() != Some(&row.name)
+        || record["name"].as_str().is_none_or(str::is_empty)
         || record["phase"] != "complete"
     {
         return Err(invalid(
