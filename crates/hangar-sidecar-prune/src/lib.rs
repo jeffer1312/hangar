@@ -110,6 +110,22 @@ pub fn prune(bases: &[PathBuf], live: &Live, now: SystemTime) -> Report {
     sweep.report
 }
 
+/// O retrato por conversa que a statusline do `agy` grava fora das contas Claude (`<dados do agy>/hangar-status`): sai
+/// depois de `MIN_AGE` sem escrita, salvo a conversa viva. A statusline o refaz na próxima vez que a conversa abre com
+/// terminal, então conjunto vazio (nenhuma conversa aberta) não segura os velhos.
+pub fn prune_conversations(root: &Path, sub: &str, live: &HashSet<String>, now: SystemTime) -> Report {
+    let mut sweep = Sweep { roots: Vec::new(), now, report: Report::default(), seen_tmp: HashSet::new(), seen_keyed: HashSet::new() };
+    match fs::canonicalize(root) {
+        Ok(root) => {
+            sweep.roots.push(root.clone());
+            sweep.keyed(&root, sub, ".json", live);
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => sweep.note(&error),
+    }
+    sweep.report
+}
+
 struct Sweep {
     /// Bases canônicas: pasta que resolve para fora delas não é seguida.
     roots: Vec<PathBuf>,

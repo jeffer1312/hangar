@@ -1592,6 +1592,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-agy-live"
+version = "0.1.0"
+dependencies = [
+ "hangar-antigravity",
+ "hangar-transcript",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-antigravity"
 version = "0.1.0"
 dependencies = [
@@ -2323,6 +2334,7 @@ dependencies = [
  "form_urlencoded",
  "futures-util",
  "hangar-agent-hooks",
+ "hangar-agy-live",
  "hangar-antigravity",
  "hangar-api",
  "hangar-auth",

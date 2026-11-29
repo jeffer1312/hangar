@@ -31,6 +31,7 @@ it('comandos não passam por nenhum modo automático', () => {
 });
 it.each([
   ['claude', false, true], ['claude', true, false], ['codex', false, false], ['kimi', false, true],
+  ['antigravity', false, true], ['antigravity', true, false],
 ] as const)('Direto seleciona a rota de %s (sem terminal: %s)', (provider, headless, terminalClaude) => {
   expect(select('oi', { mode: 'direct', provider, headless })).toEqual({ kind: 'direct', terminalClaude });
 });
@@ -125,6 +126,9 @@ it('"Na conversa" vale só com a sessão trabalhando, em Claude, Codex e Kimi, e
   expect(pick({ state: 'idle' })).toBeUndefined();
   // O Ctrl+S do Kimi entra no turno sem cortá-lo: lá "Na conversa" é o envio direto.
   expect(pick({ provider: 'kimi', headless: false })).toEqual({ kind: 'direct', terminalClaude: true });
+  // O Alt+M do agy com terminal e o prompt novo do ACP sem terminal também entram no turno sem cortá-lo.
+  expect(pick({ provider: 'antigravity', headless: false })).toEqual({ kind: 'direct', terminalClaude: true });
+  expect(pick({ provider: 'antigravity', headless: true })).toEqual({ kind: 'direct', terminalClaude: false });
   expect(pick({}, '/clear')).toBeUndefined();
 });
 

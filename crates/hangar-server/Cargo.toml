@@ -75,6 +75,7 @@ hangar-terminal-launch.workspace = true
 hangar-codex-account-sync.workspace = true
 hangar-transcript.workspace = true
 hangar-antigravity.workspace = true
+hangar-agy-live.workspace = true
 hangar-omp-sync.workspace = true
 hangar-plugins.workspace = true
 hangar-connectors.workspace = true

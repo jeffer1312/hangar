@@ -35,15 +35,19 @@ const caption = (value: string) => {
 };
 
 /** Quem entra no turno em andamento por mensagem: os modos de entrega valem para ele. */
-export const deliveryProvider = (provider: string | null | undefined) => provider === 'claude' || provider === 'codex' || provider === 'kimi';
+export const deliveryProvider = (provider: string | null | undefined) =>
+  provider === 'claude' || provider === 'codex' || provider === 'kimi' || provider === 'antigravity';
 
 export function queueSendMode(mode: DeliveryMode, ready: boolean, state: string, provider: string | null | undefined,
   headless: boolean, message: string, events: ChatEvent[], ask: AskQuestionPayload | null): QueueSendMode | undefined {
   if (state !== 'working' || !deliveryProvider(provider) || isSlashCommand(message)) return;
-  // O Ctrl+S do Kimi entra no turno sem cortá-lo: lá "Na conversa" é o mesmo envio direto.
-  const effective = provider === 'kimi' && mode === 'conversation' ? 'direct' : mode;
-  // `terminalClaude`: vai pelo `/input` com `steer`. O `/steer` do Claude com terminal ignora o texto, e o do Kimi só aperta Ctrl+S.
-  if (effective === 'direct') return { kind: 'direct', terminalClaude: (provider === 'claude' && !headless) || provider === 'kimi' };
+  // O Ctrl+S do Kimi, o Alt+M do Antigravity com terminal e o prompt do ACP sem terminal entram no turno sem cortá-lo:
+  // neles "Na conversa" é o mesmo envio direto.
+  const effective = (provider === 'kimi' || provider === 'antigravity') && mode === 'conversation' ? 'direct' : mode;
+  // `terminalClaude`: vai pelo `/input` com `steer`. O `/steer` do Claude com terminal ignora o texto, e o do Kimi e do
+  // Antigravity com terminal só aperta a tecla da fila da TUI.
+  if (effective === 'direct') return { kind: 'direct',
+    terminalClaude: (provider === 'claude' && !headless) || provider === 'kimi' || (provider === 'antigravity' && !headless) };
   if (effective === 'conversation') return { kind: 'conversation' };
   if (mode !== 'jev' || !ready) return;
   let latest = -1;

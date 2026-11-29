@@ -97,6 +97,12 @@ pub fn classify(p: &Params, sent: &Result<RuntimeReply, RuntimeError>) -> (Sent,
     }
 }
 
+/// TUI com fila própria para a mensagem digitada no meio do turno, que uma tecla manda ao turno em curso: o Kimi
+/// (Ctrl+S) e o Antigravity com terminal (Alt+M). Sem terminal o Antigravity orienta por um segundo prompt do ACP.
+pub fn tui_queue(provider: &str, terminal: bool) -> bool {
+    provider == "kimi" || (provider == "antigravity" && terminal)
+}
+
 /// A orientação afeta só a entrada criada por este pedido, em qualquer modo do Claude e Codex. No Kimi a entregue
 /// está na fila da TUI, à espera do fim do turno: é ela que o Ctrl+S orienta.
 pub fn wants_steer_queue(p: &Params, sent: &Sent) -> bool {
@@ -345,7 +351,7 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
     // mensagem marcada mesmo com o Claude trabalhando.
     let claude_terminal = matches!(target.handle, crate::runtime::gateway::EntryHandle::Terminal { .. });
     let steer = steer || (conversation && !claude_terminal);
-    let params = Params { text, steer, terminal: target.terminal, codex: target.provider == "codex", kimi: target.provider == "kimi", operation_id: &operation_id };
+    let params = Params { text, steer, terminal: target.terminal, codex: target.provider == "codex", kimi: tui_queue(&target.provider, target.terminal), operation_id: &operation_id };
     let mut payload = json!({"text": text, "pre_transcript": false});
     if conversation { payload["conversation"] = json!(true); }
     let sent = target.handle.command(RuntimeCommand { operation_id: operation_id.clone(), kind: OperationKind::Input, payload }).await;
@@ -421,7 +427,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     // `false`: o pedido foi para a fila comum (Claude com terminal, Pi, omp, Kimi, Antigravity, comando de barra).
     if wants_conversation && result.0.is_success() { result.1["conversation"] = json!(conversation); }
     if let Some(note) = note {
-        let outcome = timing_outcome(steer, ctx.target.provider == "kimi", &result.1, note);
+        let outcome = timing_outcome(steer, tui_queue(&ctx.target.provider, ctx.target.terminal), &result.1, note);
         tracing::info!(target: "delivery_timing", session=%ctx.name, outcome, "decisão de entrega aplicada");
         result.1["timing_note"] = json!(outcome);
     }
@@ -831,8 +837,9 @@ pub async fn steer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
                 },
             }
         }
-        // O Ctrl+S do Kimi não leva texto: a mensagem é digitada na fila da TUI e então orientada, como no Direto.
-        crate::runtime::gateway::EntryHandle::OtherTerminal { .. } if text.is_some() && ctx.target.provider == "kimi" => {
+        // O Ctrl+S do Kimi e o Alt+M do Antigravity não levam texto: a mensagem é digitada na fila da TUI e então
+        // orientada, como no Direto.
+        crate::runtime::gateway::EntryHandle::OtherTerminal { .. } if text.is_some() && tui_queue(&ctx.target.provider, true) => {
             let sent = send_with_receipt(&ctx.st, &ctx.name, &ctx.target, text.as_deref().unwrap_or_default(), true, false, None, false).await;
             // Como no `/steer` sem terminal: sem chegar ao turno, a orientação é incerta (409), nunca um 200.
             if sent.0.is_success() && sent.1["delivered"] != true { sem_turno(MSG_STEER_UNKNOWN) } else { sent }
@@ -926,6 +933,14 @@ mod broadcast_tests {
             assert_eq!(body["delivered"], delivered);
             assert_eq!(body["steered"], steered);
         }
+    }
+
+    #[test]
+    fn agy_and_kimi_tuis_with_their_own_queue_steer_the_typed_message() {
+        assert!(tui_queue("kimi", true));
+        assert!(tui_queue("antigravity", true), "Alt+M da fila do agy com terminal");
+        assert!(!tui_queue("antigravity", false), "sem terminal o agy orienta pelo ACP");
+        assert!(!tui_queue("pi", true) && !tui_queue("claude", true) && !tui_queue("codex", true));
     }
 
     #[test]

@@ -223,6 +223,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const pairPeersKey = pairPeers?.join('\u0000') ?? '';
   const isCodex = provider === 'codex';
   const isClaude = !provider || provider === 'claude';
+  const isAgy = provider === 'antigravity';
   const filaCount = filaCountOf({ events, pending }, provider);
   // Um seletor por campo: objeto novo por render faz o zustand renderizar sem parar.
   const queueEdit = chat.use((s) => s.queueEdit) ?? null;
@@ -1414,13 +1415,13 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     return true;
   };
   const canSend = (hasContent || voiceActive) && !micStarting && !waitingVoiceSend && !sending && !uploading && !readBlocked && !submissionBlocksSend;
-  const showTextSteer = state === 'working' && (isCodex || (isClaude && headless))
+  const showTextSteer = state === 'working' && (isCodex || isAgy || (isClaude && headless))
     && (!!text.trim() || voiceActive) && !text.trimStart().startsWith('/') && !editing && !(sendToPair && pairPeers?.length);
   const canSteerText = showTextSteer && canSend && !pendingAttachments.length;
   const handleSteerText = useCallback(async (voiceReady = false) => {
     if ((!voiceReady && !canSteerText) || sendingRef.current || isSubmitting(origin.serverId, origin.name)
       || micStartingRef.current || attachmentsRef.current.length || chat.use.getState().queueEdit
-      || chat.use.getState().stateEvent?.state !== 'working' || !(isCodex || (isClaude && headless))
+      || chat.use.getState().stateEvent?.state !== 'working' || !(isCodex || isAgy || (isClaude && headless))
       || (sendToPair && pairPeers?.length) || !activeRef.current || !navigation.isFocused()) {
       if (voiceReady) setError((current) => current || m.composer_voice_send_cancelled());
       else if (micStartingRef.current) setError((current) => current || m.composer_voice_starting());
@@ -1437,6 +1438,9 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       return;
     }
     const revision = draftRef.current!.revision;
+    // As citações da bandeja vão antes do texto, como no Enviar; só saem da bandeja quando o envio dá certo.
+    const sentRefs = refsForMessage(contextRefsSnapshot(refsKey), value);
+    const body = sentRefs.length ? composeWithContextRefs(sentRefs, value) : value;
     sendingRef.current = true;
     setSending(true);
     setError('');
@@ -1444,7 +1448,10 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     cancelarAuto();
     revealOnSend(origin.serverId, origin.name);
     try {
-      await chat.send(value, revision, 'steer');
+      // O `/steer` do agy com terminal só aperta o Alt+M da fila da TUI, sem levar o texto: ele vai pelo `/input` com
+      // `steer`, como no desktop.
+      await chat.send(body, revision, isAgy && !headless ? { kind: 'direct', terminalClaude: true } : 'steer');
+      if (sentRefs.length) removeSentContextRefs(refsKey, sentRefs);
       setBar(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : m.composer_falha_envio());
@@ -1452,7 +1459,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       sendingRef.current = false;
       setSending(false);
     }
-  }, [canSteerText, origin, chat, persistText, limparUndo, cancelarAuto, setBar, isCodex, isClaude, headless, sendToPair, pairPeers, voiceActive, navigation]);
+  }, [canSteerText, origin, chat, persistText, limparUndo, cancelarAuto, setBar, isCodex, isClaude, headless, sendToPair, pairPeers, voiceActive, navigation, isAgy, refsKey]);
 
   useEffect(() => {
     const intent = voiceSendRef.current;

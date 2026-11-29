@@ -585,6 +585,15 @@ async fn other_terminal_boundary_io_refuses_effect_when_the_native_conversation_
     assert!(result.is_err(),"PID vivo sem conversa comprovada não autoriza tecla");
     assert!(!marker.exists(),"a recusa precisa acontecer antes de qualquer efeito");
 }
+/// O Alt+M que manda a fila da TUI do Antigravity ao turno passa pelo mesmo caminho do Ctrl+S, até o `send-keys`.
+#[cfg(unix)]
+#[tokio::test]
+async fn other_terminal_boundary_io_sends_the_agy_steer_key_to_the_pane() {
+    use hangar_server::runtime::other_terminal::OtherIo;
+    let root=tempfile::tempdir().unwrap();let (target,io,marker)=process_terminal(root.path(),true,false);
+    io.write(&target,"M-m",false,None).await.expect("Alt+M chega ao pane");
+    assert!(marker.exists(),"o multiplexador recebeu a tecla");
+}
 #[cfg(unix)]
 #[tokio::test]
 async fn other_terminal_boundary_io_refuses_the_first_key_when_the_question_changes_during_prove() {
