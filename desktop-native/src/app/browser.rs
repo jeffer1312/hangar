@@ -2510,6 +2510,7 @@ impl Hangar {
             Some((target, self.runtime.spawn(self.browser_upload_files(&key, paths, UPLOAD_COPY_MAX))))
         } else { None };
         let browser = browser.downgrade();
+        let closed_key = key.clone();
         let _ = browser.update(cx, |panel, _| panel.agent_started());
         #[cfg(target_os = "windows")]
         let settle = woke.then(|| cx.background_executor().timer(WAKE_SETTLE));
@@ -2519,6 +2520,11 @@ impl Hangar {
             let resolved = match files {
                 None => Ok(args),
                 Some((target, files)) => match files.await {
+                    // Fechado no meio da conferência: a cópia que chegou depois do `close` não fica.
+                    Ok(Ok(_)) if browser.update(cx, |_, _| ()).is_err() => {
+                        crate::browser::server::remove_uploads(&closed_key);
+                        Err("erro: upload: o navegador da sessão fechou durante a conferência dos arquivos".into())
+                    }
                     Ok(Ok(files)) => Ok(target.into_iter().chain(files).collect::<Vec<_>>()),
                     Ok(Err(e)) => Err(if e.starts_with("erro:") { e } else { format!("erro: {e}") }),
                     Err(e) => Err(format!("erro: upload: a conferência dos arquivos parou: {e}")),

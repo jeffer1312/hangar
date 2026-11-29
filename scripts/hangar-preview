@@ -616,13 +616,11 @@ if (cmd === 'folha') {
 }
 
 /**
- * Arquivo relativo do `upload` vale contra o cwd do agente, como no shot; o alvo (o primeiro, quando não é
- * arquivo) vai como veio. Um argumento só é sempre arquivo: o seletor que a página acabou de abrir.
+ * Arquivo relativo do `upload` vale contra o cwd do agente, como no shot; o alvo vai como veio, mesmo com arquivo
+ * de mesmo nome aqui. Sem alvo: um argumento só, ou o primeiro já absoluto (a regra do app).
  */
 function arquivosDoUpload(args) {
-  const primeiro = args[0];
-  const semAlvo = args.length === 1 || /^([/~]|[A-Za-z]:[\\/]|\\\\)/.test(primeiro)
-    || (existsSync(primeiro) && statSync(primeiro).isFile());
+  const semAlvo = args.length === 1 || /^([/~]|[A-Za-z]:[\\/]|\\\\)/.test(args[0]);
   for (let i = semAlvo ? 0 : 1; i < args.length; i++) if (!args[i].startsWith('~')) args[i] = resolve(args[i]);
 }
 

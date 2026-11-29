@@ -398,8 +398,10 @@ impl Hangar {
                     let file = match here {
                         Some(file) => file,
                         None => {
-                            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-                            let dir = copies.as_ref().ok_or("upload: sem pasta do usuário para a cópia")?.join(format!("{stamp}-{n}"));
+                            // Pasta própria por arquivo de cada chamada: duas cópias de mesmo nome nunca se sobrescrevem.
+                            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                            let copy = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let dir = copies.as_ref().ok_or("upload: sem pasta do usuário para a cópia")?.join(format!("{copy}-{n}"));
                             let target = dir.join(path.rsplit(['/', '\\']).next().filter(|f| !f.is_empty()).unwrap_or("arquivo"));
                             tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("upload: pasta da cópia: {e}"))?;
                             let copied = api.download(&name, &Source::Cited(path.clone()), target.clone(), |_, _| {}).await

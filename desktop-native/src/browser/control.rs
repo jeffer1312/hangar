@@ -276,6 +276,11 @@ pub struct Controller<P: Page> {
     failure: Cell<Option<&'static str>>,
     /// O `upload` clicou e espera o seletor que ele mesmo abriu: o painel não abre o do sistema para a pessoa.
     awaiting_chooser: Cell<bool>,
+    /// O seletor fica sempre com o app (Linux, Chromium sem janela). Fora dele, o `upload` o pega só enquanto age.
+    intercept_always: Cell<bool>,
+    /// A interceptação ligada pelo `upload` ficou de pé (verbo cortado no meio): o próximo verbo a desliga, senão o
+    /// WebView2 nunca mais mostra o seletor para a pessoa.
+    intercept_left_on: Cell<bool>,
 }
 
 fn push(list: &mut VecDeque<String>, line: String) {
@@ -299,7 +304,8 @@ fn without_query(url: &str) -> &str { url.split(['?', '#']).next().unwrap_or(url
 
 impl<P: Page> Controller<P> {
     pub fn new(page: P, hidden: bool) -> Self {
-        Self { page, turn: Mutex::new(()), watching: Cell::new(false), wanted_hidden: Cell::new(hidden), paused: Cell::new(false), picking: Cell::new(false), on_activity: RefCell::new(None), on_layout: RefCell::new(None), on_page_error: RefCell::new(None), dialog_open: RefCell::new(None), strip_shown: Cell::new(false), settle: Cell::new(false), dialog_answered: Cell::new(false), dialog_signal: RefCell::new(None), on_dialog_answer: RefCell::new(None), in_flight: RefCell::new(None), pressed: RefCell::new(None), secret_sent: Cell::new(false), input_sent: Cell::new(None), failure: Cell::new(None), awaiting_chooser: Cell::new(false), state: RefCell::new(State { refs: HashMap::new(), console: VecDeque::new(),
+        Self { page, turn: Mutex::new(()), watching: Cell::new(false), wanted_hidden: Cell::new(hidden), paused: Cell::new(false), picking: Cell::new(false), on_activity: RefCell::new(None), on_layout: RefCell::new(None), on_page_error: RefCell::new(None), dialog_open: RefCell::new(None), strip_shown: Cell::new(false), settle: Cell::new(false), dialog_answered: Cell::new(false), dialog_signal: RefCell::new(None), on_dialog_answer: RefCell::new(None), in_flight: RefCell::new(None), pressed: RefCell::new(None), secret_sent: Cell::new(false), input_sent: Cell::new(None), failure: Cell::new(None), awaiting_chooser: Cell::new(false),
+            intercept_always: Cell::new(cfg!(target_os = "linux")), intercept_left_on: Cell::new(false), state: RefCell::new(State { refs: HashMap::new(), console: VecDeque::new(),
             network: VecDeque::new(), inflight: HashSet::new(), requests: HashMap::new(), dialog: None, last_network: Instant::now(), noise: HashSet::new(), theme: "sistema", layout: Layout::Desktop,
             hidden: false, scale: None, navigated: false, navs: 0, enabled: HashSet::new(), marked: HashSet::new(), secrets: Vec::new(),
             chooser: None, extension_requests: HashSet::new() }) }
@@ -588,6 +594,7 @@ impl<P: Page> Controller<P> {
             self.enable_base().await;
             self.after_navigation().await;
             if self.watching.get() { self.drop_quiet().await; }
+            if self.intercept_left_on.get() { self.release_chooser().await; }
         }
         match verb {
             "snapshot" => self.snapshot_verb(args).await.map(Reply::Text),
@@ -1108,8 +1115,10 @@ impl<P: Page> Controller<P> {
         if files.len() > 1 && !chooser.multiple {
             return Ok(format!("erro: upload {shown}: o campo aceita um arquivo só, e vieram {}", files.len()));
         }
-        if r.is_empty() { self.state.borrow_mut().chooser = None; }
         let quiet = self.arm_quiet(true).await;
+        // A espera acima dá tempo de a pessoa pausar: nada vai à página pausada, e o seletor fica para a próxima.
+        if let Some(why) = self.blocked() { self.drop_quiet().await; return Ok(why.into()); }
+        if r.is_empty() { self.state.borrow_mut().chooser = None; }
         self.input_sent.set(Some(FILES_SENT));
         if let Err(e) = self.call("DOM.setFileInputFiles", json!({"files": files, "backendNodeId": chooser.node})).await {
             self.drop_quiet().await;
@@ -1136,6 +1145,7 @@ impl<P: Page> Controller<P> {
     async fn open_chooser(&self, r: &str) -> Result<Result<Chooser, String>, String> {
         struct Awaiting<'a>(&'a Cell<bool>);
         impl Drop for Awaiting<'_> { fn drop(&mut self) { self.0.set(false); } }
+        if !self.intercept_always.get() { self.intercept_left_on.set(true); }
         self.call("Page.setInterceptFileChooserDialog", json!({"enabled": true})).await
             .map_err(|e| format!("upload {r}: o navegador não deixou pegar o seletor de arquivo: {e}"))?;
         self.state.borrow_mut().chooser = None;
@@ -1151,10 +1161,16 @@ impl<P: Page> Controller<P> {
             }
             Ok::<_, String>(Err(self.failed("target_missing", format!("erro: upload {r}: o clique em {r} não abriu seletor de arquivo em {} s; o alvo é o campo de arquivo ou o botão que o abre?", CHOOSER_MS / 1000))))
         }.await;
-        if !cfg!(target_os = "linux") && let Err(e) = self.call("Page.setInterceptFileChooserDialog", json!({"enabled": false})).await {
-            eprintln!("[nav] seletor de arquivo do sistema nao voltou: {e}");
-        }
+        if self.intercept_left_on.get() { self.release_chooser().await; }
         found
+    }
+
+    /// Devolve o seletor de arquivo ao WebView2; falhou, o próximo verbo tenta de novo.
+    async fn release_chooser(&self) {
+        match self.call("Page.setInterceptFileChooserDialog", json!({"enabled": false})).await {
+            Ok(_) => self.intercept_left_on.set(false),
+            Err(e) => eprintln!("[nav] seletor de arquivo do sistema nao voltou: {e}"),
+        }
     }
 
     async fn eval(&self, js: &str) -> Result<String, String> {
@@ -2440,9 +2456,13 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
     }
 
     /// Página com um alvo `@e1` (backend 7) que é `node` (`INPUT` com atributos, ou um botão).
-    fn upload_page(node: Value, chooser: Option<Value>) -> std::rc::Rc<Controller<Fake>> {
+    fn upload_page(node: Value, chooser: Option<Value>) -> std::rc::Rc<Controller<Fake>> { upload_page_pausing(node, chooser, false) }
+
+    /// `pause_on_arm`: a pessoa pausa enquanto o verbo arma a espera da página, logo antes de entregar.
+    fn upload_page_pausing(node: Value, chooser: Option<Value>, pause_on_arm: bool) -> std::rc::Rc<Controller<Fake>> {
         let me: std::rc::Rc<RefCell<std::rc::Weak<Controller<Fake>>>> = std::rc::Rc::default();
         let weak = me.clone();
+        let pause_once = Cell::new(pause_on_arm);
         let c = std::rc::Rc::new(ctl(move |m, p| Ok(match m {
             "Accessibility.getFullAXTree" => tree(),
             "DOM.describeNode" => json!({"node": node}),
@@ -2453,11 +2473,45 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
                 json!({})
             }
             "Runtime.evaluate" if p["expression"].as_str().is_some_and(|e| e.starts_with("(typeof window.__hangarSonda")) => json!({"result": {"value": 1}}),
+            "Runtime.evaluate" if p["expression"].as_str().is_some_and(|e| e.starts_with(QUIET_ARM)) && pause_once.replace(false) => {
+                if let Some(c) = weak.borrow().upgrade() { c.set_paused(true); }
+                json!({})
+            }
             _ => json!({}),
         })));
         *me.borrow_mut() = std::rc::Rc::downgrade(&c);
         block_on(c.run("snapshot", &[]));
         c
+    }
+
+    #[test]
+    fn a_pause_while_the_upload_waits_sends_nothing_and_keeps_the_chooser() {
+        let opened = json!({"frameId": "f", "mode": "selectSingle", "backendNodeId": 9});
+        let c = upload_page_pausing(json!({"nodeName": "BUTTON", "attributes": []}), Some(opened), true);
+        c.on_event("Page.fileChooserOpened", &json!({"frameId": "f", "mode": "selectSingle", "backendNodeId": 9}));
+        assert_eq!(text(block_on(c.run("upload", &s(&["/tmp/a"])))), PAUSED);
+        assert!(files_set(&c).is_empty(), "pausado, nada vai à página");
+        c.set_paused(false);
+        assert_eq!(text(block_on(c.run("upload", &s(&["/tmp/a"])))), "ok: upload a", "o seletor continuou aberto para a próxima");
+    }
+
+    /// Fora do Linux o `upload` liga a interceptação só enquanto age; cortado no clique, o verbo seguinte a desliga.
+    #[test]
+    fn an_upload_cut_mid_click_gives_the_chooser_back_on_the_next_verb() {
+        let c = Controller::new(fake(|m, p| Ok(match m {
+            "Accessibility.getFullAXTree" => tree(),
+            "DOM.describeNode" => json!({"node": {"nodeName": "BUTTON", "attributes": []}}),
+            "DOM.getBoxModel" => json!({"model": {"content": [0, 0, 20, 0, 20, 10, 0, 10]}}),
+            "Page.getNavigationHistory" => json!({"currentIndex": 0, "entries": [{"url": "http://a/"}]}),
+            "Runtime.evaluate" if p["expression"].as_str().is_some_and(|e| e.starts_with("(typeof window.__hangarSonda")) => json!({"result": {"value": 1}}),
+            _ => json!({}),
+        }), "Input.dispatchMouseEvent"), false);
+        c.intercept_always.set(false);
+        block_on(c.run("snapshot", &[]));
+        assert!(text(block_on(c.run("upload", &s(&["@e1", "/tmp/a"])))).starts_with("erro: upload não respondeu"));
+        block_on(c.run("url", &[]));
+        let intercept: Vec<Value> = c.page.calls.borrow().iter().filter(|(m, _)| m == "Page.setInterceptFileChooserDialog").map(|(_, p)| p["enabled"].clone()).collect();
+        assert_eq!(intercept, [json!(true), json!(false)]);
     }
 
     fn files_set(c: &Controller<Fake>) -> Vec<Value> {
