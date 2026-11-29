@@ -5293,3 +5293,14 @@ export function wipeWhatsApp(s: Server): Promise<{ logout: 'done' | 'not_done' |
 export function uninstallWhatsApp(s: Server, logout: boolean): Promise<unknown> {
   return postWhatsApp(s, 'uninstall', { confirm: true, logout }, WHATSAPP_UNINSTALL_MS);
 }
+
+/** Troca entre agentes; as trocas de conta dentro do mesmo agente usam suas rotas próprias. */
+export function transferConversation(
+  name: string,
+  request: { credential_id: string; source_life: string; source_jsonl: string; model: string; effort?: string | null },
+  server: Server,
+): Promise<{ ok: boolean; provider: 'claude' | 'codex'; conta: string; model: string; effort: string | null; transfer_id: string }> {
+  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/conta`, {
+    method: 'POST', body: JSON.stringify(request), signal: comTeto(undefined, 720_000),
+  });
+}

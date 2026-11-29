@@ -51,6 +51,7 @@ enum Life {
     Headless { meta:Value, open:bool },
     /// Com terminal e sem conversa provada (aberto sem id): só o pane, sem entrada aqui.
     Bare { pane_pid:i64 },
+    Antigravity { transcript:PathBuf, meta:Option<Value>, root:i64 },
 }
 
 /// A sessão Claude como está: o spec dela (gravado ⊕ observado), a conversa, a chave, a geração da fila
@@ -1023,7 +1024,7 @@ impl RuntimeRegistry {
         let (transcript, terminal_life) = match &current.life {
             Life::Terminal { target } => (PathBuf::from(&target.transcript), Some(format!("t:{}", target.binding.created))),
             Life::Headless { .. } => (super::claude_launch::transcript(&self.codex_environment(), &current.spec, &current.sid), None),
-            Life::Bare { .. } => return Err(changed()),
+            Life::Bare { .. } | Life::Antigravity { .. } => return Err(changed()),
         };
         if source.lifecycle_id != format!("k:{}", current.spec.key) && terminal_life.as_deref() != Some(source.lifecycle_id.as_str()) {
             return Err(changed());
@@ -1220,6 +1221,13 @@ impl RuntimeRegistry {
         let key=current.spec.key.clone();
         let before=Stop::Before;
         match &current.life {
+            Life::Antigravity { meta, .. } => {
+                if meta.is_some() {
+                    self.stop_antigravity_transfer(name, &current.spec.key, current.generation).await.map_err(Stop::Alive)?;
+                } else {
+                    self.stop_other_for_switch(name).await.map_err(Stop::Alive)?;
+                }
+            },
             Life::Terminal { target }=>{
                 let io=crate::terminal_input::ProcessIo::default();
                 let pane=super::lifecycle::pane(&io,&target.binding).await.map_err(before)?;
@@ -1271,7 +1279,7 @@ impl RuntimeRegistry {
             Start::Terminal(pane,terminal)=>{
                 let watcher=self.watcher_ref().ok_or_else(||refused("runtime_binding","sem a vigia do terminal"))?;
                 if let Err(error)=crate::session_open::terminal::spawn(&watcher.spawn_mux(),&terminal,&pane).await {
-                    self.drop_failed_terminal(name).await?;
+                    self.drop_failed_terminal(name,&next.key).await?;
                     return Err(refused("reopen_terminal_spawn",&format!("o terminal não abriu: {}",error.stderr)));
                 }
                 let io=crate::terminal_input::ProcessIo::default();
@@ -1285,12 +1293,12 @@ impl RuntimeRegistry {
                         let running=process_spec(pid,&next.key,name,next.cwd.clone(),0.0).map(|(spec,_)|identity(&env,&spec));
                         if running.as_ref().is_ok_and(|running|*running==identity(&env,next)) {return Ok(());}
                         if running.is_ok() {
-                            self.drop_failed_terminal(name).await?;
+                            self.drop_failed_terminal(name,&next.key).await?;
                             return Err(refused("reopen_identity","o Claude reabriu com uma identidade diferente da escolhida (conta, motor ou Fast)"));
                         }
                     }
                     if tokio::time::Instant::now()>=deadline {
-                        self.drop_failed_terminal(name).await?;
+                        self.drop_failed_terminal(name,&next.key).await?;
                         return Err(refused("relaunch_confirmation","o Claude não voltou no terminal na conversa e no modo pedidos em 5 minutos"));
                     }
                     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1403,14 +1411,21 @@ impl RuntimeRegistry {
     }
 
     /// Fecha o terminal da tentativa que falhou e espera a árvore dele sair; ficou vivo = `NEW_ALIVE`.
-    async fn drop_failed_terminal(&self,name:&str) -> Result<(),RuntimeError> {
-        if let Some((target,_))=self.claude_terminal_entry(name).await {let _=self.close_claude_entry(&target.key,target.generation).await;}
+    async fn drop_failed_terminal(&self,name:&str,expected_key:&str) -> Result<(),RuntimeError> {
+        if let Some((target,_))=self.claude_terminal_entry(name).await {
+            if target.key != expected_key {return Err(cleanup_uncertain("o nome agora pertence a outra sessão"));}
+            let _=self.close_claude_entry(&target.key,target.generation).await;
+        }
         let watcher=self.watcher_ref().ok_or_else(||refused(NEW_ALIVE,"sem a vigia do terminal para fechar a tentativa"))?;
         let session=crate::session_open::terminal::target(cfg!(windows),name);
         let mux = watcher.spawn_mux();
         let program = watcher.mux_program();
         let pane = mux.run(vec![program.clone(), "display-message".into(), "-p".into(), "-t".into(), session.clone(), "#{pane_pid}".into()]).await;
         let Some(pid) = failed_terminal_pid(&pane)? else { return Ok(()); };
+        let identity = mux.run(vec![program.clone(),"show-environment".into(),"-t".into(),session.clone(),"CP_SESSION_KEY".into()]).await;
+        if identity.code != Some(0) || identity.stdout.trim().strip_prefix("CP_SESSION_KEY=") != Some(expected_key) {
+            return Err(cleanup_uncertain("o terminal não comprovou a chave da tentativa; nenhum processo foi encerrado"));
+        }
         let lives = tree(pid).map_err(|error| cleanup_uncertain(&error.message))?;
         let killed = mux.run(vec![program, "kill-session".into(), "-t".into(), session]).await;
         if killed.code != Some(0) && !(killed.code == Some(1) && crate::list::mux::is_absence(&killed.stderr)) {

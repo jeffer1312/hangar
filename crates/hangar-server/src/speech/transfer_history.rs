@@ -90,10 +90,71 @@ pub(super) fn read(
     info: &InternalInfo,
     limit: usize,
 ) -> io::Result<Option<Vec<ChatEvent>>> {
+    if row.provider == "claude" && row.transfer_id.is_some() { return with_stable_queue(info,||read_claude_transfer(row,home,info,limit)); }
     if row.provider != "codex" || row.transfer_id.is_none() {
         return Ok(None);
     }
     with_stable_queue(info, || read_once(row, home, info, limit))
+}
+
+/// Histórico publicado na conversa: a fonte completa e somente os turnos novos do destino.
+pub(crate) fn published_history(home:&Path,name:&str,info:&InternalInfo,limit:usize) -> io::Result<Option<Vec<ChatEvent>>> {
+    if !matches!(info.provider.as_str(),"claude" | "codex") { return Ok(None); }
+    let store = hangar_conversation_transfer::Store::new(home.join(".hangar/conversation-transfers"));
+    let Some(record) = store.for_conversation(&info.provider,&info.session_key).map_err(|_|invalid("O registro da transferência está ilegível."))? else {return Ok(None)};
+    let meta = record.destination_meta.as_ref();
+    let row:SessionRow = serde_json::from_value(serde_json::json!({"name":name,"provider":info.provider,"transfer_id":record.id,
+        "jsonl":info.jsonl,"codex_home":meta.and_then(|v|v["codex_home"].as_str()),"conta":meta.and_then(|v|v["config_dir"].as_str()).map(|path|format!("claude:{path}"))}))
+        .map_err(|_|invalid("A sessão transferida está inválida."))?;
+    let Some(mut events) = read(&row,home,info,limit)? else { return Ok(None) };
+    if info.provider == "codex" && events.iter().any(|e|e.id.starts_with(&format!("transfer:{}:claude:",record.id))) {
+        let at = events.iter().position(|e|e.id.starts_with(&format!("transfer:{}:codex:",record.id))).unwrap_or(events.len());
+        events.insert(at,handoff_divider(&serde_json::to_value(&record).map_err(|_|invalid("A transferência está inválida."))?,&record.id));
+    }
+    Ok(Some(events))
+}
+
+fn read_claude_transfer(row:&SessionRow,home:&Path,info:&InternalInfo,limit:usize) -> io::Result<Option<Vec<ChatEvent>>> {
+    let Some(id) = row.transfer_id.as_deref() else {return Ok(None)};
+    let record = hangar_conversation_transfer::Store::new(home.join(".hangar/conversation-transfers")).load(id)
+        .map_err(|_|invalid("O registro da transferência está ilegível."))?.ok_or_else(||invalid("A transferência desapareceu."))?;
+    if record.phase != hangar_conversation_transfer::TransferPhase::Complete
+        || record.destination_meta.as_ref().is_none_or(|meta|meta["provider"] != "claude") { return Err(invalid("A transferência não pertence à sessão.")); }
+    let record = serde_json::to_value(record).map_err(|_|invalid("O registro da transferência está inválido."))?;
+    let Some(path) = info.jsonl.as_deref() else {return Ok(None)};
+    let boundary = &record["boundary"];
+    if info.session_key != required(boundary,"thread_id")? { return Ok(None); }
+    let (mut old,previous,start) = source_events(&record["source"],id,limit)?;
+    let old_count = old.len();
+    let (mut items,committed,previous) = stable_read(path,|reader,length| {
+        let offset = check_claude_prefix(reader,length,boundary)?;
+        let mut active = reader.take(length-offset);
+        let mut parser = LineParser::new(Provider::Claude);
+        let mut items = Vec::new(); let mut committed = HashMap::new(); let mut previous = previous; let mut pos = offset; let mut line = Vec::new();
+        loop {
+            line.clear();
+            if active.read_until(b'\n',&mut line)? == 0 || !line.ends_with(b"\n") {break;}
+            let object = object(&line,"A conversa ativa contém uma linha inválida.")?;
+            let clock = super::timestamp(&object); if clock != 0. {previous = clock;}
+            let mut events = parser.feed(&line,pos);
+            for event in &mut events { event.ts = Some(event.ts.filter(|t|*t != 0.).unwrap_or(previous)); }
+            super::absorb(events,previous,pos,&mut items,&mut committed); retain_latest(&mut items,limit); pos += line.len() as u64;
+        }
+        Ok((items,committed,previous))
+    })?;
+    super::merge_queue(info,&mut items,&committed,previous,start)?; retain_latest(&mut items,limit);
+    old.extend(items.into_iter().map(|(_,_,event)|event));
+    let cut = old.len().saturating_sub(limit);
+    if cut < old_count {old.insert(old_count,handoff_divider(&record,id));}
+    if cut > 0 {old.drain(..cut);}
+    Ok(Some(old))
+}
+
+fn check_claude_prefix(reader:&mut BufReader<File>,length:u64,boundary:&Value) -> io::Result<u64> {
+    let offset = boundary["min_offset"].as_u64().filter(|n|*n > 0 && *n <= length).ok_or_else(||invalid("A fronteira da transferência está inválida."))?;
+    let header = prefix(reader,offset,required(boundary,"prefix_digest")?)?;
+    if header["sessionId"].as_str() != Some(required(boundary,"thread_id")?) {return Err(invalid("A conversa ativa diverge da transferência."));}
+    Ok(offset)
 }
 
 fn with_stable_queue<T>(
@@ -293,8 +354,8 @@ fn active_events(
 fn handoff_divider(record: &Value, id: &str) -> ChatEvent {
     let text = |value: &Value| value.as_str().filter(|s| !s.is_empty()).map(str::to_owned);
     let (origin, destination) = (&record["origin_meta"], &record["destination_meta"]);
-    let handoff = HandoffDivider { from_provider: text(&record["source"]["provider"]), from_model: text(&origin["model"]),
-        to_provider: Some("codex".into()), to_model: text(&destination["model"]), to_effort: text(&destination["effort"]) };
+    let handoff = HandoffDivider { from_provider: text(&origin["provider"]).or_else(||text(&record["source"]["provider"])), from_model: text(&origin["model"]),
+        to_provider: text(&destination["provider"]).or_else(||Some("codex".into())), to_model: text(&destination["model"]), to_effort: text(&destination["effort"]) };
     ChatEvent { kind: ChatKind::Other("handoff".into()), id: format!("transfer:{id}:handoff"), handoff: Some(handoff), ..ChatEvent::default() }
 }
 
@@ -474,7 +535,10 @@ fn source_events(source: &Value, id: &str, limit: usize) -> io::Result<(Vec<Chat
             if start == 0. {
                 start = previous;
             }
-            let mut events = crate::transcript::parse_claude_object(row.as_object().unwrap());
+            let mut events = if let Some(value) = row.get("hangar_handoff") {
+                let handoff:HandoffDivider = serde_json::from_value(value.clone()).map_err(|_|invalid("A fronteira histórica está inválida."))?;
+                vec![ChatEvent {kind:ChatKind::Other("handoff".into()),id:required(&row,"uuid")?.into(),handoff:Some(handoff),..ChatEvent::default()}]
+            } else {crate::transcript::parse_claude_object(row.as_object().unwrap())};
             repl.apply(&mut events, None, 0);
             for mut event in events {
                 if (event.id.starts_with("held:") || event.id.starts_with("delivery:"))
@@ -616,7 +680,20 @@ fn destination(record: &Value) -> Option<(&str, &str)> {
 
 /// `archive_transfer`: o registro mais novo desta conta e thread, pelo índice; registro achado que não
 /// está concluído é erro.
+/// O UUID da conversa independe do nome da sessão e da pasta da conta.
+pub(crate) fn native_record(home: &Path, provider: &str, thread: &str) -> io::Result<Option<Value>> {
+    let record = hangar_conversation_transfer::Store::new(store(home)).for_conversation(provider, thread)
+        .map_err(|_| invalid("O registro da transferência está ilegível."))?;
+    record.map(|record| {
+        if record.phase != hangar_conversation_transfer::TransferPhase::Complete {
+            return Err(invalid("A preparação ainda não é uma conversa concluída."));
+        }
+        serde_json::to_value(record).map_err(|_| invalid("A transferência está inválida."))
+    }).transpose()
+}
+
 pub(crate) fn archive_record(home: &Path, codex_home: &Path, thread: &str) -> io::Result<Option<Value>> {
+    if let Some(record) = native_record(home,"codex",thread)? {return Ok(Some(record));}
     indexed_record(home, codex_home, thread, false)
 }
 
@@ -672,7 +749,8 @@ fn check_record(record: &Value, path: &Path, owner_home: &Path) -> io::Result<()
 
 fn matches_rollout(record: &Value, path: &Path, owner_home: &Path) -> bool {
     let boundary = &record["boundary"];
-    boundary["rollout_path"].as_str().is_some_and(|r| same(path, Path::new(r)))
+    (record["destination_meta"]["provider"] == "claude" && boundary["thread_id"].as_str() == Some(crate::locate::session_key(&path.to_string_lossy()).as_str()))
+        || boundary["rollout_path"].as_str().is_some_and(|r| same(path, Path::new(r)))
         || (record["destination_meta"]["codex_home"].as_str().is_some_and(|h| same(owner_home, Path::new(h)))
             && boundary["thread_id"].as_str() == Some(crate::locate::session_key(&path.to_string_lossy()).as_str()))
 }
@@ -696,13 +774,29 @@ pub(crate) fn citation_rows(row: &SessionRow, home: &Path) -> io::Result<Option<
     selected_rows(row, home).map(|selected| selected.map(|selected| selected.rows))
 }
 
+/// A origem completa e os turnos novos, com a fronteira anterior para a próxima troca.
+pub(crate) fn portable_source_rows(row:&SessionRow,home:&Path) -> io::Result<Option<Vec<String>>> {
+    let Some(mut selected) = selected_rows(row,home)? else {return Ok(None)};
+    if selected.source_len < selected.rows.len() {
+        let record = load_record(home,&selected.transfer_id)?.ok_or_else(||invalid("A transferência anterior desapareceu."))?;
+        let divider = handoff_divider(&record,&selected.transfer_id);
+        let marker = serde_json::json!({"type":"system","subtype":"hangar_handoff","uuid":format!("handoff_{}",selected.transfer_id),"parentUuid":null,"hangar_handoff":divider.handoff});
+        selected.rows.insert(selected.source_len,format!("{marker}\n"));
+    }
+    Ok(Some(selected.rows))
+}
+
 fn selected_rows(row: &SessionRow, home: &Path) -> io::Result<Option<SelectedRows>> {
-    if row.provider != "codex" { return Ok(None); }
+    if !matches!(row.provider.as_str(),"codex" | "claude") { return Ok(None); }
     let Some(path) = row.jsonl.as_deref().map(Path::new) else { return Ok(None) };
-    let owner = row.codex_home.as_deref().map(Path::new)
-        .ok_or_else(|| invalid("A conta da conversa está indisponível."))?;
+    let owner = if row.provider == "claude" {home} else {
+        row.codex_home.as_deref().map(Path::new).ok_or_else(|| invalid("A conta da conversa está indisponível."))?
+    };
     let record = match row.transfer_id.as_deref() {
         Some(id) => Some(load_record(home, id)?.ok_or_else(|| invalid("O registro da transferência desapareceu."))?),
+        None if row.provider == "claude" => hangar_conversation_transfer::Store::new(home.join(".hangar/conversation-transfers"))
+            .for_conversation("claude",&crate::locate::session_key(&path.to_string_lossy()))
+            .map_err(|_|invalid("A transferência está ilegível."))?.map(serde_json::to_value).transpose().map_err(|_|invalid("A transferência está inválida."))?,
         None => indexed_record(home, owner, &crate::locate::session_key(&path.to_string_lossy()), true)?,
     };
     let Some(record) = record else { return Ok(None) };
@@ -729,7 +823,7 @@ fn selected_rows(row: &SessionRow, home: &Path) -> io::Result<Option<SelectedRow
     let boundary = &record["boundary"];
     let imported = imported_ids(boundary)?;
     rows.extend(stable_read(path, |reader, length| {
-        let offset = check_prefix(reader, length, boundary)?;
+        let offset = if row.provider == "claude" { check_claude_prefix(reader,length,boundary)? } else { check_prefix(reader, length, boundary)? };
         let mut active = reader.take(length - offset);
         let mut rows = Vec::new();
         let mut line = Vec::new();
@@ -824,7 +918,7 @@ pub(crate) fn baton_window(row: &SessionRow, home: &Path, claude: &Path) -> Resu
                 events
             } else { parser.feed(raw.as_bytes(), offset) };
             events.retain(|event| !(event.id.starts_with("held:") || event.id.starts_with("delivery:")) || seen.insert(event.id.clone()));
-            if transferred { for event in &mut events { prefix_event(event, &id, if source {"claude"} else {"codex"}); } }
+            if transferred && (source || row.provider != "claude") { for event in &mut events { prefix_event(event, &id, if source {"claude"} else {row.provider.as_str()}); } }
             for event in events { parsed.push((event.ts.filter(|t| *t != 0.).unwrap_or(previous), event.offset.unwrap_or(offset), event)); }
         }
         for event in parser.flush() { parsed.push((event.ts.unwrap_or(previous), event.offset.unwrap_or(position), event)); }
@@ -852,7 +946,7 @@ pub(crate) fn baton_window(row: &SessionRow, home: &Path, claude: &Path) -> Resu
 #[derive(Clone)]
 pub(crate) struct LiveContext { home:std::path::PathBuf, name:String, cache:Arc<Mutex<Option<(PathBuf,(u64,u64),u64,Arc<LiveFilter>)>>> }
 
-pub(crate) struct LiveFilter { id:String, offset:u64, imported:HashSet<String>, divider:ChatEvent }
+pub(crate) struct LiveFilter { provider:String, id:String, offset:u64, imported:HashSet<String>, divider:ChatEvent }
 impl LiveContext {
     pub(crate) fn new(home:PathBuf,name:String)->Self { Self {home,name,cache:Default::default()} }
     /// Resolvido uma vez por arquivo de rollout: o registro concluído e o prefixo importado não mudam
@@ -872,6 +966,14 @@ impl LiveContext {
         Ok(filter)
     }
     fn resolve(&self,path:&Path)->io::Result<Option<LiveFilter>> {
+        let store = hangar_conversation_transfer::Store::new(self.home.join(".hangar/conversation-transfers"));
+        let conversation = crate::locate::session_key(&path.to_string_lossy());
+        if let Some(record) = store.for_conversation("claude",&conversation).map_err(|_|invalid("A transferência está ilegível."))? {
+            let record = serde_json::to_value(record).map_err(|_|invalid("A transferência está inválida."))?;
+            let offset = stable_read(path,|reader,length|check_claude_prefix(reader,length,&record["boundary"]))?;
+            let id = required(&record,"id")?;
+            return Ok(Some(LiveFilter {provider:"claude".into(),id:id.into(),offset,imported:HashSet::new(),divider:handoff_divider(&record,id)}));
+        }
         let sidecar=crate::runtime::codex_sidecar::path(&crate::runtime::codex_sidecar::dir(&self.home),&self.name);
         let Some(meta)=crate::runtime::codex_sidecar::read(&sidecar)? else {return Ok(None)};
         let owner=meta.get("codex_home").and_then(Value::as_str).map(Path::new);
@@ -893,7 +995,7 @@ impl LiveContext {
         check_record(&record,path,owner)?;
         let offset=stable_read(path,|reader,length|check_prefix(reader,length,&record["boundary"]))?;
         let id=required(&record,"id")?;
-        Ok(Some(LiveFilter {id:id.into(),offset,imported:imported_ids(&record["boundary"])?.into_iter().map(str::to_owned).collect(),divider:handoff_divider(&record,id)}))
+        Ok(Some(LiveFilter {provider:"codex".into(),id:id.into(),offset,imported:imported_ids(&record["boundary"])?.into_iter().map(str::to_owned).collect(),divider:handoff_divider(&record,id)}))
     }
 }
 #[cfg(unix)]
@@ -907,17 +1009,28 @@ impl LiveFilter {
         let row=object(line,"O rollout ativo contém uma linha inválida.")?;
         Ok(![&row["id"],&row["payload"]["id"]].into_iter().filter_map(Value::as_str).any(|id|self.imported.contains(id)))
     }
-    pub(crate) fn decorate(&self,event:&mut ChatEvent) {prefix_event(event,&self.id,"codex");}
+    pub(crate) fn decorate(&self,event:&mut ChatEvent) {if self.provider != "claude" {prefix_event(event,&self.id,&self.provider);}}
 }
 
 /// `verify_boundary`: o rollout ainda tem o prefixo importado e a thread da transferência.
 pub(crate) fn verify_boundary(record: &Value, path: &Path, owner_home: &Path) -> io::Result<()> {
     check_record(record, path, owner_home)?;
-    stable_read(path, |reader, length| check_prefix(reader, length, &record["boundary"]).map(|_| ()))
+    stable_read(path, |reader, length| if record["destination_meta"]["provider"] == "claude" {check_claude_prefix(reader,length,&record["boundary"]).map(|_|())} else {check_prefix(reader, length, &record["boundary"]).map(|_| ())})
+}
+
+/// Janela limitada para os metadados do Arquivo e a primeira passada do índice.
+pub(crate) fn archived_claude_tail(record:&Value,path:&Path,home:&Path,limit:usize) -> io::Result<Vec<ChatEvent>> {
+    let row: SessionRow = serde_json::from_value(serde_json::json!({"name":required(record,"name")?,"provider":"claude","jsonl":path,"transfer_id":required(record,"id")?}))
+        .map_err(|_| invalid("A sessão transferida está inválida."))?;
+    let mut info = crate::locate::info_of(&row,home);
+    info.history = serde_json::json!({});
+    read_claude_transfer(&row,home,&info,limit)?.ok_or_else(||invalid("A conversa transferida está indisponível."))
 }
 
 /// `composed_history(..., include_queue=False)` do Arquivo: a origem congelada e só os turnos novos.
 pub(crate) fn archived_history(record: &Value, path: &Path, owner_home: &Path) -> io::Result<Vec<ChatEvent>> {
+    if record["destination_meta"]["provider"] == "claude" {return archived_claude_tail(record,path,owner_home,usize::MAX); }
+
     check_record(record, path, owner_home)?;
     let id = required(record, "id")?;
     let (mut old, previous, _) = source_events(&record["source"], id, usize::MAX)?;

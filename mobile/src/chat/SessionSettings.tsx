@@ -50,8 +50,8 @@ const effortLabel = (lv: string) => LEVEL[lv.toLowerCase()]?.() ?? lv.charAt(0).
 export function SessionSettingsButton({ serverId, name, provider, headless, openRequest, tourAnchor }: Props) {
   const router = useRouter();
   const server = useServers((s) => s.servers.find((row) => row.id === serverId) ?? null);
-  const canSwitchAccount = provider === 'claude' && !!server && !server.removed && !server.invite && !server.inviteEnded;
   const session = useSessions((s) => s.rows.find((row) => row.serverId === serverId && row.name === name) ?? null);
+  const canSwitchAccount = (provider === 'claude' || provider === 'antigravity') && session?.guest_kind !== 'pair' && !!server && !server.removed && !server.invite && !server.inviteEnded;
   const account = session ? sessionAccountLabel(session) : null;
   const chat = chatStore(serverId, name);
   const statusLine = chat.use((s) => s.statusLine);
@@ -61,8 +61,8 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const [tab, setTab] = useState<'model' | 'session' | 'usage'>('model');
   const [detail, setDetail] = useState<'models' | 'effort' | 'mode' | 'approval' | 'providers' | null>(null);
   const [providerBusy, setProviderBusy] = useState(false);
-  const providerInventory = useClaudeProviderEngines(server, open && canSwitchAccount && !!session?.lifecycle_id);
-  const source = session?.lifecycle_id && session.jsonl && !session.guest_kind && canSwitchAccount
+  const providerInventory = useClaudeProviderEngines(server, open && provider === 'claude' && canSwitchAccount && !!session?.lifecycle_id);
+  const source = provider === 'claude' && session?.lifecycle_id && session.jsonl && !session.guest_kind && canSwitchAccount
     ? { lifecycle_id: session.lifecycle_id, jsonl: session.jsonl, headless: !!session.headless, engine: session.engine ?? null,
       engine_account: session.engine_account ?? null, engine_binding: session.engine_binding ?? null } : null;
   const providerCatalog = source && server && providerInventory.result?.inventory?.claude_provider_switch ? providerInventory.result.inventory : null;

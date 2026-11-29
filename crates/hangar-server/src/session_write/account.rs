@@ -215,6 +215,17 @@ pub async fn switch_route(State(st):State<Arc<AppState>>,ConnectInfo(peer):Conne
     let (parts,body)=req.into_parts();
     let Ok(bytes)=to_bytes(body,BODY_LIMIT).await else {return too_large(&parts.headers)};
     let asked=target(&bytes);
+    if matches!(asked,Some(Target::Codex)) && runtime.writable(&name).await.is_some_and(|source|source.provider == "antigravity") {
+        let request = match serde_json::from_slice::<crate::runtime::claude_reopen::transfer::Request>(&bytes) {
+            Ok(request) if request.valid() && !request.when_idle => request,
+            _ => return super::invalid_body(&parts.headers),
+        };
+        let (st2,owned) = (st.clone(),name.clone());
+        let outcome = tokio::spawn(async move { transfer_now(&st2,&runtime,&owned,request).await }).await
+            .unwrap_or_else(|_|Err(hangar_conversation_transfer::TransferError::new("session_transfer_failed").with_status(500)));
+        st.list.invalidate();
+        return match outcome {Ok(body)=>reply(Some(&parts.headers),StatusCode::OK,body),Err(error)=>transfer_refusal(&parts.headers,error)};
+    }
     // A troca de agente à espera leva a conversa ao Codex: outra conta do Claude agora passaria por cima dela.
     if matches!(asked,Some(Target::ConfigDir(_) | Target::EngineAccount(_))) && runtime.handoff_held(&name) {
         return transfer_refusal(&parts.headers,hangar_conversation_transfer::TransferError::new("session_transfer_busy"));

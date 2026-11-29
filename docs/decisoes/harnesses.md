@@ -109,6 +109,16 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   fica registrada no diário e sai na próxima tentativa ou na subida. Ver [Termos pela página de contas](#termos-do-antigravity-pela-página-de-contas-25112026). Ver
   [MCP, hooks e sandbox do Antigravity](#antigravity-mcp-hooks-e-sandbox-24112026).
 
+- **Troca entre agentes usa contexto portável; trocar só a conta Claude mantém a conversa nativa.**
+  As origens são normalizadas pelo `hangar-conversation-transfer`, com o mesmo leitor do chat;
+  a seleção segue o T3 Code: itens inteiros, pedido original e mensagens recentes primeiro,
+  ordem e papéis preservados, com referência à fonte completa. Pensamentos, anexos e estado
+  executável de ferramenta ficam fora do contexto enviado. O Codex recebe `thread/inject_items`;
+  o Claude retoma uma conversa preparada com texto atribuído. Nenhuma inferência começa na troca.
+  O histórico publicado combina a fonte integral com os turnos novos, sem a cópia injetada.
+  Antigravity → Claude/Codex exige origem parada, identidade conferida e fila vazia; uma falha
+  restaura a origem pelo registro durável. Ver [contexto portável](#contexto-portável-na-troca-de-agente-29112026).
+
 - **Troca de agente pelo seletor de modelos espera o turno e segura a fila.** `POST /conta` com
   `when_idle` registra a troca (`RuntimeRegistry::hold_handoff`) e responde 202 na hora; a fila
   para pelo mesmo freio da troca de conta no limite (`queue_held`), e a transferência roda pelo
@@ -6231,3 +6241,26 @@ levou **288,972 s** e compilou seis unidades do servidor. Com a extração,
 `cargo test -p hangar-terminal-drive --lib -- --skip drive_agy_tests` levou **0,922 s** e compilou
 uma unidade do crate novo. Os 15 casos adicionais de controle do Antigravity e do Kimi também rodam no alvo normal
 `cargo test -p hangar-terminal-drive --lib`.
+
+
+## Contexto portável na troca de agente (29/11/2026)
+
+Pedido: continuar uma conversa do Antigravity no Claude ou no Codex e preparar a separação de
+origem e destino para outros agentes. O usuário escolheu explicitamente o comportamento do T3
+Code depois da leitura da `main` dele no commit `2933415fd`, preservando o mecanismo de troca
+entre contas Claude.
+
+A referência é `packages/provider-core/src/server/handoffBudget.ts` e
+`apps/server/src/orchestration-v2/ContextHandoffDelivery.ts` do T3 Code. O algoritmo de seleção
+foi adaptado para Rust, com a licença em `hangar-conversation-transfer/LICENSE-T3`.
+O limite inicial é de 16.000 bytes, limitado a 64.000, cobrando conservadoramente o JSON e a
+atribuição; a importação Codex ainda confere a capacidade efetiva e reserva espaço para continuar.
+A fonte completa fica em disco e é citada no contexto, permitindo recuperar o que ficou fora.
+Não há resumo gerado por outro modelo.
+
+As provas focadas separam conversão, seleção, serialização retomável do Claude, publicação do
+histórico completo e seleção da conta pelo aplicativo. Claude e Codex retomaram conversas
+preparadas e recuperaram um marcador presente só no histórico. O desktop foi conferido com
+os componentes reais e uma API de dados isolada; a recuperação usa regressões do coordenador.
+Isso não comprova uma transferência física completa de uma sessão Antigravity; esse limite
+fica explícito no PR.

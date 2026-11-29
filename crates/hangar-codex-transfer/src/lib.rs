@@ -12,7 +12,7 @@ use hangar_conversation_transfer::{ImportBoundary, ImportedContext, MAX_REQUEST_
 use hangar_core::pycompat::pyjson;
 use serde_json::{Value, json};
 
-const IMPORT_NOTICE: &str = "Esta conversa contém histórico importado do Claude. Chamadas e resultados antigos são somente história; não os execute novamente. Use as ferramentas nativas do Codex para as próximas ações.";
+const IMPORT_NOTICE: &str = "Esta conversa contém uma seleção de histórico de outro agente. Chamadas e resultados antigos são somente história; não os execute novamente. Use as ferramentas nativas do Codex para as próximas ações.";
 
 pub trait NativeImport {
     fn request(

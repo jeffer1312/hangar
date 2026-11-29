@@ -287,17 +287,21 @@ impl RuntimeRegistry {
         self.adopt_other(name).await
     }
     pub(super) async fn adopt_other(&self, name: &str) -> Option<Result<(), RuntimeError>> {
-        let config = self.other.get()?;
-        let found = (config.discovery.find)(name.into()).await;
-        // Abertura cujo CLI ou pane morreu antes do primeiro prompt sai do laço de espera.
-        if found.as_ref().is_none_or(|found| matches!(found, Err(error) if error.code == "other_terminal_dead")) {
-            config.opening.lock().await.remove(name);
-        }
-        let found = found?;
+        self.other.get()?;
         let _pass = match self.ingress.enter(name, Duration::ZERO).await {
             Ok(pass) => pass,
             Err(_) => return Some(Err(failure("session_transfer_busy"))),
         };
+        self.adopt_other_entered(name).await
+    }
+    /// Quem chama já mantém a porta fechada ou segura uma passagem dela.
+    pub(in crate::runtime) async fn adopt_other_entered(&self, name: &str) -> Option<Result<(), RuntimeError>> {
+        let config = self.other.get()?;
+        let found = (config.discovery.find)(name.into()).await;
+        if found.as_ref().is_none_or(|found| matches!(found, Err(error) if error.code == "other_terminal_dead")) {
+            config.opening.lock().await.remove(name);
+        }
+        let found = found?;
         Some(match found {
             Err(error) => Err(error),
             Ok(OtherDiscoveryState::Ready(target)) if target.name == name => {
@@ -880,5 +884,25 @@ impl RuntimeRegistry {
             }
             _ => Ok(false),
         }
+    }
+}
+
+#[cfg(test)]
+mod transfer_adoption_tests {
+    use super::*;
+    #[tokio::test]
+    async fn recovery_adoption_keeps_the_transfer_gate_closed_to_other_writers() {
+        let registry = Arc::new(RuntimeRegistry::new("fixture".into()));
+        let options = OtherOptions::new(crate::terminal_control::TerminalPool::new(),crate::provider_models::inbox::Store::new(),
+            Arc::new(crate::list::procs::SystemProcs::default()),Arc::new(crate::interactions::InteractionStore::default()));
+        registry.bind_other(options,OtherDiscovery {
+            find:Arc::new(|_|Box::pin(async {Some(Err(RuntimeError::new("probe_reached","descoberta alcançada")))})),
+            names:Arc::new(||Box::pin(async {Ok(Vec::new())})),
+        }).unwrap();
+        registry.ingress.hold_transfer("source",Duration::ZERO).await.unwrap();
+        assert_eq!(registry.ensure_other("source").await.unwrap().unwrap_err().code,"session_transfer_busy");
+        assert_eq!(registry.adopt_other_entered("source").await.unwrap().unwrap_err().code,"probe_reached");
+        assert!(registry.ingress.enter("source",Duration::ZERO).await.is_err(),"adotar internamente não libera escritores externos");
+        registry.ingress.release_transfer("source");
     }
 }

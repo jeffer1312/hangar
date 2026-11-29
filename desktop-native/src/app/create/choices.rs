@@ -638,8 +638,9 @@ impl NewSession {
     pub(super) fn has_transfer_models(&self) -> bool { self.models.ok().is_some_and(|c| !c.models.is_empty()) }
 
     pub(super) fn transfer_quota_pct(&self) -> Option<f64> {
-        let credential = self.codex.ok()?.iter().find(|a| a.id == self.codex_account)?.credential_id.as_deref()?;
-        let quota = self.quota_of(credential)?;
+        let credential = if self.provider == "claude" { format!("claude:{}", self.config.as_deref()?) }
+            else { self.codex.ok()?.iter().find(|a| a.id == self.codex_account)?.credential_id.clone()? };
+        let quota = self.quota_of(&credential)?;
         if quota.state != "lida" { return None; }
         let now = chrono::Local::now().timestamp() as f64;
         quota.windows().filter(|(w, _)| matches!(w.label.as_str(), "5h" | "7d") && w.reset_ts.is_none_or(|r| r > now))
@@ -954,7 +955,7 @@ impl NewSession {
 
     /// A troca por cota vale para a conta Claude da tela sem sessão; motor, retomada e agendamento ficam de fora.
     fn quota_rule_applies(&self) -> bool {
-        self.provider == "claude" && self.engine.is_empty() && self.target().is_none() && !self.scheduled
+        self.provider == "claude" && self.engine.is_empty() && self.target().is_none() && !self.scheduled && !self.is_transfer()
     }
 
     /// A conta de mais folga para `path` a 95% ou mais (`quota_switch`); `None` = fica nela.
@@ -1054,7 +1055,7 @@ impl NewSession {
     /// A conversa fechada não passa por aqui: lá o envio fica bloqueado. `true` quando trocou.
     pub(super) fn leave_exhausted_account(&mut self) -> bool {
         // Com o menu de conta aberto, a lista não muda debaixo do clique: fechar ou a próxima cota reavalia.
-        if self.account_touched || self.menu.get() == Some(Menu::Account) || self.reopen_config.is_some() || self.creating || self.account_busy
+        if self.is_transfer() || self.account_touched || self.menu.get() == Some(Menu::Account) || self.reopen_config.is_some() || self.creating || self.account_busy
             || self.provider != "claude" || !self.engine.is_empty() || self.target().is_some() { return false; }
         let Some(path) = self.quota_target(self.config.as_deref()) else { return false };
         // A conta mostrada é a que vai no pedido; sem isso o servidor refaz a troca e avisa como se ninguém tivesse escolhido.

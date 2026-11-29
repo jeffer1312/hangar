@@ -428,3 +428,57 @@ fn handoff_divider_closes_the_history_before_any_new_turn_and_skips_other_conver
     let wire = serde_json::to_value(&untouched[0]).unwrap();
     assert!(wire.get("handoff").is_none(), "evento comum não leva o campo");
 }
+
+#[test]
+fn portable_claude_history_keeps_the_full_source_and_hides_the_injected_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source.jsonl");
+    let source_bytes = encoded(&[
+        json!({"uuid":"user","parentUuid":null,"type":"user","timestamp":"2026-11-29T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Histórico completo"}]}}),
+        json!({"uuid":"answer","parentUuid":"user","type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"Resposta da origem"}]}}),
+    ]);
+    std::fs::write(&source,&source_bytes).unwrap();
+    let destination = dir.path().join("destination.jsonl");
+    let prefix = encoded(&[json!({"uuid":"context","parentUuid":null,"sessionId":"destination","type":"user","message":{"role":"user","content":"cópia injetada"}})]);
+    let mut native = prefix.clone();
+    native.extend(encoded(&[json!({"uuid":"new","parentUuid":"context","sessionId":"destination","type":"assistant","timestamp":"2026-11-29T11:00:00Z","message":{"role":"assistant","content":[{"type":"text","text":"Continuação no Claude"}]}})]));
+    std::fs::write(&destination,native).unwrap();
+    let id = "11111111-1111-4111-8111-111111111111";
+    let record = hangar_conversation_transfer::TransferRecord {id:id.into(),name:"conversation".into(),source_life:"k:key".into(),
+        phase:hangar_conversation_transfer::TransferPhase::Complete,
+        source:Some(hangar_conversation_transfer::ConversationSource {path:source.to_string_lossy().into_owned(),provider:"claude".into(),digest:sha(&source_bytes),selected_uuids:vec!["user".into(),"answer".into()]}),
+        origin_meta:json!({"provider":"antigravity","key":"key"}),destination_meta:Some(json!({"provider":"claude","jsonl":destination,"session_id":"destination","key":"key","lifecycle_id":"k:key"})),
+        boundary:Some(hangar_conversation_transfer::ImportBoundary {thread_id:"destination".into(),rollout_path:destination.to_string_lossy().into_owned(),min_offset:prefix.len() as u64,imported_item_ids:Vec::new(),prefix_digest:Some(sha(&prefix))}),error_code:None};
+    hangar_conversation_transfer::Store::new(dir.path().join(".hangar/conversation-transfers")).save(&record).unwrap();
+    let mut row:SessionRow = serde_json::from_value(json!({"name":"conversation","provider":"claude","jsonl":destination,"conta":"claude:/old-account","transfer_id":id})).unwrap();
+    let mut info = InternalInfo {provider:"claude".into(),jsonl:Some(destination.clone()),session_key:"destination".into(),history:json!({}),headless:true,lifecycle_id:Some("k:key".into()),cwd:None};
+    let events = read(&row,dir.path(),&info,20).unwrap().expect("histórico composto");
+    let expected = ["Histórico completo","Resposta da origem","Continuação no Claude"];
+    assert_eq!(events.iter().filter_map(|event|event.text.as_deref()).collect::<Vec<_>>(),expected);
+    let published = published_history(dir.path(),"conversation",&info,20).unwrap().expect("Claude com terminal não tem sidecar");
+    assert_eq!(published.iter().filter_map(|event|event.text.as_deref()).collect::<Vec<_>>(),expected);
+    let moved = dir.path().join("other-account/destination.jsonl");
+    std::fs::create_dir_all(moved.parent().unwrap()).unwrap();
+    std::fs::rename(&destination,&moved).unwrap();
+    info.jsonl = Some(moved.clone());row.jsonl = Some(moved.to_string_lossy().into_owned());row.conta = Some("claude:/other-account".into());
+    let published = published_history(dir.path(),"renamed",&info,20).unwrap().expect("troca de conta e nome mantém a conversa");
+    assert_eq!(published.iter().filter_map(|event|event.text.as_deref()).collect::<Vec<_>>(),expected);
+    let filter = LiveContext::new(dir.path().into(),"conversation".into()).filter(&moved).unwrap().expect("SSE usa a mesma fronteira sem sidecar");
+    assert!(!filter.includes(&prefix,0).unwrap());
+    let active = std::fs::read(&moved).unwrap();
+    assert!(filter.includes(&active[prefix.len()..],prefix.len() as u64).unwrap());
+    let mut next = ChatEvent {id:"new".into(),..ChatEvent::default()};filter.decorate(&mut next);
+    assert_eq!(published.last().map(|event|event.id.as_str()),Some(next.id.as_str()));
+    assert_eq!(next.id,"new","mensagem nova conserva o UUID nativo para imagens e citações");
+    let archived = archived_history(&native_record(dir.path(),"claude","destination").unwrap().unwrap(),&moved,dir.path()).unwrap();
+    assert_eq!(archived.iter().filter_map(|event|event.text.as_deref()).collect::<Vec<_>>(),expected);
+    let mut terminal_row = row.clone();terminal_row.transfer_id = None;terminal_row.name = "renamed".into();terminal_row.lifecycle_id = Some("t:new-birth".into());
+    assert_eq!(crate::list::local_transfers::session_transfer_id(dir.path(),&terminal_row).unwrap().as_deref(),Some(id));
+    assert_eq!(crate::list::local_transfers::session_phase(dir.path(),"renamed",Some(&terminal_row),Some("t:new-birth")).unwrap().as_deref(),Some("complete"));
+    let rows = portable_source_rows(&row,dir.path()).unwrap().expect("fonte da próxima troca");
+    let raw = hangar_conversation_transfer::compose_snapshot(&rows).unwrap();
+    let context = hangar_conversation_transfer::portable_context(&raw,"/archive/next-switch.jsonl",16000).unwrap();
+    let serialized = serde_json::to_string(&context.items).unwrap();
+    assert!(serialized.contains("Histórico completo") && serialized.contains("Continuação no Claude"));
+    assert!(!serialized.contains("cópia injetada"));
+}

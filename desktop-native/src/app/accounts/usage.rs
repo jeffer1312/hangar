@@ -144,8 +144,8 @@ impl Hangar {
         let list = self.session_accounts();
         let fill = if cx.reduce_motion() { 1. } else { self.accounts.card_since.map_or(1., |at| motion::BAR_FILL.ease(motion::BAR_FILL.raw(at))) };
         // Aberto pelo anel de uma sessão Claude na conta Anthropic: as outras contas Claude levam esta conversa para elas.
-        let movable = (!self.accounts.card_top || proxy) && session.is_some_and(|s| s.provider == "claude"
-            && (proxy || (s.engine.as_deref().is_none_or(|e| e.is_empty()) && s.conta.as_deref().is_some_and(|c| c.starts_with("claude:"))))
+        let movable = (!self.accounts.card_top || proxy) && session.is_some_and(|s| (s.provider == "antigravity" || (s.provider == "claude"
+            && (proxy || (s.engine.as_deref().is_none_or(|e| e.is_empty()) && s.conta.as_deref().is_some_and(|c| c.starts_with("claude:"))))))
             && !s.read_only() && !self.selected_target().is_some_and(|t| self.sidebar.moving.contains_key(&t)));
         let idle = session.is_some_and(|s| s.state == "idle");
         let transfer = session.and_then(super::sidebar::transfer_source).zip(self.selected_target())
@@ -193,11 +193,11 @@ impl Hangar {
                                     }
                                 })).into_any_element();
                         }
-                        if c.kind == "codex" && movable && !proxy {
-                            let account = c.codex_account.clone();
+                        if movable && !proxy && (c.kind == "codex" || (c.kind == "claude" && session.is_some_and(|s| s.provider == "antigravity"))) {
+                            let account = if c.kind == "claude" { Some(c.id.clone()) } else { c.codex_account.clone() };
                             let connected = c.login.as_ref().is_some_and(|l| l.logged_in == Some(true));
                             let source = transfer.clone();
-                            let available = source.is_some() && account.is_some() && connected && c.id.starts_with("codex:");
+                            let available = source.is_some() && account.is_some() && connected && (c.id.starts_with("codex:") || c.id.starts_with("claude:"));
                             let title = tr("session_transfer_account_aria").replace("{name}", &session.map(|s| s.name.clone()).unwrap_or_default())
                                 .replace("{account}", c.alias.as_deref().filter(|a| !a.is_empty()).unwrap_or(&c.name));
                             return Button::new(SharedString::from(format!("usage-transfer-{}", c.id))).ghost().w_full().h_auto()

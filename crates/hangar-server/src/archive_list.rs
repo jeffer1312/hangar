@@ -173,6 +173,25 @@ impl<'a> Ctx<'a> {
     /// Prévia, cwd, se entra no Arquivo e a última mensagem do índice; arquivo fora dele ou mudado é
     /// lido do disco (`_head_info`).
     fn facts(&self, f: &Claude) -> Facts {
+        let home = &self.st.accounts.env.home;
+        match crate::speech::history::transfer_history::native_record(home,"claude",&crate::locate::session_key(&f.path.to_string_lossy())) {
+            Ok(Some(record)) => {
+                if let Some(row) = self.row(f) {
+                    return Facts {preview:row.preview.clone(),cwd:row.cwd.clone(),listed:row.has_user,last:Some(row.last_text.clone())};
+                }
+                let composed = crate::speech::history::transfer_history::archived_claude_tail(&record,&f.path,home,1);
+                return match composed {
+                    Ok(events) => {
+                        let preview = record["source"]["path"].as_str().map(|path|read_head(Path::new(path)).preview).unwrap_or_default();
+                        Facts {listed:true,preview,cwd:record["origin_meta"]["cwd"].as_str().map(str::to_owned),last:Some(last_message(events.iter().rev()).unwrap_or_default())}
+                    }
+                    Err(_) => Facts {listed:false,preview:String::new(),cwd:None,last:None},
+                };
+            }
+            Err(_) => return Facts {listed:false,preview:String::new(),cwd:None,last:None},
+            Ok(None) => {}
+        }
+
         if let Some(row) = self.row(f) {
             return Facts { preview: row.preview.clone(), cwd: row.cwd.clone(), listed: self.row_listed(f, row), last: Some(row.last_text.clone()) };
         }
@@ -619,7 +638,7 @@ pub(crate) fn worktree_activities(st: &AppState, bases: &[PathBuf], now: f64) ->
 }
 
 /// `_head_info`: as primeiras linhas pelo mesmo leitor do índice, até achar prévia e cwd.
-fn read_head(path: &Path) -> crate::search::FileState {
+pub(crate) fn read_head(path: &Path) -> crate::search::FileState {
     let mut st = crate::search::FileState::default();
     let Ok(file) = std::fs::File::open(path) else { return st };
     let prefixes = crate::search::internal_prefixes();

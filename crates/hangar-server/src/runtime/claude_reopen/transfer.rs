@@ -4,7 +4,7 @@ use crate::accounts::AccountService;
 use hangar_codex::client::{Client, Incoming};
 use hangar_codex_transfer::{ImportOptions, NativeImport};
 use hangar_conversation_transfer::{
-    ImportBoundary, Store, TransferError, TransferPhase, TransferRecord, convert_snapshot,
+    ImportBoundary, Store, TransferError, TransferPhase, TransferRecord,
 };
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -33,6 +33,10 @@ fn transfer_error(e: RuntimeError) -> TransferError {
         _ => "session_transfer_source_changed",
     })
 }
+fn destination_error(failure:RuntimeError) -> TransferError {
+    error("session_transfer_destination_failed").with_status(502).with_params(json!({"error":failure.message,"runtime_code":failure.code}))
+}
+
 pub(crate) fn store(home: &Path) -> Store {
     Store::new(home.join(".hangar/conversation-transfers"))
 }
@@ -52,7 +56,7 @@ pub(crate) struct Request {
 }
 impl Request {
     pub(crate) fn valid(&self) -> bool {
-        self.credential_id.starts_with("codex:")
+        (self.credential_id.starts_with("codex:") || self.credential_id.starts_with("claude:"))
             && !self.source_life.is_empty()
             && !self.source_jsonl.is_empty()
             && self.model.as_ref().is_none_or(|m| !m.trim().is_empty())
@@ -60,6 +64,23 @@ impl Request {
                 ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"].contains(&e)
             })
     }
+}
+
+fn current_source(current:&Current,env:&crate::accounts::environment::AccountEnvironment) -> PathBuf {
+    match &current.life {
+        Life::Terminal {target} => PathBuf::from(&target.transcript),
+        Life::Antigravity {transcript,..} => transcript.clone(),
+        _ => super::super::claude_launch::transcript(env,&current.spec,&current.sid),
+    }
+}
+
+fn unchanged_source(current:&Current,fresh:&Current,env:&crate::accounts::environment::AccountEnvironment) -> bool {
+    current.spec.key == fresh.spec.key && current.sid == fresh.sid && current.generation == fresh.generation
+        && current.spec.account == fresh.spec.account && current.spec.cwd == fresh.spec.cwd
+        && current.spec.permission_mode == fresh.spec.permission_mode && current.previous_non_plan == fresh.previous_non_plan
+        && current.spec.model == fresh.spec.model && current.spec.effort == fresh.spec.effort
+        && current.spec.surface == fresh.spec.surface && current.spec.read_only == fresh.spec.read_only
+        && crate::accounts::catalog::resolved(&current_source(current,env)) == crate::accounts::catalog::resolved(&current_source(fresh,env))
 }
 
 fn permission(current: &Current) -> Result<(&'static str, &'static str), TransferError> {
@@ -77,6 +98,7 @@ fn permission(current: &Current) -> Result<(&'static str, &'static str), Transfe
         "bypassPermissions" => "Full Access",
         "manual" | "default" => "Ask for approval",
         "acceptEdits" => "Approve for me",
+        "auto" if current.spec.provider == crate::session_open::AgentProvider::Antigravity => "Ask for approval",
         _ => return Err(error("session_transfer_invalid_permission_mode")),
     };
     Ok((permission, if mode == "plan" { "plan" } else { "default" }))
@@ -549,7 +571,7 @@ impl RuntimeRegistry {
     }
     /// A origem já aceitaria a transferência agora (livre, sem pergunta aberta); só confere, não para nada.
     pub(crate) async fn transfer_ready(&self, name: &str) -> Result<(), TransferError> {
-        self.claude_current(name, BusyCheck::Refuse, false)
+        self.transfer_current(name)
             .await
             .map(|_| ())
             .map_err(transfer_error)
@@ -594,7 +616,7 @@ impl RuntimeRegistry {
         store: &Store,
     ) -> Result<Value, TransferError> {
         let current = self
-            .claude_current(name, BusyCheck::Refuse, false)
+            .transfer_current(name)
             .await
             .map_err(transfer_error)?;
         if current.spec.read_only {
@@ -604,12 +626,10 @@ impl RuntimeRegistry {
             return Err(error("session_transfer_source_changed"));
         }
         let env = self.codex_environment();
-        let source = match &current.life {
-            Life::Terminal { target } => PathBuf::from(&target.transcript),
-            _ => super::super::claude_launch::transcript(&env, &current.spec, &current.sid),
-        };
-        let source_life_matches = request.source_life == format!("k:{}", current.spec.key)
-            || matches!(&current.life,Life::Terminal{target} if request.source_life==format!("t:{}",target.binding.created));
+        let source = current_source(&current,&env);
+        let source_life_matches = (!matches!(&current.life,Life::Antigravity{meta:None,..}) && request.source_life == format!("k:{}", current.spec.key))
+            || matches!(&current.life,Life::Terminal{target} if request.source_life==format!("t:{}",target.binding.created))
+            || matches!(&current.life,Life::Antigravity{meta:None,..} if request.source_life == super::super::other_terminal::lifecycle_id(&current.spec.key,current.generation));
         if !source_life_matches
             || crate::accounts::catalog::resolved(&source)
                 != crate::accounts::catalog::resolved(Path::new(&request.source_jsonl))
@@ -617,6 +637,9 @@ impl RuntimeRegistry {
             return Err(error("session_transfer_source_changed"));
         }
         let (permission, collaboration) = permission(&current)?;
+        if request.credential_id.starts_with("claude:") {
+            return self.transfer_to_claude(name,request,service,models,store,current,source).await;
+        }
         let (account, codex_version) = check_target(&service, &request.credential_id).await?;
         let (catalog, _) = models
             .get(
@@ -639,14 +662,16 @@ impl RuntimeRegistry {
         self.transfer_queue_empty(name, &current.spec.key, handoff).await?;
         // Reconfere sob a mesma porta depois das consultas à conta.
         let fresh = self
-            .claude_current(name, BusyCheck::Refuse, false)
+            .transfer_current(name)
             .await
             .map_err(transfer_error)?;
-        if fresh.spec.key != current.spec.key || fresh.sid != current.sid {
+        if !unchanged_source(&current,&fresh,&self.codex_environment()) {
             return Err(error("session_transfer_source_changed"));
         }
-        let origin = json!({"name":name,"provider":"claude","cwd":current.spec.cwd,"jsonl":source,"session_id":current.sid,"key":current.spec.key,
-            "config_dir":current.spec.account.config_dir().map_or_else(||env.claude_base.to_string_lossy().into_owned(),str::to_owned),
+        let origin = json!({"name":name,"provider":current.spec.provider.name(),"cwd":current.spec.cwd,"jsonl":source,"session_id":current.sid,"key":current.spec.key,
+            "config_dir":if current.spec.provider == crate::session_open::AgentProvider::Antigravity {
+                crate::session_open::agents::agy_account(&current.spec.account).gemini_dir(&env.home).to_string_lossy().into_owned()
+            } else {current.spec.account.config_dir().map_or_else(||env.claude_base.to_string_lossy().into_owned(),str::to_owned)},
             "headless":current.spec.surface==Surface::Headless,"model":current.spec.model,"effort":current.spec.effort,
             "permission_mode":current.spec.permission_mode.map(PermissionMode::name),"previous_non_plan":current.previous_non_plan,
             "subagent_model":current.spec.subagent_model,"jev":current.spec.jev});
@@ -666,6 +691,7 @@ impl RuntimeRegistry {
             Life::Terminal { target } => i64::from(target.metadata.agent_pid),
             Life::Headless { meta, .. } => meta["cano"]["pid"].as_i64().unwrap_or(0),
             Life::Bare { pane_pid } => *pane_pid,
+            Life::Antigravity { root, .. } => *root,
         };
         let lives = if root > 0 {
             processes(root)?
@@ -674,6 +700,7 @@ impl RuntimeRegistry {
         };
         let original = match &current.life {
             Life::Headless { meta, .. } => meta.clone(),
+            Life::Antigravity { meta:Some(meta), .. } => meta.clone(),
             _ => record.origin_meta.clone(),
         };
         store.prepare_runtime(&record.id, original, lives)?;
@@ -681,6 +708,8 @@ impl RuntimeRegistry {
         private["spec"] = serde_json::to_value(&current.spec)
             .map_err(|_| error("session_transfer_invalid_record"))?;
         private["settings"] = current.settings.clone().unwrap_or(Value::Null);
+        private["source_provider"] = json!(current.spec.provider.name());
+        private["source_path"] = json!(source);
         if root > 0 {
             private["root_pid"] = json!(root);
         }
@@ -696,8 +725,8 @@ impl RuntimeRegistry {
                 let since=match &current.life {Life::Terminal{target}=>target.created-900.0,_=>0.0};
                 self.restamp_asleep(&current.spec.key,since,true).await.map_err(|_|error("session_transfer_queue_unavailable"))?;
             }
-            record=store.capture_snapshot(&record,&source,Vec::new())?;
-            let context=convert_snapshot(Path::new(&record.source.as_ref().ok_or_else(||error("session_transfer_invalid_record"))?.path))?;
+            self.capture_transfer_source(store,&mut record,&source,&current).await?;
+            let context=hangar_conversation_transfer::portable_snapshot(Path::new(&record.source.as_ref().ok_or_else(||error("session_transfer_invalid_record"))?.path),hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET)?;
             if record.source.as_ref().is_none_or(|source|source.digest!=context.source_digest) {return Err(error("session_transfer_source_changed"));}
             hangar_conversation_transfer::verify_source(record.source.as_ref().unwrap())?;
             record.source.as_mut().unwrap().selected_uuids=context.selected_uuids.iter().cloned().collect();store.save(&record)?;
@@ -719,10 +748,17 @@ impl RuntimeRegistry {
             let _round=watcher.misses.lock().await;
             watcher.adopt_transfer(self,name,meta.as_object().ok_or_else(||error("session_transfer_invalid_record"))?).await.map_err(|_|error("session_transfer_native_import_failed"))?;
             record.phase=TransferPhase::Publishing;store.save(&record)?;
-            if let Some(snapshot)=&record.source {hangar_conversation_transfer::verify_source(snapshot)?;if digest(&std::fs::read(&source).map_err(|_|error("session_transfer_source_changed"))?)!=snapshot.digest {return Err(error("session_transfer_source_changed"));}}
-            let mut next=current.spec.clone();next.provider=crate::session_open::AgentProvider::Codex;next.account=Account::Codex{account_id:account.id.clone()};next.model=Some(prepared.model.clone());next.effort=prepared.effort.clone();next.conversation=Some(prepared.thread_id.clone());next.permission_mode=PermissionMode::codex(permission);next.subagent_model=None;next.customizations=None;
+            if let Some(snapshot)=&record.source {
+                hangar_conversation_transfer::verify_source(snapshot)?;
+                let private = store.runtime(&record.id)?;
+                // O bruto e o snapshot normalizado têm digests diferentes.
+                let expected = private["source_digest"].as_str().unwrap_or(&snapshot.digest);
+                if digest(&std::fs::read(&source).map_err(|_|error("session_transfer_source_changed"))?) != expected {return Err(error("session_transfer_source_changed"));}
+            }
+            let mut next=current.spec.clone();next.provider=crate::session_open::AgentProvider::Codex;next.account=Account::Codex{account_id:account.id.clone()};next.account_source=crate::session_open::AccountSource::Explicit;next.model=Some(prepared.model.clone());next.effort=prepared.effort.clone();next.conversation=Some(prepared.thread_id.clone());next.permission_mode=PermissionMode::codex(permission);next.subagent_model=None;next.customizations=None;
             crate::session_open::record::write(&env.home,&next).map_err(|_|error("session_transfer_publish_failed"))?;
             self.remove_claude_sidecar(name).await.map_err(|_|error("session_transfer_publish_failed"))?;
+            if current.spec.provider == crate::session_open::AgentProvider::Antigravity { self.finish_leave_headless(name,&current.spec.key).await; }
             let mut complete=record.clone();complete.phase=TransferPhase::Complete;
             crate::speech::history::transfer_history::verify_boundary(&serde_json::to_value(&complete).map_err(|_|error("session_transfer_invalid_record"))?,Path::new(&prepared.rollout_path),&account.home).map_err(|_|error("session_transfer_import_persistence_mismatch"))?;
             record.phase=TransferPhase::Complete;store.save(&record)?;
@@ -917,9 +953,12 @@ impl RuntimeRegistry {
                     .ok_or_else(|| error("session_transfer_invalid_record"))?,
             )
             .map_err(|_| error("session_transfer_source_changed"))?;
-            if digest(&raw) != source.digest {
+            if digest(&raw) != private["source_digest"].as_str().unwrap_or(&source.digest) {
                 return Err(error("session_transfer_source_changed"));
             }
+        }
+        if spec.provider == crate::session_open::AgentProvider::Antigravity {
+            return self.restore_antigravity_transfer(store,record,&private,&spec).await;
         }
         let sid = record.origin_meta["session_id"]
             .as_str()
@@ -981,6 +1020,229 @@ impl RuntimeRegistry {
     }
 }
 
+impl RuntimeRegistry {
+    async fn transfer_current(&self, name:&str) -> Result<Current,RuntimeError> {
+        use super::super::gateway::EntryHandle;
+        let Some(open) = self.writable(name).await.filter(|open| open.provider == "antigravity") else {
+            return self.claude_current(name,BusyCheck::Refuse,false).await;
+        };
+        if !open.healthy || open.busy { return Err(busy("erro_sessao_iniciando")); }
+        let env = self.codex_environment();
+        let mut spec = crate::session_open::record::read(&env.home,&open.key)
+            .map_err(|_|refused("session_spec_read","o registro da sessão não foi lido"))?
+            .filter(|s|s.provider == crate::session_open::AgentProvider::Antigravity && s.name == name)
+            .ok_or_else(||refused("runtime_binding","a origem mudou"))?;
+        let (transcript,sid,meta,root) = match open.handle {
+            EntryHandle::OtherTerminal { target,handle } => {
+                let snapshot = handle.snapshot().await?;
+                let state = &snapshot["view"]["public_state"];
+                if state["state"] != "idle" || !state["question"].is_null() { return Err(busy("erro_sessao_trabalhando")); }
+                let left = self.antigravity_terminal_left(name,Some(spec.permission_mode.unwrap_or(PermissionMode::Manual))).await
+                    .ok_or_else(||refused("runtime_binding","a origem mudou"))??;
+                spec.permission_mode = Some(left.mode);
+                if let Some(model) = snapshot.pointer("/view/public_state/footer_model/name").and_then(Value::as_str).filter(|model|!model.is_empty()) {
+                    let footer = crate::terminal_state::AgyFooter {mode:None,model:model.into(),effort:snapshot.pointer("/view/public_state/footer_model/effort").and_then(Value::as_str).map(str::to_owned)};
+                    spec.model = Some(footer.model_id());
+                }
+                (target.transcript.clone(),left.conversation,None,target.agent_pid)
+            },
+            EntryHandle::Headless(handle) => {
+                let view = handle.view().await?;
+                if view["ready"] != true || view["alive"] != true { return Err(busy("erro_sessao_iniciando")); }
+                if view["in_progress"] == true { return Err(busy("erro_sessao_trabalhando")); }
+                if view["pending"].as_array().is_some_and(|rows|!rows.is_empty()) || !view["question"].is_null() {
+                    return Err(busy("erro_sessao_esperando_resposta"));
+                }
+                let meta = self.antigravity_headless_meta(name).await.ok_or_else(||refused("runtime_binding","a origem mudou"))?;
+                let sid = meta["conversation_id"].as_str().filter(|s|hangar_antigravity::paths::valid_conversation_id(s))
+                    .ok_or_else(||refused("lifecycle_conversation","a conversa ainda não foi identificada"))?.to_owned();
+                let transcript = Path::new(meta["brain_dir"].as_str().ok_or_else(||refused("launch_meta","a pasta da conversa não foi identificada"))?)
+                    .join(&sid).join(".system_generated/logs/transcript_full.jsonl");
+                spec.permission_mode = Some(super::super::antigravity_launch::stored_mode(&meta)?);
+                if let Some(model) = meta["model"].as_str().filter(|model|!model.is_empty()) { spec.model = Some(model.into()); }
+                let root = meta["cano"]["pid"].as_i64().unwrap_or(0);
+                (transcript,sid,Some(meta),root)
+            },
+            _ => return Err(refused("runtime_binding","a origem mudou")),
+        };
+        if spec.read_only { return Err(refused("session_transfer_read_only","a sessão é somente leitura")); }
+        self.transfer_queue_empty(name,&spec.key,false).await.map_err(|_|busy("erro_fila_pendente"))?;
+        let previous_non_plan = if spec.permission_mode == Some(PermissionMode::Plan) { Some("manual".into()) } else { None };
+        Ok(Current { spec,sid,generation:open.generation,life:Life::Antigravity {transcript,meta,root},previous_non_plan,settings:None })
+    }
+
+    async fn capture_transfer_source(&self, store:&Store, record:&mut TransferRecord, source:&Path, current:&Current) -> Result<(),TransferError> {
+        let path = if current.spec.provider == crate::session_open::AgentProvider::Antigravity {
+            let raw = std::fs::read(source).map_err(|_|error("session_transfer_source_unreadable"))?;
+            let raw_path = store.base().join(format!("{}.antigravity.jsonl",record.id));
+            super::super::queue::atomic_write(&raw_path,&raw).map_err(|_|error("session_transfer_source_unreadable"))?;
+            let normalized = hangar_conversation_transfer::normalize_source(hangar_conversation_transfer::SourceProvider::Antigravity,&raw,&current.sid,&current.spec.cwd)?;
+            let mut private = store.runtime(&record.id)?;
+            private["source_digest"] = json!(digest(&raw));
+            store.write_runtime(&record.id,&private)?;
+            let path = store.base().join(format!("{}.origin.jsonl",record.id));
+            super::super::queue::atomic_write(&path,&normalized).map_err(|_|error("session_transfer_source_unreadable"))?;
+            path
+        } else if let Some(previous) = store.for_conversation("claude",&current.sid)? {
+            let row:hangar_api::session::SessionRow = serde_json::from_value(json!({"name":record.name,"provider":"claude","jsonl":source,
+                "conta":format!("claude:{}",current.spec.account.config_dir().map(str::to_owned).unwrap_or_else(||self.codex_environment().claude_base.to_string_lossy().into_owned())),"transfer_id":previous.id}))?;
+            let rows = crate::speech::history::transfer_history::portable_source_rows(&row,&self.codex_environment().home)
+                .map_err(|_|error("session_transfer_history_invalid"))?.ok_or_else(||error("session_transfer_history_invalid"))?;
+            let normalized = hangar_conversation_transfer::compose_snapshot(&rows)?;
+            let raw = std::fs::read(source).map_err(|_|error("session_transfer_source_unreadable"))?;
+            let mut private = store.runtime(&record.id)?; private["source_digest"] = json!(digest(&raw)); store.write_runtime(&record.id,&private)?;
+            let path = store.base().join(format!("{}.origin.jsonl",record.id));
+            super::super::queue::atomic_write(&path,&normalized).map_err(|_|error("session_transfer_source_unreadable"))?;
+            path
+        } else { source.to_owned() };
+        *record = store.capture_snapshot(record,&path,Vec::new())?;
+        Ok(())
+    }
+
+    async fn restore_antigravity_transfer(&self,store:&Store,record:&TransferRecord,private:&Value,spec:&SessionSpec) -> Result<(),TransferError> {
+        let env = self.codex_environment();
+        if private["source_stopped"] != true {
+            if let Some(root) = private["root_pid"].as_i64() && recorded_alive(&private["processes"],root)? { return Ok(()); }
+            if self.antigravity_headless(&record.name).await.is_some() || self.other_info(&record.name).await.is_some() { return Ok(()); }
+        }
+        if let (Some(path),Some(expected)) = (private["source_path"].as_str(),private["source_digest"].as_str()) {
+            let raw = std::fs::read(path).map_err(|_|error("session_transfer_source_unreadable"))?;
+            if digest(&raw) != expected { return Err(error("session_transfer_source_changed")); }
+        }
+        stop_recorded(&private["processes"]).await?;
+        if record.destination_meta.as_ref().is_some_and(|meta|meta["provider"] == "claude") {
+            self.drop_failed_headless(&record.name,&spec.key).await.map_err(transfer_error)?;
+            self.drop_failed_terminal(&record.name,&spec.key).await.map_err(transfer_error)?;
+            self.remove_claude_sidecar(&record.name).await.map_err(transfer_error)?;
+        }
+        crate::session_open::record::write(&env.home,spec).map_err(|_|error("session_transfer_restore_failed"))?;
+        if spec.surface == Surface::Headless {
+            let mut meta = private["original"].clone();
+            meta.as_object_mut().ok_or_else(||error("session_transfer_invalid_record"))?.remove("cano");
+            super::super::codex_sidecar::put(&super::super::antigravity_sidecar::dir(&env.home),&record.name,meta.as_object().unwrap())
+                .map_err(|_|error("session_transfer_restore_failed"))?;
+            self.open_antigravity_headless(&record.name).await.ok_or_else(||error("session_transfer_restore_failed"))?.map_err(transfer_error)?;
+            self.antigravity_wait_ready(&record.name).await.map_err(transfer_error)?;
+        } else {
+            let watcher = self.watcher_ref().ok_or_else(||error("session_transfer_restore_failed"))?;
+            let mut terminal = TerminalEnv::local(&env.home,&env.base);
+            terminal.program = watcher.mux_program();
+            let runtime = super::super::codex_launch::runtime_config(&env);
+            let ctx = crate::session_open::agents::AgentContext {home:&env.home,server_env:&env.base,runtime_config:&runtime,read_only:None,windows:terminal.windows};
+            let sid = record.origin_meta["session_id"].as_str().ok_or_else(||error("session_transfer_invalid_record"))?;
+            // O CLI não tem flag para Manual: subir em Plano evita uma janela em Automático.
+            let mut launch_spec = spec.clone();
+            if spec.permission_mode == Some(PermissionMode::Manual) {launch_spec.permission_mode = Some(PermissionMode::Plan);}
+            let pane = crate::session_open::agents::pane(&launch_spec,crate::session_open::agents::Conversation::Resume(sid),&ctx)
+                .map_err(|_|error("session_transfer_restore_failed"))?;
+            crate::session_open::terminal::spawn(&watcher.spawn_mux(),&terminal,&pane).await.map_err(|_|error("session_transfer_restore_failed"))?;
+            let deadline = tokio::time::Instant::now() + STARTUP_WAIT;
+            loop {
+                let _ = self.adopt_other_entered(&record.name).await;
+                if let Some(target) = self.writable(&record.name).await {
+                    if target.key != spec.key || target.provider != "antigravity" {return Err(error("session_transfer_restore_failed"));}
+                    let confirmed = target.handle.command(super::super::protocol::RuntimeCommand {
+                        operation_id:format!("restore-mode:{}",crate::mods::state::random_hex(8)),
+                        kind:super::super::protocol::OperationKind::SetPermissionMode,
+                        payload:json!({"mode":spec.permission_mode.unwrap_or(PermissionMode::Manual).name()}),
+                    }).await;
+                    if confirmed.is_ok_and(|reply|reply.disposition == super::super::protocol::Disposition::Accepted
+                        && reply.payload["current"] == spec.permission_mode.unwrap_or(PermissionMode::Manual).name()) {break;}
+                }
+                if tokio::time::Instant::now() >= deadline {return Err(error("session_transfer_restore_failed"));}
+                tokio::time::sleep(Duration::from_millis(250)).await;
+            }
+        }
+        let _ = store;
+        Ok(())
+    }
+}
+
+impl RuntimeRegistry {
+    async fn transfer_to_claude(&self,name:&str,request:Request,service:AccountService,models:Arc<crate::dictation::catalog::Models>,store:&Store,
+        current:Current,source:PathBuf) -> Result<Value,TransferError> {
+        if current.spec.provider != crate::session_open::AgentProvider::Antigravity || request.when_idle { return Err(error("session_transfer_source_changed")); }
+        let catalog = service.claude_catalog().map_err(|_|error("session_transfer_account_unavailable"))?;
+        let path = catalog.as_array().into_iter().flatten().filter_map(|row|row["path"].as_str())
+            .find(|p|format!("claude:{}",crate::accounts::catalog::resolved(Path::new(p)).display()) == request.credential_id)
+            .ok_or_else(||error("session_transfer_unknown_account"))?.to_owned();
+        if !crate::accounts::claude_refresh::has_login(Path::new(&path)) { return Err(error("session_transfer_login_required")); }
+        let key = crate::accounts::AccountKey::new(crate::accounts::Provider::Claude,Path::new(&path)).map_err(|_|error("session_transfer_unknown_account"))?;
+        let _account_guard = service.locks.try_acquire(&key,crate::accounts::GuardMode::Shared).map_err(|_|error("session_transfer_account_unavailable"))?;
+        let quotas = service.quotas(None,false,false).await.map_err(|_|error("session_transfer_account_unavailable"))?;
+        if quotas.as_array().into_iter().flatten().filter(|row|row["id"] == request.credential_id && row["estado"] == "lida")
+            .any(|row|row["janelas"].as_array().into_iter().flatten().any(|w|w["por_modelo"] != true && w["pct"].as_f64().is_some_and(|pct|pct >= 99.))) {
+            return Err(error("session_transfer_account_full"));
+        }
+        let (catalog,_) = models.get(&service,&tokio::sync::Semaphore::new(1),"claude",Path::new(&path),false).await
+            .map_err(|_|error("session_transfer_native_unavailable"))?;
+        crate::dictation::catalog::validate(&catalog,request.model.as_deref(),request.effort.as_deref(),None)
+            .map_err(|_|error("session_transfer_invalid_model_choice"))?;
+        if request.model.is_none() { return Err(error("session_transfer_invalid_model_choice")); }
+        self.transfer_queue_empty(name,&current.spec.key,false).await?;
+        let env = self.codex_environment();
+        let id = crate::session_open::open::new_session_id();
+        let mut next = current.spec.clone();
+        next.provider = crate::session_open::AgentProvider::Claude;
+        next.account = Account::Claude {config_dir:path.clone()};
+        next.account_source = crate::session_open::AccountSource::Explicit;
+        next.model = request.model.clone(); next.effort = request.effort.clone(); next.service_tier = None;
+        next.conversation = Some(id.clone()); next.subagent_model = None; next.customizations = None; next.code_mode = false;
+        let (checked_env,mut checked,handle) = (env.clone(),next,tokio::runtime::Handle::current());
+        let (next,mut warnings) = tokio::task::spawn_blocking(move || preflight(&checked_env,&mut checked,None,handle,false).map(|warnings|(checked,warnings)))
+            .await.map_err(|_|error("session_transfer_native_unavailable"))?.map_err(destination_error)?;
+        if next.model != request.model {return Err(error("session_transfer_invalid_model_choice"));}
+        warnings.extend(reconcile_account(&env,next.account.config_dir(),&next.cwd).await.map_err(destination_error)?);
+        let fresh = self.transfer_current(name).await.map_err(transfer_error)?;
+        if !unchanged_source(&current,&fresh,&env) {return Err(error("session_transfer_source_changed"));}
+        let destination = super::super::claude_launch::transcript(&env,&next,&id);
+        if destination.exists() { return Err(error("session_transfer_source_changed")); }
+        let mut record = TransferRecord {id:id.clone(),name:name.into(),source_life:request.source_life.clone(),phase:TransferPhase::Preparing,source:None,
+            origin_meta:json!({"name":name,"provider":"antigravity","cwd":current.spec.cwd,"jsonl":source,"session_id":current.sid,"key":current.spec.key,
+                "config_dir":crate::session_open::agents::agy_account(&current.spec.account).gemini_dir(&env.home),
+                "headless":current.spec.surface == Surface::Headless,"model":current.spec.model,"permission_mode":current.spec.permission_mode.map(PermissionMode::name)}),
+            destination_meta:Some(json!({"name":name,"provider":"claude","cwd":next.cwd,"key":next.key,"jsonl":destination,"session_id":id,
+                "config_dir":path,"headless":next.surface == Surface::Headless,"model":next.model,"effort":next.effort,"lifecycle_id":format!("k:{}",next.key),"transfer_id":id})),
+            boundary:None,error_code:None};
+        let (root,original) = match &current.life {
+            Life::Antigravity {root,meta,..} => (*root,meta.clone().unwrap_or_else(||record.origin_meta.clone())),
+            _ => return Err(error("session_transfer_source_changed")),
+        };
+        store.prepare_runtime(&id,original,if root > 0 {processes(root)?} else {json!({})})?;
+        let mut private = store.runtime(&id)?;
+        private["spec"] = serde_json::to_value(&current.spec)?; private["source_provider"] = json!("antigravity");
+        private["source_path"] = json!(source); if root > 0 {private["root_pid"] = json!(root);}
+        store.write_runtime(&id,&private)?; store.save(&record)?;
+        let outcome = async {
+            self.stop_claude(name,&current,Surface::Terminal).await.map_err(|_|error("session_transfer_source_not_stopped"))?;
+            private["source_stopped"] = json!(true); store.write_runtime(&id,&private)?;
+            record.phase = TransferPhase::SourceStopped; store.save(&record)?;
+            self.capture_transfer_source(store,&mut record,&source,&current).await?;
+            let context = hangar_conversation_transfer::portable_snapshot(Path::new(&record.source.as_ref().ok_or_else(||error("session_transfer_invalid_record"))?.path),hangar_conversation_transfer::DEFAULT_HISTORY_BUDGET)?;
+            record.source.as_mut().unwrap().selected_uuids = context.selected_uuids.iter().cloned().collect();
+            let raw = hangar_conversation_transfer::claude_history(&context,&id,&next.cwd,next.model.as_deref().unwrap_or_default(),&chrono::Utc::now().to_rfc3339())?;
+            record.boundary = Some(ImportBoundary {thread_id:id.clone(),rollout_path:destination.to_string_lossy().into_owned(),min_offset:raw.len() as u64,
+                imported_item_ids:Vec::new(),prefix_digest:Some(digest(&raw))});
+            record.phase = TransferPhase::Imported; store.save(&record)?;
+            super::super::queue::atomic_write(&destination,&raw).map_err(|_|error("session_transfer_import_persistence_unconfirmed"))?;
+            if std::fs::read(&destination).ok().as_deref() != Some(raw.as_slice()) { return Err(error("session_transfer_import_persistence_mismatch")); }
+            let start = self.prepare_start(name,&next,&current,&id,None).await.map_err(destination_error)?;
+            record.phase = TransferPhase::Publishing; store.save(&record)?;
+            crate::session_open::record::write(&env.home,&next).map_err(|_|error("session_transfer_publish_failed"))?;
+            self.start_claude(name,&next,start,&id).await.map_err(destination_error)?;
+            self.finish_leave_headless(name,&current.spec.key).await;
+            record.phase = TransferPhase::Complete; store.save(&record)?;
+            Ok(json!({"ok":true,"provider":"claude","conta":request.credential_id,"model":next.model,"effort":next.effort,"transfer_id":id,"warnings":warnings}))
+        }.await;
+        if let Err(cause) = outcome {
+            record.error_code = Some(cause.code.clone());
+            self.restore_transfer_record(store,&mut record).await?;
+            return Err(cause);
+        }
+        outcome
+    }
+}
+
 fn digest(raw: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, raw)
         .as_ref()
@@ -992,6 +1254,94 @@ fn digest(raw: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recovery_never_kills_an_unowned_terminal_that_reused_the_name() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Stdio;
+        use crate::runtime::codex_terminal::{WatchConfig,Watcher};
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let mux = home.join("mux-fixture");
+        std::fs::write(&mux,r#"#!/bin/sh
+root=$(dirname "$0")
+case "$1" in
+ show-environment) echo "unknown variable: CP_SESSION_KEY" >&2; exit 1 ;;
+ display-message) cat "$root/foreign.pid" ;;
+ has-session) test ! -f "$root/killed" ;;
+ kill-session) : > "$root/killed"; kill -TERM "$(cat "$root/foreign.pid")" ;;
+ *) exit 1 ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&mux,std::fs::Permissions::from_mode(0o700)).unwrap();
+        let env = crate::accounts::environment::AccountEnvironment::from_map([("HOME".into(),home.to_string_lossy().into_owned())].into());
+        let runtime = RuntimeRegistry::new("fixture".into()).with_codex_environment(env);
+        runtime.bind_watcher(Arc::new(Watcher::new(WatchConfig {home:home.into(),queue_dir:home.join(".claude/.hangar-queue"),
+            mux:crate::list::mux::Mux::with_program(&mux,Duration::from_secs(5)),mux_program:mux.into_os_string()}).with_scope_probe(Vec::new)));
+        let key = "11111111111111111111111111111111";
+        let sid = "12345678-1234-4234-8234-123456789abc";
+        let mut origin = json!({"name":"session","provider":"claude","key":key,"cwd":home,"config_dir":home.join(".claude"),"session_id":sid,"jsonl":home.join("original.jsonl"),"headless":false,"permission_mode":"auto"});
+        let mut spec = crate::session_open::record::claude_from_meta(&origin,"session",1.0).unwrap();
+        spec.provider = crate::session_open::AgentProvider::Antigravity;spec.surface = Surface::Terminal;spec.account = Account::Antigravity {gemini_home:None};
+        origin["provider"] = json!("antigravity");
+        let record = TransferRecord {id:"01234567-89ab-4cde-8fab-0123456789ab".into(),name:"session".into(),source_life:format!("k:{key}"),
+            phase:TransferPhase::SourceStopped,source:None,origin_meta:origin.clone(),destination_meta:Some(json!({"provider":"claude","key":key,"session_id":"22345678-1234-4234-8234-123456789abc"})),boundary:None,error_code:None};
+        let store = store(home);store.save(&record).unwrap();store.prepare_runtime(&record.id,origin,json!({})).unwrap();
+        let mut private = store.runtime(&record.id).unwrap();private["spec"] = serde_json::to_value(spec).unwrap();private["source_stopped"] = json!(true);store.write_runtime(&record.id,&private).unwrap();
+        let mut command = tokio::process::Command::new("/usr/bin/cat");
+        command.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
+        let mut foreign = command.spawn().unwrap();
+        let _foreign_input = foreign.stdin.take().unwrap();
+        std::fs::write(home.join("foreign.pid"),foreign.id().unwrap().to_string()).unwrap();
+        let recovery = runtime.recover_transfer(record);
+        tokio::pin!(recovery);
+        let (outcome,killed) = tokio::select! {
+            result = &mut recovery => (result,foreign.try_wait().unwrap().is_some()),
+            status = foreign.wait() => {status.unwrap();(recovery.await,true)},
+        };
+        if foreign.try_wait().unwrap().is_none() {foreign.kill().await.unwrap();}
+        foreign.wait().await.unwrap();
+        assert!(outcome.is_err(),"não se restaura a origem sobre um terminal alheio");
+        assert!(!killed,"a recuperação não pode encerrar o processo que reutilizou o nome");
+        assert!(!home.join("killed").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn manual_antigravity_rollback_never_launches_in_automatic_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        use crate::runtime::codex_terminal::{WatchConfig,Watcher};
+        let dir = tempfile::tempdir().unwrap(); let home = dir.path();
+        let mux = home.join("mux-fixture");
+        std::fs::write(&mux,r#"#!/bin/sh
+root=$(dirname "$0")
+case "$1" in
+ new-session) printf '%s\n' "$@" > "$root/launch.argv"; echo 'fixture: abertura recusada' >&2; exit 1 ;;
+ *) echo "can't find session: session" >&2; exit 1 ;;
+esac
+"#).unwrap();
+        std::fs::set_permissions(&mux,std::fs::Permissions::from_mode(0o700)).unwrap();
+        let env = crate::accounts::environment::AccountEnvironment::from_map([("HOME".into(),home.to_string_lossy().into_owned())].into());
+        let runtime = RuntimeRegistry::new("fixture".into()).with_codex_environment(env);
+        runtime.bind_watcher(Arc::new(Watcher::new(WatchConfig {home:home.into(),queue_dir:home.join(".claude/.hangar-queue"),
+            mux:crate::list::mux::Mux::with_program(&mux,Duration::from_secs(5)),mux_program:mux.into_os_string()}).with_scope_probe(Vec::new)));
+        let key = "11111111111111111111111111111111";
+        let sid = "12345678-1234-4234-8234-123456789abc";
+        let mut origin = json!({"name":"session","provider":"claude","key":key,"cwd":home,"config_dir":home.join(".claude"),"session_id":sid,"jsonl":home.join("original.jsonl"),"headless":false,"permission_mode":"default"});
+        let mut spec = crate::session_open::record::claude_from_meta(&origin,"session",1.0).unwrap();
+        spec.provider = crate::session_open::AgentProvider::Antigravity;spec.surface = Surface::Terminal;
+        spec.account = Account::Antigravity {gemini_home:None};spec.permission_mode = Some(PermissionMode::Manual);
+        origin["provider"] = json!("antigravity");origin["permission_mode"] = json!("manual");
+        let record = TransferRecord {id:"01234567-89ab-4cde-8fab-0123456789ab".into(),name:"session".into(),source_life:format!("k:{key}"),
+            phase:TransferPhase::SourceStopped,source:None,origin_meta:origin.clone(),destination_meta:None,boundary:None,error_code:None};
+        let store = store(home);store.save(&record).unwrap();store.prepare_runtime(&record.id,origin,json!({})).unwrap();
+        let mut private = store.runtime(&record.id).unwrap();private["spec"] = serde_json::to_value(spec).unwrap();private["source_stopped"] = json!(true);store.write_runtime(&record.id,&private).unwrap();
+        assert!(runtime.recover_transfer(record).await.is_err(),"abertura recusada não confirma a restauração");
+        let launched = std::fs::read_to_string(home.join("launch.argv")).expect("a recuperação tentou reabrir a origem");
+        assert!(launched.contains("--mode plan"),"Manual deve nascer em Plano até confirmar o rodapé: {launched}");
+        assert!(!launched.contains("--mode auto"));
+    }
 
     #[test]
     fn a_source_held_by_the_terminal_or_an_unconfirmed_delivery_is_busy_not_changed() {
@@ -1243,6 +1593,12 @@ mod tests {
     }
 
     #[test]
+    fn transfer_body_accepts_registered_provider_names_without_losing_source_identity() {
+        let request: Request = serde_json::from_value(json!({"credential_id":"claude:/account", "source_life":"k:key:g:1", "source_jsonl":"/source.jsonl", "model":"opus"})).unwrap();
+        assert!(request.valid());
+    }
+
+    #[test]
     fn when_idle_is_optional_in_the_transfer_body() {
         let base = json!({"credential_id":"codex:/account","source_life":"k:key","source_jsonl":"/source.jsonl"});
         assert!(!serde_json::from_value::<Request>(base.clone()).unwrap().when_idle);
@@ -1283,7 +1639,7 @@ mod tests {
         wrong["config_dir"] = json!("/claude");
         assert!(serde_json::from_value::<Request>(wrong).is_err());
         let mut wrong = base;
-        wrong["credential_id"] = json!("claude:/account");
+        wrong["credential_id"] = json!("kimi:/account");
         assert!(!serde_json::from_value::<Request>(wrong).unwrap().valid());
     }
 }
