@@ -5100,8 +5100,8 @@ edição dos campos continua no escritor da configuração geral; a capacidade
 `somente_leitura.traducao_pensamento` é calculada no Rust sobre a resposta geral existente,
 sem uma chamada adicional ao Python. Mudar configuração vale no pedido seguinte.
 
-**Equivalência.** Referências congeladas em `crates/hangar-server/tests/fixtures/speech/`,
-capturadas dos helpers e handlers Python antes da remoção: 724 casos de preparo, 60 hashes,
+**Equivalência.** Referências congeladas em `crates/hangar-server/tests/fixtures/speech/` e,
+as de preparo e comandos locais da síntese, em `crates/hangar-speech/tests/fixtures/`, capturadas dos helpers e handlers Python antes da remoção: 724 casos de preparo, 60 hashes,
 417 comandos locais, 36 de cliente de texto, 84 HTTP, 12 de ranges de áudio, 10 de histórico
 Pi/omp/Kimi, quatro de janela nativa e 11 de histórico transferido. Os programas de captura estão preservados nas
 próprias referências. Os testes Rust comparam as saídas e exercitam HTTP com o upstream Python
