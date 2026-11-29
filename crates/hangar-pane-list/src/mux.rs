@@ -10,7 +10,7 @@ pub struct ReadProblem {
     pub reason: &'static str,
 }
 
-/// Os 8 campos de `list_panes_all` e o endereço do pane no psmux, numa chamada só.
+/// Uma chamada reúne os dados da sessão, o endereço do pane e o indicador de pane morto.
 pub const LIST_PANES_FORMAT: &str = "#{session_name}\t#{pane_active}\t#{pane_pid}\t#{pane_current_path}\t#{pane_id}\t#{@cp_hidden}\t#{CP_PROVIDER}\t#{session_created}\t#{window_index}\t#{pane_index}\t#{pane_dead}";
 const PROVIDERS: [&str; 6] = ["claude", "codex", "pi", "omp", "kimi", "antigravity"];
 
@@ -103,8 +103,7 @@ fn shared_panes(program: &OsString) -> SharedPanes {
     SHARED.lock().unwrap_or_else(|e| e.into_inner()).entry(program.clone()).or_default().clone()
 }
 
-/// Leitura direta do psmux (Windows): vale só para os servidores que uma comparação com o CLI
-/// conferiu; servidor novo, recriado ou falha voltam ao CLI.
+/// A comparação com o CLI limita a leitura direta do psmux aos servidores conferidos.
 struct Direct { dir: std::path::PathBuf, gate: std::sync::Arc<std::sync::Mutex<Gate>> }
 
 type GateKey = (OsString, std::path::PathBuf);
@@ -154,12 +153,10 @@ enum Gate {
     Off { at: std::time::Instant },
 }
 
-/// A cada intervalo o CLI roda de novo: confere a versão do programa (que pode ter sido trocado no
-/// mesmo caminho) e a leitura direta, e mantém a faxina de registro que o psmux faz ao iniciar.
+/// Rodar o CLI de novo detecta troca do programa e conserva a limpeza do registro do psmux.
 const REVALIDATE: Duration = Duration::from_secs(30);
 
-/// Parte do prazo do `list-panes` que a leitura direta pode gastar; o resto fica para o CLI.
-/// Curto: um servidor ocupado não pode somar muito à espera do CLI que vem depois.
+/// Reserva tempo para o CLI mesmo quando o servidor direto demora.
 const DIRECT_BUDGET: Duration = Duration::from_millis(250);
 const DIRECT_TRIES: u8 = 3;
 
@@ -296,7 +293,6 @@ impl Mux {
         }
     }
 
-    /// Intervalo entre conferências completas (versão do programa e CLI contra a leitura direta).
     pub fn revalidating(mut self, every: Duration) -> Self { self.revalidate = every; self }
 
     #[cfg(test)]

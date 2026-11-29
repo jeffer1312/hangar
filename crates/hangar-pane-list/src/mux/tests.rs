@@ -8,7 +8,7 @@ fn shared_panes_belong_to_the_program_and_expire() {
     let other = Mux::with_program(dir.path().join("other-mux"), Duration::from_secs(1));
     assert!(watcher.shared(Duration::from_secs(60)).is_none(), "nada publicado ainda");
     let panes = std::sync::Arc::new(vec![Pane { session: "s".into(), ..Default::default() }]);
-    // Uma leitura que começou há 5 s e só agora é publicada.
+    // A leitura começou antes da janela de validade.
     list.share(std::time::Instant::now().checked_sub(Duration::from_secs(5)).unwrap(), panes);
     assert!(watcher.shared(Duration::from_secs(1)).is_none(), "a idade conta do começo da leitura, não da publicação");
     assert_eq!(watcher.shared(Duration::from_secs(60)).unwrap()[0].session, "s", "outro Mux do mesmo programa lê o publicado");
@@ -218,15 +218,12 @@ impl FakeCli {
         let flag = self.dir.path().join("fail");
         if fail { std::fs::write(flag, "").unwrap(); } else { let _ = std::fs::remove_file(flag); }
     }
-    /// O `-V` passa a demorar 10 s, mais que qualquer prazo dos testes.
+    /// Prolonga o `-V` para exercitar o prazo da sondagem.
     fn slow_version(&self) { std::fs::write(self.dir.path().join("slow"), "").unwrap(); }
     fn calls(&self) -> usize { std::fs::read_to_string(&self.count).map_or(0, |t| t.lines().count()) }
-    /// Leituras diretas concluídas nesta pasta. Conexões não servem: o cliente tenta de novo após
-    /// um reset, e no Windows os testes em paralelo provocam resets.
+    /// Conta leituras concluídas porque o cliente pode reconectar após um reset.
     fn reads(&self) -> usize { DIRECT_READS.lock().unwrap().iter().filter(|d| **d == self.data).count() }
-    /// Orçamento folgado: com a máquina carregada (vários `cmd.exe` no Windows, a suíte inteira em
-    /// paralelo no Linux) a leitura passa dos 250 ms do produto e cairia no CLI, falha que não é do
-    /// teste. Só estoura se o código travar; quem testa o prazo passa um `timeout` curto.
+    /// Evita que a carga da máquina force o fallback do teste para o CLI.
     fn mux(&self, timeout: Duration) -> Mux {
         Mux::with_direct(&self.path, timeout, self.data.clone()).direct_budget(ROOMY / 2)
     }
