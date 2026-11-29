@@ -23,3 +23,14 @@ fn expanded_skill_and_tool_preserve_the_instructions_and_the_complete_schema() {
         serde_json::from_str(report["tools"][0]["details"].as_str().unwrap()).unwrap();
     assert_eq!(details, tool);
 }
+
+#[test]
+fn skill_whose_header_closes_at_the_end_of_the_file_is_listed_without_instructions() {
+    let home = tempfile::tempdir().unwrap();
+    let folder = home.path().join(".hangar/current/skills/bare");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("SKILL.md"), "---\nname: bare\ndescription: Só o cabeçalho\n---").unwrap();
+    let report = hangar_resource_catalog::inventory(home.path(), &[]).unwrap();
+    assert_eq!(report["skills"][0]["name"], "bare");
+    assert_eq!(report["skills"][0]["details"], "");
+}

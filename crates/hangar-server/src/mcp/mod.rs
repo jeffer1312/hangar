@@ -56,11 +56,14 @@ pub(crate) async fn resource_catalog(State(st): State<Arc<AppState>>, ConnectInf
         let tools = CATALOG.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>()?;
         hangar_resource_catalog::inventory(&home, &tools)
     }).await;
-    match result {
-        Ok(Ok(value)) => hangar_core::http::json_response(StatusCode::OK, value),
-        _ => hangar_core::http::detail(StatusCode::SERVICE_UNAVAILABLE, "resource_catalog_unavailable",
-            "Não foi possível ler o catálogo desta instalação.", serde_json::json!({})),
-    }
+    let error = match result {
+        Ok(Ok(value)) => return hangar_core::http::json_response(StatusCode::OK, value),
+        Ok(Err(error)) => error.to_string(),
+        Err(error) => error.to_string(),
+    };
+    tracing::warn!(code = "resource_catalog_unavailable", %error, "catálogo de recursos sem leitura");
+    hangar_core::http::detail(StatusCode::SERVICE_UNAVAILABLE, "resource_catalog_unavailable",
+        "Não foi possível ler o catálogo desta instalação.", serde_json::json!({}))
 }
 
 /// Os nomes do catálogo, para o `mcp_tool`: nome fora dele sai `other`.

@@ -1,7 +1,7 @@
 //! Catálogo de recursos distribuídos pela versão do servidor selecionado.
 use super::*;
 use super::device::Remote;
-use super::settings::{Page, fold};
+use super::settings::fold;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -56,9 +56,8 @@ impl Hangar {
     }
 
     pub(super) fn render_resource_catalog(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut page = div().max_w(px(880.)).w_full().flex().flex_col().gap_3()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(Page::ResourceCatalog.title()))
-            .child(div().text_sm().child(tr("catalog_intro")));
+        let mut page = div().w_full().flex().flex_col().gap_3()
+            .child(self.page_top("settings_page_resource_catalog", tr("catalog_intro")));
         if self.api.is_none() { return page.child(tr("settings_offline")).into_any_element(); }
         let refresh = Button::new("catalog-refresh").outline().small().label(tr("catalog_refresh"))
             .on_click(cx.listener(|this, _, _, cx| this.load_resource_catalog(cx)));
@@ -124,7 +123,7 @@ impl Hangar {
         }
         page.child(div().flex().child(refresh)).child(Button::new("catalog-method").small().outline().label(tr("catalog_method"))
             .on_click(cx.listener(|this, _, _, cx| { this.resource_catalog.method ^= true; cx.notify(); })))
-            .when(self.resource_catalog.method, |p| p.child(div().text_sm().whitespace_normal().child(tr("catalog_explanation"))))
+            .when(self.resource_catalog.method, |p| p.child(div().max_w(px(super::settings::READING_WIDTH)).text_sm().whitespace_normal().child(tr("catalog_explanation"))))
             .into_any_element()
     }
 }
