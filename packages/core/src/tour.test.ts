@@ -47,20 +47,20 @@ describe('plano do tour do celular', () => {
   it('lista vazia começa pela nova conversa e guarda o menu da sessão como dica', () => {
     const { steps, tips } = planMobileTour(0);
     expect(steps.map((s) => s.id)).toEqual(['new', 'search', 'attach', 'dictation', 'model']);
-    expect(tips.map((t) => t.id)).toEqual(['tour-menu', 'media']);
+    expect(tips.map((t) => t.id)).toEqual(['tour-menu', 'resource-catalog', 'media']);
   });
 
   it('no modo nova conversa as peças da lista viram dica e o tour segue pelas da conversa', () => {
     const { steps, tips } = planMobileTour(3, 'newConversation');
     expect(steps.map((s) => s.id)).toEqual(['attach', 'dictation', 'model']);
-    expect(tips.map((t) => t.id)).toEqual(['tour-menu', 'tour-search', 'media']);
+    expect(tips.map((t) => t.id)).toEqual(['tour-menu', 'tour-search', 'resource-catalog', 'media']);
     expect(planMobileTour(0, 'newConversation').steps.map((s) => s.id)).toEqual(['attach', 'dictation', 'model']);
   });
 
   it('com sessões o primeiro passo some sem virar dica', () => {
     const { steps, tips } = planMobileTour(3);
     expect(steps.map((s) => s.id)).toEqual(['menu', 'search', 'attach', 'dictation', 'model']);
-    expect(tips.map((t) => t.id)).toEqual(['media']);
+    expect(tips.map((t) => t.id)).toEqual(['resource-catalog', 'media']);
   });
 });
 
@@ -162,11 +162,11 @@ describe('balão da vez', () => {
 
   it('na tela do passo sem a peça dele, ele segura as dicas até travar', () => {
     expect(tourTarget(run, tips, new Set(['list-search', 'chat-more']), {}, false)).toBeNull();
-    expect(tourTarget(run, tips, new Set(['list-search', 'chat-more']), {}, true)).toEqual({ kind: 'tip', step: tips[0] });
+    expect(tourTarget(run, tips, new Set(['list-search', 'chat-more']), {}, true)).toEqual({ kind: 'tip', step: tips.find(t => t.id === 'media') });
   });
 
   it('noutra tela, as dicas dela aparecem enquanto o passo espera', () => {
-    expect(tourTarget(run, tips, new Set(['chat-more']), {}, false)).toEqual({ kind: 'tip', step: tips[0] });
+    expect(tourTarget(run, tips, new Set(['chat-more']), {}, false)).toEqual({ kind: 'tip', step: tips.find(t => t.id === 'media') });
   });
 
   it('sem volta em curso, a dica da peça na tela', () => {

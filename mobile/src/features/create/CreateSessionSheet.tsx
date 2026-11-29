@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { resetCreatedChat } from '../../stores/chat';
 import { getArchivePorCwd, getCodexAccountsForServer, defaultCodexAccount, getAntigravityAccountsForServer,
-  getEnginesForServer, getSessionDefaultsForServer, getConfigForServer, getMeForServer, fetchSessionsForServer, listClaudeConfigsForServer, probeServerResponse,
+  getEnginesForServer, readSessionDefaultsForServer, getConfigForServer, getMeForServer, fetchSessionsForServer, listClaudeConfigsForServer, probeServerResponse,
   modelOptionsForServer, resumeArchivedConversation, getProvidersForServer, createSessionForServer, sanitizeSessionName, getWorktreesForServer,
   commitsLeftOut, folderGitActionForServer, freshBase, getFolderBranchesForServer,
   PrewarmReserve, prewarmSessionForServer, releasePrewarmForServer, getHistory, getRootsForServer, pickFolderRoot,
@@ -22,6 +22,7 @@ import { AccountGlyph } from '../sessions/SessionPlate';
 import type { AntigravityAccount, ArchiveEntry, CodexAccount, ConfigDirInfo, Provider, ModelOption, CotaContaResumo, Server, SessionDefaults, WorktreeChoice, WorktreeRepo } from '@hangar/core';
 import { SessionSettingsControl } from '../../chat/SessionSettings';
 import { permissionLabel } from '../pills/permissionLabel';
+import { onAntigravitySignedIn } from '../accounts/antigravitySignal';
 import { semEsforco } from '../pills/pills';
 import { SettingsList } from '../../ui/SettingsList';
 import { useServers } from '../../stores/servers';
@@ -272,6 +273,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const [savedDefault, setSavedDefault] = useState<{ key: string; value: SessionDefaults | null } | null>(null);
   const [defaultsError, setDefaultsError] = useState('');
   const [defaultsTry, setDefaultsTry] = useState(0);
+  // Sem escolha nem padrão salvo, o Antigravity abre no modo que o servidor diz (o padrão do Claude da máquina).
+  const [agyDefaultMode, setAgyDefaultMode] = useState<{ terminal: string | null; headless: string | null }>({ terminal: null, headless: null });
   const engineConfig = provider === 'claude' ? motores[engine] : undefined;
   const proxyEngine = !!(engineConfig?.cliproxy_accounts || engineConfig?.cliproxy_binding);
   const boundAccount = engineConfig?.cliproxy_bound_account;
@@ -543,11 +546,13 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     setDefaultsError('');
     setLoadedDefaultsKey(null);
     setPermissao('');
+    setAgyDefaultMode({ terminal: null, headless: null });
     permissionTouched.current = false;
     const query = [active, provider, catalogEngine, controller.signal] as const;
-    const request = engineAccount ? getSessionDefaultsForServer(...query, engineAccount) : getSessionDefaultsForServer(...query);
-    void request.then((value) => {
+    const request = engineAccount ? readSessionDefaultsForServer(...query, engineAccount) : readSessionDefaultsForServer(...query);
+    void request.then(({ defaults: value, accountPermission, accountPermissionHeadless }) => {
         if (!alive) return;
+        setAgyDefaultMode({ terminal: accountPermission, headless: accountPermissionHeadless });
         if (value && !choiceTouched.current) desired.current = { model: value.model, effort: value.effort };
         if (!permissionTouched.current) setPermissao(value?.permission ?? '');
         setSavedDefault({ key: defaultsKey, value: value ?? null });
@@ -732,6 +737,9 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   // Um `manual` salvo como padrão não vale com terminal: a linha mostra o padrão e o pedido não o leva.
   const agyModes = permissionModes('antigravity', canHeadless && headless);
   const agyPermission = agyModes.includes(permissao) ? permissao : '';
+  const agyDefaultShown = canHeadless && headless ? agyDefaultMode.headless : agyDefaultMode.terminal;
+  const agyDefaultLabel = agyDefaultShown && agyModes.includes(agyDefaultShown)
+    ? m.criar_padrao_modo({ modo: permissionLabel(agyDefaultShown) }) : m.criar_padrao();
   const settings: Omit<NewConversationInput['body'], 'cwd'> = provider === 'codex'
     // Permissão do Codex só vale sem terminal; o corpo só existe com o modo já conhecido.
     ? { provider: 'codex', model: modelo || null, effort: esforco || null, permission_mode: headless ? permissao || null : null, codex_account: codexAccount, ...headlessField }
@@ -763,6 +771,18 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
     const sub = AppState.addEventListener('change', (next) => setForeground(next !== 'background'));
     return () => sub.remove();
   }, []);
+  // Login feito fora desta tela (navegador, Contas, outra máquina): voltar ao app ou entrar pela tela de Contas relê a conta.
+  const agySignedOut = provider === 'antigravity' && contaAgy?.logado === false;
+  const wasForeground = useRef(foreground);
+  useEffect(() => {
+    const back = foreground && !wasForeground.current;
+    wasForeground.current = foreground;
+    if (back && agySignedOut) setAgyTry((n) => n + 1);
+  }, [foreground, agySignedOut]);
+  const agyServerId = active?.id;
+  useEffect(() => onAntigravitySignedIn((serverId) => {
+    if (serverId === agyServerId) setAgyTry((n) => n + 1);
+  }), [agyServerId]);
   useEffect(() => () => reserve.current?.release(), []);
   // A reserva só sobe sem terminal; sem escolha, ela leva o modo lido do servidor, o mesmo que a criação vai resolver.
   const reserveBody = foreground && home?.mode !== 'sessions' && body
@@ -1162,7 +1182,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       <Text style={styles.label}>{m.criar_permissao()}</Text>
       <PanelSelect
         value={agyPermission}
-        options={[{ value: '', label: m.criar_padrao() }, ...agyModes.map((n) => ({ value: n, label: n }))]}
+        options={[{ value: '', label: agyDefaultLabel }, ...agyModes.map((n) => ({ value: n, label: permissionLabel(n) }))]}
         onChange={choosePermission}
       />
     </View>
@@ -1449,8 +1469,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
               {provider === 'kimi' ? <SettingRow icon="ShieldCheck" label={m.criar_permissao()} value={permissao ? permissionLabel(permissao, 'kimi') : m.criar_padrao()}
                 actions={[{ id: '', title: m.criar_padrao(), state: on(!permissao) }, ...KIMI_OPEN_PERMISSION_MODES.map((n) => ({ id: n, title: permissionLabel(n, 'kimi'), state: on(n === permissao) }))]}
                 onAction={choosePermission} /> : null}
-              {provider === 'antigravity' ? <SettingRow icon="ShieldCheck" label={m.criar_permissao()} value={agyPermission || m.criar_padrao()}
-                actions={[{ id: '', title: m.criar_padrao(), state: on(!agyPermission) }, ...agyModes.map((n) => ({ id: n, title: n, state: on(n === agyPermission) }))]}
+              {provider === 'antigravity' ? <SettingRow icon="ShieldCheck" label={m.criar_permissao()} value={agyPermission ? permissionLabel(agyPermission) : agyDefaultLabel}
+                actions={[{ id: '', title: agyDefaultLabel, state: on(!agyPermission) }, ...agyModes.map((n) => ({ id: n, title: permissionLabel(n), state: on(n === agyPermission) }))]}
                 onAction={choosePermission} /> : null}
               <SettingRow icon="SquareTerminal" label={m.criar_modo_exec()} value={terminalChoice.label} actions={terminalChoice.actions}
                 menuTitle={terminalChoice.menuTitle} onAction={terminalChoice.onAction} />

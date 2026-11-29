@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Platform, Pressable, Text, View } from 'react-native';
+import { useKeyboardState } from 'react-native-keyboard-controller';
 import { StyleSheet } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import { dismissRenameSuggestion, renameSession, requestRenameSuggestion, requestRenameSuggestionOnce, type RenameSuggestionResult } from '@hangar/core';
@@ -18,6 +19,7 @@ export const RenameSuggestion = memo(function RenameSuggestion({ serverId, name,
   userMessages: number;
 }) {
   const router = useRouter();
+  const typingOnAndroid = useKeyboardState((state) => Platform.OS === 'android' && state.isVisible);
   const server = useServers((s) => s.servers.find((x) => x.id === serverId) ?? null);
   const rowLoaded = useSessions((s) => s.rows.some((r) => r.serverId === serverId && r.name === name));
   const rowSuggestion = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.rename_suggestion ?? null);
@@ -75,7 +77,7 @@ export const RenameSuggestion = memo(function RenameSuggestion({ serverId, name,
       .finally(() => setBusy(false));
   }, [server, name]);
 
-  if (!suggestion || !server) return null;
+  if (!suggestion || !server || typingOnAndroid) return null;
   return <RenameSuggestionView suggestion={suggestion} weak={weak} busy={busy} onApply={apply} onDismiss={dismiss} onAgain={again} />;
 });
 

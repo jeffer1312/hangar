@@ -13,6 +13,7 @@ use super::agents::{self, Conversation};
 use super::claude::{self, PluginBridge};
 use super::terminal::{self, Mux, MuxOutput, PaneSpec, TerminalEnv};
 use super::{Account, AgentProvider, OpenCaller, OpenError, PermissionMode, Resolved, SessionSpec, Surface};
+use hangar_telemetry::events::OpenStep;
 
 
 /// O que a sessão que acabou de nascer avisa a quem guarda estado do nome.
@@ -91,14 +92,24 @@ pub fn uuid4(hex: &str) -> String {
 pub(crate) fn new_session_id() -> String { uuid4(&crate::mods::state::random_hex(16)) }
 
 /// Os eventos do diário de uma criação, na ordem do `registry.create` (`@diag.rastrear`).
-struct Diary { events: Vec<Value>, op: String, started: Instant, name: String, provider: &'static str }
+/// `marks`: quando cada etapa começou; cada uma dura até a seguinte (a última, até o fim do lançamento).
+struct Diary { events: Vec<Value>, op: String, started: Instant, name: String, provider: &'static str, marks: Vec<(OpenStep, Instant)> }
 
 impl Diary {
     fn new(op: String, name: &str, provider: &'static str) -> Self {
-        Self { events: vec![json!({"evento": "sessao.criar.inicio", "nivel": "ok", "operacao": op})], op, started: Instant::now(), name: name.into(), provider }
+        Self { events: vec![json!({"evento": "sessao.criar.inicio", "nivel": "ok", "operacao": op})], op, started: Instant::now(), name: name.into(), provider,
+            marks: Vec::new() }
+    }
+    fn steps(&self) -> Vec<(OpenStep, Duration)> {
+        let now = Instant::now();
+        self.marks.iter().enumerate().map(|(i, (step, at))| {
+            let until = self.marks.get(i + 1).map_or(now, |(_, next)| *next);
+            (*step, until.saturating_duration_since(*at))
+        }).collect()
     }
     fn session(&self) -> Value { if self.name.is_empty() { Value::Null } else { Value::from(self.name.clone()) } }
     fn step(&mut self, etapa: &str) {
+        self.marks.push((OpenStep::from_diary(etapa), Instant::now()));
         let mut e = json!({"evento": "sessao.criar_etapa", "nivel": "ok", "sessao": self.session(), "provider": self.provider, "etapa": etapa, "operacao": self.op});
         if e["sessao"].is_null() { e.as_object_mut().unwrap().remove("sessao"); }
         self.events.push(e);
@@ -450,6 +461,8 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
     // Modelo de motor deixado no `settings.json` faria a sessão Anthropic nascer nele.
     if !engine && spec.provider == AgentProvider::Claude { warnings.extend(claude::drop_foreign_model(host.home(), spec.account.config_dir())); }
     let mut undo = None;
+    let worktree_started = Instant::now();
+    let mut worktree_took = None;
     if let Some(wt) = spec.worktree.clone().filter(|_| !restore) {
         let root = allowed_root(host, caller, &spec.cwd, &runtime)?;
         let stem = crate::list::discover_other::sanitize_session_name(&wt.branch);
@@ -480,6 +493,7 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
         }
         spec.cwd = made.path.clone();
         if let Some(w) = spec.worktree.as_mut() { w.path = Some(made.path); w.branch = made.branch; }
+        worktree_took = Some(worktree_started.elapsed());
         if read_only.is_some() {
             match read_only_prefix(host, &spec.cwd, read_only_home.as_deref()).await {
                 Ok(prefix) => read_only = Some(prefix),
@@ -494,7 +508,7 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
     let timed = matches!(caller, OpenCaller::Owner) && host.telemetry().is_some();
     if timed {
         let (provider, surface) = wire_session(&spec);
-        crate::telemetry_hooks::speed_opened(&spec.name, provider, surface, opened_by, first_send, started);
+        crate::telemetry_hooks::speed_opened(&spec.name, provider, surface, telemetry_profile(&spec), worktree_took, opened_by, first_send, started);
     }
     match launch(host, &mut spec, read_only, warnings, initial_prompt.as_deref(), remember_provider, previous_non_plan, &runtime, codex_home.as_deref(),
                  resume.as_deref(), restore, adopting.as_deref_mut(), orphan).await {
@@ -502,6 +516,7 @@ async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCal
             // A reserva que não coube abriu frio: não é aberta pré-aquecida.
             let prewarm = adopting.as_deref().is_some_and(super::adopt::Adopting::was_adopted);
             count_opened(host.telemetry(), caller, &spec, Opening { restore, prewarm, opened_by, took: started.elapsed() });
+            if timed { crate::telemetry_hooks::speed_launched(&spec.name, prewarm); }
             // A reserva pré-aquecida adotada já estava pronta.
             if timed && prewarm { crate::telemetry_hooks::speed_ready(&spec.name); }
             // O Codex sem terminal já subiu dentro da abertura (`warm_codex`).
@@ -549,7 +564,6 @@ fn fresh_update(dir: &Path, branch: &str, created: bool) -> Result<Option<String
     }
 }
 
-const EFFORTS: &[&str] = &["default", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
 fn permission_name(mode: PermissionMode) -> &'static str {
     match mode {
         PermissionMode::AcceptEdits => "accept_edits", PermissionMode::Auto => "auto", PermissionMode::Yolo => "yolo",
@@ -584,16 +598,24 @@ fn wire_session(spec: &SessionSpec) -> (hangar_telemetry::events::Provider, hang
     (wire_provider(spec.provider.name()), match spec.surface { Surface::Terminal => WireSurface::Terminal, Surface::Headless => WireSurface::Headless })
 }
 
+/// Modelo e esforço do spec nas listas fechadas; motor sai `engine`, nunca o nome dele.
+pub(crate) fn telemetry_profile(spec: &SessionSpec) -> hangar_telemetry::speed::Profile {
+    use hangar_telemetry::events::{Code, EFFORTS, model};
+    let (provider, _) = wire_session(spec);
+    let engine = matches!(spec.account, Account::Engine { .. });
+    hangar_telemetry::speed::Profile { model: model(provider, spec.model.as_deref().unwrap_or("default"), engine),
+        effort: Code::known(spec.effort.as_deref().unwrap_or("default"), EFFORTS) }
+}
+
 /// `session_opened` do spec resolvido, só do dono: só valores das listas, e motor sai `engine`, nunca o nome dele.
 fn count_opened(telemetry: Option<&hangar_telemetry::Telemetry>, caller: &OpenCaller, spec: &SessionSpec, opening: Opening) {
-    use hangar_telemetry::events::{Code, Dims, Event, model};
+    use hangar_telemetry::events::{Code, Dims, Event};
     let Some(telemetry) = telemetry.filter(|_| matches!(caller, OpenCaller::Owner)) else { return };
     let Opening { restore, prewarm, opened_by, took } = opening;
     let (provider, surface) = wire_session(spec);
-    let engine = matches!(spec.account, Account::Engine { .. });
+    let profile = telemetry_profile(spec);
     let dims = Dims::new().with("provider", provider).with("surface", surface)
-        .with("model", model(provider, spec.model.as_deref().unwrap_or("default"), engine))
-        .with("effort", Code::known(spec.effort.as_deref().unwrap_or("default"), EFFORTS))
+        .with("model", profile.model).with("effort", profile.effort)
         .with("permission", Code::fixed(spec.permission_mode.map_or("default", permission_name)))
         .with("restore", restore).with("jev", spec.jev).with("prewarm", prewarm).with("worktree", spec.worktree.is_some())
         .with("opened_by", opened_by);
@@ -632,7 +654,9 @@ async fn launch(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: Option<V
     // `ciclo_conta`: a guarda compartilhada da conta vale da reconciliação ao pane, e a exclusão dela
     // (exclusiva) espera a sessão que está subindo. Também na adoção: o `--prep` pode mudar a
     // configuração que a reserva leu, e a guarda segura a conta até o sidecar existir.
+    let account_started = Instant::now();
     let (_guard, mut avisos) = prepare_account(host, spec, codex_home).await?;
+    let account = account_started.elapsed();
     avisos.extend(warnings);
     progress_step(&spec.name, "criando", json!({}));
     let mut diary = Diary::new(crate::mods::state::random_hex(8), &spec.name, spec.provider.name());
@@ -644,9 +668,11 @@ async fn launch(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: Option<V
             antigravity_headless_life(host, spec, initial_prompt, &mut diary, remember_provider, resume).await.map(|(jsonl, w)| (jsonl, w, None)),
         (Surface::Headless, None) => headless_life(host, spec, previous_non_plan, initial_prompt, &mut diary, remember_provider, resume, adopting).await,
     };
+    let steps = diary.steps();
     let events = diary.end(result.as_ref().err());
     host.diary(events);
     let (jsonl, mut born_warnings, route) = result?;
+    crate::telemetry_hooks::speed_steps(&spec.name, std::iter::once((OpenStep::Account, account)).chain(steps));
     avisos.append(&mut born_warnings);
     Ok((jsonl, avisos, route))
 }

@@ -21,8 +21,6 @@ SERVER = [
     "session_open::tests::a_field_with_a_server_default_keeps_the_explicit_value",
     "session_open::tests::code_mode_default_of_the_server_fills_an_omitted_request",
     "mcp::tools::tests::new_session_says_every_open_field",
-    "new_says_every_open_field",
-    "tests::the_scheduled_launch_only_keeps_open_fields",
 ]
 NATIVE = [
     "app::create::default_tests::the_open_body_does_not_depend_on_what_this_computer_saved",
@@ -68,6 +66,14 @@ def cargo(folder: str, args: list[str], names: list[str]) -> list[str]:
     return problems
 
 
+def server() -> list[str]:
+    return (
+        cargo("crates", ["-p", "hangar-server", "--lib"], SERVER)
+        + cargo("crates", ["-p", "hangar-send", "--test", "open_fields"], ["new_says_every_open_field"])
+        + cargo("crates", ["-p", "hangar-session-open-fields", "--lib"], ["tests::the_scheduled_launch_only_keeps_open_fields"])
+    )
+
+
 def vitest(folder: str, files: dict[str, list[str]]) -> list[str]:
     problems = []
     for file, titles in files.items():
@@ -96,8 +102,7 @@ def vitest(folder: str, files: dict[str, list[str]]) -> list[str]:
 
 
 AREAS = {
-    # `--workspace --lib`: as mesmas features do cache que o server-jobs.yml grava.
-    "server": lambda: cargo("crates", ["--workspace", "--lib", "--test", "open_fields"], SERVER),
+    "server": server,
     "native": lambda: cargo("desktop-native", [], NATIVE),
     "mobile": lambda: vitest("mobile", MOBILE),
     "frontend": lambda: vitest("frontend", FRONTEND) + vitest("packages/core", CORE),

@@ -15,8 +15,10 @@ export function scheduleText(schedule: TaskSchedule, timezone: string): string {
   const days = taskWeekdays();
   return m.scheduled_schedule_weekly({ days: schedule.weekdays.length === 7 ? m.scheduled_every_day() : schedule.weekdays.map((d) => days[d]).join(', '), time: schedule.time });
 }
-export const taskStatus = (task: ScheduledTask) => ({ never: m.scheduled_status_never, dispatching: m.scheduled_status_dispatching,
-  sent: m.scheduled_status_sent, failed: m.scheduled_status_failed, uncertain: m.scheduled_status_uncertain })[task.last_status]();
+const STATUS: Record<ScheduledTask['last_status'], () => string> = { never: m.scheduled_status_never, dispatching: m.scheduled_status_dispatching,
+  sent: m.scheduled_status_sent, failed: m.scheduled_status_failed, uncertain: m.scheduled_status_uncertain, skipped: m.scheduled_status_skipped };
+// Estado de um servidor mais novo aparece cru em vez de derrubar a tela.
+export const taskStatus = (task: ScheduledTask) => STATUS[task.last_status]?.() ?? String(task.last_status);
 
 type TaskAction = (task: ScheduledTask) => void;
 /** A lista e a novidade usam a mesma linha, inclusive os estados de envio. A ação recebe a tarefa para a lista passar callbacks estáveis. */
@@ -52,7 +54,7 @@ export const TaskRow = memo(function TaskRow({ task, timezone, disabled, onEdit,
     <Text style={[styles.detail, { color: c.faint }]}>{task.target.kind === 'session' ? task.target.name : [task.target.launch.cwd ? basename(task.target.launch.cwd) : m.scheduled_target_new(), task.target.launch.provider ? providerName(task.target.launch.provider) : ''].filter(Boolean).join(' · ')}</Text>
     <Text style={[styles.detail, { color: task.enabled ? c.accentText : c.faint }]}>{!task.enabled ? m.scheduled_status_paused() : task.next_run_at ? m.scheduled_next({ time: taskTime(task.next_run_at, timezone) }) : m.scheduled_not_scheduled()}</Text>
     <Text style={[styles.detail, { color: failed ? theme.tokens.status.error : c.muted }]}>{taskStatus(task)}{task.last_run_at ? ` · ${m.scheduled_last({ time: taskTime(task.last_run_at, timezone) })}` : ''}</Text>
-    {task.last_error ? <Text selectable style={[styles.detail, { color: theme.tokens.status.error }]}>{task.last_error}</Text> : null}
+    {task.last_error ? <Text selectable style={[styles.detail, { color: failed ? theme.tokens.status.error : c.muted }]}>{task.last_error}</Text> : null}
     {task.last_session ? <Pressable disabled={!onOpen || disabled} onPress={() => onOpen?.(task)} accessibilityRole="button" style={styles.open}>
       <Text style={[styles.detail, { color: c.accentText }]}>{m.scheduled_last_session()}</Text><Icon name="ExternalLink" size={14} color={c.accentText} />
     </Pressable> : null}

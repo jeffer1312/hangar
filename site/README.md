@@ -43,6 +43,11 @@ Não troque o `deploy.sh` por wrangler na raiz: ela é workspace npm e o wrangle
 Tudo em `/assets/media/` (vídeos, capas, imagens, `og.png`) sai `immutable` por um ano
 (`site/static/_headers`). Arquivo trocado precisa de nome novo.
 
+`site.css` e `site.js` ganham o hash do conteúdo no nome no build (`asset_name`, em `build.py`) e saem
+`immutable` pela regra `/assets/site.*`; o HTML é revalidado a cada visita. Arquivo novo em `/assets/` fora
+de `media/` precisa do mesmo tratamento. Endereço que não existe cai no `static/404.html` (sem ele o Pages
+responderia com o `index.html` e status 200, e um CSS apagado viraria HTML guardado como imutável).
+
 ## Regravar vídeos
 
 Só Linux/Hyprland. Abre janelas na tela de quem grava.

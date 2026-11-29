@@ -49,3 +49,18 @@ levar a conversa para o Codex também.
 
 Escolha um ícone, uma cor e um nome curto para cada conta em **Etiqueta da conta**: cada sessão
 mostra essa plaquinha. No computador, a opção fica no menu de cada conta.
+
+## Continuar em outro agente
+
+Numa conversa parada do Antigravity, abra a conta junto da caixa de mensagem e escolha uma conta
+Claude ou Codex. No celular, toque na conta da folha de ajustes da conversa para abrir a escolha.
+Confira a conta, o modelo e o esforço antes de confirmar. Perguntas e mensagens pendentes precisam
+ser resolvidas antes da troca.
+
+O histórico completo fica no Hangar. O novo agente recebe uma seleção de mensagens inteiras,
+priorizando o pedido original e as mensagens recentes, e uma referência para consultar o restante.
+Pensamentos, anexos e o estado interno das ferramentas não são reproduzidos no novo agente. A
+próxima mensagem que você escrever será um pedido novo, separado desse contexto histórico.
+
+Trocar entre contas Claude mantém a conversa pelo mecanismo que já existia; a seleção portável é
+usada somente quando muda o agente.

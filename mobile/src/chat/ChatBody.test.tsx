@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
+import { act, createElement, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { create } from 'zustand';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -11,8 +11,10 @@ import type { ChatBodyProps } from './ChatBody';
 const h = vi.hoisted(() => ({
   size: { width: 390, height: 844, scale: 1, fontScale: 1 },
   os: 'android',
+  keyboardVisible: false,
+  keyboardListeners: new Set<() => void>(),
   retain: vi.fn(), release: vi.fn(), bodyMounts: 0,
-  session: { serverId: 'srv', name: 'chat', provider: 'claude', tracked: true, state: 'idle' },
+  session: { serverId: 'srv', name: 'chat', provider: 'claude', tracked: true, state: 'idle', rename_suggestion: null as string | null },
   router: { push: vi.fn(), replace: vi.fn(), dismissTo: vi.fn(), canGoBack: () => false, back: vi.fn() },
   navigation: { getState: () => ({ routes: [{ key: 'home' }, { key: 'chat' }] }), addListener: () => () => {} },
 }));
@@ -117,6 +119,11 @@ vi.mock('../stores/tabletPrefs', () => {
 });
 vi.mock('../features/sessions/ServerSheet', () => ({ ServerSheet: () => null }));
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: ReactNode }) => children,
+  useKeyboardState: (select: (s: { isVisible: boolean }) => boolean) =>
+    useSyncExternalStore((listener) => {
+      h.keyboardListeners.add(listener);
+      return () => h.keyboardListeners.delete(listener);
+    }, () => select({ isVisible: h.keyboardVisible })),
   KeyboardProvider: ({ children }: { children: ReactNode }) => children }));
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../ui/EdgeButton', () => ({ EdgeButton: ({ children, onPress, accessibilityLabel }: { children: ReactNode; onPress: () => void; accessibilityLabel: string }) =>
@@ -169,12 +176,36 @@ beforeEach(() => {
   vi.clearAllMocks();
   h.size = { width: 390, height: 844, scale: 1, fontScale: 1 };
   h.os = 'android';
+  h.keyboardVisible = false;
+  h.session.rename_suggestion = null;
   h.bodyMounts = 0;
   useTabletPrefs.setState({ panelOpen: true });
   host = document.createElement('div');
   root = createRoot(host);
 });
 afterEach(() => act(() => root.unmount()));
+
+it.each([['android', false], ['ios', true]])('%s: a sugestão de nome com o teclado aberto fica à mostra = %s, e volta quando ele fecha', async (os, shownWhileTyping) => {
+  h.os = os;
+  h.session.rename_suggestion = 'novo-nome';
+  const props: ChatBodyProps = { serverId: 'srv', name: 'chat', onBack: vi.fn(), deepStack: false };
+  const title = () => host.querySelector(`[aria-label="${m.rename_suggest_title({ name: 'novo-nome' })}"]`);
+  const render = () => act(async () => root.render(createElement(ChatBody, props)));
+  await render();
+  expect(title()).not.toBeNull();
+
+  act(() => {
+    h.keyboardVisible = true;
+    for (const listener of h.keyboardListeners) listener();
+  });
+  expect(title() !== null).toBe(shownWhileTyping);
+
+  act(() => {
+    h.keyboardVisible = false;
+    for (const listener of h.keyboardListeners) listener();
+  });
+  expect(title()).not.toBeNull();
+});
 
 it.each(['android', 'ios'])('%s: girar e estreitar a janela conserva o ChatBody, o rascunho e a conexão', async os => {
   h.os = os;

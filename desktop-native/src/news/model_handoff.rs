@@ -35,7 +35,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         // Seletor fechado: a faixa da troca pendente sobre o compositor e o divisor que a conversa ganha depois.
         let route = || picker::route_view("claude", "Opus 5.5".into(), "codex", "GPT-6.2-Sol".into(), 12.5);
         let band = picker::band_view(IconName::Hourglass, tr_shared("handoff_waiting_turn", &[]), theme::muted(), route(), None);
-        return stage.child(div().flex().flex_col().gap(px(10.)).child(picker::divider_view(route())).child(band)).into_any_element();
+        return stage.child(div().flex().flex_col().gap(px(10.)).child(picker::divider_view(route(), false)).child(band)).into_any_element();
     }
     let star = |on: bool| Some(picker::star_icon(on).into_any_element());
     let rows: Vec<AnyElement> = if codex {

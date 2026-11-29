@@ -33,16 +33,66 @@ pub(crate) fn skills(path: &Path) -> std::io::Result<Vec<PathBuf>> {
         .filter(|p| p.join("SKILL.md").is_file())
         .collect())
 }
-fn version(path: &Path) -> (bool, Vec<u64>, String) {
-    let name = path.file_name().unwrap_or_default().to_string_lossy();
-    match name
-        .split('.')
-        .map(str::parse::<u64>)
-        .collect::<Result<Vec<_>, _>>()
-    {
-        Ok(parts) => (true, parts, String::new()),
-        Err(_) => (false, vec![], name.into_owned()),
+fn installed_skills(home: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let registry = home.join(".claude/plugins/installed_plugins.json");
+    let bytes = match fs::read(&registry) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(error) => return Err(error),
+    };
+    let invalid = |detail: String| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Registro de plugins instalados inválido ({}): {detail}", registry.display()),
+        )
+    };
+    let installed: Value =
+        serde_json::from_slice(&bytes).map_err(|error| invalid(error.to_string()))?;
+    let plugins = installed
+        .get("plugins")
+        .and_then(Value::as_object)
+        .ok_or_else(|| invalid("sem o objeto plugins".into()))?;
+    // O link precisa cair dentro de `roots`: fora dele a ponte o toma por pessoal e nunca o troca.
+    let cache = home.join(".claude/plugins/cache");
+    let canonical_cache = match fs::canonicalize(&cache) {
+        Ok(path) => path,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
+        Err(error) => return Err(error),
+    };
+    let mut found = Vec::new();
+    for (id, entries) in plugins {
+        let entries = entries
+            .as_array()
+            .ok_or_else(|| invalid(format!("{id} não é uma lista")))?;
+        let mut paths = Vec::new();
+        for entry in entries {
+            let path = entry
+                .get("installPath")
+                .and_then(Value::as_str)
+                .filter(|path| !path.is_empty())
+                .ok_or_else(|| invalid(format!("{id} sem installPath")))?;
+            let user = entry.get("scope").and_then(Value::as_str).is_none_or(|scope| scope == "user");
+            paths.push((!user, path));
+        }
+        // A instalação do usuário vence a de um projeto quando as versões divergem.
+        paths.sort_by_key(|(project, _)| *project);
+        for (_, path) in paths {
+            let path = Path::new(path);
+            if path.starts_with(&cache) {
+                found.extend(skills(&path.join("skills"))?);
+                continue;
+            }
+            let canonical = match fs::canonicalize(path) {
+                Ok(path) => path,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            if let Ok(relative) = canonical.strip_prefix(&canonical_cache) {
+                found.extend(skills(&cache.join(relative).join("skills"))?);
+            }
+        }
     }
+    Ok(found)
 }
 pub(crate) fn roots(env: &AccountEnvironment, repo: &Path) -> Vec<PathBuf> {
     vec![
@@ -61,23 +111,7 @@ pub fn sources(
     for (i, root) in roots(env, repo).iter().enumerate() {
         let mut found = Vec::new();
         match i {
-            2 => {
-                for plugin in children(root)? {
-                    let mut versions = Vec::new();
-                    for sub in children(&plugin)? {
-                        versions.extend(
-                            children(&sub)?
-                                .into_iter()
-                                .filter(|v| v.join("skills").is_dir()),
-                        );
-                    }
-                    if let Some(newest) =
-                        versions.into_iter().max_by_key(|p| (version(p), p.clone()))
-                    {
-                        found.extend(skills(&newest.join("skills"))?);
-                    }
-                }
-            }
+            2 => found = installed_skills(&env.home)?,
             3 => {
                 for market in children(root)? {
                     found.extend(skills(&market.join("skills"))?);
@@ -87,9 +121,17 @@ pub fn sources(
         }
         for source in found {
             if let Some(name) = source.file_name() {
-                result
-                    .entry(name.to_string_lossy().into_owned())
-                    .or_insert(source);
+                let name = name.to_string_lossy().into_owned();
+                if i == 1 && !hangar_optional_skills::skill_enabled(&env.home, &name) {
+                    continue;
+                }
+                // Link gerenciado pelo Hangar em ~/.claude/skills ou ~/.agents/skills aponta para
+                // repo/skills: pula aqui para que i == 1 entregue o alvo direto (sem salto duplo)
+                // e respeite o filtro de skills opcionais.
+                if i != 1 && hangar_optional_skills::is_managed_skill_link(&env.home, repo, &source) {
+                    continue;
+                }
+                result.entry(name).or_insert(source);
             }
         }
     }

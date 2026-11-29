@@ -121,6 +121,18 @@ async fn scheduled_routes_owner_contract_revision_and_pause() {
     assert!(task.get("attempt").is_none());
     let id = task["id"].as_str().unwrap();
     let revision = task["revision"].as_u64().unwrap();
+    // A edição traz só o que muda; o resto continua o gravado.
+    let response = fixture
+        .request(
+            reqwest::Method::PUT,
+            &format!("/{id}"),
+            Some(json!({"prompt":"Revise de novo.","revision":revision})),
+        )
+        .await;
+    assert_eq!(response.status(), 200);
+    let edited: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+    assert_eq!((edited["prompt"].as_str(), edited["name"].as_str()), (Some("Revise de novo."), Some("Revisão")));
+    let revision = edited["revision"].as_u64().unwrap();
     let response = fixture
         .request(
             reqwest::Method::PATCH,
@@ -510,6 +522,9 @@ async fn scheduled_regression_due_task_waits_for_the_actual_restore_barrier() {
         fn prepare_target(&self, target: Target) -> HostFuture<'_, Result<Target, Error>> {
             Box::pin(async move { Ok(target) })
         }
+        fn is_open(&self, _name: &str) -> HostFuture<'_, Result<bool, Error>> {
+            Box::pin(async { Ok(false) })
+        }
         fn dispatch(&self, attempt: Attempt) -> HostFuture<'_, Outcome> {
             Box::pin(async move {
                 self.0.send(attempt.task.input.prompt).unwrap();
@@ -587,14 +602,14 @@ async fn scheduled_regression_due_task_waits_for_the_actual_restore_barrier() {
             .await
             .is_pending()
     );
-    assert_eq!(engine.store.list().unwrap()[0].last_status, Status::Never);
+    assert_eq!(engine.list().await.unwrap()[0].last_status, Status::Never);
     assert!(received.try_recv().is_err());
     restored.finish();
     let worker = tokio::spawn(producer);
     assert_eq!(received.recv().await.unwrap(), "Depois do restauro.");
     let reserved = engine
-        .store
         .list()
+        .await
         .unwrap()
         .into_iter()
         .find(|row| row.id == task.id)

@@ -225,7 +225,7 @@ pub(super) fn capitalized(label: &str) -> String {
 fn effort_label(label: &str) -> String {
     let value = label.to_ascii_lowercase();
     match value.as_str() {
-        "low" | "medium" | "high" | "xhigh" | "max" | "ultra" => tr_shared(&format!("reasoning_level_{value}"), &[]),
+        "none" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max" | "ultra" => tr_shared(&format!("reasoning_level_{value}"), &[]),
         _ => capitalized(label),
     }
 }

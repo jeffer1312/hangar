@@ -50,7 +50,8 @@ fn storage_reserves_once_before_effect_and_restart_marks_uncertain() {
                     status: Status::Sent,
                     error: None,
                     session: Some("created".into())
-                }
+                },
+                at("2026-11-12T12:00:00Z"),
             )
             .unwrap()
     );
@@ -73,7 +74,8 @@ fn storage_revision_pause_delete_and_failed_attempt_do_not_replay() {
     );
     assert!(store.reserve(&task.id, now, &Utc, false).is_err());
     let attempt = store.reserve(&task.id, now, &Utc, true).unwrap();
-    store.delete(&task.id, paused.revision + 1).unwrap();
+    // A execução não sobe a revisão: ela é da edição da pessoa.
+    store.delete(&task.id, paused.revision).unwrap();
     assert!(
         !store
             .finish(
@@ -82,7 +84,8 @@ fn storage_revision_pause_delete_and_failed_attempt_do_not_replay() {
                     status: Status::Failed,
                     error: Some("falhou".into()),
                     session: None
-                }
+                },
+                at("2026-11-12T12:00:00Z"),
             )
             .unwrap()
     );
@@ -134,9 +137,12 @@ fn storage_once_due_during_shutdown_is_reserved_on_return_and_never_replayed() {
                 error: Some("Recusada".into()),
                 session: None,
             },
+            later,
         )
         .unwrap();
+    // Sem repetição na hora: a falha comprovada só volta como nova tentativa marcada.
     assert!(store.reserve(&task.id, later, &Utc, false).is_err());
+    assert_eq!(store.list().unwrap()[0].next_run_at.as_deref(), Some("2026-11-13T12:01:00+00:00"));
 }
 #[test]
 fn storage_internal_launch_fields_are_never_persisted() {
@@ -223,13 +229,14 @@ fn storage_failed_new_conversation_without_session_drops_the_reserved_name() {
     assert!(
         store
             .finish(
-                &attempt,
-                Outcome {
+            &attempt,
+            Outcome {
                     status: Status::Failed,
                     error: Some("abertura recusada".into()),
                     session: None,
                 },
-            )
+            at("2026-11-12T12:00:00Z"),
+        )
             .unwrap()
     );
     assert_eq!(store.list().unwrap()[0].last_session, None);
@@ -244,13 +251,14 @@ fn storage_uncertain_result_without_session_keeps_the_reserved_name() {
     assert!(
         store
             .finish(
-                &attempt,
-                Outcome {
+            &attempt,
+            Outcome {
                     status: Status::Uncertain,
                     error: Some("sem resposta".into()),
                     session: None,
                 },
-            )
+            at("2026-11-12T12:00:00Z"),
+        )
             .unwrap()
     );
     assert_eq!(

@@ -43,8 +43,9 @@ real é maior.
 As dimensões vêm de listas fixas, booleanos ou versões. Quando a origem foi confirmada, um rótulo
 fora da lista vira `other`; origem não confirmada fica fora. Não há texto livre no pacote.
 
-Tempo vai em faixas: `lt100ms`, `lt300ms`, `lt1s`, `lt3s`, `lt10s`, `lt30s`, `ge30s`. Nos
-eventos marcados com "(faixa)", cada ocorrência soma 1 na faixa da duração.
+Tempo vai em faixas: `lt100ms`, `lt300ms`, `lt1s`, `lt2s`, `lt3s`, `lt5s`, `lt10s`, `lt20s`, `lt30s`,
+`ge30s`. Nos eventos marcados com "(faixa)", cada ocorrência soma 1 na faixa da duração. As faixas de 2 s, 5 s
+e 20 s entraram depois e só dividem as de antes: o `lt3s` de uma versão anterior equivale a `lt2s` mais `lt3s`.
 
 ### Uso
 
@@ -56,7 +57,8 @@ eventos marcados com "(faixa)", cada ocorrência soma 1 na faixa da duração.
 | `feature_used` | `feature` (código da lista `FEATURE_ROUTES`, como `session.rename` ou `search`) | Ação sua que deu certo numa rota da lista. Leituras que os apps repetem sozinhos (lista, conversa, status) não contam |
 | `mcp_tool` | `tool` (nome da tool do MCP `hangar`), `error` (sim/não) | Chamada de tool do MCP `hangar` por um agente. Sessão de convidado com login não conta |
 | `voice_call` (faixa) | — | Duração da chamada de voz |
-| `dictation` (faixa) | `route` (`ditado`, `relimpar`, `sessao`), `status` (`ok`, `warning`, `error`, `cancelled`) | Ditado, com o tempo total |
+| `dictation` (faixa) | `route` (`ditado`, `relimpar`, `sessao`), `status` (`ok`, `warning`, `error`, `cancelled`), `provider` (`openai`, `groq`, `elevenlabs`, `whisper_cpp`, `other`; o nome que você deu ao serviço não sai), `audio` (duração do áudio: `lt5s`, `lt15s`, `lt30s`, `lt1m`, `lt2m`, `ge2m`, ou `unknown` quando o formato não diz, como o `.m4a`) | Ditado, com o tempo total. Sem transcrição (cancelado antes do serviço), sem `provider` |
+| `turn_finished` (faixa) | `provider` | Turno do agente, do começo do trabalho até parar, só em sessão que você abriu ou para a qual escreveu desde a subida do servidor, começado nesta vida do servidor e no período de coleta e visto terminar na hora |
 | `session_placed` | `outcome` (`here`, `elsewhere`, `refused`), `reason` (`same_folder`, `unpublished`, `plain_dir`, `project_rule`, `local_within_limits`, `least_loaded`, `no_candidate`, `not_balanced`), `clone` (sim/não) | Sessão que você pediu com a escolha automática de máquina: onde ela ficou e por quê. A sugestão que a tela mostra antes não conta; máquina e projeto não saem |
 
 `provider` é `claude`, `codex`, `pi`, `omp`, `kimi`, `antigravity` ou `other`.
@@ -85,7 +87,8 @@ eventos marcados com "(faixa)", cada ocorrência soma 1 na faixa da duração.
 | `peers` | `kind` (`lan`, `tailscale`, `connect`, `public`, `disabled`) | Uma vez por dia: quantas máquinas do `peers.json` há de cada tipo. O tipo é decidido na máquina; o endereço não sai |
 | `client_route` (faixa quando há tempo) | `client`, `failed` (sim/não), e `route` (`principal`, `rede_local`, `tailscale`, `connect`) ou `code` da falha | Caminho que o app escolheu para chegar ao servidor |
 | `server_startup` (faixa) | — | Tempo de subida do servidor |
-| `chat_open` (faixa) | `client` | Tempo para abrir uma conversa |
+| `server_startup_step` (faixa) | `step` (`listen`: porta aberta; `update_steps`: passos da atualização; `harness`: hooks e skills; `prepare_sessions`: sessões preparadas; `restore`: sessões com terminal restauradas), e na `restore` `restored` (`0`, `1`, `2-3`, `4-9`, `ge10`) | Cada etapa da subida, contada do nascimento do processo até ela terminar, uma vez por vida |
+| `chat_open` (faixa) | `client`, e quando o app manda: `provider`, `surface`, `route` (`principal`, `rede_local`, `tailscale`, `connect`), `history` (itens carregados: `0`, `lt50`, `lt200`, `lt500`, `ge500`), `cache` (`warm`: a conversa já estava no aparelho; `cold`: veio do servidor; só o celular manda) | Tempo para abrir uma conversa |
 
 ### Velocidade
 
@@ -95,10 +98,12 @@ em 10 min cai, sem número.
 
 | Evento | Dimensões | O que conta |
 |---|---|---|
-| `session_ready` (faixa) | `provider`, `surface`, `opened_by` | Do início da abertura até a sessão poder receber mensagem. Sem terminal (Claude, Codex, Antigravity) e Codex com terminal: o agente diz que aceita mensagem ou começa a trabalhar. Pi, omp, Kimi e Antigravity com terminal: a tela mostra a caixa de entrada pronta ou o agente trabalhando. Claude com terminal: só quando a conversa foi aberta num app até 10 s depois do início da abertura, porque é o app aberto que faz o servidor ler a tela dele. Reserva pré-aquecida adotada: pronta na própria abertura |
+| `session_ready` (faixa) | `provider`, `surface`, `opened_by`, `prewarm` e `worktree` (sim/não), `model` (a lista curta do `session_opened`) | Do início da abertura até a sessão poder receber mensagem. Sem terminal (Claude, Codex, Antigravity) e Codex com terminal: o agente diz que aceita mensagem ou começa a trabalhar. Pi, omp, Kimi e Antigravity com terminal: a tela mostra a caixa de entrada pronta ou o agente trabalhando. Claude com terminal: só quando a conversa foi aberta num app até 10 s depois do início da abertura, porque é o app aberto que faz o servidor ler a tela dele. Reserva pré-aquecida adotada: pronta na própria abertura |
+| `session_open_step` (faixa) | `provider`, `surface`, `step` (`account`: conta e reconciliação; `worktree`: criar a worktree; `validate`; `trust_folder`: confiar na pasta; `prepare_command`; `create_terminal`; `clear_previous`: estado da vida anterior; `agent_up`: o servidor ligou no agente, hoje só o app-server do Codex com terminal; `ready_wait`: do lançamento, ou do `agent_up`, até a sessão aceitar mensagem; `other`) | Cada etapa da abertura que você pediu, do mesmo jeito que o diário da abertura as grava. A etapa dura até a seguinte começar. A worktree vem antes do relógio do `session_ready`; a reserva pré-aquecida não tem `ready_wait` |
 | `session_first_send` (faixa) | `provider`, `surface` | Só sessão aberta por um agente sem primeira tarefa: do início da abertura até a primeira mensagem de outra sessão chegar ao agente (a linha da fila confirmada na conversa, não a resposta do envio). A primeira tarefa da abertura não passa pela fila e fica de fora |
-| `first_reply` (faixa) | `provider`, `surface` | Da mensagem que você mandou pela API até o primeiro texto da resposta, contada quando o agente confirma que recebeu (até 15 s depois do envio e antes de qualquer texto dele). Comando (`/cost`), orientação no meio do turno, mensagem de convidado e de outro agente pelo MCP não contam. Sem terminal e Codex com terminal: sempre. Claude com terminal: só com a conversa já aberta num app antes da mensagem, porque é o app aberto que faz o servidor ler a prévia. Pi, omp, Kimi e Antigravity com terminal: não medem (a prévia deles também só existe com a conversa aberta, e começa a ser lida no meio da resposta) |
-| `app_ready` (faixa) | `client` | Do app começar a abrir até a lista de sessões aparecer pela primeira vez, uma vez por abertura. Desktop: do início do processo até a lista desenhada. Celular: do carregamento do JavaScript até a primeira lista do servidor ativo, sem o tempo da tela de abertura do sistema. Primeira lista que falhou não conta |
+| `send_ack` (faixa) | `provider`, `surface` | Da mensagem que você mandou pela API até o agente confirmar que recebeu: a parte do Hangar na resposta. Mesmas regras do `first_reply` (orientação no meio do turno e comando não contam), e a confirmação precisa chegar até 15 s depois do envio |
+| `first_reply` (faixa) | `provider`, `surface`, `model` e `effort` (das listas do `session_opened`, lidos da sessão) | Da mensagem que você mandou pela API até o primeiro texto da resposta, contada quando o agente confirma que recebeu (até 15 s depois do envio e antes de qualquer texto dele). Comando (`/cost`), orientação no meio do turno, mensagem de convidado e de outro agente pelo MCP não contam. Sem terminal e Codex com terminal: sempre. Claude com terminal: só com a conversa já aberta num app antes da mensagem, porque é o app aberto que faz o servidor ler a prévia. Pi, omp, Kimi e Antigravity com terminal: não medem (a prévia deles também só existe com a conversa aberta, e começa a ser lida no meio da resposta) |
+| `app_ready` (faixa) | `client`, e quando o app manda: `route` (como no `chat_open`) e `servers` (servidores cadastrados no app: `0`, `1`, `2-3`, `4-9`, `ge10`) | Do app começar a abrir até a lista de sessões aparecer pela primeira vez, uma vez por abertura. Desktop: do início do processo até a lista desenhada. Celular: do carregamento do JavaScript até a primeira lista do servidor ativo, sem o tempo da tela de abertura do sistema. Primeira lista que falhou não conta |
 
 ### Preferências
 
@@ -224,6 +229,10 @@ máximo, por sessão e código.
 - Tela: só eventos recebidos com autenticação do dono e horário original dentro da coleta. O
   servidor marca a origem em disco; um campo no corpo do cliente não muda essa decisão. O dia é
   calculado pelo horário UTC completo da linha, não pelo nome do arquivo local.
+- Tela: o nome do evento vem de uma lista fixa dos nomes que os apps gravam; nome novo sai `other`. O pedido do
+  app à API (`acao`, `leitura`) leva `action` com o código da rota (o catálogo do `feature_used` e as leituras
+  da lista, da conversa e do canal ao vivo, como `session.history`), o status em `http_4xx`/`http_5xx` e, em
+  `causa`, o código do servidor quando ele é conhecido. A rota, o texto do erro e a sessão não saem.
 - HTTP: ação do catálogo de rotas e código fixo do servidor, sem URL, parâmetros nem resposta.
 - MCP: só chamadas de uma sessão identificada pela chave, comprovadamente do dono e sem convidado,
   convite ou par de fora. Nome de ferramenta fora do catálogo vira `other`; argumentos e respostas
@@ -233,7 +242,8 @@ máximo, por sessão e código.
 
 O pacote não inclui texto de conversa, erro livre, saída de comando, pilha, caminhos, nomes de sessão,
 conta, modelo de motor ou máquina, credenciais, e-mails, endereços nem conteúdo de convidado. Os
-contadores antigos de turnos, avisos e quedas, sem horário comprovado, ficam fora; as falhas do servidor
+contadores antigos de avisos e quedas, sem horário comprovado, ficam fora (o de turnos voltou com a prova de
+horário e de dono descrita no `turn_finished`); as falhas do servidor
 saem pelos registros acima. O diário local,
 os logs e o envio manual de relatório continuam separados. O receptor preserva os lotes históricos de
 versões anteriores, que podiam trazer `logs`.

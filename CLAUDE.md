@@ -112,9 +112,10 @@ arquivos tocados (`cd backend && uv run pytest tests/test_x.py tests/test_y.py`,
 Pedido o completo: `npm run check` na raiz, `vitest` e `pytest` inteiros. **Quem trava o PR é o CI, não a
 máquina**: o check `merge-gate` (`.github/workflows/gate.yml`) barra regra descumprida
 (`scripts/check-*` e os testes de `scripts/rule-tests.py`) e o que não compila ou quebra teste do que o
-PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`; o `hangar-server` em três
-fatias, `scripts/rust-pr-tests.py`), o desktop inteiro e os testes do Expo ligados aos arquivos mudados;
-backend e front ficam no workflow `CI`; as suítes inteiras rodam no push da `main`. Push e
+PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`), o desktop inteiro e os
+testes do Expo ligados aos arquivos mudados. A integração do `hangar-server` compila uma vez para
+três fatias (`scripts/rust-pr-tests.py`). O workflow `CI` também seleciona os jobs pelo
+diff do PR. As suítes inteiras e a publicação continuam no push da `main` e da `beta`. Push e
 `gh pr create` não exigem nada local. Regra que a máquina confere ganha trava no portão; a que pede
 julgamento é checagem do CodeRabbit (`.coderabbit.yaml`), que só avisa. A marca
 `HANGAR_<REGRA>_AUTORIZADO: <motivo>` só entra num commit com a autorização dita pelo dono; decisão em
@@ -366,6 +367,9 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   junto a sessão do `webContents.debugger` (`Not attached to an active page`, e o navegador só
   volta com `close` + `open`). Quem for navegar abre a janela `navegando(true)` ANTES do
   `loadURL` e fecha no `did-stop-loading`.
+- **Arquivo para a página do navegador embutido vai por caminho (`upload`), nunca pelo canal de comandos.**
+  O caminho passa antes pela rota `/file` da sessão (citado na conversa); o `/cmd` lê o corpo acima do
+  teto antes de recusar. [Medição](docs/decisoes/frontend.md#arquivo-para-a-página-do-navegador-embutido-vai-por-caminho-28112026).
 - **Aba que NASCE com a sessão fora da tela vem 0×0**, apesar da skill prometer 1280×800
   (`main.cjs:688` assume visível quando não há aba anterior). Saída: `layout 1280 800`;
   `layout desktop` não serve, porque limpa a emulação. Confira com `eval 'innerWidth'`.
@@ -883,6 +887,11 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [envio](docs/decisoes/plataforma.md#whatsapp-envio-por-rascunho-aprovado-24112026) e
   [edição](docs/decisoes/plataforma.md#whatsapp-foto-conversa-e-edição-no-cartão-26112026) e
   [atualização](docs/decisoes/plataforma.md#whatsapp-atualiza-sozinho-26112026).
+- **Tarefas agendadas (`hangar-scheduled-tasks`): o despachante dorme até a próxima ocorrência, o
+  SQLite roda fora das threads do servidor e a execução não sobe a revisão.** Intervalo com conversa
+  nova não abre outra com a anterior aberta (`skipped`); falha comprovada se repete em 1, 5 e 15 min,
+  incerta nunca; agentes usam a tool `scheduled_tasks` ou `hangar-send --tasks`.
+  [Regras](docs/decisoes/plataforma.md#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026).
 - **Nada nasce no Python: o objetivo é tirá-lo do projeto.** Rota, ponte, poller, integração e
   qualquer recurso novo vão para o Rust (`crates/`). Sem pedido explícito do usuário, no
   `backend/app/` só se apaga código. Toda linha que ACRESCENTA no Python — lógica, releitura,

@@ -25,8 +25,12 @@ impl Account {
     fn name(&self) -> &str { if self.apelido.is_empty() { &self.conta } else { &self.apelido } }
 }
 
+fn default_true() -> bool { true }
+
 #[derive(Deserialize)]
 struct OrchestrationData {
+    #[serde(default = "default_true")]
+    active: bool,
     arquivo: String,
     mtime: f64,
     #[serde(rename = "politica")]
@@ -60,6 +64,7 @@ pub(super) struct Orchestration {
 pub(super) enum OrchestrationReply {
     Loaded(u64, Result<Value, Failure>),
     Saved(u64, Policy, bool, Result<Value, Failure>),
+    ActiveSaved(u64, Result<Value, Failure>),
 }
 
 pub(super) fn provider_name(provider: &str) -> &'static str {
@@ -214,6 +219,23 @@ impl Hangar {
         cx.notify();
     }
 
+    fn toggle_orchestration_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        if self.orchestration.saving || self.orchestration.data.loading { return; }
+        self.orchestration.save_seq += 1;
+        let seq = self.orchestration.save_seq;
+        self.orchestration.saving = true;
+        self.orchestration.error = None;
+        self.orchestration.saved = false;
+        let (tx, connection) = (self.tx.clone(), self.connection);
+        self.runtime.spawn(async move {
+            let result = api.server_send(reqwest::Method::PUT, &["orquestracao", "active"], Some(json!({"active": active})), 10).await;
+            let _ = tx.send(Envelope { connection, selection: None,
+                payload: Payload::Orchestration(OrchestrationReply::ActiveSaved(seq, result)) }).await;
+        });
+        cx.notify();
+    }
+
     pub(super) fn receive_orchestration(&mut self, reply: OrchestrationReply, cx: &mut Context<Self>) {
         match reply {
             OrchestrationReply::Loaded(seq, result) => {
@@ -256,6 +278,23 @@ impl Hangar {
                     }
                 }
             }
+            OrchestrationReply::ActiveSaved(seq, result) => {
+                if seq != self.orchestration.save_seq { return; }
+                self.orchestration.saving = false;
+                match result {
+                    Ok(value) => match value.get("active").and_then(Value::as_bool) {
+                        Some(next) if value.get("ok").and_then(Value::as_bool) == Some(true) => {
+                            if let Some(Ok(data)) = &mut self.orchestration.data.value {
+                                data.active = next;
+                                self.orchestration.data.seq += 1;
+                                self.orchestration.saved = true;
+                            }
+                        }
+                        _ => { self.orchestration.error = Some(tr("invalid_response")); }
+                    },
+                    Err(error) => { self.orchestration.error = Some(Self::fetch_failure(&error)); }
+                }
+            }
         }
         cx.notify();
     }
@@ -290,7 +329,16 @@ impl Hangar {
                 .into_any_element(),
             None => return page.into_any_element(),
         };
-        let mut page = page;
+        let mut page = page.child(settings_box().p_3().flex_row().items_center().justify_between().gap_3()
+            .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+                .child(self.mark(div().font_weight(FontWeight::MEDIUM).child(tr("orchestration_skills_enabled")),
+                    "orchestration_skills_enabled"))
+                .child(self.mark(div().text_sm().text_color(theme::muted()).whitespace_normal()
+                    .child(tr("orchestration_skills_enabled_help")), "orchestration_skills_enabled_help")))
+            .child(Switch::new("orchestration-skills-active").checked(data.active)
+                .disabled(self.orchestration.saving || self.orchestration.data.loading)
+                .accessibility_label(tr("orchestration_skills_enabled"))
+                .on_click(cx.listener(|this, on: &bool, _, cx| this.toggle_orchestration_active(*on, cx)))));
         if data.policy.is_empty() {
             page = page.child(self.mark(div().text_sm().text_color(theme::muted()).whitespace_normal()
                 .child(tr("orchestration_unrestricted")), "orchestration_unrestricted")

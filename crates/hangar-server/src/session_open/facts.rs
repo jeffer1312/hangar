@@ -305,6 +305,11 @@ async fn engine_models(base: &str, key: &str) -> Result<Vec<Value>, String> {
     Ok(data.iter().filter(|m| m["id"].as_str().is_some_and(|id| !id.is_empty())).cloned().collect())
 }
 
+/// `permissions.defaultMode` do `settings.json` da pasta de conta Claude; `Err` = settings ilegível.
+pub(crate) fn claude_default_mode(config_dir: &Path) -> Result<Option<String>, String> {
+    Ok(read_json(&config_dir.join("settings.json"))?.and_then(|settings| text(&settings["permissions"]["defaultMode"])))
+}
+
 /// `Ok(None)` = arquivo ausente; `Err` = existe e não se lê como JSON.
 fn read_json(path: &Path) -> Result<Option<Value>, String> {
     match crate::runtime::queue::read_replaced(path) {
@@ -526,7 +531,7 @@ impl OpenFacts for LocalFacts {
     fn account_mode(&self, config_dir: Option<&str>) -> Result<Option<String>, String> {
         // A conta padrão é a do servidor (`CLAUDE_CONFIG_DIR`), não `~/.claude` fixo.
         let dir = config_dir.map_or_else(|| self.env().claude_base.clone(), |dir| expand_home(dir, &self.env().home));
-        Ok(read_json(&dir.join("settings.json"))?.and_then(|settings| text(&settings["permissions"]["defaultMode"])))
+        claude_default_mode(&dir)
     }
 
     fn name_in_use(&self, name: &str) -> Result<bool, OpenError> {

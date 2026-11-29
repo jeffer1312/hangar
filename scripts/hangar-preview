@@ -13,6 +13,8 @@
 //   hangar-preview wait <@eN|--url texto|--text texto|--idle|Nms> [--timeout ms]   espera algo acontecer
 //   hangar-preview goto <url> | back | reload    navega e espera carregar
 //   hangar-preview eval '<js>'             roda JS na página e imprime o resultado
+//   hangar-preview upload <alvo> <arquivo...>  entrega arquivos ao campo de arquivo ou ao seletor que o alvo abre
+//                                          (sem alvo: o seletor que a página acabou de abrir); só arquivo citado
 //   hangar-preview tema <claro|escuro|sistema>
 //   hangar-preview layout [mobile|desktop|<largura> <altura>]
 //   hangar-preview console [--limpar]      log do console da página
@@ -61,7 +63,7 @@ const PAUSADO = 'o usuario pausou o navegador; espere ele clicar em Retomar no p
 // Endereço do navegador da sessão, para a frase de reabertura quando o app cai no meio do comando.
 let urlAberta = '';
 const VERBOS_SERVIDOR = new Set([
-  'snapshot', 'click', 'fill', 'type', 'press', 'hover', 'wait', 'eval',
+  'snapshot', 'click', 'fill', 'type', 'press', 'hover', 'wait', 'eval', 'upload',
   'tema', 'layout', 'console', 'network', 'text', 'url', 'shot', 'close', 'goto', 'back', 'reload', 'login', 'dialog', 'estado',
 ]);
 
@@ -576,6 +578,7 @@ if (cmd === 'tab') {
 
 if (VERBOS_SERVIDOR.has(cmd)) {
   if (cmd === 'eval' && !pos[1]) erro('eval precisa de um trecho JS: hangar-preview eval \'document.title\'');
+  if (cmd === 'upload' && !pos[1]) erro('upload precisa de arquivo: hangar-preview upload <alvo> <arquivo...>');
   const chave = chaveAlvo();
   const cmdArgs = pos.slice(1);
   // Sempre absoluto, resolvido contra o cwd do CLI (é o cwd que o agente conhece) — um caminho
@@ -589,6 +592,7 @@ if (VERBOS_SERVIDOR.has(cmd)) {
       cmdArgs.unshift(join(pastaShots(), `${Date.now()}.png`));
     } else cmdArgs[0] = resolve(cmdArgs[0]);
   }
+  if (cmd === 'upload') resolveUploadPaths(cmdArgs);
   process.exit(await comando(chave, cmd, cmdArgs));
 }
 
@@ -611,6 +615,20 @@ if (cmd === 'folha') {
   process.exit(0);
 }
 
+/**
+ * Arquivo relativo do `upload` vale contra o cwd do agente, como no shot; o alvo vai como veio. `@eN` e `css=` são
+ * sempre alvo, mesmo com arquivo de mesmo nome aqui; fora deles, o primeiro é arquivo quando é absoluto, quando é o
+ * único ou quando existe aqui.
+ */
+function resolveUploadPaths(args) {
+  if (!args.length) return;
+  const first = args[0];
+  const isTarget = /^@e\d+$/.test(first) || first.startsWith('css=');
+  const noTarget = !isTarget && (args.length === 1 || /^([/~]|[A-Za-z]:[\\/]|\\\\)/.test(first)
+    || (existsSync(first) && statSync(first).isFile()));
+  for (let i = noTarget ? 0 : 1; i < args.length; i++) if (!args[i].startsWith('~')) args[i] = resolve(args[i]);
+}
+
 if (cmd === 'batch') {
   const chave = chaveAlvo();
   const linhas = readFileSync(0, 'utf8'); // stdin inteiro
@@ -624,6 +642,7 @@ if (cmd === 'batch') {
     if (aba !== undefined && !Number.isInteger(aba)) {
       erro(`--aba precisa do numero da aba (linha ${i + 1}: ${verbo})`);
     }
+    if (verbo === 'upload') resolveUploadPaths(a);
     const codigo = await comando(chave, verbo, a, aba);
     if (codigo !== 0) {
       console.error(`hangar-preview: batch parou na linha ${i + 1} (${verbo})`);

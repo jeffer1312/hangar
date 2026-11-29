@@ -405,7 +405,7 @@ test('app.pronto sai uma vez, com a primeira lista do servidor ativo', async () 
   await settle();
   (created[0] as unknown as { trigger: (t: string, d: string) => void }).trigger('sessions', '[]');
   const ready = registrar.mock.calls.filter(([e]) => e.evento === 'app.pronto');
-  expect(ready).toEqual([[{ evento: 'app.pronto', ms: expect.any(Number) }, 'http://localhost:8765']]);
+  expect(ready).toEqual([[{ evento: 'app.pronto', ms: expect.any(Number), route: 'principal', servers: 1 }, 'http://localhost:8765']]);
   expect(Number.isInteger(ready[0][0].ms)).toBe(true);
 });
 

@@ -38,6 +38,7 @@ name = "other_terminal_lifecycle"
 path = "tests/other_terminal_lifecycle.rs"
 
 [dependencies]
+hangar-resource-catalog = { path = "../hangar-resource-catalog" }
 hangar-interactions.workspace = true
 hangar-terminal-drive.workspace = true
 hangar-scheduled-tasks.workspace = true
@@ -50,6 +51,7 @@ hangar-codex-transfer.workspace = true
 hangar-session-tools.workspace = true
 hangar-send.workspace = true
 hangar-registration.workspace = true
+hangar-optional-skills.workspace = true
 hangar-mcp-stdio.workspace = true
 hangar-open-cli.workspace = true
 hangar-install-setup.workspace = true

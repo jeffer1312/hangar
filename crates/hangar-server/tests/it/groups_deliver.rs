@@ -186,7 +186,7 @@ async fn codex_slash_catalog_and_input_use_controls_without_starting_a_prompt() 
         "key":target.key, "name":"c", "headless":true, "thread_id":"thread-1",
     }).to_string()).unwrap();
     registry.open_managed(target, sidecars).await.unwrap();
-    let (_, addr) = crate::runtime_codex_watch::serve_owner(registry).await;
+    let addr = spawn_state(state(Some(registry), Duration::from_secs(5)).await).await;
     let url = format!("http://{addr}/api/sessions/c");
     let http = client();
     let commands: Value = http.get(format!("{url}/commands")).bearer_auth(OWNER)

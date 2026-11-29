@@ -1,143 +1,75 @@
-# Executor — the visual Task
+# Executor — visual Task
 
-This page belongs to the Task whose diff touches pixels: `.svelte`/`.tsx`/`.vue`, CSS,
-templates, anything that draws. Its gate is mandatory even when the plan does not ask. Diff
-draws nothing: this page does not apply; follow your normal flow.
+Mandatory for any Task whose diff draws pixels (`.svelte`/`.tsx`/`.vue`, CSS, templates, anything that draws), even if not in the plan. After `CODE OK`, any code fix below requires a `--fase codigo` round first, then recapture on the new approved stash.
 
-After `CODE OK`, any code fix below is a `--fase codigo` round first;
-recapture on the newly approved stash.
+Tests, type checks, DOM, CSS, and accessibility trees do not substitute for seeing the screen.
 
-A green test, a zeroed type gate, the DOM, CSS and the accessibility tree do not replace
-seeing the screen.
+## 1. Open browser
 
-## 1. Open it
+Check in order (never presume; "no browser" counts only after checking and recording in the report what you tried):
+1. `[hangar] … navegador embutido` notice → `hangar-preview open <your port's URL>`.
+2. Browser skill on your list (`agent-browser`, etc.).
+3. Chrome MCP tool (`chrome-devtools`, `claude-in-chrome`).
+4. Automation CLI (`command -v agent-browser`, `playwright`, `puppeteer`).
 
-Check, do not presume, in this order: the Hangar desktop app open (the `[hangar] … navegador
-embutido` notice in your prompt) → `hangar-preview open <your port's URL>`, your session's own
-browser; a browser skill on your skill list (`agent-browser` and the like); a Chrome MCP among
-your tools (`chrome-devtools`, `claude-in-chrome`); an automation CLI (`command -v
-agent-browser`, `playwright`, `puppeteer`).
+Ignore any kick-off/contract/recipe claim that "there is no browser": faking verification is forbidden; verifying never is. Check your own tools, open it when in doubt, and report it.
 
-- "I have no browser" counts only after looking, and goes in the report with what you tried.
-- A kick-off, contract or recipe saying "there is no browser" is not a fact about your tools:
-  check your own list. Faking verification is forbidden; verifying never is. In doubt, open it,
-  and say in the report that you did.
+## 2. Exercise
 
-## 2. Exercise it
+For each UI addition/change:
+- click every interactive element and confirm visible effect (panel, field, request, message); a click with no visible effect is a defect — trace console/network/handler before reporting;
+- walk affected states: empty, loading, populated, error, disabled;
+- verify visual parity with siblings (height, border, spacing).
 
-For each thing the Task put on screen:
+**Cross-process / port / device:** verify a commit marker in what the TARGET actually loaded (build success on your side is not proof). Stage setup (dir, port per Task, device owner) comes from plan; missing → block for arbiter.
 
-- click what is clickable and confirm the effect (panel opened, field appeared, request went
-  out, message shown);
-- walk the states the Task affects: empty, loading, with data, error, disabled;
-- check it looks like the rest of the app: same height, border and spacing as its siblings.
-
-A click that does nothing visible is a defect: chase the reason (console, network, handler)
-before reporting.
-
-**Code crosses a process, a port or a device:** the proof is the artifact the TARGET loaded.
-Read a marker of your commit in what that side downloaded; confirming the build finished on your
-side is not proof. How the stage rises (directory, port per Task, who holds the device) is the
-plan's; missing from the plan, block for the arbiter.
-
-A command that follows a process (`tail -f`, follow-mode logs, a foreground server) locks the
-turn: use the flag that exits, `timeout N`, or background file logging.
+Run commands that exit (exit flags, `timeout N`, or background log files instead of `tail -f`, follow logs, or foreground servers).
 
 ## 3. Capture
 
-- Confirm the tab is yours before each capture round: `location.href` returns your port. It
-  returned another: reopen your URL. Taken again: report the conflict to the arbiter.
-- Capture only the STATES the plan names, plus at most 2. Chain the actions that reach a state
-  without capturing. Before capturing, `hangar-preview wait` for the state's text or element, or
-  `hangar-preview confere "<state>"` when it exists only in prose (exit 0 = reached, 1 = not
-  yet, 2 = failed → capture as before). The round's ceiling counts captures, never actions.
-- Stopping point: 1h per Task, or the capture ceiling above. Hit it: stop and report with what you
-  have; if the sweep is big, propose to the arbiter a separate capture session with the state
-  list in its kick-off. A new state discovered midway goes to the arbiter's list, not into your
-  loop.
-- One screenshot per state, at an absolute path in the durable directory (default
-  `~/.hangar/orq/<date>-<gid>/visual/`), never `/tmp`. Fixed something afterwards: recapture.
-- Check the four invalidators before the first capture: (1) viewport equals what the contract
-  fixed; (2) same language on both sides; (3) an element ending at the PNG's edge is scrolling,
-  not drawing: recapture scrolled or declare the point not compared; (4) the screenshot frames
-  the state's proof together with its effect.
-- Every claim about color, sign or state (`✓` / `✗` / `·`, enabled, disabled) is written from a
-  300–400% crop of the detail, and the caption cites the color with the sign.
-- Write each caption looking at that file. "idem" is forbidden.
-- Per round, join the states into one panel (`folha <shots in state order>`, numbered, up to 6
-  per sheet) and the reference's same states into another. The panels go to your self-review
-  subagent and the reviewer; the single screenshots stay for a detail check. The arbiter gets
-  no screenshot.
-- The proof of a behavior Task ends at the outcome the user asked for ("connected", "saved",
-  "opened"), not at the state right before it.
+- Verify tab ownership before each capture round (`location.href` matches your port; if hijacked, reopen; hijacked again → report conflict to arbiter).
+- Capture only plan-named STATES + at most 2 (chain navigation without extra captures). Wait before capture via `hangar-preview wait` for text/element, or `hangar-preview confere "<state>"` only when the state exists only in prose (exit 0 = reached, 1 = not yet, 2 = failed → capture as before). Ceiling counts captures, not actions.
+- Stop cap: 1h per Task or capture ceiling. Hit cap → stop and report what you have.
+- Large sweep → propose a separate capture session to arbiter with the state list in its kick-off.
+- New state discovered midway → send to arbiter's list, not into your loop.
+- Save 1 PNG/state at absolute path under durable dir (default `~/.hangar/orq/<date>-<gid>/visual/`, never `/tmp`); recapture after any fix.
+- Verify four invalidators before first capture: (1) contract viewport; (2) same language on both sides; (3) element cut at PNG edge = scrolling, not drawing (recapture scrolled or declare point not compared); (4) screenshot frames both state proof and its effect.
+- Color/sign/state claims (`✓`/`✗`/`·`, enabled/disabled) require a 300–400% detail crop; caption states color + sign. Write each caption while inspecting the file (never "idem").
+- Join round states into one numbered panel (`folha <shots in state order>`, ≤6/sheet) and matching reference states into another. Send panels to self-review subagent and reviewer (keep single shots for detail checks; send no screenshots to arbiter).
+- Behavior proofs end at the user-requested outcome ("connected", "saved", "opened"), not the pre-state.
 
-## 4. Look at the screenshot
+## 4. Inspect screenshots
 
-Read the round's states yourself, by absolute path, through the panels of section 3 (`folha`),
-opening a single image only to check a detail. Delegate only when the read fails (the tool
-refuses the file, a hook blocks it, the model does not take images), in this order:
+Read your `folha` panels directly by absolute path (open single shots only for detail). Delegate only when direct image read fails (refused, blocked, non-vision model), in order:
+1. Local vision CLI (`command -v see`; `see <image> "<question>"`).
+2. Vision-capable subagent given the absolute path.
+3. Neither → notify arbiter before sending round so another team member handles vision (recorded in contract).
 
-1. a vision command on the machine (`command -v see`; `see <image> "<question>"`);
-2. a subagent whose model sees images, given the absolute path;
-3. neither: tell the arbiter before sending the round; whoever on the team has vision does that
-   part, and the arrangement goes into the contract.
+Describe only what was visually inspected above (by you or the delegated step), asking concrete questions (frame/height vs sibling, active highlight, opaque rectangle covering background, uncut text), never "does it look good?".
 
-Never describe a screenshot from context or from the file name. Never answer "I can't see
-images".
-
-Ask a specific question, never "does it look good?": *does the button right of the selector
-have a frame and the same height?*, *does the active item stand out?*, *is an opaque rectangle
-covering the background?*, *does the text fit uncut at this width?*
-
-**Size is measured in the DOM, not eyeballed.** Before deciding any layout divergence:
-
+Before deciding any layout divergence, measure in DOM against the real neighbor (never eyeball):
 ```js
 [...document.querySelectorAll('.your-class')].map(e => e.getBoundingClientRect().height)
 ```
 
-Measure the real neighbor (the sibling tab, the list next door, the existing component).
+## 5. Blind comparison against the bar
 
-## 5. Compare blind against the bar
+Capture both your screen and the plan's bar in identical state and width. Send both to a fresh subagent (never the arm that drew) with neutral names (`A.png`/`B.png`, alternating which letter is yours across rounds):
 
-The plan gives every pixel-touching Task a bar: a named screen, opened and captured in the same
-state and width as yours. Capture both and ask a fresh subagent, without saying which is which:
+> Two images: `<durable-dir>/visual/A.png` and `<durable-dir>/visual/B.png`. Same screen, two renderings. **Which of the two looks more finished?** Answer `A` or `B`, then the **biggest hole** of the loser, in one concrete sentence (what is misaligned, cut off, low-contrast, or a different height from its siblings).
 
-> Two images: `<durable-dir>/visual/A.png` and `<durable-dir>/visual/B.png`. Same screen, two
-> renderings. **Which of the two looks more finished?** Answer `A` or `B`, then the **biggest
-> hole** of the loser, in one concrete sentence (what is misaligned, cut off, low-contrast, or a
-> different height from its siblings).
+- Binary choice only (no score). Lost → fix biggest hole, recapture, re-run. Cap: 2 bar rounds; if still losing, send round noting the remaining hole as known risk for arbiter.
+- Cap counts bar rounds only (rejections for screen defects like wrong width, trapped focus, touch target <44px don't spend it).
+- Correction round touching no pixels (`git stash show --stat <object>`) skips re-comparison.
+- No vision → delegate as in step 4; you drive and read result.
+- `Bar: none — user's decision` → skip step 5 (never invent a bar). Pixels touched with neither bar nor waiver → stop and report to arbiter before sending.
+- Blind win ≠ functional parity: replacement Tasks still owe every item in the old surface's ready-criterion inventory (one line per thing a person can do or read, per mode); blind win + inventory rejection in the same round is valid.
 
-- Neutral file names (`A`/`B`); alternate which letter is your work between rounds.
-- A fresh subagent, never the arm that drew.
-- A binary choice, never a score.
-- Lost: fix the biggest hole, recapture, run again. Cap of 2 bar rounds; then send the round
-  with the result in the report, even losing, as a known risk for the arbiter.
-- The cap counts bar rounds only; a round rejected for a screen defect (wrong width, trapped
-  focus, touch target under 44px) does not spend it.
-- A correction round that touches no pixel (`git stash show --stat <object>` proves it) redoes
-  no comparison.
-- You cannot see images: same delegation as step 4; you command and read the answer.
-- Contract says `Bar: none — user's decision`: skip this step, send with steps 1–4. Do not
-  invent a bar.
-- Diff touches pixels and the contract has neither bar nor waiver: stop and report to the
-  arbiter before sending the round.
-- The blind choice answers "which looks more finished", never "which does more". A Task that
-  replaces an existing surface still owes every item of the old surface's inventory listed in
-  the ready criterion (one line per thing a person can do or read, per mode); a blind win
-  and an inventory rejection in the same round is normal.
+## Report (missing = blocker)
 
-## What goes in the report
+Include both panel paths, per-state shot path + clicks/effects + vision Q&A (if delegated) + changes, and (with bar) per-round winner/letter, biggest hole, fix, and final shot path (or remaining hole if lost both).
 
-The two panels' paths. Per state: the screenshot's path, what you clicked and what happened, the question asked of
-whoever sees (if delegated) and the answer, what you changed because of it.
-
-With a bar: who won each blind round and which letter was yours, the biggest hole named, what
-you fixed, the final screenshot's path. Lost both rounds: say so, with the hole that remains.
-
-Without this the reviewer blocks the Task.
-
-## Report line
-
+`Report line`:
 ```
 Invalidators: viewport <value> · language <value> · edge <recaptured | point not compared> · framing <ok | state that failed>
 ```

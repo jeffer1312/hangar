@@ -1092,6 +1092,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .merge(crate::scheduled_tasks::router())
         .route("/api/tour-progress", axum::routing::get(crate::tour_progress::handle).put(crate::tour_progress::handle))
         // Plugins do Claude da pasta principal: só o dono, nunca repassados (o Python não tem as rotas).
+        .route("/api/resource-catalog", get(crate::mcp::resource_catalog))
         .route("/api/plugins", get(crate::plugins::state))
         .route("/api/plugins/check", axum::routing::post(crate::plugins::check))
         .route("/api/plugins/available", get(crate::plugins::available))
@@ -1161,8 +1162,16 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
                 state.mission.clone(),state.connectors.clone(),state.mission_notify.clone())).clone()))
         .merge(hangar_work_review::http::router(state.edge(), state.work_review.clone()))
         // WhatsApp: só o dono, nunca na porta do convidado (o Python não tem as rotas).
-        .merge(hangar_whatsapp::router(state.edge(),
-            state.whatsapp.get_or_init(|| hangar_whatsapp::WhatsApp::new(&state.accounts.env.home)).clone()))
+        .merge(hangar_whatsapp::router(state.edge(), {
+            let wa = state.whatsapp.get_or_init(|| hangar_whatsapp::WhatsApp::new(&state.accounts.env.home)).clone();
+            let weak = Arc::downgrade(&state);
+            wa.on_install_change(Arc::new(move || {
+                if let Some(st) = weak.upgrade() {
+                    crate::harness_setup::sync_optional_skills_async(&st);
+                }
+            }));
+            wa
+        }))
         .route("/api/claude/customizations", get(crate::claude_customizations::catalog_route).fallback(pass_registered))
         .route("/api/claude/commands", get(crate::commands::new_chat_route).fallback(pass_registered))
         // Senha do chaveiro: só o dono; o preflight do CORS cai no caminho sem rota.
@@ -1794,7 +1803,7 @@ pub(crate) async fn history(
     let inm = req.headers().get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let log_name = name.clone();
     // Conversa que veio de outro agente: o divisor marca onde o Codex assumiu.
-    let handoff_home = (hreq.provider == crate::transcript::Provider::Codex)
+    let handoff_home = (matches!(hreq.provider, crate::transcript::Provider::Codex | crate::transcript::Provider::Claude))
         .then(|| st.state.runtime.get().map(|runtime| runtime.codex_environment().home)).flatten();
     let done = tokio::task::spawn_blocking(move || -> std::io::Result<(Option<String>, Option<Vec<u8>>)> {
         let etag = history_etag(&hreq);
@@ -1803,10 +1812,13 @@ pub(crate) async fn history(
         }
         let before = SKIPPED_LINES.load(Ordering::Relaxed);
         // Já vem com o corte `evs[-limit:]` da rota (Task 9).
-        let mut evs = merged_history_with_notices(&hreq)?;
+        let mut composed_info = info.clone(); composed_info.jsonl = Some(hreq.jsonl.clone());
+        let composed = handoff_home.as_ref().map(|home|crate::speech::history::transfer_history::published_history(home,&log_name,&composed_info,hreq.limit.unwrap_or(usize::MAX))).transpose()?.flatten();
+        let was_composed = composed.is_some();
+        let mut evs = match composed { Some(events)=>events, None=>merged_history_with_notices(&hreq)? };
         let mut etag = etag;
         // O ETag não cobre o registro da troca: lido antes de a troca concluir, a resposta não vira cache.
-        if let Some(home) = &handoff_home && !crate::speech::history::transfer_history::insert_handoff_divider(home, &log_name, &hreq.jsonl, &mut evs) {
+        if let Some(home) = &handoff_home && !was_composed && !crate::speech::history::transfer_history::insert_handoff_divider(home, &log_name, &hreq.jsonl, &mut evs) {
             etag = None;
         }
         tail::log_skipped(&log_name, before);

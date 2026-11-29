@@ -9,7 +9,14 @@ type Choice = (String, String, String);
 struct Defaults { model: String, effort: String, permission: String }
 
 #[derive(Deserialize)]
-struct Selection { configured: bool, defaults: Option<Defaults> }
+struct Selection {
+    configured: bool, defaults: Option<Defaults>,
+    #[serde(default)] account_permission: Option<String>, #[serde(default)] account_permission_headless: Option<String>,
+}
+
+/// O modo que a abertura sem escolha vai usar no Antigravity: com terminal e sem.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccountMode { pub terminal: Option<String>, pub headless: Option<String> }
 
 fn parse(value: serde_json::Value) -> Result<Selection, Failure> {
     serde_json::from_value(value).map_err(|_| Failure::local("invalid_response"))
@@ -66,11 +73,21 @@ impl Api {
     }
 
     pub async fn read_session_default(&self, query: &[(&str, &str)], legacy: Option<Choice>) -> Result<Option<Choice>, Failure> {
+        self.read_session_default_and_mode(query, legacy).await.map(|(choice, _)| choice)
+    }
+
+    /// O padrão marcado e o modo que a abertura sem escolha vai usar (`account_permission`, só no Antigravity).
+    pub async fn read_session_default_and_mode(&self, query: &[(&str, &str)], legacy: Option<Choice>)
+        -> Result<(Option<Choice>, AccountMode), Failure> {
         let selection = parse(self.server_read(&["session-defaults"], query, 10).await?)?;
+        let mode = AccountMode {
+            terminal: selection.account_permission.filter(|mode| !mode.is_empty()),
+            headless: selection.account_permission_headless.filter(|mode| !mode.is_empty()),
+        };
         if !selection.configured && legacy.is_some() {
-            return self.save_session_default(query, legacy, true).await;
+            return Ok((self.save_session_default(query, legacy, true).await?, mode));
         }
-        Ok(selection.defaults.map(|d| (d.model, d.effort, d.permission)))
+        Ok((selection.defaults.map(|d| (d.model, d.effort, d.permission)), mode))
     }
 
     pub async fn save_session_default(&self, query: &[(&str, &str)], choice: Option<Choice>, if_absent: bool) -> Result<Option<Choice>, Failure> {

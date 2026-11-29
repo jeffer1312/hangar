@@ -10,7 +10,9 @@ use serde_json::json;
 use crate::routes::AppState;
 
 #[derive(Default)]
-struct Timing { config_ms: u64, read_ms: u64, store_ms: u64, stt_ms: u64, organize_ms: u64, provider: String, bytes: Option<usize>, code: String }
+/// `kind`: o serviço nas listas da telemetria; `audio`: a duração do áudio, quando o formato a diz.
+struct Timing { config_ms: u64, read_ms: u64, store_ms: u64, stt_ms: u64, organize_ms: u64, provider: String, kind: &'static str,
+    bytes: Option<usize>, audio: Option<std::time::Duration>, code: String }
 
 tokio::task_local! { static TIMING: RefCell<Timing>; }
 
@@ -41,14 +43,38 @@ fn note(change: impl FnOnce(&mut Timing)) {
 }
 
 /// Anotado antes do provedor: a transcrição cortada pelo prazo ainda diz o tamanho do áudio.
-pub(crate) fn received(bytes: usize) {
-    note(|t| t.bytes = Some(bytes));
+pub(crate) fn received(bytes: usize, audio: Option<std::time::Duration>) {
+    note(|t| { t.bytes = Some(bytes); t.audio = audio; });
 }
 
-/// O que só quem transcreve sabe: provedor (nome de exibição) e código da falha.
-pub(crate) fn transcribed(provider: Option<&str>, code: Option<&str>) {
+/// Duração de um WAV pelo cabeçalho (bytes do bloco `data` sobre bytes por segundo). Outro formato não diz sem
+/// decodificar: `None`.
+pub(crate) fn wav_duration(content: &[u8]) -> Option<std::time::Duration> {
+    if content.len() < 12 || &content[..4] != b"RIFF" || &content[8..12] != b"WAVE" { return None; }
+    let u32_at = |at: usize| content.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+    let (mut at, mut rate) = (12usize, None);
+    while let (Some(id), Some(size)) = (content.get(at..at + 4), u32_at(at + 4)) {
+        match id {
+            b"fmt " => rate = u32_at(at + 16).filter(|r| *r > 0),
+            b"data" => {
+                // Gravação ao vivo deixa o tamanho em aberto (0 ou 0xFFFFFFFF), e o envio cortado declara mais do que chegou.
+                let arrived = (content.len() - (at + 8).min(content.len())) as u64;
+                let size = if size == 0 { arrived } else { u64::from(size).min(arrived) };
+                return rate.map(|rate| std::time::Duration::from_secs_f64(size as f64 / f64::from(rate)));
+            }
+            _ => {}
+        }
+        at = at.checked_add(8 + size as usize + (size as usize & 1))?;
+    }
+    None
+}
+
+/// O que só quem transcreve sabe: provedor (nome de exibição e tipo) e código da falha.
+pub(crate) fn transcribed(provider: Option<(&str, &'static str)>, code: Option<&str>) {
     note(|t| {
-        t.provider = provider.unwrap_or_default().to_owned();
+        let (name, kind) = provider.unwrap_or_default();
+        t.provider = name.to_owned();
+        t.kind = kind;
         if let Some(code) = code { t.code = code.to_owned(); }
     });
 }
@@ -97,7 +123,12 @@ fn count(telemetry: &hangar_telemetry::Telemetry, route: &'static str, line: &se
     };
     // Sem total não há faixa: contar zero inventaria um ditado instantâneo.
     let Some(total) = line["total_ms"].as_u64() else { return };
-    let dims = Dims::new().with("route", Code::fixed(route)).with("status", Code::fixed(outcome));
+    let mut dims = Dims::new().with("route", Code::fixed(route)).with("status", Code::fixed(outcome))
+        .with("audio", hangar_telemetry::events::audio_band(line["audio_ms"].as_u64().map(std::time::Duration::from_millis)));
+    // Sem transcrição (cancelado, prazo antes do serviço) não há provedor a comparar.
+    if let Some(kind) = line["provider_kind"].as_str().filter(|kind| !kind.is_empty()) {
+        dims = dims.with("provider", Code::known(kind, hangar_telemetry::events::DICTATION_PROVIDERS));
+    }
     telemetry.duration(Event::Dictation, dims, std::time::Duration::from_millis(total));
 }
 
@@ -121,7 +152,8 @@ impl<R: FnOnce(serde_json::Value)> Line<R> {
         record(json!({"evento": "dictation.timing", "nivel": level, "rota": self.route, "status": status, "codigo": timing.code,
             "provider": timing.provider, "bytes": timing.bytes, "config_ms": timing.config_ms, "read_ms": timing.read_ms,
             "store_ms": timing.store_ms, "stt_ms": timing.stt_ms,
-            "organize_ms": timing.organize_ms, "total_ms": self.started.elapsed().as_millis() as u64}));
+            "organize_ms": timing.organize_ms, "total_ms": self.started.elapsed().as_millis() as u64,
+            "provider_kind": timing.kind, "audio_ms": timing.audio.map(|d| d.as_millis() as u64)}));
     }
 }
 
@@ -183,13 +215,53 @@ mod tests {
     async fn dictation_timing_marks_the_public_deadline_and_keeps_the_bytes() {
         let line = one_line(async {
             let cut = super::super::http::within_public_deadline(180, async {
-                received(5);
+                received(5, None);
                 timed(Step::Stt, std::future::pending::<Result<(), crate::transcription::model::TranscriptionError>>()).await
             }).await;
             assert!(cut.is_err());
             axum::http::StatusCode::SERVICE_UNAVAILABLE.into_response()
         }).await;
         assert_eq!((line["codigo"].as_str(), line["bytes"].as_u64(), line["stt_ms"].as_u64()), (Some("transcription_deadline"), Some(5), Some(180_000)), "{line}");
+    }
+
+    /// O tempo do ditado só se compara com o mesmo serviço e o mesmo tamanho de áudio.
+    #[tokio::test]
+    async fn dictation_telemetry_says_the_service_and_the_audio_length() {
+        use hangar_telemetry::events::{Code, Dims, Event};
+        let line = one_line(async {
+            received(10, Some(std::time::Duration::from_secs(20)));
+            transcribed(Some(("Meu Whisper da sala", "whisper_cpp")), None);
+            axum::http::StatusCode::OK.into_response()
+        }).await;
+        let home = tempfile::tempdir().unwrap();
+        let telemetry = crate::telemetry_hooks::test_telemetry(home.path(), true);
+        count(&telemetry, "ditado", &line);
+        let dims = Dims::new().with("route", Code::fixed("ditado")).with("status", Code::fixed("ok"))
+            .with("audio", Code::fixed("lt30s")).with("provider", Code::fixed("whisper_cpp"));
+        assert_eq!(telemetry.counters().iter().map(|c| (c.event.clone(), c.dims.clone())).collect::<Vec<_>>(),
+            [(Event::Dictation.as_str().to_owned(), dims.into_wire())]);
+        assert!(!serde_json::to_string(&telemetry.counters()).unwrap().contains("sala"), "o nome dado pela pessoa não sai");
+    }
+
+    #[test]
+    fn wav_duration_reads_the_header_and_nothing_else() {
+        let wav = |rate: u32, data: u32, body: usize| {
+            let mut out = b"RIFF\0\0\0\0WAVEfmt ".to_vec();
+            out.extend(16u32.to_le_bytes());
+            out.extend([1, 0, 1, 0]);
+            out.extend(16_000u32.to_le_bytes());
+            out.extend(rate.to_le_bytes());
+            out.extend([2, 0, 16, 0]);
+            out.extend(b"data");
+            out.extend(data.to_le_bytes());
+            out.extend(vec![0u8; body]);
+            out
+        };
+        assert_eq!(wav_duration(&wav(32_000, 64_000, 64_000)), Some(std::time::Duration::from_secs(2)));
+        assert_eq!(wav_duration(&wav(32_000, 0, 32_000)), Some(std::time::Duration::from_secs(1)), "gravação ao vivo: vale o que chegou");
+        assert_eq!(wav_duration(b"\x1aE\xdf\xa3 webm"), None);
+        assert_eq!(wav_duration(&wav(0, 64_000, 10)), None, "taxa zero não divide");
+        assert_eq!(wav_duration(&wav(32_000, 320_000, 32_000)), Some(std::time::Duration::from_secs(1)), "envio cortado: vale o que chegou");
     }
 
     #[test]
