@@ -1008,7 +1008,8 @@ impl Hangar {
         let middle = div().flex_1().min_h_0().flex().child(scroll)
             .when(wide, |el| el.child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll()
                 .border_l_1().border_color(theme::border()).px(px(20.)).pt(px(20.)).pb(px(36.)).child(self.render_appearance_aside(cx))));
-        let footer = footer.map(|footer| div().id("settings-footer").flex_shrink_0().border_t_1().border_color(theme::border())
+        // Teto do rodapé, como o do cabeçalho: falhas acumuladas (uma por máquina) não tiram a altura do corpo.
+        let footer = footer.map(|footer| div().id("settings-footer").flex_shrink_0().max_h(relative(0.3)).overflow_y_scroll().border_t_1().border_color(theme::border())
             .bg(theme::settings_header_bg()).child(column().py(px(12.)).child(footer)));
         // Com o material Vidro, os dois painéis desfocam o que está atrás, como a barra da conversa.
         let radius = px(if floating { theme::PANEL_RADIUS } else { 0. });
