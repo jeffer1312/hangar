@@ -12820,6 +12820,7 @@
   "erro_modelo_antigravity_invalido": "That model is not in Antigravity's list for this account.",
   "erro_modelo_sem_confirmacao": "Typed /model, but Antigravity did not confirm the switch. Check the model in the terminal.",
   "native_create_agy_default_needs_login": "The default Google account is not signed in. Sign in to it in Settings › Accounts.",
+  "native_create_agy_recheck_failed": "Could not check the sign-in of the Google account: {erro}",
   "native_accounts_agy_accept_terms": "Accept the Terms",
   "native_accounts_agy_accept_terms_hint": "The Google Terms show up here and you make the choice. Hangar never accepts for you.",
   "mobile_antigravity_accept_terms": "Accept the Terms",

@@ -68,7 +68,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   cache_read_tokens` da última `PLANNER_RESPONSE`, com `window: 0` (janela desconhecida). Ver
   [Antigravity com terminal](#antigravity-agy-com-terminal-23112026).
 - **Antigravity sem escolha de permissão abre como o Claude da máquina.** Sem modo no pedido nem padrão
-  salvo, o `resolve_open()` usa o `permissions.defaultMode` do `settings.json` principal
+  salvo (ou com o `manual` salvo, que não vale com terminal), o `resolve_open()` usa o `permissions.defaultMode` do `settings.json` principal
   (`antigravity_default`): ausente é bypass, como no Claude; `bypassPermissions`, `acceptEdits` e
   `plan` passam; `default`, `auto`, `dontAsk` ou leitura que falha deixam o `agy` sem flag (falha
   vira aviso da abertura). A tela mostra esse modo pelo `account_permission` de `/api/session-defaults`.

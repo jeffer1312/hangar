@@ -1949,8 +1949,13 @@ impl NewSession {
                 if !self.agy.finish(seq, list) { return None; }
                 // O Enviar que esperou a conta reler: logada agora, a criação segue pelo mesmo caminho. Na tela sem
                 // sessão quem envia é o app, que leva o texto do compositor.
-                if std::mem::take(&mut self.send_after_agy) && self.agy_ready() {
-                    if self.compact { self.agy_send_ready = true; } else { self.submit(cx); }
+                if std::mem::take(&mut self.send_after_agy) {
+                    if self.agy_ready() {
+                        if self.compact { self.agy_send_ready = true; } else { self.submit(cx); }
+                    } else if let Some(Err(error)) = self.agy.value.as_ref() {
+                        // A releitura falhou ou passou do prazo: o Enviar diz por que não saiu.
+                        self.error = Some(tr("create_agy_recheck_failed").replace("{erro}", error));
+                    }
                 }
             }
             CreateReply::AccountMode(seq, mode) => {

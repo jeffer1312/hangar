@@ -738,7 +738,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
   const agyModes = permissionModes('antigravity', canHeadless && headless);
   const agyPermission = agyModes.includes(permissao) ? permissao : '';
   const agyDefaultLabel = agyDefaultMode && agyModes.includes(agyDefaultMode)
-    ? m.criar_padrao_modo({ modo: agyDefaultMode }) : m.criar_padrao();
+    ? m.criar_padrao_modo({ modo: permissionLabel(agyDefaultMode) }) : m.criar_padrao();
   const settings: Omit<NewConversationInput['body'], 'cwd'> = provider === 'codex'
     // Permissão do Codex só vale sem terminal; o corpo só existe com o modo já conhecido.
     ? { provider: 'codex', model: modelo || null, effort: esforco || null, permission_mode: headless ? permissao || null : null, codex_account: codexAccount, ...headlessField }
@@ -1181,7 +1181,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
       <Text style={styles.label}>{m.criar_permissao()}</Text>
       <PanelSelect
         value={agyPermission}
-        options={[{ value: '', label: agyDefaultLabel }, ...agyModes.map((n) => ({ value: n, label: n }))]}
+        options={[{ value: '', label: agyDefaultLabel }, ...agyModes.map((n) => ({ value: n, label: permissionLabel(n) }))]}
         onChange={choosePermission}
       />
     </View>
@@ -1468,8 +1468,8 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
               {provider === 'kimi' ? <SettingRow icon="ShieldCheck" label={m.criar_permissao()} value={permissao ? permissionLabel(permissao, 'kimi') : m.criar_padrao()}
                 actions={[{ id: '', title: m.criar_padrao(), state: on(!permissao) }, ...KIMI_OPEN_PERMISSION_MODES.map((n) => ({ id: n, title: permissionLabel(n, 'kimi'), state: on(n === permissao) }))]}
                 onAction={choosePermission} /> : null}
-              {provider === 'antigravity' ? <SettingRow icon="ShieldCheck" label={m.criar_permissao()} value={agyPermission || agyDefaultLabel}
-                actions={[{ id: '', title: agyDefaultLabel, state: on(!agyPermission) }, ...agyModes.map((n) => ({ id: n, title: n, state: on(n === agyPermission) }))]}
+              {provider === 'antigravity' ? <SettingRow icon="ShieldCheck" label={m.criar_permissao()} value={agyPermission ? permissionLabel(agyPermission) : agyDefaultLabel}
+                actions={[{ id: '', title: agyDefaultLabel, state: on(!agyPermission) }, ...agyModes.map((n) => ({ id: n, title: permissionLabel(n), state: on(n === agyPermission) }))]}
                 onAction={choosePermission} /> : null}
               <SettingRow icon="SquareTerminal" label={m.criar_modo_exec()} value={terminalChoice.label} actions={terminalChoice.actions}
                 menuTitle={terminalChoice.menuTitle} onAction={terminalChoice.onAction} />
