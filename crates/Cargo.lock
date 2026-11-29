@@ -2229,6 +2229,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-plugin-state"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "futures-util",
+ "hangar-interactions",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-plugins"
 version = "0.1.0"
 dependencies = [
@@ -2445,6 +2458,7 @@ dependencies = [
  "hangar-other-terminal-policy",
  "hangar-package",
  "hangar-placement",
+ "hangar-plugin-state",
  "hangar-plugins",
  "hangar-port-preview",
  "hangar-port-stop",
@@ -2463,6 +2477,7 @@ dependencies = [
  "hangar-session-tools",
  "hangar-shortcut-transfer",
  "hangar-sidecar-prune",
+ "hangar-speech",
  "hangar-status",
  "hangar-telemetry",
  "hangar-terminal-drive",
@@ -2597,6 +2612,28 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "hangar-speech"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "futures-util",
+ "hangar-core",
+ "hangar-terminal-launch",
+ "num-bigint 0.5.1",
+ "percent-encoding",
+ "proptest",
+ "regex",
+ "reqwest",
+ "ring",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
