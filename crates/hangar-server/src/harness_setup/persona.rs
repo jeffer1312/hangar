@@ -109,11 +109,12 @@ pub(crate) fn sync_kimi(home: &Path, kimi: &Path) {
     if !kimi.is_dir() || !source.is_file() {
         return;
     }
-    // A preparação automática preserva qualquer arquivo ou link que já esteja no destino.
-    if let Err(error) = create_link(&kimi.join("AGENTS.md"), &source, false)
-        && error.kind() != std::io::ErrorKind::AlreadyExists
-    {
-        tracing::warn!(code = "kimi_persona_failed", %error, "instruções globais do Kimi não ligadas");
+    // Arquivo de verdade da pessoa fica; link quebrado ou para outro caminho é refeito.
+    let target = kimi.join("AGENTS.md");
+    match link(&target, &source, false) {
+        Ok(true) => {}
+        Ok(false) => tracing::info!(file = %target.display(), "AGENTS.md do Kimi é um arquivo da pessoa; não ligado ao CLAUDE.md"),
+        Err(error) => tracing::warn!(code = "kimi_persona_failed", %error, "instruções globais do Kimi não ligadas"),
     }
 }
 
@@ -228,6 +229,10 @@ mod tests {
         fs::create_dir(&kimi).unwrap();
         sync_kimi(home.path(), &kimi);
         let target = kimi.join("AGENTS.md");
+        assert_eq!(fs::read_link(&target).unwrap(), source);
+        fs::remove_file(&target).unwrap();
+        create_link(&target, &home.path().join("caminho-antigo/CLAUDE.md"), false).unwrap();
+        sync_kimi(home.path(), &kimi);
         assert_eq!(fs::read_link(&target).unwrap(), source);
         fs::remove_file(&target).unwrap();
         fs::write(&target, "# Regras pessoais").unwrap();

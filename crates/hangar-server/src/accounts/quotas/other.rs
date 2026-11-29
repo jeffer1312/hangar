@@ -941,6 +941,21 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn failed_kimi_renewal_never_hands_back_the_expired_token() {
+        let temp = tempfile::tempdir().unwrap();
+        let credential = temp.path().join("oauth.json");
+        std::fs::write(&credential, r#"{"access_token":"anterior","expires_at":99}"#).unwrap();
+        assert_eq!(
+            current_kimi_access_token(&credential, 100.0, std::future::ready(Err(KimiRenewalError::Http(401)))).await,
+            Err(KimiRenewalError::Http(401))
+        );
+        assert_eq!(
+            current_kimi_access_token(&credential, 100.0, std::future::ready(Ok(()))).await,
+            Err(KimiRenewalError::Unavailable)
+        );
+    }
+
     /// Resposta real do `/usages`: a janela de 5 h vem em `limits[]`; o plano mensal, em `usages`.
     #[test]
     fn kimi_reads_the_monthly_plan_window() {
