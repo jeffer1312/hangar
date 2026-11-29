@@ -1,0 +1,31 @@
+[package]
+name = "hangar-speech"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+test-support = []
+
+[dependencies]
+bytes.workspace = true
+hangar-core.workspace = true
+num-bigint.workspace = true
+percent-encoding.workspace = true
+regex.workspace = true
+reqwest = { workspace = true, features = ["json", "rustls", "multipart"] }
+ring.workspace = true
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
+tracing.workspace = true
+
+[dev-dependencies]
+axum = { workspace = true, features = ["matched-path"] }
+futures-util.workspace = true
+hangar-terminal-launch.workspace = true
+proptest.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[target.'cfg(not(target_os = "linux"))'.dev-dependencies]
+sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }

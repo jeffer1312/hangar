@@ -1,8 +1,11 @@
 //! Operações de grupo de uma máquina como planejadores puros: leem sidecars por uma função e
 //! devolvem o que gravar e apagar. Quem aplica (e restaura em falha) é o `GroupService`.
 //! Porta de `join_group`, `leave` e `rename_pair` do `pair.py`.
-use super::model::Sidecar;
 use std::collections::BTreeMap;
+
+use super::model::Sidecar;
+
+pub use hangar_group_store::is_remote;
 
 pub type Snapshot = BTreeMap<String, Option<Sidecar>>;
 
@@ -43,9 +46,6 @@ pub struct LeavePlan {
     pub archive: Option<String>,
     pub before: Snapshot,
 }
-
-/// Membro remoto não tem sidecar aqui: vive na máquina dele.
-pub fn is_remote(name: &str) -> bool { name.contains("::") }
 
 fn dedup<I: IntoIterator<Item = String>>(items: I) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();

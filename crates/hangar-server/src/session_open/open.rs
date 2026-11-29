@@ -619,7 +619,7 @@ fn count_opened(telemetry: Option<&hangar_telemetry::Telemetry>, caller: &OpenCa
         .with("permission", Code::fixed(spec.permission_mode.map_or("default", permission_name)))
         .with("restore", restore).with("jev", spec.jev).with("prewarm", prewarm).with("worktree", spec.worktree.is_some())
         .with("opened_by", opened_by);
-    telemetry.duration(Event::SessionOpened, dims, took);
+    telemetry.duration(Event::SessionOpened, crate::telemetry_ctx::with_pressure(dims), took);
 }
 
 /// `session_open_failed` da abertura e da recusa da resolução (`refusal_diary`), só do dono. A recusa de criação

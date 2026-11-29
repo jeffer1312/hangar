@@ -1,0 +1,29 @@
+[package]
+name = "hangar-vault-keys"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[features]
+system-keyring-test = []
+
+[[test]]
+name = "linux_keyring"
+required-features = ["system-keyring-test"]
+
+[dependencies]
+hangar-core.workspace = true
+futures-util.workspace = true
+ring.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
+tracing.workspace = true
+zeroize = { version = "=1.9.0", features = ["serde"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

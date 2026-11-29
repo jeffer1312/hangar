@@ -544,6 +544,19 @@ pub fn load_band(load1: f64, cpus: u32) -> Option<Code> {
     Some(Code::fixed(if per < 0.5 { "lt0_5" } else if per < 1.0 { "lt1" } else if per < 2.0 { "lt2" } else { "ge2" }))
 }
 pub fn cpu_pct_band(pct: f32) -> Code { Code::fixed(if pct < 50.0 { "lt50" } else if pct < 80.0 { "lt80" } else { "ge80" }) }
+
+/// O estado da máquina que mediu, nas faixas do retrato, para as medidas de tempo: carga de 1 min por núcleo em
+/// `load` (sem carga média, como no Windows, o uso do processador em `cpu`) e memória livre em `mem_free`.
+/// Separa a lentidão do Hangar da máquina sobrecarregada; leitura ausente fica fora.
+pub fn with_pressure(dims: Dims, load_per_cpu: Option<f64>, cpu_pct: Option<f32>, mem_free_pct: Option<u64>) -> Dims {
+    let mut dims = match (load_per_cpu.and_then(|load| load_band(load, 1)), cpu_pct) {
+        (Some(load), _) => dims.with("load", load),
+        (None, Some(pct)) => dims.with("cpu", cpu_pct_band(pct)),
+        (None, None) => dims,
+    };
+    if let Some(mem) = mem_free_pct.and_then(|pct| mem_free_band(pct, 100)) { dims = dims.with("mem_free", mem); }
+    dims
+}
 pub fn cpus_band(n: u32) -> Code { Code::fixed(match n { 0..=2 => "1-2", 3..=4 => "3-4", 5..=8 => "5-8", 9..=16 => "9-16", 17..=32 => "17-32", _ => "ge33" }) }
 pub fn ram_band(bytes: u64) -> Code {
     const G: u64 = 1 << 30;
@@ -682,6 +695,16 @@ mod tests {
         assert_eq!(audio_band(Some(std::time::Duration::from_secs(4))).as_str(), "lt5s");
         assert_eq!(audio_band(Some(std::time::Duration::from_secs(45))).as_str(), "lt1m");
         assert_eq!(audio_band(Some(std::time::Duration::from_secs(600))).as_str(), "ge2m");
+    }
+
+    #[test]
+    fn timings_carry_the_machine_state_in_the_failure_bands() {
+        let wire = |dims: Dims| dims.into_wire().into_iter().collect::<Vec<_>>();
+        let pair = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+        assert_eq!(wire(with_pressure(Dims::new(), Some(1.5), Some(90.0), Some(8))), [pair("load", "lt2"), pair("mem_free", "lt10")],
+            "com carga média, o uso do processador não entra");
+        assert_eq!(wire(with_pressure(Dims::new(), None, Some(90.0), Some(55))), [pair("cpu", "ge80"), pair("mem_free", "ge40")]);
+        assert_eq!(wire(with_pressure(Dims::new(), Some(f64::NAN), None, None)), [], "leitura inválida ou ausente fica fora");
     }
 
     #[test]

@@ -106,7 +106,7 @@ impl Restarter for SystemRestarter {
     /// Na mão nada para: uma marca ali explicaria a queda de outra coisa.
     async fn restart(&self, why: RestartIntent) -> Result<(), String> {
         let Some(command) = self.command()? else { return Ok(()) };
-        let intent = why.mark(&super::Layout::new(&self.home).hangar);
+        let intent = super::stop_intent::mark(&why, &super::Layout::new(&self.home).hangar);
         let restarted = self.run(command).await;
         intent.settle(&restarted);
         restarted
