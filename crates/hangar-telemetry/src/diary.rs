@@ -7,7 +7,7 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::events::{CLIENT_CODES, CONTEXT, Code, FEATURE_ROUTES, HEALTH, MCP_CAUSES, closed};
+use crate::events::{CLIENT_CODES, CONTEXT, Code, FEATURE_ROUTES, HEALTH, MCP_CAUSES, SESSION_UPLOAD_FEATURE, closed};
 use crate::state::Collection;
 use crate::wire::{MAX_COUNT, MAX_RECORD_FIELDS, MAX_RECORD_TRAIL, MAX_RECORDS, MAX_TRAIL_STEPS, Record, Step};
 
@@ -43,10 +43,11 @@ const CLIENT_READS: &[(&str, &str, &str)] = &[
     ("GET", "/api/sessions", "sessions.list"), ("GET", "/api/sessions/{name}/history", "session.history"),
     ("GET", "/api/sessions/{name}/events", "session.events"), ("GET", "/api/sessions/events", "sessions.events"),
     ("POST", "/api/sessions/{name}/input", "session.input"), ("POST", "/api/sessions", "session.create"),
-    ("POST", "/api/sessions/{name}/upload", "session.upload"), ("POST", "/api/transcribe", "transcribe"),
+    ("POST", "/api/sessions/{name}/upload", SESSION_UPLOAD_FEATURE), ("POST", "/api/transcribe", "transcribe"),
     ("GET", "/api/me", "me"), ("GET", "/api/status", "status"), ("GET", "/api/update/arrived", "update.arrived"),
 ];
-const SCREENS: &[&str] = &["chat", "lista", "sessions", "settings", "machines", "servers", "login", "board", "canvas", "archive", "search", "status", "mobile", "desktop", "celular"];
+const SCREENS: &[&str] = &["chat", "lista", "sessions", "settings", "machines", "servers", "login", "board", "canvas", "archive", "search", "status", "mobile", "desktop", "celular",
+    "anexos", "conversa", "integrations", "servidores", "work_review"];
 /// O mesmo passo que deu certo até este tempo depois da última falha conta como recuperação.
 const RECOVERY: TimeDelta = TimeDelta::minutes(2);
 
@@ -334,6 +335,19 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn telemetry_keeps_attachment_conversation_integration_server_and_review_screens() {
+        let now = "2026-11-29T12:00:00Z".parse().unwrap();
+        let period = Collection { id: "current".into(), since: "2026-11-29T00:00:00Z".parse().unwrap(), sealed_through: None };
+        for screen in ["anexos", "conversa", "integrations", "servidores", "work_review"] {
+            let row = json!({"ts": now, "evento": "tela.ver", "nivel": "ok", "tela": screen,
+                "telemetry_origin": "owner_screen", "telemetry_collection": "current", "telemetry_build": "b"});
+            let entry = project(&row, "2026-11-29", "b", &period, now, &[]).unwrap();
+            let detail = build(vec![entry]);
+            assert_eq!(detail.trail[0].screen.as_deref(), Some(screen));
+        }
+    }
 
     /// O passo que falha de novo por outra causa e depois dá certo em até 2 minutos recuperou.
     #[test]

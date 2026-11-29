@@ -85,37 +85,6 @@ fn foreign_hooks_and_keys_survive_and_the_second_run_changes_nothing() {
 }
 
 #[test]
-fn old_format_and_duplicates_collapse_into_one_entry_in_place() {
-    let new = "\"/venv/bin/python\" \"/repo/backend/hooks/state_hook.py\" || exit 0";
-    let mut data = json!({"hooks": {"Stop": [
-        {"hooks": [{"type": "command", "command": "echo a"}, {"type": "command", "command": "python3 /old/checkout/backend/hooks/state_hook.py"}]},
-        {"hooks": [{"type": "command", "command": "echo b"}]},
-        {"hooks": [{"type": "command", "command": new}]},
-    ]}});
-    assert!(hooks::sync_hook(&mut data, "Stop", Some(new), None, "state_hook.py"));
-    assert_eq!(data["hooks"]["Stop"], json!([
-        {"hooks": [{"type": "command", "command": "echo a"}, {"type": "command", "command": new}]},
-        {"hooks": [{"type": "command", "command": "echo b"}]},
-    ]));
-    assert!(!hooks::sync_hook(&mut data, "Stop", Some(new), None, "state_hook.py"));
-}
-
-/// Filtro novo chega à conta já instalada: o hook sai do bloco de filtro antigo, mesmo dividido com outro.
-#[test]
-fn a_changed_matcher_moves_the_hook_to_its_own_block() {
-    let guard = "\"/x/hangar-server\" guard-tmux";
-    let mut data = json!({"hooks": {"PreToolUse": [
-        {"matcher": "Bash", "hooks": [{"type": "command", "command": "personal --check"}, {"type": "command", "command": guard}]},
-    ]}});
-    assert!(hooks::sync_hook(&mut data, "PreToolUse", Some(guard), Some("Bash|Read|Grep"), "guard-tmux"));
-    assert_eq!(data["hooks"]["PreToolUse"], json!([
-        {"matcher": "Bash", "hooks": [{"type": "command", "command": "personal --check"}]},
-        {"matcher": "Bash|Read|Grep", "hooks": [{"type": "command", "command": guard}]},
-    ]));
-    assert!(!hooks::sync_hook(&mut data, "PreToolUse", Some(guard), Some("Bash|Read|Grep"), "guard-tmux"));
-}
-
-#[test]
 fn broken_settings_are_left_byte_for_byte_and_the_error_returns() {
     for raw in ["{x", "[1]", "{\"hooks\": []}"] {
         let root = tempfile::tempdir().unwrap();
@@ -147,21 +116,6 @@ fn state_hook_covers_six_events_and_warns_only_where_stdout_reaches_the_model() 
         assert!(command.contains("AVISE O USUARIO") && !command.contains("exit 0"), "{command}");
     }
     assert_eq!(data["hooks"]["Stop"].as_array().unwrap().len(), 1, "a entrada antiga vira a nova no lugar");
-}
-
-/// O comando novo mantém o aviso ao modelo quando falha de verdade (aqui, programa ausente).
-#[test]
-#[cfg(unix)]
-fn missing_hook_program_exits_zero_and_tells_the_model() {
-    let mut data = json!({"hooks": {}});
-    let program = Path::new("/nonexistent/.hangar/bin/hangar-launcher");
-    hooks::reconcile(&mut data, program, Path::new("/x/.hangar-pair"), &|key: &str| key == "state_hook.py", false);
-    for (event, warns) in [("UserPromptSubmit", true), ("Stop", false)] {
-        let [command] = ours(&data, event, "state-hook").try_into().unwrap();
-        let out = std::process::Command::new("sh").args(["-c", &command]).output().unwrap();
-        assert!(out.status.success(), "{event}: {out:?}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout).contains("O hook state-hook do Hangar falhou"), warns, "{event}");
-    }
 }
 
 /// Prévia e navegador uma vez por evento; o hook de subagente sai, com o

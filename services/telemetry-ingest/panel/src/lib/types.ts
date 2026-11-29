@@ -76,9 +76,10 @@ export interface Summary {
   refusals?: { declined: number; revoked: number };
   days: number;
   active: { machines_7d: number; machines_30d: number; owners_7d: number; owners_30d: number };
-  period: { batches: number; machines: number; partial_batches: number };
+  period: { batches: number; machines: number; owners?: number; partial_batches: number };
   daily: { day: string; machines: number }[];
   env: { key: string; value: string; machines: number }[];
+  machine_env?: { key: string; value: string; machines: number }[];
   per_owner: { machines: number; owners: number }[];
   // Receptor antigo não manda.
   machines?: MachineLast[];

@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { fieldsOf, recordKey, recordMarkdown, SAMPLE_TIME, sparkNote, sparkSlots, type Derived } from "@/lib/derive";
-import { afterText, happened, headline, stateRows, stepText, type StateRow } from "@/lib/failure";
+import { afterText, happened, headline, originOf, stateRows, stepText, type Origin, type StateRow } from "@/lib/failure";
 import { ago, compact, dayMonth, fmt, fullDay, when } from "@/lib/format";
 import { section } from "@/lib/sections";
 import type { FailureRecord, LogLine, Summary } from "@/lib/types";
@@ -31,6 +31,7 @@ export function LevelBadge({ level }: { level: string }) {
 }
 
 type Sort = "machines" | "count" | "recent";
+const ORIGINS: ["all" | Origin, string][] = [["all", "Todas"], ["app", "App"], ["server", "Servidor"], ["mcp", "MCP"]];
 const recordText = (r: FailureRecord) => { const h = happened(r); return [headline(r), r.event, r.level === "error" ? "erro" : "aviso", h.summary, h.cause ?? "",
   ...fieldsOf(r).map(f => f.key + " " + f.label + " " + f.value), ...(r.trail ?? []), ...(r.versions ?? []), ...(r.os ?? [])].join(" "); };
 
@@ -257,14 +258,17 @@ function Issue({ id, r, days, skipToday, open, onToggle }: { id: string; r: Fail
 
 function Issues({ records, total, days, skipToday }: { records: FailureRecord[]; total: number; days: number; skipToday: boolean }) {
   const [level, setLevel] = useState<"" | "error" | "warn">("");
+  const [origin, setOrigin] = useState<"" | Origin>("");
+  const [stuck, setStuck] = useState(false);
   const [sort, setSort] = useState<Sort>("machines");
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const [all, setAll] = useState(false);
   const q = useQ();
-  const errors = records.filter(r => r.level === "error").length;
+  const hasAfter = records.some(r => r.after != null);
+  const unrecovered = (r: FailureRecord) => r.after != null && r.after !== "recovered";
   // A busca escolhe o que existe; o nível e a ordem ficam dentro do cartão, que não some ao filtrar.
   const arrange = (xs: FailureRecord[]) => {
-    const kept = xs.filter(r => !level || r.level === level);
+    const kept = xs.filter(r => (!level || r.level === level) && (!origin || originOf(r) === origin) && (!stuck || !hasAfter || unrecovered(r)));
     if (sort === "count") return [...kept].sort((a, b) => b.count - a.count);
     if (sort === "recent") return [...kept].sort((a, b) => b.last.localeCompare(a.last));
     return kept;
@@ -273,14 +277,26 @@ function Issues({ records, total, days, skipToday }: { records: FailureRecord[];
     <Block id="failure-details" title="Falhas com detalhe" items={records} text={recordText} flush
       explain={"A mesma falha de todas as máquinas numa linha; a minibarra mostra as vezes " + sparkNote(days) + ". Abra para ver os campos e os passos da amostra ou copiar o contexto para um agente."}
       action={null}>
-      {found => { const shown = arrange(found); return (
+      {found => { const shown = arrange(found), errors = found.filter(r => r.level === "error").length; return (
         <>
           <div className="flex flex-wrap items-center gap-2 border-t px-4 py-2.5 sm:px-5">
             <ToggleGroup type="single" value={level || "all"} onValueChange={v => v && setLevel(v === "all" ? "" : (v as "error" | "warn"))} variant="outline" size="sm" aria-label="Nível">
-              <ToggleGroupItem value="all" className="h-10 px-3 sm:h-8">Todas · {records.length}</ToggleGroupItem>
+              <ToggleGroupItem value="all" className="h-10 px-3 sm:h-8">Todas · {found.length}</ToggleGroupItem>
               <ToggleGroupItem value="error" className="h-10 px-3 sm:h-8">Erros · {errors}</ToggleGroupItem>
-              <ToggleGroupItem value="warn" className="h-10 px-3 sm:h-8">Avisos · {records.length - errors}</ToggleGroupItem>
+              <ToggleGroupItem value="warn" className="h-10 px-3 sm:h-8">Avisos · {found.length - errors}</ToggleGroupItem>
             </ToggleGroup>
+            <ToggleGroup type="single" value={origin || "all"} onValueChange={v => v && setOrigin(v === "all" ? "" : (v as Origin))} variant="outline" size="sm" aria-label="Origem">
+              {ORIGINS.map(([value, label]) => (
+                <ToggleGroupItem key={value} value={value} className="h-10 px-3 sm:h-8">
+                  {label} · {value === "all" ? found.length : found.filter(r => originOf(r) === value).length}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+            {hasAfter ? (
+              <ToggleGroup type="multiple" value={stuck ? ["stuck"] : []} onValueChange={v => setStuck(v.includes("stuck"))} variant="outline" size="sm" aria-label="Recuperação">
+                <ToggleGroupItem value="stuck" className="h-10 px-3 sm:h-8">Sem recuperação · {found.filter(unrecovered).length}</ToggleGroupItem>
+              </ToggleGroup>
+            ) : null}
             <Select value={sort} onValueChange={v => setSort(v as Sort)}>
               <SelectTrigger className="ml-auto h-10! w-auto min-w-44 sm:h-8!" aria-label="Ordenar"><SelectValue /></SelectTrigger>
               <SelectContent>
@@ -314,6 +330,8 @@ export function Problems({ data, d }: { data: Summary; d: Derived }) {
   return (
     <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}
       aside={<Big value={d.failTotal} note="falhas nos contadores" />}>
+      {data.records.length ? <Issues records={data.records} total={data.records_total ?? data.records.length} days={data.days} skipToday={d.skipToday} />
+        : <Block title="Falhas com detalhe"><Empty tone="ok">Nenhuma falha com detalhe no período.</Empty></Block>}
       {d.failures.length ? (
         <div className="grid gap-4 lg:grid-cols-2">
           <Block title="Falhas nos contadores" explain="Cada linha é uma falha com o motivo; a barra compara com a maior." items={d.failures} text={f => f.label}>
@@ -324,8 +342,6 @@ export function Problems({ data, d }: { data: Summary; d: Derived }) {
           </Block>
         </div>
       ) : <Block title="Falhas nos contadores"><Empty tone="ok">Nenhuma falha nos contadores do período.</Empty></Block>}
-      {data.records.length ? <Issues records={data.records} total={data.records_total ?? data.records.length} days={data.days} skipToday={d.skipToday} />
-        : <Block title="Falhas com detalhe"><Empty tone="ok">Nenhuma falha com detalhe no período.</Empty></Block>}
     </Section>
   );
 }
