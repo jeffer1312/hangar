@@ -1,6 +1,6 @@
 //! O que sai junto com o estado (porte do laço de `sse.merged_events`): a sugestão quando muda, a
 //! borda "voltou a aceitar texto" que pede a entrega ao Python e o problema do runtime de entrada.
-use hangar_api::state::StateEvent;
+pub use hangar_terminal_monitor::edges::{Edges, deliverable, is_runtime_problem};
 
 /// O que o ator de entrada terminal publica: `error` é o código do canal `problem` ou do retrato,
 /// `message` a frase dele, `input_stalled` o código do escritor parado.
@@ -39,36 +39,6 @@ pub(crate) fn explained(stalled: Option<&str>, error: &str) -> bool {
         Some("delivery_unproved" | "delivery_composer_busy") => error == "terminal_delivery_unknown",
         Some("no_safe_delivery") => matches!(error, "terminal_facts" | "terminal_delivery_unknown"),
         _ => false,
-    }
-}
-
-/// Problema que veio do runtime, e não da observação nem dos fatos.
-pub fn is_runtime_problem(code: &str) -> bool { code == "runtime_falhou" || code.starts_with("terminal_input_") || code.starts_with("limit_switch_") }
-
-/// O pane aceita texto livre: fora de pergunta e de menu.
-pub fn deliverable(event: &StateEvent) -> bool {
-    !matches!(event.state.as_str(), "awaiting_input" | "dead") && !event.overlay
-}
-
-/// Memória das bordas, que sobrevive ao `/clear`: a sugestão e a entrega não são da conversa.
-#[derive(Default)]
-pub struct Edges { suggestion: String, deliverable: bool }
-
-impl Edges {
-    /// A sugestão mudou desde a última que saiu. `None`: fato desconhecido, nada muda.
-    pub fn suggestion(&mut self, now: Option<&str>) -> Option<String> {
-        let now = now.filter(|s| *s != self.suggestion)?;
-        self.suggestion = now.to_owned();
-        Some(self.suggestion.clone())
-    }
-
-    /// Subiu a borda de entregável. Começa em falso: o primeiro estado entregável depois de nascer
-    /// também entrega (o que ficou na fila durante um reinício).
-    pub fn deliverable(&mut self, event: &StateEvent) -> bool {
-        let now = deliverable(event);
-        let edge = now && !self.deliverable;
-        self.deliverable = now;
-        edge
     }
 }
 

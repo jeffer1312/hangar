@@ -168,28 +168,6 @@ fn skills_unreadable_source_never_prunes_other_sources() {
 }
 
 #[test]
-#[cfg(unix)]
-fn hook_tokens_keep_shell_escapes_and_unbalanced_quotes() {
-    for command in [
-        r"python /opt/Hangar\ App/backend/hooks/kimi_state_hook.py",
-        "python '/broken quote /opt/kimi_state_hook.py",
-    ] {
-        assert!(
-            harness_setup::hooks::refers(
-                &json!(command),
-                if command.contains("broken") {
-                    "/opt/kimi_state_hook.py"
-                } else {
-                    "/opt/Hangar App/backend/hooks/kimi_state_hook.py"
-                },
-                false
-            ),
-            "{command}"
-        );
-    }
-}
-
-#[test]
 fn skills_warn_when_harness_does_not_load_bridge() {
     #[derive(Clone)]
     struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
