@@ -5100,8 +5100,8 @@ edição dos campos continua no escritor da configuração geral; a capacidade
 `somente_leitura.traducao_pensamento` é calculada no Rust sobre a resposta geral existente,
 sem uma chamada adicional ao Python. Mudar configuração vale no pedido seguinte.
 
-**Equivalência.** Referências congeladas em `crates/hangar-server/tests/fixtures/speech/`,
-capturadas dos helpers e handlers Python antes da remoção: 724 casos de preparo, 60 hashes,
+**Equivalência.** Referências congeladas em `crates/hangar-server/tests/fixtures/speech/` e,
+as de preparo e comandos locais da síntese, em `crates/hangar-speech/tests/fixtures/`, capturadas dos helpers e handlers Python antes da remoção: 724 casos de preparo, 60 hashes,
 417 comandos locais, 36 de cliente de texto, 84 HTTP, 12 de ranges de áudio, 10 de histórico
 Pi/omp/Kimi, quatro de janela nativa e 11 de histórico transferido. Os programas de captura estão preservados nas
 próprias referências. Os testes Rust comparam as saídas e exercitam HTTP com o upstream Python
@@ -5239,7 +5239,7 @@ de novo em 1 h, não no dia seguinte.
 **Windows: a chave no Gerenciador de Credenciais (12/11/2026).** No Windows a chave e o item da
 senha de recuperação são credenciais genéricas do usuário (`hangar/vault-key` e
 `hangar/vault-backup-key`, `CRED_PERSIST_LOCAL_MACHINE`), gravadas por `CredWriteW` e lidas por
-`CredReadW` (`vault/key.rs`, módulo `credman`). A DPAPI as cifra com o login do Windows; o mesmo
+`CredReadW` (`hangar-vault-keys/src/key.rs`, módulo `credman`). A DPAPI as cifra com o login do Windows; o mesmo
 usuário as lê sem prompt, o mesmo limite do `login` aberto no Linux. Não existe estado trancado: a
 credencial abre com a sessão do usuário. A persistência local, e não a `ENTERPRISE`, mantém a chave
 fora do perfil itinerante do domínio. Fora de Linux e Windows (macOS) o cofre segue sem chaveiro.
@@ -5250,6 +5250,13 @@ cofre, a senha gravada voltou igual, e depois de matar o servidor o novo process
 (`ERROR_NO_SUCH_LOGON_SESSION`): esse logon não tem Gerenciador de Credenciais. Servidor subido fora da
 sessão do usuário vê a máquina como sem chaveiro (`KeyError::Unsupported`, não "tente de novo"), e a
 credencial só se confere ou apaga pela sessão gráfica.
+
+**Extração da gestão de chaves (29/11/2026).** O crate `hangar-vault-keys`, sobre o
+`hangar-core`, contém a implementação do Secret Service e do Credential Manager, o contrato
+`KeyStore` e a abertura e criação da chave. O servidor conserva `vault::key` por reexportação;
+HTTP, autorização, estado do cofre e formato do `vault.bin` continuam no servidor. O código de produção
+foi movido sem alterações: atributos Linux, nomes de credenciais Windows, prazos e fila preservados.
+Os testes do Credential Manager acompanham a implementação; os testes do cofre continuam no consumidor.
 
 **`vault_fill`: o que a árvore de acessibilidade mostra. Medição (30/10/2026, Chromium 149.0.7827.55
 do Playwright, sem janela, perfil temporário):** página com um `input type=text` e dois
@@ -5996,6 +6003,11 @@ curvas, linha do tempo, cartões de máquina, barra dividida, colunas por hora e
   sessões a cada 15 s, peers a cada 30 s. O amostrador do processo roda sempre (60 pontos, um por
   minuto) para a média da última hora existir. As rotas da tela não entram na linha `api.servidor`
   do diário: a espera dela não pode aparecer como lentidão nos números que ela mesma mostra.
+- **Intenção de reinício em crate próprio.** `hangar-restart-intent` registra e consome a marca,
+  classifica a saída e lê o estado do executor sobre `hangar-core` e `hangar-boot`, sem depender do
+  servidor. Relógio, identidade do processo e journal entram por injeção; o journal do systemd,
+  a leitura do nascimento, o estado global de pânico e a telemetria permanecem na composição em
+  `hangar-server/src/update/stop_intent.rs`. Os formatos persistidos e as linhas do diário são os mesmos.
 - **Motivo da parada gravado na parada, nunca cruzando horário.** Antes de todo
   `restarter.restart()` o executor grava `~/.hangar/stop-intent.json` (tipo, causa, pid do servidor
   substituído); vale só para esse pid e por 10 min, e reinício recusado com o servidor ainda de pé

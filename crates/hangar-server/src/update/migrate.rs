@@ -957,7 +957,7 @@ impl SystemService {
 
 impl Service for SystemService {
     fn stop(&self, why: RestartIntent) -> Result<(), String> {
-        let marked = why.mark(&Layout::new(&self.home).hangar);
+        let marked = super::stop_intent::mark(&why, &Layout::new(&self.home).hangar);
         let stopped = self.stop_unit();
         marked.settle(&stopped);
         stopped

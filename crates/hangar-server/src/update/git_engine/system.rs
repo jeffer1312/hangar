@@ -71,7 +71,7 @@ impl Service {
     /// pedido à mão; uma marca ali explicaria a queda de outra coisa.
     pub fn restart_service(&self, topology: &str, port: u16, why: RestartIntent) -> Result<(), String> {
         let intent = if matches!(topology, "systemd" | "windows" | "launchd") {
-            why.mark(&self.home.join(".hangar"))
+            crate::update::stop_intent::mark(&why, &self.home.join(".hangar"))
         } else {
             Marked::none()
         };
