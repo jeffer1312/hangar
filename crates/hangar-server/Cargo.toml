@@ -39,6 +39,11 @@ path = "tests/other_terminal_lifecycle.rs"
 
 [dependencies]
 hangar-pane-list.workspace = true
+hangar-harness-hooks.workspace = true
+hangar-codex-instructions.workspace = true
+hangar-guest-schema.workspace = true
+hangar-archive-resume.workspace = true
+hangar-terminal-monitor.workspace = true
 hangar-resource-catalog = { path = "../hangar-resource-catalog" }
 hangar-interactions.workspace = true
 hangar-terminal-drive.workspace = true
@@ -109,7 +114,7 @@ hangar-port-tunnel.workspace = true
 hangar-session-ports.workspace = true
 hangar-port-stop.workspace = true
 hangar-connect.workspace = true
-toml = { version = "=1.1.7", default-features = false, features = ["parse", "std", "serde", "preserve_order"] }
+toml.workspace = true
 hangar-workspace = { path = "../hangar-workspace" }
 hangar-reviews.workspace = true
 hangar-computer-control-setup.workspace = true

@@ -247,7 +247,7 @@ pub fn history_band(n: u64) -> Code {
     Code::fixed(match n { 0 => "0", 1..50 => "lt50", 50..200 => "lt200", 200..500 => "lt500", _ => "ge500" })
 }
 
-/// Duração do áudio do ditado; `unknown` quando o formato não diz (só o WAV tem a duração no cabeçalho).
+/// Duração do áudio do ditado; `unknown` quando o formato não diz (lida do cabeçalho de WAV e MP4/M4A).
 pub fn audio_band(duration: Option<std::time::Duration>) -> Code {
     let Some(secs) = duration.map(|d| d.as_secs()) else { return Code::fixed("unknown") };
     Code::fixed(match secs { 0..5 => "lt5s", 5..15 => "lt15s", 15..30 => "lt30s", 30..60 => "lt1m", 60..120 => "lt2m", _ => "ge2m" })
@@ -332,6 +332,9 @@ pub fn setting(name: &str, value: &str) -> Option<(Code, Code)> {
     SETTINGS.iter().find(|(known, _)| *known == name).map(|(known, values)| (Code::fixed(known), Code::known(value, values)))
 }
 
+/// O fallback de upload conta este recurso sem um modelo de rota do axum.
+pub const SESSION_UPLOAD_FEATURE: &str = "session.upload";
+
 /// Método e modelo de rota do axum (`MatchedPath`) que contam como `feature_used`, e o código no fio.
 /// Conta o recurso usado, não a consulta: leitura que os clientes repetem (lista, `/history`,
 /// `/events`, custos, status, plugins, cofre…) fica fora, e o método separa a escrita da leitura do
@@ -381,11 +384,24 @@ pub const FEATURE_ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/api/sessions/{name}/pair-invite", "session.pair_external"),
     ("POST", "/api/sessions/{name}/group-message", "session.group_message"),
     ("POST", "/api/sessions/{name}/share", "session.share"),
+    ("PUT", "/api/sessions/{name}/auto-continue", "session.auto_continue"),
+    ("POST", "/api/sessions/{name}/bastao", "session.baton"),
+    ("POST", "/api/sessions/{name}/rename-suggestion", "session.rename_suggestion"),
+    ("POST", "/api/sessions/{name}/codex-permissions", "session.codex_permissions"),
+    ("POST", "/api/sessions/{name}/plugin/press", "session.mod_press"),
+    ("POST", "/api/placement/clone", "placement.clone"),
     ("GET", "/api/search", "search"),
     ("POST", "/api/ask-history", "ask_history"),
     ("POST", "/api/archive/{project}/{session_id}/resume", "archive.resume"),
     ("POST", "/api/broadcast", "broadcast"),
     ("POST", "/api/plugins/{id}/install", "plugins.install"),
+    ("POST", "/api/plugins/{id}/update", "plugins.update"),
+    ("POST", "/api/plugins/{id}/enable", "plugins.enable"),
+    ("POST", "/api/plugins/{id}/disable", "plugins.disable"),
+    ("DELETE", "/api/plugins/{id}", "plugins.uninstall"),
+    ("POST", "/api/plugins/marketplaces", "plugins.marketplace_add"),
+    ("POST", "/api/integrations", "integrations.add"),
+    ("GET", "/api/resource-catalog", "resource_catalog"),
     ("POST", "/api/vault/entries", "vault.add"),
     ("POST", "/api/vault/use", "vault.use"),
     ("POST", "/api/keyring/unlock", "keyring_unlock"),

@@ -281,7 +281,17 @@ mod tests {
 
     struct Src { capture: PaneCapture, events: Mutex<Vec<StateEvent>>, wake: Arc<Notify> }
 
-    impl Sources for Arc<Src> {
+    struct MonitorSource(Arc<Src>);
+
+    impl std::ops::Deref for MonitorSource {
+        type Target = Src;
+        fn deref(&self) -> &Src { &self.0 }
+    }
+
+    impl Sources for MonitorSource {
+        fn is_diagnostic(&self, code: &str) -> bool { crate::problem_gate::is_diagnostic(code) }
+        fn preview_seen(&self) {}
+
         fn name(&self) -> &str { "s" }
         fn sid(&self) -> Option<String> { Some("sid".into()) }
         fn epoch(&self) -> u64 { 0 }
@@ -313,7 +323,7 @@ mod tests {
         // O psmux sai com código ≠ 0: o `Monitor` reduz o quadro, sem problema de observação.
         let fake = Fake::new(IDLE.as_bytes(), 1, 0);
         let src = Arc::new(Src { capture: PaneCapture::process(&fake.program, "=s:".into()), events: Mutex::default(), wake: Arc::default() });
-        let task = tokio::spawn(Monitor::new(src.clone()).run());
+        let task = tokio::spawn(Monitor::new(MonitorSource(src.clone())).run());
         let event = tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 if let Some(e) = src.events.lock().unwrap().first().cloned() { return e; }

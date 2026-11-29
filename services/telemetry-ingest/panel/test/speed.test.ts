@@ -92,13 +92,14 @@ test("subida do servidor com as etapas, app e ditado por dimensão", () => {
   const rows = [row("server_startup", "lt5s", 6), row("server_startup_step", "lt1s", 6, "linux", { step: "listen" }),
     row("server_startup_step", "lt5s", 6, "linux", { step: "restore", restored: "2-3" }),
     row("app_ready", "lt1s", 6, "linux", { client: "ios", route: "tailscale", servers: "2-3" }), row("app_ready", "lt3s", 6, "linux", { client: "ios" }),
-    row("dictation", "lt3s", 6, "linux", { route: "sessao", status: "ok", provider: "groq", audio: "lt15s" })];
+    row("dictation", "lt3s", 6, "linux", { route: "sessao", status: "ok", provider: "groq", audio: "lt15s" }),
+    row("dictation", "lt5s", 2, "linux", { route: "ditado", status: "ok", provider: "openai", audio: "lt30s" })];
   const start = card(rows, "server_startup");
-  assert.deepEqual(start.blocks.map(b => b.by), ["os", "step"]);
-  assert.deepEqual(start.blocks[1].lines.map(l => l.key), ["listen", "restore"]);
+  assert.deepEqual(start.blocks.map(b => b.by), ["step"], "um sistema só repete o cartão; as etapas ficam");
+  assert.deepEqual(start.blocks[0].lines.map(l => l.key), ["listen", "restore"]);
   const app = card(rows, "app_ready");
   assert.deepEqual(app.blocks.find(b => b.by === "route")!.lines.map(l => l.key), ["tailscale", OLD]);
-  assert.deepEqual(card(rows, "dictation").blocks.map(b => [b.by, b.lines[0].key]), [["provider", "groq"], ["audio", "lt15s"]]);
+  assert.deepEqual(card(rows, "dictation").blocks.map(b => [b.by, b.lines[0].key]), [["provider", "groq"], ["audio", "lt15s"], ["route", "sessao"]]);
   const audio = card([row("dictation", "lt3s", 9, "linux", { provider: "groq", audio: "lt1m" }), row("dictation", "lt1s", 2, "linux", { provider: "groq", audio: "lt5s" }),
     row("dictation", "lt1s", 7, "linux", { provider: "groq" })], "dictation").blocks.find(b => b.by === "audio")!;
   assert.deepEqual(audio.lines.map(l => l.key), ["lt5s", "lt1m", OLD], "duração do áudio na ordem natural, antiga por último");
@@ -115,4 +116,38 @@ test("o filtro de sistema deixa só os pacotes dele; sem medida, família vazia"
   assert.equal(only.verdict, "bad");
   assert.equal(family(rows, "server_startup").cards.length, 0);
   assert.equal(speedFamilies([], "all").length, 7, "as sete medidas sempre aparecem");
+});
+
+test("ditado: só o que deu certo entra na mediana; cancelado e erro viram contagem à parte", () => {
+  const rows = [row("dictation", "lt1s", 6, "linux", { status: "ok", provider: "groq" }),
+    row("dictation", "ge30s", 20, "linux", { status: "cancelled", provider: "groq" }),
+    row("dictation", "ge30s", 3, "linux", { status: "error", provider: "groq" }),
+    row("dictation", "lt3s", 4, "linux", { provider: "groq" })];
+  const c = card(rows, "dictation");
+  assert.equal(c.total, 10, "lote antigo sem status continua contando");
+  assert.equal(c.usually, "menos de 1 s");
+  assert.equal(c.nine, "menos de 3 s");
+  assert.deepEqual(c.skipped, [{ key: "cancelled", count: 20 }, { key: "error", count: 3 }]);
+  assert.deepEqual(card([row("first_reply", "lt3s", 9, "linux", { provider: "codex", surface: "terminal" })], "first_reply").skipped, []);
+  const onlySkipped = card([row("dictation", "ge30s", 4, "linux", { status: "cancelled", provider: "groq" }),
+    row("dictation", "ge30s", 2, "linux", { status: "error", provider: "groq" })], "dictation");
+  assert.equal(onlySkipped.total, 0);
+  assert.deepEqual(onlySkipped.skipped, [{ key: "cancelled", count: 4 }, { key: "error", count: 2 }]);
+});
+
+test("dimensões novas: worktree e modelo na abertura, esforço na resposta, cache e tamanho na conversa, servidores no app", () => {
+  const p = (extra: Record<string, string>) => person("claude", "headless", { prewarm: "false", ...extra });
+  const ready = card([row("session_ready", "lt3s", 6, "linux", p({ worktree: "true", model: "opus" })),
+    row("session_ready", "lt1s", 6, "linux", p({ worktree: "false", model: "sonnet" }))], "session_ready");
+  assert.deepEqual(ready.blocks.map(b => [b.by, b.lines.map(l => l.key)]), [["worktree", ["false", "true"]], ["model", ["opus", "sonnet"]]],
+    "pré-aquecida com uma linha só sai; worktree na ordem sem → com");
+  const reply = card([row("first_reply", "lt3s", 6, "linux", { provider: "codex", surface: "terminal", model: "gpt-6.1-sol", effort: "high" }),
+    row("first_reply", "lt3s", 6, "linux", { provider: "codex", surface: "terminal", model: "gpt-6.1-sol", effort: "low" })], "first_reply");
+  assert.deepEqual(reply.blocks.map(b => [b.by, b.lines.map(l => l.key)]), [["effort", ["low", "high"]]], "esforço do mais leve ao maior");
+  const chat = card([row("chat_open", "lt1s", 6, "linux", { client: "ios", cache: "cold", history: "ge500" }),
+    row("chat_open", "lt300ms", 6, "linux", { client: "ios", cache: "warm", history: "lt50" })], "chat_open");
+  assert.deepEqual(chat.blocks.map(b => [b.by, b.lines.map(l => l.key)]), [["cache", ["warm", "cold"]], ["history", ["lt50", "ge500"]]]);
+  const app = card([row("app_ready", "lt1s", 6, "linux", { client: "native", servers: "ge10" }),
+    row("app_ready", "lt1s", 6, "linux", { client: "native", servers: "1" })], "app_ready");
+  assert.deepEqual(app.blocks.find(b => b.by === "servers")!.lines.map(l => l.key), ["1", "ge10"]);
 });

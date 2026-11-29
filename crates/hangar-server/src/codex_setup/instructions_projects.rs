@@ -2,30 +2,14 @@
 use super::{files, instructions_alias};
 use crate::accounts::environment::AccountEnvironment;
 use files::Error;
-use serde_json::Value;
 use std::{
-    collections::BTreeSet,
     fs,
     io::Write,
-    path::{Path, PathBuf},
+    path::Path,
     time::Duration,
 };
 
-pub(super) fn records(root: &Path) -> Result<Vec<PathBuf>, Error> {
-    let entries = match fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(error.into()),
-    };
-    let mut result = Vec::new();
-    for entry in entries {
-        let path = entry?.path();
-        if super::files::matches_json_record(&path, cfg!(windows)) {
-            result.push(path);
-        }
-    }
-    Ok(result)
-}
+pub(super) use hangar_codex_instructions::projects::records;
 
 pub(super) async fn prepare(
     env: &AccountEnvironment,
@@ -33,62 +17,7 @@ pub(super) async fn prepare(
     cwd: Option<&Path>,
 ) -> Result<(), Error> {
     let store = codex.join(".hangar-instrucoes");
-    let mut projects = BTreeSet::new();
-    if let Some(cwd) = cwd {
-        projects.insert(cwd.to_owned());
-    } else {
-        let config = codex.join("config.toml");
-        if config.exists() {
-            let config = crate::config_sync::runtime_values::ValueGuard(
-                super::instructions_toml::read(&config)?,
-            );
-            if let Some(value) = config.get("projects") {
-                match value {
-                    Value::Object(table) => projects.extend(table.keys().map(PathBuf::from)),
-                    Value::Array(items) => {
-                        for item in items {
-                            projects.insert(project_path(item)?);
-                        }
-                    }
-                    Value::String(text) => {
-                        projects.extend(text.chars().map(|ch| PathBuf::from(ch.to_string())))
-                    }
-                    _ => {
-                        return Err(Error::Invalid(format!(
-                            "'{}' object is not iterable",
-                            type_name(value)
-                        )));
-                    }
-                }
-            }
-        }
-        for path in records(&store)? {
-            let record = crate::config_sync::runtime_values::ValueGuard(files::object(&path)?);
-            if crate::orchestration::truthy(&record["alvo"]) {
-                let target = project_path(&record["alvo"])?;
-                if let Some(parent) = target.parent().filter(|parent| *parent != codex) {
-                    projects.insert(parent.to_owned());
-                }
-            }
-        }
-    }
-    let mut scopes = BTreeSet::new();
-    for project in projects
-        .into_iter()
-        .filter(|project| project.is_absolute() && project.is_dir())
-    {
-        let project = fs::canonicalize(project)?;
-        let root = project
-            .ancestors()
-            .find(|path| path.join(".git").exists())
-            .unwrap_or(&project);
-        for path in project.ancestors() {
-            scopes.insert(path.to_owned());
-            if path == root {
-                break;
-            }
-        }
-    }
+    let scopes = hangar_codex_instructions::projects::scopes(codex, cwd, files::object)?;
     for directory in scopes {
         let source = instructions_alias::source(&directory)?;
         if source.is_some() {
@@ -102,24 +31,6 @@ pub(super) async fn prepare(
         )?;
     }
     Ok(())
-}
-
-fn type_name(value: &Value) -> &'static str {
-    match value {
-        Value::Null => "NoneType",
-        Value::Bool(_) => "bool",
-        Value::Number(number) if number.is_f64() => "float",
-        Value::Number(_) => "int",
-        Value::String(_) => "str",
-        Value::Array(_) => "list",
-        Value::Object(_) => "dict",
-    }
-}
-
-fn project_path(value: &Value) -> Result<PathBuf, Error> {
-    value.as_str().map(PathBuf::from).ok_or_else(|| Error::Invalid(format!(
-        "argument should be a str or an os.PathLike object where __fspath__ returns a str, not '{}'", type_name(value)
-    )))
 }
 
 async fn exclude(env: &AccountEnvironment, directory: &Path) -> Result<(), Error> {

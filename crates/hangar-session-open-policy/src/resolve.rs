@@ -425,8 +425,16 @@ fn resolve_with(request: &SessionOpenRequest, caller: &OpenCaller, facts: &dyn O
         // Sem escolha, o `agy` abre no modo padrão dele. Com terminal não há como abrir no modo que pergunta
         // (`--mode` só aceita accept-edits, auto e plan): um `manual` salvo como padrão não vale ali.
         AgentProvider::Kimi => permission.as_deref().and_then(PermissionMode::kimi),
+        // O `manual` salvo que não vale com terminal cai no mesmo padrão que a tela mostra (`account_permission`).
         AgentProvider::Antigravity => permission.as_deref().and_then(PermissionMode::antigravity)
-            .filter(|mode| headless || *mode != PermissionMode::Manual),
+            .filter(|mode| headless || *mode != PermissionMode::Manual)
+            .or_else(|| {
+                let claude = facts.account_mode(None);
+                if let Err(reason) = &claude {
+                    warnings.push(format!("não consegui ler o modo padrão do Claude ({reason}); o Antigravity abre no padrão dele"));
+                }
+                antigravity_default(&claude)
+            }),
         _ => None,
     };
     let cwd = facts.existing_dir(&request.cwd).unwrap_or_else(|| request.cwd.clone());
@@ -522,6 +530,18 @@ pub fn creator_codex_mode(info: &CreatorFacts) -> Option<PermissionMode> {
         PermissionMode::AcceptEdits => PermissionMode::ApproveForMe,
         _ => PermissionMode::AskForApproval,
     })
+}
+
+/// O "padrão" do Antigravity é o do Claude principal da máquina (`permissions.defaultMode`; sem ele, o bypass, como
+/// na sessão Claude). Bypass, aceitar edições e plano valem no `agy`; manual, auto e não perguntar ficam no padrão
+/// do próprio `agy`. Settings ilegível não impede abrir: fica o padrão do `agy`.
+pub fn antigravity_default(claude_mode: &Result<Option<String>, String>) -> Option<PermissionMode> {
+    let mode = match claude_mode {
+        Ok(Some(raw)) => PermissionMode::claude(if raw == "default" { "manual" } else { raw })?,
+        Ok(None) => PermissionMode::BypassPermissions,
+        Err(_) => return None,
+    };
+    matches!(mode, PermissionMode::BypassPermissions | PermissionMode::AcceptEdits | PermissionMode::Plan).then_some(mode)
 }
 
 /// `modo_da_conta`: `default` vira `manual`; ausente ou desconhecido, o padrão do app (bypass).

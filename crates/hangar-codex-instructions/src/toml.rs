@@ -1,5 +1,5 @@
 //! O tomllib conserva inteiros maiores que i128; o span do parser mantém a sintaxe validada.
-use super::files::Error;
+use crate::Error;
 use serde_json::Value;
 use std::{collections::BTreeMap, path::Path};
 
@@ -59,18 +59,28 @@ fn integer(raw: &str) -> Option<String> {
     Some(result)
 }
 
-pub(super) fn read(path: &Path) -> Result<Value, Error> {
+/// Lê a configuração TOML conservando inteiros largos.
+///
+/// # Erros
+/// Retorna `Error::Io` na falha de leitura e `Error::Invalid` para TOML inválido.
+pub fn read(path: &Path) -> Result<Value, Error> {
     let raw = std::fs::read_to_string(path)?;
     parse(&raw)
 }
 
-pub(crate) fn parse(raw: &str) -> Result<Value, Error> {
+/// Converte TOML em JSON, preservando os inteiros que excedem i128.
+///
+/// # Erros
+/// Retorna `Error::Invalid` para sintaxe inválida ou colisões sem marcador disponível.
+pub fn parse(raw: &str) -> Result<Value, Error> {
     for salt in 0..32 {
         if let Some(value) = parse_attempt(raw, salt)? {
             return Ok(value);
         }
     }
-    Err(Error::Invalid("Configuração TOML contém muitas colisões de marcadores de inteiro".into()))
+    Err(Error::Invalid(
+        "Configuração TOML contém muitas colisões de marcadores de inteiro".into(),
+    ))
 }
 
 fn parse_attempt(raw: &str, salt: u64) -> Result<Option<Value>, Error> {
@@ -78,7 +88,7 @@ fn parse_attempt(raw: &str, salt: u64) -> Result<Option<Value>, Error> {
     let mut wide = BTreeMap::new();
     let mut sequence = 0u64;
     let mut value = loop {
-        match toml::from_str::<Value>(&text) {
+        match ::toml::from_str::<Value>(&text) {
             Ok(value) => break value,
             Err(error) => {
                 if error.message() != "integer number overflowed" {
@@ -145,22 +155,27 @@ mod tests {
         #![proptest_config(ProptestConfig::with_cases(48))]
         #[test]
         fn arbitrary_instruction_toml_does_not_panic(text in ".{0,2048}") {
-            if let Ok(value) = parse(&text) {crate::orchestration::codec::discard(value);}
+            if let Ok(value) = parse(&text) {hangar_core::orq_codec::codec::discard(value);}
         }
     }
 }
 
-pub(super) struct Typed {
+/// Configuração e tipos temporais que o JSON sozinho não distingue.
+pub struct Typed {
     pub value: Value,
     pub dates: BTreeMap<Vec<String>, String>,
 }
 impl Drop for Typed {
     fn drop(&mut self) {
-        crate::orchestration::codec::discard(std::mem::take(&mut self.value));
+        hangar_core::orq_codec::codec::discard(std::mem::take(&mut self.value));
     }
 }
-pub(super) fn read_typed(path: &Path) -> Result<Typed, Error> {
-    use toml::de::DeValue;
+/// Lê a configuração com os tipos temporais indexados pelo caminho de cada valor.
+///
+/// # Erros
+/// Retorna `Error::Io` na falha de leitura e `Error::Invalid` para TOML inválido ou link sem destino.
+pub fn read_typed(path: &Path) -> Result<Typed, Error> {
+    use ::toml::de::DeValue;
     let text = std::fs::read_to_string(path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound && path.is_symlink() {
             Error::Invalid(format!("Link sem destino: {}", path.display()))
@@ -168,7 +183,7 @@ pub(super) fn read_typed(path: &Path) -> Result<Typed, Error> {
             Error::Io(error)
         }
     })?;
-    let table = toml::de::DeTable::parse(&text)
+    let table = ::toml::de::DeTable::parse(&text)
         .map_err(|e| Error::Invalid(e.to_string()))?
         .into_inner();
     enum Task<'a> {
@@ -199,7 +214,7 @@ pub(super) fn read_typed(path: &Path) -> Result<Typed, Error> {
                     values.push(if number.is_finite() {
                         serde_json::json!(number)
                     } else {
-                        crate::orchestration::codec::loads(if number.is_nan() {
+                        hangar_core::orq_codec::codec::loads(if number.is_nan() {
                             "NaN"
                         } else if number.is_sign_negative() {
                             "-Infinity"
@@ -263,7 +278,11 @@ pub(super) fn read_typed(path: &Path) -> Result<Typed, Error> {
 #[test]
 fn integer_marker_collisions_have_a_finite_budget() {
     let mut raw = String::from("wide = 9999999999999999999999999999999999999999999999999999999\n");
-    for salt in 0..32 { raw.push_str(&format!("collision{salt} = \"\\u0068angar_toml_integer_{salt}_1\"\n")); }
+    for salt in 0..32 {
+        raw.push_str(&format!(
+            "collision{salt} = \"\\u0068angar_toml_integer_{salt}_1\"\n"
+        ));
+    }
     assert!(matches!(parse(&raw), Err(Error::Invalid(message)) if message.contains("colisões")));
     assert!(parse("wide = 9999999999999999999999999999999999999999999999999999999").is_ok());
 }
