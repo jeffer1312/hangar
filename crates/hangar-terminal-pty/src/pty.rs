@@ -235,10 +235,12 @@ pub(crate) fn pump(mut reader: impl Read, tx: mpsc::Sender<Bytes>) {
 fn backpressure_pauses_reader() {
     struct Reader {
         reads: usize,
-        progress: std::sync::mpsc::Sender<usize>,
+        output: mpsc::Sender<Bytes>,
+        progress: std::sync::mpsc::Sender<(usize, bool)>,
     }
 
     const FULL: usize = OUTPUT_SLOTS + 1;
+    const FIRST_DRAINED: usize = FULL + 1;
     const DRAINED: usize = OUTPUT_SLOTS * 4;
 
     impl Read for Reader {
@@ -247,8 +249,8 @@ fn backpressure_pauses_reader() {
                 return Ok(0);
             }
             self.reads += 1;
-            if matches!(self.reads, FULL | DRAINED) {
-                let _ = self.progress.send(self.reads);
+            if matches!(self.reads, FULL | FIRST_DRAINED | DRAINED) {
+                let _ = self.progress.send((self.reads, self.output.is_closed()));
             }
             buf.fill(b'x');
             Ok(buf.len())
@@ -257,18 +259,21 @@ fn backpressure_pauses_reader() {
 
     let (output, receiver) = mpsc::channel(OUTPUT_SLOTS);
     let (progress, signals) = std::sync::mpsc::channel();
-    let reader = std::thread::spawn(move || pump(Reader { reads: 0, progress }, output));
+    let source = Reader { reads: 0, output: output.clone(), progress };
+    let reader = std::thread::spawn(move || pump(source, output));
     let full = signals.recv_timeout(Duration::from_secs(5));
     let buffered = receiver.len();
     drop(receiver);
+    let first_drained = signals.recv_timeout(Duration::from_secs(5));
     let drained = signals.recv_timeout(Duration::from_secs(5));
     reader.join().unwrap();
 
-    assert_eq!(full, Ok(FULL));
+    assert_eq!(full, Ok((FULL, false)));
     assert_eq!(buffered, OUTPUT_SLOTS);
     assert_eq!(OUTPUT_SLOTS * CHUNK, 1 << 20);
     // Sem ouvinte, o leitor segue drenando até o fim do PTY.
-    assert_eq!(drained, Ok(DRAINED));
+    assert_eq!(first_drained, Ok((FIRST_DRAINED, true)));
+    assert_eq!(drained, Ok((DRAINED, true)));
 }
 
 /// Nunca o `take_writer` no Unix: o `Drop` dele escreve "\n" + EOF no PTY, e o tmux entrega ao
