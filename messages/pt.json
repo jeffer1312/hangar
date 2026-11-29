@@ -11864,6 +11864,8 @@
   "scheduled_status_sent": "Pedido enviado",
   "scheduled_status_failed": "Falhou ao enviar",
   "scheduled_status_uncertain": "Entrega não confirmada",
+  "scheduled_status_skipped": "Pulada",
+  "scheduled_automatic_off": "As execuções automáticas estão desligadas nesta máquina (CP_AUTOMACOES no .env): as tarefas só rodam por Executar agora.",
   "scheduled_completed": "Agendamento concluído",
   "scheduled_revision_conflict": "Esta tarefa mudou em outro aparelho. Recarregue antes de salvar.",
   "scheduled_invalid_name": "Dê um nome à tarefa.",

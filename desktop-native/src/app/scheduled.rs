@@ -31,6 +31,9 @@ struct Snapshot {
     tasks: Vec<Task>,
     server_time: String,
     timezone: String,
+    /// Servidor antigo não manda: vale como ligado.
+    #[serde(default)]
+    automatic: Option<bool>,
 }
 
 #[derive(Default)]
@@ -183,16 +186,21 @@ impl TaskPage {
             async move { Ok(api.server_read(&["sessions"], &[], 20).await) },
             window,
             cx,
-            move |this, result, _, _| {
+            move |this, result, _, cx| {
                 if seq != this.load_seq {
                     return;
                 }
-                this.sessions = Some(match result {
+                let sessions = match result {
                     Ok(sessions) => sessions.map_err(|e| failure(&e)).and_then(|v| {
-                        serde_json::from_value(v).map_err(|_| tr("invalid_response"))
+                        serde_json::from_value::<Vec<Value>>(v).map_err(|_| tr("invalid_response"))
                     }),
                     Err(error) => Err(failure(&error)),
-                });
+                };
+                // O editor aberto antes da leitura chegar recebe as sessões dela.
+                if let Some(draft) = this.draft.clone() {
+                    draft.update(cx, |editor, cx| editor.set_sessions(sessions.clone(), cx));
+                }
+                this.sessions = Some(sessions);
             },
         );
         let api = self.api.clone();
@@ -649,6 +657,9 @@ impl Render for TaskPage {
                 "scheduled_timezone",
                 &[("timezone", &snapshot.timezone)],
             )));
+            if snapshot.automatic == Some(false) {
+                page = page.child(alert("scheduled-automatic-off", t("scheduled_automatic_off")));
+            }
         }
         let filters = [
             (Filter::All, "scheduled_all"),

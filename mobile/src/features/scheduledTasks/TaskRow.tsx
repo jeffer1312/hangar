@@ -15,8 +15,10 @@ export function scheduleText(schedule: TaskSchedule, timezone: string): string {
   const days = taskWeekdays();
   return m.scheduled_schedule_weekly({ days: schedule.weekdays.length === 7 ? m.scheduled_every_day() : schedule.weekdays.map((d) => days[d]).join(', '), time: schedule.time });
 }
-export const taskStatus = (task: ScheduledTask) => ({ never: m.scheduled_status_never, dispatching: m.scheduled_status_dispatching,
-  sent: m.scheduled_status_sent, failed: m.scheduled_status_failed, uncertain: m.scheduled_status_uncertain })[task.last_status]();
+const STATUS: Record<ScheduledTask['last_status'], () => string> = { never: m.scheduled_status_never, dispatching: m.scheduled_status_dispatching,
+  sent: m.scheduled_status_sent, failed: m.scheduled_status_failed, uncertain: m.scheduled_status_uncertain, skipped: m.scheduled_status_skipped };
+// Estado de um servidor mais novo aparece cru em vez de derrubar a tela.
+export const taskStatus = (task: ScheduledTask) => STATUS[task.last_status]?.() ?? String(task.last_status);
 
 type TaskAction = (task: ScheduledTask) => void;
 /** A lista e a novidade usam a mesma linha, inclusive os estados de envio. A ação recebe a tarefa para a lista passar callbacks estáveis. */

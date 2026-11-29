@@ -77,6 +77,15 @@ pub const SERVER_ONLY: &[(&str, &str)] = &[
 mod tests {
     use super::*;
 
+    /// O Expo guarda o launch da tarefa pela cópia em TypeScript; campo a mais ali volta 400 no salvar.
+    #[test]
+    fn the_core_package_keeps_the_same_scheduled_launch() {
+        let source = include_str!("../../../packages/core/src/scheduledTasks.ts");
+        let list = source.split("SCHEDULED_LAUNCH_FIELDS = [").nth(1).and_then(|rest| rest.split(']').next()).expect("lista no core");
+        let names: Vec<&str> = list.split(',').map(|name| name.trim().trim_matches('\'')).filter(|name| !name.is_empty()).collect();
+        assert_eq!(names, SCHEDULED_LAUNCH);
+    }
+
     #[test]
     fn the_scheduled_launch_only_keeps_open_fields() {
         let stray: Vec<&&str> = SCHEDULED_LAUNCH.iter().filter(|name| !FIELDS.iter().any(|f| f.body == **name)).collect();
