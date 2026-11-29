@@ -15,7 +15,9 @@ export const OLD = "_old";
 // Listas com ordem natural (etapas na ordem em que acontecem, áudio do mais curto ao mais longo); valor novo vai para o fim.
 const STEP_ORDER = ["account", "worktree", "validate", "trust_folder", "prepare_command", "create_terminal", "clear_previous", "agent_up", "ready_wait",
   "listen", "update_steps", "harness", "prepare_sessions", "restore", "other"];
-const ORDER: Record<string, string[]> = { step: STEP_ORDER, audio: ["lt5s", "lt15s", "lt30s", "lt1m", "lt2m", "ge2m", "unknown"] };
+const ORDER: Record<string, string[]> = { step: STEP_ORDER, audio: ["lt5s", "lt15s", "lt30s", "lt1m", "lt2m", "ge2m", "unknown"],
+  effort: ["default", "none", "minimal", "low", "medium", "high", "xhigh", "max", "other"], history: ["0", "lt50", "lt200", "lt500", "ge500"],
+  servers: ["0", "1", "2-3", "4-9", "ge10"], cache: ["warm", "cold"], worktree: ["false", "true"] };
 
 interface Def {
   event: string; ok: string; warn: string;
@@ -26,16 +28,19 @@ interface Def {
   lines: string[];
   // Medida das etapas (dimensão `step`) e a da entrega pelo Hangar, casadas pelo mesmo agente + terminal.
   steps?: string; ack?: string;
+  // Dimensão cujo valor diz por que a medida ficou fora (`keep`): a contagem aparece no cartão.
+  skipped?: string;
 }
 // Até `ok` é Rápido, até `warn` é Pode melhorar; depois, Lento. Medido pela faixa da mediana.
 const DEFS: Def[] = [
-  { event: "session_ready", ok: "lt1s", warn: "lt10s", split: true, keep: d => d.opened_by === "person", lines: ["prewarm"], steps: "session_open_step" },
-  { event: "first_reply", ok: "lt3s", warn: "lt10s", split: true, lines: ["model"], ack: "send_ack" },
+  { event: "session_ready", ok: "lt1s", warn: "lt10s", split: true, keep: d => d.opened_by === "person", lines: ["prewarm", "worktree", "model"], steps: "session_open_step" },
+  { event: "first_reply", ok: "lt3s", warn: "lt10s", split: true, lines: ["model", "effort"], ack: "send_ack" },
   { event: "session_first_send", ok: "lt3s", warn: "lt30s", split: true, lines: ["os"] },
-  { event: "app_ready", ok: "lt1s", warn: "lt3s", lines: ["client", "route"] },
-  { event: "chat_open", ok: "lt1s", warn: "lt3s", lines: ["client", "route"] },
+  { event: "app_ready", ok: "lt1s", warn: "lt3s", lines: ["client", "route", "servers"] },
+  { event: "chat_open", ok: "lt1s", warn: "lt3s", lines: ["client", "route", "cache", "history"] },
   { event: "server_startup", ok: "lt3s", warn: "lt10s", lines: ["os"], steps: "server_startup_step" },
-  { event: "dictation", ok: "lt3s", warn: "lt10s", lines: ["provider", "audio"] },
+  // Cancelado ou com erro não é velocidade; lote antigo vem sem `status`.
+  { event: "dictation", ok: "lt3s", warn: "lt10s", keep: d => !d.status || d.status === "ok", skipped: "status", lines: ["provider", "audio", "route"] },
 ];
 // Tudo o que o bloco desenha, para as outras seções não repetirem.
 export const SPEED_EVENTS = DEFS.flatMap(d => [d.event, d.steps, d.ack].filter((e): e is string => !!e));
@@ -63,6 +68,8 @@ export interface LineBlock { by: string; lines: SpeedLine[] }
 export interface SpeedCard extends Dist {
   id: string; event: string; provider: string | null; surface: string | null; machines: number; verdict: Verdict;
   blocks: LineBlock[]; ack: Dist | null;
+  // Medidas fora da mediana, pelo valor da dimensão `skipped` (ditado cancelado ou com erro).
+  skipped: { key: string; count: number }[];
 }
 export interface SpeedFamily { event: string; split: boolean; hasAck: boolean; cards: SpeedCard[] }
 
@@ -81,13 +88,19 @@ export function speedFamilies(rows: SpeedRow[], system: System): SpeedFamily[] {
   return DEFS.map(def => {
     const part = (r: SpeedRow) => (def.split ? dimOf(r, "provider") + "|" + dimOf(r, "surface") : "");
     const of = (event: string) => valid.filter(r => r.event === event);
-    const parts = new Map<string, SpeedRow[]>();
+    const parts = new Map<string, SpeedRow[]>(), out = new Map<string, Map<string, number>>();
     for (const r of of(def.event)) {
-      if (def.keep && !def.keep(r.dims ?? {})) continue;
+      if (def.keep && !def.keep(r.dims ?? {})) {
+        if (!def.skipped) continue;
+        const m = out.get(part(r)) ?? out.set(part(r), new Map()).get(part(r))!, k = dimOf(r, def.skipped);
+        m.set(k, (m.get(k) ?? 0) + r.count);
+        continue;
+      }
       (parts.get(part(r)) ?? parts.set(part(r), []).get(part(r))!).push(r);
     }
     // ponytail: etapa ou entrega sem a medida principal do mesmo agente + terminal não ganha cartão.
-    const cards = [...parts].map(([id, mine]): SpeedCard => {
+    const cards = [...new Set([...parts.keys(), ...out.keys()])].map((id): SpeedCard => {
+      const mine = parts.get(id) ?? [];
       const same = (event?: string) => (event ? of(event).filter(r => part(r) === id) : []);
       const d = dist(mine);
       const blocks = def.lines.map(by => ({ by, lines: lines(mine, by) }));
@@ -99,7 +112,9 @@ export function speedFamilies(rows: SpeedRow[], system: System): SpeedFamily[] {
       // Máquinas por (combinação, faixa, sistema) não somam sem contar a mesma de novo: fica a maior.
       const machines = mine.reduce((m, r) => Math.max(m, r.machines), 0);
       return { id: def.event + ":" + id, event: def.event, provider, surface, ...d, machines, verdict,
-        blocks: blocks.filter(b => b.lines.length), ack: ack.length ? dist(ack) : null };
+        // Uma linha só repete o cartão; as etapas valem mesmo sozinhas.
+        blocks: blocks.filter(b => (b.by === "step" ? b.lines.length > 0 : b.lines.length > 1)), ack: ack.length ? dist(ack) : null,
+        skipped: [...(out.get(id) ?? [])].map(([key, count]) => ({ key, count })).sort((a, b) => b.count - a.count) };
     }).sort((a, b) => b.total - a.total);
     return { event: def.event, split: !!def.split, hasAck: !!def.ack, cards };
   });

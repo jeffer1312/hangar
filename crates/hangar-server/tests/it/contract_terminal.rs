@@ -120,6 +120,8 @@ mod monitor {
     }
 
     impl Sources for Src {
+        fn is_diagnostic(&self, code: &str) -> bool { hangar_server::problem_gate::is_diagnostic(code) }
+        fn preview_seen(&self) {}
         fn name(&self) -> &str { "fixture" }
         fn sid(&self) -> Option<String> { Some("fixture-sid".into()) }
         fn epoch(&self) -> u64 { 0 }

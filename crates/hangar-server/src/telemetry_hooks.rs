@@ -8,7 +8,7 @@ use axum::extract::{MatchedPath, Request, State};
 use axum::middleware::Next;
 use axum::response::Response;
 use hangar_telemetry::{Collection, Telemetry};
-use hangar_telemetry::events::{Dims, Event, OpenStep, OpenedBy, Provider, Surface};
+use hangar_telemetry::events::{Code, Dims, Event, OpenStep, OpenedBy, Provider, SESSION_UPLOAD_FEATURE, Surface};
 use hangar_telemetry::speed::{Measure, Profile, Session, SpeedClock};
 use hangar_usage_diary::OwnerAction;
 
@@ -28,6 +28,32 @@ pub(crate) struct NoTelemetry;
 
 pub(crate) fn eligible_request(req: &Request) -> bool {
     req.extensions().get::<NoTelemetry>().is_none() && !crate::telemetry_routes::guest(req)
+}
+
+fn is_audio_only(req: &Request) -> bool {
+    form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
+        .filter(|(k, _)| k == "audio_only")
+        .last()
+        .and_then(|(_, v)| crate::query::fastapi_bool(&v))
+        .unwrap_or(false)
+}
+
+/// O upload passa pelo fallback, sem `MatchedPath`. O aceite precisa valer desde o pedido.
+pub(crate) fn upload_epoch(st: &AppState, req: &Request, caller: Option<&crate::share::caller::Caller>) -> Option<u64> {
+    if !matches!(caller, Some(crate::share::caller::Caller::Owner)) || !eligible_request(req)
+        || req.method() != axum::http::Method::POST
+        || !matches!(crate::uploads::http::tail(req.uri().path()), Some((_, "upload")))
+        || is_audio_only(req) { return None; }
+    let telemetry = st.counting()?;
+    let epoch = telemetry.consent_epoch();
+    telemetry.collection().map(|_| epoch)
+}
+
+pub(crate) fn count_upload(st: &AppState, epoch: Option<u64>, status: axum::http::StatusCode) {
+    if status.is_success() && let (Some(epoch), Some(telemetry)) = (epoch, st.counting()) {
+        let dims = Dims::new().with("feature", Code::fixed(SESSION_UPLOAD_FEATURE));
+        telemetry.count_in(epoch, Event::FeatureUsed, dims, 1);
+    }
 }
 
 /// O motor desta vida, só contando, para os ganchos que não recebem o estado do servidor (lista, aviso
@@ -421,6 +447,33 @@ mod tests {
         let telemetry = st.telemetry.as_ref().unwrap();
         assert_eq!(counted(telemetry, Event::FeatureUsed, "feature"), [("session.browser".to_owned(), 2)]);
         assert!(telemetry.counters().iter().all(|c| c.dims.values().all(|v| !v.contains("minha-sessao"))), "nome de sessão nunca sai");
+    }
+
+    #[test]
+    fn telemetry_upload_counts_only_successful_owner_posts() {
+        use crate::share::caller::{Caller, GuestGrant};
+
+        let home = tempfile::tempdir().unwrap();
+        let st = test_state(home.path(), true);
+        let owner = Caller::Owner;
+        let guest = Caller::Guest(Arc::new(GuestGrant {
+            token: "t".into(), token_hash: "h".into(), sessions: Default::default(), pair_roots: Vec::new(), invite: true,
+        }));
+        let mut synthetic = request("POST", "/api/sessions/x/upload");
+        synthetic.extensions_mut().insert(NoTelemetry);
+        for (req, caller, status) in [
+            (request("POST", "/api/sessions/x/upload"), Some(&owner), StatusCode::CREATED),
+            (request("POST", "/api/sessions/x/upload?audio_only=1"), Some(&owner), StatusCode::CREATED),
+            (request("POST", "/api/sessions/x/upload?audio_only=true"), Some(&owner), StatusCode::OK),
+            (request("POST", "/api/sessions/x/upload"), Some(&owner), StatusCode::BAD_REQUEST),
+            (request("POST", "/api/sessions/x/upload"), Some(&guest), StatusCode::OK),
+            (request("POST", "/api/sessions/x/upload"), None, StatusCode::OK),
+            (request("GET", "/api/sessions/x/upload-media"), Some(&owner), StatusCode::OK),
+            (synthetic, Some(&owner), StatusCode::OK),
+        ] {
+            count_upload(&st, upload_epoch(&st, &req, caller), status);
+        }
+        assert_eq!(counted(st.telemetry.as_ref().unwrap(), Event::FeatureUsed, "feature"), [("session.upload".to_owned(), 1)]);
     }
 
     /// Cada (método, modelo) de `FEATURE_ROUTES` casa uma rota do roteador real com esse `MatchedPath`, e o
