@@ -616,10 +616,10 @@ enum Reply {
 
 pub struct Picked { name: String, bytes: Vec<u8> }
 
-#[derive(Clone)]
-/// `sent`: quanto já saiu do envio em curso (enviado, total).
 type NewChatSnapshot = (u64, String, Vec<u64>);
 
+#[derive(Clone)]
+/// `sent`: quanto já saiu do envio em curso (enviado, total).
 struct Attachment { id: u64, name: String, bytes: Arc<Vec<u8>>, image: Option<Arc<Image>>, state: AttachState, upload: Option<Background>, sent: Option<(u64, u64)> }
 
 /// O progresso do envio do anexo `id` para a tela, sem esperar vaga na fila: o próximo aviso cobre o que se perder.
