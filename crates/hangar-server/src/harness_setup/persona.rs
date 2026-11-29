@@ -112,9 +112,12 @@ pub(crate) fn sync_kimi(home: &Path, kimi: &Path) {
     // Arquivo ou link da pessoa fica; só o link quebrado, que não leva a instrução nenhuma, é refeito.
     let target = kimi.join("AGENTS.md");
     let result = match fs::symlink_metadata(&target) {
-        Ok(meta) if meta.file_type().is_symlink() && !target.exists() => {
-            fs::remove_file(&target).and_then(|()| create_link(&target, &source, false))
-        }
+        // Destino que não se consegue conferir (sem permissão) não é link quebrado: fica.
+        Ok(meta) if meta.file_type().is_symlink() => match target.try_exists() {
+            Ok(false) => fs::remove_file(&target).and_then(|()| create_link(&target, &source, false)),
+            Ok(true) => return,
+            Err(error) => Err(error),
+        },
         Ok(_) => return,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => create_link(&target, &source, false),
         Err(error) => Err(error),
