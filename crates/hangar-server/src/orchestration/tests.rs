@@ -42,27 +42,42 @@ async fn orchestration_active_toggle_roundtrip_and_validation() {
     let temporary = tempfile::tempdir().unwrap();
     let home = temporary.path();
     let st = isolated_state(home);
-    assert!(hangar_core::optional_skills::orchestration_enabled(home));
+    assert!(hangar_optional_skills::orchestration_enabled(home));
 
-    let req = Request::builder().method("PUT").uri("/api/orquestracao/ativo")
+    let req = Request::builder().method("PUT").uri("/api/orquestracao/active")
         .header("content-type", "application/json")
-        .body(Body::from(json!({"ativo": false}).to_string())).unwrap();
+        .body(Body::from(json!({"active": false}).to_string())).unwrap();
     let resp = serve(&st, req).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 65536).await.unwrap()).unwrap();
-    assert_eq!(body, json!({"ok": true, "ativo": false}));
-    assert!(!hangar_core::optional_skills::orchestration_enabled(home));
+    assert_eq!(body, json!({"ok": true, "active": false}));
+    assert!(!hangar_optional_skills::orchestration_enabled(home));
 
-    let bad = Request::builder().method("PUT").uri("/api/orquestracao/ativo")
+    let bad = Request::builder().method("PUT").uri("/api/orquestracao/active")
         .header("content-type", "application/json")
-        .body(Body::from(json!({"ativo": "sim"}).to_string())).unwrap();
+        .body(Body::from(json!({"active": "sim"}).to_string())).unwrap();
     assert_eq!(serve(&st, bad).await.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
-    let req = Request::builder().method("PUT").uri("/api/orquestracao/ativo")
+    let req = Request::builder().method("PUT").uri("/api/orquestracao/active")
         .header("content-type", "application/json")
-        .body(Body::from(json!({"ativo": true}).to_string())).unwrap();
+        .body(Body::from(json!({"active": true}).to_string())).unwrap();
     assert_eq!(serve(&st, req).await.status(), StatusCode::OK);
-    assert!(hangar_core::optional_skills::orchestration_enabled(home));
+    assert!(hangar_optional_skills::orchestration_enabled(home));
+}
+#[tokio::test]
+async fn start_is_refused_while_orchestration_is_off() {
+    use axum::{body::{Body, to_bytes}, http::{Request, StatusCode}};
+    let temporary = tempfile::tempdir().unwrap();
+    let home = temporary.path();
+    let st = isolated_state(home);
+    hangar_optional_skills::write_orchestration_enabled(home, false).unwrap();
+    let req = Request::builder().method("POST").uri("/api/sessions/fixture/orq/comecar")
+        .header("content-type", "application/json")
+        .body(Body::from("{}")).unwrap();
+    let resp = serve(&st, req).await;
+    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let body: Value = serde_json::from_slice(&to_bytes(resp.into_body(), 65536).await.unwrap()).unwrap();
+    assert_eq!(body["detail"]["code"], "orq_disabled", "{body}");
 }
 #[tokio::test]
 async fn or059_or065_or066_or069_http_role_writes_match_python_effects() {

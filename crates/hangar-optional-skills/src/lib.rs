@@ -3,7 +3,7 @@
 //! - `whatsapp`: só entra quando o `hangar-whatsapp` está instalado (`~/.hangar/whatsapp-service/install.json`
 //!   com o binário presente no disco, o mesmo critério de `hangar-whatsapp::install::current`).
 //! - `orquestrar`, `orquestrar-auto`, `provar-tela`: entram por padrão (`true`) e saem quando o dono
-//!   desliga a orquestração em `~/.hangar/orquestracao-ativo.json` (`{"enabled": false}`).
+//!   desliga a orquestração em `~/.hangar/orchestration-active.json` (`{"enabled": false}`).
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,18 +16,26 @@ pub const ORCHESTRATION_SKILLS: &[&str] = &["orquestrar", "orquestrar-auto", "pr
 
 /// Arquivo de estado da orquestração (`{"enabled": true|false}`); ausente significa ligada.
 pub fn orchestration_state_path(home: &Path) -> PathBuf {
-    home.join(".hangar").join("orquestracao-ativo.json")
+    home.join(".hangar").join("orchestration-active.json")
 }
 
 /// Se a orquestração está ligada nas sessões. Padrão (arquivo ausente): ligada (`true`).
 pub fn orchestration_enabled(home: &Path) -> bool {
-    let Ok(bytes) = crate::fs::read_replaced(&orchestration_state_path(home)) else {
+    let Ok(bytes) = read_if_present(&orchestration_state_path(home)) else {
         return true;
     };
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return true;
     };
     value.get("enabled").and_then(serde_json::Value::as_bool).unwrap_or(true)
+}
+
+/// Arquivo ausente é o estado normal: o `read_replaced` esperaria ~50 ms por ele no Windows.
+fn read_if_present(path: &Path) -> io::Result<Vec<u8>> {
+    if !path.exists() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    hangar_core::fs::read_replaced(path)
 }
 
 /// Grava o estado da orquestração de forma atômica.
@@ -37,13 +45,13 @@ pub fn write_orchestration_enabled(home: &Path, enabled: bool) -> io::Result<()>
         fs::create_dir_all(parent)?;
     }
     let body = serde_json::json!({ "enabled": enabled });
-    crate::fs::atomic_write(&path, body.to_string().as_bytes())
+    hangar_core::fs::atomic_write(&path, body.to_string().as_bytes())
 }
 
 /// `true` quando o registro `~/.hangar/whatsapp-service/install.json` aponta para um binário existente.
 pub fn whatsapp_installed(home: &Path) -> bool {
     let record = home.join(".hangar").join("whatsapp-service").join("install.json");
-    let Ok(bytes) = crate::fs::read_replaced(&record) else {
+    let Ok(bytes) = read_if_present(&record) else {
         return false;
     };
     let Ok(value) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
@@ -68,7 +76,7 @@ pub fn skill_enabled(home: &Path, name: &str) -> bool {
 }
 
 fn normalized(path: &Path) -> PathBuf {
-    let path = crate::fs::without_verbatim(path.to_path_buf());
+    let path = hangar_core::fs::without_verbatim(path.to_path_buf());
     let mut out = PathBuf::new();
     for component in path.components() {
         match component {
@@ -100,7 +108,7 @@ fn path_under(target: &Path, root: &Path) -> bool {
 }
 
 fn resolved_link_target(link_path: &Path) -> Option<PathBuf> {
-    let target = crate::fs::without_verbatim(fs::read_link(link_path).ok()?);
+    let target = hangar_core::fs::without_verbatim(fs::read_link(link_path).ok()?);
     let full = if target.is_absolute() {
         target
     } else {
@@ -118,7 +126,7 @@ fn points_to_skills_root(link_path: &Path, roots: &[PathBuf]) -> bool {
 
 fn managed_skills_roots(home: &Path, repo: &Path) -> Vec<PathBuf> {
     let skills_root = normalized(&repo.join("skills"));
-    let current_skills = normalized(&crate::paths::current(home).join("skills"));
+    let current_skills = normalized(&hangar_core::paths::current(home).join("skills"));
     let mut managed_roots = vec![skills_root.clone()];
     if path_key(&current_skills) != path_key(&skills_root) {
         managed_roots.push(current_skills);
@@ -132,10 +140,28 @@ fn managed_skills_roots(home: &Path, repo: &Path) -> Vec<PathBuf> {
     managed_roots
 }
 
+/// Cópia que o instalador fez sem symlink (Git Bash no Windows), marcada com `.hangar-managed`.
+fn is_managed_copy(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+        && path.join(".hangar-managed").is_file()
+}
+
+fn is_managed(path: &Path, roots: &[PathBuf]) -> bool {
+    points_to_skills_root(path, roots) || is_managed_copy(path)
+}
+
+fn remove_managed(path: &Path) -> io::Result<()> {
+    if is_managed_copy(path) {
+        fs::remove_dir_all(path)
+    } else {
+        hangar_local_server::link::remove_link(path)
+    }
+}
+
 /// `true` quando `path` é um symlink ou junction gerenciado pelo Hangar apontando para
-/// `repo/skills/` ou `~/.hangar/current/skills/`.
+/// `repo/skills/` ou `~/.hangar/current/skills/`, ou uma cópia marcada pelo instalador.
 pub fn is_managed_skill_link(home: &Path, repo: &Path, path: &Path) -> bool {
-    points_to_skills_root(path, &managed_skills_roots(home, repo))
+    is_managed(path, &managed_skills_roots(home, repo))
 }
 
 /// Mantém `~/.claude/skills/` alinhado com as skills habilitadas em `repo/skills/`:
@@ -147,9 +173,9 @@ pub fn sync_claude_skills(home: &Path, repo: &Path) -> io::Result<()> {
     if !skills_root.is_dir() {
         return Ok(());
     }
-    let current_skills = crate::paths::current(home).join("skills");
+    let current_skills = hangar_core::paths::current(home).join("skills");
     let link_base = if current_skills.is_dir()
-        && crate::fs::same_file(&crate::paths::current(home), repo)
+        && hangar_core::fs::same_file(&hangar_core::paths::current(home), repo)
     {
         current_skills.clone()
     } else {
@@ -172,16 +198,17 @@ pub fn sync_claude_skills(home: &Path, repo: &Path) -> io::Result<()> {
         }
     }
 
+    let mut failures = Vec::new();
     // Remove links gerenciados de skills desabilitadas ou removidas do repo.
     for entry in fs::read_dir(&claude_skills)?.flatten() {
         let dst = entry.path();
-        if !points_to_skills_root(&dst, &managed_roots) {
+        if !is_managed(&dst, &managed_roots) {
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
         let keep = enabled_sources.iter().any(|(n, _)| n == &name) && dst.exists();
-        if !keep {
-            hangar_local_server::link::remove_link(&dst)?;
+        if !keep && let Err(error) = remove_managed(&dst) {
+            failures.push(format!("{}: {error}", dst.display()));
         }
     }
 
@@ -189,18 +216,23 @@ pub fn sync_claude_skills(home: &Path, repo: &Path) -> io::Result<()> {
     for (name, source) in enabled_sources {
         let dst = claude_skills.join(&name);
         if fs::symlink_metadata(&dst).is_ok() {
-            if !points_to_skills_root(&dst, &managed_roots) {
+            if !is_managed(&dst, &managed_roots) {
                 continue;
             }
             if resolved_link_target(&dst).is_some_and(|target| path_key(&target) == path_key(&source)) {
                 continue;
             }
-            hangar_local_server::link::remove_link(&dst)?;
+            if let Err(error) = remove_managed(&dst) {
+                failures.push(format!("{}: {error}", dst.display()));
+                continue;
+            }
         }
-        hangar_local_server::link::make_link(&normalized(&source), &dst)?;
+        if let Err(error) = hangar_local_server::link::make_link(&normalized(&source), &dst) {
+            failures.push(format!("{}: {error}", dst.display()));
+        }
     }
 
-    Ok(())
+    if failures.is_empty() { Ok(()) } else { Err(io::Error::other(failures.join("; "))) }
 }
 
 #[cfg(test)]
@@ -275,5 +307,26 @@ mod tests {
         sync_claude_skills(&home, &repo).unwrap();
         assert!(fs::symlink_metadata(home.join(".claude/skills/orquestrar")).is_err());
         assert!(home.join(".claude/skills/hangar-preview").is_symlink());
+    }
+
+    #[test]
+    fn installer_copy_is_managed_and_personal_folder_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let repo = dir.path().join("repo");
+        mk_skill(&repo, "orquestrar");
+        mk_skill(&repo, "hangar-preview");
+        let copy = home.join(".claude/skills/orquestrar");
+        fs::create_dir_all(&copy).unwrap();
+        fs::write(copy.join("SKILL.md"), "cópia").unwrap();
+        fs::write(copy.join(".hangar-managed"), "").unwrap();
+        let personal = home.join(".claude/skills/hangar-preview");
+        fs::create_dir_all(&personal).unwrap();
+        fs::write(personal.join("SKILL.md"), "pessoal").unwrap();
+
+        write_orchestration_enabled(&home, false).unwrap();
+        sync_claude_skills(&home, &repo).unwrap();
+        assert!(fs::symlink_metadata(&copy).is_err());
+        assert_eq!(fs::read_to_string(personal.join("SKILL.md")).unwrap(), "pessoal");
     }
 }

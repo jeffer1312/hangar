@@ -42,7 +42,7 @@ fn route(method: &Method, path: &str) -> Option<Route> {
     if path == "/api/orquestracao/politica" && method == Method::GET {
         return Some(Route::Policy);
     }
-    if path == "/api/orquestracao/ativo" && method == Method::PUT {
+    if path == "/api/orquestracao/active" && method == Method::PUT {
         return Some(Route::Active);
     }
     if method == Method::PUT {
@@ -486,9 +486,9 @@ pub async fn serve(st: &Arc<AppState>, req: Request) -> Response {
         Route::Policy => {
             let path = policy::path(&home);
             let h = home.clone();
-            let (content, mtime, ativo) = match blocking(move || {
+            let (content, mtime, active) = match blocking(move || {
                 super::read(&path)
-                    .map(|(content, mtime)| (content, mtime, hangar_core::optional_skills::orchestration_enabled(&h)))
+                    .map(|(content, mtime)| (content, mtime, hangar_optional_skills::orchestration_enabled(&h)))
             })
             .await
             {
@@ -504,7 +504,7 @@ pub async fn serve(st: &Arc<AppState>, req: Request) -> Response {
             };
             let inventory = policy::inventory(st).await;
             good(
-                json!({"ativo":ativo,"arquivo":policy::path(&home),"mtime":mtime,"politica":policy::read(&content),"inventario":inventory}),
+                json!({"active":active,"arquivo":policy::path(&home),"mtime":mtime,"politica":policy::read(&content),"inventario":inventory}),
             )
         }
         Route::Active => {
@@ -512,18 +512,18 @@ pub async fn serve(st: &Arc<AppState>, req: Request) -> Response {
                 Ok(v) => v,
                 Err((status, v)) => return super::codec::response(status, v),
             };
-            let ativo = value
+            let active = value
                 .as_object()
                 .filter(|obj| obj.len() == 1)
-                .and_then(|obj| obj.get("ativo"))
+                .and_then(|obj| obj.get("active"))
                 .and_then(Value::as_bool);
             super::codec::discard(value);
-            let Some(ativo) = ativo else {
+            let Some(active) = active else {
                 return invalid();
             };
             let h = home.clone();
             match blocking(move || {
-                hangar_core::optional_skills::write_orchestration_enabled(&h, ativo)
+                hangar_optional_skills::write_orchestration_enabled(&h, active)
             })
             .await
             {
@@ -538,7 +538,7 @@ pub async fn serve(st: &Arc<AppState>, req: Request) -> Response {
                 Err(e) => return e,
             }
             crate::harness_setup::sync_optional_skills_async(st);
-            good(json!({"ok": true, "ativo": ativo}))
+            good(json!({"ok": true, "active": active}))
         }
         Route::PolicyAccount(account) => {
             let b = match body::<PolicyBody>(&bytes) {
@@ -839,6 +839,19 @@ pub async fn serve(st: &Arc<AppState>, req: Request) -> Response {
         Route::Start(name) => {
             if let Err(e) = body::<StartBody>(&bytes) {
                 return e;
+            }
+            let h = home.clone();
+            match blocking(move || hangar_optional_skills::orchestration_enabled(&h)).await {
+                Ok(true) => {}
+                // O kick-off manda a sessão usar a skill `orquestrar`, que a chave tirou das sessões.
+                Ok(false) => {
+                    return fail(
+                        StatusCode::CONFLICT,
+                        "orq_disabled",
+                        "a orquestração está desligada nas configurações desta máquina",
+                    );
+                }
+                Err(e) => return e,
             }
             let live = match rows(st).await {
                 Ok(v) => v,

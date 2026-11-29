@@ -87,7 +87,7 @@ mkdir -p "$HOME/.claude/skills"
 case "$(uname -s)" in MINGW*|MSYS*|CYGWIN*) msys=1 ;; *) msys= ;; esac
 REPO_REAL="$(realpath "$REPO" 2>/dev/null || echo "$REPO")"
 
-whatsapp_instalado() {
+whatsapp_installed() {
     local rec="$HOME/.hangar/whatsapp-service/install.json"
     [ -f "$rec" ] || return 1
     local tag bin
@@ -97,21 +97,21 @@ whatsapp_instalado() {
     [ -n "$tag" ] && [ -n "$bin" ] && [ -f "$bin" ]
 }
 
-orquestracao_ativa() {
-    local cfg="$HOME/.hangar/orquestracao-ativo.json"
+orchestration_active() {
+    local cfg="$HOME/.hangar/orchestration-active.json"
     [ -f "$cfg" ] || return 0
     ! grep -Eq '"enabled"[[:space:]]*:[[:space:]]*false' "$cfg"
 }
 
-skill_habilitada() {
+skill_enabled() {
     case "$1" in
-        whatsapp) whatsapp_instalado ;;
-        orquestrar|orquestrar-auto|provar-tela) orquestracao_ativa ;;
+        whatsapp) whatsapp_installed ;;
+        orquestrar|orquestrar-auto|provar-tela) orchestration_active ;;
         *) return 0 ;;
     esac
 }
 
-link_aponta_pro_hangar() {
+link_points_to_hangar() {
     local dst="$1" target
     if [ -L "$dst" ]; then
         target="$(readlink "$dst" 2>/dev/null || true)"
@@ -127,7 +127,7 @@ link_aponta_pro_hangar() {
     [ -d "$dst" ] && [ -f "$dst/.hangar-managed" ]
 }
 
-remover_link_skill() {
+remove_skill_link() {
     local dst="$1"
     if [ -L "$dst" ]; then
         if [ -n "$msys" ]; then
@@ -144,9 +144,9 @@ for skill in "$REPO"/skills/*/; do
     [ -d "$skill" ] || continue
     name=$(basename "$skill")
     dst="$HOME/.claude/skills/$name"
-    if ! skill_habilitada "$name"; then
-        if link_aponta_pro_hangar "$dst"; then
-            remover_link_skill "$dst"
+    if ! skill_enabled "$name"; then
+        if link_points_to_hangar "$dst"; then
+            remove_skill_link "$dst"
             echo "ok: ~/.claude/skills/$name removido (recurso desativado)"
         fi
         continue
@@ -175,8 +175,8 @@ done
 for dst in "$HOME/.claude/skills/"*; do
     [ -L "$dst" ] || [ -d "$dst" ] || continue
     name=$(basename "$dst")
-    if link_aponta_pro_hangar "$dst" && [ ! -d "$REPO/skills/$name" ]; then
-        remover_link_skill "$dst"
+    if link_points_to_hangar "$dst" && [ ! -d "$REPO/skills/$name" ]; then
+        remove_skill_link "$dst"
         echo "ok: ~/.claude/skills/$name removido (skill não existe mais no repo)"
     fi
 done

@@ -28,7 +28,6 @@ pub mod json_envelope;
 pub mod llm_url;
 pub mod log_rotate;
 pub mod net;
-pub mod optional_skills;
 pub mod orq_codec;
 pub mod path_markers;
 pub mod paths;

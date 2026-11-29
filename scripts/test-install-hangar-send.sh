@@ -182,13 +182,13 @@ expect_eq "skill pessoal preservada" "$(readlink "$H/.claude/skills/minha")" "$R
 mkdir -p "$H/.hangar/whatsapp-service/bin/v1"
 printf '#!/bin/sh\n' > "$H/.hangar/whatsapp-service/bin/v1/hangar-whatsapp"
 printf '{"tag":"v1","binary":"%s"}\n' "$H/.hangar/whatsapp-service/bin/v1/hangar-whatsapp" > "$H/.hangar/whatsapp-service/install.json"
-printf '{"enabled":false}\n' > "$H/.hangar/orquestracao-ativo.json"
+printf '{"enabled":false}\n' > "$H/.hangar/orchestration-active.json"
 run_install "$H/.hangar/current/scripts/install-hangar-send.sh"; rc=$?
 expect_eq "opcionais invertidos: sai 0" "$rc" 0 "$ROOT/out"
 expect_eq "whatsapp instalada aparece" "$(readlink "$H/.claude/skills/whatsapp")" "$C/skills/whatsapp" "$ROOT/out"
 [ ! -L "$H/.claude/skills/orquestrar" ] && pass "orquestrar removida quando desligada" || flunk "orquestrar removida quando desligada"
 
-rm -f "$H/.hangar/whatsapp-service/install.json" "$H/.hangar/orquestracao-ativo.json"
+rm -f "$H/.hangar/whatsapp-service/install.json" "$H/.hangar/orchestration-active.json"
 run_install "$H/.hangar/current/scripts/install-hangar-send.sh"; rc=$?
 expect_eq "opcionais restaurados: sai 0" "$rc" 0 "$ROOT/out"
 [ ! -L "$H/.claude/skills/whatsapp" ] && pass "whatsapp removida ao desinstalar" || flunk "whatsapp removida ao desinstalar"

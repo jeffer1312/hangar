@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, Switch, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  getOrqPoliticaForServer, putOrqAtivoForServer, putOrqContaForServer,
+  getOrqPoliticaForServer, putOrchestrationActiveForServer, putOrqContaForServer,
   type ContaInventario, type ContaPolitica, type OrqPolitica,
 } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
@@ -92,30 +92,28 @@ export default function OrchestrationPage() {
     return () => { generation.current++; };
   }, [load, server?.id, server?.baseUrl, server?.token]);
 
-  const toggleActive = (ativo: boolean) => {
+  const toggleActive = (active: boolean) => {
     if (!server || !data || saving || loading) return;
     const gen = generation.current;
     setSaving(true);
     setError('');
     setSaved(false);
-    putOrqAtivoForServer(server, ativo)
+    putOrchestrationActiveForServer(server, active)
       .then((res) => {
         if (gen !== generation.current) return;
-        if (!res?.ok || typeof res.ativo !== 'boolean') {
+        if (!res?.ok || typeof res.active !== 'boolean') {
           setError(m.native_invalid_response());
           return;
         }
         generation.current++;
-        setData((prev) => (prev ? { ...prev, ativo: res.ativo } : prev));
+        setData((prev) => (prev ? { ...prev, active: res.active } : prev));
         setSaved(true);
       })
       .catch((cause: unknown) => {
         if (gen !== generation.current) return;
         setError(errorText(cause));
       })
-      .finally(() => {
-        if (gen === generation.current || gen + 1 === generation.current) setSaving(false);
-      });
+      .finally(() => setSaving(false));
   };
 
   const send = (target: Draft, ligada: boolean) => {
@@ -304,7 +302,7 @@ export default function OrchestrationPage() {
             <Text style={[styles.label, { color: c.text }]}>{m.native_orchestration_skills_enabled()}</Text>
             <Text style={muted}>{m.native_orchestration_skills_enabled_help()}</Text>
           </View>
-          <Switch value={data.ativo ?? true} disabled={saving || loading}
+          <Switch value={data.active ?? true} disabled={saving || loading}
             accessibilityLabel={m.native_orchestration_skills_enabled()}
             onValueChange={toggleActive} />
         </View>

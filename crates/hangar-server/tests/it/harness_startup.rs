@@ -510,7 +510,7 @@ fn optional_skills_are_filtered_in_sources_and_bridges() {
         json!({"tag": "v1", "binary": wa_bin}).to_string(),
     )
     .unwrap();
-    hangar_core::optional_skills::write_orchestration_enabled(&env.home, false).unwrap();
+    hangar_optional_skills::write_orchestration_enabled(&env.home, false).unwrap();
 
     harness_setup::sync_optional_skills_for_env(&env, &repo);
     assert!(env.home.join(".claude/skills/whatsapp").is_symlink());

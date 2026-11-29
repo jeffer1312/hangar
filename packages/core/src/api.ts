@@ -5102,8 +5102,8 @@ export function putOrqContaForServer(
     { method: 'PUT', body: JSON.stringify(body) }, 10_000);
 }
 
-export function putOrqAtivoForServer(s: Server, ativo: boolean): Promise<{ ok: boolean; ativo: boolean }> {
-  return apiFetchForServer(s, '/api/orquestracao/ativo', { method: 'PUT', body: JSON.stringify({ ativo }) }, 10_000);
+export function putOrchestrationActiveForServer(s: Server, active: boolean): Promise<{ ok: boolean; active: boolean }> {
+  return apiFetchForServer(s, '/api/orquestracao/active', { method: 'PUT', body: JSON.stringify({ active }) }, 10_000);
 }
 
 export function getDiagSummaryForServer(s: Server, signal?: AbortSignal): Promise<ResumoDiag> {

@@ -21,7 +21,7 @@ static OPTIONAL_SKILLS_ASYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const
 /// com as opções ligadas nesta máquina (WhatsApp instalado, orquestração ativa).
 pub fn sync_optional_skills_for_env(env: &AccountEnvironment, repo: &Path) {
     let _guard = OPTIONAL_SKILLS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    if let Err(error) = hangar_core::optional_skills::sync_claude_skills(&env.home, repo) {
+    if let Err(error) = hangar_optional_skills::sync_claude_skills(&env.home, repo) {
         tracing::warn!(code = "optional_skills_claude_failed", %error, "skills do Claude não sincronizadas");
     }
     let invocation = hangar_registration::Invocation {
@@ -31,7 +31,7 @@ pub fn sync_optional_skills_for_env(env: &AccountEnvironment, repo: &Path) {
     };
     let mut out = Vec::new();
     let mut err = Vec::new();
-    if hangar_registration::agents_install::run(&invocation, &mut out, &mut err) != 0 {
+    if hangar_registration::agents_install::sync(&invocation, &mut out, &mut err) != 0 {
         tracing::warn!(
             code = "optional_skills_agents_failed",
             stderr = %String::from_utf8_lossy(&err).trim(),
