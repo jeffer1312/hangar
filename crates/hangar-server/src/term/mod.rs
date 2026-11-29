@@ -3,18 +3,13 @@
 //! servidor não interpreta nada. O convidado de convite da 8766 entra pelo porteiro (sem token do
 //! dono nem Origin) e cai com 4410 quando o acesso acaba. Toda recusa sai daqui: aperto de mão
 //! recusado é 403 vazio, contado uma vez no contador das origens.
-mod pty;
-mod resolve;
+use hangar_terminal_pty::{pty, resolve};
+pub use hangar_terminal_pty::TermConfig;
 #[cfg(all(test, unix))]
 mod tests;
-#[cfg(all(test, windows))]
-#[path = "conpty_tests.rs"]
-mod conpty;
 
 use std::collections::HashMap;
-use std::ffi::OsString;
 use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,26 +28,6 @@ use crate::share::gate::Watcher;
 use crate::share::store::Kind;
 
 const TAKEN_OVER: &str = "outra conexao assumiu";
-
-#[derive(Clone)]
-pub struct TermConfig {
-    pub program: OsString,
-    pub socket: Option<PathBuf>,
-    /// Ping e prazo do pong: os 20 s / 20 s do uvicorn. Sem isso, o celular que perdeu a rede
-    /// segura o painel e o tamanho da janela.
-    pub ping_every: Duration,
-    pub ping_timeout: Duration,
-    /// Teto de painéis vivos, contando os que ainda desmontam (as threads deles).
-    pub max_panels: usize,
-    pub mux_timeout: Duration,
-}
-
-impl Default for TermConfig {
-    fn default() -> Self {
-        Self { program: "tmux".into(), socket: None, ping_every: Duration::from_secs(20),
-               ping_timeout: Duration::from_secs(20), max_panels: 64, mux_timeout: Duration::from_secs(5) }
-    }
-}
 
 /// Os painéis abertos, um por alvo tmux: dois clientes com `window-size latest` brigariam pelo
 /// tamanho a cada quadro.

@@ -6,10 +6,10 @@ use super::TermConfig;
 
 /// O multiplexador não respondeu: não dá para dizer que o terminal não existe.
 #[derive(Debug)]
-pub(crate) struct MuxDown;
+pub struct MuxDown;
 
 pub(crate) async fn tmux(cfg: &TermConfig, args: &[&str]) -> Result<Output, MuxDown> {
-    let mut command = crate::terminal_input::child_command(&cfg.program);
+    let mut command = hangar_core::terminal_process::child_command(&cfg.program);
     if let Some(socket) = &cfg.socket {
         command.arg("-S").arg(socket);
     }
@@ -21,12 +21,12 @@ pub(crate) async fn tmux(cfg: &TermConfig, args: &[&str]) -> Result<Output, MuxD
 }
 
 /// `has-session` só resolve sessão: `=` sem `:` de propósito (`tmux.has_session`).
-pub(crate) async fn has_session(cfg: &TermConfig, name: &str) -> Result<bool, MuxDown> {
+pub async fn has_session(cfg: &TermConfig, name: &str) -> Result<bool, MuxDown> {
     Ok(tmux(cfg, &["has-session", "-t", &format!("={name}")]).await?.status.success())
 }
 
 /// O shell separado de uma sessão (`term-X`) nasce com `@cp_hidden` = 1; sessão comum com esse nome, não.
-pub(crate) async fn hidden_shell(cfg: &TermConfig, name: &str) -> Result<bool, MuxDown> {
+pub async fn hidden_shell(cfg: &TermConfig, name: &str) -> Result<bool, MuxDown> {
     let out = tmux(cfg, &["show-options", "-v", "-t", &format!("={name}:"), "@cp_hidden"]).await?;
     Ok(out.status.success() && String::from_utf8_lossy(&out.stdout).trim() == "1")
 }
@@ -36,7 +36,7 @@ fn valid_ident(ident: &str) -> bool {
 }
 
 /// Sessão tmux do atalho `ident` de `owner` (vazio = No Hangar). Um `list-sessions` por abertura.
-pub(crate) async fn shortcut(cfg: &TermConfig, owner: &str, ident: &str) -> Result<Option<String>, MuxDown> {
+pub async fn shortcut(cfg: &TermConfig, owner: &str, ident: &str) -> Result<Option<String>, MuxDown> {
     if !valid_ident(ident) {
         return Ok(None);
     }
