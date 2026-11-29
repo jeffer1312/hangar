@@ -90,7 +90,13 @@ pub(super) fn read(
     info: &InternalInfo,
     limit: usize,
 ) -> io::Result<Option<Vec<ChatEvent>>> {
-    if row.provider == "claude" && row.transfer_id.is_some() { return with_stable_queue(info,||read_claude_transfer(row,home,info,limit)); }
+    if row.provider == "claude" {
+        let store = hangar_conversation_transfer::Store::new(home.join(".hangar/conversation-transfers"));
+        let Some(record) = store.for_conversation("claude",&info.session_key)
+            .map_err(|_|invalid("O registro da transferência está ilegível."))? else {return Ok(None)};
+        let mut destination = row.clone(); destination.transfer_id = Some(record.id);
+        return with_stable_queue(info,||read_claude_transfer(&destination,home,info,limit));
+    }
     if row.provider != "codex" || row.transfer_id.is_none() {
         return Ok(None);
     }
