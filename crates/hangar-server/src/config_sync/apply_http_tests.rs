@@ -156,6 +156,6 @@ async fn uploaded_package_reaches_the_application_engine_and_local_destination()
     let written = super::super::export::read_json(&context.engines).unwrap();
     assert_eq!(
         written["example"]["command"],
-        format!("{}/tools/engine", context.roots.home)
+        format!("{}/tools/engine", context.roots.home.replace('\\', "/"))
     );
 }

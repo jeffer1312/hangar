@@ -5,7 +5,7 @@ use super::{
     paths::{self, HEAVY_DIRS, PROGRAMS, Roots},
 };
 pub use hangar_config_bundle::source::{Context, OWNED_SETTINGS, MACHINE_MCP, ACCOUNT_SKIPPED, NATIVE_LOCAL, OWN_HOOKS, read_json, canon, uncanon, own_skills, own_hooks, never_ref, background_name};
-use hangar_config_bundle::source::names;
+use hangar_config_bundle::source::{optional_names, read_names};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -23,18 +23,14 @@ fn pick(value: &Value, keep: Option<&Vec<String>>, prefix: &str) -> Value {
             .collect(),
     )
 }
-fn read_names(path: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let mut paths = std::fs::read_dir(path)?
-        .map(|entry| entry.map(|entry| entry.path()))
-        .collect::<Result<Vec<_>, _>>()?;
-    paths.sort();
-    Ok(paths)
-}
-fn optional_names(path: &Path) -> std::io::Result<Vec<PathBuf>> {
-    match read_names(path) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        result => result,
-    }
+// As descrições de marketplaces e as contas encontradas são exibidas quando estiverem disponíveis.
+fn names(path: &Path) -> Vec<PathBuf> {
+    let mut names: Vec<_> = match std::fs::read_dir(path) {
+        Ok(entries) => entries.filter_map(Result::ok).map(|entry| entry.path()).collect(),
+        Err(_) => return Vec::new(),
+    };
+    names.sort();
+    names
 }
 /// Subcomando só conta atrás de um programa do Hangar, como na instalação: hook pessoal com o mesmo
 /// argumento viaja.
@@ -196,7 +192,11 @@ fn directory(
         "claude_hooks" => &["hooks"],
         _ => &[],
     };
-    let skills = own_skills(roots);
+    let skills = if item == "claude_skills" {
+        own_skills(roots)?
+    } else {
+        Default::default()
+    };
     let hooks = own_hooks(roots);
     for dir in dirs {
         for path in optional_names(&claude.join(dir))? {

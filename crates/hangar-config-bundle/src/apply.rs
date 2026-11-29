@@ -92,7 +92,11 @@ impl<S: Services> Apply<S> {
     fn directory(&mut self, item: &str) -> Result<(), Error> {
         let data = self.bundle.items[item].clone();
         let roots = self.context.roots.clone();
-        let skills = export::own_skills(&roots);
+        let skills = if item == "claude_skills" {
+            export::own_skills(&roots)?
+        } else {
+            Default::default()
+        };
         let hooks = export::own_hooks(&roots);
         let allowed: &[&str] = match item {
             "claude_instructions" => &["rules", ""],
@@ -104,12 +108,13 @@ impl<S: Services> Apply<S> {
         let entries: BTreeMap<_, _> = data["entries"].as_object().into_iter().flatten().collect();
         for (name, entry) in entries {
             let (folder, base) = name.rsplit_once('/').unwrap_or(("", name));
-            let rels: Vec<_> = entry["files"]
+            let Some(rels) = entry["files"]
                 .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect();
+                .and_then(|files| files.iter().map(Value::as_str).collect::<Option<Vec<_>>>())
+            else {
+                self.warn(item, "config_sync_invalid_entry", json!({"entry":name}));
+                continue;
+            };
             if !allowed.contains(&folder)
                 || name.contains('\\')
                 || base.is_empty()
@@ -247,12 +252,28 @@ impl<S: Services> Apply<S> {
     }
     fn hooks(&mut self) -> Result<(), Error> {
         let item = "claude_hooks";
-        self.directory(item)?;
-        self.references(item)?;
         let data = self.bundle.items[item].clone();
         let roots = self.context.roots.clone();
         let own = export::own_hooks(&roots);
         let mut incoming = export::uncanon(&data["hooks"], &roots);
+        if !incoming.is_null()
+            && !incoming.as_object().is_some_and(|events| {
+                events.values().all(|groups| {
+                    groups.as_array().is_some_and(|groups| {
+                        groups.iter().all(|group| {
+                            group
+                                .get("hooks")
+                                .and_then(Value::as_array)
+                                .is_some_and(|hooks| hooks.iter().all(Value::is_object))
+                        })
+                    })
+                })
+            })
+        {
+            return Err(Error::invalid("grupos de hooks inválidos no pacote"));
+        }
+        self.directory(item)?;
+        self.references(item)?;
         for (event, groups) in incoming.as_object_mut().into_iter().flatten() {
             for group in groups.as_array_mut().into_iter().flatten() {
                 for hook in group["hooks"].as_array_mut().into_iter().flatten() {

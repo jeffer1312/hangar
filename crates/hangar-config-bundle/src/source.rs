@@ -107,21 +107,26 @@ pub fn uncanon(value: &Value, roots: &Roots) -> Value {
     paths::map_strings(value, &|v| paths::resolve(v, roots))
 }
 
-pub fn names(path: &Path) -> Vec<PathBuf> {
-    let mut paths: Vec<_> = std::fs::read_dir(path)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.path())
-        .collect();
+pub fn read_names(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    let mut paths = std::fs::read_dir(path)?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<Vec<_>, _>>()?;
     paths.sort();
-    paths
+    Ok(paths)
 }
-pub fn own_skills(roots: &Roots) -> BTreeSet<String> {
-    names(&Path::new(&roots.hangar).join("skills"))
+pub fn optional_names(path: &Path) -> std::io::Result<Vec<PathBuf>> {
+    match read_names(path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound && !path.try_exists()? => {
+            Ok(Vec::new())
+        }
+        result => result,
+    }
+}
+pub fn own_skills(roots: &Roots) -> std::io::Result<BTreeSet<String>> {
+    Ok(optional_names(&Path::new(&roots.hangar).join("skills"))?
         .iter()
         .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-        .collect()
+        .collect())
 }
 /// Os hooks do Hangar (ficam no destino, não viajam): os subcomandos de hoje e os scripts Python que
 /// máquinas ainda não atualizadas gravam. Lista fixa: a pasta `backend/hooks` sai do pacote.

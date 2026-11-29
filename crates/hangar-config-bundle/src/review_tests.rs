@@ -232,7 +232,7 @@ fn package_application_resolves_destination_paths_and_preserves_local_settings()
     let skill = Path::new(&context.roots.claude).join("skills/custom");
     assert_eq!(
         std::fs::read_to_string(skill.join("SKILL.md")).unwrap(),
-        format!("Use {}/data", context.roots.home)
+        format!("Use {}/data", context.roots.home.replace('\\', "/"))
     );
     assert_eq!(
         std::fs::read(skill.join("asset.bin")).unwrap(),
@@ -287,4 +287,112 @@ fn invalid_skill_entry_is_reported_without_writing_outside_the_destination() {
             .join("skills/custom")
             .exists()
     );
+}
+
+#[test]
+fn malformed_input_preserves_skills_with_an_invalid_file_list() {
+    let home = tempfile::tempdir().unwrap();
+    let context = Context::new(roots(home.path()));
+    let skill = Path::new(&context.roots.claude).join("skills");
+    let mut bundle = Bundle::default();
+    bundle.items.insert(
+        "claude_skills".into(),
+        json!({"entries":{
+            "skills/missing":{"kind":"dir"},
+            "skills/not-array":{"kind":"dir","files":"SKILL.md"},
+            "skills/mixed":{"kind":"dir","files":["README.md",false]},
+            "skills/empty":{"kind":"dir","files":[]}
+        }}),
+    );
+    bundle.files.insert(
+        "files/claude_skills/skills/mixed/README.md".into(),
+        Blob {
+            data: b"incoming".to_vec(),
+            mode: 0o644,
+        },
+    );
+    for name in ["missing", "not-array", "mixed", "empty"] {
+        std::fs::create_dir_all(skill.join(name)).unwrap();
+        std::fs::write(skill.join(name).join("SKILL.md"), b"local").unwrap();
+    }
+    let decoded = Bundle::unpack(&bundle.pack().unwrap()).unwrap();
+    let mut apply = Apply::new(context, decoded, "invalid-files", Default::default());
+    apply.apply_item("claude_skills").unwrap();
+    let warnings = apply.report["claude_skills"]["warnings"]
+        .as_array()
+        .unwrap();
+    for name in ["missing", "not-array", "mixed"] {
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning["code"] == "config_sync_invalid_entry"
+                    && warning["params"]["entry"] == format!("skills/{name}")),
+            "{name}"
+        );
+        assert_eq!(
+            std::fs::read(skill.join(name).join("SKILL.md")).unwrap(),
+            b"local"
+        );
+    }
+    assert!(skill.join("empty").is_dir());
+    assert!(!skill.join("empty/SKILL.md").exists());
+}
+
+#[test]
+fn malformed_input_refuses_hook_groups_before_writing_files() {
+    let home = tempfile::tempdir().unwrap();
+    let context = Context::new(roots(home.path()));
+    let script = Path::new(&context.roots.claude).join("hooks/script.sh");
+    let mut bundle = Bundle::default();
+    bundle.items.insert(
+        "claude_hooks".into(),
+        json!({
+            "entries":{"hooks/script.sh":{"kind":"file","files":[""],"text":[]}},
+            "hooks":{"Stop":[17]}
+        }),
+    );
+    bundle.files.insert(
+        "files/claude_hooks/hooks/script.sh".into(),
+        Blob {
+            data: b"incoming".to_vec(),
+            mode: 0o644,
+        },
+    );
+    let decoded = Bundle::unpack(&bundle.pack().unwrap()).unwrap();
+    let mut apply = Apply::new(context, decoded, "invalid-hooks", Default::default());
+    let error = apply.apply_item("claude_hooks").unwrap_err();
+    assert_eq!(error.code, "config_sync_invalid_bundle");
+    assert!(!script.exists());
+}
+
+#[test]
+fn malformed_input_does_not_ignore_a_broken_local_skill_catalog() {
+    let home = tempfile::tempdir().unwrap();
+    let context = Context::new(roots(home.path()));
+    std::fs::create_dir_all(&context.roots.hangar).unwrap();
+    std::fs::write(
+        Path::new(&context.roots.hangar).join("skills"),
+        b"not a directory",
+    )
+    .unwrap();
+    let skill = Path::new(&context.roots.claude).join("skills/custom/SKILL.md");
+    let mut bundle = Bundle::default();
+    bundle.items.insert(
+        "claude_skills".into(),
+        json!({"entries":{
+            "skills/custom":{"kind":"dir","files":["SKILL.md"],"text":[]}
+        }}),
+    );
+    bundle.files.insert(
+        "files/claude_skills/skills/custom/SKILL.md".into(),
+        Blob {
+            data: b"incoming".to_vec(),
+            mode: 0o644,
+        },
+    );
+    let decoded = Bundle::unpack(&bundle.pack().unwrap()).unwrap();
+    let mut apply = Apply::new(context, decoded, "broken-catalog", Default::default());
+    let error = apply.apply_item("claude_skills").unwrap_err();
+    assert_eq!(error.code, "config_sync_io");
+    assert!(!skill.exists());
 }
