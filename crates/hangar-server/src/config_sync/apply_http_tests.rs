@@ -117,3 +117,45 @@ fn application_resolves_all_portable_command_programs() {
         );
     }
 }
+
+#[tokio::test]
+async fn uploaded_package_reaches_the_application_engine_and_local_destination() {
+    let _test = TESTS.lock().await;
+    let home = tempfile::tempdir().unwrap();
+    let state = state(home.path());
+    let context = http::context(&state);
+    let mut bundle = Bundle::default();
+    bundle.items.insert(
+        "engines".into(),
+        json!({"engines":{"example":{
+            "command":"⟦HOME⟧/tools/engine"
+        }}}),
+    );
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/config-sync/apply?items=engines")
+        .header("authorization", "Bearer fixture-owner")
+        .body(Body::from(bundle.pack().unwrap()))
+        .unwrap();
+    let response = handle(
+        State(state),
+        ConnectInfo("127.0.0.1:0".parse().unwrap()),
+        request,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
+    let report: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(report["items"]["engines"]["status"], "applied");
+    assert!(
+        report["items"]["engines"]["changed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("example"))
+    );
+    let written = super::super::export::read_json(&context.engines).unwrap();
+    assert_eq!(
+        written["example"]["command"],
+        format!("{}/tools/engine", context.roots.home.replace('\\', "/"))
+    );
+}

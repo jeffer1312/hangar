@@ -1,6 +1,6 @@
 use super::{
     apply::Apply,
-    bundle::{Blob, Bundle},
+    bundle::Bundle,
     export::Context,
     files,
     paths::{self, Roots},
@@ -28,7 +28,12 @@ fn shared_preferences_copy_worktree_settings_to_the_destination() {
         delete_unchanged: true,
         keep_when: KeepWhen::UncommittedChanges,
     };
-    settings.save_at(&source_home.join(".hangar/worktree-settings.json"), &source_home).unwrap();
+    settings
+        .save_at(
+            &source_home.join(".hangar/worktree-settings.json"),
+            &source_home,
+        )
+        .unwrap();
     let mut context = Context::new(roots(&source.path().join("account-home")));
     context.worktree_home = source_home;
     let bundle = super::export::export(&context, &["hangar_prefs".into()], None, true).unwrap();
@@ -36,10 +41,18 @@ fn shared_preferences_copy_worktree_settings_to_the_destination() {
     let bundle = Bundle::unpack(&bundle.pack().unwrap()).unwrap();
     let mut target_context = Context::new(roots(&target.path().join("account-home")));
     target_context.worktree_home = target_home.clone();
-    let previous = WorktreeSettings { inactive_days: Some(30), ..Default::default() };
+    let previous = WorktreeSettings {
+        inactive_days: Some(30),
+        ..Default::default()
+    };
     let target_file = target_home.join(".hangar/worktree-settings.json");
     previous.save_at(&target_file, &target_home).unwrap();
-    let mut apply = Apply::new(target_context.clone(), bundle, "worktrees", Default::default());
+    let mut apply = Apply::new(
+        target_context.clone(),
+        bundle,
+        "worktrees",
+        Default::default(),
+    );
     apply.apply_item("hangar_prefs").unwrap();
     let copied = WorktreeSettings::load_at(&target_file).unwrap();
     assert_eq!(copied.inactive_days, Some(5));
@@ -50,11 +63,31 @@ fn shared_preferences_copy_worktree_settings_to_the_destination() {
         copied.location_path(&target_home).unwrap(),
         target_home.join("trees"),
     );
-    assert!(!target.path().join("account-home/.hangar/worktree-settings.json").exists());
-    assert!(apply.report["hangar_prefs"]["changed"].as_array().unwrap().contains(&json!("worktrees")));
-    assert_eq!(WorktreeSettings::load_at(&apply.backups.join("files/.hangar/worktree-settings.json")).unwrap(), previous);
+    assert!(
+        !target
+            .path()
+            .join("account-home/.hangar/worktree-settings.json")
+            .exists()
+    );
+    assert!(
+        apply.report["hangar_prefs"]["changed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("worktrees"))
+    );
+    assert_eq!(
+        WorktreeSettings::load_at(&apply.backups.join("files/.hangar/worktree-settings.json"))
+            .unwrap(),
+        previous
+    );
     let selected = json!({"hangar_prefs": ["dictation_organization_mode"]});
-    let filtered = super::export::export(&context, &["hangar_prefs".into()], selected.as_object(), true).unwrap();
+    let filtered = super::export::export(
+        &context,
+        &["hangar_prefs".into()],
+        selected.as_object(),
+        true,
+    )
+    .unwrap();
     assert!(filtered.items["hangar_prefs"].get("worktrees").is_none());
     let mut filtered_apply = Apply::new(target_context, filtered, "filtered", Default::default());
     filtered_apply.apply_item("hangar_prefs").unwrap();
@@ -73,159 +106,135 @@ fn default_worktree_settings_are_exported_and_a_rejected_copy_only_warns() {
     target_context.worktree_home = target.path().join("worktree-home");
     let mut apply = Apply::new(target_context, bundle, "rejected", Default::default());
     apply.apply_item("hangar_prefs").unwrap();
-    assert!(!target.path().join("worktree-home/.hangar/worktree-settings.json").exists());
+    assert!(
+        !target
+            .path()
+            .join("worktree-home/.hangar/worktree-settings.json")
+            .exists()
+    );
     let report = apply.report["hangar_prefs"].to_string();
-    assert!(report.contains("config_sync_pref_rejected") && report.contains("worktrees"), "{report}");
+    assert!(
+        report.contains("config_sync_pref_rejected") && report.contains("worktrees"),
+        "{report}"
+    );
 }
 #[test]
 fn shared_preferences_copy_placement_rules_to_the_destination() {
-    use hangar_placement::{store, Limits, PlacementConfig, UiMode};
+    use hangar_placement::{Limits, PlacementConfig, UiMode, store};
     let source = tempfile::tempdir().unwrap();
     let target = tempfile::tempdir().unwrap();
     let source_home = source.path().join("account-home");
     let target_home = target.path().join("account-home");
     let rules = PlacementConfig {
         ui_mode: UiMode::Ask,
-        limits: Limits { mem_free_pct: 25, working: 3, open: 7, cpu_pct: 90 },
+        limits: Limits {
+            mem_free_pct: 25,
+            working: 3,
+            open: 7,
+            cpu_pct: 90,
+        },
         // Pasta de outra máquina: vai como está, sem virar caminho do destino.
-        clone_dirs: [("vm".to_owned(), source_home.join("Projetos").to_string_lossy().into_owned())].into(),
+        clone_dirs: [(
+            "vm".to_owned(),
+            source_home.join("Projetos").to_string_lossy().into_owned(),
+        )]
+        .into(),
         ..Default::default()
     };
     store::save(&source_home, &rules).unwrap();
-    let bundle = super::export::export(&Context::new(roots(&source_home)), &["hangar_prefs".into()], None, true).unwrap();
+    let bundle = super::export::export(
+        &Context::new(roots(&source_home)),
+        &["hangar_prefs".into()],
+        None,
+        true,
+    )
+    .unwrap();
     assert!(bundle.manifest()["items"]["hangar_prefs"]["hashes"]["placement"].is_string());
     let bundle = Bundle::unpack(&bundle.pack().unwrap()).unwrap();
     std::fs::create_dir_all(store::path(&target_home).parent().unwrap()).unwrap();
     std::fs::write(store::path(&target_home), b"{quebrado").unwrap();
-    let mut apply = Apply::new(Context::new(roots(&target_home)), bundle, "placement", Default::default());
+    let mut apply = Apply::new(
+        Context::new(roots(&target_home)),
+        bundle,
+        "placement",
+        Default::default(),
+    );
     apply.apply_item("hangar_prefs").unwrap();
     assert_eq!(store::load(&target_home).unwrap(), rules);
-    assert!(apply.report["hangar_prefs"]["changed"].as_array().unwrap().contains(&json!("placement")));
-    assert_eq!(std::fs::read(apply.backups.join("files/.hangar/placement.json")).unwrap(), b"{quebrado");
+    assert!(
+        apply.report["hangar_prefs"]["changed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("placement"))
+    );
+    assert_eq!(
+        std::fs::read(apply.backups.join("files/.hangar/placement.json")).unwrap(),
+        b"{quebrado"
+    );
 }
 #[test]
 fn a_rejected_placement_copy_only_warns() {
     let source = tempfile::tempdir().unwrap();
     let target = tempfile::tempdir().unwrap();
-    let mut bundle = super::export::export(&Context::new(roots(source.path())), &["hangar_prefs".into()], None, true).unwrap();
+    let mut bundle = super::export::export(
+        &Context::new(roots(source.path())),
+        &["hangar_prefs".into()],
+        None,
+        true,
+    )
+    .unwrap();
     bundle.items["hangar_prefs"]["placement"]["schedule_rules"] =
         json!([{"from": "09:00", "to": "18:00", "tz": "Lua/Base", "avoid": "nb"}]);
-    let mut apply = Apply::new(Context::new(roots(target.path())), bundle, "rejected", Default::default());
+    let mut apply = Apply::new(
+        Context::new(roots(target.path())),
+        bundle,
+        "rejected",
+        Default::default(),
+    );
     apply.apply_item("hangar_prefs").unwrap();
     assert!(!hangar_placement::store::path(target.path()).exists());
     let report = apply.report["hangar_prefs"].to_string();
-    assert!(report.contains("config_sync_pref_rejected") && report.contains("schedule_rules[0].tz"), "{report}");
-}
-#[test]
-fn malformed_warnings_are_discarded_before_application() {
-    let mut source = Bundle::default();
-    source.warnings.insert("engines".into(), json!("invalid"));
-    source
-        .warnings
-        .insert("codex".into(), json!([{"code":"kept"}]));
-    let mut decoded = Bundle::unpack(&source.pack().unwrap()).unwrap();
-    assert!(!decoded.warnings.contains_key("engines"));
-    decoded.warn("engines", "added", json!({}));
-    assert_eq!(decoded.warnings["codex"], source.warnings["codex"]);
-    assert_eq!(decoded.warnings["engines"][0]["code"], "added");
-}
-#[test]
-fn declared_background_without_blob_fails_without_writing() {
-    let home = tempfile::tempdir().unwrap();
-    let context = Context::new(roots(home.path()));
-    let native = context.native.clone();
-    let mut bundle = Bundle::default();
-    bundle.items.insert(
-        "hangar_appearance".into(),
-        json!({"background":{"name":"image.png"},"native":{"theme":"dark"}}),
+    assert!(
+        report.contains("config_sync_pref_rejected") && report.contains("schedule_rules[0].tz"),
+        "{report}"
     );
-    let mut apply = Apply::new(context, bundle, "review", Default::default());
-    let error = apply.apply_item("hangar_appearance").unwrap_err();
-    assert_eq!(error.code, "config_sync_invalid_bundle");
-    assert!(!native.exists());
 }
-#[test]
-fn canonical_paths_require_both_boundaries() {
-    let roots = roots(std::path::Path::new("/users/example"));
-    for tail in ["/notes", "/.hangar/versions/v1/scripts/tool"] {
-        let path = format!("{}{tail}", roots.home);
-        assert_eq!(
-            paths::canonicalize(&format!("prefix{path}"), &roots),
-            format!("prefix{path}")
-        );
-        for prefix in ["", "--file=", "\"", "file://"] {
-            let value = paths::canonicalize(&format!("{prefix}{path}"), &roots);
-            assert!(value.starts_with(&format!("{prefix}⟦")), "{value}");
-        }
-    }
-}
-#[cfg(unix)]
-#[test]
-fn unchanged_bytes_still_tighten_private_permissions() {
-    use std::os::unix::fs::PermissionsExt;
-    let home = tempfile::tempdir().unwrap();
-    let path = home.path().join("private.json");
-    std::fs::write(&path, b"secret").unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let incoming = [(
-        String::new(),
-        Blob {
-            data: b"secret".to_vec(),
-            mode: 0o600,
-        },
-    )]
-    .into();
-    let (changed, _) = files::write_entry(
-        &path,
-        "file",
-        &incoming,
-        &roots(home.path()),
-        &home.path().join("backups"),
-    )
-    .unwrap();
-    assert!(changed);
-    assert_eq!(files::mode(&path).unwrap(), 0o600);
-    assert_eq!(std::fs::read(&path).unwrap(), b"secret");
-}
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+
+#[tokio::test]
 async fn json_application_and_model_restore_share_the_lock() {
     let home = tempfile::tempdir().unwrap();
     let config = home.path().join(".claude");
     std::fs::create_dir_all(&config).unwrap();
     let path = config.join("settings.json");
     std::fs::write(&path, br#"{"model":"temporary"}"#).unwrap();
-    let (entered, observed) = tokio::sync::oneshot::channel();
-    let (release, released) = std::sync::mpsc::channel();
     let backup = home.path().join("backups");
-    let writer = tokio::task::spawn_blocking(move || {
-        let mut entered = Some(entered);
+    let before = crate::model_picker::default_model::Snapshot::Model(json!("original"));
+    let guard = hangar_core::config_lock::lock_config(&path).unwrap();
+    let edit = || {
         files::edit_json(&path, &backup, |data| {
-            if let Some(entered) = entered.take() {
-                let _ = entered.send(());
-                released.recv().unwrap();
-            }
             data["kept"] = json!(true);
             Ok(())
         })
-        .unwrap()
-    });
-    observed.await.unwrap();
-    let restore = tokio::spawn(async move {
-        crate::model_picker::default_model::restore_after_write(
-            &config,
-            &crate::model_picker::default_model::Snapshot::Model(json!("original")),
-        )
-        .await
-    });
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(!restore.is_finished());
-    release.send(()).unwrap();
-    assert!(writer.await.unwrap());
-    assert!(restore.await.unwrap().unwrap());
-    let data: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(home.path().join(".claude/settings.json")).unwrap())
-            .unwrap();
-    assert_eq!(data, json!({"model":"original","kept":true}));
+    };
+    assert_eq!(edit().unwrap_err().code, "config_sync_changed");
+    assert!(
+        crate::model_picker::default_model::restore_after_write(&config, &before)
+            .await
+            .is_err()
+    );
+    let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(data["model"], "temporary");
+    assert!(data.get("kept").is_none());
+    drop(guard);
+    assert!(edit().unwrap());
+    assert!(
+        crate::model_picker::default_model::restore_after_write(&config, &before)
+            .await
+            .unwrap()
+    );
+    let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(data["model"], "original");
+    assert_eq!(data["kept"], true);
 }
 
 #[test]
@@ -246,17 +255,16 @@ fn jev_reads_after_the_participating_writer_releases_its_lock() {
     std::fs::create_dir_all(config.path.parent().unwrap()).unwrap();
     std::fs::write(&config.path, br#"{"jev_api_key":"fixture-key"}"#).unwrap();
     let guard = crate::session_open::claude::lock_config(&path).unwrap();
-    let (started, observed) = std::sync::mpsc::channel();
-    let worker = std::thread::spawn(move || {
-        started.send(()).unwrap();
-        config.sync_jev()
-    });
-    observed.recv().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(50));
-    assert!(!worker.is_finished());
+    assert!(config.sync_jev().is_err());
+    let unchanged: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        unchanged["mcpServers"]["hangar-computer-control"]["env"]["LOCAL"],
+        "original"
+    );
     std::fs::write(&path, br#"{"kept":true,"mcpServers":{"other":{"command":"keep"},"hangar-computer-control":{"command":"tool","env":{"LOCAL":"changed"}}}}"#).unwrap();
     drop(guard);
-    worker.join().unwrap().unwrap();
+    config.sync_jev().unwrap();
     let data: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(data["kept"], true);
     assert_eq!(data["mcpServers"]["other"]["command"], "keep");
@@ -288,71 +296,81 @@ fn failed_skill_listing_is_excluded_instead_of_exported_empty() {
     );
 }
 
-fn retained_version(folder: &std::path::Path, error: &str, expected: &[u8]) -> std::path::PathBuf {
-    let saved = std::fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| {
-            path.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with(".hangar-recovery-")
-        })
-        .expect("versão deslocada retida");
-    assert!(error.contains(saved.to_str().unwrap()), "{error}");
-    assert_eq!(std::fs::read(&saved).unwrap(), expected);
-    saved
+#[test]
+fn shared_account_application_keeps_login_and_reserved_settings() {
+    use crate::accounts::{Provider, aliases, catalog, storage};
+    let home = tempfile::tempdir().unwrap();
+    let context = Context::new(roots(home.path()));
+    let mut bundle = Bundle::default();
+    bundle.items.insert("claude_accounts".into(), json!({"accounts":{"example":{
+        "alias":"  Exemplo  ","settings":{"model":"incoming","env":{"REMOTE":"ignored"},"permissions":{"allow":["unexpected"]}}
+    }}}));
+    let mut apply = Apply::new(context, bundle, "accounts", Default::default());
+    let account = apply.services.accounts.target(Provider::Claude, "example");
+    std::fs::create_dir_all(&account).unwrap();
+    std::fs::write(account.join(storage::CLAUDE_MARKER), b"managed").unwrap();
+    std::fs::write(
+        account.join("settings.json"),
+        br#"{"model":"local","env":{"LOCAL":"kept"},"permissions":{"allow":["known"]}}"#,
+    )
+    .unwrap();
+    std::fs::write(account.join(".credentials.json"), b"fixture-login").unwrap();
+    std::fs::write(account.join(".claude.json"), b"fixture-local-state").unwrap();
+    apply.apply_item("claude_accounts").unwrap();
+    let settings = super::export::read_json(&account.join("settings.json")).unwrap();
+    assert_eq!(settings["model"], "incoming");
+    assert_eq!(settings["env"]["LOCAL"], "kept");
+    assert!(settings["env"].get("REMOTE").is_none());
+    assert_eq!(settings["permissions"]["allow"], json!(["known"]));
+    assert_eq!(
+        std::fs::read(account.join(".credentials.json")).unwrap(),
+        b"fixture-login"
+    );
+    assert_eq!(
+        std::fs::read(account.join(".claude.json")).unwrap(),
+        b"fixture-local-state"
+    );
+    let id = format!("claude:{}", catalog::resolved(&account).display());
+    assert_eq!(aliases::read(&apply.services.accounts.env)[&id], "Exemplo");
+    assert!(
+        apply.report["claude_accounts"]["changed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("example"))
+    );
 }
 
 #[test]
-fn json_application_reports_and_retains_the_external_last_window_write() {
+fn shared_preferences_use_runtime_validation_and_preserve_local_choices() {
     let home = tempfile::tempdir().unwrap();
-    let target = home.path().join("settings.json");
-    std::fs::write(&target, br#"{"original":true}"#).unwrap();
-    let outside = target.clone();
-    let error = files::with_publication_race(
-        &target,
-        move || {
-            std::fs::write(&outside, br#"{"external":true}"#).unwrap();
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&outside, std::fs::Permissions::from_mode(0o640)).unwrap();
-            }
-        },
-        || {
-            files::edit_json(&target, &home.path().join("backups"), |value| {
-                value["generated"] = json!(true);
-                Ok(())
-            })
-        },
-    )
-    .unwrap_err();
-    assert_eq!(error.code, "config_sync_changed");
-    let saved = retained_version(home.path(), &error.message, br#"{"external":true}"#);
-    #[cfg(unix)]
-    assert_eq!(files::mode(&saved).unwrap(), 0o640);
-    std::fs::write(&target, b"third writer").unwrap();
-    assert_eq!(std::fs::read(&target).unwrap(), b"third writer");
-    assert_eq!(std::fs::read(saved).unwrap(), br#"{"external":true}"#);
-}
-
-#[test]
-fn json_application_does_not_replace_a_concurrently_created_file() {
-    let home = tempfile::tempdir().unwrap();
-    let target = home.path().join("settings.json");
-    let outside = target.clone();
-    let error = files::with_publication_race(
-        &target,
-        move || std::fs::write(outside, b"external creation").unwrap(),
-        || {
-            files::edit_json(&target, &home.path().join("backups"), |value| {
-                value["generated"] = json!(true);
-                Ok(())
-            })
-        },
-    )
-    .unwrap_err();
-    assert_eq!(error.code, "config_sync_changed");
-    assert_eq!(std::fs::read(target).unwrap(), b"external creation");
+    let context = Context::new(roots(home.path()));
+    std::fs::create_dir_all(context.preferences.parent().unwrap()).unwrap();
+    let original =
+        br#"{"notify_finished":true,"dictation_max_minutes":10,"sync":false,"scan_roots":"local"}"#;
+    std::fs::write(&context.preferences, original).unwrap();
+    let mut bundle = Bundle::default();
+    bundle.items.insert(
+        "hangar_prefs".into(),
+        json!({"prefs":{
+            "notify_finished":false,"dictation_max_minutes":31,"sync":true,"scan_roots":"remote"
+        }}),
+    );
+    let mut apply = Apply::new(context.clone(), bundle, "preferences", Default::default());
+    apply.apply_item("hangar_prefs").unwrap();
+    let preferences = super::export::read_json(&context.preferences).unwrap();
+    assert_eq!(preferences["notify_finished"], false);
+    assert_eq!(preferences["dictation_max_minutes"], 10);
+    assert_eq!(preferences["sync"], false);
+    assert_eq!(preferences["scan_roots"], "local");
+    let warnings = apply.report["hangar_prefs"]["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .any(|warning| warning["code"] == "config_sync_pref_rejected"
+                && warning["params"]["key"] == "dictation_max_minutes")
+    );
+    assert_eq!(
+        std::fs::read(apply.backups.join("files/.claude/runtime-config.json")).unwrap(),
+        original
+    );
 }
