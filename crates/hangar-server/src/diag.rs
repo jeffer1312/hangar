@@ -451,7 +451,7 @@ pub fn count_startup_step(telemetry: Option<&Telemetry>, step: hangar_telemetry:
     let birth = *BIRTH.get_or_init(|| crate::terminal_facts::agent_birth(std::process::id()));
     let (Some(telemetry), Some(birth)) = (telemetry, birth) else { return };
     if let Ok(took) = Duration::try_from_secs_f64(at - birth) {
-        telemetry.duration(Event::ServerStartupStep, dims.with("step", step), took);
+        telemetry.duration(Event::ServerStartupStep, crate::telemetry_ctx::with_pressure(dims.with("step", step)), took);
     }
 }
 
@@ -469,7 +469,7 @@ pub fn count_restored(restored: u64) {
 fn count_startup(telemetry: Option<&Telemetry>, birth: Option<f64>, now: f64) {
     let (Some(telemetry), Some(birth)) = (telemetry, birth) else { return };
     if let Ok(took) = Duration::try_from_secs_f64(now - birth) {
-        telemetry.duration(Event::ServerStartup, Dims::new(), took);
+        telemetry.duration(Event::ServerStartup, crate::telemetry_ctx::with_pressure(Dims::new()), took);
     }
 }
 

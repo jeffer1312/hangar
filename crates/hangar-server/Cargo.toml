@@ -43,9 +43,15 @@ hangar-codex-instructions.workspace = true
 hangar-guest-schema.workspace = true
 hangar-archive-resume.workspace = true
 hangar-terminal-monitor.workspace = true
+hangar-speech.workspace = true
+hangar-plugin-state.workspace = true
+hangar-vault-keys.workspace = true
+hangar-restart-intent.workspace = true
+hangar-group-store.workspace = true
 hangar-resource-catalog = { path = "../hangar-resource-catalog" }
 hangar-interactions.workspace = true
 hangar-terminal-drive.workspace = true
+hangar-terminal-pty.workspace = true
 hangar-scheduled-tasks.workspace = true
 hangar-dream.workspace = true
 hangar-placement.workspace = true
@@ -174,7 +180,6 @@ rusqlite.workspace = true
 rayon.workspace = true
 reqwest = { workspace = true, features = ["rustls", "multipart"] }
 # Painel de terminal real (`term/`): PTY no Unix, ConPTY no Windows.
-portable-pty = "=0.9.0"
 unicode-normalization.workspace = true
 socket2 = "=0.6.5"
 # Perfil temporário e CDP do Chromium que mede e fotografa as páginas (`pages/chrome.rs`); mesma versão que o axum puxa.
@@ -207,7 +212,11 @@ windows-sys = { workspace = true, features = ["Wdk_System_SystemInformation", "W
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+portable-pty.workspace = true
+
 [dev-dependencies]
+hangar-speech = { workspace = true, features = ["test-support"] }
 hangar-terminal-launch = { workspace = true, features = ["test-support"] }
 hangar-core = { workspace = true, features = ["test-support"] }
 # `Telemetry::for_test`: o motor dos testes, sem o ambiente da máquina.

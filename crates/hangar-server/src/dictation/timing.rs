@@ -165,7 +165,7 @@ fn count(telemetry: &hangar_telemetry::Telemetry, route: &'static str, line: &se
     if let Some(kind) = line["provider_kind"].as_str().filter(|kind| !kind.is_empty()) {
         dims = dims.with("provider", Code::known(kind, hangar_telemetry::events::DICTATION_PROVIDERS));
     }
-    telemetry.duration(Event::Dictation, dims, std::time::Duration::from_millis(total));
+    telemetry.duration(Event::Dictation, crate::telemetry_ctx::with_pressure(dims), std::time::Duration::from_millis(total));
 }
 
 /// A linha do pedido. Sem status (conexão que caiu e descartou o pedido), sai no `Drop` como `cancelled`.

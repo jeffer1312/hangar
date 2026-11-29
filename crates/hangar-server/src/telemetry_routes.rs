@@ -438,11 +438,11 @@ fn screen_event(telemetry: &Telemetry, epoch: u64, item: &Value) {
             telemetry.count_in(epoch, Event::ClientRoute, dims.with("failed", true).with("code", code), 1);
         }
         "chat.opened" => if let Some(ms) = took {
-            let dims = chat_dims(item, dims);
+            let dims = client_pressure(item, chat_dims(item, dims));
             telemetry.duration_in(epoch, Event::ChatOpen, dims, Duration::from_millis(ms));
         },
         "app.pronto" => if let Some(ms) = took {
-            let mut dims = route_dim(item, dims);
+            let mut dims = client_pressure(item, route_dim(item, dims));
             if let Some(n) = item["servers"].as_u64() { dims = dims.with("servers", hangar_telemetry::events::count_band(n)); }
             telemetry.duration_in(epoch, Event::AppReady, dims, Duration::from_millis(ms));
         },
@@ -452,6 +452,14 @@ fn screen_event(telemetry: &Telemetry, epoch: u64, item: &Value) {
         }
         _ => {}
     }
+}
+
+/// O estado da máquina do app na hora da medida, quando ele manda: carga por núcleo, uso do processador e memória livre em %.
+/// Número fora do possível fica de fora em vez de cair numa faixa.
+fn client_pressure(item: &Value, dims: Dims) -> Dims {
+    let load = item["load"].as_f64().filter(|load| *load >= 0.0);
+    let cpu = item["cpu"].as_f64().filter(|pct| (0.0..=100.0).contains(pct)).map(|pct| pct as f32);
+    hangar_telemetry::events::with_pressure(dims, load, cpu, item["mem_free"].as_u64().filter(|pct| *pct <= 100))
 }
 
 /// Campo ausente fica de fora: app antigo não manda, e `other` diria que mandou outra coisa.
@@ -855,7 +863,7 @@ mod tests {
         assert!(!wire.contains("exemplo") && !wire.contains("celular"), "{wire}");
     }
 
-    /// A abertura de conversa e a do app dizem agente, superfície, caminho, histórico e cache, só das listas.
+    /// A abertura de conversa e a do app dizem agente, superfície, caminho, histórico, cache e estado da máquina, só das listas.
     #[test]
     fn screen_timings_carry_route_agent_history_and_cache() {
         use hangar_telemetry::buckets::Bucket;
@@ -868,8 +876,8 @@ mod tests {
             {"evento": "chat.opened", "ms": 4_200, "cliente": "ios", "provider": "codex", "surface": "terminal", "route": "tailscale",
                 "history": 120, "cache": "warm"},
             {"evento": "chat.opened", "ms": 700, "cliente": "android", "provider": "meu-motor", "surface": "janela", "route": "https://casa.exemplo",
-                "history": "muito", "cache": "morno"},
-            {"evento": "app.pronto", "ms": 2_500, "cliente": "native", "route": "connect", "servers": 3},
+                "history": "muito", "cache": "morno", "load": -1.0, "mem_free": 140},
+            {"evento": "app.pronto", "ms": 2_500, "cliente": "native", "route": "connect", "servers": 3, "load": 1.4, "mem_free": 7},
         ]}).to_string();
         count_screen(&telemetry, body.as_bytes(), 3, now);
         assert!(has(&telemetry, Event::ChatOpen, Dims::new().with("client", ClientKind::Ios).with("provider", Provider::Codex)
@@ -878,7 +886,8 @@ mod tests {
         assert!(has(&telemetry, Event::ChatOpen, Dims::new().with("client", ClientKind::Android).with("provider", Provider::Other)
             .with("route", Code::OTHER).with("cache", Code::OTHER), Some(Bucket::Lt1s), 1), "fora da lista: other ou fora");
         assert!(has(&telemetry, Event::AppReady, Dims::new().with("client", ClientKind::Native).with("route", Code::known("connect", ROUTES))
-            .with("servers", Code::fixed("2-3")), Some(Bucket::Lt3s), 1));
+            .with("servers", Code::fixed("2-3")).with("load", Code::fixed("lt2")).with("mem_free", Code::fixed("lt10")), Some(Bucket::Lt3s), 1),
+            "o estado da máquina do app, nas faixas do retrato");
         let wire = serde_json::to_string(&telemetry.counters()).unwrap();
         assert!(!wire.contains("exemplo") && !wire.contains("motor") && !wire.contains("janela"), "{wire}");
     }

@@ -1,16 +1,21 @@
 //! O Gerenciador de Credenciais de verdade, em itens próprios de cada teste que somem no fim.
-use super::key::{self, CredentialManager, KeyError, KeyStore};
+use super::{self as key, CredentialManager, KeyError, KeyStore};
 use zeroize::Zeroizing;
 
 struct Items(String);
 
 impl Items {
-    fn new(test: &str) -> Self { Self(format!("hangar-test-{}-{test}", std::process::id())) }
+    fn new(test: &str) -> Self { Self(format!("hangar-vault-keys-test-{}-{test}", std::process::id())) }
     fn store(&self) -> CredentialManager { CredentialManager::with_prefix(self.0.clone()) }
 }
 
 impl Drop for Items {
-    fn drop(&mut self) { self.store().remove_all() }
+    fn drop(&mut self) {
+        let removed = self.store().remove_all();
+        if !std::thread::panicking() {
+            removed.expect("não foi possível apagar as credenciais do teste");
+        }
+    }
 }
 
 #[tokio::test]
