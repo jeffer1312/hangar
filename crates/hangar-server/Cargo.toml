@@ -50,6 +50,7 @@ hangar-restart-intent.workspace = true
 hangar-group-store.workspace = true
 hangar-resource-catalog = { path = "../hangar-resource-catalog" }
 hangar-interactions.workspace = true
+hangar-interaction-policy.workspace = true
 hangar-terminal-drive.workspace = true
 hangar-terminal-pty.workspace = true
 hangar-scheduled-tasks.workspace = true

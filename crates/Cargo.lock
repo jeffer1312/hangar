@@ -2064,6 +2064,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-interaction-policy"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "hangar-core",
+ "hangar-interactions",
+ "http",
+ "serde_json",
+]
+
+[[package]]
 name = "hangar-interactions"
 version = "0.1.0"
 dependencies = [
@@ -2474,6 +2485,7 @@ dependencies = [
  "hangar-http-file",
  "hangar-install-setup",
  "hangar-integrations",
+ "hangar-interaction-policy",
  "hangar-interactions",
  "hangar-local-server",
  "hangar-mcp-stdio",
