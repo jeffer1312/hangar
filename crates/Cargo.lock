@@ -1963,6 +1963,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-guest-schema"
+version = "0.1.0"
+dependencies = [
+ "base64 0.23.1",
+ "hangar-core",
+ "proptest",
+ "serde_json",
+]
+
+[[package]]
 name = "hangar-harness-hooks"
 version = "0.1.0"
 dependencies = [
@@ -2400,6 +2410,7 @@ dependencies = [
  "hangar-docs",
  "hangar-dream",
  "hangar-guest-accounts",
+ "hangar-guest-schema",
  "hangar-harness-hooks",
  "hangar-http-file",
  "hangar-install-setup",
