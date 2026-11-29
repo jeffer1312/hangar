@@ -13,6 +13,8 @@
 //   hangar-preview wait <@eN|--url texto|--text texto|--idle|Nms> [--timeout ms]   espera algo acontecer
 //   hangar-preview goto <url> | back | reload    navega e espera carregar
 //   hangar-preview eval '<js>'             roda JS na página e imprime o resultado
+//   hangar-preview upload <alvo> <arquivo...>  entrega arquivos ao campo de arquivo ou ao seletor que o alvo abre
+//                                          (sem alvo: o seletor que a página acabou de abrir); só arquivo citado
 //   hangar-preview tema <claro|escuro|sistema>
 //   hangar-preview layout [mobile|desktop|<largura> <altura>]
 //   hangar-preview console [--limpar]      log do console da página
@@ -61,7 +63,7 @@ const PAUSADO = 'o usuario pausou o navegador; espere ele clicar em Retomar no p
 // Endereço do navegador da sessão, para a frase de reabertura quando o app cai no meio do comando.
 let urlAberta = '';
 const VERBOS_SERVIDOR = new Set([
-  'snapshot', 'click', 'fill', 'type', 'press', 'hover', 'wait', 'eval',
+  'snapshot', 'click', 'fill', 'type', 'press', 'hover', 'wait', 'eval', 'upload',
   'tema', 'layout', 'console', 'network', 'text', 'url', 'shot', 'close', 'goto', 'back', 'reload', 'login', 'dialog', 'estado',
 ]);
 
@@ -576,6 +578,7 @@ if (cmd === 'tab') {
 
 if (VERBOS_SERVIDOR.has(cmd)) {
   if (cmd === 'eval' && !pos[1]) erro('eval precisa de um trecho JS: hangar-preview eval \'document.title\'');
+  if (cmd === 'upload' && !pos[1]) erro('upload precisa de arquivo: hangar-preview upload <alvo> <arquivo...>');
   const chave = chaveAlvo();
   const cmdArgs = pos.slice(1);
   // Sempre absoluto, resolvido contra o cwd do CLI (é o cwd que o agente conhece) — um caminho
@@ -588,6 +591,12 @@ if (VERBOS_SERVIDOR.has(cmd)) {
       mkdirSync(pastaShots(), { recursive: true });
       cmdArgs.unshift(join(pastaShots(), `${Date.now()}.png`));
     } else cmdArgs[0] = resolve(cmdArgs[0]);
+  }
+  // Arquivo relativo vale contra o cwd do agente, como no shot; o alvo (o primeiro, quando não é arquivo) vai como veio.
+  if (cmd === 'upload') {
+    const primeiro = cmdArgs[0];
+    const semAlvo = /^([/~]|[A-Za-z]:[\\/]|\\\\)/.test(primeiro) || (existsSync(primeiro) && statSync(primeiro).isFile());
+    for (let i = semAlvo ? 0 : 1; i < cmdArgs.length; i++) if (!cmdArgs[i].startsWith('~')) cmdArgs[i] = resolve(cmdArgs[i]);
   }
   process.exit(await comando(chave, cmd, cmdArgs));
 }

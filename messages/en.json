@@ -5676,6 +5676,7 @@
   "native_browser_popup_open": "Window opened by the page. When it finishes and closes, the page comes back.",
   "native_browser_popup_close": "Close window",
   "native_browser_popup_failed": "The window the page opened could not be shown: {e}",
+  "native_browser_upload_failed": "The chosen file did not reach the page: {e}",
   "native_browser_stop": "Stop",
   "native_browser_copy": "Copy address",
   "native_browser_open_out": "Open in the system browser",

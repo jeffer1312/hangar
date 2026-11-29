@@ -366,6 +366,9 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   junto a sessão do `webContents.debugger` (`Not attached to an active page`, e o navegador só
   volta com `close` + `open`). Quem for navegar abre a janela `navegando(true)` ANTES do
   `loadURL` e fecha no `did-stop-loading`.
+- **Arquivo para a página do navegador embutido vai por caminho (`upload`), nunca pelo canal de comandos.**
+  O caminho passa antes pela rota `/file` da sessão (citado na conversa); o `/cmd` lê o corpo acima do
+  teto antes de recusar. [Medição](docs/decisoes/frontend.md#arquivo-para-a-página-do-navegador-embutido-vai-por-caminho-28112026).
 - **Aba que NASCE com a sessão fora da tela vem 0×0**, apesar da skill prometer 1280×800
   (`main.cjs:688` assume visível quando não há aba anterior). Saída: `layout 1280 800`;
   `layout desktop` não serve, porque limpa a emulação. Confira com `eval 'innerWidth'`.

@@ -114,6 +114,21 @@ fn cited(cwd: &Path, path: &str) -> Option<PathBuf> {
     (real.is_file() && !real.components().any(|part| part.as_os_str() == ".git")).then_some(real)
 }
 
+/// A recusa da rota de arquivo do servidor da sessão, dita para quem pediu o `upload`.
+#[cfg(not(target_os = "macos"))]
+fn upload_refusal(path: &str, failure: &Failure) -> String {
+    let code = failure.code.as_deref().unwrap_or_default();
+    match failure.status {
+        Some(403) if code.contains("git") || failure.detail.contains("git") => format!("erro: upload: {path} fica na área interna do git e não vai à página"),
+        Some(403) => format!("erro: upload: {path} não aparece nesta conversa. O navegador só entrega à página arquivo citado na conversa da sessão, \
+            a mesma regra dos arquivos do Hangar: escreva o caminho na conversa e repita"),
+        Some(404) => format!("erro: upload: {path} não existe ou não é arquivo"),
+        Some(400) => format!("erro: upload: caminho inválido: {path}"),
+        Some(status) => format!("erro: upload: o servidor da sessão recusou {path} ({status}: {})", failure.detail),
+        None => format!("erro: upload: o servidor da sessão não respondeu ao conferir {path}"),
+    }
+}
+
 /// `canonicalize` no Windows devolve `\\?\C:\...`, que o Explorer e outros programas não abrem.
 pub(super) fn plain_path(text: &str) -> String {
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") { return format!(r"\\{rest}"); }
@@ -356,6 +371,52 @@ impl Hangar {
             }).await;
             let _ = this.update(cx, |this, cx| { this.local_dirs.extend(found); cx.notify(); });
         }).detach();
+    }
+
+    /// Os arquivos do `upload` do navegador da sessão `key` (`servidor::sessão`), em caminhos desta máquina. Cada um
+    /// passa antes pela rota de arquivo do servidor da sessão: só vai à página o que ela entregaria (citado na conversa,
+    /// fora do `.git`). Sessão desta máquina usa o próprio arquivo; de outra, uma cópia baixada em `budget`.
+    #[cfg(not(target_os = "macos"))]
+    pub(super) fn browser_upload_files(&self, key: &str, paths: Vec<String>, budget: Duration)
+        -> impl Future<Output = Result<Vec<String>, String>> + Send + use<> {
+        let (server, name) = key.rsplit_once("::").unwrap_or(("", key));
+        // A chave do navegador leva a máquina normalizada (`servers::norm`), a das listas.
+        let api = self.machine_api(server);
+        let cwd = self.local_cwd(api.clone(), name).map(|(_, real)| real);
+        let (name, copies) = (name.to_owned(), crate::browser::server::upload_dir(key));
+        async move {
+            let api = api.ok_or_else(|| "upload: sem conexão com o servidor da sessão".to_owned())?;
+            let mut files = Vec::new();
+            for (n, path) in paths.iter().enumerate() {
+                api.file_allowed(&name, path).await.map_err(|f| upload_refusal(path, &f))?;
+                let here = match cwd.clone() {
+                    Some(cwd) => { let path = path.clone(); tokio::task::spawn_blocking(move || cited(&cwd, &path)).await.ok().flatten() }
+                    None => None,
+                };
+                let file = match here {
+                    Some(file) => file,
+                    None => {
+                        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+                        let dir = copies.as_ref().ok_or("upload: sem pasta do usuário para a cópia")?.join(format!("{stamp}-{n}"));
+                        let target = dir.join(path.rsplit(['/', '\\']).next().filter(|f| !f.is_empty()).unwrap_or("arquivo"));
+                        tokio::fs::create_dir_all(&dir).await.map_err(|e| format!("upload: pasta da cópia: {e}"))?;
+                        let copied = tokio::time::timeout(budget, api.download(&name, &Source::Cited(path.clone()), target.clone(), |_, _| {})).await
+                            .map_err(|_| format!("upload: {path} ainda vinha da máquina da sessão depois de {} s; arquivo grande demais para o navegador de outra máquina", budget.as_secs()))?
+                            .map_err(|e| format!("upload: {path} não veio da máquina da sessão: {e:?}"))?;
+                        match copied {
+                            Some(file) => file,
+                            // Arquivo vazio não grava nada no download: a página recebe um vazio de mesmo nome.
+                            None => {
+                                tokio::fs::write(&target, b"").await.map_err(|e| format!("upload: {e}"))?;
+                                target
+                            }
+                        }
+                    }
+                };
+                files.push(plain_path(&file.to_string_lossy()));
+            }
+            Ok(files)
+        }
     }
 
     /// Anexos da sessão aberta: da pasta desta máquina quando dá, senão pelo backend.

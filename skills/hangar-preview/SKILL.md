@@ -114,6 +114,14 @@ clique que muda a lista já invalida as refs dela). A resposta é sempre
 - `eval '<js>'` — estado que não é DOM (`localStorage`, variável global). Aceita expressão ou
   declarações (`const a=1; a+1`). Não use pra clicar, preencher ou navegar: há verbo pra isso. Volta na hora;
   se o js navegar, a resposta espera a página nova.
+- `upload <alvo> <arquivo...>` — entrega arquivos à página: `alvo` é o `input[type=file]` ou o botão que
+  abre o seletor ("Carregar do computador", que chama `input.click()`); o app clica, pega o seletor e
+  o preenche. Sem alvo (`upload /caminho/v.mp4`), vai ao seletor que a página acabou de abrir — o
+  `click` que abre um seletor avisa na resposta. Só vai arquivo citado na conversa (a mesma regra dos
+  arquivos do Hangar; o próprio comando com o caminho já é a citação), fora do `.git`; relativo vale
+  contra o seu cwd. Só o caminho trafega: nunca mande conteúdo de arquivo por `eval` (comando acima
+  de 128 KB volta `erro: comando de N KB passa do limite`). Sessão de outra máquina: o app copia o
+  arquivo antes, com teto de 25 s.
 - `text` — texto visível (`innerText`), com os iframes do mesmo site; iframe de outro site não dá
   pra ler, e a resposta termina dizendo quantos ficaram de fora.
 - `url` — URL atual.
@@ -151,7 +159,7 @@ linhas. O CLI sai com código 1 quando a resposta começa com `erro:` ou o trans
 ## Pausa do usuário
 
 O usuário pode pausar o navegador pelo painel enquanto o agente o dirige. Pausado, as ações
-(`click`, `fill`, `type`, `press`, `hover`, `eval`, `layout`, `tema`, `goto`, `back`, `reload`, `dialog`) e o
+(`click`, `fill`, `type`, `press`, `hover`, `eval`, `upload`, `layout`, `tema`, `goto`, `back`, `reload`, `dialog`) e o
 `open` respondem `erro: o usuario pausou o navegador; espere ele clicar em Retomar no painel e
 tente de novo`. A leitura (`snapshot`, `text`, `url`, `console`, `network`, `shot`, `wait`) segue
 normal. Não insista em laço: termine o que dá pra ler, diga ao usuário que está esperando ele
