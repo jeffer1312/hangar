@@ -1,0 +1,62 @@
+import { useEffect, useState } from 'react';
+import { Pressable, Text, TextInput, View } from 'react-native';
+import { getResourceCatalog, type ResourceCatalog } from '@hangar/core';
+import { Pagina } from '../../src/features/config/Pagina';
+import { PageHeader, Pill } from '../../src/features/config/PageHeader';
+import { useSettingsColors } from '../../src/features/config/colors';
+import { catalogSummary, ResourceCatalogRow } from '../../src/features/config/resource-catalog-row';
+import { TourAnchor } from '../../src/features/tour/TourAnchor';
+import { useServers } from '../../src/stores/servers';
+import * as m from '../../src/paraglide/messages';
+
+export default function CatalogSettings() {
+  const server = useServers(s => s.active());
+  const c = useSettingsColors();
+  const [result, setResult] = useState<{ server: typeof server; data?: ResourceCatalog; error?: string }>();
+  const [revision, setRevision] = useState(0);
+  const [tab, setTab] = useState<keyof ResourceCatalog>('skills');
+  const [query, setQuery] = useState('');
+  const [alphabetical, setAlphabetical] = useState(false);
+  const [expanded, setExpanded] = useState('');
+  const [method, setMethod] = useState(false);
+  useEffect(() => {
+    if (!server) return;
+    const controller = new AbortController();
+    setResult(undefined);
+    getResourceCatalog(server, controller.signal).then(data => {
+      if (!controller.signal.aborted) setResult({ server, data });
+    }).catch((err: unknown) => {
+      if (!controller.signal.aborted) setResult({ server, error: err instanceof Error ? err.message : m.native_invalid_response() });
+    });
+    return () => controller.abort();
+  }, [server, revision]);
+
+  const current = result?.server === server ? result : undefined;
+  const data = current?.data;
+  const rows = data?.[tab] ?? [];
+  const filter = query.trim().toLocaleLowerCase();
+  const visible = rows.filter(i => (i.name + ' ' + catalogSummary(i) + ' ' + i.description).toLocaleLowerCase().includes(filter))
+    .sort((a, b) => (alphabetical ? 0 : b.catalog - a.catalog) || a.name.localeCompare(b.name));
+  return <Pagina>
+    <PageHeader title={m.native_settings_page_resource_catalog()} subtitle={m.native_catalog_intro()}
+      actions={server ? [{ label: m.native_catalog_refresh(), icon: 'RefreshCw', onPress: () => setRevision(i => i + 1) }] : undefined} />
+    {!server || !data ? <Text style={{ color: c.muted }}>{!server ? m.native_settings_offline() : current?.error ?? m.native_loading()}</Text> :
+      <>
+        <TourAnchor id="settings-resource-catalog"><View style={{ flexDirection: 'row', gap: 8 }}>
+          {(['skills', 'tools'] as const).map(key => <Pressable key={key} accessibilityRole="tab" accessibilityState={{ selected: key === tab }}
+            onPress={() => { setTab(key); setExpanded(''); setQuery(''); }} style={{ padding: 12, borderBottomWidth: 2, borderColor: key === tab ? c.accent : c.border }}>
+            <Text style={{ color: c.text }}>{key === 'skills' ? m.native_catalog_skills() : m.native_catalog_mcp()} ({data[key].length})</Text>
+          </Pressable>)}
+        </View></TourAnchor>
+        <Text style={{ color: c.text }}>{m.native_catalog_total({ n: String(rows.reduce((n, i) => n + i.catalog, 0)) })}</Text>
+        <TextInput accessibilityLabel={m.native_catalog_search()} placeholder={m.native_catalog_search()} placeholderTextColor={c.muted}
+          style={{ padding: 12, color: c.text, borderColor: c.borderStrong, borderWidth: 1, borderRadius: 8 }} value={query} onChangeText={setQuery} />
+        <Pill label={alphabetical ? m.native_catalog_alpha() : m.native_catalog_weight()} onPress={() => setAlphabetical(v => !v)} />
+        <View>{visible.map(item => <Pressable key={item.name} accessibilityRole="button" accessibilityState={{ expanded: expanded === item.name }}
+          onPress={() => setExpanded(expanded === item.name ? '' : item.name)}><ResourceCatalogRow item={item} expanded={expanded === item.name} /></Pressable>)}</View>
+        {visible.length === 0 && <Text style={{ color: c.muted }}>{m.native_catalog_empty()}</Text>}
+        <Pill label={m.native_catalog_method()} onPress={() => setMethod(v => !v)} />
+        {method && <Text style={{ color: c.muted }}>{m.native_catalog_explanation()}</Text>}
+      </>}
+  </Pagina>;
+}

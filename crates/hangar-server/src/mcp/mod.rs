@@ -47,6 +47,22 @@ static CATALOG: LazyLock<Vec<Tool>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("catalog.json")).expect("catalog.json é o catálogo do MCP")
 });
 
+/// Inventário da versão instalada para as configurações do dono.
+pub(crate) async fn resource_catalog(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let owner = st.edge().owner_only(peer, &req, ("resource_catalog_owner_only", "Só o dono pode consultar o catálogo."));
+    if let Err(response) = owner.await { return response; }
+    let home = st.accounts.env.home.clone();
+    let result = tokio::task::spawn_blocking(move || {
+        let tools = CATALOG.iter().map(serde_json::to_value).collect::<Result<Vec<_>, _>>()?;
+        hangar_resource_catalog::inventory(&home, &tools)
+    }).await;
+    match result {
+        Ok(Ok(value)) => hangar_core::http::json_response(StatusCode::OK, value),
+        _ => hangar_core::http::detail(StatusCode::SERVICE_UNAVAILABLE, "resource_catalog_unavailable",
+            "Não foi possível ler o catálogo desta instalação.", serde_json::json!({})),
+    }
+}
+
 /// Os nomes do catálogo, para o `mcp_tool`: nome fora dele sai `other`.
 static TOOL_NAMES: LazyLock<Vec<&'static str>> = LazyLock::new(|| CATALOG.iter().map(|tool| &*tool.name).collect());
 

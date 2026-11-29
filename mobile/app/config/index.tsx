@@ -61,6 +61,7 @@ const SERVER: Page[] = [
   { route: WHATSAPP, icon: 'MessageCircle', title: m.native_settings_page_whatsapp,
     rows: [m.native_whatsapp_intro_title, m.native_whatsapp_risk_title, m.native_whatsapp_pair_title, m.native_whatsapp_media_title,
       m.native_whatsapp_usage_title, m.native_whatsapp_remove] },
+  { route: '/config/resource-catalog', icon: 'Plug', title: m.native_settings_page_resource_catalog, rows: [] },
   { route: '/config/orchestration', icon: 'Users', title: m.native_settings_page_orchestration, rows: [] },
   { route: '/config/orchestration-history', icon: 'History', title: m.orq_history_title, rows: [] },
   { route: '/config/harnesses', icon: 'Activity', title: m.native_settings_page_harnesses, rows: [] },

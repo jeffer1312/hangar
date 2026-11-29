@@ -1092,6 +1092,7 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .merge(crate::scheduled_tasks::router())
         .route("/api/tour-progress", axum::routing::get(crate::tour_progress::handle).put(crate::tour_progress::handle))
         // Plugins do Claude da pasta principal: só o dono, nunca repassados (o Python não tem as rotas).
+        .route("/api/resource-catalog", get(crate::mcp::resource_catalog))
         .route("/api/plugins", get(crate::plugins::state))
         .route("/api/plugins/check", axum::routing::post(crate::plugins::check))
         .route("/api/plugins/available", get(crate::plugins::available))

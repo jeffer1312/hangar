@@ -1,0 +1,10 @@
+[package]
+name = "hangar-resource-catalog"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+hangar-core = { path = "../hangar-core" }
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
+serde-saphyr.workspace = true
