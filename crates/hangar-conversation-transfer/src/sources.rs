@@ -137,7 +137,7 @@ pub fn compose_snapshot(rows: &[String]) -> Result<Vec<u8>, TransferError> {
     let mut raw = Vec::new();
     let mut parent = Value::Null;
     for mut row in messages {
-        // A seleção injetada ficou fora: seus pais são substituídos pela sequência exibida no Hangar.
+        // Pais refeitos sem a cópia injetada.
         row["parentUuid"] = parent;
         parent = row["uuid"].clone();
         serde_json::to_writer(&mut raw, &row)?;
