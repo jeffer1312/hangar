@@ -1574,6 +1574,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-account-catalog"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hangar-agent-hooks"
 version = "0.1.0"
 dependencies = [
@@ -2356,6 +2366,7 @@ dependencies = [
  "flate2",
  "form_urlencoded",
  "futures-util",
+ "hangar-account-catalog",
  "hangar-agent-hooks",
  "hangar-agy-live",
  "hangar-antigravity",

@@ -19,6 +19,14 @@ pub fn valid_slug(value: &str, max: usize) -> bool {
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
 
+/// Identificador de conta ou servidor: até 32 bytes, com letra minúscula ou número inicial.
+pub fn valid_config_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && (name.as_bytes()[0].is_ascii_lowercase() || name.as_bytes()[0].is_ascii_digit())
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
 /// Impressão digital em hexadecimal minúsculo.
 pub fn sha256_hex(raw: &[u8]) -> String {
     ring::digest::digest(&ring::digest::SHA256, raw)
