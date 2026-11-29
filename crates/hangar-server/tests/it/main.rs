@@ -257,7 +257,6 @@ mod groups_local;
 mod groups_outbox;
 mod groups_peers;
 mod groups_routes;
-mod groups_store;
 mod groups_sweep;
 #[cfg(unix)]
 mod keyring;

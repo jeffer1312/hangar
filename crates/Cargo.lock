@@ -1965,6 +1965,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-group-store"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hangar-core",
+ "proptest",
+ "serde",
+ "serde_json",
+ "sha1_smol",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "hangar-guest-accounts"
 version = "0.1.0"
 dependencies = [
@@ -2452,6 +2467,7 @@ dependencies = [
  "hangar-desktop-theme",
  "hangar-docs",
  "hangar-dream",
+ "hangar-group-store",
  "hangar-guest-accounts",
  "hangar-guest-schema",
  "hangar-harness-hooks",

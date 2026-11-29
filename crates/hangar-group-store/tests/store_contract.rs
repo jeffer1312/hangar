@@ -1,5 +1,5 @@
-use hangar_server::groups::model::{Fed, GroupRecord, Member, OutsideRef, Sidecar};
-use hangar_server::groups::store::{IdentityChanged, PairDir, file_stem};
+use hangar_group_store::{Fed, GroupRecord, Member, OutsideRef, Sidecar};
+use hangar_group_store::{IdentityChanged, PairDir, file_stem};
 use serde_json::Value;
 
 /// Sidecars gravados pelo formato anterior ao de `fed`; o `legado` tem só `peer`.
