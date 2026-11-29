@@ -187,6 +187,58 @@ struct HookFails {
 }
 
 const HOOK_FAILURE: &str = "hook_non_blocking_error";
+
+/// Varredura de `[0, to)` de um transcript: as linhas de falha de hook (byte de início e json) e os últimos bytes
+/// lidos, que provam na volta que o arquivo só cresceu.
+struct HookScan {
+    to: u64,
+    tail: Vec<u8>,
+    lines: Vec<(u64, Map<String, Value>)>,
+}
+
+static HOOK_SCANS: LazyLock<std::sync::Mutex<HashMap<std::path::PathBuf, HookScan>>> = LazyLock::new(Default::default);
+const HOOK_SCANS_MAX: usize = 256;
+const HOOK_SCAN_TAIL: u64 = 64;
+
+/// Continua a varredura guardada até `to`; arquivo menor ou com outros bytes no ponto guardado é relido do começo.
+fn hook_scan(path: &std::path::Path, cached: Option<HookScan>, to: u64) -> std::io::Result<HookScan> {
+    use std::io::{BufRead, Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let mut scan = match cached {
+        Some(scan) if scan.to <= len && {
+            let mut tail = Vec::new();
+            file.seek(SeekFrom::Start(scan.to - scan.tail.len() as u64))?;
+            (&mut file).take(scan.tail.len() as u64).read_to_end(&mut tail)?;
+            tail == scan.tail
+        } => scan,
+        _ => HookScan { to: 0, tail: Vec::new(), lines: Vec::new() },
+    };
+    if scan.to >= to {
+        return Ok(scan);
+    }
+    file.seek(SeekFrom::Start(scan.to))?;
+    let mut rd = std::io::BufReader::new(file);
+    let (mut at, mut raw) = (scan.to, Vec::new());
+    while at < to {
+        raw.clear();
+        let n = rd.read_until(b'\n', &mut raw)?;
+        // Linha sem fim ainda está sendo gravada: a próxima leitura a vê inteira.
+        if n == 0 || raw.last() != Some(&b'\n') {
+            break;
+        }
+        if memchr::memmem::find(&raw, HOOK_FAILURE.as_bytes()).is_some()
+            && let Some(Value::Object(obj)) = pyjson::loads_lossless(&String::from_utf8_lossy(&raw))
+            && obj.get("entrypoint").and_then(Value::as_str) == Some("cli") && obj.get("type").and_then(Value::as_str) == Some("attachment") {
+            scan.lines.push((at, obj));
+        }
+        at += n as u64;
+        let keep = (n as u64).min(HOOK_SCAN_TAIL) as usize;
+        scan.tail = raw[raw.len() - keep..].to_vec();
+    }
+    scan.to = at;
+    Ok(scan)
+}
 const HOOK_STDERR_PREFIX: &str = "Failed with non-blocking status code: ";
 
 impl NoticeFold {
@@ -200,32 +252,24 @@ impl NoticeFold {
         self.hooks_known = true;
     }
 
-    /// Conta as falhas de hook de `[0, to)` sem gerar nota, uma vez por leitor. Só a linha com a marca passa pelo
-    /// json: o arquivo inteiro é lido a cada leitura que começa no meio.
+    /// Conta as falhas de hook de `[0, to)` sem gerar nota, uma vez por leitor. As linhas com a marca ficam guardadas
+    /// por arquivo (`HOOK_SCANS`): a leitura seguinte só lê o que o transcript cresceu, em vez de relê-lo inteiro.
     pub(crate) fn seed_hooks(&mut self, path: &std::path::Path, to: u64) -> std::io::Result<()> {
-        use std::io::BufRead;
         // Só fica conhecido depois de ler: com a leitura falha, a falha seguinte não vira uma "primeira" duplicada.
         if self.hooks_known {
             return Ok(());
         }
-        let mut rd = std::io::BufReader::new(std::fs::File::open(path)?);
-        let (mut at, mut raw) = (0u64, Vec::new());
-        while at < to {
-            raw.clear();
-            match rd.read_until(b'\n', &mut raw)? {
-                0 => break,
-                n => at += n as u64,
-            }
-            if memchr::memmem::find(&raw, HOOK_FAILURE.as_bytes()).is_none() {
-                continue;
-            }
-            if let Some(Value::Object(obj)) = pyjson::loads_lossless(&String::from_utf8_lossy(&raw)) {
-                if obj.get("entrypoint").and_then(Value::as_str) == Some("cli") && obj.get("type").and_then(Value::as_str) == Some("attachment") {
-                    self.hook_failure(&obj, obj.get("uuid").and_then(Value::as_str).unwrap_or(""), None);
-                }
-            }
+        let cached = HOOK_SCANS.lock().ok().and_then(|mut scans| scans.remove(path));
+        let scan = hook_scan(path, cached, to)?;
+        for (_, obj) in scan.lines.iter().take_while(|(at, _)| *at < to) {
+            self.hook_failure(obj, obj.get("uuid").and_then(Value::as_str).unwrap_or(""), None);
         }
         self.hooks_known = true;
+        if let Ok(mut scans) = HOOK_SCANS.lock() {
+            // ponytail: limpa tudo no teto; LRU só se muitos transcripts abertos ao mesmo tempo pesarem.
+            if scans.len() >= HOOK_SCANS_MAX { scans.clear(); }
+            scans.insert(path.to_owned(), scan);
+        }
         Ok(())
     }
 
