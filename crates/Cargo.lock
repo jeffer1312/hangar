@@ -1620,6 +1620,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-archive-resume"
+version = "0.1.0"
+dependencies = [
+ "hangar-antigravity",
+ "hangar-core",
+ "hangar-session-open-policy",
+ "hangar-workspace",
+ "regex",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-auth"
 version = "0.1.0"
 dependencies = [
@@ -2390,6 +2406,7 @@ dependencies = [
  "hangar-agy-live",
  "hangar-antigravity",
  "hangar-api",
+ "hangar-archive-resume",
  "hangar-auth",
  "hangar-auto-continue",
  "hangar-boot",

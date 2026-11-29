@@ -41,6 +41,7 @@ path = "tests/other_terminal_lifecycle.rs"
 hangar-harness-hooks.workspace = true
 hangar-codex-instructions.workspace = true
 hangar-guest-schema.workspace = true
+hangar-archive-resume.workspace = true
 hangar-resource-catalog = { path = "../hangar-resource-catalog" }
 hangar-interactions.workspace = true
 hangar-terminal-drive.workspace = true
