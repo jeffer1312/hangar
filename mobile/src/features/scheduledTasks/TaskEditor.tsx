@@ -167,7 +167,7 @@ export function TaskEditor({ server, timezone, task, onSave, onClose, onReload, 
         {folderOpen ? <CwdPicker server={server} selected={launch.cwd} autoSelect={false} compact onPick={(cwd) => patchLaunch({ cwd })} onDone={() => setFolderOpen(false)} /> : null}
         <SettingRow icon="Activity" label={m.scheduled_agent()} value={providerKnown ? providerName(provider) : m.scheduled_loading()} disabled={busy || catalogLoading}
           actions={CREATE_SESSION_PROVIDERS.map((p) => ({ id: p, title: providerName(p), attributes: { disabled: probe[p]?.disponivel === false } }))}
-          onAction={(p) => { setLaunch({ cwd: launch.cwd, provider: p as Provider }); setDirty(true); }} />
+          onAction={(p) => { setLaunch({ cwd: launch.cwd, provider: p as Provider, ...(launch.read_only ? { read_only: true } : {}) }); setDirty(true); }} />
         {provider === 'claude' || provider === 'codex' ? <SettingRow icon="User" label={m.scheduled_account()} value={accounts.find((a) => a.id === accountValue)?.label ?? (accountValue || m.scheduled_account_default())}
           disabled={busy || catalogLoading || !!catalogError} actions={[{ id: '', title: m.scheduled_account_default() }, ...accounts.map((a) => ({ id: a.id, title: a.label, attributes: { disabled: a.disabled } }))]}
           onAction={(value) => patchLaunch({ ...pinProvider(value), ...(provider === 'claude' ? { config_dir: value || null, model: null } : { codex_account: value || null, model: null }) })} /> : null}

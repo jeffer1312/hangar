@@ -2,15 +2,19 @@ import { apiFetchForServer, type CreateSessionBody } from './api';
 import type { Server } from './servers';
 
 export type TaskSchedule = { kind: 'once'; at: string } | { kind: 'weekly'; time: string; weekdays: number[] } | { kind: 'interval'; minutes: number };
-export type TaskLaunch = Omit<CreateSessionBody, 'name' | 'prewarm' | 'remember_provider' | 'branch' | 'new_branch' | 'base'>;
+/** O que a tarefa guarda da abertura: a mesma lista de `SCHEDULED_LAUNCH` (crates/hangar-session-open-fields), conferida lá. */
+export const SCHEDULED_LAUNCH_FIELDS = ['cwd', 'provider', 'config_dir', 'codex_account', 'engine', 'engine_account', 'model', 'effort', 'service_tier',
+  'permission_mode', 'subagent_model', 'claude_customizations', 'jev', 'code_mode', 'omp_profile', 'read_only', 'headless'] as const;
+export type TaskLaunch = Pick<CreateSessionBody, Exclude<(typeof SCHEDULED_LAUNCH_FIELDS)[number], 'code_mode' | 'read_only'>> & { code_mode?: boolean; read_only?: boolean };
 export type TaskTarget = { kind: 'new'; launch: TaskLaunch; worktree: boolean; base?: string } | { kind: 'session'; name: string; session_key?: string; conversation?: string };
 export interface ScheduledTaskInput { name: string; prompt: string; enabled: boolean; schedule: TaskSchedule; target: TaskTarget }
 export interface ScheduledTask extends ScheduledTaskInput {
   id: string; revision: number; next_run_at: string | null; last_run_at: string | null;
-  last_status: 'never' | 'dispatching' | 'sent' | 'failed' | 'uncertain';
+  last_status: 'never' | 'dispatching' | 'sent' | 'failed' | 'uncertain' | 'skipped';
   last_error: string | null; last_session: string | null;
 }
-export interface ScheduledTasksList { tasks: ScheduledTask[]; server_time: string; timezone: string }
+/** `automatic: false`: a máquina só executa pelo botão; servidor antigo não manda o campo. */
+export interface ScheduledTasksList { tasks: ScheduledTask[]; server_time: string; timezone: string; automatic?: boolean }
 const root = '/api/scheduled-tasks';
 const taskPath = (id: string) => `${root}/${encodeURIComponent(id)}`;
 export const getScheduledTasks = (server: Server) => apiFetchForServer<ScheduledTasksList>(server, root);

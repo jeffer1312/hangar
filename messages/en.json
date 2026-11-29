@@ -11864,6 +11864,8 @@
   "scheduled_status_sent": "Request sent",
   "scheduled_status_failed": "Send failed",
   "scheduled_status_uncertain": "Delivery not confirmed",
+  "scheduled_status_skipped": "Skipped",
+  "scheduled_automatic_off": "Automatic runs are off on this machine (CP_AUTOMACOES in .env): tasks only run with Run now.",
   "scheduled_completed": "Schedule completed",
   "scheduled_revision_conflict": "This task changed on another device. Reload before saving.",
   "scheduled_invalid_name": "Give the task a name.",
