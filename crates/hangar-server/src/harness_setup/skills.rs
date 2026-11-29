@@ -77,6 +77,11 @@ fn installed_skills(home: &Path) -> std::io::Result<Vec<PathBuf>> {
         // A instalação do usuário vence a de um projeto quando as versões divergem.
         paths.sort_by_key(|(project, _)| *project);
         for (_, path) in paths {
+            let path = Path::new(path);
+            if path.starts_with(&cache) {
+                found.extend(skills(&path.join("skills"))?);
+                continue;
+            }
             let canonical = match fs::canonicalize(path) {
                 Ok(path) => path,
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
