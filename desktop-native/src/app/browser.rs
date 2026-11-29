@@ -999,7 +999,10 @@ impl BrowserPanel {
             while let Ok(params) = choosers.recv().await {
                 let Some(node) = params["backendNodeId"].as_i64() else { continue };
                 let options = PathPromptOptions { files: true, directories: false, multiple: params["mode"] == "selectMultiple", prompt: None };
-                let Ok(prompt) = this.update(cx, |this, cx| (this.shown && this.agent_running == 0).then(|| cx.prompt_for_paths(options))) else { break };
+                let Ok(prompt) = this.update(cx, |this, cx| (this.shown && this.agent_running == 0).then(|| {
+                    if let Some(ctl) = &this.controller { ctl.forget_chooser(); }
+                    cx.prompt_for_paths(options)
+                })) else { break };
                 let Some(prompt) = prompt else { continue };
                 let paths = match prompt.await {
                     Ok(Ok(Some(paths))) => paths,
@@ -2520,9 +2523,14 @@ impl Hangar {
             let resolved = match files {
                 None => Ok(args),
                 Some((target, files)) => match files.await {
-                    // Fechado no meio da conferência: a cópia que chegou depois do `close` não fica.
-                    Ok(Ok(_)) if browser.update(cx, |_, _| ()).is_err() => {
-                        crate::browser::server::remove_uploads(&closed_key);
+                    // Fechado no meio da conferência: as cópias desta chamada não ficam (as de um navegador reaberto, sim).
+                    Ok(Ok(files)) if browser.update(cx, |_, _| ()).is_err() => {
+                        let root = crate::browser::server::upload_dir(&closed_key);
+                        for dir in files.iter().filter_map(|f| std::path::Path::new(f).parent()) {
+                            if root.as_ref().is_some_and(|root| dir.starts_with(root)) && let Err(e) = std::fs::remove_dir_all(dir) {
+                                crate::log_line(&format!("nav: copia do upload de {closed_key} nao apagada: {e}"));
+                            }
+                        }
                         Err("erro: upload: o navegador da sessão fechou durante a conferência dos arquivos".into())
                     }
                     Ok(Ok(files)) => Ok(target.into_iter().chain(files).collect::<Vec<_>>()),

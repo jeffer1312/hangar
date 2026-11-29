@@ -347,7 +347,7 @@ pub fn start(runtime: &Runtime, requests: async_channel::Sender<Request>) -> std
 }
 
 async fn serve(mut stream: TcpStream, token: Arc<str>, requests: async_channel::Sender<Request>) {
-    let (status, text) = match tokio::time::timeout(Duration::from_secs(10), read_request(&mut stream)).await {
+    let (status, text) = match tokio::time::timeout(Duration::from_secs(10), read_request(&mut stream, &token)).await {
         Err(_) => return,
         Ok(Err(fail)) => fail,
         Ok(Ok((head, body))) => match check(&head, &token, stream.local_addr().map_or(0, |a| a.port())) {
@@ -428,7 +428,8 @@ async fn respond_with(stream: &mut TcpStream, status: u16, text: &str, code: Opt
     let _ = stream.write_all(response.as_bytes()).await;
 }
 
-async fn read_request(stream: &mut TcpStream) -> Result<(Head, Vec<u8>), (u16, String)> {
+/// `token`: só quem o tem ganha a leitura do corpo acima do teto; os outros levam o 413 sem que o app leia nada.
+async fn read_request(stream: &mut TcpStream, token: &str) -> Result<(Head, Vec<u8>), (u16, String)> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let end = loop {
@@ -441,6 +442,9 @@ async fn read_request(stream: &mut TcpStream) -> Result<(Head, Vec<u8>), (u16, S
     let head = parse_head(&String::from_utf8_lossy(&buf[..end]))?;
     let mut body = buf.split_off(end + 4);
     if head.length > BODY_MAX {
+        if !same(head.auth.as_deref().unwrap_or("").as_bytes(), format!("Bearer {token}").as_bytes()) {
+            return Err((413, too_big(head.length)));
+        }
         let mut read = body.len();
         while read < head.length.min(DRAIN_MAX) {
             match stream.read(&mut chunk).await { Ok(0) | Err(_) => break, Ok(n) => read += n }
@@ -478,7 +482,9 @@ async fn answer_at(bytes: &[u8], requests: &async_channel::Sender<Request>, arri
         match super::external::submit(&cdp, body.alvo, body.verb, body.args) { Ok(rx) => rx, Err(e) => return (None, e) }
     } else {
         let (tx, rx) = oneshot::channel();
-        if requests.send(Request::Command { key: body.key, verb: body.verb, args: body.args, tab: body.tab, secret: body.secret, deadline: body.deadline.map(|ms| arrived + Duration::from_millis(ms)), reply: tx }).await.is_err() {
+        // Sem prazo no pedido (o CLI), vale o que este servidor espera pelo app: o verbo nunca roda depois da resposta.
+        let wait_ms = body.deadline.unwrap_or(if verb_is_login { LOGIN_SECS } else { REPLY_SECS } * 1000);
+        if requests.send(Request::Command { key: body.key, verb: body.verb, args: body.args, tab: body.tab, secret: body.secret, deadline: Some(arrived + Duration::from_millis(wait_ms)), reply: tx }).await.is_err() {
             return (Some("app_closing"), "erro: o app nativo esta fechando".into());
         }
         rx

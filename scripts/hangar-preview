@@ -592,7 +592,7 @@ if (VERBOS_SERVIDOR.has(cmd)) {
       cmdArgs.unshift(join(pastaShots(), `${Date.now()}.png`));
     } else cmdArgs[0] = resolve(cmdArgs[0]);
   }
-  if (cmd === 'upload') arquivosDoUpload(cmdArgs);
+  if (cmd === 'upload') resolveUploadPaths(cmdArgs);
   process.exit(await comando(chave, cmd, cmdArgs));
 }
 
@@ -620,12 +620,13 @@ if (cmd === 'folha') {
  * sempre alvo, mesmo com arquivo de mesmo nome aqui; fora deles, o primeiro é arquivo quando é absoluto, quando é o
  * único ou quando existe aqui.
  */
-function arquivosDoUpload(args) {
-  const primeiro = args[0];
-  const alvo = /^@e\d+$/.test(primeiro) || primeiro.startsWith('css=');
-  const semAlvo = !alvo && (args.length === 1 || /^([/~]|[A-Za-z]:[\\/]|\\\\)/.test(primeiro)
-    || (existsSync(primeiro) && statSync(primeiro).isFile()));
-  for (let i = semAlvo ? 0 : 1; i < args.length; i++) if (!args[i].startsWith('~')) args[i] = resolve(args[i]);
+function resolveUploadPaths(args) {
+  if (!args.length) return;
+  const first = args[0];
+  const isTarget = /^@e\d+$/.test(first) || first.startsWith('css=');
+  const noTarget = !isTarget && (args.length === 1 || /^([/~]|[A-Za-z]:[\\/]|\\\\)/.test(first)
+    || (existsSync(first) && statSync(first).isFile()));
+  for (let i = noTarget ? 0 : 1; i < args.length; i++) if (!args[i].startsWith('~')) args[i] = resolve(args[i]);
 }
 
 if (cmd === 'batch') {
@@ -641,7 +642,7 @@ if (cmd === 'batch') {
     if (aba !== undefined && !Number.isInteger(aba)) {
       erro(`--aba precisa do numero da aba (linha ${i + 1}: ${verbo})`);
     }
-    if (verbo === 'upload') arquivosDoUpload(a);
+    if (verbo === 'upload') resolveUploadPaths(a);
     const codigo = await comando(chave, verbo, a, aba);
     if (codigo !== 0) {
       console.error(`hangar-preview: batch parou na linha ${i + 1} (${verbo})`);

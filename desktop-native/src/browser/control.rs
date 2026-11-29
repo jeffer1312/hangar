@@ -146,7 +146,9 @@ fn looks_like_path(arg: &str) -> bool {
 pub fn upload_args(args: &[String]) -> Result<(Option<String>, Vec<String>), String> {
     const USE: &str = "upload precisa de arquivo: upload <alvo> <caminho...> (alvo = o campo de arquivo ou o botão que abre o seletor)";
     let Some(first) = args.first().filter(|a| !a.is_empty()) else { return Err(USE.into()) };
-    if looks_like_path(first) { return Ok((None, args.to_vec())); }
+    // Um argumento só é arquivo (o seletor aberto), salvo quando é alvo inequívoco: a regra do hangar-preview.
+    let target_only = is_ref(first) || first.starts_with("css=");
+    if looks_like_path(first) || (args.len() == 1 && !target_only) { return Ok((None, args.to_vec())); }
     let files = args[1..].to_vec();
     if files.is_empty() { return Err(USE.into()); }
     Ok((Some(first.clone()), files))
@@ -348,6 +350,9 @@ impl<P: Page> Controller<P> {
 
     /// O seletor que a página abriu agora é do `upload` do agente.
     pub fn awaits_chooser(&self) -> bool { self.awaiting_chooser.get() }
+
+    /// A pessoa ficou com o seletor (o do sistema abriu no painel): o `upload` sem alvo não troca o que ela escolher.
+    pub fn forget_chooser(&self) { self.state.borrow_mut().chooser = None; }
 
     /// Por que um verbo que mexe na página não pode seguir agora.
     fn blocked(&self) -> Option<&'static str> {
@@ -1097,28 +1102,31 @@ impl<P: Page> Controller<P> {
     async fn upload(&self, r: &str, files: &[String]) -> Result<String, String> {
         if files.is_empty() { return Ok("erro: upload precisa de ao menos um arquivo".into()); }
         let shown = if r.is_empty() { "no seletor aberto".to_owned() } else { r.to_owned() };
-        let chooser = if r.is_empty() {
-            // Recusa abaixo não gasta o seletor: o agente repete com os arquivos certos.
+        // Seletor aberto pela página (o de antes ou o que o clique no alvo abriu): recusa abaixo não o gasta, e o
+        // agente repete sem alvo com os arquivos certos.
+        let (chooser, opened) = if r.is_empty() {
             let open = self.state.borrow().chooser;
             match open {
-                Some(chooser) => chooser,
+                Some(chooser) => (chooser, true),
                 None => return Ok(self.failed("target_missing", "erro: upload: a página não tem seletor de arquivo aberto; passe o alvo: o campo de arquivo ou o botão que abre o seletor (upload <alvo> <caminho...>)".into())),
             }
         } else {
             if let Err(why) = self.resolve("upload", r).await? { return Ok(why); }
             let Some(node) = self.state.borrow().refs.get(r).copied() else { return Ok(self.no_ref(r)) };
             match self.file_input(node).await? {
-                Some(multiple) => Chooser { node, multiple },
-                None => match self.open_chooser(r).await? { Ok(chooser) => chooser, Err(why) => return Ok(why) },
+                Some(multiple) => (Chooser { node, multiple }, false),
+                None => match self.open_chooser(r).await? { Ok(chooser) => (chooser, true), Err(why) => return Ok(why) },
             }
         };
+        let keep = || if opened { self.state.borrow_mut().chooser = Some(chooser); };
         if files.len() > 1 && !chooser.multiple {
+            keep();
             return Ok(format!("erro: upload {shown}: o campo aceita um arquivo só, e vieram {}", files.len()));
         }
         let quiet = self.arm_quiet(true).await;
         // A espera acima dá tempo de a pessoa pausar: nada vai à página pausada, e o seletor fica para a próxima.
-        if let Some(why) = self.blocked() { self.drop_quiet().await; return Ok(why.into()); }
-        if r.is_empty() { self.state.borrow_mut().chooser = None; }
+        if let Some(why) = self.blocked() { self.drop_quiet().await; keep(); return Ok(why.into()); }
+        self.state.borrow_mut().chooser = None;
         self.input_sent.set(Some(FILES_SENT));
         if let Err(e) = self.call("DOM.setFileInputFiles", json!({"files": files, "backendNodeId": chooser.node})).await {
             self.drop_quiet().await;
@@ -2452,6 +2460,8 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
         assert_eq!(upload_args(&s(&["/tmp/a.mp4"])), Ok((None, s(&["/tmp/a.mp4"]))));
         assert_eq!(upload_args(&s(&["C:\\Users\\a.mp4"])), Ok((None, s(&["C:\\Users\\a.mp4"]))));
         assert!(upload_args(&s(&["@e1"])).is_err(), "alvo sem arquivo");
+        assert!(upload_args(&s(&["css=#f"])).is_err(), "alvo sem arquivo");
+        assert_eq!(upload_args(&s(&["out/demo.mp4"])), Ok((None, s(&["out/demo.mp4"]))), "um argumento só é arquivo");
         assert!(upload_args(&[]).is_err());
     }
 
@@ -2568,6 +2578,12 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
         assert!(text(block_on(c.run("upload", &s(&["/tmp/a", "/tmp/b"])))).contains("aceita um arquivo só"));
         assert_eq!(text(block_on(c.run("upload", &s(&["/tmp/a"])))), "ok: upload a");
         assert_eq!(files_set(&c), [json!({"files": ["/tmp/a"], "backendNodeId": 9})]);
+        // Com alvo: o seletor que o clique abriu também fica para a repetição sem alvo.
+        let opened = json!({"frameId": "f", "mode": "selectSingle", "backendNodeId": 11});
+        let c = upload_page(json!({"nodeName": "BUTTON", "attributes": []}), Some(opened));
+        assert!(text(block_on(c.run("upload", &s(&["@e1", "/tmp/a", "/tmp/b"])))).contains("aceita um arquivo só"));
+        assert_eq!(text(block_on(c.run("upload", &s(&["/tmp/a"])))), "ok: upload a");
+        assert_eq!(files_set(&c), [json!({"files": ["/tmp/a"], "backendNodeId": 11})]);
     }
 
     #[test]
