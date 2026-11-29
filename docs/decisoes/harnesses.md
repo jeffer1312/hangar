@@ -52,7 +52,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Com terminal, a TUI fica no tmux; o estado vem dos hooks `SessionStart`, `PreInvocation`,
   `PostInvocation` e `Stop` (`provider_hooks` `agy-state-hook`), nunca de `PreToolUse` ou
   `PostToolUse`, onde a resposta `{}` bloqueia a ferramenta (o único `PreToolUse` é a guarda, regra abaixo). A conversa vem do
-  `transcript_full.jsonl` (`hangar-transcript/src/antigravity.rs`); a tela diz permissão e ocupado
+  `transcript_full.jsonl` (`hangar-transcript/src/antigravity.rs`), achado pelo bilhete do hook desta vida do pane e,
+  sem ele, pelo `--conversation <id>` do argv do `agy` (a reabertura numa conversa conhecida não espera o primeiro
+  pedido para mostrar o chat); a tela diz permissão e ocupado
   (`agy_analyze`), e o rodapé (`agy_footer`) diz modo e modelo. Com terminal só existe a conta
   padrão: o `agy` ignora o `GEMINI_HOME`, e conta adicional é 409 `erro_conta_antigravity_adicional`
   na abertura, no criar conta e no login. O código de conta por pasta (`hangar-antigravity`) fica para
@@ -1504,6 +1506,20 @@ Medido no `agy` 1.5.16, Linux, em sessões abertas pelo Hangar desta máquina.
 - **Regras globais:** o `agy` corta cada arquivo de regras em 24.000 bytes; o `~/.claude/CLAUDE.md` desta
   máquina tem ~37 KB, então o `AGENTS.md` ligado a ele chega cortado (o fim, com o bloco das sessões-irmãs,
   fica de fora). O aviso de `SessionStart` cobre o que o `agy` precisa do Hangar.
+
+## Antigravity reaberto mostra a conversa antes do primeiro pedido (29/11/2026)
+
+- **Caso real (agy 1.5.20, sessão `hangar`, conversa `766d6ca7-2496-4abf-9033-ed6799cc5f51`):** às 07:56:45 a troca para
+  Bypass subiu o `agy acp` de novo com `session/resume` nessa conversa, e às 07:57:07 a troca para o terminal abriu
+  `agy --conversation 766d6ca7…` ("Resuming conversation" no log do CLI). O agy guardou tudo, mas o chat do Hangar
+  ficou vazio: o bilhete `.hangar-agy/6.json` do hook só foi gravado às 08:00:12, no pedido seguinte. A pessoa
+  achou que a conversa tinha se perdido e mandou o texto de novo (a conversa ficou com ele duas vezes).
+- **Causa:** a lista só ligava o pane do `agy` à conversa pelo bilhete do hook, que nasce no primeiro pedido.
+- **Regra:** sem bilhete desta vida do pane (ausente ou com `ts` anterior ao nascimento do processo), vale o
+  `--conversation <id>` do argv do `agy`, conferido como UUID. Bilhete desta vida vence: a pessoa pode abrir outra
+  conversa dentro da TUI. Conversa nova (`agy` sem `--conversation`) continua esperando o bilhete.
+- **Sem terminal:** o sidecar guarda o `conversation_id` entre as vidas (o `patch` só troca o que o `agy acp`
+  devolve), e as trocas com terminal → sem terminal e sem terminal → com terminal levam o mesmo id.
 
 ## Cota do Antigravity pela statusline (28/11/2026)
 
