@@ -40,6 +40,7 @@ path = "tests/other_terminal_lifecycle.rs"
 [dependencies]
 hangar-account-catalog.workspace = true
 hangar-search-hits.workspace = true
+hangar-pane-list.workspace = true
 hangar-harness-hooks.workspace = true
 hangar-codex-instructions.workspace = true
 hangar-guest-schema.workspace = true
@@ -219,6 +220,7 @@ portable-pty.workspace = true
 
 [dev-dependencies]
 hangar-speech = { workspace = true, features = ["test-support"] }
+hangar-pane-list = { workspace = true, features = ["test-support"] }
 hangar-terminal-launch = { workspace = true, features = ["test-support"] }
 hangar-core = { workspace = true, features = ["test-support"] }
 # `Telemetry::for_test`: o motor dos testes, sem o ambiente da máquina.

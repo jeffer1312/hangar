@@ -112,7 +112,7 @@ a varredura inteira. No Windows (Job) só muda a regra de gravação.
 
 **Arquivos:** `crates/hangar-server/src/list/mod.rs` (pasta `list/` nova), `list/procs.rs` (traço `ProcessView`: pid, ppid,
 argv, cwd, ambiente sob demanda, nascimento, fds; leitor `/proc` com mapa de filhos em cache de 3 s
-como `procinfo.py:60` e leitura fresca sob pedido), `list/mux.rs` (`list-panes -a` com os 8 campos de
+como `procinfo.py:60` e leitura fresca sob pedido), `hangar-pane-list/src/mux.rs` (`list-panes -a` com os 8 campos de
 `backend/app/tmux.py:391-432`, prazo de 5 s).
 
 **Falha sem ela:** `procs::reads_children_and_argv`, `procs::fresh_read_sees_new_child` (o caso da
@@ -125,7 +125,7 @@ sessão criada há menos de 1 s), `mux::parses_list_panes_fields` (inclusive `@c
 ### Task 4: Leitores de processos e panes no Windows e no macOS
 
 **Arquivos:** `crates/hangar-server/Cargo.toml` (`sysinfo`, só `cfg(not(target_os = "linux"))`),
-`list/procs.rs`, `list/mux.rs` (psmux: endereço `=<sessão>:<janela>.<pane>`, `PSMUX_SESSION`, byte
+`list/procs.rs`, `hangar-pane-list/src/mux.rs` (psmux: endereço `=<sessão>:<janela>.<pane>`, `PSMUX_SESSION`, byte
 inválido trocado), `docs/decisoes/windows.md` (regra nova, se houver).
 
 **Falha sem ela:** `mux::parses_psmux_list_panes` (`%N` repetido entre sessões),
