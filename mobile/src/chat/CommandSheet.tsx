@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { getCommands } from '@hangar/core';
+import { codexCommandDescription, getCommands } from '@hangar/core';
 import type { CommandInfo } from '@hangar/core';
 import { Sheet } from '../ui/Sheet';
 import { superficie } from '../theme/superficie';
@@ -71,7 +71,7 @@ const BUILTIN_DESCRIPTION: Record<string, () => string> = {
 };
 
 export function commandDescription(c: CommandInfo): string | null {
-  return (c.source === 'builtin' ? BUILTIN_DESCRIPTION[c.name]?.() : undefined) ?? c.description ?? null;
+  return codexCommandDescription(c) ?? (c.source === 'builtin' ? BUILTIN_DESCRIPTION[c.name]?.() : undefined) ?? c.description ?? null;
 }
 
 export function confirmDestructive(c: CommandInfo, run: () => void) {

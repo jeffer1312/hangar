@@ -9,15 +9,18 @@ Cargo.toml, não de uma lista: crate novo de que o desktop dependa entra sozinho
 Escreve também `rust_packages=` (os crates do workspace que mudaram e os que dependem deles, cujos
 testes o PR roda) e `rust_server=` (se o hangar-server está entre eles). `--rust-packages` imprime
 só essa lista, um por linha, para o scripts/verificar-local.
+`--ci` seleciona as partes do ci.yml no PR. `--all` nesse modo liga todas.
 """
 import sys
 import tomllib
+from fnmatch import fnmatchcase
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 
 # Mudou o próprio portão: tudo roda, senão um portão quebrado passaria sem ser exercitado.
-GATE = ("scripts/gate-areas.py", "scripts/rule-tests.py", "scripts/rust-pr-tests.py", ".github/workflows/gate.yml")
+GATE = ("scripts/gate-areas.py", "scripts/rule-tests.py", "scripts/rust-pr-tests.py", "scripts/test_ci_areas.py",
+        "scripts/test_rust_pr_tests.py", ".github/workflows/gate.yml")
 
 # O que pode derrubar as travas do scripts/rule-tests.py; o resto é das suítes do push.
 CRATES = ROOT / "crates"
@@ -29,8 +32,19 @@ RUST_READS = ("backend/tests/fixtures/", "resources/", "messages/", "packages/co
 SERVER = ("crates/",) + RUST_READS
 NATIVE = ("desktop-native/", "crates/Cargo.toml", "packages/core/src/contextRefs.fixtures.json",
           "packages/core/src/whatsappInvisible.fixtures.json")
-MOBILE = ("mobile/", "packages/core/", "messages/", "project.inlang/", "scripts/i18n-compile.mjs",
-          "scripts/verificar-app.mjs", ".node-version", "package.json", "package-lock.json")
+NODE = (".node-version", "package.json", "package-lock.json")
+INLANG = ("messages/", "project.inlang/", "scripts/i18n-compile.mjs")
+MOBILE_SHARED = ("packages/core/", "scripts/verificar-app.mjs") + NODE + INLANG
+MOBILE_CONFIG = ("mobile/package.json", "mobile/package-lock.json", "mobile/babel.config.js", "mobile/metro.config.js",
+                 "mobile/app.json", "mobile/eas.json", "mobile/plugins/")
+CI_ALL = (".github/workflows/ci.yml", "scripts/gate-areas.py", "scripts/test_ci_areas.py")
+CI_BACKEND = ("backend/", "crates/", "plugins/", "skills/", "scripts/", "shell/", "resources/", "examples/",
+              "docs/atualizacoes/", "VERSION", "install.sh", "install.ps1", "bootstrap.sh", "bootstrap.ps1",
+              ".github/workflows/server-jobs.yml") + NODE + INLANG
+CI_FRONTEND = ("frontend/", "packages/", "assets/", "VERSION", "tsconfig.json",
+               "crates/hangar-api/tests/fixtures/status.json",
+               "plugins/hangar/hooks/contextRefs.ts", "plugins/hangar/hooks/contextRefs.fixtures.ts") + NODE + INLANG
+CI_STATUSLINE = (".node-version", "scripts/configure-statusline.cjs", "scripts/test-configure-statusline.cjs")
 
 
 def workspace_root(manifest: Path) -> Path | None:
@@ -143,23 +157,36 @@ def touches(files: list[str], prefixes: tuple[str, ...]) -> bool:
 
 
 def main() -> None:
+    if "--ci" in sys.argv[1:]:
+        files = [] if "--all" in sys.argv[1:] else sys.stdin.read().split("\0")
+        every = "--all" in sys.argv[1:] or touches(files, CI_ALL)
+        for name, paths in zip(("backend", "frontend", "statusline"), (CI_BACKEND, CI_FRONTEND, CI_STATUSLINE)):
+            print(f"{name}={'true' if every or touches(files, paths) else 'false'}")
+        return
     if "--rust-packages" in sys.argv[1:]:
         print("\n".join(rust_packages([line.strip() for line in sys.stdin if line.strip()])))
         return
     if "--all" in sys.argv[1:]:
         areas = dict(server=True, native=True, mobile=True)
         files = None
+        gate_changed = True
+        mobile_full = True
     else:
-        files = [line.strip() for line in sys.stdin if line.strip()]
-        every = touches(files, GATE)
+        files = sys.stdin.read().split("\0") if "--null" in sys.argv[1:] else [line.strip() for line in sys.stdin if line.strip()]
+        gate_changed = touches(files, GATE)
+        mobile_full = gate_changed or touches(files, MOBILE_SHARED + MOBILE_CONFIG) or any(
+            fnmatchcase(path, "mobile/tsconfig*.json") or fnmatchcase(path, "mobile/vitest*.ts") for path in files
+        )
         areas = dict(
-            server=every or touches(files, SERVER),
-            native=every or touches(files, NATIVE + tuple(native_crates())),
-            mobile=every or touches(files, MOBILE),
+            server=gate_changed or touches(files, SERVER),
+            native=gate_changed or touches(files, NATIVE + tuple(native_crates())),
+            mobile=mobile_full or touches(files, ("mobile/",)),
         )
     for name, on in areas.items():
         print(f"{name}={'true' if on else 'false'}")
-    packages = rust_packages(None if files is None or touches(files, GATE) else files) if areas["server"] else []
+    print(f"gate_changed={'true' if gate_changed else 'false'}")
+    print(f"mobile_full={'true' if mobile_full else 'false'}")
+    packages = rust_packages(None if gate_changed else files) if areas["server"] else []
     print(f"rust_packages={' '.join(packages)}")
     print(f"rust_server={'true' if 'hangar-server' in packages else 'false'}")
 

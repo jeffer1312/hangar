@@ -135,16 +135,23 @@ fn write_json(path: &Path, value: Value) {
 }
 
 /// Cliente MCP mínimo do transporte HTTP streamable: `initialize`, avisos e pedidos com resposta.
-struct Mcp { addr: SocketAddr, headers: Vec<(String, String)>, session: Option<String>, next: u64 }
+struct Mcp { addr: SocketAddr, headers: Vec<(String, String)>, session: Option<String>, next: u64, instructions: String }
 
 impl Mcp {
     async fn open(addr: SocketAddr, headers: &[(&str, &str)]) -> Mcp {
-        let mut mcp = Mcp { addr, headers: headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), session: None, next: 0 };
+        let mut mcp = Mcp {
+            addr,
+            headers: headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+            session: None,
+            next: 0,
+            instructions: String::new(),
+        };
         let init = mcp.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {},
             "clientInfo": {"name": "teste", "version": "0"}})).await;
         // Tools que nasceram depois do Python entram no fim do texto dele.
-        let instructions = init["result"]["instructions"].as_str().unwrap_or_default();
+        let instructions = init["result"]["instructions"].as_str().unwrap_or_default().to_owned();
         assert!(instructions.starts_with(PYTHON_INSTRUCTIONS.trim_end_matches('.')), "{init}");
+        mcp.instructions = instructions;
         let accepted = mcp.post(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).send().await.unwrap();
         assert_eq!(accepted.status(), 202);
         mcp
@@ -237,9 +244,11 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
     let names = |tools: &[Value]| tools.iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     let known = names(&python);
     let all = names(listed.as_array().unwrap());
-    for tool in ["request_secret", "vault_list", "vault_exec", "vault_file", "vault_fill", "mission",
-                 "whatsapp_chats", "whatsapp_read", "whatsapp_search", "whatsapp_request_media", "whatsapp_draft"] {
+    for tool in ["request_secret", "vault_list", "vault_exec", "vault_file", "vault_fill", "mission"] {
         assert!(all.iter().any(|n| n == tool), "falta {tool} no catálogo");
+    }
+    for tool in ["whatsapp_chats", "whatsapp_read", "whatsapp_search", "whatsapp_request_media", "whatsapp_draft"] {
+        assert!(!all.iter().any(|n| n == tool), "{tool} não deveria aparecer sem WhatsApp instalado");
     }
     let listed: Vec<Value> = listed.as_array().unwrap().iter()
         .filter(|t| t["name"].as_str().is_some_and(|n| known.iter().any(|k| k == n))).cloned().collect();
@@ -278,6 +287,35 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
         for key in ["initial_prompt", "engine_account", "omp_profile", "claude_customizations", "inherit", "remember_provider"] {
             assert!(rust["inputSchema"]["properties"][key].is_object(), "o pedido de abertura inteiro: falta {key}");
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whatsapp_tools_and_instructions_appear_only_when_installed() {
+    let s = scene().await;
+    let wa_tools = ["whatsapp_chats", "whatsapp_read", "whatsapp_search", "whatsapp_request_media", "whatsapp_draft"];
+
+    let mut off = Mcp::open(s.addr, &[]).await;
+    assert!(!off.instructions.contains("whatsapp_chats"), "instruções sem WhatsApp: {}", off.instructions);
+    assert!(!off.instructions.contains("WhatsApp do dono"), "instruções sem WhatsApp: {}", off.instructions);
+    let listed_off = off.request("tools/list", json!({})).await["result"]["tools"].clone();
+    let names_off: Vec<&str> = listed_off.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    for tool in wa_tools {
+        assert!(!names_off.contains(&tool), "{tool} deveria ficar fora sem install.json");
+    }
+
+    let bin = s.home.join(".hangar/whatsapp-service/bin/v1/hangar-whatsapp");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::write(&bin, b"ok").unwrap();
+    write_json(&s.home.join(".hangar/whatsapp-service/install.json"), json!({"tag": "v1", "binary": bin}));
+
+    let mut on = Mcp::open(s.addr, &[]).await;
+    assert!(on.instructions.contains("whatsapp_chats"), "instruções com WhatsApp: {}", on.instructions);
+    assert!(on.instructions.contains("WhatsApp do dono"), "instruções com WhatsApp: {}", on.instructions);
+    let listed_on = on.request("tools/list", json!({})).await["result"]["tools"].clone();
+    let names_on: Vec<&str> = listed_on.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    for tool in wa_tools {
+        assert!(names_on.contains(&tool), "falta {tool} com WhatsApp instalado");
     }
 }
 
@@ -660,7 +698,8 @@ async fn browser_verbs_go_to_the_desktop_app() {
     }).await;
     let layout = mcp.call("browser", json!({"verbo": "layout", "args": [1366, 768]})).await;
     assert_eq!((first_text(&layout), layout.get("structuredContent")), ("layout: 1366x768".to_owned(), None));
-    assert_eq!(seen.lock().unwrap()[0], json!({"chave": "casa::beta", "verbo": "layout", "args": ["1366", "768"]}));
+    // O prazo da chamada vai junto: o app desiste do verbo que passou dele na fila.
+    assert_eq!(seen.lock().unwrap()[0], json!({"chave": "casa::beta", "verbo": "layout", "args": ["1366", "768"], "deadline_ms": 45000}));
     assert!(!failed(&mcp.call("browser", json!({"verbo": "shot", "aba": 2})).await));
     let shot = seen.lock().unwrap()[1].clone();
     assert_eq!(shot["aba"], 2);
@@ -1521,7 +1560,7 @@ async fn a_cancelled_whatsapp_draft_is_declined_unless_already_approved() {
         let s = scene_shared(false, None, false, "", true).await;
         let fake = fake_whatsapp(&s.home, 2, json!({"state": "sending"})).await;
         let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
-        let canceller = Mcp { addr: mcp.addr, headers: mcp.headers.clone(), session: mcp.session.clone(), next: 0 };
+        let canceller = Mcp { addr: mcp.addr, headers: mcp.headers.clone(), session: mcp.session.clone(), next: 0, instructions: String::new() };
         let request = mcp.next + 1;
         let task = tokio::spawn(async move { mcp.request("tools/call", json!({"name": "whatsapp_draft",
             "arguments": {"chat": "5564999", "text": "oi"}})).await });
@@ -1538,7 +1577,7 @@ async fn a_cancelled_whatsapp_draft_is_declined_unless_already_approved() {
         if approved {
             // A ausência se prova por um rascunho de controle, pendente, na mesma sessão MCP e cancelado depois: o
             // cancelamento dos dois passa em ordem pelo mesmo laço, e a recusa do controle chega pelo mesmo caminho.
-            let mut other = Mcp { addr: canceller.addr, headers: canceller.headers.clone(), session: canceller.session.clone(), next: 99 };
+            let mut other = Mcp { addr: canceller.addr, headers: canceller.headers.clone(), session: canceller.session.clone(), next: 99, instructions: String::new() };
             let control = tokio::spawn(async move { other.request("tools/call", json!({"name": "whatsapp_draft",
                 "arguments": {"chat": "5564998", "text": "controle"}})).await });
             let control_id = until(&fake, || fake.drafts.lock().unwrap().get(1).and_then(|d| d["id"].as_str().map(str::to_owned))).await;
@@ -1569,7 +1608,7 @@ async fn a_draft_born_after_the_call_was_cancelled_is_declined() {
     let s = scene_shared(false, None, false, "", true).await;
     let fake = fake_whatsapp(&s.home, 2, json!({})).await;
     let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
-    let canceller = Mcp { addr: mcp.addr, headers: mcp.headers.clone(), session: mcp.session.clone(), next: 0 };
+    let canceller = Mcp { addr: mcp.addr, headers: mcp.headers.clone(), session: mcp.session.clone(), next: 0, instructions: String::new() };
     let request = mcp.next + 1;
     let task = tokio::spawn(async move { mcp.request("tools/call", json!({"name": "whatsapp_draft",
         "arguments": {"chat": "lento", "text": "oi"}})).await });

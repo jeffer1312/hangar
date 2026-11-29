@@ -1035,6 +1035,17 @@ export async function rejectsDeliveryField(res: Response): Promise<boolean> {
 /** Com `delivery`, devolve se o servidor a pôs "Na conversa"; `false` é a fila comum (servidor que não leva o modo a
  *  esta sessão ou anterior a ele). */
 export async function sendInputForServer(s: Server, name: string, text: string, delivery?: 'conversation'): Promise<boolean> {
+  const { response, accepted } = await postInputForServer(s, name, text, delivery);
+  return accepted && (await readInputReceipt(response))?.conversation !== false;
+}
+
+export async function sendInputReceiptForServer(s: Server, name: string, text: string, delivery?: 'conversation'): Promise<{ conversation: boolean; consumed: boolean }> {
+  const { response, accepted } = await postInputForServer(s, name, text, delivery);
+  const body = await readInputReceipt(response);
+  return { conversation: accepted && body?.conversation !== false, consumed: body?.consumed === true };
+}
+
+async function postInputForServer(s: Server, name: string, text: string, delivery?: 'conversation') {
   const post = (body: Record<string, string>) => apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/input`, {
     method: 'POST',
     body: JSON.stringify(body),
@@ -1045,10 +1056,12 @@ export async function sendInputForServer(s: Server, name: string, text: string, 
   // Outro 422 é recusa de verdade e aparece, sem trocar o modo calado.
   if (delivery && res.status === 422 && await rejectsDeliveryField(res)) { res = await post({ text }); accepted = false; }
   if (!res.ok) throw await failureWithCode(res);
-  if (!accepted) return false;
-  // Só o `false` dito pelo servidor é fila comum: corpo ilegível não prova nada, e a mensagem segue na conversa.
-  const body = await res.json().catch(() => null) as { conversation?: unknown } | null;
-  return body?.conversation !== false;
+  return { response: res, accepted };
+}
+
+// Só o `false` dito pelo servidor é fila comum: corpo ilegível não prova nada, e a mensagem segue na conversa.
+async function readInputReceipt(response: Response) {
+  return await response.json().catch(() => null) as { conversation?: unknown; consumed?: unknown } | null;
 }
 
 // Responde uma opção do picker (awaiting_input) direto do card. Mesma convenção de índice do
@@ -2659,8 +2672,8 @@ export async function reorderQueuedMessage(name: string, entryId: string, before
     { method: 'POST', body: JSON.stringify({ id: entryId, before_id: beforeId }) });
 }
 
-export async function sendInput(name: string, text: string, server?: Server | null): Promise<void> {
-  await sessionFetch<{ ok: boolean }>(server, `/api/sessions/${encodeURIComponent(name)}/input`, {
+export function sendInput(name: string, text: string, server?: Server | null): Promise<{ ok: boolean; consumed?: boolean }> {
+  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/input`, {
     method: 'POST',
     body: JSON.stringify({ text }),
   });
@@ -2672,7 +2685,7 @@ export async function sendInput(name: string, text: string, server?: Server | nu
 export async function steerSession(
   name: string,
   text?: string, server?: Server | null,
-): Promise<{ ok: boolean; promoted?: boolean; confirmed?: number; queued_ids?: string[] }> {
+): Promise<{ ok: boolean; promoted?: boolean; confirmed?: number; queued_ids?: string[]; consumed?: boolean }> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/steer`, {
     method: 'POST',
     body: text === undefined ? undefined : JSON.stringify({ text }),
@@ -5089,6 +5102,21 @@ export async function checkInviteForServer(s: Server): Promise<boolean> {
 // ── Páginas de servidor do app (Configurações): variantes com o servidor explícito ────────────
 // O menu de Configurações escolhe a máquina; ler do servidor "ativo" global trocaria de máquina calado.
 
+export interface ResourceCatalogItem {
+  details?: string;
+  name: string;
+  description: string;
+  catalog: number;
+  load: number | null;
+}
+export interface ResourceCatalog {
+  skills: ResourceCatalogItem[];
+  tools: ResourceCatalogItem[];
+}
+export function getResourceCatalog(server: Server, signal?: AbortSignal): Promise<ResourceCatalog> {
+  return apiFetchForServer(server, '/api/resource-catalog', { signal: comTeto(signal, 10_000) }, 10_000);
+}
+
 export function getOrqPoliticaForServer(s: Server, signal?: AbortSignal): Promise<import('./orquestracao').OrqPolitica> {
   return apiFetchForServer(s, '/api/orquestracao/politica', { signal: comTeto(signal, 10_000) }, 10_000);
 }
@@ -5100,6 +5128,10 @@ export function putOrqContaForServer(
 ): Promise<{ ok: boolean; mtime: number }> {
   return apiFetchForServer(s, `/api/orquestracao/politica/${encodeURIComponent(conta)}`,
     { method: 'PUT', body: JSON.stringify(body) }, 10_000);
+}
+
+export function putOrchestrationActiveForServer(s: Server, active: boolean): Promise<{ ok: boolean; active: boolean }> {
+  return apiFetchForServer(s, '/api/orquestracao/active', { method: 'PUT', body: JSON.stringify({ active }) }, 10_000);
 }
 
 export function getDiagSummaryForServer(s: Server, signal?: AbortSignal): Promise<ResumoDiag> {
@@ -5279,4 +5311,15 @@ export function wipeWhatsApp(s: Server): Promise<{ logout: 'done' | 'not_done' |
 
 export function uninstallWhatsApp(s: Server, logout: boolean): Promise<unknown> {
   return postWhatsApp(s, 'uninstall', { confirm: true, logout }, WHATSAPP_UNINSTALL_MS);
+}
+
+/** Troca entre agentes; as trocas de conta dentro do mesmo agente usam suas rotas próprias. */
+export function transferConversation(
+  name: string,
+  request: { credential_id: string; source_life: string; source_jsonl: string; model: string; effort?: string | null },
+  server: Server,
+): Promise<{ ok: boolean; provider: 'claude' | 'codex'; conta: string; model: string; effort: string | null; transfer_id: string }> {
+  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/conta`, {
+    method: 'POST', body: JSON.stringify(request), signal: comTeto(undefined, 720_000),
+  });
 }

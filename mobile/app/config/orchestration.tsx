@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, Switch, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  getOrqPoliticaForServer, putOrqContaForServer,
+  getOrqPoliticaForServer, putOrchestrationActiveForServer, putOrqContaForServer,
   type ContaInventario, type ContaPolitica, type OrqPolitica,
 } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
@@ -91,6 +91,30 @@ export default function OrchestrationPage() {
     load();
     return () => { generation.current++; };
   }, [load, server?.id, server?.baseUrl, server?.token]);
+
+  const toggleActive = (active: boolean) => {
+    if (!server || !data || saving || loading) return;
+    const gen = generation.current;
+    setSaving(true);
+    setError('');
+    setSaved(false);
+    putOrchestrationActiveForServer(server, active)
+      .then((res) => {
+        if (gen !== generation.current) return;
+        if (!res?.ok || typeof res.active !== 'boolean') {
+          setError(m.native_invalid_response());
+          return;
+        }
+        generation.current++;
+        setData((prev) => (prev ? { ...prev, active: res.active } : prev));
+        setSaved(true);
+      })
+      .catch((cause: unknown) => {
+        if (gen !== generation.current) return;
+        setError(errorText(cause));
+      })
+      .finally(() => setSaving(false));
+  };
 
   const send = (target: Draft, ligada: boolean) => {
     if (!server || !data || saving || reloadRequired) return;
@@ -272,6 +296,17 @@ export default function OrchestrationPage() {
     <Pagina>
       {header}
       <View style={styles.row}><Chip>{m.native_server_scope()}</Chip></View>
+      <SectionCard>
+        <View style={[styles.switchRow, styles.activeRow]}>
+          <View style={styles.texts}>
+            <Text style={[styles.label, { color: c.text }]}>{m.native_orchestration_skills_enabled()}</Text>
+            <Text style={muted}>{m.native_orchestration_skills_enabled_help()}</Text>
+          </View>
+          <Switch value={data.active ?? true} disabled={saving || loading}
+            accessibilityLabel={m.native_orchestration_skills_enabled()}
+            onValueChange={toggleActive} />
+        </View>
+      </SectionCard>
       {data.politica.length === 0 ? <InfoNotice text={m.native_orchestration_unrestricted()} /> : null}
       {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
       {saved && !error ? <Text accessibilityRole="text" style={[styles.text, { color: theme.tokens.status.success }]}>{m.native_orchestration_saved()}</Text> : null}
@@ -345,6 +380,7 @@ const styles = StyleSheet.create((theme) => ({
   texts: { flex: 1, minWidth: 0, gap: theme.base.space[0.5] },
   detail: { borderTopWidth: 1, paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[3], gap: theme.base.space[3] },
   switchRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[3] },
+  activeRow: { paddingHorizontal: theme.base.space[4], paddingVertical: theme.base.space[3] },
   check: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], minHeight: 40 },
   dim: { opacity: 0.5 },
   addRow: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },

@@ -1,80 +1,55 @@
 ---
 name: orquestrar-auto
 description: |
-  Orquestre um trabalho com revisão independente em que um orquestrador sem modelo (`orq
-  advance`) solta as Tasks, abre executor e revisor, entrega os kick-offs e integra, e o árbitro
-  só acorda para decidir. Use SÓ quando o usuário pedir a orquestrar-auto pelo nome, ou um
-  kick-off mandar invocar orquestrar-auto com a linha Role: arbiter (só planejador e árbitro
-  carregam a skill; os demais papéis leem as páginas da orquestrar pelo caminho). NÃO ativa
-  quando o pedido é a orquestrar sem "auto", por tamanho ou risco da tarefa, por execução comum
-  de plano, nem para o modelo decidir se precisa dela.
+  Dispara SÓ quando o usuário pedir `orquestrar-auto` pelo nome ou num kick-off com `Role: arbiter`
+  que a nomeie (orquestração com `orq advance` sem modelo). Nunca ativar para `orquestrar` sem
+  "auto", nem inferir por tamanho, risco ou execução comum de plano.
 allowed-tools: Bash(hangar-send:*), Bash(git status:*), Bash(git log:*), Bash(git diff:*), Bash(git show:*), Bash(git branch:*), Bash(git grep:*), Bash(tmux display:*), Bash(date:*)
 ---
 
-# orquestrar-auto — router for the planner and the arbiter
+# orquestrar-auto — router (planner & arbiter)
 
-Invoke only when told: the user asked for `orquestrar-auto` by name, or a kick-off says
-`Role: arbiter` and names this skill (arbiter succession). The user asked for `orquestrar` →
-that skill, not this one.
+Invoke only when user names `orquestrar-auto` or on an arbiter-succession kick-off naming this skill (`orquestrar` without "auto" → that skill).
 
-The pipeline is `orquestrar`'s: phases, roles, contract lines, locks, the `orq` tool. One thing
-changes from launch on: the orchestrator — `orq advance`, a program without a model, run after
-every commit, verdict and delivery and on every watchdog round — releases the ready Tasks,
-opens executor and reviewer from `## Quem é quem`, delivers the kick-offs of this skill's molds,
-merges, runs the plan's `Integração:` and takes proof batches. The arbiter wakes only for what
-the rule cannot decide.
+Same pipeline as `orquestrar` (phases, roles, contract lines, locks, `orq`), except from launch on a model-free program (`orq advance`, run after every commit/verdict/delivery and every watchdog cycle) releases ready Tasks, opens executor/reviewer from `## Quem é quem`, sends kick-offs from this skill's molds, merges, runs `Integração:`, and takes proof batches. Arbiter wakes only for decisions without a rule.
 
-`orq` below = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`. Wherever an
-`orquestrar` page writes `${CLAUDE_SKILL_DIR}`, use `~/.claude/skills/orquestrar`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`. Wherever an `orquestrar` page writes `${CLAUDE_SKILL_DIR}`, use `~/.claude/skills/orquestrar`.
 
 ## Phases
 
 | Phase | Who | Read |
 |---|---|---|
-| 0–1. Research, spec + plan | planner, with the user | `~/.claude/skills/orquestrar/references/planejamento.md` (+ `~/.claude/skills/orquestrar/references/planejamento-equipe.md`), with the additions below |
-| 2. Launch | session selected as arbiter | `references/lancamento.md` — never the regular orquestrar launch |
+| 0–1. Research, spec + plan | planner + user | `~/.claude/skills/orquestrar/references/planejamento.md` (+ `~/.claude/skills/orquestrar/references/planejamento-equipe.md`) + additions below |
+| 2. Launch | arbiter | `references/lancamento.md` (never regular `orquestrar` launch) |
 | 3. Execution | orchestrator + executor + reviewer | arbiter: `references/arbitro.md` |
-| 4–5. Branch review, retrospective | fresh sessions | the arbiter fires them from `references/arbitro.md` |
+| 4–5. Branch review, retrospective | fresh sessions | fired by arbiter from `references/arbitro.md` |
 
-Phase-1 additions, written into the plan and the contract before approval:
-
-- Route is `full`. A work that fits `audit` runs under `orquestrar`: tell the user in one line.
-- Use this work's record configured through the UI or LLM; at launch link it to the gid
-  without importing defaults/previous executions or regenerating choices. Names belong to
-  the current work.
-- `## Quem é quem`: `papel` written exactly `executor` and `revisor`; the `executor` row ends
-  its `sessão` in `*` (one session per Task); every row the orchestrator opens carries its full
-  `abertura` cell.
-- Every file two Tasks of a wave share is declared additive in the plan, with its insertion
-  discipline (`~/.claude/skills/orquestrar/references/paralelo-worktree.md`, "The cost"); a
-  conflict anywhere else wakes the arbiter.
-- The a-priori estimate (time and rounds per Task) is in the orchestration plan.
+Phase-1 additions (in plan & contract before approval):
+- Route is `full` (work fitting `audit` runs under `orquestrar` — tell user in one line).
+- Use this work's configured record (UI/LLM) and link it to gid at launch without importing defaults/prior runs or regenerating choices; names belong to current work.
+- `## Quem é quem`: `papel` written verbatim `executor` and `revisor`; `executor` `sessão` ends in `*` (1 session/Task); every orchestrator-opened row carries its full `abertura` cell.
+- Every file shared by two wave Tasks is declared additive in plan with insertion discipline (`~/.claude/skills/orquestrar/references/paralelo-worktree.md`, "Unchanged invariants & setup"); conflict elsewhere wakes arbiter.
+- Plan carries a-priori estimates (time + rounds per Task).
 
 ## Who reads what
 
-Only the planner and the arbiter invoke this skill. Every other role gets a kick-off pointing at
-its `orquestrar` page and reads nothing of this skill.
+Only planner and arbiter invoke this skill; other roles read only their `orquestrar` page via kick-off.
 
-| Role | Page | You are this when |
+| Role | Page | Trigger |
 |---|---|---|
-| planner | `~/.claude/skills/orquestrar/references/planejamento.md` | the user asked you for the work; no kick-off exists |
-| arbiter | `references/arbitro.md` (+ `references/lancamento.md` at launch) | role declared and session selected in this work's configuration |
-| executor | `~/.claude/skills/orquestrar/references/executor.md` | kick-off says `Role: executor` |
-| reviewer | `~/.claude/skills/orquestrar/references/revisor.md` | kick-off says `Role: reviewer` |
-| branch review | `~/.claude/skills/orquestrar/references/revisao-final.md` | kick-off says `Role: branch review` |
-| retrospective | `~/.claude/skills/orquestrar/references/retrospectiva.md` | kick-off says `Role: retrospective` |
+| planner | `~/.claude/skills/orquestrar/references/planejamento.md` | user requested work; no kick-off |
+| arbiter | `references/arbitro.md` (+ `references/lancamento.md` at launch) | selected as arbiter in work config |
+| executor | `~/.claude/skills/orquestrar/references/executor.md` | kick-off `Role: executor` |
+| reviewer | `~/.claude/skills/orquestrar/references/revisor.md` | kick-off `Role: reviewer` |
+| branch review | `~/.claude/skills/orquestrar/references/revisao-final.md` | kick-off `Role: branch review` |
+| retrospective | `~/.claude/skills/orquestrar/references/retrospectiva.md` | kick-off `Role: retrospective` |
 
-- The kick-off molds `references/kickoff-executor.md` and `references/kickoff-revisor.md` are
-  filled by `orq`; edit them only through this skill's repository.
-- A role is declared, never deduced. Refuse one that contradicts what you are doing.
+- `orq` renders `references/kickoff-executor.md` and `references/kickoff-revisor.md`; edit only via this skill's repo.
+- Roles are declared, never inferred; refuse a contradicting one.
 
 ## Locks
 
-- Every lock of `~/.claude/skills/orquestrar/SKILL.md`, "Contract lines" and "Locks for the
-  planner and the arbiter", binds here too.
-- What the orchestrator does is never done by hand: releasing a Task, opening its sessions,
-  sending its kick-off, merging, running `Integração:`, `orq batch take`. The arbiter acts only
-  on the case it was woken for, then runs `orq advance`.
-- Messages signed `[painel: orquestrador <gid>]` come from the orchestrator. Never reply to them;
-  the orchestrator's row in Hangar takes no input.
-- Push and MR belong to the user. The orchestrator integrates on the local branch and stops.
+- All locks of `~/.claude/skills/orquestrar/SKILL.md` ("Contract lines", "Locks (planner & arbiter)") apply here.
+- Leave to `orq advance` (never do manually): releasing Tasks, opening sessions, sending kick-offs, merging, running `Integração:`, and `orq batch take`. Act only on what woke you, then run `orq advance`.
+- Messages signed `[painel: orquestrador <gid>]` come from the orchestrator: read only, never reply (the orchestrator's row in Hangar takes no input).
+- Push and MR belong to user; orchestrator integrates locally and stops.

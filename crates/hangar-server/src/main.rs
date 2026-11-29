@@ -322,6 +322,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
             std::process::exit(1);
         }
     };
+    let listening_at = hangar_core::clock::wall_now();
     tracing::info!(listen = %cfg.listen, version = env!("CARGO_PKG_VERSION"), "hangar-server de pé");
     let stopped = std::sync::Arc::new(std::sync::OnceLock::new());
     // A marca de pé e a parada sob a mesma trava: parada que chega antes do "pronto" impede a marca.
@@ -373,6 +374,11 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
         None
     });
     let telemetry = state.telemetry.clone();
+    use hangar_telemetry::events::{Dims, StartupStep};
+    // A telemetria só abre depois da porta: a etapa da porta conta com a hora em que ela abriu.
+    hangar_server::diag::count_startup_step(telemetry.as_deref(), StartupStep::Listen, listening_at, Dims::new());
+    let prep_telemetry = telemetry.clone();
+    let step_done = move |step| hangar_server::diag::count_startup_step(prep_telemetry.as_deref(), step, hangar_core::clock::wall_now(), Dims::new());
     let startup = state.startup.clone();
     let service = hangar_server::update::git_engine::Service::from_state(&state);
     let startup_environment = state.accounts.env.clone();
@@ -424,14 +430,17 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
             },
             Err(error) => tracing::warn!(code="startup_config_failed", %error, "preparação inicial sem configuração"),
         }
+        step_done(StartupStep::UpdateSteps);
         // Antes de liberar as rotas: o `settings.json` não pode ter dois escritores no começo da vida.
         // O servidor de ensaio não grava hooks da máquina, como na varredura dos canos.
         if std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1")
             && let Err(error) = tokio::task::spawn_blocking(move || hangar_server::harness_setup::sync_startup(&startup_accounts)).await {
             tracing::warn!(code = "harness_startup_failed", %error, "tarefa dos hooks e skills da subida falhou");
         }
+        step_done(StartupStep::Harness);
         startup_prewarm.clean_receipts().await;
         hangar_server::startup::prepare_sessions(startup_environment).await;
+        step_done(StartupStep::PrepareSessions);
         startup.finish();
     });
     let prewarm = state.prewarm.clone();

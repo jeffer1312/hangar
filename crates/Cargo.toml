@@ -1,12 +1,14 @@
 [workspace]
 resolver = "3"
-members =["hangar-scheduled-tasks", "hangar-conversation-transfer", "hangar-codex-transfer", "hangar-auth", "hangar-api", "hangar-core", "hangar-transcript", "hangar-omp-sync", "hangar-server", "hangar-runtime-queue", "hangar-cano", "hangar-workspace", "hangar-codex", "hangar-package", "hangar-psmux", "hangar-connect", "hangar-plugins", "hangar-update-news", "hangar-notice-ignores", "hangar-notice-actions", "hangar-workflows", "hangar-other-terminal-policy", "hangar-http-file", "hangar-desktop-theme", "hangar-opencode-cookie", "hangar-deploy", "hangar-port-preview", "hangar-session-tools", "hangar-codex-account-sync", "hangar-projects", "hangar-reviews", "hangar-docs", "hangar-computer-control-setup", "hangar-shortcut-transfer", "hangar-sidecar-prune", "hangar-usage-diary", "hangar-boot", "hangar-dream", "hangar-connectors", "hangar-mission", "hangar-delegation", "hangar-ticket-actions", "hangar-work-review", "hangar-agent-hooks", "hangar-send", "hangar-registration", "hangar-open-cli", "hangar-install-setup", "hangar-status", "hangar-local-server", "hangar-cliproxy-setup", "hangar-managed-binary", "hangar-video", "hangar-whatsapp", "hangar-guest-accounts", "hangar-connect-client", "hangar-session-open-fields", "hangar-session-open-policy", "hangar-port-tunnel","hangar-session-ports", "hangar-port-stop", "hangar-browser-host", "hangar-antigravity", "hangar-mcp-stdio", "hangar-integrations", "hangar-telemetry", "hangar-auto-continue", "hangar-placement"]
+members =["hangar-resource-catalog", "hangar-interactions", "hangar-terminal-drive", "hangar-scheduled-tasks", "hangar-conversation-transfer", "hangar-codex-transfer", "hangar-auth", "hangar-api", "hangar-core", "hangar-transcript", "hangar-omp-sync", "hangar-server", "hangar-runtime-queue", "hangar-cano", "hangar-workspace", "hangar-codex", "hangar-package", "hangar-psmux", "hangar-connect", "hangar-plugins", "hangar-update-news", "hangar-notice-ignores", "hangar-notice-actions", "hangar-workflows", "hangar-other-terminal-policy", "hangar-http-file", "hangar-desktop-theme", "hangar-opencode-cookie", "hangar-deploy", "hangar-port-preview", "hangar-session-tools", "hangar-codex-account-sync", "hangar-projects", "hangar-reviews", "hangar-docs", "hangar-computer-control-setup", "hangar-shortcut-transfer", "hangar-sidecar-prune", "hangar-usage-diary", "hangar-boot", "hangar-dream", "hangar-connectors", "hangar-mission", "hangar-delegation", "hangar-ticket-actions", "hangar-work-review", "hangar-agent-hooks", "hangar-send", "hangar-registration", "hangar-optional-skills", "hangar-open-cli", "hangar-install-setup", "hangar-status", "hangar-local-server", "hangar-cliproxy-setup", "hangar-managed-binary", "hangar-video", "hangar-whatsapp", "hangar-guest-accounts", "hangar-connect-client", "hangar-session-open-fields", "hangar-session-open-policy", "hangar-terminal-launch", "hangar-port-tunnel","hangar-session-ports", "hangar-port-stop", "hangar-browser-host", "hangar-antigravity", "hangar-agy-live", "hangar-mcp-stdio", "hangar-integrations", "hangar-telemetry", "hangar-auto-continue", "hangar-placement"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
+hangar-interactions = { path = "hangar-interactions" }
+hangar-terminal-drive = { path = "hangar-terminal-drive" }
 chrono-tz = "=0.10.4"
 iana-time-zone = "=0.1.65"
 hangar-scheduled-tasks = { path = "hangar-scheduled-tasks" }
@@ -27,6 +29,7 @@ hangar-codex-transfer = { path = "hangar-codex-transfer" }
 hangar-session-tools = { path = "hangar-session-tools" }
 hangar-send = { path = "hangar-send" }
 hangar-registration = { path = "hangar-registration" }
+hangar-optional-skills = { path = "hangar-optional-skills" }
 hangar-mcp-stdio = { path = "hangar-mcp-stdio" }
 hangar-open-cli = { path = "hangar-open-cli" }
 hangar-install-setup = { path = "hangar-install-setup" }
@@ -39,6 +42,7 @@ hangar-video = { path = "hangar-video" }
 hangar-guest-accounts = { path = "hangar-guest-accounts" }
 hangar-connect-client = { path = "hangar-connect-client" }
 hangar-antigravity = { path = "hangar-antigravity" }
+hangar-agy-live = { path = "hangar-agy-live" }
 hangar-integrations = { path = "hangar-integrations" }
 hangar-telemetry = { path = "hangar-telemetry" }
 hangar-placement = { path = "hangar-placement" }
@@ -69,6 +73,7 @@ form_urlencoded = "=1.2.2"
 futures-util = "=0.3.34"
 hyper = { version = "=1.11.1", features = ["client", "http1"] }
 hyper-util = { version = "=0.1.20", features = ["client-legacy", "http1", "tokio"] }
+http = "=1.5.0"
 reqwest = { version = "=0.13.4", default-features = false, features = ["stream"] }
 subtle = "=2.6.1"
 tracing = "=0.1.44"
@@ -87,6 +92,7 @@ hangar-other-terminal-policy = { path = "hangar-other-terminal-policy" }
 hangar-runtime-queue = { path = "hangar-runtime-queue" }
 hangar-session-open-fields = { path = "hangar-session-open-fields" }
 hangar-session-open-policy = { path = "hangar-session-open-policy" }
+hangar-terminal-launch = { path = "hangar-terminal-launch" }
 hangar-auth = { path = "hangar-auth" }
 hangar-transcript = { path = "hangar-transcript" }
 hangar-notice-actions = { path = "hangar-notice-actions" }

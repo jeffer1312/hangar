@@ -437,9 +437,15 @@ mod tests {
         let mut body = batch_body(&fresh_id(), &today);
         body["env"]["os"] = json!("windows");
         let dims = json!({"provider": "claude", "surface": "terminal", "opened_by": "person"});
+        let step = json!({"provider": "claude", "surface": "terminal", "step": "ready_wait"});
+        let ack = json!({"provider": "claude", "surface": "terminal"});
+        let startup = json!({"step": "restore", "restored": "2-3"});
         body["counters"] = json!([
             {"event": "session_ready", "dims": dims, "bucket": "lt3s", "count": 3},
             {"event": "session_opened", "dims": dims, "bucket": "lt3s", "count": 3},
+            {"event": "session_open_step", "dims": step, "bucket": "lt2s", "count": 2},
+            {"event": "send_ack", "dims": ack, "bucket": "lt300ms", "count": 4},
+            {"event": "server_startup_step", "dims": startup, "bucket": "lt20s", "count": 1},
         ]);
         assert_eq!(post_json(pool.clone(), &body).await.0, StatusCode::OK);
         let email = format!("velocidade-{}@example.test", fresh_id());
@@ -452,6 +458,10 @@ mod tests {
         let speed = data["speed"].as_array().unwrap();
         let ready = speed.iter().find(|c| c["event"] == "session_ready" && c["os"] == "windows" && c["dims"] == dims && c["bucket"] == "lt3s").unwrap();
         assert!(ready["count"].as_i64().unwrap() >= 3, "{ready}");
+        // As etapas e a entrega vêm com as dimensões e a faixa nova (lt2s, lt20s), pelo sistema do pacote.
+        for (event, dims, bucket) in [("session_open_step", &step, "lt2s"), ("send_ack", &ack, "lt300ms"), ("server_startup_step", &startup, "lt20s")] {
+            assert!(speed.iter().any(|c| c["event"] == event && c["os"] == "windows" && c["dims"] == *dims && c["bucket"] == bucket), "{event}");
+        }
         assert!(speed.iter().all(|c| c["event"] != "session_opened"), "só as medidas do bloco Velocidade");
     }
 

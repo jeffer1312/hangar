@@ -9,6 +9,7 @@ use gpui_kit::component::switch::Switch;
 use gpui_kit::component::checkbox::Checkbox;
 use crate::update::confirm::{Acceptance, Launch};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
+use crate::api::route::{RouteKind, route_kind};
 
 /// Um pedido ao servidor e o último resultado: carregando, erro, vazio e com dados saem daqui.
 pub(super) struct Remote<T> { pub(super) value: Option<Result<T, String>>, pub(super) loading: bool, pub(super) seq: u64 }
@@ -377,6 +378,7 @@ impl Hangar {
                 if !self.machines.dev_switch_busy() { self.load_dev_mode(cx); }
             }
             Page::Accounts => self.accounts_opened(cx),
+            Page::ResourceCatalog => self.load_resource_catalog(cx),
             Page::Orchestration => self.orchestration_opened(cx),
             Page::Scheduled => self.scheduled_opened(cx),
             Page::Worktrees => self.worktree_settings_opened(cx),
@@ -1399,7 +1401,30 @@ fn telemetry_batch(mut event: Value) -> Value {
     serde_json::json!({"eventos": [event]})
 }
 
-fn app_ready_batch(took: Duration) -> Value { telemetry_batch(serde_json::json!({"evento": "app.pronto", "ms": millis(took)})) }
+/// `servers`: as entradas guardadas (a de par externo, que não é guardada, fica fora).
+fn app_ready_batch(took: Duration, route: Option<RouteKind>, servers: usize) -> Value {
+    let mut event = serde_json::json!({"evento": "app.pronto", "ms": millis(took), "servers": servers});
+    if let Some(route) = route { event["route"] = Value::from(route_name(route)); }
+    telemetry_batch(event)
+}
+
+/// Sem cache de conversa neste app (abrir começa de `Chat::default`), `cache` não sai. `history`: os eventos desenhados.
+fn chat_opened_batch(took: Duration, session: &SessionInfo, route: Option<RouteKind>, history: usize) -> Value {
+    let mut event = serde_json::json!({"evento": "chat.opened", "ms": millis(took), "history": history,
+        "surface": if session.headless { "headless" } else { "terminal" }});
+    if !session.provider.is_empty() { event["provider"] = Value::from(session.provider.as_str()); }
+    if let Some(route) = route { event["route"] = Value::from(route_name(route)); }
+    telemetry_batch(event)
+}
+
+/// Os nomes do `rota.escolhida` do Expo: aqui o Tailscale só existe como o endereço salvo, que lá é `principal`.
+fn route_name(kind: RouteKind) -> &'static str {
+    match kind {
+        RouteKind::Local => "rede_local",
+        RouteKind::Connect => "connect",
+        RouteKind::Here | RouteKind::Saved | RouteKind::Tailscale => "principal",
+    }
+}
 
 /// Inteiro: o servidor descarta `ms` fracionário.
 fn millis(took: Duration) -> u64 { u64::try_from(took.as_millis()).unwrap_or(u64::MAX) }
@@ -1495,7 +1520,8 @@ impl Hangar {
         if !self.client_telemetry.take_app_ready(counts) { return; }
         let Some(api) = self.api.clone() else { return };
         let (runtime, unsent) = (self.runtime.clone(), self.client_telemetry.unsent.clone());
-        window.on_next_frame(move |_, _| send_telemetry(&runtime, api, app_ready_batch(crate::STARTED.elapsed()), unsent, |_| {}));
+        let (route, servers) = (route_kind(&api.identity()), self.servers.iter().filter(|s| !s.ephemeral).count());
+        window.on_next_frame(move |_, _| send_telemetry(&runtime, api, app_ready_batch(crate::STARTED.elapsed(), route, servers), unsent, |_| {}));
     }
 
     /// Começa a medir a abertura da conversa, na máquina dela; convite fica de fora.
@@ -1508,18 +1534,21 @@ impl Hangar {
     pub(super) fn chat_open_rendered(&mut self, window: &mut Window) {
         if self.loading { return; }
         let Some((started, api)) = self.client_telemetry.chat_open.take() else { return };
-        if self.error.is_some() || self.selected.is_none() { return; }
+        if self.error.is_some() { return; }
+        let Some(session) = self.selected.clone() else { return };
+        let (route, history) = (route_kind(&api.identity()), self.chat.events.len());
         let (runtime, unsent) = (self.runtime.clone(), self.client_telemetry.unsent.clone());
         window.on_next_frame(move |_, _| {
             // A medida vale para aquela abertura: perdida, não volta.
-            send_telemetry(&runtime, api, telemetry_batch(serde_json::json!({"evento": "chat.opened", "ms": millis(started.elapsed())})), unsent, |_| {});
+            send_telemetry(&runtime, api, chat_opened_batch(started.elapsed(), &session, route, history), unsent, |_| {});
         });
     }
 }
 
 #[cfg(test)]
 mod telemetry_tests {
-    use super::{ClientTelemetry, app_ready_batch, millis, settings_values};
+    use super::{ClientTelemetry, app_ready_batch, chat_opened_batch, millis, settings_values};
+    use crate::api::route::RouteKind;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
@@ -1579,10 +1608,24 @@ mod telemetry_tests {
         let mut failed = ClientTelemetry::new(None);
         assert!(!failed.take_app_ready(false));
         assert!(!failed.take_app_ready(true), "primeira carga que falhou não espera a segunda");
-        let mut batch = app_ready_batch(Duration::from_micros(1_234_567));
+        let mut batch = app_ready_batch(Duration::from_micros(1_234_567), Some(RouteKind::Local), 3);
         let ts = batch["eventos"][0].as_object_mut().unwrap().remove("ts").expect("sem ts a linha não conta");
         assert!(chrono::DateTime::parse_from_rfc3339(ts.as_str().unwrap()).is_ok());
-        assert_eq!(batch, serde_json::json!({"eventos": [{"evento": "app.pronto", "ms": 1234, "cliente": "native"}]}));
+        assert_eq!(batch, serde_json::json!({"eventos": [{"evento": "app.pronto", "ms": 1234, "route": "rede_local", "servers": 3, "cliente": "native"}]}));
+        let unknown = app_ready_batch(Duration::ZERO, None, 1);
+        assert!(unknown["eventos"][0].get("route").is_none(), "rota não decidida fica de fora");
+    }
+
+    #[test]
+    fn telemetry_chat_opened_carries_the_session_route_and_history_but_no_cache() {
+        let session = crate::api::dto::SessionInfo { name: "nome-privado".into(), provider: "codex".into(), headless: true, ..Default::default() };
+        let mut batch = chat_opened_batch(Duration::from_millis(850), &session, Some(RouteKind::Tailscale), 42);
+        assert!(batch["eventos"][0].as_object_mut().unwrap().remove("ts").is_some());
+        assert_eq!(batch, serde_json::json!({"eventos": [{"evento": "chat.opened", "ms": 850, "provider": "codex", "surface": "headless",
+            "route": "principal", "history": 42, "cliente": "native"}]}));
+        let terminal = crate::api::dto::SessionInfo { name: "x".into(), ..Default::default() };
+        let event = &chat_opened_batch(Duration::ZERO, &terminal, Some(RouteKind::Connect), 0)["eventos"][0];
+        assert_eq!((event["surface"].as_str(), event["route"].as_str(), event.get("provider")), (Some("terminal"), Some("connect"), None));
     }
 
     #[test]

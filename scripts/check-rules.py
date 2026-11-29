@@ -49,8 +49,9 @@ LINE_RULES = (
         re.compile(r"(?!)")),
     LineRule(
         "LANCADOR", "Sessão aberta fora do lançador",
-        "Abrir sessão é de um lançador só (crates/hangar-server/src/session_open); o resto manda um SessionOpenRequest.",
-        ("crates/*.rs",), re.compile(r"['\"]([^'\"\n]*\s)?new-session(?![\w-])"), re.compile(r"^crates/hangar-server/src/session_open/")),
+        "A abertura de sessão passa por hangar-terminal-launch e session_open. Os outros módulos mandam um SessionOpenRequest.",
+        ("crates/*.rs",), re.compile(r"['\"]([^'\"\n]*\s)?new-session(?![\w-])"),
+        re.compile(r"^crates/(?:hangar-server/src/session_open/|hangar-terminal-launch/src/lib\.rs$)")),
 )
 
 

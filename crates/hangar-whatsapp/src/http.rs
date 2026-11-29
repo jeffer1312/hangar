@@ -2,7 +2,7 @@
 //! que é do binário vai ao C2 assinado, e a resposta só passa com a assinatura dele conferida.
 use std::net::SocketAddr;
 use std::path::Path;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use axum::Router;
 use axum::extract::{ConnectInfo, Request, State};
@@ -46,6 +46,8 @@ pub struct WhatsApp {
     outbox: Outbox,
     /// Um envio por vez segura a vez do instalador: dois envios seguidos não se recusam como "atualizando".
     sending: tokio::sync::Mutex<()>,
+    /// Chamado após instalar ou remover o serviço, para atualizar as skills expostas às sessões.
+    on_install_change: OnceLock<Arc<dyn Fn() + Send + Sync>>,
     /// Avisa quando um envio fica esperando outro: a prova da fila não depende de relógio.
     #[cfg(test)]
     send_waiting: tokio::sync::Notify,
@@ -77,9 +79,26 @@ impl WhatsApp {
         let client = Client::new(ctx.paths.data.clone());
         Arc::new(Self {
             ctx, installer: Installer::default(), client, qr: Mutex::default(), outbox, sending: tokio::sync::Mutex::default(),
+            on_install_change: OnceLock::new(),
             #[cfg(test)]
             send_waiting: tokio::sync::Notify::new(),
         })
+    }
+
+    /// Verdadeiro quando o `hangar-whatsapp` está instalado no disco (mesmo critério de `install::current`).
+    pub fn is_installed(&self) -> bool {
+        install::current(&self.ctx.paths).is_some()
+    }
+
+    /// Registra o retorno chamado após instalar ou remover o serviço.
+    pub fn on_install_change(&self, hook: Arc<dyn Fn() + Send + Sync>) {
+        let _ = self.on_install_change.set(hook);
+    }
+
+    fn notify_install_change(&self) {
+        if let Some(hook) = self.on_install_change.get() {
+            hook();
+        }
     }
 
     /// A atualização do relógio ([`install::Mode::Auto`]). A procura no GitHub e as regras da passada correm fora da
@@ -317,7 +336,17 @@ fn start_install(wa: &WhatsApp, body: &Value) -> Response {
         tracing::warn!(code = failure.code, detail = %failure.detail, "whatsapp: aceite não gravado");
         return refused(StatusCode::INTERNAL_SERVER_ERROR, failure.code, "não consegui gravar o aceite");
     }
-    install::begin(reservation, wa.ctx.clone(), install::Mode::Manual, None);
+    let ctx = wa.ctx.clone();
+    let hook = wa.on_install_change.get().cloned();
+    drop(reservation.start(move |progress| async move {
+        let was_installed = install::current(&ctx.paths).is_some();
+        let outcome = install::install(&ctx, &*progress).await;
+        if (outcome.is_ok() || install::current(&ctx.paths).is_some() != was_installed)
+            && let Some(hook) = hook {
+            hook();
+        }
+        outcome
+    }));
     started(wa, Ok(()))
 }
 
@@ -453,6 +482,7 @@ async fn uninstall(wa: &WhatsApp, body: &Value) -> Response {
             json!({"detail": failure.detail, "logout": unlinked}));
     }
     wa.installer.forget();
+    wa.notify_install_change();
     json_response(StatusCode::OK, json!({"uninstalled": true, "logout": unlinked}))
 }
 

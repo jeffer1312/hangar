@@ -287,6 +287,8 @@ export interface HandoffDivider {
   to_provider?: string | null;
   to_model?: string | null;
   to_effort?: string | null;
+  /** A origem tinha imagens que o novo agente não recebeu. */
+  images_omitted?: boolean;
 }
 
 /** Troca de agente pedida pelo seletor de modelos: esperando o turno acabar, em curso ou que falhou. */

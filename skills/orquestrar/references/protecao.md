@@ -1,26 +1,18 @@
-# Write protection for research, review and verification sessions
+# Write protection (research, review, verification)
 
-Read when planning or opening a research, review, final-review or verification session.
+Read when planning or opening research, review, final-review, or verification sessions.
 
 ## Opening and proof
 
-Add `--read-only` to the opening command the contract defines, plus the authorized account or
-engine flags:
+Add `--read-only` to the contract's opening command (+ authorized account/engine flags):
 
 ```bash
 hangar-send --new <name> <repo> --provider <provider> --model <model> --effort <effort> --read-only
 ```
 
-- The flag protects the repository of the `cwd`, including a subfolder or worktree; keep
-  reports outside that tree.
-- The opening fails when the machine cannot protect: do not retry without the flag. At
-  planning, resolve missing support before releasing the review. A native restriction of
-  another harness replaces this one only with the same write proof.
-- After updating Hangar, restart the backend before using the flag (an older backend refuses
-  the field with HTTP 422).
-- Before reading the diff or running the script, check the pane's real command and prove it
-  inside the session: opening an existing code file for writing must be refused; a temporary
-  file in the artifacts folder must accept writes:
+- Protects `cwd` repo (including subfolders/worktrees); write reports outside that tree.
+- Creation fails when host cannot protect → never retry without `--read-only` (resolve at planning). Another harness's native restriction substitutes only with the same write proof. After updating Hangar, restart backend before using `--read-only` (older backend returns HTTP 422).
+- Before reading diffs or running scripts, check pane's real command and prove protection in-session (refused write on existing code file + accepted write in artifacts folder):
 
   ```python
   import errno, os, tempfile
@@ -35,35 +27,19 @@ hangar-send --new <name> <repo> --provider <provider> --model <model> --effort <
       artifact.write(b"ok")
   ```
 
-- Record the proof in the first report; repeat it in every new session. An old session gains
-  no protection from new instructions. A research subagent needs inherited protection or a
-  checked native restriction, not a role description.
+- Record proof in first report and repeat in every new session (an old session gains no protection from new instructions; protection is never inferred from session name). Reopening/resuming from Archive preserves `--read-only` and repeats proof; live resume recreating pane is refused. Research subagents require inherited protection or verified native restriction, not prose.
 
-## Tests that write
+## Writing tests & mutations
 
-Checks that write (cache, artifacts) and mutation run in a disposable copy outside the
-protected tree, from the frozen round object (or the approved tip in the final review):
+Run writing checks (caches/artifacts) and mutations in a disposable copy outside the protected tree, from the frozen round object (or approved tip in final review), via `orq proof -- <command>` at `$ORQ_PROOF_ROOT/sandbox`:
 
 ```bash
-git clone --no-hardlinks --no-checkout -- <repo> <new-sandbox>
-git -C <new-sandbox> checkout --detach <object>
+git clone --no-hardlinks --no-checkout -- <repo> "$ORQ_PROOF_ROOT/sandbox"
+git -C "$ORQ_PROOF_ROOT/sandbox" checkout --detach <object>
 ```
 
-- Execute a rodada por `orq proof -- <comando>` e crie a cópia em
-  `$ORQ_PROOF_ROOT/sandbox`. O comando copia os resultados para a pasta durável antes de sair;
-  o temporário e seus caches são removidos pelo `orq`. Confira que o caminho da etapa deixou
-  de existir antes de entregar o parecer. Falha na remoção impede concluir a rodada.
-- Check the copy's `HEAD` before testing; use the environment preparation the plan defines.
-- Never `git worktree add` from the protected checkout.
-- Only the copy receives the mutation; product and test fixes stay with the executor.
-- Copy results to the durable folder; remove only the sandbox this round created.
+- Verify copy's `HEAD`, prepare env per plan, mutate only the copy (never `git worktree add` from protected tree; fixes stay with executor), copy results to durable dir before exit (`orq` removes stage + caches). Confirm stage path is gone before delivering verdict (removal failure blocks round completion).
 
 ## Limits
 
-- Linux with `bwrap` only; no equivalent claimed on Windows.
-- It blocks writes through the protected paths; it does not isolate external services, the
-  Hangar API, tmux or `/proc` paths. The script also forbids asking another process to alter
-  the checkout.
-- Reopening a session preserves the flag and repeats the proof; protection is never inferred
-  from the session name. A live resume that would recreate the pane is refused: reopen with
-  `--read-only`; a conversation resumed from the Archive needs the flag too.
+Linux with `bwrap` only (no Windows equivalent). Blocks writes on protected paths only — does not isolate external services, Hangar API, tmux, or `/proc`; never ask another process to modify the checkout.

@@ -91,6 +91,15 @@ test("título começa em maiúscula mesmo quando a descrição do servidor não"
   assert.equal(headline(rec({ event: "sse.caiu", fields: { detalhe: "fluxo interrompido" } })), "A atualização ao vivo caiu no app");
 });
 
+test("pedido e leitura do app: título em português com o recurso e o porquê", () => {
+  const read = rec({ event: "leitura", action: "session.history", codigo: "http_5xx", fields: { codigo: "http_5xx", action: "session.history" } });
+  assert.equal(headline(read), "Uma leitura do app no servidor falhou (ler a conversa): " + CLIENT_CODE_LABEL.http_5xx);
+  assert.equal(happened(read).tool, "ler a conversa");
+  const act = rec({ event: "acao", action: "rota.nova", fields: { codigo: "http_4xx", causa: "erro_sessao_inexistente" } });
+  assert.equal(headline(act), "Um pedido do app ao servidor falhou: " + lowerFirst(CAUSES.erro_sessao_inexistente).replace(/\.$/, ""));
+  assert.equal(headline(rec({ event: "sse.quadro_novo", fields: {} })), "A atualização ao vivo teve um problema", "nome sem título usa a família");
+});
+
 test("sigla no começo da causa não vira minúscula", () => {
   assert.equal(lowerFirst("PC desligado"), "PC desligado");
   assert.equal(lowerFirst("O app do PC estava fechado"), "o app do PC estava fechado");

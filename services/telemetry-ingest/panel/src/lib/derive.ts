@@ -34,7 +34,8 @@ export function series<T>(days: number, valueOf: (day: string) => T, skipToday: 
 const bucketRank = (b: string) => { const i = BUCKETS.indexOf(b); return i < 0 ? BUCKETS.length : i; };
 export const byBucket = (x: string, y: string) => bucketRank(x) - bucketRank(y);
 export const bucketLabel = (b: string) => (has(BUCKET_LABEL, b) ? BUCKET_LABEL[b] : b);
-const UPPER: Record<string, string> = { lt100ms: "100 ms", lt300ms: "300 ms", lt1s: "1 s", lt3s: "3 s", lt10s: "10 s", lt30s: "30 s", ge30s: "mais de 30 s" };
+const UPPER: Record<string, string> = { lt100ms: "100 ms", lt300ms: "300 ms", lt1s: "1 s", lt2s: "2 s", lt3s: "3 s", lt5s: "5 s", lt10s: "10 s", lt20s: "20 s",
+  lt30s: "30 s", ge30s: "mais de 30 s" };
 
 export function quantileBucket(buckets: Map<string, number>, q: number) {
   const order = [...buckets.keys()].sort(byBucket);

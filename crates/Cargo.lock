@@ -1592,6 +1592,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-agy-live"
+version = "0.1.0"
+dependencies = [
+ "hangar-antigravity",
+ "hangar-transcript",
+ "serde_json",
+ "tempfile",
+ "tracing",
+]
+
+[[package]]
 name = "hangar-antigravity"
 version = "0.1.0"
 dependencies = [
@@ -1809,6 +1820,7 @@ version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
  "hangar-core",
+ "hangar-transcript",
  "proptest",
  "regex",
  "ring",
@@ -1991,6 +2003,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-interactions"
+version = "0.1.0"
+dependencies = [
+ "hangar-api",
+ "http",
+ "ring",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "hangar-local-server"
 version = "0.1.0"
 dependencies = [
@@ -2116,6 +2139,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-optional-skills"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "hangar-local-server",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "hangar-other-terminal-policy"
 version = "0.1.0"
 dependencies = [
@@ -2223,11 +2256,23 @@ dependencies = [
  "base64 0.23.1",
  "hangar-antigravity",
  "hangar-core",
+ "hangar-optional-skills",
  "libc",
  "proptest",
  "serde_json",
  "tempfile",
  "toml",
+]
+
+[[package]]
+name = "hangar-resource-catalog"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2312,6 +2357,7 @@ dependencies = [
  "form_urlencoded",
  "futures-util",
  "hangar-agent-hooks",
+ "hangar-agy-live",
  "hangar-antigravity",
  "hangar-api",
  "hangar-auth",
@@ -2336,6 +2382,7 @@ dependencies = [
  "hangar-http-file",
  "hangar-install-setup",
  "hangar-integrations",
+ "hangar-interactions",
  "hangar-local-server",
  "hangar-mcp-stdio",
  "hangar-mission",
@@ -2344,6 +2391,7 @@ dependencies = [
  "hangar-omp-sync",
  "hangar-open-cli",
  "hangar-opencode-cookie",
+ "hangar-optional-skills",
  "hangar-other-terminal-policy",
  "hangar-package",
  "hangar-placement",
@@ -2354,6 +2402,7 @@ dependencies = [
  "hangar-projects",
  "hangar-psmux",
  "hangar-registration",
+ "hangar-resource-catalog",
  "hangar-reviews",
  "hangar-runtime-queue",
  "hangar-scheduled-tasks",
@@ -2366,6 +2415,8 @@ dependencies = [
  "hangar-sidecar-prune",
  "hangar-status",
  "hangar-telemetry",
+ "hangar-terminal-drive",
+ "hangar-terminal-launch",
  "hangar-ticket-actions",
  "hangar-transcript",
  "hangar-update-news",
@@ -2522,6 +2573,39 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "hangar-terminal-drive"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "hangar-core",
+ "hangar-interactions",
+ "hangar-other-terminal-policy",
+ "hangar-transcript",
+ "proptest",
+ "serde_json",
+ "sha1_smol",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "hangar-terminal-launch"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "hangar-core",
+ "hangar-session-open-policy",
+ "libc",
+ "regex",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

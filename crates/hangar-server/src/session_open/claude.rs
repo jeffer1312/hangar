@@ -11,8 +11,7 @@ use serde_json::{Map, Value, json};
 use super::terminal::{PaneSpec, TerminalEnv};
 use super::{Account, SessionSpec};
 
-/// Variável do Code Mode experimental do Claude Code: valor `1` liga.
-pub const CODE_MODE_ENV: &str = "CLAUDE_CODE_EXPERIMENTAL_CODE_MODE";
+pub use hangar_terminal_launch::CODE_MODE_ENV;
 
 /// A rota da conta ChatGPT fixa do motor no `hangar-engine` (`cliproxy.engine_env`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -378,4 +377,3 @@ pub fn drop_foreign_model(home: &Path, config_dir: Option<&str>) -> Vec<String> 
     }
     warnings
 }
-

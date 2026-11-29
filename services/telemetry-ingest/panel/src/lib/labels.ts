@@ -134,8 +134,10 @@ export const FLAGS: Record<string, [yes: string | null, no: string | null]> = { 
   worktree: ["em worktree", null], failed: ["falhou", null], error: ["com erro", "sem erro"], ok: ["deu certo", "falhou"] };
 // Eventos que são falha de verdade: vão à seção Erros, em vermelho.
 export const BAD = new Set<string>(["problem_shown", "session_open_failed", "send_failed", "session_fallen", "client_fatal", "update_failed_code"]);
-export const BUCKETS = ["lt100ms", "lt300ms", "lt1s", "lt3s", "lt10s", "lt30s", "ge30s"];
-export const BUCKET_LABEL: Record<string, string> = { lt100ms: "menos de 100 ms", lt300ms: "100–300 ms", lt1s: "0,3–1 s", lt3s: "1–3 s", lt10s: "3–10 s", lt30s: "10–30 s", ge30s: "30 s ou mais" };
+// Pelo limite de cima: lt2s, lt5s e lt20s dividem as antigas, então lt3s, lt10s e lt30s dizem só o limite (o lote antigo põe 1–3 s em lt3s).
+export const BUCKETS = ["lt100ms", "lt300ms", "lt1s", "lt2s", "lt3s", "lt5s", "lt10s", "lt20s", "lt30s", "ge30s"];
+export const BUCKET_LABEL: Record<string, string> = { lt100ms: "menos de 100 ms", lt300ms: "100–300 ms", lt1s: "0,3–1 s", lt2s: "1–2 s", lt3s: "até 3 s",
+  lt5s: "3–5 s", lt10s: "até 10 s", lt20s: "10–20 s", lt30s: "até 30 s", ge30s: "30 s ou mais" };
 
 // Ícones Lucide dos recursos e das ferramentas; o que não está aqui usa o genérico.
 export const FEATURE_ICON: Record<string, IconName> = { search: "search", ask_history: "search", broadcast: "send", "session.answer": "reply", "session.select": "reply",
@@ -434,6 +436,10 @@ export const STEP_LABEL: Record<string, string> = {
   "sse.abrir": "Abriu o canal ao vivo", "sse.caiu": "O canal ao vivo caiu", "sse.reconectando": "Reconectando o canal ao vivo",
   "sse.retentativa": "Tentou o canal ao vivo de novo", "sse.voltou": "O canal ao vivo voltou", "tela.ver": "Abriu a tela",
   "update.arrived_failed": "Não leu as novidades da atualização", other: "Outra ação",
+  acao: "Fez um pedido ao servidor", leitura: "Leu um dado do servidor", "sse.conectou": "O canal ao vivo conectou",
+  "sse.mudo": "O canal ao vivo ficou mudo", "lista.reconectar": "Reconectou a lista de sessões", "js.erro": "O app teve um erro de JavaScript",
+  "js.promessa": "O app teve um erro de JavaScript sem tratamento", "rede.offline": "O aparelho ficou sem rede", "rede.voltou": "A rede do aparelho voltou",
+  "login.iniciado": "Começou a entrar no app", "login.concluido": "Entrou no app",
 };
 // Título de cada falha da tela na lista do painel: o que a pessoa sentiu.
 export const SCREEN_FAILURE_TITLE: Record<string, string> = {
@@ -451,6 +457,37 @@ export const SCREEN_FAILURE_TITLE: Record<string, string> = {
   "sse.reconectando": "O app ficou reconectando a atualização ao vivo", "sse.retentativa": "A atualização ao vivo precisou tentar de novo",
   "sse.voltou": "A atualização ao vivo voltou com erro", "tela.ver": "Uma tela do app deu erro ao abrir",
   "update.arrived_failed": "O app não mostrou as novidades da atualização", other: "Uma tela do app falhou num ponto sem nome",
+  acao: "Um pedido do app ao servidor falhou", leitura: "Uma leitura do app no servidor falhou",
+  "sse.conectou": "A atualização ao vivo conectou com aviso", "sse.mudo": "A atualização ao vivo ficou muda",
+  "lista.reconectar": "A lista de sessões precisou reconectar", "js.erro": "O app teve um erro interno",
+  "js.promessa": "O app teve um erro interno sem tratamento", "rede.offline": "O aparelho ficou sem rede",
+  "login.iniciado": "A entrada no app começou com aviso",
+};
+// Nome de tela sem título acima: o título vem da família (o que vem antes do ponto); o nome técnico fica embaixo.
+export const SCREEN_FAMILY_TITLE: Record<string, string> = {
+  activity: "As atividades da sessão tiveram um problema no app", anexos: "Os anexos tiveram um problema no app",
+  aparelho: "O aparelho teve um problema", api: "A conexão com o servidor teve um problema", app: "O app teve um problema",
+  atualizacao: "A atualização do app teve um problema", atualizar: "A atualização do app teve um problema",
+  busca: "A busca teve um problema", chat: "A conversa teve um problema no app", connect: "O Hangar Connect teve um problema no app",
+  cota: "A leitura da cota teve um problema", cotacao: "A cotação teve um problema", dictation: "O ditado teve um problema",
+  docs: "A documentação teve um problema no app", esfriamento: "A conversa guardada no aparelho teve um problema",
+  gallery: "A galeria teve um problema", guests: "Os convidados tiveram um problema no app",
+  integrations: "As integrações tiveram um problema no app", js: "O app teve um erro interno",
+  lista: "A lista de sessões teve um problema", login: "A entrada no app teve um problema",
+  machines: "A tela de máquinas teve um problema", rede: "A rede do aparelho teve um problema",
+  rota: "O caminho até o servidor teve um problema", servidor: "O servidor teve um problema visto pelo app",
+  servidores: "A lista de servidores teve um problema", sse: "A atualização ao vivo teve um problema",
+  status: "A tela de status teve um problema", sync: "A sincronização teve um problema", tela: "Uma tela do app teve um problema",
+  telemetry: "A tela da telemetria teve um problema", tour: "O tour do app teve um problema",
+  update: "As novidades da atualização tiveram um problema", update_all: "Atualizar todas as máquinas teve um problema",
+  voice: "A voz teve um problema", voz: "A voz teve um problema", work_review: "A revisão do trabalho teve um problema",
+};
+// Ação do pedido do app (`fields.action` de acao/leitura) que não é recurso de VALUES.feature: as leituras de CLIENT_READS.
+export const CLIENT_READ_LABEL: Record<string, string> = {
+  "sessions.list": "ler a lista de sessões", "session.history": "ler a conversa", "session.events": "abrir a conversa ao vivo",
+  "sessions.events": "abrir a lista ao vivo", "session.input": "mandar mensagem", "session.create": "abrir sessão nova",
+  "session.upload": "mandar anexo", transcribe: "transcrever o ditado", me: "conferir a entrada", status: "ler o status",
+  "update.arrived": "ler as novidades da atualização",
 };
 export const SCREEN_LABEL: Record<string, string> = { chat: "conversa", lista: "lista de sessões", sessions: "sessões", settings: "configurações",
   machines: "máquinas", servers: "servidores", login: "entrada", board: "quadro", canvas: "canvas", archive: "arquivo", search: "busca",

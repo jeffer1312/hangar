@@ -5,6 +5,7 @@ import type { ChatEvent } from '@hangar/core';
 import { chatStore, resetCreatedChat, syncChatTranscripts, _resetChatsForTests, filaCount, setChatsForeground, submitConversationDraft, isSubmitting } from './chat';
 import * as m from '../paraglide/messages';
 import { attachDictationPath, readDraft, writeDraft } from './drafts';
+import { takeChatOpenFields } from '../net/chatOpen';
 const disk = vi.hoisted(() => ({ values: new Map<string, string>(), fail: false }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({
   getString: (key: string) => disk.values.get(key),
@@ -115,6 +116,26 @@ afterEach(() => {
   configureDiag({ registrar: () => {}, novoReq: () => '' });
   _resetChatsForTests();
   vi.unstubAllGlobals();
+});
+
+test('abrir entrega ao chat.opened provedor, superfície, rota, histórico e se a conversa já estava no aparelho', async () => {
+  vi.useFakeTimers();
+  try {
+    const fields: unknown[] = [];
+    configureApi({ getBaseUrl: () => 'http://10.0.0.1:8765', getToken: () => 'tok', onUnauthorized: () => {}, origin: null,
+      createEventSource: ((url: string) => { fields.push(takeChatOpenFields()); return fakeCreateEventSource(url); }) as never });
+    syncChatTranscripts([{ serverId: 'srv1', name: 'aberta', provider: 'codex', headless: true }]);
+    historyResponses = [[ev({ id: 'a:1' }), ev({ id: 'a:2' })]];
+    const chat = chatStore('srv1', 'aberta');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    chat.release();
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    chat.release();
+    const opened = { provider: 'codex', surface: 'headless', route: 'principal', history: 2 };
+    expect(fields).toEqual([{ ...opened, cache: 'cold' }, { ...opened, cache: 'warm' }]);
+  } finally { vi.useRealTimers(); }
 });
 
 test('reabrir uma sessão com histórico vazio descarta a conversa anterior', async () => {
@@ -807,6 +828,27 @@ test('comando de barra no Codex trabalhando vai para o painel "Na fila": lá o s
   requests[0].responder({ ok: true });
   await sending;
   chat.release();
+});
+
+test.each([true, false])('recibo do Codex determina se o envio tem eco, com consumed=%s', async (consumed) => {
+  vi.useFakeTimers();
+  historyResponses = [[]];
+  const chat = chatStore('srv1', 'sess');
+  chat.setIdentity({ provider: 'codex' });
+  chat.retain();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    created[0].trigger('state', JSON.stringify({ session: 'sess', state: 'working' }));
+    const requests = fetchManual();
+    const sending = chat.send('/goal pause', undefined, 'steer');
+    expect(requests[0].url).toContain('/api/sessions/sess/steer');
+    requests[0].responder(consumed ? { ok: true, consumed: true } : { ok: true });
+    await sending;
+    expect(chat.use.getState().pending.map((entry) => entry.text)).toEqual(consumed ? [] : ['/goal pause']);
+  } finally {
+    chat.release();
+    vi.useRealTimers();
+  }
 });
 
 test('/clear com a rede caindo no POST não fica para sempre: sem reset, o eco sai no prazo', async () => {
@@ -1807,7 +1849,7 @@ describe('send vai ao servidor da conversa', () => {
 type Pedido = {
   url: string;
   init?: RequestInit;
-  responder: (body: ChatEvent[] | { ok: boolean } | null, opts?: { status?: number; etag?: string }) => void;
+  responder: (body: ChatEvent[] | { ok: boolean; consumed?: boolean } | null, opts?: { status?: number; etag?: string }) => void;
 };
 
 // fetch que só responde quando o teste manda: permite resposta atrasada chegar fora de ordem.

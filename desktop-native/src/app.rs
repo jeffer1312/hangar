@@ -58,6 +58,7 @@ mod disk;
 mod player;
 mod machines;
 mod status;
+pub(crate) mod resource_catalog;
 mod orchestration;
 mod orq_roles;
 mod orq_panel;
@@ -516,6 +517,7 @@ enum Payload {
     Device(device::DeviceReply),
     // Contas e modelos da conexão atual.
     Accounts(accounts::AccountsReply),
+    ResourceCatalog(u64, Result<Value, Failure>),
     Orchestration(orchestration::OrchestrationReply),
     // Página Atalhos da conexão atual.
     Shortcuts(shortcuts::ShortcutsReply),
@@ -1051,6 +1053,7 @@ pub struct Hangar {
     grain: Arc<RenderImage>,
     device: device::Device,
     accounts: accounts::Accounts,
+    resource_catalog: resource_catalog::CatalogPage,
     orchestration: orchestration::Orchestration,
     orq_history: Option<orq_history::History>,
     orq_history_serial: u64,
@@ -1435,7 +1438,7 @@ impl Hangar {
             appearance_note: appearance_error.map(|error| tr("settings_not_loaded").replace("{error}", &error)),
             desktop_note: None,
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
-            device: device::Device::new(window, cx), accounts: accounts::Accounts::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
+            device: device::Device::new(window, cx), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
             worktree_settings: worktree_settings::WorktreeSettings::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
@@ -1848,6 +1851,7 @@ impl Hangar {
         self.shared = shared_config::SharedConfig::default();
         self.controls = std::mem::take(&mut self.controls).after_connection();
         self.accounts = accounts::Accounts::default();
+        self.resource_catalog = Default::default();
         self.orchestration = orchestration::Orchestration::default();
         self.shortcuts = shortcuts::Shortcuts::default();
         self.harness = harness::Harnesses::default();
@@ -2683,6 +2687,10 @@ impl Hangar {
             }
             Payload::Device(reply) => { self.receive_device(reply, window, cx); return; }
             Payload::Accounts(reply) => { self.receive_accounts(reply, window, cx); return; }
+            Payload::ResourceCatalog(seq, result) => {
+                self.receive_resource_catalog(seq, result, cx);
+                return;
+            }
             Payload::Orchestration(reply) => { self.receive_orchestration(reply, cx); return; }
             Payload::Shortcuts(reply) => { self.receive_shortcuts(reply, window, cx); return; }
             Payload::Harness(reply) => { self.receive_harness(reply, cx); return; }
@@ -2777,10 +2785,16 @@ impl Hangar {
             // Entregue sem fila pelo que o servidor diz, com ou sem o Jev: a nota dele só existe quando ele decidiu.
             let delivered = delivery.delivered || matches!(delivery.timing_note.as_deref(), Some("direct" | "delivered"));
             // "Na conversa" que o servidor pôs na fila comum: o destino local passa do fim da conversa ao painel.
-            if delivery.conversation == Some(false) { self.send_queued_instead(&key, &text); }
-            self.send_settled(&key, &text, delivered, cx);
+            if delivery.consumed { self.send_consumed(&key, &text, cx); }
+            else {
+                if delivery.conversation == Some(false) { self.send_queued_instead(&key, &text); }
+                self.send_settled(&key, &text, delivered, cx);
+            }
         }
-        if !self.delivery.complete(&key, &text, outcome) { return; }
+        let consumed = result.as_ref().is_ok_and(|delivery| delivery.consumed);
+        let completed = if consumed { self.delivery.complete_control(&key, &text) }
+            else { self.delivery.complete(&key, &text, outcome) };
+        if !completed { return; }
         self.log_untimed_proofs();
         if let Some(note) = result.as_ref().ok().and_then(|d| d.timing_note.as_deref()) {
             let (message, warning) = match note {
@@ -2816,7 +2830,7 @@ impl Hangar {
             }).detach();
         }
         if result.is_ok() {
-            self.bridge_sending(key.clone(), cx);
+            if !consumed { self.bridge_sending(key.clone(), cx); }
             self.offer_tip("history");
         }
         self.sync_working_row(cx);
@@ -3699,9 +3713,9 @@ impl Hangar {
         // Só a conversa aberta tem o painel "Na fila" à vista; a de fora vai sem histórico conhecido.
         let queued: Vec<String> = if selected { self.chat.queue_panel().entries.iter().map(|e| e.text.clone()).collect() } else { Vec::new() };
         if !self.delivery.begin_beside(key.clone(), text.clone(), known, &queued) { cx.notify(); return false; }
-        // O `/steer` do Claude com terminal ignora o texto, e o do Kimi só aperta Ctrl+S; `/input` orienta somente a
-        // entrada deste envio.
-        let typed = |provider: &str| matches!(provider, "claude" | "kimi");
+        // O `/steer` do Claude com terminal ignora o texto, e o do Kimi e do Antigravity com terminal só aperta a tecla
+        // da fila da TUI; `/input` orienta somente a entrada deste envio.
+        let typed = |provider: &str| matches!(provider, "claude" | "kimi" | "antigravity");
         let kind = self.sessions_of(&key.server).iter().find(|s| s.name == key.name).map(|s| (typed(&s.provider), s.headless))
             .or_else(|| selected.then(|| { let (provider, headless) = self.provider(); (typed(provider), headless) }));
         let terminal_claude = steer == SendTiming::Direct && kind == Some((true, false));
@@ -5984,7 +5998,7 @@ impl Hangar {
                 .into_any_element(),
             Some(Ok(list)) => {
                 let matches: Vec<&CommandInfo> = list.iter().filter(|c| query.is_empty() || c.name.to_lowercase().contains(&query)
-                    || c.description.as_deref().is_some_and(|d| d.to_lowercase().contains(&query))).collect();
+                    || composer::command_description(c).is_some_and(|d| d.to_lowercase().contains(&query))).collect();
                 if matches.is_empty() { div().px(px(8.)).text_sm().text_color(theme::muted()).child(tr("commands_empty")).into_any_element() }
                 else {
                     let mut groups = div().flex().flex_col().gap(px(2.));
@@ -5996,7 +6010,7 @@ impl Hangar {
                         // Linha do web: nome em mono e descrição embaixo; argumentos e selo da origem à direita.
                         for command in items {
                             let picked = (*command).clone();
-                            let description = command.description.clone().unwrap_or_default();
+                            let description = composer::command_description(command).unwrap_or_default();
                             groups = groups.child(popup::row(SharedString::from(format!("command-{}", command.name)), false)
                                 .child(div().w_full().flex().items_center().gap_3()
                                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
@@ -6082,7 +6096,7 @@ impl Hangar {
                     .child(Button::new(SharedString::from(format!("suggest-{}", command.name))).ghost().small().w_full()
                         .child(div().flex_shrink_0().font_family(crate::theme::MONO).child(format!("/{}", command.name)))
                         .when_some(command.argument_hint.clone(), |el, hint| el.child(div().flex_shrink_0().text_xs().text_color(theme::muted()).child(hint)))
-                        .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme::muted()).child(command.description.clone().unwrap_or_default()))
+                        .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme::muted()).child(composer::command_description(&command).unwrap_or_default()))
                         .on_click(cx.listener(move |this, _, window, cx| this.pick_command(picked.clone(), false, window, cx))))
                     .when(marked, |el| el.child(div().absolute().left_0().top(px(4.)).bottom(px(4.)).w(px(3.)).rounded(px(2.)).bg(theme::accent())))
             }))
@@ -6139,7 +6153,7 @@ impl Hangar {
             self.composer.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
         }
         let editing = readable && self.queue_edit_active();
-        let steer_text = readable && has_input && !editing && (provider == "codex" || headless) && self.chat.state.state == "working"
+        let steer_text = readable && has_input && !editing && (provider == "codex" || provider == "antigravity" || headless) && self.chat.state.state == "working"
             && self.selected_key().is_none_or(|key| self.group_targets(&key, "").is_none());
         // Só o anexo espera o envio em voo; texto sai do campo e vai na vez dele.
         let blocked = self.dictation.send_pending() || if reopen { resuming || self.reopen_blocked(cx) } else if new_chat { !can_create } else { sending && attached || uploading.is_some() || !self.can_send() };
@@ -9134,6 +9148,7 @@ impl Hangar {
     /// "Mostrar no app" do modal de novidades: o balão aponta a peça por cima do tour.
     pub(crate) fn show_news(&mut self, note: crate::tour::Note, window: &mut Window, cx: &mut Context<Self>) {
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
+        if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         self.tour.show_news(note);
         cx.notify();
     }

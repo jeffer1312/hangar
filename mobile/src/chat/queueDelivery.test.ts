@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, type ChatEvent } from '@hangar/core';
-import { answerWithDelivery, deliveryOptions, QUEUED_INSTEAD, queueSendMode, readQueueJev, sendWithDelivery, timingFeedback } from './queueDelivery';
+import { answerWithDelivery, deliveryOptions, CONTROL_CONSUMED, QUEUED_INSTEAD, queueSendMode, readQueueJev, sendWithDelivery, timingFeedback } from './queueDelivery';
 import * as m from '../paraglide/messages';
 
 const server = { id: 'owner', label: 'fixture', baseUrl: 'https://owner.test', token: 'owner-token' };
@@ -31,6 +31,7 @@ it('comandos não passam por nenhum modo automático', () => {
 });
 it.each([
   ['claude', false, true], ['claude', true, false], ['codex', false, false], ['kimi', false, true],
+  ['antigravity', false, true], ['antigravity', true, false],
 ] as const)('Direto seleciona a rota de %s (sem terminal: %s)', (provider, headless, terminalClaude) => {
   expect(select('oi', { mode: 'direct', provider, headless })).toEqual({ kind: 'direct', terminalClaude });
 });
@@ -125,6 +126,9 @@ it('"Na conversa" vale só com a sessão trabalhando, em Claude, Codex e Kimi, e
   expect(pick({ state: 'idle' })).toBeUndefined();
   // O Ctrl+S do Kimi entra no turno sem cortá-lo: lá "Na conversa" é o envio direto.
   expect(pick({ provider: 'kimi', headless: false })).toEqual({ kind: 'direct', terminalClaude: true });
+  // O Alt+M do agy com terminal e o prompt novo do ACP sem terminal também entram no turno sem cortá-lo.
+  expect(pick({ provider: 'antigravity', headless: false })).toEqual({ kind: 'direct', terminalClaude: true });
+  expect(pick({ provider: 'antigravity', headless: true })).toEqual({ kind: 'direct', terminalClaude: false });
   expect(pick({}, '/clear')).toBeUndefined();
 });
 
@@ -144,6 +148,12 @@ it('"Na conversa" manda delivery; o servidor antigo recusa com 422 e a mensagem 
 it('"Na conversa" que o servidor pôs na fila comum avisa, para o eco ir ao painel', async () => {
   vi.mocked(fetch).mockResolvedValue(new Response('{"ok":true,"delivered":false,"conversation":false}'));
   await expect(sendWithDelivery(server, 'sess', 'oi', { kind: 'conversation' })).resolves.toBe(QUEUED_INSTEAD);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('recibo de comando local em Na conversa não indica fila comum', async () => {
+  vi.mocked(fetch).mockResolvedValue(new Response('{"ok":true,"delivered":true,"conversation":false,"consumed":true}'));
+  await expect(sendWithDelivery(server, 'sess', '/goal', { kind: 'conversation' })).resolves.toBe(CONTROL_CONSUMED);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 

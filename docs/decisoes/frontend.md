@@ -1504,3 +1504,35 @@ quem já tinha visto o tour nunca soube delas pela tela.
 Escolha do dono: o portão falha (mudança nas pastas dos apps ou commit `feat` em qualquer pasta, sem
 arquivo novo), e a dica vira etapa da `hangar-novidade`, travada pelo teste
 `every_anchor_has_a_tour_step_or_a_tip`. As cinco dicas que faltavam entraram no mesmo PR.
+
+## Arquivo para a página do navegador embutido vai por caminho (28/11/2026)
+
+Caso: anexar um vídeo num post do LinkedIn pelo navegador da sessão (nativo do Linux). Reproduzido numa
+página local com `<input type=file>` escondido e um botão que chama `input.click()`:
+
+- O clique no botão não abria nada. O Chromium do Linux roda sem janela, e sem interceptar o seletor
+  (`Page.setInterceptFileChooserDialog`) ele o cancela calado.
+- O agente não tinha verbo para campo de arquivo e tentou passar o arquivo em pedaços por `eval`. O
+  `/cmd` do app tem teto de 128 KB no corpo e respondia 413 sem ler o resto: a conexão fechava com o
+  corpo ainda chegando, e o MCP devolvia "o app desktop não respondeu: error sending request" (medido
+  com 1 MB). Com 300 KB a recusa chegava ("corpo grande demais"), sem dizer o caminho certo.
+
+Decisão:
+
+- No Linux o painel intercepta o seletor desde que a página nasce; com o painel à vista, abre o
+  seletor do sistema e entrega à página o que a pessoa escolher (`DOM.setFileInputFiles`). No Windows
+  o WebView2 já mostra o dele.
+- Verbo `upload <alvo> <arquivo...>` (CLI e tool `browser`): `input[type=file]` recebe direto; botão é
+  clicado e o seletor que ele abre recebe os arquivos; sem alvo, o seletor que a página acabou de
+  abrir. Só o caminho trafega, e o Chromium lê o arquivo do disco.
+- O caminho passa antes pela rota `/file` do servidor da sessão (arquivo citado na conversa, fora do
+  `.git`), a mesma regra dos arquivos do Hangar: o app não decide sozinho o que vai a um site de
+  terceiro. Sessão de outra máquina recebe uma cópia em `~/.hangar/nav/uploads/<pid>/`, com teto de
+  25 s, apagada ao fechar o navegador ou na subida seguinte do app.
+- Corpo acima do teto é lido (até 64 MiB, só para quem tem o token) antes do 413, e a recusa aponta o `upload`.
+- A citação não segura o agente: o próprio comando já cita o caminho, e um site com instrução escondida pode
+  pedir uma chave. Por escolha do dono (29/11), o app recusa caminho sensível conhecido mesmo citado. Pastas
+  só na pasta da pessoa (desta máquina ou `/home/<nome>`, `C:/Users/<nome>` de outra): `.ssh`, `.aws`,
+  `.gnupg`, `.config`, `.hangar` (menos `worktrees`), `.claude*`/`.codex*`; em qualquer lugar, o arquivo
+  temporário do cofre, `.env*`, chaves privadas e arquivos de credencial. Confere o caminho pedido e, na sessão
+  desta máquina, o real; na de outra, o atalho só é visto pelo nome.

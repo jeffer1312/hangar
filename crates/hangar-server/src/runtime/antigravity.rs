@@ -44,6 +44,18 @@ enum Answer { Option(String), Cancel }
 
 const SCHEDULE_TITLES:[&str;2] = ["Run schedule","Running schedule"];
 const LIVE_TOOL_TEXT_LIMIT:usize = 8_000;
+
+/// A ferramenta do `agy` na faixa ao vivo, com e sem terminal. Arquivo inteiro escrito pela ferramenta não vai ao vivo
+/// para todos os clientes: fica o rabo, e o definitivo vem do transcript.
+pub(crate) fn live_tool(name:&str,mut input:serde_json::Map<String,Value>) -> String {
+    for value in input.values_mut() {
+        if let Some(text) = value.as_str().filter(|t|t.chars().count() > LIVE_TOOL_TEXT_LIMIT) {
+            let tail:String = text.chars().rev().take(LIVE_TOOL_TEXT_LIMIT).collect::<Vec<_>>().into_iter().rev().collect();
+            *value = Value::String(format!("[…] {tail}"));
+        }
+    }
+    super::live_tool_text(name,&Value::Object(input))
+}
 const KNOWN_KINDS:[&str;4] = ["allow_once","allow_always","reject_once","reject_always"];
 
 fn not_found(detail:&str) -> bool { detail.contains("(code 404)") || detail.contains("Error 404,") || detail.contains("HTTP 404") }
@@ -696,18 +708,11 @@ impl Engine {
                         // Texto depois de uma ferramenta é outra mensagem; o definitivo vem do transcript.
                         if let Some(text) = self.preview.clear() { self.publish("preview",text,effects); }
                         if let Some(text) = self.thinking.clear() { self.publish("thinking",text,effects); }
-                        let (tool_name,mut input) = match name {
+                        let (tool_name,input) = match name {
                             Some(name) => hangar_transcript::agy_live_tool(&name,input.as_ref().unwrap_or(&Value::Null)),
                             None => (title.unwrap_or_else(||"tool".into()),serde_json::Map::new()),
                         };
-                        // Arquivo inteiro escrito pela ferramenta não vai ao vivo para todos os clientes; o definitivo vem do transcript.
-                        for value in input.values_mut() {
-                            if let Some(text) = value.as_str().filter(|t|t.chars().count() > LIVE_TOOL_TEXT_LIMIT) {
-                                let tail:String = text.chars().rev().take(LIVE_TOOL_TEXT_LIMIT).collect::<Vec<_>>().into_iter().rev().collect();
-                                *value = Value::String(format!("[…] {tail}"));
-                            }
-                        }
-                        self.publish("tool",super::live_tool_text(&tool_name,&Value::Object(input)),effects);
+                        self.publish("tool",live_tool(&tool_name,input),effects);
                         self.tool = Some(tool_name);
                     }
                     acp::Event::ToolUpdated { id,status,.. } => if matches!(status.as_deref(),Some("completed" | "failed")) {

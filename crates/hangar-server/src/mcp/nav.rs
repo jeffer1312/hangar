@@ -176,7 +176,8 @@ async fn verb_on(http: &reqwest::Client, home: &Path, sc: Option<&Value>, verb: 
     let Some(key) = sc.and_then(|sc| sc["chave"].as_str()) else {
         return Err(Unavailable::new("browser_not_open", "esta sessão não tem navegador aberto: abra com browser_open <url> (hangar-preview open <url>) antes"));
     };
-    let mut body = json!({"chave": key, "verbo": verb, "args": args});
+    // O prazo vai junto: o app desiste do verbo que ficou na fila além dele, em vez de rodá-lo sem ninguém esperar.
+    let mut body = json!({"chave": key, "verbo": verb, "args": args, "deadline_ms": timeout.as_millis() as u64});
     if let Some(tab) = tab { body["aba"] = json!(tab); }
     let mut body = Zeroizing::new(body.to_string());
     if let Some(secret) = secret {

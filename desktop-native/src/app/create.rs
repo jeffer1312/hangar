@@ -285,7 +285,7 @@ fn choose_codex_account(accounts: &[CodexAccount], requested: Option<&str>) -> O
 enum SessionDialogPurpose {
     Create,
     Tickets,
-    TransferClaudeToCodex { target: Target, source_life: String, source_jsonl: String },
+    TransferConversation { target: Target, source_life: String, source_jsonl: String },
 }
 
 #[derive(Clone, Debug)]
@@ -347,10 +347,11 @@ fn effective_transfer_choices(value: &Value) -> Option<(&str, Option<&str>)> {
 }
 
 async fn transferred(api: &Api, request: &TransferRequest) -> Result<SessionInfo, Failure> {
-    let value = api.act(&request.target.name, &["conta"], Some(request.body()), false, 300).await?;
+    let provider = request.credential_id.split_once(':').map(|(provider,_)|provider).filter(|p| matches!(*p, "claude" | "codex")).ok_or_else(|| Failure::local(tr("invalid_response")))?;
+    let value = api.act(&request.target.name, &["conta"], Some(request.body()), false, crate::api::REOPEN_SECONDS).await?;
     let id = value.get("transfer_id").and_then(Value::as_str).filter(|id| !id.is_empty());
     let choices = request.confirmed_choices(&value);
-    if value.get("ok").and_then(Value::as_bool) != Some(true) || value.get("provider").and_then(Value::as_str) != Some("codex")
+    if value.get("ok").and_then(Value::as_bool) != Some(true) || value.get("provider").and_then(Value::as_str) != Some(provider)
         || value.get("conta").and_then(Value::as_str) != Some(request.credential_id.as_str()) || id.is_none() || choices.is_none() {
         return Err(Failure::local(tr("invalid_response")));
     }
@@ -360,11 +361,11 @@ async fn transferred(api: &Api, request: &TransferRequest) -> Result<SessionInfo
         .map_err(|error| Failure::local(format!("{} {}", tr("session_transfer_refresh_failed"), Hangar::fetch_failure(&error))))?;
     let sessions: Vec<SessionInfo> = serde_json::from_value(snapshot.clone()).map_err(|_| Failure::local(tr("invalid_response")))?;
     let Some(rows) = snapshot.as_array() else { return Err(Failure::local(tr("invalid_response"))) };
-    sessions.into_iter().zip(rows).find(|(s, row)| s.name == request.target.name && s.provider == "codex" && s.readable()
+    sessions.into_iter().zip(rows).find(|(s, row)| s.name == request.target.name && s.provider == provider && s.readable()
         && s.conta.as_deref() == Some(request.credential_id.as_str()) && s.transfer_id.as_deref() == Some(id)
         && s.transfer_phase.as_deref() == Some("complete")
-        && row.get("model").is_none_or(|value| value.as_str() == Some(model))
-        && row.get("effort").is_none_or(|value| match value { Value::Null => effort.is_none(), Value::String(value) => Some(value.as_str()) == effort, _ => false }))
+        && (provider == "claude" || row.get("model").is_none_or(|value| value.as_str() == Some(model)))
+        && (provider == "claude" || row.get("effort").is_none_or(|value| match value { Value::Null => effort.is_none(), Value::String(value) => Some(value.as_str()) == effort, _ => false })))
         .map(|(session, _)| session)
         .ok_or_else(|| Failure::local(tr("session_transfer_refresh_failed")))
 }
@@ -863,11 +864,19 @@ impl NewSession {
     pub(in crate::app) fn for_transfer(link: Link, target: Target, source_life: String, source_jsonl: String,
         account: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut dialog = Self::new(link, None, window, cx);
-        dialog.purpose = SessionDialogPurpose::TransferClaudeToCodex { target, source_life, source_jsonl };
-        dialog.provider = "codex";
-        dialog.codex_account = account;
+        dialog.purpose = SessionDialogPurpose::TransferConversation { target, source_life, source_jsonl };
+        dialog.provider_touched = true;
         dialog.permission_touched = true;
-        dialog.load_codex(cx);
+        if let Some(path) = account.strip_prefix("claude:") {
+            dialog.provider = "claude";
+            dialog.load_configs(cx);
+            dialog.config = Some(path.to_owned());
+            dialog.account_touched = true;
+        } else {
+            dialog.provider = "codex";
+            dialog.codex_account = account;
+            dialog.load_codex(cx);
+        }
         let seq = dialog.quotas.start();
         dialog.request(cx, move |api, send| Box::pin(async move {
             send(CreateReply::Quotas(seq, api.server_read(&["cotas"], &[], 30).await)).await
@@ -875,31 +884,36 @@ impl NewSession {
         dialog
     }
 
-    fn is_transfer(&self) -> bool { matches!(self.purpose, SessionDialogPurpose::TransferClaudeToCodex { .. }) }
+    fn is_transfer(&self) -> bool { matches!(self.purpose, SessionDialogPurpose::TransferConversation { .. }) }
 
     pub(super) fn transfer_busy_for(&self, target: Option<&Target>) -> bool {
-        self.creating && matches!(&self.purpose, SessionDialogPurpose::TransferClaudeToCodex { target: captured, .. } if Some(captured) == target)
+        self.creating && matches!(&self.purpose, SessionDialogPurpose::TransferConversation { target: captured, .. } if Some(captured) == target)
     }
 
     fn accepts_transfer(&self, request: &TransferRequest) -> bool {
         self.creating && self.create_seq == request.seq && matches!(&self.purpose,
-            SessionDialogPurpose::TransferClaudeToCodex { target, source_life, source_jsonl }
+            SessionDialogPurpose::TransferConversation { target, source_life, source_jsonl }
                 if *target == request.target && *source_life == request.source_life && *source_jsonl == request.source_jsonl)
     }
 
     fn can_transfer(&self) -> bool {
-        self.is_transfer() && !self.creating && !self.transfer_blocked && !self.quotas.loading && self.codex_ready()
-            && !self.models.loading && self.has_transfer_models()
-            && self.codex.ok().and_then(|l| l.iter().find(|a| a.id == self.codex_account))
+        let account_ready = if self.provider == "claude" {
+            !self.configs.loading && self.config.as_ref().is_some_and(|path| self.configs.ok().is_some_and(|list| list.iter().any(|c| &c.path == path)))
+                && !self.model.is_empty()
+        } else {
+            self.codex_ready() && self.codex.ok().and_then(|l| l.iter().find(|a| a.id == self.codex_account))
                 .and_then(|a| a.credential_id.as_deref()).is_some_and(|id| id.starts_with("codex:"))
-            && self.transfer_quota_pct().is_none_or(|pct| pct < 99.)
+        };
+        self.is_transfer() && !self.creating && !self.transfer_blocked && !self.quotas.loading && account_ready
+            && !self.models.loading && self.has_transfer_models() && self.transfer_quota_pct().is_none_or(|pct| pct < 99.)
     }
 
     fn transfer(&mut self, cx: &mut Context<Self>) {
         if !self.can_transfer() { return; }
-        let SessionDialogPurpose::TransferClaudeToCodex { target, source_life, source_jsonl } = &self.purpose else { return };
-        let Some(credential_id) = self.codex.ok().and_then(|l| l.iter().find(|a| a.id == self.codex_account))
-            .and_then(|a| a.credential_id.clone()) else { return };
+        let SessionDialogPurpose::TransferConversation { target, source_life, source_jsonl } = &self.purpose else { return };
+        let credential_id = if self.provider == "claude" { self.config.as_ref().map(|path| format!("claude:{path}")) }
+            else { self.codex.ok().and_then(|l| l.iter().find(|a| a.id == self.codex_account)).and_then(|a| a.credential_id.clone()) };
+        let Some(credential_id) = credential_id else { return };
         self.create_seq += 1;
         let choice = |s: &String| (!s.is_empty()).then(|| s.clone());
         let request = TransferRequest { target: target.clone(), source_life: source_life.clone(), source_jsonl: source_jsonl.clone(),
@@ -916,15 +930,15 @@ impl NewSession {
     }
 
     fn render_transfer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let SessionDialogPurpose::TransferClaudeToCodex { target, .. } = &self.purpose else { return div() };
+        let SessionDialogPurpose::TransferConversation { target, .. } = &self.purpose else { return div() };
         let account = self.codex.ok().and_then(|l| l.iter().find(|a| a.id == self.codex_account));
         let quota = self.transfer_quota_pct();
         let height = (window.viewport_size().height - px(DIALOG_TOP + 80.)).min(window.rem_size() * 36.).max(window.rem_size() * 12.);
         div().w_full().max_h(height).flex().flex_col().gap_4()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(tr("session_transfer_title").replace("{name}", &target.name)))
+            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(tr_shared("provider_transfer_title", &[("name", &target.name), ("agent", provider_name(self.provider))])))
             .child(div().id("session-transfer-fields").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap_4()
                 .child(muted(tr("session_transfer_help")))
-                .child(self.render_codex_account(cx))
+                .child(if self.provider == "claude" { self.render_claude_account(cx) } else { self.render_codex_account(cx) })
                 .when_some(account.filter(|a| a.credential_id.as_deref().is_none_or(|id| !id.starts_with("codex:"))),
                     |el, _| el.child(alert("transfer-account-invalid", tr("session_transfer_account_removed"))))
                 .when(self.quotas.loading, |el| el.child(muted(tr("loading"))))
@@ -955,7 +969,7 @@ impl NewSession {
                             cx.notify();
                         }
                     })))
-                .child(Button::new("session-transfer-confirm").primary().label(tr("session_transfer_confirm"))
+                .child(Button::new("session-transfer-confirm").primary().label(tr_shared("provider_transfer_confirm", &[("agent", provider_name(self.provider))]))
                     .disabled(!self.can_transfer() || self.quotas.loading).loading(self.creating)
                     .on_click(cx.listener(|this, _, _, cx| this.transfer(cx)))))
     }
@@ -1868,14 +1882,16 @@ impl NewSession {
                 let list = result.map_err(|e| Hangar::fetch_failure(&e))
                     .and_then(|v| serde_json::from_value::<Vec<ConfigDir>>(v).map_err(|_| tr("invalid_response")));
                 if !self.configs.finish(seq, list) { return None; }
-                self.config = self.config.clone().filter(|path| self.scheduled && self.configs.ok().is_some_and(|list| list.iter().any(|c| &c.path == path)))
-                    .or_else(|| self.fallback_config());
+                if !self.is_transfer() {
+                    self.config = self.config.clone().filter(|path| self.scheduled && self.configs.ok().is_some_and(|list| list.iter().any(|c| &c.path == path)))
+                        .or_else(|| self.fallback_config());
+                }
                 (self.switched_from, self.force_account) = (None, false);
                 self.leave_exhausted_account();
                 self.build_config_pick(window, cx);
                 // Lista que falhou também pede o catálogo: sem conta, o backend usa a padrão.
                 self.load_models(window, cx);
-                if self.provider == "claude" && self.engine.is_empty() {
+                if self.provider == "claude" && self.engine.is_empty() && !self.is_transfer() {
                     let models = self.models.seq;
                     self.request(cx, move |api, send| Box::pin(async move {
                         send(CreateReply::ConfigSuggestion(seq, models, api.server_read(&["cotas", "sugestao"], &[], 15).await)).await
@@ -3738,7 +3754,7 @@ impl Hangar {
         let Some(entity) = self.new_session.clone() else { return };
         if matches!(&reply, TransferReply::Canceled) {
             if entity.read(cx).creating { return; }
-            let SessionDialogPurpose::TransferClaudeToCodex { target, .. } = &entity.read(cx).purpose else { return };
+            let SessionDialogPurpose::TransferConversation { target, .. } = &entity.read(cx).purpose else { return };
             let target = target.clone();
             self.new_session = None;
             window.close_dialog(cx);

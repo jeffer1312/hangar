@@ -97,6 +97,12 @@ pub fn classify(p: &Params, sent: &Result<RuntimeReply, RuntimeError>) -> (Sent,
     }
 }
 
+/// TUI com fila própria para a mensagem digitada no meio do turno, que uma tecla manda ao turno em curso: o Kimi
+/// (Ctrl+S) e o Antigravity com terminal (Alt+M). Sem terminal o Antigravity orienta por um segundo prompt do ACP.
+pub fn tui_queue(provider: &str, terminal: bool) -> bool {
+    provider == "kimi" || (provider == "antigravity" && terminal)
+}
+
 /// A orientação afeta só a entrada criada por este pedido, em qualquer modo do Claude e Codex. No Kimi a entregue
 /// está na fila da TUI, à espera do fim do turno: é ela que o Ctrl+S orienta.
 pub fn wants_steer_queue(p: &Params, sent: &Sent) -> bool {
@@ -345,7 +351,7 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
     // mensagem marcada mesmo com o Claude trabalhando.
     let claude_terminal = matches!(target.handle, crate::runtime::gateway::EntryHandle::Terminal { .. });
     let steer = steer || (conversation && !claude_terminal);
-    let params = Params { text, steer, terminal: target.terminal, codex: target.provider == "codex", kimi: target.provider == "kimi", operation_id: &operation_id };
+    let params = Params { text, steer, terminal: target.terminal, codex: target.provider == "codex", kimi: tui_queue(&target.provider, target.terminal), operation_id: &operation_id };
     let mut payload = json!({"text": text, "pre_transcript": false});
     if conversation { payload["conversation"] = json!(true); }
     let sent = target.handle.command(RuntimeCommand { operation_id: operation_id.clone(), kind: OperationKind::Input, payload }).await;
@@ -400,6 +406,12 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         let result = super::codex::compact(&ctx.target, &text).await;
         return answer(&ctx, result);
     }
+    if super::codex::is_slash_control(&ctx.target.provider, &text) {
+        let sent = super::codex::slash_sent(&ctx.target, &text).await;
+        let mut result = super::codex::slash_answer(&sent);
+        if wants_conversation && result.0.is_success() { result.1["conversation"] = json!(false); }
+        return answer(&ctx, result);
+    }
     let (steer, note, expected_turn) = if let Some((task, message)) = task.filter(|_| !text.trim_start().starts_with('/')) {
         let before = ctx.target.handle.snapshot().await.ok();
         let (mut direct, mut note) = super::delivery_timing::decide(&ctx.st, &ctx.name, &message, &task).await;
@@ -414,14 +426,29 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     // Antes do envio: a fila pode confirmar a linha antes de a resposta voltar.
     if counted && st.counting().is_some() {
         let (provider, surface) = wire_session(&ctx.target.provider, ctx.target.terminal);
-        crate::telemetry_hooks::speed_touch(&ctx.name, provider, surface, &text);
+        // O spec só é lido na primeira mensagem da sessão nesta vida: o relógio guarda modelo e esforço dela.
+        let profile = match crate::telemetry_hooks::speed_needs_profile(&ctx.name) {
+            true => {
+                let (home, key) = (st.accounts.env.home.clone(), ctx.target.key.clone());
+                match tokio::task::spawn_blocking(move || crate::session_open::record::read(&home, &key)).await {
+                    Ok(Ok(spec)) => spec.map(|spec| crate::session_open::open::telemetry_profile(&spec)),
+                    Ok(Err(error)) => {
+                        tracing::warn!(code = "telemetry_spec_unreadable", session = %ctx.name, kind = ?error.kind(), "telemetria: spec ilegível; a resposta sai sem modelo");
+                        None
+                    }
+                    Err(_) => { crate::telemetry_routes::task_failed(&st.diag); None }
+                }
+            }
+            false => None,
+        };
+        crate::telemetry_hooks::speed_touch(&ctx.name, provider, surface, profile, &text);
     }
     let mut result = send_with_receipt(&ctx.st, &ctx.name, &ctx.target, &text, steer, conversation, expected_turn, false).await;
     if counted && !result.0.is_success() { crate::telemetry_hooks::speed_untouch(&ctx.name, &text); }
     // `false`: o pedido foi para a fila comum (Claude com terminal, Pi, omp, Kimi, Antigravity, comando de barra).
     if wants_conversation && result.0.is_success() { result.1["conversation"] = json!(conversation); }
     if let Some(note) = note {
-        let outcome = timing_outcome(steer, ctx.target.provider == "kimi", &result.1, note);
+        let outcome = timing_outcome(steer, tui_queue(&ctx.target.provider, ctx.target.terminal), &result.1, note);
         tracing::info!(target: "delivery_timing", session=%ctx.name, outcome, "decisão de entrega aplicada");
         result.1["timing_note"] = json!(outcome);
     }
@@ -484,7 +511,7 @@ async fn queue_opening(st: &AppState, name: &str, key: &str, text: &str, steer: 
     if let Some(runtime)=st.state.runtime.get() && runtime.other_opening_key(name).await.is_some() {
         return match runtime.queue_other_opening(name,key,text,&random_hex(16)).await {Ok(body)=>(StatusCode::OK,body),Err(error)=>(super::failed_status(&error),detail_body(&error.code,&error.message,json!({})))};
     }
-    if is_codex_clear("codex", text) || is_codex_compact("codex", text) {
+    if is_codex_clear("codex", text) || is_codex_compact("codex", text) || super::codex::is_slash_control("codex", text) {
         let error = crate::runtime::codex_relaunch::starting();
         return (StatusCode::CONFLICT, detail_body(&error.code, &error.message, json!({})));
     }
@@ -651,6 +678,10 @@ async fn send_bound_target(st:&AppState,name:&str,key:&str,conversation:Option<&
         let sent=super::codex::compact_sent(target,text).await;
         with_receipt(super::codex::compact_answer(&sent),unproven(&sent))
     }
+    else if super::codex::is_slash_control(&target.provider, text) {
+        let sent = super::codex::slash_sent(target, text).await;
+        with_receipt(super::codex::slash_answer(&sent), unproven(&sent))
+    }
     else {send_with_receipt(st,name,target,text,false,false,None,true).await}
 }
 
@@ -678,7 +709,7 @@ async fn queue_bound_input(st:&AppState,runtime:&crate::runtime::gateway::Runtim
     let current=match &other {Some(key)=>Some(key.clone()),None=>runtime.codex_opening(name).await.and_then(Result::ok)};
     if current.as_deref()!=Some(key) {drop(held);return bound_life_changed();}
     // Mesma regra do `/input` com a conversa abrindo: `/clear` e `/compact` esperam a conversa.
-    if other.is_none() && (is_codex_clear("codex",text) || is_codex_compact("codex",text)) {
+    if other.is_none() && (is_codex_clear("codex",text) || is_codex_compact("codex",text) || super::codex::is_slash_control("codex", text)) {
         drop(held);
         let error=crate::runtime::codex_relaunch::starting();
         return (StatusCode::CONFLICT,detail_body(&error.code,&error.message,json!({})));
@@ -716,6 +747,11 @@ async fn write_input_entry(st: &AppState, name: &str, text: &str, steer: bool) -
             let result = super::codex::compact(&target, text).await;
             drop(held);
             result
+        }
+        Write::Rust(held, target) if super::codex::is_slash_control(&target.provider, text) => {
+            let sent = super::codex::slash_sent(&target, text).await;
+            drop(held);
+            super::codex::slash_answer(&sent)
         }
         Write::Rust(held, target) => {
             let (result, entry) = send_with_entry(st, name, &target, text, steer, false, None, false).await;
@@ -818,6 +854,10 @@ pub async fn steer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     let body = if bytes.is_empty() { Some(None) } else { parse_body(&bytes).map(|(text, _)| Some(text)) };
     let Some(text) = body.filter(|_| bytes.is_empty() || json_content_type(ctx.headers())) else { return invalid_body(ctx.headers()) };
     let operation_id = random_hex(16);
+    if let Some(text) = text.as_deref().filter(|text| super::codex::is_slash_control(&ctx.target.provider, text)) {
+        let sent = super::codex::slash_sent(&ctx.target, text).await;
+        return answer(&ctx, super::codex::slash_answer(&sent));
+    }
     let result = match &ctx.target.handle {
         crate::runtime::gateway::EntryHandle::Terminal { handle, .. } => {
             // Só o Kimi promove com texto; no Claude com terminal o corpo é ignorado. Com mensagem esperando no
@@ -831,8 +871,9 @@ pub async fn steer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
                 },
             }
         }
-        // O Ctrl+S do Kimi não leva texto: a mensagem é digitada na fila da TUI e então orientada, como no Direto.
-        crate::runtime::gateway::EntryHandle::OtherTerminal { .. } if text.is_some() && ctx.target.provider == "kimi" => {
+        // O Ctrl+S do Kimi e o Alt+M do Antigravity não levam texto: a mensagem é digitada na fila da TUI e então
+        // orientada, como no Direto.
+        crate::runtime::gateway::EntryHandle::OtherTerminal { .. } if text.is_some() && tui_queue(&ctx.target.provider, true) => {
             let sent = send_with_receipt(&ctx.st, &ctx.name, &ctx.target, text.as_deref().unwrap_or_default(), true, false, None, false).await;
             // Como no `/steer` sem terminal: sem chegar ao turno, a orientação é incerta (409), nunca um 200.
             if sent.0.is_success() && sent.1["delivered"] != true { sem_turno(MSG_STEER_UNKNOWN) } else { sent }
@@ -926,6 +967,14 @@ mod broadcast_tests {
             assert_eq!(body["delivered"], delivered);
             assert_eq!(body["steered"], steered);
         }
+    }
+
+    #[test]
+    fn agy_and_kimi_tuis_with_their_own_queue_steer_the_typed_message() {
+        assert!(tui_queue("kimi", true));
+        assert!(tui_queue("antigravity", true), "Alt+M da fila do agy com terminal");
+        assert!(!tui_queue("antigravity", false), "sem terminal o agy orienta pelo ACP");
+        assert!(!tui_queue("pi", true) && !tui_queue("claude", true) && !tui_queue("codex", true));
     }
 
     #[test]

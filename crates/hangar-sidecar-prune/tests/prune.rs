@@ -5,7 +5,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use hangar_sidecar_prune::{Family, Live, MIN_AGE, Report, TMP_MIN_AGE, prune};
+use hangar_sidecar_prune::{Family, Live, MIN_AGE, Report, TMP_MIN_AGE, prune, prune_conversations};
 
 fn now() -> SystemTime { UNIX_EPOCH + Duration::from_secs(1_800_000_000) }
 
@@ -350,4 +350,22 @@ fn the_family_suffix_ignores_case_on_windows_like_the_python_glob() {
     let report = prune(&bases(&base), &live(&["viva"], &["sessao"], &["1"]), now());
     assert_eq!(report.removed, removed(&[(".hangar-status", 1)]));
     assert!(!upper.exists());
+}
+
+/// O retrato da statusline do `agy` sai pela idade dos outros sidecars, salvo a conversa viva; sem conversa aberta os
+/// velhos saem do mesmo jeito, porque a statusline o refaz.
+#[test]
+fn agy_status_snapshots_leave_by_age_except_the_live_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let data = dir.path().join("antigravity-cli");
+    let old_dead = write(&data, "hangar-status", "dead.json", MIN_AGE + days(1.0));
+    let old_live = write(&data, "hangar-status", "live.json", MIN_AGE + days(1.0));
+    let young = write(&data, "hangar-status", "young.json", days(1.0));
+    let report = prune_conversations(&data, "hangar-status", &set(&["live"]).unwrap(), now());
+    assert_eq!(report, Report { removed: removed(&[("hangar-status", 1)]), ..Report::default() });
+    assert!(!old_dead.exists() && old_live.exists() && young.exists());
+    let report = prune_conversations(&data, "hangar-status", &HashSet::new(), now());
+    assert_eq!(report.total(), 1);
+    assert!(!old_live.exists() && young.exists());
+    assert_eq!(prune_conversations(&dir.path().join("ausente"), "hangar-status", &HashSet::new(), now()), Report::default());
 }

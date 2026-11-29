@@ -1,102 +1,61 @@
-# Reviewer — the report's catalog
+# Reviewer — adversarial catalog
 
-Read with the diff already in hand. The review is adversarial: try to break the final state,
-not to confirm the plan was followed. The procedure and the format are in `revisor.md`, the
-recipe in `revisor-receita.md`; a roteiro citing a skill, in that skill's reviewer side.
+Read with diff in hand. Review adversarially: try to break the final state, not confirm plan compliance. Procedure/format: `revisor.md`; recipe: `revisor-receita.md`; roteiro skill: its reviewer side.
 
-## What the report must cover
+## Coverage beyond focused tests
 
-The Task's focused tests passing are the floor; full suites wait for phase 4. Beyond it:
+Focused Task tests are the floor (full suites wait for phase 4). Check:
+- full flow (UI or real command), not just touched unit;
+- sibling callers of changed symbols for the same cause;
+- concurrency (delayed response, double click, mid-flight target switch, unmount);
+- final state on disk, storage, or URL;
+- Tasks driving an external process, CLI, account, or service: run real-source smoke test yourself (`executor-fluxo.md` rules apply); compare suite COUNT vs base (silent drop = blocker);
+- empty-list case in code deleting, matching by similarity, or deciding from living entries (empty living list = do NOT delete);
+- duplicated rules across boundaries (backend vs front, two components/clients);
+- branch whose base ≠ current `main`: compare test NAMES against parent (none may vanish).
 
-- the full flow, in the UI or the real command, not only the touched unit;
-- sibling callers: does whoever else uses the changed symbol have the same cause?
-- concurrency: delayed response, double click, target switched mid-flight, unmount;
-- final state: what remained on disk, storage or URL afterwards;
-- a Task whose code drives an external process, CLI, account or service: run the smoke test
-  against the real source yourself (`executor-fluxo.md` rules apply); compare the suite's COUNT
-  against the base, and a silent drop is a blocker;
-- the empty case for code that deletes, matches by similarity or decides from a list of the
-  living: an empty list of the living is a reason NOT to delete;
-- the same rule written twice (backend and front, two components, two copies of a client).
+## Reading unit (one level above diff)
 
-Branch whose base is not the current `main`: compare test NAMES against the parent; none may
-vanish.
+Declare your unit in the `Unit:` report line:
 
-## Declare the unit, one level above where you were sent
-
-The `Unit:` report line says what your reading unit was:
-
-| You received | Your minimum unit |
+| Received | Minimum unit |
 |---|---|
-| a diff | the whole function it landed in |
-| a fixed function | the file: what the same-kind siblings do (guard, in-flight flag, cleanup on switch) |
-| a module that talks to the network | the whole route: which destination each function talks to, and what the caller shows when each fails |
-| a fix that changes flight time | everyone who runs alongside that flight |
-| a ported pattern | the destination route: a number that came along (cap, timeout, threshold) must be justified again here |
-| the fix of a family defect | the branch: `git grep` of the symbol, with the count in the report |
+| a diff | whole enclosing function |
+| a fixed function | whole file (check same-kind siblings: guard, in-flight flag, cleanup on switch) |
+| a network module | whole route (each function's destination + caller error UX) |
+| a fix changing flight time | everything running alongside that flight |
+| a ported pattern | destination route (re-justify every carried cap/timeout/threshold) |
+| a family defect fix | whole branch (`git grep` symbol, paste count in report) |
 
-A correction round answers two questions: (1) what did it change of identity or lifecycle, and
-what started RE-EXECUTING because of it (a destructive cleanup/teardown demands the test that
-re-executes during the operation); (2) what stopped re-executing (something removed from a
-condition or dependency list demands proof of the path it served, the whole outcome). In the
-recipe, removing the trap beats erasing the symptom: a destructive routine cannot depend on its
-caller's identity.
+Correction round checks: (1) what changed in identity/lifecycle and what started RE-EXECUTING (destructive cleanup/teardown requires a test re-executing mid-operation); (2) what stopped re-executing (removed condition/dependency requires full-outcome proof of its path). In recipes, remove the trap instead of masking symptoms (destructive routines must not depend on caller identity).
 
-## Does the test prove the scenario, or itself?
+## Mutation check (new tests)
 
-Break the code on purpose and watch the test fall, on every new test a step or recipe demanded:
+For every new test demanded by a step or recipe, run mutation yourself (executor running it does not substitute):
+1. Prepare disposable copy of object outside protected tree (`protecao.md`); remove when done.
+2. Revert fix lines one at a time and run suite.
+3. Only new test fails → proves scenario. Nothing fails → untested gap (`NOTED`).
 
-1. Prepare a disposable copy of the object as `protecao.md` says, outside the protected
-   checkout. Remove it when done.
-2. Remove the fix's lines, one at a time, and run the suite.
-3. Only the new test fell: it proves the scenario. Nothing fell: that point has no test, a
-   NOTED gap.
+- Harnesses prove deterministic internal races (effect order, poll, out-of-order event). External-event defects (OS/runtime/platform: native network error, permissions, keyboard, camera) require real-environment proof, never mocks.
+- Fixtures must not make defects invisible ("dead one disappears" needs a living sibling, never an empty world) or fabricate impossible server data (verify against real `curl`/DB row; fixture fixes ship in same round).
 
-- Asking the executor to run the mutation does not replace you running it.
-- A harness proves a deterministic race inside our code (order of effects, a poll, an
-  out-of-order event). A defect that depends on something OUTSIDE our code emitting the event
-  (platform, runtime, OS: native network error, permissions, keyboard, camera) is proven in the
-  real environment, never by a mock.
-- The fixture is never the world where the defect is invisible: "the dead one disappears" uses
-  a different living one, never an empty world.
-- Nor a world the server never produces: check every fixture supporting an assertion against
-  real data (a `curl` on the route, a row from the table). A corrected fixture enters the same
-  round as the fix it locks.
+### Accepting a sabotage battery
 
-### Before accepting a sabotage battery
+1. Cut isolates claimed path (cut in shared error mapper/common `catch`/helper proves nothing; true claim with weak proof → complete evidence, don't reject).
+2. Each cut names accusing test file with a single denominator across battery (process-crashing cut runs filtered to accusing test).
+3. Each cut pairs with a control that stays green.
+4. Absence blockers ("no test", "no caller", "field doesn't exist") verified by 2 independent paths (record search query).
 
-1. Does the cut isolate the path the claim names? A cut in shared code (error mapper, common
-   `catch`, helper) proves nothing specific. True claim with incomplete proof: complete the
-   evidence, do not reject.
-2. Does each cut say which test file accused? Single denominator across the battery. A cut that
-   crashes the process runs filtered to the accusing test.
-3. Does each cut come paired with a control that stays green? A control that stays green under
-   the cut is the right design.
-4. Was a blocker about ABSENCE ("no test", "no caller", "field doesn't exist") measured by two
-   paths? Write which question the search asked, redo it by a second path.
+A recipe installing a LOCK (required prop, tighter type, lint) ships only with on-disk red (without fix) and green (with fix) runs — read both; when prescribing a lock, run verification with change applied before stating step count.
 
-A recipe that installs a LOCK (required prop, tighter type, a lint) is delivered only with the
-verification red without the fix and green with it, both on disk; read both. When prescribing a
-lock, run the verification with the change applied before writing the step count.
+## Live proof & multi-host measurement
 
-## Live proof measures what is served
-
-- Match the identifier of the artifact you produced with what the target loaded (hash, file
-  date). Producing it is not proof.
-- Find out what the target runs (the command the service runs). A long-lived service serves the
-  code from when it started: check its start against the commit, or bring up your own instance;
-  never restart the user's service.
-- Check every cache between you and the target (a precompiled artifact, a cache layer) in every
-  report. The concrete recipe is the repository's, in the group's rules file.
-- Before running it live, compare the expressions side by side, term against term.
-
-## Measure in every host and state
-
-- Code that runs in two hosts (two clients, two entry points) is measured in both; the report
-  says where each number was taken.
-- Measure in the same state where the original number was taken, and note the state next to the
-  number.
-- Behavior proof goes to the outcome ("connected", "saved", "opened"), not the state before it.
+- Match artifact ID (hash/mtime) against what target loaded (building ≠ proof).
+- Inspect what target actually runs; check long-lived service start time vs commit/round or start your own instance (never restart user's service).
+- Check every cache/precompiled layer between build and target in every report (concrete recipe lives in repo's rules file).
+- Compare expressions term-by-term before live runs.
+- Multi-host code (2 clients/entry points): measure in both and label source; measure in same state as original baseline (note state next to number).
+- Prove final outcome ("connected", "saved", "opened"), not pre-state.
 
 ## Report line
 

@@ -160,6 +160,7 @@ impl RuntimeRegistry {
             let snapshot = handle.snapshot().await?;
             let state = &snapshot["view"]["public_state"];
             if state["state"] != "idle" || !state["question"].is_null() { return Err(refuse(idle)); }
+            let mut probed_mode = None;
             if let Some(mode) = reopen {
                 let id = format!("agy-reopen:{}",crate::mods::state::random_hex(8));
                 let ready = handle.control(id,"set_permission_mode".into(),json!({"mode":mode.name(),"reopen":true})).await?;
@@ -167,8 +168,10 @@ impl RuntimeRegistry {
                     let code = ready.payload["error_code"].as_str().unwrap_or("erro_permissao_leitura");
                     return Err(RuntimeError::new(code,"a tela do Antigravity não permite fechar o terminal agora"));
                 }
+                probed_mode = Some(ready.payload["current"].as_str().and_then(crate::session_open::PermissionMode::antigravity)
+                    .ok_or_else(||refuse("O modo atual do Antigravity não foi comprovado; o terminal foi mantido."))?);
             }
-            let shown = state["claude_permission_mode"].as_str().and_then(crate::session_open::PermissionMode::antigravity);
+            let shown = probed_mode.or_else(||state["claude_permission_mode"].as_str().and_then(crate::session_open::PermissionMode::antigravity));
             let conversation = hangar_antigravity::paths::conversation_of_transcript(&target.transcript).ok_or_else(||refuse(first))?;
             if waiting(&handle.queue(format!("agy-switch:{}",crate::mods::state::random_hex(8)),Action::Load).await?) {
                 return Err(refuse("Espere a fila esvaziar antes de trocar de modo."));
@@ -286,6 +289,21 @@ impl RuntimeRegistry {
             }
             Ok(HeadlessLeft { key,conversation,permission_mode,model:text("model") })
         }.await)
+    }
+
+    /// Encerra o ACP para a transferência sem exigir um modo que o terminal aceite.
+    pub(crate) async fn stop_antigravity_transfer(&self, name:&str, key:&str, generation:u64) -> Result<(),RuntimeError> {
+        let meta = self.antigravity_headless_meta(name).await.ok_or_else(||failure("antigravity_sidecar_unreadable"))?;
+        if meta["key"] != key { return Err(failure("runtime_binding")); }
+        let barrier = self.barrier(key).await;
+        let _guard = barrier.lock().await;
+        self.close_locked_as(key,generation,true,true).await?;
+        if let Some(cano) = meta.get("cano").cloned().filter(|v|!v.is_null()) {
+            let cano:process::Cano = serde_json::from_value(cano).map_err(|_|failure("launch_meta"))?;
+            process::kill(&cano,key,&self.antigravity_dirs().0).await.map_err(|e|RuntimeError::new(e.code(),"o Antigravity não saiu"))?;
+        }
+        self.finish_leave_headless(name,key).await;
+        Ok(())
     }
 
     /// O terminal nasceu: o sidecar sem terminal desta chave sai.
