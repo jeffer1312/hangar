@@ -36,9 +36,9 @@ pub struct AccountMachine {
     pub name: String,
     pub host: String,
     pub online: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen: Option<f64>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub city: Option<String>,
 }
 
