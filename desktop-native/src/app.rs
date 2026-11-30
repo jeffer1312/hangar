@@ -118,6 +118,9 @@ pub(crate) use reviews::{Comment as ReviewComment, Summary as ReviewSummary, Thr
     row_view as review_row_view, thread_actions as review_thread_actions, thread_box as review_thread_box, thread_buttons as review_thread_buttons};
 pub(crate) use scheduled::{row_frame as scheduled_row_frame, row_text as scheduled_row_text};
 pub(crate) use status::parts as status_parts;
+pub(crate) use connect::{email_banner as connect_email_banner, email_code_step as connect_email_code_step,
+    email_form_step as connect_email_form_step, email_section as connect_email_section, email_section_ready as connect_email_section_ready};
+pub(crate) use sync::labeled_field;
 pub(crate) use sign_in::{account_top as sign_in_account_top, default_picks as sign_in_default_picks, enter_button as sign_in_enter_button,
     form_field as sign_in_form_field, form_heading as sign_in_form_heading, machine_subtitle as sign_in_machine_subtitle,
     pick_checkbox as sign_in_pick_checkbox, pick_row as sign_in_pick_row, section_heading as sign_in_section_heading, sign_in_card,
@@ -138,8 +141,10 @@ pub(crate) use controls::{picker as model_picker, providers as provider_picker};
 pub(crate) use search::{ScopeFound, highlighted as search_highlighted, search_agent_label, search_chat_header, search_chat_sub, search_field, search_filter_chip, search_found_frame,
     search_group_frame, search_group_header, search_group_sub, search_hit_line, search_live_label, search_open_look, search_scope_block,
     search_scope_summary, search_status_line, search_who};
-pub(crate) use connect::{COMPUTER_MENU_WIDTH, ComputerLook, computer_add_button, computer_block, computer_columns,
-    computer_menu_button, computer_remove_item, computers_grid, computers_head, this_computer_off_button};
+pub(crate) use connect::{COMPUTER_MENU_WIDTH, Bit as ConnectBit, RowLook as ConnectRow, account_row as connect_row, computer_menu_button,
+    computer_remove_item, computers_head, this_badge as connect_this_badge, phones_head as connect_phones_head,
+    revoke_button as connect_revoke_button, tests_badge as connect_tests_badge, tests_revoke_label as connect_tests_revoke_label,
+    device_legend as connect_device_legend, computer_legend as connect_computer_legend};
 pub(crate) use sidebar::{Sub as RowSub, close_children_buttons, close_children_footer, close_children_text, group_header_look, menu_item_height,
     menu_item_look, menu_label, menu_list_look, menu_surface_look};
 mod shortcuts;
@@ -1208,10 +1213,10 @@ fn show_system_notification(title: &str, body: &str) {
 }
 
 impl Hangar {
-    pub fn new(runtime: Arc<Runtime>, appearance_error: Option<String>, crash: Option<String>, links: async_channel::Receiver<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(runtime: Arc<Runtime>, appearance_error: Option<String>, crash: Option<crate::Crash>, links: async_channel::Receiver<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.set_global(links::Owner(cx.entity().downgrade()));
-        let mut client_telemetry = device::ClientTelemetry::new(crash.as_deref());
-        if let Some(error) = crash {
+        let mut client_telemetry = device::ClientTelemetry::new(crash.as_ref());
+        if let Some(crate::Crash { error, .. }) = crash {
             cx.defer_in(window, move |_, window, cx| {
                 let desc = tr("crash_desc").replace("{error}", &error);
                 chrome::confirm_alert(window, cx, tr("crash_title"), desc, tr("crash_copy"), ButtonVariant::Primary,
@@ -1372,6 +1377,7 @@ impl Hangar {
                     match name.as_str() {
                         "update-confirm" => crate::update::confirm::open_preview(false, window, cx),
                         "whats-new" => crate::update::confirm::open_preview(true, window, cx),
+                        "telemetry-notice" => machines::telemetry_notice::open_preview(window, cx),
                         _ => crate::news::open_preview(name, window, cx),
                     }
                 });
@@ -2539,11 +2545,9 @@ impl Hangar {
                     if visible { self.redraw(panes::Area::Nav, cx); self.work_reviews_changed(&server, cx); }
                     stored.is_some()
                 }
-                // Celular que ainda não tinha aparecido: a dica do "No PC / Fora", uma vez por aparelho.
+                // Com celular conectado, a dica do "No PC / Fora".
                 else if frame.event == "devices" {
-                    // O aparelho só vai ao visto quando a dica é respondida (`Tour::choose`).
-                    visible = self.tour.devices_seen(&frame.data);
-                    if visible { self.offer_tip(crate::tour::steps::PRESENCE); }
+                    visible = crate::tour::has_phone(&frame.data) && self.offer_tip(crate::tour::steps::PRESENCE);
                     true
                 }
                 else if frame.event == "shortcut_terminals" {
@@ -9232,7 +9236,7 @@ impl Hangar {
                 let changed = self.tour.absorb(server.clone());
                 // O que mudou aqui durante a leitura não estava na união que subiu: vai agora. Sem isso, a união já subiu
                 // e basta o arquivo local.
-                if self.tour.seen.for_server() != server.for_server() { self.save_tour(); }
+                if self.tour.seen != server { self.save_tour(); }
                 else if changed { self.save_tour_local(); }
             }
             Ok(None) => crate::log_line("tour: servidor sem /api/tour-progress, vale o local"),

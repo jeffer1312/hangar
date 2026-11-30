@@ -50,6 +50,12 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
     currentServer && currentName ? { serverId: currentServer, name: currentName } : undefined),
     [rows, identities, horizontal, tabsWorkingFirst, tabsRecentFirst, currentServer, currentName]);
   const tabsDetail = useTabletPrefs(s => s.tabsDetail);
+  // Filhas ligadas por pai, contadas uma vez por lista: a peça "Filhas" das linhas e abas lê daqui.
+  const childCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of rows) if (r.linked_by) counts.set(`${r.serverId}::${r.linked_by}`, (counts.get(`${r.serverId}::${r.linked_by}`) ?? 0) + 1);
+    return counts;
+  }, [rows]);
   const collapsed = useTabletPrefs(s => s.collapsed);
   const toggleCollapsed = useTabletPrefs(s => s.toggleCollapsed);
   const keyboardVisible = useKeyboardState(s => s.isVisible);
@@ -65,7 +71,7 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
   const reviewOf = (s: AggSession) => !s.outside && servers.some(x => x.id === s.serverId && !x.invite) ? onWorkReview : undefined;
   const sessionItem = (s: AggSession, code?: string | null) => {
     if (placement === 'left' && !rail) return <SessionRow key={keyOf(s)} session={s} mostrarServidor compact selected={isSelected(s)} onPress={onPick} onWorkReview={reviewOf(s)}
-      inGroup={code !== undefined} groupCode={code ?? null} hereServerId={activeId ?? undefined} />;
+      childrenCount={childCounts.get(keyOf(s)) ?? 0} inGroup={code !== undefined} groupCode={code ?? null} hereServerId={activeId ?? undefined} />;
     if (rail) return (
       <Pressable key={keyOf(s)} onPress={() => onPick(s)} accessibilityRole="button"
         accessibilityLabel={`${s.name}, ${s.serverLabel}, ${rotuloEstado(s.state)}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}`} accessibilityState={{ selected: isSelected(s) }}
@@ -74,11 +80,12 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
         <View style={styles.dot}><StateDot state={s.state} size={6} /></View>
       </Pressable>
     );
-    return <SessionChip key={keyOf(s)} session={s} selected={selected} full={tabsDetail === 'full'} onPick={onPick} onWorkReview={reviewOf(s)} />;
+    return <SessionChip key={keyOf(s)} session={s} selected={selected} full={tabsDetail === 'full'} onPick={onPick} onWorkReview={reviewOf(s)} childrenCount={childCounts.get(keyOf(s)) ?? 0} />;
   };
   const renderItem = ({ item }: { item: BarItem }) => item.kind === 'single' ? sessionItem(item.session) : horizontal ? (
     <SessionChip session={item.members[0]} members={item.members.slice(1)} label={item.label} look={item.look}
-      selected={selected} full={tabsDetail === 'full'} onPick={onPick} onWorkReview={reviewOf(item.members[0])} />
+      selected={selected} full={tabsDetail === 'full'} onPick={onPick} onWorkReview={reviewOf(item.members[0])}
+      childrenCount={childCounts.get(keyOf(item.members[0])) ?? 0} />
   ) : (
     <View testID={groupColors ? 'group-color' : undefined} style={[styles.group, groupColors && { borderColor: groupHex(item.look), borderLeftWidth: 3 }]}>
       {!rail && (item.label || item.look.tag?.label) ? <View style={styles.groupHead}>

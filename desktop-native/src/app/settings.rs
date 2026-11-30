@@ -111,7 +111,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("sync_config_desativar", Some("sync_config_desativar_aviso")), ("sync_config_copiar", None)]),
     (Page::Guests, &[("convidados_adicionar", Some("guests_connect_description")), ("convidados_ve_minhas", None),
         ("guests_legacy_title", Some("guests_legacy_bring"))]),
-    (Page::Connect, &[("connect_computers_title", Some("connect_computers_tip")), ("connect_phones_title", Some("connect_phones_help")),
+    (Page::Connect, &[("connect_computers_title", Some("connect_computers_help")), ("connect_phones_title", Some("connect_phones_help")),
         ("connect_local_title_plain", Some("connect_local_help")), ("connect_site_title", Some("connect_site_tip"))]),
     (Page::Appearance, &APPEARANCE_ROWS),
     (Page::General, &[("settings_language", Some("settings_language_desc")), ("settings_currency", Some("settings_currency_search")),
@@ -1025,14 +1025,14 @@ impl Hangar {
             Page::Servers => self.render_machines(window.viewport_size().width, cx),
             Page::Sync => self.render_sync(cx),
             Page::Guests => self.render_guests_page(cx),
-            Page::Connect => self.render_connect(window.viewport_size().width, cx),
+            Page::Connect => self.render_connect(cx),
             Page::SharedConfig => self.render_shared_config(cx),
             Page::Windows => self.render_computer(cx),
             Page::Devices => self.render_devices(window, cx),
         };
         // Grades de cartões (máquinas, cotas, a tabela dos agentes com o painel ao lado) usam a coluna larga; o artigo do
         // Manual, a de leitura; o resto, a confortável.
-        let grid = accounts_wide || matches!(page, Page::Status | Page::Servers | Page::Connect)
+        let grid = accounts_wide || matches!(page, Page::Status | Page::Servers)
             || (page == Page::Harnesses && self.harness.detail_open());
         let column = move || match article { Some(width) => reading_column(div(), width), None if grid => wide_column(div()), None => page_column(div()) };
         let SettingsPage { header, body, footer } = view;
@@ -1243,7 +1243,7 @@ pub(crate) fn settings_box() -> Div {
 /// Cabeçalho de seção das Configurações: ícone no quadradinho de destaque, título e a linha que explica. É ele que faz as
 /// páginas parecerem da mesma família; seção nova usa este, não um desenho próprio. Com recuo, mora no topo de uma caixa
 /// e ganha o tom que o separa das linhas.
-pub(super) fn section_head(icon: IconName, title: String, subtitle: Option<String>, extra: Option<AnyElement>, inset: Pixels) -> Div {
+pub(super) fn section_head(icon: IconName, title: impl IntoElement, subtitle: Option<String>, extra: Option<AnyElement>, inset: Pixels) -> Div {
     div().flex().items_center().gap(px(12.)).px(inset).py(px(14.))
         .when(inset > px(0.), |el| el.bg(theme::settings_section_head_bg()))
         .child(div().size(px(32.)).flex_shrink_0().rounded(px(9.)).bg(theme::accent_dim()).flex().items_center().justify_center()

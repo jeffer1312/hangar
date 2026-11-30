@@ -19,6 +19,8 @@ vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ mark
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 // As animações das novidades usam linhas, bolhas e cartões reais, que puxam módulos nativos; aqui não importam.
 vi.mock('./TagsPlateAnimation', () => ({ TagsPlateAnimation: () => null }));
+vi.mock('./RowLayoutAnimation', () => ({ RowLayoutAnimation: () => null }));
+vi.mock('./ConnectEmailAnimation', () => ({ ConnectEmailAnimation: () => null }));
 vi.mock('./RenameSuggestionAnimation', () => ({ RenameSuggestionAnimation: () => null }));
 vi.mock('./CodexActivityAnimation', () => ({ CodexActivityAnimation: () => null }));
 vi.mock('./CompactIdleAnimation', () => ({ CompactIdleAnimation: () => null }));
@@ -29,6 +31,7 @@ vi.mock('./FolderBranchAnimation', () => ({ FolderBranchAnimation: () => null })
 vi.mock('./NoProjectAnimation', () => ({ NoProjectAnimation: () => null }));
 vi.mock('./SessionVaultAnimation', () => ({ SessionVaultAnimation: () => null }));
 vi.mock('./ConnectAnimation', () => ({ ConnectAnimation: () => null }));
+vi.mock('./ConnectDevicesAnimation', () => ({ ConnectDevicesAnimation: () => null }));
 vi.mock('./CliproxyWizardAnimation', () => ({ CliproxyWizardAnimation: () => null }));
 vi.mock('./SpeedChoiceAnimation', () => ({ SpeedChoiceAnimation: () => null }));
 vi.mock('./WorktreeFreshAnimation', () => ({ WorktreeFreshAnimation: () => null }));

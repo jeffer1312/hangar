@@ -9,6 +9,7 @@ import { Screen } from '../../ui/Screen';
 import { HangarMark } from '../../ui/HangarMark';
 import { Icon } from '../../ui/Icon';
 import { LiveVoiceChatButton } from '../voice/LiveVoiceChatButton';
+import { RowLayoutButton } from '../rowLayout/RowLayoutButton';
 import { SessionsBar } from './SessionsBar';
 import { ContextPanel } from './ContextPanel';
 import { usePanelTabRequest } from './panelTab';
@@ -41,7 +42,9 @@ export function TabletShell({ selected, children, active = true }: Props) {
     const onChat = s.serverId === selected?.serverId && s.name === selected?.name && /^\/s\/[^/]+\/[^/]+\/?$/.test(pathname);
     if (!onChat) pickSession(s);
   };
-  const bar = (position: typeof placement) => active && placement === position && (position === 'left' || !collapsed) ? (
+  // Com o editor das linhas aberto, a barra de abas sai: ela ficava por cima da folha e escondia o fim dela.
+  const editingRows = pathname.startsWith('/row-layout');
+  const bar = (position: typeof placement) => active && placement === position && (position === 'left' || (!collapsed && !editingRows)) ? (
     <SessionsBar placement={placement} selected={selected}
       onPick={pickSession} onWorkReview={openReview}
       onNew={() => router.push('/create')} />
@@ -71,6 +74,7 @@ export function TabletShell({ selected, children, active = true }: Props) {
         <Pressable onPress={() => router.push('/reviews' as never)} accessibilityRole="button" accessibilityLabel={m.native_review_title()} style={styles.button}>
           <Icon name="GitPullRequest" size={20} color={theme.tokens.text.secondary} />
         </Pressable>
+        <RowLayoutButton style={styles.button} />
         <Pressable onPress={() => router.push('/config')} accessibilityRole="button" accessibilityLabel={m.config_modal_titulo()} style={styles.button}>
           <Icon name="Settings" size={20} color={theme.tokens.text.secondary} />
         </Pressable>

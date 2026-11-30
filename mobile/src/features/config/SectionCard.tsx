@@ -13,6 +13,7 @@ export function SectionCard({
   icon,
   title,
   subtitle,
+  count,
   extra,
   children,
   onLayout,
@@ -22,6 +23,8 @@ export function SectionCard({
   icon?: IconName;
   title?: string;
   subtitle?: string;
+  /** Contagem ao lado do título, mais apagada. */
+  count?: string;
   /** Peça à direita do título (pílula de ação). */
   extra?: ReactNode;
   children?: ReactNode;
@@ -48,7 +51,8 @@ export function SectionCard({
               : <Icon name={icon} size={17} color={toneColor ?? c.accentText} />}
           </View>
           <View style={styles.texts}>
-            <Text style={[styles.title, { color: c.text }]} accessibilityRole="header">{title}</Text>
+            <Text style={[styles.title, { color: c.text }]} accessibilityRole="header">{title}
+              {count ? <Text style={{ color: c.muted, fontWeight: theme.base.weight.normal }}>{`  ${count}`}</Text> : null}</Text>
             {subtitle ? <Text style={[styles.subtitle, { color: c.muted }]}>{subtitle}</Text> : null}
           </View>
           {extra}

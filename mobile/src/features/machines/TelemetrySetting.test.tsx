@@ -8,13 +8,15 @@ import { configureApi, getTelemetry, putTelemetry, telemetryUnanswered } from '@
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mocks = vi.hoisted(() => ({ fetch: vi.fn(), erro: vi.fn(), saved: vi.fn() }));
 vi.mock('../../net/telemetrySaved', () => ({ onTelemetrySaved: mocks.saved }));
+vi.mock('expo-router', () => ({ router: { push: vi.fn() } }));
 vi.mock('../../stores/servers', () => ({ useServers: { getState: () => ({ servers: [server, { ...other, label: server.label }] }) } }));
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: React.ReactNode }) => <div>{children}</div> }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../../ui/Toast', () => ({ toast: { erro: mocks.erro, ok: vi.fn() } }));
 import { TelemetrySetting } from './TelemetrySetting';
-import { LEGACY_TELEMETRY_DOC_URL, TELEMETRY_DOC_URL, askTelemetry } from './startupQuestions';
+import { LEGACY_TELEMETRY_DOC_URL, TELEMETRY_DOC_URL, TELEMETRY_DOC_URL_EN, askTelemetry, openTelemetryDoc } from './startupQuestions';
+import { getLocale, overwriteGetLocale } from '../../paraglide/runtime';
 import * as m from '../../paraglide/messages';
 
 const server = { id: 'tel-a', label: 'fixture-a', baseUrl: 'https://tel-a.test', token: 'secret-a' };
@@ -30,6 +32,12 @@ let el: HTMLDivElement;
 const row = () => el.querySelector(`[aria-label="${m.telemetry_setting()}"]`) as HTMLButtonElement | null;
 const puts = () => mocks.fetch.mock.calls.filter(([, init]) => init?.method === 'PUT');
 const render = () => act(async () => root.render(<TelemetrySetting server={server} />));
+// O idioma base dos testes é o inglês; a página da lista muda com ele.
+const inPortuguese = async (body: () => Promise<void>) => {
+  const previous = getLocale();
+  overwriteGetLocale(() => 'pt');
+  try { await body(); } finally { overwriteGetLocale(() => previous); }
+};
 // O "sim" do ajuste passa pelo mesmo aviso da abertura.
 const confirmYes = async (alert: { mock: { calls: unknown[][] } }) => act(async () => {
   const buttons = alert.mock.calls.at(-1)![2] as { text: string; onPress?: () => void }[];
@@ -153,13 +161,13 @@ describe('linha de telemetria', () => {
     expect(JSON.parse(puts()[0][1].body)).toEqual({ consent: true, consent_scope: 3 });
   });
 
-  it('"O que é enviado" abre a lista no repositório', async () => {
+  it('"O que é enviado" abre a lista no site', () => inPortuguese(async () => {
     const open = vi.spyOn(Linking, 'openURL');
     mocks.fetch.mockImplementation(async () => view(false));
     await render();
     await act(async () => (el.querySelector(`[aria-label="${m.telemetry_what_is_sent()}"]`) as HTMLButtonElement).click());
     expect(open).toHaveBeenCalledWith(LEGACY_TELEMETRY_DOC_URL);
-  });
+  }));
 
   it('falha ao abrir a lista avisa na tela', async () => {
     vi.spyOn(Linking, 'openURL').mockRejectedValue(new Error('fixture-no-handler'));
@@ -230,7 +238,20 @@ describe('aviso da abertura', () => {
     expect(mocks.fetch).not.toHaveBeenCalled();
   });
 
-  it('"O que é enviado" abre a lista e pergunta de novo; "Pode enviar" grava em todas', async () => {
+  it('com o app em inglês, "O que é enviado" abre a página em inglês', () => {
+    const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(true);
+    const previous = getLocale();
+    overwriteGetLocale(() => 'en');
+    try {
+      openTelemetryDoc(3);
+      openTelemetryDoc(2);
+    } finally {
+      overwriteGetLocale(() => previous);
+    }
+    expect(open.mock.calls.map(([url]) => url)).toEqual([TELEMETRY_DOC_URL_EN, `${TELEMETRY_DOC_URL_EN}#servidores-legados`]);
+  });
+
+  it('"O que é enviado" abre a lista e pergunta de novo; "Pode enviar" grava em todas', () => inPortuguese(async () => {
     const alert = vi.spyOn(Alert, 'alert');
     const open = vi.spyOn(Linking, 'openURL');
     mocks.fetch.mockImplementation(async (url) => String(url).startsWith(other.baseUrl)
@@ -249,7 +270,7 @@ describe('aviso da abertura', () => {
       [`${other.baseUrl}/api/telemetry`, { consent: true, consent_scope: 3 }],
     ]);
     expect(mocks.saved).toHaveBeenCalledWith(server, expect.objectContaining({ consent: true, consent_scope: 3 }));
-  });
+  }));
 
   it('a lista da abertura só leva máquina de aviso conhecido e sem resposta', async () => {
     const future = { ...other, id: 'tel-c', label: 'fixture-c', baseUrl: 'https://tel-c.test' };

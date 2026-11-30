@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, installCode, type ConnectMachine, type Server } from '@hangar/core';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const mocks = vi.hoisted(() => ({ vault: new Map<string, string>() }));
+const mocks = vi.hoisted(() => ({ vault: new Map<string, string>(), prefs: new Map<string, number>() }));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: async (key: string) => mocks.vault.get(key) ?? null,
   setItemAsync: async (key: string, value: string) => { mocks.vault.set(key, value); },
@@ -21,10 +21,17 @@ vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ ch
 vi.mock('expo-blur', () => ({ BlurView: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: { children: React.ReactNode }) => children, isLiquidGlassAvailable: () => false }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
+vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getNumber: (key: string) => mocks.prefs.get(key), set: (key: string, value: number) => { mocks.prefs.set(key, value); },
+  getString: () => undefined, getBoolean: () => undefined, remove: () => {} }) }));
+vi.mock('react-native', async (original) => ({ ...await original<typeof import('react-native')>(),
+  TextInput: (p: { accessibilityLabel?: string; value?: string; onChangeText?: (t: string) => void }) =>
+    <input aria-label={p.accessibilityLabel} value={p.value ?? ''} onChange={(e) => p.onChangeText?.(e.target.value)} />,
+}));
 
 import { useServers } from '../../stores/servers';
 import { CONNECT_SERVICE_URL, useConnect } from './connectStore';
 import { ConnectMachines } from './ConnectMachines';
+import { useAnchors } from '../tour/anchors';
 import * as m from '../../paraglide/messages';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -37,6 +44,8 @@ let machineList: ConnectMachine[] = [];
 // Status deste aparelho (`ad1`) na conta e a lista de aparelhos dela.
 let deviceStatus = 'pending';
 let accountRows: unknown[] = [];
+// `null`: serviço sem as rotas de e-mail.
+let emailState: { email: string | null; pending: string | null } | null = { email: 'acme@example.com', pending: null };
 // Status da remoção de computador no serviço; 204 tira o computador da lista.
 let removeStatus = 204;
 let devicesFail = false;
@@ -68,6 +77,8 @@ beforeEach(async () => {
   machineList = [];
   deviceStatus = 'pending';
   accountRows = [];
+  emailState = { email: 'acme@example.com', pending: null };
+  mocks.prefs.clear();
   removeStatus = 204;
   devicesFail = false;
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
@@ -78,6 +89,15 @@ beforeEach(async () => {
       return json(machineList);
     }
     if (url.pathname === '/v1/devices') return devicesFail ? json({}, 503) : json(accountRows);
+    if (url.pathname === '/v1/accounts/email' && init?.method === 'PUT') {
+      emailState = { email: emailState?.email ?? null, pending: JSON.parse(String(init.body)).email };
+      return new Response(null, { status: 202 });
+    }
+    if (url.pathname === '/v1/accounts/email') return emailState ? json(emailState) : json({}, 404);
+    if (url.pathname === '/v1/accounts/email/confirm') {
+      emailState = { email: emailState?.pending ?? null, pending: null };
+      return new Response(null, { status: 204 });
+    }
     if (url.pathname === '/v1/devices/ad1') return json({ status: deviceStatus });
     const removing = /^\/v1\/machines\/([^/]+)$/.exec(url.pathname)?.[1];
     if (removing && init?.method === 'DELETE') {
@@ -140,7 +160,7 @@ it('liberado, as ligadas vêm marcadas, a desligada não marca, e Entrar pede s�
   // Desligada não é marcável: a linha abre o detalhe dela.
   expect(el.querySelector('[role="checkbox"][aria-label="pc5"]')).toBeNull();
   expect(button('pc5')).toBeTruthy();
-  expect(el.textContent).toContain(m.connect_machine_off_now());
+  expect(el.textContent).toContain(m.connect_computer_off());
   // Nada é pedido antes do toque.
   expect(serviceCalls().some((call) => /^\/v1\/machines\/\w+\/devices$/.test(call.url.pathname))).toBe(false);
 
@@ -163,12 +183,13 @@ it('o pedido esperando aparece no topo, com o mesmo código do celular que pediu
   const text = el.textContent ?? '';
   expect(text).toContain(m.connect_request_help());
   expect(text).toContain(m.connect_request_code({ code }));
-  expect(text).toContain(m.connect_account_device_asked({ when: m.tempo_min_atras({ n: 2 }) }));
-  // Pedido antes dos computadores, e os computadores antes dos celulares.
-  const request = text.indexOf(m.connect_request_title({ name: 'Pixel' }));
+  expect(text).toContain(m.connect_ago_min({ n: 2 }));
+  // Pedidos, depois celulares, depois computadores.
+  const request = text.indexOf(m.connect_requests_title());
   expect(request).toBeGreaterThanOrEqual(0);
-  expect(request).toBeLessThan(text.indexOf(m.connect_computers_title()));
-  expect(text.indexOf(m.connect_computers_title())).toBeLessThan(text.indexOf(m.connect_devices_all()));
+  expect(request).toBeLessThan(text.indexOf(m.connect_request_title({ name: 'Pixel' })));
+  expect(request).toBeLessThan(text.indexOf(m.connect_devices_all()));
+  expect(text.indexOf(m.connect_devices_all())).toBeLessThan(text.indexOf(m.connect_account_computers_title()));
   // O pendente não se repete como linha da lista de celulares.
   expect(button('Pixel')).toBeUndefined();
 });
@@ -185,7 +206,7 @@ it('Liberar no pedido confirma e libera com a credencial deste aparelho; os libe
   await render();
   await vi.waitFor(() => expect(button(m.connect_request_release_label({ name: 'Pixel' }))).toBeTruthy());
   expect(button('Moto')).toBeTruthy();
-  expect(el.textContent).toContain(m.connect_phone_released({ when: m.tempo_min_atras({ n: 2 }) }));
+  expect(el.textContent).toContain(m.connect_released_today());
   expect(el.textContent).toContain('fixture-phone');
   expect(el.textContent).not.toContain('fixture-gone');
 
@@ -196,6 +217,134 @@ it('Liberar no pedido confirma e libera com a credencial deste aparelho; os libe
   await vi.waitFor(() => expect(serviceCalls().filter((call) => call.url.pathname === '/v1/devices/ad2/approve')
     .map((call) => `${call.method} ${call.device}`)).toEqual(['POST ad1']));
   alert.mockRestore();
+});
+
+it('computador da conta sai de Celulares; o pedido de um computador fica em Pedidos de acesso', async () => {
+  deviceStatus = 'approved';
+  accountRows = [row('ad1', 'iPhone', 'approved'), { ...row('ad3', 'Moto', 'approved'), approved_at: CREATED_AT },
+    { ...row('m1', 'notebook', 'approved'), kind: 'machine' }, { ...row('m2', 'casa', 'pending'), kind: 'machine' }];
+  await render();
+  await vi.waitFor(() => expect(button('Moto')).toBeTruthy());
+  expect(button('notebook')).toBeUndefined();
+  expect(el.textContent).not.toContain('notebook');
+  expect(button(m.connect_request_release_label({ name: 'casa' }))).toBeTruthy();
+  // Este aparelho e o Moto: o computador não conta.
+  expect(el.textContent).toContain(`${m.connect_devices_all()}  2`);
+  expect(el.textContent).toContain(`${m.connect_requests_title()}  1`);
+  // A dica do tour aponta a lista de celulares.
+  expect(useAnchors.getState().onScreen).toContain('connect-phones');
+});
+
+it('aparelhos de teste viram uma linha só, e Tirar os N tira o acesso de cada um', async () => {
+  deviceStatus = 'approved';
+  const test = (id: string, name: string, used: number) => ({ ...row(id, name, 'approved'), approved_at: CREATED_AT, test: true, last_used: used, city: 'Uberlândia, MG' });
+  accountRows = [row('ad1', 'iPhone', 'approved'), test('t1', 'Emulador A', CREATED_AT - 600), test('t2', 'Emulador B', CREATED_AT - 60), test('t3', 'Emulador C', CREATED_AT - 3600)];
+  let confirmRevoke: (() => void) | undefined;
+  const { Alert } = await import('react-native');
+  const alert = vi.spyOn(Alert, 'alert').mockImplementation((_t, _b, buttons) => {
+    confirmRevoke = (buttons as { text: string; onPress?: () => void }[] | undefined)?.find((b) => b.text === m.connect_phones_test_revoke({ n: 3 }))?.onPress;
+  });
+  await render();
+  const label = `Emulador B, ${m.connect_phones_test({ n: 3 })}`;
+  await vi.waitFor(() => expect(button(label)).toBeTruthy());
+  for (const name of ['Emulador A', 'Emulador C']) expect(el.textContent).not.toContain(name);
+  const text = el.textContent ?? '';
+  expect(text).toContain(m.connect_phones_test_revoke({ n: 3 }));
+  // Cidade e uso do mais recente (o B), liberados hoje.
+  expect(text).toContain('Uberlândia, MG');
+  expect(text).toContain(m.connect_used({ when: m.connect_ago_min({ n: 3 }) }));
+  expect(text).toContain(m.connect_released_many_today());
+
+  await act(async () => button(label)!.click());
+  expect(alert.mock.calls.at(-1)![0]).toBe(m.connect_phones_test_revoke_title({ n: 3 }));
+  await act(async () => confirmRevoke!());
+  await vi.waitFor(() => expect(serviceCalls().filter((call) => call.method === 'DELETE').map((call) => `${call.url.pathname} ${call.device}`).sort())
+    .toEqual(['/v1/devices/t1 ad1', '/v1/devices/t2 ad1', '/v1/devices/t3 ad1']));
+  alert.mockRestore();
+});
+
+it('computador mostra no ar ou desligado com a cidade, quando foi visto e se já está no app, e a contagem no título', async () => {
+  deviceStatus = 'approved';
+  machinesFail = false;
+  const pc1: ConnectMachine = { machine_id: 'pc1', name: 'pc1', host: 'pc1.acme.hangar.dev.br', online: true, city: 'Uberlândia, MG' };
+  const mac: ConnectMachine = { machine_id: 'mac', name: 'mac', host: 'mac.acme.hangar.dev.br', online: false, city: 'São Paulo, SP',
+    last_seen: CREATED_AT - 6 * 86_400 };
+  machineList = [pc1, mac];
+  await render();
+  await vi.waitFor(() => expect(button('pc1')).toBeTruthy());
+  const text = el.textContent ?? '';
+  expect(text).toContain(`${m.connect_account_computers_title()}  ${m.connect_computers_count({ n: 2, online: 1 })}`);
+  expect(text).toContain(m.connect_computer_online());
+  expect(text).toContain(m.connect_computer_in_your_app());
+  expect(text).toContain(m.connect_seen_in({ when: m.connect_ago_days({ n: 6 }) }));
+  expect(text).toContain('São Paulo, SP');
+});
+
+async function type(label: string, value: string) {
+  const input = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
+  expect(input, label).toBeTruthy();
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
+}
+const remount = async () => {
+  await act(async () => root.unmount());
+  root = createRoot(el);
+  await render();
+};
+
+it('sem e-mail confirmado mostra o aviso, e "Depois" o esconde por sete dias', async () => {
+  emailState = { email: null, pending: null };
+  await render();
+  await vi.waitFor(() => expect(el.textContent).toContain(m.connect_email_banner()));
+  const adds = () => [...el.querySelectorAll('[role="button"]')].filter((b) => b.getAttribute('aria-label') === m.connect_email_add());
+  expect(adds(), 'o aviso traz o botão; a linha da conta não o repete').toHaveLength(1);
+  // Sem e-mail é quem a dica procura: ela aponta o botão do aviso.
+  expect(useAnchors.getState().onScreen).toContain('connect-email');
+
+  await act(async () => button(m.connect_email_later())!.click());
+  expect(el.textContent).not.toContain(m.connect_email_banner());
+  expect(adds(), 'sem o aviso, a linha da conta volta a cadastrar').toHaveLength(1);
+  expect(useAnchors.getState().onScreen).toContain('connect-email');
+  await remount();
+  expect(el.textContent).not.toContain(m.connect_email_banner());
+
+  vi.setSystemTime(new Date(NOW.getTime() + 8 * 24 * 60 * 60_000));
+  await remount();
+  expect(el.textContent).toContain(m.connect_email_banner());
+});
+
+it('trocar o e-mail pede a senha atual e confirma pelo código', async () => {
+  await render();
+  await vi.waitFor(() => expect(el.textContent).toContain('acme@example.com'));
+  expect(el.textContent).not.toContain(m.connect_email_banner());
+  // A dica do tour aponta a linha de trocar o e-mail.
+  expect(useAnchors.getState().onScreen).toContain('connect-email');
+
+  await act(async () => button(m.connect_email_change())!.click());
+  await type(m.connect_email(), 'new@example.com');
+  await type(m.connect_email_current_password(), 'long-password');
+  const send = [...el.querySelectorAll('[role="button"]')].filter((b) => b.getAttribute('aria-label') === m.connect_email_change()).at(-1) as HTMLElement;
+  await act(async () => send.click());
+  await vi.waitFor(() => expect(el.textContent).toContain(m.connect_email_code_hint({ email: 'new@example.com' })));
+  await type(m.connect_email_code(), '123456');
+  await act(async () => button(m.comum_confirmar())!.click());
+
+  await vi.waitFor(() => expect(el.textContent).toContain(m.connect_email_confirmed()));
+  await vi.waitFor(() => expect(el.textContent).toContain('new@example.com'));
+  const bodies = vi.mocked(fetch).mock.calls.filter(([input, init]) => new URL(String(input)).pathname.startsWith('/v1/accounts/email') && init?.body)
+    .map(([, init]) => JSON.parse(String(init!.body)));
+  expect(bodies).toEqual([{ name: 'acme', password: 'long-password', email: 'new@example.com' }, { name: 'acme', code: '123456' }]);
+});
+
+it('serviço sem as rotas de e-mail não mostra e-mail, aviso nem erro', async () => {
+  emailState = null;
+  await render();
+  await vi.waitFor(() => expect(useConnect.getState().emailSupported).toBe(false));
+  expect(button(m.connect_email_add())).toBeUndefined();
+  expect(button(m.connect_email_change())).toBeUndefined();
+  expect(useAnchors.getState().onScreen).not.toContain('connect-email');
+  expect(el.textContent).not.toContain(m.connect_email_banner());
+  expect(el.textContent).not.toContain(m.connect_email());
+  expect(el.textContent).not.toContain(m.mobile_machines_invalid_response());
 });
 
 it('Recusar no pedido recusa direto, com a credencial deste aparelho', async () => {
@@ -278,4 +427,11 @@ describe('remover um computador da conta', () => {
     expect(useServers.getState().servers.map((server) => server.id)).toEqual(['pc1', 'pc2']);
     expect(button(m.connect_computer_remove())).toBeTruthy();
   });
+});
+
+it('com um e-mail ainda pendente não mostra o aviso: a linha da conta já diz que falta confirmar', async () => {
+  emailState = { email: null, pending: 'ana@example.com' };
+  await render();
+  await vi.waitFor(() => expect(el.textContent).toContain(m.connect_email_pending({ email: 'ana@example.com' })));
+  expect(el.textContent).not.toContain(m.connect_email_banner());
 });

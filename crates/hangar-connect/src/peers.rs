@@ -29,13 +29,17 @@ const APPROVAL_PATIENCE: Duration = Duration::from_secs(PENDING_TTL + 60);
 /// Domínio das máquinas do serviço padrão: máquina sem ligação não tem de onde tirar outro.
 const DEFAULT_DOMAIN: &str = "hangar.dev.br";
 
-/// Uma linha de `GET /v1/machines`.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+/// Uma linha de `GET /v1/machines`. `last_seen` e `city`: serviço antigo não manda.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct AccountMachine {
     pub machine_id: String,
     pub name: String,
     pub host: String,
     pub online: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub city: Option<String>,
 }
 
 enum Failure {
@@ -112,9 +116,14 @@ fn service_url(linked: &Linked, path: &str) -> Result<reqwest::Url, ConnectError
 
 /// As outras máquinas da conta, com a chave desta. A própria fica de fora.
 pub async fn account_machines(linked: &Linked) -> Result<Vec<AccountMachine>, ConnectError> {
+    Ok(all_machines(linked).await?.into_iter().filter(|m| m.machine_id != linked.machine_id).collect())
+}
+
+/// As máquinas da conta com esta junto: a tela mostra a cidade e quando ela foi vista.
+pub async fn all_machines(linked: &Linked) -> Result<Vec<AccountMachine>, ConnectError> {
     let request = client(LIST_TIMEOUT)?.get(service_url(linked, "/v1/machines")?).bearer_auth(&linked.machine_key);
     let machines: Vec<AccountMachine> = fetch(request).await.map_err(|failure| failure.error(SERVICE))?;
-    Ok(machines.into_iter().filter(|m| m.machine_id != linked.machine_id && valid_label(&m.machine_id) && valid_host(&m.host)).collect())
+    Ok(machines.into_iter().filter(|m| valid_label(&m.machine_id) && valid_host(&m.host)).collect())
 }
 
 /// `<id>.<conta>.<domínio>`: o host é fixo pelo nome da máquina.
@@ -429,7 +438,7 @@ mod tests {
     }
 
     fn machine(id: &str, online: bool) -> AccountMachine {
-        AccountMachine { machine_id: id.into(), name: id.into(), host: format!("{id}.acme.hangar.dev.br"), online }
+        AccountMachine { machine_id: id.into(), name: id.into(), host: format!("{id}.acme.hangar.dev.br"), online, last_seen: None, city: None }
     }
 
     /// Outra máquina que responde sempre a mesma coisa à consulta do cartão.

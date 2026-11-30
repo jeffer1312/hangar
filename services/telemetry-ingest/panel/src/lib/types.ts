@@ -93,6 +93,15 @@ export interface Summary {
   counters: { event: string; dims: Dims; bucket: string | null; count: number; machines: number }[];
 }
 
+// Formato de /panel/connect: o retrato do Hangar Connect, lido do serviço dele, nunca da telemetria. Horários em ISO UTC.
+// `city`, `last_used` e `test`: Connect antigo não manda.
+export interface ConnectMachine { name: string; created_at: string; last_seen: string | null; online: boolean; status: "approved" | "pending" | null; city?: string | null }
+export interface ConnectDevice { name: string; status: "approved" | "pending"; created_at: string; approved_at: string | null; last_used?: string | null; city?: string | null; test?: boolean }
+export interface ConnectAccount { name: string; active: boolean; created_at: string; last_session: string | null; machines: ConnectMachine[]; devices: ConnectDevice[] }
+// `name` é o nome digitado; `<guest>` e `<invalid>` quando não tinha forma de nome de conta.
+export interface ConnectEvent { at: string; kind: string; name: string; ip: string; outcome: string }
+export interface ConnectOverview { accounts: ConnectAccount[]; events: ConnectEvent[]; events_total: number }
+
 export interface TrailStep {
   t: string;
   event: string;

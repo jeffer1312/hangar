@@ -7,7 +7,8 @@ use chrono::{DateTime, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::events::{CLIENT_CODES, CONTEXT, Code, FEATURE_ROUTES, HEALTH, MCP_CAUSES, SESSION_UPLOAD_FEATURE, closed};
+use crate::events::{API_ROUTES, CLIENT_CODES, CONTEXT, Code, ERROR_CLASSES, FAMILIES, FEATURE_ROUTES, HEALTH, MCP_CAUSES, SERVER_CODES,
+    SESSION_UPLOAD_FEATURE, TARGETS, closed};
 use crate::state::Collection;
 use crate::wire::{MAX_COUNT, MAX_RECORD_FIELDS, MAX_RECORD_TRAIL, MAX_RECORDS, MAX_TRAIL_STEPS, Record, Step};
 
@@ -16,7 +17,7 @@ const SCREEN_EVENTS: &[&str] = &[
     "acao", "activity.subagents_failed", "anexos.cache_falhou", "anexos.entrega_falhou", "anexos.miniatura_falhou",
     "aparelho.atrasou", "api.sem_rede", "api.voltou", "app.abriu", "app.crash", "app.oculto", "app.pronto",
     "app.visivel", "atualizacao.pronto", "atualizacao.sw_timeout", "atualizacao.tique", "atualizacao.tique.erro",
-    "atualizar.reabrir_falhou", "busca.arquivo_conta", "chat.opened", "chat.reset", "chat.sincronia_falhou",
+    "atualizar.reabrir_falhou", "auto_report.read_failed", "busca.arquivo_conta", "chat.opened", "chat.reset", "chat.sincronia_falhou",
     "chat.vazio_no_fim", "connect.aparelho_falhou", "connect.aparelho_recusado", "connect.conta_ilegivel",
     "connect.conta_nao_apagada", "connect.identidade_falhou", "connect.install_id_invalid",
     "connect.install_id_no_random", "connect.install_id_unreadable", "connect.install_id_unsaved",
@@ -33,10 +34,12 @@ const SCREEN_EVENTS: &[&str] = &[
     "servidor.parado", "servidor.voltou", "servidores.cofre_falhou", "sse.abrir", "sse.caiu", "sse.conectou",
     "sse.mudo", "sse.quadro_falhou", "sse.reconectando", "sse.retentativa", "sse.voltou", "status.evento_invalido",
     "status.leitura_falhou", "sync.cofre_ilegivel", "sync.cofre_sem_blob", "sync.falhou", "sync.pedido", "tela.ver",
-    "telemetry.doc_open_failed", "tour.sync_failed", "update.arrived_absent", "update.arrived_failed",
+    "telemetry.doc_open_failed", "telemetry.read_failed", "tour.sync_failed", "update.arrived_absent", "update.arrived_failed",
     "update.arrived_seen_failed", "update_all.identity_failed", "update_all.notes_failed", "update_all.search_failed",
     "voice.cleanup_failed", "voice.stop_failed", "voz.peers_falhou", "work_review.asset_failed",
     "work_review.draft_failed", "work_review.reread_failed",
+    "voz.me_falhou",
+    "row_layout.bad_json", "row_layout.read_failed", "row_layout.save_failed", "row_layout.save_skipped", "row_layout.set_aside_failed",
 ];
 /// Leituras que os apps repetem e que não são recurso de `FEATURE_ROUTES`: só a falha delas chega ao diário.
 const CLIENT_READS: &[(&str, &str, &str)] = &[
@@ -78,6 +81,10 @@ pub struct Entry {
     description: &'static str,
     ms: Option<u64>,
     cause: Option<&'static str>,
+    /// Família do nome que esta versão não conhece (o evento saiu `other`).
+    family: Option<&'static str>,
+    /// Máquina da falha de rede, quando o app diz: a aberta ou outra cadastrada.
+    target: Option<&'static str>,
     ctx: BTreeMap<String, String>,
     /// Aparelho que mandou a linha de tela; só serve para medir a volta da suspensão e não sai.
     device: Option<String>,
@@ -98,16 +105,30 @@ pub fn project(line: &Value, day: &str, build: &str, period: &Collection, now: D
     let mut cause = None;
     let mut device = None;
     let mut health = false;
+    let (mut family, mut target) = (None, None);
     let (event, screen, action, stage, code, description) = match text("telemetry_origin") {
         "owner_screen" => {
             if matches!(text("evento"), "settings.snapshot" | "machines.request_failed" | "app.visible_time" | "dictation.client_timing") { return None; }
             let event = Code::known(text("evento"), SCREEN_EVENTS).as_str();
+            if event == "other" {
+                let raw = text("evento");
+                family = Some(Code::known(raw.split_once('.').map_or(raw, |(prefix, _)| prefix), FAMILIES).as_str());
+            }
             let screen = ["tela", "vista"].iter().map(|key| text(key)).find(|value| !value.is_empty())
                 .map(|value| Code::known(value, SCREENS).as_str());
-            let stage = screen_stage(event);
+            let stage = screen_stage(family.unwrap_or(event));
             // O pedido do app à API: a rota genérica do `detalhe` vira o código do recurso, e o código do servidor, a causa.
-            let request = matches!(event, "acao" | "leitura").then(|| client_request(text("detalhe")));
+            // O `sse.caiu` manda só a rota (o canal é sempre GET); a `lista.falhou` sem rota é a lista.
+            let request = match event {
+                "acao" | "leitura" => Some(client_request(text("detalhe"))),
+                "api.sem_rede" => Some(client_request(text("detalhe"))).filter(|(action, _)| *action != "other"),
+                "sse.caiu" => Some(client_request(&format!("GET {}", text("detalhe")))).filter(|(action, _)| *action != "other"),
+                "lista.falhou" => Some(match client_request(text("detalhe")) { ("other", _) => ("sessions.list", None), found => found }),
+                _ => None,
+            };
             if let Some((_, reason)) = request { cause = reason; }
+            if cause.is_none() && !text("classe").is_empty() { cause = Some(Code::known(text("classe"), ERROR_CLASSES).as_str()); }
+            if !text("alvo").is_empty() { target = Some(Code::known(text("alvo"), TARGETS).as_str()); }
             let description = match event {
                 "api.sem_rede" | "rota.falhou" => "O aplicativo não conseguiu conectar ao servidor.",
                 "sse.caiu" => "O fluxo de eventos do servidor foi interrompido.",
@@ -121,8 +142,10 @@ pub fn project(line: &Value, day: &str, build: &str, period: &Collection, now: D
                 "leitura" => "O aplicativo não conseguiu ler um dado do servidor.",
                 _ => "",
             };
-            for (key, field) in [("client", "cliente"), ("client_version", "versao")] {
-                if let Some(value) = closed(CONTEXT, key, text(field)).filter(|_| !text(field).is_empty()) { ctx.insert(key.into(), value); }
+            let runtime = text("runtime");
+            for (key, value) in [("client", text("cliente")), ("client_version", text("versao")),
+                ("runtime", runtime.strip_prefix("native-").unwrap_or(runtime)), ("panic_at", text("panic_at"))] {
+                if let Some(value) = closed(CONTEXT, key, value).filter(|_| !value.is_empty()) { ctx.insert(key.into(), value); }
             }
             device = Some(text("cli")).filter(|cli| !cli.is_empty()).map(str::to_owned);
             (event, screen, request.map(|(action, _)| action), stage, client_code(text("codigo")), description)
@@ -148,7 +171,7 @@ pub fn project(line: &Value, day: &str, build: &str, period: &Collection, now: D
         _ => return None,
     };
     Some(Entry { at, event, level, screen, action, code, stage, description, ms: line["ms"].as_u64().map(|ms| ms.min(3_600_000)),
-        cause, ctx, device, health })
+        cause, family, target, ctx, device, health })
 }
 
 /// A etapa de uma linha de tela pela família do nome; nunca o texto da linha.
@@ -189,7 +212,9 @@ fn client_request(detail: &str) -> (&'static str, Option<&'static str>) {
         }
     };
     let action = FEATURE_ROUTES.iter().chain(CLIENT_READS).find(|(m, template, _)| *m == method && same(template))
-        .map_or("other", |(_, _, code)| *code);
+        .map(|(_, _, code)| *code)
+        .or_else(|| API_ROUTES.iter().find(|(template, _)| same(template)).map(|(_, code)| *code))
+        .unwrap_or("other");
     let reason = server_failure(reason).0;
     (action, (reason != "other").then_some(reason))
 }
@@ -201,13 +226,19 @@ fn context(line: &Value) -> BTreeMap<String, String> {
         .take(MAX_RECORD_FIELDS).collect()
 }
 
+/// O código do app; o do servidor que ele repassa (`erro_*`, `server_starting`) também vale.
 fn client_code(code: &str) -> &'static str {
     match code {
         "route_timeout" | "TimeoutError" | "timeouterror" => "route_timeout",
         "AbortError" | "aborterror" => "aborted", "TypeError" | "typeerror" => "type_error",
-        status if status.len() == 3 && status.starts_with('4') && status.bytes().all(|b| b.is_ascii_digit()) => "http_4xx",
-        status if status.len() == 3 && status.starts_with('5') && status.bytes().all(|b| b.is_ascii_digit()) => "http_5xx",
-        other => Code::known(other, CLIENT_CODES).as_str(),
+        "Error" | "error" => "js_error", "SyntaxError" | "syntaxerror" => "json_invalido",
+        status if status.len() == 3 && status.bytes().all(|b| b.is_ascii_digit()) => {
+            match Code::known(&format!("http_{status}"), CLIENT_CODES).as_str() {
+                "other" => match status.as_bytes()[0] { b'2' => "http_2xx", b'3' => "http_3xx", b'4' => "http_4xx", b'5' => "http_5xx", _ => "other" },
+                exact => exact,
+            }
+        }
+        other => match Code::known(other, CLIENT_CODES).as_str() { "other" => server_failure(other).0, known => known },
     }
 }
 
@@ -235,7 +266,7 @@ fn server_failure(code: &str) -> (&'static str, &'static str) {
         "unknown_tool" => ("unknown_tool", "O servidor MCP não reconheceu a ferramenta solicitada."),
         "tool_failed" => ("tool_failed", "A ferramenta informou que não concluiu a operação."),
         "tool_cancelled" => ("tool_cancelled", "A chamada da ferramenta foi cancelada antes de retornar."),
-        _ => ("other", ""),
+        other => (Code::known(other, SERVER_CODES).as_str(), ""),
     }
 }
 
@@ -253,7 +284,7 @@ pub fn build(mut entries: Vec<Entry>) -> DayDetail {
     let mut last_step = Vec::<Option<usize>>::new();
     let mut visible = HashMap::<String, DateTime<Utc>>::new();
     for entry in entries {
-        let Entry { at, event, level, screen, action, code, stage, description, ms, cause, mut ctx, device, health } = entry;
+        let Entry { at, event, level, screen, action, code, stage, description, ms, cause, family, target, mut ctx, device, health } = entry;
         let time = at.format("%H:%M:%S").to_string();
         let step = action.unwrap_or(event);
         if let Some(device) = &device {
@@ -282,7 +313,7 @@ pub fn build(mut entries: Vec<Entry>) -> DayDetail {
             steps.push((at, step, level));
         }
         if level != "ok" {
-            let signature = (event, action, level, code, stage, cause);
+            let signature = (event, action, level, code, stage, cause, family, target);
             let before: Vec<String> = recent.iter()
                 .map(|(step, screen)| screen.map_or_else(|| (*step).to_owned(), |screen| format!("{step}:{screen}"))).collect();
             let at_step = (!health).then(|| steps.len() - 1);
@@ -304,6 +335,8 @@ pub fn build(mut entries: Vec<Entry>) -> DayDetail {
                     if let Some(cause) = cause { fields.insert("causa".into(), cause.into()); }
                     if let Some(ms) = ms { fields.insert("ms".into(), ms.to_string()); }
                     if let Some(screen) = screen { fields.insert("tela".into(), screen.into()); }
+                    if let Some(family) = family { fields.insert("familia".into(), family.into()); }
+                    if let Some(target) = target { fields.insert("alvo".into(), target.into()); }
                     detail.records.push(Record { level: level.into(), event: event.into(), count: 1, first: time.clone(), last: time,
                         fields, trail: before.clone(), trail_last: before, ctx_first: ctx.clone(), ctx_last: ctx, after: None, capped: false });
                     last_step.push(at_step);
@@ -355,7 +388,7 @@ mod tests {
         let start: DateTime<Utc> = "2026-11-27T03:00:00Z".parse().unwrap();
         let entry = |secs: i64, level, cause| Entry { at: start + TimeDelta::seconds(secs), event: "mcp.tool", level, screen: None,
             action: Some("browser"), code: if level == "ok" { "other" } else { "tool_failed" }, stage: "dispatch", description: "", ms: None,
-            cause, ctx: BTreeMap::new(), device: None, health: false };
+            cause, family: None, target: None, ctx: BTreeMap::new(), device: None, health: false };
         let detail = build(vec![entry(0, "error", Some("desktop_app_closed")), entry(30, "error", Some("cdp_closed")), entry(60, "ok", None)]);
         assert_eq!(detail.records[0].after.as_deref(), Some("recovered"));
         let late = build(vec![entry(0, "error", Some("desktop_app_closed")), entry(30, "error", Some("cdp_closed")), entry(200, "ok", None)]);
@@ -373,7 +406,7 @@ mod tests {
     fn telemetry_keeps_only_the_recent_trail_and_the_ten_steps_before_a_failure() {
         let at = "2026-11-27T03:00:00Z".parse().unwrap();
         let entry = |event, level| Entry { at, event, level, screen: None, action: None, code: "other",
-            stage: "other", description: "", ms: None, cause: None, ctx: BTreeMap::new(), device: None, health: false };
+            stage: "other", description: "", ms: None, cause: None, family: None, target: None, ctx: BTreeMap::new(), device: None, health: false };
         let mut entries: Vec<_> = (0..5002).map(|i| entry(if i % 2 == 0 { "app.visivel" } else { "app.oculto" }, "ok")).collect();
         entries.push(entry("sse.caiu", "error"));
         let detail = build(entries);
@@ -452,7 +485,7 @@ mod tests {
         let detail = detail_of(&rows);
         let answer = &detail.records[0];
         assert_eq!((answer.event.as_str(), answer.fields["action"].as_str(), answer.fields["etapa"].as_str(), answer.fields["codigo"].as_str()),
-            ("acao", "session.answer", "request", "http_4xx"));
+            ("acao", "session.answer", "request", "http_409"));
         assert_eq!(answer.fields["causa"], "erro_interacao_desatualizada");
         let history = &detail.records[1];
         assert_eq!((history.fields["action"].as_str(), history.fields.get("causa")), ("session.history", None), "código fora da lista não sai");
@@ -461,6 +494,163 @@ mod tests {
         assert_eq!(detail.trail.iter().map(|s| s.event.as_str()).collect::<Vec<_>>(), ["session.answer", "session.history", "session.task_stop", "other", "sse.mudo"]);
         let body = serde_json::to_string(&detail).unwrap();
         assert!(!body.contains("codigo_privado") && !body.contains("t-9f") && !body.contains("/api/"), "{body}");
+    }
+
+    /// O que a triagem achava `other`: o status exato, a rota da falha de rede, o nome novo, a classe, o alvo e a versão.
+    #[test]
+    fn telemetry_screen_failures_keep_status_route_family_class_target_and_version() {
+        let screen = |at: &str, event: &str, level: &str, extra: Value| line(at, "owner_screen", event, level, extra);
+        let rows = [
+            screen("2026-11-27T10:00:00Z", "api.sem_rede", "erro", json!({"codigo": "timeout", "detalhe": "POST /api/sessions/*/permission-modes"})),
+            screen("2026-11-27T10:00:01Z", "sse.caiu", "aviso", json!({"codigo": "200", "detalhe": "/api/sessions/*/events"})),
+            screen("2026-11-27T10:00:02Z", "lista.falhou", "erro", json!({"codigo": "conexao", "detalhe": "conexao: TypeError"})),
+            screen("2026-11-27T10:00:03Z", "leitura", "aviso", json!({"codigo": "403", "detalhe": "GET /api/peers/identificador — erro_permissao_leitura"})),
+            screen("2026-11-27T10:00:04Z", "tour.nome_que_esta_versao_nao_conhece", "aviso", json!({"codigo": "tour_progress_get_failed", "classe": "tls"})),
+            screen("2026-11-27T10:00:05Z", "servidor.parado", "aviso", json!({"codigo": "server_parked", "alvo": "peer", "cliente": "ios",
+                "versao": "1.9.0", "runtime": "native-6"})),
+            screen("2026-11-27T10:00:06Z", "update.arrived_failed", "aviso", json!({"codigo": "update_arrived_failed", "classe": "texto livre",
+                "alvo": "maquina-x"})),
+        ];
+        let detail = detail_of(&rows);
+        let field = |i: usize, key: &str| detail.records[i].fields.get(key).map(String::as_str);
+        assert_eq!((field(0, "action"), field(0, "codigo"), field(0, "etapa")), (Some("sessions.permission_modes"), Some("timeout"), Some("connect")));
+        assert_eq!((field(1, "action"), field(1, "codigo")), (Some("session.events"), Some("http_2xx")), "o canal vem sem método: é GET");
+        assert_eq!((field(2, "action"), field(2, "codigo")), (Some("sessions.list"), Some("conexao")));
+        assert_eq!((field(3, "action"), field(3, "codigo"), field(3, "causa")), (Some("peers.identificador"), Some("http_403"), Some("erro_permissao_leitura")));
+        assert_eq!((detail.records[4].event.as_str(), field(4, "familia"), field(4, "etapa"), field(4, "causa")),
+            ("other", Some("tour"), Some("sync"), Some("tls")));
+        assert_eq!((field(5, "codigo"), field(5, "alvo")), (Some("server_parked"), Some("peer")));
+        let ctx = &detail.records[5].ctx_first;
+        assert_eq!((ctx["client_version"].as_str(), ctx["runtime"].as_str()), ("1.9.0", "6"));
+        assert_eq!((field(6, "causa"), field(6, "alvo")), (Some("other"), Some("other")), "classe e alvo fora da lista saem `other`");
+        let body = serde_json::to_string(&detail).unwrap();
+        assert!(!body.contains("texto livre") && !body.contains("maquina-x") && !body.contains("/api/"), "{body}");
+    }
+
+    #[test]
+    fn telemetry_native_crash_says_where_it_panicked() {
+        let crash = |site: &str| detail_of(&[line("2026-11-27T10:00:00Z", "owner_screen", "app.crash", "erro",
+            json!({"cliente": "native", "codigo": "panic", "panic_at": site}))]).records[0].ctx_first["panic_at"].clone();
+        assert_eq!(crash("desktop-native.src.interaction:171"), "desktop-native.src.interaction:171");
+        assert_eq!(crash("C:/Users/u/x.rs:1"), "other", "caminho fora do código do Hangar não sai");
+    }
+
+    #[test]
+    fn telemetry_screen_event_families_and_catalog_fit_the_receiver() {
+        for event in SCREEN_EVENTS {
+            let family = event.split_once('.').map_or(*event, |(prefix, _)| prefix);
+            assert!(FAMILIES.contains(&family), "família de {event} fora de FAMILIES");
+        }
+        let routes = API_ROUTES.iter().map(|(_, code)| *code).chain(CLIENT_READS.iter().map(|(_, _, code)| *code));
+        for name in routes.chain(SERVER_CODES.iter().copied()).chain(ERROR_CLASSES.iter().copied()).chain(FAMILIES.iter().copied()) {
+            assert!(crate::wire::is_name(name), "{name}");
+        }
+    }
+
+    /// Os apps de hoje: nome de evento, código e rota que um deles manda e a lista não tem chegaria `other`.
+    /// Literal que tem a cara de evento sem ser um vai em `NOT_EVENTS`.
+    #[test]
+    fn telemetry_lists_know_every_name_the_clients_send() {
+        const NOT_EVENTS: &[&str] = &["lista.agrupar", "lista.organizar", "voice.motivo", "update.failed"];
+        const DROPPED: &[&str] = &["settings.snapshot", "machines.request_failed", "app.visible_time", "dictation.client_timing"];
+        const FILE_SUFFIXES: &[&str] = &["ts", "tsx", "rs", "json", "css", "db", "main", "md"];
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let mut files = Vec::new();
+        for dir in ["../../mobile/src", "../../packages/core/src", "../../desktop-native/src"] {
+            let dir = root.join(dir);
+            client_sources(&dir, &mut files).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+        }
+        assert!(files.len() > 100, "a varredura não achou os clientes: {}", files.len());
+        let mut missing = std::collections::BTreeSet::new();
+        for (path, text) in &files {
+            for (at, literal) in literals(text) {
+                if text[..at].trim_end().ends_with("==") { continue; }
+                let slot = slot_key(&text[..at]);
+                let event_like = literal.bytes().all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'.');
+                let family = literal.split_once('.').filter(|(_, rest)| !rest.contains('.') && !FILE_SUFFIXES.contains(rest)).map(|(f, _)| f);
+                let named_event = event_like && (slot == Some("evento") && (literal.contains('.') || FAMILIES.contains(&literal))
+                    || family.is_some_and(|f| FAMILIES.contains(&f)));
+                if named_event && !SCREEN_EVENTS.contains(&literal) && !DROPPED.contains(&literal) && !NOT_EVENTS.contains(&literal) {
+                    missing.insert(format!("evento {literal} ({path})"));
+                }
+                if slot == Some("codigo") && literal.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && client_code(literal) == "other" {
+                    missing.insert(format!("codigo {literal} ({path})"));
+                }
+                if let Some(route) = client_route(literal) && !known_route(&route) {
+                    missing.insert(format!("rota {route} ({path})"));
+                }
+            }
+        }
+        assert!(missing.is_empty(), "faltam nas listas de events.rs/diary.rs:\n{}", missing.into_iter().collect::<Vec<_>>().join("\n"));
+    }
+
+    fn client_sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if path.is_dir() {
+                if !matches!(name.as_str(), "tests" | "__tests__") { client_sources(&path, out)?; }
+                continue;
+            }
+            let test = name.contains(".test.") || name.ends_with("tests.rs") || name.ends_with("_test.rs");
+            if test || !(name.ends_with(".ts") || name.ends_with(".tsx") || name.ends_with(".rs")) { continue; }
+            let mut text = std::fs::read_to_string(&path)?;
+            if name.ends_with(".rs") && let Some(cut) = text.find("#[cfg(test)]") { text.truncate(cut); }
+            out.push((path.display().to_string(), text));
+        }
+        Ok(())
+    }
+
+    /// Cada literal entre aspas da mesma linha, com a posição da aspa de abertura.
+    fn literals(text: &str) -> Vec<(usize, &str)> {
+        let mut found = Vec::new();
+        let mut rest = text.char_indices().peekable();
+        while let Some((start, quote)) = rest.next() {
+            if !matches!(quote, '\'' | '"' | '`') { continue; }
+            let mut end = None;
+            for (i, c) in rest.by_ref() {
+                if c == quote { end = Some(i); break; }
+                if c == '\n' { break; }
+            }
+            if let Some(end) = end { found.push((start, &text[start + 1..end])); }
+        }
+        found
+    }
+
+    /// A chave do campo em que o literal está (`evento: …`, `"codigo": …`), pelo trecho desde a última vírgula ou chave.
+    fn slot_key(before: &str) -> Option<&str> {
+        let line = before.rsplit('\n').next().unwrap_or(before);
+        let piece = line.rsplit([',', '{', '(']).next().unwrap_or(line).trim_start();
+        let key = piece.split(':').next()?.trim().trim_matches('"');
+        (piece.contains(':') && matches!(key, "evento" | "codigo")).then_some(key)
+    }
+
+    /// A rota no formato dos modelos (`{}` no segmento variável); interpolação no meio do segmento não é rota fixa.
+    fn client_route(literal: &str) -> Option<String> {
+        let path = literal.strip_prefix('/')?.split(['?', '#']).next()?;
+        if !path.starts_with("api/") { return None; }
+        let mut route = String::from("/");
+        let mut chars = path.chars().peekable();
+        while let Some(c) = chars.next() {
+            if (c == '$' && chars.peek() == Some(&'{')) || c == '{' {
+                if c == '$' { chars.next(); }
+                for c in chars.by_ref() { if c == '}' { break; } }
+                route.push_str("{}");
+            } else { route.push(c); }
+        }
+        let route = route.trim_end_matches('/');
+        let route = route.strip_suffix("{}").filter(|r| !r.ends_with('/')).unwrap_or(route);
+        let exotic = route.contains(['*', '<', '>', '…', '%', ' ', '|', '`', '$']) || route.contains("{}{}") || route == "/api";
+        (!exotic).then(|| route.to_owned())
+    }
+
+    fn known_route(route: &str) -> bool {
+        let same = |template: &str| {
+            let (a, b): (Vec<_>, Vec<_>) = (template.split('/').collect(), route.split('/').collect());
+            a.len() == b.len() && a.iter().zip(&b).all(|(t, p)| t == p || (t.starts_with('{') && !p.is_empty()))
+        };
+        FEATURE_ROUTES.iter().chain(CLIENT_READS).any(|(_, template, _)| same(template)) || API_ROUTES.iter().any(|(template, _)| same(template))
     }
 
     #[test]
@@ -531,7 +721,7 @@ mod tests {
         ];
         let detail = detail_of(&rows);
         let net = &detail.records[0];
-        assert_eq!(net.fields["codigo"], "http_5xx");
+        assert_eq!(net.fields["codigo"], "http_503");
         assert_eq!((net.ctx_first["client"].as_str(), net.ctx_first["client_version"].as_str(), net.ctx_first["resumed"].as_str()), ("ios", "1.4.2", "lt5s"));
         let sse = &detail.records[1];
         assert_eq!((sse.fields["codigo"].as_str(), sse.ctx_first["client"].as_str(), sse.ctx_first["resumed"].as_str()), ("silencio", "other", "no"));

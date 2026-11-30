@@ -1,9 +1,9 @@
 // Só no `vite dev`: responde as rotas do receptor com dados de exemplo. `/panel/__mock?state=` troca o cenário.
 import type { Plugin } from "vite";
 import type { ServerResponse } from "node:http";
-import { bump, summary, trail } from "./sample";
+import { bump, connect, summary, trail } from "./sample";
 
-type State = "normal" | "empty" | "error" | "slow" | "legacy" | "noreleases" | "reading";
+type State = "normal" | "empty" | "error" | "slow" | "legacy" | "noreleases" | "reading" | "connect_off";
 
 export const mock = (): Plugin => ({
   name: "telemetry-mock",
@@ -28,7 +28,7 @@ export const mock = (): Plugin => ({
         if (url.searchParams.has("out")) logged = false;
         return json(res, 200, { state, logged });
       }
-      if (!p.startsWith("/panel/data") && !p.startsWith("/panel/trail") && !p.startsWith("/panel/api/") && p !== "/panel/events") return next();
+      if (!p.startsWith("/panel/data") && !p.startsWith("/panel/trail") && !p.startsWith("/panel/api/") && p !== "/panel/events" && p !== "/panel/connect") return next();
       if (p === "/panel/api/login" || p === "/panel/api/join") {
         await new Promise(r => setTimeout(r, 500));
         let body = "";
@@ -52,6 +52,10 @@ export const mock = (): Plugin => ({
       if (state === "slow") await new Promise(r => setTimeout(r, 2500));
       if (state === "error") return json(res, 503, { error: "store" });
       await new Promise(r => setTimeout(r, 250));
+      if (p === "/panel/connect") {
+        if (state === "connect_off") return json(res, 503, { error: "connect_off" });
+        return json(res, 200, state === "empty" ? { accounts: [], events: [], events_total: 0 } : connect());
+      }
       if (p === "/panel/trail") return json(res, 200, trail(url.searchParams.get("machine") ?? "", url.searchParams.get("day") ?? ""));
       const days = Number(url.searchParams.get("days")) || 30;
       if (state === "empty") {

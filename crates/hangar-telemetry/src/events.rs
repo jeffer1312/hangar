@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 
 use crate::wire::is_name;
 
+mod catalog;
+pub use catalog::{API_ROUTES, SERVER_CODES, WARN_CODES, WARN_MODULES};
+
 macro_rules! named_enum {
     ($(#[$meta:meta])* $name:ident { $($variant:ident => $wire:literal),+ $(,)? }) => {
         $(#[$meta])*
@@ -59,6 +62,8 @@ named_enum!(Event {
     Peers => "peers",
     ClientRoute => "client_route",
     ServerStartup => "server_startup",
+    ServerWarn => "server_warn",
+    UpdateCheck => "update_check",
     ChatOpen => "chat_open",
     SessionPlaced => "session_placed",
     LogDropped => "log_dropped",
@@ -71,6 +76,7 @@ named_enum!(Event {
     SessionOpenStep => "session_open_step",
     SendAck => "send_ack",
     ServerStartupStep => "server_startup_step",
+    LinkReturn => "link_return",
 });
 
 named_enum!(
@@ -94,6 +100,16 @@ impl DimValue {
         } else {
             DimValue::OTHER
         }
+    }
+
+    /// Id de passo de `docs/atualizacoes/` (`AAAA-MM-DD-nome`, minúsculas, números e hífen): o nome de um arquivo do
+    /// pacote, que a versão que conta pode não conhecer; outra forma vira `other`.
+    pub fn step_id(value: &str) -> DimValue {
+        let (Some(date), Some(name)) = (value.get(..11), value.get(11..)) else { return DimValue::OTHER };
+        let date_ok = date.bytes().enumerate().all(|(i, b)| if matches!(i, 4 | 7 | 10) { b == b'-' } else { b.is_ascii_digit() });
+        // 53 depois da data: o id inteiro cabe nos 64 de `is_name`.
+        let name_ok = !name.is_empty() && name.len() <= 53 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if date_ok && name_ok && is_name(value) { DimValue(Cow::Owned(value.to_owned())) } else { DimValue::OTHER }
     }
 
     pub fn as_str(&self) -> &str { &self.0 }
@@ -197,6 +213,44 @@ pub const PLACEMENT_REASONS: &[&str] = &[
     "same_folder", "unpublished", "plain_dir", "project_rule", "local_within_limits", "least_loaded", "no_candidate", "not_balanced",
 ];
 
+/// As telas do app do celular pelo arquivo de rota do Expo Router (`mobile/app`), sem os segmentos dinâmicos (`[name]`)
+/// e de grupo; `index` é a pasta, a raiz é `home` e antes do primeiro quadro é `startup`.
+pub const MOBILE_SCREENS: &[&str] = &[
+    "archive", "config", "config.advanced", "config.aparencia", "config.attachments", "config.atualizacoes",
+    "config.cofre", "config.contas", "config.convidados", "config.geral", "config.harnesses", "config.integrations",
+    "config.jev", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call",
+    "config.memoria-calls", "config.memoria-project", "config.memoria-run", "config.notifications",
+    "config.orchestration", "config.orchestration-history", "config.placement", "config.plugin", "config.plugins",
+    "config.resource-catalog", "config.scheduled-tasks", "config.sessions", "config.shared-config", "config.shortcuts",
+    "config.sobre", "config.status", "config.sync", "config.usage-log", "config.voice", "config.whatsapp",
+    "config.worktrees", "connect", "convite", "costs", "create", "home", "importar", "login", "reviews",
+    "reviews.detail", "row-layout", "s", "s.account", "s.activity", "s.ask", "s.attachments", "s.bastao", "s.codex-limits",
+    "s.files", "s.git", "s.loop", "s.orchestration", "s.orchestration-team", "s.page", "s.pair", "s.port", "s.share",
+    "s.terminal", "s.work-review", "search", "search-point", "startup", "stats", "update-confirm", "whats-new",
+];
+
+/// A tela do celular pela rota que o app grava na queda (`/s/[server]/[name]/activity` → `s.activity`).
+pub fn mobile_screen(route: &str) -> Code {
+    let parts: Vec<&str> = route.split('/').filter(|part| !part.is_empty() && !part.starts_with('[') && !part.starts_with('(')).collect();
+    let name = if parts.is_empty() { "home".to_owned() } else { parts.join(".") };
+    Code::known(&name, MOBILE_SCREENS)
+}
+
+/// Como a chamada de voz acabou: sem falha (`stopped`), o aparelho ou o motor que sumiu, ou o código da falha que a encerrou.
+pub const VOICE_ENDS: &[&str] = &[
+    "stopped", "device_gone", "engine_gone", "microphone", "speaker", "app_server", "realtime", "network", "timeout",
+    "audio_stopped", "closed", "audio_lost",
+];
+
+/// Como o passo da atualização que falhou saiu: prazo estourado, código 1, outro código, ou rodou sem deixar a prova.
+pub const STEP_EXITS: &[&str] = &["timeout", "code_1", "code_other", "proof_missing"];
+
+/// Como terminou a devolução da resposta de uma filha ligada ao pai (`link_return`).
+pub const LINK_RETURNS: &[&str] = &[
+    "delivered", "maybe_delivered", "notice_rate_limited", "notice_no_answer", "notice_unchecked", "turn_unknown", "too_old",
+    "api_error", "no_transcript", "history_failed", "refused", "unreachable",
+];
+
 dim_enum!(PeerKind {
     Lan => "lan", Tailscale => "tailscale", Connect => "connect", Public => "public", Disabled => "disabled",
 });
@@ -261,7 +315,8 @@ const CODEX_MODELS: &[&str] = &[
 const KIMI_MODELS: &[&str] = &["kimi-k3"];
 const ANTIGRAVITY_MODELS: &[&str] = &["gemini-4-neon", "gemini-3.8-flash"];
 
-/// Modelo da sessão. Motor de `engines.json` sai só `engine`: o nome dele é escolha da pessoa.
+/// Modelo da sessão. Motor de `engines.json` sai só `engine`: o nome dele é escolha da pessoa. Id completo
+/// (`claude-opus-5-5`, `opus[1m]`, `gpt-7-sol`, `gemini-4-neon-high`) sai pela família da lista.
 pub fn model(provider: Provider, value: &str, engine: bool) -> Code {
     if engine {
         return Code::ENGINE;
@@ -273,12 +328,26 @@ pub fn model(provider: Provider, value: &str, engine: bool) -> Code {
         Provider::Antigravity => ANTIGRAVITY_MODELS,
         Provider::Pi | Provider::Omp | Provider::Other => &[],
     };
-    Code::known(value, list)
+    let exact = Code::known(value, list);
+    if exact != Code::OTHER {
+        return exact;
+    }
+    match provider {
+        Provider::Claude => ["opus", "sonnet", "haiku", "fable"].into_iter()
+            .find(|family| value.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == *family))
+            .map_or(Code::OTHER, Code::fixed),
+        Provider::Codex if value.starts_with("gpt-") => Code::fixed("gpt"),
+        Provider::Kimi | Provider::Antigravity => list.iter().copied()
+            .find(|known| value.strip_prefix(known).is_some_and(|rest| rest.starts_with('-')))
+            .map_or(Code::OTHER, Code::fixed),
+        _ => Code::OTHER,
+    }
 }
 
 const ON_OFF: &[&str] = &["on", "off"];
 
-/// Onde cada peça da linha da sessão está, no editor das linhas do PC (`row_layout` do app nativo).
+/// Onde cada peça da linha da sessão está, no editor das linhas do PC (`row_layout` do app nativo) e do celular
+/// (`row_list_*`: a lista de sessões, com as mesmas linhas).
 const ROW_SIDEBAR_SLOTS: &[&str] = &["line1", "line2", "line3", "line4", "line5", "hidden"];
 const ROW_TAB_SLOTS: &[&str] = &["main", "below", "plate", "hidden"];
 const ROW_MARK: &[&str] = &["large", "small", "none"];
@@ -398,6 +467,38 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_tabs_machine", ROW_TAB_SLOTS),
     ("row_tabs_folder", ROW_TAB_SLOTS),
     ("row_tabs_branch", ROW_TAB_SLOTS),
+    ("row_list_lines", &["three", "four", "five"]),
+    ("row_list_mark", ROW_MARK),
+    ("row_list_state", ROW_STATE),
+    ("row_list_ring", ON_OFF),
+    ("row_list_height", ROW_HEIGHT),
+    ("row_list_no_terminal", ROW_SIDEBAR_SLOTS),
+    ("row_list_badges", ROW_SIDEBAR_SLOTS),
+    ("row_list_group", ROW_SIDEBAR_SLOTS),
+    ("row_list_review", ROW_SIDEBAR_SLOTS),
+    ("row_list_questions", ROW_SIDEBAR_SLOTS),
+    ("row_list_orphan", ROW_SIDEBAR_SLOTS),
+    ("row_list_engine", ROW_SIDEBAR_SLOTS),
+    ("row_list_sync", ROW_SIDEBAR_SLOTS),
+    ("row_list_diff", ROW_SIDEBAR_SLOTS),
+    ("row_list_context", ROW_SIDEBAR_SLOTS),
+    ("row_list_model", ROW_SIDEBAR_SLOTS),
+    ("row_list_plan", ROW_SIDEBAR_SLOTS),
+    ("row_list_loop", ROW_SIDEBAR_SLOTS),
+    ("row_list_limit", ROW_SIDEBAR_SLOTS),
+    ("row_list_dirty", ROW_SIDEBAR_SLOTS),
+    ("row_list_working_time", ROW_SIDEBAR_SLOTS),
+    ("row_list_children", ROW_SIDEBAR_SLOTS),
+    ("row_list_ports", ROW_SIDEBAR_SLOTS),
+    ("row_list_cost", ROW_SIDEBAR_SLOTS),
+    ("row_list_waiting", ROW_SIDEBAR_SLOTS),
+    ("row_list_queue", ROW_SIDEBAR_SLOTS),
+    ("row_list_account", ROW_SIDEBAR_SLOTS),
+    ("row_list_time", ROW_SIDEBAR_SLOTS),
+    ("row_list_summary", ROW_SIDEBAR_SLOTS),
+    ("row_list_machine", ROW_SIDEBAR_SLOTS),
+    ("row_list_folder", ROW_SIDEBAR_SLOTS),
+    ("row_list_branch", ROW_SIDEBAR_SLOTS),
     // Melhorias opcionais da lista (`RowOption` do nativo, `ROW_OPTIONS` do core): ligada ou não, por vista.
     ("row_sidebar_group_colors", ON_OFF),
     ("row_sidebar_machine_remote_only", ON_OFF),
@@ -525,6 +626,17 @@ const RAM_BANDS: &[&str] = &["lt4g", "4-8g", "8-16g", "16-32g", "32-64g", "ge64g
 const STATES: &[&str] = &["working", "idle", "awaiting_input", "other"];
 const RESUMED: &[&str] = &["no", "lt5s", "lt30s"];
 const OS_KINDS: &[&str] = &["linux", "windows", "macos", "other"];
+/// A última etapa da subida que a vida que parou terminou (`StartupStep`); `start` antes de qualquer uma.
+const STARTUP_REACHED: &[&str] = &["start", "listen", "update_steps", "harness", "prepare_sessions", "restore"];
+/// O que a saúde respondeu ao lançador do Windows na rodada que o fez encerrar o servidor travado.
+pub const HEALTH_REPLIES: &[&str] = &["ok", "refused", "timeout", "closed", "not_http", "http_error", "no_address"];
+const SWAP_BANDS: &[&str] = &["none", "lt10", "lt50", "lt90", "ge90"];
+/// O sinal ou o pedido que parou o servidor (`stop_requested` e as marcas de intenção).
+pub const STOP_CAUSES: &[&str] = &["sigterm", "sigint", "ctrl_c", "ctrl_break", "ctrl_close", "ctrl_logoff", "ctrl_shutdown", "none"];
+/// Onde mora o login do Claude: arquivo legível, sem arquivo, ilegível, chaveiro do macOS ou apagado pelo CLI.
+const CREDENTIALS: &[&str] = &["file", "no_file", "unreadable", "keychain", "cleared"];
+/// Quanto falta para um token vencer.
+const VALIDITY: &[&str] = &["none", "expired", "lt1h", "lt24h", "ok"];
 /// Distribuições conhecidas pelo `ID` do `/etc/os-release`; Windows e macOS levam o próprio nome.
 const OS_NAMES: &[&str] = &[
     "arch", "cachyos", "manjaro", "endeavouros", "ubuntu", "debian", "linuxmint", "pop", "fedora", "nixos",
@@ -532,6 +644,7 @@ const OS_NAMES: &[&str] = &[
     "elementary", "zorin", "garuda", "windows_10", "windows_11", "macos",
 ];
 const MUXES: &[&str] = &["tmux", "psmux", "none"];
+const PRESENCE: &[&str] = &["present", "missing"];
 /// Tipos de `io::ErrorKind` que distinguem a causa sem texto.
 pub const IO_KINDS: &[&str] = &[
     "not_found", "permission_denied", "connection_refused", "connection_reset", "broken_pipe", "already_exists",
@@ -558,7 +671,7 @@ pub enum Kind {
     List(&'static [&'static str]),
     /// Número de versão público: 1 a 4 segmentos numéricos, com letra final opcional, ou `absent`.
     Number,
-    /// Lugar de um pânico no código do Hangar (`crates.hangar-server.src.x:12`) ou `dependency`.
+    /// Lugar de um pânico no código do Hangar (`crates.hangar-server.src.x:12`, `desktop-native.src.x:12`) ou `dependency` (no app de desktop, `dependency.<crate>`).
     Site,
 }
 
@@ -567,6 +680,8 @@ pub const MACHINE: &[(&str, Kind)] = &[
     ("os", Kind::List(OS_KINDS)), ("os_name", Kind::List(OS_NAMES)), ("os_version", Kind::Number),
     ("cpus", Kind::List(CPU_BANDS)), ("ram_total", Kind::List(RAM_BANDS)),
     ("mux", Kind::List(MUXES)), ("mux_version", Kind::Number),
+    ("file.launcher", Kind::List(PRESENCE)), ("file.hooks", Kind::List(PRESENCE)), ("file.current", Kind::List(PRESENCE)),
+    ("file.service", Kind::List(PRESENCE)),
     ("cli.claude", Kind::Number), ("cli.codex", Kind::Number), ("cli.pi", Kind::Number), ("cli.omp", Kind::Number),
     ("cli.kimi", Kind::Number), ("cli.antigravity", Kind::Number),
     ("accounts.claude", Kind::List(COUNT_BANDS)), ("accounts.codex", Kind::List(COUNT_BANDS)),
@@ -584,17 +699,23 @@ pub const CONTEXT: &[(&str, Kind)] = &[
     ("surface", Kind::List(&["terminal", "headless"])), ("model", Kind::List(ALL_MODELS)),
     ("age", Kind::List(AGE_BANDS)), ("state", Kind::List(STATES)), ("cli", Kind::Number),
     ("client", Kind::List(&["ios", "android", "pwa", "native", "server", "other"])), ("client_version", Kind::Number),
+    // O `native-N` do Expo sem o prefixo: o binário que recebeu a atualização pelo ar.
+    ("runtime", Kind::Number),
     ("resumed", Kind::List(RESUMED)),
+    ("step", Kind::List(STARTUP_REACHED)), ("health_reply", Kind::List(HEALTH_REPLIES)), ("swap_used", Kind::List(SWAP_BANDS)),
+    ("stop_cause", Kind::List(STOP_CAUSES)), ("credential", Kind::List(CREDENTIALS)), ("access_left", Kind::List(VALIDITY)),
+    ("login_left", Kind::List(VALIDITY)),
     ("accounts", Kind::List(COUNT_BANDS)), ("no_login", Kind::List(COUNT_BANDS)), ("spent", Kind::List(COUNT_BANDS)),
     ("quota_unread", Kind::List(COUNT_BANDS)), ("full", Kind::List(COUNT_BANDS)),
     ("io", Kind::List(IO_KINDS)), ("panic_at", Kind::Site),
     ("exit", Kind::List(&["code_0", "code_1", "code_other", "sigkill", "sigterm", "sigsegv", "sigabrt", "signal_other", "none"])),
+    ("psmux_version", Kind::List(&["below_min", "min_or_newer", "unreadable"])),
 ];
 
 const ALL_MODELS: &[&str] = &[
     "default", "best", "opus", "opusplan", "sonnet", "haiku", "fable",
     "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-astra", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
-    "kimi-k3", "gemini-4-neon", "gemini-3.8-flash", "engine", "other",
+    "kimi-k3", "gemini-4-neon", "gemini-3.8-flash", "gpt", "engine", "other",
 ];
 
 /// O valor que sai para `key` numa das tabelas: `None` para chave desconhecida (fica fora), `other` para
@@ -605,7 +726,7 @@ pub fn closed(table: &[(&str, Kind)], key: &str, value: &str) -> Option<String> 
     Some(match kind {
         Kind::List(values) => Code::known(value, values).as_str().to_owned(),
         Kind::Number => if value == "absent" || is_number(value) { value.to_owned() } else { "other".to_owned() },
-        Kind::Site => if value == "dependency" || (value.starts_with("crates.") && is_name(value)) { value.to_owned() } else { "other".to_owned() },
+        Kind::Site => if value == "dependency" || (["crates.", "desktop-native.", "dependency."].iter().any(|p| value.starts_with(p)) && is_name(value)) { value.to_owned() } else { "other".to_owned() },
     })
 }
 
@@ -653,6 +774,16 @@ pub fn with_pressure(dims: Dims, load_per_cpu: Option<f64>, cpu_pct: Option<f32>
     if let Some(mem) = mem_free_pct.and_then(|pct| mem_free_band(pct, 100)) { dims = dims.with("mem_free", mem); }
     dims
 }
+/// Swap em uso, em porcentagem do total; `none` sem swap.
+pub fn swap_band(used: u64, total: u64) -> Code {
+    if total == 0 { return Code::fixed("none"); }
+    Code::fixed(match used.saturating_mul(100) / total { 0..10 => "lt10", 10..50 => "lt50", 50..90 => "lt90", _ => "ge90" })
+}
+/// Quanto falta para um prazo (`at`, segundos desde a época) passar, visto em `now`; `none` sem prazo.
+pub fn validity_band(at: Option<f64>, now: f64) -> Code {
+    let Some(left) = at.map(|at| at - now) else { return Code::fixed("none") };
+    Code::fixed(if left <= 0.0 { "expired" } else if left < 3600.0 { "lt1h" } else if left < 86_400.0 { "lt24h" } else { "ok" })
+}
 pub fn cpus_band(n: u32) -> Code { Code::fixed(match n { 0..=2 => "1-2", 3..=4 => "3-4", 5..=8 => "5-8", 9..=16 => "9-16", 17..=32 => "17-32", _ => "ge33" }) }
 pub fn ram_band(bytes: u64) -> Code {
     const G: u64 = 1 << 30;
@@ -679,7 +810,8 @@ pub const HEALTH: &[Health] = &[
     Health { code: "plugin_identity_missing", event: "health.plugin", description: "O plugin da sessão Claude não foi reconhecido pelo servidor.",
         causes: &["no_runtime_entry", "duplicate_entry", "terminal_target_stale", "headless_unbound", "name_lookup_failed",
             "key_not_found", "identity_incomplete", "name_mismatch", "key_mismatch", "token_without_key",
-            "pull_without_conversation", "orphan_process", "adoption_cooldown", "adoption_refused"] },
+            "pull_without_conversation", "orphan_process", "adoption_cooldown", "adoption_refused", "source_unbound",
+            "runtime_absent", "source_failed"] },
     Health { code: "work_review_refresh_failed", event: "health.work_review", description: "A revisão do trabalho não pôde ser relida no conector.",
         causes: &["timeout", "unavailable", "auth_required", "permission_denied", "protocol_error", "invalid_params",
             "connector_disabled", "registry_invalid", "registry_unavailable", "mission_unavailable", "mission_unreadable"] },
@@ -691,6 +823,11 @@ pub const HEALTH: &[Health] = &[
     Health { code: "headless_caiu", event: "health.headless", description: "O processo da sessão sem terminal terminou sozinho.",
         causes: &["sigkill", "exit_nonzero", "signal_other", "exit_while_working", "cano_died_socket_down", "pipe_closed_no_rc",
             "respawn_failed", "not_logged_in"] },
+    Health { code: "psmux_direct_off", event: "health.psmux", description: "A lista das sessões deixou de ler o psmux direto e voltou a abrir o tmux.exe.",
+        causes: &["psmux_direct_version", "psmux_direct_version_unread", "psmux_direct_mismatch", "psmux_direct_unparsed",
+            "psmux_direct_timeout", "psmux_direct_registry", "psmux_direct_auth", "psmux_direct_empty", "psmux_direct_connect",
+            "psmux_direct_io", "psmux_direct_reset", "psmux_direct_aborted", "psmux_direct_oversized", "psmux_direct_encoding",
+            "psmux_direct_panicked"] },
     Health { code: "server_exit", event: "health.server_exit", description: "O servidor do Hangar parou.",
         causes: &["out_of_memory", "timeout", "signal", "exit_code", "core_dump", "watchdog", "resources", "start_limit_hit",
             "serve_failed", "panic", "none"] },
@@ -702,6 +839,13 @@ pub const HEALTH: &[Health] = &[
             "record_unwritten", "sidecar_unwritten", "first_message_unqueued", "service_tier_unchecked",
             "tmux_new_session_failed", "terminal_died_at_birth", "session_id_invalid", "resume_transcript_missing",
             "provider_not_here", "transfer_index_invalid", "owner_unregistered", "task_panic", "baton_invalid", "prewarm_failed"] },
+    Health { code: "server_stopped", event: "health.server_stop", description: "O servidor do Hangar foi parado por fora do Hangar.",
+        causes: &["system", "unknown"] },
+    Health { code: "terminal_fallen", event: "health.session", description: "O terminal da sessão foi encerrado pelo sistema.",
+        causes: &["out_of_memory", "died"] },
+    Health { code: "claude_refresh_failed", event: "health.claude_login", description: "A renovação do login de uma conta Claude falhou.",
+        causes: &["account_key", "previous_window_close", "validate", "nonce", "login_record", "login_record_write", "window_refresh",
+            "window_close", "timeout", "login_needed_missing", "login_needed_expired", "quick_cli"] },
 ];
 
 /// Causas de `mcp.tool` com código `tool_failed`: o lugar onde a ferramenta parou.
@@ -724,12 +868,48 @@ pub const MCP_CAUSES: &[&str] = &[
     "http_400", "http_403", "http_404", "http_409", "http_410", "http_422", "http_429", "http_500", "http_502", "http_503", "http_504",
 ];
 
-/// Códigos que os apps mandam nas falhas de rede e de lista; status HTTP vira `http_4xx`/`http_5xx`.
+/// Códigos que os apps mandam nas falhas; status HTTP sai exato (`http_409`) e, fora da lista, na família (`http_4xx`).
 pub const CLIENT_CODES: &[&str] = &[
     "route_timeout", "aborted", "type_error", "panic", "rede", "timeout", "silencio", "servidor_fechou", "abertura",
     "http_4xx", "http_5xx", "primeiro_quadro_timeout", "stream_fechado", "stream_interrompido", "json_invalido",
     "produtor_falhou", "conexao", "sincronia", "par_attach",
+    "http_2xx", "http_3xx", "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410",
+    "http_413", "http_422", "http_429", "http_500", "http_501", "http_502", "http_503", "http_504",
+    "js_error", "cancelled", "network", "erro", "server_parked", "server_identity_unconfirmed",
+    "tour_progress_get_failed", "tour_progress_put_failed", "tour_progress_sync_failed",
+    "update_arrived_failed", "update_arrived_invalid", "update_arrived_seen_failed", "update_arrived_absent",
+    "video_thumb_failed", "subagents_read_failed", "ceiling_refresh_failed", "ceiling_refresh_timeout",
+    "connect_install_id_invalid", "connect_install_id_no_random", "connect_install_id_unreadable", "connect_install_id_unsaved",
+    "connect_account_unreadable", "connect_account_delete_failed", "connect_route_store_failed", "connect_screen_failed",
+    "connect_vouch_network", "device_identity_timeout", "dictation_already_left", "dictation_audio_not_stored",
+    "pieces_failed", "pieces_upload_failed", "recording_status_failed", "wav_prepare_failed", "notifications_denied",
+    "connection_lost", "audio_restore", "sync_vault_missing", "sync_vault_unreadable", "servers_vault_read_failed",
+    "servers_vault_write_failed", "servers_vault_corrupt", "legacy_guest_unreadable", "telemetry_doc_open_failed",
+    "etapa_inventariando", "termos_prazo", "asset_failed", "asset_failed_after_retry", "media_services_reset", "recording_error",
+    "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable",
 ];
+
+/// A família de um evento de tela pelo prefixo do nome (`tour.sync_failed` → `tour`). Servidor mais velho que o
+/// app troca o nome novo por `other`, mas a família do prefixo ainda diz de onde veio.
+pub const FAMILIES: &[&str] = &[
+    "acao", "leitura", "activity", "anexos", "aparelho", "api", "app", "atualizacao", "atualizar", "auto_report", "busca",
+    "chat", "connect", "cota", "cotacao", "dictation", "docs", "esfriamento", "gallery", "guests", "integrations", "js",
+    "lista", "login", "machines", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
+    "tour", "update", "update_all", "voice", "voz", "work_review",
+];
+
+/// Classe do erro que o app manda em `classe`, decidida no aparelho pelo tipo do erro, nunca pelo texto enviado.
+pub const ERROR_CLASSES: &[&str] = &[
+    "tls", "unreachable", "dns", "refused", "reset", "timeout", "cancelled", "route_unproven", "server_starting",
+    "json_invalid", "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410",
+    "http_413", "http_422", "http_429", "http_500", "http_501", "http_502", "http_503", "http_504",
+];
+
+/// De quem é a falha de rede: a máquina que o app tem aberta (`self`) ou outra das cadastradas (`peer`).
+pub const TARGETS: &[&str] = &["self", "peer"];
+
+/// Desfecho da checagem de versão nova (`update_check`).
+pub const UPDATE_CHECK_RESULTS: &[&str] = &["up_to_date", "available", "failed", "skipped"];
 
 /// O código de recurso de um pedido; `None` quando ele não conta.
 pub fn feature(method: &str, route: &str) -> Option<Code> {
@@ -756,6 +936,8 @@ mod tests {
         assert_eq!(closed(MACHINE, "os_version", "24.04").as_deref(), Some("24.04"));
         assert_eq!(closed(MACHINE, "os_name", "Minha Distro").as_deref(), Some("other"));
         assert_eq!(closed(CONTEXT, "panic_at", "crates.hangar-server.src.runtime.claude:12").as_deref(), Some("crates.hangar-server.src.runtime.claude:12"));
+        assert_eq!(closed(CONTEXT, "panic_at", "desktop-native.src.interaction:171").as_deref(), Some("desktop-native.src.interaction:171"));
+        assert_eq!(closed(CONTEXT, "panic_at", "dependency.accesskit_consumer").as_deref(), Some("dependency.accesskit_consumer"));
         assert_eq!(closed(CONTEXT, "panic_at", "home.jefferson.cargo:1").as_deref(), Some("other"));
         for (table, _) in [(MACHINE, 0), (CONTEXT, 1)] {
             for (key, kind) in table {
@@ -783,6 +965,13 @@ mod tests {
         assert_eq!(cpus_band(12).as_str(), "9-16");
         assert_eq!(ram_band(31 << 30).as_str(), "16-32g");
         assert_eq!(io_kind(std::io::ErrorKind::TimedOut).as_str(), "timed_out");
+        assert_eq!(swap_band(0, 0).as_str(), "none");
+        assert_eq!(swap_band(5, 100).as_str(), "lt10");
+        assert_eq!(swap_band(95, 100).as_str(), "ge90");
+        assert_eq!(validity_band(None, 100.0).as_str(), "none");
+        assert_eq!(validity_band(Some(100.0), 100.0).as_str(), "expired");
+        assert_eq!(validity_band(Some(1000.0), 100.0).as_str(), "lt1h");
+        assert_eq!(validity_band(Some(100_000.0), 100.0).as_str(), "ok");
         assert_eq!(history_band(0).as_str(), "0");
         assert_eq!(history_band(49).as_str(), "lt50");
         assert_eq!(history_band(120).as_str(), "lt200");
@@ -801,6 +990,32 @@ mod tests {
             "com carga média, o uso do processador não entra");
         assert_eq!(wire(with_pressure(Dims::new(), None, Some(90.0), Some(55))), [pair("cpu", "ge80"), pair("mem_free", "ge40")]);
         assert_eq!(wire(with_pressure(Dims::new(), Some(f64::NAN), None, None)), [], "leitura inválida ou ausente fica fora");
+    }
+
+    /// Tela nova no app do celular entra na lista no mesmo commit: senão a queda dela sai `other`.
+    #[test]
+    fn the_mobile_screens_cover_every_expo_route() {
+        fn routes(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() { routes(&path, base, out); continue; }
+                let name = path.file_name().unwrap().to_string_lossy();
+                if !name.ends_with(".tsx") || name.starts_with('_') || name.starts_with('+') { continue; }
+                let relative = path.strip_prefix(base).unwrap().with_extension("").to_string_lossy().replace('\\', "/");
+                out.push(format!("/{}", relative.strip_suffix("index").unwrap_or(&relative)));
+            }
+        }
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mobile/app");
+        let mut found = Vec::new();
+        routes(&base, &base, &mut found);
+        assert!(!found.is_empty(), "sem rotas em {}", base.display());
+        for route in found {
+            assert_ne!(mobile_screen(&route), Code::OTHER, "{route} fora de MOBILE_SCREENS");
+        }
+        assert_eq!(mobile_screen("/s/[server]/[name]/activity").as_str(), "s.activity");
+        assert_eq!(mobile_screen("/").as_str(), "home");
+        assert_eq!(mobile_screen("/startup").as_str(), "startup");
+        assert_eq!(mobile_screen("/minha-sessao/segredo"), Code::OTHER);
     }
 
     #[test]
@@ -832,6 +1047,26 @@ mod tests {
     }
 
     #[test]
+    fn model_ids_fall_into_their_family() {
+        let name = |provider, value| model(provider, value, false).as_str();
+        assert_eq!(name(Provider::Claude, "claude-opus-5-5"), "opus");
+        assert_eq!(name(Provider::Claude, "opus[1m]"), "opus");
+        assert_eq!(name(Provider::Claude, "claude-3-5-haiku-20241022"), "haiku");
+        assert_eq!(name(Provider::Claude, "claude-fable-5-2"), "fable");
+        assert_eq!(name(Provider::Claude, "opusplan"), "opusplan");
+        assert_eq!(name(Provider::Codex, "gpt-6.1-sol"), "gpt-6.1-sol");
+        assert_eq!(name(Provider::Codex, "gpt-7-sol"), "gpt");
+        assert_eq!(name(Provider::Antigravity, "gemini-4-neon-high"), "gemini-4-neon");
+        assert_eq!(name(Provider::Antigravity, "gemini-4-neonx"), "other");
+        assert_eq!(name(Provider::Kimi, "kimi-k3-turbo"), "kimi-k3");
+        for value in ["claude-opus-5-5", "gpt-7-sol", "gemini-4-neon-high"] {
+            for provider in Provider::ALL {
+                assert!(ALL_MODELS.contains(&model(*provider, value, false).as_str()), "{value}");
+            }
+        }
+    }
+
+    #[test]
     fn every_wire_name_fits_the_receiver_format() {
         let mut names: Vec<&str> = Event::ALL.iter().map(|e| e.as_str()).collect();
         names.extend(Provider::ALL.iter().map(|v| v.as_str()));
@@ -844,9 +1079,12 @@ mod tests {
         names.extend(PeerKind::ALL.iter().map(|v| v.as_str()));
         names.extend(OpenStep::ALL.iter().map(|v| v.as_str()));
         names.extend(StartupStep::ALL.iter().map(|v| v.as_str()));
-        names.extend([CLIENT_ROUTES, EFFORTS, CACHE, DICTATION_PROVIDERS].concat());
+        names.extend([CLIENT_ROUTES, EFFORTS, CACHE, DICTATION_PROVIDERS, CLIENT_CODES, FAMILIES, ERROR_CLASSES, TARGETS,
+            UPDATE_CHECK_RESULTS, SERVER_CODES, WARN_CODES, WARN_MODULES].concat());
+        names.extend(API_ROUTES.iter().map(|(_, code)| *code));
         names.extend(PlacementOutcome::ALL.iter().map(|v| v.as_str()));
         names.extend(PLACEMENT_REASONS);
+        names.extend([LINK_RETURNS, HEALTH_REPLIES, STOP_CAUSES, STEP_EXITS, VOICE_ENDS, MOBILE_SCREENS].concat());
         names.extend(LogLevel::ALL.iter().map(|v| v.as_str()));
         names.extend(FEATURE_ROUTES.iter().map(|(_, _, code)| *code));
         names.extend([CLAUDE_MODELS, CODEX_MODELS, KIMI_MODELS, ANTIGRAVITY_MODELS].concat());
@@ -872,6 +1110,8 @@ mod tests {
         assert_eq!(pair("modelo", "opus"), None);
         assert_eq!(pair("row_sidebar_model", "line4"), Some(("row_sidebar_model", "line4")));
         assert_eq!(pair("row_tabs_cost", "line1"), Some(("row_tabs_cost", "other")), "faixa da barra lateral não vale na aba");
+        assert_eq!(pair("row_list_cost", "line5"), Some(("row_list_cost", "line5")));
+        assert_eq!(pair("row_list_lines", "plus_one"), Some(("row_list_lines", "other")), "a lista do celular conta as linhas que tem");
         assert_eq!(pair("row_sidebar_group_colors", "on"), Some(("row_sidebar_group_colors", "on")));
         assert_eq!(pair("list_current_tool", "off"), Some(("list_current_tool", "off")));
         assert_eq!(pair("row_tabs_row_compact", "on"), None, "a aba não oferece a lista compacta");
@@ -909,5 +1149,28 @@ mod tests {
         assert_eq!(DimValue::version("1-cliente-acme"), DimValue::OTHER);
         assert_eq!(DimValue::version("1.2.3-acme"), DimValue::OTHER);
         assert_eq!(DimValue::from(true).as_str(), "true");
+        assert_eq!(DimValue::step_id("2026-11-17-atalhos-windows-sem-python").as_str(), "2026-11-17-atalhos-windows-sem-python");
+        assert_eq!(DimValue::step_id("2026-11-17-Meu Passo"), DimValue::OTHER);
+        assert_eq!(DimValue::step_id("/home/x/2026-11-17-a"), DimValue::OTHER);
+        assert_eq!(DimValue::step_id("2026-11-17-"), DimValue::OTHER);
+        let long = |n: usize| format!("2026-11-17-{}", "a".repeat(n));
+        assert_eq!(DimValue::step_id(&long(53)).as_str(), long(53), "o id inteiro cabe nos 64 do receptor");
+        assert_eq!(DimValue::step_id(&long(54)), DimValue::OTHER);
+    }
+
+    /// Passo novo de `docs/atualizacoes/` com nome longo demais sairia `other` na falha dele.
+    #[test]
+    fn every_shipped_update_step_has_a_telemetry_id() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/atualizacoes");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "md") { continue; }
+            let id = path.file_stem().unwrap().to_string_lossy().into_owned();
+            if id == "README" { continue; }
+            assert_ne!(DimValue::step_id(&id), DimValue::OTHER, "{id}");
+            seen += 1;
+        }
+        assert!(seen > 10, "sem passos em {}", dir.display());
     }
 }

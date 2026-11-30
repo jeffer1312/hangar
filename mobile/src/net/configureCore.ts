@@ -9,6 +9,7 @@ import { setPairNotice } from '../stores/sessions';
 import { useAparencia } from '../stores/aparencia';
 import { useRowOptions } from '../stores/rowOptions';
 import { useTabletPrefs } from '../stores/tabletPrefs';
+import { rowLayoutNow } from '../stores/rowLayout';
 import { useHandsFree } from '../stores/handsFree';
 import { useDeliveryMode } from '../chat/useQueueDelivery';
 import { CONVERSA_PADRAO } from '../theme/aplicarMaterial';
@@ -67,6 +68,7 @@ export function configureCore() {
   iniciarDiag(() => {
     const a = useAparencia.getState();
     const { width, height } = Dimensions.get('window');
+    const tablet = Math.min(width, height) >= TABLET_MIN_SIDE;
     return {
       values: settingsValues({
         theme: a.tema, background: a.fundo, backgroundEffect: a.efeito, palette: a.paleta, reading: a.leitura,
@@ -74,8 +76,9 @@ export function configureCore() {
         thinkingTools: a.pensamentoTools, taskList: a.tarefas, tableChart: a.graficoTabela,
         askHighlight: a.destaquePergunta, listGroup: a.agrupar, listOrganize: a.organizar,
         homeScreen: a.homeScreen, language: a.idioma,
-        tabletBar: Math.min(width, height) >= TABLET_MIN_SIDE ? useTabletPrefs.getState().placement : undefined,
+        tabletBar: tablet ? useTabletPrefs.getState().placement : undefined,
         delivery: useDeliveryMode.getState().mode, handsFree: useHandsFree.getState().on,
+        rows: { layout: rowLayoutNow(), tabsFull: useTabletPrefs.getState().tabsDetail === 'full', tablet },
         rowOptions: useRowOptions.getState().options,
       }),
       device: updateDeviceId(),

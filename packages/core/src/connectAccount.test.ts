@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
-import { addMachine, approveAccountDevice, changeAccountPassword, deviceStatus, endAccountSessions, listAccountDevices, listMachines, lookupName,
-  registerDevice, removeAccountMachine, revokeAccountDevice, signIn, signInAnywhere, signUp, upgradeToDevice, type AccountSession, type ConnectMachine } from './connectAccount';
+import { accountEmail, addMachine, approveAccountDevice, changeAccountPassword, changeEmail, confirmEmail, confirmPasswordReset, deviceStatus,
+  endAccountSessions, listAccountDevices, listMachines, lookupName, registerDevice, removeAccountMachine, requestPasswordReset, revokeAccountDevice, signIn,
+  signInAnywhere, signUp, upgradeToDevice, type AccountSession, type ConnectMachine } from './connectAccount';
 import { installCode } from './installCode';
 import { _resetRotasForTests } from './rota';
 import type { Server } from './servers';
@@ -86,6 +87,14 @@ describe('conta do Connect', () => {
     expect(calls[0].auth).toBe('Bearer account-token');
   });
 
+  it('a lista de máquinas leva a credencial do aparelho e aceita quando e onde cada uma foi vista', async () => {
+    const seen = { ...machine, last_seen: 1796000000.5, city: 'Uberlândia, MG' };
+    const calls = network(() => json([seen, { ...machine, machine_id: 'm2', last_seen: null, city: null }]));
+    const device = { id: 'ad1', secret: 'ad-secret' };
+    expect((await listMachines({ ...session, device }))[0]).toEqual(seen);
+    expect([calls[0].auth, calls[0].headers.get('x-hangar-device')]).toEqual(['Bearer account-token', 'ad1']);
+  });
+
   it.each([
     { machine_id: 7, name: 'pc1', host: 'pc1.acme.hangar.dev.br', online: true },
     { name: 'pc1', host: 'pc1.acme.hangar.dev.br', online: true },
@@ -103,6 +112,88 @@ describe('conta do Connect', () => {
     expect(calls.map((call) => `${call.method} ${call.url.pathname} ${call.auth}`)).toEqual([
       'DELETE /v1/sessions Bearer account-token', 'POST /v1/accounts/password Bearer account-token']);
     expect(calls[1].body).toEqual({ old_password: 'senha-velha', new_password: 'senha-nova' });
+  });
+
+  it('troca a senha com a credencial do aparelho, que o serviço mantém liberado', async () => {
+    const calls = network(() => new Response(null, { status: 204 }));
+    await changeAccountPassword({ ...session, device: { id: 'dev1', secret: 's1' } }, 'senha-velha', 'senha-nova');
+    expect([calls[0].auth, calls[0].headers.get('X-Hangar-Device'), calls[0].headers.get('X-Hangar-Device-Secret')])
+      .toEqual(['Bearer account-token', 'dev1', 's1']);
+  });
+});
+
+describe('e-mail e recuperação de senha', () => {
+  it('cria a conta com o e-mail e lê o e-mail com a sessão', async () => {
+    const calls = network((url) => (url.pathname === '/v1/accounts' ? json({ token: 'account-token' }, 201)
+      : json({ email: null, pending: 'ana@exemplo.com' })));
+    expect(await signUp(SERVICE, 'acme', 'senha', 'ana@exemplo.com')).toEqual(session);
+    expect(calls[0].body).toEqual({ name: 'acme', password: 'senha', email: 'ana@exemplo.com' });
+    expect(await accountEmail({ ...session, device: { id: 'dev1', secret: 's' } })).toEqual({ email: null, pending: 'ana@exemplo.com' });
+    expect([calls[1].method, calls[1].url.pathname, calls[1].auth, calls[1].headers.get('X-Hangar-Device')])
+      .toEqual(['GET', '/v1/accounts/email', 'Bearer account-token', 'dev1']);
+  });
+
+  it.each([{ email: '', pending: null }, { email: 'a@b.c' }, { email: 7, pending: null }])('recusa e-mail fora do contrato: %j', async (answer) => {
+    network(() => json(answer));
+    await expect(accountEmail(session)).rejects.toMatchObject({ code: 'connect_response_invalid' });
+  });
+
+  it('troca e confirma o e-mail sem bearer, com respostas sem corpo', async () => {
+    const calls = network((url) => new Response(null, { status: url.pathname.endsWith('/confirm') ? 204 : 202 }));
+    await changeEmail(SERVICE, 'acme', 'senha', 'novo@exemplo.com');
+    await confirmEmail(SERVICE, 'acme', '123456');
+    expect(calls.map((call) => `${call.method} ${call.url.pathname} ${call.auth}`)).toEqual([
+      'PUT /v1/accounts/email null', 'POST /v1/accounts/email/confirm null']);
+    expect(calls.map((call) => call.body)).toEqual([{ name: 'acme', password: 'senha', email: 'novo@exemplo.com' }, { name: 'acme', code: '123456' }]);
+  });
+
+  it.each([
+    [() => changeEmail(SERVICE, 'acme', 'errada', 'a@b.c'), 401, {}, 'credentials_mismatch'],
+    [() => confirmEmail(SERVICE, 'acme', '000000'), 401, {}, 'connect_code_mismatch'],
+    [() => confirmEmail(SERVICE, 'acme', '123456'), 409, { error: 'x', reason: 'email_taken' }, 'connect_email_taken'],
+    [() => changeEmail(SERVICE, 'acme', 'senha', 'torto'), 422, { error: 'x', reason: 'email_invalid' }, 'connect_email_invalid'],
+    [() => signUp(SERVICE, 'acme', 'senha', 'torto'), 422, { error: 'x', reason: 'email_invalid' }, 'connect_email_invalid'],
+    [() => requestPasswordReset(SERVICE, 'acme'), 503, { error: 'x', reason: 'email_unavailable' }, 'connect_email_unavailable'],
+    [() => requestPasswordReset(SERVICE, 'acme'), 429, {}, 'connect_too_many_attempts'],
+    [() => confirmPasswordReset(SERVICE, 'acme', '000000', 'nova'), 401, {}, 'connect_code_mismatch'],
+    [() => confirmPasswordReset(SERVICE, 'acme', '123456', 'x'), 422, { error: 'senha curta' }, 'connect_request_failed'],
+  ] as const)('falha com código próprio: %#', async (call, status, answer, code) => {
+    network(() => json(answer, status));
+    await expect(call()).rejects.toMatchObject({ code, status });
+  });
+
+  it('pedido sem resposta é rede, não código errado', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Network request failed'); }));
+    await expect(confirmEmail(SERVICE, 'acme', '123456')).rejects.toMatchObject({ code: 'network_failed' });
+  });
+
+  it('recupera a senha pelo código e entra na conta', async () => {
+    const calls = network((url) => (url.pathname.endsWith('/confirm') ? json({ token: 'new-token', name: 'acme' }) : json({ ok: true }, 202)));
+    await requestPasswordReset(SERVICE, 'ana@exemplo.com');
+    expect(await confirmPasswordReset(SERVICE, 'ana@exemplo.com', '123456', 'senha-nova'))
+      .toEqual({ account: { serviceUrl: SERVICE, token: 'new-token' }, name: 'acme' });
+    expect(calls.map((call) => `${call.method} ${call.url.pathname} ${call.auth}`)).toEqual([
+      'POST /v1/accounts/password-reset null', 'POST /v1/accounts/password-reset/confirm null']);
+    expect(calls.map((call) => call.body)).toEqual([
+      { login: 'ana@exemplo.com' }, { login: 'ana@exemplo.com', code: '123456', new_password: 'senha-nova' }]);
+  });
+
+  it('corpo vazio só vale no 202 e no 204: 200 vazio é resposta inválida', async () => {
+    network(() => new Response('', { status: 200 }));
+    await expect(accountEmail(session)).rejects.toMatchObject({ code: 'connect_response_invalid', status: 200 });
+    network(() => new Response('', { status: 202 }));
+    await expect(requestPasswordReset(SERVICE, 'acme')).resolves.toBeUndefined();
+  });
+
+  it('resposta 2xx que não é JSON é resposta inválida, não erro de rede', async () => {
+    network(() => new Response('<html>proxy</html>', { status: 200 }));
+    await expect(accountEmail(session)).rejects.toMatchObject({ code: 'connect_response_invalid', status: 200 });
+    await expect(confirmPasswordReset(SERVICE, 'acme', '123456', 'senha-nova')).rejects.toMatchObject({ code: 'connect_response_invalid', status: 200 });
+  });
+
+  it('recuperação sem token ou nome é resposta inválida', async () => {
+    network(() => json({ token: 'new-token' }));
+    await expect(confirmPasswordReset(SERVICE, 'acme', '123456', 'senha-nova')).rejects.toMatchObject({ code: 'connect_response_invalid' });
   });
 });
 
@@ -299,8 +390,14 @@ describe('aparelho da conta', () => {
     expect(without.install_code).toBeNull();
   });
 
+  it('aceita o uso, a cidade e a marca de teste de cada aparelho', async () => {
+    const used = { ...row, last_used: 1796000000.5, city: 'Uberlândia, MG', test: true };
+    network(() => json([used, { ...row, device_id: 'ad3', last_used: null, city: null, test: false }]));
+    expect((await listAccountDevices(released))[0]).toEqual(used);
+  });
+
   it.each([{ ...row, status: 'denied' }, { ...row, created_at: 'ontem' }, { ...row, name: 7 }, { ...row, approved_at: 'x' },
-    { ...row, install_code: 7 }])(
+    { ...row, install_code: 7 }, { ...row, last_used: 'ontem' }, { ...row, city: 7 }, { ...row, test: 'sim' }])(
     'recusa linha da lista fora do contrato: %j', async (item) => {
       network(() => json([row, item]));
       await expect(listAccountDevices(released)).rejects.toMatchObject({ code: 'connect_response_invalid' });

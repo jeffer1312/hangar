@@ -1,9 +1,11 @@
 # Telemetria anônima do Hangar
 
-Com sua autorização, o Hangar envia ao desenvolvedor contagens de uso e preferências, falhas com a
-causa e o estado da máquina na hora, e os passos anteriores à falha. Envia um retrato por hora e um final ao fechar o dia UTC. Não envia o
-diário bruto nem linhas genéricas de log; conversa, texto digitado, nome e endereço ficam de fora.
-Os dados recebidos ficam por 400 dias.
+O Hangar vem com a telemetria ligada e envia ao desenvolvedor contagens de uso e preferências, falhas com a
+causa e o estado da máquina na hora, e os passos anteriores à falha. Envia um retrato por hora e um final ao fechar o dia UTC. Também envia as
+linhas de aviso e erro do log do servidor, limpas por regras na máquina. Não envia o diário bruto nem o
+log bruto; conversa, texto digitado, nome e endereço ficam de fora.
+Os dados recebidos ficam por 400 dias. Para desligar, use "Contagens anônimas de uso" nas Configurações
+da máquina ou as variáveis de "Desligar pela máquina".
 
 A lista abaixo descreve o que o código faz. A fonte é
 [`crates/hangar-telemetry/src/events.rs`](../crates/hangar-telemetry/src/events.rs) (eventos e valores
@@ -53,12 +55,13 @@ e 20 s entraram depois e só dividem as de antes: o `lt3s` de uma versão anteri
 |---|---|---|
 | `app_visible_minutes` | `client` (`native`, `ios`, `android`) | Minutos com o desktop nativo ou o Expo na tela. Só conta se o início e o fim da medida caem no período ativo e no mesmo dia UTC. No desktop, uma medida que atravessa meia-noite UTC só envia o tempo visível a partir da virada. Cada aviso ao servidor ativo leva até 5 min |
 | `message_sent` | `provider`, `surface` (`terminal`, `headless`), `steer` (sim/não), `origin` (`person`, ou `session` quando a mensagem é recado de outra sessão) | Mensagem que você mandou pelo app ou pela API |
-| `session_opened` (faixa) | `provider`, `surface`, `model` (lista curta de modelos; motor do `engines.json` sai `engine`, nunca o nome), `effort`, `permission`, `opened_by` (`person`, `agent`, `restore`, `scheduled`, `other`), e sim/não para `restore`, `jev`, `prewarm`, `worktree` | Sessão que você abriu, com o tempo que levou. `opened_by` diz quem pediu: você pela tela, um agente (pedido com sessão criadora, pelo MCP ou pelo `hangar-send --new` de dentro de uma sessão), a restauração depois de reboot ou uma tarefa agendada. Sessão aberta por convidado não conta |
+| `session_opened` (faixa) | `provider`, `surface`, `model` (lista curta de modelos; id completo sai pela família: `claude-opus-5-5` → `opus`, `sonnet`, `haiku`, `fable`, `gpt-…` fora da lista → `gpt`, `gemini-4-neon-high` → `gemini-4-neon`; motor do `engines.json` sai `engine`, nunca o nome), `effort`, `permission`, `opened_by` (`person`, `agent`, `restore`, `scheduled`, `other`), e sim/não para `restore`, `jev`, `prewarm`, `worktree` | Sessão que você abriu, com o tempo que levou. `opened_by` diz quem pediu: você pela tela, um agente (pedido com sessão criadora, pelo MCP ou pelo `hangar-send --new` de dentro de uma sessão), a restauração depois de reboot ou uma tarefa agendada. Sessão aberta por convidado não conta |
 | `feature_used` | `feature` (código da lista `FEATURE_ROUTES` ou `session.upload`) | Ação sua que deu certo, como renomear, buscar ou enviar um anexo. Leituras que os apps repetem sozinhos (lista, conversa, status) não contam |
 | `mcp_tool` | `tool` (nome da tool do MCP `hangar`), `error` (sim/não) | Chamada de tool do MCP `hangar` por um agente. Sessão de convidado com login não conta |
-| `voice_call` (faixa) | — | Duração da chamada de voz |
+| `voice_call` (faixa) | `end` (`stopped`: acabou sem falha; `device_gone`, `engine_gone`: o aparelho ou o motor da voz sumiu; ou o código da falha que a encerrou: `microphone`, `speaker`, `app_server`, `realtime`, `network`, `timeout`, `audio_stopped`, `closed`, `audio_lost`) | Duração da chamada de voz e como ela acabou |
 | `dictation` (faixa) | `route` (`ditado`, `relimpar`, `sessao`), `status` (`ok`, `warning`, `error`, `cancelled`), `provider` (`openai`, `groq`, `elevenlabs`, `whisper_cpp`, `other`; o nome que você deu ao serviço não sai), `audio` (duração do áudio: `lt5s`, `lt15s`, `lt30s`, `lt1m`, `lt2m`, `ge2m`, ou `unknown` quando não dá para ler a duração) | Ditado, com o tempo total. WAV e MP4/M4A informam a duração pelo cabeçalho. Sem transcrição (cancelado antes do serviço), sem `provider` |
 | `turn_finished` (faixa) | `provider` | Turno do agente, do começo do trabalho até parar, só em sessão que você abriu ou para a qual escreveu desde a subida do servidor, começado nesta vida do servidor e no período de coleta e visto terminar na hora |
+| `link_return` | `result` (`delivered`; `notice_rate_limited`, `notice_no_answer`, `notice_unchecked`: o pai recebeu o aviso no lugar da resposta; `maybe_delivered`; `turn_unknown`, `too_old`, `no_transcript`, `refused`; e `api_error`, `history_failed`, `unreachable`, que tentam de novo e contam uma vez por minuto), `remote` (sim/não: o pai é de outra máquina) | Resposta de uma filha ligada devolvida ao pai, ou por que não voltou |
 | `session_placed` | `outcome` (`here`, `elsewhere`, `refused`), `reason` (`same_folder`, `unpublished`, `plain_dir`, `project_rule`, `local_within_limits`, `least_loaded`, `no_candidate`, `not_balanced`), `clone` (sim/não) | Sessão que você pediu com a escolha automática de máquina: onde ela ficou e por quê. A sugestão que a tela mostra antes não conta; máquina e projeto não saem |
 
 `provider` é `claude`, `codex`, `pi`, `omp`, `kimi`, `antigravity` ou `other`.
@@ -74,7 +77,7 @@ O diário também reconhece as telas `anexos`, `conversa`, `integrations`, `serv
 |---|---|---|
 | `session_open_failed` | `provider`, `code`, `cause` (a causa da tabela `HEALTH` quando o código é `erro_criacao_sessao`) | Sessão que você pediu e não abriu, também a recusada antes de começar (nome em uso, pasta fora do permitido, worktree) |
 | `send_failed` | `code` | Mensagem recusada |
-| `client_fatal` | `client`, `code` (tipo do erro, como `typeerror`) | Queda do app com horário comprovado. O texto do erro nunca sai |
+| `client_fatal` | `client`, `code` (tipo do erro, como `typeerror`), e no celular `screen` (a tela pelo arquivo de rota do app, sem os nomes: `s.activity`, `config.sobre`, `home`, `startup` antes do primeiro quadro; tela fora da lista sai `other`) | Queda do app com horário comprovado. O texto do erro nunca sai |
 | `diary_dropped` | `part` (`records`, `trail`) | Registros e passos fora dos tetos do formato ou do tamanho em bytes |
 
 ### Atualização
@@ -83,7 +86,8 @@ O diário também reconhece as telas `anexos`, `conversa`, `integrations`, `serv
 |---|---|---|
 | `update_finished` | `result` (`updated`, `updated_manual`, `up_to_date`, `failed`), `from` e `to` (versões), `channel`, `origin` (`manual`, `auto`, `other`) | Fim de uma atualização |
 | `update_step` (faixa) | `step` (`download`, `swap`, `steps`, `restart`, `other`), `ok` (sim/não) | Tempo de cada etapa da atualização |
-| `update_failed_code` | `code` | Código do erro da atualização que falhou |
+| `update_failed_code` | `code`, e com `update_step_failed`: `step` (o id do passo de `docs/atualizacoes/`, no formato `AAAA-MM-DD-nome`; outra forma sai `other`) e `step_exit` (`timeout`, `code_1`, `code_other`, `proof_missing`: rodou e não deixou a prova) | Código do erro da atualização que falhou. Quem conta é o servidor de pé depois da rodada: na falha de um passo, o da versão anterior, e os campos do passo só saem quando ela já os conhece |
+| `update_check` | `result` (`up_to_date`, `available`, `failed`, `skipped`), `code` (na falha, o código do erro da leitura do índice, como `update_index_unavailable` ou `update_no_platform`; em `skipped`, o portão que segurou: `not_package`, `test_server_bin`, `test_channel`, `automations_off`, `already_running`, `last_failed_hold`) | Cada volta da checagem automática de versão nova (de hora em hora). Separa a máquina que não acha versão nova da que não consegue ler o índice e da que nem pergunta |
 
 ### Máquinas, rede e lentidão
 
@@ -183,14 +187,16 @@ o aviso. Se um celular ou PC alternar entre três máquinas no mesmo dia, pode a
 | `dictation_provider` | `openai`, `groq`, `elevenlabs`, `whisper_cpp`, `none` (o primeiro serviço da lista; `groq` é a chave Groq antiga, sem lista) | servidor |
 | `connect`, `computer_use` | `on`, `off` | servidor |
 | `whatsapp` | `installed`, `no` | servidor |
-| `row_layout` | `default`, `custom`: a linha das sessões (barra lateral e abas) no padrão ou mudada no editor | PC |
+| `row_layout` | `default`, `custom`: a linha das sessões (barra lateral e abas; no celular, a lista e as abas do tablet) no padrão ou mudada no editor | PC, celular |
 | `row_sidebar_lines` | `base`, `plus_one`, `plus_two`: linhas acrescentadas na barra lateral | PC |
-| `row_sidebar_mark`, `row_tabs_mark` | `large`, `small`, `none` | PC |
-| `row_sidebar_state`, `row_tabs_state` | `auto`, `badge`, `end`, `text` | PC |
-| `row_sidebar_ring`, `row_tabs_ring` | `on`, `off` | PC |
-| `row_sidebar_height`, `row_tabs_height` | `fit`, `same` | PC |
+| `row_list_lines` | `three`, `four`, `five`: quantas linhas a lista de sessões tem | celular |
+| `row_sidebar_mark`, `row_tabs_mark`, `row_list_mark` | `large`, `small`, `none` | PC (`row_list_*` no celular; `row_tabs_*` também no tablet) |
+| `row_sidebar_state`, `row_tabs_state`, `row_list_state` | `auto`, `badge`, `end`, `text` | PC, celular |
+| `row_sidebar_ring`, `row_tabs_ring`, `row_list_ring` | `on`, `off` | PC, celular |
+| `row_sidebar_height`, `row_tabs_height`, `row_list_height` | `fit`, `same` | PC, celular |
 | `row_sidebar_<peça>` | `line1` a `line5`, `hidden`: em que linha da barra lateral a peça está | PC |
-| `row_tabs_<peça>` | `main`, `below`, `plate`, `hidden`: onde a peça está na aba | PC |
+| `row_list_<peça>` | `line1` a `line5`, `hidden`: em que linha da lista de sessões a peça está | celular |
+| `row_tabs_<peça>` | `main`, `below`, `plate`, `hidden`: onde a peça está na aba | PC, tablet |
 | `row_sidebar_<opção>` | `on`, `off`: melhoria opcional da lista ligada na barra lateral | PC |
 | `row_tabs_<opção>` | `on`, `off`: só `group_colors`, `group_rows_trim`, `row_ask_fill` e `current_tool`, as que a aba oferece | PC |
 | `list_<opção>` | `on`, `off`: melhoria opcional da lista ligada na Aparência; só as que o celular oferece | celular |
@@ -198,7 +204,7 @@ o aviso. Se um celular ou PC alternar entre três máquinas no mesmo dia, pode a
 
 `<opção>` é uma destas, todas desligadas de fábrica: `group_colors` (cor por grupo), `machine_remote_only` (máquina só quando é de fora), `group_rows_trim` (enxugar linhas do grupo), `row_ask_fill` (destacar quem aguarda resposta), `collapsed_summary` (resumo no grupo recolhido), `filter_chips` (chips de filtro), `row_compact` (lista compacta), `collapse_all` (botão recolher todos), `current_tool` (o que está fazendo agora).
 
-`<peça>` é uma destas: `number`, `no_terminal`, `badges`, `group`, `review`, `questions`, `orphan`, `engine`, `sync`, `diff`, `context`, `model`, `plan`, `loop`, `limit`, `dirty`, `working_time`, `children`, `ports`, `cost`, `waiting`, `queue`, `account`, `time`, `summary`, `machine`, `folder`, `branch`. O nome sempre aparece e não vai.
+`<peça>` é uma destas (o celular não tem `number`): `number`, `no_terminal`, `badges`, `group`, `review`, `questions`, `orphan`, `engine`, `sync`, `diff`, `context`, `model`, `plan`, `loop`, `limit`, `dirty`, `working_time`, `children`, `ports`, `cost`, `waiting`, `queue`, `account`, `time`, `summary`, `machine`, `folder`, `branch`. O nome sempre aparece e não vai.
 
 O canal de atualização não entra aqui: ele já vai em `env` em todo pacote.
 
@@ -216,6 +222,7 @@ instaladas aparecem como `cli_installed`, com o nome da CLI, sem separar por ver
 | `cpus` | `1-2`, `3-4`, `5-8`, `9-16`, `17-32`, `ge33` núcleos |
 | `ram_total` | `lt4g`, `4-8g`, `8-16g`, `16-32g`, `32-64g`, `ge64g` |
 | `mux`, `mux_version` | `tmux`, `psmux` ou `none`, e a versão em números |
+| `file.launcher`, `file.hooks`, `file.current`, `file.service` | `present` ou `missing`: o lançador e a cópia dos hooks em `~/.hangar/bin`, o `~/.hangar/current` e o que sobe o servidor (a unit do systemd, o `.vbs` da tarefa do Windows ou o agente do launchd). O caminho não sai |
 | `cli.claude`, `cli.codex`, `cli.pi`, `cli.omp`, `cli.kimi`, `cli.antigravity` | versão em números, ou `absent` |
 | `accounts.<provider>` | contas da máquina por provedor: `0`, `1`, `2-3`, `4-9`, `ge10` |
 | `connect`, `tailscale` | `on`, `off` |
@@ -231,11 +238,16 @@ entrega mais de 30 s depois de acontecer leva só `up`: o resto já seria o esta
 | `mem_free` | memória livre: `lt5`, `lt10`, `lt20`, `lt40`, `ge40` (%) |
 | `disk_free` | disco livre da pasta do usuário: `lt1g`, `lt5g`, `lt20g`, `ge20g` |
 | `load`, `cpu` | carga de 1 min por núcleo (`lt0_5`, `lt1`, `lt2`, `ge2`); no Windows, uso do processador nos últimos 5 s (`lt50`, `lt80`, `ge80`) |
+| `swap_used` | swap em uso: `none` (sem swap), `lt10`, `lt50`, `lt90`, `ge90` (%) |
+| `step`, `health_reply` | queda do servidor: a última etapa da subida que a vida terminou (`start` antes de qualquer uma, `listen`, `update_steps`, `harness`, `prepare_sessions`, `restore`) e, no Windows, o que a saúde respondeu ao lançador na rodada em que ele encerrou o servidor travado (`refused`, `timeout`, `closed`, `not_http`: outro programa na porta, `http_error`, `no_address`) |
+| `stop_cause` | parada de fora do Hangar: o sinal ou o evento do console (`sigterm`, `sigint`, `ctrl_c`, `ctrl_break`, `ctrl_close`, `ctrl_logoff`, `ctrl_shutdown`) ou `none` |
+| `credential`, `access_left`, `login_left` | renovação do login do Claude: onde o login mora (`file`, `no_file`, `unreadable`, `keychain`, `cleared`: o CLI apagou os tokens) e quanto falta para o acesso e a renovação vencerem (`none`, `expired`, `lt1h`, `lt24h`, `ok`); a conta não sai |
 | `sessions`, `working`, `sessions.<provider>.<terminal\|headless>` | sessões vivas, trabalhando e por provedor e superfície, nas faixas de contagem |
+| `psmux_version` | na queda da leitura direta do psmux: `below_min` (abaixo da 3.3.8), `min_or_newer` ou `unreadable` (o `-V` não respondeu ou não traz a versão do psmux); o texto do `-V` não sai |
 | `provider`, `surface`, `model`, `state`, `cli` | da sessão da falha: provedor, superfície, modelo da lista curta (motor sai `engine`), estado (`working`, `idle`, `awaiting_input`) e versão da CLI dela |
-| `client`, `client_version`, `resumed` | falha de app: qual (`ios`, `android`, `native`, `pwa`), a versão em números e se ele tinha acabado de voltar à tela (`lt5s`, `lt30s`, `no`) |
+| `client`, `client_version`, `runtime`, `resumed` | falha de app: qual (`ios`, `android`, `native`, `pwa`), a versão em números (o celular e o desktop nativo mandam em toda linha), no celular o número do binário (`runtime`, o `native-N` sem o prefixo, que a atualização pelo ar não troca) e se ele tinha acabado de voltar à tela (`lt5s`, `lt30s`, `no`) |
 | `accounts`, `no_login`, `spent`, `quota_unread`, `full` | troca de conta sem folga: quantas contas havia e quantas sem login, gastas, com cota não lida e cheias |
-| `exit`, `io`, `panic_at` | como o processo terminou (`code_0`, `code_1`, `sigkill`…), o tipo do erro de entrada e saída (`timed_out`, `permission_denied`…) e o lugar do pânico no código do Hangar (`crates.hangar-server.src.<arquivo>:<linha>`, ou `dependency`; nunca a mensagem) |
+| `exit`, `io`, `panic_at` | como o processo terminou (`code_0`, `code_1`, `sigkill`…; na queda do servidor, a última saída do processo principal no journal do systemd ou o código que o lançador do Windows viu, com violação de acesso e estouro de pilha em `sigsegv` e a parada do `abort` em `sigabrt`), o tipo do erro de entrada e saída (`timed_out`, `permission_denied`…) e o lugar do pânico no código do Hangar (`crates.hangar-server.src.<arquivo>:<linha>`, ou `dependency`; nunca a mensagem). O app de desktop manda o lugar da própria queda no `app.crash` (`desktop-native.src.<arquivo>:<linha>`, `crates.<crate>…` ou `dependency.<crate>`, a biblioteca de fora onde caiu) |
 
 ### Causa
 
@@ -243,7 +255,10 @@ Cada falha leva em `causa` um código de lista fechada, decidido onde ela nasce.
 `events.rs`: `HEALTH` (falhas do servidor, abaixo), `MCP_CAUSES` (por que uma ferramenta do MCP não
 concluiu: app desktop fechado, página fechada, navegador não pronto, sessão sem navegador, Jev desligado
 ou sem configuração, máquina do par fora…) e `CLIENT_CODES` (o que os apps dizem de uma falha de rede: `rede`, `timeout`,
-`silencio`, `servidor_fechou`, `http_4xx`, `http_5xx`…).
+`silencio`, `servidor_fechou`, o status exato como `http_409` ou `http_503`, e `http_4xx`/`http_5xx` só para status fora
+da lista…). Na falha de tela sem código do servidor, a causa é a classe que o app decidiu (`ERROR_CLASSES`: `tls`,
+`unreachable`, `timeout`, `cancelled`, `route_unproven`, `server_starting`, `json_invalid`, `http_404`…), pelo tipo do
+erro; o texto do erro não sai do aparelho.
 
 ### Falhas que o servidor percebe sozinho
 
@@ -258,22 +273,37 @@ vínculo ainda chegando, não sai).
 | `state_facts_unavailable` | o estado da sessão não pôde ser lido | vínculo da sessão perdido ou trocado, plugin ou pergunta ilegível, tempo esgotado… |
 | `terminal_observacao_falhou` | a tela do terminal não pôde ser lida | tempo esgotado, observador caiu, erro de entrada e saída, multiplexador recusou… |
 | `permission_observe_failed` | o modo de permissão não se confirmou | captura velha, modo não confirmado ou desconhecido… |
-| `plugin_identity_missing` | o plugin do Claude não foi reconhecido | chave de nenhuma sessão (`key_not_found`), processo que sobreviveu à sessão (`orphan_process`), sessão aberta sem vínculo da conversa (`headless_unbound`), nome diferente, adoção recusada… A reserva pré-aquecida à espera da adoção não é falha e não sai. |
+| `plugin_identity_missing` | o plugin do Claude não foi reconhecido | chave de nenhuma sessão (`key_not_found`), processo que sobreviveu à sessão (`orphan_process`), sessão aberta sem vínculo da conversa (`headless_unbound`), nome diferente, adoção recusada, servidor ainda sem o estado (`source_unbound`, `runtime_absent`) ou outra falha da fonte (`source_failed`)… A reserva pré-aquecida à espera da adoção não é falha e não sai. |
 | `work_review_refresh_failed` | a revisão do trabalho não foi relida | conector fora, tempo esgotado, login pedido… |
 | `limit_switch_no_room` | limite batido e nenhuma conta com folga | nenhuma outra conta, sem login, todas gastas, cota não lida, todas cheias |
 | `headless_processo_caiu`, `headless_caiu` | o processo sem terminal terminou sozinho | morto pelo sistema (`sigkill`), saída com erro, saída no meio do turno, sem login… |
-| `server_exit` | o servidor caiu | falta de memória, pânico, sinal, código de saída, vigia do sistema… |
+| `psmux_direct_off` | a lista do Windows deixou de ler o psmux direto e voltou a abrir o `tmux.exe` | versão do psmux abaixo da 3.3.8 ou ilegível, resposta direta diferente da do CLI, servidor do psmux sem resposta ou com registro ilegível… (o código `psmux_direct_*`). Sai uma vez por motivo, até a leitura direta voltar |
+| `server_exit` | o servidor caiu, também antes de ficar pronto (a vida que não chegou a atender, vista pela subida seguinte em até 1 h, com a hora em que nasceu) | falta de memória, pânico, sinal, código de saída, vigia do sistema (no Windows, o lançador que encerrou o servidor travado)… |
+| `server_stopped` | o servidor foi parado sem o Hangar pedir (o reinício e a atualização do Hangar ficam fora) | `system`: sinal ou evento do console; `unknown`: parada sem causa gravada |
+| `terminal_fallen` | o terminal de uma sessão foi encerrado pelo sistema | `out_of_memory`, `died` |
+| `claude_refresh_failed` | a renovação do login de uma conta Claude falhou, uma vez por minuto por etapa | a etapa (`window_refresh`, `window_close`, `timeout`, `validate`…), `login_needed_missing`/`login_needed_expired` (sem token de renovação ou com ele vencido) ou `quick_cli` (a renovação rápida pelo CLI não trocou o token; a espera depois dela não conta) |
 | `erro_criacao_sessao` | a sessão pedida não abriu | pasta fora do permitido, tmux recusou, terminal fechou ao nascer, conta inválida… |
+
+Além delas, o contador `server_warn` (`module`, `code`) soma cada aviso e erro do log do servidor que traz um código fixo
+da lista `WARN_CODES` (os `code = "…"` do próprio código, como `open_quota_no_room` ou `update_queue_unreadable`).
+`module` é o módulo de topo do servidor (`plugin`, `update`…) ou o crate. Só o código sai: a mensagem, os outros campos
+e o nome da sessão nunca são lidos.
 
 ### Falhas e trilha
 
 - Tela: só eventos recebidos com autenticação do dono e horário original dentro da coleta. O
   servidor marca a origem em disco; um campo no corpo do cliente não muda essa decisão. O dia é
   calculado pelo horário UTC completo da linha, não pelo nome do arquivo local.
-- Tela: o nome do evento vem de uma lista fixa dos nomes que os apps gravam; nome novo sai `other`. O pedido do
-  app à API (`acao`, `leitura`) leva `action` com o código da rota (o catálogo do `feature_used` e as leituras
-  da lista, da conversa e do canal ao vivo, como `session.history`), o status em `http_4xx`/`http_5xx` e, em
-  `causa`, o código do servidor quando ele é conhecido. A rota, o texto do erro e a sessão não saem.
+- Tela: o nome do evento vem de uma lista fixa dos nomes que os apps gravam; nome novo sai `other`, com `familia`
+  (o prefixo do nome, de uma lista fixa: `sse`, `tour`, `update`…), para o servidor mais velho que o app ainda
+  dizer de onde veio. O pedido do app à API (`acao`, `leitura`) e as falhas de rede (`api.sem_rede`, `sse.caiu`,
+  `lista.falhou`) levam `action` com o código da rota (o catálogo do `feature_used`, as leituras da lista, da
+  conversa e do canal ao vivo, como `session.history`, e as outras rotas que os apps chamam, pelo modelo da rota, como
+  `sessions.permission_modes`), o status exato (`http_409`) só quando o servidor respondeu e, em `causa`, o código
+  do servidor quando ele é conhecido (os `erro_*` fixos do servidor). Sem resposta, a falha leva só `codigo`
+  (`timeout`, `rede`) e, quando o tipo do erro diz, `classe`. A falha que diz qual máquina caiu (`servidor.parado`) leva `alvo`:
+  `self` (a aberta no app) ou `peer` (outra cadastrada). O desktop nativo manda as mesmas falhas, com `client`
+  `native`. A rota, o texto do erro e a sessão não saem.
 - HTTP: ação do catálogo de rotas e código fixo do servidor, sem URL, parâmetros nem resposta.
 - MCP: só chamadas de uma sessão identificada pela chave, comprovadamente do dono e sem convidado,
   convite ou par de fora. Nome de ferramenta fora do catálogo vira `other`; argumentos e respostas
@@ -281,13 +311,32 @@ vínculo ainda chegando, não sai).
 - Servidor: as falhas da tabela acima, carimbadas pelo próprio servidor com o período de coleta.
 - Toda linha leva a versão e o commit do binário que a escreveu; o pacote de uma versão só lê as dela.
 
-O pacote não inclui texto de conversa, erro livre, saída de comando, pilha, caminhos, nomes de sessão,
+### Linhas de aviso e erro do servidor
+
+- Os avisos (`WARN`) e erros (`ERROR`) que o servidor escreve no próprio log depois do início da
+  coleta vão no campo `logs` do pacote do dia: nível, módulo (`hangar_server::list`), mensagem limpa
+  e quantas vezes apareceu. A captura guarda até 256 linhas à espera da limpeza; numa rajada maior,
+  as que não cabem saem e somam `log_dropped`.
+- A limpeza roda na máquina antes de gravar: trecho entre aspas vira `"…"`; as regras do "Reportar
+  problema" tiram credenciais, IPs e nomes do Tailscale; caminho, URL, e-mail, nome de sessão (as
+  vistas hoje e ontem, as dos specs e as de outra máquina em `máquina::sessão`), de repositório e
+  worktree do Hangar, de conta e de máquina, `host:porta`, nome com ponto,
+  identificador e número de 6 dígitos ou mais viram marcador (`<caminho>`, `<sessão>`, `<id>`…).
+  Dos campos do evento só passam os de chave conhecida (`code`, `status`, `kind`…) com valor no
+  formato de nome.
+- Os nomes são relidos a cada lote; sem a lista de sessões e os nomes da máquina lidos, o lote não
+  sai e soma `log_dropped`. Os avisos da própria telemetria ficam fora.
+- Até 100 linhas distintas por dia: a linha nova acima disso só soma `log_dropped`. A mensagem acima
+  de 300 caracteres é cortada e entra assim, sem contar como descarte. O parcial e o final levam o
+  total do dia até ali, e o receptor troca as linhas do mesmo `batch_id`.
+- O que foi capturado antes do aceite não entra, e a revogação apaga as linhas junto com a fila.
+
+Fora das linhas limpas acima, o pacote não inclui texto de conversa, erro livre, saída de comando, pilha, caminhos, nomes de sessão,
 conta, modelo de motor ou máquina, credenciais, e-mails, endereços nem conteúdo de convidado. Os
 contadores antigos de avisos e quedas, sem horário comprovado, ficam fora (o de turnos voltou com a prova de
 horário e de dono descrita no `turn_finished`); as falhas do servidor
 saem pelos registros acima. O diário local,
-os logs e o envio manual de relatório continuam separados. O receptor preserva os lotes históricos de
-versões anteriores, que podiam trazer `logs`.
+o log bruto e o envio manual de relatório continuam separados.
 
 ## Quando sai
 
@@ -303,7 +352,7 @@ versões anteriores, que podiam trazer `logs`.
 
 ## Ver o que está guardado
 
-- `~/.hangar/telemetry-v3/queue/<dia>.json`: contadores, projeção e ID de cada dia do escopo 3, e as
+- `~/.hangar/telemetry-v3/queue/<dia>.json`: contadores, linhas de log limpas, projeção e ID de cada dia do escopo 3, e as
   marcas privadas dos retratos do dia (máquinas e preferências do servidor e de cada app), gravadas
   junto com as contagens deles. As marcas não saem no pacote. É sempre o arquivo da versão que roda;
   o de uma versão anterior do mesmo dia fica em `<dia>_<versão>-<commit>.json` até ser enviado. O
@@ -319,8 +368,11 @@ No Windows, `~` é a pasta do seu usuário.
 
 ## Responder e mudar
 
-- Na abertura do desktop nativo e do Expo, máquinas que conhecem o mesmo aviso respondem juntas.
-  Fechar sem escolher não grava nada. O ajuste fica em "Contagens anônimas de uso" nas Configurações;
+- A telemetria vem ligada: máquina que nunca respondeu passa a enviar e, na abertura do desktop
+  nativo e do Expo, mostra uma vez o cartão "O Hangar manda dados anônimos de uso", com o que vai e o
+  que nunca vai. "Entendi" e "Desligar nas Configurações" marcam o cartão como visto (o segundo abre o
+  ajuste). O `GET /api/telemetry` diz `notice: true` enquanto ninguém viu o cartão. A recusa gravada
+  continua valendo e não volta a perguntar. O ajuste fica em "Contagens anônimas de uso" nas Configurações;
   o "Não enviar" do aviso aberto ali também grava a recusa da máquina ainda sem resposta.
 - `GET /api/telemetry` anuncia `consent_scope: 3` e, ligada, o `snapshot_period` que os apps
   devolvem com o retrato. Para ligar: `PUT {"consent":true,"consent_scope":3}`, que vale para a
@@ -340,8 +392,9 @@ No Windows, `~` é a pasta do seu usuário.
   convidado. São até quatro tentativas em segundo plano; se nenhuma chegar, o código vai ao diário de
   uso e o aviso não é tentado de novo.
 
-Sem resposta, nenhum contador é contado nem gravado: só existe o `telemetry.json`, com `consent: null` e
-os dois números aleatórios.
+Sem resposta, a coleta liga na subida: o `telemetry.json` grava um aceite marcado como padrão
+(`option_b.by_default`), que o primeiro sim desmarca. Com `HANGAR_TELEMETRY=0`, `DO_NOT_TRACK=1`, CI ou
+`.env` ilegível, nada liga. Desligar depois do padrão manda o aviso de recusa como `declined`.
 
 ## Desligar pela máquina
 

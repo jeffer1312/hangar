@@ -1,5 +1,5 @@
 // Dados de exemplo para o modo dev e para os prints: mesma forma de /panel/data e /panel/trail.
-import type { Dims, FailureRecord, LogLine, Summary, Trail, TrailDay } from "../src/lib/types";
+import type { ConnectEvent, ConnectOverview, Dims, FailureRecord, LogLine, Summary, Trail, TrailDay } from "../src/lib/types";
 
 let seed = 7;
 const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
@@ -352,4 +352,52 @@ export function bump() {
   const day = dayOf(0);
   add(day, "message_sent", { provider: pick(["claude", "codex", "pi"]), surface: "terminal" }, int(1, 3), 2);
   daily[daily.length - 1].machines += rnd() > 0.7 ? 1 : 0;
+}
+
+// Retrato do Connect: contas com máquinas e aparelhos, e as tentativas de entrada dos últimos 30 dias.
+const isoAgo = (min: number) => new Date(Date.now() - min * 60000).toISOString().slice(0, 19) + "Z";
+export function connect(): ConnectOverview {
+  const dev = (name: string, status: "approved" | "pending", createdMin: number, city: string | null = "Uberlândia, MG", usedMin = 5) =>
+    ({ name, status, created_at: isoAgo(createdMin), approved_at: status === "approved" ? isoAgo(createdMin - 30) : null,
+      last_used: isoAgo(usedMin), city, test: name.startsWith("sdk_") });
+  const pc = (name: string, seenMin: number | null, status: "approved" | "pending" | null = "approved", createdMin = 60 * 24 * 40, city: string | null = "Uberlândia, MG") =>
+    ({ name, created_at: isoAgo(createdMin), last_seen: seenMin === null ? null : isoAgo(seenMin), online: seenMin !== null && seenMin < 1.5, status, city });
+  const accounts = [
+    { name: "jeffersonfelizardo", active: true, created_at: isoAgo(60 * 24 * 52), last_session: isoAgo(14),
+      machines: [pc("notebook", 0.2), pc("desktop", 0.5), pc("vps", 60 * 26)], devices: [dev("iPhone de Jefferson", "approved", 60 * 24 * 30), dev("Pixel 9", "approved", 60 * 24 * 12, "São Paulo, SP", 60 * 50),
+        dev("sdk_gphone64_x86_64", "approved", 60 * 3, "Uberlândia, MG", 53), dev("iPad", "pending", 40, null, 40)] },
+    { name: "marina", active: true, created_at: isoAgo(60 * 24 * 21), last_session: isoAgo(60 * 3),
+      machines: [pc("mac-mini", 0.8)], devices: [dev("iPhone 17", "approved", 60 * 24 * 20)] },
+    { name: "rafaeldev", active: true, created_at: isoAgo(60 * 24 * 9), last_session: isoAgo(60 * 24 * 2),
+      machines: [pc("workstation", 60 * 5), pc("notebook-trabalho", null, "pending", 60 * 2)], devices: [dev("Galaxy S26", "approved", 60 * 24 * 8)] },
+    { name: "clinica-sul", active: true, created_at: isoAgo(60 * 24 * 4), last_session: isoAgo(60 * 20),
+      machines: [pc("recepcao", 0.3)], devices: [] },
+    { name: "teste123", active: false, created_at: isoAgo(60 * 24 * 28), last_session: null, machines: [], devices: [] },
+    { name: "beatriz", active: true, created_at: isoAgo(60 * 3), last_session: isoAgo(60 * 3), machines: [], devices: [] },
+  ];
+  const events: ConnectEvent[] = [];
+  const e = (min: number, kind: string, name: string, outcome: string, ip: string) => events.push({ at: isoAgo(min), kind, name, ip, outcome });
+  // Uma rajada de senha errada contra uma conta, que termina bloqueada.
+  for (let i = 0; i < 9; i++) e(22 + i * 2, "login", "marina", "wrong_password", "177.84.12.9");
+  e(20, "login", "marina", "rate_limited", "177.84.12.9");
+  e(60 * 3, "login", "marina", "ok", "189.40.71.3");
+  e(14, "login", "jeffersonfelizardo", "ok", "100.64.12.4");
+  e(15, "lookup", "jeffersonfelizardo", "account", "100.64.12.4");
+  e(60 * 3 + 2, "signup", "beatriz", "created", "201.17.98.40");
+  e(60 * 3 + 4, "signup", "marina", "taken", "201.17.98.40");
+  e(60 * 3 + 6, "lookup", "beatrz", "none", "201.17.98.40");
+  e(60 * 5, "lookup", "<guest>", "guest", "45.229.3.18");
+  e(60 * 9, "login", "teste123", "inactive", "131.0.22.7");
+  e(60 * 11, "login", "rafael", "no_account", "187.9.140.2");
+  e(60 * 11 - 1, "login", "rafaeldev", "ok", "187.9.140.2");
+  e(60 * 30, "login", "clinica-sul", "error", "152.250.3.61");
+  e(60 * 30 - 2, "login", "clinica-sul", "ok", "152.250.3.61");
+  e(60 * 40, "lookup", "<invalid>", "invalid", "8.8.4.4");
+  for (let i = 0; i < 60; i++) {
+    const [kind, name, outcome] = pick([["login", "jeffersonfelizardo", "ok"], ["lookup", "marina", "account"], ["login", "rafaeldev", "ok"], ["login", "clinica-sul", "ok"],
+      ["lookup", "<guest>", "guest"], ["login", "rafaeldev", "wrong_password"], ["lookup", "jefferson", "none"]]);
+    e(60 * 24 + i * 600 + int(0, 300), kind, name, outcome, "1" + int(10, 99) + "." + int(0, 255) + "." + int(0, 255) + "." + int(1, 254));
+  }
+  events.sort((a, b) => b.at.localeCompare(a.at));
+  return { accounts, events, events_total: events.length };
 }

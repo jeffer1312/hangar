@@ -44,6 +44,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/connect/account-devices/self", post(account_device_self).options(preflight))
         .route("/api/connect/account-devices/{id}", delete(account_device_revoke).options(preflight))
         .route("/api/connect/account-devices/{id}/approve", post(account_device_approve).options(preflight))
+        .route("/api/connect/email", get(account_email).options(preflight))
         .route("/api/connect/preview", get(preview_state).post(open_preview).delete(close_preview).options(preflight))
         .route("/api/connect/peers", get(peer_links).options(preflight))
         .route("/api/connect/machines", get(account_list).options(preflight))
@@ -56,7 +57,8 @@ pub fn matches(method: &Method, path: &str) -> bool {
     let peer = path.strip_prefix("/api/connect/peers/").and_then(|rest| rest.strip_suffix("/link"));
     let machine = path.strip_prefix("/api/connect/machines/");
     match method.as_str() {
-        "GET" => matches!(path, "/api/connect" | "/api/connect/devices" | "/api/connect/account-devices" | "/api/connect/peers" | "/api/connect/machines" | "/api/connect/preview"),
+        "GET" => matches!(path, "/api/connect" | "/api/connect/devices" | "/api/connect/account-devices" | "/api/connect/peers" | "/api/connect/machines"
+            | "/api/connect/preview" | "/api/connect/email"),
         "POST" => matches!(path, "/api/connect/link" | "/api/connect/redeem" | "/api/connect/redeem/status" | "/api/connect/devices/self"
                 | "/api/connect/account-devices/self" | "/api/connect/preview")
             || id.and_then(|rest| rest.strip_suffix("/approve")).is_some_and(|id| !id.is_empty() && !id.contains('/'))
@@ -353,10 +355,11 @@ async fn account_list(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
         Ok(None) => return error(&headers, StatusCode::CONFLICT, "connect_not_linked", "esta máquina não está ligada ao Connect"),
         Err(failure) => return error(&headers, failure.status, failure.code, &failure.msg),
     };
-    let machines = match peers::account_machines(&linked).await {
-        Ok(machines) => machines,
+    let (own, machines): (Vec<_>, Vec<_>) = match peers::all_machines(&linked).await {
+        Ok(machines) => machines.into_iter().partition(|m| m.machine_id == linked.machine_id),
         Err(failure) => return error(&headers, failure.status, failure.code, &failure.msg),
     };
+    let own_city = own.first().and_then(|m| m.city.clone());
     crate::machine_peers::connect_route::spawn(&st, Some(machines.clone()));
     let store = match crate::machine_peers::Service::from_state(&st) {
         Ok(service) => service.store,
@@ -371,9 +374,10 @@ async fn account_list(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
         let address = format!("https://{}", machine.host);
         let added = (&book).into_iter().any(|(key, entry)| *key == machine.machine_id
             || ["base_url", "connect_url"].iter().any(|field| entry[*field].as_str().is_some_and(|url| url.trim_end_matches('/') == address)));
-        json!({"machine_id": machine.machine_id, "name": machine.name, "host": machine.host, "online": machine.online, "added": added})
+        json!({"machine_id": machine.machine_id, "name": machine.name, "host": machine.host, "online": machine.online, "added": added,
+            "last_seen": machine.last_seen, "city": machine.city})
     }).collect();
-    reply(&headers, StatusCode::OK, json!({"this": {"machine_id": linked.machine_id, "host": linked.host}, "machines": rows}))
+    reply(&headers, StatusCode::OK, json!({"this": {"machine_id": linked.machine_id, "host": linked.host, "city": own_city}, "machines": rows}))
 }
 
 /// Volta na hora com 202. Só a senha, como `link`: esta máquina emite uma credencial sem cartão dela, e
@@ -457,6 +461,15 @@ async fn account_devices_list(State(st): State<Arc<AppState>>, ConnectInfo(peer)
     let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
     match account_devices::list(&linked).await {
         Ok(rows) => reply(&headers, StatusCode::OK, json!(rows)),
+        Err(failure) => failed(&headers, failure.into()),
+    }
+}
+
+async fn account_email(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    match account_devices::email(&linked).await {
+        Ok(email) => reply(&headers, StatusCode::OK, json!(email)),
         Err(failure) => failed(&headers, failure.into()),
     }
 }

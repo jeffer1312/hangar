@@ -24,7 +24,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **`send-keys` e `capture-pane` vão direto ao servidor do psmux** que a lista conferiu
   (`hangar_psmux::command`), sem abrir o `tmux.exe`. Vale do psmux 3.3.8 para cima
   (`hangar_psmux::MIN_VERSION`), nunca uma lista de compilações: quem garante é a conferência contra
-  o CLI, e versão abaixo segue pelo CLI. Os terminais de atalho (`list-sessions`, cursor e tela da
+  o CLI, e versão abaixo segue pelo CLI. O `-V` só roda de novo quando o executável muda (caminho,
+  tamanho, data), e a queda para o CLI espera 30 s, 1 min, 5 min e daí 30 min antes de tentar de novo
+  ([Portão do psmux sem laço](#portão-do-psmux-sem-laço-29112026)). Os terminais de atalho (`list-sessions`, cursor e tela da
   pergunta) também vão direto. O `display-message` da conferência de identidade
   fica no CLI: o servidor responde OK para alvo que não existe. Uma linha com contrabarra vai direto,
   inteira, num comando só (o argv do Windows a estraga pelo CLI); sem o caminho direto, ela vai pelo
@@ -1364,3 +1366,23 @@ O `.vbs` passou a ser um laço `Do … Loop` com `WScript.Sleep 10000` entre as 
 em `auto-restart`. A parada mata também o `wscript.exe` cuja linha de comando tem o caminho do
 `.vbs` desta conta (a consulta lista os processos de todos os usuários da máquina), porque o `Stop-ScheduledTask` roda com `-ErrorAction SilentlyContinue` e uma falha
 dele deixaria o laço religar o programa antigo no meio da troca ou depois da remoção.
+
+## Portão do psmux sem laço (29/11/2026)
+
+Telemetria de 27/11 (versão 0.1.0.12029, canal latest, 2 máquinas Windows, logs do servidor):
+`psmux_direct_version` 591 e `psmux_direct_version_unread` 81, `psmux_direct_mismatch` 315 numa
+máquina só, `psmux_direct_timeout` 114 e `psmux_direct_registry` 5. O portão desligado (`Gate::Off`)
+voltava a tentar a cada 30 s: rodava o `tmux.exe -V` de novo, recebia a mesma resposta e avisava até
+uma vez por minuto; o `mismatch` desligava depois de três comparações e repetia o ciclo. Nessas
+máquinas a leitura direta ficava desligada para sempre, cada rodada da lista abria um `tmux.exe`
+(o caminho que o PR #417 tirou) e o log enchia. A conferência a cada 30 s do portão ligado também
+rodava o `-V` toda vez.
+
+Agora a versão lida fica guardada com a identidade do executável (caminho resolvido, tamanho e data);
+o `-V` só roda de novo quando ela muda, e sem resposta não é guardado. Versão recusada só reconfere
+a identidade a cada 30 s. Comparação ou leitura direta que falha, e `-V` sem resposta, esperam 30 s,
+1 min, 5 min e daí 30 min entre as tentativas; a conferência boa zera a conta. O aviso no log sai só
+com motivo novo ou nova tentativa, e pelo `warn_limit`. O diário da telemetria recebe
+`psmux_direct_off` (evento `health.psmux`) uma vez por motivo, com a causa `psmux_direct_*` e
+`psmux_version` (`below_min`, `min_or_newer`, `unreadable`), nunca o texto do
+`-V`. Depois de 27/11 nenhuma máquina mandou log do servidor: não se sabe se o laço continuava.

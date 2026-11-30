@@ -2,6 +2,7 @@
 //! `POST /v1/declined` conta o aviso único de quem recusou, sem identificação.
 //! Não lê IP nem cabeçalho de origem; o limite de pedidos fica com a Cloudflare.
 mod accounts;
+mod connect;
 mod panel;
 mod releases;
 mod store;
@@ -20,22 +21,23 @@ use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::signal::unix::{SignalKind, signal};
 
-// Os 200 registros de falha de até 40 campos e os 5000 passos do dia cabem com folga junto dos contadores.
+// Os 200 registros de falha de até 64 campos e os 5000 passos do dia cabem com folga junto dos contadores.
 const MAX_BODY: usize = 2 * 1024 * 1024;
 /// O aviso de recusa são quatro campos curtos.
 const MAX_REFUSAL_BODY: usize = 1024;
 
 /// Aviso em processo de pacote gravado, para o painel aberto reler; o sinal de desligar, que fecha esses canais;
-/// e as versões publicadas que o painel compara com as das máquinas.
+/// as versões publicadas que o painel compara com as das máquinas; e de onde ler o retrato do Connect.
 pub struct Live {
     notify: tokio::sync::broadcast::Sender<()>,
     stop: tokio::sync::watch::Sender<bool>,
     releases: Arc<releases::Releases>,
+    connect: Option<connect::Source>,
 }
 
 impl Live {
     fn new() -> Live {
-        Live { notify: tokio::sync::broadcast::channel(16).0, stop: tokio::sync::watch::channel(false).0, releases: Arc::default() }
+        Live { notify: tokio::sync::broadcast::channel(16).0, stop: tokio::sync::watch::channel(false).0, releases: Arc::default(), connect: None }
     }
 }
 
@@ -160,7 +162,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     eprintln!("telemetry-ingest: listening on {listen}");
     // O pedido em curso termina de gravar antes de o processo sair.
-    let live = Arc::new(Live::new());
+    let live = Arc::new(Live { connect: connect::Source::from_env(), ..Live::new() });
     tokio::spawn(releases::watch(live.releases.clone()));
     let closing = live.clone();
     // Os canais ao vivo do painel ficariam abertos para sempre: o desligamento os fecha antes de esperar os pedidos.
@@ -273,6 +275,7 @@ mod tests {
         assert!(page.contains(r#"<div id="root">"#) && !page.contains("/panel/data"), "{page}");
         assert_eq!(call(app_with_panel(offline()), "GET", "/panel/data", None, None).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(app_with_panel(offline()), "GET", "/panel/events", None, None).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(call(app_with_panel(offline()), "GET", "/panel/connect", None, None).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(app_with_panel(offline()), "POST", "/panel/api/invites", None, None).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(app_with_panel(offline()), "GET", "/panel/trail?machine=x&day=y", None, None).await.0, StatusCode::UNAUTHORIZED);
         // Consulta que nem desserializa também é 401 sem sessão.
@@ -365,6 +368,7 @@ mod tests {
 
         assert_eq!(call(app(), "GET", "/panel/api/me", Some(&cookie), None).await.0, StatusCode::OK, "com sessão o app abre o painel");
         assert_eq!(call(app(), "GET", "/panel/data?days=7", Some(&cookie), None).await.0, StatusCode::OK);
+        assert_eq!(call(app(), "GET", "/panel/connect", Some(&cookie), None).await.0, StatusCode::SERVICE_UNAVAILABLE, "o dono passa; sem Connect configurado");
 
         let (status, _, body) = call(app(), "POST", "/panel/api/invites", Some(&cookie), None).await;
         assert_eq!(status, StatusCode::OK);
@@ -379,6 +383,8 @@ mod tests {
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (_, _, me) = call(app(), "GET", "/panel/api/me", Some(&session_of(&headers)), None).await;
         assert!(me.contains(&guest), "{me}");
+        let (status, _, body) = call(app(), "GET", "/panel/connect", Some(&session_of(&headers)), None).await;
+        assert_eq!((status, body.contains("connect_forbidden")), (StatusCode::FORBIDDEN, true), "convidado não vê o Connect");
         let again = json!({"invite": invite, "email": format!("outro-{}@example.test", fresh_id()), "password": "senha-do-convidado"});
         assert_eq!(call(app(), "POST", "/panel/api/join", None, Some(again)).await.0, StatusCode::BAD_REQUEST, "convite é de uso único");
 

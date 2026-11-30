@@ -98,6 +98,8 @@ export interface SessionInfo {
   handoff?: SessionHandoff | null;
   /** Portas TCP em LISTEN dos processos da sessão, por porta; só na lista do dono, e ausente quando não há. */
   ports?: PortEntry[];
+  /** Mensagens esperando no painel da fila; o servidor não manda o zero. */
+  queue_waiting?: number;
   /** Onde a sessão adormecida reabre ao acordar. */
   wake_surface?: 'terminal' | 'headless';
   /** Servidores MCP criados por plugin (`$.tool.register`); a pele 'terminal' deixa as chamadas deles fora da dobra. */

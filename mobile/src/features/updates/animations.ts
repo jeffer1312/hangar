@@ -17,7 +17,9 @@ import { CompactIdleAnimation } from './CompactIdleAnimation';
 import { DesktopToolLookAnimation } from './DesktopToolLookAnimation';
 import { ConnectAnimation } from './ConnectAnimation';
 import { ConnectSignInAnimation } from './ConnectSignInAnimation';
+import { ConnectEmailAnimation } from './ConnectEmailAnimation';
 import { ConnectRemoveComputerAnimation } from './ConnectRemoveComputerAnimation';
+import { ConnectDevicesAnimation } from './ConnectDevicesAnimation';
 import { ConversationGalleryAnimation } from './ConversationGalleryAnimation';
 import { DreamAnimation } from './DreamAnimation';
 import { FolderBranchAnimation } from './FolderBranchAnimation';
@@ -45,6 +47,7 @@ import { AutoContinueAnimation } from './AutoContinueAnimation';
 import { ResourceCatalogAnimation } from './resource-catalog-animation';
 import { LinkedChildrenAnimation } from './LinkedChildrenAnimation';
 import { TourAnimation } from './TourAnimation';
+import { RowLayoutAnimation } from './RowLayoutAnimation';
 import { GroupTagsAnimation } from './GroupTagsAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
@@ -73,7 +76,9 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'galeria-da-conversa': ConversationGalleryAnimation,
   'hangar-connect': ConnectAnimation,
   'entrar-pelo-connect': ConnectSignInAnimation,
+  'email-do-connect': ConnectEmailAnimation,
   'connect-remover-computador': ConnectRemoveComputerAnimation,
+  'aparelhos-do-connect': ConnectDevicesAnimation,
   'login-usuario-senha': LoginPasswordAnimation,
   'ocultar-da-lista': HideFromListAnimation,
   'plugins-do-claude': PluginsAnimation,
@@ -95,6 +100,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'skills-mcp': ResourceCatalogAnimation,
   'filhas-ligadas': LinkedChildrenAnimation,
   'tour-no-celular': TourAnimation,
+  'linhas-das-sessoes-celular': RowLayoutAnimation,
   'grupos-cores-etiquetas': GroupTagsAnimation,
 };
 

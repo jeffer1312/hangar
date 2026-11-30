@@ -43,6 +43,9 @@ pub(crate) struct State {
 pub(crate) struct Acceptance {
     pub(crate) scope: u32,
     pub(crate) at: DateTime<Utc>,
+    /// Ligada pelo padrão, sem resposta da pessoa: o aviso informativo ainda não foi visto.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) by_default: bool,
 }
 
 impl State {
@@ -79,7 +82,10 @@ pub(crate) fn load(home: &Path, now: DateTime<Utc>) -> io::Result<(State, Option
     let owner = stored.owner_id.filter(|id| is_id(id)).zip(stored.owner_created);
     let complete = machine_id.is_some() && owner.is_some();
     let (owner_id, owner_created) = owner.unwrap_or_else(|| (random_hex(16), now.timestamp()));
-    let option_b: Option<Acceptance> = stored.option_b.and_then(|raw| serde_json::from_value(raw).ok())
+    let stored_b: Option<Acceptance> = stored.option_b.and_then(|raw| serde_json::from_value(raw).ok());
+    // O "false" legado que acompanha o padrão não é recusa: o padrão que não vale mais volta a ser sem resposta.
+    let default_lost = stored_b.as_ref().is_some_and(|choice| choice.by_default);
+    let option_b: Option<Acceptance> = stored_b
         .filter(|choice: &Acceptance| complete && stored.consent == Some(false) && choice.scope == CONSENT_SCOPE && choice.at.timestamp() > 0 && choice.at <= now);
     let collection = stored.collection.and_then(|raw| serde_json::from_value(raw).ok()).filter(|period: &Collection| {
         option_b.as_ref().is_some_and(|choice| choice.at <= period.since) && period.since <= now && is_id(&period.id)
@@ -88,7 +94,8 @@ pub(crate) fn load(home: &Path, now: DateTime<Utc>) -> io::Result<(State, Option
     // Um "sim" sem escopo ou o do escopo 2 sai do arquivo: um servidor revertido o leria como aceite de outro aviso.
     let unrecognized = stored.consent == Some(true) || stored.consent_scope.is_some();
     let state = State {
-        legacy: stored.consent.filter(|consent| !consent), machine_id: machine_id.unwrap_or_else(|| random_hex(16)), owner_id, owner_created,
+        // Arquivo ilegível pode ter guardado uma recusa: recomeça recusado, nunca ligado pelo padrão.
+        legacy: if recovered.is_some() { Some(false) } else if default_lost && option_b.is_none() { None } else { stored.consent.filter(|consent| !consent) }, machine_id: machine_id.unwrap_or_else(|| random_hex(16)), owner_id, owner_created,
         option_b, collection, refusal_reported: stored.refusal_reported == Some(true),
     };
     if !complete || unrecognized { store(home, &state)?; }
@@ -126,5 +133,10 @@ mod tests {
             std::fs::write(path(home.path()), input.to_string()).unwrap();
             assert_eq!(load(home.path(), now).unwrap().0.consent(), expected);
         }
+        // Relógio que voltou: o padrão gravado no futuro não vale, e a máquina não vira recusada.
+        input["consent"] = json!(false);
+        input["option_b"] = json!({"scope": 3, "at": "2030-01-01T00:00:00Z", "by_default": true});
+        std::fs::write(path(home.path()), input.to_string()).unwrap();
+        assert_eq!(load(home.path(), now).unwrap().0.consent(), None);
     }
 }

@@ -56,6 +56,19 @@ pub struct AccountDevice {
     /// O código que o aparelho mostra, pronto do serviço (que nunca manda o `install_id`); ausente em serviço antigo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_code: Option<String>,
+    /// Último pedido do aparelho ao serviço, com a credencial dele; serviço antigo não manda.
+    #[serde(default)]
+    pub last_used: Option<f64>,
+    /// Cidade aproximada do último endereço, escrita pelo serviço; sem a base de localização vem nula.
+    #[serde(default)]
+    pub city: Option<String>,
+    /// Emulador ou simulador, decidido pelo serviço a partir do nome. Nulo vale `false`, como no app.
+    #[serde(default, deserialize_with = "false_when_null")]
+    pub test: bool,
+}
+
+fn false_when_null<'de, D: serde::Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    Ok(Option::<bool>::deserialize(value)?.unwrap_or(false))
 }
 
 impl AccountDevice {
@@ -81,8 +94,15 @@ pub struct MachineRegistration {
     pub service_public_key: String,
 }
 
+/// E-mail confirmado da conta e o que ainda espera o código.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountEmail {
+    pub email: Option<String>,
+    pub pending: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum NameLookup {
+pub enum NameLookup {
     Account,
     /// As máquinas que guardam o cofre do convidado, sem esquema.
     Guest { hosts: Vec<String> },
@@ -102,7 +122,7 @@ impl<T: Transport> ConnectClient<T> {
     ///
     /// [`Code::ConnectTooManyAttempts`] no 429, [`Code::ConnectResponseInvalid`] para resposta fora da forma e os de
     /// qualquer pedido ([`Code::NetworkFailed`], [`Code::ConnectRequestFailed`]). Serviço sem o diretório (404) é conta.
-    pub(crate) async fn lookup_name(&self, service_url: &str, name: &str) -> Result<NameLookup, Error> {
+    pub async fn lookup_name(&self, service_url: &str, name: &str) -> Result<NameLookup, Error> {
         let answer = match self.post(service_url, "/v1/lookup", json!({"name": normalize_name(name)}), Vec::new()).await {
             Ok(answer) => answer,
             Err(error) if error.status() == Some(404) => return Ok(NameLookup::Account),
@@ -168,16 +188,91 @@ impl<T: Transport> ConnectClient<T> {
     ///
     /// Os de qualquer pedido (401 = senha recusada, com o status) e [`Code::ConnectResponseInvalid`] sem `token`.
     pub async fn sign_in(&self, service_url: &str, name: &str, password: &str) -> Result<AccountSession, Error> {
-        self.account_session(service_url, "/v1/sessions", name, password).await
+        self.account_session(service_url, "/v1/sessions", json!({"name": name, "password": password})).await
     }
 
-    /// `POST /v1/accounts`: a conta nasce e já devolve a sessão, no formato do login.
+    /// `POST /v1/accounts`: a conta nasce e já devolve a sessão, no formato do login. Com `email`, ele nasce pendente
+    /// e o serviço manda o código.
     ///
     /// # Errors
     ///
-    /// Como [`Self::sign_in`]; 409 = nome já usado.
-    pub async fn sign_up(&self, service_url: &str, name: &str, password: &str) -> Result<AccountSession, Error> {
-        self.account_session(service_url, "/v1/accounts", name, password).await
+    /// Como [`Self::sign_in`]; 409 = nome já usado, [`Code::ConnectEmailInvalid`].
+    pub async fn sign_up(&self, service_url: &str, name: &str, password: &str, email: Option<&str>) -> Result<AccountSession, Error> {
+        let mut body = json!({"name": name, "password": password});
+        if let Some(email) = email.filter(|email| !email.is_empty()) {
+            body["email"] = json!(email);
+        }
+        self.account_session(service_url, "/v1/accounts", body).await
+    }
+
+    /// Com a sessão da conta (ou a chave de uma máquina aprovada).
+    ///
+    /// # Errors
+    ///
+    /// Os de qualquer pedido e [`Code::ConnectResponseInvalid`] com campo fora da forma.
+    pub async fn account_email(&self, session: &AccountSession) -> Result<AccountEmail, Error> {
+        let answer = self.call(&session.service_url, "/v1/accounts/email", Method::Get, None, auth(session)).await?;
+        let field = |key: &str| match answer.get(key) {
+            Some(Value::Null) => Some(None),
+            Some(Value::String(text)) if !text.is_empty() => Some(Some(text.clone())),
+            _ => None,
+        };
+        match (field("email"), field("pending")) {
+            (Some(email), Some(pending)) => Ok(AccountEmail { email, pending }),
+            _ => Err(fail(Code::ConnectResponseInvalid)),
+        }
+    }
+
+    /// A senha autentica, não o token: token roubado não troca o e-mail. O novo fica pendente até o código; o
+    /// confirmado antigo segue valendo.
+    ///
+    /// # Errors
+    ///
+    /// [`Code::CredentialsMismatch`], [`Code::ConnectTooManyAttempts`], [`Code::ConnectEmailInvalid`],
+    /// [`Code::ConnectEmailUnavailable`] e os de qualquer pedido.
+    pub async fn change_email(&self, service_url: &str, name: &str, password: &str, email: &str) -> Result<(), Error> {
+        let body = json!({"name": name, "password": password, "email": email});
+        self.call(service_url, "/v1/accounts/email", Method::Put, Some(body), Vec::new()).await
+            .map(drop).map_err(|error| proving(error, Some(Code::CredentialsMismatch)))
+    }
+
+    /// # Errors
+    ///
+    /// [`Code::ConnectCodeMismatch`] (errado ou vencido), [`Code::ConnectEmailTaken`] (outra conta já o confirmou),
+    /// [`Code::ConnectTooManyAttempts`] e os de qualquer pedido.
+    pub async fn confirm_email(&self, service_url: &str, name: &str, code: &str) -> Result<(), Error> {
+        self.post(service_url, "/v1/accounts/email/confirm", json!({"name": name, "code": code}), Vec::new()).await
+            .map(drop).map_err(|error| proving(error, Some(Code::ConnectCodeMismatch)))
+    }
+
+    /// `login`: nome da conta ou e-mail confirmado. A resposta é a mesma exista ou não a conta.
+    ///
+    /// # Errors
+    ///
+    /// [`Code::ConnectTooManyAttempts`], [`Code::ConnectEmailUnavailable`] e os de qualquer pedido.
+    pub async fn request_password_reset(&self, service_url: &str, login: &str) -> Result<(), Error> {
+        self.post(service_url, "/v1/accounts/password-reset", json!({"login": login}), Vec::new()).await
+            .map(drop).map_err(|error| proving(error, None))
+    }
+
+    /// Troca a senha pelo código e já entra, como o login: devolve a sessão e o nome da conta. As outras sessões acabam.
+    ///
+    /// # Errors
+    ///
+    /// [`Code::ConnectCodeMismatch`], [`Code::ConnectTooManyAttempts`], 422 = senha fora da regra (com o status),
+    /// [`Code::ConnectResponseInvalid`] sem `token` ou `name` e os de qualquer pedido.
+    pub async fn confirm_password_reset(&self, service_url: &str, login: &str, code: &str, new_password: &str)
+        -> Result<(AccountSession, String), Error> {
+        let body = json!({"login": login, "code": code, "new_password": new_password});
+        let answer = self.post(service_url, "/v1/accounts/password-reset/confirm", body, Vec::new()).await
+            .map_err(|error| proving(error, Some(Code::ConnectCodeMismatch)))?;
+        match (filled(&answer, "token"), filled(&answer, "name")) {
+            (Some(token), Some(name)) => Ok((
+                AccountSession { service_url: service_url.to_owned(), token: token.to_owned(), device: None },
+                name.to_owned(),
+            )),
+            _ => Err(fail(Code::ConnectResponseInvalid)),
+        }
     }
 
     /// Registra a máquina que chama na conta. Só o servidor usa: o aparelho entra por [`Self::add_machine`].
@@ -298,8 +393,8 @@ impl<T: Transport> ConnectClient<T> {
         Ok(answer.taken.into_iter().filter(|hash| user_hashes.contains(hash)).collect())
     }
 
-    async fn account_session(&self, service_url: &str, path: &str, name: &str, password: &str) -> Result<AccountSession, Error> {
-        let answer = self.post(service_url, path, json!({"name": name, "password": password}), Vec::new()).await?;
+    async fn account_session(&self, service_url: &str, path: &str, body: Value) -> Result<AccountSession, Error> {
+        let answer = self.post(service_url, path, body, Vec::new()).await?;
         let token = filled(&answer, "token").ok_or_else(|| fail(Code::ConnectResponseInvalid))?;
         Ok(AccountSession { service_url: service_url.to_owned(), token: token.to_owned(), device: None })
     }
@@ -326,6 +421,15 @@ pub fn install_code(install_id: &str) -> String {
     let head = u32::from_be_bytes(digest.as_ref()[..4].try_into().expect("o SHA-256 tem 32 bytes")) >> 2;
     let code: String = (0..6).map(|i| ALPHABET[((head >> (25 - 5 * i)) & 31) as usize] as char).collect();
     format!("{}-{}", &code[..3], &code[3..])
+}
+
+/// Prova recusada (senha ou código) e limite com código próprio, como o `proving` do core.
+fn proving(error: Error, refused: Option<Code>) -> Error {
+    match (error.status(), refused) {
+        (Some(401), Some(code)) => fail_with(code, 401),
+        (Some(429), _) => fail_with(Code::ConnectTooManyAttempts, 429),
+        _ => error,
+    }
 }
 
 pub(crate) fn bearer(session: &AccountSession) -> Vec<(&'static str, String)> {

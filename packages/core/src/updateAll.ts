@@ -1,6 +1,6 @@
 import { acceptUpdateWarningsEm, getAtualizacaoEm, getAutoReportEm, getIdentificadorEm, getTelemetry, getUpdateNotesEm, iniciarAtualizacaoEm, knowsTelemetryScope, type TelemetrySetting, type UpdateAcceptResult } from './api';
 import { isOwnMachine } from './machineImport';
-import { registrar as registerDiagnostic } from './diag';
+import { errorClass, registrar as registerDiagnostic } from './diag';
 import type { Server } from './servers';
 import type { Atualizacao, AtualizacaoEstado, UpdateMode, UpdateNotes } from './types';
 import * as m from './paraglide/messages';
@@ -82,7 +82,7 @@ export function ownUpdatableServers(list: readonly Server[]): Server[] {
 async function unanswered<T, R>(list: readonly Server[], read: (server: Server) => Promise<T>, pending: (server: Server, answer: T) => R | undefined,
   failure: string): Promise<R[]> {
   const reads = await Promise.all(ownUpdatableServers(list).map((server) => read(server).then((answer) => ({ result: pending(server, answer) }), (error: unknown) => {
-    registerDiagnostic({ evento: failure, nivel: 'aviso', codigo: error instanceof Error ? error.name : 'erro' }, server.baseUrl);
+    registerDiagnostic({ evento: failure, nivel: 'aviso', codigo: error instanceof Error ? error.name : 'erro', classe: errorClass(error) }, server.baseUrl);
     return { result: undefined };
   })));
   return reads.flatMap(({ result }) => result === undefined ? [] : [result]);
@@ -95,10 +95,11 @@ export function autoReportUnanswered(list: readonly Server[], fetcher?: typeof f
 
 export type PendingTelemetry = { server: Server; shown: TelemetrySetting };
 
-/** O GET vincula cada máquina ao aviso que ela pode receber, até a pessoa responder. */
+/** O GET vincula cada máquina ao aviso que ela pode receber, até a pessoa responder; `notice` é a máquina
+ *  ligada pelo padrão que ainda não viu o cartão informativo. */
 export function telemetryUnanswered(list: readonly Server[], fetcher?: typeof fetch): Promise<PendingTelemetry[]> {
   return unanswered(list, (server) => getTelemetry(server, fetcher), (server, shown) =>
-    shown?.consent === null && !shown.disabled_by && knowsTelemetryScope(shown.consent_scope) ? { server, shown } : undefined, 'telemetry.read_failed');
+    (shown?.consent === null || shown?.notice === true) && !shown.disabled_by && knowsTelemetryScope(shown.consent_scope) ? { server, shown } : undefined, 'telemetry.read_failed');
 }
 
 /** O que a pessoa aceitou na folha para uma máquina: os ids lidos e, com o aviso da migração, o modo. */

@@ -19,6 +19,7 @@ vi.mock('../../stores/prefs', () => ({ prefs: {
   set: (key: string, value: string | boolean) => memory.set(key, value),
 } }));
 vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 44 }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('expo-image-picker', () => ({}));
 vi.mock('expo-document-picker', () => ({}));
 vi.mock('@react-native-menu/menu', () => ({ MenuView: ({ children }: { children: ReactNode }) => children }));

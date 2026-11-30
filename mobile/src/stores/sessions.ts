@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
+import { errorClass, openSessionsStream, deviceIdentityReady, aggregateSessions, parseWhatsAppOutboxEvent, jsonlDaSessao, sweepHidden, registrarDiag, decidirRota, routeLabel, discoverConnectRoute, discoverRemoteRoute, upgradeToDevice, esquecerRota, rotaDecidida, baseOf, UNCONFIRMED_BASE, probeServerResponse, comTeto, parseTagsEvent, parseWorkReviewsEvent, parseIntegrationApprovalEvent, patchSlot, placeExternalRows, listExternalPairs, attachGuest, createExternalPairSync } from '@hangar/core';
 import type { SessionInfo, Server, AggSession, ExternalPair, TagsEvent, VaultEvent, VaultRequest, IntegrationApprovalEvent, WhatsAppOutboxEvent } from '@hangar/core';
 import { sortSessions, definirArmazem, definirProtegido, definirSemPrazo, isServerParked, parkServer, registrarFalha, registrarSucesso, retryAfterMs, estaDesligado, startOutage, endOutage, respondeuRecentemente, retentarAgora, esquecerServidor, onServerRecovered, _limparEsfriamentoParaTestes } from '@hangar/core';
 import type { Slot, ServerBucket, Aggregate } from '@hangar/core';
@@ -198,11 +198,13 @@ async function witnessSees(witness: Server, parked: Server) {
     const { estado } = await checkPeer(witness, parked.baseUrl, id, AbortSignal.timeout(PARKED_CHECK_TIMEOUT_MS));
     return estado !== 'falhou' && estado !== 'nao_configurado';
   } catch (error) {
-    registrarDiag({ evento: 'servidor.checagem_falhou', nivel: 'aviso', tela: 'lista', operacao: parked.id,
-      codigo: error instanceof Error ? error.name : 'erro' });
+    registrarDiag({ evento: 'servidor.checagem_falhou', nivel: 'aviso', tela: 'lista', operacao: parked.id, alvo: targetOf(parked.id),
+      codigo: error instanceof Error ? error.name : 'erro', classe: errorClass(error) });
     return false;
   }
 }
+
+const targetOf = (id: string): 'self' | 'peer' => useServers.getState().activeId === id ? 'self' : 'peer';
 
 // A pergunta vai às máquinas ligadas: nenhum pacote sai do aparelho para a máquina parada.
 async function checkParkedServers(get: () => SessionsState, set: (p: Partial<SessionsState>) => void) {
@@ -211,7 +213,7 @@ async function checkParkedServers(get: () => SessionsState, set: (p: Partial<Ses
     for (const witness of witnesses) {
       if (!await witnessSees(witness, s)) continue;
       if (isServerParked(s.id)) {
-        registrarDiag({ evento: 'servidor.voltou', tela: 'lista', operacao: s.id });
+        registrarDiag({ evento: 'servidor.voltou', tela: 'lista', operacao: s.id, alvo: targetOf(s.id) });
         retentarAgora(s.id);
       }
       break;
@@ -224,7 +226,8 @@ function scheduleRetry(id: string, get: () => SessionsState, set: (p: Partial<Se
   if (!foreground || refs === 0 || retryTimers.has(id)) return;
   if (shouldPark(id)) {
     parkServer(id);
-    registrarDiag({ evento: 'servidor.parado', nivel: 'aviso', tela: 'lista', operacao: id });
+    // Vai ao diário da máquina aberta no app: `alvo` diz se quem parou foi ela ou outra cadastrada.
+    registrarDiag({ evento: 'servidor.parado', nivel: 'aviso', tela: 'lista', operacao: id, codigo: 'server_parked', alvo: targetOf(id) });
     scheduleParkedCheck(PARKED_CHECK_MS, get, set);
     return;
   }

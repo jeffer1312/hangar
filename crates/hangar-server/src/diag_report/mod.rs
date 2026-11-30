@@ -63,6 +63,8 @@ pub(crate) struct Facts {
     pub server_log: Vec<String>,
     pub python: BTreeMap<String, [u32; 2]>,
     pub updates: Vec<String>,
+    /// `boot_lines`: até onde esta vida e a anterior chegaram na subida.
+    pub boot: Vec<String>,
 }
 
 /// Prazo do `build` inteiro: estourado, segue com o que já foi coletado.
@@ -113,7 +115,8 @@ pub async fn build(st: &crate::routes::AppState, input: ClientInput) -> Bundle {
         tokio::task::spawn_blocking(move || collect::diary_gz(&p, &s, collect::DIARY_GZ_MAX))
     };
     let s = &*scrubber;
-    let (versions, sessions, accounts, (diary, server_log, python, updates)) = tokio::join!(
+    let hangar_dir = st.hangar_dir.clone();
+    let (versions, sessions, accounts, (diary, server_log, python, updates), boot) = tokio::join!(
         async { tokio::time::timeout_at(deadline, collect::versions(st, s)).await.unwrap_or_else(|_| collect::Versions::local()) },
         async {
             tokio::time::timeout_at(deadline, collect::sessions(st, s)).await
@@ -121,10 +124,13 @@ pub async fn build(st: &crate::routes::AppState, input: ClientInput) -> Bundle {
         },
         async { tokio::time::timeout_at(deadline, collect::accounts(st, s)).await.unwrap_or_else(|_| Err("diag_deadline".to_owned())) },
         read_logs(base, paths, scrubber.clone(), now, deadline),
+        off_thread(deadline, move || boot_lines(&hangar_dir)),
     );
+    // Leitura que falhou ou passou do prazo não é arquivo ausente.
+    let boot = boot.unwrap_or_else(|_| vec!["(a leitura do arquivo da subida falhou ou passou do prazo)".to_owned()]);
     // Aqui, e não na sonda: a resposta de prazo estourado também passa por esta limpeza.
     let versions = collect::Versions { machine: collect::clean(s, &versions.machine, 80), ..versions };
-    let facts = Facts { now, versions, sessions, accounts, diary, server_log, python, updates };
+    let facts = Facts { now, versions, sessions, accounts, diary, server_log, python, updates, boot };
     let (app, os) = (facts.versions.app(), facts.versions.label());
     let assembled = {
         let s = scrubber.clone();
@@ -162,6 +168,27 @@ fn at(ts: f64) -> String {
 fn failure_line(f: &ClientFailure, s: &Scrubber) -> String {
     let status = if f.status == 0 { "rede".to_owned() } else { f.status.to_string() };
     format!("- {} {} {} {}", at(f.ts), status, collect::clean(s, &f.route, 200), f.code.as_deref().map_or("-".to_owned(), |c| collect::clean(s, c, 64)))
+}
+
+/// O arquivo da subida (`server-boot.json`): até onde esta vida e a anterior chegaram e como a anterior saiu, só com os
+/// valores das listas fechadas da telemetria e a hora em que cada uma nasceu.
+fn boot_lines(hangar_dir: &std::path::Path) -> Vec<String> {
+    use hangar_boot::trace::{Trace, read, read_previous};
+    use hangar_telemetry::events::{CONTEXT, closed};
+    let line = |label: &str, trace: Trace| {
+        let born = trace.started.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+            .map_or(String::new(), |at| format!(" (nasceu {})", at.with_timezone(&Local).format("%m-%d %H:%M:%S")));
+        let mut out = format!("- {label}{born}: etapa {}", closed(CONTEXT, "step", &trace.step).unwrap_or_default());
+        if trace.ready { out += ", ficou pronta"; }
+        if trace.stopped { out += ", parada pedida"; }
+        if trace.cause.as_deref() == Some("watchdog") { out += ", encerrada pelo lançador por não responder"; }
+        for (key, value) in [("exit", trace.exit), ("health_reply", trace.health_reply)] {
+            if let Some(value) = value.and_then(|value| closed(CONTEXT, key, &value)) { out += &format!(", {key} {value}"); }
+        }
+        out
+    };
+    [("esta vida", read(hangar_dir)), ("vida anterior", read_previous(hangar_dir))].into_iter()
+        .filter_map(|(label, trace)| trace.map(|trace| line(label, trace))).collect()
 }
 
 /// `title`, depois uma linha por item, ou `empty` sem item nenhum.
@@ -219,6 +246,7 @@ fn head_text(facts: &Facts, input: &ClientInput, scrubber: &Scrubber) -> String 
     section(&mut t, "\n## Reinícios e atualizações\nReinícios (24 h):\n", "(nenhum)",
         facts.diary.restarts.iter().map(|r| format!("- {}", r.restart_line())));
     section(&mut t, "Atualizações (últimas 10):\n", "(nenhuma)", facts.updates.iter().map(|u| format!("- {u}")));
+    section(&mut t, "\n## Subida do servidor\n", "(sem o arquivo da subida)", &facts.boot);
     section(&mut t, "\n## hangar-server.log\n", "(nenhum aviso ou erro nas 24 h)", &facts.server_log);
     section(&mut t, "\n## Log do Python (contagem)\n", "(nenhum aviso ou erro nas 24 h)",
         facts.python.iter().map(|(logger, [warn, error])| format!("{logger}: {warn} avisos, {error} erros")));

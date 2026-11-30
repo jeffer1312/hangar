@@ -325,7 +325,7 @@ pub(crate) fn classify(
 }
 
 /// O `Result` da unit como código: `oom-kill` é falta de memória; o resto, com `_` no lugar de `-`.
-fn journal_cause(result: &str) -> String {
+pub fn journal_cause(result: &str) -> String {
     match result {
         "oom-kill" => "out_of_memory".into(),
         other => other

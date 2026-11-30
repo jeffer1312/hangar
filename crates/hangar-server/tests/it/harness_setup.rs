@@ -79,7 +79,7 @@ fn skills_follow_installed_plugin_paths_for_bridge_and_codex() {
     .unwrap();
     assert_eq!(
         result["manifest"]["shared"]["source"],
-        json!(active.join("skills/shared"))
+        json!(active.join("skills").join("shared"))
     );
     assert_eq!(
         std::fs::read_to_string(account.join("skills/shared/SKILL.md")).unwrap(),

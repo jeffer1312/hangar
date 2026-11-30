@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { _resetRotasForTests, configureApi, configureDiag, definirArmazem, type ConnectMachine, type Server } from '@hangar/core';
+import { _resetRotasForTests, configureApi, configureDiag, definirArmazem, intlLocale, type AccountDevice, type ConnectMachine, type Server } from '@hangar/core';
 
 const vault = vi.hoisted(() => new Map<string, string>());
 // Chave aqui: o cofre falha ao ler ou gravar só ela.
@@ -20,7 +20,8 @@ vi.mock('expo-secure-store', () => ({
 vi.mock('expo-constants', () => ({ default: { deviceName: 'fixture-phone' } }));
 
 import { useServers } from '../../stores/servers';
-import { CONNECT_SERVICE_URL, useConnect } from './connectStore';
+import { accessRequests, accountPhones, CONNECT_SERVICE_URL, deviceLegend, legendText, machineLegend, requestLegend, since, testGroup,
+  useConnect } from './connectStore';
 import * as m from '../../paraglide/messages';
 import codes from '../../../../packages/core/src/installCode.fixtures.json';
 
@@ -148,7 +149,7 @@ describe('conta do Connect', () => {
     network({ route: () => json({}, 401) });
     await expect(connect().signIn('acme', 'wrong-password')).rejects.toThrow(m.connect_error_login());
     network({ route: () => json({}, 409) });
-    await expect(connect().signUp('acme', 'long-password')).rejects.toThrow(m.connect_error_name_taken());
+    await expect(connect().signUp('acme', 'long-password', 'ana@example.com')).rejects.toThrow(m.connect_error_name_taken());
   });
 
   it('volta ao login quando a sessão da conta acabou', async () => {
@@ -268,6 +269,86 @@ describe('conta do Connect', () => {
 
     await expect(connect().changePassword('wrong-password', 'new-long-password')).rejects.toThrow(m.connect_error_wrong_password());
     expect(connect().account).not.toBeNull();
+  });
+});
+
+describe('e-mail e recuperação da senha', () => {
+  const at = (path: string, response: Response) => ({ url }: Call) => (url.pathname === path ? response : undefined);
+
+  it('criar conta leva o e-mail e só abre a conta depois da etapa do código', async () => {
+    const calls = network({ route: at('/v1/accounts/email', json({ email: null, pending: 'ana@example.com' })) });
+
+    const created = await connect().signUp(' Acme ', 'long-password', ' ana@example.com ');
+    expect(calls.find((call) => call.url.pathname === '/v1/accounts')?.body).toEqual({ name: 'acme', password: 'long-password', email: 'ana@example.com' });
+    expect(created).toEqual({ serviceUrl: CONNECT_SERVICE_URL, token: 'account-token', name: 'acme' });
+    expect(connect().account).toBeNull();
+    expect(vault.has(ACCOUNT_KEY)).toBe(false);
+
+    await connect().adoptAccount(created);
+    await connect().refreshEmail();
+    expect(connect().account?.name).toBe('acme');
+    expect(connect().email).toEqual({ email: null, pending: 'ana@example.com' });
+  });
+
+  it.each([
+    ['senha atual errada', json({}, 401), () => m.connect_error_wrong_password()],
+    ['e-mail inválido', json({ error: 'x', reason: 'email_invalid' }, 422), () => m.connect_email_invalid()],
+    ['envio fora do ar', json({ error: 'x', reason: 'email_unavailable' }, 503), () => m.connect_email_unavailable()],
+  ])('trocar o e-mail com %s diz o motivo', async (_case, answer, message) => {
+    network({ route: at('/v1/accounts/email', answer) });
+    await expect(connect().changeEmail('acme', 'long-password', 'ana@example.com')).rejects.toThrow(message());
+  });
+
+  it.each([
+    ['código errado ou vencido', json({}, 401), () => m.connect_email_code_wrong()],
+    ['e-mail já confirmado por outra conta', json({ error: 'x', reason: 'email_taken' }, 409), () => m.connect_email_taken()],
+  ])('confirmar com %s diz o motivo', async (_case, answer, message) => {
+    network({ route: at('/v1/accounts/email/confirm', answer) });
+    await expect(connect().confirmEmail('acme', '123456')).rejects.toThrow(message());
+  });
+
+  it('serviço sem as rotas de e-mail: a leitura não vira erro, e as ações dizem que o e-mail está fora do ar', async () => {
+    const missing = () => json({}, 404);
+    network({ route: ({ url }) => (url.pathname.startsWith('/v1/accounts/') || url.pathname === '/v1/lookup' ? missing() : undefined) });
+    await connect().signIn('acme', 'long-password');
+    await connect().refreshEmail();
+    expect(connect()).toMatchObject({ email: null, emailError: '', emailSupported: false });
+
+    await expect(connect().changeEmail('acme', 'long-password', 'ana@example.com')).rejects.toThrow(m.connect_email_unavailable());
+    await expect(connect().confirmEmail('acme', '123456')).rejects.toThrow(m.connect_email_unavailable());
+    await expect(connect().requestReset('acme')).rejects.toThrow(m.connect_email_unavailable());
+    await expect(connect().confirmReset('acme', '123456', 'new-long-password')).rejects.toThrow(m.connect_email_unavailable());
+  });
+
+  it('convidada não pede código: a senha dela é trocada pelo dono', async () => {
+    const calls = network({ route: at('/v1/lookup', json({ kind: 'guest', hosts: ['notebook.acme.hangar.dev.br'] })) });
+    await expect(connect().requestReset('ana.silva')).rejects.toThrow(m.connect_reset_guest());
+    expect(calls.some((call) => call.url.pathname === '/v1/accounts/password-reset')).toBe(false);
+  });
+
+  it.each([['account'], ['none']])('nome que o serviço diz %s recebe o mesmo pedido de código', async (kind) => {
+    const calls = network({ route: (call) => at('/v1/lookup', json({ kind }))(call) ?? at('/v1/accounts/password-reset', new Response(null, { status: 202 }))(call) });
+    await connect().requestReset(' Ana@Example.com ');
+    expect(calls.find((call) => call.url.pathname === '/v1/accounts/password-reset')?.body).toEqual({ login: 'ana@example.com' });
+  });
+
+  it('a senha trocada pelo código abre a conta com o nome que o serviço devolveu', async () => {
+    const calls = network({ route: at('/v1/accounts/password-reset/confirm', json({ token: 'reset-token', name: 'acme' })) });
+    await connect().confirmReset('ana@example.com', ' 123456 ', 'new-long-password');
+    await settle();
+    expect(calls.find((call) => call.url.pathname === '/v1/accounts/password-reset/confirm')?.body)
+      .toEqual({ login: 'ana@example.com', code: '123456', new_password: 'new-long-password' });
+    expect(connect().account).toEqual({ serviceUrl: CONNECT_SERVICE_URL, token: 'reset-token', name: 'acme' });
+    expect(JSON.parse(vault.get(ACCOUNT_KEY)!).name).toBe('acme');
+  });
+
+  it.each([
+    ['senha fora da regra', json({}, 422), () => m.connect_password_help()],
+    ['código errado', json({}, 401), () => m.connect_email_code_wrong()],
+  ])('recuperar com %s diz o motivo e não abre a conta', async (_case, answer, message) => {
+    network({ route: at('/v1/accounts/password-reset/confirm', answer) });
+    await expect(connect().confirmReset('acme', '123456', 'short')).rejects.toThrow(message());
+    expect(connect().account).toBeNull();
   });
 });
 
@@ -794,5 +875,61 @@ describe('religar o Connect', () => {
 
     expect(servers()[0].token).toBe('owner-password');
     expect(servers()[0].connectOff).toBeUndefined();
+  });
+});
+
+describe('listas e legendas da tela', () => {
+  // Meio do dia local: "hoje" não vira em nenhum fuso.
+  const NOW = new Date(2026, 10, 7, 12).getTime() / 1000;
+  const device = (id: string, extra: Partial<AccountDevice> = {}): AccountDevice =>
+    ({ device_id: id, name: id, status: 'approved', created_at: NOW - 86_400, approved_at: NOW - 3_600, revoked_at: null, ...extra });
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(NOW * 1000)); });
+
+  it('tempo desde: agora há pouco, minutos, horas, ontem e dias', () => {
+    expect([30, 300, 7_200, 90_000, 6 * 86_400].map((ago) => since(NOW - ago))).toEqual([m.connect_ago_now(), m.connect_ago_min({ n: 5 }),
+      m.connect_ago_hours({ n: 2 }), m.connect_ago_yesterday(), m.connect_ago_days({ n: 6 })]);
+  });
+
+  it('computador da conta fica fora de Celulares e o pedido dele entra em Pedidos; este aparelho e os de teste à parte', () => {
+    const rows = [device('self'), device('moto'), device('pixel', { last_used: NOW - 60 }), device('pc', { kind: 'machine' }), device('pc-new', { kind: 'machine', status: 'pending' }),
+      device('emu1', { test: true }), device('emu2', { test: true }), device('old', { status: 'revoked' }), device('self-pending', { status: 'pending' })];
+    const phones = accountPhones(rows, 'self');
+    expect(phones.self?.device_id).toBe('self');
+    // O usado por último primeiro; sem uso, no fim.
+    expect(phones.phones.map((row) => row.device_id)).toEqual(['pixel', 'moto']);
+    expect(phones.tests.map((row) => row.device_id)).toEqual(['emu1', 'emu2']);
+    expect(phones.total).toBe(5);
+    expect(accessRequests(rows, 'self-pending').map((row) => row.device_id)).toEqual(['pc-new']);
+    expect(accountPhones(null).total).toBe(0);
+  });
+
+  it('a legenda leva cidade, uso e liberação, e campo ausente some sem deixar separador', () => {
+    expect(deviceLegend(device('a', { city: 'Uberlândia, MG', last_used: NOW - 300 }))).toEqual([{ city: 'Uberlândia, MG' },
+      { text: m.connect_used({ when: m.connect_ago_min({ n: 5 }) }) }, { text: m.connect_released_today() }]);
+    // Serviço antigo: sem cidade nem uso.
+    expect(legendText(deviceLegend(device('b')))).toBe(m.connect_released_today());
+    expect(deviceLegend(device('c', { approved_at: null, city: null, last_used: null }))).toEqual([]);
+    expect(legendText(requestLegend(device('d', { created_at: NOW - 10, install_code: 'AB12-CD34', city: 'São Paulo, SP' }))))
+      .toBe(`São Paulo, SP · ${m.connect_ago_now()} · ${m.connect_request_code({ code: 'AB12-CD34' })}`);
+    expect(legendText(requestLegend(device('e', { created_at: NOW - 10 })))).toBe(m.connect_ago_now());
+  });
+
+  it('os de teste numa linha: nome, cidade e uso do mais recente, liberados na data do último', () => {
+    const group = testGroup([device('emu1', { last_used: NOW - 600, city: 'Recife, PE', approved_at: NOW - 3 * 86_400 }),
+      device('emu2', { last_used: NOW - 60, city: 'Uberlândia, MG', approved_at: NOW - 2 * 86_400 })]);
+    expect(group.name).toBe('emu2');
+    const date = new Date((NOW - 2 * 86_400) * 1000).toLocaleDateString(intlLocale(), { day: '2-digit', month: '2-digit' });
+    expect(legendText(group.legend)).toBe(`Uberlândia, MG · ${m.connect_used({ when: m.connect_ago_min({ n: 1 }) })} · ${m.connect_released_many_on({ date })}`);
+  });
+
+  it('computador: no ar com a cidade, desligado com quando e onde foi visto, e no seu app', () => {
+    const pc: ConnectMachine = { machine_id: 'pc', name: 'pc', host: 'pc.acme.hangar.dev.br', online: true, city: 'Uberlândia, MG' };
+    expect(machineLegend(pc, true)).toEqual([{ dot: 'on', text: m.connect_computer_online() }, { city: 'Uberlândia, MG' },
+      { text: m.connect_computer_in_your_app() }]);
+    expect(machineLegend({ ...pc, online: false, last_seen: NOW - 6 * 86_400, city: 'São Paulo, SP' }, false)).toEqual([
+      { dot: 'off', text: m.connect_computer_off() }, { text: m.connect_seen_in({ when: m.connect_ago_days({ n: 6 }) }), city: 'São Paulo, SP' }]);
+    expect(machineLegend({ ...pc, online: false, last_seen: NOW - 86_400, city: null }, false)[1]).toEqual({ text: m.connect_seen({ when: m.connect_ago_yesterday() }) });
+    // Serviço antigo: só o estado.
+    expect(machineLegend({ machine_id: 'x', name: 'x', host: 'x.acme.hangar.dev.br', online: false }, false)).toEqual([{ dot: 'off', text: m.connect_computer_off() }]);
   });
 });

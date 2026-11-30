@@ -61,7 +61,8 @@ export const tipsSwitch = (on: boolean, now: Date = new Date()): TourProgress =>
 export type TourNeed = 'emptyList' | 'sessions' | 'none';
 /** A tela onde a peça mora: a inicial (lista) ou a conversa. */
 export type TourScreen = 'home' | 'chat' | 'settings';
-export interface TourStep { id: string; anchor: string; need: TourNeed; screen: TourScreen }
+/** `route`: a dica oferece abrir a tela da peça, além de dispensar. */
+export interface TourStep { id: string; anchor: string; need: TourNeed; screen: TourScreen; route?: string }
 
 /** Os passos do tour do celular, na ordem; `anchor` é a peça que o balão aponta. */
 export const MOBILE_TOUR: readonly TourStep[] = [
@@ -77,6 +78,9 @@ export const MOBILE_TOUR: readonly TourStep[] = [
 export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'resource-catalog', anchor: 'settings-resource-catalog', need: 'none', screen: 'settings' },
   { id: 'media', anchor: 'chat-more', need: 'none', screen: 'chat' },
+  { id: 'connect-email', anchor: 'connect-email', need: 'none', screen: 'settings' },
+  { id: 'connect-phones', anchor: 'connect-phones', need: 'none', screen: 'settings' },
+  { id: 'row-layout', anchor: 'row-layout', need: 'none', screen: 'home', route: '/row-layout' },
   // Toque longo no cabeçalho do grupo abre a etiqueta: gesto que ninguém descobre sozinho.
   { id: 'group-tag', anchor: 'group-header', need: 'none', screen: 'home' },
   // Os chips de filtro só nascem com a opção ligada: quem liga ainda não sabe que tocar filtra.

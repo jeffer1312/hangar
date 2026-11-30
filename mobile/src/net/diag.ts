@@ -1,5 +1,5 @@
 import { AppState, Platform } from 'react-native';
-import { updateId } from 'expo-updates';
+import { runtimeVersion, updateId } from 'expo-updates';
 import Constants from 'expo-constants';
 import { baseOf, configureDiag, criarTransporteDiag, getTelemetry, isOwnMachine, isServerParked, registrarDiag,
   SETTINGS_CONSENT_SCOPE, subscribeRoutes, TELEMETRY_CONSENT_SCOPE, UNCONFIRMED_BASE, type EventoDiag, type Server, type TelemetrySetting } from '@hangar/core';
@@ -57,6 +57,8 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
   const cli = Math.random().toString(36).slice(2, 8);
   // A telemetria do servidor separa o tempo de tela e as rotas por cliente; o diário descarta o campo.
   const client = Platform.OS === 'ios' ? 'ios' : 'android';
+  // Toda linha diz de qual app veio: a versão e o binário (`native-N`), que a OTA não troca.
+  const build = { versao: Constants.expoConfig?.version, runtime: runtimeVersion ?? undefined };
   let seq = 0;
   const destinos = new Set<string>();
   const transporte = criarTransporteDiag((destino) => {
@@ -88,7 +90,7 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
         ts: new Date().toISOString(), so: Platform.OS, navegador: 'Expo', vista: 'celular',
         versao: Constants.expoConfig?.version, detalhe: updateId ?? 'embutido' });
     }
-    transporte.registrar(base, { ...evento, cliente: client, cli, seq: ++seq, ts: new Date().toISOString() });
+    transporte.registrar(base, { ...evento, ...build, cliente: client, cli, seq: ++seq, ts: new Date().toISOString() });
   };
   configureDiag({ registrar, novoReq: () => `${cli}-${(++seq).toString(36)}` });
   const replay = () => {
@@ -103,7 +105,11 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
         pilha: (report.stack || report.componentStack).slice(0, 300),
         operacao: [report.metadata.runtime, report.metadata.updateId].filter(Boolean).join(' · '),
       };
-      const eventos = [event, { ...fatalTelemetryEvent(report), cliente: client, cli, seq: ++seq }];
+      // A queda pode ter sido noutro binário: o runtime é o do relatório, nunca o do app que a reenvia.
+      // A versão do app só vale quando a queda foi neste binário e nesta atualização; senão fica de fora.
+      const sameBuild = (report.metadata.runtime ?? null) === (runtimeVersion ?? null) && (report.metadata.updateId ?? null) === (updateId ?? null);
+      const fatalBuild = { versao: sameBuild ? build.versao : undefined, runtime: report.metadata.runtime ?? undefined };
+      const eventos = [{ ...event, ...fatalBuild }, { ...fatalTelemetryEvent(report), ...fatalBuild, cliente: client, cli, seq: ++seq }];
       const response = await fetch(`${base}/api/diag`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${server.token}` },
         body: JSON.stringify({ eventos }), signal: AbortSignal.timeout(8000),

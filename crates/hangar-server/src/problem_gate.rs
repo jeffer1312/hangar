@@ -43,11 +43,6 @@ pub fn keeps(current: Option<&str>, new: &str) -> bool { current.is_some_and(|cu
 pub fn report_hidden(diag: &crate::diag::DiagClient, session: &str, code: &str, detail: Option<&str>) {
     if crate::warn_limit::allow(Some(session), &format!("problem_hidden:{code}")) {
         tracing::warn!(session, code, detail, "aviso de diagnóstico fora da tela");
-        // No ritmo do log: cada estado publicado repetiria a contagem.
-        if is_diagnostic(code) && let Some(telemetry) = crate::telemetry_hooks::installed() {
-            use hangar_telemetry::events::{Code, Dims, Event};
-            telemetry.count(Event::ProblemHidden, Dims::new().with("code", Code::known(code, &DIAGNOSTIC)), 1);
-        }
         if let Some((code, cause)) = health(code, detail) {
             crate::telemetry_hooks::report_health(code, cause, hangar_usage_diary::Severity::Warn, Some(session), Vec::new(), None);
         }

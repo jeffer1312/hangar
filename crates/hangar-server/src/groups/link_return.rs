@@ -1296,25 +1296,32 @@ async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at:
     let child = row.name.as_str();
     let (Some(provider), Some(jsonl)) = (Provider::parse(&row.provider), row.jsonl.as_deref().filter(|j| !j.is_empty())) else {
         report(st, child, "link_return_no_transcript", "filha parada sem transcript", "");
+        count(child, check, "no_transcript", false);
         return Outcome::Done;
     };
     let jsonl = PathBuf::from(jsonl);
     let name = child.to_owned();
     let read = match blocking(move || read_child(&name, provider, &jsonl, Some(reply_at), MAX_READ)).await {
         Ok(read) => read,
-        Err(e) => { report(st, child, "link_return_history_failed", "histórico da filha ilegível", &io_kind(&e)); return Outcome::Retry }
+        Err(e) => {
+            report(st, child, "link_return_history_failed", "histórico da filha ilegível", &io_kind(&e));
+            count(child, check, "history_failed", true);
+            return Outcome::Retry
+        }
     };
     let found = match &read {
         TurnRead::Found(turn) => decide(check, turn),
         TurnRead::Unchecked(tail) => Err(unchecked(check, tail)),
         TurnRead::Unknown(why) => {
             report(st, child, "link_return_turn_unknown", "começo do turno da filha fora do teto de leitura; resposta não volta", why);
+            count(child, check, "turn_unknown", false);
             return Outcome::Done;
         }
     };
     match &found {
         Err(Refusal::TooOld) => {
             report(st, child, "link_return_too_old", "resposta da filha com mais de 2 h; não volta", "");
+            count(child, check, "too_old", false);
             return Outcome::Done;
         }
         Err(Refusal::NotAsked | Refusal::AlreadyReturned) => return Outcome::Done,
@@ -1322,6 +1329,7 @@ async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at:
         // que desiste (Cancelar, teto, envio recusado) devolve o erro ao pai.
         Err(Refusal::ApiError) => {
             report(st, child, "link_return_api_error", "turno da filha parou numa queda que continua sozinha; o erro não volta", "");
+            count(child, check, "api_error", true);
             return Outcome::Retry;
         }
         Ok(_) | Err(Refusal::NoAnswer(_) | Refusal::Unchecked(_)) => {}
@@ -1331,12 +1339,17 @@ async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at:
     if let Some((code, reason)) = dropped { report(st, child, code, reason, ""); }
     if dropped == Some(RATE_LIMITED) && !rate.notice_once(child, Instant::now()) { return Outcome::Done; }
     match deliver(st, check.parent, &text).await {
-        Sent::Yes => {}
-        Sent::Maybe => report(st, child, "link_return_maybe_delivered", "a resposta saiu para o pai e a confirmação não veio; talvez entregue, não repete", ""),
+        Sent::Yes => count(child, check, delivered_result(dropped), false),
+        Sent::Maybe => {
+            report(st, child, "link_return_maybe_delivered", "a resposta saiu para o pai e a confirmação não veio; talvez entregue, não repete", "");
+            count(child, check, "maybe_delivered", false);
+        }
         Sent::No(status, answer) => {
             let code = answer["detail"]["code"].as_str().unwrap_or("erro_envio_falhou_desconhecida");
             report(st, child, code, "entrega da resposta da filha ao pai falhou", &status.as_u16().to_string());
-            return if transient(status) { Outcome::Retry } else { Outcome::Done };
+            let again = transient(status);
+            count(child, check, if again { "unreachable" } else { "refused" }, again);
+            return if again { Outcome::Retry } else { Outcome::Done };
         }
     }
     if dropped.is_none() || dropped == Some(UNCHECKED) { rate.record(child, Instant::now()); }
@@ -1350,6 +1363,25 @@ async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at:
     // O aviso de resposta descartada já tem código próprio no diário.
     if dropped.is_none() { st.diag.record_line(delivered_line(child)); }
     Outcome::Done
+}
+
+/// `link_return` da telemetria: como terminou a devolução e se o pai é de outra máquina. A falha passageira, que se
+/// repete a cada tentativa, conta uma vez por minuto, como o diário.
+fn count(child: &str, check: &Check<'_>, result: &'static str, again: bool) {
+    use hangar_telemetry::events::{Code, Dims, Event, LINK_RETURNS};
+    let Some(telemetry) = crate::telemetry_hooks::installed() else { return };
+    if again && !crate::warn_limit::allow(Some(child), &format!("telemetry:link_return:{result}")) { return; }
+    telemetry.count(Event::LinkReturn, Dims::new().with("result", Code::known(result, LINK_RETURNS)).with("remote", is_remote(check.parent)), 1);
+}
+
+/// O que chegou ao pai: a resposta inteira ou o aviso de que ela não veio.
+fn delivered_result(dropped: Option<(&'static str, &'static str)>) -> &'static str {
+    match dropped {
+        None => "delivered",
+        Some(RATE_LIMITED) => "notice_rate_limited",
+        Some(NO_ANSWER) => "notice_no_answer",
+        Some(_) => "notice_unchecked",
+    }
 }
 
 /// Como o pai chama a filha: com a máquina daqui quando ele é de outra (`[de: srv::filha]`).
@@ -1426,6 +1458,14 @@ mod tests {
     use super::*;
 
     const NOW: f64 = 10_000.0;
+
+    #[test]
+    fn telemetry_link_return_says_whether_the_answer_or_a_notice_reached_the_parent() {
+        use hangar_telemetry::events::LINK_RETURNS;
+        let results = [None, Some(RATE_LIMITED), Some(NO_ANSWER), Some(UNCHECKED)].map(delivered_result);
+        assert_eq!(results, ["delivered", "notice_rate_limited", "notice_no_answer", "notice_unchecked"]);
+        assert!(results.iter().all(|result| LINK_RETURNS.contains(result)));
+    }
 
     fn check() -> Check<'static> {
         Check {

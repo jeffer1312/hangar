@@ -61,6 +61,12 @@ function PickerList({ onClose, atual, serverId }: { onClose: () => void; atual: 
   const rowOptions = useRowOptions((s) => s.options);
   const search = query.trim().toLowerCase();
   const liveRows = useMemo(() => rows.filter((s) => s.state !== 'dead'), [rows]);
+  // Filhas ligadas por pai, como na lista: a peça "Filhas" das linhas lê daqui.
+  const childCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of rows) if (r.linked_by) counts.set(`${r.serverId}::${r.linked_by}`, (counts.get(`${r.serverId}::${r.linked_by}`) ?? 0) + 1);
+    return counts;
+  }, [rows]);
   // Como na lista: o identificador de cada máquina só é lido quando há grupo entre máquinas.
   const crossMachine = useMemo(() => liveRows.some((r) => r.pair_owner || r.pair_peers?.some((p) => p.includes('::'))), [liveRows]);
   const servers = useMemo(() => crossMachine ? byServer.map((b) => b.server) : [], [crossMachine, byServer]);
@@ -129,6 +135,7 @@ function PickerList({ onClose, atual, serverId }: { onClose: () => void; atual: 
               groupCode={inGroup?.code ?? null}
               hereServerId={serverId}
               mostrarServidor={!!session.outside || (multipleServers && (group.id.startsWith('state:') || session.serverId !== group.id))}
+              childrenCount={childCounts.get(`${session.serverId}::${session.name}`) ?? 0}
               onPress={selectSession} />}
           </SessionSectionCard>;
         })}

@@ -3,7 +3,7 @@
 // limite aceito em docs/decisoes/plataforma.md ("Confiança na conta").
 import { probeServerResponse } from './api';
 import { apiEnv } from './apiEnv';
-import { registrar as registrarDiag } from './diag';
+import { errorClass, registrar as registrarDiag } from './diag';
 import { SERVIDOR_CANDIDATO } from './esfriamento';
 import { normalizeGuestUser } from './guests';
 import { sha256Hex } from './hmac';
@@ -22,13 +22,18 @@ const APPROVAL_WINDOW_MS = 10 * 60_000;
 /** Credencial deste aparelho na conta (`POST /v1/devices`); vai ao serviço, nunca à máquina. */
 export interface AccountDeviceKey { id: string; secret: string }
 export interface AccountSession { serviceUrl: string; token: string; device?: AccountDeviceKey }
-export interface ConnectMachine { machine_id: string; name: string; host: string; online: boolean }
+/** `last_seen` (segundos) e `city`: serviço antigo não manda. */
+export interface ConnectMachine { machine_id: string; name: string; host: string; online: boolean; last_seen?: number | null; city?: string | null }
 export type AccountDeviceStatus = 'pending' | 'approved' | 'revoked';
 /** Linha de `GET /v1/devices`; tempos em segundos. `install_code`: o mesmo código que o celular mostra (`installCode`),
  *  pronto do serviço, que nunca manda o `install_id`; ausente em serviço antigo ou aparelho sem identificador. */
 export interface AccountDevice {
   device_id: string; name: string; status: AccountDeviceStatus; created_at: number; approved_at: number | null; revoked_at: number | null;
   install_code?: string | null;
+  /** `machine` (PC da conta) ou `device`; serviço antigo não manda e todo mundo é aparelho. */
+  kind?: string;
+  /** Último pedido do aparelho ao serviço, cidade aproximada do endereço dele e emulador pelo nome; serviço antigo não manda. */
+  last_used?: number | null; city?: string | null; test?: boolean | null;
 }
 
 const fail = (code: string, status?: number, fromService = false) => Object.assign(new Error(code), { code, status }, fromService ? { fromService } : {});
@@ -36,8 +41,8 @@ const record = (value: unknown): Record<string, unknown> => (value && typeof val
   ? value as Record<string, unknown> : {});
 const filled = (value: unknown): value is string => typeof value === 'string' && !!value;
 const STATUSES: readonly unknown[] = ['pending', 'approved', 'revoked'];
-// Motivos do 403 do serviço que a tela explica; qualquer outro vira o genérico.
-const REASONS: readonly unknown[] = ['device_required', 'device_pending', 'device_revoked'];
+// Motivos do erro do serviço que a tela explica; qualquer outro vira o genérico.
+const REASONS: readonly unknown[] = ['device_required', 'device_pending', 'device_revoked', 'email_taken', 'email_invalid', 'email_unavailable'];
 
 async function request(base: string, path: string, init: RequestInit): Promise<unknown> {
   // A senha da conta passa por aqui: http só em loopback, que é o caso dos testes.
@@ -54,7 +59,11 @@ async function request(base: string, path: string, init: RequestInit): Promise<u
     throw fail(REASONS.includes(body.reason) ? `connect_${String(body.reason)}` : 'connect_request_failed', response.status,
       typeof body.error === 'string' && 'reason' in body);
   }
-  return response.status === 204 ? null : await response.json() as unknown;
+  const text = response.status === 204 ? '' : await response.text();
+  // Só o 202 do e-mail e da recuperação e o 204 vêm sem corpo; 200 vazio é resposta fora do contrato.
+  if (!text && (response.status === 202 || response.status === 204)) return null;
+  try { return JSON.parse(text) as unknown; }
+  catch { throw fail('connect_response_invalid', response.status); }
 }
 
 const post = (base: string, path: string, body: unknown, headers?: Record<string, string>) =>
@@ -80,6 +89,7 @@ export async function deviceStatus(session: AccountSession & { device: AccountDe
 }
 
 const when = (value: unknown) => typeof value === 'number' && Number.isFinite(value);
+const optional = (value: unknown, type: 'string' | 'number') => value === undefined || value === null || typeof value === type;
 
 /** Aparelhos da conta; só responde a aparelho liberado. */
 export async function listAccountDevices(session: AccountSession): Promise<AccountDevice[]> {
@@ -88,7 +98,8 @@ export async function listAccountDevices(session: AccountSession): Promise<Accou
     const row = record(item);
     return filled(row.device_id) && typeof row.name === 'string' && STATUSES.includes(row.status) && when(row.created_at)
       && (row.approved_at === null || when(row.approved_at)) && (row.revoked_at === null || when(row.revoked_at))
-      && (row.install_code === undefined || row.install_code === null || typeof row.install_code === 'string');
+      && optional(row.install_code, 'string') && optional(row.city, 'string') && (optional(row.last_used, 'number') && (row.last_used == null || when(row.last_used)))
+      && (row.test == null || typeof row.test === 'boolean');
   };
   if (!Array.isArray(rows) || !rows.every(valid)) throw fail('connect_response_invalid');
   return rows;
@@ -116,18 +127,68 @@ export async function removeAccountMachine(session: AccountSession, machineId: s
   }
 }
 
-async function accountSession(serviceUrl: string, path: string, name: string, password: string): Promise<AccountSession> {
-  const { token } = record(await post(serviceUrl, path, { name, password }));
+async function accountSession(serviceUrl: string, path: string, body: Record<string, string>): Promise<AccountSession> {
+  const { token } = record(await post(serviceUrl, path, body));
   if (!filled(token)) throw fail('connect_response_invalid');
   return { serviceUrl, token };
 }
 
-export function signUp(serviceUrl: string, name: string, password: string): Promise<AccountSession> {
-  return accountSession(serviceUrl, '/v1/accounts', name, password);
+/** Com `email`, ele nasce pendente e o serviço manda o código; 422 `connect_email_invalid`. */
+export function signUp(serviceUrl: string, name: string, password: string, email?: string): Promise<AccountSession> {
+  return accountSession(serviceUrl, '/v1/accounts', { name, password, ...(email ? { email } : {}) });
 }
 
 export function signIn(serviceUrl: string, name: string, password: string): Promise<AccountSession> {
-  return accountSession(serviceUrl, '/v1/sessions', name, password);
+  return accountSession(serviceUrl, '/v1/sessions', { name, password });
+}
+
+/** E-mail confirmado da conta e o que ainda espera o código. */
+export interface AccountEmail { email: string | null; pending: string | null }
+
+// Prova recusada (senha ou código) e limite têm código próprio; rede não vira prova recusada.
+async function proving<T>(call: () => Promise<T>, refused?: string): Promise<T> {
+  try {
+    return await overNetwork(call);
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    if (status === 401 && refused) throw fail(refused, 401);
+    if (status === 429) throw fail('connect_too_many_attempts', 429);
+    throw error;
+  }
+}
+
+/** Com a sessão da conta (ou a chave de uma máquina aprovada). */
+export async function accountEmail(session: AccountSession): Promise<AccountEmail> {
+  const { email, pending } = record(await request(session.serviceUrl, '/v1/accounts/email', { headers: auth(session) }));
+  const nullable = (value: unknown): value is string | null => value === null || filled(value);
+  if (!nullable(email) || !nullable(pending)) throw fail('connect_response_invalid');
+  return { email, pending };
+}
+
+/** A senha autentica, não o token: token roubado não troca o e-mail. O novo fica pendente até o código; o confirmado
+ *  antigo segue valendo. Erros: `credentials_mismatch`, `connect_email_invalid`, `connect_email_unavailable`. */
+export async function changeEmail(serviceUrl: string, name: string, password: string, email: string): Promise<void> {
+  await proving(() => request(serviceUrl, '/v1/accounts/email', { method: 'PUT', body: JSON.stringify({ name, password, email }) }),
+    'credentials_mismatch');
+}
+
+/** Erros: `connect_code_mismatch` (errado ou vencido), `connect_email_taken` (outra conta já o confirmou). */
+export async function confirmEmail(serviceUrl: string, name: string, code: string): Promise<void> {
+  await proving(() => post(serviceUrl, '/v1/accounts/email/confirm', { name, code }), 'connect_code_mismatch');
+}
+
+/** `login`: nome da conta ou e-mail confirmado. A resposta é a mesma exista ou não a conta. */
+export async function requestPasswordReset(serviceUrl: string, login: string): Promise<void> {
+  await proving(() => post(serviceUrl, '/v1/accounts/password-reset', { login }));
+}
+
+/** Troca a senha pelo código e já entra, como o login. As outras sessões da conta acabam. */
+export async function confirmPasswordReset(serviceUrl: string, login: string, code: string, newPassword: string):
+  Promise<{ account: AccountSession; name: string }> {
+  const { token, name } = record(await proving(() => post(serviceUrl, '/v1/accounts/password-reset/confirm',
+    { login, code, new_password: newPassword }), 'connect_code_mismatch'));
+  if (!filled(token) || !filled(name)) throw fail('connect_response_invalid');
+  return { account: { serviceUrl, token }, name };
 }
 
 export type NameLookup = { kind: 'account' } | { kind: 'guest'; hosts: string[] } | { kind: 'none' };
@@ -203,10 +264,12 @@ export async function signInAnywhere(name: string, password: string, deps: SignI
 }
 
 export async function listMachines(session: AccountSession): Promise<ConnectMachine[]> {
-  const machines = await request(session.serviceUrl, '/v1/machines', { headers: { Authorization: `Bearer ${session.token}` } });
+  // A credencial do aparelho vai junto: o serviço marca o uso e a cidade dele.
+  const machines = await request(session.serviceUrl, '/v1/machines', { headers: auth(session) });
   const valid = (item: unknown): item is ConnectMachine => {
-    const { machine_id: id, name, host, online } = record(item);
-    return filled(id) && filled(name) && filled(host) && typeof online === 'boolean';
+    const { machine_id: id, name, host, online, last_seen: seen, city } = record(item);
+    return filled(id) && filled(name) && filled(host) && typeof online === 'boolean'
+      && optional(seen, 'number') && (seen == null || when(seen)) && optional(city, 'string');
   };
   if (!Array.isArray(machines) || !machines.every(valid)) throw fail('connect_response_invalid');
   return machines;
@@ -220,7 +283,7 @@ export async function endAccountSessions(session: AccountSession): Promise<void>
 /** Troca a senha. As outras sessões acabam, e a deste aparelho continua valendo. */
 export async function changeAccountPassword(session: AccountSession, oldPassword: string, newPassword: string): Promise<void> {
   await post(session.serviceUrl, '/v1/accounts/password', { old_password: oldPassword, new_password: newPassword },
-    { Authorization: `Bearer ${session.token}` });
+    auth(session));
 }
 
 // Sem gerador seguro falha: com `Math.random` o serviço, que tem o hash, conseguiria achar o segredo.
@@ -286,7 +349,7 @@ export async function addMachine(session: AccountSession, machine: ConnectMachin
     return { ...server, lan, ...(lan.id ? { connect: { url, id: lan.id } } : {}) };
   } catch (error) {
     // O token já foi entregue e não sai de novo: sem a identidade a entrada ainda vale, e a rota a aprende depois.
-    registrarDiag({ evento: 'connect.identidade_falhou', nivel: 'aviso', codigo: error instanceof Error ? error.name : 'erro' }, url);
+    registrarDiag({ evento: 'connect.identidade_falhou', nivel: 'aviso', codigo: error instanceof Error ? error.name : 'erro', classe: errorClass(error) }, url);
     return server;
   }
 }

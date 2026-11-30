@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 // O resto da pasta (temporários da gravação atômica) não passa no formato de dia.
 use crate::diary::DayDetail;
-use crate::wire::{Counter, Env, is_day, is_name};
+use crate::wire::{Counter, Env, LogLine, is_day, is_name};
 
 /// Teto da fila: acima dele sai o dia mais antigo.
 pub(crate) const MAX_DAYS: usize = 14;
@@ -20,6 +20,9 @@ pub(crate) struct DayFile {
     /// Gravado antes do primeiro envio: a repetição leva o mesmo, e o receptor não grava duas vezes.
     pub(crate) batch_id: Option<String>,
     pub(crate) counters: Vec<Counter>,
+    /// Linhas de aviso e erro do log do servidor, já limpas.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) logs: Vec<LogLine>,
     pub(crate) detail: DayDetail,
     pub(crate) sealed: bool,
     /// Marcas dos retratos do dia (servidor e apps), gravadas com os contadores e nunca copiadas ao pacote.

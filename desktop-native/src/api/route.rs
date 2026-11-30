@@ -97,6 +97,8 @@ enum ConnectState {
 #[derive(Default)]
 struct Known {
     invite: bool,
+    /// Entrada guardada pelo app (`seed`): só ela recebe o diário das falhas.
+    seeded: bool,
     lan: Option<Lan>,
     /// O caminho vai junto porque a tela o lê a cada quadro.
     route: Option<(Url, RouteKind)>,
@@ -178,6 +180,7 @@ pub fn seed(address: &str, invite: bool, lan: Option<&Lan>, connect: Option<&Con
     with(|t| {
         let known = t.entry(key).or_default();
         known.invite = invite;
+        known.seeded = true;
         if known.lan.is_none() { known.lan = lan.cloned(); }
         if refused || matches!(known.connect, ConnectState::Refused) { set_connect(known, ConnectState::Refused); }
         else if let (Some(connect), Some(client)) = (changed, client) { set_connect(known, active(connect.clone(), client)); }
@@ -201,6 +204,9 @@ pub fn connect_known(address: &str) -> (Option<ConnectRoute>, bool) {
         _ => (None, false),
     })
 }
+
+/// Máquina do dono guardada no app: a que recebe no diário as falhas dos pedidos (convite e servidor avulso, não).
+pub(super) fn owner_entry(identity: &str) -> bool { with(|t| t.get(identity).is_some_and(|known| known.seeded && !known.invite)) }
 
 /// Conexão caiu: a rede pode ter mudado, a próxima conexão decide de novo.
 pub fn forget(api: &Api) {

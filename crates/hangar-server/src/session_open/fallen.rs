@@ -144,6 +144,9 @@ pub fn insert_unless_forgotten(home: &Path, name: &str, since: std::time::Instan
     if new && let Some(telemetry) = crate::telemetry_hooks::installed() {
         use hangar_telemetry::events::{Code, Dims, Event};
         telemetry.count(Event::SessionFallen, Dims::new().with("cause", Code::fixed(cause)), 1);
+        // O contador não sai do aparelho; o registro leva a hora e o retrato da máquina (memória, swap, carga).
+        crate::telemetry_hooks::report_health("terminal_fallen", if cause == OOM { "out_of_memory" } else { "died" },
+            hangar_usage_diary::Severity::Error, None, vec![("provider", fallen.provider.name().to_owned()), ("surface", "terminal".to_owned())], None);
     }
     inserted
 }
