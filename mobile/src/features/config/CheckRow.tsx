@@ -23,7 +23,7 @@ export function CheckRow({ title, description, meta, metaLabel, checked, onToggl
 }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  return <Pressable accessibilityRole="checkbox" accessibilityLabel={title} accessibilityHint={[metaLabel, description].filter(Boolean).join('. ') || undefined}
+  return <Pressable accessibilityRole="checkbox" accessibilityLabel={title} accessibilityValue={metaLabel ? { text: metaLabel } : undefined} accessibilityHint={description || undefined}
     accessibilityState={{ checked, disabled }} disabled={disabled}
     onPress={() => { haptic.selection(); onToggle(); }}
     onLongPress={onLongPress ? () => { haptic.selection(); onLongPress(); } : undefined}

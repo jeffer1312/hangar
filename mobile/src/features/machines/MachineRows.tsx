@@ -54,8 +54,9 @@ export function MachineRow({ title, accessibilityLabel, value, description, onPr
   const style = [rowStyles.row, { borderTopColor: c.border, opacity: disabled ? 0.5 : 1 }];
   return onPress ? <Pressable accessibilityRole={checked === undefined ? 'button' : 'switch'} accessibilityLabel={accessibilityLabel ?? title}
     // No interruptor o estado já é lido pelo `checked`; o texto só vale enquanto ele é `mixed`.
-    accessibilityValue={value && (checked === undefined || checked === 'mixed') ? { text: value } : undefined}
-    accessibilityHint={[metaLabel, description].filter(Boolean).join('. ') || undefined}
+    // A legenda (no ar, cidade) vai no valor, que o leitor sempre lê; a dica ele pode omitir.
+    accessibilityValue={announced(value && (checked === undefined || checked === 'mixed') ? value : undefined, metaLabel)}
+    accessibilityHint={description || undefined}
     // No interruptor o ✓ de `selected` é só desenho: anunciar os dois soaria "selecionado, ligado".
     accessibilityState={{ disabled, selected: checked === undefined ? selected : undefined, expanded, checked }} disabled={disabled} onPress={onPress}
     style={({ pressed }) => [...style, pressed && { backgroundColor: c.hover }]}>{content}</Pressable>
@@ -111,3 +112,8 @@ const rowStyles = StyleSheet.create((theme) => ({
   stackedInput: { flex: 0, textAlign: 'left' },
   help: { paddingHorizontal: theme.base.space[4], fontSize: theme.base.text.xs, lineHeight: 19 },
 }));
+
+const announced = (...parts: (string | undefined)[]) => {
+  const text = parts.filter(Boolean).join(', ');
+  return text ? { text } : undefined;
+};

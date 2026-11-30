@@ -99,7 +99,7 @@ export async function listAccountDevices(session: AccountSession): Promise<Accou
     return filled(row.device_id) && typeof row.name === 'string' && STATUSES.includes(row.status) && when(row.created_at)
       && (row.approved_at === null || when(row.approved_at)) && (row.revoked_at === null || when(row.revoked_at))
       && optional(row.install_code, 'string') && optional(row.city, 'string') && (optional(row.last_used, 'number') && (row.last_used == null || when(row.last_used)))
-      && (row.test === undefined || typeof row.test === 'boolean');
+      && (row.test == null || typeof row.test === 'boolean');
   };
   if (!Array.isArray(rows) || !rows.every(valid)) throw fail('connect_response_invalid');
   return rows;
