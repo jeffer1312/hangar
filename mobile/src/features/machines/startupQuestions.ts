@@ -65,7 +65,8 @@ export async function askTelemetry(pending: readonly PendingTelemetry[]): Promis
     const labels = labelsOf(notice);
     const choice = await showTelemetryNotice(labels.join(', '));
     if (choice) save(notice, labels, true);
-    if (choice === 'settings') openTelemetrySetting(notice[0].server);
+    // Quem foi às Configurações não recebe outra pergunta por cima delas; as outras ficam para a próxima abertura.
+    if (choice === 'settings') { openTelemetrySetting(notice[0].server); return; }
   }
   // Um aviso por texto: as máquinas da opção B primeiro, depois as anteriores a ela.
   for (const scope of [TELEMETRY_CONSENT_SCOPE, SETTINGS_CONSENT_SCOPE, undefined]) {

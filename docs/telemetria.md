@@ -286,7 +286,8 @@ vínculo ainda chegando, não sai).
   as que não cabem saem e somam `log_dropped`.
 - A limpeza roda na máquina antes de gravar: trecho entre aspas vira `"…"`; as regras do "Reportar
   problema" tiram credenciais, IPs e nomes do Tailscale; caminho, URL, e-mail, nome de sessão (as
-  vistas hoje e ontem e as dos specs), de conta e de máquina, `host:porta`, nome com ponto,
+  vistas hoje e ontem, as dos specs e as de outra máquina em `máquina::sessão`), de repositório e
+  worktree do Hangar, de conta e de máquina, `host:porta`, nome com ponto,
   identificador e número de 6 dígitos ou mais viram marcador (`<caminho>`, `<sessão>`, `<id>`…).
   Dos campos do evento só passam os de chave conhecida (`code`, `status`, `kind`…) com valor no
   formato de nome.

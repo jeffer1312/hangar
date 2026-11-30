@@ -108,10 +108,23 @@ pub(crate) fn read_local(home: &Path, peers: impl IntoIterator<Item = String>, s
         let file = entry.file_name();
         let Some(file) = file.to_str() else { continue };
         let Some((provider, id)) = [".claude-", ".codex-"].iter().find_map(|p| file.strip_prefix(p).map(|id| (&p[1..], id))) else { continue };
-        if entry.file_type()?.is_dir() {
+        // `metadata` segue o atalho: conta que é link simbólico para outra pasta também conta.
+        if std::fs::metadata(entry.path()).is_ok_and(|meta| meta.is_dir()) {
             accounts.push(id.to_owned());
             accounts.push(format!("{provider}{id}"));
         }
+    }
+    // Repositórios e worktrees do Hangar: o nome da worktree costuma ser o da branch.
+    match std::fs::read_dir(home.join(".hangar").join("worktrees")) {
+        Ok(repos) => for repo in repos {
+            let repo = repo?;
+            specs.extend(repo.file_name().to_str().map(str::to_owned));
+            if let Ok(trees) = std::fs::read_dir(repo.path()) {
+                for tree in trees { specs.extend(tree?.file_name().to_str().map(str::to_owned)); }
+            }
+        },
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
     }
     let mut machines: Vec<String> = peers.into_iter().collect();
     machines.push(server_id.to_owned());
@@ -179,12 +192,13 @@ mod tests {
         let home = root.path().join("fulano");
         std::fs::create_dir_all(home.join(".hangar/session-specs")).unwrap();
         std::fs::write(home.join(".hangar/session-specs/a.json"), r#"{"key": "a", "name": "sessao-que-nao-abriu"}"#).unwrap();
+        std::fs::create_dir_all(home.join(".hangar/worktrees/projeto-cliente/feature-cliente-x")).unwrap();
         std::fs::create_dir_all(home.join(".claude-claude-200-5")).unwrap();
         std::fs::create_dir_all(home.join(".codex-trabalho")).unwrap();
         std::fs::write(home.join(".claude-x.lock"), "").unwrap();
         std::fs::write(home.join(".hangar/tags.json"), r#"{"machine": {"name": "Casa"}, "accounts": {"claude:/x": {"name": "Pessoal"}}}"#).unwrap();
         let local = read_local(&home, ["estudio-02".to_owned()], "lab", Some("notebook-fulano".into())).unwrap();
-        assert_eq!(local.specs, ["sessao-que-nao-abriu"]);
+        assert_eq!(local.specs, ["sessao-que-nao-abriu", "projeto-cliente", "feature-cliente-x"]);
         for account in ["claude-200-5", "claude-claude-200-5", "trabalho", "codex-trabalho", "Pessoal", "fulano"] {
             assert!(local.accounts.iter().any(|a| a == account), "{account}: {:?}", local.accounts);
         }

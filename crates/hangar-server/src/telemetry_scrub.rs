@@ -59,6 +59,12 @@ impl Names {
 
 fn re(pattern: &str) -> Regex { Regex::new(pattern).unwrap() }
 
+// Apóstrofo colado em letras (`couldn't`) não abre aspas: senão o trecho entre aspas que vem depois escapa.
+static APOSTROPHE: LazyLock<Regex> = LazyLock::new(|| re(r"(\p{L})'(\p{L})"));
+// Sessão de outra máquina (`estudio-02::proposta-x`): o lado de lá nunca está no conjunto de nomes. Só com
+// hífen, que identificador do Rust (`std::io::Error`) nunca tem.
+static REMOTE_SESSION: LazyLock<Regex> = LazyLock::new(|| re(r"[\p{L}\p{N}_.-]+::[\p{L}\p{N}_.-]+"));
+
 // Texto entre aspas é dado (resposta de serviço, nome, trecho da conversa), nunca a frase do código.
 // Escape (`\"`) não fecha o trecho; trecho só de aspas escapadas (JSON dentro de texto) também conta.
 static QUOTED: LazyLock<Regex> = LazyLock::new(|| {
@@ -76,7 +82,8 @@ static ROOTED_PATH: LazyLock<Regex> = LazyLock::new(|| {
 static UNIX_PATH: LazyLock<Regex> =
     LazyLock::new(|| re(&format!(r#"(^|[\s"'(=\[,:`{{>;|])/[^\s"'`<>/]+/[^\s"'`<>;,)]*{MORE}"#)));
 static EMAIL: LazyLock<Regex> = LazyLock::new(|| re(r"[A-Za-z0-9._%+*-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}"));
-static HOST_PORT: LazyLock<Regex> = LazyLock::new(|| re(r"\b[A-Za-z][A-Za-z0-9.-]*:[0-9]{2,5}\b"));
+// Host com ponto ou hífen: `status:502` é código, não endereço.
+static HOST_PORT: LazyLock<Regex> = LazyLock::new(|| re(r"\b[A-Za-z][A-Za-z0-9]*[.-][A-Za-z0-9.-]*:[0-9]{2,5}\b"));
 // Arquivo e domínio (`a.rs`, `casa.exemplo.dev`): ponto seguido de letra. Versão (`0.42.0`) e `1.5s` ficam,
 // e o `::` do Rust não tem ponto.
 static DOTTED: LazyLock<Regex> = LazyLock::new(|| re(r"[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)+"));
@@ -88,9 +95,13 @@ static ID: LazyLock<Regex> =
 
 /// A mensagem pronta para `Telemetry::log`, cortada em `MAX_LOG_CHARS`.
 pub(crate) fn clean(scrubber: &Scrubber, text: &str, words: &Words) -> String {
-    let out = QUOTED.replace_all(text, |c: &Captures| {
+    let text = APOSTROPHE.replace_all(text, "${1}’${2}");
+    let out = QUOTED.replace_all(&text, |c: &Captures| {
         let quote = if c[0].starts_with('\\') { &c[0][..2] } else { &c[0][..1] };
         format!("{quote}…{quote}")
+    });
+    let out = REMOTE_SESSION.replace_all(&out, |c: &Captures| {
+        if c[0].contains('-') { "<máquina>::<sessão>".to_owned() } else { c[0].to_owned() }
     });
     let out = scrubber.scrub(&out);
     let out = URL.replace_all(&out, "<url>");
@@ -143,6 +154,15 @@ mod tests {
     }
 
     fn cleaned(text: &str) -> String { clean(&Scrubber::new(Some("/home/fulano".into()), None), text, &names().words().unwrap()) }
+
+    #[test]
+    fn telemetry_review_cases_lose_quoted_data_remote_sessions_and_keep_codes() {
+        assert_eq!(cleaned("falhou: couldn't find remote ref 'cliente-acme/feature-x'"), "falhou: couldn’t find remote ref '…'");
+        assert_eq!(cleaned("grupo de estudio-02::proposta-cliente-x não lido"), "grupo de <máquina>::<sessão> não lido");
+        assert_eq!(cleaned("grupo de outra-casa::proposta-cliente-x não lido"), "grupo de <máquina>::<sessão> não lido");
+        assert_eq!(cleaned("peer respondeu status:502"), "peer respondeu status:502");
+        assert_eq!(cleaned("sem resposta de casa-nova:8765"), "sem resposta de <nome>");
+    }
 
     #[test]
     fn real_lines_lose_what_identifies_the_person() {

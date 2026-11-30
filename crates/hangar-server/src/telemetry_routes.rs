@@ -47,6 +47,8 @@ const LOG_BATCH: usize = 64;
 // ponytail: um lote por segundo, até 64 linhas; o resto espera no canal (256) ou é descartado e
 // contado. Aviso que a própria limpeza provoca não vira laço apertado.
 const LOG_EVERY: Duration = Duration::from_secs(1);
+/// O mesmo tamanho do canal: o lote que espera os nomes não guarda mais que a captura guardaria.
+const LOG_HOLD: usize = 256;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -146,29 +148,31 @@ pub fn spawn(st: &Arc<AppState>) -> Vec<tokio::task::JoinHandle<()>> {
 }
 
 /// As linhas de aviso e erro do log, limpas lote a lote, só as capturadas dentro da coleta em vigor.
-/// Sem conjunto bom de nomes o lote não sai e conta em `log_dropped`, como o que o canal cheio jogou fora.
+/// Sem conjunto bom de nomes (a lista ainda não pronta na subida, releitura que falha) o lote espera, até
+/// `LOG_HOLD` linhas; o que não cabe fica no canal, que cheio descarta e conta em `log_dropped`.
 async fn log_lines(st: Arc<AppState>, telemetry: Arc<Telemetry>, mut lines: tokio::sync::mpsc::Receiver<Line>) {
     let scrubber = Scrubber::for_env(&st.accounts.env);
     let started = std::time::Instant::now();
     let mut book = NameBook::default();
     let mut batch = Vec::with_capacity(LOG_BATCH);
-    while lines.recv_many(&mut batch, LOG_BATCH).await > 0 {
+    loop {
+        if batch.is_empty() && lines.recv_many(&mut batch, LOG_BATCH).await == 0 { break; }
+        while batch.len() < LOG_HOLD && let Ok(line) = lines.try_recv() { batch.push(line); }
         let mut dropped = crate::telemetry_log::take_dropped();
         // A época lida antes e conferida depois do período: uma troca no meio não mistura as duas coletas.
         let epoch = telemetry.consent_epoch();
         if let Some(period) = telemetry.collection().filter(|_| telemetry.consent_epoch() == epoch) {
             crate::telemetry_log::keep_since(&mut batch, period.since);
             refresh_names(&st, &mut book, started.elapsed()).await;
-            match book.words() {
-                Some(words) => record_lines(&telemetry, epoch, &scrubber, &words, &batch),
-                None => {
-                    tracing::debug!(lines = batch.len(), "telemetria: linhas de log descartadas, sem conjunto de nomes");
-                    dropped += batch.len() as u64;
-                }
-            }
             if dropped > 0 {
                 telemetry.count_in(epoch, Event::LogDropped, Dims::new(), dropped);
             }
+            let Some(words) = book.words() else {
+                tracing::debug!(lines = batch.len(), "telemetria: linhas de log esperando o conjunto de nomes");
+                tokio::time::sleep(LOG_EVERY).await;
+                continue;
+            };
+            record_lines(&telemetry, epoch, &scrubber, &words, &batch);
         }
         batch.clear();
         tokio::time::sleep(LOG_EVERY).await;
