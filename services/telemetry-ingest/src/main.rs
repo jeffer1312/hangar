@@ -2,6 +2,7 @@
 //! `POST /v1/declined` conta o aviso único de quem recusou, sem identificação.
 //! Não lê IP nem cabeçalho de origem; o limite de pedidos fica com a Cloudflare.
 mod accounts;
+mod connect;
 mod panel;
 mod releases;
 mod store;
@@ -26,16 +27,17 @@ const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_REFUSAL_BODY: usize = 1024;
 
 /// Aviso em processo de pacote gravado, para o painel aberto reler; o sinal de desligar, que fecha esses canais;
-/// e as versões publicadas que o painel compara com as das máquinas.
+/// as versões publicadas que o painel compara com as das máquinas; e de onde ler o retrato do Connect.
 pub struct Live {
     notify: tokio::sync::broadcast::Sender<()>,
     stop: tokio::sync::watch::Sender<bool>,
     releases: Arc<releases::Releases>,
+    connect: Option<connect::Source>,
 }
 
 impl Live {
     fn new() -> Live {
-        Live { notify: tokio::sync::broadcast::channel(16).0, stop: tokio::sync::watch::channel(false).0, releases: Arc::default() }
+        Live { notify: tokio::sync::broadcast::channel(16).0, stop: tokio::sync::watch::channel(false).0, releases: Arc::default(), connect: None }
     }
 }
 
@@ -160,7 +162,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     eprintln!("telemetry-ingest: listening on {listen}");
     // O pedido em curso termina de gravar antes de o processo sair.
-    let live = Arc::new(Live::new());
+    let live = Arc::new(Live { connect: connect::Source::from_env(), ..Live::new() });
     tokio::spawn(releases::watch(live.releases.clone()));
     let closing = live.clone();
     // Os canais ao vivo do painel ficariam abertos para sempre: o desligamento os fecha antes de esperar os pedidos.
@@ -273,6 +275,7 @@ mod tests {
         assert!(page.contains(r#"<div id="root">"#) && !page.contains("/panel/data"), "{page}");
         assert_eq!(call(app_with_panel(offline()), "GET", "/panel/data", None, None).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(app_with_panel(offline()), "GET", "/panel/events", None, None).await.0, StatusCode::UNAUTHORIZED);
+        assert_eq!(call(app_with_panel(offline()), "GET", "/panel/connect", None, None).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(app_with_panel(offline()), "POST", "/panel/api/invites", None, None).await.0, StatusCode::UNAUTHORIZED);
         assert_eq!(call(app_with_panel(offline()), "GET", "/panel/trail?machine=x&day=y", None, None).await.0, StatusCode::UNAUTHORIZED);
         // Consulta que nem desserializa também é 401 sem sessão.

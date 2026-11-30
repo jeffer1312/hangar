@@ -6,7 +6,8 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import { api, isUnauthorized, useLive, useSummary } from "@/lib/api";
+import { api, isUnauthorized, useConnect, useLive, useSummary } from "@/lib/api";
+import { connectView } from "@/lib/connect";
 import { derive } from "@/lib/derive";
 import { compact, fmt } from "@/lib/format";
 import { SECTIONS } from "@/lib/sections";
@@ -17,6 +18,7 @@ import { Agents, Effort, Places, Top } from "@/sections/usage";
 import { Trail } from "@/sections/flow";
 import { Speed } from "@/sections/speed";
 import { Machines, Raw, Settings } from "@/sections/machines";
+import { Connect } from "@/sections/connect";
 
 const PERIODS = [7, 30, 90];
 const initialDays = () => { const n = Number(new URLSearchParams(location.search).get("days")); return PERIODS.includes(n) ? n : 30; };
@@ -152,6 +154,8 @@ export function Dashboard({ email }: { email: string }) {
   const query = useSummary(days, live);
   const data = query.data;
   const d = useMemo(() => (data ? derive(data) : null), [data]);
+  const connect = useConnect().data;
+  const connectFails = useMemo(() => (connect ? connectView(connect, Date.now()).fails24h : 0), [connect]);
   const needle = q.trim().toLowerCase();
   const [current, setCurrent] = useState("overview");
   const [found, setFound] = useState<{ hits: number; sections: Set<string> }>({ hits: 0, sections: new Set(SECTIONS.map(s => s.id)) });
@@ -193,8 +197,8 @@ export function Dashboard({ email }: { email: string }) {
   }, [current]);
 
   const counts: Record<string, number | undefined> = d && data ? { problems: d.failTotal, log: data.logs.length, agents: d.messages,
-    trail: data.trail_days_total, speed: d.speed.length, machines: data.active.machines_30d, settings: d.settingCount, raw: data.counters.length } : {};
-  const hot: Record<string, boolean> = d && data ? { problems: d.hasErrors, log: data.logs.some(l => l.level === "error") } : {};
+    trail: data.trail_days_total, speed: d.speed.length, machines: data.active.machines_30d, settings: d.settingCount, raw: data.counters.length, connect: connectFails } : {};
+  const hot: Record<string, boolean> = d && data ? { problems: d.hasErrors, log: data.logs.some(l => l.level === "error"), connect: connectFails > 0 } : {};
   const nav = SECTIONS.filter(s => found.sections.has(s.id) && (s.id !== "speed" || (d?.speed.length ?? 0) > 0));
   const fresh = <Fresh live={live} updatedAt={query.dataUpdatedAt} failed={query.isError && !!data} fetching={query.isFetching} onRefresh={() => query.refetch()} />;
   const sub = data ? fmt.format(data.active.machines_30d) + (data.active.machines_30d === 1 ? " máquina · " : " máquinas · ") + fmt.format(data.active.owners_30d)
@@ -293,6 +297,7 @@ export function Dashboard({ email }: { email: string }) {
                   <Raw data={data} />
                 </>
               ) : null}
+              <Connect />
             </QueryScope></DataVersion>
           )}
         </main>

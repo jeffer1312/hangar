@@ -1,4 +1,4 @@
-import { Cpu, LayoutGrid, MessagesSquare, Monitor, Route, ScrollText, Settings2, Smartphone, Table2, Timer, TriangleAlert, Zap, type LucideIcon } from "lucide-react";
+import { Cpu, KeyRound, LayoutGrid, MessagesSquare, Monitor, Route, ScrollText, Settings2, Smartphone, Table2, Timer, TriangleAlert, Zap, type LucideIcon } from "lucide-react";
 
 // Cada seção tem cor e ícone próprios: o item da navegação, o título e as barras dela usam a mesma cor.
 export const SECTIONS: { id: string; name: string; hue: string; icon: LucideIcon; explain: string }[] = [
@@ -13,6 +13,7 @@ export const SECTIONS: { id: string; name: string; hue: string; icon: LucideIcon
   { id: "trail", name: "Caminho de uso", hue: "#b5d65a", icon: Route, explain: "Por onde as pessoas passam no app, passo a passo, só pelo nome de cada ação." },
   { id: "machines", name: "Máquinas", hue: "#b48cf0", icon: Monitor, explain: "Versão, sistema e canal de cada máquina, e a saúde do servidor." },
   { id: "settings", name: "Como configuram", hue: "#e88ab8", icon: Settings2, explain: "Quantas máquinas escolheram cada opção. Cada app manda o retrato uma vez por dia." },
+  { id: "connect", name: "Connect", hue: "#e0c97a", icon: KeyRound, explain: "Contas, máquinas e aparelhos do Hangar Connect e as tentativas de entrada. Vem do serviço do Connect, fora dos dados anônimos e sem cruzar com eles." },
   { id: "raw", name: "Dados brutos", hue: "#a9a0a4", icon: Table2, explain: "Cada contador como chegou, para conferir um número." },
 ];
 export const section = (id: string) => SECTIONS.find(s => s.id === id)!;

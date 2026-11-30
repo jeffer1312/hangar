@@ -1,5 +1,6 @@
 //! Painel do dono: `/panel` é o app React (`panel/`, montado pelo Vite e embutido no executável), que
 //! pergunta a sessão em `/panel/api/me`; `/panel/data` é o resumo em JSON e `/panel/events` avisa de pacote novo.
+//! `/panel/connect` repassa o retrato do Hangar Connect, à parte dos dados anônimos.
 //! Contas por convite (`accounts`); sessão num cookie `__Host-` que o JavaScript não lê.
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -21,7 +22,7 @@ use sqlx::PgPool;
 use tokio::sync::Semaphore;
 use tokio::sync::broadcast::error::RecvError;
 
-use crate::{Live, accounts, store};
+use crate::{Live, accounts, connect, store};
 
 /// O build do Vite: `index.html`, os arquivos de `public/` e `assets/` com o hash do conteúdo no nome.
 #[derive(RustEmbed)]
@@ -129,6 +130,7 @@ pub fn router(pool: PgPool, live: Arc<Live>) -> Router {
         .route("/panel/events", get(events))
         .route("/panel/data", get(data))
         .route("/panel/trail", get(trail))
+        .route("/panel/connect", get(connect_overview))
         .route("/panel/api/me", get(me))
         .route("/panel/api/login", post(login))
         .route("/panel/api/logout", post(logout))
@@ -310,6 +312,20 @@ async fn trail(State(panel): State<Panel>, headers: HeaderMap, query: Result<Que
         Ok(steps) => ([(header::CACHE_CONTROL, "no-store")], axum::Json(steps)).into_response(),
         Err(e) if store::is_bad_value(&e) => error(StatusCode::BAD_REQUEST, "day"),
         Err(e) => unavailable("trail", &e),
+    }
+}
+
+async fn connect_overview(State(panel): State<Panel>, headers: HeaderMap) -> Response {
+    match user(&panel.pool, &headers).await {
+        Ok(Some(_)) => {}
+        Ok(None) => return error(StatusCode::UNAUTHORIZED, "session"),
+        Err(response) => return response,
+    }
+    let Some(source) = &panel.live.connect else { return error(StatusCode::SERVICE_UNAVAILABLE, "connect_off") };
+    match source.overview().await {
+        Ok(overview) => ([(header::CACHE_CONTROL, "no-store")], axum::Json(overview)).into_response(),
+        Err(connect::Fault::Key) => error(StatusCode::BAD_GATEWAY, "connect_key"),
+        Err(connect::Fault::Unreachable) => error(StatusCode::BAD_GATEWAY, "connect_unreachable"),
     }
 }
 
