@@ -430,7 +430,9 @@ pub(crate) fn guest_copy(st: &AppState, root: &Path, project: &str, sid: &str, p
         let files = ctx.mine(ctx.claude_files(None).into_iter()
             .filter(|f| f.project == project && f.path.file_stem().is_some_and(|stem| stem == sid)).collect());
         let listed: Vec<&Claude> = files.iter().filter(|f| ctx.facts(f).listed).collect();
-        Reached { config_dir: listed.first().and_then(|f| f.config_dir.clone()), paths: listed.iter().map(|f| real(&f.path)).collect() }
+        // A conta do servidor fora do catálogo não tem `config_dir`: a pasta dela leva a leitura à mesma cópia.
+        let account = |f: &Claude| f.config_dir.clone().unwrap_or_else(|| st.accounts.env.claude_base.to_string_lossy().into_owned());
+        Reached { config_dir: listed.first().map(|f| account(f)), paths: listed.iter().map(|f| real(&f.path)).collect() }
     } else {
         let paths = ctx.others().into_iter().filter(|c| c.provider == provider.name() && c.sid == sid
             && project_of(c.cwd.as_deref()).as_deref() == Some(project) && ctx.inside(c.cwd.as_deref())).map(|c| real(&c.path)).collect();
