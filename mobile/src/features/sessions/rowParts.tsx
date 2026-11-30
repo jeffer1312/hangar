@@ -190,7 +190,8 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
     const chips = items.every((i) => i.piece === 'spacer' || parts[i.piece]?.chip);
     const meta = items.some((i) => { const j = parts[i.piece]?.join; return j && j !== 'gap'; });
     const nodes: ReactNode[] = [];
-    if (!meta) {
+    // A faixa sob o nome encolhe peça por peça mesmo com metadados (modelo, pasta, branch): ali não há texto juntado nem placa.
+    if (!meta || fair) {
       for (const [i, it] of items.entries()) {
         if (it.piece === 'spacer') { nodes.push(<View key={`spacer-${i}`} style={styles.spacer} />); continue; }
         const node = flashing([it.piece], it.piece, nodeOf(parts[it.piece]!, null));
