@@ -135,19 +135,21 @@ async fn tick_inner(machine: &impl Machine, now: Time, since: Option<Time>, unce
     // Segura enquanto o motivo não completou 24 h; a entrega incerta conta da primeira vez que apareceu.
     let holds = |busy: Busy, uncertain: Option<Time>| (if busy == Busy::Uncertain { uncertain } else { since }).is_none_or(|start| now - start < DEFER_CEILING);
     let skip = |why: &str| Tick::Skipped(why.to_owned());
-    let Some(channel) = machine.package_channel() else { return skip("fora do modo pacote") };
+    // O portão que segurou antes do índice vai à telemetria: sem ele, máquina parada numa versão não diz por quê.
+    let gate = |code: &'static str, why: &str| { crate::telemetry_hooks::update_check("skipped", Some(code)); skip(why) };
+    let Some(channel) = machine.package_channel() else { return gate("not_package", "fora do modo pacote") };
     // Trocar a versão não troca o binário de teste: o reinício subiria o mesmo, sem pacote para provar.
-    if machine.test_server_bin() { return skip(super::executor::TEST_SERVER); }
+    if machine.test_server_bin() { return gate("test_server_bin", super::executor::TEST_SERVER); }
     // Como no motor `git`: o automático segue só a main; canal de teste atualiza pelo botão.
-    if channel != "latest" { return skip("canal de teste"); }
-    if !machine.automations() { return skip("automações desligadas"); }
+    if channel != "latest" { return gate("test_channel", "canal de teste"); }
+    if !machine.automations() { return gate("automations_off", "automações desligadas"); }
     let state = machine.state();
-    if state.get("fase").and_then(Value::as_str) == Some("rodando") { return skip("atualizacao ja rodando"); }
+    if state.get("fase").and_then(Value::as_str) == Some("rodando") { return gate("already_running", "atualizacao ja rodando"); }
     if state.get("ok") == Some(&Value::Bool(false)) {
         let at = state.get("ts").and_then(Value::as_str).and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok());
         // Hora ilegível abre, como no Python, com aviso.
         if at.is_none() { tracing::warn!("update: hora ilegível no estado da atualização; a janela de repetição não segura"); }
-        if at.is_some_and(|at| now - at < FAILURE_WINDOW) { return skip("ultima atualizacao falhou"); }
+        if at.is_some_and(|at| now - at < FAILURE_WINDOW) { return gate("last_failed_hold", "ultima atualizacao falhou"); }
     }
     // Já adiada, a máquina ainda ocupada responde sem ir ao índice a cada `RECHECK`.
     let early = if since.is_some() { Some(machine.busy().await) } else { None };
@@ -230,9 +232,12 @@ impl Machine for Live {
         let manifest = super::installed(&self.layout());
         let installed = manifest.as_ref().filter(|m| m.channel == channel).and_then(|m| m.version.parse().ok());
         let release = Release::github(channel);
-        let entry = super::check(&self.client, &release, &super::platform(), installed).await.map_err(|e| e.to_string())?;
+        let entry = super::check(&self.client, &release, &super::platform(), installed).await
+            .inspect_err(|e| crate::telemetry_hooks::update_check("failed", Some(e.code()))).map_err(|e| e.to_string())?;
         note_check();
-        Ok(entry.map(|e| e.version).filter(|v| manifest.as_ref().is_none_or(|m| *v != m.version)))
+        let newer = entry.map(|e| e.version).filter(|v| manifest.as_ref().is_none_or(|m| *v != m.version));
+        crate::telemetry_hooks::update_check(if newer.is_some() { "available" } else { "up_to_date" }, None);
+        Ok(newer)
     }
 
     async fn busy(&self) -> Result<Option<Busy>, String> { busy_now(&self.list, &self.state).await }

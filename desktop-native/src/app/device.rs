@@ -1405,7 +1405,7 @@ impl ClientTelemetry {
     pub(super) fn take_app_ready(&mut self, counts: bool) -> bool { std::mem::take(&mut self.app_ready_pending) && counts }
     /// Uma vez por queda.
     fn take_crash(&mut self) -> Option<Value> {
-        self.unsent.crashed.swap(false, Ordering::SeqCst).then(|| telemetry_batch(serde_json::json!({"evento": "app.crash", "codigo": "panic"})))
+        self.unsent.crashed.swap(false, Ordering::SeqCst).then(|| telemetry_batch(serde_json::json!({"evento": "app.crash", "nivel": "erro", "codigo": "panic"})))
     }
 }
 
@@ -1434,16 +1434,8 @@ fn settings_values(a: &appearance::Appearance, seen: &crate::tour::state::Seen) 
     })
 }
 
-/// Um evento no lote do diário, com o tipo do cliente.
-fn telemetry_batch(mut event: Value) -> Value {
-    event["cliente"] = Value::from("native");
-    // Sem `ts`, o servidor não marca a linha para a coleta do dono.
-    if event["ts"].is_null()
-        && matches!(event["evento"].as_str(), Some("settings.snapshot" | "chat.opened" | "app.crash" | "app.pronto")) {
-        event["ts"] = Value::from(chrono::Utc::now().to_rfc3339());
-    }
-    serde_json::json!({"eventos": [event]})
-}
+/// Um evento no lote do diário, com o tipo do cliente, a versão do app e o horário (o mesmo das falhas dos pedidos).
+fn telemetry_batch(event: Value) -> Value { crate::api::diary::batch(event, Utc::now()) }
 
 fn visible_time_batch(ms: u64, started_at: DateTime<Utc>, ts: DateTime<Utc>) -> Value {
     telemetry_batch(serde_json::json!({"evento": "app.visible_time", "ms": ms,
@@ -1621,6 +1613,13 @@ mod telemetry_tests {
     use std::sync::atomic::Ordering;
     use std::time::Duration;
 
+    /// O que `telemetry_batch` põe em toda linha além do horário: o cliente e a versão do app.
+    fn stamped(mut event: serde_json::Value) -> serde_json::Value {
+        event["cliente"] = serde_json::Value::from("native");
+        if let Some(version) = crate::api::diary::version() { event["versao"] = serde_json::Value::from(version); }
+        event
+    }
+
     #[test]
     fn telemetry_settings_snapshot_uses_the_list_names_and_never_a_font_name() {
         use crate::appearance::{Appearance, Background, Font, FontName};
@@ -1680,7 +1679,7 @@ mod telemetry_tests {
         let mut batch = app_ready_batch(Duration::from_micros(1_234_567), Some(RouteKind::Local), 3);
         let ts = batch["eventos"][0].as_object_mut().unwrap().remove("ts").expect("sem ts a linha não conta");
         assert!(chrono::DateTime::parse_from_rfc3339(ts.as_str().unwrap()).is_ok());
-        assert_eq!(batch, serde_json::json!({"eventos": [{"evento": "app.pronto", "ms": 1234, "route": "rede_local", "servers": 3, "cliente": "native"}]}));
+        assert_eq!(batch, serde_json::json!({"eventos": [stamped(serde_json::json!({"evento": "app.pronto", "ms": 1234, "route": "rede_local", "servers": 3}))]}));
         let unknown = app_ready_batch(Duration::ZERO, None, 1);
         assert!(unknown["eventos"][0].get("route").is_none(), "rota não decidida fica de fora");
     }
@@ -1690,8 +1689,8 @@ mod telemetry_tests {
         let session = crate::api::dto::SessionInfo { name: "nome-privado".into(), provider: "codex".into(), headless: true, ..Default::default() };
         let mut batch = chat_opened_batch(Duration::from_millis(850), &session, Some(RouteKind::Tailscale), 42);
         assert!(batch["eventos"][0].as_object_mut().unwrap().remove("ts").is_some());
-        assert_eq!(batch, serde_json::json!({"eventos": [{"evento": "chat.opened", "ms": 850, "provider": "codex", "surface": "headless",
-            "route": "principal", "history": 42, "cliente": "native"}]}));
+        assert_eq!(batch, serde_json::json!({"eventos": [stamped(serde_json::json!({"evento": "chat.opened", "ms": 850, "provider": "codex", "surface": "headless",
+            "route": "principal", "history": 42}))]}));
         let terminal = crate::api::dto::SessionInfo { name: "x".into(), ..Default::default() };
         let event = &chat_opened_batch(Duration::ZERO, &terminal, Some(RouteKind::Connect), 0)["eventos"][0];
         assert_eq!((event["surface"].as_str(), event["route"].as_str(), event.get("provider")), (Some("terminal"), Some("connect"), None));
@@ -1712,7 +1711,7 @@ mod telemetry_tests {
         let mut crash = telemetry.take_crash().unwrap();
         let ts = crash["eventos"][0].as_object_mut().unwrap().remove("ts").expect("o servidor só marca a linha com horário");
         assert!(chrono::DateTime::parse_from_rfc3339(ts.as_str().unwrap()).is_ok());
-        assert_eq!(crash, serde_json::json!({"eventos": [{"evento": "app.crash", "codigo": "panic", "cliente": "native"}]}));
+        assert_eq!(crash, serde_json::json!({"eventos": [stamped(serde_json::json!({"evento": "app.crash", "nivel": "erro", "codigo": "panic"}))]}));
         assert_eq!(telemetry.take_crash(), None, "um por queda");
         assert_eq!(ClientTelemetry::new(None).take_crash(), None);
     }
@@ -1741,6 +1740,7 @@ mod telemetry_tests {
         let event = &visible_time_batch(ms, start, end)["eventos"][0];
         let date = |key: &str| DateTime::parse_from_rfc3339(event[key].as_str().unwrap()).unwrap().to_utc();
         assert_eq!(event["cliente"], "native");
+        assert_eq!(event.get("versao").and_then(serde_json::Value::as_str), crate::api::diary::version());
         assert_eq!((date("started_at"), date("ts")), (want_start, now));
         assert_eq!(telemetry.take_visible_slice(now_mono, now), Some((240_000, "2026-11-29T12:05:00Z".parse().unwrap(), now)));
         assert!(telemetry.take_visible_slice(now_mono, now).is_none());

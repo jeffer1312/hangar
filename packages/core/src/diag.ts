@@ -46,6 +46,13 @@ export interface Evento {
   values?: Record<string, string>;
   /** Id do aparelho para o servidor contar um retrato por dia; fica fora do diário. */
   device?: string;
+  /** Versão do app (números com ponto) e, no Expo, o `native-N` do binário. */
+  versao?: string;
+  runtime?: string;
+  /** Classe do erro pela `classeDoErro`; o texto do erro não sai do aparelho. */
+  classe?: string;
+  /** Falha de rede: a máquina aberta no app (`self`) ou outra cadastrada (`peer`). */
+  alvo?: 'self' | 'peer';
 }
 
 export interface DiagSink {
@@ -60,6 +67,26 @@ export function configureDiag(sink: DiagSink): void { _sink = sink; }
 /** Sem diário registrado, some — o core não depende de haver um. */
 export function registrar(ev: Evento, destino?: string): void {
   try { _sink?.registrar(ev, destino); } catch { /* Diário não interrompe a operação. */ }
+}
+
+const HTTP_CLASSES = new Set([400, 401, 403, 404, 405, 408, 409, 410, 413, 422, 429, 500, 501, 502, 503, 504]);
+
+/** A classe do erro numa lista fechada (`ERROR_CLASSES` do servidor), lida aqui do tipo, do status e do código; a
+ *  mensagem só é olhada no aparelho e nunca vai ao diário pela classe. `undefined` quando nada diz. */
+export function classeDoErro(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const { name, message, status, code } = error as { name?: unknown; message?: unknown; status?: unknown; code?: unknown };
+  if (code === 'server_starting') return 'server_starting';
+  if (code === 'server_identity_unconfirmed') return 'route_unproven';
+  if (name === 'AbortError') return 'cancelled';
+  if (name === 'TimeoutError') return 'timeout';
+  if (name === 'SyntaxError') return 'json_invalid';
+  const text = typeof message === 'string' ? message : '';
+  const http = typeof status === 'number' ? status : Number(/^(\d{3}):/.exec(text)?.[1]);
+  if (HTTP_CLASSES.has(http)) return `http_${http}`;
+  if (/\b(TLS|SSL|certificate|CERT_)/i.test(text)) return 'tls';
+  if (name === 'TypeError' && /network request failed|failed to fetch|load failed|networkerror/i.test(text)) return 'unreachable';
+  return undefined;
 }
 
 /** Sem diário registrado, devolve '' — o cabeçalho `X-Hangar-Req` sai vazio e nada quebra. */

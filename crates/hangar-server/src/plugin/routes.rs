@@ -259,7 +259,9 @@ async fn adopt_by_pull(st: &RouteState, body: &Envelope<Pull>) -> Result<Identit
     let key = token_key(body).ok_or(missing("token_without_key"))?;
     let conversation = body.body.session_id.as_deref().filter(|sid| !sid.is_empty()).ok_or(missing("pull_without_conversation"))?;
     // ponytail: a espera entre adoções recusadas (`ADOPTION_RETRY`) também sai `adoption_refused`; separar pede o `adopt` dizer qual foi.
-    if !st.sources.adopt(&body.sessao, key, conversation).await.map_err(|error| (error, "other"))? { return Err(missing("adoption_refused")); }
+    if !st.sources.adopt(&body.sessao, key, conversation).await.map_err(|error| { let cause = source_cause(&error); (error, cause) })? {
+        return Err(missing("adoption_refused"));
+    }
     admit_explained(st, body).await
 }
 /// O `/pull` só de subagentes (o do Claude sem terminal, ou de um `claude -p` filho que herdou o ambiente) não
@@ -270,7 +272,7 @@ async fn unowned_pull(st: &RouteState, body: &Envelope<Pull>) -> Result<Response
     let until = Instant::now() + RESERVE_HOLD;
     let mut held = false;
     loop {
-        match st.sources.unowned(key).await.map_err(|error| (error, "other"))? {
+        match st.sources.unowned(key).await.map_err(|error| { let cause = source_cause(&error); (error, cause) })? {
             Unowned::Reserved if Instant::now() < until => { held = true; tokio::time::sleep(RESERVE_RECHECK).await }
             // Adotada (ou descartada) durante a espera: o plugin repete na hora e entra pela sessão nova.
             _ if held => return Ok(fail(ServiceError("plugin_session_reserved"))),
@@ -278,6 +280,10 @@ async fn unowned_pull(st: &RouteState, body: &Envelope<Pull>) -> Result<Response
             other => return Err((ServiceError("plugin_identity_missing"), other.cause())),
         }
     }
+}
+/// A causa na telemetria de uma fonte que não respondeu, pelo código fixo dela.
+fn source_cause(error: &ServiceError) -> &'static str {
+    match error.0 { "plugin_source_unbound" => "source_unbound", "plugin_runtime_absent" => "runtime_absent", _ => "source_failed" }
 }
 const RESERVE_HOLD: std::time::Duration = std::time::Duration::from_secs(25);
 const RESERVE_RECHECK: std::time::Duration = std::time::Duration::from_secs(1);

@@ -1,6 +1,6 @@
 //! Instalar o app nos aparelhos (`/api/device-install/*`, do hangar-server). A recusa vem como
 //! `{"error":{"code","detail"}}`, fora do envelope das outras rotas: o código é o que a tela traduz.
-use super::Api;
+use super::{Api, SendBy};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -43,7 +43,7 @@ impl Api {
     async fn device_call(&self, method: Method, path: &str, query: &[(&str, &str)], body: Option<Value>, seconds: u64) -> Result<Value, DeviceError> {
         let mut req = self.client.request(method, self.server_url(&["device-install", path], query)).timeout(Duration::from_secs(seconds));
         if let Some(body) = body { req = req.json(&body); }
-        let response = req.send().await.map_err(|_| lost())?;
+        let response = req.send_by(self).await.map_err(|_| lost())?;
         let status = response.status();
         let value: Option<Value> = response.json().await.ok();
         if status.is_success() { return value.ok_or_else(lost); }
