@@ -56,7 +56,8 @@ async function request(base: string, path: string, init: RequestInit): Promise<u
   }
   // O 202 do e-mail e da recuperação pode vir sem corpo.
   const text = response.status === 204 ? '' : await response.text();
-  return text ? JSON.parse(text) as unknown : null;
+  try { return text ? JSON.parse(text) as unknown : null; }
+  catch { throw fail('connect_response_invalid', response.status); }
 }
 
 const post = (base: string, path: string, body: unknown, headers?: Record<string, string>) =>

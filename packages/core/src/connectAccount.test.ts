@@ -163,6 +163,12 @@ describe('e-mail e recuperação de senha', () => {
       { login: 'ana@exemplo.com' }, { login: 'ana@exemplo.com', code: '123456', new_password: 'senha-nova' }]);
   });
 
+  it('resposta 2xx que não é JSON é resposta inválida, não erro de rede', async () => {
+    network(() => new Response('<html>proxy</html>', { status: 200 }));
+    await expect(accountEmail(session)).rejects.toMatchObject({ code: 'connect_response_invalid', status: 200 });
+    await expect(confirmPasswordReset(SERVICE, 'acme', '123456', 'senha-nova')).rejects.toMatchObject({ code: 'connect_response_invalid', status: 200 });
+  });
+
   it('recuperação sem token ou nome é resposta inválida', async () => {
     network(() => json({ token: 'new-token' }));
     await expect(confirmPasswordReset(SERVICE, 'acme', '123456', 'senha-nova')).rejects.toMatchObject({ code: 'connect_response_invalid' });
