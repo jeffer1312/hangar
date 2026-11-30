@@ -4,13 +4,14 @@ import type { LiveVoiceHandlers, LiveVoiceSettingsReply, LiveVoiceState, Server,
 import * as m from '../../paraglide/messages';
 import { toast } from '../../ui/Toast';
 
-const api = vi.hoisted(() => ({ settings: vi.fn(), save: vi.fn(), memory: vi.fn(), forget: vi.fn(), accounts: vi.fn(), models: vi.fn(), peers: vi.fn(), diag: vi.fn() }));
+const api = vi.hoisted(() => ({ settings: vi.fn(), save: vi.fn(), memory: vi.fn(), forget: vi.fn(), accounts: vi.fn(), models: vi.fn(), peers: vi.fn(), diag: vi.fn(), me: vi.fn() }));
 vi.mock('@hangar/core', async importOriginal => ({
   ...await importOriginal<typeof import('@hangar/core')>(),
   baseOf: (server: Server) => server.baseUrl,
   loadLiveVoiceSettings: api.settings, saveLiveVoiceSettings: api.save,
   listVoiceMemory: api.memory, forgetVoiceMemory: api.forget,
   listarCredenciais: api.accounts, modelOptionsForServer: api.models, probeServerResponse: api.peers, registrarDiag: api.diag,
+  getMeForServer: api.me,
 }));
 vi.mock('../../stores/servers', async () => {
   const { create } = await import('zustand');
@@ -101,6 +102,7 @@ beforeEach(async () => {
   api.memory.mockResolvedValue([memory]);
   api.forget.mockResolvedValue(undefined);
   api.accounts.mockResolvedValue([]);
+  api.me.mockResolvedValue({ role: 'owner', name: null });
   api.models.mockResolvedValue({ kind: 'codex', reduced: false, models: [] });
   api.peers.mockImplementation(async () => ({ ok: true, json: async () => [{ id: 'peer-b-on-a', base_url: b.baseUrl, web_url: b.lan!.url, token: 'masked' }] }));
   calls = [];
@@ -638,6 +640,25 @@ describe('configuração e memória do servidor capturado', () => {
     expect(useLiveVoice.getState().view.settings.reply?.settings.codex_account).toBe('changed-on-another-device');
     expect(useLiveVoice.getState().view.settings.accounts.map(account => account.id)).toEqual(['codex']);
     expect(api.models).toHaveBeenLastCalledWith(a, 'codex', null, null, 'changed-on-another-device');
+  });
+
+  test('convidado com login não recebe contas para escolher', async () => {
+    openA(); await settle();
+    api.me.mockResolvedValueOnce({ role: 'guest', name: 'Ana' });
+    api.accounts.mockResolvedValueOnce([{ id: 'codex', tipo: 'codex' }]);
+    useLiveVoice.getState().openSettings(); await settle();
+    expect(useLiveVoice.getState().view.settings).toMatchObject({ guest: true, accounts: [], error: null });
+  });
+
+  test('falha de /api/me que não é 404 vai ao diário e não trata o convidado como dono', async () => {
+    openA(); await settle();
+    api.me.mockRejectedValueOnce(Object.assign(new Error('503: me_failed'), { status: 503 }));
+    api.accounts.mockClear();
+    api.diag.mockClear();
+    useLiveVoice.getState().openSettings(); await settle();
+    expect(useLiveVoice.getState().view.settings.error).toBeNull();
+    expect(api.accounts).not.toHaveBeenCalled();
+    expect(api.diag).toHaveBeenCalledWith(expect.objectContaining({ evento: 'voz.me_falhou', nivel: 'aviso' }));
   });
 
   test('falha HTTP sem código preserva causa ao carregar modelos', async () => {

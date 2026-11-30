@@ -63,7 +63,7 @@ const liveState = (): LiveVoiceState => ({
 });
 const initialView = (): LiveVoiceView => ({
   phase: 'idle', serverLabel: 'server-fixture', state: null, error: null, muted: false, levels: { input: 0, output: 0 }, liveSince: null,
-  settings: { loading: false, reply: settingsReply(), error: null, saving: false, saveError: null,
+  settings: { loading: false, reply: settingsReply(), error: null, saving: false, saveError: null, guest: false,
     accounts: [account('account-a'), account('account-b')],
     models: [{ id: 'model-a', efforts: ['low', 'medium'], default_effort: 'medium' }, { id: 'model-b', efforts: ['medium', 'high'] }], modelsError: null },
   memory: { loading: false, entries: [], error: null, forgetError: null },
@@ -675,6 +675,16 @@ describe('LiveVoiceSheet', () => {
     expect(callbacks.onSaveSettings).toHaveBeenCalledWith({ ...saved, organizer: { ...saved.organizer,
       plan: { ...saved.organizer.plan, model: 'model-new', effort: expected } } });
     expect(button(`${m.live_voice_mode_plan()}: ${m.live_voice_model()}: model-b`)).toBeDefined();
+  });
+
+  it.each([[true], [undefined]])('convidado com login (ou papel não lido: %s) não vê o seletor de conta', async (guest) => {
+    view.settings.guest = guest;
+    view.settings.accounts = [];
+    await render();
+    await click(m.native_live_voice_settings_memory());
+    expect(button(`${m.live_voice_account()}: account-a`)).toBeUndefined();
+    expect(container.textContent).not.toContain(m.native_live_voice_accounts_empty());
+    expect(button(`${m.live_voice_voice()}: voice-a`)).toBeDefined();
   });
 
   it('catálogo vazio ou com erro conserva conta, modelo, esforço, velocidade e voz atuais', async () => {

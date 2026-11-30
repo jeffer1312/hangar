@@ -1,0 +1,91 @@
+// @vitest-environment happy-dom
+import React, { act, type ReactNode } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Server } from '@hangar/core';
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+const mocks = vi.hoisted(() => ({ vault: new Map<string, string>(), replace: vi.fn() }));
+vi.mock('expo-secure-store', () => ({
+  getItemAsync: async (key: string) => mocks.vault.get(key) ?? null,
+  setItemAsync: async (key: string, value: string) => { mocks.vault.set(key, value); },
+  deleteItemAsync: async (key: string) => { mocks.vault.delete(key); },
+}));
+vi.mock('expo-constants', () => ({ default: { deviceName: 'fixture-phone' } }));
+vi.mock('expo-router', () => ({ useFocusEffect: () => {}, useRouter: () => ({ push: vi.fn(), replace: mocks.replace }) }));
+vi.mock('react-native', async (original) => ({ ...await original<typeof import('react-native')>(),
+  TextInput: (p: { accessibilityLabel?: string; value?: string; editable?: boolean; onChangeText?: (t: string) => void }) =>
+    <input aria-label={p.accessibilityLabel} disabled={p.editable === false} value={p.value ?? ''} onChange={(e) => p.onChangeText?.(e.target.value)} />,
+}));
+vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
+vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
+vi.mock('./ConnectHero', () => ({
+  ConnectHero: ({ onLogin }: { onLogin: () => void }) => <button aria-label="fixture-login" onClick={onLogin} />,
+  ConnectMark: () => null,
+}));
+vi.mock('expo-blur', () => ({ BlurView: ({ children }: { children: ReactNode }) => children }));
+vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: { children: ReactNode }) => children, isLiquidGlassAvailable: () => false }));
+vi.mock('react-native-keyboard-controller', () => ({
+  KeyboardAwareScrollView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+  KeyboardAvoidingView: ({ children }: { children: ReactNode }) => <div>{children}</div>,
+}));
+vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
+vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
+vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getString: () => undefined, getNumber: () => undefined, getBoolean: () => undefined, set: () => {}, remove: () => {} }) }));
+
+import { useServers } from '../../stores/servers';
+import { useConnect } from './connectStore';
+import { ConnectLogin } from './ConnectLogin';
+import * as m from '../../paraglide/messages';
+
+const notebook: Server = { id: 'g1', label: 'notebook', baseUrl: 'https://notebook.acme.hangar.dev.br', token: 'guest-token' };
+const desktop: Server = { id: 'g2', label: 'desktop', baseUrl: 'https://desktop.acme.hangar.dev.br', token: 'guest-token-2' };
+let root: Root;
+let el: HTMLDivElement;
+const button = (label: string) => [...el.querySelectorAll('[role="button"], button')].find((b) => b.getAttribute('aria-label') === label) as HTMLElement | undefined;
+const click = async (label: string) => {
+  const target = button(label);
+  expect(target, label).toBeTruthy();
+  await act(async () => target!.click());
+};
+async function type(label: string, value: string) {
+  const input = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
+  expect(input, label).toBeTruthy();
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
+}
+
+beforeEach(async () => {
+  mocks.vault.clear();
+  mocks.replace.mockReset();
+  mocks.vault.set('cp_servers_v1', JSON.stringify({ servers: [], activeId: null }));
+  await useServers.getState().load();
+  useConnect.setState({ ...useConnect.getInitialState(), ready: true });
+  el = document.createElement('div');
+  document.body.appendChild(el);
+  root = createRoot(el);
+});
+afterEach(async () => {
+  await act(async () => root.unmount());
+  el.remove();
+});
+
+describe('entrar pela tela do Connect', () => {
+  it('nome de convidada entra como na tela inicial e escolhe as máquinas', async () => {
+    const signIn = vi.fn(async () => {});
+    const signInAnywhere = vi.fn(async () => ({ kind: 'guest' as const, host: 'notebook.acme.hangar.dev.br', servers: [notebook, desktop] }));
+    useConnect.setState({ signIn, signInAnywhere });
+    await act(async () => root.render(<ConnectLogin />));
+    await click('fixture-login');
+    await type(m.connect_account_name(), 'ana@casa');
+    await type(m.login_senha(), 'fixture-right');
+    await click(m.login_entrar());
+    expect(signInAnywhere).toHaveBeenCalledWith('ana@casa', 'fixture-right');
+    expect(signIn).not.toHaveBeenCalled();
+    const desktopRow = el.querySelector('[role="checkbox"][aria-label="desktop"]') as HTMLElement;
+    expect(desktopRow).toBeTruthy();
+    await act(async () => desktopRow.click());
+    await click(m.login_guest_enter_one());
+    expect(useServers.getState().servers.map((s) => s.label)).toEqual(['notebook']);
+    expect(mocks.replace).toHaveBeenCalledWith('/');
+  });
+});
