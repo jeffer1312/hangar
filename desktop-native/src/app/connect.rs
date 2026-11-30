@@ -187,23 +187,22 @@ fn released_text(at: f64, now: f64, plural: bool) -> Option<String> {
     Some(tr(on).replace("{date}", &date.format(if crate::i18n::english() { "%m/%d" } else { "%d/%m" }).to_string()))
 }
 
-fn phone_legend(device: &Device, now: f64) -> Legend {
+/// Cidade, último uso e liberação de um celular; `plural` é a linha dos de teste. A miniatura da novidade usa a mesma.
+pub(crate) fn device_legend(city: Option<String>, last_used: Option<f64>, approved_at: Option<f64>, plural: bool, now: f64) -> Legend {
     let mut legend = Legend::new();
-    legend.extend(device.city.clone().map(|city| vec![Bit::Place(city)]));
-    legend.extend(device.last_used.map(|at| said(used_text(at, now))));
-    legend.extend(device.approved_at.and_then(|at| released_text(at, now, false)).map(said));
+    legend.extend(city.map(|city| vec![Bit::Place(city)]));
+    legend.extend(last_used.map(|at| said(used_text(at, now))));
+    legend.extend(approved_at.and_then(|at| released_text(at, now, plural)).map(said));
     legend
 }
 
+fn phone_legend(device: &Device, now: f64) -> Legend { device_legend(device.city.clone(), device.last_used, device.approved_at, false, now) }
+
 /// A linha dos de teste: cidade e uso do mais recente, e a liberação mais nova.
 fn tests_legend(tests: &[&Device], now: f64) -> Legend {
-    let mut legend = Legend::new();
-    let Some(recent) = tests.iter().max_by(|a, b| used_at(a).total_cmp(&used_at(b))) else { return legend };
-    legend.extend(recent.city.clone().map(|city| vec![Bit::Place(city)]));
-    legend.extend(recent.last_used.map(|at| said(used_text(at, now))));
+    let Some(recent) = tests.iter().max_by(|a, b| used_at(a).total_cmp(&used_at(b))) else { return Legend::new() };
     let released = tests.iter().filter_map(|device| device.approved_at).max_by(f64::total_cmp);
-    legend.extend(released.and_then(|at| released_text(at, now, true)).map(said));
-    legend
+    device_legend(recent.city.clone(), recent.last_used, released, true, now)
 }
 
 fn request_legend(city: Option<&str>, created_at: Option<f64>, code: Option<&str>, now: f64) -> Legend {
@@ -214,11 +213,11 @@ fn request_legend(city: Option<&str>, created_at: Option<f64>, code: Option<&str
     legend
 }
 
-/// No ar com a cidade; desligado, quando e onde foi visto. `in_app`: já está na lista deste app.
-fn machine_legend(machine: &AccountMachine, in_app: bool, now: f64) -> Legend {
-    let mut legend = vec![vec![Bit::Online(machine.online)]];
-    let place = machine.city.clone().map(Bit::Place);
-    match (machine.online, machine.last_seen) {
+/// No ar com a cidade; desligado, quando e onde foi visto.
+pub(crate) fn computer_legend(online: bool, last_seen: Option<f64>, city: Option<String>, now: f64) -> Legend {
+    let mut legend = vec![vec![Bit::Online(online)]];
+    let place = city.map(Bit::Place);
+    match (online, last_seen) {
         (false, Some(at)) => {
             let when = super::side::ago(now - at);
             legend.push(match place {
@@ -228,6 +227,12 @@ fn machine_legend(machine: &AccountMachine, in_app: bool, now: f64) -> Legend {
         }
         _ => legend.extend(place.map(|place| vec![place])),
     }
+    legend
+}
+
+/// `in_app`: já está na lista deste app.
+fn machine_legend(machine: &AccountMachine, in_app: bool, now: f64) -> Legend {
+    let mut legend = computer_legend(machine.online, machine.last_seen, machine.city.clone(), now);
     if in_app { legend.push(said(tr("connect_in_your_app"))); }
     legend
 }
@@ -298,6 +303,26 @@ pub(crate) fn computer_remove_item() -> Div { div().text_color(theme::danger()).
 fn counted(title: String, count: Option<String>) -> Div {
     div().flex().items_baseline().gap_2().child(title)
         .children(count.map(|count| div().text_size(px(13.)).font_weight(FontWeight::NORMAL).text_color(theme::muted()).child(count)))
+}
+
+/// O cabeçalho de "Celulares com acesso", com quantos há quando a lista foi lida.
+pub(crate) fn phones_head(count: Option<usize>) -> Div {
+    section_head(IconName::Smartphone, counted(tr("connect_phones_title"), count.map(|n| n.to_string())), Some(tr("connect_phones_help")), None, px(0.))
+}
+
+/// O "Tirar acesso" de uma linha de celular, sem a ação.
+pub(crate) fn revoke_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).small().flex_shrink_0().outline().label(label)
+}
+
+/// A etiqueta "3 de teste" da linha dos emuladores.
+pub(crate) fn tests_badge(count: usize) -> Div {
+    chip(tr("connect_tests_badge").replace("{n}", &count.to_string()), theme::warning_text(), theme::warning().alpha(0.15))
+}
+
+/// "Tirar os 3"; um só tem o Tirar acesso de sempre.
+pub(crate) fn tests_revoke_label(count: usize) -> String {
+    if count == 1 { tr_shared("connect_device_revoke", &[]) } else { tr("connect_tests_revoke").replace("{n}", &count.to_string()) }
 }
 
 /// O cabeçalho de "Computadores da conta", com "5 · 3 no ar" quando a lista foi lida.
@@ -1297,8 +1322,7 @@ impl Hangar {
     fn render_phone_row(&self, device: &Device, first: bool, now: f64, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.connect.answering.as_deref() == Some(device.device_id.as_str());
         let (id, name) = (device.device_id.clone(), device.name.clone());
-        let right = Button::new(SharedString::from(format!("connect-revoke-{}", device.device_id))).small().flex_shrink_0().outline()
-            .label(tr_shared("connect_device_revoke", &[])).loading(busy).disabled(self.connect.answering.is_some())
+        let right = revoke_button(SharedString::from(format!("connect-revoke-{}", device.device_id)), tr_shared("connect_device_revoke", &[])).loading(busy).disabled(self.connect.answering.is_some())
             .on_click(cx.listener(move |this, _, window, cx| this.confirm_revoke(id.clone(), name.clone(), window, cx))).into_any_element();
         let look = RowLook { id: device.device_id.clone(), name: device.name.clone(), badge: None, legend: phone_legend(device, now), error: None };
         account_row(look, Some(right), first).into_any_element()
@@ -1310,25 +1334,23 @@ impl Hangar {
         let ids: Vec<String> = tests.iter().map(|device| device.device_id.clone()).collect();
         let single = tests.first().filter(|_| count == 1).map(|device| device.name.clone());
         let busy = self.connect.answering.as_ref().is_some_and(|id| id == TESTS_ROW || ids.contains(id));
-        let label = if count == 1 { tr_shared("connect_device_revoke", &[]) } else { tr("connect_tests_revoke").replace("{n}", &count.to_string()) };
         let name = single.clone().unwrap_or_else(|| tr("connect_tests_name"));
-        let right = Button::new("connect-revoke-tests").small().flex_shrink_0().outline().label(label).loading(busy)
+        let right = revoke_button("connect-revoke-tests", tests_revoke_label(count)).loading(busy)
             .disabled(self.connect.answering.is_some())
             .on_click(cx.listener(move |this, _, window, cx| match &single {
                 Some(name) => this.confirm_revoke(ids[0].clone(), name.clone(), window, cx),
                 None => this.confirm_revoke_tests(ids.clone(), window, cx),
             })).into_any_element();
-        let badge = chip(tr("connect_tests_badge").replace("{n}", &count.to_string()), theme::warning_text(), theme::warning().alpha(0.15));
-        let look = RowLook { id: "tests".to_owned(), name, badge: Some(badge), legend: tests_legend(tests, now), error: None };
+        let look = RowLook { id: "tests".to_owned(), name, badge: Some(tests_badge(count)), legend: tests_legend(tests, now), error: None };
         account_row(look, Some(right), first).into_any_element()
     }
 
     /// "Celulares com acesso" e, recolhidos embaixo, os acessos que valem só aqui.
     fn render_phones(&self, cx: &mut Context<Self>) -> Div {
         let pending = |id: &str| self.connect.devices.ok().is_some_and(|devices| devices.iter().any(|d| d.device_id == id && d.status == DeviceStatus::Pending));
-        let count = self.connect.devices.ok().map(|devices| { let groups = account_groups(devices); (groups.phones.len() + groups.tests.len()).to_string() });
+        let count = self.connect.devices.ok().map(|devices| { let groups = account_groups(devices); groups.phones.len() + groups.tests.len() });
         let section = div().flex().flex_col().gap_3()
-            .child(section_head(IconName::Smartphone, counted(tr("connect_phones_title"), count), Some(tr("connect_phones_help")), None, px(0.)))
+            .child(phones_head(count))
             .children(self.connect.device_error.as_ref().filter(|(id, _)| !pending(id.as_str())).map(|(_, error)| settings_alert_banner(theme::Alert::Danger, error.clone())
                 .id("connect-device-error").role(Role::Alert)));
         let empty = || div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("connect_phones_empty"));
@@ -1347,7 +1369,7 @@ impl Hangar {
                     let now = super::side::now_seconds();
                     let mut rows: Vec<AnyElement> = groups.phones.iter().enumerate().map(|(at, device)| self.render_phone_row(device, at == 0, now, cx)).collect();
                     if !groups.tests.is_empty() { rows.push(self.render_tests_row(&groups.tests, groups.phones.is_empty(), now, cx)); }
-                    settings_box().children(rows)
+                    popup::anchor(settings_box().relative().children(rows), crate::tour::anchors::CONNECT_PHONES)
                 }
             }
         };
@@ -1584,10 +1606,9 @@ impl Hangar {
                 .text_xs().text_color(theme::muted()).whitespace_normal().child(error)))
             .children(loose_remove_error(&self.connect.remove_error, list).map(|error| settings_alert_banner(theme::Alert::Danger, error.to_owned())
                 .id("connect-remove-error").role(Role::Alert)));
-        let mut legend = vec![vec![Bit::Online(true)]];
-        legend.extend(list.and_then(|list| list.this.city.clone()).map(|city| vec![Bit::Place(city)]));
-        let this = RowLook { id: "this".to_owned(), name: self.this_name(host), badge: Some(this_badge()), legend, error: None };
         let now = super::side::now_seconds();
+        let legend = computer_legend(true, None, list.and_then(|list| list.this.city.clone()), now);
+        let this = RowLook { id: "this".to_owned(), name: self.this_name(host), badge: Some(this_badge()), legend, error: None };
         let mut rows = vec![account_row(this, None, true).into_any_element()];
         for machine in other_computers(list) { rows.push(self.render_account_computer(machine, now, cx)); }
         let section = section.child(settings_box().children(rows));
