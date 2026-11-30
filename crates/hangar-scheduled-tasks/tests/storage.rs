@@ -49,7 +49,8 @@ fn storage_reserves_once_before_effect_and_restart_marks_uncertain() {
                 Outcome {
                     status: Status::Sent,
                     error: None,
-                    session: Some("created".into())
+                    session: Some("created".into()),
+                    disable: false,
                 },
                 at("2026-11-12T12:00:00Z"),
             )
@@ -83,7 +84,8 @@ fn storage_revision_pause_delete_and_failed_attempt_do_not_replay() {
                 Outcome {
                     status: Status::Failed,
                     error: Some("falhou".into()),
-                    session: None
+                    session: None,
+                    disable: false,
                 },
                 at("2026-11-12T12:00:00Z"),
             )
@@ -136,6 +138,7 @@ fn storage_once_due_during_shutdown_is_reserved_on_return_and_never_replayed() {
                 status: Status::Failed,
                 error: Some("Recusada".into()),
                 session: None,
+                disable: false,
             },
             later,
         )
@@ -234,6 +237,7 @@ fn storage_failed_new_conversation_without_session_drops_the_reserved_name() {
                     status: Status::Failed,
                     error: Some("abertura recusada".into()),
                     session: None,
+                    disable: false,
                 },
             at("2026-11-12T12:00:00Z"),
         )
@@ -256,6 +260,7 @@ fn storage_uncertain_result_without_session_keeps_the_reserved_name() {
                     status: Status::Uncertain,
                     error: Some("sem resposta".into()),
                     session: None,
+                    disable: false,
                 },
             at("2026-11-12T12:00:00Z"),
         )
@@ -313,4 +318,36 @@ fn storage_repeated_request_id_returns_the_first_task_even_on_an_old_file() {
     drop(store);
     let store = Store::open(&path).unwrap();
     assert_eq!(store.find_request("req-1").unwrap().unwrap().id, first.id);
+}
+
+/// O arquivo de antes do dono por tarefa: o que já existia continua do dono, e a do convidado nasce dele.
+#[test]
+fn storage_migration_keeps_old_tasks_as_the_owners() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tasks.sqlite");
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    connection
+        .execute_batch("CREATE TABLE scheduled_tasks (id TEXT PRIMARY KEY, body TEXT NOT NULL, request_id TEXT);")
+        .unwrap();
+    let body = serde_json::json!({"id":"0123456789abcdef0123456789abcdef","revision":1,"name":"Antiga","prompt":"Revise.",
+        "enabled":true,"schedule":{"kind":"interval","minutes":5},"target":{"kind":"new","launch":{"cwd":"/project"},"worktree":false},
+        "next_run_at":null,"last_run_at":null,"last_status":"never","last_error":null,"last_session":null});
+    connection
+        .execute(
+            "INSERT INTO scheduled_tasks(id, body, request_id) VALUES (?1, ?2, 'req-old')",
+            rusqlite::params![body["id"].as_str().unwrap(), body.to_string()],
+        )
+        .unwrap();
+    drop(connection);
+    let now = at("2026-11-12T12:00:00Z");
+    let store = Store::open(&path).unwrap();
+    let old = store.list().unwrap();
+    assert_eq!((old.len(), old[0].input.name.as_str(), old[0].guest.as_deref()), (1, "Antiga", None));
+    let guest = store.create_as(input(), None, Some("ana"), now, &Utc).unwrap();
+    assert_eq!(guest.guest.as_deref(), Some("ana"));
+    let reopened = Store::open(&path).unwrap();
+    let owners: Vec<_> = reopened.list().unwrap().into_iter().map(|task| task.guest).collect();
+    assert_eq!(owners, vec![None, Some("ana".to_owned())]);
+    let other = reopened.create_as(input(), Some("req-old"), Some("ana"), now, &Utc).unwrap_err();
+    assert_eq!(other.code, "scheduled_request_conflict", "o pedido do dono não volta ao convidado");
 }

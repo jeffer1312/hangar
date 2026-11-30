@@ -1,4 +1,4 @@
-//! Agendamentos duráveis do dono; o host liga a abertura e a entrada das sessões.
+//! Agendamentos duráveis do dono e dos convidados com login; o host liga a abertura e a entrada das sessões.
 #![forbid(unsafe_code)]
 
 mod dispatcher;

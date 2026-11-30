@@ -158,7 +158,7 @@ impl ServerHost {
 
     /// O dono da sessão que o convidado com login abriu vai ao `guests.json`. Falhou: a sessão sai
     /// com a worktree que ela criou, como no `_kill_unclaimed`.
-    async fn claim(&self, mut opened: super::open::Opened, guest: &LoginGuest) -> Result<super::open::Opened, OpenError> {
+    pub(crate) async fn claim(&self, mut opened: super::open::Opened, guest: &LoginGuest) -> Result<super::open::Opened, OpenError> {
         let name = opened.body["name"].as_str().unwrap_or_default().to_owned();
         let lives = self.lives();
         // Logo após criar, o multiplexador pode ainda não responder a vida (`claim` do Python).
@@ -180,14 +180,22 @@ impl ServerHost {
         };
         tracing::warn!(cause, "o dono da sessão do convidado não foi registrado; a sessão sai");
         // No psmux o `=` não vale no `kill-session` e o nome cru já é exato.
-        self.mux.run(vec![self.terminal.program.clone(), "kill-session".into(), "-t".into(), super::terminal::target(self.terminal.windows, &name)]).await;
+        let killed = self.mux.run(vec![self.terminal.program.clone(), "kill-session".into(), "-t".into(), super::terminal::target(self.terminal.windows, &name)]).await;
+        let closed = killed.code == Some(0);
+        if !closed {
+            tracing::warn!(code = "guest_unclaimed_session_alive", "a sessão do convidado sem dono não foi encerrada");
+        }
         if let Err(error) = super::record::remove(&self.env.home, &opened.key) {
             tracing::warn!(kind = ?error.kind(), "registro da sessão do convidado ficou para trás");
         }
         self.st.list.forget(&name);
         self.st.list.invalidate();
-        if let Some(undo) = opened.undo { undo.undo().await?; }
-        Err(OpenError::new(500, "erro_criacao_sessao", format!("o dono da sessão não foi registrado: {cause}")).because("owner_unregistered"))
+        // A causa que vale é o dono não gravado; a worktree que ficou só vai ao log.
+        if let Some(undo) = opened.undo && let Err(error) = undo.undo().await {
+            tracing::warn!(code = "guest_unclaimed_worktree_left", msg = %error.msg, "a worktree da sessão do convidado sem dono ficou");
+        }
+        Err(OpenError::new(500, "erro_criacao_sessao", format!("o dono da sessão não foi registrado: {cause}"))
+            .with_params(json!({"session": name, "cleanup": closed})).because("owner_unregistered"))
     }
 }
 
@@ -848,6 +856,27 @@ pub async fn archive_resume(State(st): State<Arc<AppState>>, ConnectInfo(peer): 
 
 #[cfg(test)]
 mod tests {
+    /// O dono não foi gravado e o terminal não saiu: a recusa leva o nome da sessão que pode ter ficado de pé.
+    #[tokio::test]
+    async fn a_failed_claim_whose_session_did_not_close_says_which_one() {
+        use std::sync::Arc;
+        let home = tempfile::tempdir().unwrap();
+        let claude = home.path().join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::write(claude.join("guests.json"), "ilegível").unwrap();
+        let cfg = crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(), auth_token: "dono".into(),
+            log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") };
+        let env = super::AccountEnvironment::from_map([("HOME".into(), home.path().to_string_lossy().into_owned())].into());
+        let terminal = super::TerminalEnv { windows: false, program: home.path().join("sem-tmux").to_string_lossy().into_owned(),
+            display: vec![], server_config_dir: None, default_config_dir: claude.clone(), birth: std::time::Duration::ZERO };
+        let host = super::ServerHost { st: Arc::new(crate::routes::AppState::new(cfg)), env, terminal, mux: super::ProcessMux::default() };
+        let opened = crate::session_open::open::Opened { body: serde_json::json!({"name": "dela"}), undo: None, key: "k-dela".into() };
+        let guest = super::LoginGuest { id: "ana".into(), name: "Ana".into(), root: home.path().into() };
+        let Err(error) = host.claim(opened, &guest).await else { panic!("o dono ilegível não pode virar registro") };
+        assert_eq!((error.status, error.cause), (500, Some("owner_unregistered")), "{error:?}");
+        assert_eq!(error.params, serde_json::json!({"session": "dela", "cleanup": false}));
+    }
+
     #[test]
     fn a_session_guest_is_undone_only_by_another_life() {
         let raw = serde_json::json!({"sessions": {"dela": {"guest": "g1", "life": "k:1"}, "nova": {"guest": "g1", "life": null}}});

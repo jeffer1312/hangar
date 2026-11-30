@@ -78,6 +78,10 @@ pub fn allowed(method: &str, path: &str, visible: impl Fn(&str) -> bool) -> bool
     {
         return true;
     }
+    // A rota recorta as tarefas pelo dono de cada uma.
+    if path == "/api/scheduled-tasks" || path.starts_with("/api/scheduled-tasks/") {
+        return true;
+    }
     let Some(tail) = path.strip_prefix("/api/sessions/") else {
         return false;
     };

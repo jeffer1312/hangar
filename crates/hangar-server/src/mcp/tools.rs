@@ -767,7 +767,7 @@ impl Tools {
         // Nascendo para um convidado, antes do dono gravado: já é dele.
         if let Some(id) = self.st.login_guests.opening_owner(name) {
             let store = self.st.login_guests.store.clone();
-            return tokio::task::spawn_blocking(move || store.by_id(&id)).await.ok().flatten().map(Some)
+            return tokio::task::spawn_blocking(move || store.by_id(&id)).await.ok().and_then(|read| read.ok().flatten()).map(Some)
                 .ok_or_else(|| "sessions_guests_unreadable: o convidado da sessão que nasce não foi lido".to_owned());
         }
         let life = crate::login_guests::gate::session_life(&self.st, name).await;
