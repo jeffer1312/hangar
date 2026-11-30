@@ -6634,6 +6634,7 @@
   "native_connect_error_already_linked": "Esta máquina já está ligada ao Connect. Desligue antes de ligar em outra conta ou com outro nome.",
   "native_connect_error_machine_limit": "Esta conta chegou ao limite de máquinas.",
   "native_connect_error_account_created": "Conta criada; entre com ela para ligar este computador.",
+  "native_connect_error_account_maybe_created": "A conta pode ter sido criada, mas a resposta não chegou. Tente entrar com ela.",
   "native_connect_off": "Desligar",
   "native_connect_preview_stop": "Parar",
   "native_connect_preview_copy": "Copiar link",

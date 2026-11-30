@@ -321,6 +321,7 @@ fn failure_text(error: &Failure) -> String {
         Some("connect_account_created_link_failed") => tr("connect_error_account_created"),
         Some("connect_email_invalid") => tr_shared("connect_email_invalid", &[]),
         Some("connect_email_unavailable") => tr_shared("connect_email_unavailable", &[]),
+        Some("connect_email_taken") => tr_shared("connect_email_taken", &[]),
         Some("connect_preview_port_refused") => tr("connect_preview_port_refused"),
         Some("connect_not_running") => tr("ports_link_connect_off"),
         Some("port_not_http") => tr("ports_not_page"),
@@ -359,6 +360,11 @@ fn write_reminders(reminders: &HashMap<String, u64>) -> std::io::Result<()> {
 
 fn reminder_due(postponed: Option<u64>, now: u64) -> bool {
     postponed.is_none_or(|at| now.saturating_sub(at) >= REMINDER_AGAIN)
+}
+
+/// Só sem e-mail nenhum: o pendente já aparece no bloco do e-mail, e some do serviço quando o código vence.
+fn reminder_shown(email: &AccountEmail, postponed: Option<u64>, now: u64) -> bool {
+    email.email.is_none() && email.pending.is_none() && reminder_due(postponed, now)
 }
 
 /// O serviço dá a cada máquina `<máquina>.<conta>.<domínio>`.
@@ -576,8 +582,10 @@ impl Connect {
     /// Resposta de ligar ou desligar: a fase nova, ou `None` com o erro já na tela.
     fn saved(&mut self, result: Result<Value, Failure>) -> Option<Phase> {
         self.saving = false;
+        // Criar sem resposta (prazo, rede): a conta pode ter nascido, com o código já no e-mail.
+        let unanswered = self.entry == Some(Entry::Create) && result.as_ref().is_err_and(|error| error.status.is_none());
         // A conta nasceu e só a ligação falhou: criar de novo daria nome já usado, então o formulário vira o de entrar.
-        if result.as_ref().is_err_and(|error| error.code.as_deref() == Some("connect_account_created_link_failed")) {
+        if unanswered || result.as_ref().is_err_and(|error| error.code.as_deref() == Some("connect_account_created_link_failed")) {
             self.entry = Some(Entry::Login);
         }
         match result.map_err(|error| failure_text(&error)).and_then(parse_status) {
@@ -592,7 +600,7 @@ impl Connect {
                 self.status.set(Ok(status));
                 Some(now)
             }
-            Err(error) => { self.error = Some(error); None }
+            Err(error) => { self.error = Some(if unanswered { tr("connect_error_account_maybe_created") } else { error }); None }
         }
     }
 
@@ -1411,7 +1419,7 @@ impl Hangar {
         };
         let open = self.connect.email_step.is_some();
         let postponed = self.connect.reminders.as_ref().and_then(|all| all.get(account).copied());
-        let banner = (email.email.is_none() && !open && reminder_due(postponed, super::side::now_seconds() as u64)).then(|| {
+        let banner = (!open && reminder_shown(email, postponed, super::side::now_seconds() as u64)).then(|| {
             let (add, later) = (account.to_owned(), account.to_owned());
             email_banner(Button::new("connect-email-banner-later").on_click(cx.listener(move |this, _, _, cx| this.postpone_email_reminder(later.clone(), cx))),
                 Button::new("connect-email-banner-add").on_click(cx.listener(move |this, _, window, cx| this.email_step_open(add.clone(), window, cx))))
@@ -1714,7 +1722,7 @@ pub(crate) fn email_code_step(email: &str, code: Div, error: Option<String>, bus
 
 #[cfg(test)]
 mod tests {
-    use super::{account_split, address_preview, computer_slots, device_view, email_read, failure_text, identity_of, local_groups, machine_label, open_preview_port, page_layout, parse_account, parse_devices, parse_links, parse_local_devices, parse_port, parse_preview, parse_status, phase, reminder_due, row_actions, shows_stop, stats, take_password, unused_for_30_days, Device, DeviceKind, DeviceStatus, DeviceView, Failure, InputState, Layout, LocalStatus, Phase, Remote, RowActions, Stats, REMINDER_AGAIN};
+    use super::{account_split, address_preview, computer_slots, device_view, email_read, failure_text, identity_of, local_groups, machine_label, open_preview_port, page_layout, parse_account, parse_devices, parse_links, parse_local_devices, parse_port, parse_preview, parse_status, phase, reminder_due, reminder_shown, row_actions, shows_stop, stats, take_password, unused_for_30_days, Device, DeviceKind, DeviceStatus, DeviceView, AccountEmail, Failure, InputState, Layout, LocalStatus, Phase, Remote, RowActions, Stats, REMINDER_AGAIN};
     use crate::i18n::tr_shared;
     // O nome explícito vence qualquer `test` trazido por glob.
     use core::prelude::v1::test;
@@ -1728,6 +1736,12 @@ mod tests {
         assert!(reminder_due(None, at));
         assert!(!reminder_due(Some(at), at + REMINDER_AGAIN - 1));
         assert!(reminder_due(Some(at), at + REMINDER_AGAIN));
+        // Pendente ou confirmado: sem aviso; o pendente já aparece no bloco do e-mail.
+        let email = |email: Option<&str>, pending: Option<&str>| AccountEmail { email: email.map(Into::into), pending: pending.map(Into::into) };
+        assert!(reminder_shown(&email(None, None), None, at));
+        assert!(!reminder_shown(&email(None, Some("a@b.co")), None, at));
+        assert!(!reminder_shown(&email(Some("a@b.co"), None), None, at));
+        assert!(!reminder_shown(&email(None, None), Some(at), at + 1));
         // Relógio que voltou não esconde o aviso para sempre, só até a data passar de novo.
         assert!(!reminder_due(Some(at), at - 10));
     }
@@ -1743,6 +1757,7 @@ mod tests {
         let refused = |code: &str| failure_text(&Failure { status: Some(400), code: Some(code.into()), ..Failure::local("x") });
         assert_eq!(refused("connect_email_invalid"), tr_shared("connect_email_invalid", &[]));
         assert_eq!(refused("connect_email_unavailable"), tr_shared("connect_email_unavailable", &[]));
+        assert_eq!(refused("connect_email_taken"), tr_shared("connect_email_taken", &[]));
     }
 
     /// O que entrou pela conta fica em "Aparelhos da conta"; aqui, só o desta máquina, com o pedido esperando primeiro.
@@ -2080,6 +2095,18 @@ mod tests {
         let mut other = super::Connect { entry: Some(super::Entry::Create), ..Default::default() };
         other.saved(refused("connect_account_taken"));
         assert_eq!(other.entry, Some(super::Entry::Create), "outra recusa não troca o formulário");
+    }
+
+    #[test]
+    fn creating_without_an_answer_says_the_account_may_exist() {
+        let mut connect = super::Connect { entry: Some(super::Entry::Create), saving: true, ..Default::default() };
+        assert_eq!(connect.saved(Err(Failure { uncertain: true, ..Failure::local("delivery_uncertain") })), None);
+        assert_eq!(connect.error, Some(super::tr("connect_error_account_maybe_created")));
+        assert_eq!(connect.entry, Some(super::Entry::Login), "criar de novo poderia dar nome já usado");
+
+        let mut login = super::Connect { entry: Some(super::Entry::Login), ..Default::default() };
+        login.saved(Err(Failure::local("network_error")));
+        assert_ne!(login.error, Some(super::tr("connect_error_account_maybe_created")), "entrar sem resposta não fala de conta criada");
     }
 
     #[test]

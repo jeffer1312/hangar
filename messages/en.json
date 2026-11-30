@@ -6634,6 +6634,7 @@
   "native_connect_error_already_linked": "This machine is already linked to Connect. Turn it off before linking another account or name.",
   "native_connect_error_machine_limit": "This account has reached its machine limit.",
   "native_connect_error_account_created": "Account created; sign in with it to link this computer.",
+  "native_connect_error_account_maybe_created": "The account may have been created, but the answer didn't arrive. Try signing in with it.",
   "native_connect_off": "Turn off",
   "native_connect_preview_stop": "Stop",
   "native_connect_preview_copy": "Copy link",
