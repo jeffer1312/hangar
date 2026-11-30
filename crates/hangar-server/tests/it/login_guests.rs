@@ -162,6 +162,18 @@ async fn serve_ana(sees_owner: bool) -> (std::net::SocketAddr, tokio::task::Join
     (address, task)
 }
 
+/// O andamento da criação atende o convidado com login que o porteiro já identificou.
+#[tokio::test]
+async fn login_guest_reads_the_creation_progress() {
+    let (address, task) = serve_ana(false).await;
+    let response = reqwest::Client::new().get(format!("http://{address}/api/sessions/creation-progress?name=dela-nova"))
+        .bearer_auth("guest").send().await.unwrap();
+    let status = response.status().as_u16();
+    let body: Value = response.json().await.unwrap_or_default();
+    assert_eq!(status, 200, "{body}");
+    task.abort();
+}
+
 /// Ver as sessões do dono não dá ao convidado com login o poder de fechá-las: o DELETE só alcança a dele.
 #[tokio::test]
 async fn login_guest_closes_only_its_own_sessions() {

@@ -355,6 +355,9 @@ impl Store {
             _ => Some(g),
         }
     }
+    pub fn by_id(&self, id: &str) -> Option<Guest> {
+        self.snapshot(true)?["guests"].as_array()?.iter().find(|g| g["id"] == id).and_then(guest)
+    }
     /// Algum convidado vê a sessão pela regra do `visible`: ela é de um convidado (na mesma vida), ou algum vê
     /// as do dono. Uma leitura, sem gravar a vida como o `owner` grava; arquivo ilegível é erro, nunca "ninguém".
     pub fn seen_by_any_guest(&self, name: &str, life: Option<&str>) -> Result<bool> {

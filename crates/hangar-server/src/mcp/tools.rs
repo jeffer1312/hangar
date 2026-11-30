@@ -72,11 +72,15 @@ fn guest_stays_here() -> Result<(), String> {
     }
 }
 
-/// O que não passa por rota que o porteiro do convidado confere e é só do dono.
-fn owner_only_tool(name: &str) -> bool {
-    ["vault_", "browser", "whatsapp_", "int__"].iter().any(|prefix| name.starts_with(prefix))
-        || matches!(name, "request_secret" | "scheduled_tasks" | "mission" | "integrations_list" | "integration_tools" | "integration_call")
-}
+/// As tools que agem pela sessão que chama: sem saber se ela é de convidado, não rodam.
+const SESSION_TOOLS: [&str; 10] = ["send", "new_session", "close_session", "interrupt", "child_status", "child_answer", "contract",
+    "group", "pair", "unpair"];
+
+/// O que a sessão de convidado com login usa; o resto do catálogo é só do dono.
+fn guest_tool(name: &str) -> bool { SESSION_TOOLS.contains(&name) || matches!(name, "who_am_i" | "sessions" | "html_render") }
+
+/// O que a chamada não deixou saber: quem chama, ou se a sessão dele é de convidado.
+enum Unknown { Caller(String), Guests(String) }
 
 /// Marca onde a tool parou; fora de uma chamada do MCP não faz nada.
 pub(super) fn fail(code: &'static str) { let _ = FAILURE.try_with(|failure| failure.set(Some(code))); }
@@ -622,9 +626,11 @@ impl Tools {
         let external_started = external_started.unwrap_or_default();
         let guest = match self.calling_guest(headers).await {
             Ok(guest) => guest,
-            Err(msg) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
+            Err(Unknown::Caller(msg)) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
+            Err(Unknown::Guests(msg)) if SESSION_TOOLS.contains(&name) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
+            Err(Unknown::Guests(_)) => None,
         };
-        if guest.is_some() && owner_only_tool(name) {
+        if guest.is_some() && !guest_tool(name) {
             return CallToolResult::error(vec![ContentBlock::text(format!(
                 "erro_fora_do_convidado: {name} é só do dono; a sessão de convidado não o usa"))]);
         }
@@ -703,14 +709,16 @@ impl Tools {
         outcome.unwrap_or_else(|msg| CallToolResult::error(vec![ContentBlock::text(msg)]))
     }
 
-    /// O convidado com login dono da sessão que chama; a voz e quem não se identifica agem como o dono.
-    async fn calling_guest(&self, headers: &HeaderMap) -> Result<Option<crate::login_guests::store::Guest>, String> {
-        let home = self.home();
-        let local = Local { home: &home, mux: &self.st.list.env().mux };
-        match identity::resolve(headers, &local, &self.st.cfg.internal_secret).await {
-            Ok((name, origin)) if origin != Origin::Voice => self.login_guest_of(&name).await,
-            _ => Ok(None),
-        }
+    /// O convidado com login dono da sessão que chama. A voz e o cliente sem cabeçalho de identidade agem como
+    /// o dono; cabeçalho que não resolve é recusa, nunca o dono.
+    async fn calling_guest(&self, headers: &HeaderMap) -> Result<Option<crate::login_guests::store::Guest>, Unknown> {
+        if !identity::presented(headers) { return Ok(None); }
+        let (name, origin) = self.resolve(headers).await.map_err(|reason| {
+            tracing::warn!(code = "mcp_caller_unknown", %reason, "MCP: cabeçalho de identidade sem sessão viva");
+            Unknown::Caller(reason)
+        })?;
+        if origin == Origin::Voice { return Ok(None); }
+        self.login_guest_of(&name).await.map_err(Unknown::Guests)
     }
 
     pub(super) fn telemetry(&self) -> Option<&hangar_telemetry::Telemetry> { self.st.counting() }
@@ -755,6 +763,12 @@ impl Tools {
     /// O convidado com login dono da sessão `name`; `None` = sessão do dono. Convidados ilegíveis sem última leitura
     /// boa é erro: a lista inteira não sai sem saber quem pergunta.
     async fn login_guest_of(&self, name: &str) -> Result<Option<crate::login_guests::store::Guest>, String> {
+        // Nascendo para um convidado, antes do dono gravado: já é dele.
+        if let Some(id) = self.st.login_guests.opening_owner(name) {
+            let store = self.st.login_guests.store.clone();
+            return tokio::task::spawn_blocking(move || store.by_id(&id)).await.ok().flatten().map(Some)
+                .ok_or_else(|| "sessions_guests_unreadable: o convidado da sessão que nasce não foi lido".to_owned());
+        }
         let life = crate::login_guests::gate::session_life(&self.st, name).await;
         let (store, name) = (self.st.login_guests.store.clone(), name.to_owned());
         tokio::task::spawn_blocking(move || {
@@ -1024,7 +1038,8 @@ impl Tools {
         if alvo == me { return Err(format!("recusado: '{alvo}' é esta sessão — peça pra outra fechar")); }
         // O DELETE responde ok para nome que não existe: nome errado não pode virar "fechada".
         let home = self.home();
-        if !identity::exists(&Local { home: &home, mux: &self.st.list.env().mux }, alvo).await {
+        // Para o convidado responde o porteiro: o erro não diz se a sessão do dono existe.
+        if acting_guest().is_none() && !identity::exists(&Local { home: &home, mux: &self.st.list.env().mux }, alvo).await {
             return Err(format!("sessão '{alvo}' não existe (tool `sessions`)"));
         }
         self.ok_from(Some(&me), Method::DELETE, &format!("/api/sessions/{}", segment(alvo)), None).await.map(dict)
@@ -1049,7 +1064,7 @@ impl Tools {
         };
         let alvo = alvo.as_str();
         let home = self.home();
-        if !identity::exists(&Local { home: &home, mux: &self.st.list.env().mux }, alvo).await {
+        if acting_guest().is_none() && !identity::exists(&Local { home: &home, mux: &self.st.list.env().mux }, alvo).await {
             return Err(format!("sessão '{alvo}' não existe (tool `sessions`)"));
         }
         self.linked_child(&me, alvo, "erro_interromper_nao_ligada").await?;
@@ -1808,6 +1823,17 @@ mod tests {
         assert_eq!(seen[0]["question"], "Qual base?", "a pergunta da sessão dele aparece");
         assert_eq!((&seen[0]["pair_peers"], &seen[0]["linked_by"], &seen[1]["orphaned_from"]), (&json!(["irma"]), &Value::Null, &Value::Null));
         assert!(!seen.iter().any(|r| r.to_string().contains("segredo")), "{seen:?}");
+    }
+
+    /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
+    #[test]
+    fn every_catalog_tool_is_classified_for_the_login_guest() {
+        const OWNER_ONLY: [&str; 20] = ["browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "request_secret",
+            "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "whatsapp_chats", "whatsapp_read",
+            "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call"];
+        for name in super::super::tool_names() {
+            assert!(guest_tool(name) != OWNER_ONLY.contains(name), "{name}: classifique para o convidado com login");
+        }
     }
 
     #[tokio::test]
