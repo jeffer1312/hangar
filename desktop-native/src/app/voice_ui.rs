@@ -637,6 +637,8 @@ fn failure_text(code: &str) -> Option<String> {
         "account_missing" => tr("voice_account_missing"),
         "connection_lost" => tr("voice_connection_lost"),
         "taken" => tr("voice_taken"),
+        "busy" => tr("voice_busy"),
+        "owner_took_call" => tr("voice_owner_took_call"),
         "refused" | "bad_hello" => tr("voice_refused"),
         _ => return None,
     })
@@ -1895,7 +1897,7 @@ mod tests {
     #[test]
     fn every_call_failure_code_has_a_voice_text() {
         for code in ["microphone", "speaker", "app_server", "realtime", "network", "timeout", "organizer", "closed", "audio_stopped", "disabled",
-            "codex_missing", "account_missing", "connection_lost", "taken", "refused", "bad_hello", "failed"] {
+            "codex_missing", "account_missing", "connection_lost", "taken", "busy", "owner_took_call", "refused", "bad_hello", "failed"] {
             let text = failure_text(code).unwrap_or_default();
             assert!(!text.is_empty() && !text.starts_with("voice_") && !text.contains("terminal"), "{code}: {text}");
         }

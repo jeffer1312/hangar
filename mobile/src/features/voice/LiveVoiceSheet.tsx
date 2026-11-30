@@ -86,6 +86,8 @@ const ERRORS: Record<string, () => string> = {
   opening_timeout: m.native_live_voice_error_opening_timeout,
   timeout: m.live_voice_error_timeout,
   taken: m.live_voice_taken,
+  busy: m.live_voice_busy,
+  owner_took_call: m.live_voice_owner_took_call,
 };
 const MEMORY_KINDS: Record<VoiceMemory['kind'], () => string> = {
   pessoa: m.live_voice_memory_kind_pessoa, preferencia: m.live_voice_memory_kind_preferencia,
