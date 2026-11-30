@@ -202,8 +202,10 @@ fn log_panics() {
             let _ = writeln!(file, "{line}");
         }
         // Só o pânico da thread principal fecha a janela; o de uma tarefa do tokio fica no log e o app segue.
-        if thread == "main" {
-            let _ = std::fs::write(dir.join(CRASH_FILE), &line);
+        // No Windows o pânico atravessa a janela do sistema e vira um segundo, "cannot unwind", sem o lugar: vale o primeiro.
+        if thread == "main" && !MAIN_PANICKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            let panic_at = info.location().map(|at| panic_site(at.file(), at.line()));
+            let _ = std::fs::write(dir.join(CRASH_FILE), serde_json::json!({"error": line, "panic_at": panic_at}).to_string());
             // Daemon de notificação travado não pode segurar a janela morta aberta.
             let (done, wait) = std::sync::mpsc::channel();
             std::thread::spawn(move || {
@@ -217,13 +219,46 @@ fn log_panics() {
 }
 
 const CRASH_FILE: &str = "native-crash.txt";
+static MAIN_PANICKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// A queda da execução anterior: o texto do aviso e o lugar que vai à telemetria (nunca a mensagem).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Crash {
+    pub error: String,
+    pub panic_at: Option<String>,
+}
 
 /// Erro que fechou a execução anterior, lido uma vez: quem abre depois não vê o mesmo aviso.
-fn take_crash() -> Option<String> {
+fn take_crash() -> Option<Crash> {
     let path = log_dir().join(CRASH_FILE);
     let text = std::fs::read_to_string(&path).ok()?;
     let _ = std::fs::remove_file(&path);
-    Some(text.trim().to_owned()).filter(|text| !text.is_empty())
+    parse_crash(&text)
+}
+
+/// Versão anterior gravava só o texto.
+fn parse_crash(text: &str) -> Option<Crash> {
+    let crash = match serde_json::from_str::<serde_json::Value>(text) {
+        Ok(value) => Crash { error: value["error"].as_str().unwrap_or_default().trim().to_owned(), panic_at: value["panic_at"].as_str().map(str::to_owned) },
+        Err(_) => Crash { error: text.trim().to_owned(), panic_at: None },
+    };
+    Some(crash).filter(|crash| !crash.error.is_empty())
+}
+
+/// O lugar do pânico no formato `panic_at` da telemetria: o arquivo sem `.rs`, com `.` no lugar das pastas, e a linha,
+/// em até 64 caracteres; comprido demais perde o começo, não o arquivo. Fora do repositório é `dependency`.
+fn panic_site(file: &str, line: u32) -> String {
+    let file = file.replace('\\', "/");
+    let (prefix, rest) = match file.find("/crates/hangar-") {
+        Some(at) => ("crates.", &file[at + "/crates/".len()..]),
+        None if !file.starts_with('/') && !file.starts_with("..") && !file.contains(':') => ("desktop-native.", file.as_str()),
+        None => return "dependency".to_owned(),
+    };
+    let line = format!(":{line}");
+    let dotted = rest.trim_end_matches(".rs").replace('/', ".").to_ascii_lowercase();
+    let room = 64 - prefix.len() - line.len();
+    let tail: String = dotted.chars().rev().take(room).collect::<Vec<_>>().into_iter().rev().collect();
+    format!("{prefix}{tail}{line}")
 }
 
 /// O script chama o atalho do assistente (`HANGAR_ASKPASS`) com o motivo e, quando o `sudo -S` recusou a senha anterior,
@@ -295,6 +330,25 @@ mod tests {
     use super::*;
     // O glob da gpui_kit traz um `test` que colide com o atributo padrão; o nome explícito vence o glob.
     use core::prelude::v1::test;
+
+    #[test]
+    fn panic_site_names_the_app_file_and_line() {
+        assert_eq!(panic_site("src\\app\\controls.rs", 42), "desktop-native.src.app.controls:42");
+        assert_eq!(panic_site("vendor/gpui-pre-windows-0.3.12/src/events.rs", 7), "desktop-native.vendor.gpui-pre-windows-0.3.12.src.events:7");
+        assert_eq!(panic_site("C:\\b\\hangar\\crates\\hangar-api\\src\\lib.rs", 3), "crates.hangar-api.src.lib:3");
+        assert_eq!(panic_site("/rustc/abc/library/core/src/panicking.rs", 225), "dependency");
+        assert_eq!(panic_site("C:\\Users\\m\\.cargo\\registry\\src\\x\\tokio-1.0\\src\\lib.rs", 9), "dependency");
+        let long = panic_site("vendor/gpui-pre-windows-0.3.12/src/platform/windows/window_procedures.rs", 1234);
+        assert!(long.len() <= 64 && long.starts_with("desktop-native.") && long.ends_with("window_procedures:1234"), "{long}");
+    }
+
+    #[test]
+    fn crash_file_keeps_the_error_and_the_place() {
+        let written = serde_json::json!({"error": "pânico na thread main: index out of bounds", "panic_at": "desktop-native.src.interaction:171"}).to_string();
+        assert_eq!(parse_crash(&written), Some(Crash { error: "pânico na thread main: index out of bounds".into(), panic_at: Some("desktop-native.src.interaction:171".into()) }));
+        assert_eq!(parse_crash("[2026-11-30] pânico na thread main"), Some(Crash { error: "[2026-11-30] pânico na thread main".into(), panic_at: None }), "arquivo da versão anterior");
+        assert_eq!(parse_crash("  "), None);
+    }
 
     #[test]
     fn askpass_mode_takes_the_reason_and_the_retry_marker() {

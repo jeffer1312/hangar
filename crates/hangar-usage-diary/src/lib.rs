@@ -39,8 +39,8 @@ const FIELDS: &[(&str, Kind)] = &[
     ("provider", Text), ("codigo", Text), ("detalhe", Text), ("ms", Int), ("cli", Text),
     ("req", Text), ("seq", Int), ("pilha", Text), ("so", Text), ("navegador", Text),
     ("versao", Text), ("vista", Text), ("tela_px", Text), ("backend", Text),
-    // A projeção da telemetria lê estes três só por lista fechada (`hangar_telemetry::diary`).
-    ("runtime", Text), ("classe", Text), ("alvo", Text),
+    // A projeção da telemetria lê estes quatro só por lista fechada (`hangar_telemetry::diary`).
+    ("runtime", Text), ("classe", Text), ("alvo", Text), ("panic_at", Text),
     ("inicio_backend", Text), ("pid_backend", Int), ("comando", Text), ("erro_tipo", Text),
     ("causa_tipo", Text), ("errno", Int), ("winerror", Int), ("retorno", Int),
     ("limite_ms", Int), ("simultaneos", Int), ("etapa", Text), ("caracteres", Int),

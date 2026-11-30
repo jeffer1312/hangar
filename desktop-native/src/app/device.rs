@@ -1279,6 +1279,8 @@ pub(super) struct ClientTelemetry {
     app_ready_pending: bool,
     settings_probe: u64,
     settings_day: HashMap<String, (String, String)>,
+    /// Onde a execução anterior caiu (`panic_at`), para o `app.crash`.
+    crash_site: Option<String>,
     unsent: Arc<Unsent>,
 }
 
@@ -1337,9 +1339,10 @@ impl Unsent {
 
 impl ClientTelemetry {
     /// Do pânico só fica o "houve": o texto leva caminho e mensagem.
-    pub(super) fn new(crash: Option<&str>) -> Self {
+    pub(super) fn new(crash: Option<&crate::Crash>) -> Self {
         let unsent = Unsent { crashed: AtomicBool::new(crash.is_some()), ..Unsent::default() };
-        Self { visible: VisibleTime::default(), visible_since: None, chat_open: None, app_ready_pending: true, settings_probe: 0, settings_day: HashMap::new(), unsent: Arc::new(unsent) }
+        Self { visible: VisibleTime::default(), visible_since: None, chat_open: None, app_ready_pending: true, settings_probe: 0, settings_day: HashMap::new(),
+            crash_site: crash.and_then(|crash| crash.panic_at.clone()), unsent: Arc::new(unsent) }
     }
     pub(super) fn hidden(&mut self, now: Instant) {
         if let Some(since) = self.visible_since.take() { self.add_visible(since, now, Utc::now()); }
@@ -1405,7 +1408,11 @@ impl ClientTelemetry {
     pub(super) fn take_app_ready(&mut self, counts: bool) -> bool { std::mem::take(&mut self.app_ready_pending) && counts }
     /// Uma vez por queda.
     fn take_crash(&mut self) -> Option<Value> {
-        self.unsent.crashed.swap(false, Ordering::SeqCst).then(|| telemetry_batch(serde_json::json!({"evento": "app.crash", "nivel": "erro", "codigo": "panic"})))
+        self.unsent.crashed.swap(false, Ordering::SeqCst).then(|| {
+            let mut event = serde_json::json!({"evento": "app.crash", "nivel": "erro", "codigo": "panic"});
+            if let Some(site) = &self.crash_site { event["panic_at"] = Value::from(site.as_str()); }
+            telemetry_batch(event)
+        })
     }
 }
 
@@ -1709,20 +1716,24 @@ mod telemetry_tests {
     }
 
     #[test]
-    fn telemetry_crash_event_never_carries_the_panic_text() {
+    fn telemetry_crash_event_carries_the_place_never_the_panic_text() {
         let panic = "[2026-11-26 10:00:00] pânico na thread main (v1.2.3): called `Option::unwrap()` on a `None` value at src/app.rs:42";
-        let mut telemetry = ClientTelemetry::new(Some(panic));
+        let crash = crate::Crash { error: panic.into(), panic_at: Some("desktop-native.src.app:42".into()) };
+        let mut telemetry = ClientTelemetry::new(Some(&crash));
         let mut crash = telemetry.take_crash().unwrap();
         let ts = crash["eventos"][0].as_object_mut().unwrap().remove("ts").expect("o servidor só marca a linha com horário");
         assert!(chrono::DateTime::parse_from_rfc3339(ts.as_str().unwrap()).is_ok());
-        assert_eq!(crash, serde_json::json!({"eventos": [stamped(serde_json::json!({"evento": "app.crash", "nivel": "erro", "codigo": "panic"}))]}));
+        assert_eq!(crash, serde_json::json!({"eventos": [stamped(serde_json::json!({"evento": "app.crash", "nivel": "erro", "codigo": "panic",
+            "panic_at": "desktop-native.src.app:42"}))]}));
         assert_eq!(telemetry.take_crash(), None, "um por queda");
         assert_eq!(ClientTelemetry::new(None).take_crash(), None);
+        let unplaced = crate::Crash { error: panic.into(), panic_at: None };
+        assert!(ClientTelemetry::new(Some(&unplaced)).take_crash().unwrap()["eventos"][0].get("panic_at").is_none());
     }
 
     #[test]
     fn telemetry_failed_send_comes_back_in_the_next_one() {
-        let mut telemetry = ClientTelemetry::new(Some("pânico"));
+        let mut telemetry = ClientTelemetry::new(Some(&crate::Crash { error: "pânico".into(), panic_at: None }));
         assert!(telemetry.take_crash().is_some());
         assert!(telemetry.unsent.failed(false, |u| u.crashed.store(true, Ordering::SeqCst)).is_some(), "a primeira falha vai ao log");
         assert!(telemetry.unsent.failed(false, |u| u.crashed.store(true, Ordering::SeqCst)).is_none(), "as seguintes, não");
