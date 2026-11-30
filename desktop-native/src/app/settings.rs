@@ -10,6 +10,7 @@ use gpui_kit::component::{color_picker::{ColorPicker, ColorPickerEvent, ColorPic
     IndexPath, select::{Select, SelectEvent, SelectState}, searchable_list::{SearchableListItem, SearchableVec}};
 
 mod appearance_page;
+mod row_layout_box;
 mod beta_page;
 pub(crate) mod memory_dream;
 mod guide;
@@ -80,7 +81,7 @@ impl Page {
 
 /// Linhas da Aparência que a busca acha: título e descrição, como chaves de tradução. O título é também
 /// o que a linha desenhada compara para se destacar.
-const APPEARANCE_ROWS: [(&str, Option<&str>); 39] = [
+const APPEARANCE_ROWS: [(&str, Option<&str>); 40] = [
     ("settings_live", None), ("settings_reset", Some("settings_reset_hint")),
     ("settings_style", Some("settings_style_hint")), ("settings_theme", None),
     ("settings_panels", Some("settings_panels_floating_desc")), ("settings_palette", Some("settings_palette_desc")),
@@ -97,7 +98,7 @@ const APPEARANCE_ROWS: [(&str, Option<&str>); 39] = [
     ("settings_tool_calls", None), ("settings_task_list", None), ("settings_thinking", None), ("settings_table_chart", None),
     ("settings_ask_highlight", Some("settings_ask_highlight_desc")),
     ("settings_collapsed_nav", None), ("settings_sidebar_density", Some("settings_sidebar_density_hint")), ("settings_sidebar_height", Some("settings_only_floating")),
-    ("settings_sidebar_grouping", Some("settings_sidebar_grouping_desc")),
+    ("settings_sidebar_grouping", Some("settings_sidebar_grouping_desc")), ("settings_row_layout", Some("settings_row_layout_hint")),
 ];
 
 /// Linhas das outras páginas prontas, no mesmo formato.
@@ -396,6 +397,12 @@ pub(super) struct SettingsUi {
     drag: Option<(Point<Pixels>, [f32; 2])>,
     /// Onde ligar o desfoque, aberto pelo botão da linha (o tooltip não chega pelo teclado).
     blur_hint: bool,
+    /// Peça que o editor das linhas acabou de mudar e quando: ela brilha na barra e nas abas por um instante.
+    pub(super) row_flash: Option<(crate::row_layout::Change, Instant)>,
+    /// O editor das linhas aberto sobre a conversa, na vista escolhida.
+    pub(super) row_editor: Option<crate::row_layout::View>,
+    /// Recusa ou aviso do editor das linhas, com a hora em que apareceu.
+    row_notice: Option<(String, Instant)>,
     /// Code Mode já ligado no settings.json do servidor (`GET /api/claude/code-mode`), por conexão; `None` antes de perguntar.
     code_mode_settings: Option<(u64, bool)>,
     /// Opções da tela Beta no servidor (`/api/session-options`), por conexão; `None` dentro = ainda lendo.
@@ -533,7 +540,7 @@ impl SettingsUi {
         }));
         Self { sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
             accent_picker, tint_picker, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
-            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, code_mode_settings: None, session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
+            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }
 
@@ -709,6 +716,17 @@ impl Hangar {
         }
         if !next.tab_preview || !next.navigation.tabs() { self.close_tab_preview(cx); }
         if before.keep_in_tray != next.keep_in_tray { self.sync_tray(cx); }
+        // O editor das linhas acompanha a navegação: mexer na vista que não está na tela não mostra nada.
+        if before.navigation != next.navigation && self.settings_ui.row_editor.is_some() {
+            self.settings_ui.row_editor = Some(if next.navigation.tabs() { crate::row_layout::View::Tabs } else { crate::row_layout::View::Sidebar });
+        }
+        // Compacta/Completa (daqui, da bandeja, do Restaurar ou de outra máquina) manda na faixa sob o nome das abas.
+        let mut layout = crate::row_layout::get();
+        if layout.tabs.below_visible() != next.tabs_full {
+            layout.align_tabs(next.tabs_full);
+            let change = crate::row_layout::set(layout, None);
+            if save { self.save_row_layout(change.generation); }
+        }
         if save {
             let (connection, tx) = (self.connection, self.tx.clone());
             self.runtime.spawn(async move {
@@ -718,6 +736,26 @@ impl Hangar {
             });
         }
         cx.notify();
+    }
+
+    /// Aplica o layout das linhas na hora e grava; a Compacta/Completa da Aparência acompanha a faixa sob o nome.
+    pub(super) fn apply_row_layout(&mut self, next: crate::row_layout::RowLayout, piece: Option<crate::row_layout::ItemKind>, cx: &mut Context<Self>)
+        -> crate::row_layout::Change {
+        let below = next.tabs.below_visible();
+        let change = crate::row_layout::set(next, piece);
+        self.save_row_layout(change.generation);
+        let appearance = appearance::get();
+        if appearance.tabs_full != below { self.apply_appearance(Appearance { tabs_full: below, ..appearance }, true, cx); } else { cx.notify(); }
+        change
+    }
+
+    fn save_row_layout(&self, generation: u64) {
+        let (connection, tx) = (self.connection, self.tx.clone());
+        self.runtime.spawn(async move {
+            let result = tokio::task::spawn_blocking(move || crate::row_layout::save(generation)).await
+                .map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            if result.is_err() { let _ = tx.send(Envelope { connection, selection: None, payload: Payload::RowLayoutSaved(result) }).await; }
+        });
     }
 
     fn receive_disk_appearance(&mut self, read: Result<Appearance, String>, window: &mut Window, cx: &mut Context<Self>) {

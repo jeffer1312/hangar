@@ -339,6 +339,9 @@ pub(super) struct Sidebar {
     pub(super) tab_follow: std::cell::Cell<u64>,
     /// A linha desenhada agora está trocando de seção: o avatar dela fica parado (`nav_avatar`).
     pub(super) still_avatar: std::cell::Cell<bool>,
+    /// Desde quando cada sessão está no estado de agora (trabalhando ou esperando você), pela primeira vez que este app
+    /// a viu nele: a lista não traz o início do turno.
+    pub(super) state_since: std::cell::RefCell<HashMap<String, (String, Instant)>>,
 }
 
 impl Sidebar {
@@ -347,7 +350,7 @@ impl Sidebar {
         cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()).detach();
         Self { filter, collapsed: load_json(collapsed_path()), group_leads: load_json(group_leads_path()), leads_gen: 0, deleting: HashSet::new(), dismissing: HashSet::new(), revealed: HashMap::new(), editing: None, renaming: HashSet::new(), reopening: HashSet::new(), follow: None, lost: None, moving: HashMap::new(),
             menu: None, menu_seq: 0, rename_seq: 0, chain: None, chain_seq: 0, focus_tab: None, remote_focus: HashMap::new(), collapse_gen: 0, button_menu: None, hover: None, last_sub: Default::default(), press_seq: 0,
-            long_pressed: false, rail_anim: None, resize: None, grouping: Default::default(), flip: Default::default(), tab_flip: Default::default(), tab_follow: Default::default(), still_avatar: Default::default() }
+            long_pressed: false, rail_anim: None, resize: None, grouping: Default::default(), flip: Default::default(), tab_flip: Default::default(), tab_follow: Default::default(), still_avatar: Default::default(), state_since: Default::default() }
     }
 
     /// Troca de servidor: o que é da conexão anterior sai; filtro e grupos recolhidos são deste computador e ficam.

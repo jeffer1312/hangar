@@ -45,7 +45,7 @@ fn tab(name: &str, provider: &str, on: bool, pct: f64, plate: Option<Div>, width
     let avatar = chrome::session_avatar(&chrome::AvatarLook::new(provider, None, "idle", false), 20., None).into_any_element();
     let card = app::tab_frame(on, false, false, false).w(px(width)).relative()
         .child(app::with_context_ring(avatar, Some(pct), 20.))
-        .child(app::tab_title(tr_shared(name, &[]), None, false, false, None, None));
+        .child(app::tab_title(tr_shared(name, &[]), None, false, false, None));
     div().relative().flex_shrink_0().child(card).children(plate)
 }
 

@@ -641,6 +641,11 @@ impl Hangar {
                 segmented("sidebar-density", &[tr("settings_sidebar_normal"), tr("settings_sidebar_compact")], a.sidebar_compact as usize, conversations_nav,
                     |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.sidebar_compact = index == 1; this.apply_appearance(next, true, cx); }, cx),
                 true))
+            .child(self.line("settings_row_layout", Some(tr("settings_row_layout_hint")), !conversations_nav,
+                Button::new("row-layout-open").outline().small().icon(IconName::SlidersHorizontal).label(tr("settings_row_layout_open"))
+                    .disabled(conversations_nav)
+                    .on_click(cx.listener(|this, _, window, cx| this.open_row_editor(window, cx))).into_any_element(),
+                true))
             .child(self.line("settings_tabs_detail", Some(tr("settings_tabs_only")), tabs_nav,
                 segmented("tabs-detail", &[tr("settings_sidebar_compact"), tr("settings_tabs_full")], a.tabs_full as usize, tabs_nav,
                     |this: &mut Hangar, index, _: &mut Window, cx| { let mut next = appearance::get(); next.tabs_full = index == 1; this.apply_appearance(next, true, cx); }, cx),

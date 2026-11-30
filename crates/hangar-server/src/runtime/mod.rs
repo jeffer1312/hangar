@@ -25,7 +25,7 @@ pub mod queue {
     pub(crate) use hangar_core::fs::atomic_write_inspected;
     pub use hangar_runtime_queue::{
         Action, CODEX_LIFE, Lease, Operation, QueueActor, State, Status, Store,
-        acquire_lease, acquire_lease_within, discard, oldest_waiting, refusal, waiting_ids,
+        acquire_lease, acquire_lease_within, discard, oldest_waiting, refusal, waiting_ids, waiting_in,
     };
     pub(crate) use hangar_runtime_queue::{CAP, legacy_rows, projection_path, queue_text_ok};
     pub(super) use hangar_runtime_queue::{BATCH_SIZE_MESSAGE, BATCH_TOO_LARGE, BatchValidator, queue_problem};

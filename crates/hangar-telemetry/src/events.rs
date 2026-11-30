@@ -278,6 +278,13 @@ pub fn model(provider: Provider, value: &str, engine: bool) -> Code {
 
 const ON_OFF: &[&str] = &["on", "off"];
 
+/// Onde cada peça da linha da sessão está, no editor das linhas do PC (`row_layout` do app nativo).
+const ROW_SIDEBAR_SLOTS: &[&str] = &["line1", "line2", "line3", "line4", "line5", "hidden"];
+const ROW_TAB_SLOTS: &[&str] = &["main", "below", "plate", "hidden"];
+const ROW_MARK: &[&str] = &["large", "small", "none"];
+const ROW_STATE: &[&str] = &["auto", "badge", "end", "text"];
+const ROW_HEIGHT: &[&str] = &["fit", "same"];
+
 /// As preferências do retrato diário (`Event::Settings`) e os valores de cada uma. Os clientes já mandam
 /// nestes nomes; valor livre (nome de fonte, cor, modelo) não tem nome aqui e sai `other`.
 pub const SETTINGS: &[(&str, &[&str])] = &[
@@ -325,6 +332,72 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("computer_use", ON_OFF),
     ("whatsapp", &["installed", "no"]),
     ("jev", &["configured", "no"]),
+    ("row_layout", &["default", "custom"]),
+    ("row_sidebar_lines", &["base", "plus_one", "plus_two"]),
+    ("row_sidebar_mark", ROW_MARK),
+    ("row_sidebar_state", ROW_STATE),
+    ("row_sidebar_ring", ON_OFF),
+    ("row_sidebar_height", ROW_HEIGHT),
+    ("row_tabs_mark", ROW_MARK),
+    ("row_tabs_state", ROW_STATE),
+    ("row_tabs_ring", ON_OFF),
+    ("row_tabs_height", ROW_HEIGHT),
+    ("row_sidebar_number", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_no_terminal", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_badges", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_group", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_review", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_questions", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_orphan", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_engine", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_sync", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_diff", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_context", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_model", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_plan", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_loop", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_limit", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_dirty", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_working_time", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_children", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_ports", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_cost", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_waiting", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_queue", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_account", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_time", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_summary", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_machine", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_folder", ROW_SIDEBAR_SLOTS),
+    ("row_sidebar_branch", ROW_SIDEBAR_SLOTS),
+    ("row_tabs_number", ROW_TAB_SLOTS),
+    ("row_tabs_no_terminal", ROW_TAB_SLOTS),
+    ("row_tabs_badges", ROW_TAB_SLOTS),
+    ("row_tabs_group", ROW_TAB_SLOTS),
+    ("row_tabs_review", ROW_TAB_SLOTS),
+    ("row_tabs_questions", ROW_TAB_SLOTS),
+    ("row_tabs_orphan", ROW_TAB_SLOTS),
+    ("row_tabs_engine", ROW_TAB_SLOTS),
+    ("row_tabs_sync", ROW_TAB_SLOTS),
+    ("row_tabs_diff", ROW_TAB_SLOTS),
+    ("row_tabs_context", ROW_TAB_SLOTS),
+    ("row_tabs_model", ROW_TAB_SLOTS),
+    ("row_tabs_plan", ROW_TAB_SLOTS),
+    ("row_tabs_loop", ROW_TAB_SLOTS),
+    ("row_tabs_limit", ROW_TAB_SLOTS),
+    ("row_tabs_dirty", ROW_TAB_SLOTS),
+    ("row_tabs_working_time", ROW_TAB_SLOTS),
+    ("row_tabs_children", ROW_TAB_SLOTS),
+    ("row_tabs_ports", ROW_TAB_SLOTS),
+    ("row_tabs_cost", ROW_TAB_SLOTS),
+    ("row_tabs_waiting", ROW_TAB_SLOTS),
+    ("row_tabs_queue", ROW_TAB_SLOTS),
+    ("row_tabs_account", ROW_TAB_SLOTS),
+    ("row_tabs_time", ROW_TAB_SLOTS),
+    ("row_tabs_summary", ROW_TAB_SLOTS),
+    ("row_tabs_machine", ROW_TAB_SLOTS),
+    ("row_tabs_folder", ROW_TAB_SLOTS),
+    ("row_tabs_branch", ROW_TAB_SLOTS),
 ];
 
 /// A preferência e o valor dela pela lista `SETTINGS`: preferência fora da lista é `None`, valor fora sai `other`.
@@ -774,6 +847,8 @@ mod tests {
         assert_eq!(pair("font", "Fira Code"), Some(("font", "other")), "nome de fonte nunca sai");
         assert_eq!(pair("default_provider", "meu-motor"), Some(("default_provider", "other")));
         assert_eq!(pair("modelo", "opus"), None);
+        assert_eq!(pair("row_sidebar_model", "line4"), Some(("row_sidebar_model", "line4")));
+        assert_eq!(pair("row_tabs_cost", "line1"), Some(("row_tabs_cost", "other")), "faixa da barra lateral não vale na aba");
         let unique: std::collections::BTreeSet<&str> = SETTINGS.iter().map(|(s, _)| *s).collect();
         assert_eq!(unique.len(), SETTINGS.len());
     }
