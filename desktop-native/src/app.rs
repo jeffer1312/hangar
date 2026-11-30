@@ -117,6 +117,9 @@ pub(crate) use reviews::{Comment as ReviewComment, Summary as ReviewSummary, Thr
     row_view as review_row_view, thread_actions as review_thread_actions, thread_box as review_thread_box, thread_buttons as review_thread_buttons};
 pub(crate) use scheduled::{row_frame as scheduled_row_frame, row_text as scheduled_row_text};
 pub(crate) use status::parts as status_parts;
+pub(crate) use connect::{email_banner as connect_email_banner, email_code_step as connect_email_code_step,
+    email_form_step as connect_email_form_step, email_section as connect_email_section, email_section_ready as connect_email_section_ready};
+pub(crate) use sync::labeled_field;
 pub(crate) use sign_in::{account_top as sign_in_account_top, default_picks as sign_in_default_picks, enter_button as sign_in_enter_button,
     form_field as sign_in_form_field, form_heading as sign_in_form_heading, machine_subtitle as sign_in_machine_subtitle,
     pick_checkbox as sign_in_pick_checkbox, pick_row as sign_in_pick_row, section_heading as sign_in_section_heading, sign_in_card,
@@ -1371,6 +1374,7 @@ impl Hangar {
                     match name.as_str() {
                         "update-confirm" => crate::update::confirm::open_preview(false, window, cx),
                         "whats-new" => crate::update::confirm::open_preview(true, window, cx),
+                        "telemetry-notice" => machines::telemetry_notice::open_preview(window, cx),
                         _ => crate::news::open_preview(name, window, cx),
                     }
                 });
@@ -2543,11 +2547,9 @@ impl Hangar {
                     if visible { self.redraw(panes::Area::Nav, cx); self.work_reviews_changed(&server, cx); }
                     stored.is_some()
                 }
-                // Celular que ainda não tinha aparecido: a dica do "No PC / Fora", uma vez por aparelho.
+                // Com celular conectado, a dica do "No PC / Fora".
                 else if frame.event == "devices" {
-                    // O aparelho só vai ao visto quando a dica é respondida (`Tour::choose`).
-                    visible = self.tour.devices_seen(&frame.data);
-                    if visible { self.offer_tip(crate::tour::steps::PRESENCE); }
+                    visible = crate::tour::has_phone(&frame.data) && self.offer_tip(crate::tour::steps::PRESENCE);
                     true
                 }
                 else if frame.event == "shortcut_terminals" {
@@ -9198,7 +9200,7 @@ impl Hangar {
                 let changed = self.tour.absorb(server.clone());
                 // O que mudou aqui durante a leitura não estava na união que subiu: vai agora. Sem isso, a união já subiu
                 // e basta o arquivo local.
-                if self.tour.seen.for_server() != server.for_server() { self.save_tour(); }
+                if self.tour.seen != server { self.save_tour(); }
                 else if changed { self.save_tour_local(); }
             }
             Ok(None) => crate::log_line("tour: servidor sem /api/tour-progress, vale o local"),

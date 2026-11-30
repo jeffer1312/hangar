@@ -741,11 +741,14 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `telemetry_routes.rs` e `telemetry_hooks.rs`.** Um aceite só, o do escopo 3 no
   `PUT /api/telemetry`, cobre a opção B e o retrato diário de preferências do servidor e dos apps
   (`POST /api/telemetry`, lista fechada de `events::SETTINGS`); servidor que anuncia só o escopo 2
-  segue com o aviso de preferências. Um aceite anterior não liga B, e `consent: false` em qualquer
+  segue com o aviso de preferências. Máquina sem resposta coleta pelo padrão (aceite `by_default`; o
+  `GET` diz `notice` até o primeiro sim, e os apps mostram uma vez o cartão informativo); a recusa
+  gravada e os desligamentos do ambiente vencem. Um aceite anterior não liga B, e `consent: false` em qualquer
   versão revoga e apaga também as filas das versões anteriores. Fila e marcas de B são próprias
   (`telemetry-v3`); o booleano legado permanece desligado no aceite de B. Só sai ação comprovada do
-  dono e situação de saúde da máquina, com campos de listas fechadas e descrições fixas, nunca logs
-  genéricos ou diário bruto. A época de coleta é conferida a cada POST; `HANGAR_TELEMETRY=0`,
+  dono e situação de saúde da máquina, com campos de listas fechadas e descrições fixas, e as linhas de
+  aviso e erro do log do servidor limpas na máquina (`telemetry_scrub.rs`, até 100 por dia); nunca log
+  bruto nem diário bruto. A época de coleta é conferida a cada POST; `HANGAR_TELEMETRY=0`,
   `DO_NOT_TRACK=1` e CI vencem. O "Não enviar" do dono manda uma única vez por máquina o aviso
   anônimo `POST /v1/declined` (só tipo, versão, sistema e canal; marca `refusal_reported`), nunca com
   desligamento do ambiente nem por convidado. Retratos de hora em hora e final do dia UTC usam o mesmo

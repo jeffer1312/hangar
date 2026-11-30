@@ -18,7 +18,7 @@ impl Api {
 
     /// Devolve o estado já juntado pelo servidor.
     pub async fn save_tour_progress(&self, seen: &Seen) -> Result<Seen, Failure> {
-        let body = serde_json::to_value(seen.for_server()).map_err(|_| Failure::local("invalid_request"))?;
+        let body = serde_json::to_value(seen).map_err(|_| Failure::local("invalid_request"))?;
         parse(self.server_send(reqwest::Method::PUT, &["tour-progress"], Some(body), 10).await?)
     }
 
@@ -28,7 +28,7 @@ impl Api {
         let Some(server) = self.read_tour_progress().await? else { return Ok(None) };
         let mut union = local;
         union.merge(server.clone());
-        if union.for_server() == server.for_server() { return Ok(Some(union)); }
+        if union == server { return Ok(Some(union)); }
         match self.save_tour_progress(&union).await {
             Ok(joined) => union.merge(joined),
             Err(error) => crate::log_line(&format!("tour: o visto não foi enviado ao servidor: {} {}",
@@ -74,7 +74,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn server_done_wins_over_local_nothing_and_the_union_goes_back_without_devices() {
+    async fn server_done_wins_over_local_nothing_and_the_union_goes_back() {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let done = json!({"tour": "done", "tips": ["fila"], "tips_off": null});
@@ -83,7 +83,7 @@ mod tests {
             ("200 OK", json!({"tour": "done", "tips": ["citar", "fila"], "tips_off": null})),
         ]);
         let api = Api::new(&format!("http://{address}"), "fixture-owner").unwrap();
-        let local = Seen { tips: ["citar".to_owned()].into(), devices: ["ios:abc".to_owned()].into(), ..Default::default() };
+        let local = Seen { tips: ["citar".to_owned()].into(), ..Default::default() };
         let joined = api.sync_tour_progress(local).await.unwrap().unwrap();
         assert_eq!(joined.tour, Some(Outcome::Done));
         assert_eq!(joined.tips, ["citar".to_owned(), "fila".to_owned()].into());
@@ -93,7 +93,6 @@ mod tests {
             ["GET /api/tour-progress", "PUT /api/tour-progress"]);
         let body = requests[1].1.as_ref().unwrap();
         assert_eq!(body["tour"], "done");
-        assert!(body.get("devices").is_none(), "os aparelhos são só deste app");
 
         // O local passa a `done` e o tour que ainda não apareceu não abre.
         let step = crate::tour::Step { id: "new", anchor: crate::tour::anchors::COMPOSER, title_key: "tour_later", body_key: "tour_later" };
@@ -111,8 +110,8 @@ mod tests {
         let address = listener.local_addr().unwrap();
         let server = fake_server(listener, vec![("200 OK", json!({"tour": "done", "tips": ["fila"], "tips_off": null}))]);
         let api = Api::new(&format!("http://{address}"), "fixture-owner").unwrap();
-        // Só o aparelho, que é deste app, difere: nada a subir.
-        let local = Seen { tour: Some(Outcome::Skipped), tips: ["fila".to_owned()].into(), devices: ["ios:abc".to_owned()].into(), ..Default::default() };
+        // O servidor já tem tudo o que o local tem: nada a subir.
+        let local = Seen { tour: Some(Outcome::Skipped), tips: ["fila".to_owned()].into(), ..Default::default() };
         let joined = api.sync_tour_progress(local).await.unwrap().unwrap();
         assert_eq!(joined.tour, Some(Outcome::Done));
         assert_eq!(server.await.unwrap().len(), 1, "só o GET");

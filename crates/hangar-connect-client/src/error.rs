@@ -21,6 +21,13 @@ pub enum Code {
     ConnectTokenLost,
     ConnectApprovalExpired,
     ConnectSecureRandomUnavailable,
+    /// Outra conta já confirmou esse e-mail.
+    ConnectEmailTaken,
+    ConnectEmailInvalid,
+    /// O serviço está sem envio de e-mail.
+    ConnectEmailUnavailable,
+    /// Código do e-mail errado ou vencido.
+    ConnectCodeMismatch,
     SyncInsecure,
     SyncUnavailable,
     SyncRequestFailed,
@@ -53,6 +60,10 @@ impl Code {
             Self::ConnectTokenLost => "connect_token_lost",
             Self::ConnectApprovalExpired => "connect_approval_expired",
             Self::ConnectSecureRandomUnavailable => "connect_secure_random_unavailable",
+            Self::ConnectEmailTaken => "connect_email_taken",
+            Self::ConnectEmailInvalid => "connect_email_invalid",
+            Self::ConnectEmailUnavailable => "connect_email_unavailable",
+            Self::ConnectCodeMismatch => "connect_code_mismatch",
             Self::SyncInsecure => "sync_insecure",
             Self::SyncUnavailable => "sync_unavailable",
             Self::SyncRequestFailed => "sync_request_failed",

@@ -2236,6 +2236,36 @@ Provas: `a_login_guest_session_acts_as_the_guest` (`tests/it/mcp.rs`),
 `login_guest_closes_only_its_own_sessions` e `login_guest_owner_session_routes_are_the_gate_403`
 (`tests/it/login_guests.rs`).
 
+## Convidado com login: a sessão dele volta dele depois do reboot (30/11/2026)
+
+O dono de cada sessão do convidado fica no `guests.json` preso ao nome e à vida (chave do sidecar ou
+nascimento do terminal). A restauração depois do reboot ou da queda do tmux abria como dono, e a vida
+nova deixava a sessão do convidado com o dono. Agora a fotografia (`session-restore.json`) guarda em
+cada entrada o convidado dono na vida de agora (`guest`, só para nome que algum convidado registrou;
+cadastro ilegível sem leitura boa não muda a fotografia), e o registro de caída (`fallen-sessions.json`)
+herda o campo. A restauração e o Reabrir da caída passam por `login_guests::gate::reborn`: abre como
+`OpenCaller::Guest{root}`, com a marca `hold_opening` até a vida nova ser gravada por `keep_guest_owner`.
+Convidado removido (`restore_guest_removed`), pasta fora da raiz (`restore_guest_outside_root`) ou
+cadastro ilegível (`restore_guests_unreadable`, tentado de novo) não reabrem a sessão, nem como dono; o
+código vai ao diário em `sessao.restauro_falhou`. O dono é gravado com `claim`, que refaz o registro sumido;
+sem ele a sessão recém-aberta é fechada (`rust.restore_guest_unkept`), nunca fica viva com o dono. Sem saber
+de quem é a sessão agora (cadastro ilegível ou vida que não respondeu), a fotografia mantém o convidado da
+entrada anterior e as trocas de vida recusam com 503 `guest_owner_unreadable`; a vida nova que não fica
+com o convidado é erro da operação (500 `guest_life_*`).
+
+Os outros caminhos que dão vida nova já acompanham o convidado: troca de modo, recarga, bypass, conta,
+limite, motor, retomada e troca para o Codex passam por `during_life_change`; o religar no mesmo pane,
+o cano do sem terminal e o Codex (vida = chave do sidecar) não mudam a vida; sessão de convidado não
+adormece (`session_sleep::candidates` pula linha com `owner`). O `during_life_change` só leva a vida nova ao
+convidado que era dono da sessão na vida de antes: o dono que reusa o nome de uma sessão antiga do convidado
+não a entrega a ele. A troca de provedor interrompida guarda o convidado na marca (`.provider-switch`), e a
+caída que a subida registra volta com ele. Provas: `a_restored_guest_session_stays_with_the_guest`,
+`a_guest_session_without_its_guest_is_not_restored`, `an_owner_session_restores_as_before` e
+`the_snapshot_names_the_guest_of_the_current_life` (`login_guests::gate`),
+`a_life_change_keeps_only_the_guest_that_owned_the_session` (`session_write::relaunch`) e
+`an_interrupted_provider_switch_of_a_guest_session_falls_with_its_guest` (`tests/it/runtime_claude_reopen.rs`). O `restore_one` com tmux
+e agente reais não tem prova automática.
+
 ## Configuração compartilhada: leva o conteúdo, o destino resolve caminho e programa
 
 **Preferências de worktrees (17/11/2026):** a cópia de preferências inclui a configuração de
@@ -5753,8 +5783,12 @@ do dono e desempenho. Iguais ao Python e ainda abertos: a sonda do `claude` que 
 Fica no Python até o convidado por login sair dele: `/input`, `/api/broadcast`, `registry.kill` e
 `set_model_effort` para quem entra pela 8766.
 
-**Dívida registrada: módulos novos dentro do `hangar-server`.** Três arquivos desta migração nasceram
+**Dívida registrada: módulos novos dentro do `hangar-server`.** Estes arquivos nasceram
 no servidor, contra a regra "módulo novo nasce como crate próprio":
+
+- `telemetry_log.rs`, `telemetry_scrub.rs` e `telemetry_names.rs` voltaram ao servidor em 30/11/2026
+  como estavam antes da opção B: a limpeza usa o `Scrubber` de `diag_report` e os nomes vêm do
+  `AppState` (lista, peers, contas). Extrair pede descer o `Scrubber` ao core primeiro.
 
 - `costs/pricing_refresh.rs` mora em `costs/`, que a Task 6 do
   [plano da divisão](../superpowers/plans/2026-11-06-split-hangar-server.md) leva inteiro para o
@@ -6259,7 +6293,8 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   (argon2) e entrada só por convite de uso único; a primeira conta nasce pelo `telemetry-ingest
   set-user`, com a senha na entrada padrão. Ficou no lugar do Grafana que estava no plano: um serviço a
   menos na VPS e a mesma tela no PC e no celular.
-- **Opt-out com aviso, e nenhum contador antes da resposta.** O padrão é ligado, mas `consent: null`
+- **Opt-out com aviso, e nenhum contador antes da resposta.** (Substituída em 30/11/2026: ver
+  "Ligada por padrão, com cartão informativo".) O padrão é ligado, mas `consent: null`
   não conta nem grava contador. A subida já cria o `~/.hangar/telemetry.json` com `consent: null` e
   os dois ids aleatórios; só "Pode enviar" ou "Não enviar" gravam a escolha, e fechar o aviso pergunta
   de novo na próxima abertura. `false`, `HANGAR_TELEMETRY=0`, `DO_NOT_TRACK=1` e as variáveis de CI apagam a
@@ -6319,10 +6354,32 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   O servidor marca a linha de tela só depois de autenticar o dono, preservando o horário original;
   HTTP usa rota registrada e autenticação verificada, MCP exige chave da sessão e confirmação de
   propriedade e de que não está compartilhada. Campos saem de listas fechadas, não de texto raspado
-  dos logs. Parcial horário e final UTC substituem o mesmo lote no receptor; o servidor grava ID e
+  dos logs; a exceção são as linhas limpas de aviso e erro do servidor (ver 30/11/2026, abaixo). Parcial horário e final UTC substituem o mesmo lote no receptor; o servidor grava ID e
   projeção antes de enviar, congela o final no disco e limita os bytes entregues a 2 MiB. A revogação
   impede novos envios, não apaga os já recebidos (retenção atual: 400 dias). A opção B ainda não foi
   publicada.
+- **Linhas de aviso e erro voltam na opção B, sem novo aceite (30/11/2026).** A troca para a opção B
+  (`e703341ee`, `a94df2a53`) tirou o envio das linhas limpas do log sem pedido do dono: foi efeito
+  colateral. A triagem mostrou avisos que só o log diz, sem registro de saúde: `work_review_refresh_failed`
+  (604 vezes em 8 máquinas numa semana), `plugin_instance_conflict` (361 em 5) e
+  `computer_control_register_failed` (58 em 7). Nas 108 mensagens distintas que chegaram em 27/11,
+  nenhum caminho, e-mail, IP, host, UUID nem trecho entre aspas passou da limpeza. Decisão do dono: as
+  linhas voltam no lote de B com a mesma captura e limpeza (`telemetry_log.rs`, `telemetry_scrub.rs`,
+  `telemetry_names.rs`), gravadas no arquivo do dia da coleta ativa e só da época de aceite em vigor
+  (`Telemetry::log_in`); o escopo continua 3, sem perguntar de novo a quem já aceitou, e o texto do
+  aviso passou a citá-las para quem ainda vai responder. Limite aceito: quem aceitou antes leu um aviso
+  que não citava as linhas limpas (dizia que logs brutos não saem, o que continua valendo).
+- **Ligada por padrão, com cartão informativo (30/11/2026).** Decisão do dono: a telemetria passa a vir
+  ligada. Máquina que nunca respondeu grava na subida um aceite do escopo 3 marcado `by_default` e
+  passa a coletar; o `GET /api/telemetry` diz `notice: true` até o primeiro `PUT` de sim, que só
+  desmarca o padrão e mantém o período de coleta. Os apps (nativo e Expo) mostram uma vez um cartão
+  informativo no lugar da pergunta, com o que vai e o que nunca vai, e os botões "Entendi" e "Desligar
+  nas Configurações"; os dois gravam o sim que marca o cartão como visto. Quem já aceitou segue igual; a
+  recusa gravada vence o padrão; `HANGAR_TELEMETRY=0`, `DO_NOT_TRACK=1`, CI e `.env` ilegível também.
+  O escopo continua 3: ninguém é perguntado de novo. A pergunta antiga só aparece para servidor que
+  ainda responde `consent: null` (versões anteriores). Desligar uma máquina que estava no padrão conta
+  como `declined` no aviso anônimo de recusa. Cliente antigo vê `consent: true` e não mostra o
+  cartão; recebe-o quando atualiza.
 - **Um aceite cobre tudo (27/11/2026, opção A).** Decisão do dono: no servidor com a opção B, o aceite
   do escopo 3 também libera o retrato diário de preferências do servidor e dos apps do PC e do
   celular, pela mesma rota `POST /api/telemetry` e pela mesma lista fechada de `events::SETTINGS`;

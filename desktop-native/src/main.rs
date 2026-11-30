@@ -60,9 +60,11 @@ gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, GitBranch, GitPullRequest, 
     CircleStop, Upload, Workflow, CloudDownload, ArrowDownToLine, ArrowUpFromLine, GitFork, Trash, MessageCircleQuestionMark, Brain,
     ListOrdered, CornerUpRight, TextQuote, MousePointerClick, Code, Hourglass,
     CreditCard, House, Laptop, Briefcase, Cloud, KeyRound, Wallet, UserRound, CircleUser, Contact, BadgeCheck, AtSign, Ticket, IdCard,
-    Recycle, ChartLine, ChartBar, PiggyBank, Gauge, Database, Coins, Boxes, TrendingUp, TrendingDown, Package, Puzzle, FlaskConical, UserPlus]);
+    Recycle, ChartLine, ChartBar, PiggyBank, Gauge, Database, Coins, Boxes, TrendingUp, TrendingDown, Package, Puzzle, FlaskConical, UserPlus, Lock]);
 
 pub const HANGAR_MARK: &str = "brand/hangar-mark.svg";
+/// O ícone colorido do app (`assets/brand/icon.svg` da raiz), desenhado por `img`.
+pub const HANGAR_ICON: &str = "brand/icon.svg";
 /// Os três arcos da marca da página (`assets/brand/mark.svg`), um arquivo cada: a abertura do Connect acende um depois do outro.
 pub const CONNECT_MARK_ARCS: [&str; 3] = ["brand/connect-mark-outer.svg", "brand/connect-mark-middle.svg", "brand/connect-mark-inner.svg"];
 pub const GROUP_GLYPH: &str = "brand/group-glyph.svg";
@@ -111,6 +113,7 @@ struct AppAssets;
 impl AssetSource for AppAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path == HANGAR_MARK { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/hangar-mark.svg")))); }
+        if path == HANGAR_ICON { return Ok(Some(Cow::Borrowed(include_bytes!("../../assets/brand/icon.svg")))); }
         if path == CONNECT_MARK_ARCS[0] { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/connect-mark-outer.svg")))); }
         if path == CONNECT_MARK_ARCS[1] { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/connect-mark-middle.svg")))); }
         if path == CONNECT_MARK_ARCS[2] { return Ok(Some(Cow::Borrowed(include_bytes!("../assets/connect-mark-inner.svg")))); }

@@ -67,6 +67,9 @@ pub struct OAuthTokens {
     pub token_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_fingerprint: Option<[u8; 32]>,
+    /// Recurso pedido no login, repetido na renovação; ausente = a URL da integração.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource: Option<String>,
     #[serde(default)]
     pub auth_expired: bool,
 }

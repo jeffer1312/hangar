@@ -1,9 +1,11 @@
 # Telemetria anônima do Hangar
 
-Com sua autorização, o Hangar envia ao desenvolvedor contagens de uso e preferências, falhas com a
-causa e o estado da máquina na hora, e os passos anteriores à falha. Envia um retrato por hora e um final ao fechar o dia UTC. Não envia o
-diário bruto nem linhas genéricas de log; conversa, texto digitado, nome e endereço ficam de fora.
-Os dados recebidos ficam por 400 dias.
+O Hangar vem com a telemetria ligada e envia ao desenvolvedor contagens de uso e preferências, falhas com a
+causa e o estado da máquina na hora, e os passos anteriores à falha. Envia um retrato por hora e um final ao fechar o dia UTC. Também envia as
+linhas de aviso e erro do log do servidor, limpas por regras na máquina. Não envia o diário bruto nem o
+log bruto; conversa, texto digitado, nome e endereço ficam de fora.
+Os dados recebidos ficam por 400 dias. Para desligar, use "Contagens anônimas de uso" nas Configurações
+da máquina ou as variáveis de "Desligar pela máquina".
 
 A lista abaixo descreve o que o código faz. A fonte é
 [`crates/hangar-telemetry/src/events.rs`](../crates/hangar-telemetry/src/events.rs) (eventos e valores
@@ -278,13 +280,32 @@ vínculo ainda chegando, não sai).
 - Servidor: as falhas da tabela acima, carimbadas pelo próprio servidor com o período de coleta.
 - Toda linha leva a versão e o commit do binário que a escreveu; o pacote de uma versão só lê as dela.
 
-O pacote não inclui texto de conversa, erro livre, saída de comando, pilha, caminhos, nomes de sessão,
+### Linhas de aviso e erro do servidor
+
+- Os avisos (`WARN`) e erros (`ERROR`) que o servidor escreve no próprio log depois do início da
+  coleta vão no campo `logs` do pacote do dia: nível, módulo (`hangar_server::list`), mensagem limpa
+  e quantas vezes apareceu. A captura guarda até 256 linhas à espera da limpeza; numa rajada maior,
+  as que não cabem saem e somam `log_dropped`.
+- A limpeza roda na máquina antes de gravar: trecho entre aspas vira `"…"`; as regras do "Reportar
+  problema" tiram credenciais, IPs e nomes do Tailscale; caminho, URL, e-mail, nome de sessão (as
+  vistas hoje e ontem, as dos specs e as de outra máquina em `máquina::sessão`), de repositório e
+  worktree do Hangar, de conta e de máquina, `host:porta`, nome com ponto,
+  identificador e número de 6 dígitos ou mais viram marcador (`<caminho>`, `<sessão>`, `<id>`…).
+  Dos campos do evento só passam os de chave conhecida (`code`, `status`, `kind`…) com valor no
+  formato de nome.
+- Os nomes são relidos a cada lote; sem a lista de sessões e os nomes da máquina lidos, o lote não
+  sai e soma `log_dropped`. Os avisos da própria telemetria ficam fora.
+- Até 100 linhas distintas por dia: a linha nova acima disso só soma `log_dropped`. A mensagem acima
+  de 300 caracteres é cortada e entra assim, sem contar como descarte. O parcial e o final levam o
+  total do dia até ali, e o receptor troca as linhas do mesmo `batch_id`.
+- O que foi capturado antes do aceite não entra, e a revogação apaga as linhas junto com a fila.
+
+Fora das linhas limpas acima, o pacote não inclui texto de conversa, erro livre, saída de comando, pilha, caminhos, nomes de sessão,
 conta, modelo de motor ou máquina, credenciais, e-mails, endereços nem conteúdo de convidado. Os
 contadores antigos de avisos e quedas, sem horário comprovado, ficam fora (o de turnos voltou com a prova de
 horário e de dono descrita no `turn_finished`); as falhas do servidor
 saem pelos registros acima. O diário local,
-os logs e o envio manual de relatório continuam separados. O receptor preserva os lotes históricos de
-versões anteriores, que podiam trazer `logs`.
+o log bruto e o envio manual de relatório continuam separados.
 
 ## Quando sai
 
@@ -300,7 +321,7 @@ versões anteriores, que podiam trazer `logs`.
 
 ## Ver o que está guardado
 
-- `~/.hangar/telemetry-v3/queue/<dia>.json`: contadores, projeção e ID de cada dia do escopo 3, e as
+- `~/.hangar/telemetry-v3/queue/<dia>.json`: contadores, linhas de log limpas, projeção e ID de cada dia do escopo 3, e as
   marcas privadas dos retratos do dia (máquinas e preferências do servidor e de cada app), gravadas
   junto com as contagens deles. As marcas não saem no pacote. É sempre o arquivo da versão que roda;
   o de uma versão anterior do mesmo dia fica em `<dia>_<versão>-<commit>.json` até ser enviado. O
@@ -316,8 +337,11 @@ No Windows, `~` é a pasta do seu usuário.
 
 ## Responder e mudar
 
-- Na abertura do desktop nativo e do Expo, máquinas que conhecem o mesmo aviso respondem juntas.
-  Fechar sem escolher não grava nada. O ajuste fica em "Contagens anônimas de uso" nas Configurações;
+- A telemetria vem ligada: máquina que nunca respondeu passa a enviar e, na abertura do desktop
+  nativo e do Expo, mostra uma vez o cartão "O Hangar manda dados anônimos de uso", com o que vai e o
+  que nunca vai. "Entendi" e "Desligar nas Configurações" marcam o cartão como visto (o segundo abre o
+  ajuste). O `GET /api/telemetry` diz `notice: true` enquanto ninguém viu o cartão. A recusa gravada
+  continua valendo e não volta a perguntar. O ajuste fica em "Contagens anônimas de uso" nas Configurações;
   o "Não enviar" do aviso aberto ali também grava a recusa da máquina ainda sem resposta.
 - `GET /api/telemetry` anuncia `consent_scope: 3` e, ligada, o `snapshot_period` que os apps
   devolvem com o retrato. Para ligar: `PUT {"consent":true,"consent_scope":3}`, que vale para a
@@ -337,8 +361,9 @@ No Windows, `~` é a pasta do seu usuário.
   convidado. São até quatro tentativas em segundo plano; se nenhuma chegar, o código vai ao diário de
   uso e o aviso não é tentado de novo.
 
-Sem resposta, nenhum contador é contado nem gravado: só existe o `telemetry.json`, com `consent: null` e
-os dois números aleatórios.
+Sem resposta, a coleta liga na subida: o `telemetry.json` grava um aceite marcado como padrão
+(`option_b.by_default`), que o primeiro sim desmarca. Com `HANGAR_TELEMETRY=0`, `DO_NOT_TRACK=1`, CI ou
+`.env` ilegível, nada liga. Desligar depois do padrão manda o aviso de recusa como `declined`.
 
 ## Desligar pela máquina
 

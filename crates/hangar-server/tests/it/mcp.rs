@@ -399,7 +399,7 @@ async fn send_goes_through_the_input_route_as_the_caller() {
 /// dele e não usa o que é do dono.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_login_guest_session_acts_as_the_guest() {
-    let s = scene_owned().await;
+    let s = scene_tuned(true, None, true, "", Share::Absent, isolated_accounts).await;
     let guests = s.state.login_guests.store.clone();
     let root = s.home.join("ana");
     std::fs::create_dir_all(&root).unwrap();

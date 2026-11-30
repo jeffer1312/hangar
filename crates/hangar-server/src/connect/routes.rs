@@ -44,6 +44,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/connect/account-devices/self", post(account_device_self).options(preflight))
         .route("/api/connect/account-devices/{id}", delete(account_device_revoke).options(preflight))
         .route("/api/connect/account-devices/{id}/approve", post(account_device_approve).options(preflight))
+        .route("/api/connect/email", get(account_email).options(preflight))
         .route("/api/connect/preview", get(preview_state).post(open_preview).delete(close_preview).options(preflight))
         .route("/api/connect/peers", get(peer_links).options(preflight))
         .route("/api/connect/machines", get(account_list).options(preflight))
@@ -56,7 +57,8 @@ pub fn matches(method: &Method, path: &str) -> bool {
     let peer = path.strip_prefix("/api/connect/peers/").and_then(|rest| rest.strip_suffix("/link"));
     let machine = path.strip_prefix("/api/connect/machines/");
     match method.as_str() {
-        "GET" => matches!(path, "/api/connect" | "/api/connect/devices" | "/api/connect/account-devices" | "/api/connect/peers" | "/api/connect/machines" | "/api/connect/preview"),
+        "GET" => matches!(path, "/api/connect" | "/api/connect/devices" | "/api/connect/account-devices" | "/api/connect/peers" | "/api/connect/machines"
+            | "/api/connect/preview" | "/api/connect/email"),
         "POST" => matches!(path, "/api/connect/link" | "/api/connect/redeem" | "/api/connect/redeem/status" | "/api/connect/devices/self"
                 | "/api/connect/account-devices/self" | "/api/connect/preview")
             || id.and_then(|rest| rest.strip_suffix("/approve")).is_some_and(|id| !id.is_empty() && !id.contains('/'))
@@ -457,6 +459,15 @@ async fn account_devices_list(State(st): State<Arc<AppState>>, ConnectInfo(peer)
     let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
     match account_devices::list(&linked).await {
         Ok(rows) => reply(&headers, StatusCode::OK, json!(rows)),
+        Err(failure) => failed(&headers, failure.into()),
+    }
+}
+
+async fn account_email(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let headers = req.headers().clone();
+    let linked = match account_gate(&st, peer, &req).await { Ok(linked) => linked, Err(response) => return response };
+    match account_devices::email(&linked).await {
+        Ok(email) => reply(&headers, StatusCode::OK, json!(email)),
         Err(failure) => failed(&headers, failure.into()),
     }
 }

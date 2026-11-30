@@ -34,6 +34,8 @@ export interface LiveVoiceView {
     saving: boolean;
     saveError: string | null;
     accounts: Credencial[];
+    /** Convidado com login: a voz dele usa a conta da voz do dono, sem escolha. Ausente = papel ainda não lido. */
+    guest?: boolean;
     models: ModelOption[];
     modelsError: string | null;
   };
@@ -425,9 +427,9 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
         <Section title={m.live_voice_settings()}>
           <Text style={styles.detail}>{m.native_live_voice_next_call()}</Text>
           <View style={styles.group}>
-            <MenuField title={m.live_voice_account()} value={reply.settings.codex_account} disabled={disabled}
+            {settings.guest !== false ? null : <MenuField title={m.live_voice_account()} value={reply.settings.codex_account} disabled={disabled}
               choices={settings.accounts.filter(c => c.tipo === 'codex').map(c => ({ value: c.codex_account ?? c.id, label: c.apelido || c.nome_natural || c.nome }))}
-              onChange={value => { if (value !== null) save({ ...reply.settings, codex_account: value }); }} />
+              onChange={value => { if (value !== null) save({ ...reply.settings, codex_account: value }); }} />}
             <MenuField title={m.live_voice_voice()} value={reply.settings.voice} disabled={disabled}
               choices={[{ value: null, label: m.live_voice_default() }, ...reply.voices.map(value => ({ value, label: value }))]}
               onChange={voice => save({ ...reply.settings, voice })} />
@@ -437,7 +439,7 @@ export function LiveVoiceSheet({ open, view, levels, servers, serverId, onSelect
           </View>
           {reply.settings.style ? <Text style={styles.detail}>{reply.settings.style === 'direct' ? m.live_voice_style_direct_hint()
             : m.live_voice_style_conversational_hint()} {m.live_voice_style_next_call()}</Text> : null}
-          {!settings.loading && !settings.accounts.some(c => c.tipo === 'codex') ? <Text style={styles.detail}>{m.native_live_voice_accounts_empty()}</Text> : null}
+          {!settings.loading && settings.guest === false && !settings.accounts.some(c => c.tipo === 'codex') ? <Text style={styles.detail}>{m.native_live_voice_accounts_empty()}</Text> : null}
           {settings.modelsError ? <>
             <Text style={styles.danger} accessibilityRole="alert">{m.comum_falha_carregar_modelos()}</Text>
             <Text selectable style={styles.detail}>{settings.modelsError}</Text>

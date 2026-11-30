@@ -99,6 +99,11 @@ pub async fn session_user(pool: &PgPool, token: &str) -> Result<Option<(i64, Str
     .await
 }
 
+/// Só a conta do dono (criada pela linha de comando) vê o Hangar Connect.
+pub async fn owner(pool: &PgPool, id: i64) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar("SELECT NOT invited FROM panel_users WHERE id = $1").bind(id).fetch_one(pool).await
+}
+
 pub async fn end_session(pool: &PgPool, token: &str) -> Result<(), sqlx::Error> {
     sqlx::query("DELETE FROM panel_sessions WHERE token_hash = $1").bind(digest(token)).execute(pool).await?;
     Ok(())
@@ -140,7 +145,7 @@ pub async fn join(pool: &PgPool, invite: &str, email: &str, password_hash: &str)
     .await?;
     let Some((token_hash,)) = open else { return Ok(Join::BadInvite) };
     let created: Option<(i64,)> =
-        sqlx::query_as("INSERT INTO panel_users (email, password_hash) VALUES ($1, $2) ON CONFLICT (email) DO NOTHING RETURNING id")
+        sqlx::query_as("INSERT INTO panel_users (email, password_hash, invited) VALUES ($1, $2, true) ON CONFLICT (email) DO NOTHING RETURNING id")
             .bind(email)
             .bind(password_hash)
             .fetch_optional(&mut *tx)
