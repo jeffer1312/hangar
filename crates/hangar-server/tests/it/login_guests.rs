@@ -554,3 +554,19 @@ mod guest_accounts {
         assert_eq!((status, refused["detail"]["code"].as_str()), (409, Some("erro_usuario_em_uso")), "o nome do dono do cofre antigo fica com ele");
     }
 }
+
+/// Duas aberturas com o mesmo nome: a que falha e solta a marca não tira a da outra, ainda antes do dono gravado.
+#[test]
+fn an_opening_that_ends_never_drops_the_mark_of_another_with_the_same_name() {
+    use hangar_server::login_guests::{Service, Settings};
+    let home = crate::physical_tempdir();
+    let service = Service::new(Settings { guests:home.path().join("guests.json"), vault:home.path().join("vault.json"),
+        runtime_config:home.path().join("runtime-config.json"), sync_enabled:false, bootstrap:String::new(),
+        secret:b"fixture".to_vec(), secure:false, rate_max:10.into(), rate_window:300.into() });
+    service.hold_opening("proj", "ana");
+    service.hold_opening("proj", "ana");
+    service.release_opening("proj");
+    assert_eq!(service.opening_owner("proj").as_deref(), Some("ana"), "a primeira abertura segue marcada");
+    service.release_opening("proj");
+    assert_eq!(service.opening_owner("proj"), None);
+}

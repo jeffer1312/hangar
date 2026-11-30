@@ -7,6 +7,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::path::Path;
 use std::sync::LazyLock;
 
 use rayon::prelude::*;
@@ -58,47 +59,89 @@ pub(crate) fn may_match(raw: &[u8], agent: Option<AgentProvider>, needles: &Need
 
 /// Trechos de `q` em todas as contas Claude e nos outros agentes, na ordem de `order`, até `limit`. `live`:
 /// realpath do transcript → nome da sessão viva. Erro: o catálogo de contas não pôde ser lido.
+#[cfg(test)]
 pub(crate) fn search(index: &Index, q: &str, live: &HashMap<String, String>, limit: usize) -> Result<Vec<Hit>, String> {
-    found(index, q, live, limit, false).map(|(hits, _)| hits)
+    search_in(index, q, live, limit, None)
+}
+
+/// O convidado com login: a pasta dele e os nomes de sessão que ele vê.
+pub(crate) struct Viewer<'a> { pub(crate) root: &'a Path, pub(crate) sees: &'a dyn Fn(&str) -> bool }
+
+/// Roda `run` como o convidado com login `guest` (pasta real e nomes que ele vê); `None` = o dono.
+pub(crate) fn as_viewer<T>(store: &crate::login_guests::store::Store, guest: Option<&crate::login_guests::store::Guest>,
+    run: impl FnOnce(Option<&Viewer>) -> T) -> T {
+    let Some(guest) = guest else { return run(None) };
+    let root = hangar_workspace::real(&guest.root);
+    let sees = |name: &str| store.visible(Some(guest), name, None);
+    run(Some(&Viewer { root: &root, sees: &sees }))
+}
+
+impl Viewer<'_> {
+    fn names(&self, names: &HashMap<String, String>) -> HashMap<String, String> {
+        names.iter().filter(|(_, name)| (self.sees)(name)).map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+}
+
+/// `search` só com as conversas de pasta dentro da do convidado, sem as contas do dono.
+pub(crate) fn search_in(index: &Index, q: &str, live: &HashMap<String, String>, limit: usize, viewer: Option<&Viewer>) -> Result<Vec<Hit>, String> {
+    found(index, q, live, limit, false, viewer).map(|(hits, _)| hits)
 }
 
 /// `search` e quantas conversas foram consideradas: os transcripts não internos, do índice ou, antes
 /// dele, os achados pela varredura (lidos ou não). Casa também o nome da sessão.
+#[cfg(test)]
 pub(crate) fn search_counted(index: &Index, q: &str, live: &HashMap<String, String>, limit: usize)
     -> Result<(Vec<Hit>, usize), String> {
-    found(index, q, live, limit, true)
+    search_counted_in(index, q, live, limit, None)
+}
+
+/// `search_counted` do convidado; a contagem segue sendo a de todas as conversas.
+pub(crate) fn search_counted_in(index: &Index, q: &str, live: &HashMap<String, String>, limit: usize, viewer: Option<&Viewer>)
+    -> Result<(Vec<Hit>, usize), String> {
+    found(index, q, live, limit, true, viewer)
 }
 
 /// `screen`: a busca da tela conta as conversas consideradas e casa o nome; o Perguntar não paga a
 /// contagem por termo nem leva ao modelo a mensagem de uma conversa que só o nome trouxe.
-fn found(index: &Index, q: &str, live: &HashMap<String, String>, limit: usize, screen: bool)
+fn found(index: &Index, q: &str, live: &HashMap<String, String>, limit: usize, screen: bool, viewer: Option<&Viewer>)
     -> Result<(Vec<Hit>, usize), String> {
     let terms = terms(q);
     if terms.is_empty() {
         return Ok((Vec::new(), 0));
     }
-    let indexed = index.search(&terms, limit)
+    let seen_live = viewer.map(|v| v.names(live));
+    let live = seen_live.as_ref().unwrap_or(live);
+    let root = viewer.map(|v| v.root);
+    let indexed = index.search_in(&terms, limit, root)
         .and_then(|rows| rows.map(|rows| Ok((rows, if screen { index.conversations()? } else { 0 }))).transpose());
     if indexed.is_ok() { index.recovered("busca.indice_falhou", ""); }
     let mut first = HashSet::new();
     let (hits, considered) = match indexed {
         Ok(Some((mut rows, considered))) => {
-            let closed = closed_names(index);
+            let closed = closed_names(index, viewer);
             if screen {
                 let folded: Vec<String> = terms.iter().map(|t| fold(t)).collect();
                 first = by_name(index, &mut rows, &folded, live, &closed);
+                if let Some(root) = root { rows.retain(|r| inside(root, r.cwd.as_deref())); }
             }
             (from_rows(rows, &terms, live, &closed), considered)
         }
         // shortcut: antes do índice pronto a varredura casa só o texto; o nome entra quando ele fica pronto.
-        Ok(None) => scan(index, &index.accounts()?, &terms, live, limit),
+        Ok(None) => scan(index, &index.accounts()?, &terms, live, limit, viewer),
         Err(e) => {
             index.report_once("busca.indice_falhou", "", || e.to_string());
-            scan(index, &index.accounts()?, &terms, live, limit)
+            scan(index, &index.accounts()?, &terms, live, limit, viewer)
         }
     };
-    Ok((rank(hits, &first, limit), considered))
+    let mut hits = rank(hits, &first, limit);
+    // A conta e os caminhos das contas são do dono.
+    if viewer.is_some() {
+        for hit in &mut hits { hit.conta.clear(); hit.config_dir = None; hit.codex_account = None; }
+    }
+    Ok((hits, considered))
 }
+
+pub(super) fn inside(root: &Path, cwd: Option<&str>) -> bool { cwd.is_some_and(|cwd| crate::archive_list::inside_root(root, cwd)) }
 
 /// Quantas conversas o nome põe à frente: termo comum a muitos nomes ("hangar") não tira os trechos de texto.
 const NAMED_FIRST: usize = 10;
@@ -131,8 +174,9 @@ fn by_name(index: &Index, rows: &mut Vec<Row>, folded: &[String], live: &HashMap
 }
 
 /// Nomes das sessões fechadas, pelo mesmo leitor do Arquivo; índice sem ambiente não tem nenhum.
-fn closed_names(index: &Index) -> HashMap<String, String> {
-    index.agents().map(|env| crate::archive_list::closed_names(&env.claude_base)).unwrap_or_default()
+fn closed_names(index: &Index, viewer: Option<&Viewer>) -> HashMap<String, String> {
+    let closed = index.agents().map(|env| crate::archive_list::closed_names(&env.claude_base)).unwrap_or_default();
+    match viewer { Some(viewer) => viewer.names(&closed), None => closed }
 }
 
 /// `os.path.getmtime`; `None` = o arquivo sumiu desde que foi visto.
@@ -181,15 +225,15 @@ fn from_rows(rows: Vec<Row>, terms: &[String], live: &HashMap<String, String>, c
 
 /// A varredura de antes do índice pronto: arquivo mais novo primeiro, até 3 por arquivo; para quando
 /// as conversas com palavra inteira já enchem `limit`. Devolve também quantas conversas não internas achou.
-fn scan(index: &Index, accounts: &[Account], terms: &[String], live: &HashMap<String, String>, limit: usize) -> (Vec<Hit>, usize) {
-    scan_with(index, accounts, terms, live, limit, true)
+fn scan(index: &Index, accounts: &[Account], terms: &[String], live: &HashMap<String, String>, limit: usize, viewer: Option<&Viewer>) -> (Vec<Hit>, usize) {
+    scan_with(index, accounts, terms, live, limit, true, viewer)
 }
 
 /// `fast`: pré-filtro da linha crua e lotes de arquivos em paralelo; sem ele, um arquivo por vez com o
 /// parser em toda linha (a referência dos testes de equivalência).
-pub(super) fn scan_with(index: &Index, accounts: &[Account], terms: &[String], live: &HashMap<String, String>, limit: usize, fast: bool)
-    -> (Vec<Hit>, usize) {
-    let closed = closed_names(index);
+pub(super) fn scan_with(index: &Index, accounts: &[Account], terms: &[String], live: &HashMap<String, String>, limit: usize, fast: bool,
+    viewer: Option<&Viewer>) -> (Vec<Hit>, usize) {
+    let closed = closed_names(index, viewer);
     let names = Names { live, closed: &closed };
     let agents = index.agents();
     let (files, _, _) = ingest::discover(accounts, agents, index, &|_| None);
@@ -233,6 +277,8 @@ pub(super) fn scan_with(index: &Index, accounts: &[Account], terms: &[String], l
                 Ok((_, None)) => continue,
                 Err(e) => { index.report_once("busca.transcript_ilegivel", path, || format!("{path}: {e}")); continue }
             };
+            // Conversa fora da pasta do convidado não ocupa vaga do teto dele.
+            if viewer.is_some_and(|v| !inside(v.root, scanned.cwd.as_deref())) { continue; }
             let Some(mtime) = mtime_of(path) else { continue };
             // Pi e omp: a credencial do modelo lido até aqui, como a passada do índice faz.
             let account = match (agent, &scanned.model, agents) {

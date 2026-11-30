@@ -421,11 +421,19 @@ async fn a_login_guest_session_acts_as_the_guest() {
     assert!(refused(&closed), "{closed}");
     for (tool, args) in [("pair", json!({"alvo": "s1", "tarefa": "t"})), ("group", json!({"texto": "oi"})), ("unpair", json!({})),
         ("contract", json!({})), ("send", json!({"alvo": "srv2::outra", "texto": "oi"})), ("close_session", json!({"alvo": "srv2::outra"})),
-        ("new_session", json!({"nome": "srv2::outra", "cwd": root})),
-        ("new_session", json!({"nome": "volta", "resume": "11111111-1111-4111-8111-111111111111"}))] {
+        ("new_session", json!({"nome": "srv2::outra", "cwd": root}))] {
         let result = mcp.call(tool, args).await;
         assert!(refused(&result), "{tool}: {result}");
     }
+    // O Arquivo é dela, preso à pasta: a conversa do dono, de fora da pasta dela, não abre.
+    let sid = "11111111-1111-4111-8111-111111111111";
+    let owner_conversation = s.home.join(".claude/projects/-tmp-do-dono").join(format!("{sid}.jsonl"));
+    std::fs::create_dir_all(owner_conversation.parent().unwrap()).unwrap();
+    std::fs::write(&owner_conversation, format!("{}\n", json!({"type": "user", "uuid": "u0", "cwd": "/tmp/do-dono", "sessionId": sid,
+        "message": {"role": "user", "content": "conversa do dono"}}))).unwrap();
+    let resumed = mcp.call("new_session", json!({"nome": "volta", "resume": sid})).await;
+    assert!(failed(&resumed) && first_text(&resumed).contains("transcript not found"), "{resumed}");
+    assert!(owner_conversation.is_file(), "a conversa do dono ficou onde estava");
     let outside = mcp.call("new_session", json!({"nome": "fora", "cwd": "/tmp"})).await;
     assert!(failed(&outside) && first_text(&outside).contains("dentro da pasta dele"), "{outside}");
     let inside = mcp.call("new_session", json!({"nome": "dentro", "cwd": root.join("nao-existe")})).await;

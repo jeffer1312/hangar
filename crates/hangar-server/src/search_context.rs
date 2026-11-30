@@ -1,7 +1,7 @@
 //! `GET /api/search/context`: a mensagem achada pela busca e as vizinhas dela, só as do usuário e as do
 //! assistente com texto. Port de `search_context` (api.py) com `archive_jsonl` e
 //! `merged_history("__archive__", …)`; `provider` (e `codex_account`) leem Codex, Pi, omp, Kimi e Antigravity
-//! pela leitura do histórico do Arquivo. Só o dono; o resto segue ao Python, que responde 403 `erro_busca_so_dono`.
+//! pela leitura do histórico do Arquivo. O dono, e o convidado com login só em conversa do Arquivo dele.
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
@@ -29,15 +29,17 @@ struct Params { project: String, session_id: String, event_id: String, around: u
 
 pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (forward, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner || req.method() != Method::GET {
+    let root = if owner { None } else { crate::archive_list::guest_root(&req) };
+    if (!owner && root.is_none()) || req.method() != Method::GET {
         return pass(&st, req, &forward).await;
     }
     let query: HashMap<String, String> = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).into_owned().collect();
     let mut resp = match parse(&query) {
         Err(body) => json_response(StatusCode::UNPROCESSABLE_ENTITY, body),
-        Ok(params) => {
+        Ok(mut params) => {
             let worker = st.clone();
-            match tokio::task::spawn_blocking(move || excerpt(&worker, &params)).await {
+            if root.is_some() { (params.config_dir, params.codex_account) = (None, None); }
+            match tokio::task::spawn_blocking(move || guest_excerpt(&worker, &params, root.as_deref())).await {
                 Ok(resp) => resp,
                 Err(_) => return route_failed(&st, req.headers(), "rust.search_context_failed", "", "search_context_panic",
                     "a leitura do trecho caiu no servidor"),
@@ -81,7 +83,23 @@ fn refused(status: u16, code: &str, msg: &str, params: Value) -> Response {
     json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE), detail_body(code, msg, params))
 }
 
-fn excerpt(st: &AppState, p: &Params) -> Response {
+/// O convidado com login só lê trecho de conversa que o Arquivo dele mostra.
+fn guest_excerpt(st: &AppState, p: &Params, root: Option<&std::path::Path>) -> Response {
+    let Some(root) = root else { return excerpt(st, p) };
+    let Some(provider) = AgentProvider::parse(p.provider.as_deref().unwrap_or("claude")) else {
+        return refused(400, "erro_provider_invalido", "provider invalido", json!({}));
+    };
+    match crate::archive_list::guest_copy(st, root, &p.project, &p.session_id, provider) {
+        Ok(Some(copy)) => excerpt_of(st, p, Some(&copy)),
+        Ok(None) => refused(404, "erro_transcript_nao_encontrado", "transcript not found", json!({})),
+        Err(e) => refused(e.status, e.code.unwrap_or("erro_path_invalido"), &e.msg, e.params),
+    }
+}
+
+fn excerpt(st: &AppState, p: &Params) -> Response { excerpt_of(st, p, None) }
+
+/// `copy`: a cópia autorizada ao convidado; a leitura vai à conta dela e confere o arquivo achado.
+fn excerpt_of(st: &AppState, p: &Params, copy: Option<&crate::archive_list::Reached>) -> Response {
     let env = &st.accounts.env;
     let config_dirs: Vec<String> = match st.accounts.claude_catalog() {
         Ok(catalog) => catalog.as_array().into_iter().flatten().filter_map(|row| row["path"].as_str().map(str::to_owned)).collect(),
@@ -89,7 +107,7 @@ fn excerpt(st: &AppState, p: &Params) -> Response {
     };
     // A conta do trecho, quando a mesma conversa existe em mais de uma.
     let config_dir = match &p.config_dir {
-        None => None,
+        None => copy.and_then(|c| c.config_dir.clone()),
         Some(dir) => match crate::session_open::resolve::known_config_dir(config_dirs.iter().map(String::as_str), dir) {
             Some(known) => Some(known.to_owned()),
             None => return refused(400, "erro_config_dir_invalido", "config_dir invalido", json!({})),
@@ -105,6 +123,9 @@ fn excerpt(st: &AppState, p: &Params) -> Response {
         Ok(found) => found,
         Err(e) => return refused(e.status, e.code.unwrap_or("erro_path_invalido"), &e.msg, e.params),
     };
+    if copy.is_some_and(|c| !c.opens(&jsonl)) {
+        return refused(404, "erro_transcript_nao_encontrado", "transcript not found", json!({}));
+    }
     // Rollout transferido do Claude: os ids do índice são os do histórico composto, como no Arquivo.
     let composed = codex_home.as_deref().map_or(Ok(None), |home| {
         transfer::archive_record(&env.home, home, &crate::locate::session_key(&jsonl.to_string_lossy()))

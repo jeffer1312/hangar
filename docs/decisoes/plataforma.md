@@ -2160,6 +2160,25 @@ As provas de contrato estão em `tests/it/engines*`, `login_guests`, `machine_pe
 `harness_routes` e nos módulos `harness_setup`, `codex_setup` e `startup` do servidor. A revisão
 de integração também conferiu os imports Python após as exclusões.
 
+**Arquivo, busca e worktrees do convidado com login (30/11/2026).** Decisão do dono: o convidado usa
+o Hangar preso à pasta dele. O porteiro libera Arquivo (`/api/archive*`, histórico, imagem e
+retomada), busca, trecho, Perguntar e worktrees (menos `/api/worktrees/settings`), e cada handler
+prende o pedido à pasta: só entra conversa cujo cwd real está dentro dela, `config_dir` e
+`codex_account` do pedido são ignorados, e conversa ou pasta de fora responde como inexistente
+(404), sem revelar que existe. Conta, caminhos das contas e nome de sessão que ele não vê saem
+das respostas. A retomada abre como `OpenCaller::Guest`, na conta e na pasta onde a conversa já
+está (precisando mover, 409 `erro_retomada_convidado_mover`), e registra a sessão no convidado. A
+busca filtra a pasta durante a coleta (o lote do FTS pagina pelo rowid até se encher dentro dela; a
+varredura pula o arquivo de fora antes de ele ocupar vaga) e não manda ao convidado a contagem de
+conversas da máquina; o Perguntar só leva ao modelo trechos da pasta dele. Nas worktrees a pasta dele é a única raiz, a worktree nasce em
+`<pasta>/.worktrees` (a pasta de worktrees do dono fica fora do alcance dele), a lista só nomeia
+sessões que ele vê e a remoção continua protegida por todas as sessões da máquina. Tarefas
+agendadas seguem só do dono. Provas: `guest_archive_stays_inside_its_root`,
+`guest_search_stays_inside_its_root`, `guest_ask_sends_only_its_own_excerpts` e
+`login_guest_worktrees_stay_inside_its_root`, `guest_search_finds_its_own_when_the_owner_fills_the_cap` e
+`guest_history_opens_only_the_conversation_asked` em `tests/it`, e
+`a_guest_resumes_in_place_and_never_moves_the_conversation` no `session_open`.
+
 ## Convidado com login usa o Hangar preso à pasta dele (30/11/2026)
 
 Decisão do dono: o convidado com login usa o Hangar como o dono, limitado à pasta `root` e às

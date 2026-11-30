@@ -66,20 +66,25 @@ pub struct Service {
     pub directory: super::directory::Publisher,
     pub now: fn() -> u64,
     pub entropy: fn(usize) -> Vec<u8>,
-    /// Sessão que nasce para um convidado, até o dono dela ser gravado: nome → id do convidado.
-    opening: std::sync::Mutex<std::collections::HashMap<String, String>>,
+    /// Sessão que nasce para um convidado, até o dono dela ser gravado: nome → (id do convidado, aberturas em curso).
+    /// Contada: abertura que termina com o mesmo nome não tira a marca de outra que ainda nasce.
+    opening: std::sync::Mutex<std::collections::HashMap<String, (String, usize)>>,
 }
 impl Service {
     /// A sessão `name` nasce para o convidado `id`; vale até `release_opening`.
     pub fn hold_opening(&self, name: &str, id: &str) {
-        self.opening.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_owned(), id.to_owned());
+        self.opening.lock().unwrap_or_else(|e| e.into_inner()).entry(name.to_owned()).or_insert_with(|| (id.to_owned(), 0)).1 += 1;
     }
     pub fn release_opening(&self, name: &str) {
-        self.opening.lock().unwrap_or_else(|e| e.into_inner()).remove(name);
+        let mut opening = self.opening.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(entry) = opening.get_mut(name) {
+            entry.1 = entry.1.saturating_sub(1);
+            if entry.1 == 0 { opening.remove(name); }
+        }
     }
     /// O convidado para quem `name` está nascendo, antes do registro no `guests.json`.
     pub fn opening_owner(&self, name: &str) -> Option<String> {
-        self.opening.lock().unwrap_or_else(|e| e.into_inner()).get(name).cloned()
+        self.opening.lock().unwrap_or_else(|e| e.into_inner()).get(name).map(|(id, _)| id.clone())
     }
     pub async fn from_state(state: &AppState) -> Self {
         let home=&state.accounts.env.home;let claude=&state.accounts.env.claude_base;
