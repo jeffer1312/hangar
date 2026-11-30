@@ -61,7 +61,7 @@ export const useRowLayout = create<RowLayoutState>((set, get) => {
     } catch (e) {
       registrarDiag({ evento: 'row_layout.save_failed', nivel: 'erro', codigo: 'row_layout_save_failed', detalhe: e instanceof Error ? e.message : String(e) });
       // Importado só na falha: a linha da lista importa este arquivo, e o teste dela roda sem o Toast.
-      (require('../ui/Toast') as typeof import('../ui/Toast')).toast.erro(m.mobile_row_layout_save_failed());
+      (require('../ui/Toast') as { toast: { erro: (text: string) => void } }).toast.erro(m.mobile_row_layout_save_failed());
     }
   };
   // Lido uma vez, quando o store nasce (a primeira importação, na subida do app): desenhar nunca muda o store.
