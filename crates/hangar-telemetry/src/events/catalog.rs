@@ -168,6 +168,7 @@ pub const SERVER_CODES: &[&str] = &[
     "erro_tts_sem_texto", "erro_tts_teto", "erro_ultrafast_conferencia", "erro_ultrafast_indisponivel",
     "erro_upload_inexistente", "erro_upload_interrompido", "erro_usuario_em_uso", "erro_workflow_inexistente",
     "erro_x", "other_terminal_starting",
+    "erro_retomada_convidado_mover",
 ];
 
 /// Os `code = "…"` dos `tracing::warn!`/`error!` dos crates: só eles saem em `server_warn`, nunca a mensagem.
@@ -338,6 +339,8 @@ pub const WARN_CODES: &[&str] = &[
     "window_capture_failed", "window_mux_refused", "window_width_unread", "work_review_asset_cache_join",
     "work_review_asset_cache_write", "workspace_error", "worktree_branch_not_dropped",
     "server_boot_trace_unwritable",
+    "guest_life_unknown", "guest_life_unsaved", "guest_owner_missing", "guest_unclaimed_session_alive",
+    "guest_unclaimed_worktree_left", "mcp_caller_unknown",
 ];
 
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.
