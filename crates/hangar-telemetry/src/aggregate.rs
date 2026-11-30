@@ -1231,12 +1231,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn unreadable_state_starts_over_with_the_default() {
+    fn unreadable_state_starts_over_refused() {
         let fx = Fixture::new();
         let (owner, _) = fx.start().owner().unwrap();
         std::fs::write(fx.home.path().join(".hangar/telemetry.json"), "{").unwrap();
         let telemetry = fx.start_as_is();
-        assert_eq!((telemetry.consent(), telemetry.notice()), (Some(true), true));
+        assert_eq!((telemetry.consent(), telemetry.enabled()), (Some(false), false), "a recusa que o arquivo podia ter vence o padrão");
         assert_eq!(telemetry.take_notes().len(), 1);
         assert_ne!(telemetry.owner().unwrap().0, owner);
         assert_eq!(fx.start_as_is().owner().unwrap(), telemetry.owner().unwrap(), "o estado novo foi gravado");

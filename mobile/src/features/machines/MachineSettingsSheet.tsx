@@ -66,12 +66,13 @@ function MaintenancePage({ server, focus }: { server: Server; focus?: 'telemetry
   const header = useHeaderHeight();
   const { theme } = useUnistyles();
   const telemetry = <TelemetrySetting key={`telemetry-${server.id}`} server={server} />;
-  // Aberta pelo cartão da telemetria: a linha fica à vista, também quando o que vem antes cresce ao carregar.
-  const reveal = (e: LayoutChangeEvent) => scroll.current?.scrollTo({
+  // Aberta pelo cartão da telemetria: a linha fica à vista enquanto carrega; depois do primeiro toque nela, não rola mais.
+  const touched = useRef(false);
+  const reveal = (e: LayoutChangeEvent) => !touched.current && scroll.current?.scrollTo({
     y: Math.max(0, e.nativeEvent.layout.y - (Platform.OS === 'ios' ? header : 0) - theme.base.space[2]) });
   return <MachinePage title={m.mobile_machines_maintenance()} scrollRef={scroll}>
     <MachineOperations server={server} /><WebUiSetting server={server} /><AutoReportSetting key={`auto-report-${server.id}`} server={server} />
-    {focus === 'telemetry' ? <View onLayout={reveal} style={{ gap: theme.base.space[4] }}>{telemetry}</View> : telemetry}
+    {focus === 'telemetry' ? <View onLayout={reveal} onTouchStart={() => { touched.current = true; }} style={{ gap: theme.base.space[4] }}>{telemetry}</View> : telemetry}
     <DevModeSetting server={server} />
   </MachinePage>;
 }

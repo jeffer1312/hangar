@@ -91,7 +91,8 @@ pub(crate) fn load(home: &Path, now: DateTime<Utc>) -> io::Result<(State, Option
     // Um "sim" sem escopo ou o do escopo 2 sai do arquivo: um servidor revertido o leria como aceite de outro aviso.
     let unrecognized = stored.consent == Some(true) || stored.consent_scope.is_some();
     let state = State {
-        legacy: stored.consent.filter(|consent| !consent), machine_id: machine_id.unwrap_or_else(|| random_hex(16)), owner_id, owner_created,
+        // Arquivo ilegível pode ter guardado uma recusa: recomeça recusado, nunca ligado pelo padrão.
+        legacy: if recovered.is_some() { Some(false) } else { stored.consent.filter(|consent| !consent) }, machine_id: machine_id.unwrap_or_else(|| random_hex(16)), owner_id, owner_created,
         option_b, collection, refusal_reported: stored.refusal_reported == Some(true),
     };
     if !complete || unrecognized { store(home, &state)?; }
