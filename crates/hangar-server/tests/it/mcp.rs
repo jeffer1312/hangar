@@ -441,9 +441,9 @@ async fn a_login_guest_session_acts_as_the_guest() {
     assert!(!first_text(&page).starts_with("erro_fora_do_convidado"), "a página da própria conversa continua: {page}");
 }
 
-/// `guests.json` ilegível não derruba as tools do dono: só as que agem pela sessão recusam, sem saber de quem ela é.
+/// `guests.json` ilegível com a sessão identificada: só o que não age por ela nem toca dado do dono continua.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_unreadable_guests_file_refuses_only_the_session_tools() {
+async fn an_unreadable_guests_file_keeps_an_identified_session_off_the_owner_tools() {
     let s = scene_tuned(false, None, false, "", Share::Absent, |state| std::fs::write(&state.login_guests.store.path, "{torto").unwrap()).await;
     let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
     let me = mcp.call("who_am_i", json!({})).await;
@@ -452,6 +452,11 @@ async fn an_unreadable_guests_file_refuses_only_the_session_tools() {
     assert!(!failed(&page), "{page}");
     let sent = mcp.call("send", json!({"alvo": "s1", "texto": "oi"})).await;
     assert!(failed(&sent) && first_text(&sent).contains("convidados"), "{sent}");
+    // Corromper o arquivo não leva a sessão identificada ao que é do dono.
+    for tool in ["scheduled_tasks", "vault_list", "request_secret", "browser_open", "mission", "whatsapp_chats", "integrations_list", "int__x__y"] {
+        let result = mcp.call(tool, json!({"action": "list"})).await;
+        assert!(failed(&result) && first_text(&result).starts_with("sessions_guests_unreadable"), "{tool}: {result}");
+    }
 }
 
 /// Cabeçalho de identidade que não resolve não vira o dono: só quem não manda cabeçalho nenhum age como ele.

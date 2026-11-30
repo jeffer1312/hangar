@@ -627,8 +627,9 @@ impl Tools {
         let guest = match self.calling_guest(headers).await {
             Ok(guest) => guest,
             Err(Unknown::Caller(msg)) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
-            Err(Unknown::Guests(msg)) if SESSION_TOOLS.contains(&name) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
-            Err(Unknown::Guests(_)) => None,
+            // Sessão identificada sem saber de quem é: corromper o arquivo não a leva ao que é do dono.
+            Err(Unknown::Guests(_)) if matches!(name, "who_am_i" | "sessions" | "html_render") => None,
+            Err(Unknown::Guests(msg)) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
         };
         if guest.is_some() && !guest_tool(name) {
             return CallToolResult::error(vec![ContentBlock::text(format!(

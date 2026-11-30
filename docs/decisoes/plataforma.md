@@ -2171,10 +2171,18 @@ cofre, agenda, navegador e Mission.
   (`guests.json`). Sendo, toda rota que a tool chama vai pelo mesmo porteiro do login
   (`login_guests::gate::admit`), sem o token do dono: valem as sessões visíveis, a pasta `root`,
   a lista `BLOCKED` e as recusas de cada handler. Abrir sessão segue `OpenCaller::Guest{root}`.
-- Tools que não passam por rota conferida pelo porteiro, ou que são só do dono, recusam com
-  `erro_fora_do_convidado`: `vault_*`, `request_secret`, `scheduled_tasks`, `browser*`,
-  `integrations_*`/`integration_*`/`int__*`, `whatsapp_*` e `mission`. Outra máquina
-  (`servidor::sessao`) também: ela só se alcança com a credencial do dono. O `html_render` continua.
+- O convidado tem uma lista de permissão: `who_am_i`, `sessions`, `html_render` e as tools que agem
+  pela sessão (`send`, `new_session`, `close_session`, `interrupt`, `child_*`, `contract`, `group`,
+  `pair`, `unpair`). O resto recusa com `erro_fora_do_convidado`, e um teste falha quando surge tool
+  sem classificação. Outra máquina (`servidor::sessao`) também recusa: ela só se alcança com a
+  credencial do dono. Para o convidado, `close_session` e `interrupt` não dizem se a sessão existe.
+- Só o cliente sem cabeçalho de identidade (o CLI do dono) age como o dono. Cabeçalho que não
+  resolve sessão viva recusa com `caller_unknown`. Com `guests.json` ilegível e a sessão
+  identificada, só `who_am_i`, `sessions` (que recusa sozinho) e `html_render` seguem; as outras
+  recusam com `sessions_guests_unreadable`. Motivo: o agente do convidado roda como o usuário do
+  sistema do dono e poderia corromper o arquivo para cair no dono.
+- A sessão aberta para um convidado age como ele desde logo antes de o agente subir, por uma marca
+  em memória que dura até o dono ser gravado no `guests.json`.
 - `DELETE /api/sessions/{n}` do convidado com login só fecha sessão dele, mesmo com `sees_owner`,
   como o convite da 8766 já fazia. As escritas na sessão do dono que ele vê não mudaram.
 - `browser-cmd`, `ports`, `engine` e `work-review` entram no `BLOCKED` do porteiro: o convidado
