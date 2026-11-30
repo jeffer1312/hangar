@@ -179,6 +179,11 @@ pub(super) fn email_failure(error: &hangar_connect_client::Error) -> String {
     if error.status() == Some(404) { tr_shared("connect_email_unavailable", &[]) } else { failure_text(error, false) }
 }
 
+/// Trocar o e-mail é provado pela senha atual: recusa aqui é a senha atual errada, não "conta ou senha".
+pub(super) fn change_email_failure(error: &hangar_connect_client::Error) -> String {
+    if error.code() == Code::CredentialsMismatch { tr_shared("connect_error_wrong_password", &[]) } else { email_failure(error) }
+}
+
 /// O código do e-mail: 6 dígitos, aceitando espaço no meio (como vem colado do e-mail).
 pub(crate) fn email_code(text: &str) -> Option<String> {
     let code: String = text.chars().filter(|c| !c.is_whitespace()).collect();
@@ -523,7 +528,7 @@ impl Hangar {
         self.sign_in_spawn(window, cx, move |tx| async move {
             let result = match client {
                 Err(error) => Err(error),
-                Ok(client) => client.change_email(CONNECT_SERVICE_URL, &name, &password, &email).await.map_err(|error| email_failure(&error)),
+                Ok(client) => client.change_email(CONNECT_SERVICE_URL, &name, &password, &email).await.map_err(|error| change_email_failure(&error)),
             };
             let _ = tx.send(Reply::EmailCode { resent: true, result }).await;
         });
@@ -1040,7 +1045,7 @@ pub(crate) fn enter_button(id: &'static str, count: usize, busy: bool) -> Button
 #[cfg(test)]
 mod tests {
     use super::{Loaded, Reply, Row, Saved, SavedAccount, check_device, default_picks, email_code, failure_text, failures, guest_owner, in_app,
-        install_code, install_id_from, looks_like_email, email_failure, new_client, normalize_name, parse_saved, reset_request, server_entry, starting_point, to_enter};
+        install_code, install_id_from, looks_like_email, email_failure, change_email_failure, new_client, normalize_name, parse_saved, reset_request, server_entry, starting_point, to_enter};
     use std::collections::HashMap;
     use crate::i18n::tr_shared;
     use hangar_connect_client::{AccountSession, Code, ConnectClient, ConnectMachine, DeviceKey, DeviceStatus, Error, MachineEntry, Request,
@@ -1097,6 +1102,9 @@ mod tests {
         // Serviço antigo sem as rotas de e-mail: envio indisponível, nunca "recusado".
         assert_eq!(email_failure(&Error::new(Code::ConnectRequestFailed, Some(404))), tr_shared("connect_email_unavailable", &[]));
         assert_eq!(email_failure(&Error::new(Code::ConnectCodeMismatch, Some(401))), tr_shared("connect_email_code_wrong", &[]));
+        // Senha atual errada ao trocar o e-mail tem a frase dela; o resto segue a das chamadas de e-mail.
+        assert_eq!(change_email_failure(&Error::new(Code::CredentialsMismatch, Some(401))), tr_shared("connect_error_wrong_password", &[]));
+        assert_eq!(change_email_failure(&Error::new(Code::ConnectRequestFailed, Some(404))), tr_shared("connect_email_unavailable", &[]));
     }
 
     /// A recuperação manda o login como o login da conta: nome em minúsculas, e o e-mail continua inteiro.

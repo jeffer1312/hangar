@@ -496,6 +496,12 @@ fn saved_with_connect(servers: &[super::servers::ServerEntry], host: &str) -> bo
         || entry.connect.as_ref().is_some_and(|c| super::servers::norm(&c.url) == address))
 }
 
+/// O que falta no formulário de ligar; `email` só ao criar conta.
+fn link_fields_error(account: &str, no_password: bool, machine_name: &str, email: Option<&str>) -> Option<String> {
+    if account.is_empty() || no_password || machine_name.is_empty() { return Some(tr("connect_fields_required")); }
+    email.filter(|email| !looks_like_email(email)).map(|_| tr_shared("connect_email_invalid", &[]))
+}
+
 /// O nome que o app já mostra para esta máquina, no formato que o serviço aceita: minúsculas, números e hífen, sem `--`.
 fn machine_label(shown: &str) -> String {
     let mut label = String::new();
@@ -576,14 +582,20 @@ impl Connect {
         (self.pruning, self.removing) = (false, None);
         if let Some(step) = &mut self.email_step { step.busy = false; }
         self.signup = None;
+        // A leitura em voo era da conexão anterior e a resposta não chega: a rodada lê de novo.
+        self.email.loading = false;
         self
     }
 
+    /// O e-mail ainda não lido e sem pedido em voo: depois de religar ou de trocar de servidor.
+    fn email_unread(&self) -> bool { self.email.value.is_none() && !self.email.loading }
+
     /// Resposta de ligar ou desligar: a fase nova, ou `None` com o erro já na tela.
-    fn saved(&mut self, result: Result<Value, Failure>) -> Option<Phase> {
+    /// `creating`: o pedido enviado foi o de criar conta.
+    fn saved(&mut self, result: Result<Value, Failure>, creating: bool) -> Option<Phase> {
         self.saving = false;
         // Criar sem resposta (prazo, rede): a conta pode ter nascido, com o código já no e-mail.
-        let unanswered = self.entry == Some(Entry::Create) && result.as_ref().is_err_and(|error| error.status.is_none());
+        let unanswered = creating && result.as_ref().is_err_and(|error| error.status.is_none());
         // A conta nasceu e só a ligação falhou: criar de novo daria nome já usado, então o formulário vira o de entrar.
         if unanswered || result.as_ref().is_err_and(|error| error.code.as_deref() == Some("connect_account_created_link_failed")) {
             self.entry = Some(Entry::Login);
@@ -760,7 +772,7 @@ impl Hangar {
             let result = match super::sign_in::new_client() {
                 Err(error) => Err(error),
                 Ok(client) => client.change_email(SERVICE_URL, &account, &password, &email).await.map(|()| (email, password))
-                    .map_err(|error| super::sign_in::email_failure(&error)),
+                    .map_err(|error| super::sign_in::change_email_failure(&error)),
             };
             done(ConnectReply::EmailSent(result)).await
         });
@@ -942,21 +954,17 @@ impl Hangar {
     fn submit_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.connect.saving { return; }
         let Some(form) = &self.connect.form else { return };
-        let password = take_password(&form.password, window, cx);
         let account = service_name(&form.account.read(cx).value());
         let machine_name = service_name(&form.machine.read(cx).value());
         let email = form.email.read(cx).value().trim().to_owned();
-        if account.is_empty() || password.is_empty() || machine_name.is_empty() {
-            self.connect.error = Some(tr("connect_fields_required"));
-            cx.notify();
-            return;
-        }
         let create_account = self.connect.shown_entry() == Entry::Create;
-        if create_account && !looks_like_email(&email) {
-            self.connect.error = Some(tr_shared("connect_email_invalid", &[]));
+        // Confere antes de tirar a senha do campo: Enter com o e-mail pela metade não a apaga.
+        if let Some(error) = link_fields_error(&account, form.password.read(cx).value().is_empty(), &machine_name, create_account.then_some(email.as_str())) {
+            self.connect.error = Some(error);
             cx.notify();
             return;
         }
+        let password = take_password(&form.password, window, cx);
         let Some(api) = self.api.clone() else { return };
         (self.connect.saving, self.connect.error) = (true, None);
         self.connect.signup = create_account.then(|| (account.clone(), email.clone(), password.clone()));
@@ -1042,10 +1050,12 @@ impl Hangar {
             ConnectReply::Saved(result) => {
                 // A conta nasceu (mesmo que a ligação tenha falhado depois): o código já foi ao e-mail.
                 let created = result.as_ref().map_or_else(|error| error.code.as_deref() == Some("connect_account_created_link_failed"), |_| true);
-                if let Some((account, email, password)) = self.connect.signup.take().filter(|_| created) {
+                let signup = self.connect.signup.take();
+                let creating = signup.is_some();
+                if let Some((account, email, password)) = signup.filter(|_| created) {
                     self.connect.email_step = Some(EmailStep::new(account, Some((email, password)), window, cx));
                 }
-                match self.connect.saved(result) {
+                match self.connect.saved(result, creating) {
                     Some(Phase::Unlinked) => {}
                     Some(_) => self.load_account_machines(cx),
                     // O envio pode ter estourado o prazo com o servidor já ligado: relê em vez de supor.
@@ -1166,6 +1176,8 @@ impl Hangar {
             // A lista da conta pergunta ao serviço: a cada rodada só quando um pedido de ligar está andando.
             if self.connect.linking_in_progress() { self.load_account_machines(cx); }
             self.load_peer_links();
+            if self.connect.email_unread() { self.load_connect_email(cx); }
+            self.connect.reminders.get_or_insert_with(read_reminders);
         }
     }
 
@@ -2088,25 +2100,45 @@ mod tests {
     #[test]
     fn account_created_but_not_linked_turns_the_form_into_sign_in() {
         let mut connect = super::Connect { entry: Some(super::Entry::Create), saving: true, ..Default::default() };
-        assert_eq!(connect.saved(refused("connect_account_created_link_failed")), None);
+        assert_eq!(connect.saved(refused("connect_account_created_link_failed"), true), None);
         assert_eq!(connect.entry, Some(super::Entry::Login), "criar de novo daria nome já usado");
         assert!(!connect.saving && connect.error.is_some());
 
         let mut other = super::Connect { entry: Some(super::Entry::Create), ..Default::default() };
-        other.saved(refused("connect_account_taken"));
+        other.saved(refused("connect_account_taken"), true);
         assert_eq!(other.entry, Some(super::Entry::Create), "outra recusa não troca o formulário");
+    }
+
+    #[test]
+    fn email_is_read_again_after_reconnecting_or_switching_server() {
+        let mut connect = super::Connect::default();
+        assert!(connect.email_unread(), "servidor novo: a rodada lê");
+        connect.email.start();
+        assert!(!connect.email_unread(), "pedido em voo");
+        // Religar ao mesmo servidor descarta a resposta em voo: sem soltar o pedido, ficaria carregando para sempre.
+        let connect = connect.carry_over();
+        assert!(connect.email_unread());
+    }
+
+    #[test]
+    fn link_form_is_checked_before_the_password_leaves_the_field() {
+        assert_eq!(super::link_fields_error("jeff", false, "pc", Some("jeff@")), Some(tr_shared("connect_email_invalid", &[])));
+        assert_eq!(super::link_fields_error("jeff", true, "pc", None), Some(super::tr("connect_fields_required")));
+        assert_eq!(super::link_fields_error("jeff", false, "pc", Some("a@b.co")), None);
+        assert_eq!(super::link_fields_error("jeff", false, "pc", None), None, "entrar não pede e-mail");
     }
 
     #[test]
     fn creating_without_an_answer_says_the_account_may_exist() {
         let mut connect = super::Connect { entry: Some(super::Entry::Create), saving: true, ..Default::default() };
-        assert_eq!(connect.saved(Err(Failure { uncertain: true, ..Failure::local("delivery_uncertain") })), None);
+        assert_eq!(connect.saved(Err(Failure { uncertain: true, ..Failure::local("delivery_uncertain") }), true), None);
         assert_eq!(connect.error, Some(super::tr("connect_error_account_maybe_created")));
         assert_eq!(connect.entry, Some(super::Entry::Login), "criar de novo poderia dar nome já usado");
 
-        let mut login = super::Connect { entry: Some(super::Entry::Login), ..Default::default() };
-        login.saved(Err(Failure::local("network_error")));
-        assert_ne!(login.error, Some(super::tr("connect_error_account_maybe_created")), "entrar sem resposta não fala de conta criada");
+        // Vale o pedido enviado, não o formulário na tela: entrar sem resposta não fala de conta criada.
+        let mut login = super::Connect { entry: Some(super::Entry::Create), ..Default::default() };
+        login.saved(Err(Failure::local("network_error")), false);
+        assert_ne!(login.error, Some(super::tr("connect_error_account_maybe_created")));
     }
 
     #[test]
@@ -2115,7 +2147,7 @@ mod tests {
         connect.machines.set(parse_account(json!({"this": {"machine_id": "a", "host": "a.j.hangar.dev.br"}, "machines": []})));
         connect.links_read(Ok(json!([{"machine_id": "casa", "stage": "linked", "peer": null, "code": null, "message": null}])));
         let unlinked = json!({"enabled": false, "running": false, "host": null, "error": null});
-        assert_eq!(connect.saved(Ok(unlinked)), Some(Phase::Unlinked));
+        assert_eq!(connect.saved(Ok(unlinked), false), Some(Phase::Unlinked));
         assert!(connect.machines.ok().is_none() && connect.links.is_empty());
     }
 
