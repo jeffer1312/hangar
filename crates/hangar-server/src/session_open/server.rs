@@ -811,11 +811,18 @@ async fn resume_archived_as(st: &Arc<AppState>, project: &str, sid: &str, mut bo
         let (plan, resolved) = planned?;
         let _progress = super::open::Progress::track(&resolved.spec.name);
         let project = plan.project.clone();
-        let opened = super::archive::open_as(&host, plan, resolved, &project, &sid, &caller).await?;
-        match &guest {
-            Some(guest) => host.claim(opened, guest).await.map(|opened| opened.body),
-            None => Ok(opened.body),
-        }
+        // Antes de o agente nascer: o MCP dele já age como o convidado até o dono ser gravado.
+        let name = resolved.spec.name.clone();
+        if let Some(guest) = &guest { st.login_guests.hold_opening(&name, &guest.id); }
+        let result = match super::archive::open_as(&host, plan, resolved, &project, &sid, &caller).await {
+            Ok(opened) => match &guest {
+                Some(guest) => host.claim(opened, guest).await.map(|opened| opened.body),
+                None => Ok(opened.body),
+            },
+            Err(error) => Err(error),
+        };
+        if guest.is_some() { st.login_guests.release_opening(&name); }
+        result
     }).await.unwrap_or_else(|_| Err(OpenError::unfinished("a retomada não terminou")))
 }
 
