@@ -46,8 +46,12 @@ pub(super) fn secure_setup(address: &str) -> bool {
 }
 
 pub(super) fn sync_field(label: String, input: &Entity<InputState>, saving: bool) -> Div {
-    div().flex().flex_col().gap(px(6.)).child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label.clone()))
-        .child(Input::new(input).disabled(saving).aria_label(label))
+    labeled_field(label.clone(), Input::new(input).disabled(saving).aria_label(label))
+}
+
+/// O rótulo em cima do campo; a miniatura da novidade `email-do-connect` passa um campo desenhado.
+pub(crate) fn labeled_field(label: String, input: impl IntoElement) -> Div {
+    div().flex().flex_col().gap(px(6.)).child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label)).child(input)
 }
 
 struct SyncForm {

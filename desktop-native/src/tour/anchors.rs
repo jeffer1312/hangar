@@ -31,10 +31,12 @@ pub const TOPBAR_REVIEWS: &str = "topbar-reviews";
 pub const SIDE_REVIEW: &str = "side-review";
 /// A aba Mídia do painel lateral: mídia e arquivos da conversa aberta.
 pub const SIDE_MEDIA: &str = "side-media";
+/// O e-mail da conta em Ajustes › Connect, com o cadastrar ou trocar.
+pub const CONNECT_EMAIL: &str = "connect-email";
 
 pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, SCHEDULED_TASKS, TOPBAR_REVIEWS,
-    SIDE_REVIEW, SIDE_MEDIA];
+    SIDE_REVIEW, SIDE_MEDIA, CONNECT_EMAIL];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

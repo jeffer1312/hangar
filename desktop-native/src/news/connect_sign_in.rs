@@ -37,7 +37,7 @@ fn until_next_step(t: f32, letters: usize) -> f32 {
 }
 
 /// O campo como o `Input` médio o desenha: o texto, ou o exemplo apagado, e o cursor e a borda de foco no campo ativo.
-fn field_box(text: String, hint: String, focused: bool, cx: &App) -> Div {
+pub(super) fn field_box(text: String, hint: String, focused: bool, cx: &App) -> Div {
     let look = cx.theme();
     let caret = div().flex_shrink_0().w(px(1.5)).h(px(16.)).bg(look.caret);
     div().h(px(32.)).px(px(10.)).flex().items_center().gap(px(1.)).overflow_hidden().text_sm()

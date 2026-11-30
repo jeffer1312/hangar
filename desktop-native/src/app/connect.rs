@@ -1036,38 +1036,21 @@ impl Hangar {
     fn render_email_step(&self, cx: &mut Context<Self>) -> Option<Div> {
         let step = self.connect.email_step.as_ref()?;
         let busy = step.busy;
-        let error = step.error.clone().map(|error| div().id("connect-email-error").role(Role::Alert).text_sm().text_color(theme::danger())
-            .whitespace_normal().child(error));
-        let ghost = |id: &'static str, key: &str| Button::new(id).ghost().small().disabled(busy).label(tr_shared(key, &[]));
-        let box_ = settings_box().p_5().gap_3();
         Some(match &step.sent {
             None => {
                 let has_email = self.connect.email.ok().is_some_and(|email| email.as_ref().is_some_and(|email| email.email.is_some()));
                 let ready = looks_like_email(&step.email.read(cx).value()) && !step.password.read(cx).value().is_empty();
-                box_.child(div().text_base().font_weight(FontWeight::SEMIBOLD)
-                        .child(tr_shared(if has_email { "connect_email_change" } else { "connect_email_add" }, &[])))
-                    .child(super::sync::sync_field(tr_shared("connect_email", &[]), &step.email, busy))
-                    .child(super::sync::sync_field(tr_shared("connect_email_current_password", &[]), &step.password, busy))
-                    .children(error)
-                    .child(div().flex().items_center().gap_2()
-                        .child(Button::new("connect-email-send").primary().label(tr_shared("connect_reset_send", &[])).loading(busy).disabled(busy || !ready)
-                            .on_click(cx.listener(|this, _, window, cx| this.email_step_send(window, cx))))
-                        .child(ghost("connect-email-cancel", "comum_cancelar")
-                            .on_click(cx.listener(|this, _, _, cx| { this.connect.email_step = None; cx.notify(); }))))
+                email_form_step(has_email, super::sync::sync_field(tr_shared("connect_email", &[]), &step.email, busy),
+                    super::sync::sync_field(tr_shared("connect_email_current_password", &[]), &step.password, busy), step.error.clone(), busy, ready,
+                    Button::new("connect-email-send").on_click(cx.listener(|this, _, window, cx| this.email_step_send(window, cx))),
+                    Button::new("connect-email-cancel").on_click(cx.listener(|this, _, _, cx| { this.connect.email_step = None; cx.notify(); })))
             }
             Some((email, _)) => {
                 let ready = email_code(&step.code.read(cx).value()).is_some();
-                box_.child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr_shared("connect_email_code_title", &[])))
-                    .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr_shared("connect_email_code_hint", &[("email", email)])))
-                    .child(super::sync::sync_field(tr_shared("connect_email_code", &[]), &step.code, busy))
-                    .children(error)
-                    .child(div().flex().items_center().gap_2()
-                        .child(Button::new("connect-email-confirm").primary().label(tr_shared("comum_confirmar", &[])).loading(busy).disabled(busy || !ready)
-                            .on_click(cx.listener(|this, _, _, cx| this.email_step_confirm(cx))))
-                        .child(ghost("connect-email-resend", "connect_email_resend")
-                            .on_click(cx.listener(|this, _, window, cx| this.email_step_send(window, cx))))
-                        .child(ghost("connect-email-later", "connect_email_later")
-                            .on_click(cx.listener(|this, _, _, cx| { this.connect.email_step = None; cx.notify(); }))))
+                email_code_step(email, super::sync::sync_field(tr_shared("connect_email_code", &[]), &step.code, busy), step.error.clone(), busy, ready,
+                    Button::new("connect-email-confirm").on_click(cx.listener(|this, _, _, cx| this.email_step_confirm(cx))),
+                    Button::new("connect-email-resend").on_click(cx.listener(|this, _, window, cx| this.email_step_send(window, cx))),
+                    Button::new("connect-email-later").on_click(cx.listener(|this, _, _, cx| { this.connect.email_step = None; cx.notify(); })))
             }
         })
     }
@@ -1075,10 +1058,9 @@ impl Hangar {
     /// O e-mail da conta na página pronta: o confirmado, o que espera o código e o botão de cadastrar ou trocar. Sem
     /// e-mail confirmado, o aviso adiável vem antes e leva o mesmo botão.
     fn render_connect_email(&self, account: &str, cx: &mut Context<Self>) -> (Option<AnyElement>, Option<Div>) {
-        let line = |text: String| div().text_sm().text_color(theme::muted()).whitespace_normal().child(text);
-        let section = div().flex().flex_col().gap_2().child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr_shared("connect_email", &[])));
+        let section = email_section();
         let email = match &self.connect.email.value {
-            None => return (None, Some(section.child(line(tr("loading"))))),
+            None => return (None, Some(section.child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("loading"))))),
             Some(Ok(None)) => return (None, None),
             Some(Err(error)) => return (None, Some(section
                 .child(div().id("connect-email-load-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error.clone()))
@@ -1090,25 +1072,15 @@ impl Hangar {
         let postponed = self.connect.reminders.as_ref().and_then(|all| all.get(account).copied());
         let banner = (email.email.is_none() && !open && reminder_due(postponed, super::side::now_seconds() as u64)).then(|| {
             let (add, later) = (account.to_owned(), account.to_owned());
-            div().id("connect-email-banner").role(Role::Status).flex().items_center().gap_3().p_3().rounded(px(10.)).border_1()
-                .border_color(theme::warning()).bg(theme::warning().alpha(0.1))
-                .child(div().flex_1().min_w_0().text_sm().whitespace_normal().child(tr_shared("connect_email_banner", &[])))
-                .child(Button::new("connect-email-banner-later").ghost().small().flex_shrink_0().label(tr_shared("connect_email_later", &[]))
-                    .on_click(cx.listener(move |this, _, _, cx| this.postpone_email_reminder(later.clone(), cx))))
-                .child(Button::new("connect-email-banner-add").primary().small().flex_shrink_0().label(tr_shared("connect_email_add", &[]))
-                    .on_click(cx.listener(move |this, _, window, cx| this.email_step_open(add.clone(), window, cx))))
+            email_banner(Button::new("connect-email-banner-later").on_click(cx.listener(move |this, _, _, cx| this.postpone_email_reminder(later.clone(), cx))),
+                Button::new("connect-email-banner-add").on_click(cx.listener(move |this, _, window, cx| this.email_step_open(add.clone(), window, cx))))
                 .into_any_element()
         });
         let account = account.to_owned();
-        let section = section
-            .children(email.email.clone().map(|address| div().text_sm().font_family(theme::MONO).truncate().child(address)))
-            .children(email.pending.as_ref().map(|pending| div().text_xs().text_color(theme::warning()).whitespace_normal()
-                .child(tr_shared("connect_email_pending", &[("email", pending)]))))
-            // O aviso já leva o botão; adiado ou com e-mail, ele fica aqui.
-            .when(!open && banner.is_none(), |el| el.child(div().child(Button::new("connect-email-edit").outline().small()
-                .label(tr_shared(if email.email.is_some() { "connect_email_change" } else { "connect_email_add" }, &[]))
-                .on_click(cx.listener(move |this, _, window, cx| this.email_step_open(account.clone(), window, cx))))));
-        (banner, Some(section))
+        // O aviso já leva o botão; adiado ou com e-mail, ele fica aqui.
+        let edit = (!open && banner.is_none()).then(|| Button::new("connect-email-edit")
+            .on_click(cx.listener(move |this, _, window, cx| this.email_step_open(account.clone(), window, cx))));
+        (banner, Some(email_section_ready(section, email.email.clone(), email.pending.as_deref(), edit)))
     }
 
     /// O mesmo nome de máquina num servidor desta lista: pelo endereço do Connect.
@@ -1259,7 +1231,8 @@ impl Hangar {
                         .child(Button::new("connect-copy").outline().small().label(tr("connect_copy_address"))
                             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(address.clone()))))
                         .child(off(cx)))
-                    .children(email.map(|email| div().pt_2().border_t_1().border_color(theme::border()).child(email))));
+                    .children(email.map(|email| popup::anchor(div().relative().pt_2().border_t_1().border_color(theme::border()).child(email),
+                        crate::tour::anchors::CONNECT_EMAIL))));
             }
         }
         // A etapa do e-mail segue aberta em qualquer fase: a conta nova chega nela ainda ligando.
@@ -1273,6 +1246,64 @@ impl Hangar {
         }
         page.into_any_element()
     }
+}
+
+// As partes do e-mail da conta por dados simples: a miniatura da novidade `email-do-connect` desenha com as mesmas.
+
+/// O aviso de conta sem e-mail confirmado, com o Depois e o Cadastrar e-mail.
+pub(crate) fn email_banner(later: Button, add: Button) -> Stateful<Div> {
+    div().id("connect-email-banner").role(Role::Status).flex().items_center().gap_3().p_3().rounded(px(10.)).border_1()
+        .border_color(theme::warning()).bg(theme::warning().alpha(0.1))
+        .child(div().flex_1().min_w_0().text_sm().whitespace_normal().child(tr_shared("connect_email_banner", &[])))
+        .child(later.ghost().small().flex_shrink_0().label(tr_shared("connect_email_later", &[])))
+        .child(add.primary().small().flex_shrink_0().label(tr_shared("connect_email_add", &[])))
+}
+
+/// O título da seção de e-mail; carregando, erro e pronta acrescentam o resto.
+pub(crate) fn email_section() -> Div {
+    div().flex().flex_col().gap_2().child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr_shared("connect_email", &[])))
+}
+
+/// O e-mail confirmado, o que espera o código e o botão de cadastrar ou trocar.
+pub(crate) fn email_section_ready(section: Div, confirmed: Option<String>, pending: Option<&str>, edit: Option<Button>) -> Div {
+    let label = tr_shared(if confirmed.is_some() { "connect_email_change" } else { "connect_email_add" }, &[]);
+    section
+        .children(confirmed.map(|address| div().text_sm().font_family(theme::MONO).truncate().child(address)))
+        .children(pending.map(|pending| div().text_xs().text_color(theme::warning()).whitespace_normal()
+            .child(tr_shared("connect_email_pending", &[("email", pending)]))))
+        .children(edit.map(|edit| div().child(edit.outline().small().label(label))))
+}
+
+fn email_step_error(error: Option<String>) -> Option<Stateful<Div>> {
+    error.map(|error| div().id("connect-email-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error))
+}
+
+/// Primeira etapa: o e-mail novo e a senha atual.
+pub(crate) fn email_form_step(has_email: bool, email: Div, password: Div, error: Option<String>, busy: bool, ready: bool, send: Button,
+    cancel: Button) -> Div {
+    settings_box().p_5().gap_3()
+        .child(div().text_base().font_weight(FontWeight::SEMIBOLD)
+            .child(tr_shared(if has_email { "connect_email_change" } else { "connect_email_add" }, &[])))
+        .child(email).child(password)
+        .children(email_step_error(error))
+        .child(div().flex().items_center().gap_2()
+            .child(send.primary().label(tr_shared("connect_reset_send", &[])).loading(busy).disabled(busy || !ready))
+            .child(cancel.ghost().small().disabled(busy).label(tr_shared("comum_cancelar", &[]))))
+}
+
+/// Segunda etapa: o código que chegou em `email`.
+pub(crate) fn email_code_step(email: &str, code: Div, error: Option<String>, busy: bool, ready: bool, confirm: Button, resend: Button,
+    later: Button) -> Div {
+    let ghost = |button: Button, key: &str| button.ghost().small().disabled(busy).label(tr_shared(key, &[]));
+    settings_box().p_5().gap_3()
+        .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr_shared("connect_email_code_title", &[])))
+        .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr_shared("connect_email_code_hint", &[("email", email)])))
+        .child(code)
+        .children(email_step_error(error))
+        .child(div().flex().items_center().gap_2()
+            .child(confirm.primary().label(tr_shared("comum_confirmar", &[])).loading(busy).disabled(busy || !ready))
+            .child(ghost(resend, "connect_email_resend"))
+            .child(ghost(later, "connect_email_later")))
 }
 
 #[cfg(test)]
