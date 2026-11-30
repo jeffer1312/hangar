@@ -319,13 +319,21 @@ impl A11y {
 
     /// Re-emits the subtree of a cached view that was reused without running prepaint/paint.
     pub(crate) fn replay(&mut self, capture: &A11yCapture, focused: Option<FocusId>) {
+        // O nó que o quadro já tem fica com o pai de agora: a cópia do pai antigo não pode listá-lo (filho com dois pais
+        // derruba o accesskit).
+        let skipped: FxHashSet<NodeId> = capture.nodes.iter().map(|(id, _)| *id).filter(|id| self.nodes.seen_ids.contains(id)).collect();
         let mut inserted = FxHashSet::default();
         for (id, node) in &capture.nodes {
             if !self.nodes.seen_ids.insert(*id) {
                 continue;
             }
             inserted.insert(*id);
-            self.nodes.all_nodes.push((*id, node.clone()));
+            let mut node = node.clone();
+            if node.children().iter().any(|child| skipped.contains(child)) {
+                let kept: Vec<NodeId> = node.children().iter().copied().filter(|child| !skipped.contains(child)).collect();
+                node.set_children(kept);
+            }
+            self.nodes.all_nodes.push((*id, node));
             if let Some(bounds) = self.prev_node_bounds.remove(id) {
                 self.node_bounds.insert(*id, bounds);
             }
@@ -918,8 +926,8 @@ impl A11yNodeBuilder {
     fn repair_tree_update(mut update: TreeUpdate) -> TreeUpdate {
         let node_ids: FxHashSet<NodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
 
-        // Um filho tem um pai só ("duplicate child" do accesskit): o `replay` de uma view em cache pula o nó que o
-        // quadro já tinha, mas o pai copiado continua listando o nó. Fica o primeiro pai, que é o do desenho.
+        // Um filho tem um pai só ("duplicate child" do accesskit). O `replay` já evita a repetição; esta é a rede para
+        // outra origem dela, e fica o primeiro pai da lista.
         let mut parented = FxHashSet::default();
         for (id, node) in &mut update.nodes {
             let children = node.children();
