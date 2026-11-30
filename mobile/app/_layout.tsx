@@ -215,7 +215,10 @@ export default function Layout() {
           {/* Página inteira, como a do T3: voltar pelo cabeçalho e pelo gesto. */}
           <Stack.Screen name="s/[server]/[name]/page" options={{ headerShown: false }} />
           <Stack.Screen name="s/[server]/[name]/ask" options={sheetOptions} />
-          <Stack.Screen name="s/[server]/[name]/activity" options={sheetOptions} />
+          {/* No Android, a folha nativa captura o arrasto da conversa do subagente. */}
+          <Stack.Screen name="s/[server]/[name]/activity" options={Platform.OS === 'android'
+            ? { presentation: 'transparentModal', animation: 'slide_from_bottom' }
+            : sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/orchestration" options={sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/loop" options={sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/pair" options={sheetOptions} />
