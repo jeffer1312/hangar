@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import {
   baseOf, loadLiveVoiceSettings, saveLiveVoiceSettings, listVoiceMemory, forgetVoiceMemory,
-  listarCredenciais, modelOptionsForServer, probeServerResponse, registrarDiag, motivoDoServidor,
+  getMeForServer, listarCredenciais, modelOptionsForServer, probeServerResponse, registrarDiag, motivoDoServidor,
 } from '@hangar/core';
 import type { LiveVoiceAction, LiveVoiceHandlers, LiveVoiceScreen, LiveVoiceSettings, Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
@@ -273,8 +273,10 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
     const sequence = ++detailsSequence;
     updateSettings(server, view => ({ ...view, error: null, accounts: [] }));
     try {
-      const accounts = await listarCredenciais(server);
-      if (sequence === detailsSequence && sameServer(get().server, server)) updateSettings(server, view => ({ ...view, accounts: accounts.filter(account => account.tipo === 'codex') }));
+      // Servidor sem `/api/me` é anterior aos convidados com login: quem chama é o dono.
+      const guest = (await getMeForServer(server).catch(() => null))?.role === 'guest';
+      const accounts = guest ? [] : await listarCredenciais(server);
+      if (sequence === detailsSequence && sameServer(get().server, server)) updateSettings(server, view => ({ ...view, guest, accounts: accounts.filter(account => account.tipo === 'codex') }));
     } catch (error) {
       if (sequence === detailsSequence && sameServer(get().server, server)) updateSettings(server, view => ({ ...view, error: errorText(error) }));
     }

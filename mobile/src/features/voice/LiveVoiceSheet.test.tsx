@@ -677,6 +677,16 @@ describe('LiveVoiceSheet', () => {
     expect(button(`${m.live_voice_mode_plan()}: ${m.live_voice_model()}: model-b`)).toBeDefined();
   });
 
+  it('convidado com login não vê o seletor de conta', async () => {
+    view.settings.guest = true;
+    view.settings.accounts = [];
+    await render();
+    await click(m.native_live_voice_settings_memory());
+    expect(button(`${m.live_voice_account()}: account-a`)).toBeUndefined();
+    expect(container.textContent).not.toContain(m.native_live_voice_accounts_empty());
+    expect(button(`${m.live_voice_voice()}: voice-a`)).toBeDefined();
+  });
+
   it('catálogo vazio ou com erro conserva conta, modelo, esforço, velocidade e voz atuais', async () => {
     view.settings.accounts = [];
     view.settings.models = [];
