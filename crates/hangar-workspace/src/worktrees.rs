@@ -1197,6 +1197,12 @@ pub fn allowed_repo(path: &str, roots: &[String]) -> Result<String> {
     })
 }
 
+/// O convidado alcança só o que fica, pelo caminho real, dentro da pasta dele: a worktree de fora
+/// registrada num repositório da pasta, que `allowed_repo` aceita, é exceção só do dono.
+pub fn guest_inside(path: &str, root: &str) -> Result<()> {
+    if within(&real(Path::new(path)), root) { Ok(()) } else { Err(error(403, "root not allowed")) }
+}
+
 pub fn allowed_fetch_repo(path: &str, roots: &[String]) -> Result<String> {
     if worktree_residual::missing_git(Path::new(path))
         && let Err(error) = allowed_scan_root(path, roots)

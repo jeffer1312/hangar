@@ -89,6 +89,25 @@ fn confine(st: &AppState, mut ctx: Context, guest: Option<&crate::login_guests::
     ctx
 }
 
+type Guest = crate::login_guests::store::Guest;
+
+/// O convidado só alcança repositório e worktree com caminho real dentro da pasta dele.
+fn reach(guest: Option<&Guest>, path: &str) -> hangar_workspace::Result<()> {
+    guest.map_or(Ok(()), |guest| worktrees::guest_inside(path, &guest_root(guest)))
+}
+
+/// A lista do convidado sem as worktrees de fora da pasta dele, nem o repositório que ficou sem nenhuma.
+fn keep_inside(repos: &mut Value, guest: &Guest) {
+    let root = guest_root(guest);
+    let Some(list) = repos.as_array_mut() else { return };
+    for repo in list.iter_mut() {
+        if let Some(found) = repo["worktrees"].as_array_mut() {
+            found.retain(|w| w["path"].as_str().is_some_and(|p| worktrees::guest_inside(p, &root).is_ok()));
+        }
+    }
+    list.retain(|repo| repo["worktrees"].as_array().is_some_and(|found| !found.is_empty()));
+}
+
 fn response(value: Value, status: u16) -> Response {
     (
         StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
@@ -185,8 +204,10 @@ async fn public_as(st: Arc<AppState>, req: Request, guest: Option<crate::login_g
         )
         .map(|s| s.inactive_days);
         let value = if detail {
+            let path = path.unwrap_or_default();
+            reach(guest.as_ref(), &path)?;
             worktrees::status_allowed(
-                &path.unwrap_or_default(),
+                &path,
                 &ctx.roots,
                 &ctx.sessions,
                 true,
@@ -194,9 +215,9 @@ async fn public_as(st: Arc<AppState>, req: Request, guest: Option<crate::login_g
             )
         } else {
             let repo = repo
-                .map(|r| worktrees::allowed_repo(&r, &ctx.roots))
+                .map(|r| reach(guest.as_ref(), &r).and_then(|()| worktrees::allowed_repo(&r, &ctx.roots)))
                 .transpose()?;
-            let repos = worktrees::list_all(
+            let mut repos = worktrees::list_all(
                 &ctx.cwds,
                 &ctx.sessions,
                 Some(&ctx.roots),
@@ -204,6 +225,7 @@ async fn public_as(st: Arc<AppState>, req: Request, guest: Option<crate::login_g
                 measure.unwrap_or(true),
                 &ctx.project_bases,
             );
+            if let Some(guest) = guest.as_ref() { keep_inside(&mut repos, guest); }
             let problem=worktrees::discovery_problem(&ctx.roots);
             Ok(json!({"repos": repos,"warning":problem.map(|_|"worktree_discovery_incomplete"),"discovery_partial":problem.is_some(),"discovery_problem":problem}))
         }?;
@@ -423,6 +445,7 @@ fn final_context_as(
     guest: Option<&crate::login_guests::store::Guest>,
 ) -> hangar_workspace::Result<Context> {
     let ctx = confine(st, runtime.block_on(fresh_context(st))?, guest, false);
+    reach(guest, path)?;
     worktrees::allowed_worktree(path, &ctx.roots)?;
     if hangar_workspace::worktree_cleanup::in_use(path, &ctx.sessions) {
         return Err(hangar_workspace::error(
@@ -451,6 +474,7 @@ async fn mutation(st: Arc<AppState>, req: Request, route: String, guest: Option<
         // A pasta de worktrees do dono fica fora da do convidado, onde ele não abriria sessão.
         let guest_location = guest.as_ref().map(|g| Path::new(&guest_root(g)).join(".worktrees"));
         let done = tokio::task::spawn_blocking(move || {
+            reach(guest.as_ref(), &b.repo)?;
             let repo = worktrees::allowed_repo(&b.repo, &ctx.roots)?;
             let root = ctx
                 .roots
@@ -471,7 +495,13 @@ async fn mutation(st: Arc<AppState>, req: Request, route: String, guest: Option<
             let settings = hangar_workspace::worktree_settings::WorktreeSettings::load_at(
                 &st.origins_home.join(".hangar/worktree-settings.json"),
             )?;
-            let location = match guest_location { Some(location) => location, None => settings.location_path(&st.origins_home)? };
+            let location = match guest_location {
+                Some(location) => {
+                    hangar_workspace::git::confined_target(Path::new(&repo), Path::new(root), &location, &name)?;
+                    location
+                }
+                None => settings.location_path(&st.origins_home)?,
+            };
             let created = hangar_workspace::git::create_worktree_at(
                 Path::new(&repo),
                 &b.branch,
@@ -510,6 +540,8 @@ async fn mutation(st: Arc<AppState>, req: Request, route: String, guest: Option<
         };
         let runtime = tokio::runtime::Handle::current();
         let done = tokio::task::spawn_blocking(move || {
+            reach(guest.as_ref(), &b.repo)?;
+            reach(guest.as_ref(), &b.path)?;
             let repo = worktrees::allowed_repo(&b.repo, &ctx.roots)?;
             let path = worktrees::allowed_repo(&b.path, &ctx.roots)?;
             let guard = |path: &str| final_context_as(&st, &runtime, path, guest.as_ref()).map(|_| ());
@@ -554,11 +586,14 @@ async fn mutation(st: Arc<AppState>, req: Request, route: String, guest: Option<
     };
     let roots = ctx.roots.clone();
     let repo = b.repo.clone();
+    let scope = guest.clone();
     let (main,paths)=match tokio::task::spawn_blocking(move || -> hangar_workspace::Result<_> {
+        reach(scope.as_ref(), &repo)?;
         let repo=worktrees::allowed_repo(&repo,&roots)?;
         let root=worktrees::repo_root_of(&repo).unwrap_or_else(||repo.clone());
         let main=worktrees::main_repo_of(&root);
-        let paths=worktrees::worktree_paths(&main);
+        let mut paths=worktrees::worktree_paths(&main);
+        paths.retain(|path| reach(scope.as_ref(), path).is_ok());
         Ok((main,paths))
     }).await {
         Ok(Ok(value))=>value,

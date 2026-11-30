@@ -602,6 +602,18 @@ pub fn worktree_parent(cwd: &Path, root: &Path, location: &Path) -> Option<Strin
     let main = main_root(cwd, &real(Path::new(top.stdout.trim())), &real(root));
     Some(location.join(main.file_name()?).to_string_lossy().into_owned())
 }
+/// O destino da worktree que o convidado cria, `<location>/<pasta principal>/<nome>`: nenhum trecho
+/// existente de `location` em diante pode ser link simbólico, e o destino resolve dentro de `root`.
+pub fn confined_target(cwd: &Path, root: &Path, location: &Path, name: &str) -> Result<()> {
+    let parent = PathBuf::from(worktree_parent(cwd, root, location).ok_or_else(|| error(409, "pasta sem repositório Git"))?);
+    let target = parent.join(name);
+    let linked = [location, parent.as_path(), target.as_path()].into_iter()
+        .any(|step| std::fs::symlink_metadata(step).is_ok_and(|m| m.file_type().is_symlink()));
+    if linked || !real(&target).starts_with(real(root)) {
+        return Err(error(403, "a pasta da worktree sai da pasta autorizada"));
+    }
+    Ok(())
+}
 /// A mesma pasta para mostrar na tela: lida da configuração de worktrees de `home` e abreviada com `~`, como a pessoa
 /// a escreve nas configurações. Sem configuração legível, `None`: a tela só não mostra a pasta.
 pub fn worktree_parent_shown(cwd: &Path, root: &Path, home: &Path) -> Option<String> {

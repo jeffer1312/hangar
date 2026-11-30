@@ -1421,3 +1421,55 @@ async fn login_guest_worktrees_stay_inside_its_root() {
     assert_eq!(status, 200, "{}", deleted.text().await.unwrap());
     assert!(!path.exists());
 }
+
+
+/// Worktree registrada no repositório do convidado mas com pasta fora da dele: ele não a vê, não a
+/// detalha, não a apaga nem a busca; o dono continua vendo. Com `.worktrees` apontando por link para
+/// fora, a criação é recusada e nada nasce fora.
+#[cfg(unix)]
+#[tokio::test]
+async fn login_guest_never_reaches_a_worktree_outside_its_root() {
+    let dir = scene();
+    let root = hangar_workspace::real(dir.path());
+    let home = root.join("home");
+    std::fs::create_dir(&home).unwrap();
+    let ana = root.join("ana");
+    let proj = ana.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    git(&proj, &["init", "-b", "main"]);
+    git(&proj, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "--allow-empty", "-m", "i"]);
+    let external = root.join("ext-wt");
+    git(&proj, &["worktree", "add", "-b", "ext", external.to_str().unwrap()]);
+    let mux = home.join("guest-mux");
+    crate::write_executable(&mux, format!("#!/bin/sh\ncase \"$1\" in\nlist-panes) printf 'fixture\\t1\\t\\t{}\\t%%1\\t\\tclaude\\t1700000000\\t0\\t0\\nana-s\\t1\\t\\t{}\\t%%2\\t\\tclaude\\t1700000000\\t0\\t0\\n' ;;\ndisplay-message) printf '1700000000\\n' ;;\nesac\n",
+        root.join("repo").display(), proj.display()));
+    let f = workspace_fixture::policy_fixture(&root, &home, &mux).await;
+    let policy = f.policy.as_ref().unwrap();
+    policy.login.store.create("Ana", ana.to_str().unwrap(), false, true, "ana".into(), "login-token".into()).unwrap();
+    let post = |path: &str, body: Value| client().post(format!("http://{}{path}", f.addr)).bearer_auth("login-token").json(&body).send();
+
+    let list = client().get(format!("http://{}/api/worktrees?sizes=false", f.addr)).bearer_auth("login-token").send().await.unwrap();
+    assert_eq!(list.status(), 200);
+    let list = list.text().await.unwrap();
+    assert!(!list.contains("ext-wt"), "{list}");
+    let owner = client().get(format!("http://{}/api/worktrees?sizes=false", f.addr)).bearer_auth(OWNER).send().await.unwrap().text().await.unwrap();
+    assert!(owner.contains("ext-wt"), "o dono continua vendo: {owner}");
+    let mut detail = reqwest::Url::parse(&format!("http://{}/api/worktrees/detail", f.addr)).unwrap();
+    detail.query_pairs_mut().append_pair("path", external.to_str().unwrap());
+    assert_eq!(client().get(detail).bearer_auth("login-token").send().await.unwrap().status(), 403);
+    assert_eq!(post("/api/worktrees/fetch", serde_json::json!({"repo":external})).await.unwrap().status(), 403);
+    let deleted = post("/api/worktrees/delete", serde_json::json!({"repo":proj,"path":external,"confirm":true,"keep_branch":true})).await.unwrap();
+    assert_eq!(deleted.status(), 403);
+    let merged = post("/api/worktrees/delete-merged", serde_json::json!({"repo":proj,"paths":[external],"confirm":true,"lossy":[external]})).await.unwrap();
+    let merged: Value = merged.json().await.unwrap();
+    assert_eq!(merged["removed"], serde_json::json!([]), "{merged}");
+    assert!(external.join(".git").exists(), "a worktree de fora ficou");
+
+    let outside = root.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::os::unix::fs::symlink(&outside, ana.join(".worktrees")).unwrap();
+    let created = post("/api/worktrees/create", serde_json::json!({"repo":proj,"branch":"g9","name":"g9","new_branch":true,"base":"main"})).await.unwrap();
+    let status = created.status();
+    assert_eq!(status, 403, "{}", created.text().await.unwrap());
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nada nasce fora da pasta");
+}
