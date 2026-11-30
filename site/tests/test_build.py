@@ -104,9 +104,24 @@ class BuildTest(unittest.TestCase):
 
     def test_markdown_outside_the_supported_subset_stops_the_build(self):
         for text in ("```\nx\n```", "1. um", "> citação", "#### quatro", "---", "um *itálico*", "linha\n- lista colada", "- item\n  - aninhado",
-                     "![imagem](https://example.org/a.png)", "um _itálico_", "| a | b |\n|---|\n| 1 | 2 |"):
+                     "![imagem](https://example.org/a.png)", "um _itálico_", "| a | b |\n|---|\n| 1 | 2 |",
+                     '[a](url "título")', "[a][ref]", "Passos:\n1. liga", "[x](../../README.md)", "[x](/crates/a.rs)"):
             with self.assertRaises(SystemExit, msg=text):
                 build.markdown_html(text)
+
+    def test_doc_text_with_guillemets_reaches_the_page(self):
+        doc = "## A\n\nO campo «origem» sai assim."
+        build.DOC, original = pathlib.Path(self.tmp.name) / "doc.md", build.DOC
+        try:
+            build.DOC.write_text(doc, encoding="utf-8")
+            self.assertIn("O campo «origem» sai assim.", build.render_telemetry(0))
+        finally:
+            build.DOC = original
+
+    def test_index_must_start_at_a_level_two_title(self):
+        with self.assertRaises(SystemExit):
+            build.render_toc(build.markdown_html("### começa em três")[1])
+        self.assertEqual(build.render_toc([]), "")
 
     def test_repeated_titles_get_distinct_anchors(self):
         html, _ = build.markdown_html("## A\n\n## A-1\n\n## A")

@@ -3,6 +3,7 @@
 import hashlib
 import html
 import json
+import posixpath
 import pathlib
 import re
 import shutil
@@ -182,7 +183,10 @@ TELEMETRY_PATH = ("/telemetria", "/en/telemetry")
 def doc_link(url):
     if url.startswith(("http://", "https://", "#", "mailto:")):
         return url
-    return REPO_BLOB + (url[3:] if url.startswith("../") else "docs/" + url)
+    path = posixpath.normpath("docs/" + url)
+    if url.startswith("/") or path.startswith(".."):
+        raise SystemExit(f"link fora do repositório no doc: {url}")
+    return REPO_BLOB + path
 
 
 def inline(text):
@@ -196,6 +200,8 @@ def inline(text):
     if "![" in text or re.search(r"(?<!\w)_[^_\s][^_]*_(?!\w)", text):
         raise SystemExit(f"imagem ou ênfase sem suporte no build do site: {text}")
     text = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", lambda m: stash(f'<a href="{esc(doc_link(m[2]))}">{esc(m[1])}</a>'), text)
+    if re.search(r"\]\(|\]\[", text):
+        raise SystemExit(f"link sem suporte no build do site: {text}")
     text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", esc(text))
     if "*" in text:
         raise SystemExit(f"ênfase sem suporte no build do site: {text}")
@@ -217,6 +223,9 @@ def slug(title, seen):
 def table_row(line):
     # como no GitHub, \| é uma barra dentro da célula, mesmo dentro de código
     return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
+UNSUPPORTED = r"```|~~~|#{4,}|-{3,}\s*$|\d+[.)] |>|\s|[*+] |<"
 
 
 def markdown_html(text):
@@ -249,7 +258,7 @@ def markdown_html(text):
                 else:
                     raise SystemExit(f"lista fora do formato: {line}")
             out.append("<ul>" + "".join(f"<li>{inline(i)}</li>" for i in items) + "</ul>")
-        elif re.match(r"```|~~~|#{4,}|-{3,}\s*$|\d+[.)] |>|\s|[*+] |<", first) or any(re.match(r"[-|#] ", line) for line in lines[1:]):
+        elif re.match(UNSUPPORTED, first) or any(re.match(UNSUPPORTED + r"|[-|#] ", line) for line in lines[1:]):
             raise SystemExit(f"Markdown sem suporte no build do site: {first}")
         else:
             out.append(f"<p>{inline(' '.join(line.strip() for line in lines))}</p>")
@@ -257,6 +266,10 @@ def markdown_html(text):
 
 
 def render_toc(toc):
+    if not toc:
+        return ""
+    if toc[0][0] != 2:
+        raise SystemExit("o índice precisa começar num título ##")
     html_, sub = [], False
     for level, ident, title in toc:
         if level == 2:
@@ -286,16 +299,15 @@ def render_telemetry(i):
         "privacy": "/privacidade" if lang == "pt" else "/privacy",
         "source": REPO_BLOB + "docs/telemetria.md",
         "lang_switch": switch,
-        "TOC": render_toc(toc),
-        "CONTENT": content,
     }
     page = (SITE / "src" / "telemetry.html").read_text(encoding="utf-8")
     for key, value in values.items():
         page = page.replace(f"«{key}»", value)
-    left = sorted(set(re.findall(r"«[^»]*»", page)))
+    # o texto do doc entra depois da conferência: um «…» nele não é marcador do modelo
+    left = sorted(set(re.findall(r"«[^»]*»", page)) - {"«TOC»", "«CONTENT»"})
     if left:
         raise SystemExit(f"marcador sem texto na telemetria em {lang}: {left}")
-    return page
+    return page.replace("«TOC»", render_toc(toc)).replace("«CONTENT»", content)
 
 
 def build(out: pathlib.Path) -> list[pathlib.Path]:
