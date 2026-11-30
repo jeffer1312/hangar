@@ -74,8 +74,9 @@ async fn login_guest_dictation_reaches_the_handler() {
     let response=reqwest::Client::new().post(format!("http://{address}/api/dictation/transcribe")).bearer_auth("guest")
         .header("content-type","application/octet-stream").body(Vec::<u8>::new()).send().await.unwrap();
     let status=response.status().as_u16();
-    let body:Value=response.json().await.unwrap_or(Value::Null);
-    assert_ne!(body["detail"]["code"],"erro_fora_do_convidado","{status} {body}");
+    let body:Value=response.json().await.unwrap();
+    // A recusa do próprio handler para áudio vazio prova que o porteiro deixou passar.
+    assert_eq!((status, body["detail"]["code"].as_str()), (400, Some("transcription_audio_empty")), "{body}");
     task.abort();
 }
 
