@@ -622,6 +622,7 @@ mod telemetry_tests {
         let now = chrono::DateTime::parse_from_rfc3339("2026-11-27T09:00:00-03:00").unwrap();
         let utc = now.to_utc();
         let telemetry = Arc::new(Telemetry::for_test(home.path(), Arc::new(move || utc)));
+        telemetry.set_consent(false).unwrap();
         let mut st = crate::telemetry_hooks::test_state(home.path(), false);
         Arc::get_mut(&mut st).unwrap().telemetry = Some(telemetry.clone());
         let marks = home.path().join(".hangar/telemetry-v3/once.json");

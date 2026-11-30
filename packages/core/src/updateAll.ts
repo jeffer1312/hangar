@@ -95,10 +95,11 @@ export function autoReportUnanswered(list: readonly Server[], fetcher?: typeof f
 
 export type PendingTelemetry = { server: Server; shown: TelemetrySetting };
 
-/** O GET vincula cada máquina ao aviso que ela pode receber, até a pessoa responder. */
+/** O GET vincula cada máquina ao aviso que ela pode receber, até a pessoa responder; `notice` é a máquina
+ *  ligada pelo padrão que ainda não viu o cartão informativo. */
 export function telemetryUnanswered(list: readonly Server[], fetcher?: typeof fetch): Promise<PendingTelemetry[]> {
   return unanswered(list, (server) => getTelemetry(server, fetcher), (server, shown) =>
-    shown?.consent === null && !shown.disabled_by && knowsTelemetryScope(shown.consent_scope) ? { server, shown } : undefined, 'telemetry.read_failed');
+    (shown?.consent === null || shown?.notice === true) && !shown.disabled_by && knowsTelemetryScope(shown.consent_scope) ? { server, shown } : undefined, 'telemetry.read_failed');
 }
 
 /** O que a pessoa aceitou na folha para uma máquina: os ids lidos e, com o aviso da migração, o modo. */

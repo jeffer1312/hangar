@@ -1,5 +1,5 @@
-import type { ReactElement, ReactNode } from 'react';
-import { Pressable, Text, type RefreshControlProps } from 'react-native';
+import type { ReactElement, ReactNode, RefObject } from 'react';
+import { Pressable, Text, type RefreshControlProps, type ScrollView } from 'react-native';
 import { Stack } from 'expo-router';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
 import { StyleSheet } from 'react-native-unistyles';
@@ -7,11 +7,12 @@ import { Pagina } from '../config/Pagina';
 import { useSettingsColors } from '../config/colors';
 import * as m from '../../paraglide/messages';
 
-export function MachinePage({ title, children, save, refreshControl }: {
+export function MachinePage({ title, children, save, refreshControl, scrollRef }: {
   title: string;
   children: ReactNode;
   save?: { onPress: () => void; disabled: boolean; busy?: boolean };
   refreshControl?: ReactElement<RefreshControlProps>;
+  scrollRef?: RefObject<ScrollView | null>;
 }) {
   const c = useSettingsColors();
   return <>
@@ -23,7 +24,7 @@ export function MachinePage({ title, children, save, refreshControl }: {
       </Text>
     </Pressable> : undefined }} />
     <KeyboardAvoidingView automaticOffset behavior="padding" style={{ flex: 1 }}>
-      <Pagina refreshControl={refreshControl}>{children}</Pagina>
+      <Pagina refreshControl={refreshControl} scrollRef={scrollRef}>{children}</Pagina>
     </KeyboardAvoidingView>
   </>;
 }

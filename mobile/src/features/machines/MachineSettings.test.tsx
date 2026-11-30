@@ -31,6 +31,7 @@ vi.mock('../../ui/Sheet', () => ({ Sheet: ({ open, children }: { open?: boolean;
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
 vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: vi.fn(), erro: vi.fn() } }));
+vi.mock('expo-router/react-navigation', () => ({ useHeaderHeight: () => 0 }));
 vi.mock('../config/Pagina', () => ({ Pagina: ({ children }: { children: ReactNode }) => <div>{children}</div> }));
 vi.mock('../pair/PairAcceptSheet', () => ({ PairAcceptSheet: () => null }));
 vi.mock('../../stores/sessions', async () => {
@@ -457,5 +458,17 @@ describe('Máquinas: conexão e saída', () => {
     expect(destination().every(([, init]) => !new Headers(init?.headers).has('Authorization'))).toBe(true);
     expect(useServers.getState().servers[0]).toEqual(machine);
     expect(JSON.parse(mocks.vault.get('cp_servers_v1')!).servers[0]).toEqual(machine);
+  });
+});
+
+describe('Manutenção aberta pelo cartão da telemetria', () => {
+  it('a rota com focus=telemetry mostra a linha "Contagens anônimas de uso" da máquina', async () => {
+    const respond = mocks.fetch.getMockImplementation()!;
+    mocks.fetch.mockImplementation(async (url: string, init?: RequestInit) => url.endsWith('/api/telemetry')
+      ? json({ consent: true, disabled_by: null, consent_scope: 3, enabled: true }) : respond(url, init));
+    mocks.params = { id: machine.id, view: 'maintenance', focus: 'telemetry' };
+    await render();
+    await vi.waitFor(() => expect(container.querySelector(`[aria-label="${m.telemetry_setting()}"]`)).not.toBeNull());
+    expect(calls('/api/telemetry').map(([url]) => String(url))).toContain(`${machine.baseUrl}/api/telemetry`);
   });
 });

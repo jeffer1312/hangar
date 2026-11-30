@@ -138,6 +138,8 @@ struct DiscoveredMetadata {
     registration_endpoint: Option<String>,
     client_id_metadata_document_supported: bool,
     www_authenticate_scope: Option<String>,
+    /// Recurso anunciado num caminho ancestral da URL: é ele que o login pede, como no SDK oficial do MCP.
+    ancestor_resource: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -283,11 +285,12 @@ impl OAuthManager {
         }
 
         let config_fp = config_fingerprint(&config);
-        let resource_uri = canonical_resource_uri(mcp_url, false)?;
+        let canonical_resource = canonical_resource_uri(mcp_url, false)?;
         let redirect = resolve_redirect(&config, &input)?;
         let metadata = self
             .discover_metadata(mcp_url, is_google_workspace_client(&config))
             .await?;
+        let resource_uri = metadata.ancestor_resource.clone().unwrap_or(canonical_resource);
         let existing_secrets = self.secrets.get(integration_id).await?;
         let creds = self
             .resolve_client_credentials(
@@ -437,6 +440,7 @@ impl OAuthManager {
         let client_id = entry.client_id;
         let client_secret = entry.client_secret;
         let redirect_uri = entry.redirect_uri;
+        let resource_uri = entry.resource_uri;
 
         // Revalida antes e sob a escrita de segredos para impedir gravação órfã ou em destino alterado.
         self.ensure_oauth_integration(&integration_id, expected_fp)?;
@@ -469,6 +473,7 @@ impl OAuthManager {
                     registered_redirect_uri: is_dcr.then_some(redirect_uri),
                     token_endpoint: Some(token_endpoint),
                     config_fingerprint: Some(expected_fp),
+                    resource: Some(resource_uri),
                     auth_expired: false,
                 });
                 Ok(Ok(()))
@@ -508,7 +513,7 @@ impl OAuthManager {
         }
 
         let initial_fp = config_fingerprint(&config);
-        let resource_uri = canonical_resource_uri(mcp_url, false)?;
+        let canonical_resource = canonical_resource_uri(mcp_url, false)?;
         let mcp_is_https = parse_http_url(mcp_url, false)?.scheme == "https";
         let existing_secrets = self.secrets.get(integration_id).await?;
         let Some(oauth) = existing_secrets.as_ref().and_then(|s| s.oauth.as_ref()) else {
@@ -517,6 +522,7 @@ impl OAuthManager {
             ));
         };
 
+        let resource_uri = oauth.resource.clone().unwrap_or(canonical_resource);
         let expected_access = oauth.access_token.clone();
         let expected_refresh = oauth.refresh_token.clone();
         if oauth
@@ -794,6 +800,7 @@ impl OAuthManager {
         ));
 
         let mut discovered_issuer = None;
+        let mut ancestor_resource = None;
         for candidate in prm_candidates {
             if let Some(prm) = self
                 .fetch_protected_resource_metadata(
@@ -813,6 +820,7 @@ impl OAuthManager {
                     require_https,
                 )?;
                 discovered_issuer = Some(first_server);
+                ancestor_resource = prm.resource.filter(|r| r.as_str() != expected_prm_resource);
                 break;
             }
         }
@@ -836,6 +844,7 @@ impl OAuthManager {
                         .client_id_metadata_document_supported
                         .unwrap_or(false),
                     www_authenticate_scope: www_scope,
+                    ancestor_resource,
                 });
             }
         }
@@ -931,8 +940,10 @@ impl OAuthManager {
         let prm = serde_json::from_slice::<ProtectedResourceMetadata>(&bytes).map_err(|_| {
             OAuthError::DiscoveryFailed("JSON de metadados do recurso protegido inválido".into())
         })?;
-        // RFC 9728 exige que o documento identifique exatamente o recurso consultado antes de confiar em authorization_servers.
-        if !prm_resource_matches(prm.resource.as_deref(), expected_resource, require_https) {
+        // RFC 9728 pede o recurso consultado; um ancestral no mesmo site também vale, como no SDK oficial do MCP.
+        if !prm_resource_matches(prm.resource.as_deref(), expected_resource, require_https)
+            && !prm_ancestor_resource(prm.resource.as_deref(), expected_resource, require_https)
+        {
             return Err(OAuthError::DiscoveryFailed(
                 "campo resource nos metadados do recurso ausente ou divergente".into(),
             ));
@@ -1549,6 +1560,22 @@ fn prm_resource_matches(
         .is_ok_and(|actual| actual.exact_uri() == expected_exact)
 }
 
+/// Recurso num caminho ancestral da URL, no mesmo site e sem query dos dois lados: `https://h` para `https://h/mcp`.
+fn prm_ancestor_resource(prm_resource: Option<&str>, expected_exact: &str, require_https: bool) -> bool {
+    let Some(raw) = prm_resource.filter(|s| !s.is_empty() && !s.contains('#')) else {
+        return false;
+    };
+    let (Ok(prm), Ok(mcp)) = (parse_http_url(raw, require_https), parse_http_url(expected_exact, require_https)) else {
+        return false;
+    };
+    // O recurso vai ao servidor como foi anunciado: porta e caixa não variam; a barra final, como no SDK do MCP, pode.
+    raw.strip_suffix('/').unwrap_or(raw) == prm.canonical_uri()
+        && prm.origin == mcp.origin
+        && prm.query.is_none()
+        && mcp.query.is_none()
+        && mcp.path.starts_with(&format!("{}/", prm.path))
+}
+
 fn validate_discovered_url(
     label: &str,
     url: &str,
@@ -2039,6 +2066,32 @@ mod tests {
             mcp_no_port.exact_uri(),
             true,
         ));
+    }
+
+    #[test]
+    fn prm_ancestor_resource_accepts_only_a_same_site_parent_in_canonical_form() {
+        let mcp = "https://mcp.slack.com/mcp";
+        assert!(super::prm_ancestor_resource(Some("https://mcp.slack.com"), mcp, true));
+        assert!(super::prm_ancestor_resource(Some("https://h.example/a"), "https://h.example/a/b/mcp", true));
+        assert!(super::prm_ancestor_resource(Some("https://mcp.slack.com/"), mcp, true));
+        assert!(!super::prm_ancestor_resource(
+            Some("https://mcp.supabase.com"),
+            "https://mcp.supabase.com/mcp?project_ref=demo",
+            true
+        ), "URL com query não aceita ancestral sem ela");
+        for refused in [
+            "https://outro.slack.com",
+            "https://mcp.slack.com/outro",
+            "https://mcp.slack.com/mcp/sub",
+            "https://mcp.slack.com/mc",
+            "https://mcp.slack.com?team=1",
+            "https://mcp.slack.com:443",
+            "https://mcp.slack.com//",
+            "https://MCP.slack.com",
+            "http://mcp.slack.com",
+        ] {
+            assert!(!super::prm_ancestor_resource(Some(refused), mcp, true), "{refused} não é ancestral aceitável");
+        }
     }
 
     #[test]

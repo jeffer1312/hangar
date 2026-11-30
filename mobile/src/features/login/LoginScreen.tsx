@@ -18,6 +18,7 @@ import { GuestPicker } from './GuestPicker';
 import { LoginHeader } from './LoginHeader';
 import { ConnectBoundary } from '../connect/ConnectBoundary';
 import { ConnectMachines } from '../connect/ConnectMachines';
+import { PasswordReset } from '../connect/PasswordReset';
 import { useConnect } from '../connect/connectStore';
 import { Notice } from '../machines/parts';
 import { InvitePanel } from '../share/InvitePanel';
@@ -42,6 +43,7 @@ export function LoginScreen() {
   // A conta só aparece depois de entrar nesta tela: quem veio buscar o QR não cai na lista de máquinas.
   const [accountOpen, setAccountOpen] = useState(false);
   const [guest, setGuest] = useState<Guest | null>(null);
+  const [resetting, setResetting] = useState(false);
   const [others, setOthers] = useState(false);
   const [manual, setManual] = useState<{ base: string; token: string } | null>(null);
   const [scanError, setScanError] = useState('');
@@ -111,6 +113,11 @@ export function LoginScreen() {
           <ConnectMachines onDone={() => router.replace('/')} />
         </View>
       </ConnectBoundary>
+      : resetting
+        ? <View style={styles.machines}>
+          <PasswordReset initialLogin={name} onBack={() => setResetting(false)}
+            onDone={() => { setPassword(''); setResetting(false); setAccountOpen(true); }} />
+        </View>
       : <Glass variant="modal" style={styles.card}>
         <LoginHeader />
         <View style={styles.form}>
@@ -125,6 +132,10 @@ export function LoginScreen() {
             onPress={() => { void submit(); }} />
           {/* A senha da convidada é derivada no aparelho, o que leva tempo no celular. */}
           {busy ? <Text accessibilityRole="alert" style={messageStyles.waitText}>{m.mobile_sync_login_wait()}</Text> : null}
+          <Pressable accessibilityRole="button" accessibilityLabel={m.connect_forgot_password()} disabled={busy} style={styles.link}
+            onPress={() => { haptic.selection(); setError(''); setResetting(true); }}>
+            <Text style={[styles.linkText, { color: theme.tokens.accent.base }]}>{m.connect_forgot_password()}</Text>
+          </Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel={m.connect_create_free()} disabled={busy} style={styles.link}
             onPress={() => { haptic.selection(); router.push('/connect?mode=create' as never); }}>
             <Text style={[styles.linkText, { color: theme.tokens.accent.base }]}>{m.connect_create_free()}</Text>

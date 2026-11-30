@@ -5,7 +5,7 @@ pub mod balloon;
 pub mod state;
 pub mod steps;
 
-use std::{collections::{BTreeSet, VecDeque}, time::{Duration, Instant}};
+use std::{collections::VecDeque, time::{Duration, Instant}};
 use gpui_kit::{Bounds, Pixels};
 use state::{Outcome, Seen, Switch};
 
@@ -109,9 +109,6 @@ pub struct Tour {
     generation: u64,
     /// `tour.json` existe mas não foi lido: gravar agora apagaria o que já foi visto.
     pub read_failed: bool,
-    /// Celulares novos cuja dica ainda não foi respondida: só vão ao visto com a resposta, senão a dica que não chegou
-    /// à tela (peça fora, app fechado) se perderia para eles.
-    pending_devices: BTreeSet<String>,
     /// O balão do último desenho, fora da comemoração: o Esc o fecha pelo teclado.
     pub shown: Option<(String, Kind)>,
 }
@@ -119,7 +116,7 @@ pub struct Tour {
 impl Tour {
     pub fn new(seen: Seen) -> Self {
         Self { seen, steps: Vec::new(), current: None, done_any: false, celebrated: None, tips: VecDeque::new(), news: None,
-            server_read: false, keep_open: false, last_target: None, generation: 0, read_failed: false, pending_devices: BTreeSet::new(), shown: None }
+            server_read: false, keep_open: false, last_target: None, generation: 0, read_failed: false, shown: None }
     }
 
     /// O Esc no balão vale o botão que só fecha: "Ver depois", "Entendi" ou "Fechar".
@@ -199,14 +196,10 @@ impl Tour {
             // Não grava: o tour volta na próxima abertura.
             Choice::Later => { self.current = None; self.celebrated = None; false }
             Choice::TipOk => match self.tips.pop_front() {
-                Some(tip) => {
-                    let devices = tip.id == steps::PRESENCE && self.devices_answered();
-                    self.seen.tips.insert(tip.id) | devices
-                }
+                Some(tip) => self.seen.tips.insert(tip.id),
                 None => false,
             },
             Choice::TipsOff => {
-                if self.tips.front().is_some_and(|tip| tip.id == steps::PRESENCE) { self.devices_answered(); }
                 self.tips.clear();
                 self.seen.tips_switch = Some(Switch::now(true));
                 true
@@ -245,8 +238,7 @@ impl Tour {
     /// O visto de um servidor chegou. Tour que ainda não apareceu e que o servidor diz visto não abre. Diz se o visto mudou.
     pub fn absorb(&mut self, server: Seen) -> bool {
         let before = self.seen.clone();
-        // `devices` é só deste app.
-        self.seen.merge(server.for_server());
+        self.seen.merge(server);
         if self.seen.tour.is_some() && !self.keep_open { self.current = None; }
         self.seen != before
     }
@@ -267,9 +259,8 @@ impl Tour {
     }
 
     /// A dica ainda pode aparecer (pode já estar na fila): é o que decide desenhar a âncora dela.
-    /// A do celular volta com aparelho novo pendente, mesmo já vista: a junção com o servidor a devolveria ao visto.
     pub fn tip_pending(&self, id: &str) -> bool {
-        !self.seen.tips_off() && (!self.seen.tips.contains(id) || (id == steps::PRESENCE && !self.pending_devices.is_empty()))
+        !self.seen.tips_off() && !self.seen.tips.contains(id)
     }
 
     /// A dica entraria agora na fila.
@@ -290,24 +281,6 @@ impl Tour {
         true
     }
 
-    /// Ids novos no retrato de aparelhos da lista do dono ficam pendentes e trazem a dica do celular de volta, uma vez por
-    /// aparelho: só a resposta à dica os grava. Diz se há aparelho esperando a dica (a fila esvaziada por desligar as
-    /// dicas a recebe de volta no próximo retrato); o visto não muda.
-    pub fn devices_seen(&mut self, devices: &serde_json::Value) -> bool {
-        let ids = devices.as_array().into_iter().flatten().filter_map(|device| device.get("id")?.as_str());
-        for id in ids {
-            if !self.seen.devices.contains(id) { self.pending_devices.insert(id.to_owned()); }
-        }
-        !self.pending_devices.is_empty()
-    }
-
-    /// A dica do celular foi respondida: os aparelhos pendentes passam ao visto. Diz se ele mudou.
-    fn devices_answered(&mut self) -> bool {
-        let before = self.seen.devices.len();
-        self.seen.devices.append(&mut self.pending_devices);
-        self.seen.devices.len() != before
-    }
-
     /// "Mostrar no app" de uma novidade: aparece na hora, por cima do tour.
     pub fn show_news(&mut self, news: Note) { self.news = Some((news, None)); }
 }
@@ -315,6 +288,12 @@ impl Tour {
 fn note(kind: Kind, note: &Note) -> Surface {
     Surface { kind, id: note.id.clone(), anchor: note.anchor.clone(), title: note.title.clone(), body: note.body.clone(), progress: None,
         celebrating: None }
+}
+
+/// O retrato de aparelhos da lista do dono traz algum celular: é quando a dica do celular faz sentido. Ela segue a regra das
+/// outras dicas (vista uma vez, não volta): o mesmo celular ganha id novo a cada instalação do app.
+pub fn has_phone(devices: &serde_json::Value) -> bool {
+    devices.as_array().is_some_and(|list| list.iter().any(|device| device.get("id").and_then(|id| id.as_str()).is_some()))
 }
 
 #[cfg(test)]
@@ -476,11 +455,10 @@ mod tests {
 
     #[test]
     fn seen_on_the_server_cancels_only_a_tour_not_yet_shown_nor_asked_for() {
-        let done = || Seen { tour: Some(Outcome::Done), devices: ["ios:x".to_owned()].into(), ..Default::default() };
+        let done = || Seen { tour: Some(Outcome::Done), ..Default::default() };
         let mut waiting = Tour::with_steps(Seen::default(), steps());
         assert!(waiting.absorb(done()));
         assert_eq!(waiting.next_surface(&FREE), None);
-        assert!(waiting.seen.devices.is_empty(), "aparelhos nunca vêm do servidor");
 
         let mut on_screen = Tour::with_steps(Seen::default(), steps());
         on_screen.showing(on_screen.next_surface(&FREE).unwrap().kind);
@@ -533,38 +511,36 @@ mod tests {
         assert_eq!(tour.next_surface(&FREE), None);
     }
 
+    fn devices(ids: &[&str]) -> serde_json::Value {
+        serde_json::Value::Array(ids.iter()
+            .map(|id| serde_json::json!({"id": id, "kind": "android", "first_seen": "2026-11-30T12:00:00Z"})).collect())
+    }
+
     #[test]
-    fn a_new_device_brings_the_phone_tip_back_once() {
-        let devices = |ids: &[&str]| serde_json::Value::Array(ids.iter()
-            .map(|id| serde_json::json!({"id": id, "kind": "ios", "first_seen": "2026-10-30T12:00:00Z"})).collect());
-        let presence = || Note { id: steps::PRESENCE.to_owned(), ..tip("x") };
+    fn only_a_list_with_a_phone_calls_for_the_phone_tip() {
+        assert!(!has_phone(&devices(&[])), "retrato vazio não dispara");
+        assert!(!has_phone(&serde_json::json!({"id": "x"})), "formato estranho não dispara");
+        assert!(has_phone(&devices(&["a"])));
+    }
+
+    #[test]
+    fn the_phone_tip_once_seen_does_not_come_back_with_a_new_phone() {
         let mut tour = Tour::new(Seen::default());
-        assert!(!tour.devices_seen(&devices(&[])), "retrato vazio não dispara");
-        assert!(!tour.devices_seen(&serde_json::json!({"id": "x"})), "formato estranho não dispara");
-        assert!(tour.devices_seen(&devices(&["a"])), "o primeiro celular também dispara");
-        assert!(tour.seen.devices.is_empty(), "só a resposta grava o aparelho");
-        tour.offer_tip(presence());
+        assert!(tour.may_offer(steps::PRESENCE));
+        tour.offer_tip(Note { id: steps::PRESENCE.to_owned(), ..tip("x") });
         assert!(pick(&mut tour, Choice::TipOk));
-        assert_eq!(tour.seen.devices, ["a".to_owned()].into());
-        assert!(!tour.devices_seen(&devices(&["a"])), "o mesmo retrato de novo não");
+        // O mesmo Android reinstalado chega com outro id.
+        assert!(has_phone(&devices(&["a", "b"])));
         assert!(!tour.may_offer(steps::PRESENCE));
-        assert!(tour.devices_seen(&devices(&["a", "b"])));
-        assert!(tour.may_offer(steps::PRESENCE), "aparelho novo traz a dica de volta, mesmo já vista");
-        tour.offer_tip(presence());
-        assert!(pick(&mut tour, Choice::TipsOff), "Não mostrar dicas também responde");
-        assert_eq!(tour.seen.devices, ["a".to_owned(), "b".to_owned()].into());
+        assert!(!Tour::new(tour.seen.clone()).may_offer(steps::PRESENCE), "nem na próxima abertura");
     }
 
     #[test]
     fn a_phone_tip_that_never_showed_comes_back_on_the_next_opening() {
-        let devices = serde_json::json!([{"id": "a", "kind": "ios", "first_seen": "2026-10-30T12:00:00Z"}]);
-        let mut tour = Tour::new(Seen { tips: [steps::PRESENCE.to_owned()].into(), ..Default::default() });
-        assert!(tour.devices_seen(&devices));
-        assert!(tour.may_offer(steps::PRESENCE));
-        // O app fecha com a dica na fila, sem aparecer: o visto gravado não leva o aparelho.
-        let mut reopened = Tour::new(tour.seen.clone());
-        assert!(reopened.devices_seen(&devices), "o aparelho ainda é novo");
-        assert!(reopened.may_offer(steps::PRESENCE));
+        let mut tour = Tour::new(Seen::default());
+        tour.offer_tip(Note { id: steps::PRESENCE.to_owned(), ..tip("x") });
+        // O app fecha com a dica na fila, sem aparecer: nada vai ao visto.
+        assert!(Tour::new(tour.seen.clone()).may_offer(steps::PRESENCE));
     }
 
     #[test]

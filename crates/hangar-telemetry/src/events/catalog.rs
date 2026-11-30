@@ -341,6 +341,7 @@ pub const WARN_CODES: &[&str] = &[
     "server_boot_trace_unwritable",
     "guest_life_unknown", "guest_life_unsaved", "guest_owner_missing", "guest_unclaimed_session_alive",
     "guest_unclaimed_worktree_left", "mcp_caller_unknown",
+    "list_failed",
 ];
 
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.
@@ -374,7 +375,7 @@ pub const WARN_MODULES: &[&str] = &[
     "update_news", "update_notes", "uploads", "usage_cli", "usage_diary", "vault", "vault_keys", "video", "voice",
     "watchdog", "whatsapp", "whatsapp_outbox", "whatsapp_update", "work_review", "work_review_watch", "workflows",
     "workspace", "workspace_http", "workspace_routes", "worktree_context", "worktree_fetch", "worktree_policy",
-    "worktree_routes",
+    "worktree_routes", "telemetry_log", "telemetry_names", "telemetry_scrub",
 ];
 
 /// Rotas que os apps chamam e que não têm nome próprio em `FEATURE_ROUTES`/`CLIENT_READS`: o modelo (`{}` é um

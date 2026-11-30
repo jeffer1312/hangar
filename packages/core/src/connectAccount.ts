@@ -36,8 +36,8 @@ const record = (value: unknown): Record<string, unknown> => (value && typeof val
   ? value as Record<string, unknown> : {});
 const filled = (value: unknown): value is string => typeof value === 'string' && !!value;
 const STATUSES: readonly unknown[] = ['pending', 'approved', 'revoked'];
-// Motivos do 403 do serviço que a tela explica; qualquer outro vira o genérico.
-const REASONS: readonly unknown[] = ['device_required', 'device_pending', 'device_revoked'];
+// Motivos do erro do serviço que a tela explica; qualquer outro vira o genérico.
+const REASONS: readonly unknown[] = ['device_required', 'device_pending', 'device_revoked', 'email_taken', 'email_invalid', 'email_unavailable'];
 
 async function request(base: string, path: string, init: RequestInit): Promise<unknown> {
   // A senha da conta passa por aqui: http só em loopback, que é o caso dos testes.
@@ -54,7 +54,11 @@ async function request(base: string, path: string, init: RequestInit): Promise<u
     throw fail(REASONS.includes(body.reason) ? `connect_${String(body.reason)}` : 'connect_request_failed', response.status,
       typeof body.error === 'string' && 'reason' in body);
   }
-  return response.status === 204 ? null : await response.json() as unknown;
+  const text = response.status === 204 ? '' : await response.text();
+  // Só o 202 do e-mail e da recuperação e o 204 vêm sem corpo; 200 vazio é resposta fora do contrato.
+  if (!text && (response.status === 202 || response.status === 204)) return null;
+  try { return JSON.parse(text) as unknown; }
+  catch { throw fail('connect_response_invalid', response.status); }
 }
 
 const post = (base: string, path: string, body: unknown, headers?: Record<string, string>) =>
@@ -116,18 +120,68 @@ export async function removeAccountMachine(session: AccountSession, machineId: s
   }
 }
 
-async function accountSession(serviceUrl: string, path: string, name: string, password: string): Promise<AccountSession> {
-  const { token } = record(await post(serviceUrl, path, { name, password }));
+async function accountSession(serviceUrl: string, path: string, body: Record<string, string>): Promise<AccountSession> {
+  const { token } = record(await post(serviceUrl, path, body));
   if (!filled(token)) throw fail('connect_response_invalid');
   return { serviceUrl, token };
 }
 
-export function signUp(serviceUrl: string, name: string, password: string): Promise<AccountSession> {
-  return accountSession(serviceUrl, '/v1/accounts', name, password);
+/** Com `email`, ele nasce pendente e o serviço manda o código; 422 `connect_email_invalid`. */
+export function signUp(serviceUrl: string, name: string, password: string, email?: string): Promise<AccountSession> {
+  return accountSession(serviceUrl, '/v1/accounts', { name, password, ...(email ? { email } : {}) });
 }
 
 export function signIn(serviceUrl: string, name: string, password: string): Promise<AccountSession> {
-  return accountSession(serviceUrl, '/v1/sessions', name, password);
+  return accountSession(serviceUrl, '/v1/sessions', { name, password });
+}
+
+/** E-mail confirmado da conta e o que ainda espera o código. */
+export interface AccountEmail { email: string | null; pending: string | null }
+
+// Prova recusada (senha ou código) e limite têm código próprio; rede não vira prova recusada.
+async function proving<T>(call: () => Promise<T>, refused?: string): Promise<T> {
+  try {
+    return await overNetwork(call);
+  } catch (error) {
+    const status = (error as { status?: number }).status;
+    if (status === 401 && refused) throw fail(refused, 401);
+    if (status === 429) throw fail('connect_too_many_attempts', 429);
+    throw error;
+  }
+}
+
+/** Com a sessão da conta (ou a chave de uma máquina aprovada). */
+export async function accountEmail(session: AccountSession): Promise<AccountEmail> {
+  const { email, pending } = record(await request(session.serviceUrl, '/v1/accounts/email', { headers: auth(session) }));
+  const nullable = (value: unknown): value is string | null => value === null || filled(value);
+  if (!nullable(email) || !nullable(pending)) throw fail('connect_response_invalid');
+  return { email, pending };
+}
+
+/** A senha autentica, não o token: token roubado não troca o e-mail. O novo fica pendente até o código; o confirmado
+ *  antigo segue valendo. Erros: `credentials_mismatch`, `connect_email_invalid`, `connect_email_unavailable`. */
+export async function changeEmail(serviceUrl: string, name: string, password: string, email: string): Promise<void> {
+  await proving(() => request(serviceUrl, '/v1/accounts/email', { method: 'PUT', body: JSON.stringify({ name, password, email }) }),
+    'credentials_mismatch');
+}
+
+/** Erros: `connect_code_mismatch` (errado ou vencido), `connect_email_taken` (outra conta já o confirmou). */
+export async function confirmEmail(serviceUrl: string, name: string, code: string): Promise<void> {
+  await proving(() => post(serviceUrl, '/v1/accounts/email/confirm', { name, code }), 'connect_code_mismatch');
+}
+
+/** `login`: nome da conta ou e-mail confirmado. A resposta é a mesma exista ou não a conta. */
+export async function requestPasswordReset(serviceUrl: string, login: string): Promise<void> {
+  await proving(() => post(serviceUrl, '/v1/accounts/password-reset', { login }));
+}
+
+/** Troca a senha pelo código e já entra, como o login. As outras sessões da conta acabam. */
+export async function confirmPasswordReset(serviceUrl: string, login: string, code: string, newPassword: string):
+  Promise<{ account: AccountSession; name: string }> {
+  const { token, name } = record(await proving(() => post(serviceUrl, '/v1/accounts/password-reset/confirm',
+    { login, code, new_password: newPassword }), 'connect_code_mismatch'));
+  if (!filled(token) || !filled(name)) throw fail('connect_response_invalid');
+  return { account: { serviceUrl, token }, name };
 }
 
 export type NameLookup = { kind: 'account' } | { kind: 'guest'; hosts: string[] } | { kind: 'none' };
@@ -220,7 +274,7 @@ export async function endAccountSessions(session: AccountSession): Promise<void>
 /** Troca a senha. As outras sessões acabam, e a deste aparelho continua valendo. */
 export async function changeAccountPassword(session: AccountSession, oldPassword: string, newPassword: string): Promise<void> {
   await post(session.serviceUrl, '/v1/accounts/password', { old_password: oldPassword, new_password: newPassword },
-    { Authorization: `Bearer ${session.token}` });
+    auth(session));
 }
 
 // Sem gerador seguro falha: com `Math.random` o serviço, que tem o hash, conseguiria achar o segredo.

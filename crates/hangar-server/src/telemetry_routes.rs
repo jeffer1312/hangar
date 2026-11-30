@@ -16,12 +16,16 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use hangar_telemetry::diary::{self, DayDetail};
-use hangar_telemetry::events::{self, ClientKind, Code, Dims, Event, PeerKind};
+use hangar_telemetry::events::{self, ClientKind, Code, Dims, Event, LogLevel, PeerKind};
 use hangar_telemetry::wire::{Counter, Refusal};
 use hangar_telemetry::{CONSENT_SCOPE, Collection, Disabled, Failure, Telemetry};
 
+use crate::diag_report::Scrubber;
 use crate::groups::peers::PeerClient;
 use crate::routes::AppState;
+use crate::telemetry_log::Line;
+use crate::telemetry_names::{NameBook, read_local};
+use crate::telemetry_scrub::Words;
 use crate::session_write::{detail, json_response};
 
 const OWNER_ONLY: (&str, &str) = ("telemetry_owner_only", "só o dono pode ler ou mudar a telemetria");
@@ -39,6 +43,12 @@ const ROUTE_FAILURES: &[&str] = &["error", "timeouterror", "aborterror", "typeer
 const FATAL_CODES: &[&str] = &["error", "typeerror", "referenceerror", "rangeerror", "syntaxerror", "panic"];
 /// As CLIs da descoberta do provedor padrão; presas, o retrato do dia sai sem ele.
 const DISCOVER_TIMEOUT: Duration = Duration::from_secs(30);
+const LOG_BATCH: usize = 64;
+// ponytail: um lote por segundo, até 64 linhas; o resto espera no canal (256) ou é descartado e
+// contado. Aviso que a própria limpeza provoca não vira laço apertado.
+const LOG_EVERY: Duration = Duration::from_secs(1);
+/// O mesmo tamanho do canal: o lote que espera os nomes não guarda mais que a captura guardaria.
+const LOG_HOLD: usize = 256;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -124,6 +134,9 @@ pub fn spawn(st: &Arc<AppState>) -> Vec<tokio::task::JoinHandle<()>> {
             tokio::time::sleep(SNAPSHOT_EVERY).await;
         }
     }));
+    if let Some(lines) = crate::telemetry_log::take_lines() {
+        tasks.push(tokio::spawn(log_lines(st.clone(), telemetry.clone(), lines)));
+    }
     let peers = st.peers.clone();
     tasks.push(tokio::spawn(async move {
         loop {
@@ -132,6 +145,69 @@ pub fn spawn(st: &Arc<AppState>) -> Vec<tokio::task::JoinHandle<()>> {
         }
     }));
     tasks
+}
+
+/// As linhas de aviso e erro do log, limpas lote a lote, só as capturadas dentro da coleta em vigor.
+/// Sem conjunto bom de nomes (a lista ainda não pronta na subida, releitura que falha) o lote espera, até
+/// `LOG_HOLD` linhas; o que não cabe fica no canal, que cheio descarta e conta em `log_dropped`.
+async fn log_lines(st: Arc<AppState>, telemetry: Arc<Telemetry>, mut lines: tokio::sync::mpsc::Receiver<Line>) {
+    let scrubber = Scrubber::for_env(&st.accounts.env);
+    let started = std::time::Instant::now();
+    let mut book = NameBook::default();
+    let mut batch = Vec::with_capacity(LOG_BATCH);
+    loop {
+        if batch.is_empty() && lines.recv_many(&mut batch, LOG_BATCH).await == 0 { break; }
+        while batch.len() < LOG_HOLD && let Ok(line) = lines.try_recv() { batch.push(line); }
+        let mut dropped = crate::telemetry_log::take_dropped();
+        // A época lida antes e conferida depois do período: uma troca no meio não mistura as duas coletas.
+        let epoch = telemetry.consent_epoch();
+        if let Some(period) = telemetry.collection().filter(|_| telemetry.consent_epoch() == epoch) {
+            crate::telemetry_log::keep_since(&mut batch, period.since);
+            refresh_names(&st, &mut book, started.elapsed()).await;
+            if dropped > 0 {
+                telemetry.count_in(epoch, Event::LogDropped, Dims::new(), dropped);
+            }
+            let Some(words) = book.words() else {
+                tracing::debug!(lines = batch.len(), "telemetria: linhas de log esperando o conjunto de nomes");
+                tokio::time::sleep(LOG_EVERY).await;
+                continue;
+            };
+            record_lines(&telemetry, epoch, &scrubber, &words, &batch);
+        }
+        batch.clear();
+        tokio::time::sleep(LOG_EVERY).await;
+    }
+}
+
+/// O último retrato pronto da lista entra a cada lote, sem pedir outro; specs, contas e máquinas são
+/// relidos a cada lote (`REFRESH`). Sem retrato pronto, um pedido à lista na mesma cadência.
+async fn refresh_names(st: &AppState, book: &mut NameBook, now: Duration) {
+    let due = book.due(now);
+    let sessions: Option<Vec<String>> = match st.list.last_rows() {
+        Some(rows) => Some(rows.iter().map(|row| row.name.clone()).collect()),
+        None if due => st.list.snapshot().await.ok().map(|produced| produced.rows.iter().map(|row| row.name.clone()).collect()),
+        None => None,
+    };
+    if let Some(sessions) = sessions {
+        book.see(&Utc::now().format("%Y-%m-%d").to_string(), sessions);
+    }
+    if due {
+        let (home, peers, server_id) = local_inputs(st);
+        let read = tokio::task::spawn_blocking(move || read_local(&home, peers.ids(), &server_id, crate::pages::routes::machine_name())).await;
+        book.read(now, read.ok().and_then(Result::ok));
+    }
+}
+
+/// O que a releitura usa; o id é o atual, que muda sem reiniciar o servidor.
+fn local_inputs(st: &AppState) -> (std::path::PathBuf, Arc<PeerClient>, String) {
+    (st.accounts.env.home.clone(), st.peers.clone(), st.current_server_id())
+}
+
+pub(crate) fn record_lines(telemetry: &Telemetry, epoch: u64, scrubber: &Scrubber, words: &Words, lines: &[Line]) {
+    for line in lines {
+        let level = if line.error { LogLevel::Error } else { LogLevel::Warn };
+        telemetry.log_in(epoch, level, &line.target, &crate::telemetry_scrub::clean(scrubber, &line.message, words));
+    }
 }
 
 /// O dia novo e o aceite novo do mesmo dia (a época sobe a cada aceite) tiram o retrato de novo.
@@ -566,7 +642,7 @@ fn private_view(value: Value) -> Response {
 fn view(telemetry: &Telemetry) -> Value {
     let period = telemetry.snapshot_period();
     let mut view = json!({"consent": telemetry.consent(), "consent_scope": CONSENT_SCOPE,
-        "disabled_by": telemetry.disabled_by().map(Disabled::as_str), "enabled": period.is_some()});
+        "disabled_by": telemetry.disabled_by().map(Disabled::as_str), "enabled": period.is_some(), "notice": telemetry.notice()});
     if let Some(period) = period { view["snapshot_period"] = json!(period); }
     view
 }
@@ -645,6 +721,37 @@ mod tests {
     use super::*;
     use crate::groups::peers::PeerBook;
     use crate::telemetry_hooks::{test_state, test_telemetry};
+
+    #[test]
+    fn telemetry_log_names_use_the_server_id_of_now() {
+        let home = tempfile::tempdir().unwrap();
+        let st = test_state(home.path(), false);
+        *st.machine_identity.write().unwrap() = Some("lab-novo".into());
+        assert_eq!(local_inputs(&st).2, "lab-novo");
+    }
+
+    #[test]
+    fn telemetry_log_lines_are_cleaned_before_counting() {
+        let home = tempfile::tempdir().unwrap();
+        let telemetry = test_telemetry(home.path(), true);
+        let names = crate::telemetry_scrub::Names {
+            sessions: vec!["ajuste-login-Coordenadora".into()], accounts: Vec::new(), machines: vec!["estudio-02".into()],
+        };
+        let line = |error, message: &str| Line { at: DateTime::UNIX_EPOCH, error, target: "hangar_server::list".into(), message: message.into() };
+        let lines = [
+            line(true, "sessão ajuste-login-Coordenadora não abriu em /home/fulano/pessoal/x"),
+            line(false, "peer estudio-02 lento"),
+            line(true, "sessão ajuste-login-Coordenadora não abriu em /home/fulano/pessoal/y"),
+        ];
+        let scrubber = Scrubber::new(Some("/home/fulano".into()), None);
+        record_lines(&telemetry, telemetry.consent_epoch(), &scrubber, &names.words().unwrap(), &lines);
+        record_lines(&telemetry, telemetry.consent_epoch() + 1, &scrubber, &names.words().unwrap(), &lines[1..2]);
+        let logs: Vec<(String, String, u64)> = telemetry.logs().into_iter().map(|l| (l.level, l.message, l.count)).collect();
+        assert_eq!(logs, vec![
+            ("error".into(), "sessão <sessão> não abriu em <caminho>".into(), 2),
+            ("warn".into(), "peer <máquina> lento".into(), 1),
+        ], "a linha de outra época não soma");
+    }
     use axum::body::Body;
 
     const TOKEN: &str = "owner";
@@ -670,7 +777,7 @@ mod tests {
         let st = test_state(home.path(), false);
         let (status, body) = put(&st, r#"{"consent": true, "consent_scope": 3}"#, true).await;
         assert_eq!((status, &body["detail"]["code"]), (StatusCode::FORBIDDEN, &json!("telemetry_owner_only")));
-        assert_eq!(st.telemetry.as_ref().unwrap().consent(), None);
+        assert_eq!(st.telemetry.as_ref().unwrap().consent(), Some(false));
     }
 
     /// O aviso de recusa que sairia, num canal em vez da rede.
@@ -705,12 +812,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let st = test_state(home.path(), false);
         assert_eq!(request(&st, Method::GET, "", false).await,
-            (StatusCode::OK, json!({"consent": null, "consent_scope": 3, "disabled_by": null, "enabled": false})));
+            (StatusCode::OK, json!({"consent": false, "consent_scope": 3, "disabled_by": null, "enabled": false, "notice": false})));
         for body in [r#"{"consent": "sim"}"#, r#"{"consent": null}"#, r#"{"consent": true, "x": 1}"#, "{}", "nada"] {
             let (status, reply) = put(&st, body, false).await;
             assert_eq!((status, &reply["detail"]["code"]), (StatusCode::UNPROCESSABLE_ENTITY, &json!("erro_corpo_invalido")), "{body}");
         }
-        assert_eq!(st.telemetry.as_ref().unwrap().consent(), None);
+        assert_eq!(st.telemetry.as_ref().unwrap().consent(), Some(false));
         for body in [r#"{"consent": true}"#, r#"{"consent": true, "consent_scope": 2}"#, r#"{"consent": true, "consent_scope": 4}"#] {
             let (status, reply) = put(&st, body, false).await;
             assert_eq!((status, &reply["detail"]["code"]), (StatusCode::UNPROCESSABLE_ENTITY, &json!("telemetry_consent_scope_required")), "{body}");
@@ -720,8 +827,21 @@ mod tests {
         assert_eq!((active["consent"].as_bool(), active["consent_scope"].as_u64(), active["enabled"].as_bool()), (Some(true), Some(3), Some(true)));
         assert!(active["snapshot_period"].as_str().is_some());
         assert_eq!(put(&st, r#"{"consent": false}"#, false).await,
-            (StatusCode::OK, json!({"consent": false, "consent_scope": 3, "disabled_by": null, "enabled": false})));
+            (StatusCode::OK, json!({"consent": false, "consent_scope": 3, "disabled_by": null, "enabled": false, "notice": false})));
         assert!(!st.telemetry.as_ref().unwrap().enabled());
+    }
+
+    #[tokio::test]
+    async fn telemetry_unanswered_machine_is_on_with_the_notice_until_a_yes() {
+        let home = tempfile::tempdir().unwrap();
+        let (mut st, fresh_home) = (test_state(home.path(), false), tempfile::tempdir().unwrap());
+        Arc::get_mut(&mut st).unwrap().telemetry = Some(Arc::new(Telemetry::for_test(fresh_home.path(), Arc::new(chrono::Utc::now))));
+        let (_, fresh) = request(&st, Method::GET, "", false).await;
+        assert_eq!((fresh["consent"].as_bool(), fresh["enabled"].as_bool(), fresh["notice"].as_bool()), (Some(true), Some(true), Some(true)));
+        let (status, seen) = put(&st, r#"{"consent": true, "consent_scope": 3}"#, false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!((seen["notice"].as_bool(), seen["snapshot_period"].clone()), (Some(false), fresh["snapshot_period"].clone()),
+            "o Entendi marca o aviso como visto e a coleta segue");
     }
 
     #[tokio::test]
@@ -951,6 +1071,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let now: DateTime<Utc> = "2026-11-27T12:00:00Z".parse().unwrap();
         let telemetry = Telemetry::for_test(home.path(), Arc::new(move || now));
+        telemetry.set_consent(false).unwrap();
         let diag = crate::diag::DiagClient::new();
         let item = |period: Value| json!({"snapshot_period": period, "cliente": "native", "device": "a-1", "ts": now,
             "values": {"theme": "dark"}});
