@@ -17,7 +17,7 @@ export const OUTCOME: Record<string, [string, "ok" | "warn" | "bad"]> = {
   rate_limited: ["Bloqueado por excesso", "bad"],
   error: ["Erro do serviço", "bad"],
 };
-export const outcome = (o: string): [string, "ok" | "warn" | "bad"] => OUTCOME[o] ?? [o, "bad"];
+export const outcome = (o: string): [string, "ok" | "warn" | "bad"] => OUTCOME[o] ?? [o, "warn"];
 // Só o tom bad é falha: nome não encontrado é busca de rotina e não acende o alerta.
 export const failed = (e: ConnectEvent) => outcome(e.outcome)[1] === "bad";
 export const nameLabel = (n: string) => (n === "<guest>" ? "convidado" : n === "<invalid>" ? "nome inválido" : n);
@@ -44,7 +44,7 @@ export function failureGroups(events: ConnectEvent[], since: number): FailureGro
 
 export function connectView(o: ConnectOverview, now: number) {
   // A lista vem cortada nas mais recentes: se a mais antiga cai dentro da janela, a contagem é só um piso.
-  const oldest = o.events.length ? Date.parse(o.events[o.events.length - 1].at) : now;
+  const oldest = Math.min(now, ...o.events.map(e => Date.parse(e.at)));
   const cut = (since: number) => o.events_total > o.events.length && oldest > since;
   const machines = o.accounts.flatMap(a => a.machines);
   const devices = o.accounts.flatMap(a => a.devices);
@@ -54,7 +54,7 @@ export function connectView(o: ConnectOverview, now: number) {
     machines: machines.length,
     online: machines.filter(m => m.online).length,
     devices: devices.filter(d => d.status === "approved").length,
-    pending: devices.filter(d => d.status === "pending").length + machines.filter(m => m.status === "pending").length,
+    pending: devices.filter(d => d.status === "pending").length,
     fails24h: o.events.filter(e => failed(e) && Date.parse(e.at) >= now - DAY).length,
     groups: failureGroups(o.events, now - 7 * DAY),
     cut24h: cut(now - DAY),

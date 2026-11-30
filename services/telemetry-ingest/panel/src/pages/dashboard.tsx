@@ -157,7 +157,7 @@ export function Dashboard({ email }: { email: string }) {
   const connectQuery = useConnect();
   const connect = connectQuery.data;
   // A janela de 24 h anda a cada releitura, mesmo quando os dados vêm iguais.
-  const connectFails = useMemo(() => (connect ? connectView(connect, Date.now()).fails24h : 0), [connect, connectQuery.dataUpdatedAt]);
+  const connectFails = useMemo(() => (connect ? connectView(connect, Date.now()).fails24h : 0), [connect, connectQuery.dataUpdatedAt, connectQuery.errorUpdatedAt]);
   const needle = q.trim().toLowerCase();
   const [current, setCurrent] = useState("overview");
   const [found, setFound] = useState<{ hits: number; sections: Set<string> }>({ hits: 0, sections: new Set(SECTIONS.map(s => s.id)) });
@@ -199,8 +199,10 @@ export function Dashboard({ email }: { email: string }) {
   }, [current]);
 
   const counts: Record<string, number | undefined> = d && data ? { problems: d.failTotal, log: data.logs.length, agents: d.messages,
-    trail: data.trail_days_total, speed: d.speed.length, machines: data.active.machines_30d, settings: d.settingCount, raw: data.counters.length, connect: connectFails } : {};
-  const hot: Record<string, boolean> = d && data ? { problems: d.hasErrors, log: data.logs.some(l => l.level === "error"), connect: connectFails > 0 } : {};
+    trail: data.trail_days_total, speed: d.speed.length, machines: data.active.machines_30d, settings: d.settingCount, raw: data.counters.length } : {};
+  counts.connect = connectFails;
+  const hot: Record<string, boolean> = d && data ? { problems: d.hasErrors, log: data.logs.some(l => l.level === "error") } : {};
+  hot.connect = connectFails > 0;
   const nav = SECTIONS.filter(s => found.sections.has(s.id) && (s.id !== "speed" || (d?.speed.length ?? 0) > 0));
   const fresh = <Fresh live={live} updatedAt={query.dataUpdatedAt} failed={query.isError && !!data} fetching={query.isFetching} onRefresh={() => query.refetch()} />;
   const sub = data ? fmt.format(data.active.machines_30d) + (data.active.machines_30d === 1 ? " máquina · " : " máquinas · ") + fmt.format(data.active.owners_30d)
@@ -301,7 +303,7 @@ export function Dashboard({ email }: { email: string }) {
               ) : null}
             </QueryScope></DataVersion>
           )}
-          <DataVersion value={query.dataUpdatedAt}><QueryScope value={needle}>
+          <DataVersion value={connectQuery.dataUpdatedAt}><QueryScope value={needle}>
             <Connect />
           </QueryScope></DataVersion>
         </main>

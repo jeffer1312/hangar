@@ -368,6 +368,7 @@ mod tests {
 
         assert_eq!(call(app(), "GET", "/panel/api/me", Some(&cookie), None).await.0, StatusCode::OK, "com sessão o app abre o painel");
         assert_eq!(call(app(), "GET", "/panel/data?days=7", Some(&cookie), None).await.0, StatusCode::OK);
+        assert_eq!(call(app(), "GET", "/panel/connect", Some(&cookie), None).await.0, StatusCode::SERVICE_UNAVAILABLE, "o dono passa; sem Connect configurado");
 
         let (status, _, body) = call(app(), "POST", "/panel/api/invites", Some(&cookie), None).await;
         assert_eq!(status, StatusCode::OK);
@@ -382,6 +383,8 @@ mod tests {
         assert_eq!(status, StatusCode::NO_CONTENT);
         let (_, _, me) = call(app(), "GET", "/panel/api/me", Some(&session_of(&headers)), None).await;
         assert!(me.contains(&guest), "{me}");
+        let (status, _, body) = call(app(), "GET", "/panel/connect", Some(&session_of(&headers)), None).await;
+        assert_eq!((status, body.contains("connect_forbidden")), (StatusCode::FORBIDDEN, true), "convidado não vê o Connect");
         let again = json!({"invite": invite, "email": format!("outro-{}@example.test", fresh_id()), "password": "senha-do-convidado"});
         assert_eq!(call(app(), "POST", "/panel/api/join", None, Some(again)).await.0, StatusCode::BAD_REQUEST, "convite é de uso único");
 

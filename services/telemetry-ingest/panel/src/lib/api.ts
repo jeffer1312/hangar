@@ -58,13 +58,13 @@ export function useTrail(machine: string | undefined, day: string | undefined) {
 
 // O Connect não avisa por canal ao vivo: relê a cada minuto com a página visível.
 export function useConnect() {
-  // Sem endereço e chave no ambiente a resposta não muda até o próximo deploy: não relê.
-  const off = (e: unknown) => e instanceof HttpError && e.code === "connect_off";
+  // Sem configuração ou conta que não é do dono: a resposta não muda até o próximo deploy, não relê.
+  const off = (e: unknown) => e instanceof HttpError && (e.code === "connect_off" || e.code === "connect_forbidden");
   return useQuery({
     queryKey: ["connect"],
     queryFn: ({ signal }) => api<ConnectOverview>("/panel/connect", { signal }),
     refetchInterval: q => (off(q.state.error) ? false : REFRESH_MS),
-    retry: (n, e) => !off(e) && n < 3,
+    retry: (n, e) => !off(e) && !isUnauthorized(e) && n < 3,
   });
 }
 

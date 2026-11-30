@@ -316,10 +316,15 @@ async fn trail(State(panel): State<Panel>, headers: HeaderMap, query: Result<Que
 }
 
 async fn connect_overview(State(panel): State<Panel>, headers: HeaderMap) -> Response {
-    match user(&panel.pool, &headers).await {
-        Ok(Some(_)) => {}
+    let id = match user(&panel.pool, &headers).await {
+        Ok(Some((id, _))) => id,
         Ok(None) => return error(StatusCode::UNAUTHORIZED, "session"),
         Err(response) => return response,
+    };
+    match accounts::owner(&panel.pool, id).await {
+        Ok(true) => {}
+        Ok(false) => return error(StatusCode::FORBIDDEN, "connect_forbidden"),
+        Err(e) => return unavailable("connect owner", &e),
     }
     let Some(source) = &panel.live.connect else { return error(StatusCode::SERVICE_UNAVAILABLE, "connect_off") };
     match source.overview().await {

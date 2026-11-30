@@ -38,5 +38,5 @@ test("resumo conta online, liberados, pendentes e falhas das últimas 24 h", () 
     events: [ev("2026-11-30T11:00:00Z", "login", "ana", "wrong_password"), ev("2026-11-30T10:00:00Z", "lookup", "zed", "none"), ev("2026-11-28T11:00:00Z", "login", "ana", "error"), ev("2026-11-30T11:00:00Z", "login", "ana", "ok")],
     events_total: 4,
   }, now);
-  assert.deepEqual({ ...v, groups: v.groups.length }, { accounts: 2, inactive: 1, machines: 2, online: 1, devices: 2, pending: 2, fails24h: 1, groups: 2, cut24h: false, cut7d: false });
+  assert.deepEqual({ ...v, groups: v.groups.length }, { accounts: 2, inactive: 1, machines: 2, online: 1, devices: 2, pending: 1, fails24h: 1, groups: 2, cut24h: false, cut7d: false });
 });

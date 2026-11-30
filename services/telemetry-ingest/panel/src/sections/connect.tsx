@@ -191,6 +191,7 @@ export function Connect() {
   const o = query.data;
   const v = o ? connectView(o, Date.now()) : null;
   const code = query.error instanceof HttpError ? query.error.code ?? "" : "";
+  if (code === "connect_forbidden") return null;
   return (
     <Section id={s.id} title={s.name} explain={s.explain} hue={s.hue} icon={s.icon}
       aside={v ? <div className="hidden shrink-0 text-right sm:block"><b className="block text-[22px] font-semibold leading-tight tracking-[-0.02em] tabular">{fmt.format(v.accounts)}</b><small className="text-[12px] text-muted-foreground">conta{v.accounts === 1 ? "" : "s"}</small></div> : null}>
