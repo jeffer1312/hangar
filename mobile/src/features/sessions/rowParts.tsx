@@ -61,13 +61,19 @@ export function trackStateSince(rows: readonly AggSession[], now: number = Date.
     if (!state) { since.delete(key); continue; }
     if (since.get(key)?.state !== state) since.set(key, { state, at: now });
   }
-  for (const key of since.keys()) if (!seen.has(key)) since.delete(key);
+  // Servidor que não veio nesta lista (fora do ar, parado) guarda o início das sessões dele até voltar.
+  const answered = new Set(rows.map((r) => r.serverId));
+  for (const key of since.keys()) if (!seen.has(key) && answered.has(key.slice(0, key.indexOf('::')))) since.delete(key);
 }
 
-/** O início gravado do estado de agora; sem gravação ainda (lista não chegou), nada. */
+/** O início gravado do estado de agora; sessão fora da lista (a de exemplo da prévia) conta de quando apareceu. */
 export function stateSince(key: string, state: string | null): number | null {
-  const current = state ? since.get(key) : undefined;
-  return current && current.state === state ? current.at : null;
+  if (!state) return null;
+  const current = since.get(key);
+  if (current?.state === state) return current.at;
+  const at = Date.now();
+  since.set(key, { state, at });
+  return at;
 }
 
 function Elapsed({ at, color, prefix, style }: { at: number; color: string; prefix?: string; style: StyleProp<TextStyle> }) {
