@@ -1,4 +1,4 @@
-"""Fixture SINTÉTICA da página do Hangar Connect: a da Task 14 (sessões, contas, lista) com as rotas /api/connect* que a
+"""Fixture SINTÉTICA da página do Hangar Connect: a base de sessões, contas e lista com as rotas /api/connect* que a
 página lê e as escritas dela. Nenhum aparelho, máquina ou conta daqui existe de verdade; nada sai deste processo.
 
 Rotas daqui: GET /api/connect, /api/connect/account-devices, /api/connect/devices, /api/connect/machines,

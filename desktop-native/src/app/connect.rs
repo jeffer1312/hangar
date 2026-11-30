@@ -178,7 +178,7 @@ fn said(text: String) -> Vec<Bit> { vec![Bit::Text(text)] }
 
 fn used_text(at: f64, now: f64) -> String { tr("connect_used").replace("{when}", &super::side::ago(now - at)) }
 
-/// "liberado em 27/11", ou "hoje" no mesmo dia local; `plural` é a linha dos aparelhos de teste.
+/// "liberado em <data>", ou "hoje" no mesmo dia local; `plural` é a linha dos aparelhos de teste.
 fn released_text(at: f64, now: f64, plural: bool) -> Option<String> {
     let day = |at: f64| chrono::DateTime::from_timestamp(at as i64, 0).map(|t| t.with_timezone(&chrono::Local).date_naive());
     let date = day(at)?;

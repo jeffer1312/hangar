@@ -250,7 +250,7 @@ it('aparelhos de teste viram uma linha só, e Tirar os N tira o acesso de cada u
   for (const name of ['Emulador A', 'Emulador C']) expect(el.textContent).not.toContain(name);
   const text = el.textContent ?? '';
   expect(text).toContain(m.connect_phones_test_revoke({ n: 3 }));
-  // Cidade e uso do mais recente (o B, há 3 min do relógio fixo), liberados hoje.
+  // Cidade e uso do mais recente (o B), liberados hoje.
   expect(text).toContain('Uberlândia, MG');
   expect(text).toContain(m.connect_used({ when: m.connect_ago_min({ n: 3 }) }));
   expect(text).toContain(m.connect_released_many_today());
