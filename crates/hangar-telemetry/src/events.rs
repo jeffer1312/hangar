@@ -5,6 +5,9 @@ use std::collections::BTreeMap;
 
 use crate::wire::is_name;
 
+mod catalog;
+pub use catalog::{API_ROUTES, SERVER_CODES, WARN_CODES, WARN_MODULES};
+
 macro_rules! named_enum {
     ($(#[$meta:meta])* $name:ident { $($variant:ident => $wire:literal),+ $(,)? }) => {
         $(#[$meta])*
@@ -59,6 +62,8 @@ named_enum!(Event {
     Peers => "peers",
     ClientRoute => "client_route",
     ServerStartup => "server_startup",
+    ServerWarn => "server_warn",
+    UpdateCheck => "update_check",
     ChatOpen => "chat_open",
     SessionPlaced => "session_placed",
     LogDropped => "log_dropped",
@@ -261,7 +266,8 @@ const CODEX_MODELS: &[&str] = &[
 const KIMI_MODELS: &[&str] = &["kimi-k3"];
 const ANTIGRAVITY_MODELS: &[&str] = &["gemini-4-neon", "gemini-3.8-flash"];
 
-/// Modelo da sessão. Motor de `engines.json` sai só `engine`: o nome dele é escolha da pessoa.
+/// Modelo da sessão. Motor de `engines.json` sai só `engine`: o nome dele é escolha da pessoa. Id completo
+/// (`claude-opus-5-5`, `opus[1m]`, `gpt-7-sol`, `gemini-4-neon-high`) sai pela família da lista.
 pub fn model(provider: Provider, value: &str, engine: bool) -> Code {
     if engine {
         return Code::ENGINE;
@@ -273,7 +279,20 @@ pub fn model(provider: Provider, value: &str, engine: bool) -> Code {
         Provider::Antigravity => ANTIGRAVITY_MODELS,
         Provider::Pi | Provider::Omp | Provider::Other => &[],
     };
-    Code::known(value, list)
+    let exact = Code::known(value, list);
+    if exact != Code::OTHER {
+        return exact;
+    }
+    match provider {
+        Provider::Claude => ["opus", "sonnet", "haiku", "fable"].into_iter()
+            .find(|family| value.split(|c: char| !c.is_ascii_alphanumeric()).any(|part| part == *family))
+            .map_or(Code::OTHER, Code::fixed),
+        Provider::Codex if value.starts_with("gpt-") => Code::fixed("gpt"),
+        Provider::Kimi | Provider::Antigravity => list.iter().copied()
+            .find(|known| value.strip_prefix(known).is_some_and(|rest| rest.starts_with('-')))
+            .map_or(Code::OTHER, Code::fixed),
+        _ => Code::OTHER,
+    }
 }
 
 const ON_OFF: &[&str] = &["on", "off"];
@@ -488,6 +507,8 @@ pub const CONTEXT: &[(&str, Kind)] = &[
     ("surface", Kind::List(&["terminal", "headless"])), ("model", Kind::List(ALL_MODELS)),
     ("age", Kind::List(AGE_BANDS)), ("state", Kind::List(STATES)), ("cli", Kind::Number),
     ("client", Kind::List(&["ios", "android", "pwa", "native", "server", "other"])), ("client_version", Kind::Number),
+    // O `native-N` do Expo sem o prefixo: o binário que recebeu a atualização pelo ar.
+    ("runtime", Kind::Number),
     ("resumed", Kind::List(RESUMED)),
     ("accounts", Kind::List(COUNT_BANDS)), ("no_login", Kind::List(COUNT_BANDS)), ("spent", Kind::List(COUNT_BANDS)),
     ("quota_unread", Kind::List(COUNT_BANDS)), ("full", Kind::List(COUNT_BANDS)),
@@ -498,7 +519,7 @@ pub const CONTEXT: &[(&str, Kind)] = &[
 const ALL_MODELS: &[&str] = &[
     "default", "best", "opus", "opusplan", "sonnet", "haiku", "fable",
     "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-astra", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna",
-    "kimi-k3", "gemini-4-neon", "gemini-3.8-flash", "engine", "other",
+    "kimi-k3", "gemini-4-neon", "gemini-3.8-flash", "gpt", "engine", "other",
 ];
 
 /// O valor que sai para `key` numa das tabelas: `None` para chave desconhecida (fica fora), `other` para
@@ -583,7 +604,8 @@ pub const HEALTH: &[Health] = &[
     Health { code: "plugin_identity_missing", event: "health.plugin", description: "O plugin da sessão Claude não foi reconhecido pelo servidor.",
         causes: &["no_runtime_entry", "duplicate_entry", "terminal_target_stale", "headless_unbound", "name_lookup_failed",
             "key_not_found", "identity_incomplete", "name_mismatch", "key_mismatch", "token_without_key",
-            "pull_without_conversation", "orphan_process", "adoption_cooldown", "adoption_refused"] },
+            "pull_without_conversation", "orphan_process", "adoption_cooldown", "adoption_refused", "source_unbound",
+            "runtime_absent", "source_failed"] },
     Health { code: "work_review_refresh_failed", event: "health.work_review", description: "A revisão do trabalho não pôde ser relida no conector.",
         causes: &["timeout", "unavailable", "auth_required", "permission_denied", "protocol_error", "invalid_params",
             "connector_disabled", "registry_invalid", "registry_unavailable", "mission_unavailable", "mission_unreadable"] },
@@ -628,12 +650,47 @@ pub const MCP_CAUSES: &[&str] = &[
     "http_400", "http_403", "http_404", "http_409", "http_410", "http_422", "http_429", "http_500", "http_502", "http_503", "http_504",
 ];
 
-/// Códigos que os apps mandam nas falhas de rede e de lista; status HTTP vira `http_4xx`/`http_5xx`.
+/// Códigos que os apps mandam nas falhas; status HTTP sai exato (`http_409`) e, fora da lista, na família (`http_4xx`).
 pub const CLIENT_CODES: &[&str] = &[
     "route_timeout", "aborted", "type_error", "panic", "rede", "timeout", "silencio", "servidor_fechou", "abertura",
     "http_4xx", "http_5xx", "primeiro_quadro_timeout", "stream_fechado", "stream_interrompido", "json_invalido",
     "produtor_falhou", "conexao", "sincronia", "par_attach",
+    "http_2xx", "http_3xx", "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410",
+    "http_413", "http_422", "http_429", "http_500", "http_501", "http_502", "http_503", "http_504",
+    "js_error", "cancelled", "network", "erro", "server_parked", "server_identity_unconfirmed",
+    "tour_progress_get_failed", "tour_progress_put_failed", "tour_progress_sync_failed",
+    "update_arrived_failed", "update_arrived_invalid", "update_arrived_seen_failed", "update_arrived_absent",
+    "video_thumb_failed", "subagents_read_failed", "ceiling_refresh_failed", "ceiling_refresh_timeout",
+    "connect_install_id_invalid", "connect_install_id_no_random", "connect_install_id_unreadable", "connect_install_id_unsaved",
+    "connect_account_unreadable", "connect_account_delete_failed", "connect_route_store_failed", "connect_screen_failed",
+    "connect_vouch_network", "device_identity_timeout", "dictation_already_left", "dictation_audio_not_stored",
+    "pieces_failed", "pieces_upload_failed", "recording_status_failed", "wav_prepare_failed", "notifications_denied",
+    "connection_lost", "audio_restore", "sync_vault_missing", "sync_vault_unreadable", "servers_vault_read_failed",
+    "servers_vault_write_failed", "servers_vault_corrupt", "legacy_guest_unreadable", "telemetry_doc_open_failed",
+    "etapa_inventariando", "termos_prazo", "asset_failed", "asset_failed_after_retry", "media_services_reset", "recording_error",
 ];
+
+/// A família de um evento de tela pelo prefixo do nome (`tour.sync_failed` → `tour`). Servidor mais velho que o
+/// app troca o nome novo por `other`, mas a família do prefixo ainda diz de onde veio.
+pub const FAMILIES: &[&str] = &[
+    "acao", "leitura", "activity", "anexos", "aparelho", "api", "app", "atualizacao", "atualizar", "auto_report", "busca",
+    "chat", "connect", "cota", "cotacao", "dictation", "docs", "esfriamento", "gallery", "guests", "integrations", "js",
+    "lista", "login", "machines", "rede", "rota", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
+    "tour", "update", "update_all", "voice", "voz", "work_review",
+];
+
+/// Classe do erro que o app manda em `classe`, decidida no aparelho pelo tipo do erro, nunca pelo texto enviado.
+pub const ERROR_CLASSES: &[&str] = &[
+    "tls", "unreachable", "dns", "refused", "reset", "timeout", "cancelled", "route_unproven", "server_starting",
+    "json_invalid", "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410",
+    "http_413", "http_422", "http_429", "http_500", "http_501", "http_502", "http_503", "http_504",
+];
+
+/// De quem é a falha de rede: a máquina que o app tem aberta (`self`) ou outra das cadastradas (`peer`).
+pub const TARGETS: &[&str] = &["self", "peer"];
+
+/// Desfecho da checagem de versão nova (`update_check`).
+pub const UPDATE_CHECK_RESULTS: &[&str] = &["up_to_date", "available", "failed", "skipped"];
 
 /// O código de recurso de um pedido; `None` quando ele não conta.
 pub fn feature(method: &str, route: &str) -> Option<Code> {
@@ -736,6 +793,26 @@ mod tests {
     }
 
     #[test]
+    fn model_ids_fall_into_their_family() {
+        let name = |provider, value| model(provider, value, false).as_str();
+        assert_eq!(name(Provider::Claude, "claude-opus-5-5"), "opus");
+        assert_eq!(name(Provider::Claude, "opus[1m]"), "opus");
+        assert_eq!(name(Provider::Claude, "claude-3-5-haiku-20241022"), "haiku");
+        assert_eq!(name(Provider::Claude, "claude-fable-5-2"), "fable");
+        assert_eq!(name(Provider::Claude, "opusplan"), "opusplan");
+        assert_eq!(name(Provider::Codex, "gpt-6.1-sol"), "gpt-6.1-sol");
+        assert_eq!(name(Provider::Codex, "gpt-7-sol"), "gpt");
+        assert_eq!(name(Provider::Antigravity, "gemini-4-neon-high"), "gemini-4-neon");
+        assert_eq!(name(Provider::Antigravity, "gemini-4-neonx"), "other");
+        assert_eq!(name(Provider::Kimi, "kimi-k3-turbo"), "kimi-k3");
+        for value in ["claude-opus-5-5", "gpt-7-sol", "gemini-4-neon-high"] {
+            for provider in Provider::ALL {
+                assert!(ALL_MODELS.contains(&model(*provider, value, false).as_str()), "{value}");
+            }
+        }
+    }
+
+    #[test]
     fn every_wire_name_fits_the_receiver_format() {
         let mut names: Vec<&str> = Event::ALL.iter().map(|e| e.as_str()).collect();
         names.extend(Provider::ALL.iter().map(|v| v.as_str()));
@@ -748,7 +825,9 @@ mod tests {
         names.extend(PeerKind::ALL.iter().map(|v| v.as_str()));
         names.extend(OpenStep::ALL.iter().map(|v| v.as_str()));
         names.extend(StartupStep::ALL.iter().map(|v| v.as_str()));
-        names.extend([CLIENT_ROUTES, EFFORTS, CACHE, DICTATION_PROVIDERS].concat());
+        names.extend([CLIENT_ROUTES, EFFORTS, CACHE, DICTATION_PROVIDERS, CLIENT_CODES, FAMILIES, ERROR_CLASSES, TARGETS,
+            UPDATE_CHECK_RESULTS, SERVER_CODES, WARN_CODES, WARN_MODULES].concat());
+        names.extend(API_ROUTES.iter().map(|(_, code)| *code));
         names.extend(PlacementOutcome::ALL.iter().map(|v| v.as_str()));
         names.extend(PLACEMENT_REASONS);
         names.extend(LogLevel::ALL.iter().map(|v| v.as_str()));

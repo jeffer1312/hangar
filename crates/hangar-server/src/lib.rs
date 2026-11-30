@@ -476,7 +476,8 @@ pub fn init_log(path: Option<&std::path::Path>) {
     use tracing_subscriber::layer::SubscriberExt;
     use tracing_subscriber::util::SubscriberInitExt;
     // O mesmo INFO que o `fmt()` sozinho aplicava.
-    let registry = tracing_subscriber::registry().with(tracing_subscriber::filter::LevelFilter::INFO);
+    let registry = tracing_subscriber::registry().with(tracing_subscriber::filter::LevelFilter::INFO)
+        .with(crate::telemetry_hooks::WarnCounter);
     let fmt = tracing_subscriber::fmt::layer().with_target(false);
     let init = match file {
         Some(f) => registry.with(fmt.with_writer(std::sync::Mutex::new(f))).try_init(),

@@ -53,7 +53,7 @@ e 20 s entraram depois e só dividem as de antes: o `lt3s` de uma versão anteri
 |---|---|---|
 | `app_visible_minutes` | `client` (`native`, `ios`, `android`) | Minutos com o desktop nativo ou o Expo na tela. Só conta se o início e o fim da medida caem no período ativo e no mesmo dia UTC. No desktop, uma medida que atravessa meia-noite UTC só envia o tempo visível a partir da virada. Cada aviso ao servidor ativo leva até 5 min |
 | `message_sent` | `provider`, `surface` (`terminal`, `headless`), `steer` (sim/não), `origin` (`person`, ou `session` quando a mensagem é recado de outra sessão) | Mensagem que você mandou pelo app ou pela API |
-| `session_opened` (faixa) | `provider`, `surface`, `model` (lista curta de modelos; motor do `engines.json` sai `engine`, nunca o nome), `effort`, `permission`, `opened_by` (`person`, `agent`, `restore`, `scheduled`, `other`), e sim/não para `restore`, `jev`, `prewarm`, `worktree` | Sessão que você abriu, com o tempo que levou. `opened_by` diz quem pediu: você pela tela, um agente (pedido com sessão criadora, pelo MCP ou pelo `hangar-send --new` de dentro de uma sessão), a restauração depois de reboot ou uma tarefa agendada. Sessão aberta por convidado não conta |
+| `session_opened` (faixa) | `provider`, `surface`, `model` (lista curta de modelos; id completo sai pela família: `claude-opus-5-5` → `opus`, `sonnet`, `haiku`, `fable`, `gpt-…` fora da lista → `gpt`, `gemini-4-neon-high` → `gemini-4-neon`; motor do `engines.json` sai `engine`, nunca o nome), `effort`, `permission`, `opened_by` (`person`, `agent`, `restore`, `scheduled`, `other`), e sim/não para `restore`, `jev`, `prewarm`, `worktree` | Sessão que você abriu, com o tempo que levou. `opened_by` diz quem pediu: você pela tela, um agente (pedido com sessão criadora, pelo MCP ou pelo `hangar-send --new` de dentro de uma sessão), a restauração depois de reboot ou uma tarefa agendada. Sessão aberta por convidado não conta |
 | `feature_used` | `feature` (código da lista `FEATURE_ROUTES` ou `session.upload`) | Ação sua que deu certo, como renomear, buscar ou enviar um anexo. Leituras que os apps repetem sozinhos (lista, conversa, status) não contam |
 | `mcp_tool` | `tool` (nome da tool do MCP `hangar`), `error` (sim/não) | Chamada de tool do MCP `hangar` por um agente. Sessão de convidado com login não conta |
 | `voice_call` (faixa) | — | Duração da chamada de voz |
@@ -84,6 +84,7 @@ O diário também reconhece as telas `anexos`, `conversa`, `integrations`, `serv
 | `update_finished` | `result` (`updated`, `updated_manual`, `up_to_date`, `failed`), `from` e `to` (versões), `channel`, `origin` (`manual`, `auto`, `other`) | Fim de uma atualização |
 | `update_step` (faixa) | `step` (`download`, `swap`, `steps`, `restart`, `other`), `ok` (sim/não) | Tempo de cada etapa da atualização |
 | `update_failed_code` | `code` | Código do erro da atualização que falhou |
+| `update_check` | `result` (`up_to_date`, `available`, `failed`, `skipped`), `code` (na falha, o código do erro da leitura do índice, como `update_index_unavailable` ou `update_no_platform`; em `skipped`, o portão que segurou: `not_package`, `test_server_bin`, `test_channel`, `automations_off`, `already_running`, `last_failed_hold`) | Cada volta da checagem automática de versão nova (de hora em hora). Separa a máquina que não acha versão nova da que não consegue ler o índice e da que nem pergunta |
 
 ### Máquinas, rede e lentidão
 
@@ -218,7 +219,7 @@ entrega mais de 30 s depois de acontecer leva só `up`: o resto já seria o esta
 | `load`, `cpu` | carga de 1 min por núcleo (`lt0_5`, `lt1`, `lt2`, `ge2`); no Windows, uso do processador nos últimos 5 s (`lt50`, `lt80`, `ge80`) |
 | `sessions`, `working`, `sessions.<provider>.<terminal\|headless>` | sessões vivas, trabalhando e por provedor e superfície, nas faixas de contagem |
 | `provider`, `surface`, `model`, `state`, `cli` | da sessão da falha: provedor, superfície, modelo da lista curta (motor sai `engine`), estado (`working`, `idle`, `awaiting_input`) e versão da CLI dela |
-| `client`, `client_version`, `resumed` | falha de app: qual (`ios`, `android`, `native`, `pwa`), a versão em números e se ele tinha acabado de voltar à tela (`lt5s`, `lt30s`, `no`) |
+| `client`, `client_version`, `runtime`, `resumed` | falha de app: qual (`ios`, `android`, `native`, `pwa`), a versão em números (o celular e o desktop nativo mandam em toda linha), no celular o número do binário (`runtime`, o `native-N` sem o prefixo, que a atualização pelo ar não troca) e se ele tinha acabado de voltar à tela (`lt5s`, `lt30s`, `no`) |
 | `accounts`, `no_login`, `spent`, `quota_unread`, `full` | troca de conta sem folga: quantas contas havia e quantas sem login, gastas, com cota não lida e cheias |
 | `exit`, `io`, `panic_at` | como o processo terminou (`code_0`, `code_1`, `sigkill`…), o tipo do erro de entrada e saída (`timed_out`, `permission_denied`…) e o lugar do pânico no código do Hangar (`crates.hangar-server.src.<arquivo>:<linha>`, ou `dependency`; nunca a mensagem) |
 
@@ -228,7 +229,10 @@ Cada falha leva em `causa` um código de lista fechada, decidido onde ela nasce.
 `events.rs`: `HEALTH` (falhas do servidor, abaixo), `MCP_CAUSES` (por que uma ferramenta do MCP não
 concluiu: app desktop fechado, página fechada, navegador não pronto, sessão sem navegador, Jev desligado
 ou sem configuração, máquina do par fora…) e `CLIENT_CODES` (o que os apps dizem de uma falha de rede: `rede`, `timeout`,
-`silencio`, `servidor_fechou`, `http_4xx`, `http_5xx`…).
+`silencio`, `servidor_fechou`, o status exato como `http_409` ou `http_503`, e `http_4xx`/`http_5xx` só para status fora
+da lista…). Na falha de tela sem código do servidor, a causa é a classe que o app decidiu (`ERROR_CLASSES`: `tls`,
+`unreachable`, `timeout`, `cancelled`, `route_unproven`, `server_starting`, `json_invalid`, `http_404`…), pelo tipo do
+erro; o texto do erro não sai do aparelho.
 
 ### Falhas que o servidor percebe sozinho
 
@@ -243,22 +247,32 @@ vínculo ainda chegando, não sai).
 | `state_facts_unavailable` | o estado da sessão não pôde ser lido | vínculo da sessão perdido ou trocado, plugin ou pergunta ilegível, tempo esgotado… |
 | `terminal_observacao_falhou` | a tela do terminal não pôde ser lida | tempo esgotado, observador caiu, erro de entrada e saída, multiplexador recusou… |
 | `permission_observe_failed` | o modo de permissão não se confirmou | captura velha, modo não confirmado ou desconhecido… |
-| `plugin_identity_missing` | o plugin do Claude não foi reconhecido | chave de nenhuma sessão (`key_not_found`), processo que sobreviveu à sessão (`orphan_process`), sessão aberta sem vínculo da conversa (`headless_unbound`), nome diferente, adoção recusada… A reserva pré-aquecida à espera da adoção não é falha e não sai. |
+| `plugin_identity_missing` | o plugin do Claude não foi reconhecido | chave de nenhuma sessão (`key_not_found`), processo que sobreviveu à sessão (`orphan_process`), sessão aberta sem vínculo da conversa (`headless_unbound`), nome diferente, adoção recusada, servidor ainda sem o estado (`source_unbound`, `runtime_absent`) ou outra falha da fonte (`source_failed`)… A reserva pré-aquecida à espera da adoção não é falha e não sai. |
 | `work_review_refresh_failed` | a revisão do trabalho não foi relida | conector fora, tempo esgotado, login pedido… |
 | `limit_switch_no_room` | limite batido e nenhuma conta com folga | nenhuma outra conta, sem login, todas gastas, cota não lida, todas cheias |
 | `headless_processo_caiu`, `headless_caiu` | o processo sem terminal terminou sozinho | morto pelo sistema (`sigkill`), saída com erro, saída no meio do turno, sem login… |
 | `server_exit` | o servidor caiu | falta de memória, pânico, sinal, código de saída, vigia do sistema… |
 | `erro_criacao_sessao` | a sessão pedida não abriu | pasta fora do permitido, tmux recusou, terminal fechou ao nascer, conta inválida… |
 
+Além delas, o contador `server_warn` (`module`, `code`) soma cada aviso e erro do log do servidor que traz um código fixo
+da lista `WARN_CODES` (os `code = "…"` do próprio código, como `open_quota_no_room` ou `update_queue_unreadable`).
+`module` é o módulo de topo do servidor (`plugin`, `update`…) ou o crate. Só o código sai: a mensagem, os outros campos
+e o nome da sessão nunca são lidos.
+
 ### Falhas e trilha
 
 - Tela: só eventos recebidos com autenticação do dono e horário original dentro da coleta. O
   servidor marca a origem em disco; um campo no corpo do cliente não muda essa decisão. O dia é
   calculado pelo horário UTC completo da linha, não pelo nome do arquivo local.
-- Tela: o nome do evento vem de uma lista fixa dos nomes que os apps gravam; nome novo sai `other`. O pedido do
-  app à API (`acao`, `leitura`) leva `action` com o código da rota (o catálogo do `feature_used` e as leituras
-  da lista, da conversa e do canal ao vivo, como `session.history`), o status em `http_4xx`/`http_5xx` e, em
-  `causa`, o código do servidor quando ele é conhecido. A rota, o texto do erro e a sessão não saem.
+- Tela: o nome do evento vem de uma lista fixa dos nomes que os apps gravam; nome novo sai `other`, com `familia`
+  (o prefixo do nome, de uma lista fixa: `sse`, `tour`, `update`…), para o servidor mais velho que o app ainda
+  dizer de onde veio. O pedido do app à API (`acao`, `leitura`) e as falhas de rede (`api.sem_rede`, `sse.caiu`,
+  `lista.falhou`) levam `action` com o código da rota (o catálogo do `feature_used`, as leituras da lista, da
+  conversa e do canal ao vivo, como `session.history`, e as outras rotas que os apps chamam, pelo modelo da rota, como
+  `sessions.permission_modes`), o status exato (`http_409`) e, em `causa`, o código do servidor quando ele é
+  conhecido (os `erro_*` fixos do servidor). A falha que diz qual máquina caiu (`servidor.parado`) leva `alvo`:
+  `self` (a aberta no app) ou `peer` (outra cadastrada). O desktop nativo manda as mesmas falhas, com `client`
+  `native`. A rota, o texto do erro e a sessão não saem.
 - HTTP: ação do catálogo de rotas e código fixo do servidor, sem URL, parâmetros nem resposta.
 - MCP: só chamadas de uma sessão identificada pela chave, comprovadamente do dono e sem convidado,
   convite ou par de fora. Nome de ferramenta fora do catálogo vira `other`; argumentos e respostas

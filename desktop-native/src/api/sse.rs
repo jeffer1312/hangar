@@ -4,7 +4,7 @@ use eventsource_stream::Eventsource;
 use futures::StreamExt;
 use serde_json::Value;
 use tokio::sync::oneshot;
-use super::{Api, Failure, dto::{ChatEvent, ChatEventExt}};
+use super::{Api, Failure, diary, dto::{ChatEvent, ChatEventExt}};
 
 pub struct Frame {
     pub event: String,
@@ -29,6 +29,8 @@ pub async fn run(api: Api, name: Option<String>, tx: Sender<Update>) {
     loop {
         super::route::ensure(&api).await;
         let connected_at = tokio::time::Instant::now();
+        // Por que o fluxo já aberto caiu, para o `sse.caiu`; a abertura que falha `Api::stream` já levou.
+        let mut dropped: Option<&'static str> = None;
         let outcome = async {
             let response = api.stream(name.as_deref(), &cursor).await?;
             if tx.send(Update::Online).await.is_err() { return Ok(()); }
@@ -37,24 +39,34 @@ pub async fn run(api: Api, name: Option<String>, tx: Sender<Update>) {
             // Só o que vem depois do primeiro ping é a conversa: o ping sai antes de o servidor lê-la, e o `nav` antes do ping.
             let (mut pinged, mut started, mut caught_up) = (false, false, name.is_none());
             loop {
-                let next = if started && !caught_up {
+                let waited = if started && !caught_up {
                     match tokio::time::timeout(QUIET, events.next()).await {
-                        Ok(next) => next,
+                        Ok(next) => Ok(next),
                         Err(_) => {
                             caught_up = true;
                             if tx.send(Update::CaughtUp).await.is_err() { return Ok(()); }
                             tokio::time::timeout(Duration::from_secs(25), events.next()).await
-                                .map_err(|_| Failure::local("network_error"))?
                         }
                     }
                 } else {
                     tokio::time::timeout(Duration::from_secs(25), events.next()).await
-                        .map_err(|_| Failure::local("network_error"))?
+                };
+                let Ok(next) = waited else {
+                    dropped = Some("silencio");
+                    return Err(Failure::local("network_error"));
                 };
                 let item = match next {
                     Some(Ok(item)) => item,
-                    Some(Err(_)) => return Err(Failure::local("invalid_response")),
-                    None => return Err(Failure::local("network_error")),
+                    Some(Err(error)) => {
+                        if let eventsource_stream::EventStreamError::Transport(error) = &error {
+                            dropped = Some(if error.is_timeout() { "timeout" } else { "rede" });
+                        }
+                        return Err(Failure::local("invalid_response"));
+                    }
+                    None => {
+                        dropped = Some("servidor_fechou");
+                        return Err(Failure::local("network_error"));
+                    }
                 };
                 let data: Value = serde_json::from_str(&item.data).map_err(|_| Failure::local("invalid_response"))?;
                 let chat_event = if item.event == "message" || item.event == "queue_confirmed" {
@@ -68,14 +80,20 @@ pub async fn run(api: Api, name: Option<String>, tx: Sender<Update>) {
                 started |= pinged && item.event != "ping";
                 pinged |= item.event == "ping";
                 let (applied, received) = oneshot::channel();
+                // Rodada da lista que o servidor não montou: o app mantém a anterior, e o diário fica sabendo.
+                if name.is_none() && item.event == "list_error" { diary::list_failed(&api, diary::LIST_EVENTS, "produtor_falhou"); }
                 if tx.send(Update::Frame(Frame { event: item.event.clone(), data, applied })).await.is_err() { return Ok(()); }
-                if !received.await.unwrap_or(false) { return Err(Failure::local("invalid_response")); }
+                if !received.await.unwrap_or(false) {
+                    if name.is_none() && item.event == "sessions" && !tx.is_closed() { diary::list_failed(&api, diary::LIST_EVENTS, "json_invalido"); }
+                    return Err(Failure::local("invalid_response"));
+                }
                 if item.event == "reset" { cursor.clear(); }
                 else if let Some(next) = candidate { cursor = next; }
             }
         }.await;
         if tx.is_closed() { return; }
         let failure = match outcome { Ok(()) => return, Err(e) => e };
+        if let Some(code) = dropped { diary::stream_dropped(&api, &api.endpoint(name.as_deref(), Some("events")), code); }
         super::route::forget(&api);
         // 410 é convite encerrado: tentar de novo não o traz de volta.
         let stop = matches!(failure.status, Some(401 | 403 | 410));

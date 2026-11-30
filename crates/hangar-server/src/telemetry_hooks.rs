@@ -353,6 +353,56 @@ pub(crate) fn report_health(code: &'static str, cause: &str, severity: hangar_us
 }
 
 /// O motor dos testes do servidor; `consent` responde ao aviso, senão fica sem resposta.
+/// Conta os avisos e erros do log que trazem um `code` da lista `WARN_CODES`, pelo módulo que escreveu; a mensagem
+/// e os outros campos nunca são lidos.
+pub(crate) struct WarnCounter;
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for WarnCounter {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        if *event.metadata().level() > tracing::Level::WARN { return; }
+        thread_local! { static COUNTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+        // Um aviso escrito de dentro da contagem não conta de novo nem trava no mesmo lock.
+        if COUNTING.with(|counting| counting.replace(true)) { return; }
+        let mut field = CodeField(None);
+        event.record(&mut field);
+        if let (Some(code), Some(telemetry)) = (field.0, installed()) {
+            let dims = Dims::new().with("module", warn_module(event.metadata().target())).with("code", Code::fixed(code));
+            telemetry.count(Event::ServerWarn, dims, 1);
+        }
+        COUNTING.with(|counting| counting.set(false));
+    }
+}
+
+struct CodeField(Option<&'static str>);
+
+impl tracing::field::Visit for CodeField {
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        if field.name() == "code" { self.0 = known_warn(value); }
+    }
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "code" && self.0.is_none() { self.0 = known_warn(format!("{value:?}").trim_matches('"')); }
+    }
+}
+
+fn known_warn(code: &str) -> Option<&'static str> { hangar_telemetry::events::WARN_CODES.iter().copied().find(|known| *known == code) }
+
+/// O módulo de topo do servidor (`hangar_server::plugin::routes` → `plugin`) ou o crate sem o prefixo.
+fn warn_module(target: &str) -> Code {
+    let module = target.strip_prefix("hangar_server::").map_or_else(
+        || target.split("::").next().unwrap_or(target).strip_prefix("hangar_").unwrap_or(target),
+        |rest| rest.split("::").next().unwrap_or(rest));
+    Code::known(module, hangar_telemetry::events::WARN_MODULES)
+}
+
+/// A checagem de versão nova do laço periódico: em dia, há versão, falhou (com o código do erro) ou nem foi ao
+/// índice (`skipped`, com o portão que segurou).
+pub(crate) fn update_check(result: &'static str, code: Option<&'static str>) {
+    let Some(telemetry) = installed() else { return };
+    let mut dims = Dims::new().with("result", Code::known(result, hangar_telemetry::events::UPDATE_CHECK_RESULTS));
+    if let Some(code) = code { dims = dims.with("code", Code::fixed(code)); }
+    telemetry.count(Event::UpdateCheck, dims, 1);
+}
+
 #[cfg(test)]
 pub(crate) fn test_telemetry(home: &std::path::Path, consent: bool) -> Arc<Telemetry> {
     let telemetry = Telemetry::for_test(home, Arc::new(chrono::Utc::now));
@@ -392,6 +442,66 @@ pub(crate) fn counted(telemetry: &Telemetry, event: Event, key: &str) -> Vec<(St
 
 #[cfg(test)]
 mod tests {
+
+    /// As listas fixas da telemetria vêm do código: código `erro_*`, `code = "…"` de aviso ou módulo novo que não
+    /// entrou nelas sai `other`. Regere `hangar-telemetry/src/events/catalog.rs` ou acrescente à mão.
+    #[test]
+    fn telemetry_catalog_knows_every_server_code_and_module() {
+        use hangar_telemetry::events::{SERVER_CODES, WARN_CODES, WARN_MODULES};
+        fn sources(dir: &std::path::Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+                let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+                if path.is_dir() { if name != "target" && !name.starts_with('.') { sources(&path, out); } }
+                else if name.ends_with(".rs") && let Ok(text) = std::fs::read_to_string(&path) { out.push(text); }
+            }
+        }
+        fn name_at(text: &str) -> &str { &text[..text.find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')).unwrap_or(text.len())] }
+        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut files = Vec::new();
+        sources(&crates, &mut files);
+        assert!(files.len() > 500, "a varredura não achou os crates: {}", files.len());
+        let mut missing = std::collections::BTreeSet::new();
+        for text in &files {
+            for (at, _) in text.match_indices("\"erro_") {
+                let rest = &text[at + 1..];
+                let code = name_at(rest);
+                if code.len() > "erro_".len() && rest[code.len()..].starts_with('"') && !SERVER_CODES.contains(&code) {
+                    missing.insert(format!("SERVER_CODES {code}"));
+                }
+            }
+            for (at, _) in text.match_indices("code") {
+                let rest = text[at + 4..].trim_start();
+                let Some(rest) = rest.strip_prefix('=').filter(|r| !r.starts_with('=')).map(str::trim_start).and_then(|r| r.strip_prefix('"')) else { continue };
+                let code = name_at(rest);
+                let lead = code.bytes().next().is_some_and(|b| b.is_ascii_lowercase());
+                if lead && rest[code.len()..].starts_with('"') && code.len() <= 64 && !WARN_CODES.contains(&code) { missing.insert(format!("WARN_CODES {code}")); }
+            }
+        }
+        let server = crates.join("hangar-server/src");
+        for entry in std::fs::read_dir(&server).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().trim_end_matches(".rs").to_owned();
+            if !name.contains("test") && !matches!(name.as_str(), "lib" | "main" | "bin") && !WARN_MODULES.contains(&name.as_str()) {
+                missing.insert(format!("WARN_MODULES {name}"));
+            }
+        }
+        for entry in std::fs::read_dir(&crates).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(module) = name.strip_prefix("hangar-").map(|m| m.replace('-', "_")) && !WARN_MODULES.contains(&module.as_str()) {
+                missing.insert(format!("WARN_MODULES {module}"));
+            }
+        }
+        assert!(missing.is_empty(), "faltam no catálogo da telemetria:\n{}", missing.into_iter().collect::<Vec<_>>().join("\n"));
+    }
+
+    #[test]
+    fn telemetry_warn_module_is_the_top_module_or_the_crate() {
+        assert_eq!(warn_module("hangar_server::plugin::routes").as_str(), "plugin");
+        assert_eq!(warn_module("hangar_server").as_str(), "server");
+        assert_eq!(warn_module("hangar_session_open_policy::resolve").as_str(), "session_open_policy");
+        assert_eq!(warn_module("tokio::runtime").as_str(), "other");
+        assert_eq!(known_warn("open_quota_no_room"), Some("open_quota_no_room"));
+        assert_eq!(known_warn("texto livre de um erro"), None);
+    }
     use super::*;
     use axum::body::Body;
     use axum::http::StatusCode;

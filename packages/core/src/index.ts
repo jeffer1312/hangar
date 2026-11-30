@@ -15,7 +15,7 @@ export * from './guests';
 export * from './legacyGuests';
 export { installCode } from './installCode';
 export { configureApi, deviceIdentityReady } from './apiEnv';
-export { configureDiag, registrar as registrarDiag, novoReq as novoReqDiag } from './diag';
+export { classeDoErro, configureDiag, registrar as registrarDiag, novoReq as novoReqDiag } from './diag';
 export type { DiagSink, Evento as EventoDiag, Nivel as NivelDiag } from './diag';
 export { criarTransporteDiag } from './diagTransport';
 export type { ApiEnv, EventSourceLike } from './apiEnv';

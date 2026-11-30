@@ -3,7 +3,7 @@
 // limite aceito em docs/decisoes/plataforma.md ("Confiança na conta").
 import { probeServerResponse } from './api';
 import { apiEnv } from './apiEnv';
-import { registrar as registrarDiag } from './diag';
+import { classeDoErro, registrar as registrarDiag } from './diag';
 import { SERVIDOR_CANDIDATO } from './esfriamento';
 import { normalizeGuestUser } from './guests';
 import { sha256Hex } from './hmac';
@@ -286,7 +286,7 @@ export async function addMachine(session: AccountSession, machine: ConnectMachin
     return { ...server, lan, ...(lan.id ? { connect: { url, id: lan.id } } : {}) };
   } catch (error) {
     // O token já foi entregue e não sai de novo: sem a identidade a entrada ainda vale, e a rota a aprende depois.
-    registrarDiag({ evento: 'connect.identidade_falhou', nivel: 'aviso', codigo: error instanceof Error ? error.name : 'erro' }, url);
+    registrarDiag({ evento: 'connect.identidade_falhou', nivel: 'aviso', codigo: error instanceof Error ? error.name : 'erro', classe: classeDoErro(error) }, url);
     return server;
   }
 }
