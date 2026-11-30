@@ -158,7 +158,7 @@ impl ServerHost {
 
     /// O dono da sessão que o convidado com login abriu vai ao `guests.json`. Falhou: a sessão sai
     /// com a worktree que ela criou, como no `_kill_unclaimed`.
-    async fn claim(&self, mut opened: super::open::Opened, guest: &LoginGuest) -> Result<super::open::Opened, OpenError> {
+    pub(crate) async fn claim(&self, mut opened: super::open::Opened, guest: &LoginGuest) -> Result<super::open::Opened, OpenError> {
         let name = opened.body["name"].as_str().unwrap_or_default().to_owned();
         let lives = self.lives();
         // Logo após criar, o multiplexador pode ainda não responder a vida (`claim` do Python).

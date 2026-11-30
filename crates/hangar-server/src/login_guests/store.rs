@@ -238,6 +238,10 @@ impl Store {
                     .flatten()
             })
     }
+    /// O convidado pelo id; arquivo ilegível é erro, nunca "removido".
+    pub fn by_id(&self, id: &str) -> Result<Option<Guest>> {
+        Ok(self.load()?["guests"].as_array().into_iter().flatten().find(|g| g["id"] == id).and_then(guest))
+    }
     pub fn mutate<T>(&self, f: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
         self.mutate_optional(|state| f(state).map(Some)).map(|result| result.expect("mutação sempre produz resultado"))
     }

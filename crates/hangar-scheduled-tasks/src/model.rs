@@ -48,6 +48,9 @@ pub struct Task {
     /// Novas tentativas já marcadas depois de envios que falharam em seguida.
     #[serde(skip_serializing_if = "is_zero", default)]
     pub(crate) retries: u32,
+    /// O convidado com login dono da tarefa; `None` é o dono do servidor. Mora na coluna, não no corpo.
+    #[serde(skip)]
+    pub guest: Option<String>,
 }
 fn is_zero(value: &u32) -> bool {
     *value == 0
@@ -150,7 +153,7 @@ impl Error {
             message: "O armazenamento das tarefas está indisponível.".into(),
         }
     }
-    pub(crate) fn missing() -> Self {
+    pub fn missing() -> Self {
         Self {
             status: 404,
             code: "scheduled_task_not_found",

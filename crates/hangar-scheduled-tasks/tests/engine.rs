@@ -48,7 +48,7 @@ impl ScriptedHost {
     }
 }
 impl Host for ScriptedHost {
-    fn prepare_target(&self, target: Target) -> HostFuture<'_, Result<Target, Error>> {
+    fn prepare_target<'a>(&'a self, target: Target, _guest: Option<&'a str>) -> HostFuture<'a, Result<Target, Error>> {
         Box::pin(async move { Ok(target) })
     }
     fn dispatch(&self, attempt: Attempt) -> HostFuture<'_, Outcome> {
@@ -257,7 +257,7 @@ async fn dispatcher_sleeps_until_the_next_run_and_wakes_when_the_list_changes() 
 
 struct PanickingHost;
 impl Host for PanickingHost {
-    fn prepare_target(&self, target: Target) -> HostFuture<'_, Result<Target, Error>> {
+    fn prepare_target<'a>(&'a self, target: Target, _guest: Option<&'a str>) -> HostFuture<'a, Result<Target, Error>> {
         Box::pin(async move { Ok(target) })
     }
     fn dispatch(&self, attempt: Attempt) -> HostFuture<'_, Outcome> {

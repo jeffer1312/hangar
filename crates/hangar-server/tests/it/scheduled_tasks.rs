@@ -519,7 +519,7 @@ async fn scheduled_regression_due_task_waits_for_the_actual_restore_barrier() {
     }
     struct TestHost(tokio::sync::mpsc::UnboundedSender<String>);
     impl Host for TestHost {
-        fn prepare_target(&self, target: Target) -> HostFuture<'_, Result<Target, Error>> {
+        fn prepare_target<'a>(&'a self, target: Target, _guest: Option<&'a str>) -> HostFuture<'a, Result<Target, Error>> {
             Box::pin(async move { Ok(target) })
         }
         fn is_open(&self, _name: &str) -> HostFuture<'_, Result<bool, Error>> {
@@ -620,4 +620,193 @@ async fn scheduled_regression_due_task_waits_for_the_actual_restore_barrier() {
     );
     worker.abort();
     let _ = worker.await;
+}
+
+/// Servidor com dois convidados de login (Ana e Bia, a mesma pasta) e o despachante ligado.
+struct GuestServer {
+    home: tempfile::TempDir,
+    root: std::path::PathBuf,
+    base: String,
+    state: Arc<AppState>,
+    tasks: [tokio::task::JoinHandle<()>; 2],
+}
+impl Drop for GuestServer {
+    fn drop(&mut self) {
+        self.tasks.iter().for_each(tokio::task::JoinHandle::abort);
+    }
+}
+impl GuestServer {
+    async fn start() -> Self {
+        use hangar_server::login_guests::{Service, Settings};
+        let home = crate::physical_tempdir();
+        let root = home.path().join("guest-root");
+        std::fs::create_dir_all(root.join("proj")).unwrap();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let mut state = AppState::new(Config {
+            listen: address,
+            internal_secret: "fixture-internal".into(),
+            auth_token: "fixture-owner".into(),
+            log_path: None,
+            trusted: TrustedHosts::parse("127.0.0.1"),
+        });
+        let path = home.path().to_string_lossy().into_owned();
+        state.accounts = AccountService::new(AccountEnvironment::from_map(
+            [("HOME".into(), path.clone()), ("USERPROFILE".into(), path)].into(),
+        ));
+        let service = Service::new(Settings {
+            guests: home.path().join(".claude/guests.json"),
+            vault: home.path().join("vault.json"),
+            runtime_config: home.path().join("runtime-config.json"),
+            sync_enabled: false,
+            bootstrap: String::new(),
+            secret: b"fixture".to_vec(),
+            secure: false,
+            rate_max: 10.into(),
+            rate_window: 300.into(),
+        });
+        for (name, id) in [("Ana", "ana"), ("Bia", "bia")] {
+            service.store.create(name, root.to_str().unwrap(), false, true, id.into(), format!("{id}-token")).unwrap();
+        }
+        state.share = None;
+        state.login_guests = Arc::new(service);
+        let state = Arc::new(state);
+        let dispatcher = tokio::spawn(hangar_server::scheduled_tasks::run_after_restoration(
+            state.clone(),
+            hangar_server::startup::Readiness::default(),
+        ));
+        let router = hangar_server::routes::router(state.clone());
+        let server = tokio::spawn(async move {
+            axum::serve(listener, router.into_make_service_with_connect_info::<std::net::SocketAddr>())
+                .await
+                .unwrap();
+        });
+        Self { home, root, base: format!("http://{address}/api/scheduled-tasks"), state, tasks: [dispatcher, server] }
+    }
+    async fn call(&self, token: &str, method: reqwest::Method, suffix: &str, body: Option<Value>) -> (u16, Value) {
+        let mut request = reqwest::Client::new().request(method, format!("{}{suffix}", self.base)).bearer_auth(token);
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status().as_u16();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+    fn input(&self, cwd: &std::path::Path) -> Value {
+        json!({"name":"Revisão","prompt":"Revise as mudanças.","enabled":true,"schedule":{"kind":"interval","minutes":10},
+            "target":{"kind":"new","launch":{"cwd":cwd,"provider":"claude"},"worktree":false}})
+    }
+    /// O resultado da execução pedida, como a lista mostra a quem a pediu.
+    async fn settled(&self, token: &str, id: &str) -> Value {
+        let settled = async {
+            loop {
+                let (_, list) = self.call(token, reqwest::Method::GET, "", None).await;
+                let task = list["tasks"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap().clone();
+                if !matches!(task["last_status"].as_str(), Some("never" | "dispatching")) {
+                    return task;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(60), settled).await.expect("a execução da tarefa não terminou")
+    }
+}
+
+#[tokio::test]
+async fn scheduled_routes_login_guest_reaches_only_its_own_tasks() {
+    use reqwest::Method;
+    let server = GuestServer::start().await;
+    let owner = "fixture-owner";
+    let mut owned = server.input(server.home.path());
+    owned["request_id"] = json!("owner-req");
+    let (status, owner_task) = server.call(owner, Method::POST, "", Some(owned)).await;
+    assert_eq!(status, 201, "{owner_task}");
+    let (id, revision) = (owner_task["id"].as_str().unwrap(), owner_task["revision"].as_u64().unwrap());
+
+    let (status, list) = server.call("ana-token", Method::GET, "", None).await;
+    assert_eq!((status, &list["tasks"]), (200, &json!([])), "a tarefa do dono não aparece ao convidado: {list}");
+    for (method, suffix, body) in [
+        (Method::PUT, format!("/{id}"), Some(json!({"prompt":"Outro.","revision":revision}))),
+        (Method::PATCH, format!("/{id}/enabled"), Some(json!({"enabled":false,"revision":revision}))),
+        (Method::DELETE, format!("/{id}?revision={revision}"), None),
+        (Method::POST, format!("/{id}/run"), None),
+    ] {
+        let (status, body) = server.call("ana-token", method.clone(), &suffix, body).await;
+        assert_eq!((status, body["detail"]["code"].as_str()), (404, Some("scheduled_task_not_found")), "{method} {suffix}: {body}");
+    }
+
+    let (status, refused) = server.call("ana-token", Method::POST, "", Some(server.input(server.home.path()))).await;
+    assert_eq!(status, 403, "conversa nova fora da pasta do convidado: {refused}");
+    let mut reused = server.input(&server.root.join("proj"));
+    reused["request_id"] = json!("owner-req");
+    let (status, repeated) = server.call("ana-token", Method::POST, "", Some(reused)).await;
+    assert_eq!(status, 409, "o request_id do dono não devolve a tarefa dele: {repeated}");
+
+    let (status, ana_task) = server.call("ana-token", Method::POST, "", Some(server.input(&server.root.join("proj")))).await;
+    assert_eq!(status, 201, "{ana_task}");
+    let ana_id = ana_task["id"].as_str().unwrap();
+    let (_, list) = server.call("ana-token", Method::GET, "", None).await;
+    assert_eq!(list["tasks"].as_array().unwrap().iter().map(|t| t["id"].clone()).collect::<Vec<_>>(), vec![json!(ana_id)]);
+    let (_, list) = server.call("bia-token", Method::GET, "", None).await;
+    assert_eq!(list["tasks"], json!([]), "a de outro convidado também não aparece");
+    let (status, _) = server.call("bia-token", Method::PATCH, &format!("/{ana_id}/enabled"), Some(json!({"enabled":false,"revision":1}))).await;
+    assert_eq!(status, 404);
+
+    let (status, list) = server.call(owner, Method::GET, "", None).await;
+    assert_eq!(status, 200);
+    let tasks = list["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(tasks[0]["id"], owner_task["id"]);
+    assert!(tasks[0].get("guest").is_none(), "a do dono segue como antes: {}", tasks[0]);
+    assert_eq!(tasks[1]["guest"], "ana", "o dono vê de quem é a tarefa");
+
+    let (status, edited) = server.call("ana-token", Method::PUT, &format!("/{ana_id}"), Some(json!({"prompt":"De novo.","revision":1}))).await;
+    assert_eq!((status, edited["prompt"].as_str()), (200, Some("De novo.")), "{edited}");
+    let (status, _) = server.call("ana-token", Method::DELETE, &format!("/{ana_id}?revision={}", edited["revision"]), None).await;
+    assert_eq!(status, 200);
+    let (_, list) = server.call(owner, Method::GET, "", None).await;
+    assert_eq!(list["tasks"].as_array().unwrap().len(), 1);
+}
+
+/// Repete o teste num processo com HOME próprio: a abertura lê o ambiente do processo.
+#[cfg(unix)]
+fn isolated(test: &str) -> bool {
+    if std::env::var("SCHEDULED_GUEST_CHILD").as_deref() == Ok(test) {
+        return false;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+    command.args(["--exact", test, "--nocapture"]).env_clear().env("SCHEDULED_GUEST_CHILD", test)
+        .env("HOME", dir.path()).env("USERPROFILE", dir.path()).env("TMPDIR", dir.path()).env("PATH", "/usr/bin:/bin");
+    let output = command.output().unwrap();
+    assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    true
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn scheduled_guest_conversation_opens_as_the_guest_and_not_after_removal() {
+    use reqwest::Method;
+    if isolated("scheduled_tasks::scheduled_guest_conversation_opens_as_the_guest_and_not_after_removal") {
+        return;
+    }
+    let server = GuestServer::start().await;
+    let (status, task) = server.call("ana-token", Method::POST, "", Some(server.input(&server.root.join("proj")))).await;
+    assert_eq!(status, 201, "{task}");
+    let id = task["id"].as_str().unwrap();
+
+    // O dono muda a pasta da Ana: a conversa nova abre pelas regras dela de agora, não pelas do dono.
+    let moved = server.home.path().join("outra");
+    std::fs::create_dir_all(&moved).unwrap();
+    server.state.login_guests.store.update("ana", moved.to_str().unwrap(), false, true).unwrap();
+    assert_eq!(server.call("ana-token", Method::POST, &format!("/{id}/run"), None).await.0, 202);
+    let ran = server.settled("ana-token", id).await;
+    assert_eq!(ran["last_status"], "failed", "{ran}");
+    assert!(ran["last_error"].as_str().unwrap().contains("dentro da pasta dele"), "{ran}");
+
+    server.state.login_guests.store.delete("ana").unwrap();
+    assert_eq!(server.call("fixture-owner", Method::POST, &format!("/{id}/run"), None).await.0, 202);
+    let ran = server.settled("fixture-owner", id).await;
+    assert_eq!(ran["last_status"], "failed", "{ran}");
+    assert!(ran["last_error"].as_str().unwrap().contains("removido"), "{ran}");
 }

@@ -10,7 +10,8 @@ use crate::{Attempt, Error, Outcome, Schedule, Status, Store, Target, Task, Task
 pub type HostFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub trait Host: Send + Sync {
-    fn prepare_target(&self, target: Target) -> HostFuture<'_, Result<Target, Error>>;
+    /// `guest`: o convidado dono da tarefa, cujo alcance o destino tem de respeitar; `None` = o dono.
+    fn prepare_target<'a>(&'a self, target: Target, guest: Option<&'a str>) -> HostFuture<'a, Result<Target, Error>>;
     fn dispatch(&self, attempt: Attempt) -> HostFuture<'_, Outcome>;
     /// Se a sessão `name` ainda está aberta (viva ou adormecida).
     fn is_open(&self, name: &str) -> HostFuture<'_, Result<bool, Error>>;
@@ -62,25 +63,34 @@ impl Engine {
     pub async fn list(&self) -> Result<Vec<Task>, Error> {
         self.blocking(Store::list).await
     }
+    pub async fn get(&self, id: &str) -> Result<Task, Error> {
+        let key = id.to_owned();
+        self.blocking(move |store| store.get(&key)).await
+    }
     pub async fn create(&self, input: TaskInput) -> Result<Task, Error> {
         self.create_with_request(input, None).await
     }
+    pub async fn create_with_request(&self, input: TaskInput, request_id: Option<&str>) -> Result<Task, Error> {
+        self.create_as(input, request_id, None).await
+    }
     /// A repetição responde antes de conferir o destino, que pode ter mudado desde a primeira criação.
-    pub async fn create_with_request(&self, mut input: TaskInput, request_id: Option<&str>) -> Result<Task, Error> {
-        let request_id = request_id.map(str::to_owned);
+    pub async fn create_as(&self, mut input: TaskInput, request_id: Option<&str>, guest: Option<&str>) -> Result<Task, Error> {
+        let (request_id, guest) = (request_id.map(str::to_owned), guest.map(str::to_owned));
         if let Some(request_id) = request_id.clone()
             && let Some(task) = self.blocking(move |store| store.find_request(&request_id)).await?
         {
-            return crate::store::repeated(task, &input);
+            return crate::store::repeated(task, &input, guest.as_deref());
         }
-        self.prepare(&mut input).await?;
+        self.prepare(&mut input, guest.as_deref()).await?;
         let (now, zone) = (self.now(), self.timezone);
-        let created = self.blocking(move |store| store.create_with_request(input, request_id.as_deref(), now, &zone)).await;
+        let created = self
+            .blocking(move |store| store.create_as(input, request_id.as_deref(), guest.as_deref(), now, &zone))
+            .await;
         self.mutated(created)
     }
-    async fn prepare(&self, input: &mut TaskInput) -> Result<(), Error> {
+    async fn prepare(&self, input: &mut TaskInput, guest: Option<&str>) -> Result<(), Error> {
         unbind_clear(input);
-        input.target = self.host.prepare_target(input.target.clone()).await?;
+        input.target = self.host.prepare_target(input.target.clone(), guest).await?;
         unbind_clear(input);
         Ok(())
     }
@@ -92,7 +102,7 @@ impl Engine {
             return Err(Error::conflict());
         }
         let mut input = patch.apply(stored.input);
-        self.prepare(&mut input).await?;
+        self.prepare(&mut input, stored.guest.as_deref()).await?;
         let (key, now, zone) = (id.to_owned(), self.now(), self.timezone);
         let updated = self.blocking(move |store| store.update(&key, input, revision, now, &zone)).await;
         self.mutated(updated)

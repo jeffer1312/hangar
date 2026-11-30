@@ -15,6 +15,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::OnceCell;
 
+use crate::login_guests::store::Guest;
 use crate::routes::AppState;
 use crate::session_open::{OpenCaller, SessionOpenRequest};
 
@@ -135,18 +136,61 @@ pub async fn run_after_restoration(state: Arc<AppState>, restoration: crate::sta
     dispatcher.run().await;
 }
 
+/// O convidado dono da tarefa, lido agora: a pasta e o alcance valem os de hoje, não os da criação.
+async fn task_guest(state: &AppState, id: &str) -> Result<Option<Guest>, Error> {
+    let (service, id) = (state.login_guests.clone(), id.to_owned());
+    tokio::task::spawn_blocking(move || service.store.by_id(&id))
+        .await
+        .map_err(|_| Error::unavailable())?
+        .map_err(|_| Error {
+            status: 503,
+            code: "scheduled_guests_unreadable",
+            message: "O cadastro de convidados está ilegível.".into(),
+        })
+}
+/// A mesma regra da lista de sessões do convidado.
+async fn guest_reaches(state: &AppState, guest: &Guest, name: &str) -> bool {
+    let life = crate::login_guests::gate::session_life(state, name).await;
+    let (service, guest, name) = (state.login_guests.clone(), guest.clone(), name.to_owned());
+    tokio::task::spawn_blocking(move || service.store.visible(Some(&guest), &name, life.as_deref()))
+        .await
+        .unwrap_or(false)
+}
+fn guest_removed() -> Error {
+    Error {
+        status: 403,
+        code: "scheduled_guest_removed",
+        message: "O convidado dono desta tarefa foi removido.".into(),
+    }
+}
+
 struct SessionHost(Weak<AppState>);
 impl Host for SessionHost {
-    fn prepare_target(&self, target: Target) -> HostFuture<'_, Result<Target, Error>> {
+    fn prepare_target<'a>(&'a self, target: Target, guest: Option<&'a str>) -> HostFuture<'a, Result<Target, Error>> {
         Box::pin(async move {
             let state = self.0.upgrade().ok_or_else(Error::unavailable)?;
+            let guest = match guest {
+                Some(id) => Some(task_guest(&state, id).await?.ok_or_else(guest_removed)?),
+                None => None,
+            };
             match target {
                 Target::New {
                     launch,
                     worktree,
                     base,
                 } => {
-                    validate_launch(&launch)?;
+                    let request = validate_launch(&launch)?;
+                    // A abertura confere de novo; recusar aqui não deixa gravar tarefa que nunca abriria.
+                    if let Some(guest) = &guest {
+                        let cwd = crate::accounts::environment::expand(&request.cwd, &state.accounts.env.home);
+                        if !std::fs::canonicalize(&cwd).unwrap_or(cwd).starts_with(&guest.root) {
+                            return Err(Error {
+                                status: 403,
+                                code: "scheduled_outside_guest_root",
+                                message: "A conversa nova precisa ficar dentro da sua pasta.".into(),
+                            });
+                        }
+                    }
                     Ok(Target::New {
                         launch,
                         worktree,
@@ -160,6 +204,12 @@ impl Host for SessionHost {
                 } => {
                     if !hangar_core::ids::valid_session_name(&name) {
                         return Err(Error::invalid("Nome de sessão inválido."));
+                    }
+                    // Sessão fora do alcance do convidado é como sessão que não existe.
+                    if let Some(guest) = &guest
+                        && !guest_reaches(&state, guest, &name).await
+                    {
+                        return Err(missing_session());
                     }
                     let home = state.accounts.env.home.clone();
                     let lookup = name.clone();
@@ -247,6 +297,19 @@ impl Host for SessionHost {
             let Some(state) = self.0.upgrade() else {
                 return failed("O servidor está encerrando.", false, None);
             };
+            let guest = match attempt.task.guest.as_deref() {
+                None => None,
+                Some(id) => match task_guest(&state, id).await {
+                    Ok(Some(guest)) => Some(guest),
+                    Ok(None) => return failed("O convidado dono desta tarefa foi removido; ela não roda mais.", false, None),
+                    Err(error) => return failed(&error.message, false, None),
+                },
+            };
+            if let (Some(guest), Target::Session { name, .. }) = (&guest, &attempt.task.input.target)
+                && !guest_reaches(&state, guest, name).await
+            {
+                return failed("A sessão de destino não está mais ao alcance do convidado.", false, None);
+            }
             match &attempt.task.input.target {
                 Target::Session {
                     name,
@@ -310,13 +373,25 @@ impl Host for SessionHost {
                         request.base = base.clone();
                     }
                     let host = crate::session_open::server::ServerHost::new(state.clone()).await;
-                    let decided = crate::session_open::server::decide(
-                        &state,
-                        &host,
-                        request,
-                        OpenCaller::Owner,
-                        None,
-                    );
+                    // A do convidado abre pelas regras dele e fica registrada nele, como no `POST /api/sessions`.
+                    let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone() });
+                    let decided = async {
+                        let decision = crate::session_open::server::decide(&state, &host, request, caller, None).await;
+                        match (decision, &guest) {
+                            (crate::session_open::server::Decision::Opened(opened), Some(guest)) => {
+                                let owner = crate::session_open::server::LoginGuest {
+                                    id: guest.id.clone(),
+                                    name: guest.name.clone(),
+                                    root: guest.root.clone(),
+                                };
+                                match host.claim(opened, &owner).await {
+                                    Ok(opened) => crate::session_open::server::Decision::Opened(opened),
+                                    Err(error) => crate::session_open::server::Decision::Refused(error),
+                                }
+                            }
+                            (decision, _) => decision,
+                        }
+                    };
                     match crate::session_open::open::SCHEDULED_OPEN.scope((), decided).await {
                         crate::session_open::server::Decision::Opened(opened) => {
                             let name = opened.body["name"]
@@ -400,10 +475,14 @@ fn error(error: Error) -> Response {
     )
 }
 fn task_value(task: Task) -> Value {
+    let guest = task.guest.clone();
     let mut value = serde_json::to_value(task).unwrap_or(Value::Null);
     if let Some(object) = value.as_object_mut() {
         object.remove("attempt");
         object.remove("retries");
+        if let Some(guest) = guest {
+            object.insert("guest".into(), json!(guest));
+        }
     }
     value
 }
@@ -473,11 +552,17 @@ async fn serve(
     if let Some(response) = crate::http_cors::preflight(&method, &headers) {
         return response;
     }
+    // O convidado com login usa as tarefas dele; o do convite e a porta do convidado, nenhuma.
+    let login = req
+        .extensions()
+        .get::<crate::login_guests::gate::Login>()
+        .map(|login| login.guest.clone());
     if crate::routes::on_guest_port(&req)
-        || matches!(
-            crate::share::caller::caller(&req),
-            Some(crate::share::caller::Caller::Guest(_))
-        )
+        || (login.is_none()
+            && matches!(
+                crate::share::caller::caller(&req),
+                Some(crate::share::caller::Caller::Guest(_))
+            ))
     {
         let mut response = error(Error {
             status: 403,
@@ -487,11 +572,13 @@ async fn serve(
         crate::routes::cors(&headers, response.headers_mut());
         return response;
     }
-    if let Err(mut response) = crate::routes::owner_gate(&state, peer, &req).await {
+    if login.is_none()
+        && let Err(mut response) = crate::routes::owner_gate(&state, peer, &req).await
+    {
         crate::routes::cors(&headers, response.headers_mut());
         return response;
     }
-    let mut response = match inner(state, id, action, req).await {
+    let mut response = match inner(state, id, action, req, login).await {
         Ok((status, value)) => hangar_core::http::json_response(status, value),
         Err(cause) => error(cause),
     };
@@ -504,8 +591,10 @@ async fn inner(
     id: Option<String>,
     action: Option<&str>,
     req: Request,
+    guest: Option<Guest>,
 ) -> Result<(StatusCode, Value), Error> {
     let engine = state.scheduled_tasks.engine(&state).await?;
+    let guest_id = guest.as_ref().map(|guest| guest.id.as_str());
     let method = req.method().clone();
     let revision = req.uri().query().and_then(|query| {
         form_urlencoded::parse(query.as_bytes())
@@ -513,11 +602,19 @@ async fn inner(
             .and_then(|(_, value)| value.parse::<u64>().ok())
     });
     if matches!(method, Method::GET | Method::HEAD) && id.is_none() {
-        let mut body = json!({"tasks":engine.list().await?.into_iter().map(task_value).collect::<Vec<_>>(),"server_time":engine.now().to_rfc3339(),"timezone":engine.timezone.name()});
+        // O dono vê todas; o convidado, só as dele.
+        let tasks = engine.list().await?.into_iter().filter(|task| guest_id.is_none() || task.guest.as_deref() == guest_id);
+        let mut body = json!({"tasks":tasks.map(task_value).collect::<Vec<_>>(),"server_time":engine.now().to_rfc3339(),"timezone":engine.timezone.name()});
         if let Some(automatic) = state.scheduled_tasks.automatic.get() {
             body["automatic"] = json!(automatic);
         }
         return Ok((StatusCode::OK, body));
+    }
+    // Tarefa de outro dono é, para o convidado, tarefa que não existe.
+    if let (Some(guest_id), Some(id)) = (guest_id, id.as_deref())
+        && engine.get(id).await?.guest.as_deref() != Some(guest_id)
+    {
+        return Err(Error::missing());
     }
     if method == Method::DELETE {
         engine
@@ -591,7 +688,7 @@ async fn inner(
             Error::invalid("Informe todos os campos da tarefa no formato esperado.")
         })?;
         engine
-            .create_with_request(input, request_id.as_deref())
+            .create_as(input, request_id.as_deref(), guest_id)
             .await?
     } else {
         // A edição pode trazer só o que muda: o agente não precisa reenviar a tarefa inteira.
