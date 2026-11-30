@@ -8,7 +8,7 @@ import { prefs } from '../stores/prefs';
 import { setPairNotice } from '../stores/sessions';
 import { useAparencia } from '../stores/aparencia';
 import { useTabletPrefs } from '../stores/tabletPrefs';
-import { loadRowLayout } from '../stores/rowLayout';
+import { rowLayoutNow } from '../stores/rowLayout';
 import { useHandsFree } from '../stores/handsFree';
 import { useDeliveryMode } from '../chat/useQueueDelivery';
 import { CONVERSA_PADRAO } from '../theme/aplicarMaterial';
@@ -77,7 +77,7 @@ export function configureCore() {
         homeScreen: a.homeScreen, language: a.idioma,
         tabletBar: tablet ? useTabletPrefs.getState().placement : undefined,
         delivery: useDeliveryMode.getState().mode, handsFree: useHandsFree.getState().on,
-        rows: { layout: loadRowLayout(), tabsFull: useTabletPrefs.getState().tabsDetail === 'full', tablet },
+        rows: { layout: rowLayoutNow(), tabsFull: useTabletPrefs.getState().tabsDetail === 'full', tablet },
       }),
       device: updateDeviceId(),
     };

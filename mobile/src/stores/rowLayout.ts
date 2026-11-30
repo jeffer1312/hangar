@@ -48,7 +48,6 @@ function read(): { layout: RowLayout; unreadable: boolean } {
 }
 
 let generation = 0;
-let loaded = false;
 
 export const useRowLayout = create<RowLayoutState>((set, get) => {
   const apply = (layout: RowLayout, piece: RowPiece | null) => {
@@ -65,31 +64,19 @@ export const useRowLayout = create<RowLayoutState>((set, get) => {
       (require('../ui/Toast') as typeof import('../ui/Toast')).toast.erro(m.mobile_row_layout_save_failed());
     }
   };
+  // Lido uma vez, quando o store nasce (a primeira importação, na subida do app): desenhar nunca muda o store.
   return {
-    layout: defaultRowLayout(true),
-    unreadable: false,
+    ...read(),
     flash: null,
     setLayout: apply,
   };
 });
 
-/** Lê o guardado uma vez, antes do primeiro desenho que o usa. */
-export function loadRowLayout(): RowLayout {
-  if (!loaded) {
-    loaded = true;
-    useRowLayout.setState(read());
-  }
-  return useRowLayout.getState().layout;
-}
+/** O layout em uso, fora de componente (o retrato da telemetria). */
+export const rowLayoutNow = (): RowLayout => useRowLayout.getState().layout;
 
 /** O layout inteiro para desenhar; o objeto só muda quando a escolha muda, e a linha que não mudou não redesenha. */
-export function useRowLayoutNow(): RowLayout {
-  loadRowLayout();
-  return useRowLayout((s) => s.layout);
-}
+export const useRowLayoutNow = (): RowLayout => useRowLayout((s) => s.layout);
 
 /** Uma vista; a lista lê só a dela. */
-export function useRowView(view: RowView): RowViewLayout {
-  loadRowLayout();
-  return useRowLayout((s) => s.layout[view]);
-}
+export const useRowView = (view: RowView): RowViewLayout => useRowLayout((s) => s.layout[view]);
