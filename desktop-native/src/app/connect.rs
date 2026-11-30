@@ -234,10 +234,12 @@ fn machine_legend(machine: &AccountMachine, in_app: bool, now: f64) -> Legend {
 
 fn legend_view(legend: Legend) -> Div {
     let mut line = div().flex().flex_wrap().items_center().gap_x(px(6.)).text_xs().text_color(theme::muted());
+    let last = legend.len().saturating_sub(1);
     for (at, group) in legend.into_iter().enumerate() {
-        if at > 0 { line = line.child(div().child("·")); }
+        // O separador fica preso ao pedaço anterior: quebrando a linha, ele não abre a seguinte.
+        let mut piece = div().flex().items_center().gap_x(px(6.));
         for bit in group {
-            line = line.child(match bit {
+            piece = piece.child(match bit {
                 Bit::Text(text) => div().child(text),
                 Bit::Place(city) => div().flex().items_center().gap(px(3.)).text_color(theme::text())
                     .child(chrome::small_icon(IconName::MapPin, 12., theme::muted())).child(city),
@@ -246,6 +248,8 @@ fn legend_view(legend: Legend) -> Div {
                     .child(tr(if online { "connect_computer_online" } else { "connect_machine_offline" })),
             });
         }
+        if at < last { piece = piece.child(div().child("·")); }
+        line = line.child(piece);
     }
     line
 }
@@ -429,7 +433,7 @@ pub(super) struct AccountMachine {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
-struct ThisMachine { machine_id: String }
+struct ThisMachine { machine_id: String, #[serde(default)] city: Option<String> }
 
 /// `GET /api/connect/machines`: as outras máquinas da conta; `added` diz se já estão no `peers.json` deste servidor.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
@@ -1580,7 +1584,9 @@ impl Hangar {
                 .text_xs().text_color(theme::muted()).whitespace_normal().child(error)))
             .children(loose_remove_error(&self.connect.remove_error, list).map(|error| settings_alert_banner(theme::Alert::Danger, error.to_owned())
                 .id("connect-remove-error").role(Role::Alert)));
-        let this = RowLook { id: "this".to_owned(), name: self.this_name(host), badge: Some(this_badge()), legend: vec![vec![Bit::Online(true)]], error: None };
+        let mut legend = vec![vec![Bit::Online(true)]];
+        legend.extend(list.and_then(|list| list.this.city.clone()).map(|city| vec![Bit::Place(city)]));
+        let this = RowLook { id: "this".to_owned(), name: self.this_name(host), badge: Some(this_badge()), legend, error: None };
         let now = super::side::now_seconds();
         let mut rows = vec![account_row(this, None, true).into_any_element()];
         for machine in other_computers(list) { rows.push(self.render_account_computer(machine, now, cx)); }

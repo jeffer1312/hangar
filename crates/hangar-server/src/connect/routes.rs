@@ -355,10 +355,11 @@ async fn account_list(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
         Ok(None) => return error(&headers, StatusCode::CONFLICT, "connect_not_linked", "esta máquina não está ligada ao Connect"),
         Err(failure) => return error(&headers, failure.status, failure.code, &failure.msg),
     };
-    let machines = match peers::account_machines(&linked).await {
-        Ok(machines) => machines,
+    let (own, machines): (Vec<_>, Vec<_>) = match peers::all_machines(&linked).await {
+        Ok(machines) => machines.into_iter().partition(|m| m.machine_id == linked.machine_id),
         Err(failure) => return error(&headers, failure.status, failure.code, &failure.msg),
     };
+    let own_city = own.first().and_then(|m| m.city.clone());
     crate::machine_peers::connect_route::spawn(&st, Some(machines.clone()));
     let store = match crate::machine_peers::Service::from_state(&st) {
         Ok(service) => service.store,
@@ -376,7 +377,7 @@ async fn account_list(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
         json!({"machine_id": machine.machine_id, "name": machine.name, "host": machine.host, "online": machine.online, "added": added,
             "last_seen": machine.last_seen, "city": machine.city})
     }).collect();
-    reply(&headers, StatusCode::OK, json!({"this": {"machine_id": linked.machine_id, "host": linked.host}, "machines": rows}))
+    reply(&headers, StatusCode::OK, json!({"this": {"machine_id": linked.machine_id, "host": linked.host, "city": own_city}, "machines": rows}))
 }
 
 /// Volta na hora com 202. Só a senha, como `link`: esta máquina emite uma credencial sem cartão dela, e

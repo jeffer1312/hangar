@@ -333,10 +333,11 @@ function Legend({ parts }: { parts: LegendPart[] }) {
     {parts.map((part, i) => {
       const color = part.dot === 'on' ? theme.tokens.status.success : c.muted;
       return <View key={i} style={styles.legendPart}>
-        {i ? <Text style={[styles.legendText, { color: c.muted }]}>·</Text> : null}
         {part.dot ? <View style={[styles.dot, { backgroundColor: part.dot === 'on' ? color : c.faint }]} /> : null}
         {part.text ? <Text style={[styles.legendText, { color }]}>{part.text}</Text> : null}
         {part.city ? <><Icon name="MapPin" size={12} color={c.muted} /><Text style={[styles.legendText, { color: c.text }]}>{part.city}</Text></> : null}
+        {/* O separador fica no fim do pedaço: quebrando a linha, ele não abre a seguinte. */}
+        {i < parts.length - 1 ? <Text style={[styles.legendText, { color: c.muted }]}>·</Text> : null}
       </View>;
     })}
   </View>;

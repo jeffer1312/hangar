@@ -105,7 +105,7 @@ class Handler(T14NS["Handler"]):
                 if modes["machines"] == "500":
                     self.send_json(fail("connect_service_unreachable", "serviço sintético fora do ar"), 502)
                 else:
-                    self.send_json({"this": {"machine_id": "notebook", "host": HOST}, "machines": STATE["machines"]})
+                    self.send_json({"this": {"machine_id": "notebook", "host": HOST, "city": "Uberlândia, MG"}, "machines": STATE["machines"]})
             elif rest == ["peers"]:
                 self.send_json([])
             elif rest == ["preview"]:
