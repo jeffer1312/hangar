@@ -421,11 +421,13 @@ async fn a_login_guest_session_acts_as_the_guest() {
     assert!(refused(&closed), "{closed}");
     for (tool, args) in [("pair", json!({"alvo": "s1", "tarefa": "t"})), ("group", json!({"texto": "oi"})), ("unpair", json!({})),
         ("contract", json!({})), ("send", json!({"alvo": "srv2::outra", "texto": "oi"})), ("close_session", json!({"alvo": "srv2::outra"})),
-        ("new_session", json!({"nome": "srv2::outra", "cwd": root})),
-        ("new_session", json!({"nome": "volta", "resume": "11111111-1111-4111-8111-111111111111"}))] {
+        ("new_session", json!({"nome": "srv2::outra", "cwd": root}))] {
         let result = mcp.call(tool, args).await;
         assert!(refused(&result), "{tool}: {result}");
     }
+    // O Arquivo é dela, preso à pasta: conversa que não está ali não abre.
+    let resumed = mcp.call("new_session", json!({"nome": "volta", "resume": "11111111-1111-4111-8111-111111111111"})).await;
+    assert!(failed(&resumed), "{resumed}");
     let outside = mcp.call("new_session", json!({"nome": "fora", "cwd": "/tmp"})).await;
     assert!(failed(&outside) && first_text(&outside).contains("dentro da pasta dele"), "{outside}");
     let inside = mcp.call("new_session", json!({"nome": "dentro", "cwd": root.join("nao-existe")})).await;

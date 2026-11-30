@@ -337,7 +337,10 @@ pub async fn image(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     let worker = st.clone();
     let done = tokio::task::spawn_blocking(move || -> Result<Outcome, OpenError> {
         let a = asked(&worker, query.as_deref())?;
-        guest_check(&worker, root.as_deref(), &project, &sid, a.provider).map_err(|_| not_found())?;
+        guest_check(&worker, root.as_deref(), &project, &sid, a.provider).map_err(|e| match e.code {
+            Some("erro_transcript_nao_encontrado") => not_found(),
+            _ => e,
+        })?;
         let found = if uuid.starts_with("transfer:") {
             archived_image(&worker, &sid, &uuid, idx, a.codex_account.as_deref())?
         } else {
