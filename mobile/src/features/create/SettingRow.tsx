@@ -1,5 +1,5 @@
 import { forwardRef, useImperativeHandle, useRef, useState, type ComponentProps } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Keyboard, Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { AnchoredPanel } from '../../ui/AnchoredPanel';
 import { SettingsList } from '../../ui/SettingsList';
@@ -36,7 +36,11 @@ export const SettingRow = forwardRef<View, Props>(function SettingRow(
     <>
       <Pressable
         ref={anchor}
-        onPress={actions ? () => setOpen(true) : onPress}
+        onPress={actions ? () => {
+          // A linha pode continuar visível mesmo se o teclado tomar todo o espaço abaixo dela.
+          if (menuPlacement === 'below') Keyboard.dismiss();
+          setOpen(true);
+        } : onPress}
         disabled={disabled}
         accessibilityRole="button"
         accessibilityLabel={`${label}: ${value}`}
