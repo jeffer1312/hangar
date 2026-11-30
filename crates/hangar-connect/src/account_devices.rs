@@ -1,4 +1,4 @@
-//! Aparelhos da conta no serviço do Connect (`/v1/devices`), falados com a chave desta máquina.
+//! Aparelhos (`/v1/devices`) e e-mail da conta no serviço do Connect, falados com a chave desta máquina.
 //!
 //! Quem libera e revoga é a conta: aqui só se lê, se repassa o pedido e se aplica a revogação aos aparelhos locais.
 use std::sync::Arc;
@@ -7,7 +7,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 
 use hangar_connect_client::{AccountSession, Code, ConnectClient, Error, ReqwestTransport};
-pub use hangar_connect_client::AccountDevice;
+pub use hangar_connect_client::{AccountDevice, AccountEmail};
 
 use super::ConnectError;
 use super::devices::Store;
@@ -127,6 +127,12 @@ pub async fn revoke(linked: &Linked, id: &str) -> Result<(), Failure> {
         Err(Failure::DeviceRevoked | Failure::DeviceUnknown) => Ok(()),
         other => other,
     }
+}
+
+/// O aviso de e-mail do desktop lê pela máquina, que já está ligada, sem pedir a senha da conta.
+pub async fn email(linked: &Linked) -> Result<AccountEmail, Failure> {
+    let (client, session) = connect(linked)?;
+    Ok(client.account_email(&session).await?)
 }
 
 /// Migração: o serviço só libera se o segredo for o do aparelho.

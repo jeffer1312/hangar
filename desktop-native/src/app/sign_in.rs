@@ -392,7 +392,7 @@ impl Hangar {
             let user = normalize_name(&name);
             let result = match client {
                 Err(error) => Err(error),
-                Ok(client) if creating => client.sign_up(CONNECT_SERVICE_URL, &user, &password).await.map(SignInResult::Account)
+                Ok(client) if creating => client.sign_up(CONNECT_SERVICE_URL, &user, &password, None).await.map(SignInResult::Account)
                     .map_err(|error| failure_text(&error, true)),
                 Ok(client) => client.sign_in_anywhere(CONNECT_SERVICE_URL, &user, &password).await.map_err(|error| failure_text(&error, false)),
             };

@@ -30,6 +30,9 @@ pub struct LinkRequest {
     pub machine_name: String,
     #[serde(default)]
     pub create_account: bool,
+    /// Só com `create_account`: nasce pendente e o serviço manda o código.
+    #[serde(default)]
+    pub email: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -206,6 +209,13 @@ fn service_refused(status: u16) -> ConnectError {
 
 /// Falha do cliente do Connect na forma das rotas: com resposta, pelo status; sem resposta, fora do ar.
 fn service_failed(error: hangar_connect_client::Error) -> ConnectError {
+    match (error.code(), error.status()) {
+        (Code::ConnectEmailInvalid, _) => return ConnectError::new(StatusCode::BAD_REQUEST, "connect_email_invalid", "e-mail inválido"),
+        (Code::ConnectEmailUnavailable, _) => {
+            return ConnectError::new(StatusCode::SERVICE_UNAVAILABLE, "connect_email_unavailable", "o serviço do Connect está sem envio de e-mail");
+        }
+        _ => {}
+    }
     match error.status() {
         Some(status) => service_refused(status),
         None if error.code() == Code::NetworkFailed => {
@@ -227,7 +237,7 @@ pub async fn register(request: &LinkRequest) -> Result<Linked, ConnectError> {
     let service_url = base.as_str().trim_end_matches('/').to_owned();
     // Criar a conta já devolve a sessão dela, no mesmo formato do login.
     let session = if request.create_account {
-        client.sign_up(&service_url, &request.account, &request.password).await
+        client.sign_up(&service_url, &request.account, &request.password, request.email.as_deref()).await
     } else {
         client.sign_in(&service_url, &request.account, &request.password).await
     };
