@@ -6454,6 +6454,35 @@ Os cinco achados deixados pelo PR #406 eram reais no código de 29/11. As regras
   dono; `hangar-send --tasks` é a reserva para sessão sem a tool. Criar sem `target` agenda na
   própria sessão de quem chama. Antes, o dono criava à mão o que um agente pedia.
 
+## Tarefas agendadas do convidado com login (30/11/2026)
+
+O convidado com login (`login_guests`) usa as tarefas agendadas, mas só as dele.
+
+- **Cada tarefa tem dono.** A coluna `guest` do `scheduled-tasks.sqlite3` guarda o id do convidado;
+  vazia é o dono. A abertura do banco acrescenta a coluna, e as tarefas que já existiam ficam do
+  dono sem reescrever nada. A edição regrava só o corpo: a tarefa nunca troca de dono.
+- **O convidado só alcança as dele.** Lista, edição, ligar/desligar, executar e apagar de tarefa do
+  dono ou de outro convidado respondem 404 `scheduled_task_not_found`, como tarefa que não existe.
+  O `request_id` de outro dono dá 409 `scheduled_request_conflict`, nunca a tarefa dele. O dono vê
+  todas, e a do convidado vem com `guest`. Convidado tem teto de 32 tarefas, dentro das 256 do
+  servidor. O convite de sessão e a porta 8766 continuam recusados (403 `scheduled_owner_only`).
+- **O alcance é o do convidado de hoje.** Destino em sessão existente só se ela é visível a ele
+  (`Store::visible`), conferido ao gravar e a cada execução. Conversa nova só com a pasta dentro do
+  `root` dele (403 `scheduled_outside_guest_root` ao gravar) e abre como `OpenCaller::Guest{root}`,
+  com a pasta atual do cadastro, registrada no nome dele (`ServerHost::claim`), como no
+  `POST /api/sessions` do convidado.
+- **Convidado removido não roda.** A execução sai `failed` com o motivo, sem abrir nada, e desliga a
+  tarefa (`Outcome.disable`), para não falhar a cada ocorrência. Cadastro ilegível é outra coisa:
+  `failed` que tenta de novo, com a tarefa ligada, e o alcance nunca cai no `sees_owner` por falta de
+  leitura (503 `scheduled_guests_unreadable`). A edição que não troca o destino não o confere de novo,
+  e o dono ainda edita ou apaga a tarefa de quem saiu.
+- **Conversa sem dono que não fechou fica à vista.** Se o registro do dono falha e o `kill-session` não
+  confirma, a recusa leva `params.session` e `cleanup: false`, e a tarefa sai `uncertain` com o nome
+  da sessão; a falha da worktree vai ao log sem trocar a causa (`owner_unregistered`).
+- **Fica de fora:** a tool MCP `scheduled_tasks` chama as rotas como dono; a recusa dela para a
+  sessão do convidado vem em outra mudança (`fix/guest-mcp-scope`). Nativo e Expo não escondem as
+  tarefas de quem entra como convidado pelo Connect: a tela passa a funcionar sem mudança neles.
+
 ## Voz ao vivo do convidado com login (30/11/2026)
 
 O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas com o acesso dele.

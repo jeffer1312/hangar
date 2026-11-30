@@ -48,7 +48,7 @@ impl ScriptedHost {
     }
 }
 impl Host for ScriptedHost {
-    fn prepare_target(&self, target: Target) -> HostFuture<'_, Result<Target, Error>> {
+    fn prepare_target<'a>(&'a self, target: Target, _guest: Option<&'a str>) -> HostFuture<'a, Result<Target, Error>> {
         Box::pin(async move { Ok(target) })
     }
     fn dispatch(&self, attempt: Attempt) -> HostFuture<'_, Outcome> {
@@ -63,6 +63,7 @@ impl Host for ScriptedHost {
                 status,
                 error: (status != Status::Sent).then(|| "A abertura foi recusada.".into()),
                 session: (status != Status::Failed).then_some(attempt.session_name),
+                disable: false,
             }
         })
     }
@@ -257,13 +258,13 @@ async fn dispatcher_sleeps_until_the_next_run_and_wakes_when_the_list_changes() 
 
 struct PanickingHost;
 impl Host for PanickingHost {
-    fn prepare_target(&self, target: Target) -> HostFuture<'_, Result<Target, Error>> {
+    fn prepare_target<'a>(&'a self, target: Target, _guest: Option<&'a str>) -> HostFuture<'a, Result<Target, Error>> {
         Box::pin(async move { Ok(target) })
     }
     fn dispatch(&self, attempt: Attempt) -> HostFuture<'_, Outcome> {
         Box::pin(async move {
             assert!(attempt.id.is_empty(), "host interrompido");
-            Outcome { status: Status::Sent, error: None, session: None }
+            Outcome { status: Status::Sent, error: None, session: None, disable: false }
         })
     }
     fn is_open(&self, _name: &str) -> HostFuture<'_, Result<bool, Error>> {

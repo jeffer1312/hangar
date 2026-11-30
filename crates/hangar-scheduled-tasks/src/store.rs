@@ -51,6 +51,19 @@ impl Store {
         }
         tx.execute_batch("CREATE UNIQUE INDEX IF NOT EXISTS scheduled_tasks_request_id ON scheduled_tasks(request_id) WHERE request_id IS NOT NULL;")
             .map_err(|_| Error::unavailable())?;
+        // Tarefa de antes do convidado fica sem ele: é do dono.
+        let has_guest = tx
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info('scheduled_tasks') WHERE name = 'guest'",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(|_| Error::unavailable())?
+            > 0;
+        if !has_guest {
+            tx.execute_batch("ALTER TABLE scheduled_tasks ADD COLUMN guest TEXT;")
+                .map_err(|_| Error::unavailable())?;
+        }
         tx.commit().map_err(|_| Error::unavailable())?;
         Ok(Self {
             connection: Mutex::new(connection),
@@ -91,6 +104,18 @@ impl Store {
         now: DateTime<Utc>,
         zone: &T,
     ) -> Result<Task, Error> {
+        self.create_as(input, request_id, None, now, zone)
+    }
+
+    /// A criação em nome de `guest` (`None` = o dono).
+    pub fn create_as<T: TimeZone>(
+        &self,
+        input: TaskInput,
+        request_id: Option<&str>,
+        guest: Option<&str>,
+        now: DateTime<Utc>,
+        zone: &T,
+    ) -> Result<Task, Error> {
         if let Some(request_id) = request_id {
             validate_request_id(request_id)?;
         }
@@ -98,7 +123,7 @@ impl Store {
             if let Some(request_id) = request_id
                 && let Some(task) = read_request(tx, request_id)?
             {
-                return repeated(task, &input);
+                return repeated(task, &input, guest);
             }
             validate(&input)?;
             require_future_once(&input, now)?;
@@ -113,12 +138,22 @@ impl Store {
                 last_session: None,
                 attempt: None,
                 retries: 0,
+                guest: guest.map(str::to_owned),
             };
             let count: i64 = tx
                 .query_row("SELECT COUNT(*) FROM scheduled_tasks", [], |row| row.get(0))
                 .map_err(|_| Error::unavailable())?;
             if count >= 256 {
                 return Err(Error::invalid("O servidor já tem 256 tarefas."));
+            }
+            // O convidado não esgota o limite do servidor.
+            if let Some(guest) = guest {
+                let owned: i64 = tx
+                    .query_row("SELECT COUNT(*) FROM scheduled_tasks WHERE guest=?1", [guest], |row| row.get(0))
+                    .map_err(|_| Error::unavailable())?;
+                if owned >= 32 {
+                    return Err(Error::invalid("Você já tem 32 tarefas neste servidor."));
+                }
             }
             write(tx, &task)?;
             if let Some(request_id) = request_id {
@@ -278,6 +313,12 @@ impl Store {
             // Só a falha que prova que nada saiu volta sozinha; a incerta e a manual ficam com a pessoa.
             let regular = task.next_run_at.as_deref().and_then(|at| parse_instant(at).ok());
             // A ocorrência regular que já vem antes da espera faz o papel da nova tentativa.
+            if outcome.disable {
+                task.input.enabled = false;
+                task.next_run_at = None;
+                // O editor aberto com a tarefa ligada não a religa calado.
+                task.revision += 1;
+            }
             let retry = (outcome.status == Status::Failed && !attempt.manual && task.input.enabled)
                 .then(|| RETRY_MINUTES.get(task.retries as usize).copied())
                 .flatten()
@@ -385,16 +426,24 @@ fn validate_request_id(request_id: &str) -> Result<(), Error> {
     Ok(())
 }
 fn read_request(connection: &Connection, request_id: &str) -> Result<Option<Task>, Error> {
-    let body: Option<String> = connection
+    connection
         .query_row(
-            "SELECT body FROM scheduled_tasks WHERE request_id=?1",
+            "SELECT body, guest FROM scheduled_tasks WHERE request_id=?1",
             [request_id],
-            |row| row.get(0),
+            row_parts,
         )
         .optional()
-        .map_err(|_| Error::unavailable())?;
-    body.map(|body| serde_json::from_str(&body).map_err(|_| Error::unavailable()))
+        .map_err(|_| Error::unavailable())?
+        .map(parse)
         .transpose()
+}
+fn row_parts(row: &rusqlite::Row<'_>) -> rusqlite::Result<(String, Option<String>)> {
+    Ok((row.get(0)?, row.get(1)?))
+}
+fn parse((body, guest): (String, Option<String>)) -> Result<Task, Error> {
+    let mut task: Task = serde_json::from_str(&body).map_err(|_| Error::unavailable())?;
+    task.guest = guest;
+    Ok(task)
 }
 fn check_revision(task: &Task, revision: u64) -> Result<(), Error> {
     if task.revision == revision {
@@ -403,8 +452,11 @@ fn check_revision(task: &Task, revision: u64) -> Result<(), Error> {
         Err(Error::conflict())
     }
 }
-/// A repetição só devolve a tarefa do mesmo pedido; a sessão preparada ganhou chave e conversa que o cliente não manda.
-pub(crate) fn repeated(task: Task, input: &TaskInput) -> Result<Task, Error> {
+/// A repetição só devolve a tarefa do mesmo pedido e do mesmo dono; a sessão preparada ganhou chave e conversa que o cliente não manda.
+pub(crate) fn repeated(task: Task, input: &TaskInput, guest: Option<&str>) -> Result<Task, Error> {
+    if task.guest.as_deref() != guest {
+        return Err(Error::request_conflict());
+    }
     let stored = &task.input;
     let target = match (&stored.target, &input.target) {
         (
@@ -433,35 +485,33 @@ pub(crate) fn repeated(task: Task, input: &TaskInput) -> Result<Task, Error> {
     }
 }
 fn read(connection: &Connection, id: &str) -> Result<Task, Error> {
-    let body: Option<String> = connection
+    let parts = connection
         .query_row(
-            "SELECT body FROM scheduled_tasks WHERE id=?1",
+            "SELECT body, guest FROM scheduled_tasks WHERE id=?1",
             [id],
-            |row| row.get(0),
+            row_parts,
         )
         .optional()
         .map_err(|_| Error::unavailable())?;
-    serde_json::from_str(&body.ok_or_else(Error::missing)?).map_err(|_| Error::unavailable())
+    parse(parts.ok_or_else(Error::missing)?)
 }
 fn read_all(connection: &Connection) -> Result<Vec<Task>, Error> {
     let mut statement = connection
-        .prepare("SELECT body FROM scheduled_tasks ORDER BY rowid")
+        .prepare("SELECT body, guest FROM scheduled_tasks ORDER BY rowid")
         .map_err(|_| Error::unavailable())?;
     let rows = statement
-        .query_map([], |row| row.get::<_, String>(0))
+        .query_map([], row_parts)
         .map_err(|_| Error::unavailable())?;
     let mut tasks = Vec::new();
     for row in rows {
-        tasks.push(
-            serde_json::from_str(&row.map_err(|_| Error::unavailable())?)
-                .map_err(|_| Error::unavailable())?,
-        );
+        tasks.push(parse(row.map_err(|_| Error::unavailable())?)?);
     }
     Ok(tasks)
 }
+/// O dono só entra na criação: a edição regrava o corpo e nunca troca de quem é a tarefa.
 fn write(tx: &Transaction<'_>, task: &Task) -> Result<(), Error> {
     let body = serde_json::to_string(task).map_err(|_| Error::unavailable())?;
-    tx.execute("INSERT INTO scheduled_tasks(id,body) VALUES(?1,?2) ON CONFLICT(id) DO UPDATE SET body=excluded.body",params![task.id,body]).map_err(|_| Error::unavailable())?;
+    tx.execute("INSERT INTO scheduled_tasks(id,body,guest) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET body=excluded.body",params![task.id,body,task.guest]).map_err(|_| Error::unavailable())?;
     Ok(())
 }
 fn validate(input: &TaskInput) -> Result<(), Error> {
