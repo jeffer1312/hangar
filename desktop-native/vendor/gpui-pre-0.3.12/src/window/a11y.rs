@@ -918,6 +918,36 @@ impl A11yNodeBuilder {
     fn repair_tree_update(mut update: TreeUpdate) -> TreeUpdate {
         let node_ids: FxHashSet<NodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
 
+        // Um filho tem um pai só ("duplicate child" do accesskit): o `replay` de uma view em cache pula o nó que o
+        // quadro já tinha, mas o pai copiado continua listando o nó. Fica o primeiro pai, que é o do desenho.
+        let mut parented = FxHashSet::default();
+        for (id, node) in &mut update.nodes {
+            let children = node.children();
+            let kept: Vec<NodeId> = children
+                .iter()
+                .copied()
+                .filter(|child| !node_ids.contains(child) || (*child != ROOT_NODE_ID && parented.insert(*child)))
+                .collect();
+            if kept.len() != children.len() {
+                log::error!("a11y: Node {:?} repeats {} children of other nodes. Dropping the repeats.", id, children.len() - kept.len());
+                node.set_children(kept);
+            }
+        }
+
+        // Nó fora do caminho a partir da raiz derruba o accesskit ("neither in the current tree nor a child").
+        let children: FxHashMap<NodeId, Vec<NodeId>> = update.nodes.iter().map(|(id, node)| (*id, node.children().to_vec())).collect();
+        let mut reachable = FxHashSet::default();
+        let mut stack = vec![ROOT_NODE_ID];
+        while let Some(id) = stack.pop() {
+            if reachable.insert(id) && let Some(kids) = children.get(&id) { stack.extend(kids.iter().copied()); }
+        }
+        let before = update.nodes.len();
+        update.nodes.retain(|(id, _)| reachable.contains(id));
+        if update.nodes.len() != before {
+            log::error!("a11y: Dropping {} nodes without a parent.", before - update.nodes.len());
+        }
+        let node_ids: FxHashSet<NodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
+
         // Focus must point to a node in the tree.
         if !node_ids.contains(&update.focus) {
             log::error!(
@@ -1007,6 +1037,29 @@ mod tests {
         a11y.nodes.pop();
         a11y.nodes.pop();
         a11y.end_frame(Default::default())
+    }
+
+    #[test]
+    fn repair_keeps_one_parent_per_child_and_only_nodes_reached_from_the_root() {
+        let node = |children: &[u64]| {
+            let mut node = test_node();
+            node.set_children(children.iter().map(|id| NodeId(*id)).collect::<Vec<_>>());
+            node
+        };
+        // 3 é repetido pelo pai copiado (4), como no `replay`; 5 e o filho 6 não são alcançados a partir da raiz.
+        let update = accesskit::TreeUpdate {
+            nodes: vec![(ROOT_NODE_ID, node(&[2, 4])), (NodeId(2), node(&[3])), (NodeId(3), node(&[])), (NodeId(4), node(&[3])),
+                (NodeId(5), node(&[6])), (NodeId(6), node(&[]))],
+            tree: Some(accesskit::Tree::new(ROOT_NODE_ID)),
+            tree_id: accesskit::TreeId::ROOT,
+            focus: NodeId(6),
+        };
+        let repaired = A11yNodeBuilder::repair_tree_update(update);
+        let children = |id: u64| repaired.nodes.iter().find(|(n, _)| *n == NodeId(id)).map(|(_, node)| node.children().to_vec());
+        assert_eq!(children(2), Some(vec![NodeId(3)]), "o primeiro pai fica com o filho");
+        assert_eq!(children(4), Some(vec![]), "o pai copiado perde a repetição");
+        assert_eq!(repaired.nodes.iter().map(|(id, _)| id.0).collect::<Vec<_>>(), [ROOT_NODE_ID.0, 2, 3, 4]);
+        assert_eq!(repaired.focus, ROOT_NODE_ID, "o foco no nó tirado volta à raiz");
     }
 
     #[test]

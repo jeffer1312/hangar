@@ -245,6 +245,13 @@ fn parse_crash(text: &str) -> Option<Crash> {
     Some(crash).filter(|crash| !crash.error.is_empty())
 }
 
+/// Pânico em crate do registro diz qual (`dependency.accesskit_consumer`): acessibilidade e microfone caem por libs diferentes.
+fn dependency_site(file: &str) -> String {
+    let krate = file.split("/registry/src/").nth(1).and_then(|rest| rest.split('/').nth(1))
+        .map(|dir| dir.rsplit_once('-').map_or(dir, |(name, _)| name).to_ascii_lowercase());
+    match krate { Some(name) if !name.is_empty() => format!("dependency.{name}").chars().take(64).collect(), _ => "dependency".to_owned() }
+}
+
 /// O lugar do pânico no formato `panic_at` da telemetria: o arquivo sem `.rs`, com `.` no lugar das pastas, e a linha,
 /// em até 64 caracteres; comprido demais perde o começo, não o arquivo. Fora do repositório é `dependency`.
 fn panic_site(file: &str, line: u32) -> String {
@@ -252,7 +259,7 @@ fn panic_site(file: &str, line: u32) -> String {
     let (prefix, rest) = match file.find("/crates/hangar-") {
         Some(at) => ("crates.", &file[at + "/crates/".len()..]),
         None if !file.starts_with('/') && !file.starts_with("..") && !file.contains(':') => ("desktop-native.", file.as_str()),
-        None => return "dependency".to_owned(),
+        None => return dependency_site(&file),
     };
     let line = format!(":{line}");
     let dotted = rest.trim_end_matches(".rs").replace('/', ".").to_ascii_lowercase();
@@ -337,7 +344,7 @@ mod tests {
         assert_eq!(panic_site("vendor/gpui-pre-windows-0.3.12/src/events.rs", 7), "desktop-native.vendor.gpui-pre-windows-0.3.12.src.events:7");
         assert_eq!(panic_site("C:\\b\\hangar\\crates\\hangar-api\\src\\lib.rs", 3), "crates.hangar-api.src.lib:3");
         assert_eq!(panic_site("/rustc/abc/library/core/src/panicking.rs", 225), "dependency");
-        assert_eq!(panic_site("C:\\Users\\m\\.cargo\\registry\\src\\x\\tokio-1.0\\src\\lib.rs", 9), "dependency");
+        assert_eq!(panic_site("C:\\Users\\m\\.cargo\\registry\\src\\index.crates.io-1949cf8c\\accesskit_consumer-0.38.0\\src\\tree.rs", 225), "dependency.accesskit_consumer");
         let long = panic_site("vendor/gpui-pre-windows-0.3.12/src/platform/windows/window_procedures.rs", 1234);
         assert!(long.len() <= 64 && long.starts_with("desktop-native.") && long.ends_with("window_procedures:1234"), "{long}");
     }
