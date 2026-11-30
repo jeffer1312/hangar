@@ -34,7 +34,8 @@ type Rect = LayoutRectangle;
 type Measured = { root: Rect; groups: [RowSlot, Rect][]; chips: { slot: RowSlot; index: number; rect: Rect }[] };
 type Drag = { from: [RowSlot, number]; label: string };
 /** Posição do dedo na thread de UI: a peça flutuante segue por aqui, sem passar pelo JS a cada quadro. */
-type Finger = { x: SharedValue<number>; y: SharedValue<number>; originX: SharedValue<number>; originY: SharedValue<number>; lastHover: SharedValue<number> };
+type Finger = { x: SharedValue<number>; y: SharedValue<number>; lastHover: SharedValue<number> };
+type ChipAt = { slot: RowSlot; index: number; view: View };
 /** O alvo é conferido no JS no máximo a cada 50 ms. */
 const HOVER_MS = 50;
 
@@ -69,7 +70,7 @@ function PieceChip({ slot, index, item, dragging, finger, onOpen, onBegin, onMov
   onMove: (x: number, y: number) => void;
   onEnd: (x: number, y: number) => void;
   onCancel: () => void;
-  register: (key: string, view: View | null) => void;
+  register: (at: [RowSlot, number], view: View | null) => void;
 }) {
   const c = useSettingsColors();
   const label = pieceName(item.piece);
@@ -80,15 +81,15 @@ function PieceChip({ slot, index, item, dragging, finger, onOpen, onBegin, onMov
   const gesture = useMemo(() => Gesture.Pan().activateAfterLongPress(300)
     .onStart((e) => {
       'worklet';
-      finger.x.value = e.absoluteX - finger.originX.value;
-      finger.y.value = e.absoluteY - finger.originY.value;
+      finger.x.value = e.absoluteX;
+      finger.y.value = e.absoluteY;
       finger.lastHover.value = 0;
       scheduleOnRN(onBegin, [slot, index], label);
     })
     .onUpdate((e) => {
       'worklet';
-      finger.x.value = e.absoluteX - finger.originX.value;
-      finger.y.value = e.absoluteY - finger.originY.value;
+      finger.x.value = e.absoluteX;
+      finger.y.value = e.absoluteY;
       const now = Date.now();
       if (now - finger.lastHover.value < HOVER_MS) return;
       finger.lastHover.value = now;
@@ -104,7 +105,7 @@ function PieceChip({ slot, index, item, dragging, finger, onOpen, onBegin, onMov
     }), [slot, index, label, finger, onBegin, onMove, onEnd, onCancel]);
   const locked = item.piece === 'name';
   return <GestureDetector gesture={gesture}>
-    <Pressable ref={(v) => register(`${slot}:${index}`, v)} onPress={() => onOpen([slot, index])} hitSlop={{ top: 4, bottom: 4 }}
+    <Pressable ref={(v) => register([slot, index], v)} onPress={() => onOpen([slot, index])} hitSlop={{ top: 4, bottom: 4 }}
       accessibilityRole="button" accessibilityLabel={`${label}${item.look ? `, ${lookName(item.look)}` : ''}, ${slotName(slot)}`}
       accessibilityHint={m.mobile_row_layout_chip_hint()}
       style={({ pressed }) => [styles.chip, { borderColor: locked ? c.accent : c.borderStrong, backgroundColor: pressed ? c.hover : c.inset },
@@ -195,36 +196,44 @@ export function RowLayoutEditor({ onClose }: { onClose: () => void }) {
 
   // Arrasto: as medidas são lidas ao começar, e a peça flutua sob o dedo pela thread de UI.
   const groupRefs = useRef(new Map<RowSlot, View>());
-  const chipRefs = useRef(new Map<string, View>());
+  const chipRefs = useRef(new Map<string, ChipAt>());
   const rootRef = useRef<View>(null);
   const measured = useRef<Measured | null>(null);
+  // As medidas do começo do arrasto: soltar antes delas chegarem espera por elas em vez de perder a peça.
+  const measuring = useRef<Promise<Measured | null> | null>(null);
   const dragRef = useRef<Drag | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
   // Onde a peça vai cair: o marcador tracejado entra entre as peças dessa faixa.
   const [hover, setHover] = useState<[RowSlot, number] | null>(null);
   const fingerX = useSharedValue(0);
   const fingerY = useSharedValue(0);
+  // A origem é a do editor na janela, medida a cada arrasto: a folha que ainda sobe, a faixa de aviso e o seletor mudam o lugar dele.
   const originX = useSharedValue(0);
   const originY = useSharedValue(0);
+  const originReady = useSharedValue(0);
   const lastHover = useSharedValue(0);
-  const finger = useMemo<Finger>(() => ({ x: fingerX, y: fingerY, originX, originY, lastHover }), [fingerX, fingerY, originX, originY, lastHover]);
-  const registerChip = useCallback((key: string, v: View | null) => { if (v) chipRefs.current.set(key, v); else chipRefs.current.delete(key); }, []);
+  const finger = useMemo<Finger>(() => ({ x: fingerX, y: fingerY, lastHover }), [fingerX, fingerY, lastHover]);
+  const registerChip = useCallback(([slot, index]: [RowSlot, number], v: View | null) => {
+    const key = `${slot}:${index}`;
+    if (v) chipRefs.current.set(key, { slot, index, view: v }); else chipRefs.current.delete(key);
+  }, []);
   const onBegin = useCallback((from: [RowSlot, number], label: string) => {
     haptic.selection();
     dragRef.current = { from, label };
     setDrag(dragRef.current);
     measured.current = null;
-    void (async () => {
+    originReady.value = 0;
+    measuring.current = (async () => {
       const root = await measure(rootRef.current);
+      if (root) { originX.value = root.x; originY.value = root.y; originReady.value = 1; }
       const groups = (await Promise.all([...groupRefs.current].map(async ([slot, v]) => [slot, await measure(v)] as const)))
         .filter((g): g is readonly [RowSlot, Rect] => !!g[1]).map(([slot, rect]) => [slot, rect] as [RowSlot, Rect]);
-      const chips = (await Promise.all([...chipRefs.current].map(async ([key, v]) => {
-        const [slot, index] = key.split(':');
-        return { slot: slot as RowSlot, index: Number(index), rect: await measure(v) };
-      }))).filter((chip): chip is { slot: RowSlot; index: number; rect: Rect } => !!chip.rect);
+      const chips = (await Promise.all([...chipRefs.current.values()].map(async ({ slot, index, view }) => ({ slot, index, rect: await measure(view) }))))
+        .filter((chip): chip is { slot: RowSlot; index: number; rect: Rect } => !!chip.rect);
       measured.current = root ? { root, groups, chips } : null;
+      return measured.current;
     })();
-  }, []);
+  }, [originX, originY, originReady]);
   const onMove = useCallback((x: number, y: number) => {
     if (!dragRef.current) return;
     const target = measured.current ? dropTarget(measured.current, x, y) : null;
@@ -232,20 +241,34 @@ export function RowLayoutEditor({ onClose }: { onClose: () => void }) {
   }, []);
   const onEnd = useCallback((x: number, y: number) => {
     const current = dragRef.current;
-    const target = measured.current ? dropTarget(measured.current, x, y) : null;
+    const pending = measuring.current;
     dragRef.current = null;
+    measuring.current = null;
     setDrag(null);
     setHover(null);
-    if (current && target) moveRef.current(current.from, target);
+    if (!current || !pending) return;
+    void pending.then((done) => {
+      const target = done ? dropTarget(done, x, y) : null;
+      if (!target) return;
+      // Solta onde já estava: nada a mudar, gravar, piscar nem avisar.
+      const [slot, index] = current.from;
+      if (target[0] === slot && (target[1] === index || target[1] === index + 1)) return;
+      moveRef.current(current.from, target);
+    });
   }, []);
   // Toque sem arrasto, ou arrasto cancelado pelo sistema: nada muda.
   const onCancel = useCallback(() => {
     if (!dragRef.current) return;
     dragRef.current = null;
+    measuring.current = null;
     setDrag(null);
     setHover(null);
   }, []);
-  const floatStyle = useAnimatedStyle(() => ({ transform: [{ translateX: fingerX.value - 40 }, { translateY: fingerY.value - 44 }] }));
+  // Escondida até a origem medida chegar: antes disso ela apareceria fora do dedo.
+  const floatStyle = useAnimatedStyle(() => ({
+    opacity: originReady.value,
+    transform: [{ translateX: fingerX.value - originX.value - 40 }, { translateY: fingerY.value - originY.value - 44 }],
+  }));
 
   const piece = pieceAt ? slotItems(current, pieceAt[0])[pieceAt[1]] : undefined;
   const groups = current.slots;
@@ -289,8 +312,7 @@ export function RowLayoutEditor({ onClose }: { onClose: () => void }) {
   const heights = [{ v: 'fit' as const, label: m.native_row_layout_height_fit() }, { v: 'same' as const, label: m.native_row_layout_height_same() }];
 
   return <GestureHandlerRootView style={styles.flex}>
-    <View ref={rootRef} collapsable={false} style={[styles.root, { paddingBottom: insets.bottom }]}
-      onLayout={() => { void measure(rootRef.current).then((rect) => { if (rect) { originX.value = rect.x; originY.value = rect.y; } }); }}>
+    <View ref={rootRef} collapsable={false} style={[styles.root, { paddingBottom: insets.bottom }]}>
       <View style={styles.header}>
         <Pressable onPress={() => { useRowLayout.getState().setLayout(resetRowView(aligned, view), null); haptic.selection(); }}
           hitSlop={8} style={styles.headerButton} accessibilityRole="button" accessibilityLabel={m.native_row_layout_reset()}>

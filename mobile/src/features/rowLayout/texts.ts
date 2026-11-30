@@ -80,6 +80,7 @@ export function refusalText(view: RowView, refusal: RowRefusal): string {
     case 'line_full': return view === 'list'
       ? m.native_row_layout_refused_full_sidebar({ n: String(refusal.capacity) })
       : m.native_row_layout_refused_full_tabs({ n: String(refusal.capacity) });
-    default: return m.native_row_layout_refused_plate();
+    case 'plate_takes_machine_and_account': return m.native_row_layout_refused_plate();
+    case 'unknown_slot': return m.mobile_row_layout_refused_unknown();
   }
 }

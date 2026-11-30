@@ -7321,6 +7321,8 @@
   "mobile_row_layout_reset": "Padrão",
   "mobile_row_layout_settings_hint": "O que cada linha da lista e cada aba do tablet mostram, em que ordem e onde.",
   "mobile_row_layout_unreadable": "Não deu para ler as linhas guardadas neste aparelho. O que você mudar agora vale só até fechar o app e não será gravado desta vez.",
+  "mobile_row_layout_save_failed": "Não deu para gravar as linhas neste aparelho. A mudança vale até fechar o app.",
+  "mobile_row_layout_refused_unknown": "Não deu para mover a peça: a linha mudou enquanto você arrastava. Tente de novo.",
   "mobile_row_layout_view_list": "Lista",
   "mobile_row_layout_view_tabs": "Abas (tablet)",
   "mobile_tour_tip_open": "Abrir",

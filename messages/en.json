@@ -7321,6 +7321,8 @@
   "mobile_row_layout_reset": "Default",
   "mobile_row_layout_settings_hint": "What each list row and each tablet tab shows, in which order and where.",
   "mobile_row_layout_unreadable": "The rows saved on this device could not be read. What you change now lasts only until the app closes and will not be saved this time.",
+  "mobile_row_layout_save_failed": "Could not save the rows on this device. The change lasts until the app closes.",
+  "mobile_row_layout_refused_unknown": "Could not move the piece: the row changed while you were dragging. Try again.",
   "mobile_row_layout_view_list": "List",
   "mobile_row_layout_view_tabs": "Tabs (tablet)",
   "mobile_tour_tip_open": "Open",

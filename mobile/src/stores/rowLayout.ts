@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { defaultRowLayout, parseRowLayout, registrarDiag, type RowLayout, type RowPiece, type RowView, type RowViewLayout } from '@hangar/core';
+import * as m from '../paraglide/messages';
 
 const KEY = 'rowLayout';
 
@@ -56,7 +57,13 @@ export const useRowLayout = create<RowLayoutState>((set, get) => {
       registrarDiag({ evento: 'row_layout.save_skipped', nivel: 'aviso', codigo: 'row_layout_unreadable' });
       return;
     }
-    prefs().set(KEY, JSON.stringify(layout));
+    try {
+      prefs().set(KEY, JSON.stringify(layout));
+    } catch (e) {
+      registrarDiag({ evento: 'row_layout.save_failed', nivel: 'erro', codigo: 'row_layout_save_failed', detalhe: e instanceof Error ? e.message : String(e) });
+      // Importado só na falha: a linha da lista importa este arquivo, e o teste dela roda sem o Toast.
+      (require('../ui/Toast') as typeof import('../ui/Toast')).toast.erro(m.mobile_row_layout_save_failed());
+    }
   };
   return {
     layout: defaultRowLayout(true),
