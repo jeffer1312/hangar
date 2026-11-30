@@ -7,7 +7,7 @@ import {
 import { Sheet } from '../../ui/Sheet';
 import { Icon } from '../../ui/Icon';
 import { useSettingsColors } from '../config/colors';
-import { TABLET_MIN_SIDE } from '../tablet/layout';
+import { isTabletLandscape } from '../tablet/layout';
 import { lookName, pieceName, slotName } from './texts';
 import * as m from '../../paraglide/messages';
 
@@ -31,7 +31,7 @@ export function PieceSheet({ view, layout, at, onClose, onMove, onLook, onRemove
   const { theme } = useUnistyles();
   const { width, height } = useWindowDimensions();
   // No tablet a prévia fica mais abaixo no editor: a folha da peça é menor para não cobri-la.
-  const tablet = Math.min(width, height) >= TABLET_MIN_SIDE;
+  const tablet = isTabletLandscape({ width, height });
   const item = at ? slotItems(layout, at[0])[at[1]] : undefined;
   const open = !!at && !!item;
   const looks = item ? rowLooks(item.piece) : [];

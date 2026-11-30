@@ -91,7 +91,7 @@ export function moreParts(s: AggSession, view: RowViewLayout, theme: Theme, chil
   const shown = (p: RowPiece) => pieceShown(view, p);
   const parts: Parts = {};
   const muted = theme.tokens.text.muted;
-  const small = (value: string, color = muted, join: Join = 'gap'): Part => ({ node: <Text style={[text, { color }]} numberOfLines={1}>{value}</Text>, join });
+  const small = (value: string, color = muted, join: Join = 'gap'): Part => ({ node: <Text style={[text, styles.shrink, { color }]} numberOfLines={1}>{value}</Text>, join });
   if (shown('context')) {
     const pct = sessionContextPct(s);
     if (pct !== null) parts.context = small(`${Math.round(pct)}%`);
@@ -264,6 +264,8 @@ const styles = StyleSheet.create((theme) => ({
   wrap: { flexWrap: 'wrap' },
   // O encolher é proporcional ao tamanho: o texto mais longo cede mais; o mínimo guarda o ícone e um começo de texto.
   fairPiece: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 28, overflow: 'hidden' },
+  // Sem encolher, o Android corta o texto seco na borda da peça em vez de pôr as reticências.
+  shrink: { flexShrink: 1, minWidth: 0 },
   clip: { overflow: 'hidden' },
   // Na linha de metadados nada tem mínimo: a linha nunca passa da largura da sessão, como sempre foi.
   runKeep: { flexShrink: 1, minWidth: 0, maxWidth: '50%' },
