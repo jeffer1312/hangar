@@ -233,10 +233,12 @@ it('sem e-mail confirmado mostra o aviso, e "Depois" o esconde por sete dias', a
   emailState = { email: null, pending: null };
   await render();
   await vi.waitFor(() => expect(el.textContent).toContain(m.connect_email_banner()));
-  expect(button(m.connect_email_add())).toBeTruthy();
+  const adds = () => [...el.querySelectorAll('[role="button"]')].filter((b) => b.getAttribute('aria-label') === m.connect_email_add());
+  expect(adds(), 'o aviso traz o botão; a linha da conta não o repete').toHaveLength(1);
 
   await act(async () => button(m.connect_email_later())!.click());
   expect(el.textContent).not.toContain(m.connect_email_banner());
+  expect(adds(), 'sem o aviso, a linha da conta volta a cadastrar').toHaveLength(1);
   await remount();
   expect(el.textContent).not.toContain(m.connect_email_banner());
 

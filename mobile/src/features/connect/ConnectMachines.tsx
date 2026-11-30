@@ -95,6 +95,7 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
   const [editingEmail, setEditingEmail] = useState(false);
   const [emailSaved, setEmailSaved] = useState('');
   const editEmail = () => { haptic.selection(); setEmailSaved(''); setEditingEmail(true); };
+  const banner = useEmailBanner();
   // Pelo id: a lista relida troca os objetos, e o computador que saiu da conta fecha o detalhe sozinho.
   const [detail, setDetail] = useState<string | null>(null);
   const opened = detail ? machines?.find((machine) => machine.machine_id === detail) : undefined;
@@ -110,7 +111,7 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
     {/* O pedido esperando vem antes de tudo: quem pediu está com o celular na mão agora. */}
     {status === 'approved' ? <PendingRequests /> : null}
     <DeviceState />
-    <EmailBanner onAdd={editEmail} />
+    {banner.shown ? <EmailBanner onAdd={editEmail} onLater={banner.later} /> : null}
     {/* Máquina sem a versão nova ainda pede a aprovação nela mesma. */}
     {waiting.map((machine) => <View key={machine.machine_id} style={styles.waiting}>
       <ActivityIndicator color={c.accent} />
@@ -141,7 +142,7 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
     {machines?.length ? <MachineHelp>{choosable.length ? m.connect_computers_tip_checks() : m.connect_computers_tip()}</MachineHelp> : null}
     <ConnectRecovery servers={enabled} />
     {status === 'approved' ? <AccountDevices /> : null}
-    <AccountRows onEmail={editEmail} />
+    <AccountRows onEmail={editEmail} bannerShown={banner.shown} />
     <Notice text={emailSaved} />
     {editingEmail ? <EmailSheet onClose={() => setEditingEmail(false)}
       onConfirmed={() => { setEditingEmail(false); setEmailSaved(m.connect_email_confirmed()); }} /> : null}
@@ -151,22 +152,26 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
 }
 
 /** Conta sem e-mail não recupera a senha: o aviso pode ser adiado por uma semana, por conta. Com um pendente, a linha da conta já diz. */
-function EmailBanner({ onAdd }: { onAdd: () => void }) {
+function useEmailBanner() {
   const name = useConnect((s) => s.account?.name ?? '');
   const missing = useConnect((s) => !!s.email && !s.email.email && !s.email.pending);
   const [dismissed, setDismissed] = useState('');
   const key = EMAIL_BANNER_KEY + name;
-  if (!missing || dismissed === name || Date.now() < (prefs.getNumber(key) ?? 0) + EMAIL_BANNER_SNOOZE_MS) return null;
+  const shown = missing && dismissed !== name && Date.now() >= (prefs.getNumber(key) ?? 0) + EMAIL_BANNER_SNOOZE_MS;
   const later = () => {
     haptic.selection();
     try { prefs.set(key, Date.now()); } catch { /* sem gravar, some só até a próxima abertura */ }
     setDismissed(name);
   };
+  return { shown, later };
+}
+
+function EmailBanner({ onAdd, onLater }: { onAdd: () => void; onLater: () => void }) {
   return <>
     <InfoNotice text={m.connect_email_banner()} />
     <MachineGroup>
       <MachineRow title={m.connect_email_add()} action onPress={onAdd} />
-      <MachineRow title={m.connect_email_later()} onPress={later} />
+      <MachineRow title={m.connect_email_later()} onPress={onLater} />
     </MachineGroup>
   </>;
 }
@@ -365,7 +370,7 @@ function AccountDevices() {
   </>;
 }
 
-function AccountRows({ onEmail }: { onEmail: () => void }) {
+function AccountRows({ onEmail, bannerShown }: { onEmail: () => void; bannerShown: boolean }) {
   const name = useConnect((s) => s.account?.name);
   const email = useConnect((s) => s.email);
   const emailError = useConnect((s) => s.emailError);
@@ -380,9 +385,10 @@ function AccountRows({ onEmail }: { onEmail: () => void }) {
       {emailSupported ? <>
         <MachineRow title={m.connect_email()} value={email ? email.email ?? undefined : emailError ? undefined : m.comum_carregando()}
           description={email?.pending ? m.connect_email_pending({ email: email.pending }) : undefined} />
-        <TourAnchor id="connect-email">
+        {/* O aviso no topo já traz "Cadastrar e-mail": a linha não repete o botão. */}
+        {bannerShown ? null : <TourAnchor id="connect-email">
           <MachineRow title={email?.email ? m.connect_email_change() : m.connect_email_add()} disabled={action.busy} onPress={onEmail} />
-        </TourAnchor>
+        </TourAnchor>}
       </> : null}
       <MachineRow title={m.connect_password_title()} disabled={action.busy} onPress={() => setChanging(true)} />
       <MachineRow title={m.connect_sign_out()} action disabled={action.busy} onPress={() => { void action.run(() => useConnect.getState().signOut(), () => {}); }} />
