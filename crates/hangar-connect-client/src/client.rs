@@ -83,8 +83,8 @@ impl<T: Transport> ConnectClient<T> {
             let service_body = answer.as_ref().is_some_and(|body| body.get("error").is_some_and(Value::is_string) && body.get("reason").is_some());
             return Err(fail_with(code, status).with_service_body(service_body));
         }
-        // O 202 do e-mail e da recuperação pode vir sem corpo.
-        if status == 204 || response.body.is_empty() {
+        // O 202 do e-mail e da recuperação pode vir sem corpo; 200 vazio continua resposta fora da forma.
+        if status == 204 || (status == 202 && response.body.is_empty()) {
             return Ok(Value::Null);
         }
         serde_json::from_slice(&response.body).map_err(|_| fail(Code::ConnectResponseInvalid))

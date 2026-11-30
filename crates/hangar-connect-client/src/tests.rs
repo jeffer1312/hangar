@@ -531,6 +531,13 @@ async fn change_and_confirm_email_go_without_bearer_and_accept_an_empty_body() {
 }
 
 #[tokio::test]
+async fn an_empty_200_is_still_an_invalid_answer() {
+    let empty = client(|_| Ok(Response { status: 200, set_cookies: Vec::new(), body: Vec::new() }));
+    assert_eq!(code(empty.list_machines(&session()).await), Code::ConnectResponseInvalid);
+    assert_eq!(code(empty.request_password_reset(SERVICE, "acme").await), Code::ConnectResponseInvalid);
+}
+
+#[tokio::test]
 async fn email_and_reset_failures_have_their_own_codes() {
     let answer = |status: u16, body: Value| client(move |_| json(status, body.clone()));
     let coded = |code: &str| json!({"error": "x", "reason": code});
