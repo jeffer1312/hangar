@@ -21,7 +21,7 @@ pub const MAX_COUNT: u64 = 10_000_000;
 /// Teto de registros de falha distintos num pacote (por assinatura); acima dele só soma `count` nos que já estão.
 pub const MAX_RECORDS: usize = 200;
 /// Campos de um registro e teto do valor de cada um, em caracteres.
-pub const MAX_RECORD_FIELDS: usize = 40;
+pub const MAX_RECORD_FIELDS: usize = 64;
 pub const MAX_FIELD_CHARS: usize = 500;
 /// Passos guardados antes da primeira vez de uma falha.
 pub const MAX_RECORD_TRAIL: usize = 10;

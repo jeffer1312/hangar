@@ -1,7 +1,7 @@
 // Rota até cada servidor: o endereço da rede local quando ele responde como a MESMA máquina, senão
 // o `baseUrl` (Tailscale). `baseUrl` continua sendo a identidade da entrada; só a rede muda.
 import { apiEnv } from './apiEnv';
-import { registrar as registrarDiag } from './diag';
+import { errorClass, registrar as registrarDiag } from './diag';
 import { hmacSha256Hex, sha256Hex } from './hmac';
 import type { LanInfo, Server } from './servers';
 import { tailscaleHost } from './share';
@@ -107,7 +107,7 @@ function readReach(server: Server, base: string): Promise<unknown> {
     const response = await fetch(`${base}/api/alcance`, {
       headers: { Authorization: `Bearer ${server.token}` }, signal: AbortSignal.timeout(8000), redirect: 'error',
     });
-    if (!response.ok) throw new Error(`remote_discovery_http_${response.status}`);
+    if (!response.ok) throw Object.assign(new Error(`remote_discovery_http_${response.status}`), { status: response.status });
     return await response.json() as unknown;
   })();
   const entry = { promise, expires: Date.now() + 30_000 };
@@ -139,7 +139,7 @@ export function discoverRemoteRoute(server: Server): Promise<LanInfo | null> {
     }
     return null;
   })().catch((error: unknown) => {
-    registrarDiag({ evento: 'rota.descoberta_falhou', nivel: 'aviso', codigo: error instanceof Error ? error.name : 'erro' }, server.baseUrl);
+    registrarDiag({ evento: 'rota.descoberta_falhou', nivel: 'aviso', codigo: error instanceof Error ? error.name : 'erro', classe: errorClass(error) }, server.baseUrl);
     return null;
   }).then((result) => {
     const current = remoteReads.get(key);
@@ -161,7 +161,7 @@ export async function readConnectUrl(server: Server): Promise<string | null> {
     if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return null;
     return url.toString().replace(/\/+$/, '');
   } catch (error) {
-    registrarDiag({ evento: 'connect.leitura_falhou', nivel: 'aviso', codigo: error instanceof Error ? error.name : 'erro' }, server.baseUrl);
+    registrarDiag({ evento: 'connect.leitura_falhou', nivel: 'aviso', codigo: error instanceof Error ? error.name : 'erro', classe: errorClass(error) }, server.baseUrl);
     return null;
   }
 }
@@ -313,7 +313,7 @@ export function decidirRota(s: Server): Promise<void> {
   const promise = decidir(s, current).catch((e: unknown) => {
       if (!current()) return;
       setRoute(s.id, { base: requiresRouteProof(s) ? UNCONFIRMED_BASE : s.baseUrl, connection });
-      registrarDiag({ evento: 'rota.falhou', nivel: 'erro', codigo: e instanceof Error ? e.name : 'erro' }, s.baseUrl);
+      registrarDiag({ evento: 'rota.falhou', nivel: 'erro', codigo: e instanceof Error ? e.name : 'erro', classe: errorClass(e) }, s.baseUrl);
     }).finally(() => { if (current()) emCurso.delete(s.id); });
   emCurso.set(s.id, { promise, connection });
   return promise;

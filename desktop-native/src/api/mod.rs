@@ -1,6 +1,7 @@
 pub mod dto;
 pub mod device_install;
 pub mod download;
+pub mod diary;
 mod local;
 mod recent;
 pub use recent::RecentFailure;
@@ -119,6 +120,37 @@ impl Authed {
             route::Credential::Device(client, _) => client.request(method, url),
             // A senha do dono nunca vai ao Connect: o pedido falha no `send`, sem abrir conexão.
             route::Credential::Blocked => self.owner.request(method, route::blocked_url()),
+        }
+    }
+}
+
+/// O método que saiu de fato, guardado na resposta por `send_by`: a falha leva ele, não o rótulo de quem conferiu.
+#[derive(Clone)]
+struct SentMethod(Method);
+
+/// Envio de um pedido do dono ao servidor (`Authed`): a falha sem resposta vai ao diário do servidor num ponto só, e a
+/// resposta leva o método para a falha com status.
+trait SendBy {
+    fn send_by(self, api: &Api) -> impl std::future::Future<Output = reqwest::Result<Response>> + Send + '_;
+}
+
+impl SendBy for reqwest::RequestBuilder {
+    fn send_by(self, api: &Api) -> impl std::future::Future<Output = reqwest::Result<Response>> + Send + '_ {
+        let (client, request) = self.build_split();
+        async move {
+            let request = request?;
+            let (method, url) = (request.method().clone(), request.url().clone());
+            match client.execute(request).await {
+                Ok(mut response) => {
+                    response.extensions_mut().insert(SentMethod(method));
+                    Ok(response)
+                }
+                // Sem host é a recusa local do Connect (`route::blocked_url`): nada saiu daqui.
+                Err(error) => {
+                    if url.host_str().is_some() { diary::no_response(api, method.as_str(), &url, &error); }
+                    Err(error)
+                }
+            }
         }
     }
 }
@@ -431,12 +463,16 @@ impl Api {
 
     /// `method` só rotula a falha guardada para o relatório de diagnóstico.
     async fn checked_as(&self, response: Response, post: bool, method: &str) -> Result<Response, Failure> {
-        checked_response(response, post, method, Some(self.base.as_str())).await
+        checked_response(response, post, method, Some(self.base.as_str()), Some(self)).await
     }
 
     pub async fn sessions(&self) -> Result<Vec<SessionInfo>, Failure> {
-        let r = self.client.get(self.endpoint(None, None)).timeout(Duration::from_secs(15)).send().await.map_err(|_| Failure::transport(false))?;
-        self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
+        const LIST: &str = "GET /api/sessions";
+        let r = self.client.get(self.endpoint(None, None)).timeout(Duration::from_secs(15)).send_by(self).await
+            .map_err(|_| { diary::list_failed(self, LIST, "conexao"); Failure::transport(false) })?;
+        let r = self.checked(r, false).await
+            .inspect_err(|failure| if let Some(status) = failure.status { diary::list_failed(self, LIST, &status.to_string()) })?;
+        r.json().await.map_err(|_| { diary::list_failed(self, LIST, "json_invalido"); Failure::local("invalid_response") })
     }
 
     pub async fn history(&self, name: &str, limit: usize, etag: Option<&str>) -> Result<History, Failure> {
@@ -444,7 +480,7 @@ impl Api {
         url.query_pairs_mut().append_pair("limit", &limit.to_string());
         let mut req = self.client.get(url).timeout(Duration::from_secs(30));
         if let Some(tag) = etag { req = req.header(header::IF_NONE_MATCH, tag); }
-        let r = self.checked(req.send().await.map_err(|_| Failure::transport(false))?, false).await?;
+        let r = self.checked(req.send_by(self).await.map_err(|_| Failure::transport(false))?, false).await?;
         open_trace(|| format!("history headers {}", r.status().as_u16()));
         if r.status() == StatusCode::NOT_MODIFIED { return Ok(History { events: None, etag: etag.map(str::to_owned) }); }
         let etag = r.headers().get(header::ETAG).and_then(|h| h.to_str().ok()).map(str::to_owned);
@@ -468,7 +504,7 @@ impl Api {
     pub async fn steer_text(&self, name: &str, text: &str) -> Result<Delivery, Failure> {
         let r = self.client.post(self.endpoint(Some(name), Some("steer")))
             .json(&json!({"text": text})).timeout(Duration::from_secs(60))
-            .send().await.map_err(|_| Failure::transport(true))?;
+            .send_by(self).await.map_err(|_| Failure::transport(true))?;
         let value: Value = self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))?;
         if value.get("ok").and_then(Value::as_bool) != Some(true) { return Err(Failure::transport(true)); }
         Ok(Delivery { ok: true, delivered: true, consumed: value["consumed"] == true, ..Default::default() })
@@ -479,10 +515,14 @@ impl Api {
     pub async fn send_conversation(&self, name: &str, text: &str) -> Result<Delivery, Failure> {
         let r = self.post_input(name, &json!({"text": text, "delivery": "conversation"})).await?;
         if r.status() == StatusCode::UNPROCESSABLE_ENTITY {
-            let (body, failure) = failed_response(r, true, "POST", Some(self.base.as_str())).await;
-            return if rejects_delivery_field(body.as_ref()) {
-                self.send(name, text).await.map(|delivery| Delivery { conversation: Some(false), ..delivery })
-            } else { Err(settle_input_refusal(failure)) };
+            let url = r.url().clone();
+            // O diário só recebe a recusa de verdade: a do servidor anterior é a volta esperada à fila comum.
+            let (body, failure) = failed_response(r, true, "POST", Some(self.base.as_str()), None).await;
+            if rejects_delivery_field(body.as_ref()) {
+                return self.send(name, text).await.map(|delivery| Delivery { conversation: Some(false), ..delivery });
+            }
+            diary::http_failure(self, "POST", &url, 422, failure.code.as_deref());
+            return Err(settle_input_refusal(failure));
         }
         self.delivery(r).await
     }
@@ -499,7 +539,7 @@ impl Api {
     async fn post_input(&self, name: &str, body: &Value) -> Result<Response, Failure> {
         self.client.post(self.endpoint(Some(name), Some("input")))
             .json(body).timeout(Duration::from_secs(60))
-            .send().await.map_err(|e| if input_not_sent(&e) { Failure::not_sent() } else { Failure::transport(true) })
+            .send_by(self).await.map_err(|e| if input_not_sent(&e) { Failure::not_sent() } else { Failure::transport(true) })
     }
 
     async fn delivery(&self, r: Response) -> Result<Delivery, Failure> {
@@ -511,7 +551,7 @@ impl Api {
 
     pub async fn commands(&self, name: &str) -> Result<Vec<CommandInfo>, Failure> {
         let r = self.client.get(self.endpoint(Some(name), Some("commands"))).timeout(Duration::from_secs(30))
-            .send().await.map_err(|_| Failure::transport(false))?;
+            .send_by(self).await.map_err(|_| Failure::transport(false))?;
         self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
 
@@ -522,14 +562,14 @@ impl Api {
         if let Some(config) = config_dir { query.push(("config_dir", config)); }
         if headless { query.push(("headless", "1")); }
         let r = self.client.get(self.server_url(&["claude", "commands"], &query)).timeout(Duration::from_secs(30))
-            .send().await.map_err(|_| Failure::transport(false))?;
+            .send_by(self).await.map_err(|_| Failure::transport(false))?;
         self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
 
     /// POST com corpo cru numa rota do servidor (evidência do Mission Control). Queda depois de mandar é incerteza.
     pub async fn server_upload(&self, path: &[&str], query: &[(&str, &str)], bytes: Vec<u8>) -> Result<Value, Failure> {
         let r = self.client.post(self.server_url(path, query)).header(header::CONTENT_TYPE, "application/octet-stream")
-            .body(bytes).timeout(Duration::from_secs(UPLOAD_SECONDS)).send().await.map_err(|_| Failure::transport(true))?;
+            .body(bytes).timeout(Duration::from_secs(UPLOAD_SECONDS)).send_by(self).await.map_err(|_| Failure::transport(true))?;
         self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))
     }
 
@@ -554,7 +594,7 @@ impl Api {
             // Corpo em pedaços para contar o que sai; o tamanho declarado mantém o envio sem `chunked`, como antes.
             .header(header::CONTENT_LENGTH, total)
             .body(reqwest::Body::wrap_stream(download::counted_chunks(bytes, report))).timeout(Duration::from_secs(UPLOAD_SECONDS))
-            .send().await.map_err(|_| Failure::transport(true))?;
+            .send_by(self).await.map_err(|_| Failure::transport(true))?;
         let reply: Reply = self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))?;
         let mut uploaded = reply.uploaded;
         if let Some(id) = reply.media_id.filter(|id| !id.is_empty()) {
@@ -588,7 +628,7 @@ impl Api {
             if std::time::Instant::now() >= deadline { return Err(MediaGap::Timeout); }
             let mut url = self.endpoint(Some(name), Some("upload-media"));
             url.query_pairs_mut().append_pair("id", id);
-            let (status, body) = match self.client.get(url).timeout(request).send().await {
+            let (status, body) = match self.client.get(url).timeout(request).send_by(self).await {
                 Ok(r) => { let status = r.status().as_u16(); (Some(status), r.json::<Value>().await.ok()) }
                 Err(_) => (None, None),
             };
@@ -613,7 +653,7 @@ impl Api {
             .header("X-Filename", crate::composer::encode_component(filename))
             // 30 min de ditado dão ~58 MB: em 180 s só passariam acima de ~2,6 Mbit/s, abaixo de uma VPN em relay.
             .body(bytes).timeout(Duration::from_secs(600))
-            .send().await.map_err(|_| Failure::transport(true))?;
+            .send_by(self).await.map_err(|_| Failure::transport(true))?;
         self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))
     }
 
@@ -646,7 +686,7 @@ impl Api {
     pub async fn transcribe_piece(&self, wav: Vec<u8>) -> Result<Value, Failure> {
         let r = self.client.post(self.transcribe_url(None, None, false, None))
             .header(header::CONTENT_TYPE, "audio/wav").header("X-Filename", "ditado.wav").body(wav)
-            .timeout(Duration::from_secs(60)).send().await.map_err(|_| Failure::transport(true))?;
+            .timeout(Duration::from_secs(60)).send_by(self).await.map_err(|_| Failure::transport(true))?;
         self.checked(r, true).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
 
@@ -656,7 +696,7 @@ impl Api {
 
     pub async fn dictation_models(&self,session:&str,fresh:bool)->Result<Value,Failure> {
         let response=self.client.get(self.server_url(&["dictation","models"],&[("session",session),("fresh",if fresh{"true"}else{"false"})]))
-            .timeout(Duration::from_secs(60)).send().await.map_err(|_|Failure::transport(false))?;
+            .timeout(Duration::from_secs(60)).send_by(self).await.map_err(|_|Failure::transport(false))?;
         self.checked(response,false).await?.json().await.map_err(|_|Failure::local("invalid_response"))
     }
 
@@ -694,7 +734,7 @@ impl Api {
 
     async fn transcribed(&self, request: reqwest::RequestBuilder) -> Result<Value, Failure> {
         // Cobre o ditado mais longo (30 min de áudio) mais a organização: o servidor responde só no fim.
-        let r = request.timeout(Duration::from_secs(35 * 60)).send().await.map_err(|_| Failure::transport(true))?;
+        let r = request.timeout(Duration::from_secs(35 * 60)).send_by(self).await.map_err(|_| Failure::transport(true))?;
         self.checked(r, true).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
 
@@ -702,7 +742,7 @@ impl Api {
         #[derive(serde::Deserialize)]
         struct Listing { #[serde(default)] files: Vec<UploadFile> }
         let r = self.client.get(self.endpoint(Some(name), Some("uploads"))).timeout(Duration::from_secs(30))
-            .send().await.map_err(|_| Failure::transport(false))?;
+            .send_by(self).await.map_err(|_| Failure::transport(false))?;
         let listing: Listing = self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))?;
         Ok(listing.files)
     }
@@ -786,7 +826,8 @@ impl Api {
         }
         let request = if remote { self.plain.get(url) } else { self.client.get(url) };
         download::within(Duration::from_secs(HEADERS_SECONDS), async {
-            let r = request.send().await.map_err(|_| Failure::transport(false))?;
+            // Mídia de terceiros (`plain`) não é pedido ao servidor: fica fora do diário dele.
+            let r = (if remote { request.send().await } else { request.send_by(self).await }).map_err(|_| Failure::transport(false))?;
             // Erro de terceiro não tem o corpo lido: nem memória, nem texto escolhido por ele na tela.
             if remote && !r.status().is_success() {
                 let status = r.status().as_u16();
@@ -820,7 +861,7 @@ impl Api {
         let mut url = self.endpoint(Some(name), Some("pages"));
         url.path_segments_mut().expect("validated HTTP base").push(id).extend(extra);
         if !query.is_empty() { url.query_pairs_mut().extend_pairs(query); }
-        let r = self.client.get(url).timeout(Duration::from_secs(30)).send().await.map_err(|_| Failure::transport(false))?;
+        let r = self.client.get(url).timeout(Duration::from_secs(30)).send_by(self).await.map_err(|_| Failure::transport(false))?;
         Ok(self.checked(r, false).await?.bytes().await.map_err(|_| Failure::transport(false))?.to_vec())
     }
 
@@ -833,7 +874,7 @@ impl Api {
         let url = self.server_url(&["mermaid"], &[]);
         let body = json!({"source": source, "theme": if dark { "dark" } else { "light" }, "width": width});
         let lost = |e: reqwest::Error| MermaidReply::Unavailable(if e.is_timeout() { MermaidRetry::Timeout } else { MermaidRetry::Offline });
-        let r = match self.client.post(url).json(&body).timeout(Duration::from_secs(30)).send().await { Ok(r) => r, Err(e) => return lost(e) };
+        let r = match self.client.post(url).json(&body).timeout(Duration::from_secs(30)).send_by(self).await { Ok(r) => r, Err(e) => return lost(e) };
         let status = r.status();
         if status.is_success() {
             let size = |name: &str| r.headers().get(name).and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<f32>().ok())
@@ -855,7 +896,7 @@ impl Api {
     pub async fn interrupt(&self, name: &str, clear: bool) -> Result<(), Failure> {
         let mut url = self.endpoint(Some(name), Some("interrupt"));
         url.query_pairs_mut().append_pair("clear", if clear { "true" } else { "false" });
-        let r = self.client.post(url).timeout(Duration::from_secs(15)).send().await.map_err(|_| Failure::transport(true))?;
+        let r = self.client.post(url).timeout(Duration::from_secs(15)).send_by(self).await.map_err(|_| Failure::transport(true))?;
         self.checked(r, true).await?;
         Ok(())
     }
@@ -879,7 +920,7 @@ impl Api {
         let label = method.clone();
         let mut req = self.client.request(method, url);
         if let Some(body) = body { req = req.json(&body); }
-        let r = req.timeout(Duration::from_secs(seconds)).send().await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;
+        let r = req.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;
         let r = self.checked_as(r, true, label.as_str()).await?;
         r.json().await.map_err(|_| Failure::transport(true))
     }
@@ -925,7 +966,7 @@ impl Api {
     async fn post_with_prerequisites<T: serde::de::DeserializeOwned>(&self, name: &str, action: &str, body: Option<Value>) -> Result<T, ShareFailure> {
         let mut req = self.client.post(self.endpoint(Some(name), Some(action))).timeout(Duration::from_secs(220));
         if let Some(body) = body { req = req.json(&body); }
-        let r = req.send().await.map_err(|_| ShareFailure::Other(Failure::transport(true)))?;
+        let r = req.send_by(self).await.map_err(|_| ShareFailure::Other(Failure::transport(true)))?;
         let status = r.status().as_u16();
         if matches!(status, 404 | 405 | 409) {
             let body = r.json::<Value>().await.unwrap_or(Value::Null);
@@ -979,14 +1020,14 @@ impl Api {
         let mut url = self.endpoint(Some(name), None);
         url.path_segments_mut().expect("validated HTTP base").extend(path);
         if !query.is_empty() { url.query_pairs_mut().extend_pairs(query); }
-        let r = self.client.get(url).timeout(Duration::from_secs(seconds)).send().await.map_err(|_| Failure::transport(false))?;
+        let r = self.client.get(url).timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|_| Failure::transport(false))?;
         self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
 
     pub async fn config(&self) -> Result<Value, Failure> {
         let mut url = self.route();
         url.path_segments_mut().expect("validated HTTP base").pop_if_empty().extend(["api", "config"]);
-        let r = self.client.get(url).timeout(Duration::from_secs(15)).send().await.map_err(|_| Failure::transport(false))?;
+        let r = self.client.get(url).timeout(Duration::from_secs(15)).send_by(self).await.map_err(|_| Failure::transport(false))?;
         self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
 
@@ -1000,7 +1041,7 @@ impl Api {
 
     /// Leitura do servidor (cotação, diário, estado da atualização): queda é rede, nunca incerteza.
     pub async fn server_read(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<Value, Failure> {
-        let r = self.client.get(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send().await
+        let r = self.client.get(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|e| Failure::lost("GET", &e, false))?;
         self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
@@ -1008,7 +1049,7 @@ impl Api {
     /// SSE avulso do servidor (o andamento do sonho), já conferido; quem chama lê os eventos.
     pub async fn server_events(&self, path: &[&str]) -> Result<Response, Failure> {
         let req = self.client.get(self.server_url(path, &[])).header(header::ACCEPT, "text/event-stream");
-        let r = tokio::time::timeout(Duration::from_secs(15), req.send()).await
+        let r = tokio::time::timeout(Duration::from_secs(15), req.send_by(self)).await
             .map_err(|_| Failure::transport(false))?.map_err(|_| Failure::transport(false))?;
         // Sucesso volta sem ler o corpo; o prazo só pega o corpo de erro que nunca termina, e o fluxo segue sem prazo.
         let r = tokio::time::timeout(Duration::from_secs(15), self.checked(r, false)).await.map_err(|_| Failure::transport(false))??;
@@ -1021,7 +1062,7 @@ impl Api {
     /// Como `server_read`, com o valor de um cabeçalho da resposta (o total de conversas da busca).
     pub async fn server_read_header(&self, path: &[&str], query: &[(&str, &str)], seconds: u64, header: &str)
         -> Result<(Value, Option<String>), Failure> {
-        let r = self.client.get(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send().await
+        let r = self.client.get(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|e| Failure::lost("GET", &e, false))?;
         let r = self.checked(r, false).await?;
         let value = r.headers().get(header).and_then(|h| h.to_str().ok()).map(str::to_owned);
@@ -1030,7 +1071,7 @@ impl Api {
 
     /// Arquivo inteiro do servidor (o diário), com o mesmo teto dos anexos.
     pub async fn server_bytes(&self, path: &[&str], seconds: u64) -> Result<Vec<u8>, Failure> {
-        let r = self.client.get(self.server_url(path, &[])).timeout(Duration::from_secs(seconds)).send().await
+        let r = self.client.get(self.server_url(path, &[])).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(false))?;
         Self::capped_bytes(self.checked(r, false).await?).await
     }
@@ -1048,19 +1089,19 @@ impl Api {
         let mut url = self.endpoint(Some(name), None);
         url.path_segments_mut().expect("validated HTTP base").extend(path);
         if !query.is_empty() { url.query_pairs_mut().extend_pairs(query); }
-        let r = self.client.get(url).timeout(Duration::from_secs(seconds)).send().await.map_err(|_| Failure::transport(false))?;
+        let r = self.client.get(url).timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|_| Failure::transport(false))?;
         Self::capped_bytes(self.checked(r, false).await?).await
     }
 
     /// Mutação no servidor, sem retry: queda depois de enviar é incerteza.
     pub async fn server_post(&self, path: &[&str], seconds: u64) -> Result<Value, Failure> {
-        let r = self.client.post(self.server_url(path, &[])).timeout(Duration::from_secs(seconds)).send().await
+        let r = self.client.post(self.server_url(path, &[])).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(true))?;
         self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))
     }
 
     pub async fn server_post_query(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<Value, Failure> {
-        let r = self.client.post(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send().await
+        let r = self.client.post(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(true))?;
         self.checked(r, true).await?.json().await.map_err(|_| Failure::transport(true))
     }
@@ -1075,7 +1116,7 @@ impl Api {
         let label = method.clone();
         let mut req = self.client.request(method, self.server_url(path, query));
         if let Some(body) = body { req = req.json(&body); }
-        let r = req.timeout(Duration::from_secs(seconds)).send().await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;
+        let r = req.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|e| Failure::lost(label.as_str(), &e, true))?;
         let r = self.checked_as(r, true, label.as_str()).await?;
         // 204 não tem corpo para ler.
         if r.status() == StatusCode::NO_CONTENT { return Ok(Value::Null); }
@@ -1084,7 +1125,7 @@ impl Api {
 
     /// DELETE de conta: o 409 de conta em uso com a lista do que a prende volta como `Removed::Held`.
     pub async fn remove_account(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<Removed, Failure> {
-        let r = self.client.delete(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send().await
+        let r = self.client.delete(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(true))?;
         if r.status() == StatusCode::CONFLICT {
             let body = r.json::<Value>().await.ok();
@@ -1107,9 +1148,9 @@ impl Api {
             req = req.header(header::COOKIE, value);
         }
         if let Some(body) = body { req = req.json(&body); }
-        let r = req.timeout(Duration::from_secs(seconds)).send().await.map_err(|_| Failure::transport(post))?;
+        let r = req.timeout(Duration::from_secs(seconds)).send_by(self).await.map_err(|_| Failure::transport(post))?;
         // O 401 daqui é da sessão `cp_sync` ou da senha do login, com o mesmo código do porteiro do Connect: não recusa o aparelho.
-        let r = checked_response(r, post, label.as_str(), None).await?;
+        let r = checked_response(r, post, label.as_str(), None, Some(self)).await?;
         let session = r.headers().get_all(header::SET_COOKIE).iter().filter_map(|v| v.to_str().ok())
             .filter_map(|v| v.split(';').next()).find(|v| v.starts_with("cp_sync=")).map(str::to_owned);
         Ok((r.json().await.map_err(|_| Failure::local("invalid_response"))?, session))
@@ -1119,7 +1160,7 @@ impl Api {
     /// dela em `params.sessao`: volta como `Resumed::Live`, para quem chamou abrir essa sessão em vez de mostrar erro.
     pub async fn resume_archive(&self, project: &str, session_id: &str, body: Value) -> Result<Resumed, Failure> {
         let r = self.client.post(self.server_url(&["archive", project, session_id, "resume"], &[])).json(&body)
-            .timeout(Duration::from_secs(120)).send().await.map_err(|_| Failure::transport(true))?;
+            .timeout(Duration::from_secs(120)).send_by(self).await.map_err(|_| Failure::transport(true))?;
         if r.status() == StatusCode::CONFLICT {
             let body = r.json::<Value>().await.ok();
             let live = body.as_ref().and_then(|b| b.get("detail")).filter(|d| d.get("code").and_then(Value::as_str) == Some("erro_conversa_viva"))
@@ -1133,7 +1174,7 @@ impl Api {
 
     /// DELETE com parâmetros na URL (cancelar o login do Codex leva a tentativa na query).
     pub async fn server_delete(&self, path: &[&str], query: &[(&str, &str)], seconds: u64) -> Result<Value, Failure> {
-        let r = self.client.delete(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send().await
+        let r = self.client.delete(self.server_url(path, query)).timeout(Duration::from_secs(seconds)).send_by(self).await
             .map_err(|_| Failure::transport(true))?;
         self.checked_as(r, true, "DELETE").await?.json().await.map_err(|_| Failure::transport(true))
     }
@@ -1149,7 +1190,7 @@ impl Api {
     pub async fn config_sync_bundle(&self, items: &str, keys: Option<&str>) -> Result<Vec<u8>, Failure> {
         let mut query = vec![("items", items)];
         if let Some(keys) = keys { query.push(("keys", keys)); }
-        let r = self.client.get(self.server_url(&["config-sync", "bundle"], &query)).timeout(Duration::from_secs(180)).send().await
+        let r = self.client.get(self.server_url(&["config-sync", "bundle"], &query)).timeout(Duration::from_secs(180)).send_by(self).await
             .map_err(|_| Failure::transport(false))?;
         Self::capped_bytes(self.checked(r, false).await?).await
     }
@@ -1169,7 +1210,7 @@ impl Api {
         use futures::StreamExt;
         let wait = Duration::from_secs(seconds);
         let cut = || if post { Failure { uncertain: true, ..Failure::local("shared_config_stream_cut") } } else { Failure::transport(false) };
-        let r = tokio::time::timeout(wait, req.send()).await.map_err(|_| Failure::transport(post))?.map_err(|_| Failure::transport(post))?;
+        let r = tokio::time::timeout(wait, req.send_by(self)).await.map_err(|_| Failure::transport(post))?.map_err(|_| Failure::transport(post))?;
         let r = self.checked(r, post).await?;
         let ndjson = r.headers().get(header::CONTENT_TYPE).and_then(|h| h.to_str().ok()).is_some_and(|t| t.starts_with("application/x-ndjson"));
         if !ndjson {
@@ -1213,7 +1254,7 @@ impl Api {
     pub async fn desktop_palette(&self) -> Result<Value, Failure> {
         let mut url = self.route();
         url.path_segments_mut().expect("validated HTTP base").pop_if_empty().extend(["api", "desktop", "palette"]);
-        let r = self.client.get(url).timeout(Duration::from_secs(10)).send().await.map_err(|_| Failure::transport(false))?;
+        let r = self.client.get(url).timeout(Duration::from_secs(10)).send_by(self).await.map_err(|_| Failure::transport(false))?;
         self.checked(r, false).await?.json().await.map_err(|_| Failure::local("invalid_response"))
     }
 
@@ -1222,7 +1263,7 @@ impl Api {
     pub async fn desktop_wallpaper(&self) -> Result<Vec<u8>, Failure> {
         let mut url = self.route();
         url.path_segments_mut().expect("validated HTTP base").pop_if_empty().extend(["api", "desktop", "wallpaper"]);
-        let r = self.client.get(url).timeout(Duration::from_secs(20)).send().await.map_err(|_| Failure::transport(false))?;
+        let r = self.client.get(url).timeout(Duration::from_secs(20)).send_by(self).await.map_err(|_| Failure::transport(false))?;
         let r = self.checked(r, false).await?;
         let limit = crate::media::BACKDROP_MAX_BYTES;
         if r.content_length().is_some_and(|n| n > limit) { return Err(Failure::local("backdrop_too_big")); }
@@ -1239,13 +1280,19 @@ impl Api {
 
     async fn stream(&self, name: Option<&str>, cursor: &str) -> Result<Response, Failure> {
         let mut url = self.endpoint(name, Some("events"));
+        let route = url.clone();
         // O app junta a diferença da vista dos mods (`plugin_ui::apply_delta`).
         if name.is_some() { url.query_pairs_mut().append_pair("ui_delta", "1"); }
         let mut req = self.client.get(url).header(header::ACCEPT, "text/event-stream");
         if !cursor.is_empty() { req = req.header("Last-Event-ID", cursor); }
-        let r = tokio::time::timeout(Duration::from_secs(15), req.send()).await
-            .map_err(|_| Failure::transport(false))?.map_err(|_| Failure::transport(false))?;
-        let r = self.checked(r, false).await?;
+        let failed = |code: &str, answered: bool| diary::stream_open_failed(self, &route, name.is_none(), code, answered);
+        let r = match tokio::time::timeout(Duration::from_secs(15), req.send_by(self)).await {
+            Ok(Ok(r)) => r,
+            Ok(Err(error)) => { failed(if error.is_timeout() { "timeout" } else { "rede" }, false); return Err(Failure::transport(false)); }
+            Err(_) => { failed("timeout", false); return Err(Failure::transport(false)); }
+        };
+        let r = self.checked(r, false).await
+            .inspect_err(|failure| if let Some(status) = failure.status { failed(&status.to_string(), true) })?;
         if !r.headers().get(header::CONTENT_TYPE).and_then(|h| h.to_str().ok()).unwrap_or("").starts_with("text/event-stream") {
             return Err(Failure::local("invalid_response"));
         }
@@ -1360,25 +1407,33 @@ pub async fn redeem_invite(address: &str, code: &str, device: &str, token: Optio
     if let Some(token) = token { body["token"] = json!(token); }
     let r = client.post(url).json(&body).timeout(Duration::from_secs(20)).send().await
         .map_err(|_| Failure::transport(true))?;
-    checked_response(r, true, "POST", None).await?.json().await.map_err(|_| Failure::local("invalid_response"))
+    checked_response(r, true, "POST", None, None).await?.json().await.map_err(|_| Failure::local("invalid_response"))
 }
 
 /// `identity`: a entrada que fez o pedido; só ela perde o Connect num 401 (sem entrada, nada a recusar).
-async fn checked_response(response: Response, post: bool, method: &str, identity: Option<&str>) -> Result<Response, Failure> {
+/// `reporter`: o servidor cujo diário recebe a falha (`None` fora dos pedidos do dono).
+async fn checked_response(response: Response, post: bool, method: &str, identity: Option<&str>, reporter: Option<&Api>) -> Result<Response, Failure> {
     if response.status().is_success() || response.status() == StatusCode::NOT_MODIFIED { return Ok(response); }
-    Err(failed_response(response, post, method, identity).await.1)
+    Err(failed_response(response, post, method, identity, reporter).await.1)
 }
 
 /// A falha de uma resposta sem sucesso, com o corpo lido para quem precisa decidir por ele.
-async fn failed_response(response: Response, post: bool, method: &str, identity: Option<&str>) -> (Option<Value>, Failure) {
+async fn failed_response(response: Response, post: bool, method: &str, identity: Option<&str>, reporter: Option<&Api>) -> (Option<Value>, Failure) {
     let status = response.status().as_u16();
     let url = response.url().clone();
+    let sent = response.extensions().get::<SentMethod>().map(|sent| sent.0.clone());
+    let method = sent.as_ref().map_or(method, Method::as_str);
     let retry_after = response.headers().get(header::RETRY_AFTER).and_then(|s| s.to_str().ok()).and_then(|s| s.parse().ok());
     // Antes do corpo: quem espera com prazo pode cancelar a leitura, e a recusa tem que valer mesmo assim.
     if status == 401 && let Some(identity) = identity { route::refused_at(identity, &url); }
     let body = response.json::<Value>().await.ok();
     let code = envelope_code(body.as_ref());
     recent::record(method, &url, status, code.as_deref());
+    if let Some(api) = reporter {
+        // `server_starting` vem como texto em `detail`, sem envelope.
+        let starting = body.as_ref().and_then(|b| b.get("detail")).and_then(Value::as_str) == Some("server_starting");
+        diary::http_failure(api, method, &url, status, code.as_deref().or(starting.then_some("server_starting")));
+    }
     let detail = failure_detail(body.clone(), status);
     (body, Failure { status: Some(status), detail: detail.chars().take(500).collect(), retry_after, uncertain: post && status >= 500, code })
 }

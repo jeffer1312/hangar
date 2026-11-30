@@ -219,7 +219,13 @@ fn count_outcome(telemetry: &hangar_telemetry::Telemetry, estado: &Map<String, V
     }
     if !ok {
         let code = Code::known(text(estado, "codigo"), crate::update::FAILURE_CODES);
-        telemetry.count(Event::UpdateFailedCode, Dims::new().with("code", code), 1);
+        let mut dims = Dims::new().with("code", code);
+        // O passo que falhou só vale com o código dele: o campo de uma rodada anterior não explica outra falha.
+        if code.as_str() == "update_step_failed" && !text(estado, "passo_falhou").is_empty() {
+            dims = dims.with("step", DimValue::step_id(text(estado, "passo_falhou")))
+                .with("step_exit", Code::known(text(estado, "passo_saida"), hangar_telemetry::events::STEP_EXITS));
+        }
+        telemetry.count(Event::UpdateFailedCode, dims, 1);
     }
     Ok(())
 }
@@ -556,7 +562,7 @@ mod tests {
         use hangar_package::ExtractError;
         let errors = [UpdateError::Locked, UpdateError::Io(String::new()), UpdateError::Index(String::new()), UpdateError::NoPlatform(String::new()),
             UpdateError::Download(String::new()), UpdateError::Sha { expected: String::new(), got: String::new() }, UpdateError::Step(String::new()),
-            UpdateError::Swap(String::new()), UpdateError::Package(ExtractError::ManifestInvalid(String::new())),
+            UpdateError::StepFailed { id: String::new(), exit: "code_1", detail: String::new() }, UpdateError::Swap(String::new()), UpdateError::Package(ExtractError::ManifestInvalid(String::new())),
             UpdateError::Package(ExtractError::ShaMismatch(String::new())), UpdateError::Package(ExtractError::UnsafePath(String::new())),
             UpdateError::Package(ExtractError::ExistingDiffers(String::new())), UpdateError::Package(ExtractError::RenameFailed(io::Error::other("x"))),
             UpdateError::Package(ExtractError::Io(io::Error::other("x")))];

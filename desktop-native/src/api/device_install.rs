@@ -1,6 +1,6 @@
 //! Instalar o app nos aparelhos (`/api/device-install/*`, do hangar-server). A recusa vem como
 //! `{"error":{"code","detail"}}`, fora do envelope das outras rotas: o código é o que a tela traduz.
-use super::Api;
+use super::{Api, SendBy};
 use reqwest::Method;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -41,12 +41,16 @@ fn refusal(status: u16, body: Option<Value>) -> DeviceError {
 
 impl Api {
     async fn device_call(&self, method: Method, path: &str, query: &[(&str, &str)], body: Option<Value>, seconds: u64) -> Result<Value, DeviceError> {
-        let mut req = self.client.request(method, self.server_url(&["device-install", path], query)).timeout(Duration::from_secs(seconds));
+        let url = self.server_url(&["device-install", path], query);
+        let sent = method.clone();
+        let mut req = self.client.request(method, url.clone()).timeout(Duration::from_secs(seconds));
         if let Some(body) = body { req = req.json(&body); }
-        let response = req.send().await.map_err(|_| lost())?;
+        let response = req.send_by(self).await.map_err(|_| lost())?;
         let status = response.status();
         let value: Option<Value> = response.json().await.ok();
         if status.is_success() { return value.ok_or_else(lost); }
+        let code = value.as_ref().and_then(|v| v.pointer("/error/code")).and_then(Value::as_str).map(str::to_owned);
+        super::diary::http_failure(self, sent.as_str(), &url, status.as_u16(), code.as_deref());
         Err(refusal(status.as_u16(), value))
     }
 

@@ -21,7 +21,7 @@ use sqlx::PgPool;
 use sqlx::postgres::PgPoolOptions;
 use tokio::signal::unix::{SignalKind, signal};
 
-// Os 200 registros de falha de até 40 campos e os 5000 passos do dia cabem com folga junto dos contadores.
+// Os 200 registros de falha de até 64 campos e os 5000 passos do dia cabem com folga junto dos contadores.
 const MAX_BODY: usize = 2 * 1024 * 1024;
 /// O aviso de recusa são quatro campos curtos.
 const MAX_REFUSAL_BODY: usize = 1024;

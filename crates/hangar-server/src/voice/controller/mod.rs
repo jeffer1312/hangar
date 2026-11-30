@@ -197,6 +197,8 @@ pub struct Controller {
     detached: bool,
     /// Falha do evento anterior: a que vem logo antes do `Closed` foi a que encerrou a chamada.
     last_failure: Option<(&'static str, String)>,
+    /// Como a chamada acabou, para a telemetria (`events::VOICE_ENDS`): o código da falha que a encerrou ou o fim sem falha.
+    ended: &'static str,
     forwarded: HashMap<u64, Forwarded>,
     next_tool: u64,
     /// Sobe a cada aparelho que assume.
@@ -218,23 +220,24 @@ impl Controller {
             actions: Vec::new(), rows: Vec::new(), followed: HashSet::new(), muted: HashSet::new(), watched: HashSet::new(), talked: HashMap::new(), jev_switched: None,
             close_gate: ConfirmGate::default(), interrupt_gate: ConfirmGate::default(), shortcut_gate: Arc::default(), api_gate: ConfirmGate::default(), closing: false, last_screen: target.clone(), sent_turn: None, pending_question: None,
             spoken: HashSet::new(), heard_recent: String::new(), session_names: Vec::new(), target, plan_key: None, computer: None,
-            computer_runner: Arc::new(|objective, on_step| Box::pin(super::computer::run(objective, on_step))), computer_run: 0, detached: false, last_failure: None, forwarded: HashMap::new(),
+            computer_runner: Arc::new(|objective, on_step| Box::pin(super::computer::run(objective, on_step))), computer_run: 0, detached: false, last_failure: None, ended: "stopped", forwarded: HashMap::new(),
             next_tool: 0, owner_epoch: 0, next_offer: 0, latest_offer: None, snap: Snapshot { phase: "connecting", ..Snapshot::default() }, sent_state: None, sent_at: None, dirty: true }
     }
 
     fn ctx(&self) -> Ctx { Ctx { voice: self.voice.clone(), machines: self.machines.clone(), done: self.done.clone(), backoff: self.backoff.clone() } }
 
-    pub async fn run(mut self, events: async_channel::Receiver<VoiceEvent>, mut from_device: mpsc::UnboundedReceiver<ToController>) {
-        let Some(mut done_rx) = self.done_rx.take() else { return };
+    /// Devolve como a chamada acabou (`ended`).
+    pub async fn run(mut self, events: async_channel::Receiver<VoiceEvent>, mut from_device: mpsc::UnboundedReceiver<ToController>) -> &'static str {
+        let Some(mut done_rx) = self.done_rx.take() else { return self.ended };
         let watcher = tokio::spawn(watch::watcher(self.machines.clone(), self.backoff.clone(), self.done.clone()));
         let mut ask_tick = tokio::time::interval(Duration::from_secs(1));
         loop {
             let flush = self.dirty.then(|| self.sent_at.map_or_else(Instant::now, |at| at + STATE_EVERY));
             let go = tokio::select! {
-                event = events.recv() => match event { Ok(event) => self.on_event(event), Err(_) => false },
+                event = events.recv() => match event { Ok(event) => self.on_event(event), Err(_) => { self.ended = "engine_gone"; false } },
                 msg = from_device.recv() => match msg {
                     Some(msg) => self.on_device(msg),
-                    None => { log("device channel closed"); self.voice.stop(); false }
+                    None => { log("device channel closed"); self.voice.stop(); self.ended = "device_gone"; false }
                 },
                 Some(done) = done_rx.recv() => self.on_done(done),
                 _ = ask_tick.tick() => { self.ask_expiry(); true }
@@ -252,6 +255,7 @@ impl Controller {
         self.flush_state();
         watcher.abort();
         log("controller end");
+        self.ended
     }
 
     fn on_device(&mut self, msg: ToController) -> bool {
@@ -307,6 +311,7 @@ impl Controller {
             VoiceEvent::Phase(Phase::Closed) => {
                 // A chamada morreu por falha: o aparelho recebe o código, não só o retrato.
                 if let Some((code, text)) = last_failure {
+                    self.ended = code;
                     self.device.send(ServerMsg::Error { code: code.to_owned(), detail: Some(text) });
                 }
                 self.stop_computer();

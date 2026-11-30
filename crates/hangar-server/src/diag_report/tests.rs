@@ -343,7 +343,24 @@ fn entry(at: chrono::DateTime<Local>, n: usize) -> DiaryEntry {
 fn facts(problems: Vec<DiaryEntry>, sessions: Vec<collect::SessionFact>, accounts: Vec<AccountFact>) -> Facts {
     Facts { now: Local::now(), versions: versions(), sessions: Sessions { list_error: None, facts: sessions }, accounts: Ok(accounts),
         diary: Diary { problems, restarts: Vec::new() }, server_log: vec!["10:00:00 WARN x code=y".into()],
-        python: [("hangar.sse".to_owned(), [2, 1])].into(), updates: Vec::new() }
+        python: [("hangar.sse".to_owned(), [2, 1])].into(), updates: Vec::new(), boot: Vec::new() }
+}
+
+/// O relatório lê o arquivo da subida só pelos valores fechados: pid e valor estranho não saem.
+#[test]
+fn the_boot_section_says_how_far_each_life_got_in_closed_values() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(super::boot_lines(dir.path()).is_empty());
+    hangar_boot::trace::start(dir.path(), 4242, Some(1.0), "2026-11-29T10:00:00-03:00", |_, _| false).unwrap();
+    hangar_boot::trace::reach(dir.path(), 4242, "harness").unwrap();
+    hangar_boot::trace::outside(dir.path(), 4242, Some("sigabrt"), Some("watchdog"), Some("valor estranho")).unwrap();
+    hangar_boot::trace::start(dir.path(), 4343, None, "2026-11-29T10:05:00-03:00", |_, _| false).unwrap();
+    let lines = super::boot_lines(dir.path());
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("- esta vida") && lines[0].contains("etapa start"), "{}", lines[0]);
+    assert!(lines[1].contains("etapa harness") && lines[1].contains("exit sigabrt") && lines[1].contains("encerrada pelo lançador"), "{}", lines[1]);
+    assert!(lines[1].contains("health_reply other"), "valor fora da lista sai other: {}", lines[1]);
+    assert!(!lines.join(" ").contains("4242") && !lines.join(" ").contains("estranho"));
 }
 
 fn input() -> ClientInput {
@@ -368,7 +385,7 @@ fn report_has_the_summary_first_and_the_sections_in_order() {
     assert!(value["code"].is_null() && value["agent"].is_null());
     let said = text.find("travou a fila").unwrap();
     let mut last = said;
-    for section in ["## Cliente", "## Sessões", "## Contas", "## Versões", "## Reinícios e atualizações", "## hangar-server.log",
+    for section in ["## Cliente", "## Sessões", "## Contas", "## Versões", "## Reinícios e atualizações", "## Subida do servidor", "## hangar-server.log",
         "## Log do Python (contagem)", "## Diário (24 h)"] {
         let at = text.find(section).unwrap_or_else(|| panic!("falta {section}"));
         assert!(at > last, "{section} fora de ordem");

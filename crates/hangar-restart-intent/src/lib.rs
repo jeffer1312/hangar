@@ -4,5 +4,5 @@
 mod intent;
 
 pub use intent::{
-    ExitRecord, FILE, Journal, Marked, RestartIntent, UpdateRun, previous_exit, update_run,
+    ExitRecord, FILE, Journal, Marked, RestartIntent, UpdateRun, journal_cause, previous_exit, update_run,
 };

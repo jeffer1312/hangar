@@ -13,8 +13,9 @@ pub struct RecentFailure { pub ts: f64, pub route: String, pub status: u16, pub 
 /// Chave = origem do endereço que respondeu (ou não respondeu); mais recente na frente.
 static FAILURES: LazyLock<Mutex<HashMap<String, VecDeque<RecentFailure>>>> = LazyLock::new(Default::default);
 
-// Segmentos cujo valor seguinte é nome ou caminho (o `rotaGenerica` do core): viram `*`.
-const OPAQUE: [&str; 8] = ["sessions", "servers", "agents", "archive", "claude-configs", "projects", "codex-contas", "conta-estado"];
+// Segmentos cujo valor seguinte é nome, caminho ou id (o `rotaGenerica` do core e os `{x}` das rotas do servidor): viram `*`.
+const OPAQUE: [&str; 15] = ["sessions", "servers", "agents", "archive", "claude-configs", "projects", "codex-contas", "antigravity-contas",
+    "conta-estado", "tasks", "subagents", "ports", "pages", "entries", "hangar-terminals"];
 
 pub(super) fn origin(url: &Url) -> String { url.origin().ascii_serialization() }
 
@@ -39,13 +40,22 @@ pub(super) fn recent(origins: &[String]) -> Vec<RecentFailure> {
     all
 }
 
-fn generic_route(path: &str) -> String {
-    let mut out: Vec<&str> = Vec::new();
-    for segment in path.split('/') {
+/// Do `/api/` em diante (o prefixo do endereço salvo não entra). Segmento com algo além de letra minúscula, `-` e `_`
+/// (id, porta, arquivo, nome com número) também vira `*`: nome de rota do servidor não tem isso.
+pub(super) fn generic_route(path: &str) -> String {
+    let path = path.find("/api/").map_or(path, |at| &path[at..]);
+    let segments: Vec<&str> = path.split('/').collect();
+    let mut out: Vec<&str> = Vec::with_capacity(segments.len());
+    for (at, segment) in segments.iter().enumerate() {
+        let last = at + 1 == segments.len();
         let hide = match out.last() {
+            // A lista ao vivo (`/api/sessions/events`), a reserva e o progresso da criação são rota, não sessão.
+            Some(&"sessions") => !(last && out.len() == 3 && matches!(*segment, "events" | "prewarm" | "creation-progress")),
+            Some(&"queue") => *segment != "reorder",
+            Some(&"plugins") => *segment != "marketplaces",
             Some(prev) if OPAQUE.contains(prev) => true,
-            Some(&"queue") => segment != "reorder",
-            _ => false,
+            // `/api/archive/{project}/{session_id}`: o segundo também é da conversa.
+            _ => (out.len() >= 2 && out[out.len() - 2] == "archive") || !segment.bytes().all(|b| b.is_ascii_lowercase() || b == b'-' || b == b'_'),
         };
         out.push(if hide && !segment.is_empty() { "*" } else { segment });
     }
@@ -66,6 +76,24 @@ mod tests {
         assert_eq!(generic_route("/api/sessions/x/queue/reorder"), "/api/sessions/*/queue/reorder");
         assert_eq!(generic_route("/api/archive/-home-fulano-proj"), "/api/archive/*");
         assert_eq!(generic_route("/api/diag/report"), "/api/diag/report");
+    }
+
+    #[test]
+    fn route_hides_ids_files_and_the_address_prefix_but_keeps_route_words() {
+        assert_eq!(generic_route("/api/sessions/events"), "/api/sessions/events");
+        assert_eq!(generic_route("/api/sessions/events/events"), "/api/sessions/*/events");
+        assert_eq!(generic_route("/api/sessions/prewarm"), "/api/sessions/prewarm");
+        assert_eq!(generic_route("/api/sessions/creation-progress"), "/api/sessions/creation-progress");
+        assert_eq!(generic_route("/api/sessions/prewarm/history"), "/api/sessions/*/history", "sessão com esse nome continua escondida");
+        assert_eq!(generic_route("/api/sessions/pm-1/tasks/t9/stop"), "/api/sessions/*/tasks/*/stop");
+        assert_eq!(generic_route("/api/sessions/a/subagents/agent-x/message"), "/api/sessions/*/subagents/*/message");
+        assert_eq!(generic_route("/api/archive/-home-fulano/abc-uuid/resume"), "/api/archive/*/*/resume");
+        assert_eq!(generic_route("/api/plugins/fmt@market/install"), "/api/plugins/*/install");
+        assert_eq!(generic_route("/api/plugins/marketplaces"), "/api/plugins/marketplaces");
+        assert_eq!(generic_route("/api/uploads/Foto 1.png"), "/api/uploads/*");
+        assert_eq!(generic_route("/hangar/api/sessions/x/history"), "/api/sessions/*/history");
+        assert_eq!(generic_route("/api/sessions"), "/api/sessions");
+        assert_eq!(generic_route("/api/config-sync/bundle"), "/api/config-sync/bundle");
     }
 
     #[test]
