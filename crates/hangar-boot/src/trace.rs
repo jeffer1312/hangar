@@ -30,10 +30,13 @@ pub struct Trace {
 
 /// Começo desta vida: devolve a anterior (de outro pid) e grava esta em `start`. `alive(pid, nascimento)`: a vida do
 /// arquivo ainda está de pé; aí o arquivo é dela e fica.
+/// A anterior fica guardada em `previous`, uma só, para o relatório de diagnóstico ler depois desta subida.
 pub fn start(dir: &Path, pid: u32, birth: Option<f64>, now: &str, alive: impl Fn(u32, f64) -> bool) -> std::io::Result<Option<Trace>> {
-    let previous = read(dir).filter(|trace| trace.pid != pid);
+    let raw = raw(dir).filter(|value| value.get("pid").and_then(Value::as_u64) != Some(u64::from(pid)));
+    let previous = raw.as_ref().and_then(parse);
     if previous.as_ref().is_some_and(|trace| trace.birth.is_some_and(|birth| alive(trace.pid, birth))) { return Ok(None); }
-    write(dir, &json!({"pid": pid, "birth": birth, "started": now, "step": "start"}))?;
+    let kept = raw.map(|mut value| { if let Some(map) = value.as_object_mut() { map.remove("previous"); } value });
+    write(dir, &json!({"pid": pid, "birth": birth, "started": now, "step": "start", "previous": kept}))?;
     Ok(previous)
 }
 
@@ -63,8 +66,12 @@ fn update(dir: &Path, pid: u32, change: impl FnOnce(&mut Map<String, Value>)) ->
 
 fn raw(dir: &Path) -> Option<Value> { serde_json::from_slice(&std::fs::read(dir.join(FILE)).ok()?).ok() }
 
-pub fn read(dir: &Path) -> Option<Trace> {
-    let value = raw(dir)?;
+pub fn read(dir: &Path) -> Option<Trace> { parse(&raw(dir)?) }
+
+/// A vida anterior que a subida desta guardou.
+pub fn read_previous(dir: &Path) -> Option<Trace> { parse(raw(dir)?.get("previous")?) }
+
+fn parse(value: &Value) -> Option<Trace> {
     let text = |key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
     let yes = |key: &str| value.get(key).and_then(Value::as_bool).unwrap_or(false);
     Some(Trace {
@@ -118,6 +125,7 @@ mod tests {
             stopped: false, exit: Some("sigabrt".into()), cause: Some("watchdog".into()), health_reply: Some("timeout".into()) },
             "a etapa de outro pid não conta e o lançador só acrescenta");
         assert_eq!(read(dir.path()).unwrap().step, "start");
+        assert_eq!(read_previous(dir.path()), Some(previous), "a anterior fica para o relatório");
         ready(dir.path(), 11).unwrap();
         stopped(dir.path(), 11).unwrap();
         let mine = read(dir.path()).unwrap();
