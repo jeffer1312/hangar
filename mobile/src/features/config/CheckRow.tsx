@@ -1,3 +1,4 @@
+import type { ReactNode } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../ui/Icon';
@@ -5,9 +6,12 @@ import { haptic } from '../../ui/haptics';
 import { useSettingsColors } from './colors';
 
 /** Linha de marcar várias, dentro de um `SectionCard`: o quadrado diz o estado e o toque inteiro troca. */
-export function CheckRow({ title, description, checked, onToggle, disabled, dot, onLongPress, longPressLabel }: {
+export function CheckRow({ title, description, meta, metaLabel, checked, onToggle, disabled, dot, onLongPress, longPressLabel }: {
   title: string;
   description?: string;
+  /** Linha desenhada sob o título; `metaLabel` é o mesmo texto para o leitor de tela. */
+  meta?: ReactNode;
+  metaLabel?: string;
   checked: boolean;
   onToggle: () => void;
   disabled?: boolean;
@@ -19,7 +23,7 @@ export function CheckRow({ title, description, checked, onToggle, disabled, dot,
 }) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
-  return <Pressable accessibilityRole="checkbox" accessibilityLabel={title} accessibilityHint={description}
+  return <Pressable accessibilityRole="checkbox" accessibilityLabel={title} accessibilityHint={[metaLabel, description].filter(Boolean).join('. ') || undefined}
     accessibilityState={{ checked, disabled }} disabled={disabled}
     onPress={() => { haptic.selection(); onToggle(); }}
     onLongPress={onLongPress ? () => { haptic.selection(); onLongPress(); } : undefined}
@@ -29,6 +33,7 @@ export function CheckRow({ title, description, checked, onToggle, disabled, dot,
     {dot ? <View style={[styles.dot, { backgroundColor: dot === 'on' ? theme.tokens.status.success : c.faint }]} /> : null}
     <View style={styles.texts}>
       <Text style={[styles.title, { color: c.text }]}>{title}</Text>
+      {meta}
       {description ? <Text style={[styles.description, { color: c.muted }]}>{description}</Text> : null}
     </View>
     <View style={[styles.box, checked ? { backgroundColor: c.accent, borderColor: c.accent } : { borderColor: c.borderStrong }]}>

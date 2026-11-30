@@ -30,6 +30,8 @@ export type AccountDeviceStatus = 'pending' | 'approved' | 'revoked';
 export interface AccountDevice {
   device_id: string; name: string; status: AccountDeviceStatus; created_at: number; approved_at: number | null; revoked_at: number | null;
   install_code?: string | null;
+  /** `machine` (PC da conta) ou `device`; serviço antigo não manda e todo mundo é aparelho. */
+  kind?: string;
   /** Último pedido do aparelho ao serviço, cidade aproximada do endereço dele e emulador pelo nome; serviço antigo não manda. */
   last_used?: number | null; city?: string | null; test?: boolean;
 }
