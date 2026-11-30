@@ -208,7 +208,7 @@ const EXIT_KINDS: &[&str] = &["crash", "update", "requested"];
 /// Causas que as marcas, a parada e o journal (`journal_cause` do `hangar_restart_intent`) gravam; outra sai `other`.
 const EXIT_CAUSES: &[&str] = &["none", "package", "rollback", "checkout", "migrate", "restart_only", "dev_mode", "sigterm", "sigint",
     "serve_failed", "out_of_memory", "timeout", "signal", "exit_code", "core_dump", "watchdog", "resources", "start_limit_hit",
-    "ctrl_c", "ctrl_break", "ctrl_close", "ctrl_logoff", "ctrl_shutdown"];
+    "ctrl_c", "ctrl_break", "ctrl_close", "ctrl_logoff", "ctrl_shutdown", "panic"];
 
 /// O registro de saúde de uma saída: código de `events::HEALTH`, causa fechada, chaves próprias do retrato e quando
 /// a vida saiu.

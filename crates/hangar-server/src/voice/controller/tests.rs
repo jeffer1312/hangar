@@ -7,7 +7,6 @@ use crate::voice::test_support::{fake_app_server, push_speech, push_tool};
 use axum::{Router, extract::{Path, Query, State}, http::header::CONTENT_TYPE, response::IntoResponse, routing::{delete, get, post}};
 use std::net::SocketAddr;
 
-// O axum daqui é sem a feature `json`.
 #[test]
 fn telemetry_every_failure_that_ends_a_call_has_a_voice_end_name() {
     use hangar_telemetry::events::VOICE_ENDS;
@@ -18,6 +17,7 @@ fn telemetry_every_failure_that_ends_a_call_has_a_voice_end_name() {
     }
 }
 
+// O axum daqui é sem a feature `json`.
 fn js(v: Value) -> axum::response::Response { ([(CONTENT_TYPE, "application/json")], v.to_string()).into_response() }
 
 #[derive(Default)]

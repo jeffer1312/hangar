@@ -106,7 +106,9 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
         operacao: [report.metadata.runtime, report.metadata.updateId].filter(Boolean).join(' · '),
       };
       // A queda pode ter sido noutro binário: o runtime é o do relatório, nunca o do app que a reenvia.
-      const fatalBuild = { ...build, runtime: report.metadata.runtime ?? undefined };
+      // A versão do app só vale quando a queda foi neste binário e nesta atualização; senão fica de fora.
+      const sameBuild = (report.metadata.runtime ?? null) === (runtimeVersion ?? null) && (report.metadata.updateId ?? null) === (updateId ?? null);
+      const fatalBuild = { versao: sameBuild ? build.versao : undefined, runtime: report.metadata.runtime ?? undefined };
       const eventos = [{ ...event, ...fatalBuild }, { ...fatalTelemetryEvent(report), ...fatalBuild, cliente: client, cli, seq: ++seq }];
       const response = await fetch(`${base}/api/diag`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${server.token}` },

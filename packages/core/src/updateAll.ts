@@ -1,6 +1,6 @@
 import { acceptUpdateWarningsEm, getAtualizacaoEm, getAutoReportEm, getIdentificadorEm, getTelemetry, getUpdateNotesEm, iniciarAtualizacaoEm, knowsTelemetryScope, type TelemetrySetting, type UpdateAcceptResult } from './api';
 import { isOwnMachine } from './machineImport';
-import { classeDoErro, registrar as registerDiagnostic } from './diag';
+import { errorClass, registrar as registerDiagnostic } from './diag';
 import type { Server } from './servers';
 import type { Atualizacao, AtualizacaoEstado, UpdateMode, UpdateNotes } from './types';
 import * as m from './paraglide/messages';
@@ -82,7 +82,7 @@ export function ownUpdatableServers(list: readonly Server[]): Server[] {
 async function unanswered<T, R>(list: readonly Server[], read: (server: Server) => Promise<T>, pending: (server: Server, answer: T) => R | undefined,
   failure: string): Promise<R[]> {
   const reads = await Promise.all(ownUpdatableServers(list).map((server) => read(server).then((answer) => ({ result: pending(server, answer) }), (error: unknown) => {
-    registerDiagnostic({ evento: failure, nivel: 'aviso', codigo: error instanceof Error ? error.name : 'erro', classe: classeDoErro(error) }, server.baseUrl);
+    registerDiagnostic({ evento: failure, nivel: 'aviso', codigo: error instanceof Error ? error.name : 'erro', classe: errorClass(error) }, server.baseUrl);
     return { result: undefined };
   })));
   return reads.flatMap(({ result }) => result === undefined ? [] : [result]);

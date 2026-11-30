@@ -44,8 +44,10 @@ it('espera credenciais próprias e confirma o diário depois do ACK do servidor'
   const { cli, seq, ...crash } = body.eventos[1];
   expect(typeof cli).toBe('string'); expect(typeof seq).toBe('number');
   // A queda é de outro binário: o runtime vem do relatório dela, não do app que a reenvia.
-  expect(crash).toEqual({ evento: 'app.crash', ts: report.timestamp, codigo: 'TypeError', tela: report.route, cliente: 'ios', versao: '0.1.0', runtime: 'native-2' });
-  expect(body.eventos[0].runtime).toBe('native-2');
+  // A versão do app que reenvia não é a da queda: sem saber a dela, fica de fora.
+  expect(crash).toEqual({ evento: 'app.crash', ts: report.timestamp, codigo: 'TypeError', tela: report.route, cliente: 'ios', runtime: 'native-2' });
+  expect(body.eventos[0]).toMatchObject({ runtime: 'native-2' });
+  expect(body.eventos[0]).not.toHaveProperty('versao');
   expect(JSON.stringify(body)).not.toContain('private-token');
   expect(JSON.parse(disk.get('diagnostics.lastFatalError')!).pending).toBe(false);
 }, 20000);

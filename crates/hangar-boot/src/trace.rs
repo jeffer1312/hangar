@@ -32,7 +32,10 @@ pub struct Trace {
 /// arquivo ainda está de pé; aí o arquivo é dela e fica.
 /// A anterior fica guardada em `previous`, uma só, para o relatório de diagnóstico ler depois desta subida.
 pub fn start(dir: &Path, pid: u32, birth: Option<f64>, now: &str, alive: impl Fn(u32, f64) -> bool) -> std::io::Result<Option<Trace>> {
-    let raw = raw(dir).filter(|value| value.get("pid").and_then(Value::as_u64) != Some(u64::from(pid)));
+    // O pid sozinho não diz que é esta vida: reaproveitado depois de um reboot, o nascimento é outro.
+    let this_life = |value: &Value| value.get("pid").and_then(Value::as_u64) == Some(u64::from(pid))
+        && value.get("birth").and_then(Value::as_f64) == birth;
+    let raw = raw(dir).filter(|value| !this_life(value));
     let previous = raw.as_ref().and_then(parse);
     if previous.as_ref().is_some_and(|trace| trace.birth.is_some_and(|birth| alive(trace.pid, birth))) { return Ok(None); }
     let kept = raw.map(|mut value| { if let Some(map) = value.as_object_mut() { map.remove("previous"); } value });
@@ -130,6 +133,16 @@ mod tests {
         stopped(dir.path(), 11).unwrap();
         let mine = read(dir.path()).unwrap();
         assert!(mine.ready && mine.stopped);
+    }
+
+    /// O pid volta a ser usado (reboot, religada rápida no Windows): outra hora de nascimento é outra vida.
+    #[test]
+    fn a_reused_pid_with_another_birth_is_the_previous_life() {
+        let dir = tempfile::tempdir().unwrap();
+        start(dir.path(), 10, Some(1.0), "t0", |_, _| false).unwrap();
+        reach(dir.path(), 10, "harness").unwrap();
+        let previous = start(dir.path(), 10, Some(5.0), "t1", |_, _| false).unwrap();
+        assert_eq!(previous.map(|trace| (trace.birth, trace.step)), Some((Some(1.0), "harness".to_owned())));
     }
 
     #[test]

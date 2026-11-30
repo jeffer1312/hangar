@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 import {
-  classeDoErro, mergeTourProgress, mobileTourOutcome, planMobileTour, registrarDiag, runAction, runChoice, runDropStep, sameTourProgress, seenTip, seenTour,
+  errorClass, mergeTourProgress, mobileTourOutcome, planMobileTour, registrarDiag, runAction, runChoice, runDropStep, sameTourProgress, seenTip, seenTour,
   startTourRun, tipsSwitch, tourProgressFor, type Server, type TourChoice, type TourHomeMode, type TourProgress, type TourRun, type TourStep,
 } from '@hangar/core';
 import { prefs } from '../../stores/prefs';
@@ -42,7 +42,7 @@ export const useTour = create<TourState>(() => ({
 const servers = (): Server[] => ownServers(useServers.getState().servers).filter((s) => !s.disabled && s.baseUrl !== DEMO_BASE_URL);
 
 const failed = (code: string, e: unknown) =>
-  registrarDiag({ evento: 'tour.sync_failed', nivel: 'aviso', codigo: code, classe: classeDoErro(e), detalhe: e instanceof Error ? e.message : String(e) });
+  registrarDiag({ evento: 'tour.sync_failed', nivel: 'aviso', codigo: code, classe: errorClass(e), detalhe: e instanceof Error ? e.message : String(e) });
 
 function push(patch: TourProgress) {
   for (const server of servers()) tourProgressFor(server, patch).catch((e: unknown) => failed('tour_progress_put_failed', e));

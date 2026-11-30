@@ -49,7 +49,7 @@ export interface Evento {
   /** Versão do app (números com ponto) e, no Expo, o `native-N` do binário. */
   versao?: string;
   runtime?: string;
-  /** Classe do erro pela `classeDoErro`; o texto do erro não sai do aparelho. */
+  /** Classe do erro pela `errorClass`; o texto do erro não sai do aparelho. */
   classe?: string;
   /** Falha de rede: a máquina aberta no app (`self`) ou outra cadastrada (`peer`). */
   alvo?: 'self' | 'peer';
@@ -73,7 +73,7 @@ const HTTP_CLASSES = new Set([400, 401, 403, 404, 405, 408, 409, 410, 413, 422, 
 
 /** A classe do erro numa lista fechada (`ERROR_CLASSES` do servidor), lida aqui do tipo, do status e do código; a
  *  mensagem só é olhada no aparelho e nunca vai ao diário pela classe. `undefined` quando nada diz. */
-export function classeDoErro(error: unknown): string | undefined {
+export function errorClass(error: unknown): string | undefined {
   if (!error || typeof error !== 'object') return undefined;
   const { name, message, status, code } = error as { name?: unknown; message?: unknown; status?: unknown; code?: unknown };
   if (code === 'server_starting') return 'server_starting';

@@ -445,7 +445,6 @@ export const CAUSES: Record<string, string> = {
   window_close: "a janela de login não fechou depois da renovação",
   login_needed_missing: "a conta não tinha como renovar o login (sem token de renovação)",
   login_needed_expired: "o token de renovação da conta venceu",
-  quick_backoff: "a renovação rápida ainda esperava passar a falha anterior",
   quick_cli: "a renovação rápida pelo CLI não trocou o token",
   tls: "a conexão segura (TLS) falhou",
   unreachable: "o endereço do servidor não estava ao alcance",

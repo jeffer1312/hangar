@@ -239,13 +239,14 @@ impl AccountService {
     }
 
     /// A falha com a conta e a etapa no log e no diário: `renovacao-falhou` sozinho não diz o que caiu
-    /// nem em qual conta. A espera da renovação rápida se repete a cada leitura da lista e não é tentativa.
+    /// nem em qual conta. A espera da renovação rápida se repete a cada leitura da lista e não é tentativa; a
+    /// renovação rápida que não trocou o token é, e vai à telemetria.
     fn failed(&self, account: &Account, stage: &'static str, cause: impl std::fmt::Display) -> &'static str {
         tracing::warn!(code = "claude_refresh_failed", account = %account.id, stage, reason = %cause, "renovação do login do Claude falhou");
         if !matches!(stage, "quick_backoff" | "quick_cli") {
             self.renewal_event(account, stage, "erro", "renovacao-falhou", serde_json::json!({"detalhe": cause.to_string()}));
-            report_refresh(&account.home, stage);
         }
+        if stage != "quick_backoff" { report_refresh(&account.home, stage); }
         "renovacao-falhou"
     }
 

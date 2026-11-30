@@ -360,7 +360,6 @@ fn report_psmux_off(off: crate::list::mux::DirectOff) -> bool {
         vec![("psmux_version", off.version.as_str().to_owned())], None)
 }
 
-/// O motor dos testes do servidor; `consent` responde ao aviso, senão fica sem resposta.
 /// Conta os avisos e erros do log que trazem um `code` da lista `WARN_CODES`, pelo módulo que escreveu; a mensagem
 /// e os outros campos nunca são lidos.
 pub(crate) struct WarnCounter;
@@ -411,6 +410,7 @@ pub(crate) fn update_check(result: &'static str, code: Option<&'static str>) {
     telemetry.count(Event::UpdateCheck, dims, 1);
 }
 
+/// O motor dos testes do servidor; `consent` responde ao aviso, senão fica sem resposta.
 #[cfg(test)]
 pub(crate) fn test_telemetry(home: &std::path::Path, consent: bool) -> Arc<Telemetry> {
     let telemetry = Telemetry::for_test(home, Arc::new(chrono::Utc::now));

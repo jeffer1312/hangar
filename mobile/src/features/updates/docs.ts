@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
-import { classeDoErro, getArrivedNews, getManual, getNewsHistory, intlLocale, registrarDiag, type Manual, type NewsHistory, type Server, type UpdateNewsPlatforms } from '@hangar/core';
+import { errorClass, getArrivedNews, getManual, getNewsHistory, intlLocale, registrarDiag, type Manual, type NewsHistory, type Server, type UpdateNewsPlatforms } from '@hangar/core';
 import { prefs } from '../../stores/prefs';
 import { markShownNews, markSeen, updateDeviceId } from './pending';
 import * as m from '../../paraglide/messages';
@@ -78,7 +78,7 @@ function useDoc<T extends NewsHistory | Manual>(server: Server | null, kind: Kin
     }).catch((e: unknown) => {
       if (hit) {
         const code = (e as { code?: string } | null)?.code ?? 'docs_refresh_failed';
-        registrarDiag({ evento: 'docs.refresh_failed', nivel: 'aviso', codigo: code, classe: classeDoErro(e), detalhe: `${kind}: ${e instanceof Error ? e.message : String(e)}` });
+        registrarDiag({ evento: 'docs.refresh_failed', nivel: 'aviso', codigo: code, classe: errorClass(e), detalhe: `${kind}: ${e instanceof Error ? e.message : String(e)}` });
       }
       // Com o guardado na tela, a falha da releitura não apaga o que a pessoa está lendo.
       if (alive && !hit) setState({ status: 'error', message: errorText(e) });
@@ -110,7 +110,7 @@ export function useUnseenNews(server: Server | null, listShown: boolean): Readon
       seenThrough.set(server.id, Math.max(seenThrough.get(server.id) ?? 0, arrived.through));
       markSeen(server, arrived.through);
     }).catch((e: unknown) => {
-      registrarDiag({ evento: 'update.arrived_failed', nivel: 'aviso', codigo: 'update_arrived_failed', classe: classeDoErro(e), detalhe: e instanceof Error ? e.message : String(e) });
+      registrarDiag({ evento: 'update.arrived_failed', nivel: 'aviso', codigo: 'update_arrived_failed', classe: errorClass(e), detalhe: e instanceof Error ? e.message : String(e) });
     });
     return () => { alive = false; };
   }, [server?.id, server?.baseUrl, server?.token, listShown]);
@@ -130,7 +130,7 @@ export function useDocsEntry(server: Server | null): { visible: boolean; count: 
       setProbe({ id: server.id, forbidden: false, count });
     }).catch((e: unknown) => {
       const forbidden = (e as { status?: number } | null)?.status === 403;
-      if (!forbidden) registrarDiag({ evento: 'update.arrived_failed', nivel: 'aviso', codigo: 'update_arrived_failed', classe: classeDoErro(e), detalhe: e instanceof Error ? e.message : String(e) });
+      if (!forbidden) registrarDiag({ evento: 'update.arrived_failed', nivel: 'aviso', codigo: 'update_arrived_failed', classe: errorClass(e), detalhe: e instanceof Error ? e.message : String(e) });
       if (alive) setProbe({ id: server.id, forbidden, count: 0 });
     });
     return () => { alive = false; };
