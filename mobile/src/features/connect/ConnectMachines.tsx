@@ -150,10 +150,10 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
   </>;
 }
 
-/** Conta sem e-mail confirmado não recupera a senha: o aviso pode ser adiado por uma semana, por conta. */
+/** Conta sem e-mail não recupera a senha: o aviso pode ser adiado por uma semana, por conta. Com um pendente, a linha da conta já diz. */
 function EmailBanner({ onAdd }: { onAdd: () => void }) {
   const name = useConnect((s) => s.account?.name ?? '');
-  const missing = useConnect((s) => !!s.email && !s.email.email);
+  const missing = useConnect((s) => !!s.email && !s.email.email && !s.email.pending);
   const [dismissed, setDismissed] = useState('');
   const key = EMAIL_BANNER_KEY + name;
   if (!missing || dismissed === name || Date.now() < (prefs.getNumber(key) ?? 0) + EMAIL_BANNER_SNOOZE_MS) return null;

@@ -361,3 +361,10 @@ describe('remover um computador da conta', () => {
     expect(button(m.connect_computer_remove())).toBeTruthy();
   });
 });
+
+it('com um e-mail ainda pendente não mostra o aviso: a linha da conta já diz que falta confirmar', async () => {
+  emailState = { email: null, pending: 'ana@example.com' };
+  await render();
+  await vi.waitFor(() => expect(el.textContent).toContain(m.connect_email_pending({ email: 'ana@example.com' })));
+  expect(el.textContent).not.toContain(m.connect_email_banner());
+});
