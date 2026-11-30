@@ -470,7 +470,11 @@ fn load_at(path: &Path, tabs_full: bool) -> RowLayout {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return RowLayout::default_for(tabs_full),
         // Sem conseguir ler, o arquivo fica onde está: pode ser só permissão ou um instante.
-        Err(e) => { crate::log_line(&format!("row_layout: arquivo ilegível em {}: {e}", path.display())); return RowLayout::default_for(tabs_full) }
+        Err(e) => {
+            crate::log_line(&format!("row_layout: arquivo ilegível em {}: {e}", path.display()));
+            UNREADABLE.store(true, Ordering::Relaxed);
+            return RowLayout::default_for(tabs_full);
+        }
     };
     match serde_json::from_slice::<Value>(&bytes) {
         Ok(value) => RowLayout::from_value(&value, tabs_full),
@@ -485,8 +489,14 @@ fn load_at(path: &Path, tabs_full: bool) -> RowLayout {
     }
 }
 
+/// O arquivo existe e não se leu: gravar agora apagaria o layout que a pessoa tinha.
+static UNREADABLE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Bloqueante. Só a geração mais nova grava.
 pub fn save(generation: u64) -> std::io::Result<()> {
+    if UNREADABLE.load(Ordering::Relaxed) {
+        return Err(std::io::Error::other("row-layout.json não pôde ser lido; nada foi gravado para não apagá-lo"));
+    }
     static WRITTEN: Mutex<u64> = Mutex::new(0);
     let value = get();
     crate::appearance::save_json(path(), generation, &WRITTEN, &value)
