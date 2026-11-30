@@ -210,7 +210,7 @@ async fn public_as(st: Arc<AppState>, req: Request, guest: Option<crate::login_g
         .map(|s| s.inactive_days);
         let value = if detail {
             let path = path.unwrap_or_default();
-            reach(guest.as_ref(), &path)?;
+            if let Some(guest) = guest.as_ref() { worktrees::guest_inside_worktree(&path, &guest_root(guest))?; }
             worktrees::status_allowed(
                 &path,
                 &ctx.roots,
@@ -497,9 +497,6 @@ async fn mutation(st: Arc<AppState>, req: Request, route: String, guest: Option<
                     &["fetch", "--all", "--prune"],
                 )?;
             }
-            let settings = hangar_workspace::worktree_settings::WorktreeSettings::load_at(
-                &st.origins_home.join(".hangar/worktree-settings.json"),
-            )?;
             let location = match guest_location {
                 Some(location) => {
                     // ponytail: confere antes do `git worktree add`; troca por link no meio exige escrever na pasta
@@ -507,7 +504,9 @@ async fn mutation(st: Arc<AppState>, req: Request, route: String, guest: Option<
                     hangar_workspace::git::confined_target(Path::new(&repo), Path::new(root), &location, &name)?;
                     location
                 }
-                None => settings.location_path(&st.origins_home)?,
+                None => hangar_workspace::worktree_settings::WorktreeSettings::load_at(
+                    &st.origins_home.join(".hangar/worktree-settings.json"),
+                )?.location_path(&st.origins_home)?,
             };
             let created = hangar_workspace::git::create_worktree_at(
                 Path::new(&repo),

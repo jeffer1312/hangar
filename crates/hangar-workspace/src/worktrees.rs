@@ -1203,11 +1203,36 @@ pub fn guest_inside(path: &str, root: &str) -> Result<()> {
     if within(&real(Path::new(path)), root) { Ok(()) } else { Err(error(403, "root not allowed")) }
 }
 
-/// `guest_inside` do repositório e do principal dele: o git de uma worktree também grava no principal.
+/// `guest_inside` do repositório, do principal dele e dos diretórios onde o git grava: o `.git` em
+/// arquivo pode apontar para qualquer lugar, e o git de uma worktree também grava no principal.
 pub fn guest_inside_repo(path: &str, root: &str) -> Result<()> {
     guest_inside(path, root)?;
     let top = repo_root_of(path).ok_or_else(|| error(404, "repositório não encontrado"))?;
-    guest_inside(&main_repo_of(&top), root)
+    guest_inside(&main_repo_of(&top), root)?;
+    let (git_dir, common) = git_dirs(&top).ok_or_else(|| error(403, "root not allowed"))?;
+    if within(&git_dir, root) && within(&common, root) { Ok(()) } else { Err(error(403, "root not allowed")) }
+}
+
+/// `guest_inside_repo` de uma worktree do detalhe; a residual (sem `.git`) vale pelo principal registrado,
+/// que `status_allowed` só acha dentro das raízes que recebe.
+pub fn guest_inside_worktree(path: &str, root: &str) -> Result<()> {
+    if worktree_residual::missing_git(Path::new(path)) { return guest_inside(path, root); }
+    guest_inside_repo(path, root)
+}
+
+/// O diretório git efetivo de `top` e o comum dele, pelo caminho real; `.git` ilegível é `None`.
+fn git_dirs(top: &str) -> Option<(PathBuf, PathBuf)> {
+    let dot = Path::new(top).join(".git");
+    let git_dir = if dot.is_file() {
+        let raw = std::fs::read_to_string(&dot).ok()?;
+        normpath(&Path::new(top).join(raw.trim().strip_prefix("gitdir: ")?))
+    } else { dot };
+    let common = match std::fs::read_to_string(git_dir.join("commondir")) {
+        Ok(rel) => normpath(&git_dir.join(rel.trim())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => git_dir.clone(),
+        Err(_) => return None,
+    };
+    Some((real(&git_dir), real(&common)))
 }
 
 pub fn allowed_fetch_repo(path: &str, roots: &[String]) -> Result<String> {
@@ -1428,6 +1453,22 @@ fn entry_tree(entry: &std::fs::DirEntry, skipped: &mut usize) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    /// Um `.git` em arquivo que aponta para fora da pasta do convidado leva o git para fora: recusado,
+    /// mesmo com o `gitdir` fora de `worktrees/<id>`; o repositório comum dentro dela passa.
+    #[test]
+    fn guest_repo_with_a_git_file_pointing_outside_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = super::real(dir.path());
+        let (ana, owner) = (base.join("ana"), base.join("dono/proj/.git"));
+        std::fs::create_dir_all(&owner).unwrap();
+        std::fs::create_dir_all(ana.join("proj")).unwrap();
+        std::fs::write(ana.join("proj/.git"), format!("gitdir: {}\n", owner.display())).unwrap();
+        std::fs::create_dir_all(ana.join("mine/.git")).unwrap();
+        let root = ana.to_string_lossy().into_owned();
+        assert_eq!(super::guest_inside_repo(&ana.join("proj").to_string_lossy(), &root).unwrap_err().status, 403);
+        super::guest_inside_repo(&ana.join("mine").to_string_lossy(), &root).unwrap();
+    }
+
     use super::*;
 
     #[test]

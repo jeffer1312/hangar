@@ -1474,6 +1474,17 @@ async fn login_guest_never_reaches_a_worktree_outside_its_root() {
     let deleted = post("/api/worktrees/delete", serde_json::json!({"repo":intrude,"path":intrude,"confirm":true,"keep_branch":true})).await.unwrap();
     assert_eq!(deleted.status(), 403);
     assert!(intrude.join(".git").exists(), "a worktree do repositório do dono ficou");
+    let mut detail = reqwest::Url::parse(&format!("http://{}/api/worktrees/detail", f.addr)).unwrap();
+    detail.query_pairs_mut().append_pair("path", intrude.to_str().unwrap());
+    assert_eq!(client().get(detail).bearer_auth("login-token").send().await.unwrap().status(), 403, "o principal dela é do dono");
+    // A worktree residual (sem `.git`) do repositório dela continua com detalhe, pelo principal registrado.
+    let residual = ana.join("res");
+    git(&proj, &["worktree", "add", "-b", "res", residual.to_str().unwrap()]);
+    std::fs::remove_file(residual.join(".git")).unwrap();
+    let mut detail = reqwest::Url::parse(&format!("http://{}/api/worktrees/detail", f.addr)).unwrap();
+    detail.query_pairs_mut().append_pair("path", residual.to_str().unwrap());
+    let shown = client().get(detail).bearer_auth("login-token").send().await.unwrap();
+    assert_eq!(shown.status(), 200, "{}", shown.text().await.unwrap());
 
     let outside = root.join("outside");
     std::fs::create_dir(&outside).unwrap();
@@ -1482,4 +1493,13 @@ async fn login_guest_never_reaches_a_worktree_outside_its_root() {
     let status = created.status();
     assert_eq!(status, 403, "{}", created.text().await.unwrap());
     assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0, "nada nasce fora da pasta");
+    // A criação do convidado não lê as preferências do dono: arquivo torto não a impede.
+    std::fs::remove_file(ana.join(".worktrees")).unwrap();
+    std::fs::create_dir_all(home.join(".hangar")).unwrap();
+    std::fs::write(home.join(".hangar/worktree-settings.json"), "{torto").unwrap();
+    let created = post("/api/worktrees/create", serde_json::json!({"repo":proj,"branch":"g8","name":"g8","new_branch":true,"base":"main"})).await.unwrap();
+    let status = created.status();
+    let created: Value = created.json().await.unwrap();
+    assert_eq!(status, 200, "{created}");
+    assert!(std::path::Path::new(created["path"].as_str().unwrap()).starts_with(&ana), "{created}");
 }
