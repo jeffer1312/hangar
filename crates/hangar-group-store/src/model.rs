@@ -41,9 +41,16 @@ impl GroupTag {
         (tag.label.is_some() || tag.color.is_some()).then_some(tag)
     }
 
-    /// Leitura tolerante: formato torto vale como sem etiqueta.
+    /// Leitura tolerante: formato torto vale como sem etiqueta, e vai ao log.
     pub fn from_value(value: &Value) -> Option<GroupTag> {
-        serde_json::from_value::<GroupTag>(value.clone()).ok().and_then(GroupTag::normalized)
+        if value.is_null() { return None; }
+        match serde_json::from_value::<GroupTag>(value.clone()) {
+            Ok(tag) => tag.normalized(),
+            Err(error) => {
+                tracing::warn!(code = "groups_tag_unreadable", %error, "groups: etiqueta do grupo ilegível no sidecar, tratada como sem etiqueta");
+                None
+            }
+        }
     }
 }
 

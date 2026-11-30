@@ -75,7 +75,11 @@ fn assignment(s: &str) -> bool {
     s.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
 }
 
-/// O programa (sem caminho) e, se for uma palavra simples, o subcomando. Atribuições e `export`/`cd` à frente não contam.
+/// CLIs cuja segunda palavra é um subcomando; nas outras ela costuma ser dado (texto, arquivo, host) e fica de fora.
+const WITH_SUBCOMMAND: &[&str] = &["git", "cargo", "cargo-pinned", "npm", "pnpm", "yarn", "npx", "docker", "kubectl", "gh", "glab", "systemctl", "make", "uv", "go"];
+
+/// O programa (sem caminho) e, numa CLI de `WITH_SUBCOMMAND`, o subcomando se for uma palavra simples. Atribuições e
+/// `export`/`cd` à frente não contam.
 fn program(command: &str) -> Option<String> {
     for segment in command.split(['&', '|', ';', '\n']) {
         let mut words = segment.split_whitespace()
@@ -86,7 +90,8 @@ fn program(command: &str) -> Option<String> {
         if matches!(first, "export" | "cd" | "pushd" | "popd" | "unset" | "set") { continue; }
         let base = first.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or(first);
         if !token(base) { return None; }
-        return Some(match words.next().filter(|w| token(w) && !w.starts_with('-')) {
+        let sub = if WITH_SUBCOMMAND.contains(&base) { words.next().filter(|w| token(w) && !w.starts_with('-')) } else { None };
+        return Some(match sub {
             Some(sub) => format!("{base} {sub}"),
             None => base.to_owned(),
         });
@@ -173,6 +178,17 @@ mod tests {
         ];
         for (name, input, expected) in cases {
             assert_eq!(current_tool(name, &input), expected, "{name} {input}");
+        }
+    }
+
+    /// Só CLI conhecida com subcomando mostra a segunda palavra: nos demais ela costuma ser dado (texto, arquivo, host).
+    #[test]
+    fn current_tool_keeps_the_subcommand_only_for_known_clis() {
+        let target = |command: &str| current_tool("Bash", &json!({"command": command})).target;
+        for (command, expected) in [("echo hunter2", "echo"), ("cat segredo.txt", "cat"), ("ssh host-prod", "ssh"), ("python3 deploy.py", "python3"),
+            ("cargo test -p x", "cargo test"), ("git status", "git status"), ("npm run build", "npm run"), ("kubectl get pods", "kubectl get"),
+            ("/usr/bin/systemctl restart x", "systemctl restart"), ("make check", "make check")] {
+            assert_eq!(target(command).as_deref(), Some(expected), "{command}");
         }
     }
 

@@ -51,10 +51,11 @@ export function groupTagEditor(members: readonly AggSession[], own: ReadonlySet<
 const rowKey = (r: AggSession) => pickKey(r.serverId, r.name);
 const NO_IDENTITIES: ReadonlyMap<string, string> = new Map();
 
-/** Grupo de cada linha (chave `pickKey`), calculado uma vez por lista: as linhas dele em `rows`, gid, etiqueta e
- *  código. Grupo sem nenhuma linha em `rows` não entra; as linhas de um grupo dividem o mesmo objeto. */
+/** Grupo de cada linha (chave `pickKey`), calculado uma vez por lista: as linhas dele em `rows` que a lista mostra
+ *  (`listedRows`), gid, etiqueta e código. Grupo sem nenhuma dessas linhas não entra; as linhas de um grupo dividem o
+ *  mesmo objeto. Só as mostradas contam para a etiqueta bater com a do seletor, que monta o bloco sem `looks`. */
 export function groupLooks(rows: readonly AggSession[], groups: readonly GlobalGroup[], identities: ReadonlyMap<string, string>): Map<string, ListGroup> {
-  const byKey = new Map(rows.map((r) => [rowKey(r), r]));
+  const byKey = new Map(listedRows(rows).liveRows.map((r) => [rowKey(r), r]));
   const out = new Map<string, ListGroup>();
   for (const g of groups) {
     const members = g.members.flatMap((mb) => (mb.kind === 'here' ? byKey.get(pickKey(mb.server, mb.name)) ?? [] : []));
@@ -103,8 +104,8 @@ function gatherGroups(sections: GrupoSessoes[], groupOf: ReadonlyMap<string, Glo
   return { sections: out, heads, rowGroups };
 }
 
-// `looks`: a aparência já calculada pela tela (`groupLooks`); sem ela, cada bloco calcula a sua.
-export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows, mode: GroupBy, search: string, collapsedGroups: ReadonlySet<string>, preferredServerId?: string, pairGroups: GlobalGroup[] = [], keep?: string, identities: ReadonlyMap<string, string> = NO_IDENTITIES, looks?: ReadonlyMap<string, ListGroup>): SessionSection[] {
+/** Linhas que a lista mostra fora de "Ocultas" (`liveRows`), as vivas (`allLive`) e quem fica oculta. */
+function listedRows(rows: readonly AggSession[], keep?: string) {
   // A que o sistema derrubou fica, com Reabrir e Dispensar; as outras mortas saem.
   const allLive = rows.filter((r) => r.state !== 'dead' || isFallenSession(r));
   // A sessão de fora acompanha a do par: some e volta junto com ela. `keep` (a aberta) fica no lugar,
@@ -117,6 +118,12 @@ export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows,
     return (hiddenKeys.has(rowKey(r)) && !kept.has(rowKey(r))) || (!!anchor && hiddenKeys.has(anchor) && !kept.has(anchor));
   };
   const liveRows = hiddenKeys.size ? allLive.filter((r) => !isHidden(r)) : allLive;
+  return { allLive, isHidden, liveRows };
+}
+
+// `looks`: a aparência já calculada pela tela (`groupLooks`); sem ela, cada bloco calcula a sua.
+export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows, mode: GroupBy, search: string, collapsedGroups: ReadonlySet<string>, preferredServerId?: string, pairGroups: GlobalGroup[] = [], keep?: string, identities: ReadonlyMap<string, string> = NO_IDENTITIES, looks?: ReadonlyMap<string, ListGroup>): SessionSection[] {
+  const { allLive, isHidden, liveRows } = listedRows(rows, keep);
   const live = new Set(liveRows.map(rowKey));
   const groupOf = new Map<string, GlobalGroup>();
   for (const g of pairGroups) {

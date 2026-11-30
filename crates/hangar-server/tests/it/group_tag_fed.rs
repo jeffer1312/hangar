@@ -186,3 +186,43 @@ async fn group_tag_fed_local_group_keeps_its_tag_when_it_crosses() {
     assert_eq!((tag_of(&n.casa, "s0"), tag_of(&n.casa, "s1")), (want.clone(), want.clone()));
     tag_becomes(&n.lab, "s3", want).await;
 }
+
+/// `.tag` ilegível na dona vale como sem etiqueta: o registro com `with=tag`, a fusão e o envio às outras
+/// máquinas seguem, em vez de travar o grupo por causa da etiqueta.
+#[tokio::test(flavor = "multi_thread")]
+async fn group_tag_fed_unreadable_tag_counts_as_none() {
+    let n = net().await;
+    let gid = fed_group(&n).await;
+    let broken = n.casa.pair.join(format!("groups/{gid}.tag"));
+    std::fs::write(&broken, b"{torto").unwrap();
+    let (status, tagged) = call(n.casa.addr, "GET", &format!("/api/groups/{gid}?with=tag"), None).await;
+    assert_eq!((status, tagged["tag"].clone()), (200, Value::Null), "{tagged}");
+    let (status, body) = call(n.casa.addr, "POST", "/api/sessions/s0/pair", Some(&json!({"peers": ["s1"]}))).await;
+    assert_eq!((status, body["gid"].clone()), (200, json!(gid)), "{body}");
+    // O envio lê o `.tag` de novo: torto outra vez, a saída de s1 ainda chega à lab.
+    std::fs::write(&broken, b"{torto").unwrap();
+    let (status, body) = call(n.casa.addr, "DELETE", "/api/sessions/s1/pair", None).await;
+    assert_eq!(status, 200, "{body}");
+    let version = record(&n.casa, &gid).unwrap()["version"].clone();
+    let pair = n.lab.pair.clone();
+    fake::wait_until(move || read_json(pair.join("s3.json")).is_some_and(|s| s["fed"]["version"] == version)).await;
+}
+
+/// Dona que responde sem a versão da etiqueta: recusa com código, nunca versão 0.
+#[tokio::test(flavor = "multi_thread")]
+async fn group_tag_fed_owner_answer_without_version_is_refused() {
+    let n = net().await;
+    let reply = |body: Value| (axum::http::StatusCode::OK, [("content-type", "application/json")], body.to_string());
+    let app = Router::new().route("/api/groups/{gid}/tag", axum::routing::put(move || async move {
+        reply(json!({"tag": {"label": "x"}, "server_id": "odd"}))
+    }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    peers(&n.lab, &[("odd", addr)]);
+    std::fs::create_dir_all(&n.lab.pair).unwrap();
+    std::fs::write(n.lab.pair.join("s3.json"), json!({"peers": ["odd::x"], "task": "", "gid": "g9", "harness": {},
+        "fed": {"owner": "odd", "local": false, "version": 2}}).to_string()).unwrap();
+    let (status, body) = put_tag(&n.lab, "s3", json!({"label": "x"})).await;
+    assert_eq!((status, body["detail"]["code"].clone()), (502, json!("erro_grupo_dono_indisponivel")), "{body}");
+}

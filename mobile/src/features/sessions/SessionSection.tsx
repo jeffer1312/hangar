@@ -58,10 +58,11 @@ export function GroupBlockHeader({ head, onToggle, colored = false, summary = fa
   const summaryLabel = m.group_collapsed_summary({ working: count('working'), waiting: count('awaiting_input'), idle: count('idle') });
   const machines = head.machines > 1 ? m.grupo_selo_maquinas({ n: head.machines }) : null;
   const awaiting = head.awaiting > 0 ? `${head.awaiting} ${m.estado_aguardando()}` : null;
+  const showSummary = summary && head.collapsed;
   return (
     <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
     <Pressable onPress={() => onToggle(head.id)} onLongPress={onLongPress} style={styles.groupHead} accessibilityRole="button"
-      accessibilityLabel={[m.par_grupo_titulo({ n: head.size }), head.label, tagLabel, machines, awaiting].filter(Boolean).join(', ')}
+      accessibilityLabel={[m.par_grupo_titulo({ n: head.size }), head.label, tagLabel, showSummary ? summaryLabel : null, machines, awaiting].filter(Boolean).join(', ')}
       accessibilityState={{ expanded: !head.collapsed }}
       accessibilityHint={head.collapsed ? m.sessao_expandir() : m.sessao_recolher()}
       accessibilityActions={onLongPress ? [{ name: 'tag', label: m.group_tag_menu() }] : undefined}
@@ -73,7 +74,8 @@ export function GroupBlockHeader({ head, onToggle, colored = false, summary = fa
       {tagLabel ? <View style={[styles.tag, { borderColor: tagHexColor }]}>
         <Text style={[styles.count, styles.tagText, { color: tagHexColor }]} numberOfLines={1}>{tagLabel}</Text>
       </View> : null}
-      {summary && head.collapsed ? <View style={styles.summary} accessible accessibilityLabel={summaryLabel}>
+      {/* O resumo é dito no rótulo do cabeçalho; as bolinhas não viram um foco à parte. */}
+      {showSummary ? <View style={styles.summary} accessible={false} importantForAccessibility="no-hide-descendants">
         {states.map((state, i) => state ? <StateDot key={i} state={state} size={6} /> : null)}
       </View> : null}
       {machines ? <Text style={[styles.count, { color: muted }]} numberOfLines={1}>{machines}</Text> : null}

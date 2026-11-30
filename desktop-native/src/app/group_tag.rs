@@ -7,10 +7,13 @@ use super::sidebar::Target;
 use crate::api::dto::GroupTag;
 use crate::api::{group_tag_body, route_missing};
 
-/// A etiqueta gravada, lida de `GET /api/sessions/{name}/group`: `None` = servidor sem o campo `tag` (versão antiga).
-pub(super) fn read_tag(group: &Value) -> Option<GroupTag> {
-    let tag = group.as_object()?.get("tag")?;
-    Some(serde_json::from_value::<Option<GroupTag>>(tag.clone()).ok().flatten().unwrap_or_default())
+/// A etiqueta gravada, lida de `GET /api/sessions/{name}/group`: `Ok(None)` = servidor sem o campo `tag` (versão antiga),
+/// `null` = sem etiqueta. Etiqueta que não se lê é erro: valer como vazia deixaria o Salvar apagar a gravada.
+pub(super) fn read_tag(group: &Value) -> Result<Option<GroupTag>, Failure> {
+    let invalid = || Failure::local("invalid_response");
+    let Some(tag) = group.as_object().ok_or_else(invalid)?.get("tag") else { return Ok(None) };
+    let tag = serde_json::from_value::<Option<GroupTag>>(tag.clone()).map_err(|_| invalid())?;
+    Ok(Some(tag.unwrap_or_default()))
 }
 
 /// A recusa em frase: rota que o servidor não conhece pede atualizar; o resto já chega traduzido pelo código.
@@ -64,7 +67,7 @@ impl GroupTagEditor {
 
     fn loaded(&mut self, seq: u64, result: Result<Value, Failure>, window: &mut Window, cx: &mut Context<Self>) {
         if seq != self.doc.seq { return; }
-        let value = match result.map(|group| read_tag(&group)) {
+        let value = match result.and_then(|group| read_tag(&group)) {
             Ok(Some(tag)) => {
                 self.stored = tag.label.is_some() || tag.color.is_some();
                 self.color = tag.color;
@@ -196,10 +199,15 @@ mod tests {
 
     #[test]
     fn group_tag_reads_the_group_route() {
-        assert_eq!(read_tag(&json!({"gid": "g", "tag": {"label": "API", "color": "blue"}})),
-            Some(GroupTag { label: Some("API".into()), color: Some("blue".into()) }));
-        assert_eq!(read_tag(&json!({"gid": "g", "tag": null})), Some(GroupTag::default()), "servidor novo sem etiqueta");
-        assert_eq!(read_tag(&json!({"gid": "g"})), None, "servidor antigo não manda o campo");
+        let read = |group: Value| read_tag(&group).map_err(|error| error.detail);
+        assert_eq!(read(json!({"gid": "g", "tag": {"label": "API", "color": "blue"}})),
+            Ok(Some(GroupTag { label: Some("API".into()), color: Some("blue".into()) })));
+        assert_eq!(read(json!({"gid": "g", "tag": null})), Ok(Some(GroupTag::default())), "servidor novo sem etiqueta");
+        assert_eq!(read(json!({"gid": "g"})), Ok(None), "servidor antigo não manda o campo");
+        // Etiqueta que não se lê não vira "sem etiqueta": Salvar por cima apagaria a gravada.
+        assert_eq!(read(json!({"gid": "g", "tag": {"label": 7}})), Err("invalid_response".to_owned()));
+        assert_eq!(read(json!({"gid": "g", "tag": "API"})), Err("invalid_response".to_owned()));
+        assert_eq!(read(json!(["g"])), Err("invalid_response".to_owned()), "resposta sem objeto");
     }
 
     #[test]

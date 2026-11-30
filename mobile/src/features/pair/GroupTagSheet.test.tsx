@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, createElement, type ReactNode } from 'react';
+import { act, createElement, StrictMode, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Server } from '@hangar/core';
@@ -58,6 +58,13 @@ describe('folha da etiqueta do grupo', () => {
     expect(container.textContent).toContain(m.group_tag_loading());
     expect(calls.fetch).toHaveBeenCalledWith('ABC-1-front', server);
     await act(async () => answer({ label: 'bulas', color: 'pink' }));
+    expect(container.textContent).not.toContain(m.group_tag_loading());
+    expect(input().value).toBe('bulas');
+  });
+
+  it('remontada (StrictMode), ainda aplica a etiqueta lida e sai do carregando', async () => {
+    act(() => root.render(createElement(StrictMode, null, createElement(GroupTagSheet, { target, onClose }))));
+    await settle();
     expect(container.textContent).not.toContain(m.group_tag_loading());
     expect(input().value).toBe('bulas');
   });

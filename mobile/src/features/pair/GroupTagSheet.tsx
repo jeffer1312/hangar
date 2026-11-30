@@ -36,7 +36,8 @@ function TagForm({ target, onClose }: { target: GroupTagTarget; onClose: () => v
   const [phase, setPhase] = useState<'loading' | 'ready' | 'saving'>('loading');
   const [error, setError] = useState('');
   const alive = useRef(true);
-  useEffect(() => () => { alive.current = false; }, []);
+  // Remontada (StrictMode, Fast Refresh), a folha volta a aceitar as respostas.
+  useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
   // A lista pode estar uma volta atrás: a etiqueta vale a que o grupo tem agora. Servidor sem o campo fica com a da lista.
   useEffect(() => {

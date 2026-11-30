@@ -88,7 +88,12 @@ pub(super) async fn session_put(State(st): State<Arc<AppState>>, ConnectInfo(pee
 async fn ask_owner(st: &AppState, owner: &str, gid: &str, tag: Option<&GroupTag>) -> Result<u64, Refusal> {
     let body = json!({"label": tag.and_then(|t| t.label.clone()), "color": tag.and_then(|t| t.color.clone())});
     match st.peers.call_group(owner, reqwest::Method::PUT, &format!("/api/groups/{}/tag", segment(gid)), Some(&body)).await {
-        Ok(answer) => Ok(answer["version"].as_u64().unwrap_or_default()),
+        // Sem a versão a resposta não é a da rota da etiqueta: versão 0 passaria por gravação local.
+        Ok(answer) => answer["version"].as_u64().ok_or_else(|| {
+            tracing::warn!(code = "groups_tag_owner_no_version", %owner, "groups: a dona respondeu a etiqueta sem a versão");
+            no(StatusCode::BAD_GATEWAY, "erro_grupo_dono_indisponivel",
+                &format!("a máquina dona do grupo ({owner}) respondeu sem a versão da etiqueta"), json!({"servidor": owner}))
+        }),
         // A dona responde 404 sem código quando não tem a rota: só ela, atualizando, grava a etiqueta.
         Err(PeerError::OldVersion) => Err(no(StatusCode::CONFLICT, "erro_grupo_dono_antigo",
             &format!("a máquina dona do grupo ({owner}) está numa versão sem etiqueta de grupo; atualize a máquina dona"), json!({"servidor": owner}))),

@@ -186,6 +186,14 @@ pub(super) fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static
 /// Sidecar ilegível vale como sem grupo, como no `GroupService`.
 pub(super) fn read(dir: &PairDir, name: &str) -> Option<Sidecar> { dir.sidecar(name).ok().flatten() }
 
+/// `.tag` ilegível vale como sem etiqueta: a etiqueta não trava o envio, a fusão nem a leitura do grupo.
+fn readable_tag(dir: &PairDir, gid: &str) -> Option<GroupTag> {
+    dir.group_tag(gid).unwrap_or_else(|error| {
+        tracing::warn!(code = "groups_tag_unreadable", %gid, %error, "groups: etiqueta do grupo ilegível, tratada como sem etiqueta");
+        None
+    })
+}
+
 /// Os membros do grupo de `name` como o sidecar dele os vê: ele, e cada peer que não é par de
 /// fora. O provedor vem do `harness` pela chave como o peer aparece aqui (`srv::nome` de outra
 /// máquina, nome cru daqui): é assim que a dona e o `PUT` o gravam.
@@ -212,7 +220,7 @@ impl Sender {
         let behind = || PeerError::Refused { status: 409, detail: json!({"code": VERSION_BEHIND}) };
         for attempt in 0..2 {
             let (dir, g) = (self.dir.clone(), gid.to_owned());
-            let (record, tag) = tokio::task::spawn_blocking(move || dir.record(&g).and_then(|r| Ok((r, dir.group_tag(&g)?)))).await
+            let (record, tag) = tokio::task::spawn_blocking(move || dir.record(&g).map(|r| (r, readable_tag(&dir, &g)))).await
                 .map_err(|e| PeerError::Transport(e.to_string()))?
                 .map_err(|e| PeerError::Transport(format!("registro ilegível: {e}")))?;
             // Sem registro o grupo acabou aqui: o `Dissolved` que segue é quem avisa.
@@ -370,7 +378,7 @@ pub(super) async fn get_record(State(st): State<Arc<AppState>>, ConnectInfo(peer
     let (dir, gid, me, with_tag) = (m.groups.dir(), m.gid.clone(), m.me(), m.wants_tag());
     // Id trocado: "inexistente" faria a participante achar que o grupo acabou.
     let found = blocking(move || identity_ok(&dir, &me).map(|()| {
-        let record = dir.record(&gid).and_then(|r| Ok((r, if with_tag { dir.group_tag(&gid)? } else { None })));
+        let record = dir.record(&gid).map(|r| (r, if with_tag { readable_tag(&dir, &gid) } else { None }));
         (record, me)
     })).await;
     let result = match found {
@@ -585,10 +593,10 @@ fn plan_owner(dir: &PairDir, me: &str, ask: &JoinAsk, outside: &HashSet<String>,
         outside: outside_refs, links: links.clone() };
 
     // Fica a etiqueta do grupo que sobrevive: a do `.tag` se ele já tinha registro, senão a dos sidecars dele.
-    let tag = if records.iter().any(|r| r.gid == survivor) { dir.group_tag(&survivor).map_err(store_refusal)? }
+    let tag = if records.iter().any(|r| r.gid == survivor) { readable_tag(dir, &survivor) }
         else { all.iter().filter(|(_, s)| s.gid == survivor).find_map(|(_, s)| s.tag.clone()) };
-    let mut before_tags = Vec::new();
-    for g in gids.iter().filter(|g| records.iter().any(|r| &r.gid == *g)) { before_tags.push((g.clone(), dir.group_tag(g).map_err(store_refusal)?)); }
+    // Ilegível volta como ausente se a fusão desfizer.
+    let before_tags: Vec<_> = gids.iter().filter(|g| records.iter().any(|r| &r.gid == *g)).map(|g| (g.clone(), readable_tag(dir, g))).collect();
     let survivor_before = bases.first().filter(|r| r.gid == survivor);
     let mut joiners: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for m in members.iter().filter(|m| m.server != me) {

@@ -877,7 +877,7 @@ fn current_tool_is_the_newest_command_of_the_running_turn() {
     assert_eq!(engine.current_tool(),run("cargo build"));
     line(&mut engine,json!({"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1",
         "item":{"type":"commandExecution","id":"exec-2","processId":"43042"}}}),10.7);
-    assert_eq!(engine.current_tool(),run("sleep 300"));
+    assert_eq!(engine.current_tool(),run("sleep"));
     line(&mut engine,json!({"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}}),11.0);
     assert_eq!(engine.current_tool(),None,"o que sobra do turno roda ao fundo");
 }

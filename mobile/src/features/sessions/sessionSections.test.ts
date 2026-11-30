@@ -181,4 +181,22 @@ describe('aparência do bloco do grupo', () => {
       .flatMap((s) => [...s.heads.values()])[0];
     expect(shared).toMatchObject({ gid: group?.gid, tag: group?.tag, code: group?.code });
   });
+
+  it('groupLooks: dona oculta ou morta não dá a etiqueta, como no seletor', () => {
+    // as duas do notebook são da dona; só as da VM ficam na lista
+    const ownerGone = rows.map((r) => !r.pair_gid ? r
+      : r.name === 'ABC-1-coord' ? { ...r, state: 'dead', pair_tag: { label: 'bulas', color: 'pink' as const } }
+      : r.name === 'ABC-1-proxy' ? { ...r, hidden_from_list: true, pair_tag: { label: 'bulas', color: 'pink' as const } }
+      : { ...r, pair_tag: { label: 'velha', color: 'blue' as const } }) as AggSession[];
+    const groups = groupGlobal(ownerGone, ids);
+    const looks = groupLooks(ownerGone, groups, ids);
+    const picker = buildSessionSections(ownerGone, 'collapsed', 'server', '', new Set(), undefined, groups, undefined, ids)
+      .flatMap((s) => [...s.heads.values()])[0];
+    expect(picker.tag).toEqual({ label: 'velha', color: 'blue' });
+    const group = looks.get('vm::ABC-1-app');
+    expect(group?.tag).toEqual(picker.tag);
+    expect(group?.members.map(key)).toEqual(['vm::ABC-1-app', 'vm::abc2-app']);
+    expect(looks.has('nb::ABC-1-coord')).toBe(false);
+    expect(looks.has('nb::ABC-1-proxy')).toBe(false);
+  });
 });

@@ -1082,8 +1082,12 @@ describe('melhorias opcionais da lista', () => {
     await mountRows(two);
     await act(async () => head(2, 'x, y').click());
     const summary = msg.group_collapsed_summary({ working: 0, waiting: 1, idle: 1 });
-    expect(container.querySelector(`[aria-label="${summary}"]`)).toBeNull();
+    expect(head(2, 'x, y').getAttribute('aria-label')).not.toContain(summary);
     await act(async () => only('collapsed_summary'));
-    expect(container.querySelector(`[aria-label="${summary}"]`)).not.toBeNull();
+    // o leitor de tela ouve o resumo no cabeçalho; as bolinhas não viram um foco à parte
+    expect(head(2, 'x, y').getAttribute('aria-label')).toContain(summary);
+    expect(container.querySelector(`[aria-label="${summary}"]`)).toBeNull();
+    const dots = container.querySelector('[importantforaccessibility]');
+    expect(dots?.getAttribute('importantforaccessibility')).toBe('no-hide-descendants');
   });
 });
