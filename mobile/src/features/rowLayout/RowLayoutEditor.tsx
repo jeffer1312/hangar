@@ -63,8 +63,10 @@ function landed(after: RowViewLayout, from: [RowSlot, number], to: [RowSlot, num
   return [to[0], Math.max(0, Math.min(at, slotItems(after, to[0]).length - 1))];
 }
 
-function PieceChip({ slot, index, item, dragging, finger, onOpen, onBegin, onMove, onEnd, onCancel, register }: {
+function PieceChip({ slot, index, item, dragging, mark, finger, onOpen, onBegin, onMove, onEnd, onCancel, register }: {
   slot: RowSlot; index: number; item: RowItem; dragging: boolean; finger: Finger;
+  /** Onde a peça arrastada vai cair, em relação a esta: desenhado por cima, sem mudar as medidas do arrasto. */
+  mark: 'before' | 'after' | null;
   onOpen: (at: [RowSlot, number]) => void;
   onBegin: (at: [RowSlot, number], label: string) => void;
   onMove: (x: number, y: number) => void;
@@ -113,6 +115,7 @@ function PieceChip({ slot, index, item, dragging, finger, onOpen, onBegin, onMov
       {locked ? <Icon name="Lock" size={12} color={c.accentText} /> : null}
       <Text style={[styles.chipText, { color: c.text }]} numberOfLines={1}>{label}</Text>
       {look ? <Text style={[styles.chipLook, { color: c.faint }]} numberOfLines={1}>{look}</Text> : null}
+      {mark ? <View pointerEvents="none" style={[styles.marker, mark === 'before' ? styles.markerBefore : styles.markerAfter, { backgroundColor: c.accent }]} /> : null}
     </Pressable>
   </GestureDetector>;
 }
@@ -247,7 +250,10 @@ export function RowLayoutEditor({ onClose }: { onClose: () => void }) {
     setDrag(null);
     setHover(null);
     if (!current || !pending) return;
+    // "Padrão" tocado antes das medidas chegarem: a peça em `from` já é outra, e a soltura não vale mais.
+    const before = useRowLayout.getState().layout;
     void pending.then((done) => {
+      if (useRowLayout.getState().layout !== before) return;
       const target = done ? dropTarget(done, x, y) : null;
       if (!target) return;
       // Solta onde já estava: nada a mudar, gravar, piscar nem avisar.
@@ -277,7 +283,6 @@ export function RowLayoutEditor({ onClose }: { onClose: () => void }) {
   const group = ([slot, items]: [RowSlot, RowItem[]]) => {
     const sub = slotSub(slot);
     const marker = hover?.[0] === slot ? hover[1] : null;
-    const markerView = <View key="marker" style={[styles.marker, { borderColor: c.accent, backgroundColor: c.accentDim }]} />;
     return <View key={slot} ref={(v) => { if (v) groupRefs.current.set(slot, v); else groupRefs.current.delete(slot); }}
       style={[styles.group, { borderColor: c.border }]}>
       <View style={styles.groupHead}>
@@ -293,13 +298,11 @@ export function RowLayoutEditor({ onClose }: { onClose: () => void }) {
         </Pressable> : null}
       </View>
       <View style={styles.chips}>
-        {items.flatMap((it, index) => [
-          ...(marker === index ? [markerView] : []),
-          <PieceChip key={`${slot}:${index}:${it.piece}`} slot={slot} index={index} item={it} finger={finger}
-            dragging={drag?.from[0] === slot && drag.from[1] === index} onOpen={setPieceAt}
-            onBegin={onBegin} onMove={onMove} onEnd={onEnd} onCancel={onCancel} register={registerChip} />,
-        ])}
-        {marker !== null && marker >= items.length ? markerView : null}
+        {items.map((it, index) => <PieceChip key={`${slot}:${index}:${it.piece}`} slot={slot} index={index} item={it} finger={finger}
+          dragging={drag?.from[0] === slot && drag.from[1] === index} onOpen={setPieceAt}
+          mark={marker === index ? 'before' : marker !== null && marker >= items.length && index === items.length - 1 ? 'after' : null}
+          onBegin={onBegin} onMove={onMove} onEnd={onEnd} onCancel={onCancel} register={registerChip} />)}
+        {marker !== null && !items.length ? <View pointerEvents="none" style={[styles.emptyMarker, { borderColor: c.accent }]} /> : null}
       </View>
     </View>;
   };
@@ -399,7 +402,11 @@ const styles = StyleSheet.create((theme) => ({
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[1.5], minHeight: 36 },
   chip: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], minHeight: 36, paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.full, borderWidth: 1 },
   dashed: { borderStyle: 'dashed' },
-  marker: { width: 32, minHeight: 36, borderRadius: theme.base.radius.full, borderWidth: 1.5, borderStyle: 'dashed' },
+  // Por cima do vão entre as peças: o marcador não ocupa lugar, e as medidas do começo do arrasto continuam valendo.
+  marker: { position: 'absolute', top: 4, bottom: 4, width: 3, borderRadius: theme.base.radius.full },
+  markerBefore: { left: -4.5 },
+  markerAfter: { right: -4.5 },
+  emptyMarker: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: theme.base.radius.full, borderWidth: 1.5, borderStyle: 'dashed' },
   banner: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2], marginHorizontal: theme.base.space[3], marginBottom: theme.base.space[2],
     padding: theme.base.space[3], borderWidth: 1, borderRadius: theme.base.radius.md },
   bannerText: { flex: 1, fontSize: theme.base.text.sm },

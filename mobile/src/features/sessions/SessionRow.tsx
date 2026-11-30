@@ -3,7 +3,7 @@ import { ActionSheetIOS, Platform, Pressable, Text, View, type ViewStyle } from 
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Haptics from 'expo-haptics';
-import { cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pairExternals, providerName, relativeTime, rotuloEstado, sessionContextPct, tagHex, untrackedReason, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowViewLayout } from '@hangar/core';
+import { cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pairExternals, providerName, relativeTime, rotuloEstado, sessionContextPct, tagHex, untrackedReason, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
 import { Chip, type Tone } from '../../ui/Chip';
 import { SessionAvatar } from './SessionAvatar';
 import { HeadlessSignal } from './HeadlessSignal';
@@ -325,10 +325,11 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   // Placa: [máquina, só fora da lista agrupada] [conta]; lado a lado viram uma placa só, que os metadados cedem antes dela.
   if (mostrarServidor) parts.machine = { node: null, join: 'plate' };
   if (account) parts.account = { node: null, join: 'plate' };
-  const plateOf = (machine: boolean, withAccount: boolean) => (
+  const plateOf = (pieces: readonly RowPiece[]) => (
     <SessionPlate
-      machine={machine && mostrarServidor ? { label: s.serverLabel, color: s.serverColor, icon: s.machineTag ? MACHINE_ICON_NAME[s.machineTag.icon] : 'Monitor' } : null}
-      account={withAccount ? account ?? null : null}
+      accountFirst={pieces[0] === 'account' && pieces.includes('machine')}
+      machine={pieces.includes('machine') && mostrarServidor ? { label: s.serverLabel, color: s.serverColor, icon: s.machineTag ? MACHINE_ICON_NAME[s.machineTag.icon] : 'Monitor' } : null}
+      account={pieces.includes('account') ? account ?? null : null}
       provider={accountProvider}
       machineLook={lookOf(view, 'machine')}
       accountLook={lookOf(view, 'account')}

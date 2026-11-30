@@ -19,15 +19,15 @@ export function AccountGlyph({ icon, color, provider, size = SPACE[3] }: { icon:
 
 // Placa da linha da sessão: [máquina] [conta]. A linha da lista e a animação da novidade desenham esta.
 // Os jeitos vêm do editor das linhas; sem eles, o desenho de sempre.
-export function SessionPlate({ machine, account, provider, machineLook = 'icon_and_name', accountLook = 'dot_and_name' }: {
+export function SessionPlate({ machine, account, provider, machineLook = 'icon_and_name', accountLook = 'dot_and_name', accountFirst = false }: {
   machine: PlateMachine | null; account: PlateAccount | null; provider: string; machineLook?: RowLook; accountLook?: RowLook;
+  /** A pessoa pôs a conta antes da máquina na faixa. */
+  accountFirst?: boolean;
 }) {
   const { theme } = useUnistyles();
   const muted = theme.tokens.text.muted;
-  return (
-    <View style={styles.plate}>
-      {machine ? (
-        <View style={styles.plateSeg} accessibilityLabel={machineLook === 'icon_only' ? machine.label : undefined}>
+  const machineSeg = machine ? (
+        <View key="machine" style={styles.plateSeg} accessibilityLabel={machineLook === 'icon_only' ? machine.label : undefined}>
           {/* Ícone apagado como o do ramo; a cor da etiqueta fica no nome. Só o ícone: ele leva a cor. */}
           {machineLook === 'name_only' ? null : <View style={styles.serverIcon} accessibilityElementsHidden importantForAccessibility="no">
             <Icon name={machine.icon} size={SPACE[3]} color={machineLook === 'icon_only' ? machine.color : muted} />
@@ -35,16 +35,15 @@ export function SessionPlate({ machine, account, provider, machineLook = 'icon_a
           {machineLook === 'icon_only' ? null
             : <Text style={[styles.meta, styles.metaRest, { color: machine.color }]} numberOfLines={1}>{machine.label}</Text>}
         </View>
-      ) : null}
-      {account ? (
-        <View style={[styles.plateSeg, styles.account]} accessibilityLabel={m.sessao_conta({ n: account.name })}>
+      ) : null;
+  const accountSeg = account ? (
+        <View key="account" style={[styles.plateSeg, styles.account]} accessibilityLabel={m.sessao_conta({ n: account.name })}>
           <AccountGlyph icon={account.icon} color={account.color} provider={provider} />
           {accountLook === 'dot_only' ? null
             : <Text style={[styles.accountText, { color: theme.tokens.text.secondary }]} numberOfLines={1}>{account.label}</Text>}
         </View>
-      ) : null}
-    </View>
-  );
+      ) : null;
+  return <View style={styles.plate}>{accountFirst ? [accountSeg, machineSeg] : [machineSeg, accountSeg]}</View>;
 }
 
 const styles = StyleSheet.create((theme) => ({

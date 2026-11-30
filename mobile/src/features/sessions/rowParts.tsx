@@ -47,8 +47,9 @@ const since = new Map<string, { state: string; at: number }>();
 
 /** O estado que os tempos contam: trabalhando (sem limite) ou esperando você; o resto não conta. */
 export function timedState(s: Pick<AggSession, 'state' | 'limited' | 'pending_questions'>): 'working' | 'waiting' | null {
-  if (s.state === 'working' && s.limited !== true) return 'working';
-  return s.state === 'awaiting_input' || (s.pending_questions ?? 0) > 0 ? 'waiting' : null;
+  // Pergunta aberta é espera da pessoa, mesmo com a sessão ainda marcada como trabalhando.
+  if (s.state === 'awaiting_input' || (s.pending_questions ?? 0) > 0) return 'waiting';
+  return s.state === 'working' && s.limited !== true ? 'working' : null;
 }
 
 /**
@@ -61,7 +62,7 @@ export function pruneStateSince(rows: readonly AggSession[]) {
   for (const [key, entry] of since) if (now.get(key) !== entry.state) since.delete(key);
 }
 
-/** Parada, ou sem os tempos à vista, sai do mapa: o próximo turno conta do zero, não do anterior. */
+/** Parada sai do mapa: o próximo turno conta do zero, não do anterior. */
 export function stateSince(key: string, state: string | null): number | null {
   if (!state) { since.delete(key); return null; }
   const current = since.get(key);
@@ -115,7 +116,8 @@ export function moreParts(s: AggSession, view: RowViewLayout, theme: Theme, chil
   const timedNow = timedState(s);
   const working = timedNow === 'working';
   const waiting = timedNow === 'waiting';
-  const at = stateSince(`${s.serverId}::${s.name}`, shown('working_time') || shown('waiting') ? timedNow : null);
+  // O início é contado mesmo com a peça oculta: mostrá-la depois não zera o turno; quem limpa é a troca de estado.
+  const at = stateSince(`${s.serverId}::${s.name}`, timedNow);
   if (at !== null && working && shown('working_time')) parts.working_time = { node: <Elapsed at={at} color={muted} style={text} />, join: 'gap' };
   if (at !== null && waiting && !working && shown('waiting')) {
     parts.waiting = { node: <Elapsed at={at} color={theme.tokens.status.warning} prefix="? " style={text} />, join: 'gap' };
@@ -161,7 +163,8 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
   flash?: RowFlash | null;
   extras?: ReactNode;
   firstEnd?: ReactNode;
-  plate?: (machine: boolean, account: boolean) => ReactNode;
+  /** Máquina e/ou conta, na ordem em que estão na faixa. */
+  plate?: (pieces: readonly RowPiece[]) => ReactNode;
   /** Estilo do texto juntado dos metadados (pasta · branch). */
   textStyle?: StyleProp<TextStyle>;
   dotStyle: StyleProp<TextStyle>;
@@ -180,10 +183,15 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
   let extrasPut = !extras;
   const flashing = (pieces: RowPiece[], key: string, node: ReactNode) =>
     flash && pieces.includes(flash.piece) ? <Flash key={`${key}-flash-${flash.generation}`}>{node}</Flash> : node;
+  // O estado no fim vai na primeira faixa com conteúdo: com "mesma altura", a primeira pode estar vazia.
+  const endAt = Math.max(0, lines.findIndex(([, items]) => items.length > 0));
   lines.forEach(([slot, items], index) => {
     if (!extrasPut && EXTRA.includes(slot)) { out.push(<Fragment key="extras">{extras}</Fragment>); extrasPut = true; }
-    if (!items.length) { out.push(<View key={slot} style={{ height: emptyHeight }} />); return; }
-    const end = index === 0 && firstEnd ? firstEnd : null;
+    const end = index === endAt && firstEnd ? firstEnd : null;
+    if (!items.length) {
+      out.push(end ? <View key={slot} style={[styles.line, { height: emptyHeight }]}>{end}</View> : <View key={slot} style={{ height: emptyHeight }} />);
+      return;
+    }
     const only = items.length === 1 && !end ? parts[items[0].piece] : undefined;
     // Peça que ocupa a faixa toda (o resumo) fica direto na coluna, como sempre ficou.
     if (only?.block) { out.push(<Fragment key={slot}>{flashing([items[0].piece], slot, nodeOf(only, null))}</Fragment>); return; }
@@ -236,7 +244,7 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
         const pair = next && parts[next.piece]?.join === 'plate' ? next.piece : null;
         const pieces = pair ? [it.piece, pair] : [it.piece];
         if (pair) i += 1;
-        const node = plate(pieces.includes('machine'), pieces.includes('account'));
+        const node = plate(pieces);
         nodes.push(<Fragment key={pieces.join('-')}>{flashing(pieces, pieces.join('-'), node)}</Fragment>);
         previous = 'plate';
         continue;

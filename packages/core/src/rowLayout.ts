@@ -39,6 +39,8 @@ export interface RowLayout {
   tabs: RowViewLayout;
   /** O que estava sob o nome antes do Compacto: o Completo devolve o mesmo. */
   tabsBelowSaved: RowItem[] | null;
+  /** A marca de sem terminal guardada saiu da linha principal (e volta para lá); ausente vale `true`, o caso de sempre. */
+  tabsTerminalFromMain?: boolean;
 }
 
 export type RowRefusal =
@@ -356,30 +358,41 @@ export function tabsCompact(layout: RowLayout): RowLayout {
   if (nt >= 0) kept.push(...main.splice(nt, 1));
   if (kept.every((i) => i.piece === 'spacer')) return layout;
   slotItems(tabs, 'hidden').push(...kept.filter((i) => i.piece !== 'spacer'));
-  return { ...layout, tabs, tabsBelowSaved: kept };
+  // Posta sob o nome pela pessoa, ela volta para lá, e não para a linha principal.
+  const fromMain = !kept.some((i, at) => i.piece === 'no_terminal' && at < kept.length - (nt >= 0 ? 1 : 0));
+  return { ...layout, tabs, tabsBelowSaved: kept, tabsTerminalFromMain: fromMain };
 }
 
-/** Completo: volta o que estava, ou o padrão, tirando as peças de onde estiverem. */
+/**
+ * Completo: volta o que estava, ou o padrão. Só sai de Ocultos: a peça que a pessoa pôs noutra faixa durante o
+ * Compacto fica onde ela pôs.
+ */
 export function tabsFull(layout: RowLayout): RowLayout {
   if (belowVisible(layout.tabs)) return layout;
   const saved = layout.tabsBelowSaved ? validSaved(layout.tabsBelowSaved) : [];
-  const wanted = saved.some((i) => i.piece !== 'spacer') ? saved : [...belowFull(), item('no_terminal')];
+  const usesSaved = saved.some((i) => i.piece !== 'spacer');
   const tabs = cloneView(layout.tabs);
+  const wanted = (usesSaved ? saved : [...belowFull(), item('no_terminal')])
+    .filter((i) => i.piece === 'spacer' || findPiece(tabs, i.piece)?.[0] !== 'main' && findPiece(tabs, i.piece)?.[0] !== 'plate');
   for (const it of wanted) {
     if (it.piece === 'spacer') continue;
     const at = findPiece(tabs, it.piece);
     if (at) slotItems(tabs, at[0]).splice(at[1], 1);
   }
+  // A marca de sem terminal fica sob o nome só quando foi de lá que ela saiu.
+  const terminalBelow = usesSaved && layout.tabsTerminalFromMain === false;
   const below = slotItems(tabs, 'below');
-  below.splice(0, below.length, ...wanted.filter((i) => i.piece !== 'no_terminal'));
-  for (const it of wanted.filter((i) => i.piece === 'no_terminal')) {
+  below.splice(0, below.length, ...wanted.filter((i) => terminalBelow || i.piece !== 'no_terminal'));
+  for (const it of wanted.filter((i) => !terminalBelow && i.piece === 'no_terminal')) {
     const main = slotItems(tabs, 'main');
     if (countedItems(main) < slotCapacity('main')) {
       const name = main.findIndex((i) => i.piece === 'name');
       main.splice(name >= 0 ? name + 1 : 0, 0, it);
     } else slotItems(tabs, 'hidden').push(it);
   }
-  return { ...layout, tabs, tabsBelowSaved: null };
+  const next: RowLayout = { ...layout, tabs, tabsBelowSaved: null };
+  delete next.tabsTerminalFromMain;
+  return next;
 }
 
 /** O Completo/Compacto das abas (preferência do tablet) manda na faixa sob o nome quando os dois discordam. */
@@ -408,6 +421,7 @@ export function parseRowLayout(text: string | null | undefined, full: boolean): 
     list: readView(v.list, 'list', fallback.list),
     tabs: readView(v.tabs, 'tabs', fallback.tabs),
     tabsBelowSaved: saved,
+    ...(typeof v.tabsTerminalFromMain === 'boolean' ? { tabsTerminalFromMain: v.tabsTerminalFromMain } : {}),
   };
   return { layout: alignTabs(layout, full), bad: false };
 }

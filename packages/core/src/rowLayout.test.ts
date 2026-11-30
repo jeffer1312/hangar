@@ -191,6 +191,22 @@ describe('Completo e Compacto das abas', () => {
     expect(pieces(slotItems(layout.tabs, 'main'))).toContain('name');
   });
 
+  it('peça posta na linha principal durante o Compacto fica lá ao voltar ao Completo', () => {
+    let layout = tabsCompact(defaultRowLayout(true));
+    layout = { ...layout, tabs: edited(moveItem(layout.tabs, findPiece(layout.tabs, 'folder')!, ['main', 1])) };
+    const reread = parseRowLayout(JSON.stringify(layout), true).layout;
+    expect(findPiece(reread.tabs, 'folder')?.[0]).toBe('main');
+    expect(pieces(slotItems(reread.tabs, 'below'))).toEqual(['branch', 'sync']);
+  });
+
+  it('sem terminal posto sob o nome volta sob o nome', () => {
+    let layout = defaultRowLayout(true);
+    layout = { ...layout, tabs: edited(moveItem(layout.tabs, findPiece(layout.tabs, 'no_terminal')!, ['below', 3])) };
+    layout = tabsFull(tabsCompact(layout));
+    expect(pieces(slotItems(layout.tabs, 'below'))).toEqual(['folder', 'branch', 'sync', 'no_terminal']);
+    expect(pieces(slotItems(layout.tabs, 'main'))).not.toContain('no_terminal');
+  });
+
   it('a preferência do tablet manda na faixa de baixo', () => {
     let layout = defaultRowLayout(false);
     layout = alignTabs(layout, true);

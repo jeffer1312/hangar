@@ -148,27 +148,36 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const account = tag ? { label: tag.name, color: tagHex(tag.color) ?? legacy?.color ?? muted, icon: tag.icon }
     : legacy ? { label: legacy.label, color: legacy.color, icon: null } : null;
   const machineLook = lookOf(view, 'machine');
-  const plateNodes = slotItems(view, 'plate').flatMap((it) => {
-    if (it.piece === 'machine') {
-      return [<View key="machine" style={styles.metaItem}>
-        {/* Nome e cor já vêm da etiqueta da máquina pelo core; o ícone também. */}
-        {machineLook === 'name_only' ? null : <Icon name={session.machineTag ? MACHINE_ICON_NAME[session.machineTag.icon] : 'Monitor'} size={11} color={session.serverColor} />}
-        {machineLook === 'icon_only' ? null : <Text numberOfLines={1} style={styles.metaText}>{session.serverLabel}</Text>}
-      </View>];
-    }
-    if (it.piece === 'account' && account) {
-      return [<View key="account" style={styles.metaItem}>
-        <AccountGlyph icon={account.icon} color={account.color} provider={legacy?.harness ?? session.provider ?? ''} size={11} />
+  // Máquina e conta são peças como as outras: na plaquinha, na linha principal ou sob o nome.
+  parts.machine = {
+    node: <View style={styles.metaItem} accessible={machineLook === 'icon_only'} accessibilityLabel={machineLook === 'icon_only' ? session.serverLabel : undefined}>
+      {/* Nome e cor já vêm da etiqueta da máquina pelo core; o ícone também. */}
+      {machineLook === 'name_only' ? null : <View style={styles.iconKeep}>
+        <Icon name={session.machineTag ? MACHINE_ICON_NAME[session.machineTag.icon] : 'Monitor'} size={11} color={session.serverColor} />
+      </View>}
+      {machineLook === 'icon_only' ? null : <Text numberOfLines={1} style={styles.metaText}>{session.serverLabel}</Text>}
+    </View>,
+    join: 'gap',
+  };
+  if (account) {
+    parts.account = {
+      node: <View style={styles.metaItem}>
+        <View style={styles.iconKeep}>
+          <AccountGlyph icon={account.icon} color={account.color} provider={legacy?.harness ?? session.provider ?? ''} size={11} />
+        </View>
         {lookOf(view, 'account') === 'dot_only' ? null : <Text numberOfLines={1} style={styles.metaText}>{account.label}</Text>}
-      </View>];
-    }
-    return [];
-  });
+      </View>,
+      join: 'gap',
+    };
+  }
+  // A conta só no ponto continua dita no leitor de tela, pelo rótulo da aba.
+  const tabLabel = account && pieceShown(view, 'account') ? `${aria}, ${m.sessao_conta({ n: account.label })}` : aria;
   // A linha principal: o que vem antes do nome e logo depois dele fica no título; depois do espaço, no fim da aba.
   const main = slotItems(view, 'main').filter((it) => it.piece === 'spacer' || parts[it.piece]);
   const spacerAt = main.findIndex((it, i) => it.piece === 'spacer' && i > main.findIndex((x) => x.piece === 'name'));
   const wrap = (piece: RowPiece, node: ReactNode) => flash?.piece === piece ? <Flash key={`${piece}-${flash.generation}`}>{node}</Flash> : <Fragment key={piece}>{node}</Fragment>;
   const titleNodes = (spacerAt < 0 ? main : main.slice(0, spacerAt)).filter((it) => it.piece !== 'spacer').map((it) => wrap(it.piece, nodeOf(parts[it.piece]!, null)));
+  const plateNodes = slotItems(view, 'plate').filter((it) => parts[it.piece]).map((it) => wrap(it.piece, nodeOf(parts[it.piece]!, null)));
   const trailingNodes = spacerAt < 0 ? [] : main.slice(spacerAt + 1).filter((it) => it.piece !== 'spacer').map((it) => wrap(it.piece, nodeOf(parts[it.piece]!, null)));
   if (view.state === 'end') trailingNodes.push(<StateDot key="state" state={session.state} size={6} />);
   if (view.state === 'text') trailingNodes.push(<Text key="state" numberOfLines={1} style={styles.metaText}>{session.limited ? m.sessao_limite() : rotuloEstado(session.state)}</Text>);
@@ -183,7 +192,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
       }]}>
         <View style={styles.body}>
           <Pressable onPress={() => pick(session)} onLongPress={() => showName(session)} accessibilityRole="button"
-            accessibilityState={{ selected: on }} accessibilityLabel={aria}
+            accessibilityState={{ selected: on }} accessibilityLabel={tabLabel}
             style={({ pressed }) => [styles.main, { backgroundColor: pressed ? superficie(theme, 0.8) : 'transparent' }]}>
             {view.mark === 'none' ? null
               : <SessionAvatar session={stateApart ? quiet : session} size={view.mark === 'small' ? 16 : 22} ctxPct={view.ring ? undefined : null} />}
