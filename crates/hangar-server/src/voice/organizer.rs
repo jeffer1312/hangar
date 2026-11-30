@@ -373,16 +373,20 @@ pub fn tools_for(caps: &[String]) -> Value {
     Value::Array(all.as_array().into_iter().flatten().filter(|t| keep(t)).cloned().collect())
 }
 
-/// Só do dono: máquinas, grupos, o computador, os processos, os atalhos (leem `/api/config`) e o Arquivo, ainda sem escopo
-/// por convidado.
-pub const GUEST_REFUSED: &[&str] = &["list_machines", "pair_sessions", "unpair_session", "computer", "observe_system", "list_shortcuts",
-    "run_shortcut", "recent_conversations", "reopen_conversation"];
+/// O que o convidado com login usa. Fica de fora o que é só do dono: máquinas, grupos, o computador, os processos, os atalhos
+/// (leem `/api/config`) e o Arquivo, ainda sem escopo por convidado. Ferramenta nova só chega a ele entrando aqui.
+pub const GUEST_TOOLS: &[&str] = &["read_session", "send_to_session", "hold_request", "discard_request", "update_plan", "read_plan",
+    "ask_session", "finish_plan", "set_mode", "switch_session", "list_sessions", "open_session", "close_session", "interrupt_session",
+    "list_folders", "hangar_api", "follow_session", "unfollow_session", "quiet", "remember", "forget", "hangar_actions", "hangar_action",
+    "read_screen", "click_screen"];
 
 /// O catálogo do convidado com login: sem as ferramentas do dono e sem escolher servidor, conta, motor ou permissão.
-pub fn guest_tools_for(caps: &[String]) -> Value {
-    let mut tools = tools_for(caps);
-    let Some(list) = tools.as_array_mut() else { return tools };
-    list.retain(|t| !GUEST_REFUSED.contains(&t["name"].as_str().unwrap_or_default()));
+pub fn guest_tools_for(caps: &[String]) -> Value { guest_tools(&tools_for(caps)) }
+
+/// Catálogo que não é lista vira vazio, nunca o do dono.
+fn guest_tools(all: &Value) -> Value {
+    let Some(list) = all.as_array() else { return json!([]) };
+    let mut list: Vec<Value> = list.iter().filter(|t| GUEST_TOOLS.contains(&t["name"].as_str().unwrap_or_default())).cloned().collect();
     for tool in list.iter_mut() {
         if let Some(props) = tool["inputSchema"]["properties"].as_object_mut() {
             for key in ["server", "account", "engine", "permission"] { props.remove(key); }
@@ -394,7 +398,7 @@ pub fn guest_tools_for(caps: &[String]) -> Value {
         }
         tool["description"] = json!(text);
     }
-    tools
+    Value::Array(list)
 }
 
 /// Esforço do organizador quando a pessoa não escolheu outro.
@@ -535,11 +539,14 @@ pub fn organizer_start(config: &Value, own: &Path, session: Option<&Path>, conte
     // Sem a entrada (assinatura falhou), o prompt não promete o MCP.
     let mcp = if hangar.is_some() { HANGAR_MCP_NOTE } else { "" };
     let (cwd, sandbox, base, note) = match guest {
-        Some(root) => (root, "read-only", GUEST_PROMPT.as_str(), format!("A pasta do usuário é {}: as sessões novas dele abrem nela.", root.display())),
+        Some(root) => (root, "read-only", GUEST_PROMPT.as_str(), guest_note(root)),
         None => (own, "danger-full-access", ORGANIZER_PROMPT, code_note(session, own)),
     };
     let mut thread = thread_config(config, &pair.effort, hangar);
-    if guest.is_some() { thread["features.shell_tool"] = json!(false); }
+    if guest.is_some() {
+        // Nenhuma ferramenta nativa lê o disco do dono: nem shell, nem imagem, nem o catálogo de skills dele.
+        for key in ["features.shell_tool", "features.view_image", "skills.include_instructions"] { thread[key] = json!(false); }
+    }
     let mut start = json!({"ephemeral": true, "cwd": cwd, "sandbox": sandbox, "approvalPolicy": "never",
         "baseInstructions": base,
         "developerInstructions": format!("{note}{mcp}\n\n{memory}\n\n{context}"),
@@ -1034,6 +1041,9 @@ pub fn finish_request(path: &Path, action: FinishAction, inline: Option<&str>) -
 
 /// A pasta que o organizador lê é fixa na thread: trocar de sessão com outra pasta exige avisá-lo.
 /// Onde está o código da sessão na tela e qual é a pasta própria; vai no início e a cada troca de sessão.
+/// A nota de pasta do convidado com login, que não lê arquivos: só onde as sessões dele abrem.
+pub fn guest_note(root: &Path) -> String { format!("A pasta do usuário é {}: as sessões novas dele abrem nela.", root.display()) }
+
 pub fn code_note(session: Option<&Path>, own: &Path) -> String {
     let own = format!("Sua pasta de trabalho é {}.", own.display());
     match session {
@@ -3732,10 +3742,21 @@ mod tests {
     }
 
     #[test]
+    fn guest_catalog_is_exactly_the_allowed_list() {
+        let names: Vec<String> = guest_tools_for(&super::super::rules::SCREEN_TOOLS.map(str::to_owned)).as_array().unwrap().iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(names, ["read_session", "send_to_session", "hold_request", "discard_request", "update_plan", "read_plan", "ask_session",
+            "finish_plan", "set_mode", "switch_session", "list_sessions", "open_session", "close_session", "interrupt_session", "list_folders",
+            "hangar_api", "follow_session", "unfollow_session", "quiet", "remember", "forget", "hangar_actions", "hangar_action", "read_screen",
+            "click_screen"]);
+        assert_eq!(guest_tools(&json!({"not": "a list"})), json!([]), "catálogo ilegível nunca vira o do dono");
+    }
+
+    #[test]
     fn guest_catalog_has_no_owner_tool_nor_owner_choice() {
         let tools = guest_tools_for(&super::super::rules::SCREEN_TOOLS.map(str::to_owned));
         for tool in tools.as_array().unwrap() {
-            assert!(!GUEST_REFUSED.contains(&tool["name"].as_str().unwrap()), "{}", tool["name"]);
+            assert!(GUEST_TOOLS.contains(&tool["name"].as_str().unwrap()), "{}", tool["name"]);
             let props = tool["inputSchema"]["properties"].as_object().unwrap();
             for key in ["server", "account", "engine", "permission"] { assert!(!props.contains_key(key), "{} {key}", tool["name"]); }
             let text = tool["description"].as_str().unwrap();

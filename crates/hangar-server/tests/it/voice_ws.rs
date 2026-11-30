@@ -178,6 +178,8 @@ async fn login_guest_opens_the_call_with_the_guest_access() {
     assert_eq!(start["cwd"], json!(t.guest_root.clone().unwrap()), "a pasta dele, nunca a da voz do dono");
     assert_ne!(start["sandbox"], "danger-full-access");
     assert_eq!(start["config"]["features.shell_tool"], false, "sem shell nativo");
+    assert_eq!(start["config"]["features.view_image"], false, "sem ler imagem do disco");
+    assert_eq!(start["config"]["skills.include_instructions"], false, "sem o catálogo de skills do dono");
     assert!(start["config"]["mcp_servers"].get("hangar").is_none(), "sem MCP hangar");
     let base = start["baseInstructions"].as_str().unwrap();
     for owner_only in ["acesso completo", "acesso total", "/api/config", "/api/peers"] { assert!(!base.contains(owner_only), "{owner_only}"); }
@@ -187,8 +189,8 @@ async fn login_guest_opens_the_call_with_the_guest_access() {
 }
 
 #[tokio::test]
-async fn a_live_call_of_another_person_is_never_taken() {
-    for (first, second) in [(fake::OWNER, voice_support::GUEST), (voice_support::GUEST, fake::OWNER)] {
+async fn a_guest_never_takes_the_call_of_the_owner_or_of_another_guest() {
+    for (first, second) in [(fake::OWNER, voice_support::GUEST), (voice_support::GUEST, voice_support::GUEST2)] {
         let t = voice_support::voice_server_with_guest(false).await;
         let mut a = open(t.addr, first).await.unwrap();
         hello(&mut a, "native", json!(["switch_session"])).await;
@@ -277,7 +279,7 @@ async fn guest_voice_memory_and_settings_live_apart_from_the_owner() {
     } };
     let guest = settings(voice_support::GUEST).await;
     assert_eq!(guest["settings"]["voice"], "sol");
-    assert_eq!(guest["settings"]["codex_account"], "default", "a conta é a da voz do dono");
+    assert!(guest["settings"].get("codex_account").is_none(), "a conta do dono não vai ao convidado: {guest}");
     assert_eq!(guest["jev"], false);
     assert_ne!(settings(fake::OWNER).await["settings"]["voice"], "sol");
 }
@@ -296,4 +298,90 @@ async fn revoking_the_guest_ends_the_guest_call() {
         assert!(tokio::time::Instant::now() < deadline, "a chamada do convidado revogado continuou");
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
+}
+
+#[tokio::test]
+async fn guest_cookie_from_a_foreign_origin_never_opens_the_call() {
+    let t = voice_support::voice_server_with_guest(false).await;
+    let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(format!("ws://{}/api/voice", t.addr)).unwrap();
+    req.headers_mut().insert("cookie", format!("cp_token={}", voice_support::GUEST).parse().unwrap());
+    req.headers_mut().insert("origin", "https://pagina-estranha.example".parse().unwrap());
+    if let Ok((mut ws, _)) = tokio_tungstenite::connect_async(req).await {
+        hello(&mut ws, "pwa", json!(["switch_session"])).await;
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(2), until(&mut ws, "answer")).await.is_err(), "cookie de outra origem abriu a chamada");
+    }
+    assert!(!t.app_server_saw("initialize"));
+}
+
+#[tokio::test]
+async fn the_owner_takes_over_a_guest_call_and_the_guest_is_told() {
+    let t = voice_support::voice_server_with_guest(false).await;
+    let mut g = open(t.addr, voice_support::GUEST).await.unwrap();
+    hello(&mut g, "pwa", json!(["switch_session"])).await;
+    until(&mut g, "answer").await;
+    let mut o = open(t.addr, fake::OWNER).await.unwrap();
+    hello(&mut o, "native", json!(["switch_session"])).await;
+    assert_eq!(until(&mut g, "error").await["code"], "owner_took_call");
+    assert!(until(&mut o, "answer").await["sdp"].is_string());
+    assert_eq!(t.count("thread/start"), 2, "a chamada do dono é nova, nunca a do convidado");
+    assert!(t.app_server_sees("<eof>").await, "a chamada do convidado acabou");
+    assert_ne!(t.last("thread/start")["params"]["sandbox"], "read-only");
+}
+
+#[tokio::test]
+async fn a_guest_whose_folder_changed_reopens_with_the_new_access() {
+    let t = voice_support::voice_server_with_guest(false).await;
+    let mut a = open(t.addr, voice_support::GUEST).await.unwrap();
+    hello(&mut a, "native", json!(["switch_session"])).await;
+    until(&mut a, "answer").await;
+    let moved = t.home.join("ana-nova");
+    std::fs::create_dir_all(&moved).unwrap();
+    t.guests.as_ref().unwrap().update(voice_support::GUEST_ID, moved.to_str().unwrap(), false, true).unwrap();
+    let mut b = open(t.addr, voice_support::GUEST).await.unwrap();
+    hello(&mut b, "pwa", json!(["switch_session"])).await;
+    assert_eq!(until(&mut a, "taken").await["type"], "taken");
+    assert!(until(&mut b, "answer").await["sdp"].is_string());
+    assert_eq!(t.count("thread/start"), 2, "nunca segue com o acesso velho");
+    assert_eq!(t.last("thread/start")["params"]["cwd"], json!(moved.to_string_lossy()));
+}
+
+#[tokio::test]
+async fn guest_screen_change_note_never_promises_the_owner_files() {
+    let t = voice_support::voice_server_with_guest(false).await;
+    let mut g = open(t.addr, voice_support::GUEST).await.unwrap();
+    hello(&mut g, "pwa", json!(["switch_session"])).await;
+    until(&mut g, "answer").await;
+    send(&mut g, json!({"type": "screen", "screen": {"server": "", "name": "outra"}})).await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    t.spoken_turn("v1", "o que tem aqui");
+    assert!(t.app_server_sees("turn/steer").await);
+    let note = t.last("turn/steer")["params"]["input"][0]["text"].as_str().unwrap().to_owned();
+    assert!(note.contains("outra") && !note.contains("acesso aos arquivos") && !note.contains("leia e edite"), "{note}");
+}
+
+#[tokio::test]
+async fn guest_call_never_reads_the_owner_account_limits() {
+    let t = voice_support::voice_server_with_guest(false).await;
+    let mut g = open(t.addr, voice_support::GUEST).await.unwrap();
+    hello(&mut g, "pwa", json!(["switch_session"])).await;
+    until(&mut g, "answer").await;
+    t.push(json!({"method": "account/rateLimits/updated", "params": {"rateLimits": {"primary": {"usedPercent": 42, "windowDurationMins": 300}}}}));
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    assert!(!t.app_server_saw("account/rateLimits/read"));
+    send(&mut g, json!({"type": "ping"})).await;
+    for msg in seen_until(&mut g, "pong").await {
+        assert!(msg["state"]["limits"]["five_hour"].is_null(), "{msg}");
+    }
+}
+
+#[tokio::test]
+async fn guest_settings_save_reads_voices_with_the_owner_account_not_the_named_one() {
+    let t = voice_support::voice_server_with_guest(false).await;
+    let put = fake::client().put(format!("http://{}/api/voice/settings", t.addr)).bearer_auth(voice_support::GUEST)
+        .header("content-type", "application/json").body(json!({"voice": "sol", "codex_account": "conta-que-ele-nomeou",
+            "organizer": {"direct": {"effort": "low"}, "plan": {"effort": "high"}}}).to_string()).send().await.unwrap();
+    assert_eq!(put.status().as_u16(), 200);
+    let body: Value = put.json().await.unwrap();
+    assert!(body["settings"].get("codex_account").is_none(), "{body}");
+    assert!(t.app_server_saw("initialize"), "a lista de vozes sai da conta do dono (default), nunca da nomeada");
 }

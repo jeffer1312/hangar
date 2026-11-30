@@ -53,6 +53,8 @@ pub struct TestVoice {
 /// Token do convidado com login dos servidores de `voice_server_with_guest`.
 pub const GUEST: &str = "convidado-com-login";
 pub const GUEST_ID: &str = "ana";
+/// Outro convidado do mesmo servidor.
+pub const GUEST2: &str = "outro-convidado-com-login";
 
 fn js(v: Value) -> axum::response::Response { ([(CONTENT_TYPE, "application/json")], v.to_string()).into_response() }
 
@@ -156,6 +158,9 @@ async fn build_full(account: Option<&str>, own_api: bool, failing: bool, grace: 
             runtime_config: home.path().join("runtime-config.json"), sync_enabled: false, bootstrap: String::new(),
             secret: b"fixture".to_vec(), secure: false, rate_max: 10.into(), rate_window: 300.into() });
         service.store.create("Ana", root.to_str().unwrap(), false, true, GUEST_ID.into(), GUEST.into()).unwrap();
+        let other = home.path().join("bia");
+        std::fs::create_dir_all(&other).unwrap();
+        service.store.create("Bia", other.to_str().unwrap(), false, true, "bia".into(), GUEST2.into()).unwrap();
         state.share = None;
         guests = Some(service.store.clone());
         state.login_guests = Arc::new(service);

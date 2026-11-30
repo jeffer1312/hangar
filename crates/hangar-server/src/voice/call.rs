@@ -318,6 +318,8 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
         applied.tier.as_deref().unwrap_or("config")));
     // A conta lida em paralelo, com prazo curto: falhar só deixa os limites ocultos até a primeira atualização.
     let limits = async {
+        // Os limites são da conta do dono: o aparelho do convidado não os vê.
+        if options.guest_root.is_some() { return; }
         match tokio::time::timeout(Duration::from_secs(3), rpc.request("account/rateLimits/read", json!({}))).await {
             Ok(Ok(result)) => send_limits(events, usage::read_limits(&result)).await,
             Ok(Err(error)) => log(format!("rateLimits/read failed kind={}", rpc_error_kind(&error))),
@@ -746,7 +748,8 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     target_cwd = cwd;
                     // Sem anúncio falado: a pessoa vê a tela. O contexto da sessão só entra quando ela voltar a falar; a troca
                     // de sessão substitui a nota da anterior, mas não a do modo.
-                    let note = format!("{}\n{context}", organizer::code_note(target_cwd.as_deref(), &own));
+                    let folder = match &options.guest_root { Some(root) => organizer::guest_note(root), None => organizer::code_note(target_cwd.as_deref(), &own) };
+                    let note = format!("{folder}\n{context}");
                     pending_context = Some(match pending_context.take().filter(|old| old.starts_with("Modo ")) { Some(old) => format!("{old}\n{note}"), None => note });
                     context_failures = 0;
                 }
@@ -764,7 +767,7 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     let _ = rpc.respond(id, tool_reply("Este organizador foi substituído; nada foi feito.", false)).await;
                 }
                 Ok(Incoming::Request { id, method, params }) if method == "item/tool/call"
-                    && options.guest_root.is_some() && organizer::GUEST_REFUSED.contains(&params["tool"].as_str().unwrap_or_default()) => {
+                    && options.guest_root.is_some() && !organizer::GUEST_TOOLS.contains(&params["tool"].as_str().unwrap_or_default()) => {
                     log("tool call refused: not in the guest catalog");
                     let _ = rpc.respond(id, tool_reply("Isso não está disponível para este usuário; nada foi feito.", false)).await;
                 }
@@ -1112,7 +1115,11 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     let ours = params["threadId"].as_str() == Some(thread.as_str());
                     log_notification(&method, &params, ours, &mut last_delta);
                     // Limite da conta não leva threadId: tem de passar antes do filtro.
-                    if method == "account/rateLimits/updated" { send_limits(events, usage::account_limits(&params["rateLimits"])).await; continue; }
+                    // Os limites são da conta do dono: o aparelho do convidado não os vê.
+                    if method == "account/rateLimits/updated" {
+                        if options.guest_root.is_none() { send_limits(events, usage::account_limits(&params["rateLimits"])).await; }
+                        continue;
+                    }
                     if !ours { continue; }
                     if method == "thread/realtime/sdp" {
                         let _ = events.send(VoiceEvent::Answer(last_offer, params["sdp"].as_str().unwrap_or_default().to_owned())).await;

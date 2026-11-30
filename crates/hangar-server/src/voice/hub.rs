@@ -35,12 +35,24 @@ impl Identity {
         login.map_or(Self::Owner, |l| Self::Guest { id: l.guest.id.clone(), token: l.token.clone(), root: l.guest.root.clone() })
     }
 
-    /// Outro aparelho da mesma pessoa toma a chamada; de outra pessoa, não.
+    /// A mesma pessoa: vê a chamada dela e muda as configurações dela.
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Owner, Self::Owner) => true,
             (Self::Guest { id: a, .. }, Self::Guest { id: b, .. }) => a == b,
             _ => false,
+        }
+    }
+
+    /// O que acontece com a chamada viva de `self` quando `new` chega.
+    fn arrival(&self, new: &Self) -> Arrival {
+        match (self, new) {
+            (Self::Owner, Self::Owner) => Arrival::TakeOver,
+            // A chamada guarda o token e a pasta: outro acesso nunca segue com o velho.
+            (Self::Guest { id: a, token: ta, root: ra }, Self::Guest { id: b, token: tb, root: rb }) if a == b =>
+                if ta == tb && ra == rb { Arrival::TakeOver } else { Arrival::Replace(ServerMsg::Taken) },
+            (Self::Guest { .. }, Self::Owner) => Arrival::Replace(ServerMsg::Error { code: "owner_took_call".into(), detail: None }),
+            _ => Arrival::Busy,
         }
     }
 
@@ -54,6 +66,8 @@ impl Identity {
         }
     }
 }
+
+enum Arrival { TakeOver, Busy, Replace(ServerMsg) }
 
 struct LiveCall {
     call_id: u64,
@@ -186,7 +200,19 @@ impl VoiceHub {
         {
             let mut live = self.lock();
             if let Some(call) = live.as_mut().filter(|c| !c.to_controller.is_closed()) {
-                if !call.who.same(&who) { log_owner("voice refused: call of another person", &client); return Err("busy"); }
+                match call.who.arrival(&who) {
+                    Arrival::Busy => { log_owner("voice refused: call of another person", &client); return Err("busy"); }
+                    Arrival::Replace(told) => {
+                        log_owner("voice call ended for a new access", &client);
+                        call.link.send(told);
+                        call.link.send(ServerMsg::Closed);
+                        let _ = call.to_controller.send(ToController::Device(ClientMsg::Stop));
+                        *live = None;
+                    }
+                    Arrival::TakeOver => {}
+                }
+            }
+            if let Some(call) = live.as_mut().filter(|c| !c.to_controller.is_closed()) {
                 log_owner("voice call taken over", &client);
                 if let Some(old) = call.link.replace_owner(owner, caps, screen) { let _ = old.send(ServerMsg::Taken); }
                 (call.epoch, call.client) = (epoch, client);

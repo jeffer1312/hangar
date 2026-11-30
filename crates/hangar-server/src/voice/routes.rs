@@ -27,6 +27,13 @@ pub async fn ws(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<
         if decision.status != crate::auth::AuthDecision::OWNER.status {
             return refusal(req.headers(), decision);
         }
+    } else {
+        // O cookie o navegador manda sozinho, de qualquer página: só vale da origem do próprio Hangar.
+        let explicit = req.headers().contains_key(axum::http::header::AUTHORIZATION)
+            || crate::auth::query_param(req.uri().query(), "token").is_some_and(|t| !t.is_empty());
+        if !explicit && !crate::login_guests::gate::terminal_origin_allowed(&st, req.headers()).await {
+            return refuse(StatusCode::FORBIDDEN, "voice_origin_refused");
+        }
     }
     if req.method() != Method::GET { return refuse(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"); }
     // Login revogado ou convite encerrado fecham a chamada.
@@ -188,6 +195,13 @@ pub async fn preflight(req: Request) -> Response {
         .unwrap_or_else(|| refuse(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"))
 }
 
+/// O convidado não vê a conta Codex do dono.
+fn settings_for_caller(who: &Identity, chosen: &VoiceSettings) -> serde_json::Value {
+    let mut value = json!(SettingsDto::from(chosen));
+    if !who.is_owner() && let Some(fields) = value.as_object_mut() { fields.remove("codex_account"); }
+    value
+}
+
 /// Quanto o `GET` das configurações espera pela lista de vozes do Codex.
 const VOICE_LIST_IN_GET: std::time::Duration = std::time::Duration::from_millis(1500);
 
@@ -215,21 +229,27 @@ async fn settings_reply(st: &Arc<AppState>, req: Request, home: PathBuf, claude_
                 }
             };
             json_response(StatusCode::OK, json!({"enabled": enabled, "codex": codex, "jev": who.is_owner() && gate.jev.is_some(),
-                "voices": voices, "settings": SettingsDto::from(&current), "call": {"active": active, "client": client}}))
+                "voices": voices, "settings": settings_for_caller(&who, &current), "call": {"active": active, "client": client}}))
         }
         Method::PUT => {
             let Ok(bytes) = axum::body::to_bytes(req.into_body(), 64 * 1024).await else { return refuse(StatusCode::BAD_REQUEST, "invalid_body") };
-            let Ok(dto) = serde_json::from_slice::<SettingsDto>(&bytes) else { return refuse(StatusCode::BAD_REQUEST, "invalid_body") };
+            let Ok(mut dto) = serde_json::from_slice::<SettingsDto>(&bytes) else { return refuse(StatusCode::BAD_REQUEST, "invalid_body") };
+            // O convidado não escolhe conta: fala sempre pela da voz do dono, e nada sobe com a que ele nomear.
+            if !who.is_owner() {
+                let owner_dir = settings::voice_dir(&home);
+                match tokio::task::spawn_blocking(move || settings::read_settings(&owner_dir).codex_account).await {
+                    Ok(account) => dto.codex_account = account,
+                    Err(_) => return refuse(StatusCode::INTERNAL_SERVER_ERROR, "settings_read_failed"),
+                }
+            }
             if let Some(voice) = dto.voice.as_deref()
                 && let (list, read) = st.voice.voices(st, &dto.codex_account).await
                 && settings::voice_refused(read.then_some(list.as_slice()), voice) {
                 return refuse(StatusCode::BAD_REQUEST, "invalid_voice");
             }
-            // O convidado não escolhe conta: fala sempre pela da voz do dono.
             if who.is_owner() && !st.voice.account_ids(&st.accounts).await.unwrap_or_default().contains(&dto.codex_account) { return refuse(StatusCode::BAD_REQUEST, "unknown_account"); }
             let keep_style = dto.style.is_none();
             let mut chosen: VoiceSettings = dto.into();
-            if !who.is_owner() { chosen.codex_account = settings::read_settings(&settings::voice_dir(&home)).codex_account; }
             let saved = tokio::task::spawn_blocking({ let mut chosen = chosen.clone(); move || {
                 // Cliente que não conhece o estilo não pode apagar o escolhido em outro.
                 if keep_style { chosen.style = settings::read_settings(&dir).style; }
@@ -239,7 +259,7 @@ async fn settings_reply(st: &Arc<AppState>, req: Request, home: PathBuf, claude_
             if let Ok(Err(e)) = &saved { super::log(format!("voice settings write failed kind={:?}", e.kind())); }
             if !matches!(saved, Ok(Ok(_))) { return refuse(StatusCode::INTERNAL_SERVER_ERROR, "settings_write_failed"); }
             st.voice.apply_settings(&who, &chosen);
-            json_response(StatusCode::OK, json!({"settings": SettingsDto::from(&chosen)}))
+            json_response(StatusCode::OK, json!({"settings": settings_for_caller(&who, &chosen)}))
         }
         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
     }
