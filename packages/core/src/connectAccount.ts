@@ -49,9 +49,8 @@ async function request(base: string, path: string, init: RequestInit): Promise<u
   });
   if (!response.ok) {
     // Do corpo do erro só sai o motivo conhecido, nunca o texto: ele pode ecoar o que recebeu.
-    const reason = await response.json().then((body: unknown) => [record(body).code, record(body).reason].find((r) => REASONS.includes(r)),
-      () => undefined);
-    throw fail(reason ? `connect_${String(reason)}` : 'connect_request_failed', response.status);
+    const reason = await response.json().then((body: unknown) => record(body).reason, () => undefined);
+    throw fail(REASONS.includes(reason) ? `connect_${String(reason)}` : 'connect_request_failed', response.status);
   }
   // O 202 do e-mail e da recuperação pode vir sem corpo.
   const text = response.status === 204 ? '' : await response.text();
