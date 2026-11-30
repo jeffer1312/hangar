@@ -373,7 +373,8 @@ async fn account_list(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
         let address = format!("https://{}", machine.host);
         let added = (&book).into_iter().any(|(key, entry)| *key == machine.machine_id
             || ["base_url", "connect_url"].iter().any(|field| entry[*field].as_str().is_some_and(|url| url.trim_end_matches('/') == address)));
-        json!({"machine_id": machine.machine_id, "name": machine.name, "host": machine.host, "online": machine.online, "added": added})
+        json!({"machine_id": machine.machine_id, "name": machine.name, "host": machine.host, "online": machine.online, "added": added,
+            "last_seen": machine.last_seen, "city": machine.city})
     }).collect();
     reply(&headers, StatusCode::OK, json!({"this": {"machine_id": linked.machine_id, "host": linked.host}, "machines": rows}))
 }
