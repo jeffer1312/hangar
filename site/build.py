@@ -130,7 +130,7 @@ def render_faq(i):
 
 
 def render_approve(i):
-    t = {k: v[i] for k, v in S.T.items() if k.startswith("ap_")}
+    t = {k: esc(v[i]) for k, v in S.T.items() if k.startswith("ap_")}
     option = lambda n, cls: (
         f'<div class="ap-opt{cls}"><i class="ap-radio"></i><span><strong>{t[f"ap_o{n}"]}</strong><span>{t[f"ap_o{n}d"]}</span></span></div>'
     )
