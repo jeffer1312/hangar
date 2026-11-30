@@ -2179,6 +2179,39 @@ agendadas seguem só do dono. Provas: `guest_archive_stays_inside_its_root`,
 `guest_history_opens_only_the_conversation_asked` em `tests/it`, e
 `a_guest_resumes_in_place_and_never_moves_the_conversation` no `session_open`.
 
+## Convidado com login: o MCP da sessão dele age como ele (30/11/2026)
+
+Decisão do dono: o convidado com login usa o Hangar preso à pasta dele e às sessões que vê; a
+administração da máquina fica fechada. Antes, o agente da sessão do convidado chamava o MCP com o
+token do dono e alcançava tudo: recado e fechamento em qualquer sessão, abertura em outra máquina,
+cofre, agenda, navegador e Mission.
+
+- O MCP resolve no começo de cada chamada se quem chama é sessão de convidado com login
+  (`guests.json`). Sendo, toda rota que a tool chama vai pelo mesmo porteiro do login
+  (`login_guests::gate::admit`), sem o token do dono: valem as sessões visíveis, a pasta `root`,
+  a lista `BLOCKED` e as recusas de cada handler. Abrir sessão segue `OpenCaller::Guest{root}`.
+- O convidado tem uma lista de permissão: `who_am_i`, `sessions`, `html_render` e as tools que agem
+  pela sessão (`send`, `new_session`, `close_session`, `interrupt`, `child_*`, `contract`, `group`,
+  `pair`, `unpair`). O resto recusa com `erro_fora_do_convidado`, e um teste falha quando surge tool
+  sem classificação. Outra máquina (`servidor::sessao`) também recusa: ela só se alcança com a
+  credencial do dono. Para o convidado, `close_session` e `interrupt` não dizem se a sessão existe.
+- Só o cliente sem cabeçalho de identidade (o CLI do dono) age como o dono. Cabeçalho que não
+  resolve sessão viva recusa com `caller_unknown`. Com `guests.json` ilegível e a sessão
+  identificada, só `who_am_i`, `sessions` (que recusa sozinho) e `html_render` seguem; as outras
+  recusam com `sessions_guests_unreadable`. Motivo: o agente do convidado roda como o usuário do
+  sistema do dono e poderia corromper o arquivo para cair no dono.
+- A sessão aberta para um convidado age como ele desde logo antes de o agente subir, por uma marca
+  em memória que dura até o dono ser gravado no `guests.json`.
+- `DELETE /api/sessions/{n}` do convidado com login só fecha sessão dele, mesmo com `sees_owner`,
+  como o convite da 8766 já fazia. As escritas na sessão do dono que ele vê não mudaram.
+- `browser-cmd`, `ports`, `engine` e `work-review` entram no `BLOCKED` do porteiro: o convidado
+  recebe 403 `erro_fora_do_convidado` em vez do 401 contado como senha errada.
+
+O limite segue sendo o das ferramentas e rotas: o agente roda como o usuário do sistema do dono.
+Provas: `a_login_guest_session_acts_as_the_guest` (`tests/it/mcp.rs`),
+`login_guest_closes_only_its_own_sessions` e `login_guest_owner_session_routes_are_the_gate_403`
+(`tests/it/login_guests.rs`).
+
 ## Configuração compartilhada: leva o conteúdo, o destino resolve caminho e programa
 
 **Preferências de worktrees (17/11/2026):** a cópia de preferências inclui a configuração de

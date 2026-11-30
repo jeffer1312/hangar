@@ -66,8 +66,21 @@ pub struct Service {
     pub directory: super::directory::Publisher,
     pub now: fn() -> u64,
     pub entropy: fn(usize) -> Vec<u8>,
+    /// Sessão que nasce para um convidado, até o dono dela ser gravado: nome → id do convidado.
+    opening: std::sync::Mutex<std::collections::HashMap<String, String>>,
 }
 impl Service {
+    /// A sessão `name` nasce para o convidado `id`; vale até `release_opening`.
+    pub fn hold_opening(&self, name: &str, id: &str) {
+        self.opening.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_owned(), id.to_owned());
+    }
+    pub fn release_opening(&self, name: &str) {
+        self.opening.lock().unwrap_or_else(|e| e.into_inner()).remove(name);
+    }
+    /// O convidado para quem `name` está nascendo, antes do registro no `guests.json`.
+    pub fn opening_owner(&self, name: &str) -> Option<String> {
+        self.opening.lock().unwrap_or_else(|e| e.into_inner()).get(name).cloned()
+    }
     pub async fn from_state(state: &AppState) -> Self {
         let home=&state.accounts.env.home;let claude=&state.accounts.env.claude_base;
         let settings=state.settings_snapshot().map_err(|_|config_invalid())
@@ -116,6 +129,7 @@ impl Service {
                     .map_or(0, |d| d.as_secs())
             },
             entropy: store::random,
+            opening: std::sync::Mutex::default(),
         }
     }
     /// A mesma função atende a porta pública e as provas HTTP, sem depender do Python.
