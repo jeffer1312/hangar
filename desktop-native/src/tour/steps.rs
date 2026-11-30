@@ -80,7 +80,7 @@ fn split(s: &Snapshot) -> (Vec<Step>, Vec<(Step, Need)>) {
     (steps, tips)
 }
 
-/// A dica do celular: volta uma vez para cada aparelho novo (`Tour::devices_seen`).
+/// A dica do celular: aparece com o primeiro celular conectado (`tour::has_phone`).
 pub const PRESENCE: &str = "presence";
 
 /// Dica própria. `on_sight`: a condição é a peça estar na tela, e a âncora só é desenhada enquanto ela vale; as outras
