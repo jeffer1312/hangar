@@ -43,12 +43,16 @@ async fn login_guests_public_gate_denies_owner_routes_before_upstream() {
     let task=tokio::spawn(async move { axum::serve(listener,hangar_server::routes::router(Arc::new(state))
         .into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap(); });
     let client=reqwest::Client::new();
-    for path in ["/api/config", "/api/voice", "/api/peers", "/api/sessions/owner/share", "/api/push/vapid", "/api/push/settings", "/api/push/subscribe", "/api/push/mute", "/api/push/quiet-hours", "/api/push/expo/subscribe"] {
+    for path in ["/api/config", "/api/peers", "/api/sessions/owner/share", "/api/push/vapid", "/api/push/settings", "/api/push/subscribe", "/api/push/mute", "/api/push/quiet-hours", "/api/push/expo/subscribe"] {
         let response=client.get(format!("http://{address}{path}")).bearer_auth("guest").send().await.unwrap();
         assert_eq!(response.status().as_u16(),403,"GUE-030/032: {path}");
         let body:Value=response.json().await.unwrap();
         assert_eq!(body["detail"]["code"],"erro_fora_do_convidado");
     }
+    // A voz atende o convidado com o acesso dele: o GET comum chega ao handler, que pede o WebSocket.
+    let voice=client.get(format!("http://{address}/api/voice")).bearer_auth("guest").send().await.unwrap();
+    assert_eq!(voice.status().as_u16(),400);
+    assert_eq!(voice.json::<Value>().await.unwrap()["error_code"],"voice_websocket_required");
     task.abort();
 }
 

@@ -21,6 +21,9 @@ impl SelfApi {
         Self { base: format!("http://{addr}"), token: token.to_owned(), http }
     }
 
+    /// A mesma API com outra credencial: a do convidado passa pelo porteiro dele.
+    pub fn with_token(&self, token: &str) -> Self { Self { token: token.to_owned(), ..self.clone() } }
+
     async fn send(&self, method: reqwest::Method, path: &str, body: Option<Value>) -> Result<reqwest::Response, CallError> {
         let mut req = self.http.request(method, format!("{}{path}", self.base)).bearer_auth(&self.token);
         if let Some(body) = body {
@@ -91,8 +94,9 @@ pub fn voice_signature(secret: &str) -> Option<String> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CallError { pub certain: bool, pub text: String }
 
-/// `own_label`: id deste servidor, vazio quando não há.
-pub struct Machines { pub own: SelfApi, pub peers: Arc<PeerClient>, pub own_label: String }
+/// `own_label`: id deste servidor, vazio quando não há. `guest_root`: a pasta do convidado com login que fala; sessão nova
+/// sem pasta dita abre nela, sem conta, motor nem permissão escolhidos.
+pub struct Machines { pub own: SelfApi, pub peers: Arc<PeerClient>, pub own_label: String, pub guest_root: Option<std::path::PathBuf> }
 
 fn enc(name: &str) -> String { utf8_percent_encode(name, NON_ALPHANUMERIC).to_string() }
 
@@ -232,7 +236,7 @@ mod tests {
     }
 
     fn machines(addr: SocketAddr) -> Machines {
-        Machines { own: SelfApi::new(addr, "t"), peers: Arc::new(PeerClient::new(PeerBook::new(None))), own_label: "casa".into() }
+        Machines { own: SelfApi::new(addr, "t"), peers: Arc::new(PeerClient::new(PeerBook::new(None))), own_label: "casa".into(), guest_root: None }
     }
 
     #[tokio::test]
@@ -279,7 +283,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let book = dir.path().join("peers.json");
         std::fs::write(&book, json!({"vps": {"base_url": "http://127.0.0.1:9", "token": "segredo-peer"}}).to_string()).unwrap();
-        let m = Machines { own: SelfApi::new(addr, "dono-123"), peers: Arc::new(PeerClient::new(PeerBook::new(Some(book)))), own_label: "casa".into() };
+        let m = Machines { own: SelfApi::new(addr, "dono-123"), peers: Arc::new(PeerClient::new(PeerBook::new(Some(book)))), own_label: "casa".into(), guest_root: None };
         let (status, body) = m.api(HERE, reqwest::Method::GET, "/api/link", None).await.unwrap();
         assert_eq!(status, 200);
         assert_eq!(body, json!({"url": "http://x/?token=[token]", "peer": ["vps [token]"]}));
