@@ -280,19 +280,21 @@ vínculo ainda chegando, não sai).
 
 ### Linhas de aviso e erro do servidor
 
-- Cada aviso (`WARN`) e erro (`ERROR`) que o servidor escreve no próprio log depois do aceite, na
-  coleta em vigor, vai no campo `logs` do pacote do dia: nível, módulo (`hangar_server::list`),
-  mensagem limpa e quantas vezes apareceu.
+- Os avisos (`WARN`) e erros (`ERROR`) que o servidor escreve no próprio log depois do início da
+  coleta vão no campo `logs` do pacote do dia: nível, módulo (`hangar_server::list`), mensagem limpa
+  e quantas vezes apareceu. A captura guarda até 256 linhas à espera da limpeza; numa rajada maior,
+  as que não cabem saem e somam `log_dropped`.
 - A limpeza roda na máquina antes de gravar: trecho entre aspas vira `"…"`; as regras do "Reportar
   problema" tiram credenciais, IPs e nomes do Tailscale; caminho, URL, e-mail, nome de sessão (as
   vistas hoje e ontem e as dos specs), de conta e de máquina, `host:porta`, nome com ponto,
   identificador e número de 6 dígitos ou mais viram marcador (`<caminho>`, `<sessão>`, `<id>`…).
   Dos campos do evento só passam os de chave conhecida (`code`, `status`, `kind`…) com valor no
   formato de nome.
-- Sem a lista de sessões e os nomes da máquina lidos, a linha não sai. Os avisos da própria
-  telemetria ficam fora.
-- Até 100 linhas distintas por dia e 300 caracteres por linha; o excesso só soma `log_dropped`. O
-  parcial e o final levam o total do dia até ali, e o receptor troca as linhas do mesmo `batch_id`.
+- Os nomes são relidos a cada lote; sem a lista de sessões e os nomes da máquina lidos, o lote não
+  sai e soma `log_dropped`. Os avisos da própria telemetria ficam fora.
+- Até 100 linhas distintas por dia: a linha nova acima disso só soma `log_dropped`. A mensagem acima
+  de 300 caracteres é cortada e entra assim, sem contar como descarte. O parcial e o final levam o
+  total do dia até ali, e o receptor troca as linhas do mesmo `batch_id`.
 - O que foi capturado antes do aceite não entra, e a revogação apaga as linhas junto com a fila.
 
 Fora das linhas limpas acima, o pacote não inclui texto de conversa, erro livre, saída de comando, pilha, caminhos, nomes de sessão,

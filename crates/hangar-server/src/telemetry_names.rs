@@ -1,7 +1,7 @@
 //! Os nomes que a limpeza tira das linhas de log: toda sessão vista hoje e ontem (não só as abertas,
 //! senão a linha de uma sessão que não abriu ou fechou levaria o nome), os specs, as contas, o
-//! usuário do sistema, esta máquina e as do `peers.json`. Releitura a cada lote; leitura que falha
-//! mantém o último conjunto bom.
+//! usuário do sistema, esta máquina e as do `peers.json`. Releitura a cada lote; enquanto ela falha, o
+//! lote não sai: o conjunto antigo não tem o spec da sessão que acabou de nascer.
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
@@ -30,6 +30,7 @@ pub(crate) struct NameBook {
     listed: bool,
     local: Option<Local>,
     read_at: Option<Duration>,
+    read_failed: bool,
     words: Option<Arc<Words>>,
 }
 
@@ -52,9 +53,10 @@ impl NameBook {
         self.rebuild_if(first || grew);
     }
 
-    /// Resultado de uma releitura; `None` (falhou) mantém o último bom.
+    /// Resultado de uma releitura; `None` (falhou) segura as linhas até a próxima leitura boa.
     pub(crate) fn read(&mut self, now: Duration, local: Option<Local>) {
         self.read_at = Some(now);
+        self.read_failed = local.is_none();
         if let Some(local) = local {
             let changed = self.local.as_ref() != Some(&local);
             self.local = Some(local);
@@ -63,7 +65,7 @@ impl NameBook {
     }
 
     /// `None` enquanto não houve uma leitura boa da lista e das outras fontes: a linha não sai.
-    pub(crate) fn words(&self) -> Option<Arc<Words>> { self.words.clone() }
+    pub(crate) fn words(&self) -> Option<Arc<Words>> { self.words.clone().filter(|_| !self.read_failed) }
 
     fn rebuild_if(&mut self, changed: bool) {
         let Some(local) = self.local.as_ref().filter(|_| self.listed && (changed || self.words.is_none())) else { return };
@@ -156,7 +158,7 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_read_keeps_the_last_good_set_and_waits_for_the_next_batch() {
+    fn a_failed_read_holds_the_lines_until_the_next_good_read() {
         let mut book = NameBook::default();
         assert!(book.due(Duration::ZERO));
         book.see("2026-11-27", Vec::new());
@@ -166,6 +168,8 @@ mod tests {
         assert!(book.due(REFRESH));
         book.read(REFRESH, Some(local(&["estudio-02"])));
         book.read(REFRESH * 2, None);
+        assert!(book.words().is_none(), "o conjunto antigo pode não ter o spec novo");
+        book.read(REFRESH * 3, Some(local(&["estudio-02"])));
         assert_eq!(cleaned(&book, "peer estudio-02"), "peer <máquina>");
     }
 
@@ -205,6 +209,6 @@ mod tests {
         book.see("2026-11-27", Vec::new());
         book.read(Duration::ZERO, Some(local(&["estudio-02"])));
         book.read(REFRESH, read_local(&home, Vec::new(), "", None).ok());
-        assert_eq!(cleaned(&book, "peer estudio-02"), "peer <máquina>", "o conjunto bom anterior fica");
+        assert!(book.words().is_none(), "leitura que falha não deixa a linha sair com o conjunto antigo");
     }
 }

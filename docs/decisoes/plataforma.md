@@ -5783,8 +5783,12 @@ do dono e desempenho. Iguais ao Python e ainda abertos: a sonda do `claude` que 
 Fica no Python até o convidado por login sair dele: `/input`, `/api/broadcast`, `registry.kill` e
 `set_model_effort` para quem entra pela 8766.
 
-**Dívida registrada: módulos novos dentro do `hangar-server`.** Três arquivos desta migração nasceram
+**Dívida registrada: módulos novos dentro do `hangar-server`.** Estes arquivos nasceram
 no servidor, contra a regra "módulo novo nasce como crate próprio":
+
+- `telemetry_log.rs`, `telemetry_scrub.rs` e `telemetry_names.rs` voltaram ao servidor em 30/11/2026
+  como estavam antes da opção B: a limpeza usa o `Scrubber` de `diag_report` e os nomes vêm do
+  `AppState` (lista, peers, contas). Extrair pede descer o `Scrubber` ao core primeiro.
 
 - `costs/pricing_refresh.rs` mora em `costs/`, que a Task 6 do
   [plano da divisão](../superpowers/plans/2026-11-06-split-hangar-server.md) leva inteiro para o

@@ -23,7 +23,7 @@ use hangar_telemetry::{CONSENT_SCOPE, Collection, Disabled, Failure, Telemetry};
 use crate::diag_report::Scrubber;
 use crate::groups::peers::PeerClient;
 use crate::routes::AppState;
-use crate::telemetry_log::{ConsentGate, Line};
+use crate::telemetry_log::Line;
 use crate::telemetry_names::{NameBook, read_local};
 use crate::telemetry_scrub::Words;
 use crate::session_write::{detail, json_response};
@@ -145,20 +145,19 @@ pub fn spawn(st: &Arc<AppState>) -> Vec<tokio::task::JoinHandle<()>> {
     tasks
 }
 
-/// As linhas de aviso e erro do log, limpas lote a lote, só as capturadas na época de aceite em vigor.
+/// As linhas de aviso e erro do log, limpas lote a lote, só as capturadas dentro da coleta em vigor.
 /// Sem conjunto bom de nomes o lote não sai e conta em `log_dropped`, como o que o canal cheio jogou fora.
 async fn log_lines(st: Arc<AppState>, telemetry: Arc<Telemetry>, mut lines: tokio::sync::mpsc::Receiver<Line>) {
     let scrubber = Scrubber::for_env(&st.accounts.env);
     let started = std::time::Instant::now();
     let mut book = NameBook::default();
-    let mut gate = ConsentGate::new(telemetry.consent_epoch());
     let mut batch = Vec::with_capacity(LOG_BATCH);
     while lines.recv_many(&mut batch, LOG_BATCH).await > 0 {
         let mut dropped = crate::telemetry_log::take_dropped();
-        if telemetry.enabled() {
-            let epoch = telemetry.consent_epoch();
-            gate.update(epoch, crate::telemetry_log::next_seq());
-            batch.retain(|line| gate.admits(line));
+        // A época lida antes e conferida depois do período: uma troca no meio não mistura as duas coletas.
+        let epoch = telemetry.consent_epoch();
+        if let Some(period) = telemetry.collection().filter(|_| telemetry.consent_epoch() == epoch) {
+            crate::telemetry_log::keep_since(&mut batch, period.since);
             refresh_names(&st, &mut book, started.elapsed()).await;
             match book.words() {
                 Some(words) => record_lines(&telemetry, epoch, &scrubber, &words, &batch),
@@ -729,7 +728,7 @@ mod tests {
         let names = crate::telemetry_scrub::Names {
             sessions: vec!["ajuste-login-Coordenadora".into()], accounts: Vec::new(), machines: vec!["estudio-02".into()],
         };
-        let line = |error, message: &str| Line { seq: 0, error, target: "hangar_server::list".into(), message: message.into() };
+        let line = |error, message: &str| Line { at: DateTime::UNIX_EPOCH, error, target: "hangar_server::list".into(), message: message.into() };
         let lines = [
             line(true, "sessão ajuste-login-Coordenadora não abriu em /home/fulano/pessoal/x"),
             line(false, "peer estudio-02 lento"),
