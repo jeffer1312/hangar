@@ -15,7 +15,7 @@ vi.mock('../stores/servers', () => ({ useServers: {
 vi.mock('react-native', () => ({ Platform: { OS: 'ios' }, AppState: {
   addEventListener: (_: string, fn: (value: string) => void) => { state.foreground = fn; },
 } }));
-vi.mock('expo-updates', () => ({ updateId: null }));
+vi.mock('expo-updates', () => ({ updateId: null, runtimeVersion: null }));
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '0.1.0' } } }));
 const report = { timestamp: '2026-10-18T10:26:00.000Z', name: 'TypeError', message: 'Cannot read property of undefined',
   route: '/s/[server]/[name]/activity', stack: 'Activity@main.jsbundle:1:99', componentStack: '',
@@ -43,7 +43,7 @@ it('espera credenciais próprias e confirma o diário depois do ACK do servidor'
   // A queda para a telemetria: só o nome do erro e o modelo da rota.
   const { cli, seq, ...crash } = body.eventos[1];
   expect(typeof cli).toBe('string'); expect(typeof seq).toBe('number');
-  expect(crash).toEqual({ evento: 'app.crash', ts: report.timestamp, codigo: 'TypeError', tela: report.route, cliente: 'ios' });
+  expect(crash).toEqual({ evento: 'app.crash', ts: report.timestamp, codigo: 'TypeError', tela: report.route, cliente: 'ios', versao: '0.1.0' });
   expect(JSON.stringify(body)).not.toContain('private-token');
   expect(JSON.parse(disk.get('diagnostics.lastFatalError')!).pending).toBe(false);
 }, 20000);
