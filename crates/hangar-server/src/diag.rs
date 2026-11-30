@@ -426,6 +426,10 @@ pub fn record_boot(hangar_dir: &std::path::Path, claude_base: &std::path::Path, 
 /// A pasta do arquivo da subida desta vida (`hangar_boot::trace`); vazia quando outra vida de pé o segura.
 static TRACE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
+/// A subida recusada de propósito (porta tomada, identidade) não é queda: a vida fica como parada, e a subida
+/// seguinte não a conta como morta antes do pronto.
+pub fn boot_refused() { note_boot(hangar_boot::trace::stopped); }
+
 /// Anota no arquivo da subida desta vida; a falha só vai ao log: a subida segue.
 fn note_boot(note: impl FnOnce(&std::path::Path, u32) -> std::io::Result<()>) {
     let Some(dir) = TRACE_DIR.get() else { return };

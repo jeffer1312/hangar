@@ -49,8 +49,8 @@ pub(super) fn generic_route(path: &str) -> String {
     for (at, segment) in segments.iter().enumerate() {
         let last = at + 1 == segments.len();
         let hide = match out.last() {
-            // A lista ao vivo (`/api/sessions/events`) é rota, não sessão.
-            Some(&"sessions") => !(last && *segment == "events" && out.len() == 3),
+            // A lista ao vivo (`/api/sessions/events`), a reserva e o progresso da criação são rota, não sessão.
+            Some(&"sessions") => !(last && out.len() == 3 && matches!(*segment, "events" | "prewarm" | "creation-progress")),
             Some(&"queue") => *segment != "reorder",
             Some(&"plugins") => *segment != "marketplaces",
             Some(prev) if OPAQUE.contains(prev) => true,
@@ -82,6 +82,9 @@ mod tests {
     fn route_hides_ids_files_and_the_address_prefix_but_keeps_route_words() {
         assert_eq!(generic_route("/api/sessions/events"), "/api/sessions/events");
         assert_eq!(generic_route("/api/sessions/events/events"), "/api/sessions/*/events");
+        assert_eq!(generic_route("/api/sessions/prewarm"), "/api/sessions/prewarm");
+        assert_eq!(generic_route("/api/sessions/creation-progress"), "/api/sessions/creation-progress");
+        assert_eq!(generic_route("/api/sessions/prewarm/history"), "/api/sessions/*/history", "sessão com esse nome continua escondida");
         assert_eq!(generic_route("/api/sessions/pm-1/tasks/t9/stop"), "/api/sessions/*/tasks/*/stop");
         assert_eq!(generic_route("/api/sessions/a/subagents/agent-x/message"), "/api/sessions/*/subagents/*/message");
         assert_eq!(generic_route("/api/archive/-home-fulano/abc-uuid/resume"), "/api/archive/*/*/resume");

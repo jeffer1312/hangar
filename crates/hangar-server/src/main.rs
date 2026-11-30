@@ -489,6 +489,7 @@ fn record_stop_once(recorded: &std::sync::Mutex<bool>, dir: &std::path::Path, ca
 
 /// Saída antes de a vida ficar pronta (porta tomada, identidade): não é queda, e o diário diz por quê.
 fn refused_boot(code: &'static str) {
+    hangar_server::diag::boot_refused();
     hangar_server::diag::record_blocking(hangar_server::diag::diary_dir().as_deref(),
         &[serde_json::json!({"evento": "hangar_server.partida", "nivel": "erro", "codigo": code})], "subida");
 }

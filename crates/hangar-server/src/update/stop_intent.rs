@@ -164,6 +164,7 @@ fn remember_startup_death(trace: &Trace, journal: &SystemdJournal, panic: Option
     let mut extra = vec![("step", trace.step.clone())];
     extra.extend(journal.exit().map(str::to_owned).or_else(|| trace.exit.clone()).map(|exit| ("exit", exit)));
     extra.extend(panic_at.map(|site| ("panic_at", site)));
+    extra.extend(trace.health_reply.clone().map(|reply| ("health_reply", reply)));
     PREVIOUS_EXITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Exit {
         kind: Code::fixed("crash"), cause: Code::known(cause, EXIT_CAUSES), report: Some(Report { code: "server_exit", cause, severity: Severity::Error, extra, at }),
     });

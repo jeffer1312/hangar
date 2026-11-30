@@ -280,11 +280,11 @@ fn wait_watching(child: &mut std::process::Child, hangar_dir: &Path, file: Optio
             // O reinício só é contado para o `hangar-doctor` com o filho de fato fora.
             match child.kill() {
                 Ok(()) => {
-                    // A causa só vai ao arquivo da subida com o encerramento confirmado: sem ele, a saída é de outra causa.
+                    let status = child.wait()?;
+                    // Só com o processo de fato fora: antes, uma gravação dele ainda em voo apagaria a causa.
                     if let Err(error) = hangar_boot::trace::outside(hangar_dir, pid, None, Some("watchdog"), Some(reply)) {
                         say(file, log, &format!("launch_boot_trace_unwritable: {error}"));
                     }
-                    let status = child.wait()?;
                     note_restart_for_doctor(pid, rounds, file, log);
                     return Ok(status);
                 }
