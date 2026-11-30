@@ -14,7 +14,7 @@ pub async fn availability(
     req: axum::extract::Request,
 ) -> axum::response::Response {
     let (fwd, owner) = match crate::routes::gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner { return crate::routes::pass(&st, req, &fwd).await; }
+    if !owner && crate::login_guests::gate::login(&req).is_none() { return crate::routes::pass(&st, req, &fwd).await; }
     let mut response = availability_reply(&st).await;
     crate::routes::cors(req.headers(), response.headers_mut());
     response

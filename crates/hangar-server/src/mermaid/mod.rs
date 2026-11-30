@@ -190,10 +190,10 @@ async fn produce(cache: Arc<Cache>, chromium: fn() -> Option<PathBuf>, req: Diag
     Ok(entry)
 }
 
-/// Só o dono; o resto segue ao Python, que repassa o dono do Connect pela ponte e recusa os demais.
+/// O dono e o convidado com login; o resto recebe a recusa do `pass`.
 pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request<Body>) -> Response {
     let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner { return pass(&st, req, &fwd).await; }
+    if !owner && crate::login_guests::gate::login(&req).is_none() { return pass(&st, req, &fwd).await; }
     let headers = req.headers().clone();
     let mut r = serve(&st, req).await;
     cors(&headers, r.headers_mut());
