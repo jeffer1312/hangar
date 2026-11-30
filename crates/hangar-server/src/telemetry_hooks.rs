@@ -352,11 +352,11 @@ pub(crate) fn report_health(code: &'static str, cause: &str, severity: hangar_us
     }
 }
 
-/// O motor dos testes do servidor; `consent` responde ao aviso, senão fica sem resposta.
+/// O motor dos testes do servidor; `consent` é a resposta gravada (sem resposta, a coleta liga pelo padrão).
 #[cfg(test)]
 pub(crate) fn test_telemetry(home: &std::path::Path, consent: bool) -> Arc<Telemetry> {
     let telemetry = Telemetry::for_test(home, Arc::new(chrono::Utc::now));
-    if consent { telemetry.set_consent(true).unwrap(); }
+    telemetry.set_consent(consent).unwrap();
     Arc::new(telemetry)
 }
 

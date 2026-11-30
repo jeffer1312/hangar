@@ -11,12 +11,12 @@ use chrono::{DateTime, Utc};
 
 use crate::buckets::Bucket;
 use crate::diary::DetailSource;
-use crate::events::{Dims, Event};
+use crate::events::{Dims, Event, LogLevel};
 use crate::queue::{self, DayFile};
 use crate::send::{Failure, Post};
 use crate::state::{self, Acceptance, Collection, State};
 use crate::switch::{self, Disabled};
-use crate::wire::{Counter, Env, MAX_COUNT, Refusal, RefusalKind, is_id};
+use crate::wire::{Counter, Env, LogLine, MAX_COUNT, MAX_LOG_CHARS, MAX_LOG_LINES, Refusal, RefusalKind, is_id, is_invisible, is_name};
 
 /// Relógio de parede; os testes injetam o deles.
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -78,15 +78,38 @@ pub(crate) struct Settings {
 }
 
 type Key = (String, BTreeMap<String, String>, Option<String>);
+/// Nível, alvo e mensagem.
+type LogKey = (String, String, String);
 
 struct Day {
     day: String,
     counters: BTreeMap<Key, u64>,
+    logs: BTreeMap<LogKey, u64>,
     snapshot_keys: BTreeSet<String>,
 }
 
 impl Day {
-    fn new(day: String) -> Day { Day { day, counters: BTreeMap::new(), snapshot_keys: BTreeSet::new() } }
+    fn new(day: String) -> Day { Day { day, counters: BTreeMap::new(), logs: BTreeMap::new(), snapshot_keys: BTreeSet::new() } }
+
+    /// `false` quando a linha é nova e o dia já tem `MAX_LOG_LINES` distintas: o pacote não passa do teto.
+    fn add_log(&mut self, line: LogLine) -> bool {
+        let key = (line.level, line.target, line.message);
+        if let Some(slot) = self.logs.get_mut(&key) {
+            *slot = slot.saturating_add(line.count).min(MAX_COUNT);
+            return true;
+        }
+        if self.logs.len() >= MAX_LOG_LINES {
+            return false;
+        }
+        self.logs.insert(key, line.count.min(MAX_COUNT));
+        true
+    }
+
+    fn to_logs(&self) -> Vec<LogLine> {
+        self.logs.iter()
+            .map(|((level, target, message), count)| LogLine { level: level.clone(), target: target.clone(), message: message.clone(), count: *count })
+            .collect()
+    }
 
     fn add(&mut self, counter: Counter) {
         let slot = self.counters.entry((counter.event, counter.dims, counter.bucket)).or_default();
@@ -97,6 +120,7 @@ impl Day {
     fn from_file(file: DayFile) -> Day {
         let mut day = Day::new(file.day);
         for counter in file.counters { day.add(counter); }
+        for line in file.logs { day.add_log(line); }
         day.snapshot_keys = file.snapshot_keys;
         day
     }
@@ -113,7 +137,7 @@ impl Day {
         let counters = self.to_counters().into_iter().filter(|counter| !matches!(counter.event.as_str(),
             "limit_switch" | "problem_hidden" | "problem_shown" | "session_fallen" | "server_exit"))
             .collect();
-        DayFile { day: self.day.clone(), counters, snapshot_keys: self.snapshot_keys.clone(), ..DayFile::default() }
+        DayFile { day: self.day.clone(), counters, logs: self.to_logs(), snapshot_keys: self.snapshot_keys.clone(), ..DayFile::default() }
     }
 }
 
@@ -287,6 +311,28 @@ impl Telemetry {
         self.add_in_epoch(epoch, Counter::new(event, dims, None, n));
     }
 
+    /// Uma linha de aviso ou erro do log, já limpa por quem chama; o mesmo portão do `count_in`. Alvo fora
+    /// do formato sai `other`; caractere invisível vira espaço e a mensagem é cortada em `MAX_LOG_CHARS`.
+    pub fn log_in(&self, epoch: u64, level: LogLevel, target: &str, message: &str) {
+        let message: String = message.chars().map(|c| if is_invisible(c) { ' ' } else { c }).take(MAX_LOG_CHARS).collect();
+        let message = message.trim();
+        if message.is_empty() {
+            return;
+        }
+        let target = if is_name(target) { target } else { "other" };
+        let line = LogLine { level: level.as_str().to_owned(), target: target.to_owned(), message: message.to_owned(), count: 1 };
+        let today = self.today();
+        let Ok(mut live) = self.live.lock() else { return };
+        if !self.enabled() || self.consent_epoch() != epoch {
+            return;
+        }
+        live.roll(today);
+        if !live.current.add_log(line) {
+            live.current.add(Counter::new(Event::LogDropped, Dims::new(), None, 1));
+        }
+        live.dirty = true;
+    }
+
     fn add(&self, counter: Counter) { self.add_in_epoch(self.consent_epoch(), counter); }
 
     fn add_in_epoch(&self, epoch: u64, counter: Counter) {
@@ -346,6 +392,11 @@ impl Telemetry {
     /// `None` = ainda sem resposta.
     pub fn consent(&self) -> Option<bool> { lock(&self.settings).ok().and_then(|s| s.state.consent()) }
 
+    /// Coleta ligada pelo padrão cujo aviso informativo ninguém confirmou ainda.
+    pub fn notice(&self) -> bool {
+        lock(&self.settings).is_ok_and(|s| s.state.option_b.as_ref().is_some_and(|choice| choice.by_default))
+    }
+
     /// Carimbo local para só marcar linhas capturadas no período em vigor.
     pub fn collection(&self) -> Option<Collection> {
         let settings = lock(&self.settings).ok()?;
@@ -402,9 +453,11 @@ impl Telemetry {
                 next.option_b = None;
                 next.collection = None;
             } else if next.option_b.as_ref().is_none_or(|choice| choice.at > now) {
-                next.option_b = Some(Acceptance { scope: state::CONSENT_SCOPE, at: now });
+                next.option_b = Some(Acceptance { scope: state::CONSENT_SCOPE, at: now, by_default: false });
                 next.collection = None;
             }
+            // O "sim" a uma coleta ligada pelo padrão só marca o aviso como visto: o período segue.
+            if consent && let Some(choice) = next.option_b.as_mut() { choice.by_default = false; }
             if !consent || next.collection != settings.state.collection { self.close_post_gate()?; }
             let stored = state::store(&self.home, &next);
             // Se o disco recusar a revogação, não volta a enviar nesta vida.
@@ -422,7 +475,7 @@ impl Telemetry {
     /// devolver: no máximo um aviso por máquina, mesmo que o envio falhe. A marca que não se grava não
     /// manda nada e volta como a falha a registrar. Bloqueante.
     pub fn refuse(&self) -> io::Result<(Option<io::Error>, Option<Refusal>)> {
-        let accepted = self.consent() == Some(true);
+        let accepted = self.consent() == Some(true) && !self.notice();
         let applied = self.set_consent(false)?;
         let _io = lock(&self.io)?;
         let mut settings = lock(&self.settings)?;
@@ -477,6 +530,9 @@ impl Telemetry {
     /// Os contadores do dia corrente em memória.
     pub fn counters(&self) -> Vec<Counter> { lock(&self.live).map(|live| live.current.to_counters()).unwrap_or_default() }
 
+    /// As linhas de log do dia corrente em memória.
+    pub fn logs(&self) -> Vec<LogLine> { lock(&self.live).map(|live| live.current.to_logs()).unwrap_or_default() }
+
     /// Grava na fila os dias que viraram e o corrente, e congela os dias encerrados. Bloqueante.
     pub fn save(&self) -> io::Result<()> {
         let _io = lock(&self.io)?;
@@ -515,8 +571,9 @@ impl Telemetry {
                 file.build.clone_from(&self.build);
                 file.env = Some(self.batch_env.clone());
                 file.counters.clone_from(&latest.counters);
+                file.logs.clone_from(&latest.logs);
                 file.snapshot_keys.clone_from(&latest.snapshot_keys);
-                if !file.counters.is_empty() || !file.detail.is_empty() || !file.snapshot_keys.is_empty() {
+                if !file.counters.is_empty() || !file.logs.is_empty() || !file.detail.is_empty() || !file.snapshot_keys.is_empty() {
                     queue::write_day(&self.home, &file)?;
                 }
             }
@@ -575,6 +632,14 @@ impl Telemetry {
         let was_unreadable = std::mem::replace(&mut settings.env_unreadable, dotenv.is_err());
         if let Err(error) = &dotenv && !was_unreadable { self.note(Failure::Disk(io::Error::other(format!("telemetria: .env não lido: {error}")))); }
         settings.disabled = disabled;
+        // Sem resposta, a coleta nasce ligada; a recusa gravada e os desligamentos do ambiente vencem.
+        if settings.state.consent().is_none() && disabled.is_none() && !settings.env_unreadable && now.timestamp() > 0 {
+            let mut next = settings.state.clone();
+            next.legacy = Some(false);
+            next.option_b = Some(Acceptance { scope: state::CONSENT_SCOPE, at: now, by_default: true });
+            state::store(&self.home, &next)?;
+            settings.state = next;
+        }
         let on = settings.state.option_b.as_ref().is_some_and(|choice| choice.at <= now)
             && disabled.is_none() && !settings.env_unreadable;
         let mut next = settings.state.clone();
@@ -706,8 +771,81 @@ pub(crate) mod tests {
 
     pub(crate) fn message() -> Dims { Dims::new().with("provider", Provider::Claude).with("surface", Surface::Terminal) }
 
+    fn log(telemetry: &Telemetry, level: LogLevel, message: &str) {
+        telemetry.log_in(telemetry.consent_epoch(), level, "hangar_server::list", message);
+    }
+
     #[test]
-    fn legacy_and_scope_2_yes_do_not_enable_and_a_no_wipes_the_old_queues() {
+    fn telemetry_log_lines_stop_at_the_cap_and_count_what_was_dropped() {
+        let fx = Fixture::new();
+        let telemetry = fx.start();
+        for n in 0..MAX_LOG_LINES {
+            log(&telemetry, LogLevel::Warn, &format!("aviso {n}"));
+        }
+        log(&telemetry, LogLevel::Warn, "aviso 0");
+        log(&telemetry, LogLevel::Error, "nova depois do teto");
+        log(&telemetry, LogLevel::Error, "outra nova");
+        let logs = telemetry.logs();
+        assert_eq!(logs.len(), MAX_LOG_LINES);
+        assert_eq!(logs.iter().find(|l| l.message == "aviso 0").map(|l| l.count), Some(2), "a linha já vista ainda soma");
+        assert!(!logs.iter().any(|l| l.message.contains("nova")));
+        assert_eq!(telemetry.counters(), vec![Counter::new(Event::LogDropped, Dims::new(), None, 2)]);
+    }
+
+    #[test]
+    fn telemetry_log_message_is_cut_and_has_no_invisible_character() {
+        let fx = Fixture::new();
+        let telemetry = fx.start();
+        let epoch = telemetry.consent_epoch();
+        telemetry.log_in(epoch, LogLevel::Error, "Fora Do Formato", &format!("primeira\nsegunda {}", "é".repeat(400)));
+        telemetry.log_in(epoch, LogLevel::Error, "hangar_server::x", " \n ");
+        telemetry.log_in(epoch, LogLevel::Error, "hangar_server::x", "a\u{2028}b\u{202E}c\u{200B}d");
+        let logs = telemetry.logs();
+        assert_eq!(logs.len(), 2, "mensagem vazia não entra");
+        let cut = logs.iter().find(|l| l.target == "other").unwrap();
+        assert!(cut.message.starts_with("primeira segunda é"));
+        assert_eq!(cut.message.chars().count(), MAX_LOG_CHARS);
+        assert!(logs.iter().any(|l| l.message == "a b c d"));
+    }
+
+    #[test]
+    fn telemetry_log_from_before_the_acceptance_or_after_revocation_is_not_recorded() {
+        let fx = Fixture::new();
+        let telemetry = fx.start_as_is();
+        telemetry.set_consent(false).unwrap();
+        log(&telemetry, LogLevel::Error, "recusada");
+        telemetry.set_consent(true).unwrap();
+        let before = telemetry.consent_epoch();
+        telemetry.set_consent(false).unwrap();
+        telemetry.set_consent(true).unwrap();
+        telemetry.log_in(before, LogLevel::Error, "hangar_server::list", "aceite anterior");
+        assert!(telemetry.logs().is_empty());
+        log(&telemetry, LogLevel::Error, "falhou");
+        telemetry.save().unwrap();
+        telemetry.set_consent(false).unwrap();
+        assert!(telemetry.logs().is_empty(), "a revogação limpa a memória");
+        assert!(!fx.queue().exists(), "e a fila");
+    }
+
+    #[test]
+    fn telemetry_log_lines_go_through_the_queue_and_back() {
+        let fx = Fixture::new();
+        let telemetry = fx.start();
+        log(&telemetry, LogLevel::Error, "falhou");
+        log(&telemetry, LogLevel::Warn, "devagar");
+        telemetry.save().unwrap();
+        drop(telemetry);
+        let file = queue::read_day(fx.home.path(), "2026-11-26").unwrap().unwrap();
+        assert_eq!(file.logs.len(), 2);
+        let telemetry = fx.start();
+        log(&telemetry, LogLevel::Error, "falhou");
+        let logs = telemetry.logs();
+        assert_eq!(logs.iter().find(|l| l.message == "falhou").map(|l| (l.level.as_str(), l.count)), Some(("error", 2)));
+        assert_eq!(logs.len(), 2);
+    }
+
+    #[test]
+    fn legacy_and_scope_2_yes_fall_back_to_the_default_and_a_no_wipes_the_old_queues() {
         use serde_json::{Value, json};
         let fx = Fixture::new();
         let path = fx.home.path().join(".hangar/telemetry.json");
@@ -726,8 +864,8 @@ pub(crate) mod tests {
         for old_yes in [json!({"consent": true}), json!({"consent_scope": 2})] {
             std::fs::write(&path, with(old_yes)).unwrap();
             let telemetry = fx.start_as_is();
-            assert_eq!(telemetry.consent(), None);
-            assert!(!telemetry.enabled());
+            assert_eq!((telemetry.consent(), telemetry.notice()), (Some(true), true), "vira máquina sem resposta: ligada pelo padrão");
+            assert!(telemetry.enabled());
             assert_eq!(telemetry.owner().unwrap(), ("2".repeat(32), 123));
             let stored = read();
             assert!(stored.get("consent_scope").is_none() && stored["consent"] != json!(true), "{stored}");
@@ -813,7 +951,7 @@ pub(crate) mod tests {
     fn consent_epoch_rises_each_time_counting_turns_on() {
         let fx = Fixture::new();
         let telemetry = fx.start_as_is();
-        assert_eq!(telemetry.consent_epoch(), 0);
+        assert_eq!(telemetry.consent_epoch(), 1, "sem resposta, liga pelo padrão");
         telemetry.set_consent(true).unwrap();
         telemetry.set_consent(true).unwrap();
         assert_eq!(telemetry.consent_epoch(), 1, "já ligada não sobe");
@@ -832,17 +970,33 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn unanswered_consent_counts_and_writes_nothing() {
+    fn telemetry_unanswered_machine_collects_by_default_until_it_says_no() {
         let fx = Fixture::new();
+        let off: EnvLookup = Arc::new(|key: &str| (key == "HANGAR_TELEMETRY").then(|| "0".to_owned()));
+        let telemetry = fx.start_with(off);
+        assert_eq!((telemetry.consent(), telemetry.enabled()), (None, false), "o ambiente vence o padrão");
+        drop(telemetry);
+
         let telemetry = fx.start_as_is();
-        assert_eq!(telemetry.consent(), None);
+        assert_eq!((telemetry.consent(), telemetry.notice(), telemetry.enabled()), (Some(true), true, true));
+        let period = telemetry.collection().unwrap().id;
         telemetry.count(Event::MessageSent, message(), 1);
-        telemetry.duration(Event::SessionOpened, Dims::new(), Duration::from_millis(50));
         telemetry.save().unwrap();
-        assert!(telemetry.counters().is_empty());
+        assert!(fx.queue().join("2026-11-26.json").exists());
+        telemetry.set_consent(true).unwrap();
+        assert!(!telemetry.notice(), "o sim marca o aviso como visto");
+        assert_eq!(telemetry.collection().unwrap().id, period, "e a coleta segue a mesma");
+        drop(telemetry);
+        assert!(!fx.start_as_is().notice());
+
+        let telemetry = fx.start_as_is();
+        telemetry.set_consent(false).unwrap();
+        drop(telemetry);
+        let telemetry = fx.start_as_is();
+        assert_eq!((telemetry.consent(), telemetry.enabled()), (Some(false), false), "a recusa gravada vence o padrão");
         assert!(!fx.queue().exists());
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(fx.home.path().join(".hangar/telemetry.json")).unwrap()).unwrap();
-        assert_eq!(stored["consent"], serde_json::Value::Null);
+        assert_eq!(stored["consent"], false);
         assert!(is_id(stored["machine_id"].as_str().unwrap()));
         assert!(is_id(stored["owner_id"].as_str().unwrap()));
     }
@@ -947,7 +1101,8 @@ pub(crate) mod tests {
     fn once_is_true_only_the_first_time() {
         let fx = Fixture::new();
         let telemetry = fx.start_as_is();
-        assert!(!telemetry.once("x").unwrap(), "sem consentimento nada é marcado");
+        telemetry.set_consent(false).unwrap();
+        assert!(!telemetry.once("x").unwrap(), "recusada, nada é marcado");
         telemetry.set_consent(true).unwrap();
         assert!(telemetry.once("x").unwrap());
         assert!(!telemetry.once("x").unwrap());
@@ -972,6 +1127,7 @@ pub(crate) mod tests {
     fn consent_is_kept_when_applying_it_fails() {
         let fx = Fixture::new();
         let telemetry = fx.start_as_is();
+        telemetry.set_consent(false).unwrap();
         let today = fx.queue().join("2026-11-26.json");
         std::fs::create_dir_all(&today).unwrap();
         assert!(telemetry.set_consent(true).unwrap().is_some());
@@ -1075,13 +1231,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn unreadable_state_starts_over_unanswered() {
+    fn unreadable_state_starts_over_refused() {
         let fx = Fixture::new();
         let (owner, _) = fx.start().owner().unwrap();
         std::fs::write(fx.home.path().join(".hangar/telemetry.json"), "{").unwrap();
         let telemetry = fx.start_as_is();
-        assert_eq!(telemetry.consent(), None);
-        assert!(!telemetry.enabled());
+        assert_eq!((telemetry.consent(), telemetry.enabled()), (Some(false), false), "a recusa que o arquivo podia ter vence o padrão");
         assert_eq!(telemetry.take_notes().len(), 1);
         assert_ne!(telemetry.owner().unwrap().0, owner);
         assert_eq!(fx.start_as_is().owner().unwrap(), telemetry.owner().unwrap(), "o estado novo foi gravado");

@@ -166,7 +166,7 @@ impl Telemetry {
             // Se o diário já rodou a poda, o último retrato gravado ainda pode fechar o lote.
             if !detail.is_empty() { file.detail = detail; }
         }
-        if file.counters.is_empty() && file.detail.is_empty() { return Ok(()); }
+        if file.counters.is_empty() && file.logs.is_empty() && file.detail.is_empty() { return Ok(()); }
         file.batch_id.get_or_insert_with(|| random_hex(16));
         file.sealed = sealed;
         let mut batch = self.batch(&file)?;
@@ -303,7 +303,7 @@ impl Telemetry {
             day: file.day.clone(),
             env: file.env.clone().unwrap_or_else(|| self.batch_env.clone()),
             counters: file.counters.clone(),
-            logs: Vec::new(),
+            logs: file.logs.clone(),
             partial: !file.sealed,
             records: Vec::new(),
             trail: Vec::new(),
@@ -615,6 +615,27 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert_eq!(seen.iter().map(|b| (b.partial, b.trail[0].count)).collect::<Vec<_>>(), [(true, 1), (true, 2), (false, 3)]);
         assert!(seen.iter().all(|b| b.batch_id == id && b.day == day && b.logs.is_empty() && b.counters.is_empty()));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn telemetry_log_lines_ride_the_partial_and_the_final_batch_with_the_same_id() {
+        use crate::events::LogLevel;
+        let fx = Fixture::new();
+        let telemetry = fx.start();
+        let log = |message: &str| telemetry.log_in(telemetry.consent_epoch(), LogLevel::Error, "hangar_server::list", message);
+        let (post, seen) = receiver(Some(200));
+        log("falhou");
+        telemetry.save().unwrap();
+        assert!(telemetry.send_partial(&post).await.is_none());
+        log("falhou");
+        fx.next_day();
+        telemetry.save().unwrap();
+        assert!(telemetry.send_closed(&post).await.is_empty());
+        let seen = seen.lock().unwrap();
+        let sent: Vec<(bool, u64)> = seen.iter().map(|b| (b.partial, b.logs[0].count)).collect();
+        assert_eq!(sent, [(true, 1), (false, 2)], "o final leva o total do dia, não a soma dos envios");
+        assert_eq!(seen[0].batch_id, seen[1].batch_id);
+        assert_eq!((seen[1].logs[0].level.as_str(), seen[1].logs[0].message.as_str()), ("error", "falhou"));
     }
 
     #[tokio::test]

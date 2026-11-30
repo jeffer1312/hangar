@@ -4,6 +4,7 @@
 //! (`unirMaquinas` de `lib/maquinas.ts`).
 mod add;
 mod pair;
+pub(super) mod telemetry_notice;
 
 use super::*;
 use std::{collections::HashMap, rc::Rc};
@@ -522,6 +523,32 @@ fn consent_value(kind: Consent, result: Result<Value, Failure>) -> Result<Option
             Ok(Some(ConsentChoice { answer, disabled: !value["disabled_by"].is_null(), inactive, scope }))
         }
     }
+}
+
+/// O que a abertura mostra para uma máquina: o aviso da coleta ligada por padrão ou a pergunta de quem não respondeu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ask { Notice, Question(Option<u32>) }
+
+/// Onde o aviso leva para desligar: a página Máquinas, na linha das contagens anônimas.
+const TELEMETRY_SETTING: (Page, &str) = (Page::Servers, "telemetry_setting");
+
+/// `notice` só vale com a coleta aceita e sem o ambiente desligando: aí a máquina recebe o aviso, não a pergunta.
+fn consent_ask(kind: Consent, read: Result<Value, Failure>) -> Option<Ask> {
+    let notice = kind == Consent::Telemetry && read.as_ref().is_ok_and(|value| value["notice"] == Value::Bool(true));
+    let choice = consent_value(kind, read).ok().flatten().filter(|choice| !choice.disabled)?;
+    if notice && choice.answer == Some(true) { return Some(Ask::Notice); }
+    (choice.answer.is_none() && choice.can_change(kind)).then_some(Ask::Question(choice.scope))
+}
+
+/// O mesmo corpo em cada máquina do cartão: (nome, chave, gravou).
+async fn put_consent(kind: Consent, machines: Vec<(String, Api)>, body: Value) -> Vec<(String, String, bool)> {
+    futures::future::join_all(machines.iter().map(|(label, api)| {
+        let body = body.clone();
+        async move {
+            let ok = api.server_send(reqwest::Method::PUT, &[kind.path()], Some(body), 15).await.is_ok();
+            (label.clone(), servers::norm(&api.identity()), ok)
+        }
+    })).await
 }
 
 /// A vista da linha de uma escolha, sem a marca da busca: a tela e a animação da novidade desenham por aqui.
@@ -1196,47 +1223,34 @@ impl Hangar {
                 if !machines.iter().any(|(_, known)| known.identity() == api.identity()) { machines.push((entry.label.clone(), api)); }
             }
             let reads = futures::future::join_all(machines.iter().map(|(_, api)| async move { api.server_read(&[kind.path()], &[], 10).await })).await;
-            machines.into_iter().zip(reads)
-                .filter_map(|(machine, read)| {
-                    let choice = consent_value(kind, read).ok().flatten()?;
-                    (choice.answer.is_none() && !choice.disabled && choice.can_change(kind)).then_some((machine, choice.scope))
-                })
-                .collect::<Vec<_>>()
+            machines.into_iter().zip(reads).filter_map(|(machine, read)| Some((machine, consent_ask(kind, read)?))).collect::<Vec<_>>()
         });
         let runtime = self.runtime.clone();
         cx.spawn_in(window, async move |this, cx| {
             let reads = task.await.unwrap_or_default();
-            for scope in [Some(TELEMETRY_B_SCOPE), Some(SETTINGS_CONSENT_SCOPE), None] {
-                let pending: Vec<_> = reads.iter().filter(|(_, read_scope)| *read_scope == scope).map(|(machine, _)| (*machine).clone()).collect();
+            for ask in [Ask::Notice, Ask::Question(Some(TELEMETRY_B_SCOPE)), Ask::Question(Some(SETTINGS_CONSENT_SCOPE)), Ask::Question(None)] {
+                let pending: Vec<_> = reads.iter().filter(|(_, read)| *read == ask).map(|(machine, _)| (*machine).clone()).collect();
                 if pending.is_empty() { continue; }
-                let question = kind.question(scope);
+                let scope = match ask { Ask::Notice => Some(TELEMETRY_B_SCOPE), Ask::Question(scope) => scope };
                 let machines = pending.iter().map(|(label, api)| {
                     if pending.iter().filter(|(other, _)| other == label).count() > 1 { consent_machine_label(label, api) } else { label.clone() }
                 }).collect::<Vec<_>>().join(", ");
-                let body = tr_shared(question.body, &[("machines", &machines)]);
+                let notice_machines = (pending.len() > 1).then(|| machines.clone());
                 let (close, closed) = tokio::sync::oneshot::channel();
                 let close = std::rc::Rc::new(std::cell::RefCell::new(Some(close)));
                 let done = move || { if let Some(close) = close.borrow_mut().take() { let _ = close.send(()); } };
                 let (runtime, this) = (runtime.clone(), this.clone());
-                let answer = move |on: bool, window: &mut Window, cx: &mut App| {
+                // `settings`: o "Desligar nas Configurações" do aviso leva à linha depois de gravar o visto.
+                let answer = move |on: bool, settings: bool, window: &mut Window, cx: &mut App| {
                     let Some(body) = consent_body(kind, on, scope) else { return };
-                    let pending = pending.clone();
-                    let saved = runtime.spawn(async move {
-                        let saves = pending.iter().map(|(label, api)| {
-                            let body = body.clone();
-                            async move {
-                                let ok = api.server_send(reqwest::Method::PUT, &[kind.path()], Some(body), 15).await.is_ok();
-                                (label.clone(), servers::norm(&api.identity()), ok)
-                            }
-                        });
-                        futures::future::join_all(saves).await
-                    });
+                    let saved = runtime.spawn(put_consent(kind, pending.clone(), body));
                     let this = this.clone();
+                    if settings { let _ = this.update(cx, |this, cx| this.open_telemetry_setting(window, cx)); }
                     window.spawn(cx, async move |cx| {
                         let saved = saved.await.unwrap_or_default();
-                        // O retrato do app só sai depois do aceite gravado na máquina ativa.
+                        // O retrato do app só sai depois do aceite gravado na máquina ativa; o aviso não muda o aceite.
                         let _ = this.update(cx, |this, cx| {
-                            if kind == Consent::Telemetry && on && saved.iter().any(|(_, key, ok)| *ok && *key == this.active_key()) {
+                            if ask != Ask::Notice && kind == Consent::Telemetry && on && saved.iter().any(|(_, key, ok)| *ok && *key == this.active_key()) {
                                 this.send_settings_snapshot(true, cx);
                             }
                         });
@@ -1246,9 +1260,18 @@ impl Hangar {
                         let _ = cx.update(|window, cx| window.push_notification(Notification::error(text), cx));
                     }).detach();
                 };
+                let question = kind.question(scope);
+                let body = tr_shared(question.body, &[("machines", &machines)]);
                 if cx.update(|window, cx| window.open_dialog(cx, move |dialog, _, _| {
+                    let dismiss = done.clone();
+                    if ask == Ask::Notice {
+                        let (answer, done) = (answer.clone(), done.clone());
+                        return telemetry_notice::dialog(dialog, notice_machines.clone(),
+                            Rc::new(move |settings, window, cx| { answer(true, settings, window, cx); done(); }))
+                            .on_close(move |_, _, _| dismiss());
+                    }
                     let (yes, no) = (answer.clone(), answer.clone());
-                    let (dismiss, yes_done, no_done) = (done.clone(), done.clone(), done.clone());
+                    let (yes_done, no_done) = (done.clone(), done.clone());
                     popup::dialog(dialog).w(px(480.)).title(tr_shared(question.title, &[]))
                         .on_close(move |_, _, _| dismiss())
                         .child(div().flex().flex_col().gap(px(14.))
@@ -1258,13 +1281,20 @@ impl Hangar {
                                     .label(tr_shared("telemetry_what_is_sent", &[])).on_click(move |_, _, cx| cx.open_url(url))))
                                 .child(div().flex_1())
                                 .child(Button::new(question.no.0).outline().label(tr_shared(question.no.1, &[]))
-                                    .on_click(move |_, window, cx| { no(false, window, cx); window.close_dialog(cx); no_done(); }))
+                                    .on_click(move |_, window, cx| { no(false, false, window, cx); window.close_dialog(cx); no_done(); }))
                                 .child(Button::new(question.yes.0).primary().label(tr_shared(question.yes.1, &[]))
-                                    .on_click(move |_, window, cx| { yes(true, window, cx); window.close_dialog(cx); yes_done(); }))))
+                                    .on_click(move |_, window, cx| { yes(true, false, window, cx); window.close_dialog(cx); yes_done(); }))))
                 })).is_err() { break; }
                 let _ = closed.await;
             }
         }).detach();
+    }
+
+    /// O "Desligar nas Configurações" do aviso: a página Máquinas, rolada até a linha das contagens anônimas.
+    pub(super) fn open_telemetry_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (page, row) = TELEMETRY_SETTING;
+        self.open_settings(page, window, cx);
+        self.jump_to(row);
     }
 
     /// A linha de uma escolha nas Configurações. Convidado não escolhe; servidor sem o recurso não oferece.
@@ -1277,7 +1307,7 @@ impl Hangar {
         let toggle = Switch::new(ids.switch).on_click(cx.listener(move |this, on: &bool, window, cx| this.change_consent(kind, *on, window, cx)));
         let alert = |id: &'static str, text: String| settings_alert_banner(theme::Alert::Danger, text).flex_1().id(id).role(Role::Alert);
         let row = consent_row(kind, self.settings_ui.live, choice, setting.remote.loading, setting.saving, read_error.is_some(), toggle);
-        let mark = match kind { Consent::AutoReport => "auto_report_title", Consent::Telemetry => "telemetry_setting" };
+        let mark = match kind { Consent::AutoReport => "auto_report_title", Consent::Telemetry => TELEMETRY_SETTING.1 };
         Some(settings_box().child(self.mark(row, mark))
             .when_some(choice.filter(|choice| kind == Consent::Telemetry && telemetry_scope_known(choice.scope)), |el, choice| el.child(telemetry_doc_row(true, choice.scope)))
             .when_some(read_error, |el, error| el.child(div().flex().items_center().gap(px(10.)).px_4().pb_4()
@@ -2935,5 +2965,77 @@ mod telemetry_tests {
         setting.saved(Consent::Telemetry, 1, Err(refused(503, "telemetry_unavailable")));
         assert_eq!(setting.remote.ok().copied().flatten(), Some(on), "a escolha de antes fica");
         assert!(setting.error.is_some(), "a revogação recusada aparece");
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::{Api, Ask, Consent, Failure, Page, TELEMETRY_B_SCOPE, TELEMETRY_SETTING, consent_ask, consent_body, put_consent};
+    use core::prelude::v1::test;
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn read(value: Value) -> Result<Value, Failure> { Ok(value) }
+
+    #[test]
+    fn notice_shows_the_card_only_for_accepted_collection_with_notice_and_no_env_off() {
+        let on = json!({"consent": true, "consent_scope": 3, "disabled_by": null, "enabled": true, "notice": true});
+        assert_eq!(consent_ask(Consent::Telemetry, read(on.clone())), Some(Ask::Notice));
+        let seen = json!({"consent": true, "consent_scope": 3, "disabled_by": null, "enabled": true, "notice": false});
+        assert_eq!(consent_ask(Consent::Telemetry, read(seen)), None, "aceite já avisado: nada abre");
+        let old = json!({"consent": true, "consent_scope": 3, "disabled_by": null, "enabled": true});
+        assert_eq!(consent_ask(Consent::Telemetry, read(old)), None, "servidor sem notice: nada abre");
+        let mut env_off = on.clone();
+        env_off["disabled_by"] = json!("env");
+        assert_eq!(consent_ask(Consent::Telemetry, read(env_off)), None, "desligada pelo ambiente: sem cartão");
+        let unanswered = json!({"consent": null, "consent_scope": 3, "disabled_by": null, "enabled": false});
+        assert_eq!(consent_ask(Consent::Telemetry, read(unanswered)), Some(Ask::Question(Some(3))), "sem resposta segue com a pergunta");
+        assert_eq!(consent_ask(Consent::AutoReport, read(json!({"auto_report": true, "notice": true}))), None);
+    }
+
+    #[test]
+    fn notice_answer_puts_consent_true_with_scope_3() {
+        assert_eq!(consent_body(Consent::Telemetry, true, Some(TELEMETRY_B_SCOPE)), Some(json!({"consent": true, "consent_scope": 3})));
+    }
+
+    #[test]
+    fn notice_settings_opens_the_machines_page_at_the_telemetry_row() {
+        assert_eq!(TELEMETRY_SETTING, (Page::Servers, "telemetry_setting"));
+    }
+
+    #[test]
+    fn notice_put_reaches_every_machine_and_reports_the_one_that_failed() {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let up = format!("http://{}", listener.local_addr().unwrap());
+            let down = { let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); format!("http://{}", gone.local_addr().unwrap()) };
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut raw = Vec::new();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    raw.extend_from_slice(&chunk[..n]);
+                    let text = String::from_utf8_lossy(&raw).to_string();
+                    let Some(end) = text.find("\r\n\r\n") else { continue };
+                    let length = text[..end].lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
+                        .unwrap_or(0);
+                    if raw.len() >= end + 4 + length {
+                        let reply = r#"{"consent":true,"consent_scope":3,"disabled_by":null,"enabled":true,"notice":false}"#;
+                        socket.write_all(format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{reply}",
+                            reply.len()).as_bytes()).await.unwrap();
+                        return (text[..end].lines().next().unwrap().to_owned(), serde_json::from_slice::<Value>(&raw[end + 4..end + 4 + length]).unwrap());
+                    }
+                }
+            });
+            let machines = vec![("casa".to_owned(), Api::new(&up, "t").unwrap()), ("notebook".to_owned(), Api::new(&down, "t").unwrap())];
+            let body = consent_body(Consent::Telemetry, true, Some(TELEMETRY_B_SCOPE)).unwrap();
+            let saved = put_consent(Consent::Telemetry, machines, body).await;
+            let (line, sent) = server.await.unwrap();
+            assert!(line.starts_with("PUT /api/telemetry "), "{line}");
+            assert_eq!(sent, json!({"consent": true, "consent_scope": 3}));
+            assert_eq!(saved.iter().map(|(label, _, ok)| (label.as_str(), *ok)).collect::<Vec<_>>(), [("casa", true), ("notebook", false)]);
+        });
     }
 }
