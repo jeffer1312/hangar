@@ -122,6 +122,30 @@ def media(name):
     return f"/assets/media/{name}"
 
 
+def render_faq(i):
+    return "\n".join(
+        f'<details class="faq-item"><summary>{esc(f["q"][i])}</summary><p>{esc(f["a"][i])}</p></details>'
+        for f in S.FAQ
+    )
+
+
+def render_approve(i):
+    t = {k: v[i] for k, v in S.T.items() if k.startswith("ap_")}
+    option = lambda n, cls: (
+        f'<div class="ap-opt{cls}"><i class="ap-radio"></i><span><strong>{t[f"ap_o{n}"]}</strong><span>{t[f"ap_o{n}d"]}</span></span></div>'
+    )
+    return (
+        '<div class="approve" aria-hidden="true">'
+        f'<div class="ap-head"><span class="ap-avatar ag-claude">{agent_icon("claude")}</span>'
+        f'<span class="ap-who"><strong>billing-totals</strong><span><em>{t["ap_state"]}</em> · acme-api</span></span></div>'
+        f'<div class="ap-needs"><span class="ap-q-ic">?</span>{t["ap_needs"]}<span class="ap-badge">{t["ap_badge"]}</span></div>'
+        f'<span class="ap-chip">{t["ap_chip"]}</span>'
+        f'<p class="ap-q">{t["ap_q"]}</p>'
+        f'{option(1, " ap-pick")}{option(2, "")}'
+        '</div>'
+    )
+
+
 def render_showcase(i):
     tabs = []
     for k, c in enumerate(S.CLIPS):
@@ -134,7 +158,9 @@ def render_showcase(i):
     first = S.CLIPS[0]
     return (
         '<div class="showcase" data-showcase>'
+        '<div class="sc-stage">'
         f'<div class="sc-window"><div class="sc-frame"><video id="sc-video" class="sc-video" muted playsinline preload="auto" poster="{media(first["poster"][i])}" src="{media(first["video"][i])}" aria-label="{esc(first["alt"][i])}"></video></div></div>'
+        f'{render_approve(i)}</div>'
         f'<div class="sc-tabs" role="tablist" aria-label="{S.T["sc_tabs"][i]}">{"".join(tabs)}</div>'
         f'<p class="sc-caption" aria-live="polite">{esc(first["caption"][i])}</p></div>'
     )
@@ -155,6 +181,7 @@ def render_page(i):
         "CSS_URL": f"/assets/{asset_name('site.css')}",
         "JS_URL": f"/assets/{asset_name('site.js')}",
         "SHOWCASE": render_showcase(i),
+        "FAQ": render_faq(i),
         "AGENTS_LEAD": render_agents_lead(i),
         "FLAGS": render_flags(),
         "NOVEMBER": render_november(i),

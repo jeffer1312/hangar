@@ -142,6 +142,13 @@ class BuildTest(unittest.TestCase):
             for _, name in strings.AGENTS:
                 self.assertIn(f"<span>{name}</span>", flags)
 
+    def test_faq_has_every_question_in_both_languages(self):
+        for page in ("index.html", "en/index.html"):
+            html = (self.out / page).read_text(encoding="utf-8")
+            self.assertEqual(html.count('<details class="faq-item">'), len(strings.FAQ))
+        for f in strings.FAQ:
+            self.assertTrue(all(f["q"]) and all(f["a"]))
+
     def test_pt_uses_pt_videos(self):
         pt = (self.out / "index.html").read_text(encoding="utf-8")
         en = (self.out / "en/index.html").read_text(encoding="utf-8")

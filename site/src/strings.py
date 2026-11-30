@@ -13,6 +13,17 @@ def chips(items):
 
 T = {
  'lang': ('pt-BR', 'en'),
+ 'ap_state': ('aguardando', 'Awaiting input'),
+ 'ap_needs': ('Precisa de você', 'Needs input'),
+ 'ap_badge': ('AGUARDANDO', 'AWAITING INPUT'),
+ 'ap_chip': ('Arredondamento', 'Rounding'),
+ 'ap_q': ('Arredondo por item ou uma vez só no total?', 'Round per line item or once on the total?'),
+ 'ap_o1': ('Uma vez no total (recomendado)', 'Once on the total (recommended)'),
+ 'ap_o1d': ('Os itens ficam com a precisão inteira e só o total é arredondado.', 'Line items keep full precision; only the total is rounded.'),
+ 'ap_o2': ('Por item, como hoje', 'Per line item, like today'),
+ 'ap_o2d': ('Cada item é arredondado antes da soma.', 'Each line item is rounded before the sum.'),
+ 'faq_k': ('Perguntas frequentes', 'FAQ'),
+ 'faq_h2': ('O que perguntam antes de instalar', 'What people ask before installing'),
  'pain': ('Dez agentes abertos em três máquinas, e um deles parado há 40 minutos esperando você aprovar um comando.', 'Ten agents open across three machines, and one of them has been waiting 40 minutes for you to approve a command.'),
  'nov_k': ('Chegou em novembro', 'New in November'),
  'nov_link': ('Todas as versões', 'All releases'),
@@ -295,4 +306,29 @@ NEWS_CARDS = [  # (vídeo, título pt/en, texto pt/en)
     ("news-continuar", ("Continua quando a internet volta", "Picks up when the network is back"),
      ("A conexão caiu no meio da resposta do Claude ou do Codex? O Hangar espera a rede voltar e manda continuar, uma vez.",
       "Connection dropped in the middle of a Claude or Codex answer? Hangar waits for the network and tells it to continue, once.")),
+]
+
+
+FAQ = [
+    {"q": ("O que é o Hangar?", "What is Hangar?"),
+     "a": ("Um app de desktop e de celular para acompanhar e controlar os agentes de código que já rodam nas suas máquinas. Ele não é um agente novo: cada sessão é o CLI original (Claude Code, Codex, Antigravity, Pi, omp ou Kimi Code), e o Hangar lê a conversa e manda o que você digita.",
+           "A desktop and phone app to follow and steer the coding agents already running on your machines. It is not a new agent: each session is the original CLI (Claude Code, Codex, Antigravity, Pi, omp or Kimi Code), and Hangar reads the conversation and sends what you type.")},
+    {"q": ("Preciso pagar ou ter outra assinatura?", "Do I need to pay or get another subscription?"),
+     "a": ("Não. O Hangar é grátis e de código aberto, com licença MIT. Os agentes usam as contas que você já tem em cada CLI, com os limites de cada uma.",
+           "No. Hangar is free and open source, MIT licensed. The agents use the accounts you already have in each CLI, with each one's limits.")},
+    {"q": ("Meu código vai para algum servidor de vocês?", "Does my code go to your servers?"),
+     "a": ("Não. Conversas, código e logins ficam nas suas máquinas, e o agente manda ao provedor dele o mesmo que mandaria rodando no terminal. Só o Hangar Connect, que é opcional, passa por um túnel nosso, cifrado até o seu computador.",
+           "No. Conversations, code and logins stay on your machines, and the agent sends its provider the same it would send running in the terminal. Only Hangar Connect, which is optional, goes through a tunnel of ours, encrypted all the way to your computer.")},
+    {"q": ("O que preciso ter antes de instalar?", "What do I need before installing?"),
+     "a": ("Pelo menos um dos agentes instalado e logado no computador. No Linux e no Windows, o app instala o servidor do Hangar e o que faltar; no macOS, um comando faz isso.",
+           "At least one of the agents installed and signed in on the computer. On Linux and Windows the app installs the Hangar server and anything missing; on macOS, one command does it.")},
+    {"q": ("Preciso estar no mesmo Wi-Fi para usar no celular?", "Do I need to be on the same Wi-Fi to use my phone?"),
+     "a": ("Não. Funciona pela rede local, pela Tailscale ou, de qualquer rede, pelo Hangar Connect, só com conta e senha.",
+           "No. It works over your local network, over Tailscale or, from any network, through Hangar Connect with just an account and password.")},
+    {"q": ("Vários agentes podem trabalhar ao mesmo tempo?", "Can several agents work at the same time?"),
+     "a": ("Sim. Cada sessão é um processo próprio, e dá para abrir cada uma numa branch e numa worktree separadas, para que não mexam nos mesmos arquivos. As sessões também mandam recado umas às outras e dividem um contrato quando estão pareadas.",
+           "Yes. Each session is its own process, and you can open each one on its own branch and worktree so they never touch the same files. Sessions can also message each other and share a contract when paired.")},
+    {"q": ("Tem app para iPhone?", "Is there an iPhone app?"),
+     "a": ("Tem, mas ainda fora da App Store: ele instala pelo cabo USB, pelo app de desktop, em Configurações › Instalar no celular, e por enquanto não recebe notificações. Sem instalar nada, o Hangar também abre no navegador do celular.",
+           "Yes, though not on the App Store yet: it installs over USB from the desktop app, in Settings › Install on phone, and it does not get notifications for now. Without installing anything, Hangar also opens in the phone's browser.")},
 ]
