@@ -2897,7 +2897,7 @@ mod tests {
 
 #[cfg(test)]
 mod telemetry_tests {
-    use super::{Consent, ConsentChoice, consent_value};
+    use super::{Consent, ConsentChoice, TELEMETRY_B_SCOPE, consent_value, telemetry_doc};
     use crate::{api::Failure, i18n::tr};
     use serde_json::json;
 
