@@ -129,8 +129,13 @@ fn failure_text(error: &Failure) -> String {
     }
 }
 
-fn parse_email(value: Value) -> Result<AccountEmail, String> {
-    serde_json::from_value(value).map_err(|_| tr("invalid_response"))
+/// `None`: servidor ou serviço sem as rotas de e-mail (404); a página fica sem a seção e sem o aviso.
+fn email_read(result: Result<Value, Failure>) -> Result<Option<AccountEmail>, String> {
+    match result {
+        Err(error) if error.status == Some(404) => Ok(None),
+        result => result.map_err(|error| failure_text(&error))
+            .and_then(|value| serde_json::from_value(value).map(Some).map_err(|_| tr("invalid_response"))),
+    }
 }
 
 /// O aviso de e-mail adiado volta depois disto.
@@ -335,7 +340,7 @@ pub(in crate::app) struct Connect {
     linking: Option<String>,
     link_error: Option<String>,
     /// E-mail da conta, lido pela chave desta máquina.
-    email: Remote<AccountEmail>,
+    email: Remote<Option<AccountEmail>>,
     email_step: Option<EmailStep>,
     /// Criar conta em voo: conta, e-mail e senha, que a etapa do código leva para o Reenviar.
     signup: Option<(String, String, String)>,
@@ -529,7 +534,7 @@ impl Hangar {
             let result = match super::sign_in::new_client() {
                 Err(error) => Err(error),
                 Ok(client) => client.change_email(SERVICE_URL, &account, &password, &email).await.map(|()| (email, password))
-                    .map_err(|error| super::sign_in::failure_text(&error, false)),
+                    .map_err(|error| super::sign_in::email_failure(&error)),
             };
             done(ConnectReply::EmailSent(result)).await
         });
@@ -546,7 +551,7 @@ impl Hangar {
         self.runtime.spawn(async move {
             let result = match super::sign_in::new_client() {
                 Err(error) => Err(error),
-                Ok(client) => client.confirm_email(SERVICE_URL, &account, &code).await.map_err(|error| super::sign_in::failure_text(&error, false)),
+                Ok(client) => client.confirm_email(SERVICE_URL, &account, &code).await.map_err(|error| super::sign_in::email_failure(&error)),
             };
             done(ConnectReply::EmailConfirmed(result)).await
         });
@@ -817,8 +822,7 @@ impl Hangar {
             ConnectReply::PreviewState(result) => self.connect.preview_open = result.ok().as_ref()
                 .and_then(|value| Some((open_preview_port(value)?, value["preview"]["expires_at"].as_u64()))),
             ConnectReply::Email(seq, result) => {
-                let result = result.map_err(|error| failure_text(&error)).and_then(parse_email);
-                if !self.connect.email.finish(seq, result) { return; }
+                if !self.connect.email.finish(seq, email_read(result)) { return; }
             }
             ConnectReply::EmailSent(result) => {
                 if let Some(step) = &mut self.connect.email_step {
@@ -1038,7 +1042,7 @@ impl Hangar {
         let box_ = settings_box().p_5().gap_3();
         Some(match &step.sent {
             None => {
-                let has_email = self.connect.email.ok().is_some_and(|email| email.email.is_some());
+                let has_email = self.connect.email.ok().is_some_and(|email| email.as_ref().is_some_and(|email| email.email.is_some()));
                 let ready = looks_like_email(&step.email.read(cx).value()) && !step.password.read(cx).value().is_empty();
                 box_.child(div().text_base().font_weight(FontWeight::SEMIBOLD)
                         .child(tr_shared(if has_email { "connect_email_change" } else { "connect_email_add" }, &[])))
@@ -1070,16 +1074,17 @@ impl Hangar {
 
     /// O e-mail da conta na página pronta: o confirmado, o que espera o código e o botão de cadastrar ou trocar. Sem
     /// e-mail confirmado, o aviso adiável vem antes e leva o mesmo botão.
-    fn render_connect_email(&self, account: &str, cx: &mut Context<Self>) -> (Option<AnyElement>, Div) {
+    fn render_connect_email(&self, account: &str, cx: &mut Context<Self>) -> (Option<AnyElement>, Option<Div>) {
         let line = |text: String| div().text_sm().text_color(theme::muted()).whitespace_normal().child(text);
         let section = div().flex().flex_col().gap_2().child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr_shared("connect_email", &[])));
         let email = match &self.connect.email.value {
-            None => return (None, section.child(line(tr("loading")))),
-            Some(Err(error)) => return (None, section
+            None => return (None, Some(section.child(line(tr("loading"))))),
+            Some(Ok(None)) => return (None, None),
+            Some(Err(error)) => return (None, Some(section
                 .child(div().id("connect-email-load-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error.clone()))
                 .child(div().child(Button::new("connect-email-retry").outline().small().label(tr("server_retry"))
-                    .on_click(cx.listener(|this, _, _, cx| this.load_connect_email(cx)))))),
-            Some(Ok(email)) => email,
+                    .on_click(cx.listener(|this, _, _, cx| this.load_connect_email(cx))))))),
+            Some(Ok(Some(email))) => email,
         };
         let open = self.connect.email_step.is_some();
         let postponed = self.connect.reminders.as_ref().and_then(|all| all.get(account).copied());
@@ -1103,7 +1108,7 @@ impl Hangar {
             .when(!open && banner.is_none(), |el| el.child(div().child(Button::new("connect-email-edit").outline().small()
                 .label(tr_shared(if email.email.is_some() { "connect_email_change" } else { "connect_email_add" }, &[]))
                 .on_click(cx.listener(move |this, _, window, cx| this.email_step_open(account.clone(), window, cx))))));
-        (banner, section)
+        (banner, Some(section))
     }
 
     /// O mesmo nome de máquina num servidor desta lista: pelo endereço do Connect.
@@ -1254,7 +1259,7 @@ impl Hangar {
                         .child(Button::new("connect-copy").outline().small().label(tr("connect_copy_address"))
                             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(address.clone()))))
                         .child(off(cx)))
-                    .child(div().pt_2().border_t_1().border_color(theme::border()).child(email)));
+                    .children(email.map(|email| div().pt_2().border_t_1().border_color(theme::border()).child(email))));
             }
         }
         // A etapa do e-mail segue aberta em qualquer fase: a conta nova chega nela ainda ligando.
@@ -1272,7 +1277,7 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{address_preview, device_view, failure_text, identity_of, machine_label, open_preview_port, parse_account, parse_devices, parse_email, parse_links, parse_local_devices, parse_port, parse_preview, parse_status, phase, reminder_due, row_actions, take_password, Device, DeviceKind, DeviceStatus, DeviceView, Failure, InputState, LocalStatus, Phase, Remote, RowActions, REMINDER_AGAIN};
+    use super::{address_preview, device_view, email_read, failure_text, identity_of, machine_label, open_preview_port, parse_account, parse_devices, parse_links, parse_local_devices, parse_port, parse_preview, parse_status, phase, reminder_due, row_actions, take_password, Device, DeviceKind, DeviceStatus, DeviceView, Failure, InputState, LocalStatus, Phase, Remote, RowActions, REMINDER_AGAIN};
     use crate::i18n::tr_shared;
     // O nome explícito vence qualquer `test` trazido por glob.
     use core::prelude::v1::test;
@@ -1292,9 +1297,12 @@ mod tests {
 
     #[test]
     fn account_email_reads_confirmed_and_pending() {
-        let email = parse_email(json!({"email": null, "pending": "a@b.co"})).unwrap();
+        let email = email_read(Ok(json!({"email": null, "pending": "a@b.co"}))).unwrap().unwrap();
         assert_eq!((email.email, email.pending.as_deref()), (None, Some("a@b.co")));
-        assert!(parse_email(json!({"email": 3})).is_err());
+        assert!(email_read(Ok(json!({"email": 3}))).is_err());
+        // Servidor ou serviço sem a rota: sem seção, sem aviso e sem erro.
+        assert_eq!(email_read(Err(Failure { status: Some(404), ..Failure::local("x") })), Ok(None));
+        assert!(email_read(Err(Failure { status: Some(502), ..Failure::local("x") })).is_err());
         let refused = |code: &str| failure_text(&Failure { status: Some(400), code: Some(code.into()), ..Failure::local("x") });
         assert_eq!(refused("connect_email_invalid"), tr_shared("connect_email_invalid", &[]));
         assert_eq!(refused("connect_email_unavailable"), tr_shared("connect_email_unavailable", &[]));

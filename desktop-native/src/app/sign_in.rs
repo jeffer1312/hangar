@@ -174,6 +174,11 @@ pub(crate) fn looks_like_email(text: &str) -> bool {
     }
 }
 
+/// Falha das chamadas de e-mail e recuperação. Serviço antigo, sem essas rotas, responde 404: é envio indisponível.
+pub(super) fn email_failure(error: &hangar_connect_client::Error) -> String {
+    if error.status() == Some(404) { tr_shared("connect_email_unavailable", &[]) } else { failure_text(error, false) }
+}
+
 /// O código do e-mail: 6 dígitos, aceitando espaço no meio (como vem colado do e-mail).
 pub(crate) fn email_code(text: &str) -> Option<String> {
     let code: String = text.chars().filter(|c| !c.is_whitespace()).collect();
@@ -186,7 +191,7 @@ async fn reset_request<T: Transport>(client: &ConnectClient<T>, login: &str) -> 
     if let NameLookup::Guest { .. } = client.lookup_name(CONNECT_SERVICE_URL, login).await.map_err(|error| failure_text(&error, false))? {
         return Ok(false);
     }
-    client.request_password_reset(CONNECT_SERVICE_URL, login).await.map(|()| true).map_err(|error| failure_text(&error, false))
+    client.request_password_reset(CONNECT_SERVICE_URL, login).await.map(|()| true).map_err(|error| email_failure(&error))
 }
 
 fn enter_label(n: usize) -> String {
@@ -501,7 +506,7 @@ impl Hangar {
         self.sign_in_spawn(window, cx, move |tx| async move {
             let result = match client {
                 Err(error) => Err(error),
-                Ok(client) => client.confirm_email(CONNECT_SERVICE_URL, &name, &code).await.map_err(|error| failure_text(&error, false)),
+                Ok(client) => client.confirm_email(CONNECT_SERVICE_URL, &name, &code).await.map_err(|error| email_failure(&error)),
             };
             let _ = tx.send(Reply::EmailCode { resent: false, result }).await;
         });
@@ -518,7 +523,7 @@ impl Hangar {
         self.sign_in_spawn(window, cx, move |tx| async move {
             let result = match client {
                 Err(error) => Err(error),
-                Ok(client) => client.change_email(CONNECT_SERVICE_URL, &name, &password, &email).await.map_err(|error| failure_text(&error, false)),
+                Ok(client) => client.change_email(CONNECT_SERVICE_URL, &name, &password, &email).await.map_err(|error| email_failure(&error)),
             };
             let _ = tx.send(Reply::EmailCode { resent: true, result }).await;
         });
@@ -551,7 +556,8 @@ impl Hangar {
     fn sign_in_reset_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sign_in.busy { return; }
         let (Stage::Reset { sent, .. }, Some(form)) = (&self.sign_in.stage, self.sign_in.form.as_ref()) else { return };
-        let login = sent.clone().unwrap_or_else(|| form.user.read(cx).value().trim().to_string());
+        // O nome vai ao serviço como no login; num e-mail só muda a caixa.
+        let login = sent.clone().unwrap_or_else(|| normalize_name(&form.user.read(cx).value()));
         if login.is_empty() { return; }
         (self.sign_in.busy, self.sign_in.error) = (true, None);
         let client = self.sign_in_client();
@@ -575,7 +581,7 @@ impl Hangar {
             let result = match client {
                 Err(error) => Err(error),
                 Ok(client) => client.confirm_password_reset(CONNECT_SERVICE_URL, &login, &code, &password).await
-                    .map_err(|error| failure_text(&error, false)),
+                    .map_err(|error| email_failure(&error)),
             };
             let _ = tx.send(Reply::ResetDone(result)).await;
         });
@@ -886,11 +892,7 @@ impl Hangar {
                             .when_some(self.sign_in.error.clone(), |el, error| el.child(alert(error)))
                             .child(Button::new("sign-in-reset-confirm").primary().w_full().loading(busy).disabled(busy || !ready)
                                 .label(tr_shared("login_entrar", &[]))
-                                .on_click(cx.listener(|this, _, window, cx| this.sign_in_reset_confirm(window, cx))))
-                            .child(div().flex().justify_center().child(Button::new("sign-in-reset-resend").ghost().small().disabled(busy)
-                                .label(tr_shared("connect_email_resend", &[]))
-                                .on_click(cx.listener(|this, _, window, cx| this.sign_in_reset_send(window, cx)))))
-                    }
+                                .on_click(cx.listener(|this, _, window, cx| this.sign_in_reset_confirm(window, cx))))                    }
                 };
                 card.child(div().flex().justify_center().child(Button::new("sign-in-reset-back").ghost().small().disabled(busy)
                     .label(tr_shared("comum_voltar", &[]))
@@ -1038,7 +1040,7 @@ pub(crate) fn enter_button(id: &'static str, count: usize, busy: bool) -> Button
 #[cfg(test)]
 mod tests {
     use super::{Loaded, Reply, Row, Saved, SavedAccount, check_device, default_picks, email_code, failure_text, failures, guest_owner, in_app,
-        install_code, install_id_from, looks_like_email, new_client, parse_saved, reset_request, server_entry, starting_point, to_enter};
+        install_code, install_id_from, looks_like_email, email_failure, new_client, normalize_name, parse_saved, reset_request, server_entry, starting_point, to_enter};
     use std::collections::HashMap;
     use crate::i18n::tr_shared;
     use hangar_connect_client::{AccountSession, Code, ConnectClient, ConnectMachine, DeviceKey, DeviceStatus, Error, MachineEntry, Request,
@@ -1092,6 +1094,16 @@ mod tests {
         assert_eq!(text(Code::ConnectEmailUnavailable, Some(503)), tr_shared("connect_email_unavailable", &[]));
         assert_eq!(text(Code::ConnectRequestFailed, Some(422)), tr_shared("connect_account_rules", &[]), "nova senha fora da regra");
         assert_eq!(text(Code::ConnectTooManyAttempts, Some(429)), tr_shared("connect_error_limit", &[]));
+        // Serviço antigo sem as rotas de e-mail: envio indisponível, nunca "recusado".
+        assert_eq!(email_failure(&Error::new(Code::ConnectRequestFailed, Some(404))), tr_shared("connect_email_unavailable", &[]));
+        assert_eq!(email_failure(&Error::new(Code::ConnectCodeMismatch, Some(401))), tr_shared("connect_email_code_wrong", &[]));
+    }
+
+    /// A recuperação manda o login como o login da conta: nome em minúsculas, e o e-mail continua inteiro.
+    #[test]
+    fn reset_login_is_normalized_without_breaking_an_email() {
+        assert_eq!(normalize_name(" Jeff "), "jeff");
+        assert_eq!(normalize_name(" Ana.Souza+hangar@Mail.COM "), "ana.souza+hangar@mail.com");
     }
 
     #[test]
