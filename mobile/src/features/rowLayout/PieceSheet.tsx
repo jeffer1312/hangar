@@ -1,4 +1,4 @@
-import { Pressable, ScrollView, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
   countedItems, moveItem, rowLooks, slotCapacity, slotItems,
@@ -7,6 +7,7 @@ import {
 import { Sheet } from '../../ui/Sheet';
 import { Icon } from '../../ui/Icon';
 import { useSettingsColors } from '../config/colors';
+import { TABLET_MIN_SIDE } from '../tablet/layout';
 import { lookName, pieceName, slotName } from './texts';
 import * as m from '../../paraglide/messages';
 
@@ -28,6 +29,9 @@ type Props = {
 export function PieceSheet({ view, layout, at, onClose, onMove, onLook, onRemoveSpacer }: Props) {
   const c = useSettingsColors();
   const { theme } = useUnistyles();
+  const { width, height } = useWindowDimensions();
+  // No tablet a prévia fica mais abaixo no editor: a folha da peça é menor para não cobri-la.
+  const tablet = Math.min(width, height) >= TABLET_MIN_SIDE;
   const item = at ? slotItems(layout, at[0])[at[1]] : undefined;
   const open = !!at && !!item;
   const looks = item ? rowLooks(item.piece) : [];
@@ -48,9 +52,9 @@ export function PieceSheet({ view, layout, at, onClose, onMove, onLook, onRemove
     </Pressable>
   );
   const dry = (to: RowSlot): RowEdit | null => (at ? moveItem(layout, at, [to, slotItems(layout, to).length]) : null);
-  // Meia tela só: a prévia no alto do editor continua à vista enquanto a peça muda.
+  // Meia tela no celular e um terço no tablet: a prévia no alto do editor continua à vista enquanto a peça muda.
   return (
-    <Sheet open={open} onDismiss={onClose} sizes={['medium']} scrollable>
+    <Sheet open={open} onDismiss={onClose} sizes={[tablet ? 'small' : 'medium']} scrollable>
       {open && at && item ? <ScrollView contentContainerStyle={styles.body}>
         <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{pieceName(item.piece)}</Text>
         {looks.length > 1 ? <>

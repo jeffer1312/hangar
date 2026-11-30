@@ -288,8 +288,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         onPress={groupTitle ? () => onPair?.(s, { kind: 'group' }) : undefined}
         disabled={!groupTitle}
         hitSlop={{ top: 8, bottom: 13, left: 6, right: 6 }}
-        // O selo do grupo guarda o tamanho dele: quem cede é o texto da pasta e da branch.
-        style={[styles.badge, lead, styles.keep, { borderColor: theme.tokens.border.subtle }]}
+        style={[styles.badge, lead, { borderColor: theme.tokens.border.subtle }]}
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
       >
@@ -472,7 +471,6 @@ const styles = StyleSheet.create((theme) => ({
   sub: { fontSize: theme.base.text.sm, lineHeight: 20 },
   // Na coluna ele já cabe; posto numa linha com outras peças, é o resumo que encolhe.
   subShrink: { flexShrink: 1 },
-  keep: { flexShrink: 0 },
   metaRow: { flexDirection: 'row', alignItems: 'center', minWidth: 0 },
   engine: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], minWidth: 0, flexShrink: 0 },
   engineText: { fontWeight: theme.base.weight.semibold, flexShrink: 0 },

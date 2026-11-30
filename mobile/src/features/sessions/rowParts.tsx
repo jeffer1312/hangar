@@ -155,7 +155,7 @@ export const nodeOf = (part: Part, lead: ViewStyle | null): ReactNode => (typeof
  * `plate` desenha máquina e conta juntas quando estão lado a lado; `extras` entra antes da 4ª linha, onde o celular
  * sempre pôs a worktree apagada e o par pendente.
  */
-export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyle, dotStyle, emptyHeight, base, fitLast }: {
+export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyle, dotStyle, emptyHeight, base, fair }: {
   view: RowViewLayout;
   parts: Parts;
   flash?: RowFlash | null;
@@ -168,8 +168,11 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
   emptyHeight: number;
   /** Vão comum entre as peças da linha. */
   base: number;
-  /** Faixa sob o nome da aba: cada peça fica inteira (ícone e texto juntos) e só a última encolhe, como no PC. */
-  fitLast?: boolean;
+  /**
+   * Faixa sob o nome da aba: toda peça encolhe com reticências, a mais longa mais, e nenhuma fica menor que o ícone e
+   * um começo de texto; a faixa corta o que ainda sobrar, em vez de passar da aba.
+   */
+  fair?: boolean;
 }) {
   const { theme } = useUnistyles();
   const lines = visibleLines(view, (p) => !!parts[p]);
@@ -188,22 +191,19 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
     const meta = items.some((i) => { const j = parts[i.piece]?.join; return j && j !== 'gap'; });
     const nodes: ReactNode[] = [];
     if (!meta) {
-      const last = items.reduce((at, it, i) => (it.piece === 'spacer' ? at : i), -1);
       for (const [i, it] of items.entries()) {
         if (it.piece === 'spacer') { nodes.push(<View key={`spacer-${i}`} style={styles.spacer} />); continue; }
         const node = flashing([it.piece], it.piece, nodeOf(parts[it.piece]!, null));
-        nodes.push(fitLast
-          ? <View key={it.piece} style={i === last ? styles.fitLast : styles.fitKeep}>{node}</View>
-          : <Fragment key={it.piece}>{node}</Fragment>);
+        nodes.push(fair ? <View key={it.piece} style={styles.fairPiece}>{node}</View> : <Fragment key={it.piece}>{node}</Fragment>);
       }
       if (end) nodes.push(<Fragment key="end">{end}</Fragment>);
       // A fileira de selos (sem pai, limite, loop) quebra linha como sempre; as outras ficam numa linha só, cortadas.
-      out.push(<View key={slot} style={[styles.line, { gap: chips ? theme.base.space[1] : base }, chips && styles.wrap, chips && index > 0 && { marginTop: theme.base.space[1] }]}>{nodes}</View>);
+      out.push(<View key={slot} style={[styles.line, { gap: chips ? theme.base.space[1] : base }, chips && styles.wrap, fair && styles.clip, chips && index > 0 && { marginTop: theme.base.space[1] }]}>{nodes}</View>);
       return;
     }
     let previous: Join | null = null;
-    // Textos de metadados seguidos (pasta, branch): os do começo ficam inteiros e só o último encolhe, como o texto
-    // único da pasta · branch sempre fez; ninguém some de todo.
+    // Textos de metadados seguidos (pasta, branch): o último cede primeiro, como o texto único da pasta · branch sempre
+    // fez; os do começo cedem até a metade da linha. Nenhum tem mínimo, para a linha nunca passar da sessão.
     const runStyle = (from: number): TextStyle => {
       const next = items.slice(from + 1).find((x) => x.piece !== 'spacer');
       return next && parts[next.piece]?.join === 'dot' ? styles.runKeep : styles.runLast;
@@ -262,10 +262,12 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
 const styles = StyleSheet.create((theme) => ({
   line: { flexDirection: 'row', alignItems: 'center', minWidth: 0 },
   wrap: { flexWrap: 'wrap' },
-  fitKeep: { flexShrink: 0, maxWidth: '45%' },
-  fitLast: { flexShrink: 1, minWidth: 40 },
-  runKeep: { flexShrink: 0, maxWidth: '50%' },
-  runLast: { flexShrink: 1, minWidth: 48 },
+  // O encolher é proporcional ao tamanho: o texto mais longo cede mais; o mínimo guarda o ícone e um começo de texto.
+  fairPiece: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 28, overflow: 'hidden' },
+  clip: { overflow: 'hidden' },
+  // Na linha de metadados nada tem mínimo: a linha nunca passa da largura da sessão, como sempre foi.
+  runKeep: { flexShrink: 1, minWidth: 0, maxWidth: '50%' },
+  runLast: { flexShrink: 1, minWidth: 0 },
   part: { flexDirection: 'row', alignItems: 'center', flexShrink: 0 },
   spacer: { flex: 1, minWidth: 0 },
   inline: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[0.5] },

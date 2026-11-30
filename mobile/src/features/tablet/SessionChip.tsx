@@ -190,7 +190,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
             <View style={styles.text}>
               <View style={styles.title}>{titleNodes}</View>
               {full ? <View style={styles.below}>
-                <RowLines view={belowView} parts={parts} flash={flash} dotStyle={styles.metaText} emptyHeight={12} base={theme.base.space[1]} fitLast />
+                <RowLines view={belowView} parts={parts} flash={flash} dotStyle={styles.metaText} emptyHeight={12} base={theme.base.space[1]} fair />
               </View> : null}
             </View>
             {trailingNodes}
@@ -253,7 +253,7 @@ const styles = StyleSheet.create((theme) => ({
   reviewTarget: { flexShrink: 1, maxWidth: 96 },
   name: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   machine: { position: 'absolute', top: -8, right: 8, maxWidth: 160, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], paddingHorizontal: theme.base.space[1], borderRadius: theme.base.radius.sm, backgroundColor: theme.tokens.bg.base },
-  below: { overflow: 'hidden' },
+  below: { overflow: 'hidden', minWidth: 0 },
   metaItem: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0, gap: theme.base.space[0.5] },
   metaText: { fontSize: theme.base.text.xxxs, color: theme.tokens.text.muted, flexShrink: 1 },
   iconKeep: { flexShrink: 0 },
