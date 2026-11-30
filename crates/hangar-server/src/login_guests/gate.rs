@@ -39,6 +39,10 @@ const BLOCKED: &[&str] = &[
     "pair-access",
     "nav-remoto",
     "navegador",
+    "browser-cmd",
+    "ports",
+    "engine",
+    "work-review",
 ];
 pub fn allowed(method: &str, path: &str, visible: impl Fn(&str) -> bool) -> bool {
     if GLOBAL.contains(&(method, path)) || (method == "GET" && path.starts_with("/api/tts/audio/"))
@@ -150,7 +154,12 @@ async fn check(st: &AppState, guest: &Guest, method: &str, path: &str) -> bool {
     let life = session_life(st, &name).await;
     let service = st.login_guests.clone();
     let guest = guest.clone();
-    tokio::task::spawn_blocking(move || service.store.visible(Some(&guest), &name, life.as_deref()))
+    // Ver a sessão do dono não dá o poder de fechá-la: fechar só a dele.
+    let closing = method == "DELETE" && path.strip_prefix("/api/sessions/").is_some_and(|tail| !tail.contains('/'));
+    tokio::task::spawn_blocking(move || match closing {
+        true => service.store.owner(&name, life.as_deref(), true).is_some_and(|owner| owner.id == guest.id),
+        false => service.store.visible(Some(&guest), &name, life.as_deref()),
+    })
         .await
         .unwrap_or(false)
 }
@@ -174,7 +183,7 @@ fn login_session_path(path:&str)->Option<SessionPath> {
 pub async fn guard(
     State(st): State<Arc<AppState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
-    mut request: Request,
+    request: Request,
     next: Next,
 ) -> Response {
     let path = percent_encoding::percent_decode_str(request.uri().path())
@@ -231,16 +240,36 @@ pub async fn guard(
     let Some(guest) = guest else {
         return next.run(request).await;
     };
+    let request = match admit(&st, guest, String::from_utf8_lossy(&token).into_owned(), request).await {
+        Ok(request) => request,
+        Err(response) => return response,
+    };
+    let watcher = request.extensions().get::<Watcher>().cloned();
+    let response = next.run(request).await;
+    if path.ends_with("/events") && let Some(watcher) = watcher {
+        let (parts, body) = response.into_parts();
+        let stream = body
+            .into_data_stream()
+            .take_until(async move { watcher.until_ended().await });
+        Response::from_parts(parts, Body::from_stream(stream))
+    } else {
+        response
+    }
+}
+
+/// O pedido de `guest` como o porteiro o deixa seguir: fora do alcance dele é a recusa; dentro, leva as marcas
+/// do convidado. `token` vazio é o MCP agindo pela sessão dele, sem o token: não sustenta fluxo ao vivo.
+pub(crate) async fn admit(st: &Arc<AppState>, guest: Guest, token: String, mut request: Request) -> Result<Request, Response> {
+    let path = percent_encoding::percent_decode_str(request.uri().path()).decode_utf8_lossy().into_owned();
     let method = request.method().to_string();
-    if !check(&st, &guest, &method, &path).await {
-        return deny(request.headers());
+    if !check(st, &guest, &method, &path).await {
+        return Err(deny(request.headers()));
     }
     let headers=request.headers().clone();
-    request=match crate::shortcuts::guest::intercept(&st,&guest,&path,request).await {
+    request=match crate::shortcuts::guest::intercept(st,&guest,&path,request).await {
         Ok(request)=>request,
-        Err(mut response)=>{crate::routes::cors(&headers,response.headers_mut());return response;}
+        Err(mut response)=>{crate::routes::cors(&headers,response.headers_mut());return Err(response);}
     };
-    let token = String::from_utf8_lossy(&token).into_owned();
     let watcher = Watcher {
         st: st.clone(),
         token: token.clone(),
@@ -262,17 +291,8 @@ pub async fn guard(
             invite: true,
         })));
     request.extensions_mut().insert(Login { guest, token });
-    request.extensions_mut().insert(watcher.clone());
-    let response = next.run(request).await;
-    if path.ends_with("/events") {
-        let (parts, body) = response.into_parts();
-        let stream = body
-            .into_data_stream()
-            .take_until(async move { watcher.until_ended().await });
-        Response::from_parts(parts, Body::from_stream(stream))
-    } else {
-        response
-    }
+    request.extensions_mut().insert(watcher);
+    Ok(request)
 }
 
 /// Só o login próprio usa credencial ambiente; convites e token explícito do dono têm outro porteiro.
