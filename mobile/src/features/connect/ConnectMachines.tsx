@@ -170,7 +170,10 @@ function EmailBanner({ onAdd, onLater }: { onAdd: () => void; onLater: () => voi
   return <>
     <InfoNotice text={m.connect_email_banner()} />
     <MachineGroup>
-      <MachineRow title={m.connect_email_add()} action onPress={onAdd} />
+      {/* Com o aviso à mostra a linha da conta sai, e a dica do tour aponta este botão. */}
+      <TourAnchor id="connect-email">
+        <MachineRow title={m.connect_email_add()} action onPress={onAdd} />
+      </TourAnchor>
       <MachineRow title={m.connect_email_later()} onPress={onLater} />
     </MachineGroup>
   </>;
