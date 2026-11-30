@@ -1374,6 +1374,10 @@ novidades.
   Expo e o PWA (só com tela de toque: o navegador do PC não é celular) mandam `device=<tipo>;<id>`;
   o Rust grava o primeiro acesso de cada id em `~/.hangar/devices.json` (no máximo 20) e publica o
   retrato `devices` na lista do dono. Nada além da dica aparece na tela.
+- **A dica do celular aparece uma vez, como as outras** (30/11/2026). Ela voltava a cada id novo
+  no retrato, mas o app do celular ganha id novo a cada instalação (o armazenamento seguro do
+  Android some ao desinstalar): só num dia, cinco reinstalações de teste trouxeram a dica de volta
+  cinco vezes ao desktop de quem já a tinha visto.
 
 ## Mudança numa lista de sessões vale para todas (31/10/2026)
 

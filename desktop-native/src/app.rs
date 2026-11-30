@@ -2543,11 +2543,9 @@ impl Hangar {
                     if visible { self.redraw(panes::Area::Nav, cx); self.work_reviews_changed(&server, cx); }
                     stored.is_some()
                 }
-                // Celular que ainda não tinha aparecido: a dica do "No PC / Fora", uma vez por aparelho.
+                // Com celular conectado, a dica do "No PC / Fora".
                 else if frame.event == "devices" {
-                    // O aparelho só vai ao visto quando a dica é respondida (`Tour::choose`).
-                    visible = self.tour.devices_seen(&frame.data);
-                    if visible { self.offer_tip(crate::tour::steps::PRESENCE); }
+                    visible = crate::tour::has_phone(&frame.data) && self.offer_tip(crate::tour::steps::PRESENCE);
                     true
                 }
                 else if frame.event == "shortcut_terminals" {
@@ -9198,7 +9196,7 @@ impl Hangar {
                 let changed = self.tour.absorb(server.clone());
                 // O que mudou aqui durante a leitura não estava na união que subiu: vai agora. Sem isso, a união já subiu
                 // e basta o arquivo local.
-                if self.tour.seen.for_server() != server.for_server() { self.save_tour(); }
+                if self.tour.seen != server { self.save_tour(); }
                 else if changed { self.save_tour_local(); }
             }
             Ok(None) => crate::log_line("tour: servidor sem /api/tour-progress, vale o local"),

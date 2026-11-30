@@ -25,15 +25,12 @@ pub struct Seen {
     #[serde(default)] pub tour: Option<Outcome>,
     #[serde(default)] pub tips: BTreeSet<String>,
     #[serde(default, rename = "tips_off")] pub tips_switch: Option<Switch>,
-    /// Só do app: os celulares cuja dica já foi respondida. Não é do servidor: `for_server` o tira.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")] pub devices: BTreeSet<String>,
 }
 
 impl Seen {
     pub fn merge(&mut self, other: Seen) {
         self.tour = self.tour.max(other.tour);
         self.tips.extend(other.tips);
-        self.devices.extend(other.devices);
         if let Some(theirs) = other.tips_switch {
             let newer = match &self.tips_switch {
                 Some(ours) => theirs.instant() > ours.instant(),
@@ -42,9 +39,6 @@ impl Seen {
             if newer { self.tips_switch = Some(theirs); }
         }
     }
-
-    /// O corpo do `PUT /api/tour-progress`.
-    pub fn for_server(&self) -> Seen { Seen { devices: BTreeSet::new(), ..self.clone() } }
 
     pub fn tips_off(&self) -> bool { self.tips_switch.as_ref().is_some_and(|s| s.on) }
 }
@@ -144,21 +138,17 @@ mod tests {
 
     #[test]
     fn json_keeps_the_file_and_server_names() {
-        let seen = Seen { tour: Some(Outcome::Skipped), tips: ["fila".to_owned()].into(), tips_switch: switch(true, "2026-10-30T12:00:00Z"),
-            devices: ["ios:abc".to_owned()].into() };
-        let json = serde_json::json!({"tour": "skipped", "tips": ["fila"], "tips_off": {"on": true, "at": "2026-10-30T12:00:00Z"},
-            "devices": ["ios:abc"]});
+        let seen = Seen { tour: Some(Outcome::Skipped), tips: ["fila".to_owned()].into(), tips_switch: switch(true, "2026-10-30T12:00:00Z") };
+        let json = serde_json::json!({"tour": "skipped", "tips": ["fila"], "tips_off": {"on": true, "at": "2026-10-30T12:00:00Z"}});
         assert_eq!(serde_json::to_value(&seen).unwrap(), json);
         assert_eq!(serde_json::from_value::<Seen>(json).unwrap(), seen);
         assert_eq!(serde_json::to_value(Outcome::Done).unwrap(), "done");
     }
 
     #[test]
-    fn server_copy_drops_the_local_devices_and_parses_back() {
-        let local = Seen { tour: Some(Outcome::Done), devices: ["ios:abc".to_owned()].into(), ..Default::default() };
-        let body = serde_json::to_value(local.for_server()).unwrap();
-        assert!(body.get("devices").is_none());
-        assert_eq!(body["tour"], "done");
+    fn empty_fields_parse_back_to_nothing_seen_and_old_devices_are_ignored() {
+        let old: Seen = serde_json::from_value(serde_json::json!({"tour": "done", "devices": ["ios:abc"]})).unwrap();
+        assert_eq!(old, Seen { tour: Some(Outcome::Done), ..Default::default() });
         let back: Seen = serde_json::from_value(serde_json::json!({"tour": null, "tips": [], "tips_off": null})).unwrap();
         assert_eq!(back, Seen::default());
     }
