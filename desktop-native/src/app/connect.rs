@@ -1301,6 +1301,8 @@ impl Hangar {
             .child(div().flex_1().min_w(px(240.)).flex().flex_col().gap_1()
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(tr("connect_request_title").replace("{name}", &name)))
                 .child(legend_view(legend))
+                // Quem libera confere o código: senha vazada também gera pedido.
+                .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr_shared("connect_request_help", &[])))
                 .children(error.map(|error| div().id(SharedString::from(format!("connect-request-error-{id}"))).role(Role::Alert)
                     .text_sm().text_color(theme::danger_text()).whitespace_normal().child(error))))
             .child(actions)

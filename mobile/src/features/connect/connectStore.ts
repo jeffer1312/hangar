@@ -206,7 +206,8 @@ export function sameMachine(server: Server, machine: ConnectMachine): boolean {
 
 const sameRow = (a: ConnectMachine, b: ConnectMachine) =>
   a.machine_id === b.machine_id && a.name === b.name && a.host === b.host && a.online === b.online
-  && (a.last_seen ?? null) === (b.last_seen ?? null) && (a.city ?? null) === (b.city ?? null);
+  // `last_seen` de quem está no ar muda a cada sinal e não aparece na legenda.
+  && (a.online || (a.last_seen ?? null) === (b.last_seen ?? null)) && (a.city ?? null) === (b.city ?? null);
 
 const sameDevice = (a: AccountDevice, b: AccountDevice) =>
   a.device_id === b.device_id && a.name === b.name && a.status === b.status && a.created_at === b.created_at
@@ -268,7 +269,8 @@ export const accessRequests = (rows: AccountDevice[] | null, self?: string) =>
 /** Celulares liberados: este aparelho, os outros e os de teste à parte. Computador da conta fica na lista dele. */
 export function accountPhones(rows: AccountDevice[] | null, self?: string) {
   const approved = (rows ?? []).filter((row) => row.status === 'approved' && row.kind !== 'machine');
-  const others = approved.filter((row) => row.device_id !== self);
+  // O usado por último primeiro, como no desktop; sem uso, no fim.
+  const others = approved.filter((row) => row.device_id !== self).sort((a, b) => (b.last_used ?? 0) - (a.last_used ?? 0));
   return { self: approved.find((row) => row.device_id === self) ?? null, phones: others.filter((row) => !row.test),
     tests: others.filter((row) => row.test), total: approved.length };
 }

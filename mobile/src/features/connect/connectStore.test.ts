@@ -891,13 +891,14 @@ describe('listas e legendas da tela', () => {
   });
 
   it('computador da conta fica fora de Celulares e o pedido dele entra em Pedidos; este aparelho e os de teste à parte', () => {
-    const rows = [device('self'), device('moto'), device('pc', { kind: 'machine' }), device('pc-new', { kind: 'machine', status: 'pending' }),
+    const rows = [device('self'), device('moto'), device('pixel', { last_used: NOW - 60 }), device('pc', { kind: 'machine' }), device('pc-new', { kind: 'machine', status: 'pending' }),
       device('emu1', { test: true }), device('emu2', { test: true }), device('old', { status: 'revoked' }), device('self-pending', { status: 'pending' })];
     const phones = accountPhones(rows, 'self');
     expect(phones.self?.device_id).toBe('self');
-    expect(phones.phones.map((row) => row.device_id)).toEqual(['moto']);
+    // O usado por último primeiro; sem uso, no fim.
+    expect(phones.phones.map((row) => row.device_id)).toEqual(['pixel', 'moto']);
     expect(phones.tests.map((row) => row.device_id)).toEqual(['emu1', 'emu2']);
-    expect(phones.total).toBe(4);
+    expect(phones.total).toBe(5);
     expect(accessRequests(rows, 'self-pending').map((row) => row.device_id)).toEqual(['pc-new']);
     expect(accountPhones(null).total).toBe(0);
   });
