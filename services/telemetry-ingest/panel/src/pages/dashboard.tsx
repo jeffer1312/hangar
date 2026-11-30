@@ -154,8 +154,10 @@ export function Dashboard({ email }: { email: string }) {
   const query = useSummary(days, live);
   const data = query.data;
   const d = useMemo(() => (data ? derive(data) : null), [data]);
-  const connect = useConnect().data;
-  const connectFails = useMemo(() => (connect ? connectView(connect, Date.now()).fails24h : 0), [connect]);
+  const connectQuery = useConnect();
+  const connect = connectQuery.data;
+  // A janela de 24 h anda a cada releitura, mesmo quando os dados vêm iguais.
+  const connectFails = useMemo(() => (connect ? connectView(connect, Date.now()).fails24h : 0), [connect, connectQuery.dataUpdatedAt]);
   const needle = q.trim().toLowerCase();
   const [current, setCurrent] = useState("overview");
   const [found, setFound] = useState<{ hits: number; sections: Set<string> }>({ hits: 0, sections: new Set(SECTIONS.map(s => s.id)) });
@@ -297,9 +299,11 @@ export function Dashboard({ email }: { email: string }) {
                   <Raw data={data} />
                 </>
               ) : null}
-              <Connect />
             </QueryScope></DataVersion>
           )}
+          <DataVersion value={query.dataUpdatedAt}><QueryScope value={needle}>
+            <Connect />
+          </QueryScope></DataVersion>
         </main>
       </div>
     </div>
