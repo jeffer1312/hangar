@@ -41,6 +41,13 @@ class WorkflowAreas(unittest.TestCase):
         selected = areas(flags=("--ci", "--all"))
         self.assertTrue(all(selected.get(name) == "true" for name in ("backend", "frontend", "statusline")))
 
+    def test_client_sources_run_the_telemetry_code_lists(self):
+        for path in ("mobile/src/net/diag.ts", "mobile/app/index.tsx", "packages/core/src/diag.ts", "desktop-native/src/main.rs"):
+            with self.subTest(path=path):
+                selected = areas(path)
+                self.assertEqual(selected.get("server"), "true")
+                self.assertIn("hangar-telemetry", selected.get("rust_packages", "").split())
+
     def test_mobile_shards_only_full_suite(self):
         self.assertEqual(areas("mobile/src/app/index.tsx").get("mobile_full"), "false")
         self.assertEqual(areas("messages/en.json").get("mobile_full"), "true")
