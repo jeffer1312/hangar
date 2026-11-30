@@ -3,6 +3,7 @@
 import hashlib
 import html
 import json
+import posixpath
 import pathlib
 import re
 import shutil
@@ -174,6 +175,141 @@ def render_page(i):
     return page
 
 
+DOC = SITE.parent / "docs" / "telemetria.md"
+REPO_BLOB = "https://github.com/jeffer1312/hangar/blob/main/"
+TELEMETRY_PATH = ("/telemetria", "/en/telemetry")
+
+
+def doc_link(url):
+    if url.startswith(("http://", "https://", "#", "mailto:")):
+        return url
+    path = posixpath.normpath("docs/" + url)
+    if url.startswith("/") or path.startswith(".."):
+        raise SystemExit(f"link fora do repositório no doc: {url}")
+    return REPO_BLOB + path
+
+
+def inline(text):
+    keep = []
+
+    def stash(fragment):
+        keep.append(fragment)
+        return f"\x00{len(keep) - 1}\x00"
+
+    text = re.sub(r"`([^`]+)`", lambda m: stash(f"<code>{esc(m[1])}</code>"), text)
+    if "![" in text or re.search(r"(?<!\w)_[^_\s][^_]*_(?!\w)", text):
+        raise SystemExit(f"imagem ou ênfase sem suporte no build do site: {text}")
+    text = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", lambda m: stash(f'<a href="{esc(doc_link(m[2]))}">{esc(m[1])}</a>'), text)
+    if re.search(r"\]\(|\]\[", text):
+        raise SystemExit(f"link sem suporte no build do site: {text}")
+    text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", esc(text))
+    if "*" in text:
+        raise SystemExit(f"ênfase sem suporte no build do site: {text}")
+    while "\x00" in text:
+        text = re.sub(r"\x00(\d+)\x00", lambda m: keep[int(m[1])], text)
+    return text
+
+
+def slug(title, seen):
+    base = re.sub(r"[^\w\- ]", "", title.replace("`", "").lower()).replace(" ", "-")
+    ident, n = base, 0
+    while ident in seen:
+        n += 1
+        ident = f"{base}-{n}"
+    seen.add(ident)
+    return ident
+
+
+def table_row(line):
+    # como no GitHub, \| é uma barra dentro da célula, mesmo dentro de código
+    return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+
+
+UNSUPPORTED = r"```|~~~|#{4,}|-{3,}\s*$|\d+[.)] |>|\s|[*+] |<"
+
+
+def markdown_html(text):
+    """Só o Markdown que o docs/telemetria.md usa; o resto para o build em vez de sair cru na página."""
+    out, toc, seen = [], [], set()
+    for block in re.split(r"\n\s*\n", text.strip()):
+        lines = block.split("\n")
+        first = lines[0]
+        if m := re.match(r"(#{1,3}) (.+)$", first):
+            if len(lines) > 1:
+                raise SystemExit(f"título com texto colado: {first}")
+            level, title = len(m[1]), m[2].strip()
+            ident = slug(title, seen)
+            toc.append((level, ident, inline(title)))
+            out.append(f'<h{level} id="{ident}">{inline(title)}</h{level}>')
+        elif first.startswith("|"):
+            head, rule, *rows = [table_row(line) for line in lines]
+            if len(rule) != len(head) or not all(re.fullmatch(r":?-+:?", c) for c in rule) or any(len(r) != len(head) for r in rows):
+                raise SystemExit(f"tabela fora do formato: {first}")
+            th = "".join(f"<th>{inline(c)}</th>" for c in head)
+            body = "".join("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in r) + "</tr>" for r in rows)
+            out.append(f'<div class="tw"><table><thead><tr>{th}</tr></thead><tbody>{body}</tbody></table></div>')
+        elif first.startswith("- "):
+            items = []
+            for line in lines:
+                if line.startswith("- "):
+                    items.append(line[2:])
+                elif line.startswith("  ") and items and not line.lstrip().startswith(("- ", "|")):
+                    items[-1] += " " + line.strip()
+                else:
+                    raise SystemExit(f"lista fora do formato: {line}")
+            out.append("<ul>" + "".join(f"<li>{inline(i)}</li>" for i in items) + "</ul>")
+        elif re.match(UNSUPPORTED, first) or any(re.match(UNSUPPORTED + r"|[-|#] ", line) for line in lines[1:]):
+            raise SystemExit(f"Markdown sem suporte no build do site: {first}")
+        else:
+            out.append(f"<p>{inline(' '.join(line.strip() for line in lines))}</p>")
+    return "\n".join(out), toc
+
+
+def render_toc(toc):
+    if not toc:
+        return ""
+    if toc[0][0] != 2:
+        raise SystemExit("o índice precisa começar num título ##")
+    html_, sub = [], False
+    for level, ident, title in toc:
+        if level == 2:
+            html_.append("</ul></li>" if sub else ("</li>" if html_ else ""))
+            html_.append(f'<li><a href="#{ident}">{title}</a>')
+            sub = False
+        else:
+            html_.append(("" if sub else "<ul>") + f'<li><a href="#{ident}">{title}</a></li>')
+            sub = True
+    html_.append("</ul></li>" if sub else "</li>")
+    return "<ul>" + "".join(html_) + "</ul>"
+
+
+def render_telemetry(i):
+    lang = S.LANGS[i]
+    doc = re.sub(r"\A# .*\n", "", DOC.read_text(encoding="utf-8"))
+    content, toc = markdown_html(doc)
+    switch = "\n".join(
+        f'<span aria-current="true">{code}</span>' if k == i else f'<a href="{TELEMETRY_PATH[k]}" lang="{("pt-BR", "en")[k]}">{code}</a>'
+        for k, code in enumerate(("PT", "EN"))
+    )
+    values = {
+        **{k: v[i] for k, v in S.T.items() if k.startswith("tm_")},
+        "lang": ("pt-BR", "en")[i],
+        "canonical": S.BASE_URL + TELEMETRY_PATH[i],
+        "home": "/" if lang == "pt" else "/en/",
+        "privacy": "/privacidade" if lang == "pt" else "/privacy",
+        "source": REPO_BLOB + "docs/telemetria.md",
+        "lang_switch": switch,
+    }
+    page = (SITE / "src" / "telemetry.html").read_text(encoding="utf-8")
+    for key, value in values.items():
+        page = page.replace(f"«{key}»", value)
+    # o texto do doc entra depois da conferência: um «…» nele não é marcador do modelo
+    left = sorted(set(re.findall(r"«[^»]*»", page)) - {"«TOC»", "«CONTENT»"})
+    if left:
+        raise SystemExit(f"marcador sem texto na telemetria em {lang}: {left}")
+    return page.replace("«TOC»", render_toc(toc)).replace("«CONTENT»", content)
+
+
 def build(out: pathlib.Path) -> list[pathlib.Path]:
     if out.exists():
         shutil.rmtree(out)
@@ -188,19 +324,23 @@ def build(out: pathlib.Path) -> list[pathlib.Path]:
         dest = out / ("index.html" if lang == "pt" else "en/index.html")
         dest.write_text(render_page(i), encoding="utf-8")
         pages.append(dest)
+        dest = out / (TELEMETRY_PATH[i].lstrip("/") + ".html")
+        dest.write_text(render_telemetry(i), encoding="utf-8")
+        pages.append(dest)
     (out / "sitemap.xml").write_text(
         '<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-        f"<url><loc>{S.BASE_URL}/</loc></url><url><loc>{S.BASE_URL}/en/</loc></url></urlset>\n",
+        + "".join(f"<url><loc>{S.BASE_URL}{p}</loc></url>" for p in ("/", "/en/", *TELEMETRY_PATH)) + "</urlset>\n",
         encoding="utf-8",
     )
     # referência local quebrada vira 404 no ar; o deploy.sh roda o build, então falha aqui
     missing = []
-    for page in pages:
+    for page in pages + [out / "privacidade.html", out / "privacy.html"]:
         for ref in re.findall(r'(?:src|href|poster|data-src|data-poster)="(/[^"#]*)"', page.read_text(encoding="utf-8")):
             target = out / ref.lstrip("/")
             if ref.endswith("/"):
                 target = target / "index.html"
-            if not target.exists():
+            # o Pages serve /telemetria a partir de telemetria.html
+            if not target.exists() and not target.with_name(target.name + ".html").exists():
                 missing.append(f"{page.relative_to(out).as_posix()}: {ref}")
     if missing:
         raise SystemExit("referência local sem arquivo:\n" + "\n".join(missing))

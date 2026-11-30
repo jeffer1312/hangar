@@ -1,6 +1,7 @@
 # site
 
 Landing page de `hangar.dev.br`: PT em `/`, EN em `/en/`, gerada em `site/public/` (fora do git).
+`/telemetria` e `/en/telemetry` saem de `docs/telemetria.md` a cada build: mudou o doc, publique o site de novo.
 
 ## Gerar e ver
 
