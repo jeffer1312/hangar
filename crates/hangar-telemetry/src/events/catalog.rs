@@ -528,4 +528,7 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/sessions/{}/workflows/{}", "sessions.workflows.item"),
     ("/api/whatsapp/outbox/{}/{}", "whatsapp.outbox.item"),
     ("/api/sessions/{}/workflows/{}/agents/{}", "sessions.workflows.agents.item"),
+    ("/api/claude/commands", "claude.commands"), ("/api/harness/conserto/{}", "harness.conserto.item"),
+    ("/api/dream/runs/{}/calls", "dream.runs.calls"), ("/api/dream/runs/{}/undo", "dream.runs.undo"),
+    ("/api/sessions/{}/model/options", "sessions.model.options"), ("/api/archive/{}/{}/history", "archive.history"),
 ];
