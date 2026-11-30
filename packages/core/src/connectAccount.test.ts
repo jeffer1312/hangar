@@ -105,6 +105,13 @@ describe('conta do Connect', () => {
       'DELETE /v1/sessions Bearer account-token', 'POST /v1/accounts/password Bearer account-token']);
     expect(calls[1].body).toEqual({ old_password: 'senha-velha', new_password: 'senha-nova' });
   });
+
+  it('troca a senha com a credencial do aparelho, que o serviço mantém liberado', async () => {
+    const calls = network(() => new Response(null, { status: 204 }));
+    await changeAccountPassword({ ...session, device: { id: 'dev1', secret: 's1' } }, 'senha-velha', 'senha-nova');
+    expect([calls[0].auth, calls[0].headers.get('X-Hangar-Device'), calls[0].headers.get('X-Hangar-Device-Secret')])
+      .toEqual(['Bearer account-token', 'dev1', 's1']);
+  });
 });
 
 describe('e-mail e recuperação de senha', () => {

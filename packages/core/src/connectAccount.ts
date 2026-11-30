@@ -274,7 +274,7 @@ export async function endAccountSessions(session: AccountSession): Promise<void>
 /** Troca a senha. As outras sessões acabam, e a deste aparelho continua valendo. */
 export async function changeAccountPassword(session: AccountSession, oldPassword: string, newPassword: string): Promise<void> {
   await post(session.serviceUrl, '/v1/accounts/password', { old_password: oldPassword, new_password: newPassword },
-    { Authorization: `Bearer ${session.token}` });
+    auth(session));
 }
 
 // Sem gerador seguro falha: com `Math.random` o serviço, que tem o hash, conseguiria achar o segredo.
