@@ -207,6 +207,35 @@ pub const PLACEMENT_REASONS: &[&str] = &[
     "same_folder", "unpublished", "plain_dir", "project_rule", "local_within_limits", "least_loaded", "no_candidate", "not_balanced",
 ];
 
+/// As telas do app do celular pelo arquivo de rota do Expo Router (`mobile/app`), sem os segmentos dinâmicos (`[name]`)
+/// e de grupo; `index` é a pasta, a raiz é `home` e antes do primeiro quadro é `startup`.
+pub const MOBILE_SCREENS: &[&str] = &[
+    "archive", "config", "config.advanced", "config.aparencia", "config.attachments", "config.atualizacoes",
+    "config.cofre", "config.contas", "config.convidados", "config.geral", "config.harnesses", "config.integrations",
+    "config.jev", "config.manual", "config.maquina", "config.maquinas", "config.memoria", "config.memoria-call",
+    "config.memoria-calls", "config.memoria-project", "config.memoria-run", "config.notifications",
+    "config.orchestration", "config.orchestration-history", "config.placement", "config.plugin", "config.plugins",
+    "config.resource-catalog", "config.scheduled-tasks", "config.sessions", "config.shared-config", "config.shortcuts",
+    "config.sobre", "config.status", "config.sync", "config.usage-log", "config.voice", "config.whatsapp",
+    "config.worktrees", "connect", "convite", "costs", "create", "home", "importar", "login", "reviews",
+    "reviews.detail", "s", "s.account", "s.activity", "s.ask", "s.attachments", "s.bastao", "s.codex-limits",
+    "s.files", "s.git", "s.loop", "s.orchestration", "s.orchestration-team", "s.page", "s.pair", "s.port", "s.share",
+    "s.terminal", "s.work-review", "search", "search-point", "startup", "stats", "update-confirm", "whats-new",
+];
+
+/// A tela do celular pela rota que o app grava na queda (`/s/[server]/[name]/activity` → `s.activity`).
+pub fn mobile_screen(route: &str) -> Code {
+    let parts: Vec<&str> = route.split('/').filter(|part| !part.is_empty() && !part.starts_with('[') && !part.starts_with('(')).collect();
+    let name = if parts.is_empty() { "home".to_owned() } else { parts.join(".") };
+    Code::known(&name, MOBILE_SCREENS)
+}
+
+/// Como a chamada de voz acabou: sem falha (`stopped`), o aparelho ou o motor que sumiu, ou o código da falha que a encerrou.
+pub const VOICE_ENDS: &[&str] = &[
+    "stopped", "device_gone", "engine_gone", "microphone", "speaker", "app_server", "realtime", "network", "timeout",
+    "audio_stopped", "closed", "audio_lost",
+];
+
 /// Como o passo da atualização que falhou saiu: prazo estourado, código 1, outro código, ou rodou sem deixar a prova.
 pub const STEP_EXITS: &[&str] = &["timeout", "code_1", "code_other", "proof_missing"];
 
@@ -767,6 +796,32 @@ mod tests {
         assert_eq!(wire(with_pressure(Dims::new(), Some(f64::NAN), None, None)), [], "leitura inválida ou ausente fica fora");
     }
 
+    /// Tela nova no app do celular entra na lista no mesmo commit: senão a queda dela sai `other`.
+    #[test]
+    fn the_mobile_screens_cover_every_expo_route() {
+        fn routes(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap().flatten() {
+                let path = entry.path();
+                if path.is_dir() { routes(&path, base, out); continue; }
+                let name = path.file_name().unwrap().to_string_lossy();
+                if !name.ends_with(".tsx") || name.starts_with('_') || name.starts_with('+') { continue; }
+                let relative = path.strip_prefix(base).unwrap().with_extension("").to_string_lossy().replace('\\', "/");
+                out.push(format!("/{}", relative.strip_suffix("index").unwrap_or(&relative)));
+            }
+        }
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../mobile/app");
+        let mut found = Vec::new();
+        routes(&base, &base, &mut found);
+        assert!(!found.is_empty(), "sem rotas em {}", base.display());
+        for route in found {
+            assert_ne!(mobile_screen(&route), Code::OTHER, "{route} fora de MOBILE_SCREENS");
+        }
+        assert_eq!(mobile_screen("/s/[server]/[name]/activity").as_str(), "s.activity");
+        assert_eq!(mobile_screen("/").as_str(), "home");
+        assert_eq!(mobile_screen("/startup").as_str(), "startup");
+        assert_eq!(mobile_screen("/minha-sessao/segredo"), Code::OTHER);
+    }
+
     #[test]
     fn open_steps_follow_the_diary_names() {
         assert_eq!(OpenStep::from_diary("criar_terminal"), OpenStep::CreateTerminal);
@@ -811,7 +866,7 @@ mod tests {
         names.extend([CLIENT_ROUTES, EFFORTS, CACHE, DICTATION_PROVIDERS].concat());
         names.extend(PlacementOutcome::ALL.iter().map(|v| v.as_str()));
         names.extend(PLACEMENT_REASONS);
-        names.extend([LINK_RETURNS, HEALTH_REPLIES, STOP_CAUSES, STEP_EXITS].concat());
+        names.extend([LINK_RETURNS, HEALTH_REPLIES, STOP_CAUSES, STEP_EXITS, VOICE_ENDS, MOBILE_SCREENS].concat());
         names.extend(LogLevel::ALL.iter().map(|v| v.as_str()));
         names.extend(FEATURE_ROUTES.iter().map(|(_, _, code)| *code));
         names.extend([CLAUDE_MODELS, CODEX_MODELS, KIMI_MODELS, ANTIGRAVITY_MODELS].concat());

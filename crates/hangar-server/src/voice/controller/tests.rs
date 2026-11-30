@@ -8,6 +8,16 @@ use axum::{Router, extract::{Path, Query, State}, http::header::CONTENT_TYPE, re
 use std::net::SocketAddr;
 
 // O axum daqui é sem a feature `json`.
+#[test]
+fn telemetry_every_failure_that_ends_a_call_has_a_voice_end_name() {
+    use hangar_telemetry::events::VOICE_ENDS;
+    let ending = [VoiceFailure::Microphone, VoiceFailure::Speaker, VoiceFailure::AppServer, VoiceFailure::Realtime("x".into()),
+        VoiceFailure::Network, VoiceFailure::Timeout, VoiceFailure::AudioStopped, VoiceFailure::Closed, VoiceFailure::AudioLostEnded];
+    for failure in &ending {
+        assert!(VOICE_ENDS.contains(&failure_text(failure).0), "{failure:?}");
+    }
+}
+
 fn js(v: Value) -> axum::response::Response { ([(CONTENT_TYPE, "application/json")], v.to_string()).into_response() }
 
 #[derive(Default)]

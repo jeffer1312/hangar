@@ -448,7 +448,12 @@ fn screen_event(telemetry: &Telemetry, epoch: u64, item: &Value) {
         },
         "app.crash" => {
             let code = Code::known(&text("codigo").to_ascii_lowercase(), FATAL_CODES);
-            telemetry.count_in(epoch, Event::ClientFatal, dims.with("code", code), 1);
+            let mut dims = dims.with("code", code);
+            // A rota do Expo Router; o desktop não manda tela, e app antigo também não.
+            if matches!(client, ClientKind::Ios | ClientKind::Android) && !text("tela").is_empty() {
+                dims = dims.with("screen", hangar_telemetry::events::mobile_screen(text("tela")));
+            }
+            telemetry.count_in(epoch, Event::ClientFatal, dims, 1);
         }
         _ => {}
     }
