@@ -96,6 +96,11 @@ fn reach(guest: Option<&Guest>, path: &str) -> hangar_workspace::Result<()> {
     guest.map_or(Ok(()), |guest| worktrees::guest_inside(path, &guest_root(guest)))
 }
 
+/// `reach` de um repositório em que o git vai agir: o principal dele também precisa estar na pasta.
+fn reach_repo(guest: Option<&Guest>, path: &str) -> hangar_workspace::Result<()> {
+    guest.map_or(Ok(()), |guest| worktrees::guest_inside_repo(path, &guest_root(guest)))
+}
+
 /// A lista do convidado sem as worktrees de fora da pasta dele, nem o repositório que ficou sem nenhuma.
 fn keep_inside(repos: &mut Value, guest: &Guest) {
     let root = guest_root(guest);
@@ -215,7 +220,7 @@ async fn public_as(st: Arc<AppState>, req: Request, guest: Option<crate::login_g
             )
         } else {
             let repo = repo
-                .map(|r| reach(guest.as_ref(), &r).and_then(|()| worktrees::allowed_repo(&r, &ctx.roots)))
+                .map(|r| reach_repo(guest.as_ref(), &r).and_then(|()| worktrees::allowed_repo(&r, &ctx.roots)))
                 .transpose()?;
             let mut repos = worktrees::list_all(
                 &ctx.cwds,
@@ -474,7 +479,7 @@ async fn mutation(st: Arc<AppState>, req: Request, route: String, guest: Option<
         // A pasta de worktrees do dono fica fora da do convidado, onde ele não abriria sessão.
         let guest_location = guest.as_ref().map(|g| Path::new(&guest_root(g)).join(".worktrees"));
         let done = tokio::task::spawn_blocking(move || {
-            reach(guest.as_ref(), &b.repo)?;
+            reach_repo(guest.as_ref(), &b.repo)?;
             let repo = worktrees::allowed_repo(&b.repo, &ctx.roots)?;
             let root = ctx
                 .roots
@@ -497,6 +502,8 @@ async fn mutation(st: Arc<AppState>, req: Request, route: String, guest: Option<
             )?;
             let location = match guest_location {
                 Some(location) => {
+                    // ponytail: confere antes do `git worktree add`; troca por link no meio exige escrever na pasta
+                    // dela durante a criação. Fechar de vez pede criar o caminho sem seguir links (openat/O_NOFOLLOW).
                     hangar_workspace::git::confined_target(Path::new(&repo), Path::new(root), &location, &name)?;
                     location
                 }
@@ -540,7 +547,7 @@ async fn mutation(st: Arc<AppState>, req: Request, route: String, guest: Option<
         };
         let runtime = tokio::runtime::Handle::current();
         let done = tokio::task::spawn_blocking(move || {
-            reach(guest.as_ref(), &b.repo)?;
+            reach_repo(guest.as_ref(), &b.repo)?;
             reach(guest.as_ref(), &b.path)?;
             let repo = worktrees::allowed_repo(&b.repo, &ctx.roots)?;
             let path = worktrees::allowed_repo(&b.path, &ctx.roots)?;
@@ -588,7 +595,7 @@ async fn mutation(st: Arc<AppState>, req: Request, route: String, guest: Option<
     let repo = b.repo.clone();
     let scope = guest.clone();
     let (main,paths)=match tokio::task::spawn_blocking(move || -> hangar_workspace::Result<_> {
-        reach(scope.as_ref(), &repo)?;
+        reach_repo(scope.as_ref(), &repo)?;
         let repo=worktrees::allowed_repo(&repo,&roots)?;
         let root=worktrees::repo_root_of(&repo).unwrap_or_else(||repo.clone());
         let main=worktrees::main_repo_of(&root);

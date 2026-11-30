@@ -168,7 +168,7 @@ async fn execute(st: Arc<AppState>, request: Request, root: Option<String>) -> R
     let repo = match validate(&bytes,&parts.headers) { Ok(repo)=>repo,Err(response)=>return response };
     let done = tokio::task::spawn_blocking(move || {
         // O convidado só busca o que fica dentro da pasta dele, sem a exceção do repositório principal.
-        if let Some(root) = &root { hangar_workspace::worktrees::guest_inside(&repo, root)?; }
+        if let Some(root) = &root { hangar_workspace::worktrees::guest_inside_repo(&repo, root)?; }
         let roots = match root { Some(root) => vec![root],
             None => crate::worktree_context::roots(&st).map_err(|_|hangar_workspace::error(503,"fatos de worktrees indisponíveis"))? };
         let repo = hangar_workspace::worktrees::allowed_fetch_repo(&repo,&roots)?;

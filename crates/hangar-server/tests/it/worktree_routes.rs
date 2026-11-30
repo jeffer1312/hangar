@@ -1465,6 +1465,16 @@ async fn login_guest_never_reaches_a_worktree_outside_its_root() {
     assert_eq!(merged["removed"], serde_json::json!([]), "{merged}");
     assert!(external.join(".git").exists(), "a worktree de fora ficou");
 
+    // Worktree dentro da pasta dela, registrada no repositório do dono, de fora: também não é dela.
+    let intrude = ana.join("intrude");
+    git(&root.join("repo"), &["worktree", "add", "-b", "intrude", intrude.to_str().unwrap()]);
+    let list = client().get(format!("http://{}/api/worktrees?sizes=false", f.addr)).bearer_auth("login-token").send().await.unwrap().text().await.unwrap();
+    assert!(!list.contains("intrude"), "{list}");
+    assert_eq!(post("/api/worktrees/fetch", serde_json::json!({"repo":intrude})).await.unwrap().status(), 403);
+    let deleted = post("/api/worktrees/delete", serde_json::json!({"repo":intrude,"path":intrude,"confirm":true,"keep_branch":true})).await.unwrap();
+    assert_eq!(deleted.status(), 403);
+    assert!(intrude.join(".git").exists(), "a worktree do repositório do dono ficou");
+
     let outside = root.join("outside");
     std::fs::create_dir(&outside).unwrap();
     std::os::unix::fs::symlink(&outside, ana.join(".worktrees")).unwrap();
