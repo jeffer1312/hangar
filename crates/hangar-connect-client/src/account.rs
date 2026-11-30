@@ -89,7 +89,7 @@ pub struct AccountEmail {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum NameLookup {
+pub enum NameLookup {
     Account,
     /// As máquinas que guardam o cofre do convidado, sem esquema.
     Guest { hosts: Vec<String> },
@@ -109,7 +109,7 @@ impl<T: Transport> ConnectClient<T> {
     ///
     /// [`Code::ConnectTooManyAttempts`] no 429, [`Code::ConnectResponseInvalid`] para resposta fora da forma e os de
     /// qualquer pedido ([`Code::NetworkFailed`], [`Code::ConnectRequestFailed`]). Serviço sem o diretório (404) é conta.
-    pub(crate) async fn lookup_name(&self, service_url: &str, name: &str) -> Result<NameLookup, Error> {
+    pub async fn lookup_name(&self, service_url: &str, name: &str) -> Result<NameLookup, Error> {
         let answer = match self.post(service_url, "/v1/lookup", json!({"name": normalize_name(name)}), Vec::new()).await {
             Ok(answer) => answer,
             Err(error) if error.status() == Some(404) => return Ok(NameLookup::Account),
