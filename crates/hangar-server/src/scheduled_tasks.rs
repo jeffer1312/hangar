@@ -190,7 +190,8 @@ impl Host for SessionHost {
                     // A abertura confere de novo; recusar aqui não deixa gravar tarefa que nunca abriria.
                     if let Some(guest) = &guest {
                         let cwd = crate::accounts::environment::expand(&request.cwd, &state.accounts.env.home);
-                        if !std::fs::canonicalize(&cwd).unwrap_or(cwd).starts_with(&guest.root) {
+                        // Os dois lados normalizados: no Windows o `canonicalize` devolve `\\?\` e a raiz gravada não.
+                        if !crate::login_guests::gate::inside_root(cwd.to_str(), &guest.root) {
                             return Err(Error {
                                 status: 403,
                                 code: "scheduled_outside_guest_root",
