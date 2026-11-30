@@ -52,6 +52,33 @@ async fn login_guests_public_gate_denies_owner_routes_before_upstream() {
     task.abort();
 }
 
+/// O ditado atende convidado (a organização pelo harness do dono fica de fora no próprio handler):
+/// o porteiro do login não pode barrá-lo antes da rota.
+#[tokio::test]
+async fn login_guest_dictation_reaches_the_handler() {
+    use hangar_server::login_guests::{Service, Settings};
+    let home = crate::physical_tempdir();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut state = AppState::new(Config { listen:address,
+        internal_secret:"fixture".into(), auth_token:"owner".into(), log_path:None,
+        trusted:TrustedHosts::parse("127.0.0.1") });
+    let service = Service::new(Settings { guests:home.path().join("guests.json"), vault:home.path().join("vault.json"),
+        runtime_config:home.path().join("runtime-config.json"), sync_enabled:false, bootstrap:String::new(),
+        secret:b"fixture".to_vec(), secure:false, rate_max:10.into(), rate_window:300.into() });
+    service.store.create("Ana", home.path().to_str().unwrap(), false, true, "ana".into(), "guest".into()).unwrap();
+    state.share = None;
+    state.login_guests = Arc::new(service);
+    let task=tokio::spawn(async move { axum::serve(listener,hangar_server::routes::router(Arc::new(state))
+        .into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap(); });
+    let response=reqwest::Client::new().post(format!("http://{address}/api/dictation/transcribe")).bearer_auth("guest")
+        .header("content-type","application/octet-stream").body(Vec::<u8>::new()).send().await.unwrap();
+    let status=response.status().as_u16();
+    let body:Value=response.json().await.unwrap_or(Value::Null);
+    assert_ne!(body["detail"]["code"],"erro_fora_do_convidado","{status} {body}");
+    task.abort();
+}
+
 /// Guarda (achado 3 da revisão da R2): convidado com login em escrita de sessão fora do alcance dele
 /// recebe o 403 e não perde o login; o Python (fora do ar aqui) não é procurado. Já valia antes da R2,
 /// pelo porteiro do login (`login_guests/gate.rs` `check` → `deny`), que a remoção não pode perder.
