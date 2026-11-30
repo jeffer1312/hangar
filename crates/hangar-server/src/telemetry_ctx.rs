@@ -90,6 +90,7 @@ pub(crate) async fn environment(st: &AppState) -> Vec<(&'static str, String)> {
         facts.push(("cpus", events::cpus_band(host.cpus).as_str().to_owned()));
         facts.push(("ram_total", events::ram_band(host.mem_total).as_str().to_owned()));
     }
+    facts.extend(installed_files(&env.home));
     let mux = st.list.env().mux.version().await;
     facts.push(("mux", match &mux { None => "none", Some(_) if cfg!(windows) => "psmux", Some(_) => "tmux" }.to_owned()));
     // O psmux diz também a versão do tmux que imita: vale a dele.
@@ -117,6 +118,23 @@ pub(crate) async fn environment(st: &AppState) -> Vec<(&'static str, String)> {
     if let Some(connect) = connect { facts.push(("connect", on(connect))); }
     facts.push(("tailscale", on(crate::machine_peers::network::tailscale().await["BackendState"] == "Running")));
     facts
+}
+
+/// Arquivos que a instalação deixa e que um antivírus ou uma limpeza podem tirar: só presente ou ausente, nunca o
+/// caminho. `file.service` é a tarefa do Windows (o `.vbs`), a unit do systemd ou o agente do launchd.
+fn installed_files(home: &std::path::Path) -> Vec<(&'static str, String)> {
+    let exe = if cfg!(windows) { ".exe" } else { "" };
+    let (hangar, bin) = (home.join(".hangar"), home.join(".hangar").join("bin"));
+    let service = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").map(|dir| std::path::PathBuf::from(dir).join("hangar").join("hangar-backend.vbs"))
+    } else if cfg!(target_os = "macos") {
+        Some(home.join("Library/LaunchAgents/br.dev.hangar.backend.plist"))
+    } else {
+        Some(home.join(".config/systemd/user/hangar-backend.service"))
+    };
+    [("file.launcher", Some(bin.join(format!("hangar-launcher{exe}")))), ("file.hooks", Some(bin.join(format!("hangar-hooks{exe}")))),
+        ("file.current", Some(hangar.join("current"))), ("file.service", service)]
+        .into_iter().filter_map(|(key, path)| Some((key, if path?.exists() { "present" } else { "missing" }.to_owned()))).collect()
 }
 
 fn kind_of(row: &SessionRow) -> (Provider, Surface) { crate::session_write::input::wire_session(&row.provider, !row.headless) }
@@ -260,6 +278,19 @@ mod tests {
         assert_eq!(map(machine_from(7200, Some(&host), Some(85.0), None)), expected(&[("up", "lt1d"), ("mem_free", "lt10"),
             ("disk_free", "lt5g"), ("swap_used", "lt90"), ("cpu", "ge80")]));
         assert_eq!(map(machine_from(0, None, None, Some(&[]))), expected(&[("up", "lt1m"), ("sessions", "0"), ("working", "0")]));
+    }
+
+    #[test]
+    fn telemetry_ctx_installed_files_say_only_present_or_missing() {
+        let home = tempfile::tempdir().unwrap();
+        let exe = if cfg!(windows) { ".exe" } else { "" };
+        std::fs::create_dir_all(home.path().join(".hangar/bin")).unwrap();
+        std::fs::write(home.path().join(format!(".hangar/bin/hangar-launcher{exe}")), "").unwrap();
+        let facts: BTreeMap<&'static str, String> = installed_files(home.path()).into_iter().collect();
+        assert_eq!((facts["file.launcher"].as_str(), facts["file.hooks"].as_str(), facts["file.current"].as_str()), ("present", "missing", "missing"));
+        for (key, value) in &facts {
+            assert_eq!(events::closed(events::MACHINE, key, value).as_deref(), Some(value.as_str()), "{key}");
+        }
     }
 
     #[test]

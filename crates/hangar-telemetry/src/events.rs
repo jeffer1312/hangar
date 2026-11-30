@@ -97,6 +97,15 @@ impl DimValue {
         }
     }
 
+    /// Id de passo de `docs/atualizacoes/` (`AAAA-MM-DD-nome`, minúsculas, números e hífen): o nome de um arquivo do
+    /// pacote, que a versão que conta pode não conhecer; outra forma vira `other`.
+    pub fn step_id(value: &str) -> DimValue {
+        let (Some(date), Some(name)) = (value.get(..11), value.get(11..)) else { return DimValue::OTHER };
+        let date_ok = date.bytes().enumerate().all(|(i, b)| if matches!(i, 4 | 7 | 10) { b == b'-' } else { b.is_ascii_digit() });
+        let name_ok = !name.is_empty() && name.len() <= 80 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if date_ok && name_ok && is_name(value) { DimValue(Cow::Owned(value.to_owned())) } else { DimValue::OTHER }
+    }
+
     pub fn as_str(&self) -> &str { &self.0 }
 }
 
@@ -197,6 +206,9 @@ dim_enum!(
 pub const PLACEMENT_REASONS: &[&str] = &[
     "same_folder", "unpublished", "plain_dir", "project_rule", "local_within_limits", "least_loaded", "no_candidate", "not_balanced",
 ];
+
+/// Como o passo da atualização que falhou saiu: prazo estourado, código 1, outro código, ou rodou sem deixar a prova.
+pub const STEP_EXITS: &[&str] = &["timeout", "code_1", "code_other", "proof_missing"];
 
 /// Como terminou a devolução da resposta de uma filha ligada ao pai (`link_return`).
 pub const LINK_RETURNS: &[&str] = &[
@@ -454,6 +466,7 @@ const OS_NAMES: &[&str] = &[
     "elementary", "zorin", "garuda", "windows_10", "windows_11", "macos",
 ];
 const MUXES: &[&str] = &["tmux", "psmux", "none"];
+const PRESENCE: &[&str] = &["present", "missing"];
 /// Tipos de `io::ErrorKind` que distinguem a causa sem texto.
 pub const IO_KINDS: &[&str] = &[
     "not_found", "permission_denied", "connection_refused", "connection_reset", "broken_pipe", "already_exists",
@@ -489,6 +502,8 @@ pub const MACHINE: &[(&str, Kind)] = &[
     ("os", Kind::List(OS_KINDS)), ("os_name", Kind::List(OS_NAMES)), ("os_version", Kind::Number),
     ("cpus", Kind::List(CPU_BANDS)), ("ram_total", Kind::List(RAM_BANDS)),
     ("mux", Kind::List(MUXES)), ("mux_version", Kind::Number),
+    ("file.launcher", Kind::List(PRESENCE)), ("file.hooks", Kind::List(PRESENCE)), ("file.current", Kind::List(PRESENCE)),
+    ("file.service", Kind::List(PRESENCE)),
     ("cli.claude", Kind::Number), ("cli.codex", Kind::Number), ("cli.pi", Kind::Number), ("cli.omp", Kind::Number),
     ("cli.kimi", Kind::Number), ("cli.antigravity", Kind::Number),
     ("accounts.claude", Kind::List(COUNT_BANDS)), ("accounts.codex", Kind::List(COUNT_BANDS)),
@@ -796,7 +811,7 @@ mod tests {
         names.extend([CLIENT_ROUTES, EFFORTS, CACHE, DICTATION_PROVIDERS].concat());
         names.extend(PlacementOutcome::ALL.iter().map(|v| v.as_str()));
         names.extend(PLACEMENT_REASONS);
-        names.extend([LINK_RETURNS, HEALTH_REPLIES, STOP_CAUSES].concat());
+        names.extend([LINK_RETURNS, HEALTH_REPLIES, STOP_CAUSES, STEP_EXITS].concat());
         names.extend(LogLevel::ALL.iter().map(|v| v.as_str()));
         names.extend(FEATURE_ROUTES.iter().map(|(_, _, code)| *code));
         names.extend([CLAUDE_MODELS, CODEX_MODELS, KIMI_MODELS, ANTIGRAVITY_MODELS].concat());
@@ -854,5 +869,9 @@ mod tests {
         assert_eq!(DimValue::version("1-cliente-acme"), DimValue::OTHER);
         assert_eq!(DimValue::version("1.2.3-acme"), DimValue::OTHER);
         assert_eq!(DimValue::from(true).as_str(), "true");
+        assert_eq!(DimValue::step_id("2026-11-17-atalhos-windows-sem-python").as_str(), "2026-11-17-atalhos-windows-sem-python");
+        assert_eq!(DimValue::step_id("2026-11-17-Meu Passo"), DimValue::OTHER);
+        assert_eq!(DimValue::step_id("/home/x/2026-11-17-a"), DimValue::OTHER);
+        assert_eq!(DimValue::step_id("2026-11-17-"), DimValue::OTHER);
     }
 }

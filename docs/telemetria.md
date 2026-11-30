@@ -84,7 +84,7 @@ O diário também reconhece as telas `anexos`, `conversa`, `integrations`, `serv
 |---|---|---|
 | `update_finished` | `result` (`updated`, `updated_manual`, `up_to_date`, `failed`), `from` e `to` (versões), `channel`, `origin` (`manual`, `auto`, `other`) | Fim de uma atualização |
 | `update_step` (faixa) | `step` (`download`, `swap`, `steps`, `restart`, `other`), `ok` (sim/não) | Tempo de cada etapa da atualização |
-| `update_failed_code` | `code` | Código do erro da atualização que falhou |
+| `update_failed_code` | `code`, e com `update_step_failed`: `step` (o id do passo de `docs/atualizacoes/`, no formato `AAAA-MM-DD-nome`; outra forma sai `other`) e `step_exit` (`timeout`, `code_1`, `code_other`, `proof_missing`: rodou e não deixou a prova) | Código do erro da atualização que falhou. Quem conta é o servidor de pé depois da rodada: na falha de um passo, o da versão anterior, e os campos do passo só saem quando ela já os conhece |
 
 ### Máquinas, rede e lentidão
 
@@ -202,6 +202,7 @@ instaladas aparecem como `cli_installed`, com o nome da CLI, sem separar por ver
 | `cpus` | `1-2`, `3-4`, `5-8`, `9-16`, `17-32`, `ge33` núcleos |
 | `ram_total` | `lt4g`, `4-8g`, `8-16g`, `16-32g`, `32-64g`, `ge64g` |
 | `mux`, `mux_version` | `tmux`, `psmux` ou `none`, e a versão em números |
+| `file.launcher`, `file.hooks`, `file.current`, `file.service` | `present` ou `missing`: o lançador e a cópia dos hooks em `~/.hangar/bin`, o `~/.hangar/current` e o que sobe o servidor (a unit do systemd, o `.vbs` da tarefa do Windows ou o agente do launchd). O caminho não sai |
 | `cli.claude`, `cli.codex`, `cli.pi`, `cli.omp`, `cli.kimi`, `cli.antigravity` | versão em números, ou `absent` |
 | `accounts.<provider>` | contas da máquina por provedor: `0`, `1`, `2-3`, `4-9`, `ge10` |
 | `connect`, `tailscale` | `on`, `off` |
