@@ -227,7 +227,7 @@ const styles = StyleSheet.create((theme) => ({
   titleRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
   title: { flexShrink: 1, minWidth: 0, fontSize: theme.base.text.base },
   tag: { flexShrink: 0, maxWidth: 96, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold, borderWidth: 1, borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[1.5] },
-  stripe: { position: 'absolute', left: 0, top: 6, bottom: 6, width: 3, borderRadius: 2 },
+  stripe: { position: 'absolute', left: 0, top: 6, bottom: 6, width: 3, borderRadius: theme.base.radius.full },
   when: { flexShrink: 0, fontSize: theme.base.text.xs, fontVariant: ['tabular-nums'] },
   empty: { alignItems: 'center', gap: theme.base.space[2], paddingTop: theme.base.space[6] },
   emptyTxt: { fontSize: theme.base.text.sm, textAlign: 'center' },
