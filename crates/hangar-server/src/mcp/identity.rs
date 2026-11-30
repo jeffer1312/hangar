@@ -37,6 +37,11 @@ fn header<'h>(headers: &'h HeaderMap, name: &str) -> Option<&'h [u8]> {
     headers.get(name).map(|v| v.as_bytes().trim_ascii()).filter(|v| !v.is_empty())
 }
 
+/// Quem chama mandou algum cabeçalho de identidade; sem nenhum é cliente com o bearer do dono.
+pub fn presented(headers: &HeaderMap) -> bool {
+    ["x-hangar-voice", "x-hangar-key", "x-hangar-pane", "x-hangar-session"].iter().any(|name| header(headers, name).is_some())
+}
+
 /// `(nome, origem)`; o erro é a frase de por que nada resolveu. Nunca um chamador padrão.
 pub async fn resolve(headers: &HeaderMap, local: &Local<'_>, secret: &str) -> Result<(String, Origin), String> {
     if let Some(value) = header(headers, "x-hangar-voice") {

@@ -316,6 +316,7 @@ impl Host for SessionHost {
                         request,
                         OpenCaller::Owner,
                         None,
+                        None,
                     );
                     match crate::session_open::open::SCHEDULED_OPEN.scope((), decided).await {
                         crate::session_open::server::Decision::Opened(opened) => {

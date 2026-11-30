@@ -145,6 +145,70 @@ async fn login_guest_whoami_is_the_rust_403() {
     task.abort();
 }
 
+/// Sobe o roteador com a convidada Ana (token `guest`) dona da sessão `dela`; `sees_owner`: ela vê as do dono.
+async fn serve_ana(sees_owner: bool) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    use hangar_server::login_guests::{Service, Settings};
+    let home = crate::physical_tempdir();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut state = AppState::new(Config { listen:address,
+        internal_secret:"fixture".into(), auth_token:"owner".into(), log_path:None,
+        trusted:TrustedHosts::parse("127.0.0.1") });
+    let service = Service::new(Settings { guests:home.path().join("guests.json"), vault:home.path().join("vault.json"),
+        runtime_config:home.path().join("runtime-config.json"), sync_enabled:false, bootstrap:String::new(),
+        secret:b"fixture".to_vec(), secure:false, rate_max:10.into(), rate_window:300.into() });
+    service.store.create("Ana", home.path().to_str().unwrap(), sees_owner, true, "ana".into(), "guest".into()).unwrap();
+    service.store.claim("dela", "ana", None).unwrap();
+    state.share = None;
+    state.login_guests = Arc::new(service);
+    let task=tokio::spawn(async move { let _home = home; axum::serve(listener,hangar_server::routes::router(Arc::new(state))
+        .into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap(); });
+    (address, task)
+}
+
+/// O andamento da criação atende o convidado com login que o porteiro já identificou.
+#[tokio::test]
+async fn login_guest_reads_the_creation_progress() {
+    let (address, task) = serve_ana(false).await;
+    let response = reqwest::Client::new().get(format!("http://{address}/api/sessions/creation-progress?name=dela-nova"))
+        .bearer_auth("guest").send().await.unwrap();
+    let status = response.status().as_u16();
+    let body: Value = response.json().await.unwrap_or_default();
+    assert_eq!(status, 200, "{body}");
+    task.abort();
+}
+
+/// Ver as sessões do dono não dá ao convidado com login o poder de fechá-las: o DELETE só alcança a dele.
+#[tokio::test]
+async fn login_guest_closes_only_its_own_sessions() {
+    let (address, task) = serve_ana(true).await;
+    let client = reqwest::Client::new();
+    let owner = client.delete(format!("http://{address}/api/sessions/do-dono")).bearer_auth("guest").send().await.unwrap();
+    let status = owner.status().as_u16();
+    let body: Value = owner.json().await.unwrap();
+    assert_eq!((status, body["detail"]["code"].as_str()), (403, Some("erro_fora_do_convidado")), "{body}");
+    let own = client.delete(format!("http://{address}/api/sessions/dela")).bearer_auth("guest").send().await.unwrap();
+    let body: Value = own.json().await.unwrap();
+    assert_ne!(body["detail"]["code"], "erro_fora_do_convidado", "a própria sessão chega ao fechamento: {body}");
+    task.abort();
+}
+
+/// Rotas de sessão só do dono recusam o convidado com login no porteiro: 403 sem contar senha errada, nunca o 401.
+#[tokio::test]
+async fn login_guest_owner_session_routes_are_the_gate_403() {
+    let (address, task) = serve_ana(false).await;
+    let client = reqwest::Client::new();
+    for (method, route) in [("POST", "browser-cmd"), ("POST", "ports/5173/stop"), ("POST", "engine/model"),
+        ("POST", "engine/provider"), ("GET", "work-review"), ("PUT", "work-review/draft")] {
+        let response = client.request(method.parse().unwrap(), format!("http://{address}/api/sessions/dela/{route}")).bearer_auth("guest")
+            .header("content-type", "application/json").body("{}").send().await.unwrap();
+        let status = response.status().as_u16();
+        let body: Value = response.json().await.unwrap_or_default();
+        assert_eq!((status, body["detail"]["code"].as_str()), (403, Some("erro_fora_do_convidado")), "{method} {route}: {body}");
+    }
+    task.abort();
+}
+
 mod arbitrary_inputs {
     use super::*;
     use proptest::prelude::*;
