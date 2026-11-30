@@ -2160,6 +2160,27 @@ As provas de contrato estão em `tests/it/engines*`, `login_guests`, `machine_pe
 `harness_routes` e nos módulos `harness_setup`, `codex_setup` e `startup` do servidor. A revisão
 de integração também conferiu os imports Python após as exclusões.
 
+## Convidado com login usa o Hangar preso à pasta dele (30/11/2026)
+
+Decisão do dono: o convidado com login usa o Hangar como o dono, limitado à pasta `root` e às
+sessões que vê; a administração da máquina continua fechada. O porteiro (`login_guests/gate.rs`)
+passou a admitir criar pasta e o Git da pasta (`/api/fs/mkdir`, `/api/fs/git*`), a leitura dos
+padrões de abertura (`GET /api/session-defaults` e `/api/session-options`; gravar segue do dono),
+novidades, manual e avisos da atualização (a marca de visto é só a do aparelho dele), Mermaid,
+vozes da leitura e a escolha de envio do Jev. Contas e cotas do dono (`/api/claude-configs`,
+`/api/codex-contas`, `/api/cotas`) saíram da lista: o handler nunca as atendia, e o 404 calado
+parecia rota inexistente.
+
+Nas rotas da sessão, planos, subagentes, artefatos e páginas da conversa atendem o convidado que
+vê a sessão (`gate::sees`); o convite da 8766 continua sem páginas. Reabrir e dispensar a caída,
+trocar de modo e retomar valem só na sessão que é dele (`gate::owns`), nunca na do dono que ele
+enxerga; a reabertura confere a pasta do spec dentro do `root` e grava a vida nova no cadastro, senão
+a sessão reaberta passaria ao dono. Comandos (`runners`, `run*`), atalhos do projeto e terminais
+de atalho rodam na pasta da sessão: a do dono fora do `root` responde 403 `erro_fora_da_pasta`.
+O Git da pasta conta, para a troca de branch, só as sessões que o convidado vê; sessão do dono
+invisível a ele dentro do `root` não entra na confirmação. Provas em
+`tests/it/login_guests_usage.rs`.
+
 ## Configuração compartilhada: leva o conteúdo, o destino resolve caminho e programa
 
 **Preferências de worktrees (17/11/2026):** a cópia de preferências inclui a configuração de
