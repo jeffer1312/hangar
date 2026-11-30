@@ -966,7 +966,7 @@ mod tests {
         // O MCP retoma pelo id, com `-` no lugar da pasta: acha a conversa dentro da pasta do convidado e
         // continua sem achar a de fora.
         let dir = tempfile::tempdir().unwrap();
-        let home = dir.path().canonicalize().unwrap();
+        let home = hangar_workspace::real(dir.path());
         let mut st = AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(),
             auth_token: "owner".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") });
         st.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
