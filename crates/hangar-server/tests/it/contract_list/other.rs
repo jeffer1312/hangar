@@ -446,3 +446,22 @@ fn native_fresh_pi_ticket_wins_and_orphan_subagent_is_not_guessed() {
         r#"{"file":"⟦ROOT⟧/orfa/t/run-0/session.jsonl","ts":1700000600}"#);
     assert_eq!(native_ticket(&world, "pi", "%9", 7, "/w", &procs), None);
 }
+
+/// A etiqueta do grupo vem do sidecar; sem etiqueta (ou sem grupo), o campo não sai.
+#[test]
+fn links_pair_tag_from_the_sidecar() {
+    let world = World::new();
+    let dirs = world.dirs();
+    let pair = dirs.claude.join(".hangar-pair");
+    std::fs::create_dir_all(&pair).unwrap();
+    std::fs::write(pair.join("a.json"), json!({"peers": ["b"], "gid": "g1", "task": "", "tag": {"label": "front", "color": "blue"}}).to_string()).unwrap();
+    std::fs::write(pair.join("b.json"), json!({"peers": ["a"], "gid": "g1", "task": ""}).to_string()).unwrap();
+    let filled = |name: &str| {
+        let mut row = links::blank_row(name);
+        links::fill_links(&mut row, &dirs, &mut hangar_server::list::discover::Problems::default());
+        serde_json::to_value(&row).unwrap()
+    };
+    assert_eq!(filled("a")["pair_tag"], json!({"label": "front", "color": "blue"}));
+    assert!(filled("b").get("pair_tag").is_none());
+    assert!(filled("solta").get("pair_tag").is_none());
+}

@@ -1,4 +1,4 @@
-import type { GroupBy, PensamentoTools } from '@hangar/core';
+import type { GroupBy, PensamentoTools, RowOption } from '@hangar/core';
 import type { Ferramentas, Fundo, HomeScreen, Idioma, Leitura, Organizar, Tema, DestaquePergunta } from '../stores/aparencia';
 import type { SessionsBarPlacement } from '../stores/tabletPrefs';
 import type { DeliveryMode } from '../chat/queueDelivery';
@@ -25,6 +25,8 @@ export interface SettingsInput {
   delivery: DeliveryMode;
   handsFree: boolean;
   language: Idioma;
+  /** Melhorias da lista que o celular oferece; a que não está aqui não vai no retrato. */
+  rowOptions?: Partial<Record<RowOption, boolean>>;
 }
 
 const THINKING = { nada: 'none', busca: 'search', tudo: 'all' } as const;
@@ -52,5 +54,6 @@ export function settingsValues(s: SettingsInput): Record<string, string> {
     language: s.language,
   };
   if (s.tabletBar) values.tablet_bar = s.tabletBar;
+  for (const [option, value] of Object.entries(s.rowOptions ?? {})) if (value !== undefined) values[`list_${option}`] = on(value);
   return values;
 }

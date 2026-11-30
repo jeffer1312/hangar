@@ -29,7 +29,7 @@ export function resetsIn(ts: number | null | undefined): string {
 
 // Vocabulário único de estado (label pt-BR + cor) — compartilhado por SessionCard, Sidebar e
 // SessionSwitcherSheet pra mesma sessão nunca aparecer com nomes/cores divergentes.
-import type { State, ChatEvent, SessionInfo } from './types';
+import type { State, ChatEvent, SessionInfo, CurrentTool, ToolFamily } from './types';
 import { intlLocale } from './i18n';
 import * as m from './paraglide/messages';
 import { contextRefsEnd } from './contextRefs';
@@ -1168,4 +1168,36 @@ export function abbrevNum(n: number): string {
 export function archiveRefFromJsonl(jsonl: string | null | undefined): { project: string; sessionId: string } | null {
   const m = jsonl ? /\/projects\/([^/]+)\/([^/]+)\.jsonl$/.exec(jsonl) : null;
   return m ? { project: m[1], sessionId: m[2] } : null;
+}
+
+// Mapa explícito, nunca `m[key]`: o acesso dinâmico perde o tipo gerado pelo Paraglide.
+const CURRENT_TOOL = {
+  read: [m.current_tool_read, m.current_tool_read_bare],
+  edit: [m.current_tool_edit, m.current_tool_edit_bare],
+  create: [m.current_tool_create, m.current_tool_create_bare],
+  search: [m.current_tool_search, m.current_tool_search_bare],
+  run: [m.current_tool_run, m.current_tool_run_bare],
+  agent: [m.current_tool_agent, m.current_tool_agent_bare],
+  mcp: [m.current_tool_mcp, m.current_tool_mcp_bare],
+  web: [m.current_tool_web, m.current_tool_web_bare],
+  other: [m.current_tool_other, m.current_tool_other_bare],
+} as const satisfies Record<ToolFamily, readonly [unknown, unknown]>;
+
+const familyOf = (family: string): ToolFamily =>
+  (Object.prototype.hasOwnProperty.call(CURRENT_TOOL, family) ? family as ToolFamily : 'other');
+
+/** Chave e parâmetros do rótulo da atividade atual; o nativo repete com `tr_shared` (casos em groupLook.fixtures.json).
+ * Família desconhecida (servidor mais novo) vale `other`; em `mcp` e `other` sem alvo, o nome da ferramenta é o alvo. */
+export function currentToolMessage(tool: CurrentTool): { key: string; params: Record<string, string> } {
+  const family = familyOf(tool.family);
+  const named = family === 'mcp' || family === 'other' ? tool.name?.trim() : '';
+  const target = tool.target?.trim() || named;
+  return target ? { key: `current_tool_${family}`, params: { target } } : { key: `current_tool_${family}_bare`, params: {} };
+}
+
+/** "Editando app.rs": a atividade atual no idioma do app. */
+export function currentToolLabel(tool: CurrentTool): string {
+  const { params } = currentToolMessage(tool);
+  const [withTarget, bare] = CURRENT_TOOL[familyOf(tool.family)];
+  return params.target ? withTarget({ target: params.target }) : bare();
 }

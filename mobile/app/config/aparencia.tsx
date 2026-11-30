@@ -7,12 +7,13 @@ import * as DocumentPicker from 'expo-document-picker';
 import { Image } from 'expo-image';
 import { MenuView } from '@react-native-menu/menu';
 import type { ReactNode } from 'react';
-import type { BackgroundEffect, PensamentoTools } from '@hangar/core';
+import { ROW_OPTIONS, type BackgroundEffect, type PensamentoTools, type RowOption } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { PageHeader, Pill } from '../../src/features/config/PageHeader';
 import { SectionCard } from '../../src/features/config/SectionCard';
 import { SectionTabs } from '../../src/features/config/SectionTabs';
 import { SettingsRow } from '../../src/features/config/SettingsRow';
+import { CheckRow } from '../../src/features/config/CheckRow';
 import { Segmented, type Option } from '../../src/features/config/Segmented';
 import { ThemeTiles } from '../../src/features/config/ThemeTiles';
 import { BackgroundTiles } from '../../src/features/config/BackgroundTiles';
@@ -40,13 +41,27 @@ import * as m from '../../src/paraglide/messages';
 import { opacidadeDe, transparenciaDe } from '../../src/theme/superficie';
 import { ACENTO_PALETA, SEM_TINTA, TINTAS, type Paleta } from '../../src/theme/paleta';
 import { useTabletPrefs, type SessionsBarPlacement, type TabsDetail } from '../../src/stores/tabletPrefs';
+import { useRowOptions } from '../../src/stores/rowOptions';
 
 // Destaques do desktop Rust (theme.rs ACCENTS / ACCENTS_LIGHT). O primeiro é o de fábrica: escolhê-lo
 // grava "sem acento" e o tema volta à cor própria de cada modo.
 const ACCENTS_DARK = ['#7c87e8', '#9b7cf0', '#f08a4b', '#e9b93f', '#3fbf6f', '#3cc4d6', '#e070b0'];
 const ACCENTS_LIGHT = ['#5b6ad0', '#7a55d6', '#c8622a', '#a87a12', '#238a4f', '#1a8a9a', '#b8457f'];
 
-type SectionKey = 'theme' | 'color' | 'background' | 'reading' | 'text' | 'conversation' | 'tablet';
+type SectionKey = 'theme' | 'color' | 'background' | 'reading' | 'text' | 'conversation' | 'list' | 'tablet';
+
+// Mapa explícito, nunca `m[key]`: o acesso dinâmico perde o tipo gerado pelo Paraglide.
+const ROW_OPTION_TEXT: Record<RowOption, () => { title: string; hint: string }> = {
+  group_colors: () => ({ title: m.row_option_group_colors(), hint: m.row_option_group_colors_hint() }),
+  machine_remote_only: () => ({ title: m.row_option_machine_remote_only(), hint: m.row_option_machine_remote_only_hint() }),
+  group_rows_trim: () => ({ title: m.row_option_group_rows_trim(), hint: m.row_option_group_rows_trim_hint() }),
+  row_ask_fill: () => ({ title: m.row_option_row_ask_fill(), hint: m.row_option_row_ask_fill_hint() }),
+  collapsed_summary: () => ({ title: m.row_option_collapsed_summary(), hint: m.row_option_collapsed_summary_hint() }),
+  filter_chips: () => ({ title: m.row_option_filter_chips(), hint: m.row_option_filter_chips_hint() }),
+  row_compact: () => ({ title: m.row_option_row_compact(), hint: m.row_option_row_compact_hint() }),
+  collapse_all: () => ({ title: m.row_option_collapse_all(), hint: m.row_option_collapse_all_hint() }),
+  current_tool: () => ({ title: m.row_option_current_tool(), hint: m.row_option_current_tool_hint() }),
+};
 // Altura do trilho de abas preso no topo: a seção rolada para no pé dele, não embaixo.
 const TABS_HEIGHT = 56;
 
@@ -84,6 +99,8 @@ export default function Aparencia() {
   const tabsRecentFirst = useTabletPrefs((s) => s.tabsRecentFirst);
   const setTabsRecentFirst = useTabletPrefs((s) => s.setTabsRecentFirst);
   const ap = useAparencia.getState;
+  const rowOptions = useRowOptions((s) => s.options);
+  const allRowOptions = ROW_OPTIONS.every((o) => rowOptions[o]);
 
   const scroll = useRef<ScrollView>(null);
   const offsets = useRef<Partial<Record<SectionKey, number>>>({});
@@ -262,6 +279,7 @@ export default function Aparencia() {
           { key: 'reading', label: m.native_settings_reading_group() },
           { key: 'text', label: m.native_settings_text_group() },
           { key: 'conversation', label: m.native_settings_conversation_group() },
+          { key: 'list', label: m.row_options_title() },
           { key: 'tablet', label: m.tablet_landscape() },
         ]}
         current={current}
@@ -494,6 +512,21 @@ export default function Aparencia() {
           />
         </SettingsRow>
         <IgnoredNotices />
+      </SectionCard>
+      {/* Todas nascem desligadas; valem na lista, na barra do tablet e no seletor de sessões. */}
+      <SectionCard
+        icon="ListChecks"
+        title={m.row_options_title()}
+        onLayout={at('list')}
+        extra={<Pill icon={allRowOptions ? 'Check' : undefined} label={m.row_options_enable_all()} onPress={() => useRowOptions.getState().enableAll()} />}
+      >
+        {ROW_OPTIONS.map((option) => {
+          const text = ROW_OPTION_TEXT[option]();
+          return (
+            <CheckRow key={option} title={text.title} description={text.hint} checked={rowOptions[option]}
+              onToggle={() => useRowOptions.getState().setOption(option, !rowOptions[option])} />
+          );
+        })}
       </SectionCard>
       <SectionCard icon="PanelLeft" title={m.tablet_landscape()} onLayout={at('tablet')}>
         <SettingsRow title={m.tablet_bar_position()}>

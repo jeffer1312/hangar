@@ -119,6 +119,21 @@ pub struct ContextUse {
     pub window: f64,
 }
 
+/// O que a sessão faz agora (`current_tool` da linha, só com `working`): família, nome da ferramenta e alvo já saneado.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Hash)]
+pub struct CurrentTool {
+    #[serde(default)] pub family: String,
+    #[serde(default)] pub name: String,
+    #[serde(default)] pub target: Option<String>,
+}
+
+/// Etiqueta do grupo (`pair_tag` da linha): texto curto e chave de cor das etiquetas, nunca valor de cor.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Hash)]
+pub struct GroupTag {
+    #[serde(default)] pub label: Option<String>,
+    #[serde(default)] pub color: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct SessionInfo {
     pub name: String,
@@ -191,6 +206,10 @@ pub struct SessionInfo {
     pub pair_task: Option<String>,
     /// Identificador da máquina dona do grupo entre máquinas; `None` = grupo de uma máquina só.
     #[serde(default)] pub pair_owner: Option<String>,
+    /// Etiqueta do grupo gravada pela dona; ler por `grouping::header_tag`, que escolhe entre as linhas do grupo.
+    #[serde(default)] pub pair_tag: Option<GroupTag>,
+    /// Ferramenta em uso agora; o servidor só manda com `working` e depois de igual em duas voltas da lista.
+    #[serde(default)] pub current_tool: Option<CurrentTool>,
     /// Sessão que abriu esta como filha ligada; o servidor só manda se ela está em `pair_peers`.
     #[serde(default)] pub linked_by: Option<String>,
     /// Pai que esta filha ligada perdeu (fechou ou morreu); ela segue aberta, sem `linked_by`.

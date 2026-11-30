@@ -248,9 +248,11 @@ impl RuntimeEngine {
     }
     fn view(&self) -> Value {
         match &self.core { Core::Claude(core)=>core.view(),Core::Antigravity(core)=>{
-            let mut view = core.control_view(); view["public_state"] = core.view(); view["conversation"] = view["conversation_id"].clone(); view
+            let mut view = core.control_view(); view["public_state"] = core.view(); view["conversation"] = view["conversation_id"].clone();
+            view["current_tool"] = json!(core.current_tool()); view
         },Core::Codex(core)=> {
-            let mut view = core.control_view(); view["public_state"] = core.view(); view["conversation"] = view["thread_id"].clone(); view
+            let mut view = core.control_view(); view["public_state"] = core.view(); view["conversation"] = view["thread_id"].clone();
+            view["current_tool"] = json!(core.current_tool()); view
         } }
     }
     /// `conversation` e `deliverable` da vista, lidos a cada volta do laço: montar a vista inteira para

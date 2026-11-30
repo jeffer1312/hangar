@@ -29,6 +29,8 @@ vi.mock('react-native', async (original) => {
       createElement('button', { 'aria-label': props.accessibilityLabel, onClick: props.onPress, disabled: props.disabled }, props.children),
   };
 });
+vi.mock('../../stores/prefs', () => ({ prefs: { getBoolean: () => undefined, getString: () => undefined, set: () => {} } }));
+vi.mock('../../stores/aparencia', () => ({ useAparencia: (select: (s: { destaquePergunta: string }) => unknown) => select({ destaquePergunta: 'amber' }) }));
 vi.mock('expo-haptics', () => ({ impactAsync: () => Promise.resolve(), ImpactFeedbackStyle: { Medium: 'medium' } }));
 
 vi.mock('react-native-svg', async (original) => ({
@@ -70,6 +72,9 @@ vi.mock('../../paraglide/messages', async (importOriginal) => ({
 
 import { useUnistyles } from 'react-native-unistyles';
 import { SessionRow } from './SessionRow';
+import { useRowOptions } from '../../stores/rowOptions';
+import { ROW_OPTIONS, type RowOption } from '@hangar/core';
+import * as msg from '../../paraglide/messages';
 import { HANGAR_MARK_ARCS } from '../../ui/HangarMark';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../workReview/summaries';
 
@@ -642,5 +647,99 @@ describe('SessionRow', () => {
     expect(container.textContent).toContain('worktree_apagada');
     expect(container.querySelector('[aria-label^="sessao_worktree"]')).toBeNull();
     act(() => root.unmount());
+  });
+});
+
+describe('melhorias opcionais da linha', () => {
+  const only = (...on: RowOption[]) => useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, on.includes(o)])) as never });
+  afterEach(() => only());
+  const texts = (container: HTMLElement) => Array.from(container.querySelectorAll('span')).map((el) => el.textContent);
+
+  it('o que está fazendo agora troca o "Pensando…" só com a opção ligada', async () => {
+    const session: AggSession = { ...base, name: 'api', state: 'working', label: 'Pensando…', current_tool: { family: 'edit', name: 'Edit', target: 'app.rs' } };
+    const off = await render(session);
+    try { expect(off.container.textContent).toContain('Pensando…'); } finally { act(() => off.root.unmount()); }
+    only('current_tool');
+    const on = await render(session);
+    try {
+      expect(on.container.textContent).toContain(msg.current_tool_edit({ target: 'app.rs' }));
+      expect(on.container.textContent).not.toContain('Pensando…');
+    } finally { act(() => on.root.unmount()); }
+  });
+
+  it('dentro do grupo, enxugar tira o código do nome, a branch igual a ele, a conta padrão e o selo do grupo', async () => {
+    const session: AggSession = { ...base, name: 'ABC-12-front', branch: 'abc-12', conta: 'claude:/home/u/.claude', pair_gid: 'g1', pair_peers: ['ABC-12-back'], cwd: '/repo/app' };
+    const props = { inGroup: true, groupCode: 'ABC-12' };
+    const off = await render(session, props);
+    try {
+      expect(texts(off.container)).toContain('ABC-12-front');
+      expect(off.container.textContent).toContain('abc-12');
+      expect(off.container.textContent).toContain('conta_padrao');
+    } finally { act(() => off.root.unmount()); }
+    only('group_rows_trim');
+    const on = await render(session, props);
+    try {
+      expect(texts(on.container)).toContain('front');
+      expect(texts(on.container)).not.toContain('ABC-12-front');
+      expect(on.container.textContent).not.toContain('abc-12');
+      expect(on.container.textContent).not.toContain('conta_padrao');
+      expect(on.container.textContent).not.toContain('par_grupo');
+      // O leitor de tela e a busca seguem com o nome inteiro.
+      expect(on.container.querySelector('button[aria-label^="ABC-12-front,"]')).not.toBeNull();
+    } finally { act(() => on.root.unmount()); }
+    const outside = await render(session);
+    try { expect(texts(outside.container)).toContain('ABC-12-front'); } finally { act(() => outside.root.unmount()); }
+  });
+
+  it('compacta mostra uma linha só, e a selecionada mostra os detalhes', async () => {
+    only('row_compact');
+    const session: AggSession = { ...base, name: 'api', last_reply: 'resposta pronta', branch: 'fix/api' };
+    const plain = await render(session);
+    try {
+      expect(plain.container.textContent).not.toContain('resposta pronta');
+      expect(plain.container.textContent).not.toContain('fix/api');
+    } finally { act(() => plain.root.unmount()); }
+    const picked = await render(session, { selected: true });
+    try { expect(picked.container.textContent).toContain('resposta pronta'); } finally { act(() => picked.root.unmount()); }
+  });
+
+  it('quem aguarda ganha fundo na cor do destaque escolhido, só com a opção', async () => {
+    const session: AggSession = { ...base, name: 'api', state: 'awaiting_input', question: 'Posso seguir?' };
+    const off = await render(session);
+    try { expect(off.container.querySelector('[data-testid="ask-fill"]')).toBeNull(); } finally { act(() => off.root.unmount()); }
+    only('row_ask_fill');
+    const on = await render(session);
+    try {
+      const fill = on.container.querySelector<HTMLElement>('[data-testid="ask-fill"]')!;
+      expect(fill).not.toBeNull();
+      const probe = document.createElement('span');
+      probe.style.backgroundColor = useUnistyles().theme.tokens.status.warning;
+      expect(fill.style.backgroundColor).toBe(probe.style.backgroundColor);
+      expect(on.container.textContent).toContain('Posso seguir?');
+    } finally { act(() => on.root.unmount()); }
+  });
+
+  it('enxugar tira a conta padrão mesmo com etiqueta de conta, e decide pelo nome próprio, não pelo texto traduzido', async () => {
+    only('group_rows_trim');
+    const props = { inGroup: true, groupCode: 'ABC-12' };
+    const tagged = await render({ ...base, name: 'ABC-12-front', conta: 'claude:/home/u/.claude', accountTag: { name: 'ana', icon: 'key-round', color: 'blue' } }, props);
+    try { expect(tagged.container.querySelector('[aria-label="conta ana"]')).toBeNull(); } finally { act(() => tagged.root.unmount()); }
+    // Conta própria cujo nome coincide com o texto de "padrão" não é a padrão.
+    const named = await render({ ...base, name: 'ABC-12-front', conta: 'claude:/home/u/.claude-conta_padrao' }, props);
+    try { expect(named.container.querySelector('[aria-label="conta conta_padrao"]')).not.toBeNull(); } finally { act(() => named.root.unmount()); }
+  });
+
+  it('a linha selecionada que aguarda fica com o fundo de selecionada, sem o do destaque', async () => {
+    only('row_ask_fill');
+    const picked = await render({ ...base, name: 'api', state: 'awaiting_input', question: 'Posso seguir?' }, { selected: true });
+    try { expect(picked.container.querySelector('[data-testid="ask-fill"]')).toBeNull(); } finally { act(() => picked.root.unmount()); }
+  });
+
+  it('máquina só quando é de fora: some na sessão da máquina em uso', async () => {
+    only('machine_remote_only');
+    const here = await render({ ...base, name: 'api' }, { mostrarServidor: true, hereServerId: 's1' });
+    try { expect(here.container.textContent).not.toContain(base.serverLabel); } finally { act(() => here.root.unmount()); }
+    const away = await render({ ...base, name: 'api' }, { mostrarServidor: true, hereServerId: 'outra' });
+    try { expect(away.container.textContent).toContain(base.serverLabel); } finally { act(() => away.root.unmount()); }
   });
 });

@@ -171,7 +171,7 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     }
     // Grupos (`groups::routes`): o convidado é recusado pelo porteiro, antes da rota.
     if matches!((method.as_str(), tail), ("POST", Some("pair" | "group-message" | "pair-remote" | "unpair-remote"))
-        | ("DELETE", Some("pair")) | ("GET" | "PUT", Some("pair/contract"))) {
+        | ("DELETE", Some("pair")) | ("GET" | "PUT", Some("pair/contract")) | ("PUT", Some("pair/tag"))) {
         return true;
     }
     (*method == Method::GET && (path == crate::claude_customizations::CATALOG_PATH || path == crate::commands::NEW_CHAT_PATH))
@@ -211,6 +211,7 @@ mod tests {
             && rust_route(&Method::PATCH, "/api/sessions/a/queue/e1") && get("/api/cotas") && rust_route(&Method::POST, "/api/worktrees/create"));
         assert!(rust_route(&Method::POST, "/api/sessions/a/pair") && rust_route(&Method::DELETE, "/api/sessions/a/pair")
             && get("/api/sessions/a/pair/contract") && rust_route(&Method::PUT, "/api/sessions/a/pair/contract")
+            && rust_route(&Method::PUT, "/api/sessions/a/pair/tag") && !get("/api/sessions/a/pair/tag")
             && rust_route(&Method::POST, "/api/sessions/a/unpair-remote")
             && !get("/api/sessions/a/pair") && rust_route(&Method::POST, "/api/sessions/a/pair-invite"));
         assert!(rust_route(&Method::POST, "/api/sessions/a/share") && rust_route(&Method::DELETE, "/api/sessions/a/share/s1")

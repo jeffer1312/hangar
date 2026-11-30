@@ -315,7 +315,7 @@ fn external_link_refuses_orq_and_own_machine_groups() {
 #[test]
 fn lone_orq_arbiter_refuses_an_external_pair() {
     let d = Disk::new();
-    let arbiter = Sidecar { peers: vec![], task: Some("t".into()), gid: "o1".into(), harness: none(), orq: true, fed: None, linked_by: None, lead: None, linked_children: vec![] };
+    let arbiter = Sidecar { peers: vec![], task: Some("t".into()), gid: "o1".into(), harness: none(), orq: true, fed: None, linked_by: None, lead: None, linked_children: vec![], tag: None };
     d.apply(&[("arb".to_owned(), arbiter.clone())], &[]);
     assert!(matches!(plan_external_link(&d.read(), "arb", "fulano::x", &none(), &outside, &gid("e1")), Err(JoinRefusal::Orq)));
     assert_eq!(d.read()("arb"), Some(arbiter));
@@ -708,4 +708,22 @@ async fn external_link_and_unlink_cover_the_whole_group() {
     assert_eq!(gid.len(), 8);
     svc.external_unlink("solo", "fulano::x").await.unwrap();
     assert!(dir.sidecar("solo").unwrap().is_none());
+}
+
+/// O grupo virou entre máquinas entre a leitura da rota e o lock: a etiqueta local não grava, o chamador vai pela dona.
+#[tokio::test]
+async fn set_tag_on_a_group_that_became_cross_machine_writes_nothing() {
+    use hangar_server::groups::model::{Fed, GroupTag};
+    let tmp = tempfile::tempdir().unwrap();
+    let (svc, dir) = service(&tmp, FakeOrq::new(OrqPhase::Ended, None));
+    svc.join(owned("a", &["b"], false)).await.unwrap();
+    for name in ["a", "b"] {
+        let mut s = dir.sidecar(name).unwrap().unwrap();
+        s.fed = Some(Fed { owner: "casa".into(), local: false, version: 2 });
+        dir.write_sidecar(name, &s).unwrap();
+    }
+    let before: Vec<_> = ["a", "b"].iter().map(|n| dir.sidecar(n).unwrap()).collect();
+    let written = svc.set_tag("a", Some(GroupTag { label: Some("x".into()), color: None })).await.unwrap();
+    assert_eq!(["a", "b"].iter().map(|n| dir.sidecar(n).unwrap()).collect::<Vec<_>>(), before, "nada gravado");
+    assert!(!written, "o chamador vai pela dona");
 }

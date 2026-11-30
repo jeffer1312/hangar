@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { groupGlobal, parseStatusLine, providerName, rotuloEstado, type AggSession } from '@hangar/core';
@@ -10,6 +10,11 @@ import { composerStatus, usageWindows } from '../../chat/usage';
 import { ActionsGrid } from './ActionsGrid';
 import { isWorking } from './barRows';
 import * as m from '../../paraglide/messages';
+import { groupLookOf, groupTagEditor } from '../sessions/sessionSections';
+import { Icon } from '../../ui/Icon';
+import { groupHex } from '../sessions/SessionSection';
+import { useRowOptions } from '../../stores/rowOptions';
+import { GroupTagSheet, type GroupTagTarget } from '../pair/GroupTagSheet';
 
 const clamp = (pct: number) => Math.min(100, Math.max(0, pct));
 
@@ -89,6 +94,9 @@ function groupRank(session: AggSession): number {
 
 function GroupCard({ session, onPick }: { session: AggSession; onPick?: (session: AggSession) => void }) {
   const { serverId, name } = session;
+  const { theme } = useUnistyles();
+  const groupColors = useRowOptions(s => s.options.group_colors);
+  const [tagTarget, setTagTarget] = useState<GroupTagTarget | null>(null);
   const rows = useSessions(s => s.rows);
   const servers = useServers(s => s.servers);
   const crossMachine = !!session.pair_owner || !!session.pair_peers?.some(p => p.includes('::'));
@@ -107,7 +115,7 @@ function GroupCard({ session, onPick }: { session: AggSession; onPick?: (session
     const away = found.members.flatMap(member => member.kind === 'missing' ? [`${member.server_id}::${member.name}`]
       : member.kind === 'outside' ? [`${member.alias}::${member.session}`] : []);
     return { total: found.members.length, members, others, away, working: others.filter(isWorking).length,
-      label: members.map(s => s.pair_task?.trim()).find(Boolean) };
+      label: members.map(s => s.pair_task?.trim()).find(Boolean), look: groupLookOf(members, identities, found.key) };
   }, [rows, identities, serverId, name]);
   const relation = (member: AggSession) => {
     if (!group) return '';
@@ -120,9 +128,22 @@ function GroupCard({ session, onPick }: { session: AggSession; onPick?: (session
       ? m.native_group_panel_parent_of_here() : m.native_group_panel_parent_of({ names: children.map(s => s.name).join(', ') });
   };
   if (!group) return null;
+  const tagLabel = group.look.tag?.label?.trim() || null;
+  // Grava pela sessão aberta quando ela pode; grupo `orq` ou só de leitura não tem o botão.
+  const editor = groupTagEditor([session, ...group.others], new Set(servers.filter(x => !x.invite).map(x => x.id)));
+  const editorServer = editor && servers.find(x => x.id === editor.serverId && !x.invite);
+  const openTag = editor && editorServer
+    ? () => setTagTarget({ server: editorServer, name: editor.name, gid: group.look.gid, tag: group.look.tag }) : undefined;
   return (
-    <View style={styles.group}>
-      <Text style={styles.label} accessibilityRole="header">{m.native_group_panel_title({ count: group.total })}</Text>
+    <View testID={groupColors ? 'group-color' : undefined}
+      style={[styles.group, groupColors && { borderLeftWidth: 3, borderLeftColor: groupHex(group.look) }]}>
+      <View style={styles.groupTitle}>
+        <Text style={[styles.label, styles.groupTitleText]} accessibilityRole="header">{m.native_group_panel_title({ count: group.total })}</Text>
+        {tagLabel ? <Text style={[styles.tag, { color: groupHex(group.look), borderColor: groupHex(group.look) }]} numberOfLines={1}>{tagLabel}</Text> : null}
+        {openTag ? <Pressable onPress={openTag} accessibilityRole="button" accessibilityLabel={m.group_tag_menu()} style={styles.tagButton}>
+          <Icon name="Tag" size={16} color={theme.tokens.text.secondary} />
+        </Pressable> : null}
+      </View>
       {group.label ? <Text style={styles.muted}>{group.label}</Text> : null}
       {group.working ? <Text style={styles.muted}>{m.native_group_panel_working({ count: group.working })}</Text> : null}
       {group.others.map(member => {
@@ -140,6 +161,7 @@ function GroupCard({ session, onPick }: { session: AggSession; onPick?: (session
           : <View key={key} style={styles.member}>{content}</View>;
       })}
       {group.away.map(address => <Text key={address} style={styles.muted}>{address}</Text>)}
+      <GroupTagSheet target={tagTarget} onClose={() => setTagTarget(null)} />
     </View>
   );
 }
@@ -150,6 +172,10 @@ const styles = StyleSheet.create((theme) => ({
   section: { gap: theme.base.space[2] },
   group: { gap: theme.base.space[2], padding: theme.base.space[3], borderWidth: 1,
     borderColor: theme.tokens.border.subtle, borderRadius: theme.base.radius.md },
+  groupTitle: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[2] },
+  groupTitleText: { flexShrink: 1 },
+  tag: { flexShrink: 1, maxWidth: 120, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold, borderWidth: 1, borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[1.5] },
+  tagButton: { marginLeft: 'auto', minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
   member: { minHeight: 44, gap: theme.base.space[1], paddingVertical: theme.base.space[2] },
   relation: { fontSize: theme.base.text.xs, color: theme.tokens.accent.base },
   row: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.base.space[3] },

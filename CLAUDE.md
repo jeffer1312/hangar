@@ -261,6 +261,11 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   `SessionList` do PWA entra só para conserto, pela regra acima. Cada uma recebe a mudança ou
   fica fora com o motivo dito no plano.
   [Motivo](docs/decisoes/frontend.md#mudança-numa-lista-de-sessões-vale-para-todas-31102026).
+- **Melhorias da lista de sessões nascem desligadas, e cada vista tem as suas.** As nove opções
+  (`group_colors` … `current_tool`) moram em `row_layout::ViewLayout.options` no nativo (barra lateral
+  todas, abas quatro; o modo Conversas segue a barra lateral) e em `stores/rowOptions.ts` no Expo; opção
+  nova entra desligada, com chave própria e na telemetria.
+  [Decisão](docs/decisoes/frontend.md#melhorias-da-lista-de-sessões-nascem-desligadas-30112026).
 - **A web existente tem duas vistas (820px):** `Sidebar` (desktop legado) e `SessionList`
   (mobile). Nenhuma das duas ganha recurso novo.
   Preserve as duas ao tocar código compartilhado. Lógica da lista vai
@@ -714,6 +719,17 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   A `conta` da linha e o `id` de `/api/credenciais` saem de `accounts::catalog::resolved`; não crie
   outra canonização de caminho de conta. Cor e ícone são chave, nunca valor de cor. Evidência em
   [plataforma.md](docs/decisoes/plataforma.md#etiquetas-de-máquina-e-conta-moram-no-servidor-da-máquina-28102026).
+- **Etiqueta do grupo mora no grupo, fora do `GroupRecord`.** Texto de até 12 caracteres e cor de
+  `tags::COLORS` (chave, nunca valor), nos sidecars dos membros e, entre máquinas, em `groups/<gid>.tag` da
+  dona. O app grava por `PUT /api/sessions/{name}/pair/tag`, que chega à dona por `PUT /api/groups/{gid}/tag`;
+  a linha leva `pair_tag`. Máquina antiga: a participante nova pede o registro com `?with=tag`, o push
+  reenvia sem `tag` só ao 422 `erro_corpo_invalido`, e a dona antiga (404) vira "atualize a máquina dona".
+  Na fusão fica a etiqueta do grupo que sobrevive. [Contrato](docs/decisoes/plataforma.md#etiqueta-do-grupo-30112026).
+- **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
+  uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da
+  lista, para ferramenta rápida não reenviar a lista inteira. Leitor sem fonte confiável deixa a linha sem
+  o campo, e o cliente mostra o texto de antes.
+  [Contrato](docs/decisoes/plataforma.md#ferramenta-em-uso-na-linha-da-lista-duas-voltas-iguais-30112026).
 - **Aviso da CLI do Claude ignorado mora no servidor da máquina** (`/api/notice-ignores`,
   `~/.hangar/notice-ignores.json`, crate `hangar-notice-ignores`) e chega aos clientes pelo evento
   `notice_ignores` da lista do dono. A chave é o `notice_meta.key` do evento; aviso sem chave é

@@ -113,6 +113,74 @@ pub enum StateShow { Auto, BadgeOnMark, IconAtEnd, Text }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Height { Fit, Same }
 
+/// Melhoria opcional da lista (`ROW_OPTIONS` do core): nasce desligada, e cada vista guarda as suas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum RowOption { GroupColors, MachineRemoteOnly, GroupRowsTrim, RowAskFill, CollapsedSummary, FilterChips, RowCompact, CollapseAll, CurrentTool }
+
+impl RowOption {
+    pub const ALL: [RowOption; 9] = [Self::GroupColors, Self::MachineRemoteOnly, Self::GroupRowsTrim, Self::RowAskFill,
+        Self::CollapsedSummary, Self::FilterChips, Self::RowCompact, Self::CollapseAll, Self::CurrentTool];
+
+    /// Nome no arquivo e na telemetria; o texto na tela é `row_option_<chave>` (e `_hint`), lido por `tr_shared`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::GroupColors => "group_colors", Self::MachineRemoteOnly => "machine_remote_only", Self::GroupRowsTrim => "group_rows_trim",
+            Self::RowAskFill => "row_ask_fill", Self::CollapsedSummary => "collapsed_summary", Self::FilterChips => "filter_chips",
+            Self::RowCompact => "row_compact", Self::CollapseAll => "collapse_all", Self::CurrentTool => "current_tool",
+        }
+    }
+
+    /// As que a vista oferece: a aba não tem grupo recolhido, filtro nem compacta, e a máquina nela já é só a de fora.
+    pub fn offered(view: View) -> &'static [RowOption] {
+        match view {
+            View::Sidebar => &Self::ALL,
+            View::Tabs => &[Self::GroupColors, Self::GroupRowsTrim, Self::RowAskFill, Self::CurrentTool],
+        }
+    }
+}
+
+/// Ligada ou não, por opção; no arquivo, um objeto com as chaves de `RowOption::key`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct RowOptions {
+    pub group_colors: bool,
+    pub machine_remote_only: bool,
+    pub group_rows_trim: bool,
+    pub row_ask_fill: bool,
+    pub collapsed_summary: bool,
+    pub filter_chips: bool,
+    pub row_compact: bool,
+    pub collapse_all: bool,
+    pub current_tool: bool,
+}
+
+impl RowOptions {
+    fn field(&mut self, option: RowOption) -> &mut bool {
+        match option {
+            RowOption::GroupColors => &mut self.group_colors, RowOption::MachineRemoteOnly => &mut self.machine_remote_only,
+            RowOption::GroupRowsTrim => &mut self.group_rows_trim, RowOption::RowAskFill => &mut self.row_ask_fill,
+            RowOption::CollapsedSummary => &mut self.collapsed_summary, RowOption::FilterChips => &mut self.filter_chips,
+            RowOption::RowCompact => &mut self.row_compact, RowOption::CollapseAll => &mut self.collapse_all,
+            RowOption::CurrentTool => &mut self.current_tool,
+        }
+    }
+
+    pub fn get(mut self, option: RowOption) -> bool { *self.field(option) }
+
+    /// As que o modo Conversas segue da barra lateral: a cor do grupo e a máquina só quando é de fora; o resto fica desligado.
+    pub fn conversations(self) -> Self {
+        Self { group_colors: self.group_colors, machine_remote_only: self.machine_remote_only, ..Self::default() }
+    }
+
+    /// Leitura tolerante: só o que a vista oferece e com valor booleano; o resto fica desligado.
+    fn read(value: Option<&Value>, view: View) -> Self {
+        let mut options = Self::default();
+        for option in RowOption::offered(view) {
+            if let Some(on) = value.and_then(|v| v.get(option.key())).and_then(Value::as_bool) { *options.field(*option) = on; }
+        }
+        options
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ViewLayout {
     pub slots: Vec<(Slot, Vec<Item>)>,
@@ -121,6 +189,7 @@ pub struct ViewLayout {
     /// Anel de contexto em volta da marca; não tem lugar nas faixas.
     pub ring: bool,
     pub height: Height,
+    pub options: RowOptions,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -194,7 +263,7 @@ impl ViewLayout {
         let line1 = vec![Number, Name, NoTerminal, Badges, Group, Review, Questions, Spacer, Account(AccountLook::DotAndName), Time(TimeLook::Short)];
         let line3 = vec![Orphan, Engine, Machine(LabelLook::IconAndName), Folder(LabelLook::IconAndName), Branch(LabelLook::IconAndName), Sync, Diff];
         Self { slots: vec![(Slot::Line1, line1), (Slot::Line2, vec![Summary(SummaryLook::OneLine)]), (Slot::Line3, line3), (Slot::Hidden, [vec![ContextPercent], newer()].concat())],
-            mark: MarkSize::Large, state: StateShow::Auto, ring: false, height: Height::Fit }
+            mark: MarkSize::Large, state: StateShow::Auto, ring: false, height: Height::Fit, options: RowOptions::default() }
     }
 
     fn tabs_default(full: bool) -> Self {
@@ -205,7 +274,7 @@ impl ViewLayout {
         let mut hidden = [vec![Group, Time(TimeLook::Short), Summary(SummaryLook::OneLine), Orphan, Engine, Diff, ContextPercent], newer()].concat();
         let below = if full { below_full() } else { hidden.splice(0..0, [NoTerminal].into_iter().chain(below_full())); vec![] };
         Self { slots: vec![(Slot::Main, main), (Slot::Below, below), (Slot::Plate, vec![Machine(LabelLook::IconAndName), Account(AccountLook::DotAndName)]),
-            (Slot::Hidden, hidden)], mark: MarkSize::Large, state: StateShow::Auto, ring: true, height: Height::Fit }
+            (Slot::Hidden, hidden)], mark: MarkSize::Large, state: StateShow::Auto, ring: true, height: Height::Fit, options: RowOptions::default() }
     }
 
     pub fn items(&self, slot: Slot) -> &[Item] {
@@ -340,7 +409,8 @@ impl ViewLayout {
             Some((slot, items))
         }).collect()).unwrap_or_else(|| fallback.slots.clone());
         let mut layout = Self { slots, mark: pick(value, "mark").unwrap_or(fallback.mark), state: pick(value, "state").unwrap_or(fallback.state),
-            ring: pick(value, "ring").unwrap_or(fallback.ring), height: pick(value, "height").unwrap_or(fallback.height) };
+            ring: pick(value, "ring").unwrap_or(fallback.ring), height: pick(value, "height").unwrap_or(fallback.height),
+            options: RowOptions::read(value.get("options"), view) };
         layout.normalize(view);
         layout
     }
@@ -353,6 +423,20 @@ impl RowLayout {
 
     pub fn view(&self, view: View) -> &ViewLayout { match view { View::Sidebar => &self.sidebar, View::Tabs => &self.tabs } }
     pub fn view_mut(&mut self, view: View) -> &mut ViewLayout { match view { View::Sidebar => &mut self.sidebar, View::Tabs => &mut self.tabs } }
+
+    /// Liga ou desliga uma opção; a que a vista não oferece fica como está e devolve `false`.
+    pub fn set_option(&mut self, view: View, option: RowOption, on: bool) -> bool {
+        if !RowOption::offered(view).contains(&option) { return false; }
+        *self.view_mut(view).options.field(option) = on;
+        true
+    }
+
+    /// "Ligar tudo": todas as opções que cada vista oferece.
+    pub fn enable_all_options(&mut self) {
+        for view in [View::Sidebar, View::Tabs] {
+            for option in RowOption::offered(view) { self.set_option(view, *option, true); }
+        }
+    }
 
     /// Voltar ao padrão só da vista aberta; as abas voltam na altura em que estão.
     pub fn reset(&mut self, view: View) {
@@ -414,7 +498,7 @@ impl RowLayout {
 impl RowLayout {
     /// O que a pessoa vê igual: as faixas à vista e as escolhas fixas; a ordem de Ocultos e o guardado da Compacta não contam.
     pub fn looks_like(&self, other: &Self) -> bool {
-        let seen = |v: &ViewLayout| (v.slots.iter().filter(|(s, _)| *s != Slot::Hidden).cloned().collect::<Vec<_>>(), v.mark, v.state, v.ring, v.height);
+        let seen = |v: &ViewLayout| (v.slots.iter().filter(|(s, _)| *s != Slot::Hidden).cloned().collect::<Vec<_>>(), v.mark, v.state, v.ring, v.height, v.options);
         seen(&self.sidebar) == seen(&other.sidebar) && seen(&self.tabs) == seen(&other.tabs)
     }
 
@@ -429,13 +513,16 @@ impl RowLayout {
             ("row_sidebar_lines".to_owned(), match EXTRA_LINES.iter().filter(|l| self.sidebar.slots.iter().any(|(s, _)| s == *l)).count() {
                 0 => "base", 1 => "plus_one", _ => "plus_two" }),
         ];
-        for (name, view) in [("sidebar", &self.sidebar), ("tabs", &self.tabs)] {
+        for (name, which, view) in [("sidebar", View::Sidebar, &self.sidebar), ("tabs", View::Tabs, &self.tabs)] {
             out.push((format!("row_{name}_mark"), match view.mark { MarkSize::Large => "large", MarkSize::Small => "small", MarkSize::None => "none" }));
             out.push((format!("row_{name}_state"), match view.state { StateShow::Auto => "auto", StateShow::BadgeOnMark => "badge", StateShow::IconAtEnd => "end", StateShow::Text => "text" }));
             out.push((format!("row_{name}_ring"), if view.ring { "on" } else { "off" }));
             out.push((format!("row_{name}_height"), match view.height { Height::Fit => "fit", Height::Same => "same" }));
             for kind in ItemKind::ALL.into_iter().filter(|k| !matches!(k, ItemKind::Name | ItemKind::Spacer)) {
                 out.push((format!("row_{name}_{}", kind.key()), view.find(kind).map_or("hidden", |(s, _)| slot(s))));
+            }
+            for option in RowOption::offered(which) {
+                out.push((format!("row_{name}_{}", option.key()), if view.options.get(*option) { "on" } else { "off" }));
             }
         }
         out
@@ -510,6 +597,14 @@ mod tests {
     fn kinds(items: &[Item]) -> Vec<ItemKind> { items.iter().map(|i| i.kind()).collect() }
 
     #[test]
+    fn conversations_keep_only_group_colors_and_machine_from_the_sidebar() {
+        let every = RowOptions { group_colors: true, machine_remote_only: true, group_rows_trim: true, row_ask_fill: true, collapsed_summary: true,
+            filter_chips: true, row_compact: true, collapse_all: true, current_tool: true };
+        assert_eq!(every.conversations(), RowOptions { group_colors: true, machine_remote_only: true, ..RowOptions::default() });
+        assert_eq!(RowOptions::default().conversations(), RowOptions::default());
+    }
+
+    #[test]
     fn default_matches_today_sidebar() {
         let s = RowLayout::default_for(false).sidebar;
         assert_eq!(s.items(Slot::Line1), [Number, Name, NoTerminal, Badges, Group, Review, Questions, Spacer, Account(AccountLook::DotAndName), Time(TimeLook::Short)]);
@@ -579,9 +674,77 @@ mod tests {
     #[test]
     fn telemetry_covers_every_piece_once_per_view() {
         let values = RowLayout::default_for(false).telemetry(false);
-        assert_eq!(values.len(), 2 + 2 * (4 + ItemKind::ALL.len() - 2));
+        let options = RowOption::offered(View::Sidebar).len() + RowOption::offered(View::Tabs).len();
+        assert_eq!(values.len(), 2 + 2 * (4 + ItemKind::ALL.len() - 2) + options);
         assert!(values.contains(&("row_layout".into(), "default")) && values.contains(&("row_sidebar_lines".into(), "base")));
         assert!(values.contains(&("row_tabs_folder".into(), "hidden")), "Compacta: pasta oculta na aba");
+        assert!(values.contains(&("row_sidebar_group_colors".into(), "off")) && values.contains(&("row_tabs_current_tool".into(), "off")));
+        assert!(!values.iter().any(|(k, _)| k == "row_tabs_row_compact"), "a aba não oferece a lista compacta");
+    }
+
+    #[test]
+    fn row_options_have_shared_texts() {
+        for dict in [include_str!("../../messages/pt.json"), include_str!("../../messages/en.json")] {
+            let dict: serde_json::Map<String, Value> = serde_json::from_str(dict).unwrap();
+            for option in RowOption::ALL {
+                for key in [format!("row_option_{}", option.key()), format!("row_option_{}_hint", option.key())] {
+                    assert!(dict.contains_key(&key), "{key}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn row_options_start_off_and_old_file_reads_off() {
+        let layout = RowLayout::default_for(false);
+        for view in [View::Sidebar, View::Tabs] {
+            assert!(RowOption::ALL.iter().all(|o| !layout.view(view).options.get(*o)), "{view:?} nasce desligada");
+        }
+        let file = tmp("old-options", br#"{"sidebar":{"slots":[["Line1",["Name"]]],"mark":"Small"},"tabs":{"ring":false}}"#);
+        let read = load_at(&file, false);
+        assert_eq!(read.sidebar.options, RowOptions::default());
+        assert_eq!(read.tabs.options, RowOptions::default());
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn row_options_round_trip_and_tolerant_read() {
+        let mut layout = RowLayout::default_for(false);
+        assert!(layout.set_option(View::Sidebar, RowOption::FilterChips, true));
+        assert!(layout.set_option(View::Tabs, RowOption::CurrentTool, true));
+        let file = tmp("options-round", &serde_json::to_vec(&layout).unwrap());
+        let read = load_at(&file, false);
+        assert_eq!(read, layout);
+        assert!(read.sidebar.options.get(RowOption::FilterChips) && read.tabs.options.get(RowOption::CurrentTool));
+        assert!(!read.looks_like(&RowLayout::default_for(false)), "opção ligada muda o que a pessoa vê");
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        // Valor torto, chave desconhecida e opção que a aba não oferece ficam desligados; o resto do arquivo vale.
+        let file = tmp("options-bad", br#"{"sidebar":{"options":{"group_colors":true,"row_compact":"sim","teleporte":true},"mark":"Small"},"tabs":{"options":{"row_compact":true,"row_ask_fill":true}}}"#);
+        let read = load_at(&file, false);
+        assert!(read.sidebar.options.get(RowOption::GroupColors));
+        assert!(!read.sidebar.options.get(RowOption::RowCompact));
+        assert_eq!(read.sidebar.mark, MarkSize::Small);
+        assert!(!read.tabs.options.get(RowOption::RowCompact) && read.tabs.options.get(RowOption::RowAskFill));
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let file = tmp("options-wrong", br#"{"sidebar":{"options":[true]}}"#);
+        assert_eq!(load_at(&file, false).sidebar.options, RowOptions::default());
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn row_options_set_only_what_the_view_offers_and_enable_all() {
+        let mut layout = RowLayout::default_for(true);
+        assert!(!layout.set_option(View::Tabs, RowOption::RowCompact, true), "a aba não oferece a compacta");
+        assert!(!layout.tabs.options.get(RowOption::RowCompact));
+        layout.enable_all_options();
+        assert!(RowOption::ALL.iter().all(|o| layout.sidebar.options.get(*o)));
+        for option in RowOption::ALL {
+            assert_eq!(layout.tabs.options.get(option), RowOption::offered(View::Tabs).contains(&option), "{option:?}");
+        }
+        assert!(layout.set_option(View::Sidebar, RowOption::GroupColors, false));
+        assert!(!layout.sidebar.options.get(RowOption::GroupColors) && layout.tabs.options.get(RowOption::GroupColors), "cada vista guarda a sua");
+        layout.reset(View::Sidebar);
+        assert_eq!(layout.sidebar.options, RowOptions::default(), "voltar ao padrão desliga");
     }
 
     #[test]

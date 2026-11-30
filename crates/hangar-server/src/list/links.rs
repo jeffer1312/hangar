@@ -189,9 +189,13 @@ pub fn fill_links(row: &mut SessionRow, dirs: &Dirs, problems: &mut Problems) {
             row.pair_peers = Some(pair.peers);
             row.pair_gid = Some(pair.gid);
             row.pair_owner = pair.fed.map(|f| f.owner);
+            row.pair_tag = pair.tag.map(|t| hangar_api::session::PairTag { label: t.label, color: t.color });
             row.pair_task = pair.task;
         }
-        None => (row.pair_external, row.pair_externals, row.pair_peers, row.pair_gid, row.pair_task, row.linked_by, row.pair_owner, row.pair_lead) = (None, None, None, None, None, None, None, None),
+        None => {
+            (row.pair_external, row.pair_externals, row.pair_peers, row.pair_gid, row.pair_task, row.linked_by, row.pair_owner, row.pair_lead) = (None, None, None, None, None, None, None, None);
+            row.pair_tag = None;
+        }
     }
     // Religada, o pai novo vale: a marca antiga só não tinha saído ainda.
     row.orphaned_from = if row.linked_by.is_some() { None } else { orphan_parent(&row.name, dirs, problems) };

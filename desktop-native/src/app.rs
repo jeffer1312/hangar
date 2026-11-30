@@ -39,6 +39,7 @@ mod desktop_look;
 mod git;
 mod grouping;
 mod group_sheet;
+mod group_tag;
 mod hangar_live;
 mod harness;
 mod keyring;
@@ -1559,11 +1560,6 @@ impl Hangar {
             && !entry.label.is_empty() && entry.label != servers::default_label(&address) { return entry.label.clone(); }
         let host = address.trim_start_matches("http://").trim_start_matches("https://").trim_end_matches('/');
         if host.is_empty() { tr("connection") } else { host.to_owned() }
-    }
-
-    fn row_server_label(&self, target: &sidebar::Target) -> String {
-        self.server_entry(&target.server).map(|entry| entry.label.clone()).filter(|label| !label.is_empty())
-            .unwrap_or_else(|| servers::default_label(&target.server))
     }
 
     /// Máquina da sessão aberta: a de outra máquina pelo nome da entrada dela, ou o host.
@@ -7209,6 +7205,13 @@ impl Hangar {
         let fit_content = floating && a.sidebar_height == crate::appearance::SidebarHeight::Content;
         let host = self.server_label(cx);
         let layout = self.sidebar_layout(cx);
+        // Lidos uma vez por desenho: o visual dos grupos, as opções (o modo Conversas só herda cor e máquina) e quem é esta
+        // máquina; os cabeçalhos e as linhas leem daqui.
+        let (_, options) = grouping::list_options(a.navigation, &crate::row_layout::shared());
+        let frame = self.list_frame(crate::row_layout::View::Sidebar, options);
+        let all_machines = self.machine_lists(cx);
+        let chips = self.list_chips(options, &frame.looks, &all_machines);
+        let chip = self.active_chip(&chips);
         let section = |label: String, count: Option<usize>| div().flex().items_center().justify_between().px(px(8.)).pt(px(12.)).pb(px(6.))
             .child(chrome::section_label(label))
             .when_some(count, |el, n| el.child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint()).child(n.to_string())));
@@ -7226,7 +7229,7 @@ impl Hangar {
         let rows = |list: &[grouping::ListRow], home: Option<&str>, at: &'static str, children: &mut Vec<(String, &'static str, AnyElement)>, window: &mut Window, cx: &mut Context<Self>| for row in list {
             let (session, remote) = match row {
                 grouping::ListRow::Header { key, gid, label, members } => {
-                    children.push((format!("{at}/{key}"), at, self.render_pair_header(key, gid, label, members, window, cx)));
+                    children.push((format!("{at}/{key}"), at, self.render_pair_header(key, gid, label, members, &frame, window, cx)));
                     continue;
                 }
                 grouping::ListRow::Session { block: Some(b), .. } | grouping::ListRow::External { block: b, .. } if self.sidebar.is_collapsed(b) => continue,
@@ -7239,8 +7242,8 @@ impl Hangar {
                             let selected = selected_name == Some(session.name.as_str()) && self.open_key() == at_server;
                             let key = format!("{at}/row:{}::{}", at_server.as_deref().unwrap_or(""), session.name);
                             let show_server = sidebar::row_server_visible(conversations, by_machine, at == "machine" && at_server.as_deref() == home);
-                            children.push((key, at, if conversations { self.render_conversation_row(session, selected, at_server, show_server, None, false, window, cx) }
-                                else { self.render_session_row(session, selected, at_server, show_server, None, false, window, cx) }));
+                            children.push((key, at, if conversations { self.render_conversation_row(session, selected, at_server, show_server, None, false, &frame, window, cx) }
+                                else { self.render_session_row(session, selected, at_server, show_server, None, false, &frame, window, cx) }));
                         }
                         None => children.push((format!("{at}/ext:{}:{gid}", remote.as_deref().unwrap_or("")), at,
                             self.render_external_pair_row(gid, &pair.owner, &pair.session, &pair.alias, remote.as_deref(), window, cx))),
@@ -7257,8 +7260,8 @@ impl Hangar {
             let show_server = sidebar::row_server_visible(conversations, by_machine, at == "machine" && remote.as_deref() == home);
             // O selo vai em qualquer seção: também na linha que o agrupar por máquina puxou para "Aguardando" ou "Trabalhando".
             let seal = seals.get(&sidebar::Target::new(&remote.clone().unwrap_or_else(|| self.active_key()), &session.name)).cloned();
-            let row = if conversations { self.render_conversation_row(session, selected, remote, show_server, seal, false, window, cx) }
-                else { self.render_session_row(session, selected, remote, show_server, seal, false, window, cx) };
+            let row = if conversations { self.render_conversation_row(session, selected, remote, show_server, seal, false, &frame, window, cx) }
+                else { self.render_session_row(session, selected, remote, show_server, seal, false, &frame, window, cx) };
             self.sidebar.still_avatar.set(false);
             children.push((key, at, row));
         };
@@ -7266,10 +7269,14 @@ impl Hangar {
         // máquina com o resto; quem começa a trabalhar sobe, quem para volta. Nos outros modos, com mais de uma máquina, um
         // bloco por servidor na ordem da lista (entrada só de par não vira seção: a sessão de fora mora dentro do grupo).
         // Em todos, cada grupo é um bloco só, com os membros de todas as máquinas, onde o primeiro deles estaria.
-        let machines = self.machine_lists(cx);
+        let machines = sidebar::listed_machines(all_machines, chip.as_deref(), &frame.looks);
         let multi = self.multi_server();
         let parts = sidebar::sections(&machines, by_machine, multi);
         let clustered = grouping::cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &self.identities());
+        let fold_keys = if options.collapse_all { sidebar::collapse_all_keys(&parts, &clustered, Self::by_project()) } else { Vec::new() };
+        // Recolhe com algum bloco à vista aberto; com todos fechados, abre.
+        let fold_collapse = !fold_keys.is_empty()
+            && sidebar::collapse_all_collapses(&machines, &parts, &clustered, Self::by_project(), |key| self.sidebar.is_collapsed(key));
         let counts = sidebar::section_counts(&parts, &clustered);
         let total: usize = machines.iter().map(|m| m.layout.total).sum();
         let remote_rows: usize = machines.iter().filter(|m| m.remote.is_some()).map(|m| m.layout.total).sum();
@@ -7334,7 +7341,8 @@ impl Hangar {
             }
         }
         // As ocultas de todas as máquinas no fim, recolhidas por padrão; cada linha diz de qual máquina é.
-        let hidden_rows = self.hidden_sessions(cx);
+        let hidden_rows = self.listed_hidden(chip.as_deref(), &frame.looks, cx);
+        let chip_empty = chip.is_some() && hidden_rows.is_empty() && machines.iter().all(|m| m.layout.is_empty());
         if !hidden_rows.is_empty() {
             children.push(("hidden/head".into(), "hidden", self.render_hidden_header("sidebar", hidden_rows.len(), window, cx)));
             if self.hidden_open() {
@@ -7342,8 +7350,8 @@ impl Hangar {
                     let remote = remote_of(&key);
                     let selected = selected_name == Some(session.name.as_str()) && self.open_key() == remote;
                     let row_key = format!("hidden/row:{}::{}", remote.as_deref().unwrap_or(""), session.name);
-                    let row = if conversations { self.render_conversation_row(session.clone(), selected, remote, multi, None, true, window, cx) }
-                        else { self.render_session_row(session.clone(), selected, remote, multi, None, true, window, cx) };
+                    let row = if conversations { self.render_conversation_row(session.clone(), selected, remote, multi, None, true, &frame, window, cx) }
+                        else { self.render_session_row(session.clone(), selected, remote, multi, None, true, &frame, window, cx) };
                     children.push((row_key, "hidden", row));
                 }
             }
@@ -7375,11 +7383,23 @@ impl Hangar {
             .when(empty && self.list_error.is_none(), |el| el.child(div().p_2().text_xs().text_color(theme::faint())
                 .child(tr(if self.list_online { "empty_sessions" } else { "connecting" }))))
             .when(layout.filter_empty(), |el| el.child(div().p_2().text_xs().text_color(theme::faint()).child(tr("sidebar_filter_empty"))))
+            .when(chip_empty && !layout.filter_empty(), |el| el.child(div().p_2().flex().items_center().gap_2().text_xs().text_color(theme::faint())
+                .child(div().flex_1().min_w_0().child(tr_shared("chips_empty", &[])))
+                .child(Button::new("chips-clear").xsmall().ghost().label(tr_shared("chips_clear", &[]))
+                    .on_click(cx.listener(|this, _, _, cx| { this.sidebar.chip = None; cx.notify(); })))))
             .children(children)
             .map(|el| self.drop_background(el, cx));
         let filter = layout.show_filter().then(|| div().flex_shrink_0().px(px(8.)).pb(px(4.))
             .child(Input::new(&self.sidebar.filter).small().cleanable(true).prefix(chrome::small_icon(IconName::Search, 14., theme::faint()))
                 .aria_label(tr("sidebar_filter")).accessibility_id("sidebar-filter")));
+        let chips_row = self.render_list_chips(&chips, chip.as_deref(), cx);
+        let fold = (!fold_keys.is_empty()).then(|| {
+            let collapse = fold_collapse;
+            let label = tr_shared(if collapse { "groups_collapse_all" } else { "groups_expand_all" }, &[]);
+            Button::new("sidebar-collapse-all").ghost().xsmall().icon(if collapse { IconName::ChevronsDownUp } else { IconName::ChevronsUpDown })
+                .tooltip(label.clone()).accessibility_label(label)
+                .on_click(cx.listener(move |this, _, _, cx| this.collapse_all(fold_keys.clone(), collapse, cx)))
+        });
         div().w_full().min_h_0().flex().flex_col().when(!fit_content, |el| el.h_full())
             .child(div().h(px(44.)).flex_shrink_0().px(px(14.)).flex().items_center().gap_2()
                 .child(chrome::hangar_mark(20., theme::accent()))
@@ -7414,9 +7434,11 @@ impl Hangar {
                 .child(chrome::small_icon(IconName::Server, 16., theme::muted()))
                 .child(div().flex_1().min_w_0().truncate().child(tr("sidebar_all_sessions")))
                 .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint()).child(total.to_string()))
+                .children(fold)
                 .child(self.render_group_picker(cx))
                 .child(self.row_editor_button("sidebar-row-layout", cx)))
             .children(filter)
+            .children(chips_row)
             .child(list)
             .when_some(self.list_error.clone(), |el, text| el.child(div().px_4().py_1().flex().items_center().gap_2().text_xs().text_color(theme::warning())
                 .child(div().flex_1().min_w_0().child(text))
@@ -7529,12 +7551,13 @@ impl Hangar {
     /// na máquina da linha. `outside_block`: a linha do grupo "Ocultas", sem a faixa do bloco do par.
     #[allow(clippy::too_many_arguments)]
     fn render_conversation_row(&self, session: SessionInfo, selected: bool, remote: Option<String>, show_server: bool, seal: Option<(String, String)>,
-        outside_block: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        outside_block: bool, frame: &grouping::ListFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let compact = appearance::get().sidebar_compact;
         let (_, selection, hover, _) = theme::conversation_sidebar();
         let name = session.name.clone();
         let target = sidebar::Target::new(&remote.clone().unwrap_or_else(|| self.active_key()), &name);
-        let server = show_server.then(|| self.row_server_label(&target));
+        // O modo Conversas segue a opção da barra lateral (`frame`).
+        let server = show_server.then(|| self.row_machine(&target.server, frame.here.as_ref())).flatten();
         let focus = self.row_focus(&target);
         let focused = focus.is_some_and(|f| f.contains_focused(window, cx));
         let hovered = self.sidebar.hover.as_ref() == Some(&target);
@@ -7616,10 +7639,10 @@ impl Hangar {
             // Recuo do avatar mais o vão: a branch começa embaixo do nome.
             .when(second_line, |el| el.child(div().w_full().min_w_0().h(px(14.)).pl(px(22.)).flex().items_center().gap(px(4.))
                 .text_size(px(11.)).line_height(px(14.)).text_color(theme::muted())
-                .when_some(server, |el, server| el
+                .when_some(server, |el, machine| el
                     .child(div().flex_shrink_0().max_w(px(112.)).flex().items_center().gap(px(4.))
-                        .child(chrome::small_icon(IconName::Monitor, 12., theme::muted()))
-                        .child(div().min_w_0().truncate().child(server))))
+                        .child(chrome::small_icon(machine.icon, 12., machine.color.unwrap_or_else(theme::muted)))
+                        .child(div().min_w_0().truncate().child(machine.name))))
                 .when_some(orphan, |el, text| el.child(div().min_w_0().truncate().child(text)))
                 .when_some(branch, |el, branch| el
                     .child(chrome::small_icon(IconName::GitBranch, 12., theme::muted()))
@@ -7637,7 +7660,7 @@ impl Hangar {
                 this.select_target(&open, window, cx);
                 cx.stop_propagation();
             }))
-            .map(|el| self.group_row(el, &session, remote.as_deref(), 8., outside_block, cx))
+            .map(|el| self.group_row(el, &session, remote.as_deref(), 8., outside_block, frame, cx))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| {
                 let hover = this.sidebar.hover.take();
                 this.start_menu(menu_target.clone(), cx);
@@ -7660,7 +7683,7 @@ impl Hangar {
     /// na própria linha e a prévia da última resposta ao parar o mouse. A linha entra no Tab (Enter abre) e o ⋯ vem depois dela.
     #[allow(clippy::too_many_arguments)]
     fn render_session_row(&self, session: SessionInfo, selected: bool, remote: Option<String>, show_server: bool, seal: Option<(String, String)>,
-        outside_block: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        outside_block: bool, frame: &grouping::ListFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // O logo já identifica o agente; o nome do motor ainda distingue a configuração usada.
         let engine_label = session.engine.as_deref().filter(|e| !e.is_empty() && session.provider == "claude" && !session.orq())
             .map(|e| format!("⚙ {e}"));
@@ -7671,7 +7694,6 @@ impl Hangar {
         let target = sidebar::Target::new(&remote.clone().unwrap_or_else(|| self.active_key()), &session.name);
         // Ids com a máquina: a de mesmo nome em outra máquina não divide marca, menu nem selos.
         let row_key = if remote.is_some() { target.id() } else { session.name.clone() };
-        let server = show_server.then(|| self.row_server_label(&target));
         let state = session.state.as_str();
         let limited = session.limited == Some(true);
         let untracked = session.tracked == Some(false);
@@ -7680,6 +7702,10 @@ impl Hangar {
         use crate::row_layout::{Item as RowItem, ItemKind, MarkSize, StateShow, SummaryLook, TimeLook};
         let all = crate::row_layout::shared();
         let layout = &all.sidebar;
+        let options = layout.options;
+        // Dentro do bloco do grupo (a faixa do `group_row`) é que o "Enxugar linhas do grupo" vale.
+        let trim = row_pieces::GroupTrim::of(options.group_rows_trim, session.pair_gid.is_some() && !outside_block, &session);
+        let mut server = show_server.then(|| self.row_machine(&target.server, frame.here.as_ref())).flatten();
         let mark_size = layout.mark.side(30., 22.);
         let avatar = mark_size.map(|size| {
             let mark = self.nav_avatar(format!("row-mark-{row_key}"), row_pieces::look_for(layout.state, &session), size);
@@ -7691,18 +7717,21 @@ impl Hangar {
         let fresh = match reply {
             Some(r) => Some((conversation::one_line(r, 120), sidebar::Sub::Reply)),
             None if asking => session.question.clone().map(|q| (conversation::one_line(&q, 80), sidebar::Sub::Question)),
-            None if state == "working" => session.label.clone().filter(|l| !l.trim().is_empty())
-                .map(|l| (conversation::one_line(l.split(" (").next().unwrap_or(&l), 80), sidebar::Sub::Working)),
+            None if state == "working" => match session.current_tool.as_ref().filter(|_| options.current_tool) {
+                Some(tool) => Some((row_pieces::current_tool_text(tool), sidebar::Sub::Working)),
+                None => session.label.clone().filter(|l| !l.trim().is_empty())
+                    .map(|l| (conversation::one_line(l.split(" (").next().unwrap_or(&l), 80), sidebar::Sub::Working)),
+            },
             None => None,
         };
         let sub = self.sidebar.keep_sub(&target, session.jsonl.as_deref(), fresh);
         // Âmbar só com a pergunta aberta agora: a guardada de antes, já respondida, fica na cor de sempre.
         let sub_color = if asking && matches!(sub, Some((_, sidebar::Sub::Question))) { theme::warning() } else { theme::muted() };
         let when = session.last_reply_at.filter(|_| state == "idle");
-        let account = account_chip(session.conta.as_deref());
+        let account = account_chip(session.conta.as_deref()).filter(|_| trim.is_none_or(|t| t.keeps_account(session.conta.as_deref())));
         // Como o web: a pasta só com a lista por servidor (por projeto o cabeçalho já a diz), e sempre na worktree.
         let folder = folder_name(&session).filter(|_| session.worktree == Some(true) || (self.multi_server() && !Self::by_project()));
-        let branch = shown_branch(&session);
+        let branch = shown_branch(&session).filter(|b| trim.is_none_or(|t| t.keeps_branch(b)));
         // A marca de sem pai leva o nome do pai: não cabe na linha do nome.
         let orphan = session.orphaned_from.as_deref().map(orphan_label);
         let (added, removed) = (session.git_added.filter(|n| *n > 0), session.git_removed.filter(|n| *n > 0));
@@ -7735,7 +7764,7 @@ impl Hangar {
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_session_rename(window, cx)))
                 .child(Input::new(&input).xsmall().aria_label(tr("sidebar_new_name"))).into_any_element(),
             None => div().min_w(px(56.)).flex_shrink_1().flex().items_center().gap(px(6.)).when(untracked, |el| el.opacity(0.45))
-                .child(session_row_name(name.clone()))
+                .child(session_row_name(trim.map_or_else(|| name.clone(), |t| t.name(&name).to_owned())))
                 .when(untracked, |el| el.child(badge(tr("untracked_badge"), theme::faint()))).into_any_element(),
         };
         parts.put(ItemKind::Name, Some(name_el));
@@ -7753,7 +7782,7 @@ impl Hangar {
         if let Some(owner) = session.owner.clone() { badges.push(badge(format!("👤 {owner}"), theme::muted()).into_any_element()); }
         parts.put(ItemKind::Badges, (!badges.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(badges)));
         let group: Vec<AnyElement> = pair_badges(&session).map(IntoElement::into_any_element)
-            .chain(seal.map(|seal| self.render_seal(&target, seal, cx).into_any_element())).collect();
+            .chain(seal.filter(|_| trim.is_none()).map(|seal| self.render_seal(&target, seal, cx).into_any_element())).collect();
         parts.put(ItemKind::Group, (!group.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(group)));
         parts.put(ItemKind::Review, self.work_review_chip_button(&target, false, cx));
         parts.put(ItemKind::Questions, (questions > 0).then(|| div().flex_shrink_0().text_xs().text_color(theme::warning()).child(format!("? {questions}"))));
@@ -7780,12 +7809,12 @@ impl Hangar {
                     let lines = if look == SummaryLook::TwoLines { 2 } else { 1 };
                     session_row_sub_lines(text, kind, sub_color, kind == sidebar::Sub::Working && working, lines).flex_1().min_w_0()
                 })),
-                RowItem::Machine(look) => parts.put(ItemKind::Machine, server.clone().map(|s| div().flex_shrink_0().max_w(px(112.)).flex()
-                    .child(row_pieces::label(SharedString::from(format!("row-machine-{row_key}")), IconName::Monitor, s, look, 12.)))),
+                RowItem::Machine(look) => parts.put(ItemKind::Machine, server.take().map(|m| div().flex_shrink_0().max_w(px(112.)).flex()
+                    .child(row_pieces::label(SharedString::from(format!("row-machine-{row_key}")), m.icon, m.name, look, 12., m.color.unwrap_or_else(theme::faint))))),
                 RowItem::Folder(look) => parts.put(ItemKind::Folder, folder.clone()
-                    .map(|f| row_pieces::label(SharedString::from(format!("row-folder-{row_key}")), IconName::Folder, f, look, 12.))),
+                    .map(|f| row_pieces::label(SharedString::from(format!("row-folder-{row_key}")), IconName::Folder, f, look, 12., theme::faint()))),
                 RowItem::Branch(look) => parts.put(ItemKind::Branch, branch.clone()
-                    .map(|b| row_pieces::label(SharedString::from(format!("row-branch-{row_key}")), IconName::GitBranch, b, look, 12.))),
+                    .map(|b| row_pieces::label(SharedString::from(format!("row-branch-{row_key}")), IconName::GitBranch, b, look, 12., theme::faint()))),
                 _ => {}
             }
         }
@@ -7793,6 +7822,8 @@ impl Hangar {
             .then(|| self.working_mark_slot(panes::Area::Nav, format!("row-state-{row_key}"), 14., theme::accent()));
         let state_end = row_pieces::state_end(layout.state, &session, state_mark);
         let mut lines = row_pieces::assemble(layout, parts, self.row_flash());
+        // Lista compacta: a linha do nome só; os detalhes ficam na selecionada.
+        if options.row_compact && !selected { lines.truncate(1); }
         if let Some((end, first)) = state_end.zip(lines.first_mut()) { first.elements.push(end); }
         // O ⋯ fica por cima do fim da primeira linha: ela cede o espaço dele.
         let text = session_row_text().children(lines.into_iter().enumerate().map(|(at, line)| sidebar_line(line.slot, at == 0 && show_menu).children(line.elements)));
@@ -7806,6 +7837,7 @@ impl Hangar {
         if session.headless { spoken.push(tr("create_mode_headless")); }
         if let Some((text, _)) = self.work_review_badge(&target.server, &session.name) { spoken.push(text); }
         session_row_frame(SharedString::from(row_id), selected)
+            .when_some(row_pieces::ask_fill(options.row_ask_fill, &session, selected), |el, fill| el.bg(fill))
             .when_some(focus.as_ref(), |el, focus| el.track_focus(focus))
             .when(focus.as_ref().is_some_and(|f| f.is_focused(window)), |el| el.focus_ring_style(window, cx))
             .when(!selected, |el| el.hover(|el| el.bg(theme::hover())))
@@ -7825,7 +7857,7 @@ impl Hangar {
                 .when_some(agent_label, |el, label| el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)))))
             .child(text)
             .children(menu_button)
-            .map(|el| self.group_row(el, &session, remote.as_deref(), 10., outside_block, cx))
+            .map(|el| self.group_row(el, &session, remote.as_deref(), 10., outside_block, frame, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.clear_hover();
                 if this.take_long_press() { return; }
@@ -7874,15 +7906,22 @@ fn worktree_label(session: &SessionInfo) -> Option<String> {
 /// e a cor sai do nome da pasta, com as mesmas seis tintas. Motor (`chave:`) não tem selo.
 pub(crate) fn account_chip(conta: Option<&str>) -> Option<(String, Hsla)> {
     const TINTS: [u32; 6] = [0x80bbc3, 0xd3a781, 0x97c69d, 0xcd99b9, 0x9ba9d9, 0xccbf87];
-    let conta = conta?;
-    let harness = ["claude", "codex"].into_iter().find(|h| conta.starts_with(&format!("{h}:")))?;
-    let base = conta[harness.len() + 1..].trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
-    let own = if base == format!(".{harness}") { "" } else { base.strip_prefix(&format!(".{harness}-")).unwrap_or(base) };
-    let label = own.strip_prefix(&format!("{harness}-")).filter(|rest| !rest.is_empty()).unwrap_or(own);
+    let (base, label) = account_own(conta?)?;
     let label = if label.is_empty() { crate::i18n::tr_web("conta_padrao", &HashMap::new()).unwrap_or_default() } else { label.to_owned() };
     let hash = base.chars().fold(0u32, |h, c| h.wrapping_mul(31).wrapping_add(c.encode_utf16(&mut [0; 2])[0] as u32));
     Some((label, rgb(TINTS[hash as usize % TINTS.len()]).into()))
 }
+
+/// A pasta da conta e o nome próprio dela, vazio na pasta sem sufixo (a padrão); motor (`chave:`) não tem.
+fn account_own(conta: &str) -> Option<(&str, &str)> {
+    let harness = ["claude", "codex"].into_iter().find(|h| conta.starts_with(&format!("{h}:")))?;
+    let base = conta[harness.len() + 1..].trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
+    let own = if base == format!(".{harness}") { "" } else { base.strip_prefix(&format!(".{harness}-")).unwrap_or(base) };
+    Some((base, own.strip_prefix(&format!("{harness}-")).filter(|rest| !rest.is_empty()).unwrap_or(own)))
+}
+
+/// A conta padrão do agente, a que o selo chama de "padrão".
+pub(crate) fn default_account(conta: Option<&str>) -> bool { conta.and_then(account_own).is_some_and(|(_, label)| label.is_empty()) }
 
 /// "pasta @ servidor"; sem pasta legível, só o servidor.
 fn place(session: &SessionInfo, host: &str) -> String {

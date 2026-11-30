@@ -18,7 +18,7 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::request::Parts;
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -47,6 +47,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/sessions/{name}/pair", post(pair).delete(unpair).fallback(pass_any))
         .route("/api/sessions/{name}/group-message", post(group_message).fallback(pass_any))
         .route("/api/sessions/{name}/pair/contract", get(contract).put(super::fed_notice::session_contract_put).fallback(pass_any))
+        .route("/api/sessions/{name}/pair/tag", put(super::tag::session_put).fallback(pass_any))
         .route("/api/sessions/{name}/pair-remote", post(super::legacy::pair_remote).fallback(pass_any))
         .route("/api/sessions/{name}/unpair-remote", post(super::legacy::unpair_remote).fallback(pass_any))
         .route("/api/sessions/{name}/group", get(super::federation::session_group).fallback(pass_any))
@@ -55,6 +56,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/api/groups/{gid}/ops", post(super::federation::ops))
         .route("/api/groups/{gid}/deliver", post(super::fed_notice::deliver))
         .route("/api/groups/{gid}/contract", get(super::fed_notice::owner_contract).put(super::fed_notice::owner_contract))
+        .route("/api/groups/{gid}/tag", put(super::tag::owner_put))
 }
 
 /// Pedido do dono que o Rust atende, com o corpo já lido.

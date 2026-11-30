@@ -658,6 +658,14 @@ impl Engine {
         self.reservations.iter().any(|r|r.reservation.request_id == request_id && r.state != ReservationState::Uncertain)
     }
 
+    /// A ferramenta em uso para a linha da lista: o comando mais novo do turno; o que sobra de outro turno roda ao fundo.
+    pub fn current_tool(&self) -> Option<hangar_transcript::current_tool::CurrentTool> {
+        let turn = self.turn_id.as_deref().filter(|_|self.in_progress)?;
+        let command = self.running_commands.values().filter(|command|command.turn == turn)
+            .max_by(|a,b|a.started_at.total_cmp(&b.started_at))?;
+        Some(hangar_transcript::current_tool::current_tool("Bash",&json!({"command":command.command})))
+    }
+
     pub fn control_view(&self) -> Value {
         json!({"alive":self.alive,"initialized":self.initialized,"ready":self.ready,"in_progress":self.in_progress,
             "headless":self.headless,"connected":self.connected,"subscribed":self.subscribed,"rollout_path":self.rollout_path,

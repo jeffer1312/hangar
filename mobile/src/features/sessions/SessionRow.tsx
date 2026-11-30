@@ -3,7 +3,7 @@ import { ActionSheetIOS, Platform, Pressable, Text, View } from 'react-native';
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Haptics from 'expo-haptics';
-import { cwdParts, isFallenSession, isOrq, loopBadge, pairExternals, providerName, relativeTime, rotuloEstado, sessionContextPct, tagHex, untrackedReason, worktreeLabel, type AggSession, type PairExternal } from '@hangar/core';
+import { currentToolLabel, cwdParts, isFallenSession, isOrq, loopBadge, pairExternals, providerName, relativeTime, rotuloEstado, sessionContextPct, tagHex, trimGroupPrefix, untrackedReason, worktreeLabel, type AggSession, type PairExternal } from '@hangar/core';
 import { Chip, type Tone } from '../../ui/Chip';
 import { SessionAvatar } from './SessionAvatar';
 import { HeadlessSignal } from './HeadlessSignal';
@@ -20,6 +20,8 @@ import { useWorkReviewSummary } from '../workReview/summaries';
 import { WorkReviewChip } from '../workReview/WorkReviewChip';
 import * as m from '../../paraglide/messages';
 import { reportTourAction } from '../tour/anchors';
+import { useRowOptions } from '../../stores/rowOptions';
+import { useAparencia } from '../../stores/aparencia';
 
 // LOOP_TONE_COLOR do core é CSS var (`var(--accent)`) — não serve em RN; o tom vira `Chip tone`.
 const TOM_DO_LOOP: Record<'ok' | 'warn' | 'attention' | 'muted', Tone> = {
@@ -38,10 +40,11 @@ function accountChip(account: string | null | undefined) {
   if (!account || !harness) return null;
   const base = account.slice(harness.length + 1).replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
   const name = base === `.${harness}` ? '' : base.replace(new RegExp(`^\\.${harness}-`), '');
-  const label = name.replace(new RegExp(`^${harness}-(?=.)`), '') || m.conta_padrao();
+  const own = name.replace(new RegExp(`^${harness}-(?=.)`), '');
   let hash = 0;
   for (const char of base) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return { label, name: name || m.conta_padrao(), color: ACCOUNT_COLORS[hash % ACCOUNT_COLORS.length], harness };
+  // `isDefault`: sem nome próprio é a conta padrão do agente (`default_account` do nativo).
+  return { label: own || m.conta_padrao(), name: name || m.conta_padrao(), color: ACCOUNT_COLORS[hash % ACCOUNT_COLORS.length], harness, isDefault: !own };
 }
 
 // Ações de par externo da linha: a lista decide o que cada uma faz (confirmação, servidor, folha).
@@ -83,6 +86,11 @@ interface Props {
   // grupo de uma máquina só.
   crossBadgeText?: string | null;
   crossBadgeMachines?: number;
+  // Linha dentro do bloco do grupo e o código do ticket dele: "Enxugar linhas do grupo" usa os dois.
+  inGroup?: boolean;
+  groupCode?: string | null;
+  // Máquina em uso no app: com "Máquina só quando é de fora", a placa some nas sessões dela.
+  hereServerId?: string;
 }
 
 // `id` obrigatório: só com campos opcionais o TS recusa os itens sem `attributes` (tipo fraco).
@@ -92,8 +100,14 @@ const isDisabled = (a: { id: string; attributes?: { disabled?: boolean; destruct
 const vibrarAoAbrir =
   Platform.OS === 'android' ? () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {}) : undefined;
 
-export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onGit, onWorkReview, onExcluir, onRenomear, onResume, onReopen, onDismiss, onWorktree, onPair, onHidden, onAutoContinue, hiddenBadge, crossBadgeText, crossBadgeMachines }: Props) {
+export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onGit, onWorkReview, onExcluir, onRenomear, onResume, onReopen, onDismiss, onWorktree, onPair, onHidden, onAutoContinue, hiddenBadge, crossBadgeText, crossBadgeMachines, inGroup = false, groupCode = null, hereServerId }: Props) {
   const { theme } = useUnistyles();
+  const options = useRowOptions((o) => o.options);
+  // Mock de teste antigo pode não trazer o campo: vale o padrão, Destaque.
+  const askColor = useAparencia((a) => a.destaquePergunta) === 'amber' ? theme.tokens.status.warning : theme.tokens.accent.base;
+  const trim = options.group_rows_trim && inGroup;
+  const oneLine = options.row_compact && !selected;
+  const showMachine = mostrarServidor && !(options.machine_remote_only && hereServerId !== undefined && s.serverId === hereServerId);
   // O orquestrador não se renomeia nem se fecha: o backend recusa, então a linha nem oferece.
   const orq = isOrq(s);
   const fora = s.outside ?? null;
@@ -172,7 +186,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     }
   };
   // Renomear/Git/Excluir moram no toque longo, gesto que o leitor de tela não alcança. Aqui elas viram ações do rotor/menu de acessibilidade da própria linha.
-  const badge = groupBadge(s, crossBadgeMachines ? { text: crossBadgeText ?? null, machines: crossBadgeMachines } : undefined);
+  // Dentro do bloco do próprio grupo o selo só repete o cabeçalho.
+  const badge = trim ? null : groupBadge(s, crossBadgeMachines ? { text: crossBadgeText ?? null, machines: crossBadgeMachines } : undefined);
   const badgeText = badge ? (badge.text ?? m.grupo_selo_maquinas({ n: badge.machines })) : null;
   // O selo abre o painel do grupo; no leitor de tela vira ação da linha.
   const groupTitle = badge && onPair && !fora ? m.par_grupo_titulo({ n: (s.pair_peers?.length ?? 0) + 1 }) : null;
@@ -195,25 +210,31 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const loop = loopBadge(s.loop_status, s.loop_iter, s.loop_max);
   const pendingQuestions = s.pending_questions ?? 0;
   const reply = s.state === 'idle' ? s.last_reply : null;
-  const sub = (fallen ? problemLabel(s.problema) : null) ?? s.question ?? (s.state === 'working' ? s.label : reply) ?? null;
+  const working = s.state === 'working' ? (options.current_tool && s.current_tool ? currentToolLabel(s.current_tool) : s.label) : null;
+  const sub = (fallen ? problemLabel(s.problema) : null) ?? s.question ?? (s.state === 'working' ? working : reply) ?? null;
+  const shownName = trim ? trimGroupPrefix(s.name, groupCode) : s.name;
   const engineLabel = !orq && s.provider === 'claude' ? s.engine : null;
   const providerLabel = orq ? null : [providerName(s.provider), engineLabel].filter(Boolean).join(', ');
-  const legacy = accountChip(s.conta);
-  const tag = s.accountTag;
+  const accountGuess = accountChip(s.conta);
+  // A conta padrão não distingue ninguém dentro do grupo, nem com etiqueta de conta.
+  const hideDefault = trim && !!accountGuess?.isDefault;
+  const legacy = hideDefault ? null : accountGuess;
+  const tag = hideDefault ? null : s.accountTag;
   const account = tag
     ? { label: tag.name, name: tag.name, color: tagHex(tag.color) ?? legacy?.color ?? theme.tokens.text.secondary, icon: tag.icon }
     : legacy && { ...legacy, icon: null };
   const accountProvider = legacy?.harness ?? s.provider ?? '';
   const ctxPct = useMemo(() => sessionContextPct(s), [s]);
-  const plate = mostrarServidor || !!account;
+  const plate = showMachine || !!account;
   const juntada = useWorktreeStatus(s.serverId, wtPath)?.merged === true;
   // Na worktree a branch sai do texto e ganha o ícone de ramo; a pasta some quando repete o nome
   // da sessão ou da worktree.
   // Sem branch (HEAD destacado), o nome da worktree ocupa o lugar dela.
-  const branchWt = wtNome && !s.worktree_gone ? `${s.branch ?? wtNome}${juntada ? ' ✓' : ''}` : null;
+  const sameAsCode = (b: string | null | undefined) => trim && !!b && !!groupCode && b.toLowerCase() === groupCode.toLowerCase();
+  const branchWt = wtNome && !s.worktree_gone && !sameAsCode(s.branch ?? wtNome) ? `${s.branch ?? wtNome}${juntada ? ' ✓' : ''}` : null;
   const meta = [
     s.cwd && cwd.base !== s.name && cwd.base !== wtNome ? cwd.base : null,
-    branchWt ? null : s.branch,
+    branchWt || sameAsCode(s.branch) ? null : s.branch,
   ].filter((p): p is string => !!p);
   // Zero não desenha: a ausência de seta é "está em dia", como no PWA.
   const gitAhead = s.git_ahead || 0;
@@ -275,13 +296,16 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         acao(nativeEvent.actionName);
       }}
     >
+      {options.row_ask_fill && s.state === 'awaiting_input' && !selected ? (
+        <View testID="ask-fill" pointerEvents="none" style={[styles.askFill, { backgroundColor: askColor }]} />
+      ) : null}
       {fora ? <View style={[styles.faixa, { backgroundColor: theme.tokens.accent.base }]} /> : null}
       <View style={styles.lead}>
         <SessionAvatar session={s} ctxPct={ctxPct} />
       </View>
       <View style={styles.col}>
         <View style={styles.linha}>
-          <Text style={[styles.nome, { color: theme.tokens.text.primary }]} numberOfLines={1}>{s.name}</Text>
+          <Text style={[styles.nome, { color: theme.tokens.text.primary }]} numberOfLines={1}>{shownName}</Text>
           {s.headless === true ? <HeadlessSignal /> : null}
           {pendingQuestions > 0 ? <Chip tone="warning">{`? ${pendingQuestions}`}</Chip> : null}
           {orq ? <Chip>{m.orq_row_badge()}</Chip> : null}
@@ -292,7 +316,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
           {reviewBadge ? <WorkReviewChip badge={reviewBadge} onPress={canReview ? () => onWorkReview?.(s) : undefined} /> : null}
           <Text style={[styles.tempo, { color: muted }]} numberOfLines={1}>{relativeTime(s.last_activity)}</Text>
         </View>
-        {sub ? (
+        {sub && !oneLine ? (
           <Text
             style={[styles.sub, fallen ? { color: theme.tokens.pill.dead.fg } : s.question ? { color: theme.tokens.pill.input.fg }
               : s.state === 'working' ? { color: theme.tokens.text.secondary, fontStyle: 'italic' } : { color: muted }]}
@@ -302,7 +326,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
             {sub}
           </Text>
         ) : null}
-        {meta.length || engineLabel || plate || branchWt || temGit || badgeText ? (
+        {!oneLine && (meta.length || engineLabel || plate || branchWt || temGit || badgeText) ? (
           <View style={styles.metaRow}>
             {engineLabel ? (
               <View style={styles.engine}>
@@ -346,14 +370,14 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
             {/* Placa: [máquina, só fora da lista agrupada] [conta]; fecha a linha, e os metadados cedem antes dela. */}
             {plate ? (
               <SessionPlate
-                machine={mostrarServidor ? { label: s.serverLabel, color: s.serverColor, icon: s.machineTag ? MACHINE_ICON_NAME[s.machineTag.icon] : 'Monitor' } : null}
+                machine={showMachine ? { label: s.serverLabel, color: s.serverColor, icon: s.machineTag ? MACHINE_ICON_NAME[s.machineTag.icon] : 'Monitor' } : null}
                 account={account ?? null}
                 provider={accountProvider}
               />
             ) : null}
           </View>
         ) : null}
-        {s.worktree_gone ? (
+        {s.worktree_gone && !oneLine ? (
           <Text style={[styles.meta, { color: muted }]} numberOfLines={1}>{m.worktree_apagada()}</Text>
         ) : null}
         {pendentes.length ? (
@@ -368,7 +392,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
           </View>
         ) : null}
         {/* A marca de sem pai leva o nome do pai: não cabe na linha do nome. */}
-        {s.limited || loop || s.orphaned_from ? (
+        {!oneLine && (s.limited || loop || s.orphaned_from) ? (
           <View style={styles.chips}>
             {s.orphaned_from ? <Chip>{m.session_orphaned_from({ name: s.orphaned_from })}</Chip> : null}
             {s.limited ? <Chip tone="warning" icon="Hourglass">{s.limit_reset ?? ''}</Chip> : null}
@@ -439,6 +463,8 @@ const styles = StyleSheet.create((theme) => ({
   // Recuada e com a faixa do grupo, como a linha de fora no app de PC.
   fora: { marginLeft: theme.base.space[2] },
   faixa: { position: 'absolute', left: 0, top: 6, bottom: 6, width: 2, borderRadius: 1 },
+  // Suave: o texto da pergunta continua legível por cima.
+  askFill: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, opacity: 0.14, borderRadius: theme.base.radius.md },
   release: { minHeight: 24, justifyContent: 'center' },
   resume: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], marginTop: theme.base.space[1], minHeight: 32, alignSelf: 'flex-start' },
   fallenActions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.base.space[4] },

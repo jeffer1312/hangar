@@ -421,6 +421,32 @@ pub fn tag_color(key: &str) -> Option<Hsla> {
     };
     Some(rgb(hex).into())
 }
+
+/// Ordem da cor automática do grupo, a `GROUP_PALETTE` do core: sem âmbar e laranja, que são de quem aguarda resposta.
+pub const GROUP_PALETTE: [&str; 6] = ["blue", "green", "violet", "pink", "lime", "slate"];
+
+/// Chave da cor do grupo (`groupColor` do core): a escolhida, se é chave conhecida, senão a automática pelo hash do
+/// `gid` (o mesmo de `server_color`). Casos em `packages/core/src/groupLook.fixtures.json`.
+pub fn group_color_key(gid: &str, chosen: Option<&str>) -> &'static str {
+    const KNOWN: [&str; 8] = ["slate", "blue", "green", "lime", "amber", "orange", "pink", "violet"];
+    if let Some(key) = chosen.and_then(|c| KNOWN.into_iter().find(|k| *k == c)) { return key; }
+    let hash = gid.encode_utf16().fold(0u32, |h, unit| h.wrapping_mul(31).wrapping_add(unit as u32));
+    GROUP_PALETTE[hash as usize % GROUP_PALETTE.len()]
+}
+
+pub fn group_color(gid: &str, chosen: Option<&str>) -> Hsla { tag_color(group_color_key(gid, chosen)).expect("chave da paleta") }
+
+/// Nome dentro do bloco do grupo sem o código do grupo na frente (`trimGroupPrefix` do core): só com código, sem
+/// diferenciar maiúscula, seguido de `-`, `_` ou espaço; nome que ficaria vazio fica inteiro.
+pub fn trim_group_prefix<'a>(name: &'a str, code: Option<&str>) -> &'a str {
+    let Some(code) = code.filter(|c| !c.is_empty()) else { return name };
+    let Some(head) = name.get(..code.len()) else { return name };
+    if !head.eq_ignore_ascii_case(code) { return name; }
+    let sep = |c: char| matches!(c, '-' | '_' | ' ');
+    let rest = &name[code.len()..];
+    if !rest.starts_with(sep) { return name; }
+    match rest.trim_start_matches(sep) { "" => name, trimmed => trimmed }
+}
 pub fn border() -> Hsla { hex(colors().line, if floating() { 0.09 } else { 0.08 }) }
 pub fn border_strong() -> Hsla { hex(colors().line_strong, if floating() { 0.16 } else { 0.14 }) }
 pub fn glass_border() -> Hsla { border_strong() }
@@ -664,5 +690,35 @@ mod tests {
         assert_eq!(super::server_color("srv-kbueb3n5"), color(0xe0563b));
         assert_eq!(super::server_color("a"), color(0x3ba55d));
         assert_eq!(super::server_color("notebook"), color(0xc43be0));
+    }
+}
+
+#[cfg(test)]
+mod group_look {
+    use serde_json::Value;
+
+    fn fixtures() -> Value { serde_json::from_str(include_str!("../../packages/core/src/groupLook.fixtures.json")).unwrap() }
+
+    #[test]
+    fn group_look_palette_matches_core() {
+        let palette: Vec<String> = serde_json::from_value(fixtures()["palette"].clone()).unwrap();
+        assert_eq!(super::GROUP_PALETTE.to_vec(), palette);
+    }
+
+    #[test]
+    fn group_look_color_follows_the_shared_fixture() {
+        for case in fixtures()["colors"].as_array().unwrap() {
+            let gid = case["gid"].as_str().unwrap();
+            assert_eq!(super::group_color_key(gid, case["color"].as_str()), case["expected"].as_str().unwrap(), "{case}");
+        }
+        assert_eq!(super::group_color("a", None), super::tag_color("green").unwrap());
+    }
+
+    #[test]
+    fn group_look_trim_follows_the_shared_fixture() {
+        for case in fixtures()["trim"].as_array().unwrap() {
+            let got = super::trim_group_prefix(case["name"].as_str().unwrap(), case["code"].as_str());
+            assert_eq!(got, case["expected"].as_str().unwrap(), "{case}");
+        }
     }
 }

@@ -8,6 +8,8 @@ use gpui_kit::component::{WindowExt, dialog, menu::{DropdownMenu, PopupMenu}, no
 use super::machines::enter_to_focused;
 use super::activity::web;
 use crate::appearance::{load_json, save_json};
+use super::grouping::Looks;
+use crate::row_layout::RowOptions;
 use std::{cell::RefCell, rc::Rc};
 
 /// O filtro aparece com mais de 6 sessões, contadas antes de filtrar (`FILTER_FROM` do web).
@@ -283,6 +285,8 @@ struct Pending { sent: Option<u64>, error: Option<String> }
 
 pub(super) struct Sidebar {
     pub(super) filter: Entity<InputState>,
+    /// O chip de filtro escolhido (`ListChip::id`); fica na troca de servidor, como o texto da busca.
+    pub(super) chip: Option<String>,
     collapsed: HashSet<String>,
     /// Principal do grupo escolhida à mão, pela chave do modelo global (`GlobalGroup::key`): dona + gid entre máquinas,
     /// máquina + gid no grupo de uma só. As duas sobrevivem a reiniciar o app, e a de entre máquinas é a mesma vista de
@@ -348,7 +352,7 @@ impl Sidebar {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Hangar>) -> Self {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(tr("sidebar_filter")).clean_on_escape());
         cx.subscribe(&filter, |_, _, _: &InputEvent, cx| cx.notify()).detach();
-        Self { filter, collapsed: load_json(collapsed_path()), group_leads: load_json(group_leads_path()), leads_gen: 0, deleting: HashSet::new(), dismissing: HashSet::new(), revealed: HashMap::new(), editing: None, renaming: HashSet::new(), reopening: HashSet::new(), follow: None, lost: None, moving: HashMap::new(),
+        Self { filter, chip: None, collapsed: load_json(collapsed_path()), group_leads: load_json(group_leads_path()), leads_gen: 0, deleting: HashSet::new(), dismissing: HashSet::new(), revealed: HashMap::new(), editing: None, renaming: HashSet::new(), reopening: HashSet::new(), follow: None, lost: None, moving: HashMap::new(),
             menu: None, menu_seq: 0, rename_seq: 0, chain: None, chain_seq: 0, focus_tab: None, remote_focus: HashMap::new(), collapse_gen: 0, button_menu: None, hover: None, last_sub: Default::default(), press_seq: 0,
             long_pressed: false, rail_anim: None, resize: None, grouping: Default::default(), flip: Default::default(), tab_flip: Default::default(), tab_follow: Default::default(), still_avatar: Default::default(), state_since: Default::default() }
     }
@@ -413,6 +417,14 @@ pub(super) struct Layout<'a> {
 impl Layout<'_> {
     pub(super) fn show_filter(&self) -> bool { self.total > FILTER_FROM }
     pub(super) fn filter_empty(&self) -> bool { self.filtering && self.waiting.is_empty() && self.groups.is_empty() }
+    pub(super) fn is_empty(&self) -> bool { self.waiting.is_empty() && self.groups.is_empty() }
+
+    /// Só as sessões que `keep` aceita; grupo de projeto que fica vazio sai.
+    pub(super) fn keep(&mut self, keep: impl Fn(&SessionInfo) -> bool) {
+        self.waiting.retain(|s| keep(s));
+        for group in &mut self.groups { group.sessions.retain(|s| keep(s)); }
+        self.groups.retain(|g| !g.sessions.is_empty());
+    }
 }
 
 /// `projectKey` do web: o cwd inteiro sem a barra final; sem cwd, uma chave que nunca é um caminho.
@@ -478,6 +490,100 @@ pub(super) fn layout<'a>(sessions: &'a [SessionInfo], query: &str, by_project: b
 
 /// Chave do grupo "Ocultas" no `sidebar-collapsed.json`, com o sentido invertido: presente = aberto. Recolhido é o padrão.
 pub(super) const HIDDEN_GROUP: &str = "sidebar:hidden-open";
+
+/// Chip sob a busca (`listChips` do Expo): etiqueta de grupo (`tag:<rótulo em minúsculas>`) ou máquina (`machine:<chave>`).
+#[derive(Clone)]
+pub(super) struct ListChip { pub(super) id: String, pub(super) label: String, pub(super) color: Hsla, pub(super) icon: Option<IconName> }
+
+pub(super) fn tag_chip_id(label: &str) -> String { format!("tag:{}", label.trim().to_lowercase()) }
+
+pub(super) fn machine_chip_id(key: &str) -> String { format!("machine:{key}") }
+
+/// As etiquetas dos grupos, uma por rótulo sem diferenciar maiúscula, em ordem de rótulo, com a chave da cor do grupo.
+pub(super) fn tag_chips<'a>(looks: impl IntoIterator<Item = &'a super::grouping::GroupLook>) -> Vec<(String, String, &'static str)> {
+    let mut tagged: Vec<(String, &'static str)> = looks.into_iter()
+        .filter_map(|look| Some((look.tag.as_ref()?.label.as_deref()?.trim().to_owned(), look.color)))
+        .filter(|(label, _)| !label.is_empty()).collect();
+    // As cores vêm de um mapa sem ordem: ordenar antes de juntar faz a grafia e a cor que ficam serem sempre as mesmas.
+    tagged.sort_by_cached_key(|(label, color)| (text_key(label), *color));
+    let mut out: Vec<(String, String, &'static str)> = Vec::new();
+    for (label, color) in tagged {
+        let id = tag_chip_id(&label);
+        if !out.iter().any(|(known, ..)| *known == id) { out.push((id, label, color)); }
+    }
+    out
+}
+
+/// A linha fica com o chip: a máquina dela, ou a etiqueta do grupo dela; sem chip, todas.
+pub(super) fn chip_keeps(chip: Option<&str>, server: &str, tag: Option<&str>) -> bool {
+    let Some(chip) = chip else { return true };
+    match chip.strip_prefix("machine:") {
+        Some(key) => key == server,
+        None => tag.is_some_and(|t| tag_chip_id(t) == chip),
+    }
+}
+
+/// A etiqueta do grupo da linha, pelo modelo global; linha fora dele (máquina de convite) usa a própria.
+fn row_tag<'a>(looks: &'a super::grouping::Looks, server: &str, s: &'a SessionInfo) -> Option<&'a str> {
+    looks.by.get(&Target::new(server, &s.name)).and_then(|l| l.tag.as_ref()?.label.as_deref())
+        .or_else(|| s.pair_gid.as_ref().and(s.pair_tag.as_ref())?.label.as_deref())
+}
+
+/// As máquinas da barra (`machine_lists`) com o chip aplicado: o de máquina deixa só ela; o de etiqueta, os grupos dela em todas.
+pub(super) fn listed_machines<'a>(mut machines: Vec<MachineList<'a>>, chip: Option<&str>, looks: &Looks) -> Vec<MachineList<'a>> {
+    let Some(chip) = chip else { return machines };
+    if let Some(key) = chip.strip_prefix("machine:") { machines.retain(|m| m.key == key); }
+    for m in &mut machines {
+        let key = m.key.clone();
+        m.layout.keep(|s| chip_keeps(Some(chip), &key, row_tag(looks, &key, s)));
+    }
+    machines
+}
+
+/// O que o "Recolher todos" mexe: os blocos de grupo e, agrupando por projeto, os grupos de projeto. "Ocultas", as máquinas
+/// e o trilho ficam como estão.
+pub(super) fn collapse_all_keys(parts: &[Section], clustered: &[Vec<super::grouping::ListRow>], by_project: bool) -> Vec<String> {
+    let mut keys: Vec<String> = Vec::new();
+    let mut add = |key: &str| if !keys.iter().any(|k| k == key) { keys.push(key.to_owned()); };
+    for (part, rows) in parts.iter().zip(clustered) {
+        if let (true, Head::Group(_, group)) = (by_project, &part.head) { add(&group.key); }
+        for row in rows { if let super::grouping::ListRow::Header { key, .. } = row { add(key); } }
+    }
+    keys
+}
+
+/// O "Recolher todos" recolhe quando algum bloco à vista está aberto; com todos fechados, abre. Bloco que mora em máquina ou
+/// projeto recolhido não está à vista e não conta.
+pub(super) fn collapse_all_collapses(machines: &[MachineList], parts: &[Section], clustered: &[Vec<super::grouping::ListRow>], by_project: bool,
+    collapsed: impl Fn(&str) -> bool) -> bool {
+    // A mesma passada da barra: máquina recolhida esconde as seções seguintes até a próxima máquina ou o topo.
+    let mut hidden = false;
+    for (part, rows) in parts.iter().zip(clustered) {
+        match &part.head {
+            Head::Top(_) => hidden = false,
+            Head::Machine(i) => hidden = collapsed(&format!("server:{}", machines[*i].key)),
+            Head::Group(_, group) if by_project && !hidden => {
+                if !collapsed(&group.key) { return true; }
+                continue;
+            }
+            _ => {}
+        }
+        if !hidden && rows.iter().any(|row| matches!(row, super::grouping::ListRow::Header { key, .. } if !collapsed(key))) { return true; }
+    }
+    false
+}
+
+/// O menu da sessão leva "Etiqueta do grupo…" para membro de grupo que a pessoa edita: nem `orq`, nem de convite, nem só
+/// leitura ou de fora.
+pub(super) fn group_tag_offered(session: &SessionInfo, invite: bool, orq_group: bool) -> bool {
+    session.pair_gid.as_deref().is_some_and(|gid| !gid.is_empty()) && !invite && !orq_group && !session.orq() && !session.read_only()
+        && session.outside.is_none()
+}
+
+/// Recolhe (`collapse`) ou abre todas as `keys`; as outras chaves do arquivo ficam como estão.
+pub(super) fn set_all_collapsed(collapsed: &mut HashSet<String>, keys: &[String], collapse: bool) {
+    for key in keys { if collapse { collapsed.insert(key.clone()); } else { collapsed.remove(key); } }
+}
 
 const REVEAL_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -608,6 +714,49 @@ impl Hangar {
         }).collect()
     }
 
+    /// Os chips da barra com "Chips de filtro" (`options`, já as da navegação): as etiquetas dos grupos e, com mais de uma
+    /// máquina com sessões, as máquinas. `machines` é a lista da barra sem chip, a deste desenho.
+    pub(super) fn list_chips(&self, options: RowOptions, looks: &Looks, machines: &[MachineList]) -> Vec<ListChip> {
+        if !options.filter_chips { return Vec::new(); }
+        let mut chips: Vec<ListChip> = tag_chips(looks.by.values()).into_iter()
+            .map(|(id, label, color)| ListChip { id, label, color: theme::tag_color(color).unwrap_or_else(theme::accent), icon: None }).collect();
+        let keys: Vec<&str> = machines.iter().filter(|m| m.layout.total > 0).map(|m| m.key.as_str()).collect();
+        if keys.len() > 1 {
+            chips.extend(keys.into_iter().map(|key| {
+                let tag = self.row_machine(key, None);
+                ListChip { id: machine_chip_id(key), label: tag.as_ref().map_or_else(|| key.to_owned(), |t| t.name.clone()),
+                    color: tag.as_ref().and_then(|t| t.color).unwrap_or_else(theme::muted), icon: tag.map(|t| t.icon) }
+            }));
+        }
+        chips
+    }
+
+    /// O chip que filtra agora: o escolhido, enquanto ele ainda está entre os chips. O trilho não mostra chips e não filtra.
+    pub(super) fn active_chip(&self, chips: &[ListChip]) -> Option<String> {
+        if self.rail() { return None; }
+        self.sidebar.chip.clone().filter(|id| chips.iter().any(|c| c.id == *id))
+    }
+
+    /// O grupo "Ocultas" com o chip aplicado.
+    pub(super) fn listed_hidden(&self, chip: Option<&str>, looks: &Looks, cx: &App) -> Vec<(String, &SessionInfo)> {
+        let mut rows = self.hidden_sessions(cx);
+        if let Some(chip) = chip { rows.retain(|(key, s)| chip_keeps(Some(chip), key, row_tag(looks, key, s))); }
+        rows
+    }
+
+    pub(super) fn toggle_chip(&mut self, id: String, cx: &mut Context<Self>) {
+        self.sidebar.chip = if self.sidebar.chip.as_deref() == Some(id.as_str()) { None } else { Some(id) };
+        cx.notify();
+    }
+
+    /// "Recolher todos" (`collapse`) ou "Abrir todos": só as `keys` de `collapse_all_keys`.
+    pub(super) fn collapse_all(&mut self, keys: Vec<String>, collapse: bool, cx: &mut Context<Self>) {
+        set_all_collapsed(&mut self.sidebar.collapsed, &keys, collapse);
+        self.sidebar.collapse_gen += 1;
+        self.persist(collapsed_path(), self.sidebar.collapse_gen, &COLLAPSED_WRITTEN, self.sidebar.collapsed.clone(), "sidebar_collapse_not_saved");
+        cx.notify();
+    }
+
     pub(super) fn sidebar_layout(&self, cx: &App) -> Layout<'_> {
         layout(&self.sessions, &self.sidebar.filter.read(cx).value(), Self::by_project(), &self.sidebar.hidden_on(&self.active_key()))
     }
@@ -698,7 +847,11 @@ impl Hangar {
         }
         // Na ordem da barra e dos blocos de grupo, sem máquina, projeto ou bloco recolhido.
         use super::grouping::ListRow;
-        let machines = self.machine_lists(cx);
+        let (_, options) = super::grouping::list_options(appearance::get().navigation, &crate::row_layout::shared());
+        let looks = self.group_looks();
+        let all = self.machine_lists(cx);
+        let chip = self.active_chip(&self.list_chips(options, &looks, &all));
+        let machines = listed_machines(all, chip.as_deref(), &looks);
         let parts = sections(&machines, Self::by_machine(), self.multi_server());
         let clustered = super::grouping::cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &self.identities());
         let mut order = Vec::new();
@@ -722,7 +875,7 @@ impl Hangar {
             }
         }
         // O trilho não desenha o grupo "Ocultas": o teclado não anda por linha invisível.
-        if self.hidden_open() && !self.rail() { order.extend(self.hidden_sessions(cx).into_iter().map(|(key, s)| Target::new(&key, &s.name))); }
+        if self.hidden_open() && !self.rail() { order.extend(self.listed_hidden(chip.as_deref(), &looks, cx).into_iter().map(|(key, s)| Target::new(&key, &s.name))); }
         order
     }
 
@@ -1735,6 +1888,29 @@ impl Hangar {
             .into_any_element()
     }
 
+    /// A faixa de chips sob a busca: clicar filtra por aquele grupo ou máquina; clicar de novo limpa.
+    pub(super) fn render_list_chips(&self, chips: &[ListChip], active: Option<&str>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if chips.is_empty() { return None; }
+        let row = div().flex_shrink_0().px(px(8.)).pb(px(6.)).flex().flex_wrap().gap(px(4.)).children(chips.iter().map(|chip| {
+            let on = active == Some(chip.id.as_str());
+            let id = chip.id.clone();
+            let spoken = tr_shared("chips_filter_by", &[("name", chip.label.as_str())]);
+            let mark = match chip.icon {
+                Some(icon) => chrome::small_icon(icon, 12., chip.color).into_any_element(),
+                None => div().size(px(7.)).flex_shrink_0().rounded_full().bg(chip.color).into_any_element(),
+            };
+            Button::new(SharedString::from(format!("list-chip-{}", chip.id))).xsmall().h(px(22.)).px(px(8.)).rounded(px(11.))
+                .custom(ButtonCustomVariant::new(cx).color(if on { chip.color.opacity(0.2) } else { theme::inset() })
+                    .foreground(if on { chip.color } else { theme::muted() }).hover(chip.color.opacity(0.12)).active(chip.color.opacity(0.2)))
+                .border_1().border_color(if on { chip.color } else { transparent_black() })
+                .selected(on).accessibility_label(spoken.clone()).tooltip(spoken)
+                .child(div().max_w(px(150.)).flex().items_center().gap(px(5.)).child(mark)
+                    .child(div().min_w_0().truncate().text_size(px(11.5)).child(chip.label.clone())))
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_chip(id.clone(), cx)))
+        }));
+        Some(popup::anchor(row, crate::tour::anchors::FILTER_CHIPS).into_any_element())
+    }
+
     /// Escopo "Todas as sessões" com o seletor Agrupar (no web mora no popover do ⋯ do topo, que o nativo não tem).
     pub(super) fn render_group_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let current = appearance::get().sidebar_group;
@@ -1838,12 +2014,16 @@ pub(super) fn session_menu(hangar: WeakEntity<Hangar>, server: String, session: 
         let group = entity.read(cx).group_candidates(&target, cx);
         let active = entity.read(cx).is_active_key(&target.server);
         let lead = entity.read(cx).lead_choice(&target);
-        fill_menu(menu, &hangar, &target, &session, Access { invite, active }, view, list, group, lead, window, cx)
+        // O grupo `orq` vive numa máquina só: a linha do orquestrador está entre as dela.
+        let orq_group = entity.read(cx).sessions_of(&target.server).iter().any(|s| s.orq() && s.pair_gid.is_some() && s.pair_gid == session.pair_gid);
+        let group_tag = group_tag_offered(&session, invite, orq_group);
+        fill_menu(menu, &hangar, &target, &session, Access { invite, active, group_tag }, view, list, group, lead, window, cx)
     }
 }
 
-/// O que o menu de uma linha pode oferecer: convite só o que é da própria sessão; `active` diz se a máquina é a ativa.
-struct Access { invite: bool, active: bool }
+/// O que o menu de uma linha pode oferecer: convite só o que é da própria sessão; `active` diz se a máquina é a ativa;
+/// `group_tag`, se leva "Etiqueta do grupo…" (`group_tag_offered`).
+struct Access { invite: bool, active: bool, group_tag: bool }
 
 /// A aba de grupo (2+ membros) onde a sessão está: a chave dele, se ela já é a principal e se há escolha à mão.
 struct LeadChoice { key: String, front: bool, chosen: bool }
@@ -2011,6 +2191,9 @@ fn fill_menu(menu: PopupMenu, hangar: &WeakEntity<Hangar>, target: &Target, sess
             // Mesmo diálogo do arrastar, para quem não arrasta (e o teclado).
             .submenu(tr("group_with"), window, cx, move |menu, _, _| super::grouping::fill_group(menu, &group_weak, &group_origin, &group))
             .when(leave, |menu| menu.item(item(tr("group_leave"), |this, target, window, cx| this.request_leave(target, window, cx))))
+            // O mesmo editor do ⋯ e do clique direito no cabeçalho do bloco, para quem usa o teclado.
+            .when(access.group_tag, |menu| menu.item(item(format!("{}…", tr_shared("group_tag_menu", &[])),
+                |this, target, window, cx| this.open_group_tag_editor_of(target, window, cx))))
             .when_some(lead, |menu, LeadChoice { key, front, chosen }| {
                 let (weak, again, auto, auto_key) = (hangar.clone(), target.clone(), hangar.clone(), key.clone());
                 menu.when(!front, |menu| menu.item(PopupMenuItem::new(tr("group_make_lead")).on_click(move |_, _, cx| {
@@ -2390,8 +2573,7 @@ impl Hangar {
         let (top, bottom) = rail_label(&session.name);
         let target = Target::new(&remote.clone().unwrap_or_else(|| self.active_key()), &session.name);
         let row_key = match &remote { Some(_) => target.id(), None => session.name.clone() };
-        let host = match &remote { Some(key) => self.servers.iter().find(|s| servers::norm(&s.address) == *key).map_or(key.clone(), |s| s.label.clone()),
-            None => self.server_label(cx) };
+        let host = self.row_machine(&target.server, None).map_or_else(|| self.server_label(cx), |m| m.name);
         let questions = session.pending_questions;
         let mut tip = format!("{} · {host} · {}", session.name, tr(&format!("chip_{}", if limited { "limited" } else { state })));
         if questions > 0 { tip.push_str(&format!(" · ? {questions}")); }
@@ -2406,6 +2588,7 @@ impl Hangar {
             .flex().flex_col().items_center().gap(px(2.)).rounded(px(8.)).cursor_pointer()
             .when(selected, |el| el.bg(theme::accent_dim()).child(div().absolute().left_0().top_0().bottom_0().w(px(3.)).bg(theme::accent())))
             .when(!selected, |el| el.hover(|el| el.bg(theme::hover())))
+            .when_some(row_pieces::ask_fill(crate::row_layout::shared().sidebar.options.row_ask_fill, &session, selected), |el, fill| el.bg(fill))
             .role(Role::Button).aria_selected(selected).aria_label(self.session_number_label(&target, tip))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip_text.clone()).build(window, cx))
             .children(self.session_number_badge(&target).map(|badge| div().absolute().top_0().right_0().child(badge)))
@@ -2428,6 +2611,7 @@ impl Hangar {
 mod tests {
     // Sem glob: o `test` do gpui_kit, que o `super::*` traz, esconderia o `#[test]` da linguagem.
     use super::{BranchList, HashSet, SessionInfo, first_line, has_git, layout, machine_split, rail_label, row_server_visible, save_json};
+    use super::{HIDDEN_GROUP, MachineList, RAIL_KEY, chip_keeps, collapse_all_collapses, collapse_all_keys, group_tag_offered, sections, set_all_collapsed, tag_chips};
 
     #[test]
     fn layout_moves_hidden_sessions_to_the_final_group_and_keeps_the_open_one_in_tabs() {
@@ -2758,6 +2942,91 @@ mod tests {
                 assert!(row_server_visible(true, by_machine, under_machine), "Conversas conserva a origem");
             }
         }
+    }
+
+
+    #[test]
+    fn tag_chips_are_one_per_label_in_label_order_with_the_group_color() {
+        use super::super::grouping::GroupLook;
+        use crate::api::dto::GroupTag;
+        let look = |label: Option<&str>, color: &'static str| GroupLook { color, tag: label.map(|l| GroupTag { label: Some(l.into()), color: None }) };
+        let looks = [look(Some("tela"), "blue"), look(None, "green"), look(Some(" API "), "pink"), look(Some("Tela"), "blue"), look(Some("  "), "lime")];
+        assert_eq!(tag_chips(&looks), vec![("tag:api".to_owned(), "API".to_owned(), "pink"), ("tag:tela".to_owned(), "Tela".to_owned(), "blue")],
+            "sem etiqueta ou só espaço não vira chip; o mesmo rótulo em outra grafia é um chip só");
+    }
+
+    #[test]
+    fn a_chip_keeps_its_machine_or_its_tag_and_no_chip_keeps_everything() {
+        assert!(chip_keeps(None, "nb", None));
+        assert!(chip_keeps(Some("machine:nb"), "nb", None));
+        assert!(!chip_keeps(Some("machine:nb"), "dp", Some("nb")), "a etiqueta não se confunde com a máquina");
+        assert!(chip_keeps(Some("tag:tela"), "dp", Some(" Tela ")), "a etiqueta vale em qualquer máquina, sem diferenciar maiúscula");
+        assert!(!chip_keeps(Some("tag:tela"), "nb", Some("api")));
+        assert!(!chip_keeps(Some("tag:tela"), "nb", None));
+    }
+
+    #[test]
+    fn keeping_by_chip_drops_the_project_group_left_empty_and_says_when_nothing_is_left() {
+        let all = [s("a", "idle", Some("/x")), s("b", "awaiting_input", Some("/y")), s("c", "idle", Some("/y"))];
+        let mut l = layout(&all, "", true, &HashSet::new());
+        l.keep(|s| s.name == "c");
+        assert_eq!((names(&l.waiting), l.groups.iter().map(|g| g.key.clone()).collect::<Vec<_>>()), (Vec::<String>::new(), vec!["/y".to_owned()]));
+        assert!(!l.is_empty());
+        l.keep(|_| false);
+        assert!(l.is_empty());
+    }
+
+    fn paired(name: &str, cwd: &str, peer: &str) -> SessionInfo {
+        SessionInfo { pair_gid: Some("g".into()), pair_peers: Some(vec![peer.into()]), ..s(name, "idle", Some(cwd)) }
+    }
+
+    #[test]
+    fn collapse_all_touches_only_the_group_blocks_and_project_groups() {
+        let all = [paired("a", "/x", "b"), paired("b", "/x", "a"), s("c", "idle", Some("/y"))];
+        let machines = vec![MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&all, "", true, &HashSet::new()) }];
+        let parts = sections(&machines, false, false);
+        let clustered = super::super::grouping::cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &std::collections::HashMap::new());
+        let keys = collapse_all_keys(&parts, &clustered, true);
+        assert_eq!(keys.iter().filter(|k| k.starts_with("pair:")).count(), 1, "um bloco de grupo: {keys:?}");
+        assert!(keys.contains(&"/x".to_owned()) && keys.contains(&"/y".to_owned()), "os grupos de projeto: {keys:?}");
+        assert!(collapse_all_keys(&parts, &clustered, false).iter().all(|k| k.starts_with("pair:")), "sem agrupar por projeto, só os blocos");
+        let kept = [HIDDEN_GROUP, "server:dp", RAIL_KEY];
+        let start: HashSet<String> = kept.iter().map(|k| (*k).to_owned()).collect();
+        let mut collapsed = start.clone();
+        set_all_collapsed(&mut collapsed, &keys, true);
+        assert!(keys.iter().all(|k| collapsed.contains(k)) && kept.iter().all(|k| collapsed.contains(*k)));
+        set_all_collapsed(&mut collapsed, &keys, false);
+        assert_eq!(collapsed, start, "abrir todos não mexe em Ocultas, máquina nem trilho");
+    }
+
+    #[test]
+    fn collapse_all_decides_by_the_blocks_in_view() {
+        let all = [paired("a", "/x", "b"), paired("b", "/x", "a"), s("c", "idle", Some("/y"))];
+        let machines = vec![MachineList { entry: None, key: "nb".into(), remote: None, layout: layout(&all, "", true, &HashSet::new()) }];
+        let parts = sections(&machines, false, false);
+        let clustered = super::super::grouping::cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &std::collections::HashMap::new());
+        let decide = |shut: &[&str]| collapse_all_collapses(&machines, &parts, &clustered, true, |k| shut.contains(&k));
+        assert!(decide(&[]), "tudo aberto: recolhe");
+        assert!(!decide(&["/x", "/y"]), "o bloco aberto dentro do projeto recolhido não está à vista: abre todos");
+        assert!(decide(&["/y"]), "o projeto aberto conta");
+        let by_machine = sections(&machines, true, false);
+        let clustered_m = super::super::grouping::cluster(&by_machine.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &std::collections::HashMap::new());
+        assert!(!collapse_all_collapses(&machines, &by_machine, &clustered_m, false, |k| k == "server:nb"),
+            "a máquina recolhida esconde os blocos dela: {:?}", collapse_all_keys(&by_machine, &clustered_m, false));
+    }
+
+    #[test]
+    fn group_tag_menu_item_only_for_an_editable_group_member() {
+        let member = SessionInfo { name: "a".into(), pair_gid: Some("g".into()), ..Default::default() };
+        assert!(group_tag_offered(&member, false, false));
+        assert!(!group_tag_offered(&SessionInfo { pair_gid: None, ..member.clone() }, false, false), "sem grupo");
+        assert!(!group_tag_offered(&SessionInfo { pair_gid: Some(String::new()), ..member.clone() }, false, false), "gid vazio");
+        assert!(!group_tag_offered(&member, true, false), "convite");
+        assert!(!group_tag_offered(&member, false, true), "grupo orq");
+        assert!(!group_tag_offered(&SessionInfo { provider: "orq".into(), ..member.clone() }, false, false), "a linha orq");
+        assert!(!group_tag_offered(&SessionInfo { guest_kind: Some("pair".into()), ..member.clone() }, false, false), "só leitura");
+        let outside = crate::api::dto::OutsideMark { own: "nb".into(), alias: "x".into(), owner: "Ana".into() };
+        assert!(!group_tag_offered(&SessionInfo { outside: Some(outside), ..member.clone() }, false, false), "sessão de fora");
     }
 
 }

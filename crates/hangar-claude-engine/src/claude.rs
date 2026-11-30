@@ -4,6 +4,7 @@ use crate::{model::{ModsCall,ModsError,SurfaceEffect,missing},surface::Surface};
 use hangar_interactions::{ExpectedInteraction,InteractionBinding,InteractionError,InteractionKind,InteractionStore,native_target};
 use std::sync::Arc;
 use hangar_api::state::StateEvent;
+use hangar_transcript::current_tool::current_tool;
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -64,6 +65,8 @@ pub struct ClaudeEngine {
     tool_name: Option<String>,
     tool_visible: bool,
     label: Option<String>,
+    /// A chamada em curso, saneada para a linha da lista; o `label` segue com o texto de sempre.
+    current_tool: Option<hangar_transcript::current_tool::CurrentTool>,
     /// `api_retry` em curso: vence os outros rótulos até a resposta voltar.
     retry_label: Option<String>,
     /// Hooks em curso por `hook_id`: o que passa de `HOOK_SLOW_S` vira rótulo.
@@ -193,7 +196,7 @@ impl ClaudeEngine {
             waiters:BTreeMap::new(),wires:BTreeMap::new(),retired_writes:BTreeSet::new(),policies:BTreeMap::new(),last_format_request:None,format_gate:FormatGate::default(),reload_deadline:clock.monotonic_s+10.0,
             rate_limit_info:Value::Null,turn_limit:None,turn_error:None,commands:metadata.get("commands").filter(|commands|!commands.is_null()).cloned(),terminal_commands:metadata.get("terminal_commands").cloned().unwrap_or_else(||json!([])),
             preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool_input:LiveBuffer::default(),tool_name:None,tool_visible:false,
-            label:None,retry_label:None,hooks_running:BTreeMap::new(),hook_fails:BTreeMap::new(),stop_label:None,diary_counts:BTreeMap::new(),compacting:false,turn_start:None,label_deadline:None,tokens_closed:0,tokens_message:None,gen_start:None,
+            label:None,current_tool:None,retry_label:None,hooks_running:BTreeMap::new(),hook_fails:BTreeMap::new(),stop_label:None,diary_counts:BTreeMap::new(),compacting:false,turn_start:None,label_deadline:None,tokens_closed:0,tokens_message:None,gen_start:None,
             token_chars:0,thinking_start:None,thought_s:0.0,tasks:Vec::new(),usage:metadata.get("usage").cloned().unwrap_or(Value::Null),
             context_window:metadata["context_window"].as_u64(),cost:metadata["cost"].as_f64(),effort_intent,effort_deadline:None,active_input:None,steer_now:None,gentle:BTreeMap::new(),slash_input:None,unknown:BTreeSet::new(),replaying:false,surface:None,stderr_tail:Vec::new(),problem_persisted,subagents:BTreeMap::new(),echoes:std::collections::VecDeque::new(),background:BTreeSet::new(),active_at:clock.monotonic_s,deaf:false,idle_compact:IdleCompact::default(),metadata };
         if let Some(controls) = engine.metadata["control_carry"].as_array() {
@@ -281,7 +284,7 @@ impl ClaudeEngine {
         }
         self.waiters.clear(); self.policies.clear(); self.last_format_request = None; self.format_gate.reset();
         self.pending.clear(); self.question = None; self.effort_intent = None; self.subagents.clear();
-        self.tasks.clear(); self.background.clear(); self.label = None; self.drop_turn_notices();
+        self.tasks.clear(); self.background.clear(); self.label = None; self.current_tool = None; self.drop_turn_notices();
         // A nota ficou na conversa anterior: a nova avisa de novo.
         self.hook_fails.clear();
         self.effort_deadline = None; self.active_input = None; self.steer_now = None; self.gentle.clear(); self.restore_plan = None;
@@ -291,7 +294,8 @@ impl ClaudeEngine {
 
     pub fn view(&self) -> Value {
         let state = self.public_state();
-        json!({"public_state":state,"alive":self.alive,"iniciando":self.initializing,"initialized":self.initialized,
+        let current_tool = self.current_tool.as_ref().filter(|_|state.state == "working");
+        json!({"public_state":state,"current_tool":current_tool,"alive":self.alive,"iniciando":self.initializing,"initialized":self.initialized,
             "in_progress":self.in_progress,"turn_started":self.turn_start,"pending":self.pending.iter().map(|(id,request)|json!({"request_id":id,"request":request})).collect::<Vec<_>>(),
             "question":self.question,"model":self.model,"effort":self.effort,"permission_mode":self.permission_mode,
             "previous_non_plan":self.previous_non_plan,"commands":self.commands,"terminal_commands":self.terminal_commands,
@@ -432,7 +436,7 @@ impl ClaudeEngine {
     pub fn transcript_turn_end(&mut self) -> Vec<Effect> {
         let mut effects = Vec::new();
         self.deaf = true; self.steer_now = None; self.gentle.clear();
-        self.in_progress = false; self.turn_start = None; self.label_deadline = None; self.label = None;
+        self.in_progress = false; self.turn_start = None; self.label_deadline = None; self.label = None; self.current_tool = None;
         self.end_turn_notices(&mut effects);
         self.pending.clear(); self.question = None;
         if let Some(id) = self.active_input.take() {
@@ -1084,6 +1088,7 @@ impl ClaudeEngine {
                                 Some("thinking") => { if let Some(text) = self.thinking.clear() { self.publish("thinking",text,effects); } }
                                 Some("tool_use") => {
                                     self.label = Some(tool_label(block["name"].as_str().unwrap_or("tool"),&block["input"]));
+                                    self.current_tool = Some(current_tool(block["name"].as_str().unwrap_or("tool"),&block["input"]));
                                     self.clear_tool(effects);
                                     self.tool_name = None;
                                 }
@@ -1143,7 +1148,7 @@ impl ClaudeEngine {
                 if let Some(text) = note { self.cli_note(None,text,effects); }
             }
             "result" => {
-                self.in_progress = false; self.turn_start = None; self.label_deadline = None;
+                self.in_progress = false; self.turn_start = None; self.label_deadline = None; self.current_tool = None;
                 self.end_turn_notices(effects);
                 // O agente de fundo ainda vivo segue no rótulo; o resto acabou com o turno.
                 let background = &self.background;
@@ -1269,7 +1274,7 @@ impl ClaudeEngine {
                 }
                 // A guardada entra na pausa depois de uma ferramenta: o recibo dela está no transcript logo ali.
                 else if !self.gentle.is_empty() { effects.push(Effect::RecheckInputs); }
-                self.label = None; self.changed(effects,true);
+                self.label = None; self.current_tool = None; self.changed(effects,true);
             }
             "cano_stderr" => {
                 if let Some(text) = event["linha"].as_str().map(str::trim_end).filter(|text|!text.is_empty()) {
@@ -1651,12 +1656,14 @@ impl ClaudeEngine {
             Some("content_block_start") => {
                 let block = &event["content_block"];
                 match block["type"].as_str() {
-                    Some("text") => { if let Some(text) = self.preview.clear() { self.publish("preview",text,effects); } self.label = None; }
+                    // Ferramenta do servidor (`server_tool_use`/`mcp_tool_use`) não tem `tool_result` do usuário: o texto a encerra.
+                    Some("text") => { if let Some(text) = self.preview.clear() { self.publish("preview",text,effects); } self.label = None; self.current_tool = None; }
                     Some("thinking") => { self.thinking.unblock(); self.thinking_start = Some(self.clock.monotonic_s); self.label = Some("Pensando…".into()); }
                     Some("tool_use" | "server_tool_use" | "mcp_tool_use") => {
                         self.tool_input.clear(); self.tool_name = string(&block["name"]);
                         self.tool_visible = true;
                         self.label = Some(tool_label(self.tool_name.as_deref().unwrap_or("tool"),&json!({})));
+                        self.current_tool = Some(current_tool(self.tool_name.as_deref().unwrap_or("tool"),&json!({})));
                         self.publish("tool",live_tool_text(self.tool_name.as_deref().unwrap_or("tool"),&json!({})),effects);
                     }
                     _ => {},

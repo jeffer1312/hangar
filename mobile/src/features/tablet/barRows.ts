@@ -1,7 +1,8 @@
 import { groupGlobal, isOrq, type AggSession } from '@hangar/core';
-import { buildSessionSections } from '../sessions/sessionSections';
+import { buildSessionSections, groupLookOf, type GroupHead } from '../sessions/sessionSections';
 
-export type BarItem = { kind: 'single'; session: AggSession } | { kind: 'group'; key: string; label: string | null; members: AggSession[] };
+export type GroupLook = Pick<GroupHead, 'gid' | 'tag' | 'code'>;
+export type BarItem = { kind: 'single'; session: AggSession } | { kind: 'group'; key: string; label: string | null; members: AggSession[]; look: GroupLook };
 
 const keyOf = (s: AggSession) => `${s.serverId}::${s.name}`;
 export const isWorking = (s: AggSession) => s.state === 'working' && !s.limited;
@@ -61,7 +62,7 @@ export function barRows(rows: AggSession[], identities: ReadonlyMap<string, stri
     const sorted = mother ? [mother, ...list.filter(s => s !== mother)] : list;
     const key = group.key ?? (mother ? `mother:${keyOf(mother)}` : `members:${JSON.stringify(list.map(keyOf).sort())}`);
     const label = sorted.map(s => s.pair_task?.trim()).find(Boolean) || null;
-    return [{ kind: 'group', key, label, members: sorted }];
+    return [{ kind: 'group', key, label, members: sorted, look: groupLookOf(sorted, identities, key) }];
   });
   if (order.tabsWorkingFirst || order.tabsRecentFirst) {
     const section = (item: BarItem) => item.kind === 'group' ? 0 : isWorking(item.session) ? 1 : 2;

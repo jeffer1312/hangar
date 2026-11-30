@@ -1,6 +1,7 @@
 //! Editor das linhas das sessões: caixa sobre a conversa, com a barra e as abas de verdade à vista, mudando na hora.
 use super::*;
-use crate::row_layout::{self, AccountLook, Height, Item as RowItem, ItemKind, LabelLook, MarkSize, Refusal, Slot, StateShow, SummaryLook, TimeLook, View};
+use crate::row_layout::{self, AccountLook, Height, Item as RowItem, ItemKind, LabelLook, MarkSize, Refusal, RowOption, Slot, StateShow, SummaryLook, TimeLook, View};
+use gpui_kit::component::switch::Switch;
 
 const WIDTH: f32 = 560.;
 /// Quanto a frase de recusa ou de aviso fica no rodapé.
@@ -115,6 +116,44 @@ impl Hangar {
         cx.notify();
     }
 
+    /// Liga ou desliga uma melhoria da lista na vista; grava pelo mesmo caminho das peças.
+    fn set_row_option(&mut self, view: View, option: RowOption, on: bool, cx: &mut Context<Self>) {
+        let mut next = row_layout::get();
+        if !next.set_option(view, option, on) { return; }
+        self.apply_row_layout(next, None, cx);
+        self.redraw(panes::Area::Nav, cx);
+    }
+
+    /// As melhorias que a vista oferece, cada uma com o interruptor dela, e o "Ligar tudo" das duas vistas.
+    fn row_options_section(&self, view: View, layout: &row_layout::RowLayout, cx: &mut Context<Self>) -> AnyElement {
+        let current = layout.view(view).options;
+        let all_on = [View::Sidebar, View::Tabs].into_iter().all(|v| RowOption::offered(v).iter().all(|o| layout.view(v).options.get(*o)));
+        let enable_all = Button::new("row-editor-options-all").outline().xsmall().label(tr_shared("row_options_enable_all", &[])).disabled(all_on)
+            .on_click(cx.listener(|this, _, _, cx| {
+                let mut next = row_layout::get();
+                next.enable_all_options();
+                this.apply_row_layout(next, None, cx);
+                this.redraw(panes::Area::Nav, cx);
+            }));
+        let rows: Vec<AnyElement> = RowOption::offered(view).iter().map(|&option| {
+            let key = option.key();
+            let title = tr_shared(&format!("row_option_{key}"), &[]);
+            div().flex().items_center().gap(px(10.)).py(px(4.))
+                .child(div().flex_1().min_w_0().flex().flex_col()
+                    .child(div().text_size(px(12.5)).child(title.clone()))
+                    .child(div().text_size(px(11.)).text_color(theme::faint()).whitespace_normal().child(tr_shared(&format!("row_option_{key}_hint"), &[]))))
+                .child(Switch::new(SharedString::from(format!("row-option-{view:?}-{key}"))).checked(current.get(option)).accessibility_label(title)
+                    .on_click(cx.listener(move |this, on: &bool, _, cx| this.set_row_option(view, option, *on, cx))))
+                .into_any_element()
+        }).collect();
+        div().pt(px(4.)).flex().flex_col().gap(px(2.)).border_t_1().border_color(theme::border())
+            .child(div().flex().items_center().gap_2()
+                .child(div().flex_1().min_w_0().text_size(px(12.)).text_color(theme::muted()).child(tr_shared("row_options_title", &[])))
+                .child(enable_all))
+            .children(rows)
+            .into_any_element()
+    }
+
     pub(in crate::app) fn render_row_editor(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let layout = row_layout::get();
         let current = layout.view(view).clone();
@@ -147,6 +186,7 @@ impl Hangar {
         let fixed = |label: &str, control: AnyElement| div().flex().items_center().gap_2()
             .child(div().w(px(110.)).flex_shrink_0().text_size(px(12.)).text_color(theme::muted()).child(tr(label))).child(control);
         let notice = self.settings_ui.row_notice.as_ref().filter(|(_, at)| at.elapsed() < NOTICE).map(|(text, _)| text.clone());
+        let options = self.row_options_section(view, &layout, cx);
         let body = div().id("row-editor-scroll").flex_1().min_h_0().overflow_y_scroll()
             // O conteúdo rola inteiro: na coluna com teto, os itens encolhiam e o seletor de vista sumia.
             .child(div().px(px(16.)).py(px(12.)).flex().flex_col().gap(px(10.))
@@ -162,7 +202,8 @@ impl Hangar {
             .child(div().text_size(px(12.)).text_color(theme::muted()).child(tr("row_layout_height")))
             .child(div().flex().gap_2()
                 .child(self.height_card(view, Height::Fit, current.height, cx))
-                .child(self.height_card(view, Height::Same, current.height, cx))));
+                .child(self.height_card(view, Height::Same, current.height, cx)))
+            .child(options));
         let footer = div().flex_shrink_0().px(px(16.)).py(px(10.)).flex().items_center().gap_2().border_t_1().border_color(theme::border())
             .child(div().flex_1().min_w_0().text_size(px(11.5)).text_color(if notice.is_some() { theme::warning() } else { theme::faint() })
                 .child(notice.unwrap_or_else(|| tr("row_layout_device"))))

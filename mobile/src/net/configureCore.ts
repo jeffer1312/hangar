@@ -7,6 +7,7 @@ import { useServers } from '../stores/servers';
 import { prefs } from '../stores/prefs';
 import { setPairNotice } from '../stores/sessions';
 import { useAparencia } from '../stores/aparencia';
+import { useRowOptions } from '../stores/rowOptions';
 import { useTabletPrefs } from '../stores/tabletPrefs';
 import { useHandsFree } from '../stores/handsFree';
 import { useDeliveryMode } from '../chat/useQueueDelivery';
@@ -75,6 +76,7 @@ export function configureCore() {
         homeScreen: a.homeScreen, language: a.idioma,
         tabletBar: Math.min(width, height) >= TABLET_MIN_SIDE ? useTabletPrefs.getState().placement : undefined,
         delivery: useDeliveryMode.getState().mode, handsFree: useHandsFree.getState().on,
+        rowOptions: useRowOptions.getState().options,
       }),
       device: updateDeviceId(),
     };

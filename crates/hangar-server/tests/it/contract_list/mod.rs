@@ -2,6 +2,7 @@
 //! Um módulo por parte da lista; as funções de teste mantêm o nome que o plano cita.
 
 mod context;
+mod current_tool;
 mod discovery;
 mod plan;
 mod markers;

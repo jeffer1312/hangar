@@ -86,6 +86,8 @@ vi.mock('../voice/LiveVoiceChatButton', () => ({ LiveVoiceChatButton: () => null
 vi.mock('../pair/PairAcceptSheet', () => ({ PairAcceptSheet: () => null }));
 vi.mock('../pair/leaveExternal', () => ({ leaveExternal: vi.fn() }));
 vi.mock('./ConversationList', () => ({ ConversationList: () => null }));
+vi.mock('../pair/GroupTagSheet', () => ({ GroupTagSheet: ({ target }: { target: { server: Server; name: string } | null }) =>
+  target ? React.createElement('div', { 'data-tag-target': `${target.server.id}::${target.name}` }) : null }));
 vi.mock('./RenameSheet', () => ({ RenameSheet: () => null }));
 vi.mock('../worktrees/WorktreeSheet', () => ({ WorktreeSheet: () => null }));
 vi.mock('../vault/VaultRequests', () => ({ VaultRequests: ({ byServer }: { byServer: { server: { id: string } }[] }) =>
@@ -125,8 +127,10 @@ vi.mock('react-native', async (original) => {
   const actual = await original<typeof import('react-native')>();
   return {
   ...actual,
-  Pressable: ({ accessibilityState, accessibilityHint: _hint, ...props }: React.ComponentProps<typeof actual.Pressable>) =>
-    React.createElement(actual.Pressable, { ...props, 'aria-expanded': accessibilityState?.expanded, 'aria-checked': accessibilityState?.checked }),
+  // Toque longo vira o menu de contexto do DOM, onde o teste consegue dispará-lo.
+  Pressable: ({ accessibilityState, accessibilityHint: _hint, onLongPress, ...props }: React.ComponentProps<typeof actual.Pressable>) =>
+    React.createElement(actual.Pressable, { ...props, ...{ onContextMenu: onLongPress ?? undefined }, 'aria-expanded': accessibilityState?.expanded, 'aria-checked': accessibilityState?.checked, 'aria-selected': accessibilityState?.selected }),
+  View: ({ testID, ...props }: React.ComponentProps<typeof actual.View>) => React.createElement(actual.View, { ...props, ...{ 'data-testid': testID } }),
   Alert: { alert: calls.alert },
   LayoutAnimation: { configureNext: calls.layoutAnimation, create: (duration: number) => ({ duration }), Types: {}, Properties: {} },
   RefreshControl: () => null,
@@ -186,6 +190,11 @@ import { useServers } from '../../stores/servers';
 import { useAparencia } from '../../stores/aparencia';
 import { useSessions, _resetSessionsForTests } from '../../stores/sessions';
 import { SessionList } from './SessionList';
+import { useRowOptions } from '../../stores/rowOptions';
+import { groupColor, ROW_OPTIONS, TAG_COLOR_HEX, type RowOption } from '@hangar/core';
+import * as msg from '../../paraglide/messages';
+import { anchorNode } from '../tour/anchors';
+import { haptic } from '../../ui/haptics';
 
 const server = { id: 'srv1', label: 'fixture-server', baseUrl: 'https://fixture.test', token: 'token' };
 let root: Root;
@@ -220,6 +229,7 @@ beforeEach(() => {
   calls.listeners.clear();
   calls.stream.addEventListener.mockImplementation((event: string, listener: (event: { data: string }) => void) => calls.listeners.set(event, listener));
   useServers.setState({ servers: [server], ready: true, activeId: server.id });
+  useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, false])) as never });
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -958,5 +968,122 @@ describe('SessionList', () => {
     expect(container.querySelector('[data-row]')).toBeNull();
     expect(container.textContent).not.toContain('lista_vazia_filtro');
     expect(container.textContent).not.toContain('lista_nenhuma_ativa');
+  });
+});
+
+describe('melhorias opcionais da lista', () => {
+  const only = (...on: RowOption[]) => useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, on.includes(o)])) as never });
+  const tag = { label: 'bulas', color: 'pink' as const };
+  async function mountRows(make: (row: AggSession) => AggSession[], servers = [server]) {
+    useServers.setState({ servers });
+    await mount();
+    const row = useSessions.getState().rows[0];
+    await act(async () => useSessions.setState({ loading: false, rows: make(row) }));
+  }
+  const names = () => [...container.querySelectorAll('[data-row]')].map((el) => el.textContent);
+  const two = (row: AggSession) => [
+    { ...row, name: 'alpha', pair_gid: 'g1', pair_tag: tag, state: 'idle' },
+    { ...row, name: 'beta', pair_gid: 'g1', pair_tag: tag, state: 'working' },
+    { ...row, name: 'x', pair_gid: 'g2', state: 'idle' },
+    { ...row, name: 'y', pair_gid: 'g2', state: 'awaiting_input' },
+    { ...row, name: 'solo', state: 'idle' },
+  ] as AggSession[];
+  const head = (n: number, label: string) => container.querySelector<HTMLButtonElement>(`button[aria-label^="par_grupo_titulo:${n}, ${label}"]`)!;
+
+  it('a etiqueta aparece sempre; a faixa na cor do grupo só com Cor por grupo', async () => {
+    await mountRows(two);
+    expect(head(2, 'alpha, beta').textContent).toContain('bulas');
+    expect(container.querySelectorAll('[data-testid="group-stripe"]')).toHaveLength(0);
+    await act(async () => only('group_colors'));
+    const stripes = [...container.querySelectorAll<HTMLElement>('[data-testid="group-stripe"]')];
+    expect(stripes).toHaveLength(4);
+    const probe = document.createElement('span');
+    probe.style.backgroundColor = TAG_COLOR_HEX.pink;
+    expect(stripes[0].style.backgroundColor).toBe(probe.style.backgroundColor);
+    probe.style.backgroundColor = TAG_COLOR_HEX[groupColor('g2', null)];
+    expect(stripes.at(-1)!.style.backgroundColor).toBe(probe.style.backgroundColor);
+  });
+
+  it('toque longo no cabeçalho do grupo abre a etiqueta pela sessão da máquina dela', async () => {
+    await mountRows(two);
+    await act(async () => head(2, 'alpha, beta').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })));
+    expect(container.querySelector('[data-tag-target]')?.getAttribute('data-tag-target')).toMatch(/^srv1::(alpha|beta)$/);
+  });
+
+  it.each([
+    ['tem membro orq', (row: AggSession) => [{ ...row, name: 'alpha', pair_gid: 'g1', provider: 'orq' }, { ...row, name: 'beta', pair_gid: 'g1' }]],
+    ['só tem sessões de leitura', (row: AggSession) => [{ ...row, name: 'alpha', pair_gid: 'g1', guest_kind: 'pair' }, { ...row, name: 'beta', pair_gid: 'g1', guest_kind: 'pair' }]],
+  ] as const)('grupo que %s não abre a etiqueta no toque longo', async (_case, make) => {
+    await mountRows((row) => make(row) as AggSession[]);
+    await act(async () => head(2, 'alpha, beta').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })));
+    expect(container.querySelector('[data-tag-target]')).toBeNull();
+  });
+
+  it('a dica do toque longo fica no primeiro cabeçalho que dá para editar', async () => {
+    useServers.setState({ servers: [server] });
+    await mount({ variant: 'home' });
+    const row = useSessions.getState().rows[0];
+    await act(async () => useSessions.setState({ loading: false, rows: [
+      { ...row, name: 'alpha', pair_gid: 'g1', provider: 'orq', state: 'awaiting_input' },
+      { ...row, name: 'beta', pair_gid: 'g1', state: 'idle' },
+      { ...row, name: 'x', pair_gid: 'g2', state: 'idle' },
+      { ...row, name: 'y', pair_gid: 'g2', state: 'idle' },
+    ] as AggSession[] }));
+    const node = anchorNode('group-header') as unknown as HTMLElement | null;
+    expect(node).not.toBeNull();
+    expect(node!.contains(head(2, 'x, y'))).toBe(true);
+  });
+
+  it('na tela inicial a faixa de chips é a peça da dica dos chips', async () => {
+    useRowOptions.setState({ options: { ...useRowOptions.getState().options, filter_chips: true } });
+    useServers.setState({ servers: [server] });
+    await mount({ variant: 'home' });
+    const row = useSessions.getState().rows[0];
+    await act(async () => useSessions.setState({ loading: false, rows: two(row) }));
+    const node = anchorNode('filter-chips') as unknown as HTMLElement | null;
+    expect(node).not.toBeNull();
+    expect(node!.querySelector(`[aria-label="${msg.chips_filter_by({ name: 'bulas' })}"]`)).not.toBeNull();
+  });
+
+  it('chip de filtro vibra ao marcar', async () => {
+    const selection = vi.spyOn(haptic, 'selection');
+    await mountRows(two);
+    await act(async () => only('filter_chips'));
+    await act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="${msg.chips_filter_by({ name: 'bulas' })}"]`)!.click());
+    expect(selection).toHaveBeenCalledTimes(1);
+    selection.mockRestore();
+  });
+
+  it('chips de etiqueta e de máquina filtram a lista, e o mesmo chip limpa', async () => {
+    const other = { ...server, id: 'srv2', label: 'another-server', baseUrl: 'https://another.test' };
+    await mountRows((row) => [...two(row), { ...row, name: 'longe', serverId: 'srv2', serverLabel: 'another-server' } as AggSession], [server, other]);
+    expect(container.querySelector(`[aria-label="${msg.chips_filter_by({ name: 'bulas' })}"]`)).toBeNull();
+    await act(async () => only('filter_chips'));
+    const chip = (name: string) => container.querySelector<HTMLButtonElement>(`[aria-label="${msg.chips_filter_by({ name })}"]`)!;
+    await act(async () => chip('bulas').click());
+    expect(names().sort()).toEqual(['alpha', 'beta']);
+    await act(async () => chip('bulas').click());
+    expect(names()).toHaveLength(6);
+    await act(async () => chip('another-server').click());
+    expect(names()).toEqual(['longe']);
+  });
+
+  it('recolher todos fecha e abre todos os blocos de grupo', async () => {
+    await mountRows(two);
+    expect(container.querySelector(`[aria-label="${msg.groups_collapse_all()}"]`)).toBeNull();
+    await act(async () => only('collapse_all'));
+    await act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="${msg.groups_collapse_all()}"]`)!.click());
+    expect(names()).toEqual(['solo']);
+    await act(async () => container.querySelector<HTMLButtonElement>(`[aria-label="${msg.groups_expand_all()}"]`)!.click());
+    expect(names()).toHaveLength(5);
+  });
+
+  it('grupo recolhido resume o estado de cada membro só com a opção', async () => {
+    await mountRows(two);
+    await act(async () => head(2, 'x, y').click());
+    const summary = msg.group_collapsed_summary({ working: 0, waiting: 1, idle: 1 });
+    expect(container.querySelector(`[aria-label="${summary}"]`)).toBeNull();
+    await act(async () => only('collapsed_summary'));
+    expect(container.querySelector(`[aria-label="${summary}"]`)).not.toBeNull();
   });
 });

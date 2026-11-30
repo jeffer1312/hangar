@@ -99,7 +99,7 @@ describe('barRows', () => {
   it('junta mãe e filha ligada, mesmo sem metadados de pareamento', () => {
     const parent = session('mae');
     const child = session('filha', 'nb', { linked_by: 'mae', state: 'working' });
-    expect(barRows([parent, child], identities)).toEqual([{ kind: 'group', key: 'mother:nb::mae', label: null, members: [parent, child] }]);
+    expect(barRows([parent, child], identities)).toEqual([{ kind: 'group', key: 'mother:nb::mae', label: null, members: [parent, child], look: expect.anything() }]);
   });
 
   it('numa cadeia mantém a mãe do topo antes das filhas sem reordenar o resto', () => {
@@ -107,14 +107,14 @@ describe('barRows', () => {
     const child = session('filha', 'nb', { linked_by: 'mae', state: 'working' });
     const grandchild = session('neta', 'nb', { linked_by: 'filha', state: 'awaiting_input' });
     const [group] = barRows([child, grandchild, parent], identities);
-    expect(group).toEqual({ kind: 'group', key: 'mother:nb::mae', label: null, members: [parent, grandchild, child] });
+    expect(group).toEqual({ kind: 'group', key: 'mother:nb::mae', label: null, members: [parent, grandchild, child], look: expect.anything() });
   });
 
   it('põe o líder da orquestração primeiro mesmo quando outro membro pede resposta', () => {
     const parent = session('lider', 'nb', { pair_gid: 'g', provider: 'orq' });
     const child = session('executor', 'nb', { pair_gid: 'g', state: 'awaiting_input' });
     expect(barRows([child, parent], identities)).toEqual([
-      { kind: 'group', key: 'local:nb/g', label: null, members: [parent, child] },
+      { kind: 'group', key: 'local:nb/g', label: null, members: [parent, child], look: expect.anything() },
     ]);
   });
 
@@ -136,12 +136,12 @@ describe('barRows', () => {
   });
 
   it('junta pares entre servidores na posição do primeiro membro e conserva o rótulo', () => {
-    const pair = { pair_gid: 'g', pair_owner: 'notebook', pair_task: 'PM-123 tela' };
+    const pair = { pair_gid: 'g', pair_owner: 'notebook', pair_task: 'ABC-123 tela' };
     const a = session('api', 'nb', pair);
     const b = session('web', 'vm', { ...pair, state: 'awaiting_input' });
     const single = session('solta', 'nb', { state: 'working' });
     expect(barRows([single, a, b], identities)).toEqual([
-      { kind: 'group', key: 'fed:notebook/g', label: 'PM-123 tela', members: [b, a] }, { kind: 'single', session: single },
+      { kind: 'group', key: 'fed:notebook/g', label: 'ABC-123 tela', members: [b, a], look: expect.anything() }, { kind: 'single', session: single },
     ]);
   });
 
@@ -159,5 +159,17 @@ describe('barRows', () => {
     expect(names({ serverId: 'nb', name: 'b-oculta' })).toEqual(['a', 'b-oculta']);
     expect(names({ serverId: 'vm', name: 'b-oculta' })).toEqual(['a']);
     expect(names({ serverId: 'nb', name: 'a' })).toEqual(['a']);
+  });
+});
+
+describe('aparência do grupo na barra', () => {
+  it('o grupo leva gid, etiqueta e código para cor, etiqueta e nomes enxutos', () => {
+    const rows = [
+      session('ABC-7-front', 'nb', { pair_gid: 'g7', pair_task: 'ABC-7 tela', pair_tag: { label: 'tela', color: 'lime' } }),
+      session('ABC-7-back', 'nb', { pair_gid: 'g7', pair_task: 'ABC-7 tela' }),
+      session('solta'),
+    ];
+    const group = barRows(rows, identities).find((item) => item.kind === 'group');
+    expect(group).toMatchObject({ look: { gid: 'g7', tag: { label: 'tela', color: 'lime' }, code: 'ABC-7' } });
   });
 });

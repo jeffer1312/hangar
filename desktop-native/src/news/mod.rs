@@ -34,6 +34,7 @@ mod proxy_update;
 mod adopt_cliproxy;
 mod scheduled_tasks;
 mod hide_from_list;
+mod group_tags;
 mod image_reveal;
 mod linked_children;
 mod kimi_permissions;
@@ -139,6 +140,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "skills-mcp" => Some(resource_catalog::render),
         "filhas-ligadas" => Some(linked_children::render),
         "linhas-das-sessoes" => Some(row_layout::render),
+        "grupos-cores-etiquetas" => Some(group_tags::render),
         _ => None,
     }
 }

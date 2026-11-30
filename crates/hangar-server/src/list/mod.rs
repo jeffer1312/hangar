@@ -5,6 +5,7 @@ pub mod bridge;
 pub mod capped;
 pub mod classify;
 pub mod context;
+pub mod current_tool;
 pub mod discover;
 pub mod discover_other;
 pub mod dirs;

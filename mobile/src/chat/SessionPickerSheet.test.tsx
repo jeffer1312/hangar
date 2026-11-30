@@ -29,6 +29,7 @@ vi.mock('../stores/sessions', () => ({
     getState: () => ({ retain: () => { calls.retain(); return calls.release; } }),
   }),
 }));
+vi.mock('../stores/aparencia', () => ({ useAparencia: (select: (s: { destaquePergunta: string }) => unknown) => select({ destaquePergunta: 'accent' }) }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ replace: calls.replace }) }));
 // Como o TrueSheet: os filhos ficam montados com a folha fechada; o fim do fechamento avisa por onDismiss.
 vi.mock('../ui/Sheet', () => ({ Sheet: ({ children, onDismiss }: { children: React.ReactNode; onDismiss: () => void }) => {

@@ -15,7 +15,7 @@ import {
 } from './share';
 import type { ExternalPair } from './externalPairs';
 import type { TagsChange, TagsDoc } from './tags';
-import type { PairLevel } from './types';
+import type { GroupTag, PairLevel } from './types';
 import type { CotaContaResumo } from './cotaResumo';
 import type { Shortcut, ProjectShortcut, ProjectShortcuts } from './shortcuts';
 import type { UsoFiltros, UsoReport } from './uso';
@@ -1414,6 +1414,20 @@ async function nullOn404<T>(request: Promise<T>): Promise<T | null> {
 /** Etiquetas da máquina e das contas; `null` = servidor antigo. */
 export function getTagsForServer(server: Server): Promise<TagsDoc | null> {
   return nullOn404(apiFetchForServer<TagsDoc>(server, '/api/tags'));
+}
+
+/** Grava a etiqueta do grupo da sessão (label e cor vazios = sem etiqueta); `null` = servidor sem a rota, que
+ * precisa atualizar. A dona pode ser outra máquina: o prazo cobre a ida até ela. */
+export async function setGroupTag(name: string, tag: GroupTag, server: Server): Promise<{ tag: GroupTag | null; version: number } | null> {
+  try {
+    return await apiFetchForServer<{ tag: GroupTag | null; version: number }>(server, `/api/sessions/${encodeURIComponent(name)}/pair/tag`,
+      { method: 'PUT', body: JSON.stringify({ label: tag.label, color: tag.color }) }, 30_000);
+  } catch (e) {
+    const { status, code } = e as { status?: number; code?: string | null };
+    // 404 sem código é a rota que não existe; com código é a recusa (sessão inexistente, sem grupo).
+    if (status === 405 || (status === 404 && !code)) return null;
+    throw e;
+  }
 }
 
 /** Devolve o documento inteiro já gravado; `null` = servidor antigo. */

@@ -142,6 +142,17 @@ pub fn message_tail(req: &HistoryRequest, n: usize) -> io::Result<Vec<ChatEvent>
     }
 }
 
+/// Os eventos de uma janela fixa do fim do transcript, sem crescer: quem só quer o que está em curso não relê
+/// o arquivo inteiro quando a cauda não tem o que procura.
+pub fn tail_events(provider: Provider, jsonl: &Path, window: u64) -> io::Result<Vec<ChatEvent>> {
+    let req = HistoryRequest { provider, jsonl: jsonl.to_owned(), queue: None, limit: None, tail_window: window };
+    let off = tail_offset(jsonl, window.max(1));
+    let start = if off > 0 { transcript_start_ts(jsonl) } else { 0.0 };
+    let mut parsed = parse_from(&req, off, start, false)?;
+    parsed.items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal).then(a.1.cmp(&b.1)));
+    Ok(parsed.items.into_iter().map(|(_, _, ev)| ev).collect())
+}
+
 fn merged_history_impl(req: &HistoryRequest, max_window: u64, truncate: bool, notices: bool) -> io::Result<Vec<ChatEvent>> {
     Ok(merged_dated(req, max_window, truncate, notices)?.into_iter().map(|(_, ev)| ev).collect())
 }

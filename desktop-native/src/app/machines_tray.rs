@@ -173,7 +173,9 @@ impl Hangar {
                     .child(tr(label)).child(div().font_weight(FontWeight::SEMIBOLD).child(n.to_string()))
                     .on_click(cx.listener(move |this, _, _, cx| { this.machines_tray.filter = filter; cx.notify(); }))
             });
-        let sections: Vec<AnyElement> = scope.iter().map(|m| self.render_machine_section(m, &query, window, cx)).collect();
+        // A bandeja segue as opções da navegação ativa (as das abas, onde ela mora), lidas uma vez por desenho.
+        let frame = self.nav_list_frame();
+        let sections: Vec<AnyElement> = scope.iter().map(|m| self.render_machine_section(m, &query, &frame, window, cx)).collect();
         let compact = appearance::get().machines_tray_compact;
         let search = self.machines_tray.search.as_ref().map(|(input, _)| div().flex_1().min_w(px(180.))
             .child(Input::new(input).small().cleanable(true).prefix(chrome::small_icon(IconName::Search, 14., theme::faint()))
@@ -308,7 +310,7 @@ impl Hangar {
             .into_any_element()
     }
 
-    fn render_machine_section(&self, m: &Machine, query: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_machine_section(&self, m: &Machine, query: &str, frame: &grouping::ListFrame, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let key = m.key.as_str();
         let (sessions, hidden) = self.tray_view(key, query);
         let (all_shown, all_hidden) = self.tray_sessions(key);
@@ -322,9 +324,9 @@ impl Hangar {
         let column: Vec<grouping::Row> = sessions.iter().map(|&session| grouping::Row { server: key, session, invite: m.invite }).collect();
         for row in grouping::cluster(&[column], &self.identities()).into_iter().flatten() {
             match row {
-                grouping::ListRow::Header { key: block, gid, label, members } => rows.push(self.render_pair_header(&block, &gid, &label, &members, window, cx)),
+                grouping::ListRow::Header { key: block, gid, label, members } => rows.push(self.render_pair_header(&block, &gid, &label, &members, frame, window, cx)),
                 grouping::ListRow::Session { block: Some(b), .. } | grouping::ListRow::External { block: b, .. } if self.sidebar.is_collapsed(&b) => {}
-                grouping::ListRow::Session { row, .. } => rows.push(self.render_machine_session(row.session, key, m.invite, false, window, cx)),
+                grouping::ListRow::Session { row, .. } => rows.push(self.render_machine_session(row.session, key, m.invite, false, frame, window, cx)),
                 grouping::ListRow::External { gid, pair, .. } =>
                     rows.push(self.render_external_pair_row(&gid, &pair.owner, &pair.session, &pair.alias, remote, window, cx)),
             }
@@ -332,7 +334,7 @@ impl Hangar {
         // As ocultas no fim, recolhidas pelo mesmo interruptor do grupo da barra lateral.
         if !hidden.is_empty() {
             rows.push(self.render_hidden_header(key, hidden.len(), window, cx));
-            if self.hidden_open() { rows.extend(hidden.iter().map(|s| self.render_machine_session(s, key, m.invite, true, window, cx))); }
+            if self.hidden_open() { rows.extend(hidden.iter().map(|s| self.render_machine_session(s, key, m.invite, true, frame, window, cx))); }
         }
         let working = all_shown.iter().chain(&all_hidden).filter(|s| Filter::Working.keeps(s)).count();
         let waiting = all_shown.iter().chain(&all_hidden).filter(|s| Filter::Waiting.keeps(s)).count();
@@ -386,8 +388,9 @@ impl Hangar {
     }
 
     /// `outside_block`: a linha do grupo "Ocultas", sem a faixa do bloco do par.
-    fn render_machine_session(&self, session: &SessionInfo, key: &str, invite: bool, outside_block: bool, window: &mut Window,
-        cx: &mut Context<Self>) -> AnyElement {
+    #[allow(clippy::too_many_arguments)]
+    fn render_machine_session(&self, session: &SessionInfo, key: &str, invite: bool, outside_block: bool, frame: &grouping::ListFrame,
+        window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let target = Target::new(key, &session.name);
         let on = self.selected_target().as_ref() == Some(&target);
         let compact = appearance::get().machines_tray_compact;
@@ -396,6 +399,10 @@ impl Hangar {
             .read(cx).clone();
         let state = session.display_state();
         let readonly = session.read_only();
+        // As opções da navegação ativa (`frame`); o bloco do grupo é o da faixa do `group_row`.
+        let options = frame.options;
+        let trim = row_pieces::GroupTrim::of(options.group_rows_trim, !outside_block && !invite && !readonly, session);
+        let doing = session.current_tool.as_ref().filter(|_| options.current_tool && state == "working").map(row_pieces::current_tool_text);
         let asleep = session.asleep.then(|| tr_shared("session_asleep_badge", &[]));
         let orphan = session.orphaned_from.as_deref().map(|parent| tr_shared("session_orphaned_from", &[("name", parent)]));
         let mut tip = format!("{} · {}", session.name, tr(&format!("chip_{state}")));
@@ -411,19 +418,22 @@ impl Hangar {
         // A pergunta em aberto vence a última resposta: é o que a pessoa precisa ler para responder.
         let line = session.question.as_deref().filter(|_| state == "awaiting_input")
             .map(|q| (format!("? {}", crate::conversation::one_line(q, 200)), theme::warning()))
+            .or_else(|| doing.map(|text| (text, theme::muted())))
             .or_else(|| session.last_reply.as_deref().map(|r| (crate::conversation::one_line(r, 200), theme::muted())))
             .filter(|(text, _)| !text.trim().is_empty() && !compact);
         let row = div().id(SharedString::from(row_id)).relative().w_full().min_h(px(44.))
             .px(px(9.)).py(px(8.)).flex().items_start().gap(px(9.)).rounded(px(8.)).border_1().border_color(theme::border()).cursor_pointer()
             .when(on, |el| el.bg(theme::accent_dim()).border_color(theme::accent()))
             .when(!on, |el| el.hover(|el| el.bg(theme::hover())))
+            .when_some(row_pieces::ask_fill(options.row_ask_fill, session, on), |el, fill| el.bg(fill))
             .track_focus(&focus).when(focus.is_focused(window), |el| el.focus_ring_style(window, cx))
             .role(Role::Button).aria_selected(on).aria_label(tip.clone())
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             .child(div().pt(px(1.)).child(chrome::provider_glyph(&session.provider, 15.)))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
                 .child(div().min_w_0().flex().items_center().gap(px(7.))
-                    .child(div().min_w_0().truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(session.name.clone()))
+                    .child(div().min_w_0().truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM)
+                        .child(trim.map_or_else(|| session.name.clone(), |t| t.name(&session.name).to_owned())))
                     .child(div().flex_shrink_0().px(px(6.)).rounded_full().bg(chip_bg).text_color(chip_fg).text_size(px(10.5))
                         .child(tr(&format!("chip_{state}"))))
                     .children(asleep.map(|text| div().flex_shrink_0().px(px(6.)).rounded_full().bg(theme::inset())
@@ -440,7 +450,7 @@ impl Hangar {
                     // A marca de sem pai leva o nome do pai: não cabe na linha do nome.
                     .children(orphan.map(|text| div().min_w_0().truncate().px(px(6.)).rounded_full().bg(theme::inset()).child(text)))
                     .children(folder_name(session).filter(|f| *f != session.name).map(|f| div().min_w_0().truncate().child(f)))
-                    .children(shown_branch(session).map(|b| div().min_w_0().truncate().child(format!("⑂ {b}"))))
+                    .children(shown_branch(session).filter(|b| trim.is_none_or(|t| t.keeps_branch(b))).map(|b| div().min_w_0().truncate().child(format!("⑂ {b}"))))
                     .children(session.git_ahead.filter(|n| *n > 0).map(|n| div().flex_shrink_0().text_color(theme::accent_text()).child(format!("↑{n}"))))
                     .children(session.git_behind.filter(|n| *n > 0).map(|n| div().flex_shrink_0().text_color(theme::warning()).child(format!("↓{n}"))))
                     .when(!compact && (changed.0 > 0 || changed.1 > 0), |el| el.child(div().flex_shrink_0().flex().gap(px(4.))
@@ -468,7 +478,7 @@ impl Hangar {
                 cx.notify();
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| this.start_menu(target.clone(), cx)))
-            .when(!invite && !readonly, |row| self.group_row(row, session, (!self.is_active_key(key)).then_some(key), 8., outside_block, cx));
+            .when(!invite && !readonly, |row| self.group_row(row, session, (!self.is_active_key(key)).then_some(key), 8., outside_block, frame, cx));
         row.context_menu(session_menu).into_any_element()
     }
 }

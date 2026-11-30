@@ -1,5 +1,6 @@
-import type { AggSession } from './types';
+import type { AggSession, GroupTag } from './types';
 import { pairExternals } from './externalPairs';
+import { TAG_COLORS } from './tags';
 
 // Cópia em Rust: desktop-native/src/app/grouping.rs. Os casos das duas moram em pairGroups.fixtures.json.
 
@@ -111,6 +112,38 @@ export function groupGlobal(rows: AggSession[], identities: ReadonlyMap<string, 
 // Cópia do `split_code` do nativo (desktop-native/src/app/grouping.rs): "ABC-12 tela" → "ABC-12".
 export function ticketCode(task: string | null | undefined): string | null {
   return task?.match(/^[A-Za-z][A-Za-z0-9_.]*-\d+(?![A-Za-z0-9_])/)?.[0] ?? null;
+}
+
+const asciiLower = (s: string) => s.replace(/[A-Z]/g, (c) => c.toLowerCase());
+
+/** Nome dentro do bloco do grupo sem o código do grupo na frente ("ABC-12-front" → "front"). Só com código, sem
+ * diferenciar maiúscula, seguido de `-`, `_` ou espaço; nome que ficaria vazio fica inteiro. Cópia em Rust:
+ * `theme::trim_group_prefix`; casos em groupLook.fixtures.json. */
+export function trimGroupPrefix(name: string, code: string | null | undefined): string {
+  if (!code || asciiLower(name.slice(0, code.length)) !== asciiLower(code)) return name;
+  const rest = name.slice(code.length);
+  if (!/^[-_ ]/.test(rest)) return name;
+  return rest.replace(/^[-_ ]+/, '') || name;
+}
+
+function filledTag(tag: GroupTag | null | undefined): GroupTag | null {
+  const label = tag?.label?.trim() || null;
+  const color = tag?.color && (TAG_COLORS as readonly string[]).includes(tag.color) ? tag.color : null;
+  return label || color ? { label, color } : null;
+}
+
+type TagRow = Pick<AggSession, 'serverId' | 'pair_owner' | 'pair_tag'>;
+
+/** Etiqueta do cabeçalho do grupo: a da linha da máquina dona, mesmo vazia (é ela quem grava); sem essa linha, a
+ * primeira preenchida. Casos em groupLook.fixtures.json. */
+export function headerTag(rows: readonly TagRow[], identities: ReadonlyMap<string, string>): GroupTag | null {
+  const owner = rows.find((r) => r.pair_owner && identityOf(r.serverId, identities) === r.pair_owner);
+  if (owner) return filledTag(owner.pair_tag);
+  for (const r of rows) {
+    const tag = filledTag(r.pair_tag);
+    if (tag) return tag;
+  }
+  return null;
 }
 
 export type GroupBadge = { text: string | null; machines: number };

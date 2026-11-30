@@ -892,7 +892,7 @@ fn group_of_three(root: &Path) {
     std::fs::create_dir_all(&dir).unwrap();
     for me in ["s0", "s1", "s2"] {
         let peers: Vec<&str> = ["s0", "s1", "s2"].into_iter().filter(|p| *p != me).collect();
-        std::fs::write(dir.join(format!("{me}.json")), json!({"peers": peers, "gid": "g1", "task": "T"}).to_string()).unwrap();
+        std::fs::write(dir.join(format!("{me}.json")), json!({"peers": peers, "gid": "g1", "task": "T", "tag": {"label": "front", "color": "blue"}}).to_string()).unwrap();
     }
 }
 
@@ -908,6 +908,7 @@ async fn convidado_de_par_ve_o_grupo_dentro_do_acesso() {
     assert_eq!(names(&rows), ["s0", "s1"]);
     let s0 = row(&rows, "s0");
     assert_eq!((&s0["pair_gid"], &s0["pair_peers"], &s0["pair_task"]), (&json!("g1"), &json!(["s1"]), &json!("T")));
+    assert_eq!(s0["pair_tag"], json!({"label": "front", "color": "blue"}), "o par vê a etiqueta, como a tarefa");
     assert_eq!(row(&rows, "s1")["pair_peers"], json!(["s0"]));
     let temp_name = dir.path().file_name().unwrap().to_str().unwrap();
     assert!(!serde_json::to_string(&rows).unwrap().replace(temp_name, "").contains("s2"), "{rows}");
@@ -925,6 +926,7 @@ async fn convidado_de_convite_ve_o_grupo_sem_a_tarefa() {
     let (_, rows) = get_json(format!("http://{}/api/sessions", srv.guest), &t).await;
     let s0 = row(&rows, "s0");
     assert_eq!((&s0["pair_gid"], &s0["pair_peers"], &s0["pair_task"]), (&json!("g1"), &json!([]), &Value::Null));
+    assert!(s0.get("pair_tag").is_none(), "a etiqueta é do dono, como a tarefa: {s0}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1025,6 +1027,7 @@ async fn r4_17_invite_guest_never_reaches_the_remaining_group_routes() {
     let srv = plain_srv(dir.path(), |_| {}).await;
     let t = srv.g.token("s", Kind::Share);
     for (method, route, body) in [(reqwest::Method::DELETE, "pair", json!({})), (reqwest::Method::PUT, "pair/contract", json!({"text": "x"})),
+        (reqwest::Method::PUT, "pair/tag", json!({"label": "x"})),
         (reqwest::Method::POST, "pair-remote", json!({"peer": "outra::x"})), (reqwest::Method::POST, "unpair-remote", json!({}))] {
         let response = client().request(method.clone(), format!("http://{}/api/sessions/s/{route}", srv.guest)).bearer_auth(&t)
             .header("content-type", "application/json").body(body.to_string()).send().await.unwrap();

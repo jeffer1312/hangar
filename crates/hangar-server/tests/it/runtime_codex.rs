@@ -864,6 +864,25 @@ fn stop_terminates_the_commands_the_interrupted_turn_was_running() {
 }
 
 #[test]
+fn current_tool_is_the_newest_command_of_the_running_turn() {
+    use hangar_api::session::{CurrentTool,ToolFamily};
+    let run = |target:&str| Some(CurrentTool { family:ToolFamily::Run,name:"Bash".into(),target:Some(target.into()) });
+    let mut engine = engine();
+    assert_eq!(engine.current_tool(),None);
+    line(&mut engine,json!({"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1"}}}),10.0);
+    line(&mut engine,json!({"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1",
+        "item":{"type":"commandExecution","id":"exec-1","processId":"43041","command":"sleep 300"}}}),10.5);
+    line(&mut engine,json!({"method":"item/started","params":{"threadId":"thread-1","turnId":"turn-1",
+        "item":{"type":"commandExecution","id":"exec-2","processId":"43042","command":"FOO=1 cargo build --release"}}}),10.6);
+    assert_eq!(engine.current_tool(),run("cargo build"));
+    line(&mut engine,json!({"method":"item/completed","params":{"threadId":"thread-1","turnId":"turn-1",
+        "item":{"type":"commandExecution","id":"exec-2","processId":"43042"}}}),10.7);
+    assert_eq!(engine.current_tool(),run("sleep 300"));
+    line(&mut engine,json!({"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":"completed"}}}),11.0);
+    assert_eq!(engine.current_tool(),None,"o que sobra do turno roda ao fundo");
+}
+
+#[test]
 fn usage_limit_has_its_own_problem_and_survives_the_failed_turn() {
     let mut engine = engine();
     line(&mut engine,json!({"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1"}}}),10.0);

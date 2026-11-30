@@ -34,10 +34,14 @@ pub const SIDE_REVIEW: &str = "side-review";
 pub const SIDE_MEDIA: &str = "side-media";
 /// O atalho do editor das linhas na barra lateral e na barra de abas.
 pub const ROW_LAYOUT: &str = "row-layout";
+/// O ⋯ do cabeçalho do primeiro grupo, que edita a etiqueta; só existe com "Cor por grupo".
+pub const GROUP_TAG: &str = "group-tag";
+/// A faixa de chips de filtro sob a busca da barra lateral; só existe com "Chips de filtro" e algum chip.
+pub const FILTER_CHIPS: &str = "filter-chips";
 
 pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, SCHEDULED_TASKS, TOPBAR_REVIEWS,
-    SIDE_REVIEW, SIDE_MEDIA, ROW_LAYOUT];
+    SIDE_REVIEW, SIDE_MEDIA, ROW_LAYOUT, GROUP_TAG, FILTER_CHIPS];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

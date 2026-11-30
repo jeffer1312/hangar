@@ -77,6 +77,10 @@ export const MOBILE_TOUR: readonly TourStep[] = [
 export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'resource-catalog', anchor: 'settings-resource-catalog', need: 'none', screen: 'settings' },
   { id: 'media', anchor: 'chat-more', need: 'none', screen: 'chat' },
+  // Toque longo no cabeçalho do grupo abre a etiqueta: gesto que ninguém descobre sozinho.
+  { id: 'group-tag', anchor: 'group-header', need: 'none', screen: 'home' },
+  // Os chips de filtro só nascem com a opção ligada: quem liga ainda não sabe que tocar filtra.
+  { id: 'filter-chips', anchor: 'filter-chips', need: 'none', screen: 'home' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

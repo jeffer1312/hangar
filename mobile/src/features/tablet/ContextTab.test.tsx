@@ -21,6 +21,9 @@ vi.mock('../pair/identities', () => ({ useIdentities: () => {
 vi.mock('../../stores/servers', () => ({
   useServers: (select: (s: typeof servers) => unknown) => { groupHooks.servers(); return select(servers); },
 }));
+vi.mock('../../stores/prefs', () => ({ prefs: { getBoolean: () => undefined, set: () => {} } }));
+vi.mock('../pair/GroupTagSheet', () => ({ GroupTagSheet: ({ target }: { target: { server: Server; name: string; tag: { label: string | null } | null } | null }) =>
+  target ? createElement('div', { 'data-tag-target': `${target.server.id}::${target.name}::${target.tag?.label ?? ''}` }) : null }));
 vi.mock('../../ui/Glass', () => ({ Glass: ({ children }: { children: ReactNode }) => createElement('div', null, children) }));
 vi.mock('../files/FilesPanel', () => ({ FilesPanel: ({ name }: { name: string }) => createElement('div', null, `files-${name}`) }));
 vi.mock('../activity/ActivityPanel', () => ({ ActivityPanel: ({ name, focused }: { name: string; focused: boolean }) =>
@@ -224,8 +227,27 @@ describe('ContextTab', () => {
     act(() => root.render(createElement(ContextTab, { serverId: 'srv', name: 'sess' })));
     expect(container.textContent).toContain(m.native_group_panel_title({ count: 2 }));
     expect(container.textContent).toContain('par');
-    expect(container.querySelector('[role="button"]')).toBeNull();
+    // O único botão do cartão é o da etiqueta; os membros ficam como texto.
+    expect([...container.querySelectorAll('[role="button"]')].map((b) => b.getAttribute('aria-label'))).toEqual([m.group_tag_menu()]);
     expect(container.querySelector('[aria-label^="' + m.linked_children_open() + '"]')).toBeNull();
+  });
+
+  it('o cartão mostra a etiqueta do grupo e o botão abre a folha pela sessão aberta', () => {
+    state.rows = [session('sess', { pair_gid: 'g', pair_tag: { label: 'bulas', color: 'pink' } }), session('par', { pair_gid: 'g' })];
+    render();
+    expect(container.textContent).toContain('bulas');
+    act(() => container.querySelector<HTMLButtonElement>(`[aria-label="${m.group_tag_menu()}"]`)!.click());
+    expect(container.querySelector('[data-tag-target]')?.getAttribute('data-tag-target')).toBe('srv::sess::bulas');
+  });
+
+  it.each([
+    ['membro orq', [session('sess', { pair_gid: 'g' }), session('arbitro', { pair_gid: 'g', provider: 'orq' })]],
+    ['sessão só de leitura', [session('sess', { pair_gid: 'g', guest_kind: 'pair' }), session('par', { pair_gid: 'g', guest_kind: 'pair' })]],
+  ] as const)('grupo com %s não oferece o botão da etiqueta', (_case, rows) => {
+    state.rows = [...rows];
+    render();
+    expect(container.textContent).toContain(m.native_group_panel_title({ count: 2 }));
+    expect(container.querySelector(`[aria-label="${m.group_tag_menu()}"]`)).toBeNull();
   });
 
   it('só assina servidores e identidades enquanto o cartão de grupo está montado', () => {
@@ -270,7 +292,7 @@ describe('ContextTab', () => {
       expect(container.textContent).toContain(m.native_group_panel_child_of({ name: 'filha' }));
       expect(container.textContent).toContain('desligado::ausente');
       expect(container.textContent).toContain('visitante::externa');
-      const members = [...container.querySelectorAll<HTMLButtonElement>('button[aria-label]')];
+      const members = [...container.querySelectorAll<HTMLButtonElement>('button[aria-label]')].filter((b) => b.getAttribute('aria-label') !== m.group_tag_menu());
       expect(members).toHaveLength(3);
       expect(members.map(button => button.textContent)).toEqual([
         expect.stringContaining('filha'), expect.stringContaining('neta'), expect.stringContaining('remota'),
@@ -295,7 +317,7 @@ describe('ContextTab', () => {
     expect(container.textContent).toContain(m.native_group_panel_title({ count: 2 }));
     expect(container.textContent).toContain('desligado::ausente');
     expect(container.textContent).not.toContain(m.native_group_panel_working({ count: 0 }));
-    expect(container.querySelector('button[aria-label]')).toBeNull();
+    expect(container.querySelector(`button[aria-label^="${m.linked_children_open()}"]`)).toBeNull();
     state.rows = [session('sess', { pair_gid: 'g' })];
     render();
     expect(container.textContent).not.toContain(m.native_group_panel_title({ count: 1 }));

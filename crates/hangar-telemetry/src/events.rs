@@ -398,6 +398,29 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_tabs_machine", ROW_TAB_SLOTS),
     ("row_tabs_folder", ROW_TAB_SLOTS),
     ("row_tabs_branch", ROW_TAB_SLOTS),
+    // Melhorias opcionais da lista (`RowOption` do nativo, `ROW_OPTIONS` do core): ligada ou não, por vista.
+    ("row_sidebar_group_colors", ON_OFF),
+    ("row_sidebar_machine_remote_only", ON_OFF),
+    ("row_sidebar_group_rows_trim", ON_OFF),
+    ("row_sidebar_row_ask_fill", ON_OFF),
+    ("row_sidebar_collapsed_summary", ON_OFF),
+    ("row_sidebar_filter_chips", ON_OFF),
+    ("row_sidebar_row_compact", ON_OFF),
+    ("row_sidebar_collapse_all", ON_OFF),
+    ("row_sidebar_current_tool", ON_OFF),
+    ("row_tabs_group_colors", ON_OFF),
+    ("row_tabs_group_rows_trim", ON_OFF),
+    ("row_tabs_row_ask_fill", ON_OFF),
+    ("row_tabs_current_tool", ON_OFF),
+    ("list_group_colors", ON_OFF),
+    ("list_machine_remote_only", ON_OFF),
+    ("list_group_rows_trim", ON_OFF),
+    ("list_row_ask_fill", ON_OFF),
+    ("list_collapsed_summary", ON_OFF),
+    ("list_filter_chips", ON_OFF),
+    ("list_row_compact", ON_OFF),
+    ("list_collapse_all", ON_OFF),
+    ("list_current_tool", ON_OFF),
 ];
 
 /// A preferência e o valor dela pela lista `SETTINGS`: preferência fora da lista é `None`, valor fora sai `other`.
@@ -849,6 +872,9 @@ mod tests {
         assert_eq!(pair("modelo", "opus"), None);
         assert_eq!(pair("row_sidebar_model", "line4"), Some(("row_sidebar_model", "line4")));
         assert_eq!(pair("row_tabs_cost", "line1"), Some(("row_tabs_cost", "other")), "faixa da barra lateral não vale na aba");
+        assert_eq!(pair("row_sidebar_group_colors", "on"), Some(("row_sidebar_group_colors", "on")));
+        assert_eq!(pair("list_current_tool", "off"), Some(("list_current_tool", "off")));
+        assert_eq!(pair("row_tabs_row_compact", "on"), None, "a aba não oferece a lista compacta");
         let unique: std::collections::BTreeSet<&str> = SETTINGS.iter().map(|(s, _)| *s).collect();
         assert_eq!(unique.len(), SETTINGS.len());
     }

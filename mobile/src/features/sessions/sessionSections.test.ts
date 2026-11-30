@@ -143,3 +143,28 @@ describe('sessão caída pelo sistema', () => {
     expect(sections.some((s) => s.id === 'state:awaiting_input')).toBe(false);
   });
 });
+
+describe('aparência do bloco do grupo', () => {
+  const tagged = rows.map((r) => r.serverId === 'nb' && r.pair_gid ? { ...r, pair_tag: { label: 'bulas', color: 'pink' as const } } : r);
+  const build = (collapsed = new Set<string>()) =>
+    buildSessionSections(tagged, 'collapsed', 'none', '', collapsed, undefined, groupGlobal(tagged, ids), undefined, ids);
+
+  it('o cabeçalho leva gid, etiqueta da dona, código da tarefa e o estado de cada membro', () => {
+    const head = build().flatMap((s) => [...s.heads.values()])[0];
+    expect(head).toMatchObject({ gid: 'g1', tag: { label: 'bulas', color: 'pink' }, code: 'ABC-1', states: ['working', 'idle', 'idle', 'idle'] });
+  });
+
+  it('cada membro sabe o grupo dele e só o último fecha a faixa', () => {
+    const sections = build();
+    const members = sections.flatMap((s) => s.data).filter((r) => r.pair_gid);
+    const marks = members.map((r) => sections[0].rowGroups.get(key(r)));
+    expect(marks.every((g) => g?.head.gid === 'g1')).toBe(true);
+    expect(marks.map((g) => g?.last)).toEqual([false, false, false, true]);
+    expect(sections[0].rowGroups.has('nb::solta')).toBe(false);
+  });
+
+  it('recolhido, o estado de todos os membros continua no cabeçalho', () => {
+    const head = build(new Set(['pair:fed:lab/g1'])).flatMap((s) => [...s.heads.values()])[0];
+    expect(head).toMatchObject({ collapsed: true, states: ['working', 'idle', 'idle', 'idle'] });
+  });
+});
