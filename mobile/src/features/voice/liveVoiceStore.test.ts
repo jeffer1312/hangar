@@ -650,13 +650,15 @@ describe('configuração e memória do servidor capturado', () => {
     expect(useLiveVoice.getState().view.settings).toMatchObject({ guest: true, accounts: [], error: null });
   });
 
-  test('falha de /api/me que não é 404 aparece em vez de tratar o convidado como dono', async () => {
+  test('falha de /api/me que não é 404 vai ao diário e não trata o convidado como dono', async () => {
     openA(); await settle();
     api.me.mockRejectedValueOnce(Object.assign(new Error('503: me_failed'), { status: 503 }));
     api.accounts.mockClear();
+    api.diag.mockClear();
     useLiveVoice.getState().openSettings(); await settle();
-    expect(useLiveVoice.getState().view.settings.error).toBe('503: me_failed');
+    expect(useLiveVoice.getState().view.settings.error).toBeNull();
     expect(api.accounts).not.toHaveBeenCalled();
+    expect(api.diag).toHaveBeenCalledWith(expect.objectContaining({ evento: 'voz.me_falhou', nivel: 'aviso' }));
   });
 
   test('falha HTTP sem código preserva causa ao carregar modelos', async () => {

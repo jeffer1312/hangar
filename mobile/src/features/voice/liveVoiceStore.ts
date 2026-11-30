@@ -271,10 +271,18 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
   }
   async function loadDetails(server: Server): Promise<void> {
     const sequence = ++detailsSequence;
-    updateSettings(server, view => ({ ...view, error: null, accounts: [] }));
+    updateSettings(server, view => ({ ...view, error: null }));
     try {
-      // Só o 404 (servidor anterior aos convidados com login) vale como dono; outra falha aparece.
-      const me = await getMeForServer(server).catch((error: { status?: number }) => { if (error.status === 404) return null; throw error; });
+      // Só o 404 (servidor anterior aos convidados com login) vale como dono. Outra falha é passageira: vai ao
+      // diário e a lista fica como estava, sem aviso na tela.
+      let me: Awaited<ReturnType<typeof getMeForServer>> | null = null;
+      try { me = await getMeForServer(server); }
+      catch (error) {
+        if ((error as { status?: number }).status !== 404) {
+          if (sequence === detailsSequence) registrarDiag({ evento: 'voz.me_falhou', nivel: 'aviso', codigo: errorCode(error) });
+          return;
+        }
+      }
       const guest = me?.role === 'guest';
       const accounts = guest ? [] : await listarCredenciais(server);
       if (sequence === detailsSequence && sameServer(get().server, server)) updateSettings(server, view => ({ ...view, guest, accounts: accounts.filter(account => account.tipo === 'codex') }));

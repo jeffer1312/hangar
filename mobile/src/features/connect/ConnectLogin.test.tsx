@@ -39,6 +39,7 @@ import { ConnectLogin } from './ConnectLogin';
 import * as m from '../../paraglide/messages';
 
 const notebook: Server = { id: 'g1', label: 'notebook', baseUrl: 'https://notebook.acme.hangar.dev.br', token: 'guest-token' };
+const desktop: Server = { id: 'g2', label: 'desktop', baseUrl: 'https://desktop.acme.hangar.dev.br', token: 'guest-token-2' };
 let root: Root;
 let el: HTMLDivElement;
 const button = (label: string) => [...el.querySelectorAll('[role="button"], button')].find((b) => b.getAttribute('aria-label') === label) as HTMLElement | undefined;
@@ -71,7 +72,7 @@ afterEach(async () => {
 describe('entrar pela tela do Connect', () => {
   it('nome de convidada entra como na tela inicial e escolhe as máquinas', async () => {
     const signIn = vi.fn(async () => {});
-    const signInAnywhere = vi.fn(async () => ({ kind: 'guest' as const, host: 'notebook.acme.hangar.dev.br', servers: [notebook] }));
+    const signInAnywhere = vi.fn(async () => ({ kind: 'guest' as const, host: 'notebook.acme.hangar.dev.br', servers: [notebook, desktop] }));
     useConnect.setState({ signIn, signInAnywhere });
     await act(async () => root.render(<ConnectLogin />));
     await click('fixture-login');
@@ -80,6 +81,11 @@ describe('entrar pela tela do Connect', () => {
     await click(m.login_entrar());
     expect(signInAnywhere).toHaveBeenCalledWith('ana@casa', 'fixture-right');
     expect(signIn).not.toHaveBeenCalled();
-    expect(el.textContent).toContain('notebook');
+    const desktopRow = el.querySelector('[role="checkbox"][aria-label="desktop"]') as HTMLElement;
+    expect(desktopRow).toBeTruthy();
+    await act(async () => desktopRow.click());
+    await click(m.login_guest_enter_one());
+    expect(useServers.getState().servers.map((s) => s.label)).toEqual(['notebook']);
+    expect(mocks.replace).toHaveBeenCalledWith('/');
   });
 });
