@@ -1212,10 +1212,10 @@ fn show_system_notification(title: &str, body: &str) {
 }
 
 impl Hangar {
-    pub fn new(runtime: Arc<Runtime>, appearance_error: Option<String>, crash: Option<String>, links: async_channel::Receiver<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(runtime: Arc<Runtime>, appearance_error: Option<String>, crash: Option<crate::Crash>, links: async_channel::Receiver<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.set_global(links::Owner(cx.entity().downgrade()));
-        let mut client_telemetry = device::ClientTelemetry::new(crash.as_deref());
-        if let Some(error) = crash {
+        let mut client_telemetry = device::ClientTelemetry::new(crash.as_ref());
+        if let Some(crate::Crash { error, .. }) = crash {
             cx.defer_in(window, move |_, window, cx| {
                 let desc = tr("crash_desc").replace("{error}", &error);
                 chrome::confirm_alert(window, cx, tr("crash_title"), desc, tr("crash_copy"), ButtonVariant::Primary,

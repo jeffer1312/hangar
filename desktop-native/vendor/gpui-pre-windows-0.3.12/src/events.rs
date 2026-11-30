@@ -1753,11 +1753,14 @@ fn parse_ime_composition_string(ctx: HIMC, comp_type: IME_COMPOSITION_STRING) ->
 
 #[inline]
 fn retrieve_composition_cursor_position(ctx: HIMC) -> usize {
-    unsafe { ImmGetCompositionStringW(ctx, GCS_CURSORPOS, None, 0) as usize }
+    unsafe { ImmGetCompositionStringW(ctx, GCS_CURSORPOS, None, 0) }.max(0) as usize
 }
 
 fn should_use_ime_cursor_position(ctx: HIMC, cursor_pos: usize) -> bool {
-    let attrs_size = unsafe { ImmGetCompositionStringW(ctx, GCS_COMPATTR, None, 0) } as usize;
+    // O IMM devolve erro negativo (IMM_ERROR_NODATA); como `usize` ele vira um `vec!` impossível e o app aborta.
+    let Ok(attrs_size) = usize::try_from(unsafe { ImmGetCompositionStringW(ctx, GCS_COMPATTR, None, 0) }) else {
+        return false;
+    };
     if attrs_size == 0 {
         return false;
     }

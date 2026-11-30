@@ -648,7 +648,7 @@ pub enum Kind {
     List(&'static [&'static str]),
     /// Número de versão público: 1 a 4 segmentos numéricos, com letra final opcional, ou `absent`.
     Number,
-    /// Lugar de um pânico no código do Hangar (`crates.hangar-server.src.x:12`) ou `dependency`.
+    /// Lugar de um pânico no código do Hangar (`crates.hangar-server.src.x:12`, `desktop-native.src.x:12`) ou `dependency` (no app de desktop, `dependency.<crate>`).
     Site,
 }
 
@@ -703,7 +703,7 @@ pub fn closed(table: &[(&str, Kind)], key: &str, value: &str) -> Option<String> 
     Some(match kind {
         Kind::List(values) => Code::known(value, values).as_str().to_owned(),
         Kind::Number => if value == "absent" || is_number(value) { value.to_owned() } else { "other".to_owned() },
-        Kind::Site => if value == "dependency" || (value.starts_with("crates.") && is_name(value)) { value.to_owned() } else { "other".to_owned() },
+        Kind::Site => if value == "dependency" || (["crates.", "desktop-native.", "dependency."].iter().any(|p| value.starts_with(p)) && is_name(value)) { value.to_owned() } else { "other".to_owned() },
     })
 }
 
@@ -913,6 +913,8 @@ mod tests {
         assert_eq!(closed(MACHINE, "os_version", "24.04").as_deref(), Some("24.04"));
         assert_eq!(closed(MACHINE, "os_name", "Minha Distro").as_deref(), Some("other"));
         assert_eq!(closed(CONTEXT, "panic_at", "crates.hangar-server.src.runtime.claude:12").as_deref(), Some("crates.hangar-server.src.runtime.claude:12"));
+        assert_eq!(closed(CONTEXT, "panic_at", "desktop-native.src.interaction:171").as_deref(), Some("desktop-native.src.interaction:171"));
+        assert_eq!(closed(CONTEXT, "panic_at", "dependency.accesskit_consumer").as_deref(), Some("dependency.accesskit_consumer"));
         assert_eq!(closed(CONTEXT, "panic_at", "home.jefferson.cargo:1").as_deref(), Some("other"));
         for (table, _) in [(MACHINE, 0), (CONTEXT, 1)] {
             for (key, kind) in table {
