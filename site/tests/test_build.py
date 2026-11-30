@@ -103,9 +103,14 @@ class BuildTest(unittest.TestCase):
             self.assertIn('hreflang="en" href="https://hangar.dev.br/en/telemetry"', html)
 
     def test_markdown_outside_the_supported_subset_stops_the_build(self):
-        for text in ("```\nx\n```", "1. um", "> citação", "#### quatro", "---", "um *itálico*", "linha\n- lista colada", "- item\n  - aninhado"):
+        for text in ("```\nx\n```", "1. um", "> citação", "#### quatro", "---", "um *itálico*", "linha\n- lista colada", "- item\n  - aninhado",
+                     "![imagem](https://example.org/a.png)", "um _itálico_", "| a | b |\n|---|\n| 1 | 2 |"):
             with self.assertRaises(SystemExit, msg=text):
                 build.markdown_html(text)
+
+    def test_repeated_titles_get_distinct_anchors(self):
+        html, _ = build.markdown_html("## A\n\n## A-1\n\n## A")
+        self.assertEqual(re.findall(r'id="([^"]+)"', html), ["a", "a-1", "a-2"])
 
     def test_telemetry_links_go_to_the_site_page(self):
         self.assertIn('href="/telemetria"', (self.out / "index.html").read_text(encoding="utf-8"))

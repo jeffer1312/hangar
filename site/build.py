@@ -193,6 +193,8 @@ def inline(text):
         return f"\x00{len(keep) - 1}\x00"
 
     text = re.sub(r"`([^`]+)`", lambda m: stash(f"<code>{esc(m[1])}</code>"), text)
+    if "![" in text or re.search(r"(?<!\w)_[^_\s][^_]*_(?!\w)", text):
+        raise SystemExit(f"imagem ou ênfase sem suporte no build do site: {text}")
     text = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", lambda m: stash(f'<a href="{esc(doc_link(m[2]))}">{esc(m[1])}</a>'), text)
     text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", esc(text))
     if "*" in text:
@@ -204,9 +206,12 @@ def inline(text):
 
 def slug(title, seen):
     base = re.sub(r"[^\w\- ]", "", title.replace("`", "").lower()).replace(" ", "-")
-    n = seen.get(base, 0)
-    seen[base] = n + 1
-    return base if n == 0 else f"{base}-{n}"
+    ident, n = base, 0
+    while ident in seen:
+        n += 1
+        ident = f"{base}-{n}"
+    seen.add(ident)
+    return ident
 
 
 def table_row(line):
@@ -216,7 +221,7 @@ def table_row(line):
 
 def markdown_html(text):
     """Só o Markdown que o docs/telemetria.md usa; o resto para o build em vez de sair cru na página."""
-    out, toc, seen = [], [], {}
+    out, toc, seen = [], [], set()
     for block in re.split(r"\n\s*\n", text.strip()):
         lines = block.split("\n")
         first = lines[0]
@@ -229,7 +234,7 @@ def markdown_html(text):
             out.append(f'<h{level} id="{ident}">{inline(title)}</h{level}>')
         elif first.startswith("|"):
             head, rule, *rows = [table_row(line) for line in lines]
-            if not all(re.fullmatch(r":?-+:?", c) for c in rule) or any(len(r) != len(head) for r in rows):
+            if len(rule) != len(head) or not all(re.fullmatch(r":?-+:?", c) for c in rule) or any(len(r) != len(head) for r in rows):
                 raise SystemExit(f"tabela fora do formato: {first}")
             th = "".join(f"<th>{inline(c)}</th>" for c in head)
             body = "".join("<tr>" + "".join(f"<td>{inline(c)}</td>" for c in r) + "</tr>" for r in rows)
