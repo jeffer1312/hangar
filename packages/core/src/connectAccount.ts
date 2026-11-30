@@ -54,9 +54,10 @@ async function request(base: string, path: string, init: RequestInit): Promise<u
     throw fail(REASONS.includes(body.reason) ? `connect_${String(body.reason)}` : 'connect_request_failed', response.status,
       typeof body.error === 'string' && 'reason' in body);
   }
-  // O 202 do e-mail e da recuperação pode vir sem corpo.
   const text = response.status === 204 ? '' : await response.text();
-  try { return text ? JSON.parse(text) as unknown : null; }
+  // Só o 202 do e-mail e da recuperação e o 204 vêm sem corpo; 200 vazio é resposta fora do contrato.
+  if (!text && (response.status === 202 || response.status === 204)) return null;
+  try { return JSON.parse(text) as unknown; }
   catch { throw fail('connect_response_invalid', response.status); }
 }
 
