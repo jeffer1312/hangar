@@ -224,6 +224,7 @@ entrega mais de 30 s depois de acontecer leva só `up`: o resto já seria o esta
 | `stop_cause` | parada de fora do Hangar: o sinal ou o evento do console (`sigterm`, `sigint`, `ctrl_c`, `ctrl_break`, `ctrl_close`, `ctrl_logoff`, `ctrl_shutdown`) ou `none` |
 | `credential`, `access_left`, `login_left` | renovação do login do Claude: onde o login mora (`file`, `no_file`, `unreadable`, `keychain`, `cleared`: o CLI apagou os tokens) e quanto falta para o acesso e a renovação vencerem (`none`, `expired`, `lt1h`, `lt24h`, `ok`); a conta não sai |
 | `sessions`, `working`, `sessions.<provider>.<terminal\|headless>` | sessões vivas, trabalhando e por provedor e superfície, nas faixas de contagem |
+| `psmux_version` | na queda da leitura direta do psmux: `below_min` (abaixo da 3.3.8), `min_or_newer` ou `unreadable` (o `-V` não respondeu ou não traz a versão do psmux); o texto do `-V` não sai |
 | `provider`, `surface`, `model`, `state`, `cli` | da sessão da falha: provedor, superfície, modelo da lista curta (motor sai `engine`), estado (`working`, `idle`, `awaiting_input`) e versão da CLI dela |
 | `client`, `client_version`, `runtime`, `resumed` | falha de app: qual (`ios`, `android`, `native`, `pwa`), a versão em números (o celular e o desktop nativo mandam em toda linha), no celular o número do binário (`runtime`, o `native-N` sem o prefixo, que a atualização pelo ar não troca) e se ele tinha acabado de voltar à tela (`lt5s`, `lt30s`, `no`) |
 | `accounts`, `no_login`, `spent`, `quota_unread`, `full` | troca de conta sem folga: quantas contas havia e quantas sem login, gastas, com cota não lida e cheias |
@@ -257,6 +258,7 @@ vínculo ainda chegando, não sai).
 | `work_review_refresh_failed` | a revisão do trabalho não foi relida | conector fora, tempo esgotado, login pedido… |
 | `limit_switch_no_room` | limite batido e nenhuma conta com folga | nenhuma outra conta, sem login, todas gastas, cota não lida, todas cheias |
 | `headless_processo_caiu`, `headless_caiu` | o processo sem terminal terminou sozinho | morto pelo sistema (`sigkill`), saída com erro, saída no meio do turno, sem login… |
+| `psmux_direct_off` | a lista do Windows deixou de ler o psmux direto e voltou a abrir o `tmux.exe` | versão do psmux abaixo da 3.3.8 ou ilegível, resposta direta diferente da do CLI, servidor do psmux sem resposta ou com registro ilegível… (o código `psmux_direct_*`). Sai uma vez por motivo, até a leitura direta voltar |
 | `server_exit` | o servidor caiu, também antes de ficar pronto (a vida que não chegou a atender, vista pela subida seguinte em até 1 h, com a hora em que nasceu) | falta de memória, pânico, sinal, código de saída, vigia do sistema (no Windows, o lançador que encerrou o servidor travado)… |
 | `server_stopped` | o servidor foi parado sem o Hangar pedir (o reinício e a atualização do Hangar ficam fora) | `system`: sinal ou evento do console; `unknown`: parada sem causa gravada |
 | `terminal_fallen` | o terminal de uma sessão foi encerrado pelo sistema | `out_of_memory`, `died` |

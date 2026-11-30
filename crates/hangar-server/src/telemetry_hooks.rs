@@ -68,6 +68,7 @@ pub fn spawn(st: &Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
     let _ = APP.set(Arc::downgrade(st));
     hangar_usage_diary::set_build(telemetry.build());
     crate::update::stop_intent::count_previous_exits(&telemetry);
+    crate::list::mux::on_direct_off(report_psmux_off);
     crate::telemetry_ctx::start_cpu_sampler();
     Some(tokio::spawn(turns(st.list.clone(), telemetry)))
 }
@@ -350,6 +351,12 @@ pub(crate) fn report_health(code: &'static str, cause: &str, severity: hangar_us
         }
         Err(_) => write(),
     }
+}
+
+/// A lista do psmux passou a ir pelo CLI. Quem chama só avisa quando o motivo muda.
+fn report_psmux_off(off: crate::list::mux::DirectOff) {
+    report_health("psmux_direct_off", off.cause, hangar_usage_diary::Severity::Warn, None,
+        vec![("psmux_version", off.version.as_str().to_owned())], None);
 }
 
 /// O motor dos testes do servidor; `consent` responde ao aviso, senão fica sem resposta.

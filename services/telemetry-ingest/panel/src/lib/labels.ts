@@ -187,6 +187,7 @@ export const HEALTH_CODES: Record<string, string> = {
   headless_processo_caiu: "O processo da sessão sem terminal terminou sozinho.",
   headless_caiu: "O processo da sessão sem terminal terminou sozinho.",
   server_exit: "O servidor do Hangar parou.",
+  psmux_direct_off: "A lista das sessões deixou de ler o psmux direto e voltou a abrir o tmux.exe.",
   erro_criacao_sessao: "A sessão pedida não pôde ser criada.",
 };
 
@@ -287,6 +288,22 @@ export const CAUSES: Record<string, string> = {
   serve_failed: "o servidor não conseguiu abrir a porta para atender",
   panic: "o servidor quebrou por um erro no código",
   none: "nenhuma causa informada",
+  // Leitura direta do psmux (Windows)
+  psmux_direct_version: "a versão do psmux é anterior à 3.3.8 ou não foi reconhecida",
+  psmux_direct_version_unread: "o tmux.exe -V não respondeu",
+  psmux_direct_mismatch: "a resposta direta do psmux não bateu com a do tmux.exe",
+  psmux_direct_unparsed: "a resposta direta do psmux veio fora do formato",
+  psmux_direct_timeout: "o servidor do psmux demorou demais para responder",
+  psmux_direct_registry: "o registro dos servidores do psmux não pôde ser lido",
+  psmux_direct_auth: "o servidor do psmux recusou a chave",
+  psmux_direct_empty: "o servidor do psmux respondeu vazio",
+  psmux_direct_connect: "não deu para conectar no servidor do psmux",
+  psmux_direct_io: "a conversa com o servidor do psmux falhou",
+  psmux_direct_reset: "o servidor do psmux derrubou a conexão",
+  psmux_direct_aborted: "a conexão com o servidor do psmux foi abortada",
+  psmux_direct_oversized: "a resposta do servidor do psmux passou do tamanho máximo",
+  psmux_direct_encoding: "a resposta do servidor do psmux não era texto válido",
+  psmux_direct_panicked: "a leitura direta do psmux quebrou por um erro interno",
   // Criação de sessão
   name_invalid: "o nome da sessão é inválido",
   headless_provider_unsupported: "esse agente não roda sem terminal",
@@ -536,6 +553,8 @@ export const CONTEXT_LABEL: Record<string, [label: string, values: Record<string
   exit: ["Como o processo saiu", { code_0: "saiu normalmente (código 0)", code_1: "saiu com código 1", code_other: "saiu com outro código de erro",
     sigkill: "morto pelo sistema (SIGKILL)", sigterm: "parado por pedido (SIGTERM)", sigsegv: "quebrou por acesso inválido à memória (SIGSEGV)",
     sigabrt: "abortou (SIGABRT)", signal_other: "encerrado por outro sinal", none: "sem informação" }],
+  psmux_version: ["Versão do psmux", { below_min: "anterior à 3.3.8", min_or_newer: "3.3.8 ou mais nova",
+    unreadable: "não lida (o tmux.exe -V não respondeu ou não trouxe a versão)" }],
 };
 export const MACHINE_LABEL: Record<string, [label: string, values: Record<string, string> | null]> = {
   cpus: ["Núcleos", { "1-2": "1 a 2", "3-4": "3 a 4", "5-8": "5 a 8", "9-16": "9 a 16", "17-32": "17 a 32", ge33: "33 ou mais" }],
