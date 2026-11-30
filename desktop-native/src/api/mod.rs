@@ -515,10 +515,14 @@ impl Api {
     pub async fn send_conversation(&self, name: &str, text: &str) -> Result<Delivery, Failure> {
         let r = self.post_input(name, &json!({"text": text, "delivery": "conversation"})).await?;
         if r.status() == StatusCode::UNPROCESSABLE_ENTITY {
-            let (body, failure) = failed_response(r, true, "POST", Some(self.base.as_str()), Some(self)).await;
-            return if rejects_delivery_field(body.as_ref()) {
-                self.send(name, text).await.map(|delivery| Delivery { conversation: Some(false), ..delivery })
-            } else { Err(settle_input_refusal(failure)) };
+            let url = r.url().clone();
+            // O diário só recebe a recusa de verdade: a do servidor anterior é a volta esperada à fila comum.
+            let (body, failure) = failed_response(r, true, "POST", Some(self.base.as_str()), None).await;
+            if rejects_delivery_field(body.as_ref()) {
+                return self.send(name, text).await.map(|delivery| Delivery { conversation: Some(false), ..delivery });
+            }
+            diary::http_failure(self, "POST", &url, 422, failure.code.as_deref());
+            return Err(settle_input_refusal(failure));
         }
         self.delivery(r).await
     }

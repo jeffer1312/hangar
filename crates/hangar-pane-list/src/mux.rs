@@ -239,18 +239,23 @@ impl Direct {
     }
     /// Desliga o direto. O diário recebe a queda só quando o motivo muda, não a cada nova tentativa.
     fn off(&self, code: &'static str, version: PsmuxVersion, seen: Option<&str>, backoff: bool) {
-        let (new, unreported) = {
+        // O motivo fica reservado já sob a trava: duas leituras que caem juntas no mesmo servidor avisam uma vez só.
+        let (new, before) = {
             let mut state = self.state();
             state.gate = Gate::Off { at: std::time::Instant::now(), backoff };
             if backoff { state.strikes = state.strikes.saturating_add(1); }
-            (state.logged.replace(code) != Some(code), state.reported != Some(code))
+            let before = state.reported.replace(code);
+            (state.logged.replace(code) != Some(code), (before != Some(code)).then_some(before))
         };
         // A versão recusada é reconferida a cada `REVALIDATE` sem abrir nada: só o motivo novo vai ao log.
         if (new || backoff) && hangar_core::warn_limit::allow(None, code) {
             let seen = seen.map(|v| v.split_whitespace().collect::<Vec<_>>().join(" "));
             tracing::warn!(code, version = version.as_str(), ?seen, "psmux: leitura direta desligada; a lista segue pelo CLI");
         }
-        if unreported && self.report(DirectOff { cause: code, version }) { self.state().reported = Some(code); }
+        if let Some(before) = before && !self.report(DirectOff { cause: code, version }) {
+            let mut state = self.state();
+            if state.reported == Some(code) { state.reported = before; }
+        }
     }
     fn report(&self, off: DirectOff) -> bool {
         #[cfg(test)]

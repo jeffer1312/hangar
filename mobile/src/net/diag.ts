@@ -105,7 +105,9 @@ export function iniciarDiag(settings?: () => Pick<EventoDiag, 'values' | 'device
         pilha: (report.stack || report.componentStack).slice(0, 300),
         operacao: [report.metadata.runtime, report.metadata.updateId].filter(Boolean).join(' · '),
       };
-      const eventos = [{ ...event, ...build }, { ...fatalTelemetryEvent(report), ...build, cliente: client, cli, seq: ++seq }];
+      // A queda pode ter sido noutro binário: o runtime é o do relatório, nunca o do app que a reenvia.
+      const fatalBuild = { ...build, runtime: report.metadata.runtime ?? undefined };
+      const eventos = [{ ...event, ...fatalBuild }, { ...fatalTelemetryEvent(report), ...fatalBuild, cliente: client, cli, seq: ++seq }];
       const response = await fetch(`${base}/api/diag`, {
         method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${server.token}` },
         body: JSON.stringify({ eventos }), signal: AbortSignal.timeout(8000),

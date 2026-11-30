@@ -936,8 +936,8 @@ mod tests {
     #[test]
     fn the_mobile_screens_cover_every_expo_route() {
         fn routes(dir: &std::path::Path, base: &std::path::Path, out: &mut Vec<String>) {
-            for entry in std::fs::read_dir(dir).unwrap().flatten() {
-                let path = entry.path();
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
                 if path.is_dir() { routes(&path, base, out); continue; }
                 let name = path.file_name().unwrap().to_string_lossy();
                 if !name.ends_with(".tsx") || name.starts_with('_') || name.starts_with('+') { continue; }

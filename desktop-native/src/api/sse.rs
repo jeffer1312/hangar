@@ -68,7 +68,10 @@ pub async fn run(api: Api, name: Option<String>, tx: Sender<Update>) {
                         return Err(Failure::local("network_error"));
                     }
                 };
-                let data: Value = serde_json::from_str(&item.data).map_err(|_| Failure::local("invalid_response"))?;
+                let Ok(data) = serde_json::from_str::<Value>(&item.data) else {
+                    if name.is_none() && item.event == "sessions" { diary::list_failed(&api, diary::LIST_EVENTS, "json_invalido"); }
+                    return Err(Failure::local("invalid_response"));
+                };
                 let chat_event = if item.event == "message" || item.event == "queue_confirmed" {
                     Some(serde_json::from_value::<ChatEvent>(data.clone()).map_err(|_| Failure::local("invalid_response"))?)
                 } else { None };

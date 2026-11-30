@@ -281,7 +281,7 @@ export const CAUSES: Record<string, string> = {
   respawn_failed: "não deu para subir o processo de novo",
   not_logged_in: "a conta do agente está sem login",
   // Parada do servidor
-  out_of_memory: "faltou memória e o sistema matou o servidor",
+  out_of_memory: "faltou memória e o sistema encerrou o processo",
   signal: "o servidor recebeu um sinal para parar",
   exit_code: "o servidor saiu com código de erro",
   core_dump: "o servidor quebrou e o sistema guardou o core dump",

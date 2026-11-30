@@ -270,19 +270,20 @@ fn wait_watching(child: &mut std::process::Child, hangar_dir: &Path, file: Optio
         // Voltou a responder: um travamento seguinte é outro, e vai ao log e ao diário.
         if verdict == Some(crate::watchdog::Verdict::Passed) { hung = false; }
         if let Some(crate::watchdog::Verdict::Withheld(rounds)) = verdict {
+            let reply = reply.map_or("no_address", crate::watchdog::HealthReply::as_str);
             if !hung {
                 hung = true;
                 say(file, log, &format!("launch_backend_hung: hangar-server pid {pid} sem responder a saúde em {rounds} rodadas seguidas; encerrando"));
-                let reply = reply.map_or("no_address", crate::watchdog::HealthReply::as_str);
                 record(log, "lancador.travado", serde_json::json!({"evento": "lancador.travado", "nivel": "erro", "codigo": "server_hung", "rodadas": rounds,
                     "resposta": reply}));
-                if let Err(error) = hangar_boot::trace::outside(hangar_dir, pid, None, Some("watchdog"), Some(reply)) {
-                    say(file, log, &format!("launch_boot_trace_unwritable: {error}"));
-                }
             }
             // O reinício só é contado para o `hangar-doctor` com o filho de fato fora.
             match child.kill() {
                 Ok(()) => {
+                    // A causa só vai ao arquivo da subida com o encerramento confirmado: sem ele, a saída é de outra causa.
+                    if let Err(error) = hangar_boot::trace::outside(hangar_dir, pid, None, Some("watchdog"), Some(reply)) {
+                        say(file, log, &format!("launch_boot_trace_unwritable: {error}"));
+                    }
                     let status = child.wait()?;
                     note_restart_for_doctor(pid, rounds, file, log);
                     return Ok(status);

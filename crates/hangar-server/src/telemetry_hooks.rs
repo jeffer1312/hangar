@@ -456,17 +456,19 @@ mod tests {
     #[test]
     fn telemetry_catalog_knows_every_server_code_and_module() {
         use hangar_telemetry::events::{SERVER_CODES, WARN_CODES, WARN_MODULES};
-        fn sources(dir: &std::path::Path, out: &mut Vec<String>) {
-            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        fn sources(dir: &std::path::Path, out: &mut Vec<String>) -> std::io::Result<()> {
+            for entry in std::fs::read_dir(dir)? {
+                let entry = entry?;
                 let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
-                if path.is_dir() { if name != "target" && !name.starts_with('.') { sources(&path, out); } }
-                else if name.ends_with(".rs") && let Ok(text) = std::fs::read_to_string(&path) { out.push(text); }
+                if path.is_dir() { if name != "target" && !name.starts_with('.') { sources(&path, out)?; } }
+                else if name.ends_with(".rs") { out.push(std::fs::read_to_string(&path)?); }
             }
+            Ok(())
         }
         fn name_at(text: &str) -> &str { &text[..text.find(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')).unwrap_or(text.len())] }
         let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let mut files = Vec::new();
-        sources(&crates, &mut files);
+        sources(&crates, &mut files).unwrap();
         assert!(files.len() > 500, "a varredura não achou os crates: {}", files.len());
         let mut missing = std::collections::BTreeSet::new();
         for text in &files {
@@ -486,13 +488,15 @@ mod tests {
             }
         }
         let server = crates.join("hangar-server/src");
-        for entry in std::fs::read_dir(&server).unwrap().flatten() {
+        for entry in std::fs::read_dir(&server).unwrap() {
+            let entry = entry.unwrap();
             let name = entry.file_name().to_string_lossy().trim_end_matches(".rs").to_owned();
             if !name.contains("test") && !matches!(name.as_str(), "lib" | "main" | "bin") && !WARN_MODULES.contains(&name.as_str()) {
                 missing.insert(format!("WARN_MODULES {name}"));
             }
         }
-        for entry in std::fs::read_dir(&crates).unwrap().flatten() {
+        for entry in std::fs::read_dir(&crates).unwrap() {
+            let entry = entry.unwrap();
             let name = entry.file_name().to_string_lossy().into_owned();
             if let Some(module) = name.strip_prefix("hangar-").map(|m| m.replace('-', "_")) && !WARN_MODULES.contains(&module.as_str()) {
                 missing.insert(format!("WARN_MODULES {module}"));

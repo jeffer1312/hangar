@@ -4,9 +4,11 @@
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Value, json};
 use url::Url;
+
 use super::{Api, recent::generic_route};
 
 /// A mesma falha (evento, rota, código) sai uma vez a cada 30 s por servidor: servidor fora do ar não enche o diário.
@@ -14,6 +16,7 @@ const QUIET: Duration = Duration::from_secs(30);
 /// Teto da tabela de quem já saiu: cheia de falhas recentes, a próxima fica de fora.
 const MAX_KEYS: usize = 512;
 const SEND_SECONDS: u64 = 10;
+pub(super) const LIST_EVENTS: &str = "GET /api/sessions/events";
 
 /// Quando cada chave saiu, contado de `EPOCH` (relógio monotônico do processo).
 static SENT: LazyLock<Mutex<HashMap<String, Duration>>> = LazyLock::new(Default::default);
@@ -22,11 +25,6 @@ static EPOCH: LazyLock<Instant> = LazyLock::new(Instant::now);
 /// A versão de release deste app (`0.1.0.12588`); fora do formato que o servidor conta (1 a 4 números), não sai.
 pub fn version() -> Option<&'static str> { numeric_version(env!("HANGAR_NATIVE_RELEASE")) }
 
-fn numeric_version(version: &str) -> Option<&str> {
-    let parts: Vec<&str> = version.split('.').collect();
-    ((1..=4).contains(&parts.len()) && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))).then_some(version)
-}
-
 /// Um evento no lote do diário, com o tipo do cliente, a versão e o horário: sem `ts` o servidor não marca a linha
 /// para a coleta do dono.
 pub fn batch(mut event: Value, now: DateTime<Utc>) -> Value {
@@ -34,6 +32,29 @@ pub fn batch(mut event: Value, now: DateTime<Utc>) -> Value {
     if let Some(version) = version() { event["versao"] = Value::from(version); }
     if event["ts"].is_null() { event["ts"] = Value::from(now.to_rfc3339_opts(SecondsFormat::Millis, true)); }
     json!({"eventos": [event]})
+}
+
+pub(super) fn http_failure(api: &Api, method: &str, url: &Url, status: u16, code: Option<&str>) {
+    report(api, http_line(method, url.path(), status, code));
+}
+
+pub(super) fn no_response(api: &Api, method: &str, url: &Url, error: &reqwest::Error) {
+    report(api, no_response_line(method, url.path(), error.is_timeout(), transport_class(error)));
+}
+
+pub(super) fn stream_dropped(api: &Api, url: &Url, code: &str) { report(api, stream_line(url.path(), code)); }
+
+pub(super) fn list_failed(api: &Api, detail: &str, code: &str) { report(api, list_line(detail, code)); }
+
+/// A abertura do fluxo falhou: `sse.caiu` com o código e, na lista, `lista.falhou` (`conexao` sem resposta HTTP).
+pub(super) fn stream_open_failed(api: &Api, url: &Url, list: bool, code: &str, answered: bool) {
+    stream_dropped(api, url, code);
+    if list { list_failed(api, LIST_EVENTS, if answered { code } else { "conexao" }); }
+}
+
+fn numeric_version(version: &str) -> Option<&str> {
+    let parts: Vec<&str> = version.split('.').collect();
+    ((1..=4).contains(&parts.len()) && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))).then_some(version)
 }
 
 /// O código estável do servidor, o mesmo filtro do `apiFetchRes` do core.
@@ -132,26 +153,6 @@ fn report(api: &Api, line: Value) {
         let url = api.server_url(&["diag"], &[]);
         let _ = api.client.post(url).json(&body).timeout(Duration::from_secs(SEND_SECONDS)).send().await;
     }));
-}
-
-pub(super) fn http_failure(api: &Api, method: &str, url: &Url, status: u16, code: Option<&str>) {
-    report(api, http_line(method, url.path(), status, code));
-}
-
-pub(super) fn no_response(api: &Api, method: &str, url: &Url, error: &reqwest::Error) {
-    report(api, no_response_line(method, url.path(), error.is_timeout(), transport_class(error)));
-}
-
-pub(super) fn stream_dropped(api: &Api, url: &Url, code: &str) { report(api, stream_line(url.path(), code)); }
-
-pub(super) fn list_failed(api: &Api, detail: &str, code: &str) { report(api, list_line(detail, code)); }
-
-pub(super) const LIST_EVENTS: &str = "GET /api/sessions/events";
-
-/// A abertura do fluxo falhou: `sse.caiu` com o código e, na lista, `lista.falhou` (`conexao` sem resposta HTTP).
-pub(super) fn stream_open_failed(api: &Api, url: &Url, list: bool, code: &str, answered: bool) {
-    stream_dropped(api, url, code);
-    if list { list_failed(api, LIST_EVENTS, if answered { code } else { "conexao" }); }
 }
 
 #[cfg(test)]
