@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
-import { addMachine, approveAccountDevice, changeAccountPassword, deviceStatus, endAccountSessions, listAccountDevices, listMachines, lookupName,
-  registerDevice, revokeAccountDevice, signIn, signInAnywhere, signUp, upgradeToDevice, type AccountSession, type ConnectMachine } from './connectAccount';
+import { accountEmail, addMachine, approveAccountDevice, changeAccountPassword, changeEmail, confirmEmail, confirmPasswordReset, deviceStatus,
+  endAccountSessions, listAccountDevices, listMachines, lookupName, registerDevice, requestPasswordReset, revokeAccountDevice, signIn, signInAnywhere,
+  signUp, upgradeToDevice, type AccountSession, type ConnectMachine } from './connectAccount';
 import { installCode } from './installCode';
 import { _resetRotasForTests } from './rota';
 import type { Server } from './servers';
@@ -103,6 +104,68 @@ describe('conta do Connect', () => {
     expect(calls.map((call) => `${call.method} ${call.url.pathname} ${call.auth}`)).toEqual([
       'DELETE /v1/sessions Bearer account-token', 'POST /v1/accounts/password Bearer account-token']);
     expect(calls[1].body).toEqual({ old_password: 'senha-velha', new_password: 'senha-nova' });
+  });
+});
+
+describe('e-mail e recuperação de senha', () => {
+  it('cria a conta com o e-mail e lê o e-mail com a sessão', async () => {
+    const calls = network((url) => (url.pathname === '/v1/accounts' ? json({ token: 'account-token' }, 201)
+      : json({ email: null, pending: 'ana@exemplo.com' })));
+    expect(await signUp(SERVICE, 'acme', 'senha', 'ana@exemplo.com')).toEqual(session);
+    expect(calls[0].body).toEqual({ name: 'acme', password: 'senha', email: 'ana@exemplo.com' });
+    expect(await accountEmail({ ...session, device: { id: 'dev1', secret: 's' } })).toEqual({ email: null, pending: 'ana@exemplo.com' });
+    expect([calls[1].method, calls[1].url.pathname, calls[1].auth, calls[1].headers.get('X-Hangar-Device')])
+      .toEqual(['GET', '/v1/accounts/email', 'Bearer account-token', 'dev1']);
+  });
+
+  it.each([{ email: '', pending: null }, { email: 'a@b.c' }, { email: 7, pending: null }])('recusa e-mail fora do contrato: %j', async (answer) => {
+    network(() => json(answer));
+    await expect(accountEmail(session)).rejects.toMatchObject({ code: 'connect_response_invalid' });
+  });
+
+  it('troca e confirma o e-mail sem bearer, com respostas sem corpo', async () => {
+    const calls = network((url) => new Response(null, { status: url.pathname.endsWith('/confirm') ? 204 : 202 }));
+    await changeEmail(SERVICE, 'acme', 'senha', 'novo@exemplo.com');
+    await confirmEmail(SERVICE, 'acme', '123456');
+    expect(calls.map((call) => `${call.method} ${call.url.pathname} ${call.auth}`)).toEqual([
+      'PUT /v1/accounts/email null', 'POST /v1/accounts/email/confirm null']);
+    expect(calls.map((call) => call.body)).toEqual([{ name: 'acme', password: 'senha', email: 'novo@exemplo.com' }, { name: 'acme', code: '123456' }]);
+  });
+
+  it.each([
+    [() => changeEmail(SERVICE, 'acme', 'errada', 'a@b.c'), 401, {}, 'credentials_mismatch'],
+    [() => confirmEmail(SERVICE, 'acme', '000000'), 401, {}, 'connect_code_mismatch'],
+    [() => confirmEmail(SERVICE, 'acme', '123456'), 409, { error: 'x', code: 'email_taken' }, 'connect_email_taken'],
+    [() => changeEmail(SERVICE, 'acme', 'senha', 'torto'), 422, { error: 'x', code: 'email_invalid' }, 'connect_email_invalid'],
+    [() => signUp(SERVICE, 'acme', 'senha', 'torto'), 422, { error: 'x', code: 'email_invalid' }, 'connect_email_invalid'],
+    [() => requestPasswordReset(SERVICE, 'acme'), 503, { error: 'x', code: 'email_unavailable' }, 'connect_email_unavailable'],
+    [() => requestPasswordReset(SERVICE, 'acme'), 429, {}, 'connect_too_many_attempts'],
+    [() => confirmPasswordReset(SERVICE, 'acme', '000000', 'nova'), 401, {}, 'connect_code_mismatch'],
+    [() => confirmPasswordReset(SERVICE, 'acme', '123456', 'x'), 422, { error: 'senha curta' }, 'connect_request_failed'],
+  ] as const)('falha com código próprio: %#', async (call, status, answer, code) => {
+    network(() => json(answer, status));
+    await expect(call()).rejects.toMatchObject({ code, status });
+  });
+
+  it('pedido sem resposta é rede, não código errado', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Network request failed'); }));
+    await expect(confirmEmail(SERVICE, 'acme', '123456')).rejects.toMatchObject({ code: 'network_failed' });
+  });
+
+  it('recupera a senha pelo código e entra na conta', async () => {
+    const calls = network((url) => (url.pathname.endsWith('/confirm') ? json({ token: 'new-token', name: 'acme' }) : json({ ok: true }, 202)));
+    await requestPasswordReset(SERVICE, 'ana@exemplo.com');
+    expect(await confirmPasswordReset(SERVICE, 'ana@exemplo.com', '123456', 'senha-nova'))
+      .toEqual({ account: { serviceUrl: SERVICE, token: 'new-token' }, name: 'acme' });
+    expect(calls.map((call) => `${call.method} ${call.url.pathname} ${call.auth}`)).toEqual([
+      'POST /v1/accounts/password-reset null', 'POST /v1/accounts/password-reset/confirm null']);
+    expect(calls.map((call) => call.body)).toEqual([
+      { login: 'ana@exemplo.com' }, { login: 'ana@exemplo.com', code: '123456', new_password: 'senha-nova' }]);
+  });
+
+  it('recuperação sem token ou nome é resposta inválida', async () => {
+    network(() => json({ token: 'new-token' }));
+    await expect(confirmPasswordReset(SERVICE, 'acme', '123456', 'senha-nova')).rejects.toMatchObject({ code: 'connect_response_invalid' });
   });
 });
 
