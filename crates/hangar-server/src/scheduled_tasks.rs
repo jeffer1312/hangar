@@ -142,19 +142,26 @@ async fn task_guest(state: &AppState, id: &str) -> Result<Option<Guest>, Error> 
     tokio::task::spawn_blocking(move || service.store.by_id(&id))
         .await
         .map_err(|_| Error::unavailable())?
-        .map_err(|_| Error {
-            status: 503,
-            code: "scheduled_guests_unreadable",
-            message: "O cadastro de convidados está ilegível.".into(),
-        })
+        .map_err(|_| guests_unreadable())
 }
-/// A mesma regra da lista de sessões do convidado.
-async fn guest_reaches(state: &AppState, guest: &Guest, name: &str) -> bool {
+/// A mesma regra da lista de sessões do convidado. O `visible` lê sem erro (sem leitura, vale o
+/// `sees_owner`): o cadastro é relido antes, e ilegível é erro.
+async fn guest_reaches(state: &AppState, guest: &Guest, name: &str) -> Result<bool, Error> {
     let life = crate::login_guests::gate::session_life(state, name).await;
     let (service, guest, name) = (state.login_guests.clone(), guest.clone(), name.to_owned());
-    tokio::task::spawn_blocking(move || service.store.visible(Some(&guest), &name, life.as_deref()))
-        .await
-        .unwrap_or(false)
+    tokio::task::spawn_blocking(move || {
+        service.store.by_id(&guest.id).map_err(|_| guests_unreadable())?;
+        Ok(service.store.visible(Some(&guest), &name, life.as_deref()))
+    })
+    .await
+    .map_err(|_| Error::unavailable())?
+}
+fn guests_unreadable() -> Error {
+    Error {
+        status: 503,
+        code: "scheduled_guests_unreadable",
+        message: "O cadastro de convidados está ilegível.".into(),
+    }
 }
 fn guest_removed() -> Error {
     Error {
@@ -207,7 +214,7 @@ impl Host for SessionHost {
                     }
                     // Sessão fora do alcance do convidado é como sessão que não existe.
                     if let Some(guest) = &guest
-                        && !guest_reaches(&state, guest, &name).await
+                        && !guest_reaches(&state, guest, &name).await?
                     {
                         return Err(missing_session());
                     }
@@ -301,14 +308,22 @@ impl Host for SessionHost {
                 None => None,
                 Some(id) => match task_guest(&state, id).await {
                     Ok(Some(guest)) => Some(guest),
-                    Ok(None) => return failed("O convidado dono desta tarefa foi removido; ela não roda mais.", false, None),
+                    Ok(None) => {
+                        return Outcome {
+                            disable: true,
+                            ..failed("O convidado dono desta tarefa foi removido; a tarefa foi desligada.", false, None)
+                        };
+                    }
+                    // Falha que nada abriu: a próxima ocorrência e as novas tentativas leem de novo.
                     Err(error) => return failed(&error.message, false, None),
                 },
             };
-            if let (Some(guest), Target::Session { name, .. }) = (&guest, &attempt.task.input.target)
-                && !guest_reaches(&state, guest, name).await
-            {
-                return failed("A sessão de destino não está mais ao alcance do convidado.", false, None);
+            if let (Some(guest), Target::Session { name, .. }) = (&guest, &attempt.task.input.target) {
+                match guest_reaches(&state, guest, name).await {
+                    Ok(true) => {}
+                    Ok(false) => return failed("A sessão de destino não está mais ao alcance do convidado.", false, None),
+                    Err(error) => return failed(&error.message, false, None),
+                }
             }
             match &attempt.task.input.target {
                 Target::Session {
@@ -335,6 +350,7 @@ impl Host for SessionHost {
                             status: Status::Sent,
                             error: None,
                             session: Some(name.clone()),
+                            disable: false,
                         }
                     } else {
                         // 4xx e os 5xx destes códigos vêm antes da escrita e podem ser repetidos; outro 5xx fica incerto.
@@ -412,12 +428,11 @@ impl Host for SessionHost {
                                     status: Status::Sent,
                                     error: None,
                                     session: Some(name),
+                                    disable: false,
                                 }
                             }
                         }
-                        crate::session_open::server::Decision::Refused(error) => {
-                            failed(&error.msg, error.status >= 500, None)
-                        }
+                        crate::session_open::server::Decision::Refused(error) => refused(&error),
                         crate::session_open::server::Decision::NotOurs => {
                             failed("Este destino precisa do lançador Rust.", false, None)
                         }
@@ -451,7 +466,17 @@ fn failed(message: &str, uncertain: bool, session: Option<String>) -> Outcome {
         },
         error: Some(message),
         session,
+        disable: false,
     }
+}
+/// A abertura recusada; o terminal que talvez tenha ficado de pé leva o nome, para a pessoa conferir.
+fn refused(error: &crate::session_open::OpenError) -> Outcome {
+    if error.params["cleanup"] == false
+        && let Some(name) = error.params["session"].as_str()
+    {
+        return failed(&error.msg, true, Some(name.to_owned()));
+    }
+    failed(&error.msg, error.status >= 500, None)
 }
 fn missing_session() -> Error {
     Error {
@@ -706,4 +731,40 @@ async fn inner(
         },
         task_value(task),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Conversa do convidado que abriu sem dono e não fechou: incerta e com o nome, nunca só "falhou".
+    #[test]
+    fn an_unclaimed_conversation_left_open_is_uncertain_with_its_name() {
+        let error = crate::session_open::OpenError::new(500, "erro_criacao_sessao", "o dono da sessão não foi registrado")
+            .with_params(json!({"session": "task-1", "cleanup": false}));
+        let outcome = refused(&error);
+        assert_eq!((outcome.status, outcome.session.as_deref()), (Status::Uncertain, Some("task-1")));
+        let closed = crate::session_open::OpenError::new(500, "erro_criacao_sessao", "o dono da sessão não foi registrado")
+            .with_params(json!({"session": "task-1", "cleanup": true}));
+        assert_eq!(refused(&closed).session, None, "fechada, não há conversa a conferir");
+    }
+
+    /// Cadastro ilegível não decide o alcance pelo `sees_owner`.
+    #[tokio::test]
+    async fn an_unreadable_guest_file_is_an_error_not_a_reach() {
+        let home = tempfile::tempdir().unwrap();
+        let guests = home.path().join("guests.json");
+        let cfg = crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(), auth_token: "dono".into(),
+            log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") };
+        let mut state = AppState::new(cfg);
+        state.login_guests = Arc::new(crate::login_guests::Service::new(crate::login_guests::Settings {
+            guests: guests.clone(), vault: home.path().join("vault.json"), runtime_config: home.path().join("config.json"),
+            sync_enabled: false, bootstrap: String::new(), secret: b"fixture".to_vec(), secure: false,
+            rate_max: 10.into(), rate_window: 300.into() }));
+        state.login_guests.store.create("Ana", home.path().to_str().unwrap(), true, true, "ana".into(), "t".into()).unwrap();
+        let guest = state.login_guests.store.by_id("ana").unwrap().unwrap();
+        std::fs::write(&guests, "ilegível").unwrap();
+        let error = guest_reaches(&state, &guest, "do-dono").await.unwrap_err();
+        assert_eq!((error.status, error.code), (503, "scheduled_guests_unreadable"));
+    }
 }

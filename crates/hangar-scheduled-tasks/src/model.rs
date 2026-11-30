@@ -117,6 +117,8 @@ pub struct Outcome {
     pub status: Status,
     pub error: Option<String>,
     pub session: Option<String>,
+    /// A tarefa nunca mais pode rodar (o convidado dono foi removido): sai desligada, sem nova tentativa.
+    pub disable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

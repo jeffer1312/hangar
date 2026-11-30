@@ -6414,7 +6414,14 @@ O convidado com login (`login_guests`) usa as tarefas agendadas, mas só as dele
   `root` dele (403 `scheduled_outside_guest_root` ao gravar) e abre como `OpenCaller::Guest{root}`,
   com a pasta atual do cadastro, registrada no nome dele (`ServerHost::claim`), como no
   `POST /api/sessions` do convidado.
-- **Convidado removido não roda.** A execução sai `failed` com o motivo na tarefa, sem abrir nada.
+- **Convidado removido não roda.** A execução sai `failed` com o motivo, sem abrir nada, e desliga a
+  tarefa (`Outcome.disable`), para não falhar a cada ocorrência. Cadastro ilegível é outra coisa:
+  `failed` que tenta de novo, com a tarefa ligada, e o alcance nunca cai no `sees_owner` por falta de
+  leitura (503 `scheduled_guests_unreadable`). A edição que não troca o destino não o confere de novo,
+  e o dono ainda edita ou apaga a tarefa de quem saiu.
+- **Conversa sem dono que não fechou fica à vista.** Se o registro do dono falha e o `kill-session` não
+  confirma, a recusa leva `params.session` e `cleanup: false`, e a tarefa sai `uncertain` com o nome
+  da sessão; a falha da worktree vai ao log sem trocar a causa (`owner_unregistered`).
 - **Fica de fora:** a tool MCP `scheduled_tasks` chama as rotas como dono; a recusa dela para a
   sessão do convidado vem em outra mudança (`fix/guest-mcp-scope`). Nativo e Expo não escondem as
   tarefas de quem entra como convidado pelo Connect: a tela passa a funcionar sem mudança neles.

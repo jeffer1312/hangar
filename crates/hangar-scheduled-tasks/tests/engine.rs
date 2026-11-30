@@ -63,6 +63,7 @@ impl Host for ScriptedHost {
                 status,
                 error: (status != Status::Sent).then(|| "A abertura foi recusada.".into()),
                 session: (status != Status::Failed).then_some(attempt.session_name),
+                disable: false,
             }
         })
     }
@@ -263,7 +264,7 @@ impl Host for PanickingHost {
     fn dispatch(&self, attempt: Attempt) -> HostFuture<'_, Outcome> {
         Box::pin(async move {
             assert!(attempt.id.is_empty(), "host interrompido");
-            Outcome { status: Status::Sent, error: None, session: None }
+            Outcome { status: Status::Sent, error: None, session: None, disable: false }
         })
     }
     fn is_open(&self, _name: &str) -> HostFuture<'_, Result<bool, Error>> {

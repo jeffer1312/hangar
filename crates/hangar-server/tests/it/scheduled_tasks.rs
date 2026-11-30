@@ -532,6 +532,7 @@ async fn scheduled_regression_due_task_waits_for_the_actual_restore_barrier() {
                     status: Status::Sent,
                     error: None,
                     session: Some(attempt.session_name),
+                    disable: false,
                 }
             })
         }
@@ -698,11 +699,15 @@ impl GuestServer {
     }
     /// O resultado da execução pedida, como a lista mostra a quem a pediu.
     async fn settled(&self, token: &str, id: &str) -> Value {
+        self.settled_after(token, id, &Value::Null).await
+    }
+    /// O resultado de uma execução depois de `previous` (a leitura da execução anterior).
+    async fn settled_after(&self, token: &str, id: &str, previous: &Value) -> Value {
         let settled = async {
             loop {
                 let (_, list) = self.call(token, reqwest::Method::GET, "", None).await;
                 let task = list["tasks"].as_array().unwrap().iter().find(|t| t["id"] == id).unwrap().clone();
-                if !matches!(task["last_status"].as_str(), Some("never" | "dispatching")) {
+                if !matches!(task["last_status"].as_str(), Some("never" | "dispatching")) && task["last_run_at"] != previous["last_run_at"] {
                     return task;
                 }
                 tokio::task::yield_now().await;
@@ -804,9 +809,23 @@ async fn scheduled_guest_conversation_opens_as_the_guest_and_not_after_removal()
     assert_eq!(ran["last_status"], "failed", "{ran}");
     assert!(ran["last_error"].as_str().unwrap().contains("dentro da pasta dele"), "{ran}");
 
+    // Cadastro ilegível não é convidado removido: falha que tenta de novo, e a tarefa segue ligada.
+    let guests = server.home.path().join(".claude/guests.json");
+    let saved = std::fs::read(&guests).unwrap();
+    std::fs::write(&guests, "ilegível").unwrap();
+    assert_eq!(server.call("fixture-owner", Method::POST, &format!("/{id}/run"), None).await.0, 202);
+    let ran = server.settled_after("fixture-owner", id, &ran).await;
+    assert_eq!((ran["last_status"].as_str(), ran["enabled"].as_bool()), (Some("failed"), Some(true)), "{ran}");
+    assert!(ran["last_error"].as_str().unwrap().contains("ilegível"), "{ran}");
+    std::fs::write(&guests, saved).unwrap();
+
     server.state.login_guests.store.delete("ana").unwrap();
     assert_eq!(server.call("fixture-owner", Method::POST, &format!("/{id}/run"), None).await.0, 202);
-    let ran = server.settled("fixture-owner", id).await;
+    let ran = server.settled_after("fixture-owner", id, &ran).await;
     assert_eq!(ran["last_status"], "failed", "{ran}");
     assert!(ran["last_error"].as_str().unwrap().contains("removido"), "{ran}");
+    assert_eq!((ran["enabled"].as_bool(), &ran["next_run_at"]), (Some(false), &Value::Null), "convidado removido desliga a tarefa: {ran}");
+    // O dono ainda edita a tarefa que ficou, sem trocar o destino.
+    let (status, edited) = server.call("fixture-owner", Method::PUT, &format!("/{id}"), Some(json!({"name":"Da Ana","revision":ran["revision"]}))).await;
+    assert_eq!((status, edited["name"].as_str()), (200, Some("Da Ana")), "{edited}");
 }

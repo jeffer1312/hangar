@@ -64,6 +64,7 @@ impl Host for ProofHost {
                     .err()
                     .map(|_| "Não foi possível gravar a entrega de prova.".into()),
                 session: Some(session),
+                disable: false,
             }
         })
     }

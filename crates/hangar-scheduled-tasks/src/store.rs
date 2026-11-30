@@ -313,6 +313,12 @@ impl Store {
             // Só a falha que prova que nada saiu volta sozinha; a incerta e a manual ficam com a pessoa.
             let regular = task.next_run_at.as_deref().and_then(|at| parse_instant(at).ok());
             // A ocorrência regular que já vem antes da espera faz o papel da nova tentativa.
+            if outcome.disable {
+                task.input.enabled = false;
+                task.next_run_at = None;
+                // O editor aberto com a tarefa ligada não a religa calado.
+                task.revision += 1;
+            }
             let retry = (outcome.status == Status::Failed && !attempt.manual && task.input.enabled)
                 .then(|| RETRY_MINUTES.get(task.retries as usize).copied())
                 .flatten()

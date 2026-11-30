@@ -49,7 +49,8 @@ fn storage_reserves_once_before_effect_and_restart_marks_uncertain() {
                 Outcome {
                     status: Status::Sent,
                     error: None,
-                    session: Some("created".into())
+                    session: Some("created".into()),
+                    disable: false,
                 },
                 at("2026-11-12T12:00:00Z"),
             )
@@ -83,7 +84,8 @@ fn storage_revision_pause_delete_and_failed_attempt_do_not_replay() {
                 Outcome {
                     status: Status::Failed,
                     error: Some("falhou".into()),
-                    session: None
+                    session: None,
+                    disable: false,
                 },
                 at("2026-11-12T12:00:00Z"),
             )
@@ -136,6 +138,7 @@ fn storage_once_due_during_shutdown_is_reserved_on_return_and_never_replayed() {
                 status: Status::Failed,
                 error: Some("Recusada".into()),
                 session: None,
+                disable: false,
             },
             later,
         )
@@ -234,6 +237,7 @@ fn storage_failed_new_conversation_without_session_drops_the_reserved_name() {
                     status: Status::Failed,
                     error: Some("abertura recusada".into()),
                     session: None,
+                    disable: false,
                 },
             at("2026-11-12T12:00:00Z"),
         )
@@ -256,6 +260,7 @@ fn storage_uncertain_result_without_session_keeps_the_reserved_name() {
                     status: Status::Uncertain,
                     error: Some("sem resposta".into()),
                     session: None,
+                    disable: false,
                 },
             at("2026-11-12T12:00:00Z"),
         )

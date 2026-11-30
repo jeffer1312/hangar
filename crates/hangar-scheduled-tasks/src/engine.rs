@@ -101,8 +101,15 @@ impl Engine {
         if stored.revision != revision {
             return Err(Error::conflict());
         }
+        // Destino que não muda já foi conferido ao gravar, e a execução confere de novo: a tarefa
+        // de um convidado removido continua editável pelo dono.
+        let retarget = patch.target.is_some();
         let mut input = patch.apply(stored.input);
-        self.prepare(&mut input, stored.guest.as_deref()).await?;
+        if retarget {
+            self.prepare(&mut input, stored.guest.as_deref()).await?;
+        } else {
+            unbind_clear(&mut input);
+        }
         let (key, now, zone) = (id.to_owned(), self.now(), self.timezone);
         let updated = self.blocking(move |store| store.update(&key, input, revision, now, &zone)).await;
         self.mutated(updated)
@@ -148,11 +155,13 @@ impl Engine {
                     "A conversa {previous} da execução anterior ainda está aberta. Feche-a para a tarefa abrir outra."
                 )),
                 session: Some(previous),
+                disable: false,
             }),
             Err(error) => Some(Outcome {
                 status: Status::Failed,
                 error: Some(format!("Não foi possível conferir a conversa anterior: {}", error.message)),
                 session: Some(previous),
+                disable: false,
             }),
         }
     }
