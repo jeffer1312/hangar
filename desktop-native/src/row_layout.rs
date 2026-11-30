@@ -1,0 +1,702 @@
+//! O que cada linha da barra lateral e cada aba mostram, em que ordem e onde. Escolha deste aparelho, num arquivo
+//! próprio: a `Appearance` é `Copy` e não comporta listas.
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, RwLock, atomic::{AtomicU64, Ordering}};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum View { Sidebar, Tabs }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Slot { Line1, Line2, Line3, Line4, Line5, Main, Below, Plate, Hidden }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum LabelLook { IconAndName, NameOnly, IconOnly }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum AccountLook { DotAndName, DotOnly }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TimeLook { Short, Clock }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SummaryLook { OneLine, TwoLines }
+
+/// Uma peça da linha com o jeito dela; o tipo de cada jeito barra combinação que não existe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Item {
+    Number, Name, NoTerminal, Badges, Group, Review, Questions, Orphan, Engine, Sync, Diff, ContextPercent, Spacer,
+    Model, Plan, Loop, Limit, Dirty, WorkingTime, Children, Ports, Cost, Waiting, Queue,
+    Account(AccountLook), Time(TimeLook), Summary(SummaryLook), Machine(LabelLook), Folder(LabelLook), Branch(LabelLook),
+}
+
+/// A peça sem o jeito: o que se compara para piscar e para manter uma de cada.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ItemKind {
+    Number, Name, NoTerminal, Badges, Group, Review, Questions, Orphan, Engine, Sync, Diff, ContextPercent, Spacer,
+    Model, Plan, Loop, Limit, Dirty, WorkingTime, Children, Ports, Cost, Waiting, Queue,
+    Account, Time, Summary, Machine, Folder, Branch,
+}
+
+impl ItemKind {
+    pub const ALL: [ItemKind; 30] = [Self::Number, Self::Name, Self::NoTerminal, Self::Badges, Self::Group, Self::Review,
+        Self::Questions, Self::Orphan, Self::Engine, Self::Sync, Self::Diff, Self::ContextPercent, Self::Spacer,
+        Self::Model, Self::Plan, Self::Loop, Self::Limit, Self::Dirty, Self::WorkingTime, Self::Children, Self::Ports, Self::Cost, Self::Waiting, Self::Queue,
+        Self::Account, Self::Time, Self::Summary, Self::Machine, Self::Folder, Self::Branch];
+
+    /// A peça no primeiro jeito dela.
+    pub fn first(self) -> Item {
+        match self {
+            Self::Number => Item::Number, Self::Name => Item::Name, Self::NoTerminal => Item::NoTerminal, Self::Badges => Item::Badges,
+            Self::Group => Item::Group, Self::Review => Item::Review, Self::Questions => Item::Questions, Self::Orphan => Item::Orphan,
+            Self::Engine => Item::Engine, Self::Sync => Item::Sync, Self::Diff => Item::Diff, Self::ContextPercent => Item::ContextPercent,
+            Self::Spacer => Item::Spacer, Self::Model => Item::Model, Self::Plan => Item::Plan, Self::Loop => Item::Loop, Self::Limit => Item::Limit,
+            Self::Dirty => Item::Dirty, Self::WorkingTime => Item::WorkingTime, Self::Children => Item::Children, Self::Ports => Item::Ports,
+            Self::Cost => Item::Cost, Self::Waiting => Item::Waiting, Self::Queue => Item::Queue,
+            Self::Account => Item::Account(AccountLook::DotAndName), Self::Time => Item::Time(TimeLook::Short),
+            Self::Summary => Item::Summary(SummaryLook::OneLine), Self::Machine => Item::Machine(LabelLook::IconAndName),
+            Self::Folder => Item::Folder(LabelLook::IconAndName), Self::Branch => Item::Branch(LabelLook::IconAndName),
+        }
+    }
+
+    /// Chave do nome na tela: `native_row_layout_item_<chave>`.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Number => "number", Self::Name => "name", Self::NoTerminal => "no_terminal", Self::Badges => "badges", Self::Group => "group",
+            Self::Review => "review", Self::Questions => "questions", Self::Orphan => "orphan", Self::Engine => "engine", Self::Sync => "sync",
+            Self::Diff => "diff", Self::ContextPercent => "context", Self::Spacer => "spacer", Self::Model => "model", Self::Plan => "plan",
+            Self::Loop => "loop", Self::Limit => "limit", Self::Dirty => "dirty", Self::WorkingTime => "working_time", Self::Children => "children", Self::Ports => "ports", Self::Cost => "cost", Self::Waiting => "waiting", Self::Queue => "queue", Self::Account => "account", Self::Time => "time",
+            Self::Summary => "summary", Self::Machine => "machine", Self::Folder => "folder", Self::Branch => "branch",
+        }
+    }
+}
+
+impl Item {
+    pub fn kind(self) -> ItemKind {
+        match self {
+            Item::Number => ItemKind::Number, Item::Name => ItemKind::Name, Item::NoTerminal => ItemKind::NoTerminal, Item::Badges => ItemKind::Badges,
+            Item::Group => ItemKind::Group, Item::Review => ItemKind::Review, Item::Questions => ItemKind::Questions, Item::Orphan => ItemKind::Orphan,
+            Item::Engine => ItemKind::Engine, Item::Sync => ItemKind::Sync, Item::Diff => ItemKind::Diff, Item::ContextPercent => ItemKind::ContextPercent,
+            Item::Spacer => ItemKind::Spacer, Item::Model => ItemKind::Model, Item::Plan => ItemKind::Plan, Item::Loop => ItemKind::Loop,
+            Item::Limit => ItemKind::Limit, Item::Dirty => ItemKind::Dirty, Item::WorkingTime => ItemKind::WorkingTime, Item::Children => ItemKind::Children,
+            Item::Ports => ItemKind::Ports, Item::Cost => ItemKind::Cost, Item::Waiting => ItemKind::Waiting, Item::Queue => ItemKind::Queue, Item::Account(_) => ItemKind::Account, Item::Time(_) => ItemKind::Time, Item::Summary(_) => ItemKind::Summary,
+            Item::Machine(_) => ItemKind::Machine, Item::Folder(_) => ItemKind::Folder, Item::Branch(_) => ItemKind::Branch,
+        }
+    }
+
+    /// Os jeitos desta peça, na ordem da setinha; peça de um jeito só devolve só ela.
+    pub fn looks(self) -> Vec<Item> {
+        let label = |make: fn(LabelLook) -> Item| [LabelLook::IconAndName, LabelLook::NameOnly, LabelLook::IconOnly].map(make).to_vec();
+        match self {
+            Item::Account(_) => vec![Item::Account(AccountLook::DotAndName), Item::Account(AccountLook::DotOnly)],
+            Item::Time(_) => vec![Item::Time(TimeLook::Short), Item::Time(TimeLook::Clock)],
+            Item::Summary(_) => vec![Item::Summary(SummaryLook::OneLine), Item::Summary(SummaryLook::TwoLines)],
+            Item::Machine(_) => label(Item::Machine),
+            Item::Folder(_) => label(Item::Folder),
+            Item::Branch(_) => label(Item::Branch),
+            other => vec![other],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MarkSize { Large, Small, None }
+
+impl MarkSize {
+    /// O lado da marca em cada vista; sem marca, nada.
+    pub fn side(self, large: f32, small: f32) -> Option<f32> {
+        match self { MarkSize::Large => Some(large), MarkSize::Small => Some(small), MarkSize::None => None }
+    }
+}
+/// `Auto` é o de sempre de cada vista: na barra a marca anima e mostra o selo; na aba, o fim só com a conversa nova.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StateShow { Auto, BadgeOnMark, IconAtEnd, Text }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Height { Fit, Same }
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ViewLayout {
+    pub slots: Vec<(Slot, Vec<Item>)>,
+    pub mark: MarkSize,
+    pub state: StateShow,
+    /// Anel de contexto em volta da marca; não tem lugar nas faixas.
+    pub ring: bool,
+    pub height: Height,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RowLayout {
+    pub version: u32,
+    pub sidebar: ViewLayout,
+    pub tabs: ViewLayout,
+    /// O que estava sob o nome antes da Compacta: a Completa devolve o mesmo.
+    pub tabs_below_saved: Option<Vec<Item>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal { NameAlwaysShows, NameStaysInTab, PlateTakesMachineAndAccount, LineFull(usize), UnknownSlot }
+
+/// O que mudou, para a peça piscar: a geração refaz a animação a cada troca, mesmo da mesma peça.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Change { pub piece: Option<ItemKind>, pub generation: u64 }
+
+const VERSION: u32 = 1;
+
+/// Linhas que a pessoa acrescenta na barra lateral, nesta ordem.
+pub const EXTRA_LINES: [Slot; 2] = [Slot::Line4, Slot::Line5];
+
+impl Slot {
+    /// Quantas peças cabem além do nome e dos espaços: passou disso a linha corta o que estiver no fim.
+    pub fn capacity(self) -> usize {
+        match self {
+            Slot::Line1 | Slot::Line2 | Slot::Line3 | Slot::Line4 | Slot::Line5 => 8,
+            Slot::Main => 5,
+            Slot::Below => 4,
+            Slot::Plate => 2,
+            Slot::Hidden => usize::MAX,
+        }
+    }
+}
+
+fn counted(items: &[Item]) -> usize { items.iter().filter(|i| !matches!(i, Item::Name | Item::Spacer)).count() }
+
+impl View {
+    pub fn slots(self) -> &'static [Slot] {
+        match self {
+            View::Sidebar => &[Slot::Line1, Slot::Line2, Slot::Line3, Slot::Hidden],
+            View::Tabs => &[Slot::Main, Slot::Below, Slot::Plate, Slot::Hidden],
+        }
+    }
+}
+
+/// Um campo do arquivo; valor desconhecido fica com o padrão.
+fn pick<T: serde::de::DeserializeOwned>(value: &Value, key: &str) -> Option<T> { value.get(key).cloned().and_then(|v| serde_json::from_value(v).ok()) }
+
+/// As peças que entraram depois do desenho de antes: começam ocultas em toda vista.
+fn newer() -> Vec<Item> { use Item::*; vec![Model, Plan, Loop, Limit, Dirty, WorkingTime, Children, Ports, Cost, Waiting, Queue] }
+
+fn below_full() -> Vec<Item> { vec![Item::Folder(LabelLook::IconAndName), Item::Branch(LabelLook::IconAndName), Item::Sync] }
+
+impl ViewLayout {
+    fn sidebar_default() -> Self {
+        use Item::*;
+        let line1 = vec![Number, Name, NoTerminal, Badges, Group, Review, Questions, Spacer, Account(AccountLook::DotAndName), Time(TimeLook::Short)];
+        let line3 = vec![Orphan, Engine, Machine(LabelLook::IconAndName), Folder(LabelLook::IconAndName), Branch(LabelLook::IconAndName), Sync, Diff];
+        Self { slots: vec![(Slot::Line1, line1), (Slot::Line2, vec![Summary(SummaryLook::OneLine)]), (Slot::Line3, line3), (Slot::Hidden, [vec![ContextPercent], newer()].concat())],
+            mark: MarkSize::Large, state: StateShow::Auto, ring: false, height: Height::Fit }
+    }
+
+    fn tabs_default(full: bool) -> Self {
+        use Item::*;
+        let mut main = vec![Number, Name];
+        if full { main.push(NoTerminal); }
+        main.extend([Badges, Review, Questions]);
+        let mut hidden = [vec![Group, Time(TimeLook::Short), Summary(SummaryLook::OneLine), Orphan, Engine, Diff, ContextPercent], newer()].concat();
+        let below = if full { below_full() } else { hidden.splice(0..0, [NoTerminal].into_iter().chain(below_full())); vec![] };
+        Self { slots: vec![(Slot::Main, main), (Slot::Below, below), (Slot::Plate, vec![Machine(LabelLook::IconAndName), Account(AccountLook::DotAndName)]),
+            (Slot::Hidden, hidden)], mark: MarkSize::Large, state: StateShow::Auto, ring: true, height: Height::Fit }
+    }
+
+    pub fn items(&self, slot: Slot) -> &[Item] {
+        self.slots.iter().find(|(s, _)| *s == slot).map_or(&[], |(_, items)| items.as_slice())
+    }
+
+    fn slot_mut(&mut self, slot: Slot) -> Option<&mut Vec<Item>> {
+        self.slots.iter_mut().find(|(s, _)| *s == slot).map(|(_, items)| items)
+    }
+
+    /// Onde está a peça agora.
+    pub fn find(&self, kind: ItemKind) -> Option<(Slot, usize)> {
+        self.slots.iter().find_map(|(slot, items)| items.iter().position(|i| i.kind() == kind).map(|at| (*slot, at)))
+    }
+
+    pub fn move_item(&mut self, from: (Slot, usize), to: (Slot, usize)) -> Result<ItemKind, Refusal> {
+        let item = *self.items(from.0).get(from.1).ok_or(Refusal::UnknownSlot)?;
+        if self.slot_mut(to.0).is_none() { return Err(Refusal::UnknownSlot); }
+        if item == Item::Name && to.0 == Slot::Hidden { return Err(Refusal::NameAlwaysShows); }
+        if item == Item::Name && matches!(to.0, Slot::Plate | Slot::Below) { return Err(Refusal::NameStaysInTab); }
+        // A plaquinha mede 12 px de altura: só cabem a máquina e a conta.
+        if to.0 == Slot::Plate && !matches!(item.kind(), ItemKind::Machine | ItemKind::Account) { return Err(Refusal::PlateTakesMachineAndAccount); }
+        if from.0 != to.0 && !matches!(item, Item::Name | Item::Spacer) && counted(self.items(to.0)) >= to.0.capacity() { return Err(Refusal::LineFull(to.0.capacity())); }
+        self.slot_mut(from.0).expect("conferida acima").remove(from.1);
+        // Espaço guardado não serve para nada: sai de vez.
+        if item == Item::Spacer && to.0 == Slot::Hidden { return Ok(ItemKind::Spacer); }
+        let target = self.slot_mut(to.0).expect("conferida acima");
+        let at = if from.0 == to.0 && from.1 < to.1 { to.1 - 1 } else { to.1 };
+        target.insert(at.min(target.len()), item);
+        Ok(item.kind())
+    }
+
+    /// Troca o jeito da peça no lugar; outro tipo de peça não entra por aqui.
+    pub fn set_item(&mut self, at: (Slot, usize), item: Item) -> Option<ItemKind> {
+        let current = self.slot_mut(at.0)?.get_mut(at.1)?;
+        if current.kind() != item.kind() { return None; }
+        *current = item;
+        Some(item.kind())
+    }
+
+    pub fn add_spacer(&mut self, slot: Slot) {
+        if slot == Slot::Hidden { return; }
+        if let Some(items) = self.slot_mut(slot) { items.push(Item::Spacer); }
+    }
+
+    pub fn remove_spacer(&mut self, at: (Slot, usize)) {
+        if let Some(items) = self.slot_mut(at.0) && items.get(at.1) == Some(&Item::Spacer) { items.remove(at.1); }
+    }
+
+/// Acrescenta a próxima linha da barra lateral; `None` quando já tem todas.
+    pub fn add_line(&mut self) -> Option<Slot> {
+        let next = EXTRA_LINES.into_iter().find(|line| self.slot_mut(*line).is_none())?;
+        let at = self.slots.iter().position(|(s, _)| *s == Slot::Hidden).unwrap_or(self.slots.len());
+        self.slots.insert(at, (next, Vec::new()));
+        Some(next)
+    }
+
+    /// Tira uma linha acrescentada; o que estava nela vai para Ocultos.
+    pub fn remove_line(&mut self, line: Slot) {
+        if !EXTRA_LINES.contains(&line) { return; }
+        let Some(at) = self.slots.iter().position(|(s, _)| *s == line) else { return };
+        let (_, items) = self.slots.remove(at);
+        let kept: Vec<Item> = items.into_iter().filter(|i| *i != Item::Spacer).collect();
+        if let Some(hidden) = self.slot_mut(Slot::Hidden) { hidden.extend(kept); }
+    }
+
+    pub fn below_visible(&self) -> bool { self.items(Slot::Below).iter().any(|i| *i != Item::Spacer) }
+
+    /// As faixas à vista com as peças que têm dado nesta linha; `Same` guarda a faixa vazia para a altura não mudar.
+    pub fn visible(&self, has: impl Fn(Item) -> bool) -> Vec<(Slot, Vec<Item>)> {
+        self.slots.iter().filter(|(slot, _)| *slot != Slot::Hidden).filter_map(|(slot, items)| {
+            let shown: Vec<Item> = items.iter().copied().filter(|i| *i == Item::Spacer || has(*i)).collect();
+            let empty = shown.iter().all(|i| *i == Item::Spacer);
+            match (empty, self.height) {
+                (false, _) => Some((*slot, shown)),
+                (true, Height::Same) => Some((*slot, Vec::new())),
+                (true, Height::Fit) => None,
+            }
+        }).collect()
+    }
+
+    /// Conserta o que veio do arquivo: faixas da vista na ordem, uma de cada peça, nome à vista, o que faltar em Ocultos.
+    fn normalize(&mut self, view: View) {
+        let extra: Vec<Slot> = if view == View::Sidebar { EXTRA_LINES.into_iter().filter(|l| self.slots.iter().any(|(s, _)| s == l)).collect() } else { Vec::new() };
+        let mut slots: Vec<(Slot, Vec<Item>)> = view.slots().iter().filter(|s| **s != Slot::Hidden).chain(extra.iter()).chain([Slot::Hidden].iter())
+            .map(|s| (*s, Vec::new())).collect();
+        let mut seen = std::collections::HashSet::new();
+        for (slot, items) in std::mem::take(&mut self.slots) {
+            let Some((_, target)) = slots.iter_mut().find(|(s, _)| *s == slot) else { continue };
+            for item in items {
+                if item == Item::Spacer { if !matches!(slot, Slot::Hidden | Slot::Plate) { target.push(item); } continue; }
+                if !seen.insert(item.kind()) { continue; }
+                target.push(item);
+            }
+        }
+        let first = view.slots()[0];
+        if let Some((slot, at)) = slots.iter().find_map(|(s, items)| items.iter().position(|i| *i == Item::Name).map(|at| (*s, at)))
+            && matches!(slot, Slot::Hidden | Slot::Plate | Slot::Below) {
+            slots.iter_mut().find(|(s, _)| *s == slot).expect("achada acima").1.remove(at);
+            slots[0].1.insert(0, Item::Name);
+        } else if !seen.contains(&ItemKind::Name) {
+            slots.iter_mut().find(|(s, _)| *s == first).expect("primeira faixa").1.insert(0, Item::Name);
+            seen.insert(ItemKind::Name);
+        }
+        let strays: Vec<Item> = slots.iter_mut().find(|(s, _)| *s == Slot::Plate).map(|(_, items)| {
+            let (keep, out) = std::mem::take(items).into_iter().partition(|i| matches!(i.kind(), ItemKind::Machine | ItemKind::Account));
+            *items = keep;
+            out
+        }).unwrap_or_default();
+        let mut strays = strays;
+        // Arquivo editado à mão com linha lotada: o que passa do limite vai para Ocultos.
+        for (slot, items) in slots.iter_mut().filter(|(s, _)| *s != Slot::Hidden) {
+            let mut seen = 0;
+            items.retain(|i| { if matches!(i, Item::Name | Item::Spacer) { return true; } seen += 1; if seen > slot.capacity() { strays.push(*i); false } else { true } });
+        }
+        let hidden = &mut slots.iter_mut().find(|(s, _)| *s == Slot::Hidden).expect("toda vista tem Ocultos").1;
+        hidden.extend(strays);
+        hidden.extend(ItemKind::ALL.iter().filter(|k| **k != ItemKind::Spacer && !seen.contains(k)).map(|k| k.first()));
+        self.slots = slots;
+    }
+
+    /// Leitura tolerante: peça, faixa ou valor desconhecidos ficam de fora em vez de perder o arquivo inteiro.
+    fn from_value(value: &Value, view: View, fallback: &ViewLayout) -> Self {
+        let slots = value.get("slots").and_then(Value::as_array).map(|slots| slots.iter().filter_map(|pair| {
+            let pair = pair.as_array()?;
+            let slot: Slot = serde_json::from_value(pair.first()?.clone()).ok()?;
+            let items = pair.get(1)?.as_array()?.iter().filter_map(|i| serde_json::from_value::<Item>(i.clone()).ok()).collect();
+            Some((slot, items))
+        }).collect()).unwrap_or_else(|| fallback.slots.clone());
+        let mut layout = Self { slots, mark: pick(value, "mark").unwrap_or(fallback.mark), state: pick(value, "state").unwrap_or(fallback.state),
+            ring: pick(value, "ring").unwrap_or(fallback.ring), height: pick(value, "height").unwrap_or(fallback.height) };
+        layout.normalize(view);
+        layout
+    }
+}
+
+impl RowLayout {
+    pub fn default_for(tabs_full: bool) -> Self {
+        Self { version: VERSION, sidebar: ViewLayout::sidebar_default(), tabs: ViewLayout::tabs_default(tabs_full), tabs_below_saved: None }
+    }
+
+    pub fn view(&self, view: View) -> &ViewLayout { match view { View::Sidebar => &self.sidebar, View::Tabs => &self.tabs } }
+    pub fn view_mut(&mut self, view: View) -> &mut ViewLayout { match view { View::Sidebar => &mut self.sidebar, View::Tabs => &mut self.tabs } }
+
+    /// Voltar ao padrão só da vista aberta; as abas voltam na altura em que estão.
+    pub fn reset(&mut self, view: View) {
+        match view {
+            View::Sidebar => self.sidebar = ViewLayout::sidebar_default(),
+            View::Tabs => { self.tabs = ViewLayout::tabs_default(self.tabs.below_visible()); self.tabs_below_saved = None; }
+        }
+    }
+
+    /// Compacta: o que estava sob o nome vai a Ocultos, guardado para a Completa devolver.
+    pub fn tabs_compact(&mut self) {
+        let below = self.tabs.slot_mut(Slot::Below).map(std::mem::take).unwrap_or_default();
+        let mut kept: Vec<Item> = below.into_iter().filter(|i| *i != Item::Spacer).collect();
+        // A marca de sem terminal só existia na Completa: na Compacta ela sai da aba junto da linha de baixo.
+        if let Some(main) = self.tabs.slot_mut(Slot::Main) && let Some(at) = main.iter().position(|i| *i == Item::NoTerminal) {
+            kept.push(main.remove(at));
+        }
+        if kept.is_empty() { return; }
+        if let Some(hidden) = self.tabs.slot_mut(Slot::Hidden) { hidden.extend(kept.iter().copied()); }
+        self.tabs_below_saved = Some(kept);
+    }
+
+    /// Completa: volta o que estava, ou o padrão, tirando as peças de onde estiverem.
+    pub fn tabs_full(&mut self) {
+        if self.tabs.below_visible() { return; }
+        let wanted = self.tabs_below_saved.take().filter(|s| !s.is_empty())
+            .unwrap_or_else(|| [below_full(), vec![Item::NoTerminal]].concat());
+        for item in &wanted {
+            if let Some((slot, at)) = self.tabs.find(item.kind()) { self.tabs.slot_mut(slot).expect("achada").remove(at); }
+        }
+        let (terminal, below): (Vec<Item>, Vec<Item>) = wanted.into_iter().partition(|i| *i == Item::NoTerminal);
+        if let Some(slot) = self.tabs.slot_mut(Slot::Below) { *slot = below; }
+        for item in terminal {
+            let room = counted(self.tabs.items(Slot::Main)) < Slot::Main.capacity();
+            let target = if room { Slot::Main } else { Slot::Hidden };
+            let at = if room { self.tabs.items(Slot::Main).iter().position(|i| *i == Item::Name).map_or(0, |n| n + 1) } else { usize::MAX };
+            if let Some(slot) = self.tabs.slot_mut(target) { slot.insert(at.min(slot.len()), item); }
+        }
+    }
+
+    /// A Compacta/Completa da Aparência (`tabs_full`) manda na faixa sob o nome quando as duas discordam.
+    pub fn align_tabs(&mut self, tabs_full: bool) {
+        if self.tabs.below_visible() == tabs_full { return; }
+        if tabs_full { self.tabs_full() } else { self.tabs_compact() }
+    }
+
+    fn from_value(value: &Value, tabs_full: bool) -> Self {
+        let fallback = Self::default_for(tabs_full);
+        let view = |key: &str, v: View, f: &ViewLayout| value.get(key).map_or_else(|| f.clone(), |x| ViewLayout::from_value(x, v, f));
+        let saved = value.get("tabs_below_saved").and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(|i| serde_json::from_value::<Item>(i.clone()).ok()).collect());
+        let mut layout = Self { version: VERSION, sidebar: view("sidebar", View::Sidebar, &fallback.sidebar),
+            tabs: view("tabs", View::Tabs, &fallback.tabs), tabs_below_saved: saved };
+        layout.align_tabs(tabs_full);
+        layout
+    }
+}
+
+impl RowLayout {
+    /// O que a pessoa vê igual: as faixas à vista e as escolhas fixas; a ordem de Ocultos e o guardado da Compacta não contam.
+    pub fn looks_like(&self, other: &Self) -> bool {
+        let seen = |v: &ViewLayout| (v.slots.iter().filter(|(s, _)| *s != Slot::Hidden).cloned().collect::<Vec<_>>(), v.mark, v.state, v.ring, v.height);
+        seen(&self.sidebar) == seen(&other.sidebar) && seen(&self.tabs) == seen(&other.tabs)
+    }
+
+    /// O retrato do layout para a telemetria: onde cada peça está e as escolhas fixas, com os nomes da lista do servidor.
+    pub fn telemetry(&self, tabs_full: bool) -> Vec<(String, &'static str)> {
+        let slot = |s: Slot| match s {
+            Slot::Line1 => "line1", Slot::Line2 => "line2", Slot::Line3 => "line3", Slot::Line4 => "line4", Slot::Line5 => "line5",
+            Slot::Main => "main", Slot::Below => "below", Slot::Plate => "plate", Slot::Hidden => "hidden",
+        };
+        let mut out = vec![
+            ("row_layout".to_owned(), if self.looks_like(&Self::default_for(tabs_full)) { "default" } else { "custom" }),
+            ("row_sidebar_lines".to_owned(), match EXTRA_LINES.iter().filter(|l| self.sidebar.slots.iter().any(|(s, _)| s == *l)).count() {
+                0 => "base", 1 => "plus_one", _ => "plus_two" }),
+        ];
+        for (name, view) in [("sidebar", &self.sidebar), ("tabs", &self.tabs)] {
+            out.push((format!("row_{name}_mark"), match view.mark { MarkSize::Large => "large", MarkSize::Small => "small", MarkSize::None => "none" }));
+            out.push((format!("row_{name}_state"), match view.state { StateShow::Auto => "auto", StateShow::BadgeOnMark => "badge", StateShow::IconAtEnd => "end", StateShow::Text => "text" }));
+            out.push((format!("row_{name}_ring"), if view.ring { "on" } else { "off" }));
+            out.push((format!("row_{name}_height"), match view.height { Height::Fit => "fit", Height::Same => "same" }));
+            for kind in ItemKind::ALL.into_iter().filter(|k| !matches!(k, ItemKind::Name | ItemKind::Spacer)) {
+                out.push((format!("row_{name}_{}", kind.key()), view.find(kind).map_or("hidden", |(s, _)| slot(s))));
+            }
+        }
+        out
+    }
+}
+
+static CURRENT: RwLock<Option<std::sync::Arc<RowLayout>>> = RwLock::new(None);
+static GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// O layout em uso sem copiar: cada linha e cada aba o leem a cada desenho.
+pub fn shared() -> std::sync::Arc<RowLayout> {
+    CURRENT.read().unwrap_or_else(|e| e.into_inner()).clone()
+        .unwrap_or_else(|| std::sync::Arc::new(RowLayout::default_for(crate::appearance::get().tabs_full)))
+}
+
+/// Uma cópia para editar.
+pub fn get() -> RowLayout { (*shared()).clone() }
+
+/// Aplica e devolve a geração para gravar e para a peça piscar.
+pub fn set(next: RowLayout, piece: Option<ItemKind>) -> Change {
+    *CURRENT.write().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(next));
+    Change { piece, generation: GENERATION.fetch_add(1, Ordering::Relaxed) + 1 }
+}
+
+fn path() -> Option<PathBuf> { Some(crate::appearance::dir()?.join("row-layout.json")) }
+
+/// Bloqueante. Sem arquivo é o desenho de sempre; ilegível vai ao log e abre no padrão.
+pub fn load(tabs_full: bool) -> RowLayout { path().map_or_else(|| RowLayout::default_for(tabs_full), |p| load_at(&p, tabs_full)) }
+
+fn load_at(path: &Path, tabs_full: bool) -> RowLayout {
+    match crate::appearance::read_json::<Value>(path) {
+        Ok(Some(value)) => RowLayout::from_value(&value, tabs_full),
+        Ok(None) => RowLayout::default_for(tabs_full),
+        Err(e) => { eprintln!("{e}"); RowLayout::default_for(tabs_full) }
+    }
+}
+
+/// Bloqueante. Só a geração mais nova grava.
+pub fn save(generation: u64) -> std::io::Result<()> {
+    static WRITTEN: Mutex<u64> = Mutex::new(0);
+    let value = get();
+    crate::appearance::save_json(path(), generation, &WRITTEN, &value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use Item::*;
+
+    fn kinds(items: &[Item]) -> Vec<ItemKind> { items.iter().map(|i| i.kind()).collect() }
+
+    #[test]
+    fn default_matches_today_sidebar() {
+        let s = RowLayout::default_for(false).sidebar;
+        assert_eq!(s.items(Slot::Line1), [Number, Name, NoTerminal, Badges, Group, Review, Questions, Spacer, Account(AccountLook::DotAndName), Time(TimeLook::Short)]);
+        assert_eq!(s.items(Slot::Line2), [Summary(SummaryLook::OneLine)]);
+        assert_eq!(s.items(Slot::Line3), [Orphan, Engine, Machine(LabelLook::IconAndName), Folder(LabelLook::IconAndName), Branch(LabelLook::IconAndName), Sync, Diff]);
+        assert_eq!(s.items(Slot::Hidden)[0], ContextPercent);
+        assert_eq!(s.items(Slot::Hidden).len(), 12, "Contexto e as onze peças novas começam ocultas");
+        assert_eq!((s.mark, s.state, s.ring, s.height), (MarkSize::Large, StateShow::Auto, false, Height::Fit));
+    }
+
+    #[test]
+    fn default_matches_today_tabs_full() {
+        let t = RowLayout::default_for(true).tabs;
+        assert_eq!(t.items(Slot::Main), [Number, Name, NoTerminal, Badges, Review, Questions]);
+        assert_eq!(t.items(Slot::Below), [Folder(LabelLook::IconAndName), Branch(LabelLook::IconAndName), Sync]);
+        assert_eq!(t.items(Slot::Plate), [Machine(LabelLook::IconAndName), Account(AccountLook::DotAndName)]);
+        assert!(t.ring && t.below_visible());
+    }
+
+    #[test]
+    fn default_matches_today_tabs_compact() {
+        let t = RowLayout::default_for(false).tabs;
+        assert_eq!(t.items(Slot::Main), [Number, Name, Badges, Review, Questions]);
+        assert!(t.items(Slot::Below).is_empty() && !t.below_visible());
+        let hidden = kinds(t.items(Slot::Hidden));
+        for kind in [ItemKind::NoTerminal, ItemKind::Folder, ItemKind::Branch, ItemKind::Sync] { assert!(hidden.contains(&kind), "{kind:?} em Ocultos"); }
+    }
+
+    #[test]
+    fn every_piece_once_per_view() {
+        for layout in [RowLayout::default_for(false), RowLayout::default_for(true)] {
+            for view in [&layout.sidebar, &layout.tabs] {
+                let all: Vec<ItemKind> = view.slots.iter().flat_map(|(_, i)| kinds(i)).filter(|k| *k != ItemKind::Spacer).collect();
+                assert_eq!(all.len(), ItemKind::ALL.len() - 1, "{all:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn move_refuses_name_to_hidden() {
+        let mut s = RowLayout::default_for(false).sidebar;
+        let before = s.clone();
+        assert_eq!(s.move_item((Slot::Line1, 1), (Slot::Hidden, 0)), Err(Refusal::NameAlwaysShows));
+        assert_eq!(s, before);
+    }
+
+    #[test]
+    fn move_refuses_name_to_plate() {
+        let mut t = RowLayout::default_for(true).tabs;
+        assert_eq!(t.move_item((Slot::Main, 1), (Slot::Plate, 0)), Err(Refusal::NameStaysInTab));
+    }
+
+    #[test]
+    fn name_stays_in_the_tab_and_plate_takes_machine_and_account() {
+        let mut t = RowLayout::default_for(true).tabs;
+        assert_eq!(t.move_item((Slot::Main, 1), (Slot::Below, 0)), Err(Refusal::NameStaysInTab));
+        assert_eq!(t.move_item((Slot::Main, 0), (Slot::Plate, 0)), Err(Refusal::PlateTakesMachineAndAccount));
+        assert_eq!(t.move_item((Slot::Below, 0), (Slot::Plate, 0)), Err(Refusal::PlateTakesMachineAndAccount));
+        let file = tmp("plate", br#"{"tabs":{"slots":[["Main",["Number"]],["Below",["Name"]],["Plate",["Engine","Spacer",{"Account":"DotOnly"}]]]}}"#);
+        let t = load_at(&file, false).tabs;
+        assert_eq!(t.items(Slot::Main), [Name, Number]);
+        assert_eq!(t.items(Slot::Plate), [Account(AccountLook::DotOnly)]);
+        assert!(t.items(Slot::Hidden).contains(&Engine));
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn telemetry_covers_every_piece_once_per_view() {
+        let values = RowLayout::default_for(false).telemetry(false);
+        assert_eq!(values.len(), 2 + 2 * (4 + ItemKind::ALL.len() - 2));
+        assert!(values.contains(&("row_layout".into(), "default")) && values.contains(&("row_sidebar_lines".into(), "base")));
+        assert!(values.contains(&("row_tabs_folder".into(), "hidden")), "Compacta: pasta oculta na aba");
+    }
+
+    #[test]
+    fn full_line_refuses_and_extra_line_takes_more() {
+        let mut s = RowLayout::default_for(false).sidebar;
+        assert_eq!(s.move_item((Slot::Hidden, 0), (Slot::Line1, 0)), Err(Refusal::LineFull(8)), "a linha 1 já tem 8 peças além do nome");
+        assert_eq!(s.add_line(), Some(Slot::Line4));
+        assert_eq!(s.move_item((Slot::Hidden, 0), (Slot::Line4, 0)), Ok(ItemKind::ContextPercent));
+        assert_eq!(s.add_line(), Some(Slot::Line5));
+        assert_eq!(s.add_line(), None, "duas linhas a mais, no máximo");
+        s.remove_line(Slot::Line4);
+        assert!(s.items(Slot::Hidden).contains(&ContextPercent), "o que estava na linha tirada volta para Ocultos");
+        let mut t = RowLayout::default_for(true).tabs;
+        assert_eq!(t.add_line(), Some(Slot::Line4), "o editor só oferece linha nova na barra lateral");
+        t.remove_line(Slot::Line4);
+    }
+
+    #[test]
+    fn extra_line_reads_back_and_crowded_file_spills_to_hidden() {
+        let mut layout = RowLayout::default_for(false);
+        layout.sidebar.add_line();
+        layout.sidebar.move_item((Slot::Hidden, 0), (Slot::Line4, 0)).unwrap();
+        let file = tmp("extra", &serde_json::to_vec(&layout).unwrap());
+        assert_eq!(load_at(&file, false), layout);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        let file = tmp("crowd", br#"{"tabs":{"slots":[["Main",["Name","Number","Engine","Diff","Sync","Model","Plan","Loop"]]]}}"#);
+        let t = load_at(&file, false).tabs;
+        assert_eq!(t.items(Slot::Main), [Name, Number, Engine, Diff, Sync, Model]);
+        assert!(t.items(Slot::Hidden).contains(&Plan) && t.items(Slot::Hidden).contains(&Loop));
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn move_reports_the_piece_and_keeps_one_of_each() {
+        let mut s = RowLayout::default_for(false).sidebar;
+        assert_eq!(s.move_item((Slot::Line3, 1), (Slot::Line2, 0)), Ok(ItemKind::Engine));
+        assert_eq!(s.items(Slot::Line2), [Engine, Summary(SummaryLook::OneLine)]);
+        assert!(!s.items(Slot::Line3).contains(&Engine));
+        assert_eq!(s.move_item((Slot::Hidden, 0), (Slot::Line2, 9)), Ok(ItemKind::ContextPercent));
+        assert_eq!(s.items(Slot::Line2), [Engine, Summary(SummaryLook::OneLine), ContextPercent]);
+    }
+
+    #[test]
+    fn move_within_a_slot_lands_where_dropped() {
+        let mut s = RowLayout::default_for(false).sidebar;
+        s.move_item((Slot::Line1, 0), (Slot::Line1, 3)).unwrap();
+        assert_eq!(&s.items(Slot::Line1)[..3], [Name, NoTerminal, Number]);
+    }
+
+    #[test]
+    fn spacer_in_hidden_is_removed() {
+        let mut s = RowLayout::default_for(false).sidebar;
+        s.move_item((Slot::Line1, 7), (Slot::Hidden, 0)).unwrap();
+        assert!(!s.slots.iter().any(|(_, i)| i.contains(&Spacer)));
+    }
+
+    #[test]
+    fn set_item_changes_only_the_look() {
+        let mut s = RowLayout::default_for(false).sidebar;
+        assert_eq!(s.set_item((Slot::Line3, 2), Machine(LabelLook::IconOnly)), Some(ItemKind::Machine));
+        assert_eq!(s.set_item((Slot::Line3, 2), Folder(LabelLook::IconOnly)), None, "outra peça não entra pelo jeito");
+        assert_eq!(s.items(Slot::Line3)[2], Machine(LabelLook::IconOnly));
+    }
+
+    fn tmp(name: &str, body: &[u8]) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("hangar-row-layout-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("row-layout.json");
+        std::fs::write(&file, body).unwrap();
+        file
+    }
+
+    #[test]
+    fn load_drops_unknown_item_and_returns_missing_to_hidden() {
+        let file = tmp("unknown", br#"{"sidebar":{"slots":[["Line1",["Name","Teleporte",{"Time":"Clock"}]],["Line2",[]],["Line3",[]],["Hidden",[]]],"mark":"Small"}}"#);
+        let s = load_at(&file, false).sidebar;
+        assert_eq!(s.items(Slot::Line1), [Name, Time(TimeLook::Clock)]);
+        assert_eq!(s.mark, MarkSize::Small);
+        assert_eq!(s.items(Slot::Hidden).len(), ItemKind::ALL.len() - 3, "as outras peças voltam em Ocultos");
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn load_ignores_slot_of_other_view_and_keeps_name_visible() {
+        let file = tmp("other", br#"{"tabs":{"slots":[["Line1",["Number"]],["Plate",["Name"]]]}}"#);
+        let t = load_at(&file, false).tabs;
+        assert_eq!(t.items(Slot::Main), [Name]);
+        assert!(t.items(Slot::Hidden).contains(&Number));
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn load_unreadable_keeps_default() {
+        let file = tmp("bad", b"{nao e json");
+        assert_eq!(load_at(&file, true), RowLayout::default_for(true));
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn saved_file_reads_back_the_same() {
+        let mut layout = RowLayout::default_for(false);
+        layout.sidebar.move_item((Slot::Line3, 1), (Slot::Line2, 0)).unwrap();
+        layout.tabs.height = Height::Same;
+        let file = tmp("round", &serde_json::to_vec(&layout).unwrap());
+        assert_eq!(load_at(&file, false), layout);
+        std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn tabs_compact_moves_below_and_full_restores_it() {
+        let mut layout = RowLayout::default_for(true);
+        layout.tabs.move_item((Slot::Hidden, 1), (Slot::Below, 0)).unwrap();
+        let below = layout.tabs.items(Slot::Below).to_vec();
+        layout.tabs_compact();
+        assert!(!layout.tabs.below_visible());
+        layout.tabs_full();
+        assert_eq!(layout.tabs.items(Slot::Below), below);
+        assert!(!kinds(layout.tabs.items(Slot::Hidden)).contains(&ItemKind::Folder), "sem cópia em Ocultos");
+    }
+
+    #[test]
+    fn compact_and_full_round_trip_matches_today() {
+        let mut layout = RowLayout::default_for(true);
+        layout.tabs_compact();
+        assert!(layout.looks_like(&RowLayout::default_for(false)), "Completa → Compacta = o desenho compacto de sempre");
+        layout.tabs_full();
+        assert!(layout.looks_like(&RowLayout::default_for(true)), "e volta igual");
+        assert_eq!(layout.telemetry(true)[0], ("row_layout".into(), "default"));
+    }
+
+    #[test]
+    fn tabs_full_without_saved_uses_folder_branch_and_sync() {
+        let mut layout = RowLayout::default_for(false);
+        layout.tabs_full();
+        assert_eq!(layout.tabs.items(Slot::Below), [Folder(LabelLook::IconAndName), Branch(LabelLook::IconAndName), Sync]);
+        assert_eq!(layout.tabs.items(Slot::Main), [Number, Name, NoTerminal, Badges, Review, Questions], "a Completa traz a marca de sem terminal");
+    }
+
+    #[test]
+    fn align_follows_appearance() {
+        let mut layout = RowLayout::default_for(false);
+        layout.align_tabs(true);
+        assert!(layout.tabs.below_visible());
+        layout.align_tabs(false);
+        assert!(!layout.tabs.below_visible());
+    }
+
+    #[test]
+    fn visible_skips_empty_lines_on_fit_and_keeps_them_on_same() {
+        let mut s = RowLayout::default_for(false).sidebar;
+        let only_name = |i: Item| i == Name;
+        assert_eq!(s.visible(only_name), vec![(Slot::Line1, vec![Name, Spacer])]);
+        s.height = Height::Same;
+        assert_eq!(s.visible(only_name), vec![(Slot::Line1, vec![Name, Spacer]), (Slot::Line2, vec![]), (Slot::Line3, vec![])]);
+    }
+}

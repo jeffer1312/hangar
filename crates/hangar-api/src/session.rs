@@ -10,6 +10,8 @@ pub fn runtime_key(lifecycle: Option<&str>) -> Option<&str> {
 }
 use serde_json::{Map, Value};
 
+fn is_zero(n: &u32) -> bool { *n == 0 }
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClaudeProviderSwitch {
@@ -142,6 +144,10 @@ pub struct SessionRow {
     pub question: Option<String>,
     #[serde(default)]
     pub pending_questions: u32,
+    /// Mensagens esperando a vez na fila do Hangar (as do painel "Na fila"). Zero não vai ao JSON:
+    /// cliente e servidor antigos seguem iguais.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub queue_waiting: u32,
     #[serde(default)]
     pub options: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

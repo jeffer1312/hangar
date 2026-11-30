@@ -449,15 +449,7 @@ pub(crate) fn runtime_fact(snapshot: &Value, waiting: Option<usize>, s: &Scrubbe
 }
 
 /// Mensagens esperando no estado da fila; `None` se o arquivo não se leu.
-fn count_waiting(path: &Path, created: f64) -> Option<usize> {
-    let bytes = match crate::runtime::queue::read_replaced(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(0),
-        Err(_) => return None,
-    };
-    let (state, _) = crate::runtime::queue::State::load(&bytes).ok()?;
-    Some(crate::runtime::queue::waiting_ids(&state, created).len())
-}
+fn count_waiting(path: &Path, created: f64) -> Option<usize> { crate::runtime::queue::waiting_in(path, created).ok() }
 
 /// A lista não respondeu no prazo.
 pub(crate) const LIST_TIMEOUT: &str = "list_timeout";

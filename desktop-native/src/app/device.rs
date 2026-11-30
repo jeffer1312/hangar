@@ -1415,7 +1415,7 @@ fn settings_values(a: &appearance::Appearance, seen: &crate::tour::state::Seen) 
     use appearance::{Background, CodeFont, Font};
     fn wire<T: serde::Serialize>(value: T) -> Value { serde_json::to_value(value).unwrap_or(Value::Null) }
     let on = |on: bool| Value::from(if on { "on" } else { "off" });
-    serde_json::json!({
+    let mut values = serde_json::json!({
         "theme": wire(a.theme), "panels": wire(a.panels), "palette": wire(a.palette),
         // `Light` é o fundo que o Expo chama `aurora` (o Electron já os juntava): um nome só no painel.
         "background": if a.background == Background::Light { Value::from("aurora") } else { wire(a.background) },
@@ -1431,7 +1431,9 @@ fn settings_values(a: &appearance::Appearance, seen: &crate::tour::state::Seen) 
         "navigation": wire(a.navigation), "sidebar_compact": on(a.sidebar_compact), "sidebar_height": wire(a.sidebar_height),
         "sidebar_group": wire(a.sidebar_group), "tabs_full": on(a.tabs_full), "language": wire(a.language),
         "tips": on(!seen.tips_off()), "tour": seen.tour.map_or(Value::from("none"), wire),
-    })
+    });
+    for (name, value) in crate::row_layout::get().telemetry(a.tabs_full) { values[name] = Value::from(value); }
+    values
 }
 
 /// Um evento no lote do diário, com o tipo do cliente.
@@ -1633,6 +1635,8 @@ mod telemetry_tests {
         assert_eq!((get("navigation"), get("delivery"), get("tool_look"), get("tips"), get("tour"), get("compact_style")),
             ("sidebar".into(), "queue".into(), "classic".into(), "on".into(), "skipped".into(), "off".into()));
         assert!(!values.to_string().contains("Fira"), "{values}");
+        assert_eq!((get("row_layout"), get("row_sidebar_summary"), get("row_tabs_machine"), get("row_sidebar_cost")),
+            ("default".into(), "line2".into(), "plate".into(), "hidden".into()));
         a = a.compact_style();
         assert_eq!(settings_values(&a, &crate::tour::state::Seen::default())["compact_style"], "on");
         assert_eq!(settings_values(&a, &crate::tour::state::Seen::default())["tour"], "none");
