@@ -93,7 +93,7 @@ const fn sighted(step: Step) -> Tip { Tip { step, on_sight: true } }
 const fn called(step: Step) -> Tip { Tip { step, on_sight: false } }
 
 /// As dicas próprias, fora do tour: cada uma aparece uma vez, presa à peça dela.
-pub const TIPS: [Tip; 18] = [
+pub const TIPS: [Tip; 19] = [
     sighted(step("resource-catalog", anchors::RESOURCE_CATALOG, "tour_tip_catalog_title", "tour_tip_catalog_body")),
     sighted(step("queue-direct", anchors::QUEUE_PANEL, "tour_tip_queue_title", "tour_tip_queue_body")),
     sighted(step("cite", anchors::CITE, "tour_tip_cite_title", "tour_tip_cite_body")),
@@ -112,6 +112,7 @@ pub const TIPS: [Tip; 18] = [
     sighted(step("side-review", anchors::SIDE_REVIEW, "tour_tip_side_review_title", "tour_tip_side_review_body")),
     sighted(step("media", anchors::SIDE_MEDIA, "tour_tip_media_title", "tour_tip_media_body")),
     sighted(step("row-layout", anchors::ROW_LAYOUT, "tour_tip_row_layout_title", "tour_tip_row_layout_body")),
+    sighted(step("connect-email", anchors::CONNECT_EMAIL, "tour_tip_connect_email_title", "tour_tip_connect_email_body")),
 ];
 
 pub fn tip(id: &str) -> Option<Step> { TIPS.into_iter().find(|tip| tip.step.id == id).map(|tip| tip.step) }

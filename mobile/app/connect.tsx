@@ -21,10 +21,10 @@ export default function ConnectRoute() {
   const header = useGlassHeader();
   const [pulling, setPulling] = useState(false);
   useEffect(() => { void useConnect.getState().load(); }, []);
-  // Puxar para baixo relê as máquinas e os aparelhos; a roda some quando as duas leituras terminam.
+  // Puxar para baixo relê as máquinas, os aparelhos e o e-mail; a roda some quando as duas leituras terminam.
   const refresh = () => {
     setPulling(true);
-    void Promise.allSettled([useConnect.getState().refreshMachines(), useConnect.getState().refreshDevices()]).then(() => setPulling(false));
+    void Promise.allSettled([useConnect.getState().refreshMachines(), useConnect.getState().refreshDevices(), useConnect.getState().refreshEmail()]).then(() => setPulling(false));
   };
   return <>
     {/* A pilha da raiz nasce sem cabeçalho; esta tela abre sem servidor, fora de `/config`. */}

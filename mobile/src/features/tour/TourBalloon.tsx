@@ -18,6 +18,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'attach': return { title: m.native_tour_attach_title(), body: m.mobile_tour_attach_body() };
     case 'dictation': return { title: m.native_tour_dictation_title(), body: m.mobile_tour_dictation_body() };
     case 'model': return { title: m.mobile_tour_model_title(), body: m.mobile_tour_model_body() };
+    case 'connect-email': return { title: m.mobile_tour_tip_connect_email_title(), body: m.mobile_tour_tip_connect_email_body() };
     default: return { title: m.mobile_tour_tip_media_title(), body: m.mobile_tour_tip_media_body() };
   }
 }
