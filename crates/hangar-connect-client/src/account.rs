@@ -62,9 +62,13 @@ pub struct AccountDevice {
     /// Cidade aproximada do último endereço, escrita pelo serviço; sem a base de localização vem nula.
     #[serde(default)]
     pub city: Option<String>,
-    /// Emulador ou simulador, decidido pelo serviço a partir do nome.
-    #[serde(default)]
+    /// Emulador ou simulador, decidido pelo serviço a partir do nome. Nulo vale `false`, como no app.
+    #[serde(default, deserialize_with = "false_when_null")]
     pub test: bool,
+}
+
+fn false_when_null<'de, D: serde::Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    Ok(Option::<bool>::deserialize(value)?.unwrap_or(false))
 }
 
 impl AccountDevice {

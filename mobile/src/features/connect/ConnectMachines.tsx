@@ -61,12 +61,15 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
   }, []);
   // A liberação deste aparelho e o pedido de outro chegam enquanto a pessoa olha esta tela: fora dela, ou com o app no
   // fundo, não consulta.
+  // O relógio refaz as legendas ("há 5 min") mesmo quando nenhuma lista muda.
+  const [, setClock] = useState(0);
   useFocusEffect(useCallback(() => {
     const timer = setInterval(() => {
       if (AppState.currentState !== 'active') return;
       void useConnect.getState().refreshDevices();
     }, DEVICES_REFRESH_MS);
-    return () => clearInterval(timer);
+    const clock = setInterval(() => { if (AppState.currentState === 'active') setClock(Date.now()); }, 60_000);
+    return () => { clearInterval(timer); clearInterval(clock); };
   }, []));
   const entered = () => { if (mounted.current) onDone(); };
   const waiting = machines?.filter((machine) => entries[machine.machine_id]?.phase === 'waiting') ?? [];

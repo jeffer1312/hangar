@@ -202,7 +202,7 @@ fn phone_legend(device: &Device, now: f64) -> Legend { device_legend(device.city
 fn tests_legend(tests: &[&Device], now: f64) -> Legend {
     let Some(recent) = tests.iter().max_by(|a, b| used_at(a).total_cmp(&used_at(b))) else { return Legend::new() };
     let released = tests.iter().filter_map(|device| device.approved_at).max_by(f64::total_cmp);
-    device_legend(recent.city.clone(), recent.last_used, released, true, now)
+    device_legend(recent.city.clone(), recent.last_used, released, tests.len() > 1, now)
 }
 
 fn request_legend(city: Option<&str>, created_at: Option<f64>, code: Option<&str>, now: f64) -> Legend {
@@ -2021,6 +2021,8 @@ mod tests {
         assert_eq!(tests_legend(&tests, now), vec![vec![Bit::Place("Uberlândia, MG".into())],
             vec![Bit::Text(tr("connect_used").replace("{when}", "há 53 min"))], vec![Bit::Text(tr("connect_tests_released_today"))]]);
         assert!(tests_legend(&[], now).is_empty());
+        // Um só de teste leva o nome dele, e a legenda no singular.
+        assert_eq!(tests_legend(&tests[1..2], now).last(), Some(&vec![Bit::Text(tr("connect_released_today"))]));
     }
 
     #[test]

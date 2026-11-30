@@ -33,7 +33,7 @@ export interface AccountDevice {
   /** `machine` (PC da conta) ou `device`; serviço antigo não manda e todo mundo é aparelho. */
   kind?: string;
   /** Último pedido do aparelho ao serviço, cidade aproximada do endereço dele e emulador pelo nome; serviço antigo não manda. */
-  last_used?: number | null; city?: string | null; test?: boolean;
+  last_used?: number | null; city?: string | null; test?: boolean | null;
 }
 
 const fail = (code: string, status?: number, fromService = false) => Object.assign(new Error(code), { code, status }, fromService ? { fromService } : {});

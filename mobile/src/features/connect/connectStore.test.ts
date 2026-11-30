@@ -879,8 +879,8 @@ describe('religar o Connect', () => {
 });
 
 describe('listas e legendas da tela', () => {
-  // Meio do dia: "hoje" não vira na troca de fuso.
-  const NOW = 1_794_043_200;
+  // Meio do dia local: "hoje" não vira em nenhum fuso.
+  const NOW = new Date(2026, 10, 7, 12).getTime() / 1000;
   const device = (id: string, extra: Partial<AccountDevice> = {}): AccountDevice =>
     ({ device_id: id, name: id, status: 'approved', created_at: NOW - 86_400, approved_at: NOW - 3_600, revoked_at: null, ...extra });
   beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(NOW * 1000)); });

@@ -73,7 +73,7 @@ const MACHINES: [(&str, bool); 2] = [("news_tags_sample_machine", true), ("news_
 fn menu(picked: bool, cx: &App) -> Div {
     let item = div().flex().items_center().h(app::menu_item_height()).refine_style(&app::menu_item_look())
         .when(picked, |el| el.bg(cx.theme().tokens.accent)).child(app::computer_remove_item());
-    div().w(px(app::COMPUTER_MENU_WIDTH)).refine_style(&app::menu_surface_look())
+    div().w(px(app::COMPUTER_MENU_WIDTH)).max_w_full().refine_style(&app::menu_surface_look())
         .child(div().flex().flex_col().refine_style(&app::menu_list_look()).child(item))
 }
 
@@ -110,7 +110,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         if target && f.removing { legend.push(vec![ConnectBit::Text(tr("connect_computer_removing"))]); }
         let row = app::connect_row(ConnectRow { id, name, badge: None, legend, error: None }, Some(menu_button.into_any_element()), compact).relative();
         let row = match f.fading { Some(step) if target => row.opacity(1. - (step as f32 + 1.) / (FADE_STEPS as f32 + 1.)), _ => row };
-        row.when(target && f.menu, |el| el.child(div().absolute().top(px(MENU_TOP)).right(px(MENU_RIGHT)).child(menu(f.picked, cx))))
+        row.when(target && f.menu, |el| el.child(div().absolute().top(px(MENU_TOP)).right(px(if compact { 4. } else { MENU_RIGHT })).child(menu(f.picked, cx))))
             .into_any_element()
     });
     let content = if compact {
