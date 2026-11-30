@@ -19,7 +19,8 @@ interface RowLayoutState {
 
 type Disk = { getString(key: string): string | undefined; set(key: string, value: string): void; remove(key: string): void };
 
-// O disco é aberto no primeiro uso, não ao importar: a linha da lista importa este arquivo, e o teste dela roda sem MMKV.
+// A escolha é lida quando o store nasce (a primeira importação, na subida do app). O MMKV vem por `require` e não por
+// `import`: num teste sem MMKV a leitura falha dentro do `try` em vez de derrubar quem importa a linha da lista.
 let disk: Disk | null = null;
 const prefs = (): Disk => (disk ??= (require('./prefs') as { prefs: Disk }).prefs);
 

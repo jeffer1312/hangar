@@ -261,6 +261,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       </Text>,
       join: 'gap',
       block: true,
+      shrink: true,
     };
   }
   if (engineLabel) {
@@ -336,7 +337,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     />
   );
   // A marca de sem pai leva o nome do pai: não cabe na linha do nome.
-  if (s.orphaned_from) parts.orphan = { node: <Chip>{m.session_orphaned_from({ name: s.orphaned_from })}</Chip>, join: 'gap', chip: true };
+  if (s.orphaned_from) parts.orphan = { node: <Chip>{m.session_orphaned_from({ name: s.orphaned_from })}</Chip>, join: 'gap', chip: true, shrink: true };
   if (s.limited) parts.limit = { node: <Chip tone="warning" icon="Hourglass">{s.limit_reset ?? ''}</Chip>, join: 'gap', chip: true };
   if (loop) parts.loop = { node: <Chip tone={TOM_DO_LOOP[loop.tone]}>{loop.label}</Chip>, join: 'gap', chip: true };
   const extras = s.worktree_gone || pendentes.length ? <>

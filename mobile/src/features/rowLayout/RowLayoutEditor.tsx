@@ -164,6 +164,8 @@ export function RowLayoutEditor({ onClose }: { onClose: () => void }) {
   const [notice, setNotice] = useState<string | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => { if (noticeTimer.current) clearTimeout(noticeTimer.current); }, []);
+  // Fechado o editor, nada pisca: reabrir não repete o brilho da última peça.
+  useEffect(() => () => useRowLayout.setState({ flash: null }), []);
 
   const notify = useCallback((text: string) => {
     setNotice(text);

@@ -295,4 +295,15 @@ describe('dado da peça', () => {
     expect(pieceHasData('machine', s, { ...ctx, multi: true })).toBe(true);
     expect(pieceHasData('children', s, { ...ctx, children: 2 })).toBe(true);
   });
+
+  it('segue o que a linha desenha', () => {
+    const ctx = { multi: false, children: 0 };
+    expect(pieceHasData('waiting', { ...s, pending_questions: 1 }, ctx)).toBe(true);
+    expect(pieceHasData('working_time', { ...s, pending_questions: 1 }, ctx)).toBe(false);
+    expect(pieceHasData('folder', { ...s, name: 'repo', cwd: '/x/repo' }, ctx)).toBe(false);
+    expect(pieceHasData('folder', { ...s, cwd: '/x/repo' }, ctx)).toBe(true);
+    expect(pieceHasData('branch', { ...s, worktree: true, cwd: '/x/repo-wt', branch: null }, ctx)).toBe(true);
+    expect(pieceHasData('badges', { ...s, shared: true }, ctx)).toBe(false);
+    expect(pieceHasData('summary', { ...s, state: 'idle', label: 'antigo' }, ctx)).toBe(false);
+  });
 });

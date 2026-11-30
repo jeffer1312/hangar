@@ -7,6 +7,13 @@ import { defaultRowLayout, findPiece, moveItem, rotuloEstado, type AggSession, t
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+// A linha lê a escolha guardada no aparelho; aqui, a de fábrica, sem disco.
+vi.mock('../../stores/rowLayout', async () => {
+  const { defaultRowLayout: fresh } = await import('@hangar/core');
+  const list = fresh(true).list;
+  return { useRowView: () => list };
+});
+
 // O menu expõe os ids das ações: são o único caminho visível pro Git, Renomear e Excluir.
 vi.mock('@react-native-menu/menu', () => ({
   MenuView: ({ children, actions, onPressAction }: { children: ReactNode; actions: { id: string; title: string }[];

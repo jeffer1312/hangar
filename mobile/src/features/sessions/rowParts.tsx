@@ -3,7 +3,7 @@ import { Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'reac
 import Animated, { cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  formatElapsed, parseStatusLine, pieceShown, rotuloModelo, sessionContextPct, visibleLines,
+  formatElapsed, parseStatusLine, pieceShown, rotuloModelo, sessionContextPct, timedState, visibleLines,
   type AggSession, type RowLook, type RowPiece, type RowSlot, type RowViewLayout,
 } from '@hangar/core';
 import { Icon } from '../../ui/Icon';
@@ -31,6 +31,8 @@ export interface Part {
   join: Join;
   chip?: boolean;
   block?: boolean;
+  /** Texto que encolhe com reticências na linha (resumo, modelo, contexto…); sem a marca, a peça guarda o tamanho. */
+  shrink?: boolean;
 }
 export type Parts = Partial<Record<RowPiece, Part>>;
 
@@ -42,34 +44,30 @@ export const lookOf = (view: RowViewLayout, piece: RowPiece): RowLook | undefine
   return undefined;
 };
 
-// Desde quando a sessão está no estado de agora, guardado na primeira vez que a linha o desenha.
+// Desde quando cada sessão está no estado que os tempos contam. Quem grava é a lista nova (`trackStateSince`), com
+// a linha à vista ou não; o desenho só lê.
 const since = new Map<string, { state: string; at: number }>();
 
-/** O estado que os tempos contam: trabalhando (sem limite) ou esperando você; o resto não conta. */
-export function timedState(s: Pick<AggSession, 'state' | 'limited' | 'pending_questions'>): 'working' | 'waiting' | null {
-  // Pergunta aberta é espera da pessoa, mesmo com a sessão ainda marcada como trabalhando.
-  if (s.state === 'awaiting_input' || (s.pending_questions ?? 0) > 0) return 'waiting';
-  return s.state === 'working' && s.limited !== true ? 'working' : null;
-}
-
 /**
- * A cada lista nova: sai do mapa a sessão que sumiu ou trocou de estado, mesmo com a linha fora da tela, para o
- * "trabalhando há" nunca contar do começo do turno anterior.
+ * A cada lista nova: a sessão que entrou num estado contado começa agora; a que trocou de estado ou sumiu sai do
+ * mapa, para "trabalhando há" nunca contar do turno anterior. A que já trabalhava quando o app abriu conta dali.
  */
-export function pruneStateSince(rows: readonly AggSession[]) {
-  if (!since.size) return;
-  const now = new Map(rows.map((r) => [`${r.serverId}::${r.name}`, timedState(r)]));
-  for (const [key, entry] of since) if (now.get(key) !== entry.state) since.delete(key);
+export function trackStateSince(rows: readonly AggSession[], now: number = Date.now()) {
+  const seen = new Set<string>();
+  for (const r of rows) {
+    const key = `${r.serverId}::${r.name}`;
+    const state = timedState(r);
+    seen.add(key);
+    if (!state) { since.delete(key); continue; }
+    if (since.get(key)?.state !== state) since.set(key, { state, at: now });
+  }
+  for (const key of since.keys()) if (!seen.has(key)) since.delete(key);
 }
 
-/** Parada sai do mapa: o próximo turno conta do zero, não do anterior. */
+/** O início gravado do estado de agora; sem gravação ainda (lista não chegou), nada. */
 export function stateSince(key: string, state: string | null): number | null {
-  if (!state) { since.delete(key); return null; }
-  const current = since.get(key);
-  if (current && current.state === state) return current.at;
-  const at = Date.now();
-  since.set(key, { state, at });
-  return at;
+  const current = state ? since.get(key) : undefined;
+  return current && current.state === state ? current.at : null;
 }
 
 function Elapsed({ at, color, prefix, style }: { at: number; color: string; prefix?: string; style: StyleProp<TextStyle> }) {
@@ -92,7 +90,7 @@ export function moreParts(s: AggSession, view: RowViewLayout, theme: Theme, chil
   const shown = (p: RowPiece) => pieceShown(view, p);
   const parts: Parts = {};
   const muted = theme.tokens.text.muted;
-  const small = (value: string, color = muted, join: Join = 'gap'): Part => ({ node: <Text style={[text, styles.shrink, { color }]} numberOfLines={1}>{value}</Text>, join });
+  const small = (value: string, color = muted, join: Join = 'gap'): Part => ({ node: <Text style={[text, styles.shrink, { color }]} numberOfLines={1}>{value}</Text>, join, shrink: true });
   if (shown('context')) {
     const pct = sessionContextPct(s);
     if (pct !== null) parts.context = small(`${Math.round(pct)}%`);
@@ -116,7 +114,6 @@ export function moreParts(s: AggSession, view: RowViewLayout, theme: Theme, chil
   const timedNow = timedState(s);
   const working = timedNow === 'working';
   const waiting = timedNow === 'waiting';
-  // O início é contado mesmo com a peça oculta: mostrá-la depois não zera o turno; quem limpa é a troca de estado.
   const at = stateSince(`${s.serverId}::${s.name}`, timedNow);
   if (at !== null && working && shown('working_time')) parts.working_time = { node: <Elapsed at={at} color={muted} style={text} />, join: 'gap' };
   if (at !== null && waiting && !working && shown('waiting')) {
@@ -257,7 +254,7 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
       // Peça que recebe o recuo no próprio estilo vai direto; as outras ganham uma caixa com a margem.
       const own: ViewStyle | null = part.join === 'dot' && typeof part.node === 'function' ? { ...lead, ...runStyle(i) } : lead;
       const node = typeof part.node === 'function' || !lead ? nodeOf(part, own)
-        : <View style={[styles.part, lead]}>{nodeOf(part, null)}</View>;
+        : <View style={[styles.part, part.shrink && styles.partShrink, lead]}>{nodeOf(part, null)}</View>;
       nodes.push(<Fragment key={it.piece}>{flashing([it.piece], it.piece, node)}</Fragment>);
       previous = part.join;
     }
@@ -280,6 +277,8 @@ const styles = StyleSheet.create((theme) => ({
   runKeep: { flexShrink: 1, minWidth: 0, maxWidth: '50%' },
   runLast: { flexShrink: 1, minWidth: 0 },
   part: { flexDirection: 'row', alignItems: 'center', flexShrink: 0 },
+  // Texto posto numa linha de metadados cede como os outros textos dela, em vez de empurrar git e placa para fora.
+  partShrink: { flexShrink: 1, minWidth: 0, overflow: 'hidden' },
   spacer: { flex: 1, minWidth: 0 },
   inline: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[0.5] },
   // A peça não encolhe enquanto brilha: encolhida, passaria por cima da vizinha.

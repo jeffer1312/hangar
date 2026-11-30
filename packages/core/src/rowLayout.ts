@@ -2,7 +2,7 @@
 // `row_layout.rs` do app nativo: mesmas faixas, limites, recusas e leitura tolerante. Os padrões são
 // os do desenho de hoje do celular, para quem nunca abre o editor não ver mudança.
 
-import { isOrq } from './format';
+import { basename, cwdParts, isOrq } from './format';
 import { loopBadge } from './loop';
 import { parseStatusLine, sessionContextPct } from './statusline';
 import type { SessionInfo } from './types';
@@ -463,12 +463,28 @@ export function rowLayoutTelemetry(saved: RowLayout, full: boolean, tablet: bool
 /** O que a lista sabe da sessão além dela: se a máquina aparece e quantas filhas ligadas ela tem. */
 export interface RowContext { multi: boolean; children: number }
 
-/** Se a sessão tem o dado da peça: o editor avisa quando nenhuma aberta tem, e a prévia escolhe a mais completa. */
-export function pieceHasData(piece: RowPiece, s: SessionInfo & { outside?: unknown }, ctx: RowContext): boolean {
+/** O estado que os tempos contam: esperando você (pergunta aberta vence) ou trabalhando sem limite; o resto não conta. */
+export function timedState(s: Pick<SessionInfo, 'state' | 'limited' | 'pending_questions'>): 'working' | 'waiting' | null {
+  if (s.state === 'awaiting_input' || (s.pending_questions ?? 0) > 0) return 'waiting';
+  return s.state === 'working' && s.limited !== true ? 'working' : null;
+}
+
+/** O nome da worktree como a linha o mostra (a pasta dela); sem worktree, nada. */
+const worktreeName = (s: SessionInfo) => {
+  const path = s.worktree_path ?? (s.worktree ? s.cwd : null);
+  return path ? basename(path) : null;
+};
+
+/**
+ * Se a sessão tem o dado da peça, pelas mesmas regras com que a linha a desenha: o editor avisa quando nenhuma aberta
+ * tem, e a prévia escolhe a mais completa.
+ */
+export function pieceHasData(piece: RowPiece, s: SessionInfo & { outside?: unknown; accountTag?: unknown }, ctx: RowContext): boolean {
+  const wt = s.worktree_gone ? null : worktreeName(s);
   switch (piece) {
     case 'name': case 'spacer': case 'review': return true;
     case 'no_terminal': return s.headless === true;
-    case 'badges': return !!(s.asleep || isOrq(s) || s.shared || s.owner || s.hidden_from_list || s.tracked === false || s.outside);
+    case 'badges': return !!(s.asleep || isOrq(s) || s.tracked === false || s.outside);
     case 'group': return !!s.pair_gid;
     case 'questions': return (s.pending_questions ?? 0) > 0;
     case 'orphan': return !!s.orphaned_from;
@@ -476,19 +492,23 @@ export function pieceHasData(piece: RowPiece, s: SessionInfo & { outside?: unkno
     case 'sync': return (s.git_ahead ?? 0) > 0 || (s.git_behind ?? 0) > 0;
     case 'diff': return (s.git_added ?? 0) > 0 || (s.git_removed ?? 0) > 0;
     case 'context': return sessionContextPct(s) !== null;
-    case 'account': return !!s.conta;
+    case 'account': return !!s.accountTag || /^(claude|codex):/.test(s.conta ?? '');
     case 'time': return !!s.last_activity;
-    case 'summary': return !!(s.question || s.label || s.last_reply || s.problema);
+    case 'summary': return !!(s.question || (s.state === 'working' && s.label) || (s.state === 'idle' && s.last_reply)
+      || (s.state === 'dead' && s.problema));
     case 'machine': return ctx.multi;
-    case 'folder': return !!(s.git_cwd || s.cwd);
-    case 'branch': return !!s.branch;
+    case 'folder': {
+      const base = cwdParts(s.cwd).base;
+      return !!s.cwd && base !== s.name && base !== worktreeName(s);
+    }
+    case 'branch': return !!(wt || s.branch);
     case 'model': return !!s.model || !!parseStatusLine(s.status_line, s)?.model;
     case 'plan': return (s.plan_total ?? 0) > 0;
     case 'loop': return loopBadge(s.loop_status, s.loop_iter, s.loop_max) !== null;
     case 'limit': return s.limited === true;
     case 'dirty': return (s.git_dirty ?? 0) > 0;
-    case 'working_time': return s.state === 'working' && s.limited !== true;
-    case 'waiting': return s.state === 'awaiting_input' || (s.pending_questions ?? 0) > 0;
+    case 'working_time': return timedState(s) === 'working';
+    case 'waiting': return timedState(s) === 'waiting';
     case 'children': return ctx.children > 0;
     case 'ports': return (s.ports?.length ?? 0) > 0;
     case 'cost': return (parseStatusLine(s.status_line, s)?.costUsd ?? 0) > 0;

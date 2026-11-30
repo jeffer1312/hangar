@@ -126,7 +126,8 @@ function TourLayer({ target }: { target: TourTarget }) {
       // Dica de uma tela que se abre pela peça: abrir já leva até ela; a dica não volta nos dois casos.
       ? [
         { label: m.mobile_tour_tip_open(), primary: true, onPress: () => { tipSeen(target.step.id); router.push(target.step.route as never); } },
-        { label: m.native_tour_later(), onPress: () => tipSeen(target.step.id) },
+        { label: m.native_tour_tip_ok(), onPress: () => tipSeen(target.step.id) },
+        { label: m.native_tour_tips_off(), onPress: () => { tipSeen(target.step.id); setTipsOff(true); } },
       ]
       : [
         { label: m.native_tour_tip_ok(), primary: true, onPress: () => tipSeen(target.step.id) },
