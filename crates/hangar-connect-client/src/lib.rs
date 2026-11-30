@@ -20,7 +20,7 @@ mod fake;
 mod tests;
 
 pub use account::{
-    AccountDevice, AccountSession, ConnectMachine, DeviceKey, DeviceStatus, MachineRegistration, SignInResult, install_code,
+    AccountDevice, AccountEmail, AccountSession, ConnectMachine, DeviceKey, DeviceStatus, MachineRegistration, SignInResult, install_code,
     normalize_name, valid_guest_user,
 };
 #[cfg(test)]

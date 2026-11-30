@@ -74,11 +74,15 @@ impl<T: Transport> ConnectClient<T> {
                 Some("device_required") => Code::ConnectDeviceRequired,
                 Some("device_pending") => Code::ConnectDevicePending,
                 Some("device_revoked") => Code::ConnectDeviceRevoked,
+                Some("email_taken") => Code::ConnectEmailTaken,
+                Some("email_invalid") => Code::ConnectEmailInvalid,
+                Some("email_unavailable") => Code::ConnectEmailUnavailable,
                 _ => Code::ConnectRequestFailed,
             };
             return Err(fail_with(code, status));
         }
-        if status == 204 {
+        // O 202 do e-mail e da recuperação pode vir sem corpo.
+        if status == 204 || response.body.is_empty() {
             return Ok(Value::Null);
         }
         serde_json::from_slice(&response.body).map_err(|_| fail(Code::ConnectResponseInvalid))

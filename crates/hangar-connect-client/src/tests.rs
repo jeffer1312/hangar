@@ -462,3 +462,79 @@ fn guest_names_carry_a_dot_or_an_at() {
     assert!(crate::valid_guest_user("lhais87.oliveira") && crate::valid_guest_user("ana@casa"));
     assert!(!crate::valid_guest_user("acme") && !crate::valid_guest_user("a .b"));
 }
+
+#[tokio::test]
+async fn sign_up_sends_the_email_and_the_session_reads_it() {
+    let client = client(|request| if path(request) == "/v1/accounts" {
+        json(201, json!({"token": "account-token"}))
+    } else {
+        json(200, json!({"email": null, "pending": "ana@exemplo.com"}))
+    });
+    client.sign_up(SERVICE, "acme", "senha", Some("ana@exemplo.com")).await.unwrap();
+    client.sign_up(SERVICE, "acme", "senha", None).await.unwrap();
+    let email = client.account_email(&session()).await.unwrap();
+    assert_eq!(email, crate::AccountEmail { email: None, pending: Some("ana@exemplo.com".into()) });
+    let calls = client.transport.calls();
+    assert_eq!(body(&calls[0]), json!({"name": "acme", "password": "senha", "email": "ana@exemplo.com"}));
+    assert_eq!(body(&calls[1]), json!({"name": "acme", "password": "senha"}));
+    assert_eq!(client.transport.routes()[2], format!("GET {SERVICE_HOST}/v1/accounts/email"));
+    assert_eq!((header(&calls[2], "Authorization"), header(&calls[2], "X-Hangar-Device")), (Some("Bearer account-token"), Some("dev1")));
+}
+
+#[tokio::test]
+async fn account_email_out_of_shape_is_invalid() {
+    for bad in [json!({"email": "", "pending": null}), json!({"email": "a@b.c"}), json!({"email": 7, "pending": null})] {
+        let client = client(move |_| json(200, bad.clone()));
+        assert_eq!(code(client.account_email(&session()).await), Code::ConnectResponseInvalid);
+    }
+}
+
+#[tokio::test]
+async fn change_and_confirm_email_go_without_bearer_and_accept_an_empty_body() {
+    let client = client(|request| Ok(Response {
+        status: if path(request).ends_with("/confirm") { 204 } else { 202 }, set_cookies: Vec::new(), body: Vec::new(),
+    }));
+    client.change_email(SERVICE, "acme", "senha", "novo@exemplo.com").await.unwrap();
+    client.confirm_email(SERVICE, "acme", "123456").await.unwrap();
+    let calls = client.transport.calls();
+    assert_eq!(client.transport.routes(), [format!("PUT {SERVICE_HOST}/v1/accounts/email"), format!("POST {SERVICE_HOST}/v1/accounts/email/confirm")]);
+    assert!(calls.iter().all(|call| header(call, "Authorization").is_none()));
+    assert_eq!(calls.iter().map(body).collect::<Vec<_>>(), [
+        json!({"name": "acme", "password": "senha", "email": "novo@exemplo.com"}), json!({"name": "acme", "code": "123456"})]);
+}
+
+#[tokio::test]
+async fn email_and_reset_failures_have_their_own_codes() {
+    let answer = |status: u16, body: Value| client(move |_| json(status, body.clone()));
+    let coded = |code: &str| json!({"error": "x", "reason": code});
+    let check = |error: Error, expected: Code, status: u16| assert_eq!((error.code(), error.status()), (expected, Some(status)));
+    check(answer(401, json!({})).change_email(SERVICE, "acme", "errada", "a@b.c").await.unwrap_err(), Code::CredentialsMismatch, 401);
+    check(answer(401, json!({})).confirm_email(SERVICE, "acme", "000000").await.unwrap_err(), Code::ConnectCodeMismatch, 401);
+    check(answer(409, coded("email_taken")).confirm_email(SERVICE, "acme", "123456").await.unwrap_err(), Code::ConnectEmailTaken, 409);
+    check(answer(422, coded("email_invalid")).change_email(SERVICE, "acme", "senha", "torto").await.unwrap_err(), Code::ConnectEmailInvalid, 422);
+    check(answer(422, coded("email_invalid")).sign_up(SERVICE, "acme", "senha", Some("torto")).await.unwrap_err(), Code::ConnectEmailInvalid, 422);
+    check(answer(503, coded("email_unavailable")).request_password_reset(SERVICE, "acme").await.unwrap_err(), Code::ConnectEmailUnavailable, 503);
+    check(answer(429, json!({})).request_password_reset(SERVICE, "acme").await.unwrap_err(), Code::ConnectTooManyAttempts, 429);
+    check(answer(401, json!({})).confirm_password_reset(SERVICE, "acme", "000000", "nova").await.unwrap_err(), Code::ConnectCodeMismatch, 401);
+    check(answer(422, json!({"error": "senha curta"})).confirm_password_reset(SERVICE, "acme", "1", "x").await.unwrap_err(), Code::ConnectRequestFailed, 422);
+    let offline = client(|_| Err(Error::network("fora do ar")));
+    assert_eq!(code(offline.confirm_email(SERVICE, "acme", "123456").await), Code::NetworkFailed);
+}
+
+#[tokio::test]
+async fn password_reset_by_code_signs_in() {
+    let client = client(|request| if path(request).ends_with("/confirm") {
+        json(200, json!({"token": "new-token", "name": "acme"}))
+    } else {
+        json(202, json!({"ok": true}))
+    });
+    client.request_password_reset(SERVICE, "ana@exemplo.com").await.unwrap();
+    let (session, name) = client.confirm_password_reset(SERVICE, "ana@exemplo.com", "123456", "senha-nova").await.unwrap();
+    assert_eq!((session, name.as_str()), (AccountSession { service_url: SERVICE.into(), token: "new-token".into(), device: None }, "acme"));
+    let calls = client.transport.calls();
+    assert_eq!(calls.iter().map(body).collect::<Vec<_>>(), [
+        json!({"login": "ana@exemplo.com"}), json!({"login": "ana@exemplo.com", "code": "123456", "new_password": "senha-nova"})]);
+    assert!(calls.iter().all(|call| header(call, "Authorization").is_none()));
+    let partial = self::client(|_| json(200, json!({"token": "new-token"})));
+    assert_eq!(code(partial.confirm_password_reset(SERVICE, "acme", "123456", "senha-nova").await), Code::ConnectResponseInvalid);
+}
