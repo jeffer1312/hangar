@@ -687,7 +687,11 @@ impl Hangar {
             if let Err(error) = &gate { crate::voice::log(format!("gate read failed status={:?} gave_up", error.status)); }
             // Só o 404 (servidor anterior aos convidados com login) vale como dono; outra falha deixa a lista como estava.
             let accounts = match api.server_read(&["me"], &[], 8).await {
-                Err(error) if error.status != Some(404) => None,
+                Err(error) if error.status != Some(404) => {
+                    crate::voice::log(format!("me read failed status={:?}", error.status));
+                    None
+                }
+                Ok(me) if me["role"] == "guest" => voice_accounts(Some(&me), None),
                 me => voice_accounts(me.ok().as_ref(), api.server_read(&["credenciais"], &[], 15).await.ok().as_ref()),
             };
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::VoiceGate(server, gate.ok(), accounts) }).await;
