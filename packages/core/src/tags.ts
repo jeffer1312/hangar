@@ -1,6 +1,6 @@
 // Etiqueta da máquina e das contas, gravada no servidor de cada máquina (`/api/tags`, Rust
 // `tags.rs`). Cor e ícone viajam como chave: cada cliente traduz para o próprio tema.
-import type { Server } from './servers';
+import { hashId, type Server } from './servers';
 import type { GroupTag } from './types';
 
 export const TAG_COLORS = ['slate', 'blue', 'green', 'lime', 'amber', 'orange', 'pink', 'violet'] as const;
@@ -41,10 +41,7 @@ export const GROUP_TAG_MAX = 12;
 /** Cor do grupo como chave: a escolhida na etiqueta, senão a automática pelo `gid` (o mesmo hash de `serverColor`).
  * Cópia em Rust: `theme::group_color_key`; casos em groupLook.fixtures.json. */
 export function groupColor(gid: string, tag: GroupTag | null | undefined): TagColor {
-  if (tag?.color && isColor(tag.color)) return tag.color;
-  let h = 0;
-  for (let i = 0; i < gid.length; i++) h = (h * 31 + gid.charCodeAt(i)) >>> 0;
-  return GROUP_PALETTE[h % GROUP_PALETTE.length];
+  return tagColorKey(tag?.color) ?? GROUP_PALETTE[hashId(gid) % GROUP_PALETTE.length];
 }
 
 /** Texto aceito pelo servidor: até 12 caracteres Unicode, sem quebra de linha nem caractere de controle. */
@@ -54,6 +51,8 @@ export function groupTagLabelOk(label: string): boolean {
 }
 
 const isColor = (v: unknown): v is TagColor | null => v === null || (TAG_COLORS as readonly unknown[]).includes(v);
+/** A cor como chave conhecida; ausente ou desconhecida (servidor mais novo) = `null`. */
+export const tagColorKey = (v: unknown): TagColor | null => (v != null && isColor(v) ? v : null);
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 function parseTag<I extends string>(v: unknown, icons: readonly I[]): { name: string; icon: I; color: TagColor | null } | null | undefined {

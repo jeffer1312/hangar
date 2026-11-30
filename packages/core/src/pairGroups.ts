@@ -1,6 +1,6 @@
 import type { AggSession, GroupTag } from './types';
 import { pairExternals } from './externalPairs';
-import { TAG_COLORS } from './tags';
+import { tagColorKey } from './tags';
 
 // Cópia em Rust: desktop-native/src/app/grouping.rs. Os casos das duas moram em pairGroups.fixtures.json.
 
@@ -128,7 +128,7 @@ export function trimGroupPrefix(name: string, code: string | null | undefined): 
 
 function filledTag(tag: GroupTag | null | undefined): GroupTag | null {
   const label = tag?.label?.trim() || null;
-  const color = tag?.color && (TAG_COLORS as readonly string[]).includes(tag.color) ? tag.color : null;
+  const color = tagColorKey(tag?.color);
   return label || color ? { label, color } : null;
 }
 

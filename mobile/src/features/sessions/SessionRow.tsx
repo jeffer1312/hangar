@@ -3,7 +3,7 @@ import { ActionSheetIOS, Platform, Pressable, Text, View } from 'react-native';
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Haptics from 'expo-haptics';
-import { currentToolLabel, cwdParts, isFallenSession, isOrq, loopBadge, pairExternals, providerName, relativeTime, rotuloEstado, sessionContextPct, tagHex, trimGroupPrefix, untrackedReason, worktreeLabel, type AggSession, type PairExternal } from '@hangar/core';
+import { currentActivity, cwdParts, isFallenSession, isOrq, loopBadge, pairExternals, providerName, relativeTime, rotuloEstado, sessionContextPct, tagHex, trimGroupPrefix, untrackedReason, worktreeLabel, type AggSession, type PairExternal } from '@hangar/core';
 import { Chip, type Tone } from '../../ui/Chip';
 import { SessionAvatar } from './SessionAvatar';
 import { HeadlessSignal } from './HeadlessSignal';
@@ -21,7 +21,7 @@ import { WorkReviewChip } from '../workReview/WorkReviewChip';
 import * as m from '../../paraglide/messages';
 import { reportTourAction } from '../tour/anchors';
 import { useRowOptions } from '../../stores/rowOptions';
-import { useAparencia } from '../../stores/aparencia';
+import { AskFill } from '../../ui/AskFill';
 
 // LOOP_TONE_COLOR do core é CSS var (`var(--accent)`) — não serve em RN; o tom vira `Chip tone`.
 const TOM_DO_LOOP: Record<'ok' | 'warn' | 'attention' | 'muted', Tone> = {
@@ -103,8 +103,6 @@ const vibrarAoAbrir =
 export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onGit, onWorkReview, onExcluir, onRenomear, onResume, onReopen, onDismiss, onWorktree, onPair, onHidden, onAutoContinue, hiddenBadge, crossBadgeText, crossBadgeMachines, inGroup = false, groupCode = null, hereServerId }: Props) {
   const { theme } = useUnistyles();
   const options = useRowOptions((o) => o.options);
-  // Mock de teste antigo pode não trazer o campo: vale o padrão, Destaque.
-  const askColor = useAparencia((a) => a.destaquePergunta) === 'amber' ? theme.tokens.status.warning : theme.tokens.accent.base;
   const trim = options.group_rows_trim && inGroup;
   const oneLine = options.row_compact && !selected;
   const showMachine = mostrarServidor && !(options.machine_remote_only && hereServerId !== undefined && s.serverId === hereServerId);
@@ -210,7 +208,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const loop = loopBadge(s.loop_status, s.loop_iter, s.loop_max);
   const pendingQuestions = s.pending_questions ?? 0;
   const reply = s.state === 'idle' ? s.last_reply : null;
-  const working = s.state === 'working' ? (options.current_tool && s.current_tool ? currentToolLabel(s.current_tool) : s.label) : null;
+  const working = s.state === 'working' ? currentActivity(s, options) ?? s.label : null;
   const sub = (fallen ? problemLabel(s.problema) : null) ?? s.question ?? (s.state === 'working' ? working : reply) ?? null;
   const shownName = trim ? trimGroupPrefix(s.name, groupCode) : s.name;
   const engineLabel = !orq && s.provider === 'claude' ? s.engine : null;
@@ -296,9 +294,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         acao(nativeEvent.actionName);
       }}
     >
-      {options.row_ask_fill && s.state === 'awaiting_input' && !selected ? (
-        <View testID="ask-fill" pointerEvents="none" style={[styles.askFill, { backgroundColor: askColor }]} />
-      ) : null}
+      <AskFill on={options.row_ask_fill && s.state === 'awaiting_input' && !selected} />
       {fora ? <View style={[styles.faixa, { backgroundColor: theme.tokens.accent.base }]} /> : null}
       <View style={styles.lead}>
         <SessionAvatar session={s} ctxPct={ctxPct} />
@@ -463,8 +459,6 @@ const styles = StyleSheet.create((theme) => ({
   // Recuada e com a faixa do grupo, como a linha de fora no app de PC.
   fora: { marginLeft: theme.base.space[2] },
   faixa: { position: 'absolute', left: 0, top: 6, bottom: 6, width: 2, borderRadius: 1 },
-  // Suave: o texto da pergunta continua legível por cima.
-  askFill: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, opacity: 0.14, borderRadius: theme.base.radius.md },
   release: { minHeight: 24, justifyContent: 'center' },
   resume: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], marginTop: theme.base.space[1], minHeight: 32, alignSelf: 'flex-start' },
   fallenActions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.base.space[4] },

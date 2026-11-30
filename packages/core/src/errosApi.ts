@@ -374,7 +374,6 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   erro_grupo_etiqueta_invalida: () => m.erro_grupo_etiqueta_invalida(),
   erro_sem_grupo: () => m.erro_sem_grupo(),
   erro_grupo_dono_antigo: () => m.erro_grupo_dono_antigo(),
-  erro_grupo_mudou: () => m.erro_grupo_mudou(),
   erro_grupo_dono_indisponivel: (p) => m.erro_grupo_dono_indisponivel({ servidor: fmtParam(p.servidor) }),
   erro_grupo_acesso_externo_falhou: (p) => m.erro_grupo_acesso_externo_falhou({ acesso: fmtParam(p.acesso) }),
   erro_grupo_fila_cheia: () => m.erro_grupo_fila_cheia(),

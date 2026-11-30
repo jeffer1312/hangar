@@ -742,7 +742,9 @@ impl ListBridge {
                 let mut state: list_facts::RowState = serde_json::from_value(snapshot["view"]["public_state"].clone()).ok()?;
                 state.last_activity = row.last_activity;
                 // Antigravity com terminal: a ferramenta em uso que o ator leu; a decoração decide se entra na linha.
-                row.current_tool = serde_json::from_value(snapshot["view"]["current_tool"].clone()).ok();
+                if row.provider == "antigravity" {
+                    row.current_tool = serde_json::from_value(snapshot["view"]["current_tool"].clone()).ok();
+                }
                 Some((state, super::agy_context::footer_model(&snapshot["view"]["public_state"]["footer_model"])))
             })();
             match read {

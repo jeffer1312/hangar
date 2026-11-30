@@ -60,7 +60,7 @@ pub struct Handoff {
 }
 
 /// Etiqueta do grupo da sessão: texto curto e chave de cor das etiquetas (`slate`…`violet`), nunca valor de cor.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PairTag {
     #[serde(default)]
     pub label: Option<String>,
@@ -68,11 +68,32 @@ pub struct PairTag {
     pub color: Option<String>,
 }
 
+impl PairTag {
+    /// Caracteres do texto, contados como a pessoa os vê na lista.
+    pub const MAX_LABEL: usize = 12;
+
+    /// O texto que o servidor aceita, já aparado: até `MAX_LABEL` caracteres, sem quebra de linha nem caractere de controle.
+    pub fn label_ok(label: &str) -> bool {
+        let label = label.trim();
+        label.chars().count() <= Self::MAX_LABEL && !label.chars().any(char::is_control)
+    }
+}
+
 /// Família da ferramenta em uso, que os clientes traduzem ("Lendo", "Rodando"…). Valor novo cai em `other` neles
 /// e aqui: a voz lê a lista de outra máquina, e uma família desconhecida não pode derrubar a lista inteira.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ToolFamily { Read, Edit, Create, Search, Run, Agent, Mcp, Web, #[serde(other)] Other }
+
+impl ToolFamily {
+    /// O nome no JSON, que os clientes usam na chave do texto (`current_tool_<família>`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Read => "read", Self::Edit => "edit", Self::Create => "create", Self::Search => "search", Self::Run => "run",
+            Self::Agent => "agent", Self::Mcp => "mcp", Self::Web => "web", Self::Other => "other",
+        }
+    }
+}
 
 /// O que a sessão faz agora, só na linha da lista e só com `working`: rótulo curto, nunca argumento da ferramenta.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

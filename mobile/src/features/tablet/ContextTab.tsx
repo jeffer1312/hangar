@@ -128,7 +128,7 @@ function GroupCard({ session, onPick }: { session: AggSession; onPick?: (session
       ? m.native_group_panel_parent_of_here() : m.native_group_panel_parent_of({ names: children.map(s => s.name).join(', ') });
   };
   if (!group) return null;
-  const tagLabel = group.look.tag?.label?.trim() || null;
+  const tagLabel = group.look.tag?.label ?? null;
   // Grava pela sessão aberta quando ela pode; grupo `orq` ou só de leitura não tem o botão.
   const editor = groupTagEditor([session, ...group.others], new Set(servers.filter(x => !x.invite).map(x => x.id)));
   const editorServer = editor && servers.find(x => x.id === editor.serverId && !x.invite);

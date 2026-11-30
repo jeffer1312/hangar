@@ -5,7 +5,7 @@ import { Icon } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
 import { GroupGlyph } from '../pair/GroupGlyph';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
-import { groupColor, TAG_COLOR_HEX } from '@hangar/core';
+import { groupColor, TAG_COLOR_HEX, type AggSession } from '@hangar/core';
 import { StateDot } from '../../ui/StateDot';
 import { useTourAnchor } from '../tour/TourAnchor';
 import { haptic } from '../../ui/haptics';
@@ -50,10 +50,11 @@ export function GroupBlockHeader({ head, onToggle, colored = false, summary = fa
   const anchor = useTourAnchor(anchorId);
   const muted = theme.tokens.text.muted;
   const tint = colored ? groupHex(head) : null;
-  const tagLabel = head.tag?.label?.trim() || null;
+  const tagLabel = head.tag?.label ?? null;
   const tagHexColor = groupHex(head);
   const code = tint && head.code && head.label.startsWith(head.code) ? head.code : null;
-  const count = (state: GroupHead['states'][number]) => head.states.filter((s) => s === state).length;
+  const states = head.members.map((r) => r.state);
+  const count = (state: AggSession['state']) => states.filter((s) => s === state).length;
   const summaryLabel = m.group_collapsed_summary({ working: count('working'), waiting: count('awaiting_input'), idle: count('idle') });
   const machines = head.machines > 1 ? m.grupo_selo_maquinas({ n: head.machines }) : null;
   const awaiting = head.awaiting > 0 ? `${head.awaiting} ${m.estado_aguardando()}` : null;
@@ -73,7 +74,7 @@ export function GroupBlockHeader({ head, onToggle, colored = false, summary = fa
         <Text style={[styles.count, styles.tagText, { color: tagHexColor }]} numberOfLines={1}>{tagLabel}</Text>
       </View> : null}
       {summary && head.collapsed ? <View style={styles.summary} accessible accessibilityLabel={summaryLabel}>
-        {head.states.map((state, i) => state ? <StateDot key={i} state={state} size={6} /> : null)}
+        {states.map((state, i) => state ? <StateDot key={i} state={state} size={6} /> : null)}
       </View> : null}
       {machines ? <Text style={[styles.count, { color: muted }]} numberOfLines={1}>{machines}</Text> : null}
       {head.awaiting > 0 ? <View style={[styles.badge, { backgroundColor: superficie(theme, 0.5) }]}>

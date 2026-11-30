@@ -9,7 +9,7 @@ import { mkMarkdownStyle } from './AssistantBubble';
 import { OptionButtons } from './OptionButtons';
 import { superficie } from '../theme/superficie';
 import { Icon } from '../ui/Icon';
-import { useAparencia } from '../stores/aparencia';
+import { useAskColor } from '../ui/AskFill';
 
 type Plan = NonNullable<StateEvent['claude_plan_pending']>;
 interface Props extends Plan {
@@ -25,12 +25,11 @@ interface Props extends Plan {
 export function PendingPlan({ plan, path, options, interactionId, question, onSelect, onCancel }: Props) {
   const { theme } = useUnistyles();
   const { height } = useWindowDimensions();
-  const destaque = useAparencia((s) => s.destaquePergunta);
+  const border = useAskColor();
   const [expanded, setExpanded] = useState(false);
   const markdownStyle = useMemo(() => mkMarkdownStyle(theme), [theme]);
   const display = useMemo(() => planDisplayText(plan).trim(), [plan]);
   const choices = !!(options?.length && onSelect && onCancel);
-  const border = destaque === 'amber' ? theme.tokens.status.warning : theme.tokens.accent.base;
 
   return (
     <View style={[styles.wrap, { borderColor: border }]}>

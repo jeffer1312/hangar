@@ -10,7 +10,7 @@ const calls = vi.hoisted(() => ({ setGroupTag: vi.fn(), fetch: vi.fn(), ok: vi.f
 vi.mock('@hangar/core', async (original) => ({
   ...await original<typeof import('@hangar/core')>(),
   setGroupTag: calls.setGroupTag,
-  apiFetchForServer: calls.fetch,
+  getGroupTag: calls.fetch,
 }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children, open }: { children: ReactNode; open: boolean }) => (open ? createElement('div', { role: 'dialog' }, children) : null) }));
 vi.mock('../../ui/Toast', () => ({ toast: { ok: calls.ok, erro: calls.error } }));
@@ -44,7 +44,7 @@ const type = (value: string) => act(() => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  calls.fetch.mockResolvedValue({ gid: 'g1', tag: { label: 'bulas', color: 'pink' } });
+  calls.fetch.mockResolvedValue({ label: 'bulas', color: 'pink' });
   container = document.createElement('div');
   root = createRoot(container);
 });
@@ -56,8 +56,8 @@ describe('folha da etiqueta do grupo', () => {
     calls.fetch.mockReturnValue(new Promise((r) => { answer = r; }));
     act(() => root.render(createElement(GroupTagSheet, { target, onClose })));
     expect(container.textContent).toContain(m.group_tag_loading());
-    expect(calls.fetch).toHaveBeenCalledWith(server, '/api/sessions/ABC-1-front/group');
-    await act(async () => answer({ tag: { label: 'bulas', color: 'pink' } }));
+    expect(calls.fetch).toHaveBeenCalledWith('ABC-1-front', server);
+    await act(async () => answer({ label: 'bulas', color: 'pink' }));
     expect(container.textContent).not.toContain(m.group_tag_loading());
     expect(input().value).toBe('bulas');
   });
@@ -88,7 +88,7 @@ describe('folha da etiqueta do grupo', () => {
     expect(button(m.group_tag_remove())).toBeDefined();
     act(() => root.unmount());
     root = createRoot(container);
-    calls.fetch.mockResolvedValue({ gid: 'g1', tag: null });
+    calls.fetch.mockResolvedValue(null);
     act(() => root.render(createElement(GroupTagSheet, { target, onClose })));
     await settle();
     expect(button(m.group_tag_remove())).toBeUndefined();

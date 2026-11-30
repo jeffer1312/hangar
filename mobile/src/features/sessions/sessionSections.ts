@@ -1,5 +1,6 @@
 import { agruparSessoes, headerTag, isFallenSession, isOrq, sortSessions, ticketCode, type AggSession, type GlobalGroup, type GroupBy, type GroupTag, type GrupoSessoes } from '@hangar/core';
 import { placeOutside } from './outsideRows';
+import { pickKey } from '../pair/groupPairs';
 import * as m from '../../paraglide/messages';
 
 export interface SessionSection {
@@ -18,10 +19,13 @@ export interface SessionSection {
 export type GroupHead = {
   id: string; label: string; machines: number; size: number; awaiting: number; collapsed: boolean;
   // `gid` escolhe a cor automática; `code` é o código do ticket da tarefa, que sai do começo dos nomes
-  gid: string; tag: GroupTag | null; code: string | null; states: AggSession['state'][];
+  gid: string; tag: GroupTag | null; code: string | null;
   // linhas do bloco nesta lista, inclusive as escondidas pelo recolhido
   members: AggSession[];
 };
+export type GroupLook = Pick<GroupHead, 'gid' | 'tag' | 'code'>;
+/** Aparência do grupo com as linhas dele na lista de onde foi calculada. */
+export type ListGroup = GroupLook & { members: AggSession[] };
 export type RowGroup = { head: GroupHead; last: boolean };
 
 // Seção do topo e bloco de grupo valem em qualquer modo de agrupar.
@@ -29,7 +33,7 @@ export const sessionGroupKey = (mode: GroupBy, id: string) => id.startsWith('sta
 
 /** Aparência de um grupo pelas linhas dele: gid da cor automática, etiqueta do cabeçalho e código do ticket. A lista,
  * a barra do tablet e o cartão do grupo leem daqui. */
-export function groupLookOf(list: AggSession[], identities: ReadonlyMap<string, string>, fallbackKey: string): Pick<GroupHead, 'gid' | 'tag' | 'code'> {
+export function groupLookOf(list: AggSession[], identities: ReadonlyMap<string, string>, fallbackKey: string): GroupLook {
   return {
     gid: list.find((x) => x.pair_gid)?.pair_gid ?? fallbackKey,
     tag: headerTag(list, identities),
@@ -44,8 +48,22 @@ export function groupTagEditor(members: readonly AggSession[], own: ReadonlySet<
   return members.find((x) => own.has(x.serverId) && !x.outside && x.guest_kind !== 'pair') ?? null;
 }
 
-const rowKey = (r: AggSession) => `${r.serverId}::${r.name}`;
+const rowKey = (r: AggSession) => pickKey(r.serverId, r.name);
 const NO_IDENTITIES: ReadonlyMap<string, string> = new Map();
+
+/** Grupo de cada linha (chave `pickKey`), calculado uma vez por lista: as linhas dele em `rows`, gid, etiqueta e
+ *  código. Grupo sem nenhuma linha em `rows` não entra; as linhas de um grupo dividem o mesmo objeto. */
+export function groupLooks(rows: readonly AggSession[], groups: readonly GlobalGroup[], identities: ReadonlyMap<string, string>): Map<string, ListGroup> {
+  const byKey = new Map(rows.map((r) => [rowKey(r), r]));
+  const out = new Map<string, ListGroup>();
+  for (const g of groups) {
+    const members = g.members.flatMap((mb) => (mb.kind === 'here' ? byKey.get(pickKey(mb.server, mb.name)) ?? [] : []));
+    if (!members.length) continue;
+    const group: ListGroup = { ...groupLookOf(members, identities, g.key), members };
+    for (const r of members) out.set(rowKey(r), group);
+  }
+  return out;
+}
 
 /** O que fazer com as linhas `hidden_from_list`: cada tela escolhe, nenhuma herda sem querer.
  *  `collapsed`/`expanded`: seção "Ocultas (N)" no fim (lista, seletor); `exclude`: fora (barra do tablet). */
@@ -54,7 +72,7 @@ export const HIDDEN_SECTION_ID = 'hidden';
 
 // O grupo é um bloco só, com os membros de todas as máquinas, onde o primeiro deles cairia na lista.
 // Recolhido, o bloco guarda só o primeiro membro, que carrega o cabeçalho.
-function gatherGroups(sections: GrupoSessoes[], groupOf: ReadonlyMap<string, GlobalGroup>, collapsedGroups: ReadonlySet<string>, identities: ReadonlyMap<string, string>) {
+function gatherGroups(sections: GrupoSessoes[], groupOf: ReadonlyMap<string, GlobalGroup>, collapsedGroups: ReadonlySet<string>, identities: ReadonlyMap<string, string>, looks?: ReadonlyMap<string, ListGroup>) {
   const heads = new Map<string, GroupHead>();
   const rowGroups = new Map<string, RowGroup>();
   if (!groupOf.size) return { sections, heads, rowGroups };
@@ -75,8 +93,8 @@ function gatherGroups(sections: GrupoSessoes[], groupOf: ReadonlyMap<string, Glo
     const id = `pair:${g.key}`;
     const collapsed = collapsedGroups.has(id);
     const awaiting = list.filter((x) => x.state === 'awaiting_input').length;
-    const head: GroupHead = { id, label: g.label, machines, size: list.length, awaiting, collapsed,
-      ...groupLookOf(list, identities, g.key), states: list.map((x) => x.state), members: list };
+    const { gid, tag, code } = looks?.get(rowKey(r)) ?? groupLookOf(list, identities, g.key);
+    const head: GroupHead = { id, label: g.label, machines, size: list.length, awaiting, collapsed, gid, tag, code, members: list };
     heads.set(rowKey(r), head);
     const shown = collapsed ? [r] : list;
     shown.forEach((x, i) => rowGroups.set(rowKey(x), { head, last: i === shown.length - 1 }));
@@ -85,13 +103,14 @@ function gatherGroups(sections: GrupoSessoes[], groupOf: ReadonlyMap<string, Glo
   return { sections: out, heads, rowGroups };
 }
 
-export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows, mode: GroupBy, search: string, collapsedGroups: ReadonlySet<string>, preferredServerId?: string, pairGroups: GlobalGroup[] = [], keep?: string, identities: ReadonlyMap<string, string> = NO_IDENTITIES): SessionSection[] {
+// `looks`: a aparência já calculada pela tela (`groupLooks`); sem ela, cada bloco calcula a sua.
+export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows, mode: GroupBy, search: string, collapsedGroups: ReadonlySet<string>, preferredServerId?: string, pairGroups: GlobalGroup[] = [], keep?: string, identities: ReadonlyMap<string, string> = NO_IDENTITIES, looks?: ReadonlyMap<string, ListGroup>): SessionSection[] {
   // A que o sistema derrubou fica, com Reabrir e Dispensar; as outras mortas saem.
   const allLive = rows.filter((r) => r.state !== 'dead' || isFallenSession(r));
   // A sessão de fora acompanha a do par: some e volta junto com ela. `keep` (a aberta) fica no lugar,
   // e sendo de fora leva a do par, onde ela se encaixa; as outras de fora do mesmo par ficam com ela.
   const hiddenKeys = new Set(allLive.filter((r) => r.hidden_from_list).map(rowKey));
-  const anchorKey = (r?: AggSession) => r?.outside && `${r.outside.localServerId}::${r.outside.localSession}`;
+  const anchorKey = (r?: AggSession) => r?.outside && pickKey(r.outside.localServerId, r.outside.localSession);
   const kept = new Set([keep, anchorKey(allLive.find((r) => rowKey(r) === keep))]);
   const isHidden = (r: AggSession) => {
     const anchor = anchorKey(r);
@@ -102,8 +121,8 @@ export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows,
   const groupOf = new Map<string, GlobalGroup>();
   for (const g of pairGroups) {
     // membro morto não aparece na lista, então não conta para formar o bloco
-    const here = g.members.filter((mb): mb is Extract<typeof mb, { kind: 'here' }> => mb.kind === 'here' && live.has(`${mb.server}::${mb.name}`));
-    if (here.length > 1) for (const mb of here) groupOf.set(`${mb.server}::${mb.name}`, g);
+    const here = g.members.filter((mb): mb is Extract<typeof mb, { kind: 'here' }> => mb.kind === 'here' && live.has(pickKey(mb.server, mb.name)));
+    if (here.length > 1) for (const mb of here) groupOf.set(pickKey(mb.server, mb.name), g);
   }
   const matches = (r: AggSession) => !search || r.name.toLowerCase().includes(search) || (r.cwd ?? '').toLowerCase().includes(search);
   // achar um membro traz o grupo inteiro
@@ -121,7 +140,7 @@ export function buildSessionSections(rows: AggSession[], hiddenRows: HiddenRows,
   if (mode === 'server') rest.sort((a, b) => a.label.localeCompare(b.label));
   if (mode === 'none' && top.some((g) => g.sessions.length)) rest[0].label = m.home_sessions_ready();
   // Buscando, o bloco abre: o membro achado pode não ser o primeiro.
-  const gathered = gatherGroups([...top, ...rest], groupOf, search ? new Set() : collapsedGroups, identities);
+  const gathered = gatherGroups([...top, ...rest], groupOf, search ? new Set() : collapsedGroups, identities, looks);
   const groups = placeOutside(gathered.sections, visible.filter((r) => r.outside), mode, liveRows);
   if (mode === 'server' && preferredServerId) {
     const rank = (id: string) => id === 'state:awaiting_input' ? 0 : id === 'state:working' ? 1 : 2;

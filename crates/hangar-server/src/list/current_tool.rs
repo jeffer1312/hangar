@@ -3,15 +3,15 @@
 //! Só entra na linha a mesma ferramenta em duas rodadas inteiras seguidas: chamada rápida não reenvia a lista.
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::SystemTime;
 
 use hangar_api::session::{CurrentTool, SessionRow};
 use serde_json::Value;
 
 use super::capped::Capped;
+use super::facts_files::{FileKey, file_key};
 use crate::transcript::Provider;
 
-struct Read { jsonl: String, version: (u64, Option<SystemTime>), provider: String, tool: Option<CurrentTool> }
+struct Read { jsonl: String, version: Option<FileKey>, provider: String, tool: Option<CurrentTool> }
 
 /// Por sessão: a última leitura do transcript e a ferramenta da última rodada inteira.
 #[derive(Default)]
@@ -42,7 +42,8 @@ impl ToolSource {
         match row.provider.as_str() {
             "claude" | "pi" | "omp" | "kimi" => self.from_transcript(row),
             // Antigravity com terminal: o ator do terminal já leu a faixa do `agy`.
-            _ => row.current_tool.take(),
+            "antigravity" => row.current_tool.take(),
+            _ => None,
         }
     }
 
@@ -53,9 +54,10 @@ impl ToolSource {
             Ok(meta) => meta,
             Err(error) => { unreadable(&row.name, &error); return None; }
         };
-        let version = (meta.len(), meta.modified().ok());
+        // Sem versão não há como saber se mudou: relê.
+        let version = file_key(&meta);
         if let Some(read) = self.read.get(&row.name)
-            && read.jsonl == jsonl && read.version == version && read.provider == row.provider { return read.tool.clone(); }
+            && version.is_some() && read.jsonl == jsonl && read.version == version && read.provider == row.provider { return read.tool.clone(); }
         match hangar_transcript::current_tool::pending_in_transcript(provider, Path::new(jsonl)) {
             Ok(tool) => {
                 self.read.insert(row.name.clone(), Read { jsonl: jsonl.to_owned(), version, provider: row.provider.clone(), tool: tool.clone() });

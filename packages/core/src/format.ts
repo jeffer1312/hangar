@@ -1195,6 +1195,11 @@ export function currentToolMessage(tool: CurrentTool): { key: string; params: Re
   return target ? { key: `current_tool_${family}`, params: { target } } : { key: `current_tool_${family}_bare`, params: {} };
 }
 
+/** Atividade atual que a linha mostra: só com a opção `current_tool` ligada e a sessão trabalhando; `null` = nenhuma. */
+export function currentActivity(session: Pick<SessionInfo, 'state' | 'current_tool'>, options: { current_tool: boolean }): string | null {
+  return options.current_tool && session.state === 'working' && session.current_tool ? currentToolLabel(session.current_tool) : null;
+}
+
 /** "Editando app.rs": a atividade atual no idioma do app. */
 export function currentToolLabel(tool: CurrentTool): string {
   const { params } = currentToolMessage(tool);

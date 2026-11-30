@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setGroupTag } from './api';
+import { getGroupTag, setGroupTag } from './api';
 import { configureApi, _resetApiEnvForTests } from './apiEnv';
 import { formataErro } from './errosApi';
 import { _limparEsfriamentoParaTestes } from './esfriamento';
@@ -106,6 +106,16 @@ describe('rota da etiqueta do grupo', () => {
     expect(await setGroupTag('x', { label: null, color: null }, server)).toBeNull();
     fetchMock.mockResolvedValueOnce(new Response('', { status: 405 }));
     expect(await setGroupTag('x', { label: null, color: null }, server)).toBeNull();
+  });
+
+  it('getGroupTag: a etiqueta do grupo; servidor sem o campo = undefined', async () => {
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ gid: 'g1', tag: { label: 'API', color: 'blue' } }), { status: 200 }));
+    expect(await getGroupTag('front web', server)).toEqual({ label: 'API', color: 'blue' });
+    expect(String(fetchMock.mock.calls[0][0])).toBe('https://a.test:8765/api/sessions/front%20web/group');
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ gid: 'g1', tag: null }), { status: 200 }));
+    expect(await getGroupTag('x', server)).toBeNull();
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ gid: 'g1' }), { status: 200 }));
+    expect(await getGroupTag('x', server)).toBeUndefined();
   });
 
   it('recusa com código sobe, e o código vira frase', async () => {

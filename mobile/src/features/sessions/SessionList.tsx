@@ -37,7 +37,7 @@ import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { SessionRow, type PairAction } from './SessionRow';
 import { autoContinueCappedLabel } from '../../chat/SessionProblem';
-import { buildSessionSections, groupTagEditor, HIDDEN_SECTION_ID, sessionGroupKey, type SessionSection } from './sessionSections';
+import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sessionGroupKey, type SessionSection } from './sessionSections';
 import { setHiddenSectionOpen, useHiddenSectionOpen } from './hiddenSectionPref';
 import { FilterChips, GroupBlockHeader, groupHex, SessionSectionCard, SessionSectionHeader } from './SessionSection';
 import { collapseAllKeys, filterByChip, listChips } from './listChips';
@@ -407,23 +407,26 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   // Filtrar + ordenar + agrupar a lista inteira a cada render é caro, e arrastar um slider de
   // material re-renderiza todo mundo que lê o tema — inclusive esta tela.
   const hiddenOpen = useHiddenSectionOpen();
-  const chips = useMemo(() => (rowOptions.filter_chips ? listChips(rows, pairGroups, identities) : []), [rowOptions.filter_chips, rows, pairGroups, identities]);
+  // Aparência de cada grupo, uma vez por lista: chips, filtro, blocos e o modo Conversas leem daqui.
+  const looks = useMemo(() => groupLooks(rows, pairGroups, identities), [rows, pairGroups, identities]);
+  const chips = useMemo(() => (rowOptions.filter_chips && !conversas ? listChips(rows, looks) : []), [rowOptions.filter_chips, conversas, rows, looks]);
   // Chip que sumiu (etiqueta removida, máquina fora da lista) deixa de filtrar.
   const activeChip = chip && chips.some((c) => c.id === chip) ? chip : null;
-  const shownRows = useMemo(() => filterByChip(rows, activeChip, pairGroups, identities), [rows, activeChip, pairGroups, identities]);
-  const sections = useMemo(() => buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities),
-    [shownRows, hiddenOpen, busca, modo, recolhidos, pairGroups, identities]);
-  const groupKeys = useMemo(() => (rowOptions.collapse_all ? collapseAllKeys(sections, modo) : new Set<string>()), [rowOptions.collapse_all, sections, modo]);
+  const shownRows = useMemo(() => filterByChip(rows, activeChip, looks), [rows, activeChip, looks]);
+  const sections = useMemo(() => buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks),
+    [shownRows, hiddenOpen, busca, modo, recolhidos, pairGroups, identities, looks]);
+  const groupKeys = useMemo(() => (rowOptions.collapse_all && !conversas ? collapseAllKeys(sections, modo) : new Set<string>()), [rowOptions.collapse_all, conversas, sections, modo]);
   const allCollapsed = groupKeys.size > 0 && [...groupKeys].every((k) => recolhidos.has(k));
   // O balão da etiqueta aponta só o primeiro cabeçalho desenhado que abre a etiqueta (grupo `orq` ou só de leitura não abre).
   const firstHead = useMemo(() => {
+    if (conversas) return null;
     for (const s of sections) for (const r of s.data) {
       const k = pickKey(r.serverId, r.name);
       const h = s.heads.get(k);
       if (h && groupTagEditor(h.members, proprios)) return k;
     }
     return null;
-  }, [sections, proprios]);
+  }, [conversas, sections, proprios]);
   // O tour conta as linhas que esta lista desenha: as seções já trazem só o que aparece (grupo recolhido é a cabeça dele).
   const drawnRows = useMemo(() => sections.reduce((n, section) => n + section.data.length, 0), [sections]);
   useEffect(() => {
@@ -643,7 +646,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   if (!ready) corpo = vazio(null, m.comum_carregando(), false, true);
   else if ((home ? todos.length : servers.length) === 0) corpo = vazio(m.lista_nenhum_servidor(), m.lista_pareie_qr());
   else if (conversas) {
-    corpo = <ConversationList header={itemNav('SquarePen', m.native_new_chat_title(), onNewConversation, undefined, true)} onClose={onClose} />;
+    corpo = <ConversationList header={itemNav('SquarePen', m.native_new_chat_title(), onNewConversation, undefined, true)} onClose={onClose} looks={looks} />;
   } else if (loading && (home ? sections.length === 0 : rows.length === 0)) corpo = vazio(null, m.lista_carregando(), false, true);
   else {
     corpo = (

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Pressable, Text, TextInput, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { KeyboardAvoidingView } from 'react-native-keyboard-controller';
-import { apiFetchForServer, GROUP_TAG_MAX, groupColor, groupTagLabelOk, setGroupTag, TAG_COLORS, TAG_COLOR_HEX,
+import { getGroupTag, GROUP_TAG_MAX, groupColor, groupTagLabelOk, setGroupTag, TAG_COLORS, TAG_COLOR_HEX,
   type GroupTag, type Server, type TagColor } from '@hangar/core';
 import { Sheet } from '../../ui/Sheet';
 import { Icon } from '../../ui/Icon';
@@ -40,12 +40,12 @@ function TagForm({ target, onClose }: { target: GroupTagTarget; onClose: () => v
 
   // A lista pode estar uma volta atrás: a etiqueta vale a que o grupo tem agora. Servidor sem o campo fica com a da lista.
   useEffect(() => {
-    apiFetchForServer<{ tag?: GroupTag | null }>(server, `/api/sessions/${encodeURIComponent(name)}/group`)
-      .then((group) => {
-        if (!alive.current || !group || !('tag' in group)) return;
-        setStored(group.tag ?? null);
-        setLabel(group.tag?.label ?? '');
-        setColor(group.tag?.color ?? null);
+    getGroupTag(name, server)
+      .then((tag) => {
+        if (!alive.current || tag === undefined) return;
+        setStored(tag);
+        setLabel(tag?.label ?? '');
+        setColor(tag?.color ?? null);
       }, (e: unknown) => { if (alive.current) setError(message(e)); })
       .finally(() => { if (alive.current) setPhase('ready'); });
   }, [server, name]);

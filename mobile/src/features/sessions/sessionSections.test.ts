@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { groupGlobal, type AggSession } from '@hangar/core';
-import { buildSessionSections, HIDDEN_SECTION_ID } from './sessionSections';
+import { buildSessionSections, groupLooks, HIDDEN_SECTION_ID } from './sessionSections';
 import * as m from '../../paraglide/messages';
 
 const nb = { serverId: 'nb', serverLabel: 'notebook', serverColor: '#000' };
@@ -151,7 +151,8 @@ describe('aparência do bloco do grupo', () => {
 
   it('o cabeçalho leva gid, etiqueta da dona, código da tarefa e o estado de cada membro', () => {
     const head = build().flatMap((s) => [...s.heads.values()])[0];
-    expect(head).toMatchObject({ gid: 'g1', tag: { label: 'bulas', color: 'pink' }, code: 'ABC-1', states: ['working', 'idle', 'idle', 'idle'] });
+    expect(head).toMatchObject({ gid: 'g1', tag: { label: 'bulas', color: 'pink' }, code: 'ABC-1' });
+    expect(head.members.map((r) => r.state)).toEqual(['working', 'idle', 'idle', 'idle']);
   });
 
   it('cada membro sabe o grupo dele e só o último fecha a faixa', () => {
@@ -165,6 +166,19 @@ describe('aparência do bloco do grupo', () => {
 
   it('recolhido, o estado de todos os membros continua no cabeçalho', () => {
     const head = build(new Set(['pair:fed:lab/g1'])).flatMap((s) => [...s.heads.values()])[0];
-    expect(head).toMatchObject({ collapsed: true, states: ['working', 'idle', 'idle', 'idle'] });
+    expect(head).toMatchObject({ collapsed: true });
+    expect(head.members.map((r) => r.state)).toEqual(['working', 'idle', 'idle', 'idle']);
+  });
+
+  it('groupLooks: um objeto por grupo, com as linhas dele; o bloco usa a mesma aparência', () => {
+    const groups = groupGlobal(tagged, ids);
+    const looks = groupLooks(tagged, groups, ids);
+    const group = looks.get(key(tagged.find((r) => r.pair_gid)!));
+    expect(group).toMatchObject({ gid: 'g1', tag: { label: 'bulas', color: 'pink' }, code: 'ABC-1' });
+    expect(group?.members.every((r) => looks.get(key(r)) === group)).toBe(true);
+    expect(looks.has('nb::solta')).toBe(false);
+    const shared = buildSessionSections(tagged, 'collapsed', 'none', '', new Set(), undefined, groups, undefined, ids, looks)
+      .flatMap((s) => [...s.heads.values()])[0];
+    expect(shared).toMatchObject({ gid: group?.gid, tag: group?.tag, code: group?.code });
   });
 });

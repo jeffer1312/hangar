@@ -112,26 +112,13 @@ pub struct PluginOperation {
 pub use hangar_api::chat::{ChatEvent, PatchHunk};
 pub use hangar_api::preview::PreviewEvent as Preview;
 pub use hangar_api::state::{ShellVivo as ShellAlive, StateEvent as SessionState};
+/// `pair_tag` e `current_tool` da linha, os tipos do servidor.
+pub use hangar_api::session::{CurrentTool, PairTag as GroupTag, ToolFamily};
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct ContextUse {
     pub used: f64,
     pub window: f64,
-}
-
-/// O que a sessão faz agora (`current_tool` da linha, só com `working`): família, nome da ferramenta e alvo já saneado.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Hash)]
-pub struct CurrentTool {
-    #[serde(default)] pub family: String,
-    #[serde(default)] pub name: String,
-    #[serde(default)] pub target: Option<String>,
-}
-
-/// Etiqueta do grupo (`pair_tag` da linha): texto curto e chave de cor das etiquetas, nunca valor de cor.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq, Hash)]
-pub struct GroupTag {
-    #[serde(default)] pub label: Option<String>,
-    #[serde(default)] pub color: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]

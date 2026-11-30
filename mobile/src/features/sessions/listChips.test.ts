@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { groupGlobal, projectKey, TAG_COLOR_HEX, type AggSession } from '@hangar/core';
-import { buildSessionSections, sessionGroupKey } from './sessionSections';
+import { buildSessionSections, groupLooks, sessionGroupKey } from './sessionSections';
 import { collapseAllKeys, filterByChip, listChips } from './listChips';
 
 const nb = { serverId: 'nb', serverLabel: 'notebook', serverColor: '#123456' };
@@ -16,10 +16,11 @@ const rows = [
 ];
 const groups = groupGlobal(rows, ids);
 const key = (r: AggSession) => `${r.serverId}::${r.name}`;
+const looksOf = (list: AggSession[]) => groupLooks(list, groups, ids);
 
 describe('chips de filtro', () => {
   it('etiquetas de grupo e depois as máquinas, cada uma com a sua cor', () => {
-    expect(listChips(rows, groups, ids)).toEqual([
+    expect(listChips(rows, looksOf(rows))).toEqual([
       { id: 'tag:bulas', kind: 'tag', label: 'bulas', color: TAG_COLOR_HEX.pink },
       { id: 'machine:nb', kind: 'machine', label: 'notebook', color: '#123456', icon: null },
       { id: 'machine:vm', kind: 'machine', label: 'delphi', color: '#654321', icon: null },
@@ -27,13 +28,14 @@ describe('chips de filtro', () => {
   });
 
   it('uma máquina só e nenhum grupo com etiqueta: nada a filtrar', () => {
-    expect(listChips(rows.filter((r) => r.serverId === 'vm'), groups, ids)).toEqual([]);
+    const onlyVm = rows.filter((r) => r.serverId === 'vm');
+    expect(listChips(onlyVm, looksOf(onlyVm))).toEqual([]);
   });
 
   it('a etiqueta traz o grupo inteiro; a máquina, só as sessões dela', () => {
-    expect(filterByChip(rows, 'tag:bulas', groups, ids).map(key)).toEqual(['nb::ABC-1-front', 'nb::ABC-1-back']);
-    expect(filterByChip(rows, 'machine:vm', groups, ids).map(key)).toEqual(['vm::x', 'vm::y']);
-    expect(filterByChip(rows, null, groups, ids)).toBe(rows);
+    expect(filterByChip(rows, 'tag:bulas', looksOf(rows)).map(key)).toEqual(['nb::ABC-1-front', 'nb::ABC-1-back']);
+    expect(filterByChip(rows, 'machine:vm', looksOf(rows)).map(key)).toEqual(['vm::x', 'vm::y']);
+    expect(filterByChip(rows, null, looksOf(rows))).toBe(rows);
   });
 });
 

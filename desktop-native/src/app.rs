@@ -7205,13 +7205,10 @@ impl Hangar {
         let fit_content = floating && a.sidebar_height == crate::appearance::SidebarHeight::Content;
         let host = self.server_label(cx);
         let layout = self.sidebar_layout(cx);
-        // Lidos uma vez por desenho: o visual dos grupos, as opções (o modo Conversas só herda cor e máquina) e quem é esta
-        // máquina; os cabeçalhos e as linhas leem daqui.
-        let (_, options) = grouping::list_options(a.navigation, &crate::row_layout::shared());
-        let frame = self.list_frame(crate::row_layout::View::Sidebar, options);
-        let all_machines = self.machine_lists(cx);
-        let chips = self.list_chips(options, &frame.looks, &all_machines);
-        let chip = self.active_chip(&chips);
+        // Lidos uma vez por desenho: o visual dos grupos, as opções (o modo Conversas só herda cor e máquina), quem é esta
+        // máquina e as listas com o chip aplicado; os cabeçalhos e as linhas leem daqui.
+        let sidebar::SidebarLists { frame, chips, chip, machines, hidden: hidden_rows } = self.sidebar_lists(cx);
+        let options = frame.options;
         let section = |label: String, count: Option<usize>| div().flex().items_center().justify_between().px(px(8.)).pt(px(12.)).pb(px(6.))
             .child(chrome::section_label(label))
             .when_some(count, |el, n| el.child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint()).child(n.to_string())));
@@ -7269,7 +7266,6 @@ impl Hangar {
         // máquina com o resto; quem começa a trabalhar sobe, quem para volta. Nos outros modos, com mais de uma máquina, um
         // bloco por servidor na ordem da lista (entrada só de par não vira seção: a sessão de fora mora dentro do grupo).
         // Em todos, cada grupo é um bloco só, com os membros de todas as máquinas, onde o primeiro deles estaria.
-        let machines = sidebar::listed_machines(all_machines, chip.as_deref(), &frame.looks);
         let multi = self.multi_server();
         let parts = sidebar::sections(&machines, by_machine, multi);
         let clustered = grouping::cluster(&parts.iter().map(|p| p.rows.clone()).collect::<Vec<_>>(), &self.identities());
@@ -7341,7 +7337,6 @@ impl Hangar {
             }
         }
         // As ocultas de todas as máquinas no fim, recolhidas por padrão; cada linha diz de qual máquina é.
-        let hidden_rows = self.listed_hidden(chip.as_deref(), &frame.looks, cx);
         let chip_empty = chip.is_some() && hidden_rows.is_empty() && machines.iter().all(|m| m.layout.is_empty());
         if !hidden_rows.is_empty() {
             children.push(("hidden/head".into(), "hidden", self.render_hidden_header("sidebar", hidden_rows.len(), window, cx)));
@@ -7700,11 +7695,11 @@ impl Hangar {
         let working = state == "working" && !limited;
         // Trabalhando, a animação é pintada fora da lista guardada: a batida não redesenha a lista.
         use crate::row_layout::{Item as RowItem, ItemKind, MarkSize, StateShow, SummaryLook, TimeLook};
-        let all = crate::row_layout::shared();
-        let layout = &all.sidebar;
-        let options = layout.options;
+        let layout = frame.view_layout();
+        let options = frame.options;
         // Dentro do bloco do grupo (a faixa do `group_row`) é que o "Enxugar linhas do grupo" vale.
-        let trim = row_pieces::GroupTrim::of(options.group_rows_trim, session.pair_gid.is_some() && !outside_block, &session);
+        let look = frame.member_look(&target, &session);
+        let trim = row_pieces::GroupTrim::of(options.group_rows_trim, !outside_block, look.as_deref());
         let mut server = show_server.then(|| self.row_machine(&target.server, frame.here.as_ref())).flatten();
         let mark_size = layout.mark.side(30., 22.);
         let avatar = mark_size.map(|size| {
@@ -7717,8 +7712,8 @@ impl Hangar {
         let fresh = match reply {
             Some(r) => Some((conversation::one_line(r, 120), sidebar::Sub::Reply)),
             None if asking => session.question.clone().map(|q| (conversation::one_line(&q, 80), sidebar::Sub::Question)),
-            None if state == "working" => match session.current_tool.as_ref().filter(|_| options.current_tool) {
-                Some(tool) => Some((row_pieces::current_tool_text(tool), sidebar::Sub::Working)),
+            None if state == "working" => match row_pieces::doing(&session, options) {
+                Some(text) => Some((text, sidebar::Sub::Working)),
                 None => session.label.clone().filter(|l| !l.trim().is_empty())
                     .map(|l| (conversation::one_line(l.split(" (").next().unwrap_or(&l), 80), sidebar::Sub::Working)),
             },
@@ -9447,6 +9442,8 @@ impl Render for Hangar {
         self.display_scale = window.scale_factor();
         self.leave_tab_preview_event();
         self.sync_a11y_retain(window, cx);
+        // Selos e visuais dos grupos refazem a chave uma vez neste quadro (`group_key`).
+        self.group_key_stale();
         // O assistente ocupa a janela: nada da conversa por baixo recebe tecla nem clique.
         if let Some(setup) = self.setup.clone() {
             // Sem a camada de fundo, Imagem e Desktop deixavam a raiz transparente e o texto ficava sobre o papel de parede cru.

@@ -284,7 +284,7 @@ impl ClaudeEngine {
         }
         self.waiters.clear(); self.policies.clear(); self.last_format_request = None; self.format_gate.reset();
         self.pending.clear(); self.question = None; self.effort_intent = None; self.subagents.clear();
-        self.tasks.clear(); self.background.clear(); self.label = None; self.current_tool = None; self.drop_turn_notices();
+        self.tasks.clear(); self.background.clear(); self.clear_activity(); self.drop_turn_notices();
         // A nota ficou na conversa anterior: a nova avisa de novo.
         self.hook_fails.clear();
         self.effort_deadline = None; self.active_input = None; self.steer_now = None; self.gentle.clear(); self.restore_plan = None;
@@ -436,7 +436,7 @@ impl ClaudeEngine {
     pub fn transcript_turn_end(&mut self) -> Vec<Effect> {
         let mut effects = Vec::new();
         self.deaf = true; self.steer_now = None; self.gentle.clear();
-        self.in_progress = false; self.turn_start = None; self.label_deadline = None; self.label = None; self.current_tool = None;
+        self.in_progress = false; self.turn_start = None; self.label_deadline = None; self.clear_activity();
         self.end_turn_notices(&mut effects);
         self.pending.clear(); self.question = None;
         if let Some(id) = self.active_input.take() {
@@ -1087,8 +1087,7 @@ impl ClaudeEngine {
                                 Some("text") => { if let Some(text) = self.preview.clear() { self.publish("preview",text,effects); } }
                                 Some("thinking") => { if let Some(text) = self.thinking.clear() { self.publish("thinking",text,effects); } }
                                 Some("tool_use") => {
-                                    self.label = Some(tool_label(block["name"].as_str().unwrap_or("tool"),&block["input"]));
-                                    self.current_tool = Some(current_tool(block["name"].as_str().unwrap_or("tool"),&block["input"]));
+                                    self.set_tool(block["name"].as_str().unwrap_or("tool"),&block["input"]);
                                     self.clear_tool(effects);
                                     self.tool_name = None;
                                 }
@@ -1274,7 +1273,7 @@ impl ClaudeEngine {
                 }
                 // A guardada entra na pausa depois de uma ferramenta: o recibo dela está no transcript logo ali.
                 else if !self.gentle.is_empty() { effects.push(Effect::RecheckInputs); }
-                self.label = None; self.current_tool = None; self.changed(effects,true);
+                self.clear_activity(); self.changed(effects,true);
             }
             "cano_stderr" => {
                 if let Some(text) = event["linha"].as_str().map(str::trim_end).filter(|text|!text.is_empty()) {
@@ -1296,6 +1295,17 @@ impl ClaudeEngine {
         let id = task["task_id"].as_str().map(str::to_owned).unwrap_or_else(||task["task_id"].to_string());
         if self.tasks.iter().any(|(key,_)|*key == id) { return; }
         self.tasks.push((id,json!({"kind":task["subagent_type"].as_str().or_else(||task["task_type"].as_str()).unwrap_or("agente"),"step":task["description"]})));
+    }
+
+    /// Rótulo e ferramenta da lista andam juntos: a chamada em curso.
+    fn set_tool(&mut self,name:&str,input:&Value) {
+        self.label = Some(tool_label(name,input));
+        self.current_tool = Some(current_tool(name,input));
+    }
+
+    /// Nada em curso: sem rótulo nem ferramenta.
+    fn clear_activity(&mut self) {
+        self.label = None; self.current_tool = None;
     }
 
     fn tasks_label(&self) -> Option<String> {
@@ -1657,13 +1667,13 @@ impl ClaudeEngine {
                 let block = &event["content_block"];
                 match block["type"].as_str() {
                     // Ferramenta do servidor (`server_tool_use`/`mcp_tool_use`) não tem `tool_result` do usuário: o texto a encerra.
-                    Some("text") => { if let Some(text) = self.preview.clear() { self.publish("preview",text,effects); } self.label = None; self.current_tool = None; }
+                    Some("text") => { if let Some(text) = self.preview.clear() { self.publish("preview",text,effects); } self.clear_activity(); }
                     Some("thinking") => { self.thinking.unblock(); self.thinking_start = Some(self.clock.monotonic_s); self.label = Some("Pensando…".into()); }
                     Some("tool_use" | "server_tool_use" | "mcp_tool_use") => {
                         self.tool_input.clear(); self.tool_name = string(&block["name"]);
                         self.tool_visible = true;
-                        self.label = Some(tool_label(self.tool_name.as_deref().unwrap_or("tool"),&json!({})));
-                        self.current_tool = Some(current_tool(self.tool_name.as_deref().unwrap_or("tool"),&json!({})));
+                        let name = self.tool_name.clone().unwrap_or_else(||"tool".into());
+                        self.set_tool(&name,&json!({}));
                         self.publish("tool",live_tool_text(self.tool_name.as_deref().unwrap_or("tool"),&json!({})),effects);
                     }
                     _ => {},

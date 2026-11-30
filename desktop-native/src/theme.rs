@@ -408,9 +408,14 @@ pub fn card_shadow() -> Vec<BoxShadow> {
 /// Cor fixa de cada máquina na barra, a mesma do web (`serverColor` do core): o hash do id escolhe na mesma lista.
 pub fn server_color(id: &str) -> Hsla {
     const COLORS: [u32; 6] = [0x7c6af7, 0x3ba55d, 0xe0a23b, 0xe0563b, 0x3b9fe0, 0xc43be0];
-    let hash = id.encode_utf16().fold(0u32, |h, unit| h.wrapping_mul(31).wrapping_add(unit as u32));
-    rgb(COLORS[hash as usize % COLORS.len()]).into()
+    rgb(COLORS[id_hash(id) % COLORS.len()]).into()
 }
+
+/// O hash do web sobre as unidades UTF-16 do id: a cor da máquina e a automática do grupo saem dele.
+fn id_hash(id: &str) -> usize { id.encode_utf16().fold(0u32, |h, unit| h.wrapping_mul(31).wrapping_add(unit as u32)) as usize }
+
+/// As chaves de cor das etiquetas, na ordem dos seletores; `tag_color` dá o tom de cada uma.
+pub const TAG_COLORS: [&str; 8] = ["slate", "blue", "green", "lime", "amber", "orange", "pink", "violet"];
 /// Cor de uma etiqueta (`/api/tags`) pela chave, os tons do `TAG_COLOR_HEX` do core; chave desconhecida fica sem cor
 /// e quem desenha usa a do hash.
 pub fn tag_color(key: &str) -> Option<Hsla> {
@@ -428,10 +433,8 @@ pub const GROUP_PALETTE: [&str; 6] = ["blue", "green", "violet", "pink", "lime",
 /// Chave da cor do grupo (`groupColor` do core): a escolhida, se é chave conhecida, senão a automática pelo hash do
 /// `gid` (o mesmo de `server_color`). Casos em `packages/core/src/groupLook.fixtures.json`.
 pub fn group_color_key(gid: &str, chosen: Option<&str>) -> &'static str {
-    const KNOWN: [&str; 8] = ["slate", "blue", "green", "lime", "amber", "orange", "pink", "violet"];
-    if let Some(key) = chosen.and_then(|c| KNOWN.into_iter().find(|k| *k == c)) { return key; }
-    let hash = gid.encode_utf16().fold(0u32, |h, unit| h.wrapping_mul(31).wrapping_add(unit as u32));
-    GROUP_PALETTE[hash as usize % GROUP_PALETTE.len()]
+    if let Some(key) = chosen.and_then(|c| TAG_COLORS.into_iter().find(|k| *k == c)) { return key; }
+    GROUP_PALETTE[id_hash(gid) % GROUP_PALETTE.len()]
 }
 
 pub fn group_color(gid: &str, chosen: Option<&str>) -> Hsla { tag_color(group_color_key(gid, chosen)).expect("chave da paleta") }

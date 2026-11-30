@@ -130,35 +130,28 @@ pub(super) fn has_data(kind: ItemKind, s: &SessionInfo, multi: bool) -> bool {
 /// A máquina da linha pela etiqueta dela (`/api/tags`); `color` `None` é a cor de sempre (servidor sem etiquetas).
 pub(super) struct MachineTag { pub(super) name: String, pub(super) icon: IconName, pub(super) color: Option<Hsla> }
 
-/// O que se sabe da máquina de uma linha: o evento `tags` dela, a entrada desta tela e quem é esta máquina.
+/// O que se sabe da máquina de uma linha: o evento `tags` dela e a entrada desta tela.
 pub(super) struct MachineFacts<'a> {
     pub(super) event: Option<&'a tags::Event>,
     pub(super) label: &'a str,
     pub(super) address: &'a str,
     pub(super) id: &'a str,
-    pub(super) local_id: Option<&'a str>,
-    pub(super) loopback: bool,
 }
 
-/// A etiqueta da máquina na linha: nome, ícone e cor da etiqueta, como a placa das abas. Com `remote_only` a desta
-/// máquina fica de fora (`tags::shows_machine`).
-pub(super) fn machine_tag(facts: MachineFacts, remote_only: bool) -> Option<MachineTag> {
-    if remote_only && !tags::shows_machine(facts.event.and_then(|e| e.machine_id.as_deref()), facts.local_id, facts.loopback) { return None; }
+/// A etiqueta da máquina na linha: nome, ícone e cor da etiqueta, como a placa das abas.
+pub(super) fn machine_tag(facts: MachineFacts) -> MachineTag {
     let tag = facts.event.and_then(|e| e.machine.as_ref());
-    Some(MachineTag {
+    MachineTag {
         name: tags::machine_name(tag, facts.label, facts.address),
         icon: tag.map_or(IconName::Monitor, |t| tags::machine_icon(&t.icon)),
         color: facts.event.map(|_| tag.and_then(|t| t.color.as_deref()).and_then(theme::tag_color).unwrap_or_else(|| theme::server_color(facts.id))),
-    })
+    }
 }
 
 /// Código de ticket no começo da tarefa do grupo (`ticketCode` do core).
 pub(super) fn ticket_code(task: &str) -> Option<&str> {
     let task = task.trim();
-    // `split_code` devolve o rótulo inteiro tanto sem código quanto com o código sozinho: o pedaço a mais separa os dois.
-    let probe = format!("{task} ·");
-    let len = grouping::split_code(&probe).0.len();
-    (len < probe.len()).then(|| &task[..len])
+    grouping::code_end(task).map(|end| &task[..end])
 }
 
 /// "Enxugar linhas do grupo" numa linha dentro do bloco do grupo, com o código do grupo (`None` sem código).
@@ -166,9 +159,9 @@ pub(super) fn ticket_code(task: &str) -> Option<&str> {
 pub(super) struct GroupTrim<'a> { code: Option<&'a str> }
 
 impl<'a> GroupTrim<'a> {
-    /// `None` com a opção desligada, fora do bloco ou sem grupo.
-    pub(super) fn of(on: bool, in_block: bool, session: &'a SessionInfo) -> Option<Self> {
-        (on && in_block && session.pair_gid.is_some()).then(|| Self { code: session.pair_task.as_deref().and_then(ticket_code) })
+    /// `None` com a opção desligada, fora do bloco ou sem grupo (`look` é o `ListFrame::member_look` da linha).
+    pub(super) fn of(on: bool, in_block: bool, look: Option<&'a grouping::GroupLook>) -> Option<Self> {
+        look.filter(|_| on && in_block).map(|look| Self { code: look.code.as_deref() })
     }
 
     /// O nome sem o código do grupo na frente; a dica e a busca seguem com o inteiro.
@@ -183,10 +176,9 @@ impl<'a> GroupTrim<'a> {
 
 /// Chave e alvo do rótulo da atividade (`currentToolMessage` do core; casos em `groupLook.fixtures.json`).
 pub(super) fn current_tool_message(tool: &CurrentTool) -> (String, Option<String>) {
-    const FAMILIES: [&str; 9] = ["read", "edit", "create", "search", "run", "agent", "mcp", "web", "other"];
-    // Família que este app não conhece (servidor mais novo) vale `other`; nela e em `mcp`, sem alvo, o nome da ferramenta.
-    let family = FAMILIES.into_iter().find(|f| *f == tool.family).unwrap_or("other");
-    let named = matches!(family, "mcp" | "other").then(|| tool.name.trim()).filter(|n| !n.is_empty());
+    // Família que este app não conhece (servidor mais novo) chega como `Other`; nela e em `Mcp`, sem alvo, o nome da ferramenta.
+    let family = tool.family.key();
+    let named = matches!(tool.family, ToolFamily::Mcp | ToolFamily::Other).then(|| tool.name.trim()).filter(|n| !n.is_empty());
     match tool.target.as_deref().map(str::trim).filter(|t| !t.is_empty()).or(named) {
         Some(target) => (format!("current_tool_{family}"), Some(target.to_owned())),
         None => (format!("current_tool_{family}_bare"), None),
@@ -201,6 +193,17 @@ pub(super) fn current_tool_text(tool: &CurrentTool) -> String {
     }
 }
 
+/// O que a sessão está fazendo, com "O que está fazendo agora" ligado e só trabalhando.
+pub(super) fn doing(session: &SessionInfo, options: row_layout::RowOptions) -> Option<String> {
+    session.current_tool.as_ref().filter(|_| options.current_tool && session.state == "working").map(current_tool_text)
+}
+
+/// A etiqueta do grupo em pílula, na cor dele.
+pub(super) fn tag_pill(label: String, color: Hsla, max_w: f32) -> Div {
+    div().flex_shrink_0().max_w(px(max_w)).px(px(5.)).rounded(px(4.)).bg(color.opacity(0.16)).text_color(color).text_size(px(10.5))
+        .font_weight(FontWeight::SEMIBOLD).truncate().child(label)
+}
+
 /// Fundo de quem aguarda resposta com "Destacar quem aguarda resposta"; a aberta fica com o fundo de selecionada.
 pub(super) fn ask_fill(on: bool, session: &SessionInfo, selected: bool) -> Option<Hsla> {
     (on && !selected && session.state == "awaiting_input").then(|| theme::ask_highlight().opacity(0.14))
@@ -208,12 +211,19 @@ pub(super) fn ask_fill(on: bool, session: &SessionInfo, selected: bool) -> Optio
 
 fn small(text: String, color: Hsla) -> Div { div().flex_shrink_0().text_size(px(10.5)).text_color(color).child(text) }
 
-/// Quem é esta máquina, lido uma vez por desenho da lista (`machine_api` clona a conexão): o `machine_id` dela e as máquinas
-/// de endereço loopback.
+/// Quem é esta máquina, lido uma vez por desenho da lista ou da barra de abas (`machine_api` clona a conexão): o
+/// `machine_id` dela e as máquinas de endereço loopback.
 pub(super) struct Here { pub(super) id: Option<String>, pub(super) loopback: HashSet<String> }
 
+impl Here {
+    /// A máquina `server` é outra (`tags::shows_machine`): com os dois identificadores compara-os, sem eles vale o loopback.
+    pub(super) fn shows(&self, event: Option<&tags::Event>, server: &str) -> bool {
+        tags::shows_machine(event.and_then(|e| e.machine_id.as_deref()), self.id.as_deref(), self.loopback.contains(server))
+    }
+}
+
 impl Hangar {
-    /// `Here` pelo mesmo critério de `local_machine_id`: a primeira máquina ligada de endereço loopback.
+    /// `Here`: o `machine_id` é o do evento `tags` da primeira máquina ligada de endereço loopback.
     pub(super) fn here(&self) -> Here {
         let keys: Vec<String> = self.servers.iter().filter(|s| !s.disabled).map(|s| servers::norm(&s.address))
             .filter(|key| self.machine_api(key).is_some_and(|api| api.is_loopback())).collect();
@@ -221,13 +231,17 @@ impl Hangar {
         Here { id, loopback: keys.into_iter().collect() }
     }
 
-    /// A etiqueta da máquina `server` numa linha (`machine_tag`). Com `here` ("Máquina só quando é de fora"), a desta máquina
-    /// some; sem ele, aparece sempre.
-    pub(super) fn row_machine(&self, server: &str, here: Option<&Here>) -> Option<MachineTag> {
+    /// A etiqueta da máquina `server` (`machine_tag`), sempre.
+    pub(super) fn machine_tag_of(&self, server: &str) -> MachineTag {
         let entry = self.server_entry(server);
         machine_tag(MachineFacts { event: self.tags.get(server), label: entry.map_or("", |e| e.label.as_str()),
-            address: entry.map_or(server, |e| e.address.as_str()), id: entry.map_or(server, |e| e.id.as_str()),
-            local_id: here.and_then(|h| h.id.as_deref()), loopback: here.is_some_and(|h| h.loopback.contains(server)) }, here.is_some())
+            address: entry.map_or(server, |e| e.address.as_str()), id: entry.map_or(server, |e| e.id.as_str()) })
+    }
+
+    /// A etiqueta da máquina `server` numa linha. Com `here` ("Máquina só quando é de fora"), a desta máquina some; sem ele,
+    /// aparece sempre.
+    pub(super) fn row_machine(&self, server: &str, here: Option<&Here>) -> Option<MachineTag> {
+        here.is_none_or(|h| h.shows(self.tags.get(server), server)).then(|| self.machine_tag_of(server))
     }
 
     /// Desde quando a sessão está no estado de agora, guardado na primeira vez que a linha o desenha.
@@ -291,29 +305,32 @@ mod tests {
 
     fn event(id: &str, tag: Option<tags::Tag>) -> tags::Event { tags::Event { machine_id: Some(id.into()), machine: tag, accounts: HashMap::new() } }
 
-    fn facts<'a>(event: Option<&'a tags::Event>, local_id: Option<&'static str>, loopback: bool) -> MachineFacts<'a> {
-        MachineFacts { event, label: "pc-sala", address: "https://casa.tail.ts.net", id: "srv-casa", local_id, loopback }
+    fn facts(event: Option<&tags::Event>) -> MachineFacts<'_> {
+        MachineFacts { event, label: "pc-sala", address: "https://casa.tail.ts.net", id: "srv-casa" }
     }
 
     fn grouped(name: &str, task: Option<&str>) -> SessionInfo {
         SessionInfo { name: name.into(), pair_gid: Some("g".into()), pair_task: task.map(Into::into), ..Default::default() }
     }
 
+    /// O visual que a linha recebe da lista: `ListFrame::member_look`, com o grupo da própria linha.
+    fn member(s: &SessionInfo) -> Option<grouping::GroupLook> { s.pair_gid.is_some().then(|| grouping::GroupLook::own(s)) }
+
     #[test]
     fn row_line_machine_uses_the_tag_name_icon_and_color() {
         let casa = event("casa", Some(tags::Tag { name: "Casa".into(), icon: "house".into(), color: Some("green".into()) }));
-        let got = machine_tag(facts(Some(&casa), Some("notebook"), false), false).unwrap();
+        let got = machine_tag(facts(Some(&casa)));
         assert_eq!(got.name, "Casa");
         assert!(matches!(got.icon, IconName::House));
         assert_eq!(got.color, theme::tag_color("green"));
         // Sem cor escolhida, a automática da máquina, a mesma da placa das abas.
         let plain = event("casa", Some(tags::Tag { name: "".into(), icon: "server".into(), color: None }));
-        let got = machine_tag(facts(Some(&plain), None, false), false).unwrap();
+        let got = machine_tag(facts(Some(&plain)));
         assert_eq!(got.name, "pc-sala");
         assert!(matches!(got.icon, IconName::Server));
         assert_eq!(got.color, Some(theme::server_color("srv-casa")));
         // Servidor sem o evento `tags`: o nome desta tela e o ícone de sempre, sem cor própria.
-        let old = machine_tag(facts(None, None, false), false).unwrap();
+        let old = machine_tag(facts(None));
         assert_eq!(old.name, "pc-sala");
         assert!(matches!(old.icon, IconName::Monitor));
         assert_eq!(old.color, None);
@@ -322,12 +339,13 @@ mod tests {
     #[test]
     fn row_line_machine_remote_only_hides_this_machine() {
         let casa = event("casa", None);
-        assert!(machine_tag(facts(Some(&casa), Some("casa"), false), true).is_none());
-        assert!(machine_tag(facts(Some(&casa), Some("notebook"), true), true).is_some());
-        assert!(machine_tag(facts(Some(&casa), Some("casa"), false), false).is_some(), "desligada, a desta máquina aparece");
+        let here = |id: Option<&str>, loopback: bool| Here { id: id.map(str::to_owned),
+            loopback: if loopback { HashSet::from(["srv".to_owned()]) } else { HashSet::new() } };
+        assert!(!here(Some("casa"), false).shows(Some(&casa), "srv"));
+        assert!(here(Some("notebook"), true).shows(Some(&casa), "srv"));
         // Sem identificador, vale o loopback.
-        assert!(machine_tag(facts(None, None, true), true).is_none());
-        assert!(machine_tag(facts(None, None, false), true).is_some());
+        assert!(!here(None, true).shows(None, "srv"));
+        assert!(here(None, false).shows(None, "srv"));
     }
 
     #[test]
@@ -342,7 +360,8 @@ mod tests {
     #[test]
     fn row_line_group_trim_drops_what_repeats_the_group() {
         let s = grouped("ABC-12-front", Some("ABC-12 tela nova"));
-        let trim = GroupTrim::of(true, true, &s).unwrap();
+        let look = member(&s);
+        let trim = GroupTrim::of(true, true, look.as_ref()).unwrap();
         assert_eq!(trim.name(&s.name), "front");
         assert!(!trim.keeps_branch("abc-12"));
         assert!(trim.keeps_branch("feat/front"));
@@ -350,12 +369,13 @@ mod tests {
         assert!(!trim.keeps_account(Some("codex:/home/j/.codex/")));
         assert!(trim.keeps_account(Some("claude:/home/j/.claude-200-2")));
         assert!(trim.keeps_account(Some("chave:proxy")), "motor não é conta padrão");
-        assert!(GroupTrim::of(false, true, &s).is_none());
-        assert!(GroupTrim::of(true, false, &s).is_none(), "fora do bloco (Ocultas) nada sai");
-        assert!(GroupTrim::of(true, true, &SessionInfo { pair_gid: None, ..s.clone() }).is_none());
+        assert!(GroupTrim::of(false, true, look.as_ref()).is_none());
+        assert!(GroupTrim::of(true, false, look.as_ref()).is_none(), "fora do bloco (Ocultas) nada sai");
+        assert!(GroupTrim::of(true, true, member(&SessionInfo { pair_gid: None, ..s.clone() }).as_ref()).is_none());
         // Tarefa sem código de ticket: o nome e a branch ficam.
         let loose = grouped("tela-front", Some("tela nova"));
-        let trim = GroupTrim::of(true, true, &loose).unwrap();
+        let loose_look = member(&loose);
+        let trim = GroupTrim::of(true, true, loose_look.as_ref()).unwrap();
         assert_eq!(trim.name(&loose.name), "tela-front");
         assert!(trim.keeps_branch("tela"));
     }

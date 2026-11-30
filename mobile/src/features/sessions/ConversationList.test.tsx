@@ -37,7 +37,8 @@ vi.mock('@hangar/core', async (original) => ({
 
 import { ConversationList } from './ConversationList';
 import { useRowOptions } from '../../stores/rowOptions';
-import { groupColor, ROW_OPTIONS, TAG_COLOR_HEX } from '@hangar/core';
+import { groupColor, groupGlobal, ROW_OPTIONS, TAG_COLOR_HEX, type AggSession } from '@hangar/core';
+import { groupLooks } from './sessionSections';
 
 it('conversas vivas mostram o sinal e anunciam sessão sem terminal', async () => {
   const host = document.createElement('div');
@@ -65,7 +66,9 @@ it('modo Conversas: a etiqueta do grupo aparece sempre e a cor só com Cor por g
   ] as never;
   const host = document.createElement('div');
   const root = createRoot(host);
-  const render = () => act(async () => root.render(createElement(ConversationList, { header: createElement('div'), onClose: () => {} })));
+  const live = state.rows as unknown as AggSession[];
+  const looks = groupLooks(live, groupGlobal(live, new Map()), new Map());
+  const render = () => act(async () => root.render(createElement(ConversationList, { header: createElement('div'), onClose: () => {}, looks })));
   try {
     await render();
     expect(host.querySelector('button[aria-label^="ABC-1-back,"]')?.textContent).toContain('bulas');

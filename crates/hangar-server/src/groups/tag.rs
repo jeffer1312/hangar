@@ -7,6 +7,7 @@ use std::sync::Arc;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
+use hangar_api::session::PairTag;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -16,9 +17,6 @@ use super::peers::PeerError;
 use super::model::GroupTag;
 use super::routes::Asked;
 use crate::routes::AppState;
-
-/// Caracteres do texto, contados como a pessoa os vê na lista.
-pub const MAX_LABEL: usize = 12;
 
 /// Corpo de `PUT /api/sessions/{name}/pair/tag` e de `PUT /api/groups/{gid}/tag`: vazio ou nulo nos dois = sem etiqueta.
 #[derive(Deserialize)]
@@ -33,9 +31,10 @@ pub(super) struct TagBody {
 impl TagBody {
     pub(super) fn tag(self) -> Result<Option<GroupTag>, Refusal> {
         let label = self.label.map(|l| l.trim().to_owned()).filter(|l| !l.is_empty());
-        if label.as_ref().is_some_and(|l| l.chars().count() > MAX_LABEL || l.chars().any(char::is_control)) {
+        if label.as_deref().is_some_and(|l| !PairTag::label_ok(l)) {
+            let max = PairTag::MAX_LABEL;
             return Err(no(StatusCode::UNPROCESSABLE_ENTITY, "erro_grupo_etiqueta_invalida",
-                &format!("a etiqueta do grupo tem até {MAX_LABEL} caracteres, sem quebra de linha"), json!({"max": MAX_LABEL})));
+                &format!("a etiqueta do grupo tem até {max} caracteres, sem quebra de linha"), json!({"max": max})));
         }
         let color = self.color.filter(|c| !c.is_empty());
         if color.as_deref().is_some_and(|c| !valid_color(c)) {

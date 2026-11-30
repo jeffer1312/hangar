@@ -7,15 +7,6 @@ use super::sidebar::Target;
 use crate::api::dto::GroupTag;
 use crate::api::{group_tag_body, route_missing};
 
-/// O mesmo teto do servidor (`GROUP_TAG_MAX` do core).
-const LABEL_MAX: usize = 12;
-
-/// O texto que o servidor aceita, já aparado: até 12 caracteres, sem quebra de linha nem caractere de controle.
-pub(super) fn label_ok(label: &str) -> bool {
-    let label = label.trim();
-    label.chars().count() <= LABEL_MAX && !label.chars().any(char::is_control)
-}
-
 /// A etiqueta gravada, lida de `GET /api/sessions/{name}/group`: `None` = servidor sem o campo `tag` (versão antiga).
 pub(super) fn read_tag(group: &Value) -> Option<GroupTag> {
     let tag = group.as_object()?.get("tag")?;
@@ -94,7 +85,7 @@ impl GroupTagEditor {
     fn save(&mut self, remove: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.saving || self.doc.ok() != Some(&Some(())) { return; }
         let label = if remove { String::new() } else { self.label.read(cx).value().trim().to_owned() };
-        if !label_ok(&label) { self.error = Some(tr_shared("erro_grupo_etiqueta_invalida", &[])); cx.notify(); return; }
+        if !GroupTag::label_ok(&label) { self.error = Some(tr_shared("erro_grupo_etiqueta_invalida", &[])); cx.notify(); return; }
         let color = if remove { None } else { self.color.clone() };
         let body = group_tag_body(&label, color.as_deref());
         self.save_seq += 1;
@@ -145,25 +136,13 @@ impl Render for GroupTagEditor {
             Some(Ok(Some(()))) => {}
         }
         let title = |key: &str| div().font_weight(FontWeight::MEDIUM).child(tr_shared(key, &[]));
-        let swatch_ring = |on: bool| if on { theme::accent() } else { theme::border() };
-        let too_long = !label_ok(self.label.read(cx).value().trim());
-        let auto = self.auto;
-        let color_cells = std::iter::once((None, tr_shared("group_tag_color_auto", &[])))
-            .chain(super::tags::COLORS.iter().map(|key| (Some(*key), tr_shared(&format!("tags_color_{key}"), &[]))))
-            .map(|(key, label)| {
-                let on = self.color.as_deref() == key;
-                let dot = match key.and_then(theme::tag_color) {
-                    Some(color) => div().size(px(14.)).rounded_full().bg(color),
-                    // "Automática": anel vazado na cor que o grupo ganha pelo gid.
-                    None => div().size(px(14.)).rounded_full().border_2().border_color(theme::tag_color(auto).unwrap_or_else(theme::muted)),
-                };
-                Button::new(SharedString::from(format!("group-tag-color-{}", key.unwrap_or("auto")))).ghost().small().selected(on).disabled(self.saving)
-                    .border_1().border_color(swatch_ring(on)).tooltip(label.clone()).accessibility_label(label).child(dot)
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_color(key, cx)))
-            });
+        let too_long = !GroupTag::label_ok(self.label.read(cx).value().trim());
+        // "Automática": anel vazado na cor que o grupo ganha pelo gid.
+        let color_cells = super::tags::color_swatches("group-tag-color", self.color.as_deref(), tr_shared("group_tag_color_auto", &[]),
+            theme::tag_color(self.auto).unwrap_or_else(theme::muted), self.saving, Self::pick_color, cx);
         let status = if self.saving { Some((tr_shared("tags_saving", &[]), theme::muted())) }
             else if self.saved { Some((tr_shared("group_tag_saved", &[]), theme::success())) } else { None };
-        let max = LABEL_MAX.to_string();
+        let max = GroupTag::MAX_LABEL.to_string();
         body
             .child(div().flex().flex_col().gap(px(6.)).child(title("group_tag_title"))
                 .child(Input::new(&self.label).small().disabled(self.saving).aria_label(tr_shared("group_tag_title", &[])))
@@ -184,19 +163,14 @@ impl Render for GroupTagEditor {
 }
 
 impl Hangar {
-    /// Abre o editor da etiqueta do grupo de `target`, gravando pela máquina dele. `auto` é a cor automática do grupo.
-    pub(super) fn open_group_tag_editor(&mut self, target: Target, auto: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+    /// Abre o editor da etiqueta do grupo de `target`, gravando pela máquina dele; a cor automática sai do grupo da sessão.
+    pub(super) fn open_group_tag_editor(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
         let Some(api) = self.machine_api(&target.server) else { return };
+        let auto = theme::group_color_key(self.target_session(&target).and_then(|s| s.pair_gid.as_deref()).unwrap_or(""), None);
         let runtime = self.runtime.clone();
         let editor = cx.new(|cx| GroupTagEditor::new(api, runtime, target.name, auto, window, cx));
         let title = tr_shared("group_tag_title", &[]);
         window.open_dialog(cx, move |dialog, _, _| popup::dialog(dialog).w(px(440.)).title(title.clone()).child(editor.clone()));
-    }
-
-    /// Pelo menu da sessão: a cor automática sai do grupo dela.
-    pub(super) fn open_group_tag_editor_of(&mut self, target: Target, window: &mut Window, cx: &mut Context<Self>) {
-        let gid = self.target_session(&target).and_then(|s| s.pair_gid.clone()).unwrap_or_default();
-        self.open_group_tag_editor(target, theme::group_color_key(&gid, None), window, cx);
     }
 }
 
@@ -214,9 +188,10 @@ mod tests {
 
     #[test]
     fn group_tag_label_follows_the_server_limit() {
-        assert!(label_ok("") && label_ok("123456789012") && label_ok("  ação-açúcar  "));
-        assert!(!label_ok("1234567890123"), "13 caracteres");
-        assert!(!label_ok("a\nb") && !label_ok("a\u{7}"), "quebra de linha e controle");
+        let ok = GroupTag::label_ok;
+        assert!(ok("") && ok("123456789012") && ok("  ação-açúcar  "));
+        assert!(!ok("1234567890123"), "13 caracteres");
+        assert!(!ok("a\nb") && !ok("a\u{7}"), "quebra de linha e controle");
     }
 
     #[test]

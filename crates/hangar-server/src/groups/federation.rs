@@ -880,34 +880,69 @@ pub async fn remove_members(st: &AppState, groups: &GroupService, gid: &str, who
         // Pai ou filha que sai desfaz a ligação: um reingresso não a revive.
         let gone_keys: Vec<String> = whos.iter().map(|w| w.key()).collect();
         record.links.retain(|c, p| !gone_keys.contains(c) && !gone_keys.contains(p));
-        record.version += 1;
-        dir.write_record(&record).map_err(store_refusal)?;
-        for who in &whos { outbox.cancel_joining(&who.server, &gid, &who.name).map_err(store_refusal)?; }
         let gone: Vec<String> = whos.iter().map(|w| w.view(&me)).collect();
-        let mut alone = Vec::new();
-        for m in record.members.iter().filter(|m| m.server == me) {
-            if let Some(mut s) = read(&dir, &m.name).filter(|s| s.gid == gid) {
-                s.peers.retain(|p| !gone.contains(p));
-                s.drop_stale_links();
-                // Sem peers o sidecar já não vale como grupo: a dissolução não o veria para apagar e avisar.
-                if s.peers.is_empty() && !s.orq {
-                    dir.clear_sidecar(&m.name, why).map_err(store_refusal)?;
-                    alone.push(m.name.clone());
-                    continue;
-                }
-                s.fed = Some(Fed { owner: me.clone(), local: true, version: record.version });
-                dir.write_sidecar(&m.name, &s).map_err(store_refusal)?;
+        let (mut alone, mut locals) = (Vec::new(), Vec::new());
+        for (name, mut s) in local_sidecars(&dir, &me, &record, &gid) {
+            s.peers.retain(|p| !gone.contains(p));
+            s.drop_stale_links();
+            // Sem peers o sidecar já não vale como grupo: a dissolução não o veria para apagar e avisar.
+            if s.peers.is_empty() && !s.orq {
+                alone.push(name.clone());
+                locals.push((name, LocalSidecar::Clear(why)));
+            } else {
+                locals.push((name, LocalSidecar::Stamp(s)));
             }
         }
-        let mut servers = remote_servers(&record, &me);
+        let mut extra = BTreeSet::new();
         for who in &whos {
-            if who.server == me { dir.clear_sidecar(&who.name, why).map_err(store_refusal)?; } else { servers.insert(who.server.clone()); }
+            if who.server == me { locals.push((who.name.clone(), LocalSidecar::Clear(why))); } else { extra.insert(who.server.clone()); }
         }
-        outbox.enqueue(fan_out(servers, &gid, record.version, &me, Fan::Push)).map_err(store_refusal)?;
+        let cancel = || -> Result<(), Refusal> {
+            for who in &whos { outbox.cancel_joining(&who.server, &gid, &who.name).map_err(store_refusal)?; }
+            Ok(())
+        };
+        publish_owner(&dir, &outbox, &me, &mut record, cancel, locals, extra)?;
         Ok(Some((record, alone, true)))
     })).await??;
     if done.as_ref().is_some_and(|(_, _, changed)| *changed) { groups.changed(); }
     Ok(done)
+}
+
+/// O que a dona faz com um sidecar daqui ao publicar o registro novo.
+enum LocalSidecar {
+    /// Grava com o `fed` da versão nova.
+    Stamp(Sidecar),
+    /// Apaga, com o motivo do log.
+    Clear(&'static str),
+}
+
+/// Os sidecars daqui ainda no grupo `gid`, na ordem do registro.
+fn local_sidecars<'a>(dir: &'a PairDir, me: &'a str, record: &'a GroupRecord, gid: &'a str) -> impl Iterator<Item = (String, Sidecar)> + 'a {
+    record.members.iter().filter(move |m| m.server == me)
+        .filter_map(move |m| read(dir, &m.name).filter(|s| s.gid == gid).map(|s| (m.name.clone(), s)))
+}
+
+/// O passo da dona com o registro já mudado: versão nova gravada, `after_record`, os sidecars daqui na ordem dada e o
+/// envio às outras máquinas do registro e às de `extra`. Não desfaz nada: quem precisa da volta atrás a faz.
+fn publish_owner(
+    dir: &PairDir, outbox: &Outbox, me: &str, record: &mut GroupRecord, after_record: impl FnOnce() -> Result<(), Refusal>,
+    locals: Vec<(String, LocalSidecar)>, extra: BTreeSet<String>,
+) -> Result<(), Refusal> {
+    record.version += 1;
+    dir.write_record(record).map_err(store_refusal)?;
+    after_record()?;
+    for (name, local) in locals {
+        match local {
+            LocalSidecar::Stamp(mut s) => {
+                s.fed = Some(Fed { owner: me.to_owned(), local: true, version: record.version });
+                dir.write_sidecar(&name, &s).map_err(store_refusal)?;
+            }
+            LocalSidecar::Clear(why) => dir.clear_sidecar(&name, why).map_err(store_refusal)?,
+        }
+    }
+    let mut servers = remote_servers(record, me);
+    servers.extend(extra);
+    outbox.enqueue(fan_out(servers, &record.gid, record.version, me, Fan::Push)).map_err(store_refusal)
 }
 
 /// Par de fora ligado ou desfeito numa máquina do grupo, aplicado na dona (só informativo: o par
@@ -924,15 +959,8 @@ pub async fn owner_outside(st: &AppState, groups: &GroupService, gid: &str, op: 
             _ => false,
         };
         if !changed { return Ok((record.version, false)); }
-        record.version += 1;
-        dir.write_record(&record).map_err(store_refusal)?;
-        for m in record.members.iter().filter(|m| m.server == me) {
-            if let Some(mut s) = read(&dir, &m.name).filter(|s| s.gid == gid) {
-                s.fed = Some(Fed { owner: me.clone(), local: true, version: record.version });
-                dir.write_sidecar(&m.name, &s).map_err(store_refusal)?;
-            }
-        }
-        outbox.enqueue(fan_out(remote_servers(&record, &me), &gid, record.version, &me, Fan::Push)).map_err(store_refusal)?;
+        let locals = local_sidecars(&dir, &me, &record, &gid).map(|(name, s)| (name, LocalSidecar::Stamp(s))).collect();
+        publish_owner(&dir, &outbox, &me, &mut record, || Ok(()), locals, BTreeSet::new())?;
         Ok((record.version, true))
     })).await??;
     if version.1 { groups.changed(); }
@@ -963,21 +991,14 @@ fn owner_tag_here(dir: &PairDir, outbox: &Outbox, me: &str, gid: &str, tag: Opti
     };
     if before.as_ref() == Some(&tag) { return Ok((record.version, false)); }
     let original = record.clone();
-    let sidecars: Snapshot = record.members.iter().filter(|m| m.server == me)
-        .filter_map(|m| read(dir, &m.name).filter(|s| s.gid == gid).map(|s| (m.name.clone(), Some(s)))).collect();
-    let written = (|| -> Result<(), Refusal> {
-        dir.write_group_tag(gid, tag.as_ref()).map_err(store_refusal)?;
-        record.version += 1;
-        dir.write_record(&record).map_err(store_refusal)?;
-        for m in record.members.iter().filter(|m| m.server == me) {
-            if let Some(mut s) = read(dir, &m.name).filter(|s| s.gid == gid) {
-                s.tag = tag.clone();
-                s.fed = Some(Fed { owner: me.to_owned(), local: true, version: record.version });
-                dir.write_sidecar(&m.name, &s).map_err(store_refusal)?;
-            }
-        }
-        outbox.enqueue(fan_out(remote_servers(&record, me), gid, record.version, me, Fan::Push)).map_err(store_refusal)
-    })();
+    let sidecars: Snapshot = local_sidecars(dir, me, &record, gid).map(|(name, s)| (name, Some(s))).collect();
+    let written = dir.write_group_tag(gid, tag.as_ref()).map_err(store_refusal).and_then(|()| {
+        // O retrato acima é o que está no disco: sob o lock ninguém mexe nos sidecars.
+        let locals = sidecars.iter()
+            .filter_map(|(name, s)| s.clone().map(|mut s| { s.tag = tag.clone(); (name.clone(), LocalSidecar::Stamp(s)) }))
+            .collect();
+        publish_owner(dir, outbox, me, &mut record, || Ok(()), locals, BTreeSet::new())
+    });
     if let Err(refused) = written {
         // Tudo volta: com a etiqueta igual à pedida, a próxima tentativa não mudaria nada nem enviaria.
         restore_logged(dir, &sidecars);

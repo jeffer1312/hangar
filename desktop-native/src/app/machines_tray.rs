@@ -174,7 +174,7 @@ impl Hangar {
                     .on_click(cx.listener(move |this, _, _, cx| { this.machines_tray.filter = filter; cx.notify(); }))
             });
         // A bandeja segue as opções da navegação ativa (as das abas, onde ela mora), lidas uma vez por desenho.
-        let frame = self.nav_list_frame();
+        let frame = self.nav_list_frame(cx);
         let sections: Vec<AnyElement> = scope.iter().map(|m| self.render_machine_section(m, &query, &frame, window, cx)).collect();
         let compact = appearance::get().machines_tray_compact;
         let search = self.machines_tray.search.as_ref().map(|(input, _)| div().flex_1().min_w(px(180.))
@@ -401,8 +401,10 @@ impl Hangar {
         let readonly = session.read_only();
         // As opções da navegação ativa (`frame`); o bloco do grupo é o da faixa do `group_row`.
         let options = frame.options;
-        let trim = row_pieces::GroupTrim::of(options.group_rows_trim, !outside_block && !invite && !readonly, session);
-        let doing = session.current_tool.as_ref().filter(|_| options.current_tool && state == "working").map(row_pieces::current_tool_text);
+        let look = frame.member_look(&target, session);
+        let trim = row_pieces::GroupTrim::of(options.group_rows_trim, !outside_block && !invite && !readonly, look.as_deref());
+        // `state` é o mostrado: o Codex ainda sem leitura não está "trabalhando" aqui.
+        let doing = row_pieces::doing(session, options).filter(|_| state == "working");
         let asleep = session.asleep.then(|| tr_shared("session_asleep_badge", &[]));
         let orphan = session.orphaned_from.as_deref().map(|parent| tr_shared("session_orphaned_from", &[("name", parent)]));
         let mut tip = format!("{} · {}", session.name, tr(&format!("chip_{state}")));

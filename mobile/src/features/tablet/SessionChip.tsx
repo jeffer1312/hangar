@@ -1,9 +1,9 @@
 import { memo, useState } from 'react';
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { currentToolLabel, cwdParts, providerName, rotuloEstado, trimGroupPrefix, type AggSession } from '@hangar/core';
+import { currentActivity, cwdParts, providerName, rotuloEstado, trimGroupPrefix, type AggSession } from '@hangar/core';
 import { useRowOptions } from '../../stores/rowOptions';
-import { useAparencia } from '../../stores/aparencia';
+import { AskFill } from '../../ui/AskFill';
 import { groupHex } from '../sessions/SessionSection';
 import type { GroupLook } from './barRows';
 import { SessionAvatar } from '../sessions/SessionAvatar';
@@ -51,11 +51,10 @@ function shortName(name: string, names: string[]): string {
 export const SessionChip = memo(function SessionChip({ session, members = [], label, look, full = false, selected, onPick, onWorkReview }: Props) {
   const { theme } = useUnistyles();
   const options = useRowOptions((o) => o.options);
-  const askColor = useAparencia((a) => a.destaquePergunta) === 'amber' ? theme.tokens.status.warning : theme.tokens.accent.base;
   const tint = look && options.group_colors ? groupHex(look) : null;
-  const tagLabel = look?.tag?.label?.trim() || null;
+  const tagLabel = look?.tag?.label ?? null;
   const shownName = look && options.group_rows_trim ? trimGroupPrefix(session.name, look.code) : session.name;
-  const doing = options.current_tool && session.state === 'working' && session.current_tool ? currentToolLabel(session.current_tool) : null;
+  const doing = currentActivity(session, options);
   const [open, setOpen] = useState(false);
   const children = [...members].sort((a, b) => Number(waits(b)) - Number(waits(a)));
   const selectedKey = selected && keyOf(selected);
@@ -86,9 +85,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
         backgroundColor: on || grouped ? superficie(theme, 0.8) : 'transparent',
         borderColor: on ? theme.tokens.accent.base : children.some(waits) ? theme.tokens.status.warning : tint ?? theme.tokens.border.default,
       }]}>
-        {options.row_ask_fill && session.state === 'awaiting_input' && !on ? (
-          <View testID="ask-fill" pointerEvents="none" style={[styles.askFill, { backgroundColor: askColor }]} />
-        ) : null}
+        <AskFill on={options.row_ask_fill && session.state === 'awaiting_input' && !on} />
         <View style={styles.body}>
           <Pressable onPress={() => pick(session)} onLongPress={() => showName(session)} accessibilityRole="button"
             accessibilityState={{ selected: on }} accessibilityLabel={aria}
@@ -179,8 +176,6 @@ const styles = StyleSheet.create((theme) => ({
   review: { flexShrink: 1, maxWidth: 96, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold },
   reviewTarget: { flexShrink: 1, maxWidth: 96 },
   name: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
-  // Suave: o nome continua legível por cima.
-  askFill: { position: 'absolute', left: 0, right: 0, top: 0, bottom: 0, opacity: 0.14, borderRadius: theme.base.radius.md },
   tagLegend: { position: 'absolute', top: -8, left: 8, maxWidth: 96, paddingHorizontal: theme.base.space[1], borderWidth: 1, borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.bg.base },
   machine: { position: 'absolute', top: -8, right: 8, maxWidth: 160, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], paddingHorizontal: theme.base.space[1], borderRadius: theme.base.radius.sm, backgroundColor: theme.tokens.bg.base },
   meta: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], overflow: 'hidden' },

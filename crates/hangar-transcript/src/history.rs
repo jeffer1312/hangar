@@ -124,12 +124,7 @@ pub fn merged_history_window(req: &HistoryRequest) -> io::Result<Vec<ChatEvent>>
 pub fn message_tail(req: &HistoryRequest, n: usize) -> io::Result<Vec<ChatEvent>> {
     let mut window = req.tail_window.max(1);
     loop {
-        let off = tail_offset(&req.jsonl, window);
-        let start = if off > 0 { transcript_start_ts(&req.jsonl) } else { 0.0 };
-        let mut parsed = parse_from(req, off, start, false)?;
-        if let Some(queue) = &req.queue {
-            merge_queue(queue, &mut parsed)?;
-        }
+        let (off, mut parsed) = read_window(req, window)?;
         parsed.items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal).then(a.1.cmp(&b.1)));
         let mut msgs: Vec<ChatEvent> = parsed.items.into_iter().map(|(_, _, ev)| ev)
             .filter(|ev| matches!(ev.kind, ChatKind::UserMsg | ChatKind::AssistantMsg) && ev.text.as_deref().is_some_and(|t| !t.is_empty()))
@@ -142,15 +137,24 @@ pub fn message_tail(req: &HistoryRequest, n: usize) -> io::Result<Vec<ChatEvent>
     }
 }
 
-/// Os eventos de uma janela fixa do fim do transcript, sem crescer: quem só quer o que está em curso não relê
-/// o arquivo inteiro quando a cauda não tem o que procura.
+/// Os eventos de uma janela fixa do fim do transcript, sem crescer, na ordem do arquivo: quem só quer o que está em
+/// curso não relê o arquivo inteiro quando a cauda não tem o que procura.
 pub fn tail_events(provider: Provider, jsonl: &Path, window: u64) -> io::Result<Vec<ChatEvent>> {
     let req = HistoryRequest { provider, jsonl: jsonl.to_owned(), queue: None, limit: None, tail_window: window };
-    let off = tail_offset(jsonl, window.max(1));
-    let start = if off > 0 { transcript_start_ts(jsonl) } else { 0.0 };
-    let mut parsed = parse_from(&req, off, start, false)?;
-    parsed.items.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(Ordering::Equal).then(a.1.cmp(&b.1)));
+    let (_, parsed) = read_window(&req, window.max(1))?;
     Ok(parsed.items.into_iter().map(|(_, _, ev)| ev).collect())
+}
+
+/// Os últimos `window` bytes a partir da primeira linha inteira, com a fila juntada; devolve onde a leitura começou.
+/// O relógio do começo do transcript só serve à fila: sem ela, não é lido.
+fn read_window(req: &HistoryRequest, window: u64) -> io::Result<(u64, Parsed)> {
+    let off = tail_offset(&req.jsonl, window);
+    let start = if off > 0 && req.queue.is_some() { transcript_start_ts(&req.jsonl) } else { 0.0 };
+    let mut parsed = parse_from(req, off, start, false)?;
+    if let Some(queue) = &req.queue {
+        merge_queue(queue, &mut parsed)?;
+    }
+    Ok((off, parsed))
 }
 
 fn merged_history_impl(req: &HistoryRequest, max_window: u64, truncate: bool, notices: bool) -> io::Result<Vec<ChatEvent>> {

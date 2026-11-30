@@ -4,7 +4,6 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
 import {
   getArchiveRecentForServer,
-  groupGlobal,
   mergeConversations,
   rememberEntry,
   relativeTime,
@@ -19,10 +18,10 @@ import { Icon } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { superficie } from '../../theme/superficie';
 import { HeadlessSignal } from './HeadlessSignal';
-import { useIdentities } from '../pair/identities';
+import { pickKey } from '../pair/groupPairs';
 import { useRowOptions } from '../../stores/rowOptions';
 import { groupHex } from './SessionSection';
-import { groupLookOf, type GroupHead } from './sessionSections';
+import type { ListGroup } from './sessionSections';
 import * as m from '../../paraglide/messages';
 
 const PILL_DO_ESTADO: Record<State, 'working' | 'idle' | 'input' | 'dead'> = {
@@ -32,12 +31,15 @@ const PILL_DO_ESTADO: Record<State, 'working' | 'idle' | 'input' | 'dead'> = {
   dead: 'dead',
 };
 
+const NO_LOOKS: ReadonlyMap<string, ListGroup> = new Map();
+
 const chave = (r: ConversationRow) =>
   r.kind === 'live' ? `l:${r.serverId}:${r.name}` : `c:${r.serverId}:${r.entry.project}:${r.entry.session_id}`;
 
 // Modo "Conversas" da gaveta: vivas e fechadas juntas, por recência. As vivas vêm do store da lista
 // (um stream por servidor, que o SessionList já retém); as fechadas, dos recentes de cada servidor.
-export function ConversationList({ header, onClose }: { header: ReactElement; onClose: () => void }) {
+// `looks`: o grupo de cada linha, calculado pela lista (`groupLooks`).
+export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header: ReactElement; onClose: () => void; looks?: ReadonlyMap<string, ListGroup> }) {
   const { theme } = useUnistyles();
   const router = useRouter();
   const servers = useServers((s) => s.servers);
@@ -58,20 +60,6 @@ export function ConversationList({ header, onClose }: { header: ReactElement; on
   const list = useMemo(() => mergeConversations(live, closedByServer), [live, closedByServer]);
   // Grupo de cada conversa viva: etiqueta sempre, cor com "Cor por grupo" (o que o modo Conversas recebe da lista).
   const groupColors = useRowOptions((s) => s.options.group_colors);
-  const crossMachine = useMemo(() => live.some((r) => r.pair_owner || r.pair_peers?.some((p) => p.includes('::'))), [live]);
-  const identityServers = useMemo(() => (crossMachine ? servers : []), [crossMachine, servers]);
-  const { identities } = useIdentities(identityServers);
-  const looks = useMemo(() => {
-    const out = new Map<string, Pick<GroupHead, 'gid' | 'tag' | 'code'>>();
-    const byKey = new Map(live.map((r) => [`${r.serverId}::${r.name}`, r]));
-    for (const g of groupGlobal(live, identities)) {
-      const members = g.members.flatMap((mb) => (mb.kind === 'here' ? byKey.get(`${mb.server}::${mb.name}`) ?? [] : []));
-      if (members.length < 2) continue;
-      const look = groupLookOf(members, identities, g.key);
-      for (const r of members) out.set(`${r.serverId}::${r.name}`, look);
-    }
-    return out;
-  }, [live, identities]);
 
   const load = useCallback(async () => {
     const mine = ++seq.current;
@@ -157,8 +145,10 @@ export function ConversationList({ header, onClose }: { header: ReactElement; on
     const provider = session?.provider;
     const estado = item.kind === 'live' ? (item.state as State) : null;
     const when = relativeTime(item.at);
-    const look = item.kind === 'live' ? looks.get(`${item.serverId}::${item.name}`) : undefined;
-    const tagLabel = look?.tag?.label?.trim() || null;
+    const group = item.kind === 'live' ? looks.get(pickKey(item.serverId, item.name)) : undefined;
+    // Grupo de um membro só nesta lista não é bloco: sem faixa nem etiqueta.
+    const look = group && group.members.length > 1 ? group : undefined;
+    const tagLabel = look?.tag?.label ?? null;
     return (
       <Pressable
         onPress={() => open(item)}

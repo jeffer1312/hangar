@@ -59,7 +59,7 @@ export function GroupTagsAnimation({ width }: { width: number }) {
   const head: GroupHead = useMemo(() => ({
     id: 'pair:news', label: `${CODE} ${m.news_linked_sample_parent()}`, machines: 1, size: rows.length,
     awaiting: rows.filter((r) => r.state === 'awaiting_input').length, collapsed, gid: 'news-group',
-    tag: { label: m.news_tags_sample_account_work(), color: 'violet' }, code: CODE, states: rows.map((r) => r.state), members: rows,
+    tag: { label: m.news_tags_sample_account_work(), color: 'violet' }, code: CODE, members: rows,
   }), [rows, collapsed]);
   const layout = still ? undefined : LinearTransition.duration(240);
   const enter = still ? undefined : FadeIn.duration(220);
