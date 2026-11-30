@@ -2160,6 +2160,31 @@ As provas de contrato estão em `tests/it/engines*`, `login_guests`, `machine_pe
 `harness_routes` e nos módulos `harness_setup`, `codex_setup` e `startup` do servidor. A revisão
 de integração também conferiu os imports Python após as exclusões.
 
+## Convidado com login: o MCP da sessão dele age como ele (30/11/2026)
+
+Decisão do dono: o convidado com login usa o Hangar preso à pasta dele e às sessões que vê; a
+administração da máquina fica fechada. Antes, o agente da sessão do convidado chamava o MCP com o
+token do dono e alcançava tudo: recado e fechamento em qualquer sessão, abertura em outra máquina,
+cofre, agenda, navegador e Mission.
+
+- O MCP resolve no começo de cada chamada se quem chama é sessão de convidado com login
+  (`guests.json`). Sendo, toda rota que a tool chama vai pelo mesmo porteiro do login
+  (`login_guests::gate::admit`), sem o token do dono: valem as sessões visíveis, a pasta `root`,
+  a lista `BLOCKED` e as recusas de cada handler. Abrir sessão segue `OpenCaller::Guest{root}`.
+- Tools que não passam por rota conferida pelo porteiro, ou que são só do dono, recusam com
+  `erro_fora_do_convidado`: `vault_*`, `request_secret`, `scheduled_tasks`, `browser*`,
+  `integrations_*`/`integration_*`/`int__*`, `whatsapp_*` e `mission`. Outra máquina
+  (`servidor::sessao`) também: ela só se alcança com a credencial do dono. O `html_render` continua.
+- `DELETE /api/sessions/{n}` do convidado com login só fecha sessão dele, mesmo com `sees_owner`,
+  como o convite da 8766 já fazia. As escritas na sessão do dono que ele vê não mudaram.
+- `browser-cmd`, `ports`, `engine` e `work-review` entram no `BLOCKED` do porteiro: o convidado
+  recebe 403 `erro_fora_do_convidado` em vez do 401 contado como senha errada.
+
+O limite segue sendo o das ferramentas e rotas: o agente roda como o usuário do sistema do dono.
+Provas: `a_login_guest_session_acts_as_the_guest` (`tests/it/mcp.rs`),
+`login_guest_closes_only_its_own_sessions` e `login_guest_owner_session_routes_are_the_gate_403`
+(`tests/it/login_guests.rs`).
+
 ## Configuração compartilhada: leva o conteúdo, o destino resolve caminho e programa
 
 **Preferências de worktrees (17/11/2026):** a cópia de preferências inclui a configuração de

@@ -58,6 +58,24 @@ tokio::task_local! {
     pub(super) static ARGUMENTS_REJECTED: std::cell::Cell<bool>;
     /// Onde a tool parou, num código de `events::MCP_CAUSES`; o último a marcar vence.
     pub(super) static FAILURE: std::cell::Cell<Option<&'static str>>;
+    /// O convidado com login dono da sessão que chamou: as rotas seguem pelo porteiro dele, não como o dono.
+    static GUEST: Option<crate::login_guests::store::Guest>;
+}
+
+fn acting_guest() -> Option<crate::login_guests::store::Guest> { GUEST.try_with(Clone::clone).ok().flatten() }
+
+/// Outra máquina só se alcança com a credencial do dono: a sessão de convidado fica nesta.
+fn guest_stays_here() -> Result<(), String> {
+    match acting_guest() {
+        Some(_) => Err("erro_fora_do_convidado: a sessão de convidado só alcança esta máquina".into()),
+        None => Ok(()),
+    }
+}
+
+/// O que não passa por rota que o porteiro do convidado confere e é só do dono.
+fn owner_only_tool(name: &str) -> bool {
+    ["vault_", "browser", "whatsapp_", "int__"].iter().any(|prefix| name.starts_with(prefix))
+        || matches!(name, "request_secret" | "scheduled_tasks" | "mission" | "integrations_list" | "integration_tools" | "integration_call")
 }
 
 /// Marca onde a tool parou; fora de uma chamada do MCP não faz nada.
@@ -602,7 +620,15 @@ impl Tools {
         external_started: Option<Arc<std::sync::atomic::AtomicBool>>,
     ) -> CallToolResult {
         let external_started = external_started.unwrap_or_default();
-        let outcome = match name {
+        let guest = match self.calling_guest(headers).await {
+            Ok(guest) => guest,
+            Err(msg) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
+        };
+        if guest.is_some() && owner_only_tool(name) {
+            return CallToolResult::error(vec![ContentBlock::text(format!(
+                "erro_fora_do_convidado: {name} é só do dono; a sessão de convidado não o usa"))]);
+        }
+        let outcome = GUEST.scope(guest, async move { match name {
             "who_am_i" => self.who_am_i(headers).await,
             "sessions" => self.sessions(headers).await,
             "send" => match args(name, raw) { Ok(a) => self.send(headers, a).await, Err(e) => Err(e) },
@@ -673,9 +699,18 @@ impl Tools {
                 ).await
             }
             _ => Err(format!("Unknown tool: {name}")),
-        };
-        let result = outcome.unwrap_or_else(|msg| CallToolResult::error(vec![ContentBlock::text(msg)]));
-        result
+        }}).await;
+        outcome.unwrap_or_else(|msg| CallToolResult::error(vec![ContentBlock::text(msg)]))
+    }
+
+    /// O convidado com login dono da sessão que chama; a voz e quem não se identifica agem como o dono.
+    async fn calling_guest(&self, headers: &HeaderMap) -> Result<Option<crate::login_guests::store::Guest>, String> {
+        let home = self.home();
+        let local = Local { home: &home, mux: &self.st.list.env().mux };
+        match identity::resolve(headers, &local, &self.st.cfg.internal_secret).await {
+            Ok((name, origin)) if origin != Origin::Voice => self.login_guest_of(&name).await,
+            _ => Ok(None),
+        }
     }
 
     pub(super) fn telemetry(&self) -> Option<&hangar_telemetry::Telemetry> { self.st.counting() }
@@ -758,7 +793,8 @@ impl Tools {
     /// `caller`: a sessão que chamou a tool. Vai no `user-agent`, que o diário grava como `cliente`:
     /// sem ele, fechar ou mandar pelo MCP fica igual a um clique do dono.
     async fn route_from(&self, caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
-        call_route(self.api.clone(), &self.st.cfg.auth_token, caller, method, path, body).await
+        let guest = acting_guest().map(|guest| (&self.st, guest));
+        call_route(self.api.clone(), &self.st.cfg.auth_token, guest, caller, method, path, body).await
     }
 
     /// Corpo de sucesso da rota, ou a frase do erro.
@@ -883,6 +919,7 @@ impl Tools {
             let body = json!({"text": format!("[de: {me}] {texto}"), "steer": true});
             return self.ok_from(Some(&me), Method::POST, &format!("/api/sessions/{}/input", segment(&a.alvo)), Some(body)).await.map(with_target);
         };
+        guest_stays_here()?;
         // Par externo primeiro (só o Rust sabe chamar a máquina de outra pessoa); apelido que não é
         // par desta sessão segue como máquina própria.
         if self.st.share.is_some() {
@@ -947,6 +984,7 @@ impl Tools {
         // Quem chama precisa ser resolvido também para abrir noutra máquina, mesmo sem herdar nada.
         let (me, voice) = self.caller(headers).await?;
         if let Some((server, name)) = remote_target(&a.nome)? {
+            guest_stays_here()?;
             if a.machine.is_some() { fail("target_conflict"); return Err("use `servidor::nome` ou `machine`, não os dois".into()); }
             a.nome = name;
             // A filha ligada abre pelo servidor daqui, onde a criadora existe: ele a abre lá e faz a ligação.
@@ -978,6 +1016,7 @@ impl Tools {
         let own = self.st.current_server_id();
         let (server, alvo) = close_target(alvo, &own)?;
         if let Some(server) = server {
+            guest_stays_here()?;
             let caller = if own.is_empty() { me } else { format!("{own}::{me}") };
             return remote_close(&self.st.peers, &server, &alvo, &caller).await;
         }
@@ -997,6 +1036,7 @@ impl Tools {
         if let Some(refusal) = interrupt_caller_refusal(&me, voice, alvo, sid) { return Err(refusal); }
         let alvo = match remote_target(alvo)? {
             Some((server, name)) if server != sid => {
+                guest_stays_here()?;
                 if sid.is_empty() { fail("server_id_missing"); return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra interromper filha noutra máquina".into()); }
                 // Lá é que o vínculo da filha é conferido.
                 let body = json!({"parent": format!("{sid}::{me}")});
@@ -1095,11 +1135,11 @@ impl Tools {
             return Err(format!("link_returns_write_failed: não gravei que a resposta é sua; nada foi enviado a '{alvo}'. Tente de novo."));
         };
         let body = json!({"answers": answers, "interaction_id": interaction_id});
-        let (api, token, st, me) = (self.api.clone(), self.st.cfg.auth_token.clone(), self.st.clone(), me.to_owned());
+        let (api, token, st, me, guest) = (self.api.clone(), self.st.cfg.auth_token.clone(), self.st.clone(), me.to_owned(), acting_guest());
         let (path, target) = (format!("/api/sessions/{}/answer", segment(alvo)), alvo.to_owned());
         // Rota e conclusão numa tarefa própria: quem corta a chamada (cliente MCP, `hangar-send`) não deixa a marca à espera.
         let answered = tokio::spawn(async move {
-            let (status, value) = call_route(api, &token, Some(&me), Method::POST, &path, Some(body)).await;
+            let (status, value) = call_route(api, &token, guest.map(|guest| (&st, guest)), Some(&me), Method::POST, &path, Some(body)).await;
             link_return::parent_answer_settled(&st, &target, &attempt, link_return::answer_maybe_sent(status, &value)).await;
             (status, value)
         });
@@ -1431,7 +1471,7 @@ struct DraftRoute<'a> {
 /// guardado para o cartão.
 async fn create_draft(api: Router, token: String, me: String, body: Value, wa: Option<Arc<hangar_whatsapp::WhatsApp>>,
     deadline: chrono::DateTime<chrono::Utc>, progress: Arc<outbox::Progress>) -> Result<(Value, String, whatsapp::DeclineOnDrop), String> {
-    let (status, created) = call_route(api.clone(), &token, Some(&me), Method::POST, "/api/whatsapp/outbox", Some(body)).await;
+    let (status, created) = call_route(api.clone(), &token, None, Some(&me), Method::POST, "/api/whatsapp/outbox", Some(body)).await;
     if !(200..300).contains(&status) {
         let error = coded(status, &created);
         return Err(if whatsapp::reply_lost(&error) { format!("{error}; {}", outbox::DRAFT_MAYBE_CREATED) } else { error });
@@ -1773,7 +1813,7 @@ mod tests {
     #[tokio::test]
     async fn a_route_body_past_the_limit_is_an_error_not_an_empty_answer() {
         let api = Router::new().route("/big", axum::routing::get(|| async { vec![b'x'; ROUTE_BODY_LIMIT + 1] }));
-        let (status, value) = call_route(api, "t", None, Method::GET, "/big", None).await;
+        let (status, value) = call_route(api, "t", None, None, Method::GET, "/big", None).await;
         assert_eq!(status, 502, "{value}");
         assert!(value["detail"].as_str().is_some_and(|d| !d.is_empty()), "{value}");
     }
@@ -2178,17 +2218,26 @@ fn guest_view(rows: Vec<Value>, visible: impl Fn(&str, Option<&str>) -> bool) ->
 }
 
 /// A rota pública como o dono, fora de uma tool: a recusa do rascunho na chamada largada também passa por aqui.
-pub(super) async fn call_route(mut api: Router, token: &str, caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
+/// `guest`: o pedido vai pelo porteiro do convidado, sem o token do dono.
+pub(super) async fn call_route(mut api: Router, token: &str, guest: Option<(&Arc<AppState>, crate::login_guests::store::Guest)>,
+    caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
     let agent = caller.map_or_else(|| "hangar-mcp".to_owned(), mcp_agent);
-    let mut request = Request::builder().method(method).uri(path).header("user-agent", agent)
-        .header("authorization", format!("Bearer {token}"));
+    let mut request = Request::builder().method(method).uri(path).header("user-agent", agent);
+    if guest.is_none() { request = request.header("authorization", format!("Bearer {token}")); }
     if body.is_some() { request = request.header("content-type", "application/json"); }
     let Ok(mut request) = request.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))) else {
         return (500, json!({"detail": "caminho inválido"}));
     };
     request.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 0))));
     request.extensions_mut().insert(crate::telemetry_hooks::NoTelemetry);
-    let Ok(response) = crate::telemetry_hooks::NO_TELEMETRY.scope((), api.call(request)).await;
+    let admitted = match guest {
+        Some((st, guest)) => crate::login_guests::gate::admit(st, guest, String::new(), request).await,
+        None => Ok(request),
+    };
+    let response = match admitted {
+        Ok(request) => { let Ok(response) = crate::telemetry_hooks::NO_TELEMETRY.scope((), api.call(request)).await; response }
+        Err(refused) => refused,
+    };
     let status = response.status().as_u16();
     let failure = response.extensions().get::<crate::diag::FailureCode>().map(|code| code.0);
     let browser_code = response.headers().get(crate::browser_host::BROWSER_CODE).and_then(|v| v.to_str().ok()).map(str::to_owned);

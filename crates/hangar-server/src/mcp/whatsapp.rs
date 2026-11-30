@@ -70,10 +70,10 @@ impl Drop for DeclineOnDrop {
         let (api, token, caller, path) = (self.api.clone(), self.token.clone(), self.caller.clone(), draft_path(&self.id, ""));
         let decline = runtime.spawn(async move {
             let decline = format!("{path}/decline");
-            let (status, value) = super::tools::call_route(api.clone(), &token, Some(&caller), Method::POST, &decline, None).await;
+            let (status, value) = super::tools::call_route(api.clone(), &token, None, Some(&caller), Method::POST, &decline, None).await;
             // Negada porque o dono já respondeu: o que ele respondeu vem da leitura, não da negativa.
             let read = if status == 409 && value["detail"]["code"] == "whatsapp_answered" {
-                Some(super::tools::call_route(api, &token, Some(&caller), Method::GET, &path, None).await)
+                Some(super::tools::call_route(api, &token, None, Some(&caller), Method::GET, &path, None).await)
             } else {
                 None
             };

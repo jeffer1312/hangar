@@ -611,9 +611,12 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     let Ok(bytes) = to_bytes(body, crate::session_write::BODY_LIMIT).await else {
         return crate::session_write::too_large(&parts.headers);
     };
+    // O porteiro já disse quem é; o MCP da sessão do convidado chega assim, sem o token dele.
+    let admitted = parts.extensions.get::<crate::login_guests::gate::Login>()
+        .map(|login| LoginGuest { id: login.guest.id.clone(), name: login.guest.name.clone(), root: login.guest.root.clone() });
     let guest = if owner { None } else {
-        crate::auth::presented_token(&parts.headers, parts.uri.query(), &parts.method, fwd.https)
-            .and_then(|token| login_guest(&AccountEnvironment::capture().claude_base, &token))
+        admitted.or_else(|| crate::auth::presented_token(&parts.headers, parts.uri.query(), &parts.method, fwd.https)
+            .and_then(|token| login_guest(&AccountEnvironment::capture().claude_base, &token)))
     };
     let pass = |parts: axum::http::request::Parts, bytes: axum::body::Bytes| {
         let st = st.clone();
