@@ -395,6 +395,115 @@ async fn send_goes_through_the_input_route_as_the_caller() {
     assert_eq!(s.sink.count("s0"), 1);
 }
 
+/// A sessão de um convidado com login age pelo MCP como ele: alcança só as sessões que ele vê, abre na pasta
+/// dele e não usa o que é do dono.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_guest_session_acts_as_the_guest() {
+    let s = scene_owned().await;
+    let guests = s.state.login_guests.store.clone();
+    let root = s.home.join("ana");
+    std::fs::create_dir_all(&root).unwrap();
+    guests.create("Ana", &root.to_string_lossy(), false, true, "ana".into(), "token-ana".into()).unwrap();
+    guests.claim("beta", "ana", None).unwrap();
+    guests.claim("s1", "ana", None).unwrap();
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
+    let refused = |r: &Value| failed(r) && first_text(r).contains("convidado");
+
+    let rows = mcp.call("sessions", json!({})).await["structuredContent"]["result"].clone();
+    let names: Vec<&str> = rows.as_array().unwrap().iter().filter_map(|r| r["name"].as_str()).collect();
+    assert_eq!(names.iter().filter(|n| **n == "s0").count(), 0, "a sessão do dono não aparece: {rows}");
+    let mine = mcp.call("send", json!({"alvo": "s1", "texto": "oi"})).await;
+    assert!(!failed(&mine), "a sessão dela recebe: {mine}");
+    let sent = mcp.call("send", json!({"alvo": "s0", "texto": "oi"})).await;
+    assert!(refused(&sent), "{sent}");
+    assert_eq!(s.sink.count("s0"), 0, "nada chegou à sessão do dono");
+    let closed = mcp.call("close_session", json!({"alvo": "s0"})).await;
+    assert!(refused(&closed), "{closed}");
+    for (tool, args) in [("pair", json!({"alvo": "s1", "tarefa": "t"})), ("group", json!({"texto": "oi"})), ("unpair", json!({})),
+        ("contract", json!({})), ("send", json!({"alvo": "srv2::outra", "texto": "oi"})), ("close_session", json!({"alvo": "srv2::outra"})),
+        ("new_session", json!({"nome": "srv2::outra", "cwd": root})),
+        ("new_session", json!({"nome": "volta", "resume": "11111111-1111-4111-8111-111111111111"}))] {
+        let result = mcp.call(tool, args).await;
+        assert!(refused(&result), "{tool}: {result}");
+    }
+    let outside = mcp.call("new_session", json!({"nome": "fora", "cwd": "/tmp"})).await;
+    assert!(failed(&outside) && first_text(&outside).contains("dentro da pasta dele"), "{outside}");
+    let inside = mcp.call("new_session", json!({"nome": "dentro", "cwd": root.join("nao-existe")})).await;
+    assert!(failed(&inside) && first_text(&inside).contains("não existe"), "abre como ela, dentro da pasta: {inside}");
+    for tool in ["vault_list", "vault_exec", "vault_file", "vault_fill", "request_secret", "scheduled_tasks", "browser_open", "browser",
+        "browser_batch", "browser_goal", "browser_check", "integrations_list", "integration_tools", "integration_call", "whatsapp_chats",
+        "whatsapp_draft", "mission"] {
+        let result = mcp.call(tool, json!({})).await;
+        assert!(failed(&result) && first_text(&result).starts_with("erro_fora_do_convidado"), "{tool}: {result}");
+    }
+    // `beta` não tem transcript nesta cena: a recusa que importa é não ser a do convidado.
+    let page = mcp.call("html_render", json!({"title": "t", "html": "<p>oi</p>"})).await;
+    assert!(!first_text(&page).starts_with("erro_fora_do_convidado"), "a página da própria conversa continua: {page}");
+}
+
+/// `guests.json` ilegível com a sessão identificada: só o que não age por ela nem toca dado do dono continua.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_guests_file_keeps_an_identified_session_off_the_owner_tools() {
+    let s = scene_tuned(false, None, false, "", Share::Absent, |state| std::fs::write(&state.login_guests.store.path, "{torto").unwrap()).await;
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
+    let me = mcp.call("who_am_i", json!({})).await;
+    assert!(!failed(&me), "{me}");
+    let page = mcp.call("html_render", json!({"title": "Oi", "html": "<p>oi</p>"})).await;
+    assert!(!failed(&page), "{page}");
+    let sent = mcp.call("send", json!({"alvo": "s1", "texto": "oi"})).await;
+    assert!(failed(&sent) && first_text(&sent).contains("convidados"), "{sent}");
+    // Corromper o arquivo não leva a sessão identificada ao que é do dono.
+    for tool in ["scheduled_tasks", "vault_list", "request_secret", "browser_open", "mission", "whatsapp_chats", "integrations_list", "int__x__y"] {
+        let result = mcp.call(tool, json!({"action": "list"})).await;
+        assert!(failed(&result) && first_text(&result).starts_with("sessions_guests_unreadable"), "{tool}: {result}");
+    }
+}
+
+/// Cabeçalho de identidade que não resolve não vira o dono: só quem não manda cabeçalho nenhum age como ele.
+#[tokio::test(flavor = "multi_thread")]
+async fn identity_headers_that_do_not_resolve_are_refused() {
+    let s = scene().await;
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-session", "fantasma")]).await;
+    let rows = mcp.call("sessions", json!({})).await;
+    assert!(failed(&rows) && first_text(&rows).contains("sessao_desconhecida"), "{rows}");
+}
+
+/// A sessão que nasce para um convidado, antes do dono gravado, já age como ele.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_session_still_being_registered_acts_as_the_guest() {
+    let s = scene_owned().await;
+    s.state.login_guests.store.create("Ana", &s.home.to_string_lossy(), false, true, "ana".into(), "token-ana".into()).unwrap();
+    s.state.login_guests.hold_opening("beta", "ana");
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
+    let sent = mcp.call("send", json!({"alvo": "s0", "texto": "oi"})).await;
+    assert!(failed(&sent) && first_text(&sent).contains("convidado"), "{sent}");
+    assert_eq!(s.sink.count("s0"), 0);
+}
+
+/// O convidado não descobre pelo erro se uma sessão do dono existe.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_guest_does_not_learn_which_owner_sessions_exist() {
+    let s = scene_owned().await;
+    s.state.login_guests.store.create("Ana", &s.home.to_string_lossy(), false, true, "ana".into(), "token-ana".into()).unwrap();
+    s.state.login_guests.store.claim("beta", "ana", None).unwrap();
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
+    for tool in ["close_session", "interrupt"] {
+        let result = mcp.call(tool, json!({"alvo": "sumiu"})).await;
+        assert!(failed(&result) && !first_text(&result).contains("não existe"), "{tool}: {result}");
+    }
+}
+
+/// Tool fora da lista do convidado é recusada, também a que ainda não existe.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_guest_only_calls_the_tools_listed_for_it() {
+    let s = scene_owned().await;
+    s.state.login_guests.store.create("Ana", &s.home.to_string_lossy(), false, true, "ana".into(), "token-ana".into()).unwrap();
+    s.state.login_guests.store.claim("beta", "ana", None).unwrap();
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
+    let result = mcp.call("tool_nova", json!({})).await;
+    assert!(failed(&result) && first_text(&result).starts_with("erro_fora_do_convidado"), "{result}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn group_pair_unpair_call_the_routes_as_the_caller() {
     // Grupos são do Rust: nada disso segue ao Python.

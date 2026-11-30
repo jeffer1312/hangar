@@ -404,11 +404,14 @@ async fn decide_detached(st: &Arc<AppState>, request: SessionOpenRequest, caller
             Err(error) => return Decision::Refused(error),
         };
         let line_parent = child_line_parent(&st, &link).await;
-        let decision = match (decide(&st, &host, request, caller, line_parent.as_deref()).await, claim) {
-            (Decision::Opened(opened), Some(guest)) => match host.claim(opened, &guest).await {
-                Ok(opened) => Decision::Opened(opened),
-                Err(error) => Decision::Refused(error),
-            },
+        let opening = claim.as_ref().map(|g| g.id.clone());
+        let decision = match (decide(&st, &host, request, caller, line_parent.as_deref(), opening.as_deref()).await, claim) {
+            (Decision::Opened(opened), Some(guest)) => {
+                let name = opened.body["name"].as_str().unwrap_or_default().to_owned();
+                let claimed = host.claim(opened, &guest).await;
+                st.login_guests.release_opening(&name);
+                match claimed { Ok(opened) => Decision::Opened(opened), Err(error) => Decision::Refused(error) }
+            }
             (decision, _) => decision,
         };
         match decision {
@@ -463,8 +466,10 @@ async fn link_child(st: &Arc<AppState>, link: super::LinkPlan, child: &str) -> O
 
 /// Resolve e abre o que é do Rust: com terminal de todo provedor, e o Claude e o Codex sem terminal.
 /// Recusa da resolução é do Rust: as dele são as do Python mais os consertos.
-/// `child_of`: o pai cuja linha vai no começo do primeiro prompt da filha ligada.
-pub async fn decide(st: &Arc<AppState>, host: &ServerHost, mut request: SessionOpenRequest, caller: OpenCaller, child_of: Option<&str>) -> Decision {
+/// `child_of`: o pai cuja linha vai no começo do primeiro prompt da filha ligada. `guest`: o id do convidado que vai
+/// ser o dono, que quem chama grava depois e então solta com `release_opening`.
+pub async fn decide(st: &Arc<AppState>, host: &ServerHost, mut request: SessionOpenRequest, caller: OpenCaller, child_of: Option<&str>,
+                    guest: Option<&str>) -> Decision {
     // A reserva pré-aquecida é só do dono: o nome derivado que só ela segura fica para esta abertura.
     let owner = matches!(caller, OpenCaller::Owner);
     request.take_reserved_name = owner;
@@ -472,7 +477,7 @@ pub async fn decide(st: &Arc<AppState>, host: &ServerHost, mut request: SessionO
         Some(id) if owner => Some(super::adopt::Adopting::take(st.prewarm.clone(), &id, &mut request).await),
         _ => None,
     };
-    let decision = decide_adopting(st, host, &request, &caller, child_of, adopting.as_mut()).await;
+    let decision = decide_adopting(st, host, &request, &caller, child_of, guest, adopting.as_mut()).await;
     if let Some(adopting) = adopting {
         let error = match &decision { Decision::Refused(error) => Some(error), _ => None };
         let name = match &decision { Decision::Opened(opened) => opened.body["name"].as_str().unwrap_or_default(), _ => request.name.as_deref().unwrap_or_default() };
@@ -482,7 +487,7 @@ pub async fn decide(st: &Arc<AppState>, host: &ServerHost, mut request: SessionO
 }
 
 async fn decide_adopting(st: &Arc<AppState>, host: &ServerHost, request: &SessionOpenRequest, caller: &OpenCaller, child_of: Option<&str>,
-                         mut adopting: Option<&mut super::adopt::Adopting>) -> Decision {
+                         guest: Option<&str>, mut adopting: Option<&mut super::adopt::Adopting>) -> Decision {
     let facts_env = host.env.clone();
     let runtime = tokio::runtime::Handle::current();
     let (request_for_facts, caller_for_facts, accounts) = (request.clone(), caller.clone(), st.accounts.clone());
@@ -510,9 +515,12 @@ async fn decide_adopting(st: &Arc<AppState>, host: &ServerHost, request: &Sessio
             Err(error) => return Decision::Refused(error),
         }
     }
+    // Antes de o agente nascer: o MCP dele já age como o convidado até o dono ser gravado.
+    let name = resolved.spec.name.clone();
+    if let Some(id) = guest { st.login_guests.hold_opening(&name, id); }
     match super::open::open_adopting(host, resolved, caller, adopting).await {
         Ok(opened) => Decision::Opened(opened),
-        Err(error) => Decision::Refused(error),
+        Err(error) => { st.login_guests.release_opening(&name); Decision::Refused(error) }
     }
 }
 
@@ -619,9 +627,12 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     let Ok(bytes) = to_bytes(body, crate::session_write::BODY_LIMIT).await else {
         return crate::session_write::too_large(&parts.headers);
     };
+    // O porteiro já disse quem é; o MCP da sessão do convidado chega assim, sem o token dele.
+    let admitted = parts.extensions.get::<crate::login_guests::gate::Login>()
+        .map(|login| LoginGuest { id: login.guest.id.clone(), name: login.guest.name.clone(), root: login.guest.root.clone() });
     let guest = if owner { None } else {
-        crate::auth::presented_token(&parts.headers, parts.uri.query(), &parts.method, fwd.https)
-            .and_then(|token| login_guest(&AccountEnvironment::capture().claude_base, &token))
+        admitted.or_else(|| crate::auth::presented_token(&parts.headers, parts.uri.query(), &parts.method, fwd.https)
+            .and_then(|token| login_guest(&AccountEnvironment::capture().claude_base, &token)))
     };
     let pass = |parts: axum::http::request::Parts, bytes: axum::body::Bytes| {
         let st = st.clone();
@@ -667,8 +678,9 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
 /// login (as duas pontas que criam). O resto segue ao Python, que recusa.
 pub async fn creation_progress(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (fwd, owner) = match crate::routes::gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    let guest = !owner && crate::auth::presented_token(req.headers(), req.uri().query(), req.method(), fwd.https)
-        .and_then(|token| login_guest(&AccountEnvironment::capture().claude_base, &token)).is_some();
+    let guest = !owner && (req.extensions().get::<crate::login_guests::gate::Login>().is_some()
+        || crate::auth::presented_token(req.headers(), req.uri().query(), req.method(), fwd.https)
+            .and_then(|token| login_guest(&AccountEnvironment::capture().claude_base, &token)).is_some());
     if !owner && !guest { return crate::routes::pass(&st, req, &fwd).await; }
     let name = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).find(|(k, _)| k == "name").map(|(_, v)| v.into_owned());
     let mut response = crate::session_write::json_response(StatusCode::OK, super::open::progress(name.as_deref().unwrap_or("")));

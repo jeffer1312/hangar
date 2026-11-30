@@ -1261,6 +1261,7 @@ async fn delete_r1_01_login_guest_closes_a_headless_claude_of_the_rust() {
     let reopened = registry.reopen_claude_session("s1",mode_switch(false),None).await.expect("é sessão Claude daqui");
     assert!(reopened.is_ok(),"{:?}",reopened.err().map(|f|f.error.code));
     let (_,server,token) = crate::runtime_codex_watch::serve_guest(registry.clone(),&fx.home,&fx.home.join(".claude"),&fx.tmux).await;
+    crate::session_close_by_name::guest_owns(&fx.home, "s1");
     let response = crate::fake::client().delete(format!("http://{server}/api/sessions/s1")).bearer_auth(token).send().await.unwrap();
     let status = response.status().as_u16();
     let body:Value = serde_json::from_str(&response.text().await.unwrap()).unwrap_or(Value::Null);

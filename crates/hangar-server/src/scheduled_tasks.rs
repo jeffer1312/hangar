@@ -392,7 +392,7 @@ impl Host for SessionHost {
                     // A do convidado abre pelas regras dele e fica registrada nele, como no `POST /api/sessions`.
                     let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone() });
                     let decided = async {
-                        let decision = crate::session_open::server::decide(&state, &host, request, caller, None).await;
+                        let decision = crate::session_open::server::decide(&state, &host, request, caller, None, guest.as_ref().map(|g| g.id.as_str())).await;
                         match (decision, &guest) {
                             (crate::session_open::server::Decision::Opened(opened), Some(guest)) => {
                                 let owner = crate::session_open::server::LoginGuest {
@@ -400,7 +400,10 @@ impl Host for SessionHost {
                                     name: guest.name.clone(),
                                     root: guest.root.clone(),
                                 };
-                                match host.claim(opened, &owner).await {
+                                let name = opened.body["name"].as_str().unwrap_or_default().to_owned();
+                                let claimed = host.claim(opened, &owner).await;
+                                state.login_guests.release_opening(&name);
+                                match claimed {
                                     Ok(opened) => crate::session_open::server::Decision::Opened(opened),
                                     Err(error) => crate::session_open::server::Decision::Refused(error),
                                 }
