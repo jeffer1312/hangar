@@ -144,6 +144,13 @@ async fn inner(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Response {
     // Cancelar a conexão não libera a transferência enquanto a escrita aceita ainda tem efeitos.
     tokio::spawn(async move {
         let _ingress = ingress;
+        // Atalhos e terminais de atalho são da pasta da sessão: a do dono fora da raiz do convidado fica fechada.
+        if let Some(guest)=&guest {
+            let Some(cwd)=row.as_ref().and_then(|row|row.cwd.as_deref()).filter(|cwd|!cwd.is_empty()) else {
+                return super::guest::error(404,"erro_sessao_inexistente","sessao nao encontrada",json!({}));
+            };
+            if let Err(refused)=super::guest::confined_folder(std::path::Path::new(cwd),&guest.root) { return refused; }
+        }
         if operation=="shortcut-terminals" || operation.starts_with("shortcut-terminals/") {
             return super::consumers::execute(&st,&name,operation.strip_prefix("shortcut-terminals/").unwrap_or(""),&value).await;
         }

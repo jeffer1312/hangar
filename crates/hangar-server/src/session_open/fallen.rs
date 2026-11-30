@@ -189,8 +189,11 @@ fn answer(headers: &HeaderMap, status: StatusCode, body: Value) -> Response {
 pub async fn reopen_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
     let continue_turn = crate::auth::query_param(req.uri().query(), "continue").is_some_and(|v| v == "1");
+    let guest = crate::login_guests::gate::login(&req).map(|login| login.guest.clone());
     let owner = match crate::routes::gate(&st, peer, &req).await { Ok((_, owner)) => owner, Err(e) => return crate::auth::unavailable(e) };
-    if !owner { return answer(&headers, StatusCode::FORBIDDEN, detail_body("erro_so_dono", "só o dono reabre a sessão", json!({}))); }
+    let own = !owner && match session_name(req.uri().path()) { Some(name) => crate::login_guests::gate::owns(&st, guest.as_ref(), &name).await, None => false };
+    if !owner && !own { return answer(&headers, StatusCode::FORBIDDEN, detail_body("erro_so_dono", "só o dono reabre a sessão", json!({}))); }
+    let guest = guest.filter(|_| own);
     let (Some(name), Some(dirs)) = (session_name(req.uri().path()), st.list.env().dirs.clone()) else {
         return answer(&headers, StatusCode::NOT_FOUND, detail_body("session_not_fallen", "a sessão não está caída", json!({})));
     };
@@ -210,6 +213,9 @@ pub async fn reopen_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
         };
         return answer(&headers, StatusCode::CONFLICT, detail_body(code, message, json!({})));
     }
+    if let Some(guest) = &guest && !crate::login_guests::gate::inside_root(fallen.cwd.as_deref(), &guest.root) {
+        return answer(&headers, StatusCode::FORBIDDEN, detail_body("erro_fora_da_pasta", "o convidado só abre sessão dentro da pasta dele", json!({})));
+    }
     // Cliente que cai no meio não interrompe a abertura. O mesmo caminho do restore: agente de pé, diário, e o
     // registro só sai no sucesso.
     let entry = fallen.entry(&name);
@@ -219,6 +225,8 @@ pub async fn reopen_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
         let host = super::server::ServerHost::new(st.clone()).await;
         let orphan = (fallen.cause == super::orphans::CAUSE).then_some(&fallen);
         if let Err(code) = super::restore::restore_one(&host, &st, &program, &fallen.key, &entry, orphan).await { return Err(code); }
+        // A vida nova continua do convidado: sem isso a sessão reaberta passaria ao dono.
+        if let Some(guest) = &guest { crate::login_guests::gate::keep_guest_owner(&st, guest, &entry.name).await.map_err(str::to_owned)?; }
         if !continue_turn { return Ok(None); }
         let continued = match st.auto_continue.get() {
             Some(auto) => continue_after_reopen(&LiveResume(st.as_ref()), &auto.ledger, &entry.name, &fallen).await,
@@ -237,6 +245,9 @@ pub async fn reopen_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
             answer(&headers, StatusCode::CONFLICT, detail_body(&code, "já existe uma sessão com esse nome", json!({}))),
         Ok(Err(code)) if code == super::restore::ALREADY_OPEN =>
             answer(&headers, StatusCode::CONFLICT, detail_body(&code, "a conversa já está aberta noutra sessão", json!({}))),
+        // Reabriu, mas o cadastro não acompanhou: a sessão passou ao dono e o continue não saiu.
+        Ok(Err(code)) if code.starts_with("guest_") =>
+            answer(&headers, StatusCode::INTERNAL_SERVER_ERROR, detail_body(&code, "a sessão reabriu, mas não ficou com o convidado", json!({}))),
         Ok(Err(code)) if code.starts_with("psmux_orphan_") =>
             answer(&headers, StatusCode::CONFLICT, detail_body(&code, "a sessão antiga não fechou", json!({}))),
         Ok(Err(code)) => answer(&headers, StatusCode::UNPROCESSABLE_ENTITY, detail_body(&code, "a sessão não reabriu", json!({}))),
@@ -292,8 +303,10 @@ impl Drop for Reopening {
 /// ainda está caído: a linha velha no app não fecha a sessão que acabou de reabrir com o mesmo nome.
 pub async fn dismiss_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let headers = req.headers().clone();
+    let guest = crate::login_guests::gate::login(&req).map(|login| login.guest.clone());
     let owner = match crate::routes::gate(&st, peer, &req).await { Ok((_, owner)) => owner, Err(e) => return crate::auth::unavailable(e) };
-    if !owner { return answer(&headers, StatusCode::FORBIDDEN, detail_body("erro_so_dono", "só o dono dispensa a sessão", json!({}))); }
+    let own = !owner && match session_name(req.uri().path()) { Some(name) => crate::login_guests::gate::owns(&st, guest.as_ref(), &name).await, None => false };
+    if !owner && !own { return answer(&headers, StatusCode::FORBIDDEN, detail_body("erro_so_dono", "só o dono dispensa a sessão", json!({}))); }
     let (Some(name), Some(dirs)) = (session_name(req.uri().path()), st.list.env().dirs.clone()) else {
         return answer(&headers, StatusCode::NOT_FOUND, detail_body("session_not_fallen", "a sessão não está caída", json!({})));
     };

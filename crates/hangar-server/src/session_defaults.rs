@@ -115,9 +115,9 @@ fn options_selection(path: &Path, save: Option<SaveOptions>) -> io::Result<Optio
     Ok(OptionsSelection { configured: current.is_some(), options: current.unwrap_or_default() })
 }
 
-/// `GET`/`PUT /api/session-options`: só o dono.
+/// `GET`/`PUT /api/session-options`: gravar é só do dono; o convidado com login lê.
 pub async fn handle_options(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
-    if !(match gate(&state, peer, &request).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) }).1 {
+    if !(match gate(&state, peer, &request).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) }).1 && !guest_reads(&request) {
         return crate::session_write::not_owner(&state, peer, request).await;
     }
     let save = if request.method() == Method::PUT {
@@ -137,8 +137,13 @@ fn failure(status: StatusCode, code: &str, message: &str) -> Response {
     json_response(status, detail_body(code, message, json!({})))
 }
 
+/// O convidado com login abre sessão pelos mesmos padrões; gravá-los continua do dono.
+fn guest_reads(request: &Request) -> bool {
+    request.method() == Method::GET && crate::login_guests::gate::login(request).is_some()
+}
+
 pub async fn handle(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
-    if !(match gate(&state, peer, &request).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) }).1 {
+    if !(match gate(&state, peer, &request).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) }).1 && !guest_reads(&request) {
         // A recusa uniforme: convidado leva o 403 sem perder o login, o resto o 401 contado.
         return crate::session_write::not_owner(&state, peer, request).await;
     }
