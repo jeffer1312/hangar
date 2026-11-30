@@ -154,8 +154,9 @@ pub async fn provider(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
         model: Some(wanted.model), service_tier: Some(ServiceTier::Default),
     };
     let owned = name.clone();
+    let guest = crate::login_guests::gate::current_guest(&st, &name).await.ok().flatten();
     let result = super::relaunch::reopen_detached(&st, &name, async move {
-        runtime.reopen_claude_provider(&owned, &wanted.source, change).await
+        runtime.reopen_claude_provider(&owned, &wanted.source, change, guest.as_deref()).await
     }).await;
     let (status, value) = match result {
         Some(Ok(reopened)) => {
