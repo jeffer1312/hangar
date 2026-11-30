@@ -744,8 +744,9 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   segue com o aviso de preferências. Um aceite anterior não liga B, e `consent: false` em qualquer
   versão revoga e apaga também as filas das versões anteriores. Fila e marcas de B são próprias
   (`telemetry-v3`); o booleano legado permanece desligado no aceite de B. Só sai ação comprovada do
-  dono e situação de saúde da máquina, com campos de listas fechadas e descrições fixas, nunca logs
-  genéricos ou diário bruto. A época de coleta é conferida a cada POST; `HANGAR_TELEMETRY=0`,
+  dono e situação de saúde da máquina, com campos de listas fechadas e descrições fixas, e as linhas de
+  aviso e erro do log do servidor limpas na máquina (`telemetry_scrub.rs`, até 100 por dia); nunca log
+  bruto nem diário bruto. A época de coleta é conferida a cada POST; `HANGAR_TELEMETRY=0`,
   `DO_NOT_TRACK=1` e CI vencem. O "Não enviar" do dono manda uma única vez por máquina o aviso
   anônimo `POST /v1/declined` (só tipo, versão, sistema e canal; marca `refusal_reported`), nunca com
   desligamento do ambiente nem por convidado. Retratos de hora em hora e final do dia UTC usam o mesmo

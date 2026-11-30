@@ -1,8 +1,9 @@
 # Telemetria anônima do Hangar
 
 Com sua autorização, o Hangar envia ao desenvolvedor contagens de uso e preferências, falhas com a
-causa e o estado da máquina na hora, e os passos anteriores à falha. Envia um retrato por hora e um final ao fechar o dia UTC. Não envia o
-diário bruto nem linhas genéricas de log; conversa, texto digitado, nome e endereço ficam de fora.
+causa e o estado da máquina na hora, e os passos anteriores à falha. Envia um retrato por hora e um final ao fechar o dia UTC. Também envia as
+linhas de aviso e erro do log do servidor, limpas por regras na máquina. Não envia o diário bruto nem o
+log bruto; conversa, texto digitado, nome e endereço ficam de fora.
 Os dados recebidos ficam por 400 dias.
 
 A lista abaixo descreve o que o código faz. A fonte é
@@ -276,13 +277,29 @@ vínculo ainda chegando, não sai).
 - Servidor: as falhas da tabela acima, carimbadas pelo próprio servidor com o período de coleta.
 - Toda linha leva a versão e o commit do binário que a escreveu; o pacote de uma versão só lê as dela.
 
-O pacote não inclui texto de conversa, erro livre, saída de comando, pilha, caminhos, nomes de sessão,
+### Linhas de aviso e erro do servidor
+
+- Cada aviso (`WARN`) e erro (`ERROR`) que o servidor escreve no próprio log depois do aceite, na
+  coleta em vigor, vai no campo `logs` do pacote do dia: nível, módulo (`hangar_server::list`),
+  mensagem limpa e quantas vezes apareceu.
+- A limpeza roda na máquina antes de gravar: trecho entre aspas vira `"…"`; as regras do "Reportar
+  problema" tiram credenciais, IPs e nomes do Tailscale; caminho, URL, e-mail, nome de sessão (as
+  vistas hoje e ontem e as dos specs), de conta e de máquina, `host:porta`, nome com ponto,
+  identificador e número de 6 dígitos ou mais viram marcador (`<caminho>`, `<sessão>`, `<id>`…).
+  Dos campos do evento só passam os de chave conhecida (`code`, `status`, `kind`…) com valor no
+  formato de nome.
+- Sem a lista de sessões e os nomes da máquina lidos, a linha não sai. Os avisos da própria
+  telemetria ficam fora.
+- Até 100 linhas distintas por dia e 300 caracteres por linha; o excesso só soma `log_dropped`. O
+  parcial e o final levam o total do dia até ali, e o receptor troca as linhas do mesmo `batch_id`.
+- O que foi capturado antes do aceite não entra, e a revogação apaga as linhas junto com a fila.
+
+Fora das linhas limpas acima, o pacote não inclui texto de conversa, erro livre, saída de comando, pilha, caminhos, nomes de sessão,
 conta, modelo de motor ou máquina, credenciais, e-mails, endereços nem conteúdo de convidado. Os
 contadores antigos de avisos e quedas, sem horário comprovado, ficam fora (o de turnos voltou com a prova de
 horário e de dono descrita no `turn_finished`); as falhas do servidor
 saem pelos registros acima. O diário local,
-os logs e o envio manual de relatório continuam separados. O receptor preserva os lotes históricos de
-versões anteriores, que podiam trazer `logs`.
+o log bruto e o envio manual de relatório continuam separados.
 
 ## Quando sai
 
@@ -298,7 +315,7 @@ versões anteriores, que podiam trazer `logs`.
 
 ## Ver o que está guardado
 
-- `~/.hangar/telemetry-v3/queue/<dia>.json`: contadores, projeção e ID de cada dia do escopo 3, e as
+- `~/.hangar/telemetry-v3/queue/<dia>.json`: contadores, linhas de log limpas, projeção e ID de cada dia do escopo 3, e as
   marcas privadas dos retratos do dia (máquinas e preferências do servidor e de cada app), gravadas
   junto com as contagens deles. As marcas não saem no pacote. É sempre o arquivo da versão que roda;
   o de uma versão anterior do mesmo dia fica em `<dia>_<versão>-<commit>.json` até ser enviado. O

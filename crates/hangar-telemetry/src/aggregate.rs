@@ -11,12 +11,12 @@ use chrono::{DateTime, Utc};
 
 use crate::buckets::Bucket;
 use crate::diary::DetailSource;
-use crate::events::{Dims, Event};
+use crate::events::{Dims, Event, LogLevel};
 use crate::queue::{self, DayFile};
 use crate::send::{Failure, Post};
 use crate::state::{self, Acceptance, Collection, State};
 use crate::switch::{self, Disabled};
-use crate::wire::{Counter, Env, MAX_COUNT, Refusal, RefusalKind, is_id};
+use crate::wire::{Counter, Env, LogLine, MAX_COUNT, MAX_LOG_CHARS, MAX_LOG_LINES, Refusal, RefusalKind, is_id, is_invisible, is_name};
 
 /// Relógio de parede; os testes injetam o deles.
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -78,15 +78,38 @@ pub(crate) struct Settings {
 }
 
 type Key = (String, BTreeMap<String, String>, Option<String>);
+/// Nível, alvo e mensagem.
+type LogKey = (String, String, String);
 
 struct Day {
     day: String,
     counters: BTreeMap<Key, u64>,
+    logs: BTreeMap<LogKey, u64>,
     snapshot_keys: BTreeSet<String>,
 }
 
 impl Day {
-    fn new(day: String) -> Day { Day { day, counters: BTreeMap::new(), snapshot_keys: BTreeSet::new() } }
+    fn new(day: String) -> Day { Day { day, counters: BTreeMap::new(), logs: BTreeMap::new(), snapshot_keys: BTreeSet::new() } }
+
+    /// `false` quando a linha é nova e o dia já tem `MAX_LOG_LINES` distintas: o pacote não passa do teto.
+    fn add_log(&mut self, line: LogLine) -> bool {
+        let key = (line.level, line.target, line.message);
+        if let Some(slot) = self.logs.get_mut(&key) {
+            *slot = slot.saturating_add(line.count).min(MAX_COUNT);
+            return true;
+        }
+        if self.logs.len() >= MAX_LOG_LINES {
+            return false;
+        }
+        self.logs.insert(key, line.count.min(MAX_COUNT));
+        true
+    }
+
+    fn to_logs(&self) -> Vec<LogLine> {
+        self.logs.iter()
+            .map(|((level, target, message), count)| LogLine { level: level.clone(), target: target.clone(), message: message.clone(), count: *count })
+            .collect()
+    }
 
     fn add(&mut self, counter: Counter) {
         let slot = self.counters.entry((counter.event, counter.dims, counter.bucket)).or_default();
@@ -97,6 +120,7 @@ impl Day {
     fn from_file(file: DayFile) -> Day {
         let mut day = Day::new(file.day);
         for counter in file.counters { day.add(counter); }
+        for line in file.logs { day.add_log(line); }
         day.snapshot_keys = file.snapshot_keys;
         day
     }
@@ -113,7 +137,7 @@ impl Day {
         let counters = self.to_counters().into_iter().filter(|counter| !matches!(counter.event.as_str(),
             "limit_switch" | "problem_hidden" | "problem_shown" | "session_fallen" | "server_exit"))
             .collect();
-        DayFile { day: self.day.clone(), counters, snapshot_keys: self.snapshot_keys.clone(), ..DayFile::default() }
+        DayFile { day: self.day.clone(), counters, logs: self.to_logs(), snapshot_keys: self.snapshot_keys.clone(), ..DayFile::default() }
     }
 }
 
@@ -285,6 +309,28 @@ impl Telemetry {
 
     pub fn count_in(&self, epoch: u64, event: Event, dims: Dims, n: u64) {
         self.add_in_epoch(epoch, Counter::new(event, dims, None, n));
+    }
+
+    /// Uma linha de aviso ou erro do log, já limpa por quem chama; o mesmo portão do `count_in`. Alvo fora
+    /// do formato sai `other`; caractere invisível vira espaço e a mensagem é cortada em `MAX_LOG_CHARS`.
+    pub fn log_in(&self, epoch: u64, level: LogLevel, target: &str, message: &str) {
+        let message: String = message.chars().map(|c| if is_invisible(c) { ' ' } else { c }).take(MAX_LOG_CHARS).collect();
+        let message = message.trim();
+        if message.is_empty() {
+            return;
+        }
+        let target = if is_name(target) { target } else { "other" };
+        let line = LogLine { level: level.as_str().to_owned(), target: target.to_owned(), message: message.to_owned(), count: 1 };
+        let today = self.today();
+        let Ok(mut live) = self.live.lock() else { return };
+        if !self.enabled() || self.consent_epoch() != epoch {
+            return;
+        }
+        live.roll(today);
+        if !live.current.add_log(line) {
+            live.current.add(Counter::new(Event::LogDropped, Dims::new(), None, 1));
+        }
+        live.dirty = true;
     }
 
     fn add(&self, counter: Counter) { self.add_in_epoch(self.consent_epoch(), counter); }
@@ -477,6 +523,9 @@ impl Telemetry {
     /// Os contadores do dia corrente em memória.
     pub fn counters(&self) -> Vec<Counter> { lock(&self.live).map(|live| live.current.to_counters()).unwrap_or_default() }
 
+    /// As linhas de log do dia corrente em memória.
+    pub fn logs(&self) -> Vec<LogLine> { lock(&self.live).map(|live| live.current.to_logs()).unwrap_or_default() }
+
     /// Grava na fila os dias que viraram e o corrente, e congela os dias encerrados. Bloqueante.
     pub fn save(&self) -> io::Result<()> {
         let _io = lock(&self.io)?;
@@ -515,8 +564,9 @@ impl Telemetry {
                 file.build.clone_from(&self.build);
                 file.env = Some(self.batch_env.clone());
                 file.counters.clone_from(&latest.counters);
+                file.logs.clone_from(&latest.logs);
                 file.snapshot_keys.clone_from(&latest.snapshot_keys);
-                if !file.counters.is_empty() || !file.detail.is_empty() || !file.snapshot_keys.is_empty() {
+                if !file.counters.is_empty() || !file.logs.is_empty() || !file.detail.is_empty() || !file.snapshot_keys.is_empty() {
                     queue::write_day(&self.home, &file)?;
                 }
             }
@@ -705,6 +755,78 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn message() -> Dims { Dims::new().with("provider", Provider::Claude).with("surface", Surface::Terminal) }
+
+    fn log(telemetry: &Telemetry, level: LogLevel, message: &str) {
+        telemetry.log_in(telemetry.consent_epoch(), level, "hangar_server::list", message);
+    }
+
+    #[test]
+    fn telemetry_log_lines_stop_at_the_cap_and_count_what_was_dropped() {
+        let fx = Fixture::new();
+        let telemetry = fx.start();
+        for n in 0..MAX_LOG_LINES {
+            log(&telemetry, LogLevel::Warn, &format!("aviso {n}"));
+        }
+        log(&telemetry, LogLevel::Warn, "aviso 0");
+        log(&telemetry, LogLevel::Error, "nova depois do teto");
+        log(&telemetry, LogLevel::Error, "outra nova");
+        let logs = telemetry.logs();
+        assert_eq!(logs.len(), MAX_LOG_LINES);
+        assert_eq!(logs.iter().find(|l| l.message == "aviso 0").map(|l| l.count), Some(2), "a linha já vista ainda soma");
+        assert!(!logs.iter().any(|l| l.message.contains("nova")));
+        assert_eq!(telemetry.counters(), vec![Counter::new(Event::LogDropped, Dims::new(), None, 2)]);
+    }
+
+    #[test]
+    fn telemetry_log_message_is_cut_and_has_no_invisible_character() {
+        let fx = Fixture::new();
+        let telemetry = fx.start();
+        let epoch = telemetry.consent_epoch();
+        telemetry.log_in(epoch, LogLevel::Error, "Fora Do Formato", &format!("primeira\nsegunda {}", "é".repeat(400)));
+        telemetry.log_in(epoch, LogLevel::Error, "hangar_server::x", " \n ");
+        telemetry.log_in(epoch, LogLevel::Error, "hangar_server::x", "a\u{2028}b\u{202E}c\u{200B}d");
+        let logs = telemetry.logs();
+        assert_eq!(logs.len(), 2, "mensagem vazia não entra");
+        let cut = logs.iter().find(|l| l.target == "other").unwrap();
+        assert!(cut.message.starts_with("primeira segunda é"));
+        assert_eq!(cut.message.chars().count(), MAX_LOG_CHARS);
+        assert!(logs.iter().any(|l| l.message == "a b c d"));
+    }
+
+    #[test]
+    fn telemetry_log_from_before_the_acceptance_or_after_revocation_is_not_recorded() {
+        let fx = Fixture::new();
+        let telemetry = fx.start_as_is();
+        log(&telemetry, LogLevel::Error, "sem aceite");
+        telemetry.set_consent(true).unwrap();
+        let before = telemetry.consent_epoch();
+        telemetry.set_consent(false).unwrap();
+        telemetry.set_consent(true).unwrap();
+        telemetry.log_in(before, LogLevel::Error, "hangar_server::list", "aceite anterior");
+        assert!(telemetry.logs().is_empty());
+        log(&telemetry, LogLevel::Error, "falhou");
+        telemetry.save().unwrap();
+        telemetry.set_consent(false).unwrap();
+        assert!(telemetry.logs().is_empty(), "a revogação limpa a memória");
+        assert!(!fx.queue().exists(), "e a fila");
+    }
+
+    #[test]
+    fn telemetry_log_lines_go_through_the_queue_and_back() {
+        let fx = Fixture::new();
+        let telemetry = fx.start();
+        log(&telemetry, LogLevel::Error, "falhou");
+        log(&telemetry, LogLevel::Warn, "devagar");
+        telemetry.save().unwrap();
+        drop(telemetry);
+        let file = queue::read_day(fx.home.path(), "2026-11-26").unwrap().unwrap();
+        assert_eq!(file.logs.len(), 2);
+        let telemetry = fx.start();
+        log(&telemetry, LogLevel::Error, "falhou");
+        let logs = telemetry.logs();
+        assert_eq!(logs.iter().find(|l| l.message == "falhou").map(|l| (l.level.as_str(), l.count)), Some(("error", 2)));
+        assert_eq!(logs.len(), 2);
+    }
 
     #[test]
     fn legacy_and_scope_2_yes_do_not_enable_and_a_no_wipes_the_old_queues() {

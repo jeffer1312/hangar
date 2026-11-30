@@ -6349,10 +6349,21 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   O servidor marca a linha de tela só depois de autenticar o dono, preservando o horário original;
   HTTP usa rota registrada e autenticação verificada, MCP exige chave da sessão e confirmação de
   propriedade e de que não está compartilhada. Campos saem de listas fechadas, não de texto raspado
-  dos logs. Parcial horário e final UTC substituem o mesmo lote no receptor; o servidor grava ID e
+  dos logs; a exceção são as linhas limpas de aviso e erro do servidor (ver 30/11/2026, abaixo). Parcial horário e final UTC substituem o mesmo lote no receptor; o servidor grava ID e
   projeção antes de enviar, congela o final no disco e limita os bytes entregues a 2 MiB. A revogação
   impede novos envios, não apaga os já recebidos (retenção atual: 400 dias). A opção B ainda não foi
   publicada.
+- **Linhas de aviso e erro voltam na opção B, sem novo aceite (30/11/2026).** A troca para a opção B
+  (`e703341ee`, `a94df2a53`) tirou o envio das linhas limpas do log sem pedido do dono: foi efeito
+  colateral. A triagem mostrou avisos que só o log diz, sem registro de saúde: `work_review_refresh_failed`
+  (604 vezes em 8 máquinas numa semana), `plugin_instance_conflict` (361 em 5) e
+  `computer_control_register_failed` (58 em 7). Nas 108 mensagens distintas que chegaram em 27/11,
+  nenhum caminho, e-mail, IP, host, UUID nem trecho entre aspas passou da limpeza. Decisão do dono: as
+  linhas voltam no lote de B com a mesma captura e limpeza (`telemetry_log.rs`, `telemetry_scrub.rs`,
+  `telemetry_names.rs`), gravadas no arquivo do dia da coleta ativa e só da época de aceite em vigor
+  (`Telemetry::log_in`); o escopo continua 3, sem perguntar de novo a quem já aceitou, e o texto do
+  aviso passou a citá-las para quem ainda vai responder. Limite aceito: quem aceitou antes leu um aviso
+  que não citava as linhas limpas (dizia que logs brutos não saem, o que continua valendo).
 - **Um aceite cobre tudo (27/11/2026, opção A).** Decisão do dono: no servidor com a opção B, o aceite
   do escopo 3 também libera o retrato diário de preferências do servidor e dos apps do PC e do
   celular, pela mesma rota `POST /api/telemetry` e pela mesma lista fechada de `events::SETTINGS`;
