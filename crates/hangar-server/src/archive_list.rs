@@ -422,20 +422,21 @@ impl Reached {
     pub(crate) fn opens(&self, path: &Path) -> bool { self.paths.contains(&real(path)) }
 }
 
-/// `None` = a conversa não aparece no Arquivo do convidado.
+/// `None` = a conversa não aparece no Arquivo do convidado. `-` no lugar da pasta (o MCP) procura pelo id.
 pub(crate) fn guest_copy(st: &AppState, root: &Path, project: &str, sid: &str, provider: AgentProvider) -> Result<Option<Reached>, OpenError> {
     if !PROJECT.is_match(project) { return Ok(None); }
+    let any = project == "-";
     let ctx = Ctx::new(st, HashSet::new(), Some(root.to_owned()), None)?;
     let reached = if provider == AgentProvider::Claude {
         let files = ctx.mine(ctx.claude_files(None).into_iter()
-            .filter(|f| f.project == project && f.path.file_stem().is_some_and(|stem| stem == sid)).collect());
+            .filter(|f| (any || f.project == project) && f.path.file_stem().is_some_and(|stem| stem == sid)).collect());
         let listed: Vec<&Claude> = files.iter().filter(|f| ctx.facts(f).listed).collect();
         // A conta do servidor fora do catálogo não tem `config_dir`: a pasta dela leva a leitura à mesma cópia.
         let account = |f: &Claude| f.config_dir.clone().unwrap_or_else(|| st.accounts.env.claude_base.to_string_lossy().into_owned());
         Reached { config_dir: listed.first().map(|f| account(f)), paths: listed.iter().map(|f| real(&f.path)).collect() }
     } else {
         let paths = ctx.others().into_iter().filter(|c| c.provider == provider.name() && c.sid == sid
-            && project_of(c.cwd.as_deref()).as_deref() == Some(project) && ctx.inside(c.cwd.as_deref())).map(|c| real(&c.path)).collect();
+            && (any || project_of(c.cwd.as_deref()).as_deref() == Some(project)) && ctx.inside(c.cwd.as_deref())).map(|c| real(&c.path)).collect();
         Reached { paths, config_dir: None }
     };
     Ok((!reached.paths.is_empty()).then_some(reached))
@@ -958,6 +959,31 @@ mod tests {
         let mut unread = Vec::new();
         assert_eq!(codex_rollouts(dir.path(),&mut unread),vec![target]);
         assert!(unread.is_empty());
+    }
+
+    #[test]
+    fn a_guest_finds_its_own_conversation_by_id_alone() {
+        // O MCP retoma pelo id, com `-` no lugar da pasta: acha a conversa dentro da pasta do convidado e
+        // continua sem achar a de fora.
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().canonicalize().unwrap();
+        let mut st = AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(),
+            auth_token: "owner".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") });
+        st.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
+            [("HOME".into(), home.to_string_lossy().into_owned())].into()));
+        let root = home.join("ana");
+        std::fs::create_dir_all(&root).unwrap();
+        let conversation = |cwd: &str, sid: &str| {
+            let folder = home.join(".claude/projects").join(hangar_workspace::worktrees::sanitize_cwd(cwd));
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join(format!("{sid}.jsonl")), format!("{}\n", json!({"type": "user", "uuid": "u0", "cwd": cwd,
+                "sessionId": sid, "message": {"role": "user", "content": "oi"}}))).unwrap();
+        };
+        let (hers, owners) = ("22222222-2222-4222-8222-222222222222", "11111111-1111-4111-8111-111111111111");
+        conversation(&root.to_string_lossy(), hers);
+        conversation("/tmp/do-dono", owners);
+        assert!(guest_copy(&st, &root, "-", hers, AgentProvider::Claude).unwrap().is_some());
+        assert!(guest_copy(&st, &root, "-", owners, AgentProvider::Claude).unwrap().is_none());
     }
 
     #[test]
