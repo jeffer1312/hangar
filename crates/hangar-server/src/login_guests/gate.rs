@@ -119,6 +119,67 @@ pub(crate) async fn owns(st: &AppState, guest: Option<&Guest>, name: &str) -> bo
         .await
         .unwrap_or(false)
 }
+const KEEP_TRIES: u32 = 5;
+const KEEP_WAIT: Duration = Duration::from_millis(200);
+
+/// A vida nova da sessão reaberta continua do convidado; sem gravar, ela passaria ao dono. Logo
+/// depois de abrir, o multiplexador pode ainda não responder a vida: algumas tentativas curtas.
+pub(crate) async fn keep_guest_owner(st: &AppState, guest: &Guest, name: &str) -> Result<(), &'static str> {
+    let mut code = "guest_life_unknown";
+    for attempt in 0..KEEP_TRIES {
+        if attempt > 0 { tokio::time::sleep(KEEP_WAIT).await; }
+        let Some(life) = fresh_session_life(st, name).await else { code = "guest_life_unknown"; continue };
+        let (service, owned, id) = (st.login_guests.clone(), name.to_owned(), guest.id.clone());
+        let saved = tokio::task::spawn_blocking(move || {
+            service.store.set_life(&owned, Some(&life))?;
+            Ok::<_, super::store::Failure>(service.store.owner(&owned, Some(&life), false).is_some_and(|owner| owner.id == id))
+        }).await;
+        match saved {
+            Ok(Ok(true)) => return Ok(()),
+            Ok(Ok(false)) => code = "guest_owner_missing",
+            Ok(Err(failure)) => {
+                code = "guest_life_unsaved";
+                tracing::warn!(session = %name, status = failure.status, os_error = ?failure.os_error, detail = %failure.body, "vida nova do convidado não gravada");
+            }
+            Err(error) => {
+                code = "guest_life_unsaved";
+                tracing::warn!(session = %name, %error, "gravação da vida nova do convidado caiu");
+            }
+        }
+    }
+    tracing::warn!(code, session = %name, "a sessão reaberta não ficou com o convidado");
+    Err(code)
+}
+
+/// A pasta fica dentro da raiz do convidado; sem pasta conhecida, não.
+pub(crate) fn inside_root(cwd: Option<&str>, root: &std::path::Path) -> bool {
+    let real = |path: &std::path::Path| std::fs::canonicalize(path).ok();
+    cwd.and_then(|cwd| real(std::path::Path::new(cwd))).zip(real(root)).is_some_and(|(cwd, root)| cwd.starts_with(root))
+}
+
+/// O 403 do convidado quando a pasta da sessão está fora da raiz dele.
+pub(crate) fn outside_root() -> (StatusCode, serde_json::Value) {
+    (StatusCode::FORBIDDEN, serde_json::json!({"detail":{"code":"erro_fora_da_pasta","params":{},"msg":"o convidado só abre sessão dentro da pasta dele"}}))
+}
+
+/// Depois de reabrir a sessão do convidado (troca de modo, retomada): sucesso só com o cadastro na
+/// vida nova; senão 500 com o código, porque a sessão passaria ao dono.
+pub(crate) async fn kept_answer(st: &AppState, guest: Option<&Guest>, name: &str, answer: (StatusCode, serde_json::Value))
+    -> (StatusCode, serde_json::Value) {
+    let Some(guest) = guest.filter(|_| answer.0.is_success()) else { return answer };
+    match keep_guest_owner(st, guest, name).await {
+        Ok(()) => answer,
+        Err(code) => (StatusCode::INTERNAL_SERVER_ERROR,
+            serde_json::json!({"detail":{"code":code,"params":{},"msg":"a sessão reabriu, mas não ficou com o convidado"}})),
+    }
+}
+
+/// A pasta da sessão viva, pela linha da lista, dentro da raiz do convidado.
+pub(crate) async fn session_inside_root(st: &AppState, guest: &Guest, name: &str) -> bool {
+    let cwd = st.list.find_row(name).await.ok().flatten().and_then(|row| row.cwd);
+    inside_root(cwd.as_deref(), &guest.root)
+}
+
 #[derive(Clone)]
 pub struct Watcher {
     st: Arc<AppState>,
@@ -340,6 +401,51 @@ pub(crate) async fn terminal_origin_allowed(st: &Arc<AppState>, headers: &axum::
 #[cfg(test)]
 mod tests {
     use super::*;
+    use futures_util::future::BoxFuture;
+
+    /// A vida que o sidecar da sessão diria: `None` = a sessão ainda não tem vida conhecida.
+    struct Probe(Option<&'static str>);
+    impl crate::share::life::LifeProbe for Probe {
+        fn birth<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<u64>> { Box::pin(async { None }) }
+        fn has_session<'a>(&'a self, _: &'a str) -> BoxFuture<'a, Option<bool>> { Box::pin(async { Some(true) }) }
+        fn sidecar(&self, _: &str) -> Option<(String, bool)> { self.0.map(|key| (key.to_owned(), false)) }
+        fn sidecar_exists(&self, _: &str) -> bool { self.0.is_some() }
+    }
+
+    fn guest_state(home: &std::path::Path, life: Option<&'static str>) -> AppState {
+        let cfg = crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(),
+            internal_secret: "s".into(), auth_token: "dono".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") };
+        let mut state = AppState::new(cfg);
+        state.share = None;
+        let service = crate::login_guests::Service::new(crate::login_guests::Settings {
+            guests: home.join("guests.json"), vault: home.join("vault.json"),
+            runtime_config: home.join("config.json"), sync_enabled: false, bootstrap: String::new(),
+            secret: b"fixture".to_vec(), secure: false, rate_max: 10.into(), rate_window: 300.into() });
+        service.store.create("Ana", home.to_str().unwrap(), false, true, "ana".into(), "guest".into()).unwrap();
+        service.store.claim("dela", "ana", Some("velha")).unwrap();
+        let _ = service.lives.set(Arc::new(Lives::new(Arc::new(Probe(life)), Arc::default())));
+        state.login_guests = Arc::new(service);
+        state
+    }
+
+    /// Reabrir só vale quando a vida nova ficou gravada para o convidado: sem vida ou sem o registro
+    /// dele, é erro, nunca a sessão passando calada ao dono.
+    #[tokio::test]
+    async fn a_reopened_session_stays_with_the_guest_only_when_its_new_life_is_saved() {
+        let home = tempfile::tempdir().unwrap();
+        let st = guest_state(home.path(), Some("nova"));
+        let guest = st.login_guests.store.lookup(b"guest").unwrap();
+        keep_guest_owner(&st, &guest, "dela").await.expect("vida nova gravada");
+        let life = fresh_session_life(&st, "dela").await;
+        assert!(life.as_deref().is_some_and(|life| life != "velha"));
+        assert_eq!(st.login_guests.store.owner("dela", life.as_deref(), false).map(|g| g.id).as_deref(), Some("ana"));
+        assert!(keep_guest_owner(&st, &guest, "sem-registro").await.is_err(), "sem o registro do convidado");
+
+        let home = tempfile::tempdir().unwrap();
+        let st = guest_state(home.path(), None);
+        let guest = st.login_guests.store.lookup(b"guest").unwrap();
+        assert!(keep_guest_owner(&st, &guest, "dela").await.is_err(), "sem vida conhecida");
+    }
 
     /// Login que já não existe quando o vigia nasce fecha na hora, sem esperar os 5 s.
     #[tokio::test]

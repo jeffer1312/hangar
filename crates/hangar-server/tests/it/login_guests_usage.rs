@@ -157,3 +157,67 @@ async fn owner_accounts_are_refused_at_the_gate() {
         assert_eq!(answer.1["detail"]["code"], "erro_fora_do_convidado", "{path}: {}", answer.1);
     }
 }
+
+/// Trocar de modo e retomar conferem a pasta da sessão dela, como o reabrir: fora do root, não.
+#[tokio::test]
+async fn own_session_outside_the_root_does_not_switch_mode_or_resume() {
+    let rig = rig("w0", false, &["s0", "s1"]).await;
+    for (tail, body) in [("modo-execucao", json!({"terminal": false})), ("resume", json!({}))] {
+        let answer = rig.post(&format!("/api/sessions/s1/{tail}"), body).await;
+        refused(&answer, tail);
+        assert_eq!(answer.1["detail"]["code"], "erro_fora_da_pasta", "{tail}");
+    }
+}
+
+/// O aparelho do convidado é guardado à parte: ele não marca visto no aparelho do dono nem tira um
+/// aparelho do dono do teto de 50.
+#[tokio::test]
+async fn guest_does_not_mark_seen_on_the_owner_device_nor_evict_it() {
+    let rig = rig("w0", false, &[]).await;
+    let file = rig.base.join("home/.hangar/update-news.json");
+    let old = "2026-01-01T00:00:00Z";
+    let mut devices = serde_json::Map::new();
+    devices.insert("phone".into(), json!({"cursor": 0, "at": old}));
+    for i in 1..50 { devices.insert(format!("owner-{i}"), json!({"cursor": 0, "at": old})); }
+    std::fs::write(&file, json!({"seq": 1, "arrivals": [{"seq": 1, "from": "a", "to": "b", "at": old,
+        "news": [{"id": "n1", "kind": "new"}]}], "devices": devices}).to_string()).unwrap();
+    let (status, body) = rig.get("/api/update/arrived?device=phone").await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["news"], json!([]), "o aparelho do convidado nasce agora, não herda o cursor do dono: {body}");
+    let (status, body) = rig.post("/api/update/arrived/seen", json!({"device": "phone", "through": 1})).await;
+    assert_eq!(status, 200, "{body}");
+    for i in 0..3 { assert_eq!(rig.get(&format!("/api/update/arrived?device=guest-{i}")).await.0, 200); }
+    let saved: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    assert_eq!(saved["devices"]["phone"]["cursor"], 0, "visto do convidado não mexe no aparelho do dono");
+    let owner = saved["devices"].as_object().unwrap().keys().filter(|id| *id == "phone" || id.starts_with("owner-")).count();
+    assert_eq!(owner, 50, "nenhum aparelho do dono despejado");
+}
+
+/// Pasta da convidada dentro de um repositório acima dela: o Git da pasta não mostra o do dono.
+#[tokio::test]
+async fn folder_git_of_a_repo_above_the_root_is_not_a_repo_for_the_guest() {
+    let rig = rig("w0", false, &[]).await;
+    assert!(std::process::Command::new("git").args(["init", "-q"]).current_dir(&rig.base).output().unwrap().status.success());
+    let (status, body) = rig.get(&format!("/api/fs/git?root={}", rig.base.join("w0").display())).await;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, json!({"repo": false}), "{body}");
+}
+
+/// Trocar de branch conta também as sessões que a convidada não vê, sem dizer nome nem pasta delas.
+#[tokio::test]
+async fn branch_switch_counts_hidden_sessions_without_naming_them() {
+    let rig = rig("", false, &[]).await;
+    let git = |args: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args)
+        .current_dir(&rig.base).output().unwrap().status.success(), "{args:?}");
+    git(&["init", "-q"]);
+    std::fs::write(rig.base.join(".gitignore"), "*\n").unwrap();
+    git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+    git(&["branch", "outra"]);
+    let (status, body) = rig.post("/api/fs/git/switch", json!({"root": rig.base, "branch": "outra"})).await;
+    assert!((400..500).contains(&status), "{status} {body}");
+    assert_eq!(body["detail"]["code"], "erro_git_folder_sessions", "{body}");
+    let text = body.to_string();
+    for hidden in ["s0", "s1", "w0", "w1"] { assert!(!text.contains(hidden), "{hidden} vazou: {text}"); }
+    let (_, body) = rig.get(&format!("/api/fs/git?root={}", rig.base.display())).await;
+    assert_eq!((body["sessions"].clone(), body["other_sessions"].clone()), (json!([]), json!(2)), "{body}");
+}

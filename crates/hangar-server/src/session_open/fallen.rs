@@ -183,12 +183,6 @@ fn answer(headers: &HeaderMap, status: StatusCode, body: Value) -> Response {
     response
 }
 
-/// A pasta do spec fica dentro da raiz do convidado; sem pasta conhecida, não.
-fn inside_root(cwd: Option<&str>, root: &Path) -> bool {
-    let real = |path: &Path| std::fs::canonicalize(path).ok();
-    cwd.and_then(|cwd| real(Path::new(cwd))).zip(real(root)).is_some_and(|(cwd, root)| cwd.starts_with(root))
-}
-
 /// `POST /api/sessions/{name}/reopen`: a caída volta pelo spec, na conversa em que estava (o mesmo
 /// caminho do restore depois do reboot). O registro só sai quando a sessão abriu. `?continue=1` é o
 /// "Reabrir e continuar": com o agente de pé, o texto do reboot vai à sessão pelo registro de continuação.
@@ -219,7 +213,7 @@ pub async fn reopen_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
         };
         return answer(&headers, StatusCode::CONFLICT, detail_body(code, message, json!({})));
     }
-    if let Some(guest) = &guest && !inside_root(fallen.cwd.as_deref(), &guest.root) {
+    if let Some(guest) = &guest && !crate::login_guests::gate::inside_root(fallen.cwd.as_deref(), &guest.root) {
         return answer(&headers, StatusCode::FORBIDDEN, detail_body("erro_fora_da_pasta", "o convidado só abre sessão dentro da pasta dele", json!({})));
     }
     // Cliente que cai no meio não interrompe a abertura. O mesmo caminho do restore: agente de pé, diário, e o
@@ -232,12 +226,7 @@ pub async fn reopen_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
         let orphan = (fallen.cause == super::orphans::CAUSE).then_some(&fallen);
         if let Err(code) = super::restore::restore_one(&host, &st, &program, &fallen.key, &entry, orphan).await { return Err(code); }
         // A vida nova continua do convidado: sem isso a sessão reaberta passaria ao dono.
-        if guest.is_some() {
-            let life = crate::login_guests::gate::fresh_session_life(&st, &entry.name).await;
-            let (service, name) = (st.login_guests.clone(), entry.name.clone());
-            let saved = tokio::task::spawn_blocking(move || service.store.set_life(&name, life.as_deref())).await;
-            if !matches!(saved, Ok(Ok(()))) { tracing::warn!(session = %entry.name, "dono-convidado não acompanhou a reabertura"); }
-        }
+        if let Some(guest) = &guest { crate::login_guests::gate::keep_guest_owner(&st, guest, &entry.name).await.map_err(str::to_owned)?; }
         if !continue_turn { return Ok(None); }
         let continued = match st.auto_continue.get() {
             Some(auto) => continue_after_reopen(&LiveResume(st.as_ref()), &auto.ledger, &entry.name, &fallen).await,
@@ -256,6 +245,9 @@ pub async fn reopen_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
             answer(&headers, StatusCode::CONFLICT, detail_body(&code, "já existe uma sessão com esse nome", json!({}))),
         Ok(Err(code)) if code == super::restore::ALREADY_OPEN =>
             answer(&headers, StatusCode::CONFLICT, detail_body(&code, "a conversa já está aberta noutra sessão", json!({}))),
+        // Reabriu, mas o cadastro não acompanhou: a sessão passou ao dono e o continue não saiu.
+        Ok(Err(code)) if code.starts_with("guest_") =>
+            answer(&headers, StatusCode::INTERNAL_SERVER_ERROR, detail_body(&code, "a sessão reabriu, mas não ficou com o convidado", json!({}))),
         Ok(Err(code)) if code.starts_with("psmux_orphan_") =>
             answer(&headers, StatusCode::CONFLICT, detail_body(&code, "a sessão antiga não fechou", json!({}))),
         Ok(Err(code)) => answer(&headers, StatusCode::UNPROCESSABLE_ENTITY, detail_body(&code, "a sessão não reabriu", json!({}))),

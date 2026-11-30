@@ -130,12 +130,19 @@ async fn guest_context(st: &Arc<AppState>, guest: crate::login_guests::store::Gu
     let rows = if git { st.list.discover(None).await.map_err(|_| Some("sessoes"))?.to_vec() } else { Vec::new() };
     let service = st.login_guests.clone();
     tokio::task::spawn_blocking(move || {
-        let sessions: Vec<Value> = rows.iter()
-            .filter(|row| row.cwd.as_deref().is_some_and(|cwd| !cwd.is_empty()))
-            .filter(|row| service.store.visible(Some(&guest), &row.name, row.lifecycle_id.as_deref()))
-            .map(|row| json!({"name":row.name,"cwd":row.cwd})).collect();
-        Ok(json!({"roots":[guest.root],"sessions":sessions}))
+        let (sessions, hidden) = visible_sessions(&service.store, &guest, &rows).ok_or(Some("convidados"))?;
+        Ok(json!({"roots":[guest.root],"sessions":sessions,"hidden":hidden,"guest":true}))
     }).await.map_err(|_| Some("leitura"))?
+}
+/// As sessões que o convidado vê e as pastas das que ele não vê (só contadas, nunca mostradas).
+/// `None`: cadastro de convidados sem leitura boa, que não pode virar "vê as do dono".
+fn visible_sessions(store: &crate::login_guests::store::Store, guest: &crate::login_guests::store::Guest,
+    rows: &[hangar_api::session::SessionRow]) -> Option<(Vec<Value>, Vec<Value>)> {
+    store.snapshot(true)?;
+    let (seen, hidden): (Vec<_>, Vec<_>) = rows.iter()
+        .filter(|row| row.cwd.as_deref().is_some_and(|cwd| !cwd.is_empty()))
+        .partition(|row| store.visible(Some(guest), &row.name, row.lifecycle_id.as_deref()));
+    Some((seen.iter().map(|row| json!({"name":row.name,"cwd":row.cwd})).collect(), hidden.iter().map(|row| json!(row.cwd)).collect()))
 }
 /// Pasta sem Git só pede as raízes: sem descoberta de sessões nem orquestrações.
 async fn roots_context(st: &Arc<AppState>) -> Result<Value, Option<&'static str>> {
@@ -191,6 +198,13 @@ fn git_cwd(ctx: &Value) -> Option<&str> {
 
 fn operation(name: &str, args: Value) -> Option<Operation> {
     serde_json::from_value(json!({"op":name,"args":args})).ok()
+}
+/// Sessões que o convidado não vê sob o repositório: só a quantidade sai dele.
+fn hidden(ctx: &Value, top: Option<&str>) -> usize {
+    let Some(top) = top else { return 0 };
+    let root = hangar_workspace::real(Path::new(top));
+    ctx["hidden"].as_array().into_iter().flatten().filter_map(Value::as_str)
+        .filter(|cwd| hangar_workspace::real(Path::new(cwd)).starts_with(&root)).count()
 }
 fn sessions(ctx: &Value, top: Option<&str>) -> Vec<String> {
     let Some(top) = top else { return Vec::new() };
@@ -716,12 +730,18 @@ async fn folder_operation(
         return Ok(info);
     }
     let status = execute(st, Operation::FolderStatus { cwd: cwd.clone() }, ingress).await?;
-    let affected = sessions(ctx, status["toplevel"].as_str());
-    if tail != "/api/fs/git"
+    let mut affected = sessions(ctx, status["toplevel"].as_str());
+    let others = hidden(ctx, status["toplevel"].as_str());
+    // A troca conta também as que o convidado não vê, sem nome nem pasta delas.
+    if others > 0 { affected.push(format!("{others} outra(s) sessão(ões)")); }
+    let guest = ctx["guest"] == true;
+    if (tail != "/api/fs/git" || guest)
         && let Some(top) = status["toplevel"].as_str()
         && !hangar_workspace::real(Path::new(top))
             .starts_with(hangar_workspace::real(Path::new(root)))
     {
+        // O convidado não lê o estado do repositório acima da pasta dele.
+        if tail == "/api/fs/git" { return Ok(json!({"repo": false})); }
         return Err(hangar_workspace::error(
             400,
             "repositório fora da raiz autorizada",
@@ -760,6 +780,7 @@ async fn folder_operation(
     };
     if result["repo"] == true {
         result["sessions"] = json!(sessions(ctx, result["toplevel"].as_str()));
+        if guest { result["other_sessions"] = json!(hidden(ctx, result["toplevel"].as_str())); }
     }
     Ok(result)
 }
@@ -854,6 +875,20 @@ async fn serve_file(path: &Path, headers: &HeaderMap, download: bool, width: Opt
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Cadastro ilegível sem leitura boa anterior não vira "o convidado vê as do dono".
+    #[test]
+    fn an_unreadable_guest_file_makes_no_session_visible() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guests.json");
+        std::fs::write(&path, "{quebrado").unwrap();
+        let store = crate::login_guests::store::Store::new(path);
+        let guest = crate::login_guests::store::Guest { id: "ana".into(), name: "Ana".into(), root: dir.path().into(),
+            sees_owner: true, owner_sees: true };
+        let row: hangar_api::session::SessionRow = serde_json::from_value(json!({"name": "s0", "provider": "claude",
+            "state": "idle", "cwd": "/x", "last_activity": 0.0})).unwrap();
+        assert!(visible_sessions(&store, &guest, &[row]).is_none());
+    }
 
     #[test]
     fn git_follows_the_agent_worktree_and_files_stay_in_the_opening_folder() {
