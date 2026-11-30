@@ -431,8 +431,8 @@ struct ConsentQuestion {
 }
 
 /// Página com a lista completa do que sai, mantida junto com o código.
-const TELEMETRY_DOC: &str = "https://github.com/jeffer1312/hangar/blob/main/docs/telemetria.md";
-const LEGACY_TELEMETRY_DOC: &str = "https://github.com/jeffer1312/hangar/blob/main/docs/telemetria.md#servidores-legados";
+const TELEMETRY_DOC: &str = "https://hangar.dev.br/telemetria";
+const LEGACY_TELEMETRY_DOC: &str = "https://hangar.dev.br/telemetria#servidores-legados";
 pub(crate) const TELEMETRY_B_SCOPE: u32 = 3;
 /// O aviso de preferências do servidor anterior à opção B.
 const SETTINGS_CONSENT_SCOPE: u32 = 2;

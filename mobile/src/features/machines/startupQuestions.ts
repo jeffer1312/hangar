@@ -8,7 +8,7 @@ import * as m from '../../paraglide/messages';
 
 // As perguntas da abertura ficam fora das linhas das Configurações: o `_layout` não carrega a folha nativa.
 
-export const TELEMETRY_DOC_URL = 'https://github.com/jeffer1312/hangar/blob/main/docs/telemetria.md';
+export const TELEMETRY_DOC_URL = 'https://hangar.dev.br/telemetria';
 export const LEGACY_TELEMETRY_DOC_URL = `${TELEMETRY_DOC_URL}#servidores-legados`;
 
 /** `scope` é o `consent_scope` lido da máquina: fora do 3, a máquina é anterior à opção B. */
