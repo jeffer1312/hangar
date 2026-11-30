@@ -940,7 +940,7 @@ impl OAuthManager {
         let prm = serde_json::from_slice::<ProtectedResourceMetadata>(&bytes).map_err(|_| {
             OAuthError::DiscoveryFailed("JSON de metadados do recurso protegido inválido".into())
         })?;
-        // RFC 9728 pede o recurso consultado; um ancestral no mesmo site é aceito, como no SDK oficial do MCP (o Slack anuncia a raiz).
+        // RFC 9728 pede o recurso consultado; um ancestral no mesmo site também vale, como no SDK oficial do MCP.
         if !prm_resource_matches(prm.resource.as_deref(), expected_resource, require_https)
             && !prm_ancestor_resource(prm.resource.as_deref(), expected_resource, require_https)
         {
@@ -1560,7 +1560,7 @@ fn prm_resource_matches(
         .is_ok_and(|actual| actual.exact_uri() == expected_exact)
 }
 
-/// Recurso num caminho ancestral da URL, no mesmo site e sem query: `https://mcp.slack.com` para `/mcp`.
+/// Recurso num caminho ancestral da URL, no mesmo site e sem query dos dois lados: `https://h` para `https://h/mcp`.
 fn prm_ancestor_resource(prm_resource: Option<&str>, expected_exact: &str, require_https: bool) -> bool {
     let Some(raw) = prm_resource.filter(|s| !s.is_empty() && !s.contains('#')) else {
         return false;
@@ -1568,10 +1568,11 @@ fn prm_ancestor_resource(prm_resource: Option<&str>, expected_exact: &str, requi
     let (Ok(prm), Ok(mcp)) = (parse_http_url(raw, require_https), parse_http_url(expected_exact, require_https)) else {
         return false;
     };
-    // Só a forma canônica: o recurso vai ao servidor como foi anunciado, então porta, barra final e caixa não variam.
-    raw == prm.canonical_uri()
+    // O recurso vai ao servidor como foi anunciado: porta e caixa não variam; a barra final, como no SDK do MCP, pode.
+    raw.strip_suffix('/').unwrap_or(raw) == prm.canonical_uri()
         && prm.origin == mcp.origin
         && prm.query.is_none()
+        && mcp.query.is_none()
         && mcp.path.starts_with(&format!("{}/", prm.path))
 }
 
@@ -2072,6 +2073,12 @@ mod tests {
         let mcp = "https://mcp.slack.com/mcp";
         assert!(super::prm_ancestor_resource(Some("https://mcp.slack.com"), mcp, true));
         assert!(super::prm_ancestor_resource(Some("https://h.example/a"), "https://h.example/a/b/mcp", true));
+        assert!(super::prm_ancestor_resource(Some("https://mcp.slack.com/"), mcp, true));
+        assert!(!super::prm_ancestor_resource(
+            Some("https://mcp.supabase.com"),
+            "https://mcp.supabase.com/mcp?project_ref=demo",
+            true
+        ), "URL com query não aceita ancestral sem ela");
         for refused in [
             "https://outro.slack.com",
             "https://mcp.slack.com/outro",
@@ -2079,7 +2086,7 @@ mod tests {
             "https://mcp.slack.com/mc",
             "https://mcp.slack.com?team=1",
             "https://mcp.slack.com:443",
-            "https://mcp.slack.com/",
+            "https://mcp.slack.com//",
             "https://MCP.slack.com",
             "http://mcp.slack.com",
         ] {
