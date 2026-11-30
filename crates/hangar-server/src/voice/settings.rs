@@ -102,10 +102,11 @@ pub fn read_gate(home: &Path, claude_dir: &Path, env_key: Option<String>) -> Gat
 /// Raiz da voz: configuração, pasta própria do organizador e planos.
 pub fn voice_dir(home: &Path) -> PathBuf { home.join(".hangar").join("voz") }
 
-pub fn settings_path(home: &Path) -> PathBuf { voice_dir(home).join("config.json") }
+/// `dir`: a pasta da voz de quem fala (`hub::Identity::voice_dir`).
+pub fn settings_path(dir: &Path) -> PathBuf { dir.join("config.json") }
 
-pub fn read_settings(home: &Path) -> VoiceSettings {
-    let path = settings_path(home);
+pub fn read_settings(dir: &Path) -> VoiceSettings {
+    let path = settings_path(dir);
     if !path.exists() { return VoiceSettings::default(); }
     // Arquivo que existe mas não serve não é "primeira vez": cai no neutro (modelo da conta), não nos padrões novos.
     serde_json::from_value::<SettingsDto>(read_json(&path)).map(Into::into).unwrap_or_else(|e| {
@@ -114,9 +115,9 @@ pub fn read_settings(home: &Path) -> VoiceSettings {
     })
 }
 
-pub fn write_settings(home: &Path, s: &VoiceSettings) -> std::io::Result<()> {
-    let path = settings_path(home);
-    std::fs::create_dir_all(path.parent().unwrap_or(home))?;
+pub fn write_settings(dir: &Path, s: &VoiceSettings) -> std::io::Result<()> {
+    let path = settings_path(dir);
+    std::fs::create_dir_all(dir)?;
     let bytes = serde_json::to_vec(&SettingsDto::from(s)).map_err(std::io::Error::other)?;
     crate::runtime::queue::atomic_write(&path, &bytes)
 }
@@ -137,7 +138,7 @@ mod tests {
     #[test]
     fn first_call_without_config_uses_viola_and_gpt_6_1() {
         let home = tempfile::tempdir().unwrap();
-        let s = read_settings(home.path());
+        let s = read_settings(&voice_dir(home.path()));
         assert_eq!(s.voice.as_deref(), Some("viola"));
         assert_eq!((s.organizer.direct.model.as_deref(), s.organizer.direct.effort.as_str()), (Some("gpt-6.1-sol"), "medium"));
         assert_eq!((s.organizer.plan.model.as_deref(), s.organizer.plan.effort.as_str()), (Some("gpt-6.1-sol"), "high"));
@@ -154,9 +155,9 @@ mod tests {
     fn saved_choices_win_over_first_call_defaults() {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(voice_dir(home.path())).unwrap();
-        std::fs::write(settings_path(home.path()), r#"{"voice": null, "codex_account": "default",
+        std::fs::write(settings_path(&voice_dir(home.path())), r#"{"voice": null, "codex_account": "default",
             "organizer": {"direct": {"model": null, "effort": "low"}, "plan": {"model": "gpt-x", "effort": "xhigh"}}}"#).unwrap();
-        let s = read_settings(home.path());
+        let s = read_settings(&voice_dir(home.path()));
         assert_eq!(s.voice, None);
         assert_eq!((s.organizer.direct.model.as_deref(), s.organizer.direct.effort.as_str()), (None, "low"));
         assert_eq!((s.organizer.plan.model.as_deref(), s.organizer.plan.effort.as_str()), (Some("gpt-x"), "xhigh"));
@@ -165,15 +166,15 @@ mod tests {
     #[test]
     fn style_defaults_to_conversation_and_round_trips() {
         let home = tempfile::tempdir().unwrap();
-        assert_eq!(read_settings(home.path()).style, Style::Conversational, "primeira vez");
+        assert_eq!(read_settings(&voice_dir(home.path())).style, Style::Conversational, "primeira vez");
         std::fs::create_dir_all(voice_dir(home.path())).unwrap();
-        std::fs::write(settings_path(home.path()), r#"{"voice": "sol", "codex_account": "default",
+        std::fs::write(settings_path(&voice_dir(home.path())), r#"{"voice": "sol", "codex_account": "default",
             "organizer": {"direct": {"model": null, "effort": "low"}, "plan": {"model": null, "effort": "high"}}}"#).unwrap();
-        assert_eq!(read_settings(home.path()).style, Style::Conversational, "config gravada antes do estilo");
-        let mut s = read_settings(home.path());
+        assert_eq!(read_settings(&voice_dir(home.path())).style, Style::Conversational, "config gravada antes do estilo");
+        let mut s = read_settings(&voice_dir(home.path()));
         s.style = Style::Direct;
-        write_settings(home.path(), &s).unwrap();
-        assert_eq!(read_settings(home.path()).style, Style::Direct);
+        write_settings(&voice_dir(home.path()), &s).unwrap();
+        assert_eq!(read_settings(&voice_dir(home.path())).style, Style::Direct);
         let dto: SettingsDto = serde_json::from_value(serde_json::json!({"organizer": {"direct": {}, "plan": {}}})).unwrap();
         assert_eq!(dto.style, None, "cliente antigo não manda estilo: o PUT mantém o gravado");
         assert_eq!(serde_json::to_value(SettingsDto::from(&s)).unwrap()["style"], "direct");
@@ -184,8 +185,8 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(voice_dir(home.path())).unwrap();
         for broken in ["{not json", r#"{"voice": "sol"}"#] {
-            std::fs::write(settings_path(home.path()), broken).unwrap();
-            let s = read_settings(home.path());
+            std::fs::write(settings_path(&voice_dir(home.path())), broken).unwrap();
+            let s = read_settings(&voice_dir(home.path()));
             assert_eq!((s.voice, s.organizer.direct.model, s.organizer.direct.effort.as_str()), (None, None, "low"), "{broken}");
         }
     }

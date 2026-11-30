@@ -21,6 +21,11 @@ const GLOBAL: &[(&str, &str)] = &[
     ("GET", "/api/cotas"),
     ("GET", "/api/me"),
     ("POST", "/api/diag"),
+    // A voz do convidado roda com o token dele, numa pasta própria (`voice::hub::Identity`).
+    ("GET", "/api/voice"),
+    ("GET", "/api/voice/settings"),
+    ("PUT", "/api/voice/settings"),
+    ("GET", "/api/voice/memory"),
 ];
 const BLOCKED: &[&str] = &[
     "pair",
@@ -42,6 +47,7 @@ const BLOCKED: &[&str] = &[
 ];
 pub fn allowed(method: &str, path: &str, visible: impl Fn(&str) -> bool) -> bool {
     if GLOBAL.contains(&(method, path)) || (method == "GET" && path.starts_with("/api/tts/audio/"))
+        || (method == "DELETE" && path.starts_with("/api/voice/memory/"))
     {
         return true;
     }
