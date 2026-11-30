@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement, forwardRef, StrictMode, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
 import { createRoot as createReactRoot, type Root } from 'react-dom/client';
+import { Keyboard } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -2858,6 +2859,19 @@ describe('CreateSessionSheet Codex', () => {
       await act(async () => button(container, 'hangar')!.click());
       await act(async () => Promise.resolve());
     }
+
+    it('recolhe o teclado ao abrir o menu Máquina', async () => {
+      const { container, root } = await renderForm();
+      const dismissKeyboard = vi.spyOn(Keyboard, 'dismiss');
+      try {
+        await act(async () => button(container, 'native_new_chat_machine: Servidor B')!.click());
+        expect(dismissKeyboard).toHaveBeenCalledOnce();
+        expect(button(container, 'Servidor B')).toBeDefined();
+      } finally {
+        dismissKeyboard.mockRestore();
+        act(() => root.unmount());
+      }
+    });
 
     it('mostra as escolhas como linhas e Criar abre a sessão nova com o que foi escolhido', async () => {
       calls.scan.mockResolvedValue({ entries: [folder] });

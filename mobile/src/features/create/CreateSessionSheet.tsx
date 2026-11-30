@@ -1443,6 +1443,7 @@ function CreateSessionForm({ active, machines, onPickMachine, machinePicked, sug
             {notices}
             <RowGroup>
               <SettingRow icon="Monitor" label={m.native_new_chat_machine()} value={elsewhere ? elsewhere.at.label : active.label}
+                menuPlacement="below"
                 actions={machines.map((sv) => ({ id: sv.id, title: sv.label, state: on(sv.id === (elsewhere?.at.id ?? active.id)),
                   subtitle: sv.id === suggestion?.serverId ? m.native_new_chat_machine_suggested({ motivo: suggestion.text }) : undefined }))}
                 onAction={pickShownMachine} />
