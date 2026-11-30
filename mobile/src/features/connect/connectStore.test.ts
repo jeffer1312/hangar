@@ -306,6 +306,19 @@ describe('e-mail e recuperação da senha', () => {
     await expect(connect().confirmEmail('acme', '123456')).rejects.toThrow(message());
   });
 
+  it('serviço sem as rotas de e-mail: a leitura não vira erro, e as ações dizem que o e-mail está fora do ar', async () => {
+    const missing = () => json({}, 404);
+    network({ route: ({ url }) => (url.pathname.startsWith('/v1/accounts/') || url.pathname === '/v1/lookup' ? missing() : undefined) });
+    await connect().signIn('acme', 'long-password');
+    await connect().refreshEmail();
+    expect(connect()).toMatchObject({ email: null, emailError: '', emailSupported: false });
+
+    await expect(connect().changeEmail('acme', 'long-password', 'ana@example.com')).rejects.toThrow(m.connect_email_unavailable());
+    await expect(connect().confirmEmail('acme', '123456')).rejects.toThrow(m.connect_email_unavailable());
+    await expect(connect().requestReset('acme')).rejects.toThrow(m.connect_email_unavailable());
+    await expect(connect().confirmReset('acme', '123456', 'new-long-password')).rejects.toThrow(m.connect_email_unavailable());
+  });
+
   it('convidada não pede código: a senha dela é trocada pelo dono', async () => {
     const calls = network({ route: at('/v1/lookup', json({ kind: 'guest', hosts: ['notebook.acme.hangar.dev.br'] })) });
     await expect(connect().requestReset('ana.silva')).rejects.toThrow(m.connect_reset_guest());

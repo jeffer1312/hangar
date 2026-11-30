@@ -54,7 +54,6 @@ export function PasswordReset({ initialLogin, onBack, onDone }: { initialLogin: 
       {sent
         ? <MachineRow title={action.busy ? m.mobile_machines_busy() : m.comum_confirmar()} action disabled={!ready} onPress={confirm} />
         : <MachineRow title={action.busy ? m.mobile_machines_busy() : m.connect_reset_send()} action disabled={action.busy || !login.trim()} onPress={send} />}
-      {sent ? <MachineRow title={m.connect_email_resend()} disabled={action.busy} onPress={send} /> : null}
       <MachineRow title={m.comum_voltar()} disabled={action.busy} onPress={onBack} />
     </MachineGroup>
   </>;

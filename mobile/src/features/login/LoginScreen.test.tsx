@@ -284,6 +284,8 @@ describe('entrar no Hangar', () => {
     await type(m.connect_reset_login(), 'ana@example.com');
     await click(m.connect_reset_send());
     await vi.waitFor(() => expect(el.textContent).toContain(m.connect_reset_sent()));
+    // O serviço não manda outro código enquanto o primeiro vale: reenviar não faria nada.
+    expect(button(m.connect_email_resend())).toBeUndefined();
     await type(m.connect_email_code(), '123456');
     await type(m.connect_reset_new_password(), 'new-long-password');
     await click(m.comum_confirmar());

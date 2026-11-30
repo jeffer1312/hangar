@@ -43,7 +43,8 @@ let machineList: ConnectMachine[] = [];
 // Status deste aparelho (`ad1`) na conta e a lista de aparelhos dela.
 let deviceStatus = 'pending';
 let accountRows: unknown[] = [];
-let emailState: { email: string | null; pending: string | null } = { email: 'acme@example.com', pending: null };
+// `null`: serviço sem as rotas de e-mail.
+let emailState: { email: string | null; pending: string | null } | null = { email: 'acme@example.com', pending: null };
 // Relógio fixo: a linha calcula "pediu há" a partir dele; o pedido chegou dois minutos antes.
 const CREATED_AT = 1_794_000_000;
 const NOW = new Date((CREATED_AT + 120) * 1000);
@@ -83,12 +84,12 @@ beforeEach(async () => {
     }
     if (url.pathname === '/v1/devices') return json(accountRows);
     if (url.pathname === '/v1/accounts/email' && init?.method === 'PUT') {
-      emailState = { ...emailState, pending: JSON.parse(String(init.body)).email };
+      emailState = { email: emailState?.email ?? null, pending: JSON.parse(String(init.body)).email };
       return new Response(null, { status: 202 });
     }
-    if (url.pathname === '/v1/accounts/email') return json(emailState);
+    if (url.pathname === '/v1/accounts/email') return emailState ? json(emailState) : json({}, 404);
     if (url.pathname === '/v1/accounts/email/confirm') {
-      emailState = { email: emailState.pending, pending: null };
+      emailState = { email: emailState?.pending ?? null, pending: null };
       return new Response(null, { status: 204 });
     }
     if (url.pathname === '/v1/devices/ad1') return json({ status: deviceStatus });
@@ -235,4 +236,15 @@ it('trocar o e-mail pede a senha atual e confirma pelo código', async () => {
   const bodies = vi.mocked(fetch).mock.calls.filter(([input, init]) => new URL(String(input)).pathname.startsWith('/v1/accounts/email') && init?.body)
     .map(([, init]) => JSON.parse(String(init!.body)));
   expect(bodies).toEqual([{ name: 'acme', password: 'long-password', email: 'new@example.com' }, { name: 'acme', code: '123456' }]);
+});
+
+it('serviço sem as rotas de e-mail não mostra e-mail, aviso nem erro', async () => {
+  emailState = null;
+  await render();
+  await vi.waitFor(() => expect(useConnect.getState().emailSupported).toBe(false));
+  expect(button(m.connect_email_add())).toBeUndefined();
+  expect(button(m.connect_email_change())).toBeUndefined();
+  expect(el.textContent).not.toContain(m.connect_email_banner());
+  expect(el.textContent).not.toContain(m.connect_email());
+  expect(el.textContent).not.toContain(m.mobile_machines_invalid_response());
 });

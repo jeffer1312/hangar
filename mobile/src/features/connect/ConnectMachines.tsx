@@ -295,6 +295,7 @@ function AccountRows({ onEmail }: { onEmail: () => void }) {
   const name = useConnect((s) => s.account?.name);
   const email = useConnect((s) => s.email);
   const emailError = useConnect((s) => s.emailError);
+  const emailSupported = useConnect((s) => s.emailSupported);
   const [changing, setChanging] = useState(false);
   const action = useMachineAction();
   const endSessions = () => confirm(m.connect_end_sessions(), m.connect_end_sessions_body(), m.connect_end_sessions(),
@@ -302,9 +303,11 @@ function AccountRows({ onEmail }: { onEmail: () => void }) {
   return <>
     <MachineGroup>
       <MachineRow title={m.connect_account()} value={name} />
-      <MachineRow title={m.connect_email()} value={email ? email.email ?? undefined : emailError ? undefined : m.comum_carregando()}
-        description={email?.pending ? m.connect_email_pending({ email: email.pending }) : undefined} />
-      <MachineRow title={email?.email ? m.connect_email_change() : m.connect_email_add()} disabled={action.busy} onPress={onEmail} />
+      {emailSupported ? <>
+        <MachineRow title={m.connect_email()} value={email ? email.email ?? undefined : emailError ? undefined : m.comum_carregando()}
+          description={email?.pending ? m.connect_email_pending({ email: email.pending }) : undefined} />
+        <MachineRow title={email?.email ? m.connect_email_change() : m.connect_email_add()} disabled={action.busy} onPress={onEmail} />
+      </> : null}
       <MachineRow title={m.connect_password_title()} disabled={action.busy} onPress={() => setChanging(true)} />
       <MachineRow title={m.connect_sign_out()} action disabled={action.busy} onPress={() => { void action.run(() => useConnect.getState().signOut(), () => {}); }} />
       <MachineRow title={m.connect_end_sessions()} danger action disabled={action.busy} onPress={endSessions} />

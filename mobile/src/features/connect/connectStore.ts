@@ -45,6 +45,8 @@ export interface ConnectState {
   /** E-mail da conta; `null` enquanto não foi lido. */
   email: AccountEmail | null;
   emailError: string;
+  /** Serviço sem as rotas de e-mail (404): a tela não mostra e-mail nem aviso. */
+  emailSupported: boolean;
   load(): Promise<void>;
   signIn(name: string, password: string): Promise<void>;
   /** Cria a conta sem abri-la: a etapa do código vem antes, e `adoptAccount` segue o fluxo do login. */
@@ -116,6 +118,8 @@ function failure(error: unknown, step: Step): string {
   if (status === undefined) return m.connect_error_network();
   if (status === 429) return m.connect_error_limit();
   if (status >= 500) return m.connect_error_unavailable();
+  // Serviço anterior ao e-mail não tem as rotas.
+  if ((step === 'email' || step === 'reset') && status === 404) return m.connect_email_unavailable();
   if (step === 'reset' && status === 422) return m.connect_password_help();
   if (status === 422) return m.connect_account_rules();
   if (step === 'signin' && status === 401) return m.connect_error_login();
@@ -354,7 +358,7 @@ export const useConnect = create<ConnectState>((set, get) => {
 
   const noDevices: DeviceList = { rows: null, error: '' };
   const signedOut = (notice: string) => set({ account: null, machines: null, machinesError: '', loadingMachines: false, entries: {},
-    device: null, deviceError: '', devices: noDevices, notice, email: null, emailError: '' });
+    device: null, deviceError: '', devices: noDevices, notice, email: null, emailError: '', emailSupported: true });
 
   // O token já não vale: a falha ao apagar só deixa um token morto, que o próximo 401 limpa.
   async function dropAccount(notice: string) {
@@ -376,7 +380,7 @@ export const useConnect = create<ConnectState>((set, get) => {
     catch { throw new Error(m.connect_error_vault()); }
     vouched.clear();
     set({ account, machines: null, machinesError: '', entries: {}, device: null, deviceError: '', devices: noDevices, notice: '',
-      email: null, emailError: '' });
+      email: null, emailError: '', emailSupported: true });
     void get().refreshMachines();
     // No login: o aparelho se registra (ou reaproveita o guardado) e diz se já está liberado.
     await get().refreshDevices();
@@ -395,6 +399,7 @@ export const useConnect = create<ConnectState>((set, get) => {
     notice: '',
     email: null,
     emailError: '',
+    emailSupported: true,
     async load() {
       if (get().ready) return;
       try {
@@ -419,10 +424,11 @@ export const useConnect = create<ConnectState>((set, get) => {
       const same = () => get().account?.token === account.token;
       try {
         const email = await accountEmail(account);
-        if (same()) set({ email, emailError: '' });
+        if (same()) set({ email, emailError: '', emailSupported: true });
       } catch (error) {
         if (!same()) return;
         if (statusOf(error) === 401) await dropAccount(m.connect_session_ended());
+        else if (statusOf(error) === 404) set({ email: null, emailError: '', emailSupported: false });
         else set({ emailError: failure(error, 'machine') });
       }
     },
