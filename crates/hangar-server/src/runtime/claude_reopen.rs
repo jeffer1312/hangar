@@ -465,7 +465,10 @@ pub(super) async fn reconcile_account(env:&crate::accounts::environment::Account
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct ProviderSwitchRecord { generation: u64, source: SessionSpec, spec: SessionSpec }
+struct ProviderSwitchRecord { generation: u64, source: SessionSpec, spec: SessionSpec,
+    /// O convidado com login dono da sessão: a caída da subida volta com ele.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guest: Option<String> }
 
 struct SwitchMark { path: PathBuf, keep: bool }
 impl SwitchMark {
@@ -485,12 +488,12 @@ impl SwitchMark {
         crate::session_open::record::switching_path(home,&next.key).map(|path|Some(SwitchMark { path, keep: false })).map_err(unmarked)
     }
 
-    fn provider(home: &std::path::Path, current: &Current, next: &SessionSpec) -> std::io::Result<Self> {
+    fn provider(home: &std::path::Path, current: &Current, next: &SessionSpec, guest: Option<&str>) -> std::io::Result<Self> {
         let path = crate::session_open::record::path(home, &next.key)?.with_extension("provider-switch");
         std::fs::create_dir_all(crate::session_open::record::dir(home))?;
         let mut source = current.spec.clone();
         source.conversation = Some(current.sid.clone());
-        let record = ProviderSwitchRecord { generation: current.generation + 1, source, spec: next.clone() };
+        let record = ProviderSwitchRecord { generation: current.generation + 1, source, spec: next.clone(), guest: guest.map(str::to_owned) };
         super::queue::atomic_write(&path, &serde_json::to_vec(&record)?)?;
         Ok(Self { path, keep: true })
     }
@@ -519,15 +522,17 @@ pub fn settle_switches(env:&crate::accounts::environment::AccountEnvironment) {
         let provider = path.extension().is_some_and(|x|x=="provider-switch");
         let read = super::queue::read_replaced(&path).and_then(|raw| {
             if provider {
-                provider_switch_recovery(env, serde_json::from_slice(&raw)?)
+                let record: ProviderSwitchRecord = serde_json::from_slice(&raw)?;
+                let guest = record.guest.clone();
+                provider_switch_recovery(env, record).map(|found| found.map(|(spec, committed)| (spec, committed, guest)))
             } else {
                 let spec: SessionSpec = serde_json::from_slice(&raw)?;
                 let moved = spec.conversation.as_deref().is_some_and(|sid| super::claude_launch::transcript(env, &spec, sid).is_file());
-                Ok(moved.then_some((spec, true)))
+                Ok(moved.then_some((spec, true, None)))
             }
         });
         match read {
-            Ok(Some((to, committed)))=>{
+            Ok(Some((to, committed, guest)))=>{
                 let terminal_switch = provider && to.surface == Surface::Terminal;
                 let result = if committed {
                     let sidecar = if terminal_switch { Ok(()) } else { settle_sidecar(env, &to, provider) };
@@ -544,7 +549,7 @@ pub fn settle_switches(env:&crate::accounts::environment::AccountEnvironment) {
                         key: to.key.clone(), provider: to.provider, conversation: to.conversation,
                         permission_mode: to.permission_mode.map(|mode| mode.name().to_owned()), cwd: Some(to.cwd),
                         died_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64(),
-                        cause: "provider_switch_interrupted".into(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: None,
+                        cause: "provider_switch_interrupted".into(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: None, guest,
                     });
                     if !recorded { continue; }
                 }
@@ -832,12 +837,13 @@ impl RuntimeRegistry {
     }
 
     async fn reopen_by_spec(&self,name:&str,change:SessionChange,between:Option<&dyn Between>,resume:Option<&str>) -> Result<Reopened,ReopenFailure> {
-        self.reopen_checked(name, change, between, resume, None, None).await
+        self.reopen_checked(name, change, between, resume, None, None, None).await
     }
 
-    pub(crate) async fn reopen_claude_provider(&self, name: &str, source: &hangar_api::session::ClaudeProviderSource, change: SessionChange) -> Option<Result<Reopened, ReopenFailure>> {
+    /// `guest`: o convidado com login dono da sessão, que a marca da troca guarda para a caída da subida.
+    pub(crate) async fn reopen_claude_provider(&self, name: &str, source: &hangar_api::session::ClaudeProviderSource, change: SessionChange, guest: Option<&str>) -> Option<Result<Reopened, ReopenFailure>> {
         if let Err(error) = self.claude_spec(name).await? { return Some(Err(ReopenFailure::refused(error))); }
-        Some(self.reopen_checked(name, change, None, None, Some(source), None).await)
+        Some(self.reopen_checked(name, change, None, None, Some(source), None, guest).await)
     }
 
     pub(crate) async fn claude_engine_source(&self, name: &str, expected: &SessionSpec) -> Result<EngineReopenSource, ReopenFailure> {
@@ -847,10 +853,10 @@ impl RuntimeRegistry {
     }
 
     pub(crate) async fn reopen_claude_engine(&self, name: &str, source: &EngineReopenSource, change: SessionChange) -> Result<Reopened, ReopenFailure> {
-        self.reopen_checked(name, change, None, None, None, Some(source)).await
+        self.reopen_checked(name, change, None, None, None, Some(source), None).await
     }
 
-    async fn reopen_checked(&self,name:&str,change:SessionChange,between:Option<&dyn Between>,resume:Option<&str>,provider_source:Option<&hangar_api::session::ClaudeProviderSource>,engine_source:Option<&EngineReopenSource>) -> Result<Reopened,ReopenFailure> {
+    async fn reopen_checked(&self,name:&str,change:SessionChange,between:Option<&dyn Between>,resume:Option<&str>,provider_source:Option<&hangar_api::session::ClaudeProviderSource>,engine_source:Option<&EngineReopenSource>,guest:Option<&str>) -> Result<Reopened,ReopenFailure> {
         let transfer=|| {
             // A troca de agente à espera também conta: a vida nova do Claude levaria a fila que ela segurou para o Codex.
             let open=self.handoff_held(name) || super::codex_relaunch::transfer_open(&self.codex_environment().home,name,None,None);
@@ -969,7 +975,7 @@ impl RuntimeRegistry {
         } else { None };
         let mut provider_mark = if provider_source.is_some() {
             // A geração avançada prova a saída da origem; sem ela a marca só permite recuperar a origem.
-            Some(SwitchMark::provider(&self.codex_environment().home, &current, &next).map_err(|error|
+            Some(SwitchMark::provider(&self.codex_environment().home, &current, &next, guest).map_err(|error|
                 ReopenFailure::refused(refused("reopen_switch_mark", &format!("a troca não pôde ser registrada ({error})"))))?)
         } else { None };
         match self.stop_claude(name,&current,next.surface).await {

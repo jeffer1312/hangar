@@ -154,8 +154,15 @@ pub async fn provider(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connec
         model: Some(wanted.model), service_tier: Some(ServiceTier::Default),
     };
     let owned = name.clone();
+    let guest = match crate::login_guests::gate::current_guest(&st, &name).await {
+        Ok(guest) => guest.map(|guest| guest.id),
+        Err(code) => {
+            tracing::warn!(session = %name, code, "dono da sessão desconhecido: o provedor não troca");
+            return reply(Some(&parts.headers), StatusCode::SERVICE_UNAVAILABLE, detail_body(code, "não sei se a sessão é de um convidado; nada foi trocado", json!({})));
+        }
+    };
     let result = super::relaunch::reopen_detached(&st, &name, async move {
-        runtime.reopen_claude_provider(&owned, &wanted.source, change).await
+        runtime.reopen_claude_provider(&owned, &wanted.source, change, guest.as_deref()).await
     }).await;
     let (status, value) = match result {
         Some(Ok(reopened)) => {

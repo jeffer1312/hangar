@@ -1002,6 +1002,33 @@ fn interrupted_provider_switch_keeps_the_target_binding_until_every_record_is_wr
     assert!(!mark.exists());
 }
 
+/// A troca de provedor interrompida da sessão de um convidado cai com ele: o Reabrir a devolve a ele, não ao dono.
+#[test]
+fn an_interrupted_provider_switch_of_a_guest_session_falls_with_its_guest() {
+    let fx = fixture();
+    fx.transcript();
+    let key = "cd".repeat(16);
+    let specs = fx.home.join(".hangar/session-specs");
+    std::fs::create_dir_all(&specs).unwrap();
+    let spec = json!({"version":1,"key":key,"name":"s1","cwd":fx.cwd,"provider":"claude","surface":"terminal",
+        "account":{"kind":"engine","name":"target","account":"target-account","binding":"bound"},"account_source":"explicit",
+        "model":"gpt-target","service_tier":"default","permission_mode":"acceptEdits","jev":false,"read_only":false,
+        "created_at":1.0,"conversation":SID});
+    let mut source = spec.clone();
+    source["account"] = json!({"kind":"default"});
+    source["model"] = json!("claude-before");
+    source["service_tier"] = Value::Null;
+    std::fs::write(specs.join(format!("{key}.provider-switch")), json!({"generation":2,"spec":spec,"source":source,"guest":"ana"}).to_string()).unwrap();
+    let env = AccountEnvironment::from_map([("HOME".to_owned(),fx.home.to_string_lossy().into_owned())].into());
+    let runtime = env.claude_base.join(".hangar-queue/runtime");
+    std::fs::create_dir_all(&runtime).unwrap();
+    let state = hangar_server::runtime::queue::State::new(&key, 2, "s1", Vec::new());
+    std::fs::write(runtime.join(format!("{key}.json")), serde_json::to_vec(&state).unwrap()).unwrap();
+    hangar_server::runtime::claude_reopen::settle_switches(&env);
+    let fallen = hangar_server::session_open::fallen::get(&fx.home, "s1").expect("a sessão caída fica na lista");
+    assert_eq!(fallen.guest.as_deref(), Some("ana"));
+}
+
 /// Até `check` valer, com teto generoso: o teto só estoura se o código travar.
 async fn until<F:std::future::Future<Output=bool>>(what:&str,mut check:impl FnMut()->F) {
     let deadline = std::time::Instant::now()+Duration::from_secs(30);
