@@ -1,16 +1,23 @@
 import { useState } from 'react';
 import { MachineField, MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Notice, useMachineAction } from '../machines/parts';
-import { useConnect } from './connectStore';
+import { looksLikeEmail, useConnect, type ConnectAccount } from './connectStore';
 import { ConnectHero } from './ConnectHero';
+import { EmailCodeStep } from './EmailCodeStep';
+import { PasswordReset } from './PasswordReset';
 import { haptic } from '../../ui/haptics';
 import * as m from '../../paraglide/messages';
 
+// A senha fica só na memória desta etapa: reenviar o código é trocar o e-mail, que pede a senha.
+type Created = { account: ConnectAccount; email: string; password: string };
+
 export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | null }) {
-  // `null` é a abertura; escolhido, o formulário de criar conta ou de entrar.
-  const [mode, setMode] = useState<'create' | 'login' | null>(initialMode);
+  // `null` é a abertura; escolhido, o formulário de criar conta, de entrar ou de recuperar a senha.
+  const [mode, setMode] = useState<'create' | 'login' | 'reset' | null>(initialMode);
   const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [created, setCreated] = useState<Created | null>(null);
   // O erro é do modo em que foi pedido: trocar entre entrar e criar conta começa limpo.
   const [round, setRound] = useState(0);
   const [sentIn, setSentIn] = useState(-1);
@@ -18,19 +25,35 @@ export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | 
   const notice = useConnect((s) => s.notice);
   const action = useMachineAction();
   const creating = mode === 'create';
-  const ready = !action.busy && !!name.trim() && !!password;
-  const choose = (next: 'create' | 'login' | null) => { setMode(next); setRound(round + 1); };
+  const ready = !action.busy && !!name.trim() && !!password && (!creating || looksLikeEmail(email));
+  const choose = (next: 'create' | 'login' | 'reset' | null) => { setMode(next); setRound(round + 1); };
   const submit = () => {
     if (!ready) return;
     setSentIn(round);
     // A senha só sai do campo quando a conta abriu: errada, a pessoa corrige em vez de redigitar.
     void action.run(async () => {
-      try { await (creating ? useConnect.getState().signUp(name, password) : useConnect.getState().signIn(name, password)); }
-      catch (error) { haptic.error(); throw error; }
+      let account: ConnectAccount | null = null;
+      try {
+        if (creating) account = await useConnect.getState().signUp(name, password, email);
+        else await useConnect.getState().signIn(name, password);
+      } catch (error) { haptic.error(); throw error; }
       haptic.success();
-    }, () => setPassword(''));
+      return account;
+    }, (account) => {
+      if (account) setCreated({ account, email: email.trim(), password });
+      setPassword('');
+    });
   };
+  // Confirmado ou adiado, a conta abre como no login.
+  const openCreated = () => {
+    if (created) void action.run(() => useConnect.getState().adoptAccount(created.account), () => setCreated(null));
+  };
+  if (created) return <>
+    <EmailCodeStep name={created.account.name} email={created.email} password={created.password} onDone={openCreated} onLater={openCreated} />
+    <Notice text={action.error} error />
+  </>;
   if (!mode) return <ConnectHero notice={notice} onCreate={() => choose('create')} onLogin={() => choose('login')} />;
+  if (mode === 'reset') return <PasswordReset initialLogin={name} onBack={() => choose('login')} onDone={() => {}} />;
   const label = creating ? m.connect_sign_up() : m.login_entrar();
   return <>
     <Notice text={notice} error />
@@ -38,6 +61,8 @@ export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | 
     <MachineGroup>
       <MachineField label={m.connect_account_name()} value={name} onChangeText={setName} editable={!action.busy}
         textContentType="username" autoComplete="username" returnKeyType="next" stacked />
+      {creating ? <MachineField label={m.connect_email()} value={email} onChangeText={setEmail} editable={!action.busy} keyboardType="email-address"
+        textContentType="emailAddress" autoComplete="email" returnKeyType="next" stacked /> : null}
       <MachineField label={m.login_senha()} value={password} onChangeText={setPassword} editable={!action.busy} secureTextEntry
         textContentType={creating ? 'newPassword' : 'password'} autoComplete={creating ? 'new-password' : 'current-password'}
         returnKeyType="go" onSubmitEditing={submit} stacked />
@@ -46,6 +71,7 @@ export function ConnectLogin({ initialMode = null }: { initialMode?: 'create' | 
     <Notice text={sentIn === round ? action.error : ''} error />
     <MachineGroup>
       <MachineRow title={action.busy ? m.mobile_machines_busy() : label} action disabled={!ready} onPress={submit} />
+      {creating ? null : <MachineRow title={m.connect_forgot_password()} disabled={action.busy} onPress={() => { setPassword(''); choose('reset'); }} />}
       <MachineRow title={creating ? m.connect_have_account() : m.connect_no_account()} disabled={action.busy}
         onPress={() => choose(creating ? 'login' : 'create')} />
       {/* Voltar à abertura não deixa a senha esperando no campo escondido. */}

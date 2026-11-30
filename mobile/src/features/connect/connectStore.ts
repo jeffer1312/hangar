@@ -2,10 +2,11 @@ import { create } from 'zustand';
 import { Platform } from 'react-native';
 import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
-import { addMachine, approveAccountDevice, changeAccountPassword, CONNECT_SERVICE_URL, deviceStatus, endAccountSessions, installCode, listAccountDevices,
-  listMachines, normalizeGuestUser, registerDevice, registrarDiag, revokeAccountDevice, signIn, signInAnywhere as signInByName, signUp,
+import { accountEmail, addMachine, approveAccountDevice, changeAccountPassword, changeEmail as changeAccountEmail, confirmEmail as confirmAccountEmail,
+  confirmPasswordReset, CONNECT_SERVICE_URL, deviceStatus, endAccountSessions, installCode, listAccountDevices, listMachines, lookupName,
+  normalizeGuestUser, registerDevice, registrarDiag, requestPasswordReset, revokeAccountDevice, signIn, signInAnywhere as signInByName, signUp,
   upgradeToDevice } from '@hangar/core';
-import type { AccountDevice, AccountDeviceKey, AccountDeviceStatus, AccountSession, ConnectMachine, Server } from '@hangar/core';
+import type { AccountDevice, AccountDeviceKey, AccountDeviceStatus, AccountEmail, AccountSession, ConnectMachine, Server } from '@hangar/core';
 import { validInstallField, vouchAccountDevice } from '../machines/api';
 import { syncCrypto } from '../login/syncCrypto';
 import { ownServers, useServers } from '../../stores/servers';
@@ -18,12 +19,14 @@ const DEVICE_KEY = 'cp_connect_device_v1';
 const DEVICES_TIMEOUT_MS = 15_000;
 
 export type ConnectAccount = AccountSession & { name: string };
+/** Só a forma: quem decide se o e-mail vale é o serviço. */
+export const looksLikeEmail = (value: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
 export type MachineEntry = { phase: 'asking' | 'waiting' | 'failed'; error?: string };
 export type ThisDevice = AccountDeviceKey & { status: AccountDeviceStatus };
 export type DeviceList = { rows: AccountDevice[] | null; error: string };
 /** A convidada não abre conta aqui: as máquinas do cofre dela voltam para a tela escolher quais entram. */
 export type NameSignIn = { kind: 'account' } | { kind: 'guest'; host: string; servers: Server[] };
-type Step = 'signin' | 'signup' | 'password' | 'machine';
+type Step = 'signin' | 'signup' | 'password' | 'machine' | 'email' | 'reset';
 
 export interface ConnectState {
   ready: boolean;
@@ -39,9 +42,22 @@ export interface ConnectState {
   /** Aparelhos da conta; só aparelho liberado consegue ler. */
   devices: DeviceList;
   notice: string;
+  /** E-mail da conta; `null` enquanto não foi lido. */
+  email: AccountEmail | null;
+  emailError: string;
   load(): Promise<void>;
   signIn(name: string, password: string): Promise<void>;
-  signUp(name: string, password: string): Promise<void>;
+  /** Cria a conta sem abri-la: a etapa do código vem antes, e `adoptAccount` segue o fluxo do login. */
+  signUp(name: string, password: string, email: string): Promise<ConnectAccount>;
+  adoptAccount(account: ConnectAccount): Promise<void>;
+  refreshEmail(): Promise<void>;
+  /** Pela senha, não pelo token; o e-mail novo fica pendente até o código. */
+  changeEmail(name: string, password: string, email: string): Promise<void>;
+  confirmEmail(name: string, code: string): Promise<void>;
+  /** Convidada não recupera aqui (erro com o motivo); conta, e-mail ou nome desconhecido recebem a mesma resposta. */
+  requestReset(login: string): Promise<void>;
+  /** Troca a senha pelo código e abre a conta com o nome que o serviço devolveu. */
+  confirmReset(login: string, code: string, newPassword: string): Promise<void>;
   /** Campo único "conta ou usuário": conta abre aqui; convidada volta com as máquinas dela, sem tocar na conta. */
   signInAnywhere(name: string, password: string): Promise<NameSignIn>;
   signOut(): Promise<void>;
@@ -72,6 +88,10 @@ const CODES: Record<string, () => string> = {
   connect_secure_random_unavailable: m.connect_error_secure_random,
   connect_response_invalid: m.mobile_machines_invalid_response,
   connect_install_id_unreadable: m.connect_error_install_id,
+  connect_email_invalid: m.connect_email_invalid,
+  connect_email_taken: m.connect_email_taken,
+  connect_email_unavailable: m.connect_email_unavailable,
+  connect_code_mismatch: m.connect_email_code_wrong,
   // Entrada pelo nome: conta e convidada caem no mesmo erro, para a tela não dizer qual dos dois existe.
   credentials_mismatch: m.login_credentials_mismatch,
   network_failed: m.connect_error_network,
@@ -87,12 +107,16 @@ const CODES: Record<string, () => string> = {
 const statusOf = (error: unknown) => (error as { status?: number }).status;
 
 function failure(error: unknown, step: Step): string {
-  const known = CODES[(error as { code?: string }).code ?? ''];
+  const code = (error as { code?: string }).code ?? '';
+  // Na troca de e-mail quem prova é a senha atual, não o nome.
+  if (step === 'email' && code === 'credentials_mismatch') return m.connect_error_wrong_password();
+  const known = CODES[code];
   if (known) return known();
   const status = statusOf(error);
   if (status === undefined) return m.connect_error_network();
   if (status === 429) return m.connect_error_limit();
   if (status >= 500) return m.connect_error_unavailable();
+  if (step === 'reset' && status === 422) return m.connect_password_help();
   if (status === 422) return m.connect_account_rules();
   if (step === 'signin' && status === 401) return m.connect_error_login();
   if (step === 'signin' && status === 403) return m.connect_error_inactive();
@@ -330,7 +354,7 @@ export const useConnect = create<ConnectState>((set, get) => {
 
   const noDevices: DeviceList = { rows: null, error: '' };
   const signedOut = (notice: string) => set({ account: null, machines: null, machinesError: '', loadingMachines: false, entries: {},
-    device: null, deviceError: '', devices: noDevices, notice });
+    device: null, deviceError: '', devices: noDevices, notice, email: null, emailError: '' });
 
   // O token já não vale: a falha ao apagar só deixa um token morto, que o próximo 401 limpa.
   async function dropAccount(notice: string) {
@@ -340,12 +364,10 @@ export const useConnect = create<ConnectState>((set, get) => {
     signedOut(notice);
   }
 
-  async function openAccount(login: typeof signIn, step: Step, rawName: string, password: string) {
+  async function accountSession(step: Step, rawName: string, login: (name: string) => Promise<AccountSession>): Promise<ConnectAccount> {
     const name = normalizeGuestUser(rawName);
-    let session: AccountSession;
-    try { session = await login(CONNECT_SERVICE_URL, name, password); }
+    try { return { ...await login(name), name }; }
     catch (error) { throw new Error(failure(error, step)); }
-    await adopt(session, name);
   }
 
   async function adopt(session: AccountSession, name: string) {
@@ -353,7 +375,8 @@ export const useConnect = create<ConnectState>((set, get) => {
     try { await SecureStore.setItemAsync(KEY, JSON.stringify(account)); }
     catch { throw new Error(m.connect_error_vault()); }
     vouched.clear();
-    set({ account, machines: null, machinesError: '', entries: {}, device: null, deviceError: '', devices: noDevices, notice: '' });
+    set({ account, machines: null, machinesError: '', entries: {}, device: null, deviceError: '', devices: noDevices, notice: '',
+      email: null, emailError: '' });
     void get().refreshMachines();
     // No login: o aparelho se registra (ou reaproveita o guardado) e diz se já está liberado.
     await get().refreshDevices();
@@ -370,6 +393,8 @@ export const useConnect = create<ConnectState>((set, get) => {
     deviceError: '',
     devices: noDevices,
     notice: '',
+    email: null,
+    emailError: '',
     async load() {
       if (get().ready) return;
       try {
@@ -382,8 +407,54 @@ export const useConnect = create<ConnectState>((set, get) => {
         set({ ready: true, notice: m.connect_error_vault() });
       }
     },
-    signIn: (name, password) => openAccount(signIn, 'signin', name, password),
-    signUp: (name, password) => openAccount(signUp, 'signup', name, password),
+    async signIn(rawName, password) {
+      const account = await accountSession('signin', rawName, (name) => signIn(CONNECT_SERVICE_URL, name, password));
+      await adopt(account, account.name);
+    },
+    signUp: (rawName, password, email) => accountSession('signup', rawName, (name) => signUp(CONNECT_SERVICE_URL, name, password, email.trim())),
+    adoptAccount: (account) => adopt(account, account.name),
+    async refreshEmail() {
+      const { account } = get();
+      if (!account) return;
+      const same = () => get().account?.token === account.token;
+      try {
+        const email = await accountEmail(account);
+        if (same()) set({ email, emailError: '' });
+      } catch (error) {
+        if (!same()) return;
+        if (statusOf(error) === 401) await dropAccount(m.connect_session_ended());
+        else set({ emailError: failure(error, 'machine') });
+      }
+    },
+    async changeEmail(rawName, password, email) {
+      try { await changeAccountEmail(CONNECT_SERVICE_URL, normalizeGuestUser(rawName), password, email.trim()); }
+      catch (error) { throw new Error(failure(error, 'email')); }
+      if (get().account?.name === normalizeGuestUser(rawName)) void get().refreshEmail();
+    },
+    async confirmEmail(rawName, code) {
+      try { await confirmAccountEmail(CONNECT_SERVICE_URL, normalizeGuestUser(rawName), code.trim()); }
+      catch (error) { throw new Error(failure(error, 'email')); }
+      if (get().account?.name === normalizeGuestUser(rawName)) await get().refreshEmail();
+    },
+    async requestReset(rawLogin) {
+      const login = normalizeGuestUser(rawLogin);
+      try {
+        // A senha da convidada mora na máquina do dono: o serviço não tem o que trocar.
+        if ((await lookupName(login, CONNECT_SERVICE_URL)).kind === 'guest') throw Object.assign(new Error('guest'), { code: 'guest' });
+        await requestPasswordReset(CONNECT_SERVICE_URL, login);
+      } catch (error) {
+        throw new Error((error as { code?: string }).code === 'guest' ? m.connect_reset_guest() : failure(error, 'reset'));
+      }
+    },
+    async confirmReset(rawLogin, code, newPassword) {
+      // A conta guardada é lida antes: lida depois, a leitura atrasada apagaria a que esta troca abre.
+      await get().load();
+      let reset: Awaited<ReturnType<typeof confirmPasswordReset>>;
+      try { reset = await confirmPasswordReset(CONNECT_SERVICE_URL, normalizeGuestUser(rawLogin), code.trim(), newPassword); }
+      catch (error) { throw new Error(failure(error, 'reset')); }
+      // O que a pessoa digitou pode ser o e-mail: a conta é a do nome devolvido.
+      await adopt(reset.account, reset.name);
+    },
     async signInAnywhere(rawName, password) {
       const name = normalizeGuestUser(rawName);
       let found: Awaited<ReturnType<typeof signInByName>>;

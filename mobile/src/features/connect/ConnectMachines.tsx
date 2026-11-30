@@ -12,13 +12,18 @@ import { useSettingsColors, withAlpha } from '../config/colors';
 import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Field, MachineSheet, Notice, styles as machineStyles, useMachineAction } from '../machines/parts';
 import { ownServers, useServers } from '../../stores/servers';
-import { missingMachines, needsEntry, readInstallCode, sameMachine, useConnect } from './connectStore';
+import { prefs } from '../../stores/prefs';
+import { looksLikeEmail, missingMachines, needsEntry, readInstallCode, sameMachine, useConnect } from './connectStore';
+import { EmailCodeStep } from './EmailCodeStep';
 import { ConnectMark } from './ConnectHero';
 import { LoginSubmit } from '../login/LoginFields';
 import { haptic } from '../../ui/haptics';
 import * as m from '../../paraglide/messages';
 
 const DEVICES_REFRESH_MS = 10_000;
+const EMAIL_BANNER_KEY = 'cp_connect_email_banner_v1:';
+// O aviso adiado volta depois deste prazo: a conta sem e-mail não recupera a senha.
+const EMAIL_BANNER_SNOOZE_MS = 7 * 24 * 60 * 60_000;
 
 function confirm(title: string, body: string, label: string, onYes: () => void, destructive = false) {
   Alert.alert(title, body, [
@@ -42,6 +47,7 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
   const refresh = () => {
     void useConnect.getState().refreshMachines();
     void useConnect.getState().refreshDevices();
+    void useConnect.getState().refreshEmail();
   };
   useEffect(() => {
     mounted.current = true;
@@ -84,6 +90,9 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
   };
   const enterLabel = picked.length === 1 ? m.login_guest_enter_one() : m.login_guest_enter_many({ n: String(picked.length) });
   const account = useConnect((s) => s.account?.name ?? '');
+  const [editingEmail, setEditingEmail] = useState(false);
+  const [emailSaved, setEmailSaved] = useState('');
+  const editEmail = () => { haptic.selection(); setEmailSaved(''); setEditingEmail(true); };
   return <>
     <View style={[styles.header, { borderColor: c.border }]}>
       <ConnectMark size={40} />
@@ -93,6 +102,7 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
       </View>
     </View>
     <DeviceState />
+    <EmailBanner onAdd={editEmail} />
     {/* Máquina sem a versão nova ainda pede a aprovação nela mesma. */}
     {waiting.map((machine) => <View key={machine.machine_id} style={styles.waiting}>
       <ActivityIndicator color={c.accent} />
@@ -120,7 +130,31 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
     </MachineGroup> : null}
     <ConnectRecovery servers={enabled} />
     {status === 'approved' ? <AccountDevices /> : null}
-    <AccountRows />
+    <AccountRows onEmail={editEmail} />
+    <Notice text={emailSaved} />
+    {editingEmail ? <EmailSheet onClose={() => setEditingEmail(false)}
+      onConfirmed={() => { setEditingEmail(false); setEmailSaved(m.connect_email_confirmed()); }} /> : null}
+  </>;
+}
+
+/** Conta sem e-mail confirmado não recupera a senha: o aviso pode ser adiado por uma semana, por conta. */
+function EmailBanner({ onAdd }: { onAdd: () => void }) {
+  const name = useConnect((s) => s.account?.name ?? '');
+  const missing = useConnect((s) => !!s.email && !s.email.email);
+  const [dismissed, setDismissed] = useState('');
+  const key = EMAIL_BANNER_KEY + name;
+  if (!missing || dismissed === name || Date.now() < (prefs.getNumber(key) ?? 0) + EMAIL_BANNER_SNOOZE_MS) return null;
+  const later = () => {
+    haptic.selection();
+    try { prefs.set(key, Date.now()); } catch { /* sem gravar, some só até a próxima abertura */ }
+    setDismissed(name);
+  };
+  return <>
+    <InfoNotice text={m.connect_email_banner()} />
+    <MachineGroup>
+      <MachineRow title={m.connect_email_add()} action onPress={onAdd} />
+      <MachineRow title={m.connect_email_later()} onPress={later} />
+    </MachineGroup>
   </>;
 }
 
@@ -257,8 +291,10 @@ function AccountDevices() {
   </>;
 }
 
-function AccountRows() {
+function AccountRows({ onEmail }: { onEmail: () => void }) {
   const name = useConnect((s) => s.account?.name);
+  const email = useConnect((s) => s.email);
+  const emailError = useConnect((s) => s.emailError);
   const [changing, setChanging] = useState(false);
   const action = useMachineAction();
   const endSessions = () => confirm(m.connect_end_sessions(), m.connect_end_sessions_body(), m.connect_end_sessions(),
@@ -266,14 +302,51 @@ function AccountRows() {
   return <>
     <MachineGroup>
       <MachineRow title={m.connect_account()} value={name} />
+      <MachineRow title={m.connect_email()} value={email ? email.email ?? undefined : emailError ? undefined : m.comum_carregando()}
+        description={email?.pending ? m.connect_email_pending({ email: email.pending }) : undefined} />
+      <MachineRow title={email?.email ? m.connect_email_change() : m.connect_email_add()} disabled={action.busy} onPress={onEmail} />
       <MachineRow title={m.connect_password_title()} disabled={action.busy} onPress={() => setChanging(true)} />
       <MachineRow title={m.connect_sign_out()} action disabled={action.busy} onPress={() => { void action.run(() => useConnect.getState().signOut(), () => {}); }} />
       <MachineRow title={m.connect_end_sessions()} danger action disabled={action.busy} onPress={endSessions} />
     </MachineGroup>
     <MachineHelp>{m.connect_sign_out_help()}</MachineHelp>
+    <Notice text={emailError} error />
     <Notice text={action.error} error />
     {changing ? <PasswordSheet onClose={() => setChanging(false)} /> : null}
   </>;
+}
+
+function EmailSheet({ onClose, onConfirmed }: { onClose: () => void; onConfirmed: () => void }) {
+  const name = useConnect((s) => s.account?.name ?? '');
+  const title = useConnect((s) => (s.email?.email ? m.connect_email_change() : m.connect_email_add()));
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  // Para onde o código foi: a etapa seguinte e o reenviar usam este, não o campo.
+  const [sentTo, setSentTo] = useState('');
+  const action = useMachineAction();
+  const ready = !action.busy && looksLikeEmail(email) && !!password;
+  const submit = () => {
+    if (!ready) return;
+    void action.run(async () => {
+      try { await useConnect.getState().changeEmail(name, password, email); }
+      catch (error) { haptic.error(); throw error; }
+      haptic.success();
+    }, () => setSentTo(email.trim()));
+  };
+  return <MachineSheet title={title} onClose={onClose}>
+    <View style={machineStyles.content}>
+      {sentTo ? <EmailCodeStep name={name} email={sentTo} password={password} onDone={onConfirmed} onLater={onClose} /> : <>
+        <Field label={m.connect_email()} value={email} onChangeText={setEmail} editable={!action.busy} keyboardType="email-address"
+          textContentType="emailAddress" autoComplete="email" returnKeyType="next" />
+        <Field label={m.connect_email_current_password()} value={password} onChangeText={setPassword} editable={!action.busy} secureTextEntry
+          textContentType="password" autoComplete="current-password" returnKeyType="go" onSubmitEditing={submit} />
+        <Notice text={action.error} error />
+        <View style={machineStyles.actions}>
+          <Pill label={action.busy ? m.mobile_machines_busy() : title} disabled={!ready} onPress={submit} />
+        </View>
+      </>}
+    </View>
+  </MachineSheet>;
 }
 
 function PasswordSheet({ onClose }: { onClose: () => void }) {

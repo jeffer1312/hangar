@@ -98,6 +98,8 @@ beforeEach(async () => {
       if (url.pathname === '/v1/sessions') {
         return JSON.parse(String(init?.body)).password === 'fixture-right' ? json({ token: 'account-token' }) : json({}, 401);
       }
+      if (url.pathname === '/v1/accounts/password-reset/confirm') return json({ token: 'reset-token', name: 'acme' });
+      if (url.pathname === '/v1/accounts/email') return json({ email: 'ana@example.com', pending: null });
       if (url.pathname === '/v1/devices' && init?.method === 'POST') return json({ device_id: 'ad1', device_secret: 'ad-secret' });
       if (url.pathname === '/v1/devices/ad1') return json({ status: deviceStatus });
       if (url.pathname === '/v1/devices') return json([]);
@@ -274,6 +276,33 @@ describe('entrar no Hangar', () => {
     await click(m.login_guest_enter_one());
     await vi.waitFor(() => expect(mocks.replace).toHaveBeenCalledWith('/'));
     expect(useServers.getState().servers.map((s) => s.baseUrl)).toContain(MACHINE_HOST);
+  });
+
+  it('"Esqueci a senha" manda o código pelo e-mail e entra na conta com o nome que o serviço devolveu', async () => {
+    await render();
+    await click(m.connect_forgot_password());
+    await type(m.connect_reset_login(), 'ana@example.com');
+    await click(m.connect_reset_send());
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_reset_sent()));
+    await type(m.connect_email_code(), '123456');
+    await type(m.connect_reset_new_password(), 'new-long-password');
+    await click(m.comum_confirmar());
+
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_signed_in_as({ name: 'acme' })));
+    const sent = vi.mocked(fetch).mock.calls.map(([input, init]) => [new URL(String(input)).pathname, String(init?.body ?? '')]);
+    expect(sent).toContainEqual(['/v1/accounts/password-reset', JSON.stringify({ login: 'ana@example.com' })]);
+    expect(JSON.parse(mocks.vault.get(ACCOUNT_KEY)!)).toMatchObject({ name: 'acme', token: 'reset-token' });
+  });
+
+  it('"Esqueci a senha" de convidada manda pedir ao dono e não pede código', async () => {
+    lookup = () => json({ kind: 'guest', hosts: ['notebook.acme.hangar.dev.br'] });
+    await render();
+    await click(m.connect_forgot_password());
+    await type(m.connect_reset_login(), 'ana.silva');
+    await click(m.connect_reset_send());
+    await vi.waitFor(() => expect(el.textContent).toContain(m.connect_reset_guest()));
+    expect(el.querySelector(`input[aria-label="${m.connect_email_code()}"]`)).toBeNull();
+    expect(vi.mocked(fetch).mock.calls.some(([input]) => new URL(String(input)).pathname === '/v1/accounts/password-reset')).toBe(false);
   });
 
   it('conta que caiu por 401 deixa o aviso no formulário', async () => {

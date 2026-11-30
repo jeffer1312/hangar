@@ -148,7 +148,7 @@ describe('conta do Connect', () => {
     network({ route: () => json({}, 401) });
     await expect(connect().signIn('acme', 'wrong-password')).rejects.toThrow(m.connect_error_login());
     network({ route: () => json({}, 409) });
-    await expect(connect().signUp('acme', 'long-password')).rejects.toThrow(m.connect_error_name_taken());
+    await expect(connect().signUp('acme', 'long-password', 'ana@example.com')).rejects.toThrow(m.connect_error_name_taken());
   });
 
   it('volta ao login quando a sessão da conta acabou', async () => {
@@ -268,6 +268,73 @@ describe('conta do Connect', () => {
 
     await expect(connect().changePassword('wrong-password', 'new-long-password')).rejects.toThrow(m.connect_error_wrong_password());
     expect(connect().account).not.toBeNull();
+  });
+});
+
+describe('e-mail e recuperação da senha', () => {
+  const at = (path: string, response: Response) => ({ url }: Call) => (url.pathname === path ? response : undefined);
+
+  it('criar conta leva o e-mail e só abre a conta depois da etapa do código', async () => {
+    const calls = network({ route: at('/v1/accounts/email', json({ email: null, pending: 'ana@example.com' })) });
+
+    const created = await connect().signUp(' Acme ', 'long-password', ' ana@example.com ');
+    expect(calls.find((call) => call.url.pathname === '/v1/accounts')?.body).toEqual({ name: 'acme', password: 'long-password', email: 'ana@example.com' });
+    expect(created).toEqual({ serviceUrl: CONNECT_SERVICE_URL, token: 'account-token', name: 'acme' });
+    expect(connect().account).toBeNull();
+    expect(vault.has(ACCOUNT_KEY)).toBe(false);
+
+    await connect().adoptAccount(created);
+    await connect().refreshEmail();
+    expect(connect().account?.name).toBe('acme');
+    expect(connect().email).toEqual({ email: null, pending: 'ana@example.com' });
+  });
+
+  it.each([
+    ['senha atual errada', json({}, 401), () => m.connect_error_wrong_password()],
+    ['e-mail inválido', json({ error: 'x', reason: 'email_invalid' }, 422), () => m.connect_email_invalid()],
+    ['envio fora do ar', json({ error: 'x', reason: 'email_unavailable' }, 503), () => m.connect_email_unavailable()],
+  ])('trocar o e-mail com %s diz o motivo', async (_case, answer, message) => {
+    network({ route: at('/v1/accounts/email', answer) });
+    await expect(connect().changeEmail('acme', 'long-password', 'ana@example.com')).rejects.toThrow(message());
+  });
+
+  it.each([
+    ['código errado ou vencido', json({}, 401), () => m.connect_email_code_wrong()],
+    ['e-mail já confirmado por outra conta', json({ error: 'x', reason: 'email_taken' }, 409), () => m.connect_email_taken()],
+  ])('confirmar com %s diz o motivo', async (_case, answer, message) => {
+    network({ route: at('/v1/accounts/email/confirm', answer) });
+    await expect(connect().confirmEmail('acme', '123456')).rejects.toThrow(message());
+  });
+
+  it('convidada não pede código: a senha dela é trocada pelo dono', async () => {
+    const calls = network({ route: at('/v1/lookup', json({ kind: 'guest', hosts: ['notebook.acme.hangar.dev.br'] })) });
+    await expect(connect().requestReset('ana.silva')).rejects.toThrow(m.connect_reset_guest());
+    expect(calls.some((call) => call.url.pathname === '/v1/accounts/password-reset')).toBe(false);
+  });
+
+  it.each([['account'], ['none']])('nome que o serviço diz %s recebe o mesmo pedido de código', async (kind) => {
+    const calls = network({ route: (call) => at('/v1/lookup', json({ kind }))(call) ?? at('/v1/accounts/password-reset', new Response(null, { status: 202 }))(call) });
+    await connect().requestReset(' Ana@Example.com ');
+    expect(calls.find((call) => call.url.pathname === '/v1/accounts/password-reset')?.body).toEqual({ login: 'ana@example.com' });
+  });
+
+  it('a senha trocada pelo código abre a conta com o nome que o serviço devolveu', async () => {
+    const calls = network({ route: at('/v1/accounts/password-reset/confirm', json({ token: 'reset-token', name: 'acme' })) });
+    await connect().confirmReset('ana@example.com', ' 123456 ', 'new-long-password');
+    await settle();
+    expect(calls.find((call) => call.url.pathname === '/v1/accounts/password-reset/confirm')?.body)
+      .toEqual({ login: 'ana@example.com', code: '123456', new_password: 'new-long-password' });
+    expect(connect().account).toEqual({ serviceUrl: CONNECT_SERVICE_URL, token: 'reset-token', name: 'acme' });
+    expect(JSON.parse(vault.get(ACCOUNT_KEY)!).name).toBe('acme');
+  });
+
+  it.each([
+    ['senha fora da regra', json({}, 422), () => m.connect_password_help()],
+    ['código errado', json({}, 401), () => m.connect_email_code_wrong()],
+  ])('recuperar com %s diz o motivo e não abre a conta', async (_case, answer, message) => {
+    network({ route: at('/v1/accounts/password-reset/confirm', answer) });
+    await expect(connect().confirmReset('acme', '123456', 'short')).rejects.toThrow(message());
+    expect(connect().account).toBeNull();
   });
 });
 

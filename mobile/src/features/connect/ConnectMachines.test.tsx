@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { configureApi, installCode, type ConnectMachine, type Server } from '@hangar/core';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
-const mocks = vi.hoisted(() => ({ vault: new Map<string, string>() }));
+const mocks = vi.hoisted(() => ({ vault: new Map<string, string>(), prefs: new Map<string, number>() }));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: async (key: string) => mocks.vault.get(key) ?? null,
   setItemAsync: async (key: string, value: string) => { mocks.vault.set(key, value); },
@@ -21,6 +21,12 @@ vi.mock('react-native-keyboard-controller', () => ({ KeyboardAvoidingView: ({ ch
 vi.mock('expo-blur', () => ({ BlurView: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('expo-glass-effect', () => ({ GlassView: ({ children }: { children: React.ReactNode }) => children, isLiquidGlassAvailable: () => false }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
+vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({ getNumber: (key: string) => mocks.prefs.get(key), set: (key: string, value: number) => { mocks.prefs.set(key, value); },
+  getString: () => undefined, getBoolean: () => undefined, remove: () => {} }) }));
+vi.mock('react-native', async (original) => ({ ...await original<typeof import('react-native')>(),
+  TextInput: (p: { accessibilityLabel?: string; value?: string; onChangeText?: (t: string) => void }) =>
+    <input aria-label={p.accessibilityLabel} value={p.value ?? ''} onChange={(e) => p.onChangeText?.(e.target.value)} />,
+}));
 
 import { useServers } from '../../stores/servers';
 import { CONNECT_SERVICE_URL, useConnect } from './connectStore';
@@ -37,6 +43,7 @@ let machineList: ConnectMachine[] = [];
 // Status deste aparelho (`ad1`) na conta e a lista de aparelhos dela.
 let deviceStatus = 'pending';
 let accountRows: unknown[] = [];
+let emailState: { email: string | null; pending: string | null } = { email: 'acme@example.com', pending: null };
 // Relógio fixo: a linha calcula "pediu há" a partir dele; o pedido chegou dois minutos antes.
 const CREATED_AT = 1_794_000_000;
 const NOW = new Date((CREATED_AT + 120) * 1000);
@@ -65,6 +72,8 @@ beforeEach(async () => {
   machineList = [];
   deviceStatus = 'pending';
   accountRows = [];
+  emailState = { email: 'acme@example.com', pending: null };
+  mocks.prefs.clear();
   vi.stubGlobal('fetch', vi.fn(async (input: string, init?: RequestInit) => {
     const url = new URL(input);
     if (url.origin !== CONNECT_SERVICE_URL) return json({});
@@ -73,6 +82,15 @@ beforeEach(async () => {
       return json(machineList);
     }
     if (url.pathname === '/v1/devices') return json(accountRows);
+    if (url.pathname === '/v1/accounts/email' && init?.method === 'PUT') {
+      emailState = { ...emailState, pending: JSON.parse(String(init.body)).email };
+      return new Response(null, { status: 202 });
+    }
+    if (url.pathname === '/v1/accounts/email') return json(emailState);
+    if (url.pathname === '/v1/accounts/email/confirm') {
+      emailState = { email: emailState.pending, pending: null };
+      return new Response(null, { status: 204 });
+    }
     if (url.pathname === '/v1/devices/ad1') return json({ status: deviceStatus });
     if (init?.method === 'DELETE') return new Response(null, { status: 204 });
     return json({ status: 'approved' });
@@ -169,4 +187,52 @@ it('liberado lista os aparelhos da conta, e o pendente se libera pelo alerta, co
   await vi.waitFor(() => expect(serviceCalls().filter((call) => call.url.pathname === '/v1/devices/ad2/approve')
     .map((call) => `${call.method} ${call.device}`)).toEqual(['POST ad1']));
   alert.mockRestore();
+});
+
+async function type(label: string, value: string) {
+  const input = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement;
+  expect(input, label).toBeTruthy();
+  await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, value); input.dispatchEvent(new Event('input', { bubbles: true })); });
+}
+const remount = async () => {
+  await act(async () => root.unmount());
+  root = createRoot(el);
+  await render();
+};
+
+it('sem e-mail confirmado mostra o aviso, e "Depois" o esconde por sete dias', async () => {
+  emailState = { email: null, pending: null };
+  await render();
+  await vi.waitFor(() => expect(el.textContent).toContain(m.connect_email_banner()));
+  expect(button(m.connect_email_add())).toBeTruthy();
+
+  await act(async () => button(m.connect_email_later())!.click());
+  expect(el.textContent).not.toContain(m.connect_email_banner());
+  await remount();
+  expect(el.textContent).not.toContain(m.connect_email_banner());
+
+  vi.setSystemTime(new Date(NOW.getTime() + 8 * 24 * 60 * 60_000));
+  await remount();
+  expect(el.textContent).toContain(m.connect_email_banner());
+});
+
+it('trocar o e-mail pede a senha atual e confirma pelo código', async () => {
+  await render();
+  await vi.waitFor(() => expect(el.textContent).toContain('acme@example.com'));
+  expect(el.textContent).not.toContain(m.connect_email_banner());
+
+  await act(async () => button(m.connect_email_change())!.click());
+  await type(m.connect_email(), 'new@example.com');
+  await type(m.connect_email_current_password(), 'long-password');
+  const send = [...el.querySelectorAll('[role="button"]')].filter((b) => b.getAttribute('aria-label') === m.connect_email_change()).at(-1) as HTMLElement;
+  await act(async () => send.click());
+  await vi.waitFor(() => expect(el.textContent).toContain(m.connect_email_code_hint({ email: 'new@example.com' })));
+  await type(m.connect_email_code(), '123456');
+  await act(async () => button(m.comum_confirmar())!.click());
+
+  await vi.waitFor(() => expect(el.textContent).toContain(m.connect_email_confirmed()));
+  await vi.waitFor(() => expect(el.textContent).toContain('new@example.com'));
+  const bodies = vi.mocked(fetch).mock.calls.filter(([input, init]) => new URL(String(input)).pathname.startsWith('/v1/accounts/email') && init?.body)
+    .map(([, init]) => JSON.parse(String(init!.body)));
+  expect(bodies).toEqual([{ name: 'acme', password: 'long-password', email: 'new@example.com' }, { name: 'acme', code: '123456' }]);
 });
