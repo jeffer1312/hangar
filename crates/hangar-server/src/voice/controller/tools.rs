@@ -704,7 +704,11 @@ pub(super) fn warnings_notice(info: &Value) -> String {
 /// Cria a sessão; devolve o nome com que ela nasceu e os avisos dela. O que o usuário não disse fica com o padrão do servidor, como a tela de
 /// criação sem toque, inclusive o modo de permissão (o da conta).
 pub(super) async fn create(machines: &Machines, machine: &str, request: &OpenRequest) -> Result<(String, String), String> {
-    let cwd = folder(machines, machine, &request.folder).await?;
+    let spoken = match &machines.guest_root {
+        Some(root) if request.folder == crate::voice::organizer::DEFAULT_FOLDER => root.to_string_lossy().into_owned(),
+        _ => request.folder.clone(),
+    };
+    let cwd = folder(machines, machine, &spoken).await?;
     let name = match &request.name {
         Some(name) => name.clone(),
         None => {
@@ -715,14 +719,17 @@ pub(super) async fn create(machines: &Machines, machine: &str, request: &OpenReq
         }
     };
     let mut body = json!({"name": name, "cwd": cwd, "provider": request.provider, "model": request.model, "effort": request.effort});
-    if let Some(engine) = &request.engine { body["engine"] = json!(engine); }
     if let Some(headless) = request.headless { body["headless"] = json!(headless); }
-    match (&request.account, request.provider) {
-        (Some(account), "codex") => body["codex_account"] = json!(account),
-        (Some(account), _) => body["config_dir"] = json!(account),
-        (None, _) => {}
+    // Conta, motor e permissão do convidado são os padrões do servidor para ele.
+    if machines.guest_root.is_none() {
+        if let Some(engine) = &request.engine { body["engine"] = json!(engine); }
+        match (&request.account, request.provider) {
+            (Some(account), "codex") => body["codex_account"] = json!(account),
+            (Some(account), _) => body["config_dir"] = json!(account),
+            (None, _) => {}
+        }
+        if let Some(mode) = &request.permission { body["permission_mode"] = json!(mode); }
     }
-    if let Some(mode) = &request.permission { body["permission_mode"] = json!(mode); }
     let created = machines.call(machine, reqwest::Method::POST, "/api/sessions", Some(body)).await?;
     Ok((created["name"].as_str().filter(|n| !n.is_empty()).map_or(name, str::to_owned), warnings_notice(&created)))
 }

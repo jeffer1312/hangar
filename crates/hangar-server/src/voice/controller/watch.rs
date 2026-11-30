@@ -204,7 +204,7 @@ mod tests {
         let book = dir.path().join("peers.json");
         std::fs::write(&book, json!({"morto": {"base_url": format!("http://{dead}"), "token": "t"},
             "volta": {"base_url": format!("http://{ok}"), "token": "t"}}).to_string()).unwrap();
-        let machines = Machines { own: SelfApi::new(here, "t"), peers: Arc::new(PeerClient::new(PeerBook::new(Some(book)))), own_label: "casa".into() };
+        let machines = Machines { own: SelfApi::new(here, "t"), peers: Arc::new(PeerClient::new(PeerBook::new(Some(book)))), own_label: "casa".into(), guest_root: None };
         let backoff: Backoff = Arc::default();
         // Os dois falharam antes e o prazo de espera já venceu: a vigia tentaria de novo; a busca não.
         let expired = Instant::now().checked_sub(Duration::from_secs(1)).unwrap();
