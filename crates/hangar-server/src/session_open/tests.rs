@@ -3293,6 +3293,10 @@ fn a_guest_resumes_in_place_and_never_moves_the_conversation() {
     let as_guest = |s: &mut Value| s["steps"][0]["guest_root"] = json!("<ROOT>");
     let (_, raw, _dir, _root) = run_resume_patched("archive_resume_claude", as_guest, |_| {});
     assert_eq!(raw["steps"][0]["status"], 200, "{}", raw["steps"][0]["body"]);
+    let body = &raw["steps"][0]["body"];
+    for field in ["config_dir", "account_source", "codex_home", "conta"] {
+        assert!(body.get(field).is_none(), "a resposta ao convidado não leva {field} do dono: {body}");
+    }
     let elsewhere = |s: &mut Value| {
         s["steps"][0]["guest_root"] = json!("<ROOT>");
         s["steps"][0]["json"] = json!({"cwd": "<ROOT>/escolhida"});

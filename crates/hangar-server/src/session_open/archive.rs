@@ -81,7 +81,12 @@ pub async fn open_as(host: &dyn super::open::OpenHost, plan: Plan, mut resolved:
     match super::open::open_session(host, resolved, caller).await {
         Ok(mut opened) => {
             // A resposta é a `SessionInfo` do Python; o aviso de conta trocada vai em `avisos`.
-            if let Some(map) = opened.body.as_object_mut() { map.remove("config_dir"); map.remove("account_source"); }
+            if let Some(map) = opened.body.as_object_mut() {
+                map.remove("config_dir");
+                map.remove("account_source");
+                // Pasta e conta Codex são do dono: o convidado não as vê.
+                if matches!(caller, super::OpenCaller::Guest { .. }) { map.remove("codex_home"); map.remove("conta"); }
+            }
             plan.remember_folder(sid);
             Ok(opened)
         }
