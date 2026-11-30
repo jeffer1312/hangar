@@ -6,32 +6,41 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::{extract::{ConnectInfo, FromRequestParts, Request, State}, http::{Method, StatusCode}, response::{IntoResponse, Response}};
 use serde_json::json;
 use std::{net::SocketAddr, path::PathBuf, sync::Arc, time::Duration};
-use super::hub::{Attached, Hello};
+use super::hub::{Attached, Hello, Identity};
 use super::protocol::{ClientMsg, ServerMsg};
 use super::settings::{self, SettingsDto, VoiceSettings};
 
 const HELLO_WITHIN: Duration = Duration::from_secs(10);
 
-/// Só o dono pelo `?token=` (como o terminal); sem Origin: página estranha não tem o token.
+/// O dono pelo `?token=` (como o terminal) ou o convidado com login que o porteiro já reconheceu; sem Origin: página estranha
+/// não tem o token.
 pub async fn ws(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
-    let (client_ip, https) = st.cfg.trusted.resolve(peer.ip(), req.headers());
-    let fwd = crate::proxy::Forward { client_ip, https, guest: None, auth_receipt: None };
-    let token = crate::auth::query_param(req.uri().query(), "token").filter(|t| !t.is_empty());
-    let decision = match st.auth.evaluate(crate::auth::AuthAttempt {
-        profile: crate::auth::Profile::VoiceWebSocket, origin: fwd.client_ip.clone(),
-        presented_token: token.map(String::into_bytes), verified_guest: false, login_guest: false,
-    }).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if decision.status != crate::auth::AuthDecision::OWNER.status {
-        return refusal(req.headers(), decision);
+    let login = req.extensions().get::<crate::login_guests::gate::Login>().cloned();
+    if login.is_none() {
+        let (client_ip, https) = st.cfg.trusted.resolve(peer.ip(), req.headers());
+        let fwd = crate::proxy::Forward { client_ip, https, guest: None, auth_receipt: None };
+        let token = crate::auth::query_param(req.uri().query(), "token").filter(|t| !t.is_empty());
+        let decision = match st.auth.evaluate(crate::auth::AuthAttempt {
+            profile: crate::auth::Profile::VoiceWebSocket, origin: fwd.client_ip.clone(),
+            presented_token: token.map(String::into_bytes), verified_guest: false, login_guest: false,
+        }).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
+        if decision.status != crate::auth::AuthDecision::OWNER.status {
+            return refusal(req.headers(), decision);
+        }
     }
     if req.method() != Method::GET { return refuse(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed"); }
-    let watcher = req.extensions().get::<Watcher>().cloned();
+    // Login revogado ou convite encerrado fecham a chamada.
+    let ended: futures_util::future::BoxFuture<'static, ()> = match req.extensions().get::<crate::login_guests::gate::Watcher>().cloned() {
+        Some(login) => Box::pin(async move { login.until_ended().await }),
+        None => { let invite = req.extensions().get::<Watcher>().cloned(); Box::pin(async move { Watcher::ended(invite.as_ref()).await }) }
+    };
+    let who = Identity::from_login(login.as_ref());
     let (mut parts, _) = req.into_parts();
     let ws = match WebSocketUpgrade::from_request_parts(&mut parts, &()).await {
         Ok(ws) => ws,
         Err(_) => return refuse(StatusCode::BAD_REQUEST, "voice_websocket_required"),
     };
-    ws.on_upgrade(move |socket| serve_socket(st, socket, watcher))
+    ws.on_upgrade(move |socket| serve_socket(st, socket, ended, who))
 }
 
 /// Aparelho que dormiu deixa o socket meio aberto: sem nada dele por este tempo (o cliente pinga a cada 10 s), a conexão
@@ -61,19 +70,18 @@ async fn first_text(socket: &mut WebSocket) -> Option<ClientMsg> {
     }
 }
 
-async fn serve_socket(st: Arc<AppState>, mut socket: WebSocket, watcher: Option<Watcher>) {
+async fn serve_socket(st: Arc<AppState>, mut socket: WebSocket, ended: futures_util::future::BoxFuture<'static, ()>, who: Identity) {
     let hello = match tokio::time::timeout(HELLO_WITHIN, first_text(&mut socket)).await {
         Ok(Some(ClientMsg::Hello { client, screen, caps, actions })) => Hello { client, screen, caps, actions },
         _ => return refuse_socket(socket, "bad_hello").await,
     };
-    let Attached { epoch, mut from_call } = match st.voice.attach(&st, hello).await {
+    let Attached { epoch, mut from_call } = match st.voice.attach(&st, hello, who).await {
         Ok(attached) => attached,
         Err(code) => return refuse_socket(socket, code).await,
     };
     let mut heard = tokio::time::Instant::now();
     // Fora do laço: recriado a cada mensagem, o relógio do vigia nunca chegaria ao fim.
-    let ended = Watcher::ended(watcher.as_ref());
-    tokio::pin!(ended);
+    let mut ended = ended;
     loop {
         tokio::select! {
             _ = &mut ended => {
@@ -110,12 +118,18 @@ async fn serve_socket(st: Arc<AppState>, mut socket: WebSocket, watcher: Option<
 
 async fn close(socket: &mut WebSocket) { let _ = tokio::time::timeout(SEND_WITHIN, socket.send(Message::Close(None))).await; }
 
+/// O dono ou o convidado com login que o porteiro reconheceu; `None` é recusa.
+fn caller(owner: bool, req: &Request) -> Option<Identity> {
+    if owner { return Some(Identity::Owner); }
+    req.extensions().get::<crate::login_guests::gate::Login>().map(|login| Identity::from_login(Some(login)))
+}
+
 pub async fn settings_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (fwd, owner) = match crate::routes::gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner { return unauthorized(&st, req.headers().clone(), &fwd, req.method().clone(), req.uri().query().map(str::to_owned)).await; }
+    let Some(who) = caller(owner, &req) else { return unauthorized(&st, req.headers().clone(), &fwd, req.method().clone(), req.uri().query().map(str::to_owned)).await };
     let (home, claude_dir) = (st.voice.home().to_path_buf(), st.voice.claude_dir().to_path_buf());
     let headers = req.headers().clone();
-    let mut resp = settings_reply(&st, req, home, claude_dir).await;
+    let mut resp = settings_reply(&st, req, home, claude_dir, who).await;
     // Mesmo CORS das outras rotas do dono: PWA servido por outro servidor lê a resposta.
     crate::routes::cors(&headers, resp.headers_mut());
     resp
@@ -123,15 +137,15 @@ pub async fn settings_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): 
 
 pub async fn memory_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (fwd, owner) = match crate::routes::gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner { return unauthorized(&st, req.headers().clone(), &fwd, req.method().clone(), req.uri().query().map(str::to_owned)).await; }
+    let Some(who) = caller(owner, &req) else { return unauthorized(&st, req.headers().clone(), &fwd, req.method().clone(), req.uri().query().map(str::to_owned)).await };
     let headers = req.headers().clone();
-    let mut resp = memory_reply(&st, req, "/api/voice/memory").await;
+    let mut resp = memory_reply(&st, req, "/api/voice/memory", &who).await;
     crate::routes::cors(&headers, resp.headers_mut());
     resp
 }
 
-async fn memory_reply(st: &AppState, req: Request, base: &str) -> Response {
-    let file = super::memory::memory_path(&settings::voice_dir(st.voice.home()));
+async fn memory_reply(st: &AppState, req: Request, base: &str, who: &Identity) -> Response {
+    let file = super::memory::memory_path(&who.voice_dir(st.voice.home()));
     let id = req.uri().path().strip_prefix(base).and_then(|rest| rest.strip_prefix('/')).filter(|s| !s.is_empty()).map(str::to_owned);
     match (req.method().clone(), id) {
         (Method::GET, None) => match tokio::task::spawn_blocking(move || super::memory::load(&file)).await {
@@ -177,13 +191,14 @@ pub async fn preflight(req: Request) -> Response {
 /// Quanto o `GET` das configurações espera pela lista de vozes do Codex.
 const VOICE_LIST_IN_GET: std::time::Duration = std::time::Duration::from_millis(1500);
 
-async fn settings_reply(st: &Arc<AppState>, req: Request, home: PathBuf, claude_dir: PathBuf) -> Response {
+async fn settings_reply(st: &Arc<AppState>, req: Request, home: PathBuf, claude_dir: PathBuf, who: Identity) -> Response {
+    let dir = who.voice_dir(&home);
     match *req.method() {
         Method::GET => {
-            let env_key = st.voice.env_jev_key();
-            let read = tokio::task::spawn_blocking(move || (settings::read_gate(&home, &claude_dir, env_key), settings::read_settings(&home))).await;
+            let (env_key, hub, reader) = (st.voice.env_jev_key(), st.voice.clone(), who.clone());
+            let read = tokio::task::spawn_blocking(move || (settings::read_gate(&home, &claude_dir, env_key), hub.settings_for(&reader))).await;
             let Ok((gate, current)) = read else { return refuse(StatusCode::INTERNAL_SERVER_ERROR, "settings_read_failed") };
-            let (active, client) = st.voice.call_status();
+            let (active, client) = st.voice.call_status(&who);
             let codex = st.accounts.codex_command().is_some();
             // A voz aparece com o Codex instalado e ao menos uma conta Codex; o microfone só abre quando a pessoa liga a chamada.
             // Catálogo ilegível não esconde a voz como "sem conta": a abertura da chamada mostra o erro de verdade.
@@ -199,7 +214,7 @@ async fn settings_reply(st: &Arc<AppState>, req: Request, home: PathBuf, claude_
                     _ => { super::log("voice list slow in settings read: fixed list"); fixed() }
                 }
             };
-            json_response(StatusCode::OK, json!({"enabled": enabled, "codex": codex, "jev": gate.jev.is_some(),
+            json_response(StatusCode::OK, json!({"enabled": enabled, "codex": codex, "jev": who.is_owner() && gate.jev.is_some(),
                 "voices": voices, "settings": SettingsDto::from(&current), "call": {"active": active, "client": client}}))
         }
         Method::PUT => {
@@ -210,18 +225,20 @@ async fn settings_reply(st: &Arc<AppState>, req: Request, home: PathBuf, claude_
                 && settings::voice_refused(read.then_some(list.as_slice()), voice) {
                 return refuse(StatusCode::BAD_REQUEST, "invalid_voice");
             }
-            if !st.voice.account_ids(&st.accounts).await.unwrap_or_default().contains(&dto.codex_account) { return refuse(StatusCode::BAD_REQUEST, "unknown_account"); }
+            // O convidado não escolhe conta: fala sempre pela da voz do dono.
+            if who.is_owner() && !st.voice.account_ids(&st.accounts).await.unwrap_or_default().contains(&dto.codex_account) { return refuse(StatusCode::BAD_REQUEST, "unknown_account"); }
             let keep_style = dto.style.is_none();
             let mut chosen: VoiceSettings = dto.into();
+            if !who.is_owner() { chosen.codex_account = settings::read_settings(&settings::voice_dir(&home)).codex_account; }
             let saved = tokio::task::spawn_blocking({ let mut chosen = chosen.clone(); move || {
                 // Cliente que não conhece o estilo não pode apagar o escolhido em outro.
-                if keep_style { chosen.style = settings::read_settings(&home).style; }
-                settings::write_settings(&home, &chosen).map(|()| chosen.style)
+                if keep_style { chosen.style = settings::read_settings(&dir).style; }
+                settings::write_settings(&dir, &chosen).map(|()| chosen.style)
             } }).await;
             if let Ok(Ok(style)) = &saved { chosen.style = *style; }
             if let Ok(Err(e)) = &saved { super::log(format!("voice settings write failed kind={:?}", e.kind())); }
             if !matches!(saved, Ok(Ok(_))) { return refuse(StatusCode::INTERNAL_SERVER_ERROR, "settings_write_failed"); }
-            st.voice.apply_settings(&chosen);
+            st.voice.apply_settings(&who, &chosen);
             json_response(StatusCode::OK, json!({"settings": SettingsDto::from(&chosen)}))
         }
         _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),

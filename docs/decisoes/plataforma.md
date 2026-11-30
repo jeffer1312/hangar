@@ -6396,3 +6396,28 @@ Os cinco achados deixados pelo PR #406 eram reais no código de 29/11. As regras
   enable, disable, delete, run) chama as rotas de `/api/scheduled-tasks` dentro do processo, como o
   dono; `hangar-send --tasks` é a reserva para sessão sem a tool. Criar sem `target` agenda na
   própria sessão de quem chama. Antes, o dono criava à mão o que um agente pedia.
+
+## Voz ao vivo do convidado com login (30/11/2026)
+
+O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas com o acesso dele.
+
+- **Porteiro e identidade.** `/api/voice`, `/api/voice/settings` e `/api/voice/memory*` entram na lista
+  do login (`login_guests/gate.rs`). O handler lê o `Login` e monta `voice::hub::Identity`; o vigia
+  do login fecha a chamada quando o convidado é revogado.
+- **Uma chamada por servidor, de uma pessoa.** Chamada viva de outra identidade não é tomada: quem
+  chega recebe o código `busy` (nativo e Expo mostram "outra pessoa está usando a voz"). O mesmo
+  convidado em outro aparelho toma a dele, como o dono. `call_status` e o `call` das configurações
+  não mostram a chamada de outra pessoa.
+- **Tudo pelo porteiro.** A API da chamada do convidado usa o token dele, sem peers: lista, histórico,
+  envio, pastas e abertura passam por `visible` e pelo root, e a `hangar_api` herda o limite
+  (`/api/config` volta 403 `erro_fora_do_convidado`). Sem MCP `hangar`, sem Jev, sem shell do Codex
+  (`features.shell_tool` falso, sandbox `read-only`), `cwd` no root e o prompt
+  `organizer::GUEST_PROMPT`, derivado do prompt do dono sem shell, arquivos, máquinas, atalhos,
+  Arquivo nem rotas de administração; o convite da primeira conversa, que lê arquivos, não acontece.
+- **Catálogo próprio, conferido duas vezes.** `guest_tools_for` tira `organizer::GUEST_REFUSED`
+  (máquinas, grupos, `computer`, `observe_system`, atalhos e o Arquivo, que volta quando a busca
+  tiver escopo de convidado) e os campos de servidor, conta, motor e permissão. A chamada recusa
+  essas ferramentas na entrada, mesmo que o modelo as chame. Sessão nova sem pasta dita abre no root.
+- **Pasta por pessoa.** Configurações, memória, conversas e planos do convidado ficam em
+  `~/.hangar/voz/convidados/<id>`; os do dono continuam em `~/.hangar/voz`. A conta Codex gravada
+  pelo convidado é ignorada: vale sempre a da voz do dono.

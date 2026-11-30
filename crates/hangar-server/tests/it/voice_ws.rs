@@ -145,3 +145,155 @@ async fn session_tool_goes_through_own_api_to_the_rust_input() {
     let reply = t.reply_to(42).await;
     assert!(reply["contentItems"][0]["text"].is_string(), "a ferramenta respondeu: {reply}");
 }
+
+
+/// Mensagens até a primeira do tipo `kind`, ela inclusive.
+async fn seen_until(ws: &mut Ws, kind: &str) -> Vec<Value> {
+    let mut seen = Vec::new();
+    loop {
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(10), ws.next()).await.expect("prazo").expect("fim").unwrap();
+        if let Message::Text(t) = msg {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            let last = v["type"] == kind;
+            seen.push(v);
+            if last { return seen; }
+        }
+    }
+}
+
+fn tool_names(start: &Value) -> Vec<String> {
+    start["dynamicTools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect()
+}
+
+const GUEST_REFUSED: [&str; 9] = ["list_machines", "pair_sessions", "unpair_session", "computer", "observe_system", "list_shortcuts",
+    "run_shortcut", "recent_conversations", "reopen_conversation"];
+
+#[tokio::test]
+async fn login_guest_opens_the_call_with_the_guest_access() {
+    let t = voice_support::voice_server_with_guest(false).await;
+    let mut g = open(t.addr, voice_support::GUEST).await.expect("o convidado com login abre a chamada");
+    hello(&mut g, "pwa", json!(["switch_session"])).await;
+    assert!(until(&mut g, "answer").await["sdp"].is_string());
+    let start = t.last("thread/start")["params"].clone();
+    assert_eq!(start["cwd"], json!(t.guest_root.clone().unwrap()), "a pasta dele, nunca a da voz do dono");
+    assert_ne!(start["sandbox"], "danger-full-access");
+    assert_eq!(start["config"]["features.shell_tool"], false, "sem shell nativo");
+    assert!(start["config"]["mcp_servers"].get("hangar").is_none(), "sem MCP hangar");
+    let base = start["baseInstructions"].as_str().unwrap();
+    for owner_only in ["acesso completo", "acesso total", "/api/config", "/api/peers"] { assert!(!base.contains(owner_only), "{owner_only}"); }
+    let names = tool_names(&start);
+    for admin in GUEST_REFUSED { assert!(!names.iter().any(|n| n == admin), "{admin}"); }
+    assert!(names.iter().any(|n| n == "open_session") && names.iter().any(|n| n == "hangar_api"));
+}
+
+#[tokio::test]
+async fn a_live_call_of_another_person_is_never_taken() {
+    for (first, second) in [(fake::OWNER, voice_support::GUEST), (voice_support::GUEST, fake::OWNER)] {
+        let t = voice_support::voice_server_with_guest(false).await;
+        let mut a = open(t.addr, first).await.unwrap();
+        hello(&mut a, "native", json!(["switch_session"])).await;
+        until(&mut a, "answer").await;
+        let mut b = open(t.addr, second).await.unwrap();
+        hello(&mut b, "pwa", json!(["switch_session"])).await;
+        assert_eq!(until(&mut b, "error").await["code"], "busy", "{second} recebe ocupado");
+        send(&mut a, json!({"type": "ping"})).await;
+        let seen = seen_until(&mut a, "pong").await;
+        assert!(!seen.iter().any(|m| m["type"] == "taken"), "{first} continua com a chamada");
+        assert_eq!(t.count("thread/start"), 1);
+        let status = |token: &'static str| { let addr = t.addr; async move {
+            let r = fake::client().get(format!("http://{addr}/api/voice/settings")).bearer_auth(token).send().await.unwrap();
+            r.json::<Value>().await.unwrap()["call"]["active"].clone()
+        } };
+        assert_eq!(status(first).await, true);
+        assert_eq!(status(second).await, false, "a chamada de outra pessoa não aparece");
+    }
+}
+
+#[tokio::test]
+async fn the_same_guest_on_another_device_takes_the_call() {
+    let t = voice_support::voice_server_with_guest(false).await;
+    let mut a = open(t.addr, voice_support::GUEST).await.unwrap();
+    hello(&mut a, "native", json!(["switch_session"])).await;
+    until(&mut a, "answer").await;
+    let mut b = open(t.addr, voice_support::GUEST).await.unwrap();
+    hello(&mut b, "pwa", json!(["switch_session"])).await;
+    assert_eq!(until(&mut a, "taken").await["type"], "taken");
+    assert!(until(&mut b, "answer").await["sdp"].is_string());
+}
+
+#[tokio::test]
+async fn guest_hangar_api_is_refused_on_an_owner_route() {
+    let t = voice_support::voice_server_with_guest(true).await;
+    let mut g = open(t.addr, voice_support::GUEST).await.unwrap();
+    hello(&mut g, "pwa", json!(["switch_session"])).await;
+    until(&mut g, "answer").await;
+    t.spoken_turn("v1", "abre a configuração");
+    t.tool(41, "hangar_api", json!({"method": "GET", "path": "/api/config"}), "v1");
+    let reply = t.reply_to(41).await;
+    let text = reply["contentItems"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("HTTP 403") && text.contains("erro_fora_do_convidado"), "{text}");
+}
+
+#[tokio::test]
+async fn controller_refuses_a_tool_outside_the_guest_catalog() {
+    let t = voice_support::voice_server_with_guest(false).await;
+    let mut g = open(t.addr, voice_support::GUEST).await.unwrap();
+    hello(&mut g, "pwa", json!(["switch_session"])).await;
+    until(&mut g, "answer").await;
+    t.spoken_turn("v1", "quais máquinas tem");
+    t.tool(42, "list_machines", json!({}), "v1");
+    assert_eq!(t.reply_to(42).await["success"], false);
+}
+
+#[tokio::test]
+async fn guest_voice_memory_and_settings_live_apart_from_the_owner() {
+    let t = voice_support::voice_server_with_guest(false).await;
+    let owner_dir = t.home.join(".hangar/voz");
+    let guest_dir = owner_dir.join("convidados").join(voice_support::GUEST_ID);
+    std::fs::create_dir_all(&owner_dir).unwrap();
+    std::fs::write(owner_dir.join("memoria.json"),
+        r#"{"next":1,"entries":[{"id":"m1","kind":"pessoa","text":"Dono","learned":"2026-10-01","confirmed":"2026-10-01"}]}"#).unwrap();
+    let memory = |token: &'static str| { let addr = t.addr; async move {
+        fake::client().get(format!("http://{addr}/api/voice/memory")).bearer_auth(token).send().await.unwrap().json::<Value>().await.unwrap()
+    } };
+    assert_eq!(memory(voice_support::GUEST).await["entries"], json!([]), "o convidado não lê a memória do dono");
+    let gone = fake::client().delete(format!("http://{}/api/voice/memory/m1", t.addr)).bearer_auth(voice_support::GUEST).send().await.unwrap();
+    assert_eq!(gone.status().as_u16(), 404, "nem apaga");
+    let mut g = open(t.addr, voice_support::GUEST).await.unwrap();
+    hello(&mut g, "pwa", json!(["switch_session"])).await;
+    until(&mut g, "answer").await;
+    t.spoken_turn("v1", "lembra que eu sou a Ana");
+    t.tool(43, "remember", json!({"kind": "pessoa", "text": "Ana"}), "v1");
+    assert_eq!(t.reply_to(43).await["success"], true);
+    assert_eq!(memory(voice_support::GUEST).await["entries"][0]["text"], "Ana");
+    assert_eq!(memory(fake::OWNER).await["entries"].as_array().unwrap().len(), 1, "a do dono fica só com a dele");
+    assert!(guest_dir.join("memoria.json").exists());
+    let put = fake::client().put(format!("http://{}/api/voice/settings", t.addr)).bearer_auth(voice_support::GUEST)
+        .header("content-type", "application/json").body(json!({"voice": "sol", "codex_account": "outra",
+            "organizer": {"direct": {"effort": "low"}, "plan": {"effort": "high"}}}).to_string()).send().await.unwrap();
+    assert_eq!(put.status().as_u16(), 200);
+    let settings = |token: &'static str| { let addr = t.addr; async move {
+        fake::client().get(format!("http://{addr}/api/voice/settings")).bearer_auth(token).send().await.unwrap().json::<Value>().await.unwrap()
+    } };
+    let guest = settings(voice_support::GUEST).await;
+    assert_eq!(guest["settings"]["voice"], "sol");
+    assert_eq!(guest["settings"]["codex_account"], "default", "a conta é a da voz do dono");
+    assert_eq!(guest["jev"], false);
+    assert_ne!(settings(fake::OWNER).await["settings"]["voice"], "sol");
+}
+
+#[tokio::test]
+async fn revoking_the_guest_ends_the_guest_call() {
+    let t = voice_support::voice_server_with_guest(false).await;
+    let mut g = open(t.addr, voice_support::GUEST).await.unwrap();
+    hello(&mut g, "pwa", json!(["switch_session"])).await;
+    until(&mut g, "answer").await;
+    send(&mut g, json!({"type": "live"})).await;
+    t.guests.as_ref().unwrap().delete(voice_support::GUEST_ID).unwrap();
+    // O vigia do login confere a cada 5 s.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+    while !t.app_server_saw("<eof>") {
+        assert!(tokio::time::Instant::now() < deadline, "a chamada do convidado revogado continuou");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+}

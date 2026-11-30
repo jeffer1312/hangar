@@ -128,7 +128,9 @@ pub struct CallOptions { pub voice: Option<String>, pub context: String, pub cwd
     pub hangar_mcp: Option<Value>,
     /// Silêncio contínuo que encerra a fala dele para os resultados das sessões (`RESULT_SILENCE` em produção).
     pub result_silence: Duration,
-    pub style: super::settings::Style }
+    pub style: super::settings::Style,
+    /// Pasta do convidado com login que fala; `None` é o dono.
+    pub guest_root: Option<PathBuf> }
 
 /// Sobe o app-server: o filho de verdade em produção, um falso nos testes.
 pub type Spawn = Box<dyn FnOnce() -> futures_util::future::BoxFuture<'static, Result<(Rpc, async_channel::Receiver<Incoming>), RpcError>> + Send>;
@@ -278,7 +280,7 @@ fn memory_context(file: &std::path::Path, style: super::settings::Style, invite:
     let (note, onboarding, voice_prefs) = match super::memory::load(file) {
         Some(entries) => {
             let prefs: Vec<_> = entries.iter().filter(|e| e.kind == super::memory::Kind::Preferencia).cloned().collect();
-            (organizer::memory_note(&super::memory::prompt_block(&entries, today), !entries.is_empty() || !invite), entries.is_empty(),
+            (organizer::memory_note(&super::memory::prompt_block(&entries, today), !entries.is_empty() || !invite), entries.is_empty() && invite,
                 super::memory::prompt_block(&prefs, today))
         }
         None => { log("memory unreadable"); (organizer::memory_note("", true), false, String::new()) }
@@ -307,10 +309,11 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
     for model in models.fit(available.as_deref()) { log(format!("model {model} not in the account; using the account default")); }
     let mut applied = models.direct.clone();
     let memory_file = super::memory::memory_path(&options.voice_dir);
-    let (note, onboarding, voice_prefs) = memory_context(&memory_file, options.style, true);
+    // O convite da primeira conversa lê arquivos da máquina, que o convidado não alcança.
+    let (note, onboarding, voice_prefs) = memory_context(&memory_file, options.style, options.guest_root.is_none());
     log(format!("memory onboarding={onboarding} style={:?}", options.style));
     let start = organizer_start(&config, &own, options.cwd.as_deref(), &options.context, &applied, options.tools.clone(), &note,
-        options.hangar_mcp.as_ref());
+        options.hangar_mcp.as_ref(), options.guest_root.as_deref());
     log(format!("organizer model={} effort={} tier={}", if applied.model.is_some() { "chosen" } else { "config" }, applied.effort,
         applied.tier.as_deref().unwrap_or("config")));
     // A conta lida em paralelo, com prazo curto: falhar só deixa os limites ocultos até a primeira atualização.
@@ -565,7 +568,8 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                     // O retrato é o de agora: a chamada pode ter trocado de sessão, modelo ou memória desde a abertura.
                     let context = if target.is_empty() { "Nenhuma sessão aberta na tela.".to_owned() } else { format!("A sessão na tela agora é {target}.") };
                     let (note, ..) = memory_context(&memory_file, options.style, false);
-                    let start = organizer_start(&config, &own, target_cwd.as_deref(), &context, &applied, options.tools.clone(), &note, options.hangar_mcp.as_ref());
+                    let start = organizer_start(&config, &own, target_cwd.as_deref(), &context, &applied, options.tools.clone(), &note, options.hangar_mcp.as_ref(),
+                        options.guest_root.as_deref());
                     match rpc.request("thread/start", start).await {
                         Ok(fresh) => {
                             spoken.revoke(&turn);
@@ -758,6 +762,11 @@ async fn run_call(options: CallOptions, spawn: Spawn, events: &async_channel::Se
                 Ok(Incoming::Request { id, method, params }) if method == "item/tool/call" && params["threadId"].as_str().is_some_and(|t| t != thread) => {
                     log("tool call refused: organizer replaced");
                     let _ = rpc.respond(id, tool_reply("Este organizador foi substituído; nada foi feito.", false)).await;
+                }
+                Ok(Incoming::Request { id, method, params }) if method == "item/tool/call"
+                    && options.guest_root.is_some() && organizer::GUEST_REFUSED.contains(&params["tool"].as_str().unwrap_or_default()) => {
+                    log("tool call refused: not in the guest catalog");
+                    let _ = rpc.respond(id, tool_reply("Isso não está disponível para este usuário; nada foi feito.", false)).await;
                 }
                 Ok(Incoming::Request { id, method, params }) if method == "item/tool/call" => {
                     let tool = params["tool"].as_str().unwrap_or("?").to_owned();
@@ -1623,7 +1632,7 @@ mod tests {
         // Nunca o HOME real: a chamada cria a pasta própria e os planos aqui.
         let voice_dir = std::env::temp_dir().join(format!("hangar-voice-call-{}", std::process::id()));
         CallOptions { voice: None, context: "ctx".into(), cwd: None, target: "hangar".into(), organizer: ModeModels::default(), tools, handoff_same_thread: true, voice_dir,
-            audio_grace: Duration::from_secs(600), hangar_mcp: None, command_limit: COMMAND_LIMIT, result_silence: Duration::from_millis(600),
+            audio_grace: Duration::from_secs(600), hangar_mcp: None, guest_root: None, command_limit: COMMAND_LIMIT, result_silence: Duration::from_millis(600),
             style: Default::default() }
     }
 

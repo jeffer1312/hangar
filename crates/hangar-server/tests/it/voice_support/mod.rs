@@ -39,10 +39,20 @@ pub struct TestVoice {
     pub addr: SocketAddr,
     pub python: Arc<Fake>,
     pub devices: Arc<hangar_server::connect::devices::Store>,
+    /// Pasta pessoal do servidor de teste; a voz grava em `.hangar/voz` dentro dela.
+    pub home: PathBuf,
+    /// Pasta do convidado com login `GUEST`, quando o servidor tem um.
+    pub guest_root: Option<String>,
+    /// O cadastro desse convidado, para revogá-lo no meio da chamada.
+    pub guests: Option<Arc<hangar_server::login_guests::store::Store>>,
     seen: Seen,
     push: Push,
     _home: tempfile::TempDir,
 }
+
+/// Token do convidado com login dos servidores de `voice_server_with_guest`.
+pub const GUEST: &str = "convidado-com-login";
+pub const GUEST_ID: &str = "ana";
 
 fn js(v: Value) -> axum::response::Response { ([(CONTENT_TYPE, "application/json")], v.to_string()).into_response() }
 
@@ -113,7 +123,11 @@ fn failing_app_server() -> SpawnFactory {
 async fn build(account: Option<&str>, own_api: bool) -> TestVoice { build_with(account, own_api, false, GRACE).await }
 
 async fn build_with(account: Option<&str>, own_api: bool, failing: bool, grace: Duration) -> TestVoice {
-    let home = tempfile::tempdir().unwrap();
+    build_full(account, own_api, failing, grace, false).await
+}
+
+async fn build_full(account: Option<&str>, own_api: bool, failing: bool, grace: Duration, guest: bool) -> TestVoice {
+    let home = crate::physical_tempdir();
     let claude_dir = home.path().join(".claude");
     std::fs::create_dir_all(&claude_dir).unwrap();
     if let Some(account) = account {
@@ -133,11 +147,28 @@ async fn build_with(account: Option<&str>, own_api: bool, failing: bool, grace: 
     if !own_api { state.voice.set_self(fake_api().await, "t"); }
     let devices = Arc::new(hangar_server::connect::devices::Store::new(home.path().join("connect"), None));
     state.connect_devices = devices.clone();
+    let mut guests = None;
+    let guest_root = guest.then(|| {
+        use hangar_server::login_guests::{Service, Settings};
+        let root = home.path().join("ana");
+        std::fs::create_dir_all(&root).unwrap();
+        let service = Service::new(Settings { guests: home.path().join("guests.json"), vault: home.path().join("vault.json"),
+            runtime_config: home.path().join("runtime-config.json"), sync_enabled: false, bootstrap: String::new(),
+            secret: b"fixture".to_vec(), secure: false, rate_max: 10.into(), rate_window: 300.into() });
+        service.store.create("Ana", root.to_str().unwrap(), false, true, GUEST_ID.into(), GUEST.into()).unwrap();
+        state.share = None;
+        guests = Some(service.store.clone());
+        state.login_guests = Arc::new(service);
+        root.to_string_lossy().into_owned()
+    });
     let addr = fake::spawn_state(state).await;
-    TestVoice { addr, python, devices, seen, push, _home: home }
+    TestVoice { addr, python, devices, home: home.path().to_path_buf(), guest_root, guests, seen, push, _home: home }
 }
 
 pub async fn voice_server() -> TestVoice { build(None, false).await }
+
+/// Com o convidado com login `GUEST`; `own_api` como em `build`.
+pub async fn voice_server_with_guest(own_api: bool) -> TestVoice { build_full(None, own_api, false, GRACE, true).await }
 
 pub async fn voice_server_with_account(account: &str) -> TestVoice { build(Some(account), false).await }
 
