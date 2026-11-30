@@ -107,7 +107,8 @@ impl DimValue {
     pub fn step_id(value: &str) -> DimValue {
         let (Some(date), Some(name)) = (value.get(..11), value.get(11..)) else { return DimValue::OTHER };
         let date_ok = date.bytes().enumerate().all(|(i, b)| if matches!(i, 4 | 7 | 10) { b == b'-' } else { b.is_ascii_digit() });
-        let name_ok = !name.is_empty() && name.len() <= 80 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        // 53 depois da data: o id inteiro cabe nos 64 de `is_name`.
+        let name_ok = !name.is_empty() && name.len() <= 53 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
         if date_ok && name_ok && is_name(value) { DimValue(Cow::Owned(value.to_owned())) } else { DimValue::OTHER }
     }
 
@@ -1088,5 +1089,24 @@ mod tests {
         assert_eq!(DimValue::step_id("2026-11-17-Meu Passo"), DimValue::OTHER);
         assert_eq!(DimValue::step_id("/home/x/2026-11-17-a"), DimValue::OTHER);
         assert_eq!(DimValue::step_id("2026-11-17-"), DimValue::OTHER);
+        let long = |n: usize| format!("2026-11-17-{}", "a".repeat(n));
+        assert_eq!(DimValue::step_id(&long(53)).as_str(), long(53), "o id inteiro cabe nos 64 do receptor");
+        assert_eq!(DimValue::step_id(&long(54)), DimValue::OTHER);
+    }
+
+    /// Passo novo de `docs/atualizacoes/` com nome longo demais sairia `other` na falha dele.
+    #[test]
+    fn every_shipped_update_step_has_a_telemetry_id() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/atualizacoes");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|ext| ext != "md") { continue; }
+            let id = path.file_stem().unwrap().to_string_lossy().into_owned();
+            if id == "README" { continue; }
+            assert_ne!(DimValue::step_id(&id), DimValue::OTHER, "{id}");
+            seen += 1;
+        }
+        assert!(seen > 10, "sem passos em {}", dir.display());
     }
 }

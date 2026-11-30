@@ -546,7 +546,10 @@ mod tests {
         const FILE_SUFFIXES: &[&str] = &["ts", "tsx", "rs", "json", "css", "db", "main", "md"];
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
         let mut files = Vec::new();
-        for dir in ["../../mobile/src", "../../packages/core/src", "../../desktop-native/src"] { client_sources(&root.join(dir), &mut files); }
+        for dir in ["../../mobile/src", "../../packages/core/src", "../../desktop-native/src"] {
+            let dir = root.join(dir);
+            client_sources(&dir, &mut files).unwrap_or_else(|error| panic!("{}: {error}", dir.display()));
+        }
         assert!(files.len() > 100, "a varredura não achou os clientes: {}", files.len());
         let mut missing = std::collections::BTreeSet::new();
         for (path, text) in &files {
@@ -571,21 +574,22 @@ mod tests {
         assert!(missing.is_empty(), "faltam nas listas de events.rs/diary.rs:\n{}", missing.into_iter().collect::<Vec<_>>().join("\n"));
     }
 
-    fn client_sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) {
-        let Ok(entries) = std::fs::read_dir(dir) else { return };
-        for entry in entries.flatten() {
+    fn client_sources(dir: &std::path::Path, out: &mut Vec<(String, String)>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let entry = entry?;
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().into_owned();
             if path.is_dir() {
-                if !matches!(name.as_str(), "tests" | "__tests__") { client_sources(&path, out); }
+                if !matches!(name.as_str(), "tests" | "__tests__") { client_sources(&path, out)?; }
                 continue;
             }
             let test = name.contains(".test.") || name.ends_with("tests.rs") || name.ends_with("_test.rs");
             if test || !(name.ends_with(".ts") || name.ends_with(".tsx") || name.ends_with(".rs")) { continue; }
-            let Ok(mut text) = std::fs::read_to_string(&path) else { continue };
+            let mut text = std::fs::read_to_string(&path)?;
             if name.ends_with(".rs") && let Some(cut) = text.find("#[cfg(test)]") { text.truncate(cut); }
             out.push((path.display().to_string(), text));
         }
+        Ok(())
     }
 
     /// Cada literal entre aspas da mesma linha, com a posição da aspa de abertura.

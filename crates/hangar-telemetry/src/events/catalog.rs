@@ -510,7 +510,7 @@ pub const API_ROUTES: &[(&str, &str)] = &[
     ("/api/sessions/{}/steer", "sessions.steer"), ("/api/sessions/{}/subagents", "sessions.subagents"),
     ("/api/sessions/{}/term", "sessions.term"), ("/api/sessions/{}/term-input", "sessions.term_input"),
     ("/api/sessions/{}/transcribe", "sessions.transcribe"), ("/api/sessions/{}/work-review", "sessions.work_review"),
-    ("/api/sessions/{}/workflows", "sessions.workflows"), ("/api/sessions/s/uploads/{}", "sessions.s.uploads.item"),
+    ("/api/sessions/{}/workflows", "sessions.workflows"), ("/api/sessions/{}/uploads/{}", "sessions.s.uploads.item"),
     ("/api/sync/guests/{}/delete", "sync.guests.delete"),
     ("/api/transcription/providers/{}/test", "transcription.providers.test"),
     ("/api/vault/entries/{}", "vault.entries.item"), ("/api/vault/requests/{}", "vault.requests.item"),

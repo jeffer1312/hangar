@@ -107,7 +107,7 @@ function readReach(server: Server, base: string): Promise<unknown> {
     const response = await fetch(`${base}/api/alcance`, {
       headers: { Authorization: `Bearer ${server.token}` }, signal: AbortSignal.timeout(8000), redirect: 'error',
     });
-    if (!response.ok) throw new Error(`remote_discovery_http_${response.status}`);
+    if (!response.ok) throw Object.assign(new Error(`remote_discovery_http_${response.status}`), { status: response.status });
     return await response.json() as unknown;
   })();
   const entry = { promise, expires: Date.now() + 30_000 };

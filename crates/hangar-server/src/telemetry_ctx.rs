@@ -130,7 +130,9 @@ fn installed_files(home: &std::path::Path) -> Vec<(&'static str, String)> {
     } else if cfg!(target_os = "macos") {
         Some(home.join("Library/LaunchAgents/br.dev.hangar.backend.plist"))
     } else {
-        Some(home.join(".config/systemd/user/hangar-backend.service"))
+        // Como o instalador: `XDG_CONFIG_HOME` quando definido e não vazio.
+        let config = std::env::var_os("XDG_CONFIG_HOME").filter(|dir| !dir.is_empty()).map_or_else(|| home.join(".config"), std::path::PathBuf::from);
+        Some(config.join("systemd/user/hangar-backend.service"))
     };
     [("file.launcher", Some(bin.join(format!("hangar-launcher{exe}")))), ("file.hooks", Some(bin.join(format!("hangar-hooks{exe}")))),
         ("file.current", Some(hangar.join("current"))), ("file.service", service)]

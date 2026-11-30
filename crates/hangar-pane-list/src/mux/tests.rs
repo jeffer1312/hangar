@@ -309,6 +309,18 @@ async fn a_failed_version_probe_is_retried_not_kept_as_a_refusal() {
     assert_eq!((cli.calls(), cli.reads()), (2, 2));
 }
 
+/// O `-V` que responde sem a versão do psmux respondeu: a queda é a da versão, não a da sondagem sem resposta.
+#[tokio::test]
+async fn an_unrecognized_version_reply_is_not_an_unanswered_probe() {
+    let cli = FakeCli::new("tmux 3.5a");
+    let a = FakeServer::start("ka", LINE_A.into());
+    a.register(&cli.data, "a", "ka");
+    cli.lists(LINE_A);
+    cli.mux(ROOMY).list_panes().await.unwrap();
+    cli.mux(ROOMY).list_panes().await.unwrap();
+    assert_eq!(cli.diary().iter().map(|off| off.cause).collect::<Vec<_>>(), ["psmux_direct_version"]);
+}
+
 #[tokio::test]
 async fn a_slow_version_probe_leaves_the_cli_its_deadline() {
     let cli = FakeCli::new(V340);

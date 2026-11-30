@@ -316,17 +316,32 @@ pub(crate) async fn record_action(st: &AppState, period: Collection, origin: Own
 
 /// Registra uma falha que o servidor percebeu sozinho (`events::HEALTH`), com a causa fechada e o
 /// retrato da máquina (e da sessão `session`, quando é de uma). `extra` leva chaves de `events::CONTEXT`
-/// próprias da falha; `at` é quando ela aconteceu, se não foi agora. Sem coleta ligada não grava nada e devolve `false`.
+/// próprias da falha; `at` é quando ela aconteceu, se não foi agora. Sem coleta ligada não grava nada.
 /// Quem chama já limita a repetição (uma vez por minuto por sessão e código, como o log).
 pub(crate) fn report_health(code: &'static str, cause: &str, severity: hangar_usage_diary::Severity, session: Option<&str>,
-                            extra: Vec<(&'static str, String)>, at: Option<chrono::DateTime<chrono::FixedOffset>>) -> bool {
+                            extra: Vec<(&'static str, String)>, at: Option<chrono::DateTime<chrono::FixedOffset>>) {
+    let Some(write) = health_write(code, cause, severity, session, extra, at) else { return };
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            // O retrato da máquina lê memória e discos: fora da thread do runtime, junto da gravação.
+            let task = handle.spawn_blocking(move || { write(); });
+            // Pânico ao ler o retrato ou gravar não some calado: vai ao diário como a tarefa da telemetria que caiu.
+            handle.spawn(async move { if task.await.is_err() && let Some(st) = APP.get().and_then(std::sync::Weak::upgrade) { crate::telemetry_routes::task_failed(&st.diag); } });
+        }
+        Err(_) => { write(); }
+    }
+}
+
+/// O registro de saúde pronto para gravar, que diz se gravou; `None` sem coleta ligada.
+fn health_write(code: &'static str, cause: &str, severity: hangar_usage_diary::Severity, session: Option<&str>,
+                extra: Vec<(&'static str, String)>, at: Option<chrono::DateTime<chrono::FixedOffset>>) -> Option<impl FnOnce() -> bool + Send + 'static> {
     let Some(health) = hangar_telemetry::events::HEALTH.iter().find(|h| h.code == code) else {
         debug_assert!(false, "código de saúde fora de events::HEALTH: {code}");
-        return false;
+        return None;
     };
-    let Some(period) = installed().and_then(Telemetry::collection) else { return false };
-    let Some(st) = APP.get().and_then(std::sync::Weak::upgrade) else { return false };
-    let Some(base) = crate::diag::diary_base(&st) else { return false };
+    let period = installed().and_then(Telemetry::collection)?;
+    let st = APP.get().and_then(std::sync::Weak::upgrade)?;
+    let base = crate::diag::diary_base(&st)?;
     // A falha de uma vida anterior (`at`) vai no lote do binário dela e sem o retrato de agora, que seria de outra máquina.
     let previous = at.is_some();
     let build = installed().filter(|_| previous).map(|t| t.previous_build().to_owned());
@@ -334,30 +349,25 @@ pub(crate) fn report_health(code: &'static str, cause: &str, severity: hangar_us
     let now = chrono::Local::now().fixed_offset();
     // A sessão é lida agora, como em `record_action`: na vez da gravação ela já pode estar noutro estado, ou ser outra.
     let session = session.map(|name| crate::telemetry_ctx::session(&st, &name)).unwrap_or_default();
-    // O retrato da máquina lê memória e discos: fora da thread do runtime, junto da gravação.
-    let write = move || {
+    Some(move || {
         let mut ctx = if previous { Vec::new() } else { crate::telemetry_ctx::machine(&st) };
         ctx.extend(session);
         ctx.extend(extra);
-        if let Err(error) = hangar_usage_diary::record_health(&base, &period.id, now, at, event, code, &cause, severity, &ctx, build.as_deref()) {
-            tracing::warn!(code = "telemetry_diary_write_failed", ?error, "falha ao gravar saúde no diário da telemetria");
+        match hangar_usage_diary::record_health(&base, &period.id, now, at, event, code, &cause, severity, &ctx, build.as_deref()) {
+            Ok(_) => true,
+            Err(error) => {
+                tracing::warn!(code = "telemetry_diary_write_failed", ?error, "falha ao gravar saúde no diário da telemetria");
+                false
+            }
         }
-    };
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => {
-            let task = handle.spawn_blocking(write);
-            // Pânico ao ler o retrato ou gravar não some calado: vai ao diário como a tarefa da telemetria que caiu.
-            handle.spawn(async move { if task.await.is_err() && let Some(st) = APP.get().and_then(std::sync::Weak::upgrade) { crate::telemetry_routes::task_failed(&st.diag); } });
-        }
-        Err(_) => write(),
-    }
-    true
+    })
 }
 
-/// A lista do psmux passou a ir pelo CLI. Quem chama só avisa quando o motivo muda.
+/// A lista do psmux passou a ir pelo CLI. Quem chama só avisa quando o motivo muda; a queda só conta como avisada
+/// com a gravação feita, por isso grava aqui mesmo (uma vez por motivo).
 fn report_psmux_off(off: crate::list::mux::DirectOff) -> bool {
-    report_health("psmux_direct_off", off.cause, hangar_usage_diary::Severity::Warn, None,
-        vec![("psmux_version", off.version.as_str().to_owned())], None)
+    health_write("psmux_direct_off", off.cause, hangar_usage_diary::Severity::Warn, None,
+        vec![("psmux_version", off.version.as_str().to_owned())], None).is_some_and(|write| write())
 }
 
 /// Conta os avisos e erros do log que trazem um `code` da lista `WARN_CODES`, pelo módulo que escreveu; a mensagem

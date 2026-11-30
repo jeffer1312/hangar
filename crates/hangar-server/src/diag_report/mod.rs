@@ -115,7 +115,8 @@ pub async fn build(st: &crate::routes::AppState, input: ClientInput) -> Bundle {
         tokio::task::spawn_blocking(move || collect::diary_gz(&p, &s, collect::DIARY_GZ_MAX))
     };
     let s = &*scrubber;
-    let (versions, sessions, accounts, (diary, server_log, python, updates)) = tokio::join!(
+    let hangar_dir = st.hangar_dir.clone();
+    let (versions, sessions, accounts, (diary, server_log, python, updates), boot) = tokio::join!(
         async { tokio::time::timeout_at(deadline, collect::versions(st, s)).await.unwrap_or_else(|_| collect::Versions::local()) },
         async {
             tokio::time::timeout_at(deadline, collect::sessions(st, s)).await
@@ -123,11 +124,12 @@ pub async fn build(st: &crate::routes::AppState, input: ClientInput) -> Bundle {
         },
         async { tokio::time::timeout_at(deadline, collect::accounts(st, s)).await.unwrap_or_else(|_| Err("diag_deadline".to_owned())) },
         read_logs(base, paths, scrubber.clone(), now, deadline),
+        off_thread(deadline, move || boot_lines(&hangar_dir)),
     );
+    // Leitura que falhou ou passou do prazo não é arquivo ausente.
+    let boot = boot.unwrap_or_else(|_| vec!["(o arquivo da subida não pôde ser lido no prazo)".to_owned()]);
     // Aqui, e não na sonda: a resposta de prazo estourado também passa por esta limpeza.
     let versions = collect::Versions { machine: collect::clean(s, &versions.machine, 80), ..versions };
-    let hangar_dir = st.hangar_dir.clone();
-    let boot = off_thread(deadline, move || boot_lines(&hangar_dir)).await.unwrap_or_default();
     let facts = Facts { now, versions, sessions, accounts, diary, server_log, python, updates, boot };
     let (app, os) = (facts.versions.app(), facts.versions.label());
     let assembled = {

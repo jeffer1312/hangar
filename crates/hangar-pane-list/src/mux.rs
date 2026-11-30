@@ -400,12 +400,13 @@ impl Mux {
         format!("portão {:?}, falhas {misses:?}", direct.gate())
     }
 
-    /// A versão do programa, relida só quando o executável muda. Sem a identidade do arquivo, lê sempre.
-    async fn version_band(&self, deadline: tokio::time::Instant) -> (PsmuxVersion, Option<String>) {
+    /// A versão do programa, relida só quando o executável muda. Sem a identidade do arquivo, lê sempre. O último
+    /// campo diz se o `-V` respondeu: só a resposta vai ao cache, então a versão guardada sempre respondeu.
+    async fn version_band(&self, deadline: tokio::time::Instant) -> (PsmuxVersion, Option<String>, bool) {
         let stamp = stamp(&self.program);
         if let Some(stamp) = &stamp
             && let Some((seen, band)) = VERSIONS.lock().unwrap_or_else(|e| e.into_inner()).get(&self.program)
-            && seen == stamp { return (*band, None); }
+            && seen == stamp { return (*band, None, true); }
         // É a versão do programa chamado; a dos servidores vivos fica provada só pela comparação.
         // Tem o orçamento da leitura direta: um `-V` lento não tira o prazo do CLI.
         let (_, probe) = direct_window(tokio::time::Instant::now(), deadline, self.direct_budget);
@@ -414,7 +415,8 @@ impl Mux {
         if let Some(stamp) = stamp.filter(|_| version.is_some()) {
             VERSIONS.lock().unwrap_or_else(|e| e.into_inner()).insert(self.program.clone(), (stamp, band));
         }
-        (band, version)
+        let answered = version.is_some();
+        (band, version, answered)
     }
 
     async fn read_direct(&self, direct: &Direct, deadline: tokio::time::Instant) -> DirectRead {
@@ -428,11 +430,12 @@ impl Mux {
             _ => {}
         }
         if matches!(gate, Gate::Unchecked) {
-            let (band, seen) = self.version_band(deadline).await;
+            let (band, seen, answered) = self.version_band(deadline).await;
             match band {
                 PsmuxVersion::MinOrNewer => { gate = Gate::Trying(0); direct.set(gate.clone()); }
-                // Sem resposta pode ser a máquina carregada: tenta de novo com a espera. Versão lida só muda com o executável.
-                PsmuxVersion::Unreadable => { direct.off("psmux_direct_version_unread", band, None, true); return DirectRead::Skip; }
+                // Sem resposta pode ser a máquina carregada: tenta de novo com a espera. Versão lida só muda com o executável,
+                // e a resposta sem a versão do psmux também.
+                PsmuxVersion::Unreadable if !answered => { direct.off("psmux_direct_version_unread", band, None, true); return DirectRead::Skip; }
                 _ => { direct.off("psmux_direct_version", band, seen.as_deref(), false); return DirectRead::Skip; }
             }
         }

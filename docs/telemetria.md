@@ -290,8 +290,9 @@ e o nome da sessão nunca são lidos.
   dizer de onde veio. O pedido do app à API (`acao`, `leitura`) e as falhas de rede (`api.sem_rede`, `sse.caiu`,
   `lista.falhou`) levam `action` com o código da rota (o catálogo do `feature_used`, as leituras da lista, da
   conversa e do canal ao vivo, como `session.history`, e as outras rotas que os apps chamam, pelo modelo da rota, como
-  `sessions.permission_modes`), o status exato (`http_409`) e, em `causa`, o código do servidor quando ele é
-  conhecido (os `erro_*` fixos do servidor). A falha que diz qual máquina caiu (`servidor.parado`) leva `alvo`:
+  `sessions.permission_modes`), o status exato (`http_409`) só quando o servidor respondeu e, em `causa`, o código
+  do servidor quando ele é conhecido (os `erro_*` fixos do servidor). Sem resposta, a falha leva só `codigo`
+  (`timeout`, `rede`) e, quando o tipo do erro diz, `classe`. A falha que diz qual máquina caiu (`servidor.parado`) leva `alvo`:
   `self` (a aberta no app) ou `peer` (outra cadastrada). O desktop nativo manda as mesmas falhas, com `client`
   `native`. A rota, o texto do erro e a sessão não saem.
 - HTTP: ação do catálogo de rotas e código fixo do servidor, sem URL, parâmetros nem resposta.
