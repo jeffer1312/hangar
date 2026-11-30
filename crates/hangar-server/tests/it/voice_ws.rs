@@ -313,6 +313,21 @@ async fn guest_cookie_from_a_foreign_origin_never_opens_the_call() {
     assert!(!t.app_server_saw("initialize"));
 }
 
+/// `Authorization` que não é `Bearer` não é credencial: o cookie que veio junto continua preso à origem.
+#[tokio::test]
+async fn a_non_bearer_authorization_does_not_skip_the_cookie_origin_check() {
+    let t = voice_support::voice_server_with_guest(false).await;
+    let mut req = tokio_tungstenite::tungstenite::client::IntoClientRequest::into_client_request(format!("ws://{}/api/voice", t.addr)).unwrap();
+    req.headers_mut().insert("cookie", format!("cp_token={}", voice_support::GUEST).parse().unwrap());
+    req.headers_mut().insert("authorization", "Basic eDp5".parse().unwrap());
+    req.headers_mut().insert("origin", "https://pagina-estranha.example".parse().unwrap());
+    if let Ok((mut ws, _)) = tokio_tungstenite::connect_async(req).await {
+        hello(&mut ws, "pwa", json!(["switch_session"])).await;
+        assert!(tokio::time::timeout(std::time::Duration::from_secs(2), until(&mut ws, "answer")).await.is_err(), "Authorization sem Bearer pulou a origem");
+    }
+    assert!(!t.app_server_saw("initialize"));
+}
+
 #[tokio::test]
 async fn the_owner_takes_over_a_guest_call_and_the_guest_is_told() {
     let t = voice_support::voice_server_with_guest(false).await;

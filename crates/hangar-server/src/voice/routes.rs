@@ -29,7 +29,7 @@ pub async fn ws(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<
         }
     } else {
         // O cookie o navegador manda sozinho, de qualquer página: só vale da origem do próprio Hangar.
-        let explicit = req.headers().contains_key(axum::http::header::AUTHORIZATION)
+        let explicit = req.headers().get(axum::http::header::AUTHORIZATION).is_some_and(|v| v.as_bytes().starts_with(b"Bearer "))
             || crate::auth::query_param(req.uri().query(), "token").is_some_and(|t| !t.is_empty());
         if !explicit && !crate::login_guests::gate::terminal_origin_allowed(&st, req.headers()).await {
             return refuse(StatusCode::FORBIDDEN, "voice_origin_refused");
