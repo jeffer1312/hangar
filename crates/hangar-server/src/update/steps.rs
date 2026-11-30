@@ -237,18 +237,15 @@ fn exists(proof: &str, root: &Path, home: &Path) -> bool {
     if path.is_absolute() { path.exists() } else { root.join(path).exists() }
 }
 
-/// Qual passo falhou e como, para a telemetria contar a falha da atualização (`update_failed_code`): o id é o nome do
-/// arquivo do passo no pacote, nunca a saída do comando.
-fn failed_step(state: &StateFile, step: &Step, exit: &'static str) {
-    state.write(serde_json::json!({"passo_falhou": step.id, "passo_saida": exit}));
-}
-
 /// A saída do comando do passo nos nomes de `events::STEP_EXITS`.
 fn exit_class(code: Option<i32>) -> &'static str {
     match code { None => "timeout", Some(1) => "code_1", Some(_) => "code_other" }
 }
 
-fn failure(step: &Step, why: &str) -> UpdateError { UpdateError::Step(format!("{}: {why}", step.title)) }
+/// O id é o nome do arquivo do passo no pacote, nunca a saída do comando: é o que a telemetria conta.
+fn failure(step: &Step, exit: &'static str, why: &str) -> UpdateError {
+    UpdateError::StepFailed { id: step.id.clone(), exit, detail: format!("{}: {why}", step.title) }
+}
 
 /// Roda os passos de máquina pendentes de `root/docs/atualizacoes`, em ordem, e registra cada um
 /// só depois da prova. Para no primeiro que falhar. Comando igual ao do passo imediatamente
@@ -276,14 +273,13 @@ fn apply_selected_steps(root: &Path, home: &Path, state_dir: &Path, runner: &dyn
         let run = runner.run(&step.command, root);
         if !run.output.trim().is_empty() { state.log(run.output.trim_end()); }
         if run.code == Some(0) { return Ok(()); }
-        failed_step(state, step, exit_class(run.code));
         let marked: Vec<&str> = run.output.lines().filter_map(|l| l.split_once("##HANGAR-FALHA##").map(|(_, why)| why.trim())).collect();
         let lines: Vec<&str> = run.output.trim().lines().collect();
         let tail = lines[lines.len().saturating_sub(8)..].join("\n");
         let why = if !marked.is_empty() { marked.join("\n") } else if !tail.is_empty() { tail } else {
             run.code.map_or_else(|| "estourou o prazo".to_owned(), |c| format!("saiu com {c}"))
         };
-        Err(failure(step, &why))
+        Err(failure(step, exit_class(run.code), &why))
     };
     let mut done = Vec::new();
     let mut previous: Option<String> = None;
@@ -297,9 +293,8 @@ fn apply_selected_steps(root: &Path, home: &Path, state_dir: &Path, runner: &dyn
             absent = missing(step);
         }
         if !absent.is_empty() {
-            failed_step(state, step, "proof_missing");
             let prefix = if machine_only { "o passo rodou mas não deixou" } else { "o passo rodou mas nao deixou" };
-            return Err(failure(step, &format!("{prefix}: {}", absent.join(" "))));
+            return Err(failure(step, "proof_missing", &format!("{prefix}: {}", absent.join(" "))));
         }
         mark(state_dir, &step.id)?;
         if !step.command.is_empty() { previous = Some(step.command.clone()); }

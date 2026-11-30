@@ -562,7 +562,7 @@ mod tests {
         use hangar_package::ExtractError;
         let errors = [UpdateError::Locked, UpdateError::Io(String::new()), UpdateError::Index(String::new()), UpdateError::NoPlatform(String::new()),
             UpdateError::Download(String::new()), UpdateError::Sha { expected: String::new(), got: String::new() }, UpdateError::Step(String::new()),
-            UpdateError::Swap(String::new()), UpdateError::Package(ExtractError::ManifestInvalid(String::new())),
+            UpdateError::StepFailed { id: String::new(), exit: "code_1", detail: String::new() }, UpdateError::Swap(String::new()), UpdateError::Package(ExtractError::ManifestInvalid(String::new())),
             UpdateError::Package(ExtractError::ShaMismatch(String::new())), UpdateError::Package(ExtractError::UnsafePath(String::new())),
             UpdateError::Package(ExtractError::ExistingDiffers(String::new())), UpdateError::Package(ExtractError::RenameFailed(io::Error::other("x"))),
             UpdateError::Package(ExtractError::Io(io::Error::other("x")))];

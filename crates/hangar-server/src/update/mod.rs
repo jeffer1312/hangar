@@ -88,6 +88,9 @@ pub enum UpdateError {
     Package(ExtractError),
     Step(String),
     Swap(String),
+    /// Um passo de máquina falhou: o id do arquivo do passo e a saída em faixa (`events::STEP_EXITS`) vão ao
+    /// `estado.json` pela rodada, fora da tarefa bloqueante, que pode seguir depois de a rodada acabar.
+    StepFailed { id: String, exit: &'static str, detail: String },
 }
 
 impl UpdateError {
@@ -102,6 +105,7 @@ impl UpdateError {
             UpdateError::Package(e) => e.code(),
             UpdateError::Step(_) => "update_step_failed",
             UpdateError::Swap(_) => "update_swap_failed",
+            UpdateError::StepFailed { .. } => "update_step_failed",
         }
     }
 }
@@ -119,6 +123,7 @@ impl std::fmt::Display for UpdateError {
             UpdateError::Package(e) => write!(f, "o pacote não foi extraído: {e}"),
             UpdateError::Step(d) => f.write_str(d),
             UpdateError::Swap(d) => write!(f, "não consegui trocar a versão em uso: {d}"),
+            UpdateError::StepFailed { detail, .. } => f.write_str(detail),
         }
     }
 }
@@ -973,6 +978,9 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
         match blocking(move || apply_machine_steps(&root, &home, &state_dir, &*steps, &log)).await {
             Ok(ids) => ids,
             Err(e) => {
+                if let UpdateError::StepFailed { id, exit, .. } = &e {
+                    state.write(serde_json::json!({"passo_falhou": id, "passo_saida": exit}));
+                }
                 if let Some(port) = job.startup_output {
                     let mut lines = vec![format!("etapas: baixar {} · trocar {} · passos {}; pid antes {}",
                         secs(swapping - downloading), secs(stepping - swapping), secs(stepping.elapsed()),

@@ -400,6 +400,9 @@ async fn update_machine_step_failing_changes_nothing() {
     assert_eq!(machine.current(), old);
     assert_eq!(restart.count.load(Ordering::SeqCst), 0);
     assert!(machine.applied().is_empty(), "passo que falhou não entra no registro");
+    let state = machine.state();
+    assert!(state["passo_falhou"].as_str().is_some_and(|id| !id.is_empty()), "a rodada grava qual passo falhou: {state:?}");
+    assert_eq!(state["passo_saida"], "code_1");
 }
 
 /// O passo sobe a versão nova (como o `install.ps1 -Update` faz) e depois falha.
@@ -849,16 +852,16 @@ fn update_steps_read_like_python_and_register_after_the_proof() {
     let error = apply_machine_steps(&root, home.path(), &state_dir, &runner, &state).unwrap_err();
     assert!(error.to_string().contains("nao-existe"), "{error}");
     assert!(!steps::applied(&state_dir).unwrap().contains("2026-01-07-c"));
-    let failed = |state: &StateFile| { let read = state.read(); (read["passo_falhou"].as_str().map(str::to_owned), read["passo_saida"].as_str().map(str::to_owned)) };
-    assert_eq!(failed(&state), (Some("2026-01-07-c".to_owned()), Some("proof_missing".to_owned())), "a telemetria sabe qual passo e como");
+    let failed = |error: UpdateError| match error { UpdateError::StepFailed { id, exit, .. } => (id, exit), other => panic!("{other:?}") };
+    assert_eq!(failed(error), ("2026-01-07-c".to_owned(), "proof_missing"), "a telemetria sabe qual passo e como");
 
     // O comando que sai com erro diz o código em faixa, nunca a saída.
     struct Fails;
     impl StepRunner for Fails {
         fn run(&self, _command: &str, _cwd: &Path) -> StepRun { StepRun { code: Some(3), output: "##HANGAR-FALHA## motivo".into() } }
     }
-    apply_machine_steps(&root, home.path(), &state_dir, &Fails, &state).unwrap_err();
-    assert_eq!(failed(&state), (Some("2026-01-07-c".to_owned()), Some("code_other".to_owned())));
+    let error = apply_machine_steps(&root, home.path(), &state_dir, &Fails, &state).unwrap_err();
+    assert_eq!(failed(error), ("2026-01-07-c".to_owned(), "code_other"));
 }
 
 /// P-44: o vizinho com o mesmo comando não roda de novo, salvo quando a prova dele falta: aí roda

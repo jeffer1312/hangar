@@ -337,6 +337,7 @@ pub const WARN_CODES: &[&str] = &[
     "vault_key_no_collection", "vault_key_no_logon_session", "web_ui_read_failed", "web_ui_unavailable",
     "window_capture_failed", "window_mux_refused", "window_width_unread", "work_review_asset_cache_join",
     "work_review_asset_cache_write", "workspace_error", "worktree_branch_not_dropped",
+    "server_boot_trace_unwritable",
 ];
 
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.
