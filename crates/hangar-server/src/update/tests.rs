@@ -930,6 +930,7 @@ fn update_shell_runner_runs_in_the_version_root() {
     assert_eq!(ok, StepRun { code: Some(0), output: "C 1\n".into() });
     assert!(dir.path().join("saida").exists());
     assert_eq!(runner.run("exit 3", dir.path()).code, Some(3));
+    assert_eq!(runner.run("kill -9 $$", dir.path()).code, Some(137), "morto por sinal sai como no shell, não como prazo");
     let slow = ShellRunner { timeout: Duration::from_millis(200) }.run("sleep 5", dir.path());
     assert_eq!(slow.code, None, "estourou o prazo");
 }

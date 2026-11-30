@@ -316,17 +316,17 @@ pub(crate) async fn record_action(st: &AppState, period: Collection, origin: Own
 
 /// Registra uma falha que o servidor percebeu sozinho (`events::HEALTH`), com a causa fechada e o
 /// retrato da máquina (e da sessão `session`, quando é de uma). `extra` leva chaves de `events::CONTEXT`
-/// próprias da falha; `at` é quando ela aconteceu, se não foi agora. Sem coleta ligada não grava nada.
+/// próprias da falha; `at` é quando ela aconteceu, se não foi agora. Sem coleta ligada não grava nada e devolve `false`.
 /// Quem chama já limita a repetição (uma vez por minuto por sessão e código, como o log).
 pub(crate) fn report_health(code: &'static str, cause: &str, severity: hangar_usage_diary::Severity, session: Option<&str>,
-                            extra: Vec<(&'static str, String)>, at: Option<chrono::DateTime<chrono::FixedOffset>>) {
+                            extra: Vec<(&'static str, String)>, at: Option<chrono::DateTime<chrono::FixedOffset>>) -> bool {
     let Some(health) = hangar_telemetry::events::HEALTH.iter().find(|h| h.code == code) else {
         debug_assert!(false, "código de saúde fora de events::HEALTH: {code}");
-        return;
+        return false;
     };
-    let Some(period) = installed().and_then(Telemetry::collection) else { return };
-    let Some(st) = APP.get().and_then(std::sync::Weak::upgrade) else { return };
-    let Some(base) = crate::diag::diary_base(&st) else { return };
+    let Some(period) = installed().and_then(Telemetry::collection) else { return false };
+    let Some(st) = APP.get().and_then(std::sync::Weak::upgrade) else { return false };
+    let Some(base) = crate::diag::diary_base(&st) else { return false };
     // A falha de uma vida anterior (`at`) vai no lote do binário dela e sem o retrato de agora, que seria de outra máquina.
     let previous = at.is_some();
     let build = installed().filter(|_| previous).map(|t| t.previous_build().to_owned());
@@ -351,12 +351,13 @@ pub(crate) fn report_health(code: &'static str, cause: &str, severity: hangar_us
         }
         Err(_) => write(),
     }
+    true
 }
 
 /// A lista do psmux passou a ir pelo CLI. Quem chama só avisa quando o motivo muda.
-fn report_psmux_off(off: crate::list::mux::DirectOff) {
+fn report_psmux_off(off: crate::list::mux::DirectOff) -> bool {
     report_health("psmux_direct_off", off.cause, hangar_usage_diary::Severity::Warn, None,
-        vec![("psmux_version", off.version.as_str().to_owned())], None);
+        vec![("psmux_version", off.version.as_str().to_owned())], None)
 }
 
 /// O motor dos testes do servidor; `consent` responde ao aviso, senão fica sem resposta.

@@ -147,11 +147,12 @@ impl PsmuxVersion {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DirectOff { pub cause: &'static str, pub version: PsmuxVersion }
 
-static DIRECT_OFF_HOOK: std::sync::OnceLock<fn(DirectOff)> = std::sync::OnceLock::new();
+static DIRECT_OFF_HOOK: std::sync::OnceLock<fn(DirectOff) -> bool> = std::sync::OnceLock::new();
 
-/// Quem grava cada queda no diário; só o primeiro vale. Sem ele a queda não conta como avisada e volta a
-/// ser avisada na próxima, para a da subida não se perder antes de o servidor ligar o diário.
-pub fn on_direct_off(hook: fn(DirectOff)) { let _ = DIRECT_OFF_HOOK.set(hook); }
+/// Quem grava cada queda no diário e diz se gravou; só o primeiro vale. Sem ele, ou sem gravar (telemetria
+/// ainda sem aceite), a queda não conta como avisada e volta a ser avisada na próxima, para a da subida não
+/// se perder antes de o servidor ligar o diário.
+pub fn on_direct_off(hook: fn(DirectOff) -> bool) { let _ = DIRECT_OFF_HOOK.set(hook); }
 
 /// Identidade do executável: outro caminho, tamanho ou data é outro programa, e só então o `-V` é lido de novo.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -254,7 +255,7 @@ impl Direct {
     fn report(&self, off: DirectOff) -> bool {
         #[cfg(test)]
         REPORTS.lock().unwrap().push((self.dir.clone(), off));
-        cfg!(test) || DIRECT_OFF_HOOK.get().map(|hook| hook(off)).is_some()
+        cfg!(test) || DIRECT_OFF_HOOK.get().is_some_and(|hook| hook(off))
     }
 }
 
