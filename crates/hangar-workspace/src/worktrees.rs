@@ -1216,7 +1216,10 @@ pub fn guest_inside_repo(path: &str, root: &str) -> Result<()> {
 /// `guest_inside_repo` de uma worktree do detalhe; a residual (sem `.git`) vale pelo principal registrado,
 /// que `status_allowed` só acha dentro das raízes que recebe.
 pub fn guest_inside_worktree(path: &str, root: &str) -> Result<()> {
-    if worktree_residual::missing_git(Path::new(path)) { return guest_inside(path, root); }
+    if worktree_residual::missing_git(Path::new(path)) {
+        guest_inside(path, root)?;
+        return residual_main(path, &[root.to_owned()]).map_or(Ok(()), |main| guest_inside_repo(&main, root));
+    }
     guest_inside_repo(path, root)
 }
 
