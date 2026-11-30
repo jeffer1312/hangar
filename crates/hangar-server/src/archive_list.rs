@@ -79,14 +79,21 @@ struct Ctx<'a> {
     live: HashSet<PathBuf>,
     closed: HashMap<String, String>,
     now: f64,
+    /// A pasta do convidado com login: só entram conversas com cwd dentro dela.
+    root: Option<PathBuf>,
 }
 
 impl<'a> Ctx<'a> {
-    fn new(st: &'a AppState, live: HashSet<PathBuf>) -> Result<Self, OpenError> {
+    fn new(st: &'a AppState, live: HashSet<PathBuf>, root: Option<PathBuf>) -> Result<Self, OpenError> {
         let catalog = st.accounts.claude_catalog().map_err(account_error)?.as_array().into_iter().flatten()
             .filter_map(|row| Some((row["path"].as_str()?.to_owned(), row["label"].as_str().unwrap_or("").to_owned()))).collect();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-        Ok(Self { st, catalog, index: st.search.archive_rows(), live, closed: closed_names(&st.accounts.env.claude_base), now })
+        Ok(Self { st, catalog, index: st.search.archive_rows(), live, closed: closed_names(&st.accounts.env.claude_base), now, root })
+    }
+
+    /// Sem convidado tudo entra; com ele, só cwd conhecido dentro da pasta dele.
+    fn inside(&self, cwd: Option<&str>) -> bool {
+        self.root.as_deref().is_none_or(|root| cwd.is_some_and(|c| inside_root(root, c)))
     }
 
     /// `config_dir` pedido na grafia do catálogo; `Err` = conta fora dele.
@@ -142,6 +149,7 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
+        if self.root.is_some() { out.retain(|f| self.inside(self.cwd(f).as_deref())); }
         out
     }
 
@@ -257,6 +265,7 @@ impl<'a> Ctx<'a> {
             Err(e) => unread.push(Unread::new("codex", None, e)),
         }
         self.st.search.failing("arquivo.conversa_ilegivel", unread.into_iter().map(|u| (u.key(), u.error)).collect());
+        out.retain(|c| self.inside(c.cwd.as_deref()));
         out
     }
 
@@ -306,17 +315,19 @@ impl<'a> Ctx<'a> {
         if let Some(id) = codex_account {
             crate::accounts::AccountService::new(self.st.accounts.env.clone()).resolve(AccountProvider::Codex, id).map_err(account_error)?;
         }
-        let found = self.accounts(config_dir).iter().any(|(_, _, base)| base.join(project).is_dir());
         let mut others: Vec<Other> = if config_dir.is_some() || provider == Some("claude") { Vec::new() } else {
             self.others().into_iter().filter(|c| project_of(c.cwd.as_deref()).as_deref() == Some(project)
                 && provider.is_none_or(|p| c.provider == p) && session_id.is_none_or(|s| c.sid == s)).collect()
         };
         others.sort_by(|a, b| b.mtime.total_cmp(&a.mtime));
-        if !found && others.is_empty() { return Err(OpenError::new(404, "erro_projeto_nao_encontrado", "project not found")); }
         let mut files: Vec<Claude> = if provider.is_some_and(|p| p != "claude") { Vec::new() } else {
             self.claude_files(config_dir).into_iter().filter(|f| f.project == project
                 && session_id.is_none_or(|s| f.path.file_stem().is_some_and(|stem| stem == s))).collect()
         };
+        // O convidado não fica sabendo se uma pasta só com conversas de fora existe.
+        let found = if self.root.is_some() { !files.is_empty() }
+            else { self.accounts(config_dir).iter().any(|(_, _, base)| base.join(project).is_dir()) };
+        if !found && others.is_empty() { return Err(OpenError::new(404, "erro_projeto_nao_encontrado", "project not found")); }
         files.sort_by(|a, b| b.mtime.total_cmp(&a.mtime));
         let mut out: Vec<(f64, Value)> = Vec::new();
         for f in &files {
@@ -354,6 +365,33 @@ impl<'a> Ctx<'a> {
 }
 
 fn mtime_of(path: &Path) -> f64 { std::fs::metadata(path).map_or(0.0, |md| py_mtime(&md)) }
+
+/// `cwd` fica dentro de `root` (já real), pelo caminho real dos dois.
+pub(crate) fn inside_root(root: &Path, cwd: &str) -> bool {
+    !cwd.is_empty() && hangar_workspace::real(Path::new(cwd)).starts_with(root)
+}
+
+/// A pasta do convidado com login que fez o pedido, real; `None` = o dono.
+pub(crate) fn guest_root(req: &Request) -> Option<PathBuf> {
+    req.extensions().get::<crate::login_guests::gate::Login>().map(|login| hangar_workspace::real(&login.guest.root))
+}
+
+/// O convidado não escolhe conta: `config_dir` e `codex_account` saem do pedido dele.
+pub(crate) fn without_accounts(query: Option<&str>) -> String {
+    form_urlencoded::Serializer::new(String::new())
+        .extend_pairs(form_urlencoded::parse(query.unwrap_or("").as_bytes()).filter(|(k, _)| k != "config_dir" && k != "codex_account"))
+        .finish()
+}
+
+/// A conversa aparece no Arquivo do convidado preso a `root`.
+pub(crate) fn guest_reaches(st: &AppState, root: &Path, project: &str, sid: &str, provider: AgentProvider) -> Result<bool, OpenError> {
+    let ctx = Ctx::new(st, HashSet::new(), Some(root.to_owned()))?;
+    match ctx.conversations(project, usize::MAX, None, None, Some(provider.name()), Some(sid)) {
+        Ok(list) => Ok(!list.is_empty()),
+        Err(e) if matches!(e.code, Some("erro_path_invalido" | "erro_projeto_nao_encontrado")) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
 
 /// O que não pôde ser lido agora: o agente, onde (`None` = o agente inteiro) e o erro com o lugar.
 /// O índice da busca mantém o que já tem lá; o Arquivo lista o resto e registra no diário.
@@ -725,19 +763,21 @@ fn unprocessable(errors: Vec<Value>) -> Response { json_response(StatusCode::UNP
 
 type Work = Box<dyn FnOnce(&Ctx) -> Result<Value, OpenError> + Send>;
 
-/// O que as quatro rotas fazem em volta da leitura: só o dono, as sessões vivas da lista, o trabalho
-/// fora do laço e o erro com o código.
+/// O que as quatro rotas fazem em volta da leitura: o dono ou o convidado com login (preso à pasta
+/// dele), as sessões vivas da lista, o trabalho fora do laço e o erro com o código.
 async fn serve(st: Arc<AppState>, peer: SocketAddr, req: Request, work: impl FnOnce(Option<&str>) -> Result<Work, Response>) -> Response {
     let (forward, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner || req.method() != Method::GET { return pass(&st, req, &forward).await; }
-    let work = match work(req.uri().query()) { Ok(work) => work, Err(response) => return response };
+    let root = if owner { None } else { guest_root(&req) };
+    if (!owner && root.is_none()) || req.method() != Method::GET { return pass(&st, req, &forward).await; }
+    let query = match root { Some(_) => Some(without_accounts(req.uri().query())), None => req.uri().query().map(str::to_owned) };
+    let work = match work(query.as_deref()) { Ok(work) => work, Err(response) => return response };
     let live: HashSet<PathBuf> = match st.list.snapshot().await {
         Ok(produced) => produced.rows.iter().filter_map(|r| r.jsonl.as_deref()).map(|j| real(Path::new(j))).collect(),
         Err(e) => return crate::archive_history::reply(OpenError::new(503, "erro_lista_indisponivel", "a lista de sessões está indisponível")
             .with_params(json!({"detalhe": e.code}))),
     };
     let worker = st.clone();
-    let done = tokio::task::spawn_blocking(move || Ctx::new(&worker, live).and_then(|ctx| work(&ctx))).await;
+    let done = tokio::task::spawn_blocking(move || Ctx::new(&worker, live, root).and_then(|ctx| work(&ctx))).await;
     let mut response = match done {
         Ok(Ok(body)) => json_response(StatusCode::OK, body),
         Ok(Err(error)) => crate::archive_history::reply(error),

@@ -2160,6 +2160,21 @@ As provas de contrato estão em `tests/it/engines*`, `login_guests`, `machine_pe
 `harness_routes` e nos módulos `harness_setup`, `codex_setup` e `startup` do servidor. A revisão
 de integração também conferiu os imports Python após as exclusões.
 
+**Arquivo, busca e worktrees do convidado com login (30/11/2026).** Decisão do dono: o convidado usa
+o Hangar preso à pasta dele. O porteiro libera Arquivo (`/api/archive*`, histórico, imagem e
+retomada), busca, trecho, Perguntar e worktrees (menos `/api/worktrees/settings`), e cada handler
+prende o pedido à pasta: só entra conversa cujo cwd real está dentro dela, `config_dir` e
+`codex_account` do pedido são ignorados, e conversa ou pasta de fora responde como inexistente
+(404), sem revelar que existe. A retomada abre como `OpenCaller::Guest` e registra a sessão no
+convidado. A busca filtra antes do teto no índice (a varredura de antes do índice pronto filtra
+depois) e não manda ao convidado a contagem de conversas da máquina; o Perguntar só leva ao modelo
+trechos da pasta dele. Nas worktrees a pasta dele é a única raiz, a worktree nasce em
+`<pasta>/.worktrees` (a pasta de worktrees do dono fica fora do alcance dele), a lista só nomeia
+sessões que ele vê e a remoção continua protegida por todas as sessões da máquina. Tarefas
+agendadas seguem só do dono. Provas: `guest_archive_stays_inside_its_root`,
+`guest_search_stays_inside_its_root`, `guest_ask_sends_only_its_own_excerpts` e
+`login_guest_worktrees_stay_inside_its_root` em `tests/it`.
+
 ## Configuração compartilhada: leva o conteúdo, o destino resolve caminho e programa
 
 **Preferências de worktrees (17/11/2026):** a cópia de preferências inclui a configuração de

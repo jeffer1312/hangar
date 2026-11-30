@@ -40,8 +40,18 @@ const BLOCKED: &[&str] = &[
     "nav-remoto",
     "navegador",
 ];
+/// Rotas que o próprio handler prende à pasta do convidado.
+fn scoped(method: &str, path: &str) -> bool {
+    let Ok(method) = axum::http::Method::from_bytes(method.as_bytes()) else { return false };
+    matches!((method.as_str(), path), ("GET", "/api/search" | "/api/search/context" | "/api/worktrees" | "/api/worktrees/detail")
+        | ("POST", "/api/ask-history" | "/api/worktrees/create" | "/api/worktrees/delete" | "/api/worktrees/delete-merged" | "/api/worktrees/fetch"))
+        || crate::archive_list::matches(&method, path) || crate::archive_history::matches(&method, path)
+        || (method == axum::http::Method::POST && path.strip_prefix("/api/archive/")
+            .is_some_and(|rest| matches!(rest.split('/').collect::<Vec<_>>().as_slice(), [p, s, "resume"] if !p.is_empty() && !s.is_empty())))
+}
 pub fn allowed(method: &str, path: &str, visible: impl Fn(&str) -> bool) -> bool {
     if GLOBAL.contains(&(method, path)) || (method == "GET" && path.starts_with("/api/tts/audio/"))
+        || scoped(method, path)
     {
         return true;
     }

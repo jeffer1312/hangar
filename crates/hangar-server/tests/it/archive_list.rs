@@ -72,6 +72,8 @@ struct Harness {
     reports: Arc<Mutex<Vec<(&'static str, String)>>>,
     list: Arc<hangar_server::list::bridge::ListBridge>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// O cadastro de convidados com login deste servidor.
+    guests: PathBuf,
 }
 
 impl Drop for Harness {
@@ -131,9 +133,13 @@ impl Harness {
         state.search = search.clone();
         let list = Arc::new(live_list(dir.path(), &home));
         state.list = list.clone();
+        let guests = dir.path().join("guests.json");
+        state.login_guests = Arc::new(hangar_server::login_guests::Service::new(hangar_server::login_guests::Settings {
+            guests: guests.clone(), vault: dir.path().join("vault.json"), runtime_config: dir.path().join("runtime-config.json"),
+            sync_enabled: false, bootstrap: String::new(), secret: b"fixture".to_vec(), secure: false, rate_max: 10.into(), rate_window: 300.into() }));
         let app = router(Arc::new(state));
         let server = tokio::spawn(async move { axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap() });
-        Self { _dir: dir, home, address, client: reqwest::Client::new(), search, reports, list, tasks: vec![server] }
+        Self { _dir: dir, home, address, client: reqwest::Client::new(), search, reports, list, tasks: vec![server], guests }
     }
 
     fn reported(&self, code: &str) -> usize { self.reports.lock().unwrap().iter().filter(|(c, _)| *c == code).count() }
@@ -149,6 +155,59 @@ impl Harness {
     }
 
     fn dir(&self, name: &str) -> String { self.home.join(name).to_string_lossy().into_owned() }
+
+    /// Cadastra a convidada `ana`, presa a `root`, e devolve o token dela.
+    fn guest(&self, root: &str) -> &'static str {
+        let hash = hangar_server::login_guests::store::hash(GUEST.as_bytes());
+        std::fs::write(&self.guests, json!({"guests": [{"id": "ana", "name": "Ana", "root": root, "token_hash": hash}], "sessions": {}})
+            .to_string()).unwrap();
+        GUEST
+    }
+
+    async fn get_as(&self, token: &str, path: &str) -> (u16, Value) {
+        let response = self.client.get(self.url(path)).bearer_auth(token).send().await.unwrap();
+        let status = response.status().as_u16();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+}
+
+const GUEST: &str = "token-da-convidada";
+const NORMAL_PROJECT: &str = "-home-jefferson-Projetos-hangar-computer-control-9c0b634f-t1";
+const NORMAL_SID: &str = "0cc60e6c-eafc-4915-9936-f0c7b81191d9";
+const HANGAR_SID: &str = "75fea57d-2237-43fe-a669-bb1ed97c6eae";
+
+/// O convidado com login vê no Arquivo só as conversas cuja pasta fica dentro da dele, ignora a
+/// conta pedida e não sabe se uma pasta de fora existe; o dono continua vendo tudo.
+#[tokio::test]
+async fn guest_archive_stays_inside_its_root() {
+    for mode in [Mode::Index, Mode::NoIndex] {
+        let h = Harness::new(mode).await;
+        let token = h.guest(NORMAL_CWD);
+        let inside = |v: &Value| !v.as_array().unwrap().is_empty()
+            && v.as_array().unwrap().iter().all(|e| e["cwd"].as_str().is_some_and(|c| Path::new(c).starts_with(NORMAL_CWD)));
+        let (status, folders) = h.get_as(token, "/api/archive").await;
+        assert_eq!(status, 200, "{folders}");
+        assert!(inside(&folders), "{folders}");
+        let (status, recent) = h.get_as(token, "/api/archive/recent").await;
+        assert_eq!(status, 200, "{recent}");
+        assert!(inside(&recent), "{recent}");
+        let (status, list) = h.get_as(token, &format!("/api/archive/{NORMAL_PROJECT}?config_dir=/conta/do/dono")).await;
+        assert_eq!(status, 200, "a conta pedida não vale para o convidado: {list}");
+        assert!(inside(&list), "{list}");
+        assert_eq!(h.get_as(token, &format!("/api/archive/{HANGAR}")).await.0, 404, "pasta de fora é inexistente");
+        let (status, by_cwd) = h.get_as(token, &format!("/api/archive-por-cwd?cwd={}", enc("/home/jefferson/Projetos/hangar"))).await;
+        assert_eq!((status, by_cwd), (200, json!([])));
+        let (status, history) = h.get_as(token, &format!("/api/archive/{NORMAL_PROJECT}/{NORMAL_SID}/history")).await;
+        assert_eq!(status, 200, "{history}");
+        let (status, history) = h.get_as(token, &format!("/api/archive/{HANGAR}/{HANGAR_SID}/history")).await;
+        assert_eq!((status, history["detail"]["code"].as_str()), (404, Some("erro_transcript_nao_encontrado")), "{history}");
+        let response = h.client.post(h.url(&format!("/api/archive/{HANGAR}/{HANGAR_SID}/resume"))).bearer_auth(token).send().await.unwrap();
+        let status = response.status().as_u16();
+        let body: Value = response.json().await.unwrap();
+        assert_eq!((status, body["detail"]["code"].as_str()), (404, Some("erro_transcript_nao_encontrado")), "retomar só do Arquivo dele: {body}");
+        let (_, owner) = h.get("/api/archive").await;
+        assert!(owner.as_array().unwrap().iter().any(|f| f["project"] == HANGAR), "o dono continua vendo tudo: {owner}");
+    }
 }
 
 /// A lista do dono com uma sessão Claude viva (`sessao-viva`) no transcript normal da captura.

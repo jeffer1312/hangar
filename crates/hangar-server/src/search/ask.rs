@@ -1,5 +1,5 @@
 //! `POST /api/ask-history` (Perguntar): termos da pergunta, uma busca por termo no índice e um
-//! `claude -p` que diz em qual sessão o assunto apareceu. Só o dono; o resto segue ao Python, que responde 403 `erro_busca_so_dono`.
+//! `claude -p` que diz em qual sessão o assunto apareceu. O dono, e o convidado com login só com trechos da pasta dele.
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
@@ -10,7 +10,7 @@ use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::Response;
 use serde_json::{Map, Value, json};
 
-use super::hits::{Hit, search};
+use super::hits::{Hit, search_in};
 use super::Index;
 use crate::routes::{AppState, cors, gate, pass, route_failed};
 use crate::session_write::{detail_body, json_response};
@@ -54,11 +54,11 @@ pub(crate) fn extract_terms(question: &str) -> Vec<String> {
 }
 
 /// Busca OU: uma busca por termo, sem repetir (sessão, trecho), conversa mais nova primeiro, até 30.
-pub(super) fn search_terms(index: &Index, terms: &[String], live: &HashMap<String, String>) -> Result<Vec<Hit>, String> {
+pub(super) fn search_terms(index: &Index, terms: &[String], live: &HashMap<String, String>, root: Option<&std::path::Path>) -> Result<Vec<Hit>, String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for term in terms {
-        for hit in search(index, term, live, CAP)? {
+        for hit in search_in(index, term, live, CAP, root)? {
             if seen.insert((hit.session_id.clone(), hit.line.clone())) { out.push(hit); }
         }
     }
@@ -129,17 +129,19 @@ fn question(bytes: &[u8]) -> Result<String, Vec<Value>> {
 
 pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (forward, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner || req.method() != Method::POST {
+    let root = if owner { None } else { crate::archive_list::guest_root(&req) };
+    if (!owner && root.is_none()) || req.method() != Method::POST {
         return pass(&st, req, &forward).await;
     }
     let headers = req.headers().clone();
     let Ok(bytes) = to_bytes(req.into_body(), BODY_LIMIT).await else { return crate::plans::routes::unprocessable_body("corpo grande demais") };
-    let mut resp = answer(&st, &headers, &bytes).await;
+    let mut resp = answer(&st, &headers, &bytes, root).await;
     cors(&headers, resp.headers_mut());
     resp
 }
 
-async fn answer(st: &Arc<AppState>, headers: &HeaderMap, bytes: &[u8]) -> Response {
+/// `root`: o convidado com login; o Perguntar só leva ao modelo trechos de pasta dentro da dele.
+async fn answer(st: &Arc<AppState>, headers: &HeaderMap, bytes: &[u8], root: Option<std::path::PathBuf>) -> Response {
     let question = match question(bytes) {
         Ok(q) => q,
         Err(detail) => return json_response(StatusCode::UNPROCESSABLE_ENTITY, json!({"detail": detail})),
@@ -155,7 +157,7 @@ async fn answer(st: &Arc<AppState>, headers: &HeaderMap, bytes: &[u8]) -> Respon
             detail_body("erro_lista_indisponivel", "a lista de sessões está indisponível", json!({"detalhe": code}))),
     };
     let (index, terms) = (st.search.clone(), extract_terms(&question));
-    let hits = match tokio::task::spawn_blocking(move || search_terms(&index, &terms, &live)).await {
+    let hits = match tokio::task::spawn_blocking(move || search_terms(&index, &terms, &live, root.as_deref())).await {
         Ok(Ok(hits)) => hits,
         Ok(Err(code)) => return json_response(StatusCode::SERVICE_UNAVAILABLE,
             detail_body("erro_busca_contas", "as contas Claude não puderam ser lidas", json!({"detalhe": code}))),
@@ -268,7 +270,7 @@ mod tests {
         }
         let account = super::super::Account { config_dir: None, dir: root.join("acct"), projects: root.join("acct/projects") };
         let index = Index::new(&root.join("idx"), Arc::new(move || Ok(vec![account.clone()])), Arc::new(|_, _| {}), Default::default());
-        let hits = search_terms(&index, &["alfa".into(), "beta".into()], &HashMap::new()).unwrap();
+        let hits = search_terms(&index, &["alfa".into(), "beta".into()], &HashMap::new(), None).unwrap();
         assert_eq!(hits.len(), 30);
         assert!(hits.windows(2).all(|w| w[0].mtime >= w[1].mtime));
         assert!(hits.iter().all(|h| !h.session_id.starts_with("00000000") && !h.session_id.starts_with("00000001")), "os 2 mais velhos ficam fora");

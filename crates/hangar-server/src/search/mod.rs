@@ -402,7 +402,10 @@ impl Index {
 
     /// Trechos dos termos na ordem de `cap` (D28), até 3 por arquivo, conversa interna fora.
     /// `None`: índice ainda não pronto ou nenhum termo (quem chama procura de outro jeito).
-    pub fn search(&self, terms: &[String], limit: usize) -> Result<Option<Vec<Row>>, IndexError> {
+    pub fn search(&self, terms: &[String], limit: usize) -> Result<Option<Vec<Row>>, IndexError> { self.search_in(terms, limit, None) }
+
+    /// `search` só com as conversas de pasta dentro de `root`, filtradas antes do teto.
+    pub(crate) fn search_in(&self, terms: &[String], limit: usize, root: Option<&Path>) -> Result<Option<Vec<Row>>, IndexError> {
         if terms.is_empty() || !self.ready() {
             return Ok(None);
         }
@@ -448,6 +451,8 @@ impl Index {
             let seen: HashSet<i64> = batch.iter().map(|c| c.id).collect();
             batch.extend(lot("msg_fts")?.into_iter().filter(|c| !seen.contains(&c.id) && matches(&c.row.text)));
         }
+        // ponytail: os lotes do FTS já vieram com o teto de candidatos; raiz pequena pode achar menos.
+        if let Some(root) = root { batch.retain(|c| hits::inside(root, c.row.cwd.as_deref())); }
         Ok(Some(cap(batch, limit, &folded)))
     }
 

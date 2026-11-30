@@ -20,6 +20,8 @@ use std::{collections::{BTreeMap, HashSet}, net::SocketAddr, path::{Path, PathBu
 
 const NORMAL: &str = ".claude-a/projects/-home-jefferson-Projetos-hangar-computer-control-9c0b634f-t1/0cc60e6c-eafc-4915-9936-f0c7b81191d9.jsonl";
 const LIVE_NAME: &str = "sessao-viva";
+const GUEST: &str = "token-da-convidada";
+pub(super) const NORMAL_CWD: &str = "/home/jefferson/Projetos/hangar-computer-control-9c0b634f-t1";
 const T0: u64 = 1_793_000_000;
 /// Os mtimes da captura: o i-ésimo arquivo fica em `T0 + 100 * (i + 1)`.
 const MTIMES: [&str; 14] = [
@@ -65,6 +67,7 @@ pub(super) struct Scene {
     reports: Arc<Mutex<Vec<(String, String)>>>,
     pub(super) address: SocketAddr,
     task: tokio::task::JoinHandle<()>,
+    guests: PathBuf,
 }
 impl Drop for Scene {
     fn drop(&mut self) { self.task.abort(); }
@@ -139,12 +142,16 @@ impl Scene {
             FactsClient::new()));
         if let Some(live) = &opts.live { list.seed(LIVE_NAME, &text(&home.join(live))); }
         state.list = list;
+        let guests = dir.path().join("guests.json");
+        state.login_guests = Arc::new(hangar_server::login_guests::Service::new(hangar_server::login_guests::Settings {
+            guests: guests.clone(), vault: dir.path().join("vault.json"), runtime_config: dir.path().join("guest-runtime-config.json"),
+            sync_enabled: false, bootstrap: String::new(), secret: b"fixture".to_vec(), secure: false, rate_max: 10.into(), rate_window: 300.into() }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let task = tokio::spawn(async move {
             axum::serve(listener, router(Arc::new(state)).into_make_service_with_connect_info::<SocketAddr>()).await.unwrap();
         });
-        Self { _dir: dir, home, index, reports, address, task }
+        Self { _dir: dir, home, index, reports, address, task, guests }
     }
 
     async fn raw(&self, query: &str) -> (StatusCode, Value) {
@@ -158,6 +165,14 @@ impl Scene {
         let (status, body) = self.raw(&format!("?q={q}")).await;
         assert_eq!(status, StatusCode::OK, "{q}: {body}");
         body
+    }
+
+    /// Cadastra a convidada `ana`, presa a `root`, e devolve o token dela.
+    pub(super) fn guest(&self, root: &str) -> &'static str {
+        let hash = hangar_server::login_guests::store::hash(GUEST.as_bytes());
+        std::fs::write(&self.guests, json!({"guests": [{"id": "ana", "name": "Ana", "root": root, "token_hash": hash}], "sessions": {}})
+            .to_string()).unwrap();
+        GUEST
     }
 
     fn account(&self, letter: char) -> String { self.home.join(format!(".claude-{letter}")).to_string_lossy().into_owned() }
@@ -572,4 +587,32 @@ async fn search_route_finds_an_old_whole_word_past_two_thousand_newer_pieces() {
     conversation(&fresh.home, "velha", T0 + 10, &["o tour primeiro uso"]);
     conversation(&fresh.home, "nova", T0 + 50, &texts.iter().map(String::as_str).collect::<Vec<_>>());
     assert_eq!(lead(&fresh.search("tour").await), want, "varredura");
+}
+
+
+/// O convidado com login só acha trechos de conversa com pasta dentro da dele, sem a contagem da
+/// máquina, e só lê o trecho de conversa do Arquivo dele; o dono continua achando tudo.
+#[tokio::test]
+async fn guest_search_stays_inside_its_root() {
+    for ready in [true, false] {
+        let scene = Scene::new(Opts { ready, ..Opts::default() }).await;
+        let token = scene.guest(NORMAL_CWD);
+        let response = client().get(format!("http://{}/api/search?q=rodada", scene.address)).bearer_auth(token).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK, "índice pronto: {ready}");
+        assert!(response.headers().get("x-hangar-conversations").is_none(), "a contagem é da máquina inteira");
+        let hits: Value = response.json().await.unwrap();
+        let cwds: HashSet<&str> = hits.as_array().unwrap().iter().map(|h| h["cwd"].as_str().unwrap()).collect();
+        assert_eq!(cwds, HashSet::from([NORMAL_CWD]), "{hits}");
+        let owner = scene.search("rodada").await;
+        let outside = owner.as_array().unwrap().iter().find(|h| h["cwd"] != NORMAL_CWD).expect("o dono acha fora da pasta").clone();
+        let inside = &hits[0];
+        let context = |hit: &Value| format!("http://{}/api/search/context?project={}&session_id={}&event_id={}", scene.address,
+            hit["project"].as_str().unwrap(), hit["session_id"].as_str().unwrap(), hit["event_id"].as_str().unwrap());
+        let response = client().get(context(inside)).bearer_auth(token).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let response = client().get(context(&outside)).bearer_auth(token).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["detail"]["code"], "erro_transcript_nao_encontrado");
+    }
 }

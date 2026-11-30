@@ -118,11 +118,15 @@ pub(crate) async fn route(st: Arc<AppState>, peer: std::net::SocketAddr, request
         crate::http_cors::apply(&headers,&mut response);
         return response;
     }
+    // O convidado com login busca só repositórios da pasta dele.
+    let login = request.extensions().get::<crate::login_guests::gate::Login>()
+        .map(|login| hangar_workspace::real(&login.guest.root).to_string_lossy().into_owned());
     let mut response = match crate::routes::who(&st,peer,&request).await {
         Err(error) => crate::auth::unavailable(error),
+        Ok((_,Some(crate::share::caller::Caller::Guest(_)))) if login.is_some() => public_as(st,request,login).await,
         Ok((_,Some(crate::share::caller::Caller::Guest(_)))) => json_guarded(StatusCode::FORBIDDEN,json!({"detail":"worktrees pertencem ao dono"})),
         Ok(_) => match crate::routes::owner_gate(&st,peer,&request).await {
-            Ok(_) => public(st,request).await,
+            Ok(_) => public_as(st,request,None).await,
             Err(response) => response,
         },
     };
@@ -130,10 +134,11 @@ pub(crate) async fn route(st: Arc<AppState>, peer: std::net::SocketAddr, request
     response
 }
 
-pub(crate) async fn public(st: Arc<AppState>, request: Request) -> Response {
+/// `root`: a pasta do convidado com login, a única raiz dele.
+pub(crate) async fn public_as(st: Arc<AppState>, request: Request, root: Option<String>) -> Response {
     use axum::body::HttpBody;
     let headers = request.headers().clone();
-    let mut response = execute(st,request).await;
+    let mut response = execute(st,request,root).await;
     let size = response.body().size_hint().exact().unwrap_or(0);
     let success = response.status() == StatusCode::OK;
     if success || size >= 1024 {
@@ -152,7 +157,7 @@ pub(crate) async fn public(st: Arc<AppState>, request: Request) -> Response {
     response
 }
 
-async fn execute(st: Arc<AppState>, request: Request) -> Response {
+async fn execute(st: Arc<AppState>, request: Request, root: Option<String>) -> Response {
     if let Some(response) = crate::http_body_limit::precheck(request.headers()) { return response; }
     let (parts,body) = request.into_parts();
     let bytes = match crate::http_body_limit::read(body).await {
@@ -162,7 +167,8 @@ async fn execute(st: Arc<AppState>, request: Request) -> Response {
     };
     let repo = match validate(&bytes,&parts.headers) { Ok(repo)=>repo,Err(response)=>return response };
     let done = tokio::task::spawn_blocking(move || {
-        let roots = crate::worktree_context::roots(&st).map_err(|_|hangar_workspace::error(503,"fatos de worktrees indisponíveis"))?;
+        let roots = match root { Some(root) => vec![root],
+            None => crate::worktree_context::roots(&st).map_err(|_|hangar_workspace::error(503,"fatos de worktrees indisponíveis"))? };
         let repo = hangar_workspace::worktrees::allowed_fetch_repo(&repo,&roots)?;
         if repo.contains('\0') { return Err(hangar_workspace::error(500,"Internal Server Error")); }
         fetch(&repo,Duration::from_secs(120))

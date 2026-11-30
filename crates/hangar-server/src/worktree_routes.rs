@@ -58,16 +58,35 @@ async fn route_inner(st: Arc<AppState>, peer: std::net::SocketAddr, req: Request
     if let Some(response) = crate::http_route_response::response(&decision, req.method(), req.uri(), req.headers(), forward.https, "") {
         return response;
     }
+    // O convidado com login trabalha nos repositórios da pasta dele; as preferências são do dono.
+    let login = req.extensions().get::<crate::login_guests::gate::Login>().map(|login| login.guest.clone())
+        .filter(|_| path != "/api/worktrees/settings");
     match crate::routes::who(&st, peer, &req).await {
         Err(error) => return crate::auth::unavailable(error),
-        Ok((_, Some(crate::share::caller::Caller::Guest(_)))) => return response(
+        Ok((_, Some(crate::share::caller::Caller::Guest(_)))) if login.is_none() => return response(
             json!({"detail":if matches!(path.as_ref(), "/api/worktrees" | "/api/worktrees/detail") {
                 "convidado não acessa worktrees"
             } else { "worktrees pertencem ao dono" }}), 403),
         _ => {}
     }
-    if let Err(response) = crate::routes::owner_gate(&st, peer, &req).await { return response; }
-    public(st, req).await
+    if login.is_none() && let Err(response) = crate::routes::owner_gate(&st, peer, &req).await { return response; }
+    public_as(st, req, login).await
+}
+
+/// A pasta do convidado com login, real: a única raiz dele.
+fn guest_root(guest: &crate::login_guests::store::Guest) -> String {
+    hangar_workspace::real(&guest.root).to_string_lossy().into_owned()
+}
+
+/// O contexto visto pelo convidado: a pasta dele como única raiz. `show`: a lista e o detalhe só
+/// nomeiam sessões que ele vê; a remoção conserva todas, para não apagar a pasta de outra.
+fn confine(st: &AppState, mut ctx: Context, guest: Option<&crate::login_guests::store::Guest>, show: bool) -> Context {
+    let Some(guest) = guest else { return ctx };
+    let root = guest_root(guest);
+    ctx.cwds.retain(|cwd| hangar_workspace::real(Path::new(cwd)).starts_with(&root));
+    if show { ctx.sessions.retain(|s| st.login_guests.store.visible(Some(guest), &s.name, None)); }
+    ctx.roots = vec![root];
+    ctx
 }
 
 fn response(value: Value, status: u16) -> Response {
@@ -126,16 +145,18 @@ fn refuse(st: &AppState, route: &str, code: &'static str, motivo: &str) -> Respo
     resp
 }
 
-pub async fn public(st: Arc<AppState>, req: Request) -> Response {
+pub async fn public(st: Arc<AppState>, req: Request) -> Response { public_as(st, req, None).await }
+
+async fn public_as(st: Arc<AppState>, req: Request, guest: Option<crate::login_guests::store::Guest>) -> Response {
     let route = crate::workspace_http::decoded(req.uri().path()).into_owned();
     if req.method() == Method::POST && route == "/api/worktrees/fetch" {
-        return crate::worktree_fetch::public(st, req).await;
+        return crate::worktree_fetch::public_as(st, req, guest.as_ref().map(guest_root)).await;
     }
     if route == "/api/worktrees/settings" {
         return settings(st, req).await;
     }
     if req.method() == Method::POST {
-        return mutation(st, req, route).await;
+        return mutation(st, req, route, guest).await;
     }
     let params = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
         .into_owned()
@@ -155,7 +176,9 @@ pub async fn public(st: Arc<AppState>, req: Request) -> Response {
     // que espera por ele não vira 503 de "ocupado" como no Python, que também esperava.
     let repo = params.get("repo").cloned();
     let home = st.origins_home.clone();
+    let reader = st.clone();
     let done = tokio::task::spawn_blocking(move || -> hangar_workspace::Result<(Value, bool)> {
+        let ctx = confine(&reader, ctx, guest.as_ref(), true);
         // Prazo ilegível só desliga o aviso de inatividade; a lista continua de pé.
         let inactive_days = hangar_workspace::worktree_settings::WorktreeSettings::load_at(
             &home.join(".hangar/worktree-settings.json"),
@@ -390,7 +413,16 @@ pub(crate) fn final_context(
     runtime: &tokio::runtime::Handle,
     path: &str,
 ) -> hangar_workspace::Result<Context> {
-    let ctx = runtime.block_on(fresh_context(st))?;
+    final_context_as(st, runtime, path, None)
+}
+
+fn final_context_as(
+    st: &Arc<AppState>,
+    runtime: &tokio::runtime::Handle,
+    path: &str,
+    guest: Option<&crate::login_guests::store::Guest>,
+) -> hangar_workspace::Result<Context> {
+    let ctx = confine(st, runtime.block_on(fresh_context(st))?, guest, false);
     worktrees::allowed_worktree(path, &ctx.roots)?;
     if hangar_workspace::worktree_cleanup::in_use(path, &ctx.sessions) {
         return Err(hangar_workspace::error(
@@ -401,14 +433,14 @@ pub(crate) fn final_context(
     Ok(ctx)
 }
 
-async fn mutation(st: Arc<AppState>, req: Request, route: String) -> Response {
+async fn mutation(st: Arc<AppState>, req: Request, route: String, guest: Option<crate::login_guests::store::Guest>) -> Response {
     if route == "/api/worktrees/create" {
         let b = match body::<Create>(req).await {
             Ok(v) => v,
             Err(e) => return result(Err(e)),
         };
         let ctx = match context(&st).await {
-            Ok(ctx) => ctx,
+            Ok(ctx) => confine(&st, ctx, guest.as_ref(), false),
             Err(_) => {
                 return result(Err(hangar_workspace::error(
                     503,
@@ -416,6 +448,8 @@ async fn mutation(st: Arc<AppState>, req: Request, route: String) -> Response {
                 )));
             }
         };
+        // A pasta de worktrees do dono fica fora da do convidado, onde ele não abriria sessão.
+        let guest_location = guest.as_ref().map(|g| Path::new(&guest_root(g)).join(".worktrees"));
         let done = tokio::task::spawn_blocking(move || {
             let repo = worktrees::allowed_repo(&b.repo, &ctx.roots)?;
             let root = ctx
@@ -437,7 +471,7 @@ async fn mutation(st: Arc<AppState>, req: Request, route: String) -> Response {
             let settings = hangar_workspace::worktree_settings::WorktreeSettings::load_at(
                 &st.origins_home.join(".hangar/worktree-settings.json"),
             )?;
-            let location = settings.location_path(&st.origins_home)?;
+            let location = match guest_location { Some(location) => location, None => settings.location_path(&st.origins_home)? };
             let created = hangar_workspace::git::create_worktree_at(
                 Path::new(&repo),
                 &b.branch,
@@ -471,14 +505,14 @@ async fn mutation(st: Arc<AppState>, req: Request, route: String) -> Response {
             Err(e) => return result(Err(e)),
         };
         let ctx = match fresh_context(&st).await {
-            Ok(ctx) => ctx,
+            Ok(ctx) => confine(&st, ctx, guest.as_ref(), false),
             Err(e) => return result(Err(e)),
         };
         let runtime = tokio::runtime::Handle::current();
         let done = tokio::task::spawn_blocking(move || {
             let repo = worktrees::allowed_repo(&b.repo, &ctx.roots)?;
             let path = worktrees::allowed_repo(&b.path, &ctx.roots)?;
-            let guard = |path: &str| final_context(&st, &runtime, path).map(|_| ());
+            let guard = |path: &str| final_context_as(&st, &runtime, path, guest.as_ref()).map(|_| ());
             let value = hangar_workspace::worktree_cleanup::remove_with_guard(
                 &repo,
                 &path,
@@ -515,7 +549,7 @@ async fn mutation(st: Arc<AppState>, req: Request, route: String) -> Response {
         )));
     }
     let ctx = match fresh_context(&st).await {
-        Ok(ctx) => ctx,
+        Ok(ctx) => confine(&st, ctx, guest.as_ref(), false),
         Err(e) => return result(Err(e)),
     };
     let roots = ctx.roots.clone();
@@ -541,10 +575,11 @@ async fn mutation(st: Arc<AppState>, req: Request, route: String) -> Response {
             continue;
         }
         let ctx = match fresh_context(&st).await {
-            Ok(ctx) => ctx,
+            Ok(ctx) => confine(&st, ctx, guest.as_ref(), false),
             Err(e) => return result(Err(e)),
         };
         let home = st.origins_home.clone();
+        let guest = guest.clone();
         let path = path.clone();
         let repo = main.clone();
         let confirm = b.confirm
@@ -570,7 +605,7 @@ async fn mutation(st: Arc<AppState>, req: Request, route: String) -> Response {
                 if loses && !confirm {
                     return Ok(None);
                 }
-                let guard = |path: &str| final_context(&reader, &runtime, path).map(|_| ());
+                let guard = |path: &str| final_context_as(&reader, &runtime, path, guest.as_ref()).map(|_| ());
                 hangar_workspace::worktree_cleanup::remove_with_guard(
                     &repo,
                     &path,

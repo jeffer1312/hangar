@@ -386,7 +386,7 @@ fn catalog_check_runs_once_per_interval_across_readers() {
     calls.store(0, SeqCst);
     index.search(&terms("agulha"), 50).unwrap();
     index.archive_rows();
-    ask::search_terms(&index, &terms("agulha palheiro feno"), &std::collections::HashMap::new()).unwrap();
+    ask::search_terms(&index, &terms("agulha palheiro feno"), &std::collections::HashMap::new(), None).unwrap();
     assert_eq!(calls.load(SeqCst), 1);
     *now.lock().unwrap() += Duration::from_secs(2);
     index.search(&terms("agulha"), 50).unwrap();

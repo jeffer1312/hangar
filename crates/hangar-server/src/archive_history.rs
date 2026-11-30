@@ -169,11 +169,27 @@ fn walk(st: &AppState, dir: &Path, name: &std::ffi::OsStr, out: &mut Vec<PathBuf
     }
 }
 
+/// O convidado com login lê só a conversa que o Arquivo dele mostra; a de fora é inexistente.
+fn guest_check(st: &AppState, root: Option<&Path>, project: &str, sid: &str, provider: AgentProvider) -> Result<(), OpenError> {
+    match root {
+        Some(root) if !crate::archive_list::guest_reaches(st, root, project, sid, provider)? =>
+            Err(OpenError::new(404, "erro_transcript_nao_encontrado", "transcript not found")),
+        _ => Ok(()),
+    }
+}
+
+/// O dono, ou o convidado com login (a pasta dele, sem escolher conta); `Err` = segue ao `pass`.
+fn caller_query(owner: bool, req: &Request) -> Result<(Option<PathBuf>, Option<String>), ()> {
+    let root = if owner { None } else { crate::archive_list::guest_root(req) };
+    if (!owner && root.is_none()) || req.method() != Method::GET { return Err(()); }
+    let query = match root { Some(_) => Some(crate::archive_list::without_accounts(req.uri().query())), None => req.uri().query().map(str::to_owned) };
+    Ok((root, query))
+}
+
 pub async fn history(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>,
                      RoutePath((project, sid)): RoutePath<(String, String)>, req: Request) -> Response {
     let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner || req.method() != Method::GET { return pass(&st, req, &fwd).await; }
-    let query = req.uri().query().map(str::to_owned);
+    let Ok((root, query)) = caller_query(owner, &req) else { return pass(&st, req, &fwd).await };
     let tail = match crate::auth::query_param(query.as_deref(), "tail") {
         None => 0,
         Some(raw) => match raw.trim().parse::<i64>() { Ok(n) => n, Err(_) => return int_parsing(req.headers(), ["query", "tail"], &raw) },
@@ -181,6 +197,7 @@ pub async fn history(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
     let worker = st.clone();
     let done = tokio::task::spawn_blocking(move || -> Result<Outcome, OpenError> {
         let a = asked(&worker, query.as_deref())?;
+        guest_check(&worker, root.as_deref(), &project, &sid, a.provider)?;
         let (path, transfer) = find(&worker, &project, &sid, &a)?;
         let tail = (tail > 0).then(|| tail.min(TAIL_MAX) as usize);
         let read = match transfer {
@@ -315,12 +332,12 @@ fn no_image() -> Response { json_response(StatusCode::NOT_FOUND, detail_body("er
 pub async fn image(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>,
                    RoutePath((project, sid, uuid, idx)): RoutePath<(String, String, String, String)>, req: Request) -> Response {
     let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner || req.method() != Method::GET { return pass(&st, req, &fwd).await; }
+    let Ok((root, query)) = caller_query(owner, &req) else { return pass(&st, req, &fwd).await };
     let Ok(idx) = idx.trim().parse::<i64>() else { return int_parsing(req.headers(), ["path", "idx"], &idx) };
-    let query = req.uri().query().map(str::to_owned);
     let worker = st.clone();
     let done = tokio::task::spawn_blocking(move || -> Result<Outcome, OpenError> {
         let a = asked(&worker, query.as_deref())?;
+        guest_check(&worker, root.as_deref(), &project, &sid, a.provider).map_err(|_| not_found())?;
         let found = if uuid.starts_with("transfer:") {
             archived_image(&worker, &sid, &uuid, idx, a.codex_account.as_deref())?
         } else {

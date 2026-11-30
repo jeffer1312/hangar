@@ -675,7 +675,6 @@ async fn t4_http_owner_cookie_login_and_invites_keep_global_boundaries() {
     let write = client().post(format!("http://{}/api/worktrees/create", f.addr)).header("cookie", format!("cp_token={OWNER}")).json(&serde_json::json!({})).send().await.unwrap();
     assert_eq!(write.status(), 401);
     for (addr, token, code, message, status) in [
-        (f.addr, "login-token", "erro_fora_do_convidado", "fora do acesso do convidado", 403),
         (policy.guest, full.as_str(), "erro_fora_do_convite", "fora da sessao compartilhada", 403),
         (policy.guest, view.as_str(), "erro_fora_do_convite", "fora da sessao compartilhada", 403),
         (policy.guest, OWNER, "erro_nao_autorizado", "unauthorized", 401),
@@ -1367,4 +1366,58 @@ async fn manual_delete_refuses_unknown_terminal_inventory() {
     let body:Value=serde_json::from_str(&r.text().await.unwrap()).unwrap();
     assert_eq!(body["detail"],"terminais de worktrees indisponíveis");
     assert!(path.exists());
+}
+
+
+/// O convidado com login lista, cria, apaga e busca worktrees só dos repositórios da pasta dele, cria a
+/// worktree dentro dela e não mexe nas preferências; o dono continua vendo todos.
+#[cfg(unix)]
+#[tokio::test]
+async fn login_guest_worktrees_stay_inside_its_root() {
+    let dir = scene();
+    let root = hangar_workspace::real(dir.path());
+    let home = root.join("home");
+    std::fs::create_dir(&home).unwrap();
+    let ana = root.join("ana");
+    let proj = ana.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    git(&proj, &["init", "-b", "main"]);
+    git(&proj, &["-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "--allow-empty", "-m", "i"]);
+    let mux = home.join("guest-mux");
+    crate::write_executable(&mux, format!("#!/bin/sh\ncase \"$1\" in\nlist-panes) printf 'fixture\\t1\\t\\t{}\\t%%1\\t\\tclaude\\t1700000000\\t0\\t0\\nana-s\\t1\\t\\t{}\\t%%2\\t\\tclaude\\t1700000000\\t0\\t0\\n' ;;\ndisplay-message) printf '1700000000\\n' ;;\nesac\n",
+        root.join("repo").display(), proj.display()));
+    let f = workspace_fixture::policy_fixture(&root, &home, &mux).await;
+    let policy = f.policy.as_ref().unwrap();
+    policy.login.store.create("Ana", ana.to_str().unwrap(), false, true, "ana".into(), "login-token".into()).unwrap();
+    let post = |path: &str, body: Value| client().post(format!("http://{}{path}", f.addr)).bearer_auth("login-token").json(&body).send();
+
+    let created = post("/api/worktrees/create", serde_json::json!({"repo":proj,"branch":"g1","name":"g1","new_branch":true,"base":"main"})).await.unwrap();
+    let status = created.status();
+    let created: Value = created.json().await.unwrap();
+    assert_eq!(status, 200, "{created}");
+    let path = std::path::PathBuf::from(created["path"].as_str().unwrap());
+    assert!(path.starts_with(&ana), "a worktree nasce dentro da pasta do convidado: {created}");
+    let refused = post("/api/worktrees/create", serde_json::json!({"repo":root.join("repo"),"branch":"g2","name":"g2","new_branch":true,"base":"main"})).await.unwrap();
+    assert_eq!(refused.status(), 403, "repositório fora da pasta");
+
+    let list = client().get(format!("http://{}/api/worktrees?sizes=false", f.addr)).bearer_auth("login-token").send().await.unwrap();
+    assert_eq!(list.status(), 200);
+    let list = list.text().await.unwrap();
+    assert!(list.contains("g1") && !list.contains("repo-wt"), "{list}");
+    let owner = client().get(format!("http://{}/api/worktrees?sizes=false", f.addr)).bearer_auth(OWNER).send().await.unwrap().text().await.unwrap();
+    assert!(owner.contains("g1") && owner.contains("repo-wt"), "o dono continua vendo tudo: {owner}");
+
+    let mut detail = reqwest::Url::parse(&format!("http://{}/api/worktrees/detail", f.addr)).unwrap();
+    detail.query_pairs_mut().append_pair("path", root.join("repo-wt").to_str().unwrap());
+    assert_eq!(client().get(detail).bearer_auth("login-token").send().await.unwrap().status(), 403);
+    let deleted = post("/api/worktrees/delete", serde_json::json!({"repo":root.join("repo"),"path":root.join("repo-wt"),"confirm":true})).await.unwrap();
+    assert_eq!(deleted.status(), 403);
+    assert!(root.join("repo-wt").exists());
+    assert_eq!(post("/api/worktrees/fetch", serde_json::json!({"repo":root.join("repo")})).await.unwrap().status(), 403);
+    let settings = client().get(format!("http://{}/api/worktrees/settings", f.addr)).bearer_auth("login-token").send().await.unwrap();
+    assert_eq!(settings.status(), 403, "as preferências são do dono");
+    let deleted = post("/api/worktrees/delete", serde_json::json!({"repo":proj,"path":path,"confirm":true,"keep_branch":true})).await.unwrap();
+    let status = deleted.status();
+    assert_eq!(status, 200, "{}", deleted.text().await.unwrap());
+    assert!(!path.exists());
 }

@@ -745,12 +745,12 @@ pub async fn bastao(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
 
 /// `POST /api/archive/{project}/{session_id}/resume`: a conversa do Arquivo volta numa sessão nova, pela
 /// resolução da criação. Dono pela porta pública ou pelo repasse do Python (Connect).
-pub async fn serve_archive_resume(st: &Arc<AppState>, project: &str, sid: &str, bytes: &[u8]) -> Response {
+pub async fn serve_archive_resume(st: &Arc<AppState>, project: &str, sid: &str, bytes: &[u8], guest: Option<LoginGuest>) -> Response {
     let body = match super::archive::ArchiveBody::parse(bytes) {
         Ok(body) => body,
         Err(error) => return reply(&error),
     };
-    match resume_archived(st, project, sid, body).await {
+    match resume_archived_as(st, project, sid, body, guest).await {
         Ok(body) => crate::session_write::json_response(StatusCode::OK, body),
         Err(error) => reply(&error),
     }
@@ -758,6 +758,22 @@ pub async fn serve_archive_resume(st: &Arc<AppState>, project: &str, sid: &str, 
 
 /// A retomada do Arquivo; `-` no lugar do projeto procura a conversa pelo id.
 pub async fn resume_archived(st: &Arc<AppState>, project: &str, sid: &str, body: super::archive::ArchiveBody) -> Result<Value, OpenError> {
+    resume_archived_as(st, project, sid, body, None).await
+}
+
+/// A retomada pedida pelo convidado com login: só conversa do Arquivo dele, sem escolher conta, aberta
+/// como ele e registrada no nome dele.
+async fn resume_archived_as(st: &Arc<AppState>, project: &str, sid: &str, mut body: super::archive::ArchiveBody, guest: Option<LoginGuest>)
+    -> Result<Value, OpenError> {
+    if guest.is_some() { (body.config_dir, body.codex_account) = (None, None); }
+    let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone() });
+    if let OpenCaller::Guest { root } = &caller {
+        let (worker, root, p, s) = (st.clone(), hangar_workspace::real(root), project.to_owned(), sid.to_owned());
+        let provider = super::AgentProvider::parse(&body.provider).unwrap_or(super::AgentProvider::Claude);
+        let reaches = tokio::task::spawn_blocking(move || crate::archive_list::guest_reaches(&worker, &root, &p, &s, provider)).await
+            .unwrap_or_else(|_| Err(OpenError::unfinished("a conferência da conversa não terminou")))?;
+        if !reaches { return Err(OpenError::new(404, "erro_transcript_nao_encontrado", "transcript not found")); }
+    }
     let st = st.clone();
     let (project, sid) = (project.to_owned(), sid.to_owned());
     // Tarefa própria: cliente que desconecta não deixa a conversa movida de conta sem a sessão.
@@ -765,33 +781,41 @@ pub async fn resume_archived(st: &Arc<AppState>, project: &str, sid: &str, body:
         let host = ServerHost::new(st.clone()).await;
         let live = host.live_sessions().await?;
         let (env, runtime, server_projects) = (host.env.clone(), tokio::runtime::Handle::current(), host.server_projects());
-        let (p, s, accounts) = (project.clone(), sid.clone(), st.accounts.clone());
+        let (p, s, accounts, open_caller) = (project.clone(), sid.clone(), st.accounts.clone(), caller.clone());
         let planned = tokio::task::spawn_blocking(move || {
             let facts = super::facts::LocalFacts::shared(env.clone(), &accounts, runtime);
             let config_dirs = super::OpenFacts::config_dirs(&facts)?;
             let w = super::archive::Where { home: &env.home, env: &env.base, server_projects: &server_projects, config_dirs: &config_dirs, live: &live };
             let plan = super::archive::plan(&w, &facts, &p, &s, body)?;
-            let resolved = super::resolve_open(&plan.request, &OpenCaller::Owner, &facts)?;
+            let resolved = super::resolve_open(&plan.request, &open_caller, &facts)?;
             Ok::<_, OpenError>((plan, resolved))
         }).await.unwrap_or_else(|_| Err(OpenError::unfinished("a resolução da retomada não terminou")));
         let (plan, resolved) = planned?;
         let _progress = super::open::Progress::track(&resolved.spec.name);
         let project = plan.project.clone();
-        super::archive::open(&host, plan, resolved, &project, &sid).await
+        let opened = super::archive::open_as(&host, plan, resolved, &project, &sid, &caller).await?;
+        match &guest {
+            Some(guest) => host.claim(opened, guest).await.map(|opened| opened.body),
+            None => Ok(opened.body),
+        }
     }).await.unwrap_or_else(|_| Err(OpenError::unfinished("a retomada não terminou")))
 }
 
-/// A rota pública do Arquivo: só o dono; o resto segue ao Python, que recusa.
+/// A rota pública do Arquivo: o dono e o convidado com login; o resto recebe a recusa do `pass`.
 pub async fn archive_resume(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>,
                             axum::extract::Path((project, sid)): axum::extract::Path<(String, String)>, req: Request) -> Response {
     let (started, diag) = (Instant::now(), crate::routes::diag_req(&req));
     let (fwd, owner) = match crate::routes::gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner { return crate::routes::pass(&st, req, &fwd).await; }
+    let guest = if owner { None } else {
+        req.extensions().get::<crate::login_guests::gate::Login>()
+            .map(|login| LoginGuest { id: login.guest.id.clone(), name: login.guest.name.clone(), root: login.guest.root.clone() })
+    };
+    if !owner && guest.is_none() { return crate::routes::pass(&st, req, &fwd).await; }
     let headers = req.headers().clone();
     let Ok(bytes) = to_bytes(req.into_body(), crate::session_write::BODY_LIMIT).await else {
         return crate::session_write::too_large(&headers);
     };
-    let mut response = serve_archive_resume(&st, &project, &sid, &bytes).await;
+    let mut response = serve_archive_resume(&st, &project, &sid, &bytes, guest).await;
     crate::routes::cors(&headers, response.headers_mut());
     access_diary("POST /api/archive/{project}/{session_id}/resume", &response, started, &diag);
     response
