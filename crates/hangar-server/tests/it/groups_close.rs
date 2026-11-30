@@ -112,6 +112,7 @@ async fn closing_a_parent_interrupts_and_keeps_its_linked_child_marked_orphan() 
 #[tokio::test]
 async fn a_guest_closing_a_parent_does_not_interrupt_its_children() {
     let (e, _dir) = family().await;
+    crate::session_close_by_name::guest_owns(&e.root, "pai");
     let (status, body) = e.delete_as("pai", crate::session_close_by_name::GUEST).await;
     assert_eq!((status, &body), (200, &json!({"ok": true, "warning": null})), "a filha que não existe nem foi procurada: {body}");
     assert!(e.alive().is_empty(), "o pai fechou");

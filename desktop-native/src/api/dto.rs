@@ -143,6 +143,8 @@ pub struct SessionInfo {
     #[serde(default)] pub ask_form: Option<Value>,
     /// Perguntas esperando resposta fora do terminal (as assíncronas do Codex); a aba mostra "? N".
     #[serde(default)] pub pending_questions: u32,
+    /// Mensagens no painel "Na fila" desta sessão; servidor antigo não manda, e fica zero.
+    #[serde(default)] pub queue_waiting: u32,
     pub problema: Option<String>,
     pub label: Option<String>,
     #[serde(default)] pub startup_steps: Vec<String>,

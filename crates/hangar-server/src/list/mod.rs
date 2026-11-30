@@ -21,5 +21,6 @@ pub mod plan;
 pub mod plugin_tools;
 pub mod ports;
 pub mod procs;
+pub mod queue_count;
 pub mod reply;
 pub mod sig;

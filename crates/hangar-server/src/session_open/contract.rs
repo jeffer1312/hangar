@@ -380,6 +380,8 @@ pub async fn run_with(scenario: &Value, root: &Path, env: BTreeMap<String, Strin
             let (runtime, server_projects, home) = (tokio::runtime::Handle::current(), host.server_projects(), home.clone());
             let body = if step["json"].is_null() { String::new() } else { step["json"].to_string() };
             let (p, s) = (project.clone(), sid.clone());
+            let caller = step["guest_root"].as_str().map_or(OpenCaller::Owner, |guest| OpenCaller::Guest { root: PathBuf::from(place(guest, root)) });
+            let open_caller = caller.clone();
             let planned = tokio::task::spawn_blocking(move || {
                 let local = super::facts::LocalFacts::new(crate::accounts::environment::AccountEnvironment::from_map(facts_env.clone()), runtime)
                     .with_terminal(crate::list::mux::Mux::with_program(facts_root.join("bin/tmux"), Duration::from_secs(2)),
@@ -388,12 +390,12 @@ pub async fn run_with(scenario: &Value, root: &Path, env: BTreeMap<String, Strin
                 let config_dirs = facts.config_dirs()?;
                 let w = super::archive::Where { home: &home, env: &facts_env, server_projects: &server_projects, config_dirs: &config_dirs, live: &live };
                 let plan = super::archive::plan(&w, &facts, &p, &s, super::archive::ArchiveBody::parse(body.as_bytes())?)?;
-                let resolved = super::resolve_open(&plan.request, &OpenCaller::Owner, &facts)?;
+                let resolved = super::resolve_open(&plan.request, &open_caller, &facts)?;
                 Ok::<_, OpenError>((plan, resolved))
             }).await.unwrap();
             let (status, body) = match planned {
-                Ok((plan, resolved)) => match { let project = plan.project.clone(); super::archive::open(&host, plan, resolved, &project, &sid).await } {
-                    Ok(body) => (200, body),
+                Ok((plan, resolved)) => match { let project = plan.project.clone(); super::archive::open_as(&host, plan, resolved, &project, &sid, &caller).await } {
+                    Ok(opened) => (200, opened.body),
                     Err(error) => (error.status, error.body()),
                 },
                 Err(error) => (error.status, error.body()),

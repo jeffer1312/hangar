@@ -158,7 +158,7 @@ impl ServerHost {
 
     /// O dono da sessão que o convidado com login abriu vai ao `guests.json`. Falhou: a sessão sai
     /// com a worktree que ela criou, como no `_kill_unclaimed`.
-    async fn claim(&self, mut opened: super::open::Opened, guest: &LoginGuest) -> Result<super::open::Opened, OpenError> {
+    pub(crate) async fn claim(&self, mut opened: super::open::Opened, guest: &LoginGuest) -> Result<super::open::Opened, OpenError> {
         let name = opened.body["name"].as_str().unwrap_or_default().to_owned();
         let lives = self.lives();
         // Logo após criar, o multiplexador pode ainda não responder a vida (`claim` do Python).
@@ -180,14 +180,22 @@ impl ServerHost {
         };
         tracing::warn!(cause, "o dono da sessão do convidado não foi registrado; a sessão sai");
         // No psmux o `=` não vale no `kill-session` e o nome cru já é exato.
-        self.mux.run(vec![self.terminal.program.clone(), "kill-session".into(), "-t".into(), super::terminal::target(self.terminal.windows, &name)]).await;
+        let killed = self.mux.run(vec![self.terminal.program.clone(), "kill-session".into(), "-t".into(), super::terminal::target(self.terminal.windows, &name)]).await;
+        let closed = killed.code == Some(0);
+        if !closed {
+            tracing::warn!(code = "guest_unclaimed_session_alive", "a sessão do convidado sem dono não foi encerrada");
+        }
         if let Err(error) = super::record::remove(&self.env.home, &opened.key) {
             tracing::warn!(kind = ?error.kind(), "registro da sessão do convidado ficou para trás");
         }
         self.st.list.forget(&name);
         self.st.list.invalidate();
-        if let Some(undo) = opened.undo { undo.undo().await?; }
-        Err(OpenError::new(500, "erro_criacao_sessao", format!("o dono da sessão não foi registrado: {cause}")).because("owner_unregistered"))
+        // A causa que vale é o dono não gravado; a worktree que ficou só vai ao log.
+        if let Some(undo) = opened.undo && let Err(error) = undo.undo().await {
+            tracing::warn!(code = "guest_unclaimed_worktree_left", msg = %error.msg, "a worktree da sessão do convidado sem dono ficou");
+        }
+        Err(OpenError::new(500, "erro_criacao_sessao", format!("o dono da sessão não foi registrado: {cause}"))
+            .with_params(json!({"session": name, "cleanup": closed})).because("owner_unregistered"))
     }
 }
 
@@ -396,11 +404,14 @@ async fn decide_detached(st: &Arc<AppState>, request: SessionOpenRequest, caller
             Err(error) => return Decision::Refused(error),
         };
         let line_parent = child_line_parent(&st, &link).await;
-        let decision = match (decide(&st, &host, request, caller, line_parent.as_deref()).await, claim) {
-            (Decision::Opened(opened), Some(guest)) => match host.claim(opened, &guest).await {
-                Ok(opened) => Decision::Opened(opened),
-                Err(error) => Decision::Refused(error),
-            },
+        let opening = claim.as_ref().map(|g| g.id.clone());
+        let decision = match (decide(&st, &host, request, caller, line_parent.as_deref(), opening.as_deref()).await, claim) {
+            (Decision::Opened(opened), Some(guest)) => {
+                let name = opened.body["name"].as_str().unwrap_or_default().to_owned();
+                let claimed = host.claim(opened, &guest).await;
+                st.login_guests.release_opening(&name);
+                match claimed { Ok(opened) => Decision::Opened(opened), Err(error) => Decision::Refused(error) }
+            }
             (decision, _) => decision,
         };
         match decision {
@@ -455,8 +466,10 @@ async fn link_child(st: &Arc<AppState>, link: super::LinkPlan, child: &str) -> O
 
 /// Resolve e abre o que é do Rust: com terminal de todo provedor, e o Claude e o Codex sem terminal.
 /// Recusa da resolução é do Rust: as dele são as do Python mais os consertos.
-/// `child_of`: o pai cuja linha vai no começo do primeiro prompt da filha ligada.
-pub async fn decide(st: &Arc<AppState>, host: &ServerHost, mut request: SessionOpenRequest, caller: OpenCaller, child_of: Option<&str>) -> Decision {
+/// `child_of`: o pai cuja linha vai no começo do primeiro prompt da filha ligada. `guest`: o id do convidado que vai
+/// ser o dono, que quem chama grava depois e então solta com `release_opening`.
+pub async fn decide(st: &Arc<AppState>, host: &ServerHost, mut request: SessionOpenRequest, caller: OpenCaller, child_of: Option<&str>,
+                    guest: Option<&str>) -> Decision {
     // A reserva pré-aquecida é só do dono: o nome derivado que só ela segura fica para esta abertura.
     let owner = matches!(caller, OpenCaller::Owner);
     request.take_reserved_name = owner;
@@ -464,7 +477,7 @@ pub async fn decide(st: &Arc<AppState>, host: &ServerHost, mut request: SessionO
         Some(id) if owner => Some(super::adopt::Adopting::take(st.prewarm.clone(), &id, &mut request).await),
         _ => None,
     };
-    let decision = decide_adopting(st, host, &request, &caller, child_of, adopting.as_mut()).await;
+    let decision = decide_adopting(st, host, &request, &caller, child_of, guest, adopting.as_mut()).await;
     if let Some(adopting) = adopting {
         let error = match &decision { Decision::Refused(error) => Some(error), _ => None };
         let name = match &decision { Decision::Opened(opened) => opened.body["name"].as_str().unwrap_or_default(), _ => request.name.as_deref().unwrap_or_default() };
@@ -474,7 +487,7 @@ pub async fn decide(st: &Arc<AppState>, host: &ServerHost, mut request: SessionO
 }
 
 async fn decide_adopting(st: &Arc<AppState>, host: &ServerHost, request: &SessionOpenRequest, caller: &OpenCaller, child_of: Option<&str>,
-                         mut adopting: Option<&mut super::adopt::Adopting>) -> Decision {
+                         guest: Option<&str>, mut adopting: Option<&mut super::adopt::Adopting>) -> Decision {
     let facts_env = host.env.clone();
     let runtime = tokio::runtime::Handle::current();
     let (request_for_facts, caller_for_facts, accounts) = (request.clone(), caller.clone(), st.accounts.clone());
@@ -502,9 +515,12 @@ async fn decide_adopting(st: &Arc<AppState>, host: &ServerHost, request: &Sessio
             Err(error) => return Decision::Refused(error),
         }
     }
+    // Antes de o agente nascer: o MCP dele já age como o convidado até o dono ser gravado.
+    let name = resolved.spec.name.clone();
+    if let Some(id) = guest { st.login_guests.hold_opening(&name, id); }
     match super::open::open_adopting(host, resolved, caller, adopting).await {
         Ok(opened) => Decision::Opened(opened),
-        Err(error) => Decision::Refused(error),
+        Err(error) => { st.login_guests.release_opening(&name); Decision::Refused(error) }
     }
 }
 
@@ -611,9 +627,12 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     let Ok(bytes) = to_bytes(body, crate::session_write::BODY_LIMIT).await else {
         return crate::session_write::too_large(&parts.headers);
     };
+    // O porteiro já disse quem é; o MCP da sessão do convidado chega assim, sem o token dele.
+    let admitted = parts.extensions.get::<crate::login_guests::gate::Login>()
+        .map(|login| LoginGuest { id: login.guest.id.clone(), name: login.guest.name.clone(), root: login.guest.root.clone() });
     let guest = if owner { None } else {
-        crate::auth::presented_token(&parts.headers, parts.uri.query(), &parts.method, fwd.https)
-            .and_then(|token| login_guest(&AccountEnvironment::capture().claude_base, &token))
+        admitted.or_else(|| crate::auth::presented_token(&parts.headers, parts.uri.query(), &parts.method, fwd.https)
+            .and_then(|token| login_guest(&AccountEnvironment::capture().claude_base, &token)))
     };
     let pass = |parts: axum::http::request::Parts, bytes: axum::body::Bytes| {
         let st = st.clone();
@@ -659,8 +678,9 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
 /// login (as duas pontas que criam). O resto segue ao Python, que recusa.
 pub async fn creation_progress(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (fwd, owner) = match crate::routes::gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    let guest = !owner && crate::auth::presented_token(req.headers(), req.uri().query(), req.method(), fwd.https)
-        .and_then(|token| login_guest(&AccountEnvironment::capture().claude_base, &token)).is_some();
+    let guest = !owner && (req.extensions().get::<crate::login_guests::gate::Login>().is_some()
+        || crate::auth::presented_token(req.headers(), req.uri().query(), req.method(), fwd.https)
+            .and_then(|token| login_guest(&AccountEnvironment::capture().claude_base, &token)).is_some());
     if !owner && !guest { return crate::routes::pass(&st, req, &fwd).await; }
     let name = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).find(|(k, _)| k == "name").map(|(_, v)| v.into_owned());
     let mut response = crate::session_write::json_response(StatusCode::OK, super::open::progress(name.as_deref().unwrap_or("")));
@@ -745,12 +765,12 @@ pub async fn bastao(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
 
 /// `POST /api/archive/{project}/{session_id}/resume`: a conversa do Arquivo volta numa sessão nova, pela
 /// resolução da criação. Dono pela porta pública ou pelo repasse do Python (Connect).
-pub async fn serve_archive_resume(st: &Arc<AppState>, project: &str, sid: &str, bytes: &[u8]) -> Response {
+pub async fn serve_archive_resume(st: &Arc<AppState>, project: &str, sid: &str, bytes: &[u8], guest: Option<LoginGuest>) -> Response {
     let body = match super::archive::ArchiveBody::parse(bytes) {
         Ok(body) => body,
         Err(error) => return reply(&error),
     };
-    match resume_archived(st, project, sid, body).await {
+    match resume_archived_as(st, project, sid, body, guest).await {
         Ok(body) => crate::session_write::json_response(StatusCode::OK, body),
         Err(error) => reply(&error),
     }
@@ -758,6 +778,24 @@ pub async fn serve_archive_resume(st: &Arc<AppState>, project: &str, sid: &str, 
 
 /// A retomada do Arquivo; `-` no lugar do projeto procura a conversa pelo id.
 pub async fn resume_archived(st: &Arc<AppState>, project: &str, sid: &str, body: super::archive::ArchiveBody) -> Result<Value, OpenError> {
+    resume_archived_as(st, project, sid, body, None).await
+}
+
+/// A retomada pedida pelo convidado com login: só conversa do Arquivo dele, sem escolher conta, aberta
+/// como ele e registrada no nome dele.
+async fn resume_archived_as(st: &Arc<AppState>, project: &str, sid: &str, mut body: super::archive::ArchiveBody, guest: Option<LoginGuest>)
+    -> Result<Value, OpenError> {
+    if guest.is_some() { (body.config_dir, body.codex_account) = (None, None); }
+    let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone() });
+    let copy = if let OpenCaller::Guest { root } = &caller {
+        let (worker, root, p, s) = (st.clone(), hangar_workspace::real(root), project.to_owned(), sid.to_owned());
+        let provider = super::AgentProvider::parse(&body.provider)
+            .ok_or_else(|| OpenError::new(400, "erro_provider_invalido", "provider invalido"))?;
+        let copy = tokio::task::spawn_blocking(move || crate::archive_list::guest_copy(&worker, &root, &p, &s, provider)).await
+            .unwrap_or_else(|_| Err(OpenError::unfinished("a conferência da conversa não terminou")))?;
+        if copy.is_none() { return Err(OpenError::new(404, "erro_transcript_nao_encontrado", "transcript not found")); }
+        copy
+    } else { None };
     let st = st.clone();
     let (project, sid) = (project.to_owned(), sid.to_owned());
     // Tarefa própria: cliente que desconecta não deixa a conversa movida de conta sem a sessão.
@@ -765,33 +803,62 @@ pub async fn resume_archived(st: &Arc<AppState>, project: &str, sid: &str, body:
         let host = ServerHost::new(st.clone()).await;
         let live = host.live_sessions().await?;
         let (env, runtime, server_projects) = (host.env.clone(), tokio::runtime::Handle::current(), host.server_projects());
-        let (p, s, accounts) = (project.clone(), sid.clone(), st.accounts.clone());
+        let (p, s, accounts, open_caller) = (project.clone(), sid.clone(), st.accounts.clone(), caller.clone());
         let planned = tokio::task::spawn_blocking(move || {
             let facts = super::facts::LocalFacts::shared(env.clone(), &accounts, runtime);
             let config_dirs = super::OpenFacts::config_dirs(&facts)?;
             let w = super::archive::Where { home: &env.home, env: &env.base, server_projects: &server_projects, config_dirs: &config_dirs, live: &live };
             let plan = super::archive::plan(&w, &facts, &p, &s, body)?;
-            let resolved = super::resolve_open(&plan.request, &OpenCaller::Owner, &facts)?;
+            // A retomada abre o transcript que o plano achou: o do convidado tem de ser a cópia autorizada.
+            if copy.as_ref().is_some_and(|c| !c.opens(&plan.found.transcript)) {
+                return Err(OpenError::new(404, "erro_transcript_nao_encontrado", "transcript not found"));
+            }
+            let resolved = super::resolve_open(&plan.request, &open_caller, &facts)?;
             Ok::<_, OpenError>((plan, resolved))
         }).await.unwrap_or_else(|_| Err(OpenError::unfinished("a resolução da retomada não terminou")));
         let (plan, resolved) = planned?;
         let _progress = super::open::Progress::track(&resolved.spec.name);
         let project = plan.project.clone();
-        super::archive::open(&host, plan, resolved, &project, &sid).await
+        // Antes de o agente nascer: o MCP dele já age como o convidado até o dono ser gravado; a marca sai
+        // ao fim do bloco, também em pânico ou cancelamento.
+        let _opening = guest.as_ref().map(|guest| Opening::hold(st.login_guests.clone(), &resolved.spec.name, &guest.id));
+        let opened = super::archive::open_as(&host, plan, resolved, &project, &sid, &caller).await?;
+        match &guest {
+            Some(guest) => host.claim(opened, guest).await.map(|opened| opened.body),
+            None => Ok(opened.body),
+        }
     }).await.unwrap_or_else(|_| Err(OpenError::unfinished("a retomada não terminou")))
 }
 
-/// A rota pública do Arquivo: só o dono; o resto segue ao Python, que recusa.
+/// A sessão que nasce para o convidado: o MCP dela age como ele até o dono ser gravado.
+struct Opening(Arc<crate::login_guests::Service>, String);
+
+impl Opening {
+    fn hold(service: Arc<crate::login_guests::Service>, name: &str, guest: &str) -> Self {
+        service.hold_opening(name, guest);
+        Self(service, name.to_owned())
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) { self.0.release_opening(&self.1); }
+}
+
+/// A rota pública do Arquivo: o dono e o convidado com login; o resto recebe a recusa do `pass`.
 pub async fn archive_resume(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>,
                             axum::extract::Path((project, sid)): axum::extract::Path<(String, String)>, req: Request) -> Response {
     let (started, diag) = (Instant::now(), crate::routes::diag_req(&req));
     let (fwd, owner) = match crate::routes::gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner { return crate::routes::pass(&st, req, &fwd).await; }
+    let guest = if owner { None } else {
+        req.extensions().get::<crate::login_guests::gate::Login>()
+            .map(|login| LoginGuest { id: login.guest.id.clone(), name: login.guest.name.clone(), root: login.guest.root.clone() })
+    };
+    if !owner && guest.is_none() { return crate::routes::pass(&st, req, &fwd).await; }
     let headers = req.headers().clone();
     let Ok(bytes) = to_bytes(req.into_body(), crate::session_write::BODY_LIMIT).await else {
         return crate::session_write::too_large(&headers);
     };
-    let mut response = serve_archive_resume(&st, &project, &sid, &bytes).await;
+    let mut response = serve_archive_resume(&st, &project, &sid, &bytes, guest).await;
     crate::routes::cors(&headers, response.headers_mut());
     access_diary("POST /api/archive/{project}/{session_id}/resume", &response, started, &diag);
     response
@@ -799,6 +866,27 @@ pub async fn archive_resume(State(st): State<Arc<AppState>>, ConnectInfo(peer): 
 
 #[cfg(test)]
 mod tests {
+    /// O dono não foi gravado e o terminal não saiu: a recusa leva o nome da sessão que pode ter ficado de pé.
+    #[tokio::test]
+    async fn a_failed_claim_whose_session_did_not_close_says_which_one() {
+        use std::sync::Arc;
+        let home = tempfile::tempdir().unwrap();
+        let claude = home.path().join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::write(claude.join("guests.json"), "ilegível").unwrap();
+        let cfg = crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(), auth_token: "dono".into(),
+            log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") };
+        let env = super::AccountEnvironment::from_map([("HOME".into(), home.path().to_string_lossy().into_owned())].into());
+        let terminal = super::TerminalEnv { windows: false, program: home.path().join("sem-tmux").to_string_lossy().into_owned(),
+            display: vec![], server_config_dir: None, default_config_dir: claude.clone(), birth: std::time::Duration::ZERO };
+        let host = super::ServerHost { st: Arc::new(crate::routes::AppState::new(cfg)), env, terminal, mux: super::ProcessMux::default() };
+        let opened = crate::session_open::open::Opened { body: serde_json::json!({"name": "dela"}), undo: None, key: "k-dela".into() };
+        let guest = super::LoginGuest { id: "ana".into(), name: "Ana".into(), root: home.path().into() };
+        let Err(error) = host.claim(opened, &guest).await else { panic!("o dono ilegível não pode virar registro") };
+        assert_eq!((error.status, error.cause), (500, Some("owner_unregistered")), "{error:?}");
+        assert_eq!(error.params, serde_json::json!({"session": "dela", "cleanup": false}));
+    }
+
     #[test]
     fn a_session_guest_is_undone_only_by_another_life() {
         let raw = serde_json::json!({"sessions": {"dela": {"guest": "g1", "life": "k:1"}, "nova": {"guest": "g1", "life": null}}});

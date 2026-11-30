@@ -530,6 +530,7 @@ async fn delete_r1_13_the_list_forgets_the_closed_name() {
     srv.list.seed("s0", &old);
     let jsonl = |found: Option<(hangar_api::session::SessionRow, Option<u32>)>| found.and_then(|(row, _)| row.jsonl);
     assert_eq!(jsonl(srv.list.discovered_session("s0").await.ok().flatten()).as_deref(), Some(old.as_str()));
+    crate::session_close_by_name::guest_owns(dir.path(), "s0");
     let (status, body) = call(srv.addr, "DELETE", "s0", None, GUEST).await;
     assert_eq!((status, body), (200, json!({"ok": true, "warning": null})));
     let after = jsonl(srv.list.discovered_session("s0").await.ok().flatten());
@@ -544,6 +545,7 @@ async fn delete_r1_18_live_orchestrator_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let srv = server_unowned(dir.path(), 1).await;
     orchestrators(&srv, &json!(["g1-orq"]));
+    crate::session_close_by_name::guest_owns(dir.path(), "g1-orq");
     for token in [GUEST, OWNER] {
         let (status, body) = call(srv.addr, "DELETE", "g1-orq", None, token).await;
         assert_eq!((status, body), (409, json!({"detail": {"code": "erro_sessao_orq", "params": {},

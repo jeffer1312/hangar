@@ -185,7 +185,17 @@ o aviso. Se um celular ou PC alternar entre três máquinas no mesmo dia, pode a
 | `dictation_provider` | `openai`, `groq`, `elevenlabs`, `whisper_cpp`, `none` (o primeiro serviço da lista; `groq` é a chave Groq antiga, sem lista) | servidor |
 | `connect`, `computer_use` | `on`, `off` | servidor |
 | `whatsapp` | `installed`, `no` | servidor |
+| `row_layout` | `default`, `custom`: a linha das sessões (barra lateral e abas) no padrão ou mudada no editor | PC |
+| `row_sidebar_lines` | `base`, `plus_one`, `plus_two`: linhas acrescentadas na barra lateral | PC |
+| `row_sidebar_mark`, `row_tabs_mark` | `large`, `small`, `none` | PC |
+| `row_sidebar_state`, `row_tabs_state` | `auto`, `badge`, `end`, `text` | PC |
+| `row_sidebar_ring`, `row_tabs_ring` | `on`, `off` | PC |
+| `row_sidebar_height`, `row_tabs_height` | `fit`, `same` | PC |
+| `row_sidebar_<peça>` | `line1` a `line5`, `hidden`: em que linha da barra lateral a peça está | PC |
+| `row_tabs_<peça>` | `main`, `below`, `plate`, `hidden`: onde a peça está na aba | PC |
 | `jev` | `configured`, `no` (só se há chave; a chave não sai) | servidor |
+
+`<peça>` é uma destas: `number`, `no_terminal`, `badges`, `group`, `review`, `questions`, `orphan`, `engine`, `sync`, `diff`, `context`, `model`, `plan`, `loop`, `limit`, `dirty`, `working_time`, `children`, `ports`, `cost`, `waiting`, `queue`, `account`, `time`, `summary`, `machine`, `folder`, `branch`. O nome sempre aparece e não vai.
 
 O canal de atualização não entra aqui: ele já vai em `env` em todo pacote.
 

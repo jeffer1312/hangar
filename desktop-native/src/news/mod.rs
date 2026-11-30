@@ -38,6 +38,7 @@ mod image_reveal;
 mod linked_children;
 mod kimi_permissions;
 mod rename_suggestion;
+mod row_layout;
 mod search_conversations;
 mod server_status;
 mod session_ports;
@@ -137,6 +138,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "continuar-depois-da-queda" => Some(auto_continue::render),
         "skills-mcp" => Some(resource_catalog::render),
         "filhas-ligadas" => Some(linked_children::render),
+        "linhas-das-sessoes" => Some(row_layout::render),
         _ => None,
     }
 }

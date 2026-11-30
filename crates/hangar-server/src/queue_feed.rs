@@ -30,10 +30,10 @@ type Signature = (Option<bool>, Option<bool>, bool, Option<bool>, Option<String>
 
 /// Identidade do arquivo entre rodadas: a projeção é trocada inteira, então a marca muda a cada gravação.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Marker(u64, u64, u64, i128);
+pub(crate) struct Marker(u64, u64, u64, i128);
 
 #[cfg(unix)]
-fn marker(path: &Path) -> io::Result<Option<Marker>> {
+pub(crate) fn marker(path: &Path) -> io::Result<Option<Marker>> {
     use std::os::unix::fs::MetadataExt;
     let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
@@ -46,7 +46,7 @@ fn marker(path: &Path) -> io::Result<Option<Marker>> {
 /// O índice do arquivo no NTFS faz o papel do inode: na troca rápida, a criação é herdada do arquivo
 /// anterior com o mesmo nome e a hora da escrita pode não andar, e mesmo tamanho passaria calado.
 #[cfg(windows)]
-fn marker(path: &Path) -> io::Result<Option<Marker>> {
+pub(crate) fn marker(path: &Path) -> io::Result<Option<Marker>> {
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{

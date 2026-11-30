@@ -116,6 +116,7 @@ impl Dispatcher {
             status: Status::Uncertain,
             error: Some("O envio foi interrompido. Confira a conversa antes de repetir.".into()),
             session: None,
+            disable: false,
         };
         let engine = self.engine.clone();
         let attempt = attempt.clone();

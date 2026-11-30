@@ -83,7 +83,7 @@ pub async fn route(
     req: Request,
 ) -> Response {
     let (_, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner {
+    if !owner && !crate::login_guests::gate::sees(&req, &name) {
         return reply(
             &req,
             StatusCode::FORBIDDEN,

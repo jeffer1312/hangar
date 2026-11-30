@@ -142,6 +142,11 @@ pub(crate) fn login_guest(state: &mut AppState, root: &Path) -> &'static str {
     GUEST
 }
 
+/// A sessão `name` passa a ser da Ana (`GUEST`), do cadastro em `root`: o convidado só fecha a sessão dele.
+pub(crate) fn guest_owns(root: &Path, name: &str) {
+    hangar_server::login_guests::store::Store::shared(root.join("guests.json")).claim(name, "ana", None).unwrap();
+}
+
 /// Servidor do dono com a vigia ligada no multiplexador falso e a lista nas pastas do teste.
 async fn env_with(adjust: impl FnOnce(&Arc<RuntimeRegistry>), display: &str) -> Env {
     env_full(adjust, display, |_| {}).await
@@ -256,6 +261,7 @@ async fn delete_r1_01_login_guest_closes_through_the_owner_close() {
     e.put_queue("cat1");
     let (status, body) = e.delete_as("cat2", BLIND).await;
     assert_eq!((status, body["detail"]["code"].as_str()), (403, Some("erro_fora_do_convidado")), "{body}");
+    guest_owns(&e.root, "cat1");
     let (status, body) = e.delete_as("cat1", GUEST).await;
     assert_eq!((status, body), (200, json!({"ok": true, "warning": null})));
     assert_eq!(e.alive(), ["cat2"], "só a do convidado fechou");
@@ -294,6 +300,7 @@ async fn delete_r1_3_dead_pi_session_is_a_success() {
     assert!(!e.projection("pi-dead").exists(), "a fila do nome sai junto");
     // R1-02: o convidado com conta também fecha o Pi no Rust.
     e.put_queue("pi-dead");
+    guest_owns(&e.root, "pi-dead");
     let (status, body) = e.delete_as("pi-dead", GUEST).await;
     assert_eq!(status, 200, "{body}");
     assert!(!e.projection("pi-dead").exists());
@@ -426,6 +433,7 @@ async fn delete_r1_15_shortcut_terminals_of_the_session_close_with_it() {
     e.sessions(&["cat1", "shortcut-a1b2c3", "shortcut-d4e5f6"]);
     std::fs::write(e.root.join("shortcuts"), concat!("shortcut-a1b2c3\tcat1\ta1b2c3\t100\t0\t\t0\t1\t\t\t0\tdev\n",
         "shortcut-d4e5f6\toutra\td4e5f6\t100\t0\t\t0\t1\t\t\t0\tdev\n")).unwrap();
+    guest_owns(&e.root, "cat1");
     let (status, body) = e.delete_as("cat1", GUEST).await;
     assert_eq!((status, body), (200, json!({"ok": true, "warning": null})));
     assert_eq!(e.alive(), ["shortcut-d4e5f6"], "a sessão e o atalho dela fecharam, o da outra ficou");
@@ -443,6 +451,7 @@ async fn delete_r1_17_vault_files_leave_only_with_a_confirmed_close() {
     e.sessions(&[name.as_str()]);
     let file = hangar_server::vault::files::write(&dir, "", &name, b"segredo").unwrap();
     std::fs::write(e.root.join("survive"), "").unwrap();
+    guest_owns(&e.root, &name);
     assert_eq!(e.delete_as(&name, GUEST).await.0, 500);
     // estavel: a limpeza do cofre roda numa tarefa; meio segundo basta para uma limpeza indevida aparecer.
     tokio::time::sleep(Duration::from_millis(500)).await;
@@ -759,6 +768,7 @@ async fn delete_r1_02_a_guest_closes_a_live_pi_through_the_route_with_the_owner_
         procs: Arc::new(hangar_server::list::procs::SystemProcs::default()), dirs: list_dirs }, FactsClient::new()));
     state.share = None;
     let token = login_guest(&mut state, &root);
+    guest_owns(&root, "pi-a");
     let registry = crate::runtime_open::registry().await;
     assert!(state.state.runtime.set(registry.clone()).is_ok());
     let st = Arc::new(state);
@@ -903,6 +913,7 @@ async fn delete_r1_18_unreadable_runs_refuse_the_orchestrator_close() {
     let runs = hangar_server::orchestration::runs::root(&e.home);
     std::fs::create_dir_all(runs.parent().unwrap()).unwrap();
     std::fs::write(&runs, "não é pasta").unwrap();
+    guest_owns(&e.root, "g1-orq");
     for token in [OWNER, GUEST] {
         let (status, body) = e.delete_as("g1-orq", token).await;
         assert_eq!((status, body["detail"]["code"].as_str()), (503, Some("orq_runs_unavailable")), "{token}: {body}");
@@ -940,6 +951,7 @@ async fn delete_r1_19_a_close_in_progress_holds_the_name() {
 async fn delete_r1_20_the_guest_close_reaches_the_diary_with_its_code() {
     let e = env().await;
     e.sessions(&["cat1", "cat2"]);
+    guest_owns(&e.root, "cat1");
     assert_eq!(e.delete_as("cat1", GUEST).await.0, 200);
     assert!(e.diary_has("cat1", "session_close_requested_by_guest").await, "{:?}", e.python.diag());
     assert_eq!(e.delete("cat2").await.0, 200);

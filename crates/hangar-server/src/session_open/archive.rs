@@ -57,21 +57,38 @@ pub(crate) fn header(path: &Path, lines: usize, field: impl Fn(&Value) -> Option
 /// Abre a retomada resolvida: a conversa muda para a conta em que a sessão vai nascer (a pedida, ou a de
 /// mais folga pela regra dos 95%) e para a pasta de projeto dela quando a pasta mudou, senão o Hangar não
 /// a acha; volta para onde estava se a abertura falhar.
-pub async fn open(host: &dyn super::open::OpenHost, plan: Plan, mut resolved: super::Resolved, project: &str, sid: &str)
+pub async fn open(host: &dyn super::open::OpenHost, plan: Plan, resolved: super::Resolved, project: &str, sid: &str)
     -> Result<Value, OpenError> {
+    open_as(host, plan, resolved, project, sid, &super::OpenCaller::Owner).await.map(|opened| opened.body)
+}
+
+/// `open` com quem pede: o convidado abre preso à pasta dele.
+pub async fn open_as(host: &dyn super::open::OpenHost, plan: Plan, mut resolved: super::Resolved, project: &str, sid: &str,
+    caller: &super::OpenCaller) -> Result<super::open::Opened, OpenError> {
     resolved.resume = Some(sid.to_owned());
     let server_projects = host.server_projects();
     let to = resolved.spec.account.config_dir().map(str::to_owned);
     let from = plan.found.owner.clone();
     let target = if plan.relocated { hangar_workspace::worktrees::sanitize_cwd(&resolved.spec.cwd) } else { project.to_owned() };
+    // A conversa é do dono: o convidado retoma onde ela está, sem levá-la a outra conta ou pasta.
+    if matches!(caller, super::OpenCaller::Guest { .. }) && plan.provider == AgentProvider::Claude {
+        let dir = |d: Option<&str>| hangar_workspace::real(&d.map_or_else(|| server_projects.clone(), |d| Path::new(d).join("projects")));
+        if dir(from.as_deref()).join(project) != dir(to.as_deref()).join(&target) {
+            return Err(OpenError::new(409, "erro_retomada_convidado_mover", "a conversa teria de mudar de conta ou de pasta; o convidado só retoma onde ela está"));
+        }
+    }
     let moved = plan.provider == AgentProvider::Claude && move_conversation(&server_projects, project, &target, sid, from.as_deref(), to.as_deref())?;
-    match super::open::open_session(host, resolved, &super::OpenCaller::Owner).await {
-        Ok(opened) => {
-            let mut body = opened.body;
+    match super::open::open_session(host, resolved, caller).await {
+        Ok(mut opened) => {
             // A resposta é a `SessionInfo` do Python; o aviso de conta trocada vai em `avisos`.
-            if let Some(map) = body.as_object_mut() { map.remove("config_dir"); map.remove("account_source"); }
+            if let Some(map) = opened.body.as_object_mut() {
+                map.remove("config_dir");
+                map.remove("account_source");
+                // Pasta e conta Codex são do dono: o convidado não as vê.
+                if matches!(caller, super::OpenCaller::Guest { .. }) { map.remove("codex_home"); map.remove("conta"); }
+            }
             plan.remember_folder(sid);
-            Ok(body)
+            Ok(opened)
         }
         Err(error) => {
             // Incerta, a sessão pode estar de pé na conta nova: devolver partiria o transcript em dois.

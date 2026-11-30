@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 mod activity;
 mod session_tabs;
+mod row_pieces;
+pub(crate) use row_pieces::flash_look;
 mod tab_preview;
 mod backdrop;
 mod baton;
@@ -501,6 +503,8 @@ enum Payload {
     // Rede local ou Connect aprendidos para a máquina deste endereço salvo.
     Route(String, api::route::Learned),
     AppearanceSaved(Result<(), String>),
+    /// Gravação do layout das linhas: falha vira aviso próprio, sem tocar na nota da Aparência.
+    RowLayoutSaved(Result<(), String>),
     // Paleta do papel de parede pedida à conexão atual (`GET /api/desktop/palette`), com o número do pedido.
     DesktopPalette(u64, Result<Value, Failure>),
     // Imagem do fundo já decodificada, com o número do pedido; `None` = a mesma foto que já está na tela.
@@ -2236,6 +2240,10 @@ impl Hangar {
                 cx.notify();
                 return;
             }
+            Payload::RowLayoutSaved(result) => {
+                if let Err(error) = result { window.push_notification(Notification::warning(tr("settings_not_saved").replace("{error}", &error)), cx); }
+                return;
+            }
             Payload::AppearanceSaved(result) => {
                 // O arquivo é deste computador, não da conexão: vale mesmo depois de trocar de servidor.
                 self.appearance_note = result.err().map(|error| tr("settings_not_saved").replace("{error}", &error));
@@ -2774,7 +2782,7 @@ impl Hangar {
             Payload::DesktopPalette(seq, result) => { self.receive_desktop_palette(seq, result, window, cx); return; }
             Payload::Sent(..) | Payload::Interrupted(..) | Payload::Acted(..) | Payload::Files(..) | Payload::UploadStep(..)
                 | Payload::UploadsDone(..) | Payload::Saved(..) | Payload::SaveProgress(..) | Payload::UploadProgress(..) | Payload::PageOpened(..) | Payload::ConnectionNotSaved(..) | Payload::Reply(..) | Payload::HeadlessPlan(..)
-                | Payload::AppearanceSaved(..) | Payload::Backdrop(..) | Payload::BackdropPicked(..) | Payload::BackdropRemoved(..)
+                | Payload::AppearanceSaved(..) | Payload::RowLayoutSaved(..) | Payload::Backdrop(..) | Payload::BackdropPicked(..) | Payload::BackdropRemoved(..)
                 | Payload::Remote(..) | Payload::Route(..) | Payload::Keyring(..) | Payload::Presence(..) | Payload::Voice(..) | Payload::VoiceGate(..) | Payload::VoiceMemory(..) | Payload::VoiceModels(..) | Payload::QueueJev(..)
                 | Payload::Mermaid(..) | Payload::TourProgress(..) => unreachable!(),
         }
@@ -7406,7 +7414,8 @@ impl Hangar {
                 .child(chrome::small_icon(IconName::Server, 16., theme::muted()))
                 .child(div().flex_1().min_w_0().truncate().child(tr("sidebar_all_sessions")))
                 .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint()).child(total.to_string()))
-                .child(self.render_group_picker(cx)))
+                .child(self.render_group_picker(cx))
+                .child(self.row_editor_button("sidebar-row-layout", cx)))
             .children(filter)
             .child(list)
             .when_some(self.list_error.clone(), |el, text| el.child(div().px_4().py_1().flex().items_center().gap_2().text_xs().text_color(theme::warning())
@@ -7501,6 +7510,7 @@ impl Hangar {
                 .when(hidden_right > 0, |el| el.child(Button::new("tabs-more-right").ghost().small().flex_shrink_0()
                     .label(format!("+{hidden_right}")).icon(IconName::ChevronRight).tooltip(tr("tabs_more_right"))
                     .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(1., cx)))))
+                .child(self.row_editor_button("tabs-row-layout", cx))
                 .child(chrome::icon_button("tabs-new-chat", IconName::SquarePen, tr("new_chat_title"), cx).flex_shrink_0().selected(self.new_chat_screen() && self.reopen.is_none())
                     .disabled(self.api.is_none()).on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx))))
                 .child(popup::anchor(div().flex_shrink_0(), crate::tour::anchors::NEW_SESSION).child(self.new_session_button(true, cx))))
@@ -7667,7 +7677,14 @@ impl Hangar {
         let untracked = session.tracked == Some(false);
         let working = state == "working" && !limited;
         // Trabalhando, a animação é pintada fora da lista guardada: a batida não redesenha a lista.
-        let avatar = self.nav_avatar(format!("row-mark-{row_key}"), sidebar::session_look(&session), 30.);
+        use crate::row_layout::{Item as RowItem, ItemKind, MarkSize, StateShow, SummaryLook, TimeLook};
+        let all = crate::row_layout::shared();
+        let layout = &all.sidebar;
+        let mark_size = layout.mark.side(30., 22.);
+        let avatar = mark_size.map(|size| {
+            let mark = self.nav_avatar(format!("row-mark-{row_key}"), row_pieces::look_for(layout.state, &session), size);
+            if layout.ring { session_tabs::with_context_ring(mark, session_tabs::context_pct(&session), size) } else { mark }
+        });
         let state_label = tr(&format!("chip_{}", if limited { "limited" } else { state }));
         let reply = session.last_reply.as_deref().filter(|r| state == "idle" && !r.trim().is_empty());
         let asking = state == "awaiting_input" || session.pending_questions > 0;
@@ -7681,7 +7698,7 @@ impl Hangar {
         let sub = self.sidebar.keep_sub(&target, session.jsonl.as_deref(), fresh);
         // Âmbar só com a pergunta aberta agora: a guardada de antes, já respondida, fica na cor de sempre.
         let sub_color = if asking && matches!(sub, Some((_, sidebar::Sub::Question))) { theme::warning() } else { theme::muted() };
-        let when = session.last_reply_at.filter(|_| state == "idle").map(side::since);
+        let when = session.last_reply_at.filter(|_| state == "idle");
         let account = account_chip(session.conta.as_deref());
         // Como o web: a pasta só com a lista por servidor (por projeto o cabeçalho já a diz), e sempre na worktree.
         let folder = folder_name(&session).filter(|_| session.worktree == Some(true) || (self.multi_server() && !Self::by_project()));
@@ -7710,28 +7727,75 @@ impl Hangar {
                     .dropdown_menu_with_anchor(Anchor::TopRight, sidebar::session_menu(weak.clone(), target.server.clone(), session.clone()))
                     .on_open_change(move |open, _, cx| { let _ = weak.update(cx, |this, cx| this.button_menu(target.clone(), *open, cx)); }))
         });
+        let mut parts = row_pieces::Parts::default();
+        parts.put(ItemKind::Number, self.session_number_badge(&target));
         let name_el = match editing {
             // O campo não deixa o clique nele virar clique na linha.
-            Some(input) => div().flex_1().min_w_0().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            Some(input) => div().flex_1().min_w(px(80.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_session_rename(window, cx)))
                 .child(Input::new(&input).xsmall().aria_label(tr("sidebar_new_name"))).into_any_element(),
-            None => div().flex_1().min_w_0().flex().items_center().gap_2()
+            None => div().min_w(px(56.)).flex_shrink_1().flex().items_center().gap(px(6.)).when(untracked, |el| el.opacity(0.45))
                 .child(session_row_name(name.clone()))
-                .when(session.headless, |el| el.child(div().id(SharedString::from(format!("row-headless-{row_key}"))).flex_shrink_0().flex().opacity(0.72)
-                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("create_mode_headless")).build(window, cx))
-                    .child(chrome::no_terminal_mark(12., theme::muted()))))
-                .when(session.asleep, |el| el.child(badge(tr_shared("session_asleep_badge", &[]), theme::muted())))
-                .when(session.orq(), |el| el.child(badge(tr_shared("orq_row_badge", &[]), theme::muted())))
-                .when(session.shared, |el| el.child(div().id(SharedString::from(format!("row-shared-{row_key}"))).flex_shrink_0().flex()
-                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr_shared("sessao_compartilhada", &[])).build(window, cx))
-                    .child(chrome::small_icon(IconName::Link, 12., theme::accent()))))
-                .when_some(session.owner.clone(), |el, owner| el.child(badge(format!("👤 {owner}"), theme::muted())))
-                .children(pair_badges(&session))
-                .children(self.work_review_chip_button(&target, false, cx))
-                .children(seal.map(|seal| self.render_seal(&target, seal, cx)))
-                .when(questions > 0, |el| el.child(div().flex_shrink_0().text_xs().text_color(theme::warning()).child(format!("? {questions}"))))
                 .when(untracked, |el| el.child(badge(tr("untracked_badge"), theme::faint()))).into_any_element(),
         };
+        parts.put(ItemKind::Name, Some(name_el));
+        parts.put(ItemKind::NoTerminal, session.headless.then(|| div().id(SharedString::from(format!("row-headless-{row_key}"))).flex_shrink_0().flex().opacity(0.72)
+            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("create_mode_headless")).build(window, cx))
+            .child(chrome::no_terminal_mark(12., theme::muted()))));
+        let mut badges: Vec<AnyElement> = Vec::new();
+        if session.asleep { badges.push(badge(tr_shared("session_asleep_badge", &[]), theme::muted()).into_any_element()); }
+        if session.orq() { badges.push(badge(tr_shared("orq_row_badge", &[]), theme::muted()).into_any_element()); }
+        if session.shared {
+            badges.push(div().id(SharedString::from(format!("row-shared-{row_key}"))).flex_shrink_0().flex()
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr_shared("sessao_compartilhada", &[])).build(window, cx))
+                .child(chrome::small_icon(IconName::Link, 12., theme::accent())).into_any_element());
+        }
+        if let Some(owner) = session.owner.clone() { badges.push(badge(format!("👤 {owner}"), theme::muted()).into_any_element()); }
+        parts.put(ItemKind::Badges, (!badges.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(badges)));
+        let group: Vec<AnyElement> = pair_badges(&session).map(IntoElement::into_any_element)
+            .chain(seal.map(|seal| self.render_seal(&target, seal, cx).into_any_element())).collect();
+        parts.put(ItemKind::Group, (!group.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(group)));
+        parts.put(ItemKind::Review, self.work_review_chip_button(&target, false, cx));
+        parts.put(ItemKind::Questions, (questions > 0).then(|| div().flex_shrink_0().text_xs().text_color(theme::warning()).child(format!("? {questions}"))));
+        parts.put(ItemKind::Orphan, orphan.map(|text| badge(text, theme::muted()).flex_shrink_1().min_w_0().truncate()));
+        parts.put(ItemKind::Engine, engine_label.clone().map(|label| div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(theme::accent()).child(label)));
+        // Zero não desenha: a ausência da seta é "em dia".
+        parts.put(ItemKind::Sync, (ahead.is_some() || behind.is_some()).then(|| div().id(SharedString::from(format!("row-sync-{row_key}")))
+            .flex_shrink_0().flex().gap(px(4.)).font_weight(FontWeight::SEMIBOLD)
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(sync_title.clone()).build(window, cx))
+            .when_some(ahead, |el, n| el.child(div().text_color(theme::accent()).child(format!("↑{n}"))))
+            .when_some(behind, |el, n| el.child(div().text_color(theme::warning()).child(format!("↓{n}"))))));
+        parts.put(ItemKind::Diff, (added.is_some() || removed.is_some()).then(|| div().flex_shrink_0().flex().gap(px(6.))
+            .when_some(added, |el, a| el.child(div().text_color(theme::success()).child(format!("+{a}"))))
+            .when_some(removed, |el, r| el.child(div().text_color(theme::removed()).child(format!("−{r}"))))));
+        parts.put(ItemKind::ContextPercent, session_tabs::context_pct(&session)
+            .map(|p| div().flex_shrink_0().text_size(px(10.)).text_color(theme::faint()).child(format!("{}%", p.round()))));
+        self.put_more_parts(&mut parts, layout, &target, &session, &row_key);
+        for item in layout.slots.iter().filter(|(slot, _)| *slot != crate::row_layout::Slot::Hidden).flat_map(|(_, items)| items.iter().copied()) {
+            match item {
+                RowItem::Account(look) => parts.put(ItemKind::Account, account.clone().map(|(label, color)| account_part(format!("row-account-{row_key}"), label, color, look))),
+                RowItem::Time(look) => parts.put(ItemKind::Time, when.map(|at| div().flex_shrink_0().text_size(px(10.)).text_color(theme::faint())
+                    .child(match look { TimeLook::Short => side::since(at), TimeLook::Clock => clock(Some(at)).unwrap_or_default() }))),
+                RowItem::Summary(look) => parts.put(ItemKind::Summary, sub.clone().map(|(text, kind)| {
+                    let lines = if look == SummaryLook::TwoLines { 2 } else { 1 };
+                    session_row_sub_lines(text, kind, sub_color, kind == sidebar::Sub::Working && working, lines).flex_1().min_w_0()
+                })),
+                RowItem::Machine(look) => parts.put(ItemKind::Machine, server.clone().map(|s| div().flex_shrink_0().max_w(px(112.)).flex()
+                    .child(row_pieces::label(SharedString::from(format!("row-machine-{row_key}")), IconName::Monitor, s, look, 12.)))),
+                RowItem::Folder(look) => parts.put(ItemKind::Folder, folder.clone()
+                    .map(|f| row_pieces::label(SharedString::from(format!("row-folder-{row_key}")), IconName::Folder, f, look, 12.))),
+                RowItem::Branch(look) => parts.put(ItemKind::Branch, branch.clone()
+                    .map(|b| row_pieces::label(SharedString::from(format!("row-branch-{row_key}")), IconName::GitBranch, b, look, 12.))),
+                _ => {}
+            }
+        }
+        let state_mark = (layout.state == StateShow::IconAtEnd && working)
+            .then(|| self.working_mark_slot(panes::Area::Nav, format!("row-state-{row_key}"), 14., theme::accent()));
+        let state_end = row_pieces::state_end(layout.state, &session, state_mark);
+        let mut lines = row_pieces::assemble(layout, parts, self.row_flash());
+        if let Some((end, first)) = state_end.zip(lines.first_mut()) { first.elements.push(end); }
+        // O ⋯ fica por cima do fim da primeira linha: ela cede o espaço dele.
+        let text = session_row_text().children(lines.into_iter().enumerate().map(|(at, line)| sidebar_line(line.slot, at == 0 && show_menu).children(line.elements)));
         let (hover_target, press_target, menu_target, key_open, click_target) = (target.clone(), target.clone(), target.clone(), target.clone(), target.clone());
         let row_id = row_key.clone();
         let mut spoken = vec![name.clone()];
@@ -7757,41 +7821,9 @@ impl Hangar {
             }))
             .role(Role::Button).aria_selected(selected)
             .aria_label(self.session_number_label(&target, spoken.join(" · ")))
-            .child(div().id(SharedString::from(format!("row-agent-{row_key}"))).flex().child(avatar)
-                .when_some(agent_label, |el, label| el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx))))
-            .child(session_row_text()
-            // O ⋯ fica por cima do fim da linha do nome: ela cede o espaço dele.
-            .child(div().flex().items_center().gap(px(8.)).when(show_menu, |el| el.pr(px(22.)))
-                .children(self.session_number_badge(&target))
-                .child(div().flex_1().min_w_0().flex().items_center().gap(px(6.)).when(untracked, |el| el.opacity(0.45)).child(name_el))
-                .when_some(account, |el, (label, color)| el.child(div().flex_shrink_1().min_w_0().max_w(px(96.)).h(px(16.)).px(px(6.))
-                    .flex().items_center().gap(px(4.)).rounded_full().bg(theme::hover())
-                    .text_size(px(10.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted())
-                    .child(div().size(px(5.)).flex_shrink_0().rounded_full().bg(color))
-                    .child(div().min_w_0().truncate().child(label))))
-                .when_some(when, |el, w| el.child(div().flex_shrink_0().text_size(px(10.)).text_color(theme::faint()).child(w))))
-            .when_some(sub, |el, (text, kind)| el.child(session_row_sub(text, kind, sub_color, kind == sidebar::Sub::Working && working)))
-            .when(orphan.is_some() || server.is_some() || engine_label.is_some() || folder.is_some() || branch.is_some() || added.is_some() || removed.is_some() || ahead.is_some() || behind.is_some(), |el| el.child(div().flex().items_center().gap(px(8.))
-                .text_size(px(11.5)).text_color(theme::faint())
-                .child(div().flex_1().min_w_0().flex().items_center().gap(px(6.))
-                    .when_some(orphan, |el, text| el.child(badge(text, theme::muted()).flex_shrink_1().min_w_0().truncate()))
-                    .when_some(engine_label, |el, label| el.child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::accent()).child(label)))
-                    .when_some(server, |el, server| el.child(div().flex_shrink_0().max_w(px(112.)).flex().items_center().gap(px(4.))
-                        .child(chrome::small_icon(IconName::Monitor, 12., theme::faint()))
-                        .child(div().min_w_0().truncate().child(server))))
-                    .when_some(folder, |el, f| el.child(chrome::small_icon(IconName::Folder, 12., theme::faint()))
-                        .child(div().min_w_0().truncate().child(f)))
-                    .when_some(branch, |el, b| el.child(chrome::small_icon(IconName::GitBranch, 12., theme::faint()))
-                        .child(div().min_w_0().truncate().child(b)))
-                    // Zero não desenha: a ausência da seta é "em dia".
-                    .when(ahead.is_some() || behind.is_some(), |el| el.child(div().id(SharedString::from(format!("row-sync-{row_key}")))
-                        .flex_shrink_0().flex().gap(px(4.)).font_weight(FontWeight::SEMIBOLD)
-                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(sync_title.clone()).build(window, cx))
-                        .when_some(ahead, |el, n| el.child(div().text_color(theme::accent()).child(format!("↑{n}"))))
-                        .when_some(behind, |el, n| el.child(div().text_color(theme::warning()).child(format!("↓{n}"))))))
-                    .when_some(added, |el, a| el.child(div().flex_shrink_0().text_color(theme::success()).child(format!("+{a}"))))
-                    .when_some(removed, |el, r| el.child(div().flex_shrink_0().text_color(theme::removed()).child(format!("−{r}"))))))))
+            .when_some(avatar, |el, avatar| el.child(div().id(SharedString::from(format!("row-agent-{row_key}"))).flex().child(avatar)
+                .when_some(agent_label, |el, label| el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)))))
+            .child(text)
             .children(menu_button)
             .map(|el| self.group_row(el, &session, remote.as_deref(), 10., outside_block, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -7878,6 +7910,38 @@ pub(crate) fn session_row_sub(text: String, kind: sidebar::Sub, color: Hsla, ita
         .child(div().flex_1().min_w_0().flex().items_center().gap(px(4.)).text_xs().text_color(color)
             .when(kind == sidebar::Sub::Reply, |el| el.child(div().flex_shrink_0().text_size(px(8.)).text_color(theme::faint()).child("◆")))
             .child(div().min_w_0().truncate().when(italic, |el| el.italic()).child(text)))
+}
+
+/// A segunda linha em uma ou duas linhas de texto; uma é a de sempre, cortada com reticências.
+pub(crate) fn session_row_sub_lines(text: String, kind: sidebar::Sub, color: Hsla, italic: bool, lines: usize) -> Div {
+    if lines <= 1 { return session_row_sub(text, kind, color, italic); }
+    div().min_w_0().flex().items_start().gap(px(4.)).text_xs().text_color(color)
+        .when(kind == sidebar::Sub::Reply, |el| el.child(div().flex_shrink_0().text_size(px(8.)).text_color(theme::faint()).child("◆")))
+        .child(div().min_w_0().line_clamp(lines).when(italic, |el| el.italic()).child(text))
+}
+
+/// Uma faixa da linha da barra: a primeira no tamanho do nome, a segunda menor, a terceira miúda e apagada.
+fn sidebar_line(slot: crate::row_layout::Slot, menu_room: bool) -> Div {
+    use crate::row_layout::Slot;
+    let line = div().min_w_0().overflow_hidden().flex().items_center().gap(px(6.)).when(menu_room, |el| el.pr(px(22.)));
+    match slot {
+        Slot::Line2 => line.min_h(px(16.)).text_xs().text_color(theme::muted()),
+        Slot::Line3 | Slot::Line4 | Slot::Line5 => line.min_h(px(15.)).text_size(px(11.5)).text_color(theme::faint()),
+        _ => line.min_h(px(18.)),
+    }
+}
+
+/// A conta da linha: o selo com o nome ou só o ponto da cor, com o nome na dica.
+fn account_part(id: String, label: String, color: Hsla, look: crate::row_layout::AccountLook) -> AnyElement {
+    match look {
+        crate::row_layout::AccountLook::DotOnly => div().id(SharedString::from(id)).flex_shrink_0().size(px(7.)).rounded_full().bg(color)
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)).into_any_element(),
+        crate::row_layout::AccountLook::DotAndName => div().flex_shrink_1().min_w_0().max_w(px(96.)).h(px(16.)).px(px(6.))
+            .flex().items_center().gap(px(4.)).rounded_full().bg(theme::hover())
+            .text_size(px(10.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted())
+            .child(div().size(px(5.)).flex_shrink_0().rounded_full().bg(color))
+            .child(div().min_w_0().truncate().child(label)).into_any_element(),
+    }
 }
 
 /// Selo curto da linha da sessão ("Adormecida", "orq"…); a miniatura da novidade "adormecer ocultas" desenha o mesmo.
@@ -9589,6 +9653,7 @@ impl Render for Hangar {
         let ticker = motion::ticker(window, cx);
         let dialog_in = self.connection_dialog.then(|| motion::enter("connection-dialog-in", motion::DIALOG_IN, window, cx)).unwrap_or(1.);
         let live = self.settings_live().then(|| self.render_live(window, cx));
+        let row_editor = self.settings_ui.row_editor.map(|view| self.render_row_editor(view, window, cx));
         let preview_popup = self.tab_preview_owns_popup(cx);
         div().id("hangar-root").track_focus(&self.root_focus).relative().size_full().flex()
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
@@ -9804,6 +9869,7 @@ impl Render for Hangar {
                     }),
             }))
             .children(live)
+            .children(row_editor)
             .children(root_integration_float)
             .children(self.render_landing_ghost(cx))
             // O painel aberto pelo compositor da prévia (modelo, histórico, comandos) é desenhado com a conversa dela.

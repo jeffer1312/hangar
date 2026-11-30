@@ -28,6 +28,7 @@ mod port_forward;
 #[cfg(target_os = "linux")]
 mod socks;
 mod queue_panel;
+mod row_layout;
 mod single_instance;
 mod term_view;
 mod status;
@@ -251,6 +252,7 @@ fn main() {
     // Lida antes da primeira janela: o tema já nasce na escolha salva. Falha de leitura abre no padrão e aparece na tela.
     let appearance_error = match appearance::load() { Ok(value) => { appearance::set(value); None } Err(e) => Some(e) };
     i18n::set_language(appearance::get().language);
+    row_layout::set(row_layout::load(appearance::get().tabs_full), None);
     let app = gpui_kit::application().with_assets(AppAssets);
     // macOS entrega o link por aqui; Linux e Windows, pela linha de comando (acima).
     app.on_open_urls(move |urls| for url in urls.into_iter().filter(|u| u.starts_with("hangar://")) { let _ = url_tx.try_send(url); });

@@ -2160,6 +2160,82 @@ As provas de contrato estão em `tests/it/engines*`, `login_guests`, `machine_pe
 `harness_routes` e nos módulos `harness_setup`, `codex_setup` e `startup` do servidor. A revisão
 de integração também conferiu os imports Python após as exclusões.
 
+**Arquivo, busca e worktrees do convidado com login (30/11/2026).** Decisão do dono: o convidado usa
+o Hangar preso à pasta dele. O porteiro libera Arquivo (`/api/archive*`, histórico, imagem e
+retomada), busca, trecho, Perguntar e worktrees (menos `/api/worktrees/settings`), e cada handler
+prende o pedido à pasta: só entra conversa cujo cwd real está dentro dela, `config_dir` e
+`codex_account` do pedido são ignorados, e conversa ou pasta de fora responde como inexistente
+(404), sem revelar que existe. Conta, caminhos das contas e nome de sessão que ele não vê saem
+das respostas. A retomada abre como `OpenCaller::Guest`, na conta e na pasta onde a conversa já
+está (precisando mover, 409 `erro_retomada_convidado_mover`), e registra a sessão no convidado. A
+busca filtra a pasta durante a coleta (o lote do FTS pagina pelo rowid até se encher dentro dela; a
+varredura pula o arquivo de fora antes de ele ocupar vaga) e não manda ao convidado a contagem de
+conversas da máquina; o Perguntar só leva ao modelo trechos da pasta dele. Nas worktrees a pasta dele é a única raiz, a worktree nasce em
+`<pasta>/.worktrees` (a pasta de worktrees do dono fica fora do alcance dele), a lista só nomeia
+sessões que ele vê e a remoção continua protegida por todas as sessões da máquina. Tarefas
+agendadas seguem só do dono. Provas: `guest_archive_stays_inside_its_root`,
+`guest_search_stays_inside_its_root`, `guest_ask_sends_only_its_own_excerpts` e
+`login_guest_worktrees_stay_inside_its_root`, `guest_search_finds_its_own_when_the_owner_fills_the_cap` e
+`guest_history_opens_only_the_conversation_asked` em `tests/it`, e
+`a_guest_resumes_in_place_and_never_moves_the_conversation` no `session_open`.
+
+## Convidado com login usa o Hangar preso à pasta dele (30/11/2026)
+
+Decisão do dono: o convidado com login usa o Hangar como o dono, limitado à pasta `root` e às
+sessões que vê; a administração da máquina continua fechada. O porteiro (`login_guests/gate.rs`)
+passou a admitir criar pasta e o Git da pasta (`/api/fs/mkdir`, `/api/fs/git*`), a leitura dos
+padrões de abertura (`GET /api/session-defaults` e `/api/session-options`; gravar segue do dono),
+novidades, manual e avisos da atualização (o aparelho dele vira a chave `guest:<id>:<aparelho>`, com
+teto próprio: nunca marca visto nem despeja um aparelho do dono), Mermaid,
+vozes da leitura e a escolha de envio do Jev. Contas e cotas do dono (`/api/claude-configs`,
+`/api/codex-contas`, `/api/cotas`) saíram da lista: o handler nunca as atendia, e o 404 calado
+parecia rota inexistente.
+
+Nas rotas da sessão, planos, subagentes, artefatos e páginas da conversa atendem o convidado que
+vê a sessão (`gate::sees`); o convite da 8766 continua sem páginas. Reabrir e dispensar a caída,
+trocar de modo e retomar valem só na sessão que é dele (`gate::owns`), nunca na do dono que ele
+enxerga, e só com a pasta da sessão dentro do `root`. Depois de reabrir, a vida nova vai ao cadastro
+(algumas tentativas curtas); sem isso a sessão passaria ao dono, e a rota responde 500 com o código
+(`guest_life_unknown`, `guest_life_unsaved`, `guest_owner_missing`) e não manda o `continue`. Comandos (`runners`, `run*`), atalhos do projeto e terminais
+de atalho rodam na pasta da sessão: a do dono fora do `root` responde 403 `erro_fora_da_pasta`.
+No Git da pasta, repositório acima do `root` aparece como `{"repo": false}`. A troca de branch conta
+todas as sessões da pasta, mas só as que o convidado vê vão com nome; as outras saem como quantidade
+(`other_sessions`). Cadastro de convidados sem leitura boa responde 503, nunca "vê as do dono". Provas em
+`tests/it/login_guests_usage.rs`.
+
+## Convidado com login: o MCP da sessão dele age como ele (30/11/2026)
+
+Decisão do dono: o convidado com login usa o Hangar preso à pasta dele e às sessões que vê; a
+administração da máquina fica fechada. Antes, o agente da sessão do convidado chamava o MCP com o
+token do dono e alcançava tudo: recado e fechamento em qualquer sessão, abertura em outra máquina,
+cofre, agenda, navegador e Mission.
+
+- O MCP resolve no começo de cada chamada se quem chama é sessão de convidado com login
+  (`guests.json`). Sendo, toda rota que a tool chama vai pelo mesmo porteiro do login
+  (`login_guests::gate::admit`), sem o token do dono: valem as sessões visíveis, a pasta `root`,
+  a lista `BLOCKED` e as recusas de cada handler. Abrir sessão segue `OpenCaller::Guest{root}`.
+- O convidado tem uma lista de permissão: `who_am_i`, `sessions`, `html_render` e as tools que agem
+  pela sessão (`send`, `new_session`, `close_session`, `interrupt`, `child_*`, `contract`, `group`,
+  `pair`, `unpair`). O resto recusa com `erro_fora_do_convidado`, e um teste falha quando surge tool
+  sem classificação. Outra máquina (`servidor::sessao`) também recusa: ela só se alcança com a
+  credencial do dono. Para o convidado, `close_session` e `interrupt` não dizem se a sessão existe.
+- Só o cliente sem cabeçalho de identidade (o CLI do dono) age como o dono. Cabeçalho que não
+  resolve sessão viva recusa com `caller_unknown`. Com `guests.json` ilegível e a sessão
+  identificada, só `who_am_i`, `sessions` (que recusa sozinho) e `html_render` seguem; as outras
+  recusam com `sessions_guests_unreadable`. Motivo: o agente do convidado roda como o usuário do
+  sistema do dono e poderia corromper o arquivo para cair no dono.
+- A sessão aberta para um convidado age como ele desde logo antes de o agente subir, por uma marca
+  em memória que dura até o dono ser gravado no `guests.json`.
+- `DELETE /api/sessions/{n}` do convidado com login só fecha sessão dele, mesmo com `sees_owner`,
+  como o convite da 8766 já fazia. As escritas na sessão do dono que ele vê não mudaram.
+- `browser-cmd`, `ports`, `engine` e `work-review` entram no `BLOCKED` do porteiro: o convidado
+  recebe 403 `erro_fora_do_convidado` em vez do 401 contado como senha errada.
+
+O limite segue sendo o das ferramentas e rotas: o agente roda como o usuário do sistema do dono.
+Provas: `a_login_guest_session_acts_as_the_guest` (`tests/it/mcp.rs`),
+`login_guest_closes_only_its_own_sessions` e `login_guest_owner_session_routes_are_the_gate_403`
+(`tests/it/login_guests.rs`).
+
 ## Configuração compartilhada: leva o conteúdo, o destino resolve caminho e programa
 
 **Preferências de worktrees (17/11/2026):** a cópia de preferências inclui a configuração de
@@ -6396,3 +6472,62 @@ Os cinco achados deixados pelo PR #406 eram reais no código de 29/11. As regras
   enable, disable, delete, run) chama as rotas de `/api/scheduled-tasks` dentro do processo, como o
   dono; `hangar-send --tasks` é a reserva para sessão sem a tool. Criar sem `target` agenda na
   própria sessão de quem chama. Antes, o dono criava à mão o que um agente pedia.
+
+## Tarefas agendadas do convidado com login (30/11/2026)
+
+O convidado com login (`login_guests`) usa as tarefas agendadas, mas só as dele.
+
+- **Cada tarefa tem dono.** A coluna `guest` do `scheduled-tasks.sqlite3` guarda o id do convidado;
+  vazia é o dono. A abertura do banco acrescenta a coluna, e as tarefas que já existiam ficam do
+  dono sem reescrever nada. A edição regrava só o corpo: a tarefa nunca troca de dono.
+- **O convidado só alcança as dele.** Lista, edição, ligar/desligar, executar e apagar de tarefa do
+  dono ou de outro convidado respondem 404 `scheduled_task_not_found`, como tarefa que não existe.
+  O `request_id` de outro dono dá 409 `scheduled_request_conflict`, nunca a tarefa dele. O dono vê
+  todas, e a do convidado vem com `guest`. Convidado tem teto de 32 tarefas, dentro das 256 do
+  servidor. O convite de sessão e a porta 8766 continuam recusados (403 `scheduled_owner_only`).
+- **O alcance é o do convidado de hoje.** Destino em sessão existente só se ela é visível a ele
+  (`Store::visible`), conferido ao gravar e a cada execução. Conversa nova só com a pasta dentro do
+  `root` dele (403 `scheduled_outside_guest_root` ao gravar) e abre como `OpenCaller::Guest{root}`,
+  com a pasta atual do cadastro, registrada no nome dele (`ServerHost::claim`), como no
+  `POST /api/sessions` do convidado.
+- **Convidado removido não roda.** A execução sai `failed` com o motivo, sem abrir nada, e desliga a
+  tarefa (`Outcome.disable`), para não falhar a cada ocorrência. Cadastro ilegível é outra coisa:
+  `failed` que tenta de novo, com a tarefa ligada, e o alcance nunca cai no `sees_owner` por falta de
+  leitura (503 `scheduled_guests_unreadable`). A edição que não troca o destino não o confere de novo,
+  e o dono ainda edita ou apaga a tarefa de quem saiu.
+- **Conversa sem dono que não fechou fica à vista.** Se o registro do dono falha e o `kill-session` não
+  confirma, a recusa leva `params.session` e `cleanup: false`, e a tarefa sai `uncertain` com o nome
+  da sessão; a falha da worktree vai ao log sem trocar a causa (`owner_unregistered`).
+- **Fica de fora:** a tool MCP `scheduled_tasks` chama as rotas como dono; a recusa dela para a
+  sessão do convidado vem em outra mudança (`fix/guest-mcp-scope`). Nativo e Expo não escondem as
+  tarefas de quem entra como convidado pelo Connect: a tela passa a funcionar sem mudança neles.
+
+## Voz ao vivo do convidado com login (30/11/2026)
+
+O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas com o acesso dele.
+
+- **Porteiro e identidade.** `/api/voice`, `/api/voice/settings` e `/api/voice/memory*` entram na lista
+  do login (`login_guests/gate.rs`). O handler lê o `Login` e monta `voice::hub::Identity`; o vigia
+  do login fecha a chamada quando o convidado é revogado. No WebSocket, o login por cookie só vale com a
+  Origin do próprio Hangar (`terminal_origin_allowed`); `Authorization` e `?token=` não conferem Origin.
+- **Uma chamada por servidor, de uma pessoa.** Convidado nunca toma a chamada do dono nem a de outro
+  convidado: recebe `busy`. O dono toma a do convidado: ela acaba (o convidado recebe
+  `owner_took_call`) e a do dono abre nova, com o acesso dele. O mesmo convidado em outro aparelho
+  toma a dele; com token ou pasta diferentes da chamada viva, ela acaba e abre outra com o acesso
+  novo. `call_status` e o `call` das configurações não mostram a chamada de outra pessoa.
+- **Tudo pelo porteiro.** A API da chamada do convidado usa o token dele, sem peers: lista, histórico,
+  envio, pastas e abertura passam por `visible` e pelo root, e a `hangar_api` herda o limite
+  (`/api/config` volta 403 `erro_fora_do_convidado`). Sem MCP `hangar`, sem Jev, sem shell do Codex
+  (`features.shell_tool`, `features.view_image` e `skills.include_instructions` falsos, sandbox
+  `read-only`; das nativas que sobram, `apply_patch` só escreve e o sandbox recusa, e as de recurso MCP
+  ficam sem servidor), sem os limites da conta Codex do dono no aparelho, `cwd` no root e o prompt
+  `organizer::GUEST_PROMPT`, derivado do prompt do dono sem shell, arquivos, máquinas, atalhos,
+  Arquivo nem rotas de administração; o convite da primeira conversa, que lê arquivos, não acontece.
+- **Catálogo próprio, conferido duas vezes.** `guest_tools_for` fica só com `organizer::GUEST_TOOLS`, lista
+  de permissão (de fora: máquinas, grupos, `computer`, `observe_system`, atalhos e o Arquivo, que volta
+  quando a busca tiver escopo de convidado), e tira os campos de servidor, conta, motor e permissão. A
+  chamada recusa na entrada o que não está na lista, mesmo que o modelo chame. Sessão nova sem pasta dita abre no root.
+- **Pasta por pessoa.** Configurações, memória, conversas e planos do convidado ficam em
+  `~/.hangar/voz/convidados/<id>`; os do dono continuam em `~/.hangar/voz`. A conta Codex que o
+  convidado mandar é trocada pela da voz do dono antes de qualquer leitura, e a do dono não volta
+  nas respostas a ele.

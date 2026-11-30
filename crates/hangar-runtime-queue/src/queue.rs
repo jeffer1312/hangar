@@ -700,6 +700,17 @@ pub fn waiting_ids(state:&State,min_ts:f64)->Vec<String> {
     state.rows.iter().filter(|row|current(row,min_ts) && waiting_row(state,row)).map(|row|row_id(row).to_owned()).collect()
 }
 
+/// Quantas mensagens esperam a vez na fila gravada em `path` (o corte de `waiting_ids`); arquivo ausente é zero.
+pub fn waiting_in(path: &Path, created: f64) -> io::Result<usize> {
+    let bytes = match hangar_core::fs::read_replaced(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error),
+    };
+    let (state, _) = State::load(&bytes)?;
+    Ok(waiting_ids(&state, created).len())
+}
+
 /// Desde quando espera a mais antiga das que `waiting_ids` devolve (epoch em segundos), pelo relógio e
 /// não pela ordem de entrega: o painel reordena sem mudar há quanto cada uma espera.
 pub fn oldest_waiting(state:&State,min_ts:f64)->Option<f64> {

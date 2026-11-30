@@ -2,7 +2,7 @@
 //! lidos a cada pedido de `docs/` da raiz que esta máquina roda.
 use crate::routes::AppState;
 use crate::session_write::{detail_body, json_response};
-use crate::update_arrived::{blocking, owner_gate};
+use crate::update_arrived::{blocking, reader_gate};
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
@@ -10,12 +10,12 @@ use serde_json::{Value, json};
 use std::{io, net::SocketAddr, path::Path, sync::Arc};
 
 pub async fn news(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
-    let admission = owner_gate(&state, peer, &request, owner_only);
+    let admission = reader_gate(&state, peer, &request, owner_only);
     serve(&state, admission, "news_unavailable", |root| Ok(json!({"news": hangar_docs::history(root, std::env::consts::OS)?}))).await
 }
 
 pub async fn manual(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
-    let admission = owner_gate(&state, peer, &request, owner_only);
+    let admission = reader_gate(&state, peer, &request, owner_only);
     serve(&state, admission, "manual_unavailable", |root| hangar_docs::manual(root, std::env::consts::OS)).await
 }
 

@@ -199,6 +199,8 @@ struct Caches {
     refusals: Mutex<Vec<crate::runtime::gateway::AuthHit>>,
     /// Fins de turno do Claude com terminal, à espera da agenda de continuar depois da queda.
     stops: Mutex<Vec<hangar_auto_continue::StopHit>>,
+    /// Contagem da fila de cada sessão, relida só quando o arquivo dela muda.
+    queue: super::queue_count::QueueCounts,
 }
 
 struct GitGate { at: Instant, activity: u64, fingerprint: Option<Vec<u128>> }
@@ -804,6 +806,8 @@ impl ListBridge {
         }
         let terminal = match self.plugin_runtime.get() { Some(registry) => registry.terminal_problems().await, None => BTreeMap::new() };
         let problems = claude_problems(&rows, &facts.problems, &terminal);
+        // Os caminhos saem das entradas abertas, sem pedir ao ator: um ocupado não atrasa a lista.
+        let queue_files = match self.plugin_runtime.get() { Some(registry) => registry.queue_files().await, None => Default::default() };
         let (env, caches) = (self.env.clone(), self.caches.clone());
         let inputs = Arc::new(RoundInputs { targets: Arc::new(targets),
             headless: runtime.map(|by_key| headless_by_name(&rows, by_key)), facts: facts.clone(), agent_pids, problems });
@@ -822,6 +826,7 @@ impl ListBridge {
             let io = MuxCapture::new(env.capture_program.clone(), CAPTURE_TIMEOUT, inp.targets.clone());
             // Antes do `pre`: a rodada parcial reclassifica a partir dele e não pode perder as portas.
             super::ports::fill(&mut rows, &round_panes, &inp.agent_pids, &round_children, &dirs);
+            caches.queue.fill(&mut rows, &queue_files);
             let pre: Vec<SessionRow> = if keep { rows.iter().filter(|r| r.provider == "claude").cloned().collect() } else { Vec::new() };
             let (stall, wall) = (inp.facts.stall_seconds, io.wall());
             for row in rows.iter_mut().filter(|r| r.provider == "codex") {
