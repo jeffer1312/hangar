@@ -224,7 +224,7 @@ pub const MOBILE_SCREENS: &[&str] = &[
     "config.resource-catalog", "config.scheduled-tasks", "config.sessions", "config.shared-config", "config.shortcuts",
     "config.sobre", "config.status", "config.sync", "config.usage-log", "config.voice", "config.whatsapp",
     "config.worktrees", "connect", "convite", "costs", "create", "home", "importar", "login", "reviews",
-    "reviews.detail", "s", "s.account", "s.activity", "s.ask", "s.attachments", "s.bastao", "s.codex-limits",
+    "reviews.detail", "row-layout", "s", "s.account", "s.activity", "s.ask", "s.attachments", "s.bastao", "s.codex-limits",
     "s.files", "s.git", "s.loop", "s.orchestration", "s.orchestration-team", "s.page", "s.pair", "s.port", "s.share",
     "s.terminal", "s.work-review", "search", "search-point", "startup", "stats", "update-confirm", "whats-new",
 ];
@@ -346,7 +346,8 @@ pub fn model(provider: Provider, value: &str, engine: bool) -> Code {
 
 const ON_OFF: &[&str] = &["on", "off"];
 
-/// Onde cada peça da linha da sessão está, no editor das linhas do PC (`row_layout` do app nativo).
+/// Onde cada peça da linha da sessão está, no editor das linhas do PC (`row_layout` do app nativo) e do celular
+/// (`row_list_*`: a lista de sessões, com as mesmas linhas).
 const ROW_SIDEBAR_SLOTS: &[&str] = &["line1", "line2", "line3", "line4", "line5", "hidden"];
 const ROW_TAB_SLOTS: &[&str] = &["main", "below", "plate", "hidden"];
 const ROW_MARK: &[&str] = &["large", "small", "none"];
@@ -466,6 +467,38 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_tabs_machine", ROW_TAB_SLOTS),
     ("row_tabs_folder", ROW_TAB_SLOTS),
     ("row_tabs_branch", ROW_TAB_SLOTS),
+    ("row_list_lines", &["three", "four", "five"]),
+    ("row_list_mark", ROW_MARK),
+    ("row_list_state", ROW_STATE),
+    ("row_list_ring", ON_OFF),
+    ("row_list_height", ROW_HEIGHT),
+    ("row_list_no_terminal", ROW_SIDEBAR_SLOTS),
+    ("row_list_badges", ROW_SIDEBAR_SLOTS),
+    ("row_list_group", ROW_SIDEBAR_SLOTS),
+    ("row_list_review", ROW_SIDEBAR_SLOTS),
+    ("row_list_questions", ROW_SIDEBAR_SLOTS),
+    ("row_list_orphan", ROW_SIDEBAR_SLOTS),
+    ("row_list_engine", ROW_SIDEBAR_SLOTS),
+    ("row_list_sync", ROW_SIDEBAR_SLOTS),
+    ("row_list_diff", ROW_SIDEBAR_SLOTS),
+    ("row_list_context", ROW_SIDEBAR_SLOTS),
+    ("row_list_model", ROW_SIDEBAR_SLOTS),
+    ("row_list_plan", ROW_SIDEBAR_SLOTS),
+    ("row_list_loop", ROW_SIDEBAR_SLOTS),
+    ("row_list_limit", ROW_SIDEBAR_SLOTS),
+    ("row_list_dirty", ROW_SIDEBAR_SLOTS),
+    ("row_list_working_time", ROW_SIDEBAR_SLOTS),
+    ("row_list_children", ROW_SIDEBAR_SLOTS),
+    ("row_list_ports", ROW_SIDEBAR_SLOTS),
+    ("row_list_cost", ROW_SIDEBAR_SLOTS),
+    ("row_list_waiting", ROW_SIDEBAR_SLOTS),
+    ("row_list_queue", ROW_SIDEBAR_SLOTS),
+    ("row_list_account", ROW_SIDEBAR_SLOTS),
+    ("row_list_time", ROW_SIDEBAR_SLOTS),
+    ("row_list_summary", ROW_SIDEBAR_SLOTS),
+    ("row_list_machine", ROW_SIDEBAR_SLOTS),
+    ("row_list_folder", ROW_SIDEBAR_SLOTS),
+    ("row_list_branch", ROW_SIDEBAR_SLOTS),
 ];
 
 /// A preferência e o valor dela pela lista `SETTINGS`: preferência fora da lista é `None`, valor fora sai `other`.
@@ -830,6 +863,7 @@ pub const CLIENT_CODES: &[&str] = &[
     "connection_lost", "audio_restore", "sync_vault_missing", "sync_vault_unreadable", "servers_vault_read_failed",
     "servers_vault_write_failed", "servers_vault_corrupt", "legacy_guest_unreadable", "telemetry_doc_open_failed",
     "etapa_inventariando", "termos_prazo", "asset_failed", "asset_failed_after_retry", "media_services_reset", "recording_error",
+    "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable",
 ];
 
 /// A família de um evento de tela pelo prefixo do nome (`tour.sync_failed` → `tour`). Servidor mais velho que o
@@ -837,7 +871,7 @@ pub const CLIENT_CODES: &[&str] = &[
 pub const FAMILIES: &[&str] = &[
     "acao", "leitura", "activity", "anexos", "aparelho", "api", "app", "atualizacao", "atualizar", "auto_report", "busca",
     "chat", "connect", "cota", "cotacao", "dictation", "docs", "esfriamento", "gallery", "guests", "integrations", "js",
-    "lista", "login", "machines", "rede", "rota", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
+    "lista", "login", "machines", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
     "tour", "update", "update_all", "voice", "voz", "work_review",
 ];
 
@@ -1051,6 +1085,8 @@ mod tests {
         assert_eq!(pair("modelo", "opus"), None);
         assert_eq!(pair("row_sidebar_model", "line4"), Some(("row_sidebar_model", "line4")));
         assert_eq!(pair("row_tabs_cost", "line1"), Some(("row_tabs_cost", "other")), "faixa da barra lateral não vale na aba");
+        assert_eq!(pair("row_list_cost", "line5"), Some(("row_list_cost", "line5")));
+        assert_eq!(pair("row_list_lines", "plus_one"), Some(("row_list_lines", "other")), "a lista do celular conta as linhas que tem");
         let unique: std::collections::BTreeSet<&str> = SETTINGS.iter().map(|(s, _)| *s).collect();
         assert_eq!(unique.len(), SETTINGS.len());
     }

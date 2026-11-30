@@ -33,6 +33,7 @@ import { askAutoReport, askTelemetry } from '../src/features/machines/startupQue
 import { TelemetryNoticeHost } from '../src/features/machines/TelemetryNotice';
 import { dropLegacyPendingNews, loadArrivedNews, whatsNewHref } from '../src/features/updates/pending';
 import { configureVideoCache } from '../src/features/attachments/videoCache';
+import { trackStateSince } from '../src/features/sessions/rowParts';
 
 configureCore();
 // No carregamento do módulo, antes de qualquer tela: o expo-video recusa mudar o teto com algum player vivo.
@@ -110,7 +111,9 @@ export default function Layout() {
   // e ignoram repetição do mesmo estado, então voltar não duplica REST/SSE.
   useEffect(() => {
     syncChatTranscripts(useSessions.getState().rows);
-    return useSessions.subscribe(state => syncChatTranscripts(state.rows));
+    trackStateSince(useSessions.getState().rows);
+    // Antes do desenho da lista nova: os tempos das linhas leem o início que esta gravação deixou.
+    return useSessions.subscribe(state => { syncChatTranscripts(state.rows); trackStateSince(state.rows); });
   }, []);
 
   useEffect(() => {
@@ -235,6 +238,7 @@ export default function Layout() {
           <Stack.Screen name="s/[server]/[name]/work-review" options={sheetOptions} />
           <Stack.Screen name="update-confirm" options={sheetOptions} />
           <Stack.Screen name="whats-new" options={sheetOptions} />
+          <Stack.Screen name="row-layout" options={sheetOptions} />
         </Stack>
         </ThemeProvider>
         </TabletShell>

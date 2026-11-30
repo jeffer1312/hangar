@@ -8,9 +8,9 @@ import { toast } from './Toast';
 import * as m from '../paraglide/messages';
 
 export type SheetRef = TrueSheet;
-type Size = 'auto' | 'medium' | 'large';
+type Size = 'auto' | 'small' | 'medium' | 'large';
 // A API do true-sheet 3.11 é `detents: SheetDetent[]` ('auto' | 'peek' | fração 0..1).
-const DETENT: Record<Size, SheetDetent> = { auto: 'auto', medium: 0.5, large: 0.92 };
+const DETENT: Record<Size, SheetDetent> = { auto: 'auto', small: 0.35, medium: 0.5, large: 0.92 };
 
 type Props = {
   sizes?: Size[];

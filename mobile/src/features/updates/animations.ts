@@ -47,6 +47,7 @@ import { AutoContinueAnimation } from './AutoContinueAnimation';
 import { ResourceCatalogAnimation } from './resource-catalog-animation';
 import { LinkedChildrenAnimation } from './LinkedChildrenAnimation';
 import { TourAnimation } from './TourAnimation';
+import { RowLayoutAnimation } from './RowLayoutAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -98,6 +99,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'skills-mcp': ResourceCatalogAnimation,
   'filhas-ligadas': LinkedChildrenAnimation,
   'tour-no-celular': TourAnimation,
+  'linhas-das-sessoes-celular': RowLayoutAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

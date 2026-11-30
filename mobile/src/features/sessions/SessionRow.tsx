@@ -1,13 +1,14 @@
 import { memo, useMemo, type ReactNode } from 'react';
-import { ActionSheetIOS, Platform, Pressable, Text, View } from 'react-native';
+import { ActionSheetIOS, Platform, Pressable, Text, View, type ViewStyle } from 'react-native';
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Haptics from 'expo-haptics';
-import { cwdParts, isFallenSession, isOrq, loopBadge, pairExternals, providerName, relativeTime, rotuloEstado, sessionContextPct, tagHex, untrackedReason, worktreeLabel, type AggSession, type PairExternal } from '@hangar/core';
+import { cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pairExternals, providerName, relativeTime, rotuloEstado, sessionContextPct, tagHex, untrackedReason, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
 import { Chip, type Tone } from '../../ui/Chip';
 import { SessionAvatar } from './SessionAvatar';
 import { HeadlessSignal } from './HeadlessSignal';
-import { Icon } from '../../ui/Icon';
+import { Icon, type IconName } from '../../ui/Icon';
+import { StateDot } from '../../ui/StateDot';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
 import { SessionPlate } from './SessionPlate';
 import { superficie } from '../../theme/superficie';
@@ -20,6 +21,9 @@ import { useWorkReviewSummary } from '../workReview/summaries';
 import { WorkReviewChip } from '../workReview/WorkReviewChip';
 import * as m from '../../paraglide/messages';
 import { reportTourAction } from '../tour/anchors';
+import { accountChip } from './accountChip';
+import { useRowView, type RowFlash } from '../../stores/rowLayout';
+import { lookOf, moreParts, RowLines, type Parts } from './rowParts';
 
 // LOOP_TONE_COLOR do core é CSS var (`var(--accent)`) — não serve em RN; o tom vira `Chip tone`.
 const TOM_DO_LOOP: Record<'ok' | 'warn' | 'attention' | 'muted', Tone> = {
@@ -28,21 +32,6 @@ const TOM_DO_LOOP: Record<'ok' | 'warn' | 'attention' | 'muted', Tone> = {
   attention: 'error',
   muted: 'neutral',
 };
-
-const ACCOUNT_COLORS = ['#80bbc3', '#d3a781', '#97c69d', '#cd99b9', '#9ba9d9', '#ccbf87'];
-
-// Servidor sem o evento `tags` (versão antiga): o nome sai da `conta`, e a cor por hash vale também
-// para a etiqueta sem cor. O cabeçalho inclui motor e reservas; aqui só a conta de assinatura.
-function accountChip(account: string | null | undefined) {
-  const harness = ['claude', 'codex'].find(h => account?.startsWith(`${h}:`));
-  if (!account || !harness) return null;
-  const base = account.slice(harness.length + 1).replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
-  const name = base === `.${harness}` ? '' : base.replace(new RegExp(`^\\.${harness}-`), '');
-  const label = name.replace(new RegExp(`^${harness}-(?=.)`), '') || m.conta_padrao();
-  let hash = 0;
-  for (const char of base) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return { label, name: name || m.conta_padrao(), color: ACCOUNT_COLORS[hash % ACCOUNT_COLORS.length], harness };
-}
 
 // Ações de par externo da linha: a lista decide o que cada uma faz (confirmação, servidor, folha).
 export type PairAction =
@@ -83,6 +72,11 @@ interface Props {
   // grupo de uma máquina só.
   crossBadgeText?: string | null;
   crossBadgeMachines?: number;
+  /** Filhas ligadas a esta sessão, contadas pela lista (a peça "Filhas" do editor das linhas). */
+  childrenCount?: number;
+  /** Prévia do editor e animação da novidade: o layout desenhado no lugar do escolhido, e a peça que pisca. */
+  layout?: RowViewLayout;
+  flash?: RowFlash | null;
 }
 
 // `id` obrigatório: só com campos opcionais o TS recusa os itens sem `attributes` (tipo fraco).
@@ -92,8 +86,13 @@ const isDisabled = (a: { id: string; attributes?: { disabled?: boolean; destruct
 const vibrarAoAbrir =
   Platform.OS === 'android' ? () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {}) : undefined;
 
-export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onGit, onWorkReview, onExcluir, onRenomear, onResume, onReopen, onDismiss, onWorktree, onPair, onHidden, onAutoContinue, hiddenBadge, crossBadgeText, crossBadgeMachines }: Props) {
+export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onGit, onWorkReview, onExcluir, onRenomear, onResume, onReopen, onDismiss, onWorktree, onPair, onHidden, onAutoContinue, hiddenBadge, crossBadgeText, crossBadgeMachines, childrenCount = 0, layout, flash }: Props) {
   const { theme } = useUnistyles();
+  const chosen = useRowView('list');
+  const view = layout ?? chosen;
+  // Estado no fim da linha: a marca fica sem o selo e sem a animação dele.
+  const stateApart = view.state === 'end' || view.state === 'text';
+  const quiet = useMemo(() => ({ ...s, state: null }), [s]);
   // O orquestrador não se renomeia nem se fecha: o backend recusa, então a linha nem oferece.
   const orq = isOrq(s);
   const fora = s.outside ?? null;
@@ -205,23 +204,164 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     : legacy && { ...legacy, icon: null };
   const accountProvider = legacy?.harness ?? s.provider ?? '';
   const ctxPct = useMemo(() => sessionContextPct(s), [s]);
-  const plate = mostrarServidor || !!account;
   const juntada = useWorktreeStatus(s.serverId, wtPath)?.merged === true;
   // Na worktree a branch sai do texto e ganha o ícone de ramo; a pasta some quando repete o nome
   // da sessão ou da worktree.
   // Sem branch (HEAD destacado), o nome da worktree ocupa o lugar dela.
   const branchWt = wtNome && !s.worktree_gone ? `${s.branch ?? wtNome}${juntada ? ' ✓' : ''}` : null;
-  const meta = [
-    s.cwd && cwd.base !== s.name && cwd.base !== wtNome ? cwd.base : null,
-    branchWt ? null : s.branch,
-  ].filter((p): p is string => !!p);
   // Zero não desenha: a ausência de seta é "está em dia", como no PWA.
   const gitAhead = s.git_ahead || 0;
   const gitBehind = s.git_behind || 0;
   const gitAdded = s.git_added || 0;
   const gitRemoved = s.git_removed || 0;
-  const temGit = gitAhead > 0 || gitBehind > 0 || gitAdded > 0 || gitRemoved > 0;
   const muted = theme.tokens.text.muted;
+
+  // O que cada peça desenha nesta sessão; a que não tem dado aqui não entra, e o layout escolhe onde cada uma fica.
+  // Ícone e nome lado a lado, como a branch da worktree sempre foi; "Só ícone" leva o nome no leitor de tela.
+  const labeled = (icon: IconName, text: string, look: RowLook | undefined) => (lead: ViewStyle | null) =>
+    look === 'icon_only'
+      ? <View style={lead} accessible accessibilityLabel={text}><Icon name={icon} size={SPACE[3]} color={muted} /></View>
+      : <View style={[styles.labeled, lead]}>
+        <Icon name={icon} size={SPACE[3]} color={muted} />
+        <Text style={[styles.meta, styles.metaRest, styles.branchWt, { color: muted }]} numberOfLines={1}>{text}</Text>
+      </View>;
+  const parts: Parts = {
+    ...moreParts(s, view, theme, childrenCount, styles.meta),
+    name: { node: <Text style={[styles.nome, { color: theme.tokens.text.primary }]} numberOfLines={1}>{s.name}</Text>, join: 'gap' },
+  };
+  if (s.headless === true) parts.no_terminal = { node: <HeadlessSignal />, join: 'gap' };
+  if (pendingQuestions > 0) parts.questions = { node: <Chip tone="warning">{`? ${pendingQuestions}`}</Chip>, join: 'gap', chip: true };
+  const badgeChips = [
+    orq ? <Chip key="orq">{m.orq_row_badge()}</Chip> : null,
+    hiddenBadge && s.hidden_from_list ? <Chip key="hidden" icon="EyeOff">{m.session_hidden_badge()}</Chip> : null,
+    s.asleep ? <Chip key="asleep" icon="Moon">{m.session_asleep_badge()}</Chip> : null,
+    untracked ? <Chip key="untracked" tone="warning">{m.sessao_sem_id()}</Chip> : null,
+    fora ? <Chip key="fora" tone="accent" icon={s.guest_kind === 'share' ? 'Link' : 'Eye'}>{m.pair_from_owner({ dono: fora.owner })}</Chip> : null,
+  ].filter(Boolean);
+  if (badgeChips.length) parts.badges = { node: <View style={styles.badges}>{badgeChips}</View>, join: 'gap', chip: true };
+  if (reviewBadge) parts.review = { node: <WorkReviewChip badge={reviewBadge} onPress={canReview ? () => onWorkReview?.(s) : undefined} />, join: 'gap', chip: true };
+  if (s.last_activity) {
+    const clock = lookOf(view, 'time') === 'clock';
+    parts.time = {
+      node: <Text style={[styles.tempo, { color: muted }]} numberOfLines={1}>
+        {clock ? new Date(s.last_activity * 1000).toLocaleTimeString(intlLocale(), { hour: '2-digit', minute: '2-digit' }) : relativeTime(s.last_activity)}
+      </Text>,
+      join: 'gap',
+    };
+  }
+  if (sub) {
+    parts.summary = {
+      node: <Text
+        style={[styles.sub, styles.subShrink, fallen ? { color: theme.tokens.pill.dead.fg } : s.question ? { color: theme.tokens.pill.input.fg }
+          : s.state === 'working' ? { color: theme.tokens.text.secondary, fontStyle: 'italic' } : { color: muted }]}
+        numberOfLines={lookOf(view, 'summary') === 'two_lines' ? 2 : 1}
+      >
+        {reply && !s.question && !fallen ? '◆ ' : ''}
+        {sub}
+      </Text>,
+      join: 'gap',
+      block: true,
+      shrink: true,
+    };
+  }
+  if (engineLabel) {
+    parts.engine = {
+      node: <View style={styles.engine}>
+        <Icon name="Settings" size={12} color={theme.tokens.accent.base} />
+        <Text style={[styles.meta, styles.engineText, { color: theme.tokens.accent.base }]} numberOfLines={1}>{engineLabel}</Text>
+      </View>,
+      join: 'dot',
+    };
+  }
+  const folder = s.cwd && cwd.base !== s.name && cwd.base !== wtNome ? cwd.base : null;
+  const folderLook = lookOf(view, 'folder');
+  if (folder) parts.folder = folderLook === 'name_only' ? { text: folder, join: 'dot' } : { node: labeled('Folder', folder, folderLook), join: 'dot' };
+  // "Automático": o ícone de ramo só na branch da worktree, que é o que ele diz; fora dela, texto junto da pasta.
+  const branchText = branchWt ?? s.branch ?? null;
+  const branchLook = lookOf(view, 'branch');
+  if (branchText) {
+    const plain = branchLook === 'name_only' || (branchLook === 'auto' && !branchWt);
+    parts.branch = plain ? { text: branchText, join: 'dot' } : { node: labeled('GitBranch', branchText, branchLook), join: 'dot' };
+  }
+  if (badgeText) {
+    parts.group = {
+      node: (lead) => <Pressable
+        onPress={groupTitle ? () => onPair?.(s, { kind: 'group' }) : undefined}
+        disabled={!groupTitle}
+        hitSlop={{ top: 8, bottom: 13, left: 6, right: 6 }}
+        style={[styles.badge, lead, { borderColor: theme.tokens.border.subtle }]}
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+      >
+        <GroupGlyph size={12} color={muted} />
+        <Text style={[styles.meta, styles.metaRest, { color: muted }]} numberOfLines={1}>{badgeText}</Text>
+      </Pressable>,
+      join: 'group',
+    };
+  }
+  if (gitAhead > 0 || gitBehind > 0) {
+    parts.sync = {
+      node: (lead) => <View style={[styles.gitPair, lead]}>
+        {gitAhead > 0 ? <View style={styles.gitPar}>
+          <Icon name="ArrowUp" size={11} color={theme.tokens.accent.base} />
+          <Text style={[styles.meta, styles.gitSync, { color: theme.tokens.accent.base }]}>{gitAhead}</Text>
+        </View> : null}
+        {gitBehind > 0 ? <View style={styles.gitPar}>
+          <Icon name="ArrowDown" size={11} color={theme.tokens.status.warning} />
+          <Text style={[styles.meta, styles.gitSync, { color: theme.tokens.status.warning }]}>{gitBehind}</Text>
+        </View> : null}
+      </View>,
+      join: 'git',
+    };
+  }
+  if (gitAdded > 0 || gitRemoved > 0) {
+    parts.diff = {
+      node: (lead) => <View style={[styles.gitPair, lead]}>
+        {gitAdded > 0 ? <Text style={[styles.meta, { color: theme.tokens.status.success }]}>{`+${gitAdded}`}</Text> : null}
+        {gitRemoved > 0 ? <Text style={[styles.meta, { color: theme.tokens.status.error }]}>{`−${gitRemoved}`}</Text> : null}
+      </View>,
+      join: 'git',
+    };
+  }
+  // Placa: [máquina, só fora da lista agrupada] [conta]; lado a lado viram uma placa só, que os metadados cedem antes dela.
+  if (mostrarServidor) parts.machine = { node: null, join: 'plate' };
+  if (account) parts.account = { node: null, join: 'plate' };
+  const plateOf = (pieces: readonly RowPiece[]) => (
+    <SessionPlate
+      accountFirst={pieces[0] === 'account' && pieces.includes('machine')}
+      machine={pieces.includes('machine') && mostrarServidor ? { label: s.serverLabel, color: s.serverColor, icon: s.machineTag ? MACHINE_ICON_NAME[s.machineTag.icon] : 'Monitor' } : null}
+      account={pieces.includes('account') ? account ?? null : null}
+      provider={accountProvider}
+      machineLook={lookOf(view, 'machine')}
+      accountLook={lookOf(view, 'account')}
+    />
+  );
+  // A marca de sem pai leva o nome do pai: não cabe na linha do nome.
+  if (s.orphaned_from) parts.orphan = { node: <Chip>{m.session_orphaned_from({ name: s.orphaned_from })}</Chip>, join: 'gap', chip: true, shrink: true };
+  if (s.limited) parts.limit = { node: <Chip tone="warning" icon="Hourglass">{s.limit_reset ?? ''}</Chip>, join: 'gap', chip: true };
+  if (loop) parts.loop = { node: <Chip tone={TOM_DO_LOOP[loop.tone]}>{loop.label}</Chip>, join: 'gap', chip: true };
+  const extras = s.worktree_gone || pendentes.length ? <>
+    {s.worktree_gone ? (
+      <Text style={[styles.meta, { color: muted }]} numberOfLines={1}>{m.worktree_apagada()}</Text>
+    ) : null}
+    {pendentes.length ? (
+      <View style={styles.chips}>
+        <Chip tone="warning">{m.pair_full_pending()}</Chip>
+        {onPair ? pendentes.map((p) => (
+          <Pressable key={`${p.alias}::${p.session}`} onPress={() => onPair(s, { kind: 'release', pair: p })} hitSlop={8}
+            accessibilityRole="button" accessibilityLabel={m.pair_release({ dono: p.owner })} style={styles.release}>
+            <Text style={[styles.metaTxt, { color: theme.tokens.accent.base, fontWeight: theme.base.weight.semibold }]}>{m.pair_release({ dono: p.owner })}</Text>
+          </Pressable>
+        )) : null}
+      </View>
+    ) : null}
+  </> : null;
+  // Estado fora da marca: no fim da linha do nome, como ponto ou como texto.
+  const stateEnd = view.state === 'end' ? <StateDot state={s.state} size={8} />
+    : view.state === 'text' ? <Text style={[styles.metaTxt, {
+      color: s.limited || waiting ? theme.tokens.status.warning : s.state === 'working' ? theme.tokens.accent.base : muted,
+    }]} numberOfLines={1}>{s.limited ? m.sessao_limite() : rotuloEstado(s.state)}</Text>
+      : null;
 
   // iOS: o menu de contexto (MenuView) engolia o toque simples da linha dentro da gaveta; a folha de
   // ações nativa abre pelo próprio toque longo e não disputa o toque. Android segue com o PopupMenu.
@@ -276,105 +416,13 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       }}
     >
       {fora ? <View style={[styles.faixa, { backgroundColor: theme.tokens.accent.base }]} /> : null}
-      <View style={styles.lead}>
-        <SessionAvatar session={s} ctxPct={ctxPct} />
-      </View>
+      {view.mark === 'none' ? null : <View style={[styles.lead, view.mark === 'small' && styles.leadSmall]}>
+        <SessionAvatar session={stateApart ? quiet : s} size={view.mark === 'small' ? 24 : 36} ctxPct={view.ring ? ctxPct : null} />
+      </View>}
       <View style={styles.col}>
-        <View style={styles.linha}>
-          <Text style={[styles.nome, { color: theme.tokens.text.primary }]} numberOfLines={1}>{s.name}</Text>
-          {s.headless === true ? <HeadlessSignal /> : null}
-          {pendingQuestions > 0 ? <Chip tone="warning">{`? ${pendingQuestions}`}</Chip> : null}
-          {orq ? <Chip>{m.orq_row_badge()}</Chip> : null}
-          {hiddenBadge && s.hidden_from_list ? <Chip icon="EyeOff">{m.session_hidden_badge()}</Chip> : null}
-          {s.asleep ? <Chip icon="Moon">{m.session_asleep_badge()}</Chip> : null}
-          {untracked ? <Chip tone="warning">{m.sessao_sem_id()}</Chip> : null}
-          {fora ? <Chip tone="accent" icon={s.guest_kind === 'share' ? 'Link' : 'Eye'}>{m.pair_from_owner({ dono: fora.owner })}</Chip> : null}
-          {reviewBadge ? <WorkReviewChip badge={reviewBadge} onPress={canReview ? () => onWorkReview?.(s) : undefined} /> : null}
-          <Text style={[styles.tempo, { color: muted }]} numberOfLines={1}>{relativeTime(s.last_activity)}</Text>
-        </View>
-        {sub ? (
-          <Text
-            style={[styles.sub, fallen ? { color: theme.tokens.pill.dead.fg } : s.question ? { color: theme.tokens.pill.input.fg }
-              : s.state === 'working' ? { color: theme.tokens.text.secondary, fontStyle: 'italic' } : { color: muted }]}
-            numberOfLines={1}
-          >
-            {reply && !s.question && !fallen ? '◆ ' : ''}
-            {sub}
-          </Text>
-        ) : null}
-        {meta.length || engineLabel || plate || branchWt || temGit || badgeText ? (
-          <View style={styles.metaRow}>
-            {engineLabel ? (
-              <View style={styles.engine}>
-                <Icon name="Settings" size={12} color={theme.tokens.accent.base} />
-                <Text style={[styles.meta, styles.engineText, { color: theme.tokens.accent.base }]} numberOfLines={1}>{engineLabel}</Text>
-              </View>
-            ) : null}
-            {meta.length ? <Text style={[styles.meta, styles.metaRest, { color: muted }]} numberOfLines={1}>{engineLabel ? ' · ' : ''}{meta.join(' · ')}</Text> : null}
-            {badgeText ? (
-              <Pressable
-                onPress={groupTitle ? () => onPair?.(s, { kind: 'group' }) : undefined}
-                disabled={!groupTitle}
-                hitSlop={{ top: 8, bottom: 13, left: 6, right: 6 }}
-                style={[styles.badge, (meta.length > 0 || !!engineLabel) && styles.badgeAfter, { borderColor: theme.tokens.border.subtle }]}
-                accessibilityElementsHidden
-                importantForAccessibility="no-hide-descendants"
-              >
-                <GroupGlyph size={12} color={muted} />
-                <Text style={[styles.meta, styles.metaRest, { color: muted }]} numberOfLines={1}>{badgeText}</Text>
-              </Pressable>
-            ) : null}
-            {branchWt ? <>
-              {meta.length || engineLabel || badgeText ? <Text style={[styles.meta, styles.metaSeparator, { color: muted }]}>{' · '}</Text> : null}
-              <Icon name="GitBranch" size={SPACE[3]} color={muted} />
-              <Text style={[styles.meta, styles.metaRest, styles.branchWt, { color: muted }]} numberOfLines={1}>{branchWt}</Text>
-            </> : null}
-            {temGit ? (
-              <View style={styles.git}>
-                {gitAhead > 0 ? <View style={styles.gitPar}>
-                  <Icon name="ArrowUp" size={11} color={theme.tokens.accent.base} />
-                  <Text style={[styles.meta, styles.gitSync, { color: theme.tokens.accent.base }]}>{gitAhead}</Text>
-                </View> : null}
-                {gitBehind > 0 ? <View style={styles.gitPar}>
-                  <Icon name="ArrowDown" size={11} color={theme.tokens.status.warning} />
-                  <Text style={[styles.meta, styles.gitSync, { color: theme.tokens.status.warning }]}>{gitBehind}</Text>
-                </View> : null}
-                {gitAdded > 0 ? <Text style={[styles.meta, { color: theme.tokens.status.success }]}>{`+${gitAdded}`}</Text> : null}
-                {gitRemoved > 0 ? <Text style={[styles.meta, { color: theme.tokens.status.error }]}>{`−${gitRemoved}`}</Text> : null}
-              </View>
-            ) : null}
-            {/* Placa: [máquina, só fora da lista agrupada] [conta]; fecha a linha, e os metadados cedem antes dela. */}
-            {plate ? (
-              <SessionPlate
-                machine={mostrarServidor ? { label: s.serverLabel, color: s.serverColor, icon: s.machineTag ? MACHINE_ICON_NAME[s.machineTag.icon] : 'Monitor' } : null}
-                account={account ?? null}
-                provider={accountProvider}
-              />
-            ) : null}
-          </View>
-        ) : null}
-        {s.worktree_gone ? (
-          <Text style={[styles.meta, { color: muted }]} numberOfLines={1}>{m.worktree_apagada()}</Text>
-        ) : null}
-        {pendentes.length ? (
-          <View style={styles.chips}>
-            <Chip tone="warning">{m.pair_full_pending()}</Chip>
-            {onPair ? pendentes.map((p) => (
-              <Pressable key={`${p.alias}::${p.session}`} onPress={() => onPair(s, { kind: 'release', pair: p })} hitSlop={8}
-                accessibilityRole="button" accessibilityLabel={m.pair_release({ dono: p.owner })} style={styles.release}>
-                <Text style={[styles.metaTxt, { color: theme.tokens.accent.base, fontWeight: theme.base.weight.semibold }]}>{m.pair_release({ dono: p.owner })}</Text>
-              </Pressable>
-            )) : null}
-          </View>
-        ) : null}
-        {/* A marca de sem pai leva o nome do pai: não cabe na linha do nome. */}
-        {s.limited || loop || s.orphaned_from ? (
-          <View style={styles.chips}>
-            {s.orphaned_from ? <Chip>{m.session_orphaned_from({ name: s.orphaned_from })}</Chip> : null}
-            {s.limited ? <Chip tone="warning" icon="Hourglass">{s.limit_reset ?? ''}</Chip> : null}
-            {loop ? <Chip tone={TOM_DO_LOOP[loop.tone]}>{loop.label}</Chip> : null}
-          </View>
-        ) : null}
+        <RowLines view={view} parts={parts} flash={flash} extras={extras} firstEnd={stateEnd} plate={plateOf}
+          textStyle={[styles.meta, styles.metaRest, { color: muted }]} dotStyle={[styles.meta, styles.metaSeparator, { color: muted }]}
+          emptyHeight={18} base={theme.base.space[1.5]} />
         {fallen && (onReopen || onDismiss) ? (
           <View style={styles.fallenActions}>
             {onReopen ? (
@@ -416,24 +464,29 @@ const styles = StyleSheet.create((theme) => ({
   compact: { paddingVertical: theme.base.space[1.5], minHeight: 44 },
   // O avatar acompanha o topo da linha para não saltar quando aparece uma pergunta.
   lead: { width: 36, alignItems: 'center', paddingTop: 1 },
+  leadSmall: { width: 24, paddingTop: 0 },
   col: { flex: 1, gap: theme.base.space[0.5], minWidth: 0 },
   linha: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], minWidth: 0 },
   nome: { fontSize: theme.base.text.base, lineHeight: 22, fontWeight: theme.base.weight.semibold, flexShrink: 1 },
-  tempo: { marginLeft: 'auto', paddingLeft: theme.base.space[1], flexShrink: 0, fontSize: theme.base.text.xs, fontVariant: ['tabular-nums'] },
+  // Quem empurra o tempo para a direita é o espaço da linha, que a pessoa pode tirar no editor.
+  tempo: { paddingLeft: theme.base.space[1], flexShrink: 0, fontSize: theme.base.text.xs, fontVariant: ['tabular-nums'] },
   sub: { fontSize: theme.base.text.sm, lineHeight: 20 },
+  // Na coluna ele já cabe; posto numa linha com outras peças, é o resumo que encolhe.
+  subShrink: { flexShrink: 1 },
   metaRow: { flexDirection: 'row', alignItems: 'center', minWidth: 0 },
   engine: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], minWidth: 0, flexShrink: 0 },
   engineText: { fontWeight: theme.base.weight.semibold, flexShrink: 0 },
   metaRest: { flexShrink: 1 },
   metaSeparator: { flexShrink: 0 },
-  badgeAfter: { marginLeft: theme.base.space[1] },
+  badges: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
+  labeled: { flexDirection: 'row', alignItems: 'center', minWidth: 0, flexShrink: 1 },
   badge: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[0.5], minWidth: 0, flexShrink: 1, paddingHorizontal: theme.base.space[1], borderWidth: 1, borderRadius: theme.base.radius.full },
   meta: { fontSize: theme.base.text.xs, lineHeight: 18 },
   metaTxt: { fontSize: theme.base.text.xs },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.base.space[1], marginTop: theme.base.space[1] },
   branchWt: { paddingLeft: theme.base.space[0.5] },
   // O git pede ação (enviar, trazer): não encolhe, quem cede é o texto antes dele.
-  git: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5], flexShrink: 0, paddingLeft: theme.base.space[2] },
+  gitPair: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1.5] },
   gitPar: { flexDirection: 'row', alignItems: 'center', gap: 1 },
   gitSync: { fontWeight: theme.base.weight.semibold, fontVariant: ['tabular-nums'] },
   // Recuada e com a faixa do grupo, como a linha de fora no app de PC.

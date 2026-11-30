@@ -2,6 +2,7 @@ import { useRef, useState } from 'react';
 import { Platform, ScrollView, Text, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { useHeaderHeight } from 'expo-router/react-navigation';
+import { useRouter } from 'expo-router';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import { Image } from 'expo-image';
@@ -52,6 +53,7 @@ const TABS_HEIGHT = 56;
 
 export default function Aparencia() {
   const c = useSettingsColors();
+  const router = useRouter();
   const header = useHeaderHeight();
   const tema = useAparencia((s) => s.tema);
   const fundo = useAparencia((s) => s.fundo);
@@ -279,6 +281,11 @@ export default function Aparencia() {
         <View style={styles.tiles}>
           <Segmented options={HOME_SCREENS} value={homeScreen} onChange={(value) => ap().setHomeScreen(value)} label={m.home_open_app()} />
         </View>
+      </SectionCard>
+
+      <SectionCard>
+        <SettingsRow icon="SlidersHorizontal" title={m.native_settings_row_layout()} description={m.mobile_row_layout_settings_hint()}
+          onPress={() => router.push('/row-layout' as never)} />
       </SectionCard>
 
       <SectionCard icon="Monitor" title={m.config_tema_curto()} subtitle={m.config_aparencia_tema_desc()} onLayout={at('theme')}>

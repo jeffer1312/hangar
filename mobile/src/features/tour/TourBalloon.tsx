@@ -20,6 +20,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'model': return { title: m.mobile_tour_model_title(), body: m.mobile_tour_model_body() };
     case 'connect-email': return { title: m.mobile_tour_tip_connect_email_title(), body: m.mobile_tour_tip_connect_email_body() };
     case 'connect-phones': return { title: m.mobile_tour_tip_connect_phones_title(), body: m.mobile_tour_tip_connect_phones_body() };
+    case 'row-layout': return { title: m.mobile_tour_tip_row_layout_title(), body: m.mobile_tour_tip_row_layout_body() };
     default: return { title: m.mobile_tour_tip_media_title(), body: m.mobile_tour_tip_media_body() };
   }
 }

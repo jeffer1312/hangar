@@ -93,6 +93,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   LayoutGrid: 'square.grid.2x2',
   Link: 'link',
   List: 'list.bullet',
+  ListChecks: 'checklist',
   ListFilter: 'line.3.horizontal.decrease',
   ListOrdered: 'list.number',
   ListTodo: 'checklist',

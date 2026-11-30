@@ -17,6 +17,7 @@ import { ServerSheet } from '../src/features/sessions/ServerSheet';
 import { CreateSessionSheet } from '../src/features/create/CreateSessionSheet';
 import * as m from '../src/paraglide/messages';
 import { LiveVoiceChatButton } from '../src/features/voice/LiveVoiceChatButton';
+import { RowLayoutButton } from '../src/features/rowLayout/RowLayoutButton';
 import { useServers } from '../src/stores/servers';
 import { useSessions } from '../src/stores/sessions';
 import { useAparencia, type HomeScreen } from '../src/stores/aparencia';
@@ -98,6 +99,7 @@ export default function Index() {
           {activeId ? <LiveVoiceChatButton serverId={activeId} /> : null}
           {topButton('ChartNoAxesCombined', m.nav_custos(), () => router.push('/costs' as never))}
           {topButton('GitPullRequest', m.native_review_title(), () => router.push('/reviews' as never))}
+          <RowLayoutButton style={styles.icon} />
           {topButton('Server', m.maquinas_este_aparelho(), () => setServersOpen(true))}
           {topButton('Settings', m.config_modal_titulo(), () => router.push('/config' as never))}
         </View> : null}

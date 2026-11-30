@@ -87,6 +87,8 @@ vi.mock('../stores/aparencia', () => {
 vi.mock('react-native-gesture-handler', () => ({
   GestureDetector: ({ children }: { children: ReactNode }) => children,
   GestureHandlerRootView: ({ children }: { children: ReactNode }) => children,
+  Pressable: ({ children, onPress, accessibilityLabel }: { children: ReactNode; onPress?: () => void; accessibilityLabel?: string }) =>
+    createElement('button', { onClick: onPress, 'aria-label': accessibilityLabel }, children),
   Gesture: {
     Pan: () => {
       const pan = { enabled: () => pan, runOnJS: () => pan, hitSlop: () => pan, activeOffsetX: () => pan, failOffsetY: () => pan, onEnd: () => pan };

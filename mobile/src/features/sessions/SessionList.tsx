@@ -108,6 +108,16 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const { identities } = useIdentities(crossMachine ? servers : NO_SERVERS);
   const crossBadges = useMemo(() => groupBadges(rows, identities), [rows, identities]);
   const pairGroups = useMemo(() => groupGlobal(rows, identities), [rows, identities]);
+  // Filhas ligadas por pai, contadas uma vez por lista: a peça "Filhas" das linhas lê daqui.
+  const childCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const r of rows) {
+      if (!r.linked_by) continue;
+      const key = pickKey(r.serverId, r.linked_by);
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+    return counts;
+  }, [rows]);
   const [filtro, setFiltro] = useState('');
   const insets = useSafeAreaInsets();
   // chave `modo:id`: trocar o Agrupar por não herda o recolhido de um grupo de outro tipo
@@ -657,6 +667,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
               onAutoContinue={proprios.has(item.serverId) && !item.outside ? toggleAutoContinue : undefined}
               crossBadgeText={crossBadges.get(pickKey(item.serverId, item.name))?.text}
               crossBadgeMachines={crossBadges.get(pickKey(item.serverId, item.name))?.machines}
+              childrenCount={childCounts.get(pickKey(item.serverId, item.name)) ?? 0}
             /></TourAnchor>}
           </SessionSectionCard>
           );
