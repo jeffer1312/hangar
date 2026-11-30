@@ -302,6 +302,7 @@ describe('LiveVoiceSheet', () => {
   it.each([
     { code: 'audio_restore', message: () => m.native_live_voice_error_audio_restore() },
     { code: 'opening_timeout', message: () => m.native_live_voice_error_opening_timeout() },
+    { code: 'busy', message: () => m.live_voice_busy() },
   ])('apresenta a mensagem traduzida de $code sem mostrar o código cru', async ({ code, message }) => {
     view.phase = 'closed';
     view.error = { code };
