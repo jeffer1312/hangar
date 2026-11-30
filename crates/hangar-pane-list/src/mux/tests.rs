@@ -9,7 +9,7 @@ fn shared_panes_belong_to_the_program_and_expire() {
     assert!(watcher.shared(Duration::from_secs(60)).is_none(), "nada publicado ainda");
     let panes = std::sync::Arc::new(vec![Pane { session: "s".into(), ..Default::default() }]);
     // A leitura começou antes da janela de validade.
-    list.share(std::time::Instant::now().checked_sub(Duration::from_secs(5)).unwrap(), panes);
+    list.share_aged(Duration::from_secs(5), panes);
     assert!(watcher.shared(Duration::from_secs(1)).is_none(), "a idade conta do começo da leitura, não da publicação");
     assert_eq!(watcher.shared(Duration::from_secs(60)).unwrap()[0].session, "s", "outro Mux do mesmo programa lê o publicado");
     assert!(watcher.shared(Duration::ZERO).is_none(), "passado o prazo, não vale");
@@ -126,7 +126,7 @@ async fn absence_is_empty_and_other_refusal_is_unavailable() {
     assert_eq!(problem.map(|p| p.code), Some("mux_unparsed"), "descarte parcial vai ao diário");
 }
 
-/// Servidor de sessão do psmux falso: conta conexões e responde como o real, ou se cala.
+/// Servidor de sessão do psmux falso: conta conexões e responde como o real, ou segura a conexão calado.
 struct FakeServer { port: u16, conns: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     silent: std::sync::Arc<std::sync::atomic::AtomicBool>, stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     reply: std::sync::Arc<std::sync::Mutex<String>>, errors: std::sync::Arc<std::sync::atomic::AtomicUsize>,
@@ -136,7 +136,6 @@ impl FakeServer {
         use std::io::{BufRead, Write};
         use std::sync::atomic::Ordering::SeqCst;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
         let (conns, silent, stop) = (std::sync::Arc::default(), std::sync::Arc::default(), std::sync::Arc::default());
         let reply = std::sync::Arc::new(std::sync::Mutex::new(reply));
@@ -145,24 +144,29 @@ impl FakeServer {
         let answer = std::sync::Arc::clone(&reply);
         let errors: std::sync::Arc<std::sync::atomic::AtomicUsize> = std::sync::Arc::default();
         let e = std::sync::Arc::clone(&errors);
-        let handle = std::thread::spawn(move || while !st.load(SeqCst) {
-            let Ok((stream, _)) = listener.accept() else { std::thread::sleep(Duration::from_millis(2)); continue };
-            c.fetch_add(1, SeqCst);
-            stream.set_nonblocking(false).unwrap();
-            if s.load(SeqCst) { std::thread::sleep(Duration::from_millis(700)); continue; }
-            // Cliente que desistiu no meio não derruba o servidor: a falha fica contada.
-            let served = (|| -> std::io::Result<()> {
-                let mut reader = std::io::BufReader::new(stream.try_clone()?);
-                let (mut auth, mut cmd) = (String::new(), String::new());
-                reader.read_line(&mut auth)?;
-                let mut out = stream;
-                if auth.trim() != format!("AUTH {key}") { return out.write_all(b"ERROR: Invalid session key\n"); }
-                out.write_all(b"OK\n")?;
-                reader.read_line(&mut cmd)?;
-                let text = answer.lock().unwrap().clone();
-                out.write_all(text.as_bytes())
-            })();
-            if served.is_err() { e.fetch_add(1, SeqCst); }
+        let handle = std::thread::spawn(move || {
+            // Calado, a conexão fica aberta sem resposta até o fim: o cliente esgota o próprio prazo.
+            let mut held = Vec::new();
+            loop {
+                let Ok((stream, _)) = listener.accept() else { continue };
+                // O `Drop` conecta para acordar o `accept`; essa conexão não conta.
+                if st.load(SeqCst) { break; }
+                c.fetch_add(1, SeqCst);
+                if s.load(SeqCst) { held.push(stream); continue; }
+                // Cliente que desistiu no meio não derruba o servidor: a falha fica contada.
+                let served = (|| -> std::io::Result<()> {
+                    let mut reader = std::io::BufReader::new(stream.try_clone()?);
+                    let (mut auth, mut cmd) = (String::new(), String::new());
+                    reader.read_line(&mut auth)?;
+                    let mut out = stream;
+                    if auth.trim() != format!("AUTH {key}") { return out.write_all(b"ERROR: Invalid session key\n"); }
+                    out.write_all(b"OK\n")?;
+                    reader.read_line(&mut cmd)?;
+                    let text = answer.lock().unwrap().clone();
+                    out.write_all(text.as_bytes())
+                })();
+                if served.is_err() { e.fetch_add(1, SeqCst); }
+            }
         });
         Self { port, conns, silent, stop, reply, errors, handle: Some(handle) }
     }
@@ -178,6 +182,7 @@ impl FakeServer {
 impl Drop for FakeServer {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let _ = std::net::TcpStream::connect(("127.0.0.1", self.port));
         if let Some(handle) = self.handle.take() { handle.join().unwrap(); }
     }
 }
@@ -187,11 +192,12 @@ const LINE_B: &str = "b\t1\t8\t/v\t%0\t\tclaude\t6\t0\t0\t0\n";
 
 /// `tmux` falso: `-V` imprime o arquivo de versão (ou falha), `list-panes` conta a chamada e
 /// imprime o arquivo de lista. Script do sistema, para rodar também no Windows.
-struct FakeCli { dir: tempfile::TempDir, path: std::path::PathBuf, data: std::path::PathBuf, count: std::path::PathBuf, listing: std::path::PathBuf }
+struct FakeCli { dir: tempfile::TempDir, path: std::path::PathBuf, data: std::path::PathBuf, count: std::path::PathBuf, listing: std::path::PathBuf,
+    probes: std::path::PathBuf }
 impl FakeCli {
     fn new(version: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let (data, count, listing) = (dir.path().join("data"), dir.path().join("count"), dir.path().join("listing"));
+        let (data, count, listing, probes) = (dir.path().join("data"), dir.path().join("count"), dir.path().join("listing"), dir.path().join("probes"));
         let (version_file, fail, slow) = (dir.path().join("version"), dir.path().join("fail"), dir.path().join("slow"));
         std::fs::create_dir(&data).unwrap();
         std::fs::write(&listing, "").unwrap();
@@ -199,21 +205,32 @@ impl FakeCli {
         #[cfg(unix)]
         let path = {
             let path = dir.path().join("fake-tmux");
-            hangar_core::terminal_process::write_test_executable(&path, format!("#!/bin/sh\ncase \"$1\" in -V) [ -e '{}' ] && exec sleep 10 ; [ -e '{}' ] && exit 1 ; cat '{}' ;; list-panes) echo x >> '{}' ; cat '{}' ;; esac\n",
-                slow.display(), fail.display(), version_file.display(), count.display(), listing.display()));
+            hangar_core::terminal_process::write_test_executable(&path, format!("#!/bin/sh\ncase \"$1\" in -V) echo x >> '{}' ; [ -e '{}' ] && exec sleep 10 ; [ -e '{}' ] && exit 1 ; cat '{}' ;; list-panes) echo x >> '{}' ; cat '{}' ;; esac\n",
+                probes.display(), slow.display(), fail.display(), version_file.display(), count.display(), listing.display()));
             path
         };
         #[cfg(windows)]
         let path = {
             let path = dir.path().join("fake-tmux.cmd");
-            std::fs::write(&path, format!("@echo off\r\nif \"%~1\"==\"-V\" (\r\n  if exist \"{}\" ping -n 11 127.0.0.1 >nul\r\n  if exist \"{}\" exit /b 1\r\n  type \"{}\"\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"list-panes\" (\r\n  >>\"{}\" echo x\r\n  type \"{}\"\r\n)\r\n",
-                slow.display(), fail.display(), version_file.display(), count.display(), listing.display())).unwrap();
+            std::fs::write(&path, format!("@echo off\r\nif \"%~1\"==\"-V\" (\r\n  >>\"{}\" echo x\r\n  if exist \"{}\" ping -n 11 127.0.0.1 >nul\r\n  if exist \"{}\" exit /b 1\r\n  type \"{}\"\r\n  exit /b 0\r\n)\r\nif \"%~1\"==\"list-panes\" (\r\n  >>\"{}\" echo x\r\n  type \"{}\"\r\n)\r\n",
+                probes.display(), slow.display(), fail.display(), version_file.display(), count.display(), listing.display())).unwrap();
             path
         };
-        Self { dir, path, data, count, listing }
+        Self { dir, path, data, count, listing, probes }
     }
     fn lists(&self, text: &str) { std::fs::write(&self.listing, text).unwrap(); }
-    fn reports(&self, version: &str) { std::fs::write(self.dir.path().join("version"), version).unwrap(); }
+    /// Outro programa no mesmo caminho: a versão nova e o executável com outro tamanho.
+    fn reports(&self, version: &str) {
+        use std::io::Write;
+        std::fs::write(self.dir.path().join("version"), version).unwrap();
+        let note: &[u8] = if cfg!(windows) { b"rem trocado\r\n" } else { b"# trocado\n" };
+        std::fs::OpenOptions::new().append(true).open(&self.path).unwrap().write_all(note).unwrap();
+    }
+    /// Quantas vezes o `-V` rodou.
+    fn probes(&self) -> usize { std::fs::read_to_string(&self.probes).map_or(0, |t| t.lines().count()) }
+    /// O que foi ao diário desta pasta.
+    fn diary(&self) -> Vec<DirectOff> { REPORTS.lock().unwrap().iter().filter(|(d, _)| *d == self.data).map(|(_, off)| *off).collect() }
+    fn strikes(&self) -> u8 { shared_gate(&self.path.clone().into_os_string(), &self.data).lock().unwrap().strikes }
     fn fails_version(&self, fail: bool) {
         let flag = self.dir.path().join("fail");
         if fail { std::fs::write(flag, "").unwrap(); } else { let _ = std::fs::remove_file(flag); }
@@ -320,12 +337,11 @@ async fn an_unparsable_direct_reply_goes_back_to_the_cli() {
 
 #[test]
 fn the_direct_window_never_outlasts_the_overall_deadline() {
-    let now = tokio::time::Instant::now();
     for left in [0u64, 1, 10, 80, 120, 600, 5000] {
-        let deadline = now + Duration::from_millis(left);
-        let (until, wait) = direct_window(now, deadline, DIRECT_BUDGET);
-        assert!(wait <= deadline, "{left} ms");
-        assert!(until <= deadline.into_std(), "{left} ms");
+        let left = Duration::from_millis(left);
+        let (until, wait) = window(left, DIRECT_BUDGET);
+        assert!(wait <= left, "{left:?}");
+        assert!(until <= left && until <= DIRECT_BUDGET, "{left:?}");
     }
 }
 
@@ -440,11 +456,69 @@ async fn a_failing_server_falls_back_to_the_cli_within_the_deadline() {
     let a = FakeServer::start("ka", LINE_A.into());
     a.register(&cli.data, "a", "ka");
     cli.lists(LINE_A);
-    let mux = cli.mux(Duration::from_millis(400));
+    // A leitura direta tem 200 ms; o CLI, o resto do prazo. Passar do prazo seria `mux_timeout`, não a lista.
+    let mux = Mux::with_direct(&cli.path, ROOMY, cli.data.clone()).direct_budget(Duration::from_millis(200));
     mux.list_panes().await.unwrap();
     a.go_silent();
-    let started = std::time::Instant::now();
     let panes = mux.list_panes().await.unwrap();
-    assert!(started.elapsed() < Duration::from_millis(450), "levou {:?}", started.elapsed());
     assert_eq!((panes[0].session.as_str(), cli.calls()), ("a", 2), "o pedido cai no CLI");
+    assert!(MISSES.lock().unwrap().iter().any(|(d, c)| *d == cli.data && *c == "psmux_direct_timeout"), "{}", mux.why());
+}
+
+#[test]
+fn the_version_band_is_a_closed_list() {
+    assert_eq!(PsmuxVersion::of(None), PsmuxVersion::Unreadable);
+    assert_eq!(PsmuxVersion::of(Some("tmux 3.3a")), PsmuxVersion::Unreadable, "sem a versão do psmux");
+    assert_eq!(PsmuxVersion::of(Some(UNKNOWN)), PsmuxVersion::BelowMin);
+    assert_eq!(PsmuxVersion::of(Some(V338)), PsmuxVersion::MinOrNewer);
+    assert_eq!(PsmuxVersion::of(Some(V340)).as_str(), "min_or_newer");
+}
+
+#[test]
+fn the_wait_after_each_fall_grows_up_to_thirty_minutes() {
+    let waits: Vec<u64> = (1..=6).map(|n| off_wait(REVALIDATE, n, true).as_secs()).collect();
+    assert_eq!(waits, [30, 60, 300, 1800, 1800, 1800]);
+    assert_eq!(off_wait(REVALIDATE, 9, false).as_secs(), 30, "versão recusada só reconfere o executável");
+}
+
+#[tokio::test]
+async fn the_version_is_read_again_only_when_the_executable_changes() {
+    let cli = FakeCli::new(V340);
+    let a = FakeServer::start("ka", LINE_A.into());
+    a.register(&cli.data, "a", "ka");
+    cli.lists(LINE_A);
+    cli.mux(ROOMY).list_panes().await.unwrap();
+    for _ in 0..3 { cli.eager(ROOMY).list_panes().await.unwrap(); }
+    assert_eq!((cli.probes(), cli.reads()), (1, 4), "reconferir a lista não roda o -V; {} servidor {}", cli.mux(ROOMY).why(), a.errors());
+    cli.reports(V338);
+    cli.eager(ROOMY).list_panes().await.unwrap();
+    assert_eq!(cli.probes(), 2, "executável trocado lê a versão de novo");
+}
+
+#[tokio::test]
+async fn a_refused_version_is_not_probed_again_and_goes_to_the_diary_once() {
+    let cli = FakeCli::new(UNKNOWN);
+    let a = FakeServer::start("ka", LINE_A.into());
+    a.register(&cli.data, "a", "ka");
+    cli.lists(LINE_A);
+    for _ in 0..4 { cli.eager(ROOMY).list_panes().await.unwrap(); }
+    assert_eq!((cli.probes(), cli.calls(), a.conns()), (1, 4, 0));
+    assert_eq!(cli.diary(), [DirectOff { cause: "psmux_direct_version", version: PsmuxVersion::BelowMin }]);
+}
+
+#[tokio::test]
+async fn a_repeated_mismatch_waits_longer_and_goes_to_the_diary_once_until_it_matches() {
+    let cli = FakeCli::new(V340);
+    let a = FakeServer::start("ka", LINE_B.into());
+    a.register(&cli.data, "a", "ka");
+    cli.lists(LINE_A);
+    for _ in 0..6 { cli.eager(ROOMY).list_panes().await.unwrap(); }
+    assert_eq!((cli.strikes(), cli.reads()), (2, 6), "{}", cli.mux(ROOMY).why());
+    // A segunda queda espera dois intervalos: com o intervalo normal, nada é tentado.
+    cli.mux(ROOMY).list_panes().await.unwrap();
+    assert_eq!((cli.calls(), cli.reads()), (7, 6));
+    assert_eq!(cli.diary(), [DirectOff { cause: "psmux_direct_mismatch", version: PsmuxVersion::MinOrNewer }]);
+    a.replies(LINE_A);
+    cli.eager(ROOMY).list_panes().await.unwrap();
+    assert_eq!((cli.strikes(), cli.probes()), (0, 1), "conferido zera a espera, sem rodar o -V de novo");
 }

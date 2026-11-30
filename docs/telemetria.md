@@ -217,6 +217,7 @@ entrega mais de 30 s depois de acontecer leva só `up`: o resto já seria o esta
 | `disk_free` | disco livre da pasta do usuário: `lt1g`, `lt5g`, `lt20g`, `ge20g` |
 | `load`, `cpu` | carga de 1 min por núcleo (`lt0_5`, `lt1`, `lt2`, `ge2`); no Windows, uso do processador nos últimos 5 s (`lt50`, `lt80`, `ge80`) |
 | `sessions`, `working`, `sessions.<provider>.<terminal\|headless>` | sessões vivas, trabalhando e por provedor e superfície, nas faixas de contagem |
+| `psmux_version` | na queda da leitura direta do psmux: `below_min` (abaixo da 3.3.8), `min_or_newer` ou `unreadable` (o `-V` não respondeu ou não traz a versão do psmux); o texto do `-V` não sai |
 | `provider`, `surface`, `model`, `state`, `cli` | da sessão da falha: provedor, superfície, modelo da lista curta (motor sai `engine`), estado (`working`, `idle`, `awaiting_input`) e versão da CLI dela |
 | `client`, `client_version`, `resumed` | falha de app: qual (`ios`, `android`, `native`, `pwa`), a versão em números e se ele tinha acabado de voltar à tela (`lt5s`, `lt30s`, `no`) |
 | `accounts`, `no_login`, `spent`, `quota_unread`, `full` | troca de conta sem folga: quantas contas havia e quantas sem login, gastas, com cota não lida e cheias |
@@ -247,6 +248,7 @@ vínculo ainda chegando, não sai).
 | `work_review_refresh_failed` | a revisão do trabalho não foi relida | conector fora, tempo esgotado, login pedido… |
 | `limit_switch_no_room` | limite batido e nenhuma conta com folga | nenhuma outra conta, sem login, todas gastas, cota não lida, todas cheias |
 | `headless_processo_caiu`, `headless_caiu` | o processo sem terminal terminou sozinho | morto pelo sistema (`sigkill`), saída com erro, saída no meio do turno, sem login… |
+| `psmux_direct_off` | a lista do Windows deixou de ler o psmux direto e voltou a abrir o `tmux.exe` | versão do psmux abaixo da 3.3.8 ou ilegível, resposta direta diferente da do CLI, servidor do psmux sem resposta ou com registro ilegível… (o código `psmux_direct_*`). Sai uma vez por motivo, até a leitura direta voltar |
 | `server_exit` | o servidor caiu | falta de memória, pânico, sinal, código de saída, vigia do sistema… |
 | `erro_criacao_sessao` | a sessão pedida não abriu | pasta fora do permitido, tmux recusou, terminal fechou ao nascer, conta inválida… |
 

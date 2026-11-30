@@ -493,6 +493,7 @@ pub const CONTEXT: &[(&str, Kind)] = &[
     ("quota_unread", Kind::List(COUNT_BANDS)), ("full", Kind::List(COUNT_BANDS)),
     ("io", Kind::List(IO_KINDS)), ("panic_at", Kind::Site),
     ("exit", Kind::List(&["code_0", "code_1", "code_other", "sigkill", "sigterm", "sigsegv", "sigabrt", "signal_other", "none"])),
+    ("psmux_version", Kind::List(&["below_min", "min_or_newer", "unreadable"])),
 ];
 
 const ALL_MODELS: &[&str] = &[
@@ -595,6 +596,11 @@ pub const HEALTH: &[Health] = &[
     Health { code: "headless_caiu", event: "health.headless", description: "O processo da sessão sem terminal terminou sozinho.",
         causes: &["sigkill", "exit_nonzero", "signal_other", "exit_while_working", "cano_died_socket_down", "pipe_closed_no_rc",
             "respawn_failed", "not_logged_in"] },
+    Health { code: "psmux_direct_off", event: "health.psmux", description: "A lista das sessões deixou de ler o psmux direto e voltou a abrir o tmux.exe.",
+        causes: &["psmux_direct_version", "psmux_direct_version_unread", "psmux_direct_mismatch", "psmux_direct_unparsed",
+            "psmux_direct_timeout", "psmux_direct_registry", "psmux_direct_auth", "psmux_direct_empty", "psmux_direct_connect",
+            "psmux_direct_io", "psmux_direct_reset", "psmux_direct_aborted", "psmux_direct_oversized", "psmux_direct_encoding",
+            "psmux_direct_panicked"] },
     Health { code: "server_exit", event: "health.server_exit", description: "O servidor do Hangar parou.",
         causes: &["out_of_memory", "timeout", "signal", "exit_code", "core_dump", "watchdog", "resources", "start_limit_hit",
             "serve_failed", "panic", "none"] },
