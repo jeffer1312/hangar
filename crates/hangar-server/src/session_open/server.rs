@@ -779,14 +779,15 @@ async fn resume_archived_as(st: &Arc<AppState>, project: &str, sid: &str, mut bo
     -> Result<Value, OpenError> {
     if guest.is_some() { (body.config_dir, body.codex_account) = (None, None); }
     let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone() });
-    if let OpenCaller::Guest { root } = &caller {
+    let copy = if let OpenCaller::Guest { root } = &caller {
         let (worker, root, p, s) = (st.clone(), hangar_workspace::real(root), project.to_owned(), sid.to_owned());
         let provider = super::AgentProvider::parse(&body.provider)
             .ok_or_else(|| OpenError::new(400, "erro_provider_invalido", "provider invalido"))?;
-        let reaches = tokio::task::spawn_blocking(move || crate::archive_list::guest_reaches(&worker, &root, &p, &s, provider)).await
+        let copy = tokio::task::spawn_blocking(move || crate::archive_list::guest_copy(&worker, &root, &p, &s, provider)).await
             .unwrap_or_else(|_| Err(OpenError::unfinished("a conferência da conversa não terminou")))?;
-        if !reaches { return Err(OpenError::new(404, "erro_transcript_nao_encontrado", "transcript not found")); }
-    }
+        if copy.is_none() { return Err(OpenError::new(404, "erro_transcript_nao_encontrado", "transcript not found")); }
+        copy
+    } else { None };
     let st = st.clone();
     let (project, sid) = (project.to_owned(), sid.to_owned());
     // Tarefa própria: cliente que desconecta não deixa a conversa movida de conta sem a sessão.
@@ -800,6 +801,10 @@ async fn resume_archived_as(st: &Arc<AppState>, project: &str, sid: &str, mut bo
             let config_dirs = super::OpenFacts::config_dirs(&facts)?;
             let w = super::archive::Where { home: &env.home, env: &env.base, server_projects: &server_projects, config_dirs: &config_dirs, live: &live };
             let plan = super::archive::plan(&w, &facts, &p, &s, body)?;
+            // A retomada abre o transcript que o plano achou: o do convidado tem de ser a cópia autorizada.
+            if copy.as_ref().is_some_and(|c| !c.opens(&plan.found.transcript)) {
+                return Err(OpenError::new(404, "erro_transcript_nao_encontrado", "transcript not found"));
+            }
             let resolved = super::resolve_open(&plan.request, &open_caller, &facts)?;
             Ok::<_, OpenError>((plan, resolved))
         }).await.unwrap_or_else(|_| Err(OpenError::unfinished("a resolução da retomada não terminou")));

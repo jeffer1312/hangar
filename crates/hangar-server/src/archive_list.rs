@@ -413,14 +413,30 @@ pub(crate) fn without_accounts(query: Option<&str>) -> String {
         .finish()
 }
 
-/// A conversa aparece no Arquivo do convidado preso a `root`.
-pub(crate) fn guest_reaches(st: &AppState, root: &Path, project: &str, sid: &str, provider: AgentProvider) -> Result<bool, OpenError> {
+/// As cópias da conversa que o Arquivo do convidado mostra (caminho real) e a conta Claude delas.
+pub(crate) struct Reached { paths: Vec<PathBuf>, pub(crate) config_dir: Option<String> }
+
+impl Reached {
+    /// O arquivo que a leitura abriu é uma das cópias autorizadas: a mesma conversa pode estar noutra
+    /// conta, com a pasta de fora.
+    pub(crate) fn opens(&self, path: &Path) -> bool { self.paths.contains(&real(path)) }
+}
+
+/// `None` = a conversa não aparece no Arquivo do convidado.
+pub(crate) fn guest_copy(st: &AppState, root: &Path, project: &str, sid: &str, provider: AgentProvider) -> Result<Option<Reached>, OpenError> {
+    if !PROJECT.is_match(project) { return Ok(None); }
     let ctx = Ctx::new(st, HashSet::new(), Some(root.to_owned()), None)?;
-    match ctx.conversations(project, usize::MAX, None, None, Some(provider.name()), Some(sid)) {
-        Ok(list) => Ok(!list.is_empty()),
-        Err(e) if matches!(e.code, Some("erro_path_invalido" | "erro_projeto_nao_encontrado")) => Ok(false),
-        Err(e) => Err(e),
-    }
+    let reached = if provider == AgentProvider::Claude {
+        let files = ctx.mine(ctx.claude_files(None).into_iter()
+            .filter(|f| f.project == project && f.path.file_stem().is_some_and(|stem| stem == sid)).collect());
+        let listed: Vec<&Claude> = files.iter().filter(|f| ctx.facts(f).listed).collect();
+        Reached { config_dir: listed.first().and_then(|f| f.config_dir.clone()), paths: listed.iter().map(|f| real(&f.path)).collect() }
+    } else {
+        let paths = ctx.others().into_iter().filter(|c| c.provider == provider.name() && c.sid == sid
+            && project_of(c.cwd.as_deref()).as_deref() == Some(project) && ctx.inside(c.cwd.as_deref())).map(|c| real(&c.path)).collect();
+        Reached { paths, config_dir: None }
+    };
+    Ok((!reached.paths.is_empty()).then_some(reached))
 }
 
 /// O que não pôde ser lido agora: o agente, onde (`None` = o agente inteiro) e o erro com o lugar.

@@ -1142,3 +1142,40 @@ async fn guest_history_opens_only_the_conversation_asked() {
     let opened: std::collections::HashSet<PathBuf> = opened.into_iter().collect();
     assert_eq!(opened, std::collections::HashSet::from([h.home.join(MTIMES[13])]));
 }
+
+/// A mesma conversa em duas contas: a cópia mais nova, dentro da pasta do convidado, é a que o Arquivo
+/// dele mostra; a mais velha, de fora, nunca é a lida, venha a conta dela antes ou depois no catálogo.
+#[tokio::test]
+async fn guest_reads_only_the_copy_its_archive_authorized() {
+    const SID: &str = "0dd0dd0d-0000-4000-8000-000000000001";
+    for (inside, outside) in [(".claude-a", ".claude-b"), (".claude-b", ".claude-a")] {
+        for mode in [Mode::Index, Mode::NoIndex] {
+            let h = Harness::with(mode, |home| {
+                let copy = |account: &str, cwd: &str, word: &str, mtime: u64| {
+                    let dir = home.join(account).join("projects").join(NORMAL_PROJECT);
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let path = dir.join(format!("{SID}.jsonl"));
+                    std::fs::write(&path, format!("{}\n", json!({"type": "user", "uuid": format!("{word}-0"), "cwd": cwd, "sessionId": SID,
+                        "message": {"role": "user", "content": format!("segredo-{word}")}}))).unwrap();
+                    set_mtime(&path, UNIX_EPOCH + Duration::from_secs(mtime));
+                };
+                copy(inside, NORMAL_CWD, "dentro", T0 + 5000);
+                copy(outside, "/home/jefferson/Projetos/hangar", "fora", T0 + 4000);
+            }).await;
+            let token = h.guest(NORMAL_CWD);
+            let case = format!("dentro em {inside}, {}", if mode == Mode::Index { "com índice" } else { "sem índice" });
+            let read = |path: String| { let h = &h; async move {
+                let response = h.client.get(h.url(&path)).bearer_auth(token).send().await.unwrap();
+                (response.status().as_u16(), response.text().await.unwrap())
+            } };
+            let (status, body) = read(format!("/api/archive/{NORMAL_PROJECT}/{SID}/history")).await;
+            assert!(!body.contains("segredo-fora"), "{case}: {body}");
+            assert!(status == 404 || (status == 200 && body.contains("segredo-dentro")), "{case}: {status} {body}");
+            for event in ["fora-0", "dentro-0"] {
+                let (status, body) = read(format!("/api/search/context?project={NORMAL_PROJECT}&session_id={SID}&event_id={event}")).await;
+                assert!(!body.contains("segredo-fora"), "{case}: {body}");
+                assert!(status == 404 || body.contains("segredo-dentro"), "{case}: {status} {body}");
+            }
+        }
+    }
+}

@@ -89,14 +89,17 @@ fn guest_excerpt(st: &AppState, p: &Params, root: Option<&std::path::Path>) -> R
     let Some(provider) = AgentProvider::parse(p.provider.as_deref().unwrap_or("claude")) else {
         return refused(400, "erro_provider_invalido", "provider invalido", json!({}));
     };
-    match crate::archive_list::guest_reaches(st, root, &p.project, &p.session_id, provider) {
-        Ok(true) => excerpt(st, p),
-        Ok(false) => refused(404, "erro_transcript_nao_encontrado", "transcript not found", json!({})),
+    match crate::archive_list::guest_copy(st, root, &p.project, &p.session_id, provider) {
+        Ok(Some(copy)) => excerpt_of(st, p, Some(&copy)),
+        Ok(None) => refused(404, "erro_transcript_nao_encontrado", "transcript not found", json!({})),
         Err(e) => refused(e.status, e.code.unwrap_or("erro_path_invalido"), &e.msg, e.params),
     }
 }
 
-fn excerpt(st: &AppState, p: &Params) -> Response {
+fn excerpt(st: &AppState, p: &Params) -> Response { excerpt_of(st, p, None) }
+
+/// `copy`: a cópia autorizada ao convidado; a leitura vai à conta dela e confere o arquivo achado.
+fn excerpt_of(st: &AppState, p: &Params, copy: Option<&crate::archive_list::Reached>) -> Response {
     let env = &st.accounts.env;
     let config_dirs: Vec<String> = match st.accounts.claude_catalog() {
         Ok(catalog) => catalog.as_array().into_iter().flatten().filter_map(|row| row["path"].as_str().map(str::to_owned)).collect(),
@@ -104,7 +107,7 @@ fn excerpt(st: &AppState, p: &Params) -> Response {
     };
     // A conta do trecho, quando a mesma conversa existe em mais de uma.
     let config_dir = match &p.config_dir {
-        None => None,
+        None => copy.and_then(|c| c.config_dir.clone()),
         Some(dir) => match crate::session_open::resolve::known_config_dir(config_dirs.iter().map(String::as_str), dir) {
             Some(known) => Some(known.to_owned()),
             None => return refused(400, "erro_config_dir_invalido", "config_dir invalido", json!({})),
@@ -120,6 +123,9 @@ fn excerpt(st: &AppState, p: &Params) -> Response {
         Ok(found) => found,
         Err(e) => return refused(e.status, e.code.unwrap_or("erro_path_invalido"), &e.msg, e.params),
     };
+    if copy.is_some_and(|c| !c.opens(&jsonl)) {
+        return refused(404, "erro_transcript_nao_encontrado", "transcript not found", json!({}));
+    }
     // Rollout transferido do Claude: os ids do índice são os do histórico composto, como no Arquivo.
     let composed = codex_home.as_deref().map_or(Ok(None), |home| {
         transfer::archive_record(&env.home, home, &crate::locate::session_key(&jsonl.to_string_lossy()))
