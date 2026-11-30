@@ -127,7 +127,7 @@ pub async fn build(st: &crate::routes::AppState, input: ClientInput) -> Bundle {
         off_thread(deadline, move || boot_lines(&hangar_dir)),
     );
     // Leitura que falhou ou passou do prazo não é arquivo ausente.
-    let boot = boot.unwrap_or_else(|_| vec!["(o arquivo da subida não pôde ser lido no prazo)".to_owned()]);
+    let boot = boot.unwrap_or_else(|_| vec!["(a leitura do arquivo da subida falhou ou passou do prazo)".to_owned()]);
     // Aqui, e não na sonda: a resposta de prazo estourado também passa por esta limpeza.
     let versions = collect::Versions { machine: collect::clean(s, &versions.machine, 80), ..versions };
     let facts = Facts { now, versions, sessions, accounts, diary, server_log, python, updates, boot };
