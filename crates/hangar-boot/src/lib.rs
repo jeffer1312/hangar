@@ -2,3 +2,4 @@
 pub mod life;
 pub mod notify;
 pub mod settings;
+pub mod trace;

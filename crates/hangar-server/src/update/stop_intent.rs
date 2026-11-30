@@ -7,6 +7,8 @@ use chrono::DateTime;
 use serde_json::Value;
 
 use hangar_boot::life::Previous;
+use hangar_boot::trace::Trace;
+use hangar_usage_diary::Severity;
 pub use hangar_restart_intent::{FILE, Journal, Marked, RestartIntent};
 use hangar_restart_intent::{previous_exit, update_run};
 
@@ -31,8 +33,17 @@ fn now_secs() -> u64 {
 }
 
 /// `journalctl --user -u hangar-backend.service`: o `Result` da unit já foi zerado quando o serviço
-/// sobe de novo, e só a linha "Failed with result" guarda a causa. Fora do Linux, nada.
-pub struct SystemdJournal;
+/// sobe de novo, e só a linha "Failed with result" guarda a causa. Fora do Linux, nada. Guarda o texto lido
+/// para a faixa do código de saída (`exit`) sair da mesma leitura.
+#[derive(Default)]
+pub struct SystemdJournal { seen: std::sync::Mutex<Option<String>> }
+
+impl SystemdJournal {
+    /// A faixa da última saída do processo principal na última leitura.
+    fn exit(&self) -> Option<&'static str> {
+        self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_deref().and_then(last_main_exit)
+    }
+}
 
 impl Journal for SystemdJournal {
     #[cfg(target_os = "linux")]
@@ -54,7 +65,10 @@ impl Journal for SystemdJournal {
         match receiver.recv_timeout(JOURNAL_WAIT) {
             Ok(raw) => {
                 let _ = child.wait();
-                last_failed_result(&String::from_utf8_lossy(&raw))
+                let text = String::from_utf8_lossy(&raw).into_owned();
+                let result = last_failed_result(&text);
+                *self.seen.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(text);
+                result
             }
             Err(_) => {
                 let _ = child.kill();
@@ -78,6 +92,26 @@ pub fn last_failed_result(journal: &str) -> Option<String> {
     })
 }
 
+/// `Main process exited, code=killed, status=9/KILL` → `sigkill`, da última linha assim, nos nomes do `exit` da
+/// telemetria.
+pub fn last_main_exit(journal: &str) -> Option<&'static str> {
+    journal.lines().rev().find_map(|line| {
+        let rest = &line[line.find("Main process exited, code=")? + "Main process exited, code=".len()..];
+        let (how, status) = rest.split_once(", status=")?;
+        let number: u32 = status.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok()?;
+        Some(match (how, number) {
+            ("exited", 0) => "code_0",
+            ("exited", 1) => "code_1",
+            ("exited", _) => "code_other",
+            (_, 9) => "sigkill",
+            (_, 15) => "sigterm",
+            (_, 11) => "sigsegv",
+            (_, 6) => "sigabrt",
+            _ => "signal_other",
+        })
+    })
+}
+
 /// Marca este processo de teste como o servidor de pé: a marca de intenção confere pid e nascimento
 /// de um processo vivo. Devolve o pid.
 #[cfg(test)]
@@ -88,18 +122,51 @@ pub(crate) fn mark_this_process_running(hangar_dir: &Path, now: &str) -> u32 {
 }
 
 /// Subida: a vida anterior vira a linha `hangar_server.saida`, com o journal desta máquina.
-/// `update_state`: a pasta do estado da atualização (`<claude>/.hangar-update`).
+/// `update_state`: a pasta do estado da atualização (`<claude>/.hangar-update`). `trace`: até onde a subida da
+/// última vida chegou (`hangar_boot::trace`), que explica também a que morreu antes do pronto.
 pub fn record_previous(hangar_dir: &Path, update_state: &Path, previous: Option<&Previous>, pid: Option<u32>,
-    errors: impl FnOnce() -> String) -> Vec<Value> {
+    trace: Option<&Trace>, errors: impl FnOnce() -> String) -> Vec<Value> {
     let now = now_secs();
-    let panic = take_panic(hangar_dir, previous.map_or(pid, |previous| previous.pid));
+    let panic = take_panic(hangar_dir);
     let _ = crate::PANIC_MARKER.set(hangar_dir.join(PANIC_FILE));
-    let lines = previous_exit(hangar_dir, previous, pid, errors, &SystemdJournal, now, || match crate::update::running_package() {
+    let journal = SystemdJournal::default();
+    let lines = previous_exit(hangar_dir, previous, pid, errors, &journal, now, || match crate::update::running_package() {
         Some(package) => update_run(update_state, &package.version, now),
         None => Ok(None),
     });
-    remember_exits(&lines, panic.as_deref(), exit_at(previous, now));
+    let life = previous.map_or(pid, |previous| previous.pid);
+    let seen = trace.filter(|trace| life == Some(trace.pid));
+    remember_exits(&lines, panic_of(panic.as_ref(), life).as_deref(), exit_at(previous, now), seen, journal.exit());
+    if let Some(trace) = trace.filter(|trace| died_starting(trace, life, now)) {
+        remember_startup_death(trace, &journal, panic_of(panic.as_ref(), Some(trace.pid)));
+    }
     lines
+}
+
+/// Até esta idade a vida que não chegou ao pronto ainda é a que acabou de cair: o systemd e o lançador religam em
+/// minutos. Mais velha, é um arquivo esquecido por uma versão sem ele.
+const STARTUP_DEATH_AGE: u64 = 3600;
+
+/// A vida do arquivo da subida morreu antes do pronto: não marcou de pé, não gravou parada e não é a que a marca de
+/// pé descreve.
+fn died_starting(trace: &Trace, life: Option<u32>, now: u64) -> bool {
+    let started = trace.started.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok()).and_then(|at| u64::try_from(at.timestamp()).ok());
+    !trace.ready && !trace.stopped && life != Some(trace.pid) && started.is_some_and(|at| now.saturating_sub(at) < STARTUP_DEATH_AGE)
+}
+
+/// A queda na subida, com a causa do lançador ou do journal desde o nascimento dela e a etapa alcançada.
+fn remember_startup_death(trace: &Trace, journal: &SystemdJournal, panic: Option<String>) {
+    use hangar_telemetry::events::Code;
+    let from_journal = journal.failed_result(trace.started.as_deref()).map(|result| hangar_restart_intent::journal_cause(&result));
+    let cause = trace.cause.clone().or(from_journal);
+    let (cause, panic_at) = crash_cause(cause.as_deref(), panic.as_deref());
+    let at = trace.started.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok());
+    let mut extra = vec![("step", trace.step.clone())];
+    extra.extend(journal.exit().map(str::to_owned).or_else(|| trace.exit.clone()).map(|exit| ("exit", exit)));
+    extra.extend(panic_at.map(|site| ("panic_at", site)));
+    PREVIOUS_EXITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Exit {
+        kind: Code::fixed("crash"), cause: Code::known(cause, EXIT_CAUSES), report: Some(Report { code: "server_exit", cause, severity: Severity::Error, extra, at }),
+    });
 }
 
 /// Quando a vida anterior saiu, para o registro de saúde: a parada gravada; sem ela, esta subida, que viu a saída.
@@ -112,15 +179,18 @@ fn exit_at(previous: Option<&Previous>, now: u64) -> Option<DateTime<chrono::Fix
 /// O lugar do último pânico de uma vida (`crate::panic_site`), gravado pelo gancho de pânico.
 pub const PANIC_FILE: &str = "server-panic.json";
 
-/// Lê e apaga o pânico gravado; vale só o da vida `pid`.
-fn take_panic(hangar_dir: &Path, pid: Option<u32>) -> Option<String> {
+/// Lê e apaga o pânico gravado: o pid da vida que o gravou e o lugar.
+fn take_panic(hangar_dir: &Path) -> Option<(u32, String)> {
     let path = hangar_dir.join(PANIC_FILE);
     let raw = std::fs::read(&path).ok()?;
     let _ = std::fs::remove_file(&path);
-    let pid = pid?;
     let value: Value = serde_json::from_slice(&raw).ok()?;
-    if value["pid"].as_u64() != Some(u64::from(pid)) { return None; }
-    value["at"].as_str().map(str::to_owned)
+    Some((u32::try_from(value["pid"].as_u64()?).ok()?, value["at"].as_str()?.to_owned()))
+}
+
+/// O pânico só explica a vida `pid`.
+fn panic_of(panic: Option<&(u32, String)>, pid: Option<u32>) -> Option<String> {
+    panic.filter(|(of, _)| Some(*of) == pid).map(|(_, site)| site.clone())
 }
 
 /// A causa fechada da queda (`events::HEALTH` de `server_exit`) e o lugar do pânico que a explica. O journal vê o
@@ -137,36 +207,75 @@ pub fn crash_cause(cause: Option<&str>, panic_at: Option<&str>) -> (&'static str
 const EXIT_KINDS: &[&str] = &["crash", "update", "requested"];
 /// Causas que as marcas, a parada e o journal (`journal_cause` do `hangar_restart_intent`) gravam; outra sai `other`.
 const EXIT_CAUSES: &[&str] = &["none", "package", "rollback", "checkout", "migrate", "restart_only", "dev_mode", "sigterm", "sigint",
-    "serve_failed", "out_of_memory", "timeout", "signal", "exit_code", "core_dump", "watchdog", "resources", "start_limit_hit"];
+    "serve_failed", "out_of_memory", "timeout", "signal", "exit_code", "core_dump", "watchdog", "resources", "start_limit_hit",
+    "ctrl_c", "ctrl_break", "ctrl_close", "ctrl_logoff", "ctrl_shutdown"];
 
-/// A queda para o registro de saúde: causa, lugar do pânico e quando a vida saiu.
-type Crash = (&'static str, Option<String>, Option<chrono::DateTime<chrono::FixedOffset>>);
+/// O registro de saúde de uma saída: código de `events::HEALTH`, causa fechada, chaves próprias do retrato e quando
+/// a vida saiu.
+struct Report {
+    code: &'static str,
+    cause: &'static str,
+    severity: Severity,
+    extra: Vec<(&'static str, String)>,
+    at: Option<DateTime<chrono::FixedOffset>>,
+}
+
+struct Exit { kind: hangar_telemetry::events::Code, cause: hangar_telemetry::events::Code, report: Option<Report> }
 
 /// A saída da vida anterior espera a telemetria, que só abre depois da subida.
-static PREVIOUS_EXITS: std::sync::Mutex<Vec<(hangar_telemetry::events::Code, hangar_telemetry::events::Code, Option<Crash>)>> = std::sync::Mutex::new(Vec::new());
+static PREVIOUS_EXITS: std::sync::Mutex<Vec<Exit>> = std::sync::Mutex::new(Vec::new());
 
-fn remember_exits(lines: &[Value], panic: Option<&str>, at: Option<DateTime<chrono::FixedOffset>>) {
+/// `seen`: o arquivo da subida da mesma vida; `exit`: a faixa do código de saída que o journal leu.
+fn remember_exits(lines: &[Value], panic: Option<&str>, at: Option<DateTime<chrono::FixedOffset>>, seen: Option<&Trace>,
+    exit: Option<&'static str>) {
     use hangar_telemetry::events::Code;
     let exits = lines.iter().filter(|line| line["evento"] == "hangar_server.saida").map(|line| {
-        let crash = (line["tipo"] == "crash").then(|| {
-            let (cause, panic_at) = crash_cause(line["causa"].as_str(), panic);
-            (cause, panic_at, at)
-        });
-        (Code::known(line["tipo"].as_str().unwrap_or_default(), EXIT_KINDS), Code::known(line["causa"].as_str().unwrap_or("none"), EXIT_CAUSES), crash)
+        // O sinal chega como o tokio o nomeia (`SIGTERM`); as listas são minúsculas.
+        let cause = line["causa"].as_str().map(str::to_ascii_lowercase);
+        let report = match line["tipo"].as_str() {
+            Some("crash") => Some(crash_report(cause.as_deref(), panic, at, seen, exit)),
+            Some("requested") => stop_report(cause.as_deref().unwrap_or("none"), at),
+            _ => None,
+        };
+        Exit { kind: Code::known(line["tipo"].as_str().unwrap_or_default(), EXIT_KINDS),
+            cause: Code::known(cause.as_deref().unwrap_or("none"), EXIT_CAUSES), report }
     });
     PREVIOUS_EXITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(exits);
 }
 
-/// `server_exit` da vida anterior, uma vez: a lista se esvazia ao contar. A queda também vira registro de saúde,
-/// com a hora em que a vida saiu.
+/// A queda: sem causa no journal (o Windows não tem), vale a do lançador (`watchdog` quando ele encerrou o travado).
+fn crash_report(cause: Option<&str>, panic: Option<&str>, at: Option<DateTime<chrono::FixedOffset>>, seen: Option<&Trace>,
+    exit: Option<&'static str>) -> Report {
+    let cause = cause.filter(|cause| *cause != "none").or_else(|| seen.and_then(|trace| trace.cause.as_deref()));
+    let (cause, panic_at) = crash_cause(cause, panic);
+    let mut extra: Vec<(&'static str, String)> = panic_at.map(|site| ("panic_at", site)).into_iter().collect();
+    if let Some(trace) = seen {
+        extra.push(("step", trace.step.clone()));
+        extra.extend(trace.health_reply.clone().map(|reply| ("health_reply", reply)));
+    }
+    extra.extend(exit.map(str::to_owned).or_else(|| seen.and_then(|trace| trace.exit.clone())).map(|exit| ("exit", exit)));
+    Report { code: "server_exit", cause, severity: Severity::Error, extra, at }
+}
+
+/// Parada pedida que o Hangar não pediu: sinal do sistema, fechamento do console ou o lançador fechando sem causa. O
+/// reinício do próprio Hangar tem a marca de intenção e fica fora.
+fn stop_report(cause: &str, at: Option<DateTime<chrono::FixedOffset>>) -> Option<Report> {
+    use hangar_telemetry::events::{Code, STOP_CAUSES};
+    if matches!(cause, "restart_only" | "dev_mode") { return None; }
+    let signal = cause != "none" && STOP_CAUSES.contains(&cause);
+    Some(Report { code: "server_stopped", cause: if signal { "system" } else { "unknown" }, severity: Severity::Warn,
+        extra: vec![("stop_cause", Code::known(cause, STOP_CAUSES).as_str().to_owned())], at })
+}
+
+/// `server_exit` da vida anterior, uma vez: a lista se esvazia ao contar. A queda e a parada de fora também viram
+/// registro de saúde, com a hora em que a vida saiu.
 pub fn count_previous_exits(telemetry: &hangar_telemetry::Telemetry) {
     use hangar_telemetry::events::{Dims, Event};
     let exits = std::mem::take(&mut *PREVIOUS_EXITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
-    for (kind, cause, crash) in exits {
+    for Exit { kind, cause, report } in exits {
         telemetry.count(Event::ServerExit, Dims::new().with("kind", kind).with("cause", cause), 1);
-        if let Some((cause, panic_at, at)) = crash {
-            let extra = panic_at.map(|site| ("panic_at", site)).into_iter().collect();
-            crate::telemetry_hooks::report_health("server_exit", cause, hangar_usage_diary::Severity::Error, None, extra, at);
+        if let Some(Report { code, cause, severity, extra, at }) = report {
+            crate::telemetry_hooks::report_health(code, cause, severity, None, extra, at);
         }
     }
 }
@@ -204,11 +313,60 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mark = |pid: u32| std::fs::write(dir.path().join(PANIC_FILE), json!({"pid": pid, "at": "crates.x:1"}).to_string()).unwrap();
         mark(7);
-        assert_eq!(take_panic(dir.path(), Some(7)).as_deref(), Some("crates.x:1"));
-        assert_eq!(take_panic(dir.path(), Some(7)), None, "uma vez");
-        mark(8);
-        assert_eq!(take_panic(dir.path(), Some(7)), None, "pânico de outra vida");
+        let panic = take_panic(dir.path());
+        assert_eq!(panic_of(panic.as_ref(), Some(7)).as_deref(), Some("crates.x:1"));
+        assert_eq!(take_panic(dir.path()), None, "uma vez");
+        assert_eq!(panic_of(panic.as_ref(), Some(8)), None, "pânico de outra vida");
         assert!(!dir.path().join(PANIC_FILE).exists());
+    }
+
+    #[test]
+    fn telemetry_the_journal_exit_line_falls_in_the_exit_names() {
+        let journal = "hangar-backend.service: Main process exited, code=exited, status=1/FAILURE\n\
+            hangar-backend.service: Main process exited, code=killed, status=9/KILL\n";
+        assert_eq!(last_main_exit(journal), Some("sigkill"));
+        assert_eq!(last_main_exit("x: Main process exited, code=dumped, status=6/ABRT"), Some("sigabrt"));
+        assert_eq!(last_main_exit("x: Main process exited, code=exited, status=101/n"), Some("code_other"));
+        assert_eq!(last_main_exit("Started hangar-backend.service."), None);
+    }
+
+    fn trace(pid: u32, step: &str) -> Trace { Trace { pid, step: step.into(), ..Trace::default() } }
+
+    /// O lançador do Windows encerrou o travado: sem causa no journal, a queda sai `watchdog` com a etapa e a resposta.
+    #[test]
+    fn telemetry_a_crash_carries_how_far_the_life_got_and_what_the_launcher_saw() {
+        let seen = Trace { cause: Some("watchdog".into()), health_reply: Some("timeout".into()), exit: Some("code_1".into()), ..trace(7, "harness") };
+        let report = crash_report(None, None, None, Some(&seen), None);
+        assert_eq!((report.code, report.cause), ("server_exit", "watchdog"));
+        assert_eq!(report.extra, [("step", "harness".to_owned()), ("health_reply", "timeout".to_owned()), ("exit", "code_1".to_owned())]);
+        let report = crash_report(Some("out_of_memory"), None, None, Some(&seen), Some("sigkill"));
+        assert_eq!(report.cause, "out_of_memory", "a causa do journal vence a do lançador");
+        assert_eq!(report.extra.last(), Some(&("exit", "sigkill".to_owned())));
+        for (key, value) in &report.extra {
+            assert_eq!(hangar_telemetry::events::closed(hangar_telemetry::events::CONTEXT, key, value).as_deref(), Some(value.as_str()), "{key}");
+        }
+    }
+
+    #[test]
+    fn telemetry_a_stop_the_hangar_did_not_ask_for_says_who_stopped() {
+        let cause = |cause| stop_report(cause, None).map(|report| (report.code, report.cause, report.extra[0].1.clone()));
+        assert_eq!(cause("sigterm"), Some(("server_stopped", "system", "sigterm".to_owned())));
+        assert_eq!(cause("ctrl_shutdown"), Some(("server_stopped", "system", "ctrl_shutdown".to_owned())));
+        assert_eq!(cause("desconhecida"), Some(("server_stopped", "unknown", "other".to_owned())));
+        assert_eq!(cause("none"), Some(("server_stopped", "unknown", "none".to_owned())));
+        assert_eq!(cause("restart_only"), None, "o reinício do Hangar tem a marca");
+    }
+
+    #[test]
+    fn telemetry_only_a_recent_life_that_never_got_ready_died_starting() {
+        let now = 1_800_000_000;
+        let at = |secs: u64| DateTime::from_timestamp(secs as i64, 0).unwrap().to_rfc3339();
+        let starting = Trace { started: Some(at(now - 30)), ..trace(9, "listen") };
+        assert!(died_starting(&starting, Some(8), now));
+        assert!(!died_starting(&starting, Some(9), now), "a marca de pé já descreve essa vida");
+        assert!(!died_starting(&Trace { ready: true, ..starting.clone() }, None, now));
+        assert!(!died_starting(&Trace { stopped: true, ..starting.clone() }, None, now), "parada pedida antes do pronto");
+        assert!(!died_starting(&Trace { started: Some(at(now - 7200)), ..starting }, None, now), "arquivo esquecido");
     }
 
     /// A queda sem parada gravada não leva o começo da vida como hora: leva a da subida que a viu.

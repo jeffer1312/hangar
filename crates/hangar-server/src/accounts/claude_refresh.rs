@@ -201,6 +201,27 @@ impl LoginFacts {
     }
 }
 
+impl LoginFacts {
+    /// O login nos nomes fechados da telemetria: onde ele mora e quanto falta para o acesso e a renovação vencerem.
+    pub fn telemetry(&self, now: f64) -> Vec<(&'static str, String)> {
+        use hangar_telemetry::events::validity_band;
+        let credential = if self.dead() { "cleared" } else {
+            match self.stored { "arquivo" => "file", "sem_arquivo" => "no_file", "chaveiro" => "keychain", _ => "unreadable" }
+        };
+        vec![("credential", credential.to_owned()),
+            ("access_left", validity_band(self.expires_at.filter(|_| self.has_access), now).as_str().to_owned()),
+            ("login_left", validity_band(self.refresh_expires_at.filter(|_| self.has_refresh), now).as_str().to_owned())]
+    }
+}
+
+/// A falha da renovação como registro de saúde, sem a conta: a etapa e o estado do login em faixas. Uma vez por
+/// minuto por etapa, como o log.
+fn report_refresh(home: &Path, stage: &'static str) {
+    if !crate::warn_limit::allow(None, &format!("health:claude_refresh_failed:{stage}")) { return; }
+    let facts = login_facts(home).telemetry(now());
+    crate::telemetry_hooks::report_health("claude_refresh_failed", stage, hangar_usage_diary::Severity::Warn, None, facts, None);
+}
+
 impl AccountService {
     /// A linha do diário de uma etapa da renovação, com o login como ficou depois dela.
     fn renewal_event(&self, account: &Account, step: &str, level: &str, code: &str, extra: Value) {
@@ -223,6 +244,7 @@ impl AccountService {
         tracing::warn!(code = "claude_refresh_failed", account = %account.id, stage, reason = %cause, "renovação do login do Claude falhou");
         if !matches!(stage, "quick_backoff" | "quick_cli") {
             self.renewal_event(account, stage, "erro", "renovacao-falhou", serde_json::json!({"detalhe": cause.to_string()}));
+            report_refresh(&account.home, stage);
         }
         "renovacao-falhou"
     }
@@ -260,6 +282,7 @@ impl AccountService {
                 else { format!("refreshToken venceu em {}", expired.and_then(|ms| chrono::DateTime::from_timestamp_millis(ms as i64))
                     .map_or("?".into(), |at| at.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())) };
             tracing::warn!(code = "claude_login_needed", account = %account.id, reason, "renovação do Claude precisa de login");
+            report_refresh(&account.home, if missing { "login_needed_missing" } else { "login_needed_expired" });
             return Err("login-necessario");
         }
         if quick && account.is_default {
@@ -408,6 +431,7 @@ impl AccountService {
             self.quick_renewals.clear(&key);
         } else {
             tracing::warn!(code = "claude_refresh_timeout", account = %account.id, wait_s = 45, "a janela de login não renovou o token no prazo");
+            report_refresh(&account.home, "timeout");
         }
         if success { Ok(()) } else { Err("timeout") }
     }
@@ -545,6 +569,12 @@ mod tests {
         assert_eq!(dead.fields()["apagada_pelo_cli"], "sim");
         for shown in [live.fields().to_string(), live.summary()] {
             assert!(!shown.contains("SEGREDO"), "{shown}");
+        }
+        let now = 1_899_999_000.0;
+        assert_eq!(live.telemetry(now), [("credential", "file".to_owned()), ("access_left", "lt1h".to_owned()), ("login_left", "none".to_owned())]);
+        assert_eq!(dead.telemetry(now)[..2], [("credential", "cleared".to_owned()), ("access_left", "none".to_owned())]);
+        for (key, value) in live.telemetry(now).into_iter().chain(dead.telemetry(now)) {
+            assert_eq!(hangar_telemetry::events::closed(hangar_telemetry::events::CONTEXT, key, &value).as_deref(), Some(value.as_str()), "{key}");
         }
     }
 

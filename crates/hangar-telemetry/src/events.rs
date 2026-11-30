@@ -71,6 +71,7 @@ named_enum!(Event {
     SessionOpenStep => "session_open_step",
     SendAck => "send_ack",
     ServerStartupStep => "server_startup_step",
+    LinkReturn => "link_return",
 });
 
 named_enum!(
@@ -195,6 +196,12 @@ dim_enum!(
 /// O `code` de cada `ReasonCode` do `hangar-placement`; motivo novo sai `other` até entrar aqui.
 pub const PLACEMENT_REASONS: &[&str] = &[
     "same_folder", "unpublished", "plain_dir", "project_rule", "local_within_limits", "least_loaded", "no_candidate", "not_balanced",
+];
+
+/// Como terminou a devolução da resposta de uma filha ligada ao pai (`link_return`).
+pub const LINK_RETURNS: &[&str] = &[
+    "delivered", "maybe_delivered", "notice_rate_limited", "notice_no_answer", "notice_unchecked", "turn_unknown", "too_old",
+    "api_error", "no_transcript", "history_failed", "refused", "unreachable",
 ];
 
 dim_enum!(PeerKind {
@@ -429,6 +436,17 @@ const RAM_BANDS: &[&str] = &["lt4g", "4-8g", "8-16g", "16-32g", "32-64g", "ge64g
 const STATES: &[&str] = &["working", "idle", "awaiting_input", "other"];
 const RESUMED: &[&str] = &["no", "lt5s", "lt30s"];
 const OS_KINDS: &[&str] = &["linux", "windows", "macos", "other"];
+/// A última etapa da subida que a vida que parou terminou (`StartupStep`); `start` antes de qualquer uma.
+const STARTUP_REACHED: &[&str] = &["start", "listen", "update_steps", "harness", "prepare_sessions", "restore"];
+/// O que a saúde respondeu ao lançador do Windows na rodada que o fez encerrar o servidor travado.
+pub const HEALTH_REPLIES: &[&str] = &["ok", "refused", "timeout", "closed", "not_http", "http_error", "no_address"];
+const SWAP_BANDS: &[&str] = &["none", "lt10", "lt50", "lt90", "ge90"];
+/// O sinal ou o pedido que parou o servidor (`stop_requested` e as marcas de intenção).
+pub const STOP_CAUSES: &[&str] = &["sigterm", "sigint", "ctrl_c", "ctrl_break", "ctrl_close", "ctrl_logoff", "ctrl_shutdown", "none"];
+/// Onde mora o login do Claude: arquivo legível, sem arquivo, ilegível, chaveiro do macOS ou apagado pelo CLI.
+const CREDENTIALS: &[&str] = &["file", "no_file", "unreadable", "keychain", "cleared"];
+/// Quanto falta para um token vencer.
+const VALIDITY: &[&str] = &["none", "expired", "lt1h", "lt24h", "ok"];
 /// Distribuições conhecidas pelo `ID` do `/etc/os-release`; Windows e macOS levam o próprio nome.
 const OS_NAMES: &[&str] = &[
     "arch", "cachyos", "manjaro", "endeavouros", "ubuntu", "debian", "linuxmint", "pop", "fedora", "nixos",
@@ -489,6 +507,9 @@ pub const CONTEXT: &[(&str, Kind)] = &[
     ("age", Kind::List(AGE_BANDS)), ("state", Kind::List(STATES)), ("cli", Kind::Number),
     ("client", Kind::List(&["ios", "android", "pwa", "native", "server", "other"])), ("client_version", Kind::Number),
     ("resumed", Kind::List(RESUMED)),
+    ("step", Kind::List(STARTUP_REACHED)), ("health_reply", Kind::List(HEALTH_REPLIES)), ("swap_used", Kind::List(SWAP_BANDS)),
+    ("stop_cause", Kind::List(STOP_CAUSES)), ("credential", Kind::List(CREDENTIALS)), ("access_left", Kind::List(VALIDITY)),
+    ("login_left", Kind::List(VALIDITY)),
     ("accounts", Kind::List(COUNT_BANDS)), ("no_login", Kind::List(COUNT_BANDS)), ("spent", Kind::List(COUNT_BANDS)),
     ("quota_unread", Kind::List(COUNT_BANDS)), ("full", Kind::List(COUNT_BANDS)),
     ("io", Kind::List(IO_KINDS)), ("panic_at", Kind::Site),
@@ -557,6 +578,16 @@ pub fn with_pressure(dims: Dims, load_per_cpu: Option<f64>, cpu_pct: Option<f32>
     if let Some(mem) = mem_free_pct.and_then(|pct| mem_free_band(pct, 100)) { dims = dims.with("mem_free", mem); }
     dims
 }
+/// Swap em uso, em porcentagem do total; `none` sem swap.
+pub fn swap_band(used: u64, total: u64) -> Code {
+    if total == 0 { return Code::fixed("none"); }
+    Code::fixed(match used.saturating_mul(100) / total { 0..10 => "lt10", 10..50 => "lt50", 50..90 => "lt90", _ => "ge90" })
+}
+/// Quanto falta para um prazo (`at`, segundos desde a época) passar, visto em `now`; `none` sem prazo.
+pub fn validity_band(at: Option<f64>, now: f64) -> Code {
+    let Some(left) = at.map(|at| at - now) else { return Code::fixed("none") };
+    Code::fixed(if left <= 0.0 { "expired" } else if left < 3600.0 { "lt1h" } else if left < 86_400.0 { "lt24h" } else { "ok" })
+}
 pub fn cpus_band(n: u32) -> Code { Code::fixed(match n { 0..=2 => "1-2", 3..=4 => "3-4", 5..=8 => "5-8", 9..=16 => "9-16", 17..=32 => "17-32", _ => "ge33" }) }
 pub fn ram_band(bytes: u64) -> Code {
     const G: u64 = 1 << 30;
@@ -606,6 +637,13 @@ pub const HEALTH: &[Health] = &[
             "record_unwritten", "sidecar_unwritten", "first_message_unqueued", "service_tier_unchecked",
             "tmux_new_session_failed", "terminal_died_at_birth", "session_id_invalid", "resume_transcript_missing",
             "provider_not_here", "transfer_index_invalid", "owner_unregistered", "task_panic", "baton_invalid", "prewarm_failed"] },
+    Health { code: "server_stopped", event: "health.server_stop", description: "O servidor do Hangar foi parado por fora do Hangar.",
+        causes: &["system", "unknown"] },
+    Health { code: "terminal_fallen", event: "health.session", description: "O terminal da sessão foi encerrado pelo sistema.",
+        causes: &["out_of_memory", "died"] },
+    Health { code: "claude_refresh_failed", event: "health.claude_login", description: "A renovação do login de uma conta Claude falhou.",
+        causes: &["account_key", "previous_window_close", "validate", "nonce", "login_record", "login_record_write", "window_refresh",
+            "window_close", "timeout", "login_needed_missing", "login_needed_expired"] },
 ];
 
 /// Causas de `mcp.tool` com código `tool_failed`: o lugar onde a ferramenta parou.
@@ -687,6 +725,13 @@ mod tests {
         assert_eq!(cpus_band(12).as_str(), "9-16");
         assert_eq!(ram_band(31 << 30).as_str(), "16-32g");
         assert_eq!(io_kind(std::io::ErrorKind::TimedOut).as_str(), "timed_out");
+        assert_eq!(swap_band(0, 0).as_str(), "none");
+        assert_eq!(swap_band(5, 100).as_str(), "lt10");
+        assert_eq!(swap_band(95, 100).as_str(), "ge90");
+        assert_eq!(validity_band(None, 100.0).as_str(), "none");
+        assert_eq!(validity_band(Some(100.0), 100.0).as_str(), "expired");
+        assert_eq!(validity_band(Some(1000.0), 100.0).as_str(), "lt1h");
+        assert_eq!(validity_band(Some(100_000.0), 100.0).as_str(), "ok");
         assert_eq!(history_band(0).as_str(), "0");
         assert_eq!(history_band(49).as_str(), "lt50");
         assert_eq!(history_band(120).as_str(), "lt200");
@@ -751,6 +796,7 @@ mod tests {
         names.extend([CLIENT_ROUTES, EFFORTS, CACHE, DICTATION_PROVIDERS].concat());
         names.extend(PlacementOutcome::ALL.iter().map(|v| v.as_str()));
         names.extend(PLACEMENT_REASONS);
+        names.extend([LINK_RETURNS, HEALTH_REPLIES, STOP_CAUSES].concat());
         names.extend(LogLevel::ALL.iter().map(|v| v.as_str()));
         names.extend(FEATURE_ROUTES.iter().map(|(_, _, code)| *code));
         names.extend([CLAUDE_MODELS, CODEX_MODELS, KIMI_MODELS, ANTIGRAVITY_MODELS].concat());

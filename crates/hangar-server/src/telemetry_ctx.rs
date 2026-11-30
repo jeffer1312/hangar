@@ -132,6 +132,7 @@ fn machine_from(up: u64, host: Option<&HostBlock>, cpu: Option<f32>, rows: Optio
     if let Some(host) = host {
         if let Some(mem) = events::mem_free_band(host.mem_available, host.mem_total) { facts.push(("mem_free", band(mem))); }
         facts.push(("disk_free", band(events::disk_free_band(host.disk_home.total.saturating_sub(host.disk_home.used)))));
+        facts.push(("swap_used", band(events::swap_band(host.swap_used, host.swap_total))));
         match host.load {
             Some([one, ..]) => facts.extend(events::load_band(one, host.cpus).map(|load| ("load", band(load)))),
             None => facts.extend(cpu.map(|pct| ("cpu", band(events::cpu_pct_band(pct))))),
@@ -251,12 +252,13 @@ mod tests {
         let rows = [row("minha-sessao", "claude", false, "working", None, None), row("b", "claude", false, "idle", None, None),
             row("c", "codex", true, "working", None, None), row("d", "meu-motor", true, "idle", None, None)];
         assert_eq!(map(machine_from(30, Some(&host), None, Some(&rows))), expected(&[("up", "lt1m"), ("mem_free", "lt10"),
-            ("disk_free", "lt5g"), ("load", "lt2"), ("sessions", "4-9"), ("working", "2-3"), ("sessions.claude.terminal", "2-3"),
+            ("disk_free", "lt5g"), ("swap_used", "none"), ("load", "lt2"), ("sessions", "4-9"), ("working", "2-3"), ("sessions.claude.terminal", "2-3"),
             ("sessions.codex.headless", "1"), ("sessions.other.headless", "1")]));
         // Sem carga média (Windows), o uso do processador; sem lista boa, sem contagem.
         host.load = None;
+        (host.swap_total, host.swap_used) = (100, 60);
         assert_eq!(map(machine_from(7200, Some(&host), Some(85.0), None)), expected(&[("up", "lt1d"), ("mem_free", "lt10"),
-            ("disk_free", "lt5g"), ("cpu", "ge80")]));
+            ("disk_free", "lt5g"), ("swap_used", "lt90"), ("cpu", "ge80")]));
         assert_eq!(map(machine_from(0, None, None, Some(&[]))), expected(&[("up", "lt1m"), ("sessions", "0"), ("working", "0")]));
     }
 

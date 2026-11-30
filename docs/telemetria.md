@@ -59,6 +59,7 @@ e 20 s entraram depois e só dividem as de antes: o `lt3s` de uma versão anteri
 | `voice_call` (faixa) | — | Duração da chamada de voz |
 | `dictation` (faixa) | `route` (`ditado`, `relimpar`, `sessao`), `status` (`ok`, `warning`, `error`, `cancelled`), `provider` (`openai`, `groq`, `elevenlabs`, `whisper_cpp`, `other`; o nome que você deu ao serviço não sai), `audio` (duração do áudio: `lt5s`, `lt15s`, `lt30s`, `lt1m`, `lt2m`, `ge2m`, ou `unknown` quando não dá para ler a duração) | Ditado, com o tempo total. WAV e MP4/M4A informam a duração pelo cabeçalho. Sem transcrição (cancelado antes do serviço), sem `provider` |
 | `turn_finished` (faixa) | `provider` | Turno do agente, do começo do trabalho até parar, só em sessão que você abriu ou para a qual escreveu desde a subida do servidor, começado nesta vida do servidor e no período de coleta e visto terminar na hora |
+| `link_return` | `result` (`delivered`; `notice_rate_limited`, `notice_no_answer`, `notice_unchecked`: o pai recebeu o aviso no lugar da resposta; `maybe_delivered`; `turn_unknown`, `too_old`, `no_transcript`, `refused`; e `api_error`, `history_failed`, `unreachable`, que tentam de novo e contam uma vez por minuto), `remote` (sim/não: o pai é de outra máquina) | Resposta de uma filha ligada devolvida ao pai, ou por que não voltou |
 | `session_placed` | `outcome` (`here`, `elsewhere`, `refused`), `reason` (`same_folder`, `unpublished`, `plain_dir`, `project_rule`, `local_within_limits`, `least_loaded`, `no_candidate`, `not_balanced`), `clone` (sim/não) | Sessão que você pediu com a escolha automática de máquina: onde ela ficou e por quê. A sugestão que a tela mostra antes não conta; máquina e projeto não saem |
 
 `provider` é `claude`, `codex`, `pi`, `omp`, `kimi`, `antigravity` ou `other`.
@@ -216,11 +217,15 @@ entrega mais de 30 s depois de acontecer leva só `up`: o resto já seria o esta
 | `mem_free` | memória livre: `lt5`, `lt10`, `lt20`, `lt40`, `ge40` (%) |
 | `disk_free` | disco livre da pasta do usuário: `lt1g`, `lt5g`, `lt20g`, `ge20g` |
 | `load`, `cpu` | carga de 1 min por núcleo (`lt0_5`, `lt1`, `lt2`, `ge2`); no Windows, uso do processador nos últimos 5 s (`lt50`, `lt80`, `ge80`) |
+| `swap_used` | swap em uso: `none` (sem swap), `lt10`, `lt50`, `lt90`, `ge90` (%) |
+| `step`, `health_reply` | queda do servidor: a última etapa da subida que a vida terminou (`start` antes de qualquer uma, `listen`, `update_steps`, `harness`, `prepare_sessions`, `restore`) e, no Windows, o que a saúde respondeu ao lançador na rodada em que ele encerrou o servidor travado (`refused`, `timeout`, `closed`, `not_http`: outro programa na porta, `http_error`, `no_address`) |
+| `stop_cause` | parada de fora do Hangar: o sinal ou o evento do console (`sigterm`, `sigint`, `ctrl_c`, `ctrl_break`, `ctrl_close`, `ctrl_logoff`, `ctrl_shutdown`) ou `none` |
+| `credential`, `access_left`, `login_left` | renovação do login do Claude: onde o login mora (`file`, `no_file`, `unreadable`, `keychain`, `cleared`: o CLI apagou os tokens) e quanto falta para o acesso e a renovação vencerem (`none`, `expired`, `lt1h`, `lt24h`, `ok`); a conta não sai |
 | `sessions`, `working`, `sessions.<provider>.<terminal\|headless>` | sessões vivas, trabalhando e por provedor e superfície, nas faixas de contagem |
 | `provider`, `surface`, `model`, `state`, `cli` | da sessão da falha: provedor, superfície, modelo da lista curta (motor sai `engine`), estado (`working`, `idle`, `awaiting_input`) e versão da CLI dela |
 | `client`, `client_version`, `resumed` | falha de app: qual (`ios`, `android`, `native`, `pwa`), a versão em números e se ele tinha acabado de voltar à tela (`lt5s`, `lt30s`, `no`) |
 | `accounts`, `no_login`, `spent`, `quota_unread`, `full` | troca de conta sem folga: quantas contas havia e quantas sem login, gastas, com cota não lida e cheias |
-| `exit`, `io`, `panic_at` | como o processo terminou (`code_0`, `code_1`, `sigkill`…), o tipo do erro de entrada e saída (`timed_out`, `permission_denied`…) e o lugar do pânico no código do Hangar (`crates.hangar-server.src.<arquivo>:<linha>`, ou `dependency`; nunca a mensagem) |
+| `exit`, `io`, `panic_at` | como o processo terminou (`code_0`, `code_1`, `sigkill`…; na queda do servidor, a última saída do processo principal no journal do systemd ou o código que o lançador do Windows viu, com violação de acesso e estouro de pilha em `sigsegv` e a parada do `abort` em `sigabrt`), o tipo do erro de entrada e saída (`timed_out`, `permission_denied`…) e o lugar do pânico no código do Hangar (`crates.hangar-server.src.<arquivo>:<linha>`, ou `dependency`; nunca a mensagem) |
 
 ### Causa
 
@@ -247,7 +252,10 @@ vínculo ainda chegando, não sai).
 | `work_review_refresh_failed` | a revisão do trabalho não foi relida | conector fora, tempo esgotado, login pedido… |
 | `limit_switch_no_room` | limite batido e nenhuma conta com folga | nenhuma outra conta, sem login, todas gastas, cota não lida, todas cheias |
 | `headless_processo_caiu`, `headless_caiu` | o processo sem terminal terminou sozinho | morto pelo sistema (`sigkill`), saída com erro, saída no meio do turno, sem login… |
-| `server_exit` | o servidor caiu | falta de memória, pânico, sinal, código de saída, vigia do sistema… |
+| `server_exit` | o servidor caiu, também antes de ficar pronto (a vida que não chegou a atender, vista pela subida seguinte em até 1 h, com a hora em que nasceu) | falta de memória, pânico, sinal, código de saída, vigia do sistema (no Windows, o lançador que encerrou o servidor travado)… |
+| `server_stopped` | o servidor foi parado sem o Hangar pedir (o reinício e a atualização do Hangar ficam fora) | `system`: sinal ou evento do console; `unknown`: parada sem causa gravada |
+| `terminal_fallen` | o terminal de uma sessão foi encerrado pelo sistema | `out_of_memory`, `died` |
+| `claude_refresh_failed` | a renovação do login de uma conta Claude falhou, uma vez por minuto por etapa | a etapa (`window_refresh`, `window_close`, `timeout`, `validate`…) ou `login_needed_missing`/`login_needed_expired` (sem token de renovação ou com ele vencido) |
 | `erro_criacao_sessao` | a sessão pedida não abriu | pasta fora do permitido, tmux recusou, terminal fechou ao nascer, conta inválida… |
 
 ### Falhas e trilha
