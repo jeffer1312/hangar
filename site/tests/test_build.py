@@ -103,7 +103,7 @@ class BuildTest(unittest.TestCase):
             self.assertIn('hreflang="en" href="https://hangar.dev.br/en/telemetry"', html)
 
     def test_markdown_outside_the_supported_subset_stops_the_build(self):
-        for text in ("```\nx\n```", "1. um", "> citação"):
+        for text in ("```\nx\n```", "1. um", "> citação", "#### quatro", "---", "um *itálico*", "linha\n- lista colada", "- item\n  - aninhado"):
             with self.assertRaises(SystemExit, msg=text):
                 build.markdown_html(text)
 

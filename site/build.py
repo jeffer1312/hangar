@@ -195,6 +195,8 @@ def inline(text):
     text = re.sub(r"`([^`]+)`", lambda m: stash(f"<code>{esc(m[1])}</code>"), text)
     text = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", lambda m: stash(f'<a href="{esc(doc_link(m[2]))}">{esc(m[1])}</a>'), text)
     text = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", esc(text))
+    if "*" in text:
+        raise SystemExit(f"ênfase sem suporte no build do site: {text}")
     while "\x00" in text:
         text = re.sub(r"\x00(\d+)\x00", lambda m: keep[int(m[1])], text)
     return text
@@ -237,12 +239,12 @@ def markdown_html(text):
             for line in lines:
                 if line.startswith("- "):
                     items.append(line[2:])
-                elif line.startswith("  ") and items:
+                elif line.startswith("  ") and items and not line.lstrip().startswith(("- ", "|")):
                     items[-1] += " " + line.strip()
                 else:
                     raise SystemExit(f"lista fora do formato: {line}")
             out.append("<ul>" + "".join(f"<li>{inline(i)}</li>" for i in items) + "</ul>")
-        elif re.match(r"```|~~~|\d+[.)] |>|\s|[*+] |<", first):
+        elif re.match(r"```|~~~|#{4,}|-{3,}\s*$|\d+[.)] |>|\s|[*+] |<", first) or any(re.match(r"[-|#] ", line) for line in lines[1:]):
             raise SystemExit(f"Markdown sem suporte no build do site: {first}")
         else:
             out.append(f"<p>{inline(' '.join(line.strip() for line in lines))}</p>")

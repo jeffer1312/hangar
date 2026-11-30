@@ -5,15 +5,18 @@ import { onTelemetrySaved } from '../../net/telemetrySaved';
 import { showTelemetryNotice } from './TelemetryNotice';
 import { toast } from '../../ui/Toast';
 import * as m from '../../paraglide/messages';
+import { getLocale } from '../../paraglide/runtime';
 
 // As perguntas da abertura ficam fora das linhas das Configurações: o `_layout` não carrega a folha nativa.
 
 export const TELEMETRY_DOC_URL = 'https://hangar.dev.br/telemetria';
 export const LEGACY_TELEMETRY_DOC_URL = `${TELEMETRY_DOC_URL}#servidores-legados`;
+export const TELEMETRY_DOC_URL_EN = 'https://hangar.dev.br/en/telemetry';
 
 /** `scope` é o `consent_scope` lido da máquina: fora do 3, a máquina é anterior à opção B. */
 export function openTelemetryDoc(scope?: number): void {
-  Linking.openURL(scope === TELEMETRY_CONSENT_SCOPE ? TELEMETRY_DOC_URL : LEGACY_TELEMETRY_DOC_URL).catch(() => {
+  const page = getLocale() === 'en' ? TELEMETRY_DOC_URL_EN : TELEMETRY_DOC_URL;
+  Linking.openURL(scope === TELEMETRY_CONSENT_SCOPE ? page : `${page}#servidores-legados`).catch(() => {
     registrarDiag({ evento: 'telemetry.doc_open_failed', nivel: 'erro', codigo: 'telemetry_doc_open_failed' });
     toast.erro(m.telemetry_doc_open_failed());
   });

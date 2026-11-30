@@ -15,7 +15,8 @@ vi.mock('../../ui/Icon', () => ({ Icon: () => null }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children }: { children: React.ReactNode }) => children }));
 vi.mock('../../ui/Toast', () => ({ toast: { erro: mocks.erro, ok: vi.fn() } }));
 import { TelemetrySetting } from './TelemetrySetting';
-import { LEGACY_TELEMETRY_DOC_URL, TELEMETRY_DOC_URL, askTelemetry } from './startupQuestions';
+import { LEGACY_TELEMETRY_DOC_URL, TELEMETRY_DOC_URL, TELEMETRY_DOC_URL_EN, askTelemetry, openTelemetryDoc } from './startupQuestions';
+import { getLocale, overwriteGetLocale } from '../../paraglide/runtime';
 import * as m from '../../paraglide/messages';
 
 const server = { id: 'tel-a', label: 'fixture-a', baseUrl: 'https://tel-a.test', token: 'secret-a' };
@@ -229,6 +230,19 @@ describe('aviso da abertura', () => {
     alert.mock.calls[0][3]!.onDismiss!();
     await asked;
     expect(mocks.fetch).not.toHaveBeenCalled();
+  });
+
+  it('com o app em inglês, "O que é enviado" abre a página em inglês', () => {
+    const open = vi.spyOn(Linking, 'openURL').mockResolvedValue(true);
+    const previous = getLocale();
+    overwriteGetLocale(() => 'en');
+    try {
+      openTelemetryDoc(3);
+      openTelemetryDoc(2);
+    } finally {
+      overwriteGetLocale(() => previous);
+    }
+    expect(open.mock.calls.map(([url]) => url)).toEqual([TELEMETRY_DOC_URL_EN, `${TELEMETRY_DOC_URL_EN}#servidores-legados`]);
   });
 
   it('"O que é enviado" abre a lista e pergunta de novo; "Pode enviar" grava em todas', async () => {
