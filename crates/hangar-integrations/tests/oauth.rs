@@ -2520,6 +2520,61 @@ async fn oauth_sends_canonical_rfc8707_resource_across_authorize_exchange_and_re
 }
 
 #[tokio::test]
+async fn oauth_accepts_prm_resource_at_an_ancestor_path_and_requests_that_resource() {
+    // O Slack anuncia `resource` na raiz do site para a URL `/mcp`; o login pede o recurso anunciado.
+    let (addr, state, server_handle) = spawn_mock_oauth_server(MockOAuthConfig {
+        use_www_authenticate_discovery: true,
+        prm_resource_path: String::new(),
+        ..MockOAuthConfig::default()
+    })
+    .await;
+    let advertised = format!("http://{addr}");
+
+    let env = TestEnv::new();
+    env.registry
+        .create(remote_config(
+            "ancestor-resource",
+            format!("http://{addr}/mcp"),
+            None,
+            AuthConfig::OAuthDcr,
+        ))
+        .unwrap();
+    let oauth = env.oauth_manager();
+    let OAuthStartOutcome::OpenUrl { authorize_url, .. } = oauth
+        .start(
+            "ancestor-resource",
+            OAuthStartInput {
+                origin_client: OAuthOrigin::Desktop,
+                local_port: 8765,
+                public_base_url: None,
+                cimd_client_id_url: None,
+            },
+        )
+        .await
+        .expect("recurso anunciado na raiz do mesmo site deve ser aceito")
+    else {
+        panic!("esperava OpenUrl");
+    };
+    assert_eq!(query_params(&authorize_url).get("resource"), Some(&advertised));
+
+    let (code, state_param) = simulate_browser_authorize(&authorize_url).await;
+    oauth
+        .handle_callback(&state_param, Some(&code), None, None)
+        .await
+        .unwrap();
+    oauth.refresh_access_token("ancestor-resource").await.unwrap();
+    assert_eq!(
+        *state.token_resources.lock().await,
+        vec![
+            ("authorization_code".to_owned(), advertised.clone()),
+            ("refresh_token".to_owned(), advertised),
+        ]
+    );
+
+    server_handle.abort();
+}
+
+#[tokio::test]
 async fn oauth_callback_aborts_without_persisting_if_target_config_changes_in_flight() {
     #[derive(Clone)]
     struct GateState {
