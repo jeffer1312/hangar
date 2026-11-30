@@ -7825,6 +7825,8 @@
   "mobile_tour_model_body": "Tap here to change this conversation's model and reasoning.",
   "mobile_tour_tip_media_title": "Media and files",
   "mobile_tour_tip_media_body": "The ⋯ menu holds the images, files and audio of this conversation.",
+  "mobile_tour_tip_connect_email_title": "Email to recover your password",
+  "mobile_tour_tip_connect_email_body": "Add an email to your account: if you forget the password, a code sent there lets you set a new one.",
   "mobile_tour_tips_desc": "Balloons that point at a feature once, when it shows up on screen.",
   "native_tour_tips_show_desc": "Short tips show once, next to the piece of the screen they explain.",
   "native_about_following_channel": "Next update follows: {branch}",

@@ -7825,6 +7825,8 @@
   "mobile_tour_model_body": "Toque aqui para trocar o modelo e o raciocínio desta conversa.",
   "mobile_tour_tip_media_title": "Mídia e arquivos",
   "mobile_tour_tip_media_body": "No ⋯ ficam as imagens, os arquivos e os áudios desta conversa.",
+  "mobile_tour_tip_connect_email_title": "E-mail para recuperar a senha",
+  "mobile_tour_tip_connect_email_body": "Cadastre um e-mail na conta: se esquecer a senha, um código chega nele para você criar outra.",
   "mobile_tour_tips_desc": "Balões que apontam um recurso uma vez, quando ele aparece na tela.",
   "native_tour_tips_show_desc": "Dicas curtas aparecem uma vez, junto da peça da tela que elas explicam.",
   "native_about_following_channel": "Próxima atualização segue: {branch}",

@@ -77,6 +77,7 @@ export const MOBILE_TOUR: readonly TourStep[] = [
 export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'resource-catalog', anchor: 'settings-resource-catalog', need: 'none', screen: 'settings' },
   { id: 'media', anchor: 'chat-more', need: 'none', screen: 'chat' },
+  { id: 'connect-email', anchor: 'connect-email', need: 'none', screen: 'settings' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

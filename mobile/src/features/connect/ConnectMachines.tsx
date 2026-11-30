@@ -17,6 +17,7 @@ import { looksLikeEmail, missingMachines, needsEntry, readInstallCode, sameMachi
 import { EmailCodeStep } from './EmailCodeStep';
 import { ConnectMark } from './ConnectHero';
 import { ComputerDetail } from './ComputerDetail';
+import { TourAnchor } from '../tour/TourAnchor';
 import { LoginSubmit } from '../login/LoginFields';
 import { haptic } from '../../ui/haptics';
 import * as m from '../../paraglide/messages';
@@ -379,7 +380,9 @@ function AccountRows({ onEmail }: { onEmail: () => void }) {
       {emailSupported ? <>
         <MachineRow title={m.connect_email()} value={email ? email.email ?? undefined : emailError ? undefined : m.comum_carregando()}
           description={email?.pending ? m.connect_email_pending({ email: email.pending }) : undefined} />
-        <MachineRow title={email?.email ? m.connect_email_change() : m.connect_email_add()} disabled={action.busy} onPress={onEmail} />
+        <TourAnchor id="connect-email">
+          <MachineRow title={email?.email ? m.connect_email_change() : m.connect_email_add()} disabled={action.busy} onPress={onEmail} />
+        </TourAnchor>
       </> : null}
       <MachineRow title={m.connect_password_title()} disabled={action.busy} onPress={() => setChanging(true)} />
       <MachineRow title={m.connect_sign_out()} action disabled={action.busy} onPress={() => { void action.run(() => useConnect.getState().signOut(), () => {}); }} />

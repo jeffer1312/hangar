@@ -31,6 +31,7 @@ vi.mock('react-native', async (original) => ({ ...await original<typeof import('
 import { useServers } from '../../stores/servers';
 import { CONNECT_SERVICE_URL, useConnect } from './connectStore';
 import { ConnectMachines } from './ConnectMachines';
+import { useAnchors } from '../tour/anchors';
 import * as m from '../../paraglide/messages';
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -248,6 +249,8 @@ it('trocar o e-mail pede a senha atual e confirma pelo código', async () => {
   await render();
   await vi.waitFor(() => expect(el.textContent).toContain('acme@example.com'));
   expect(el.textContent).not.toContain(m.connect_email_banner());
+  // A dica do tour aponta a linha de trocar o e-mail.
+  expect(useAnchors.getState().onScreen).toContain('connect-email');
 
   await act(async () => button(m.connect_email_change())!.click());
   await type(m.connect_email(), 'new@example.com');
@@ -271,6 +274,7 @@ it('serviço sem as rotas de e-mail não mostra e-mail, aviso nem erro', async (
   await vi.waitFor(() => expect(useConnect.getState().emailSupported).toBe(false));
   expect(button(m.connect_email_add())).toBeUndefined();
   expect(button(m.connect_email_change())).toBeUndefined();
+  expect(useAnchors.getState().onScreen).not.toContain('connect-email');
   expect(el.textContent).not.toContain(m.connect_email_banner());
   expect(el.textContent).not.toContain(m.connect_email());
   expect(el.textContent).not.toContain(m.mobile_machines_invalid_response());
