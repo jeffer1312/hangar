@@ -149,7 +149,8 @@ pub(crate) async fn keep_guest_owner(st: &AppState, guest: &Guest, name: &str) -
         let Some(life) = fresh_session_life(st, name).await else { code = "guest_life_unknown"; continue };
         let (service, owned, id) = (st.login_guests.clone(), name.to_owned(), guest.id.clone());
         let saved = tokio::task::spawn_blocking(move || {
-            service.store.set_life(&owned, Some(&life))?;
+            // `claim` refaz o registro que tenha sumido do arquivo.
+            service.store.claim(&owned, &id, Some(&life))?;
             Ok::<_, super::store::Failure>(service.store.owner(&owned, Some(&life), false).is_some_and(|owner| owner.id == id))
         }).await;
         match saved {
@@ -187,39 +188,67 @@ impl Drop for Opening {
 /// O convidado que fica com a vida nova de uma sessão que já existia (restauração, reabertura da caída):
 /// o de `id`, ainda cadastrado e com a pasta dentro da raiz dele. Removido ou pasta fora, a sessão não abre:
 /// abrir como dono entregaria a conversa dele ao dono sem ninguém decidir.
-pub(crate) async fn heir(st: &AppState, id: Option<&str>, cwd: Option<&str>) -> Result<Option<Guest>, &'static str> {
+pub(crate) async fn heir(st: &AppState, name: &str, id: Option<&str>, cwd: Option<&str>) -> Result<Option<Guest>, &'static str> {
     let Some(id) = id else { return Ok(None) };
     let (service, owned) = (st.login_guests.clone(), id.to_owned());
-    match tokio::task::spawn_blocking(move || service.store.by_id(&owned)).await {
-        Ok(Ok(Some(guest))) if inside_root(cwd, &guest.root) => Ok(Some(guest)),
-        Ok(Ok(Some(_))) => Err("restore_guest_outside_root"),
-        Ok(Ok(None)) => Err("restore_guest_removed"),
-        _ => Err("restore_guests_unreadable"),
-    }
+    let code = match tokio::task::spawn_blocking(move || service.store.by_id(&owned)).await {
+        Ok(Ok(Some(guest))) if inside_root(cwd, &guest.root) => return Ok(Some(guest)),
+        Ok(Ok(Some(_))) => "restore_guest_outside_root",
+        Ok(Ok(None)) => "restore_guest_removed",
+        Ok(Err(failure)) => {
+            tracing::warn!(session = %name, guest = %id, status = failure.status, os_error = ?failure.os_error, "cadastro de convidados ilegível na restauração");
+            "restore_guests_unreadable"
+        }
+        Err(error) => {
+            tracing::warn!(session = %name, guest = %id, %error, "leitura do cadastro de convidados caiu na restauração");
+            "restore_guests_unreadable"
+        }
+    };
+    tracing::warn!(code, session = %name, guest = %id, "a sessão do convidado não volta");
+    Err(code)
 }
 
 /// Abre a vida nova da sessão `name` que era do convidado `id` (do dono, sem `id`): `open` recebe o convidado,
 /// a sessão age como ele enquanto nasce e a vida nova fica gravada nele.
-pub(crate) async fn reborn<T, Fut>(st: &AppState, name: &str, id: Option<&str>, cwd: Option<&str>,
-    open: impl FnOnce(Option<Guest>) -> Fut) -> Result<T, String>
-where Fut: std::future::Future<Output = Result<T, String>> {
-    let guest = heir(st, id, cwd).await.map_err(str::to_owned)?;
+/// Sem o dono gravado, `close` fecha a sessão recém-aberta (`true` = fechou): ela nunca fica viva com o dono.
+pub(crate) async fn reborn<T, Fut, Closed>(st: &AppState, name: &str, id: Option<&str>, cwd: Option<&str>,
+    open: impl FnOnce(Option<Guest>) -> Fut, close: impl FnOnce() -> Closed) -> Result<T, String>
+where Fut: std::future::Future<Output = Result<T, String>>, Closed: std::future::Future<Output = bool> {
+    let guest = heir(st, name, id, cwd).await.map_err(str::to_owned)?;
     let _opening = guest.as_ref().map(|guest| Opening::hold(st.login_guests.clone(), name, &guest.id));
     let opened = open(guest.clone()).await?;
-    if let Some(guest) = &guest { keep_guest_owner(st, guest, name).await.map_err(str::to_owned)?; }
-    Ok(opened)
+    let Some(guest) = &guest else { return Ok(opened) };
+    let Err(code) = keep_guest_owner(st, guest, name).await else { return Ok(opened) };
+    let closed = close().await;
+    tracing::error!(code, session = %name, guest = %guest.id, closed, "sessão do convidado aberta sem o dono gravado");
+    let event = if closed { "a sessão do convidado reabriu sem o dono gravado e foi fechada" }
+        else { "a sessão do convidado reabriu sem o dono gravado e não fechou" };
+    st.diag.report("rust.restore_guest_unkept", name, &format!("{code}:{}", if closed { "closed" } else { "open" }), event);
+    Err(code.to_owned())
 }
 
 /// O convidado dono da sessão viva `name` agora, para a fotografia do restore; o multiplexador só é
 /// consultado para nome que algum convidado registrou. `Err`: cadastro ilegível sem leitura boa.
-pub(crate) async fn current_guest(st: &AppState, name: &str) -> Result<Option<String>, ()> {
+pub(crate) async fn current_guest(st: &AppState, name: &str) -> Result<Option<Guest>, &'static str> {
+    let unknown = |cause: &str| {
+        tracing::warn!(code = GUESTS_UNREADABLE, session = %name, cause, "não se sabe de quem é a sessão");
+        GUESTS_UNREADABLE
+    };
     let service = st.login_guests.clone();
-    let doc = tokio::task::spawn_blocking(move || service.store.snapshot(true)).await.map_err(|_| ())?.ok_or(())?;
+    let doc = match tokio::task::spawn_blocking(move || service.store.snapshot(true)).await {
+        Ok(Some(doc)) => doc,
+        Ok(None) => return Err(unknown("guests_unreadable")),
+        Err(_) => return Err(unknown("guests_read_job")),
+    };
     if doc["sessions"].get(name).is_none() { return Ok(None); }
-    let life = session_life(st, name).await;
+    // Vida desconhecida não cai no registro: `owner` sem vida aceitaria um registro velho do mesmo nome.
+    let Some(life) = fresh_session_life(st, name).await else { return Err(unknown("life_unknown")) };
     let (service, owned) = (st.login_guests.clone(), name.to_owned());
-    tokio::task::spawn_blocking(move || service.store.owner(&owned, life.as_deref(), true).map(|guest| guest.id)).await.map_err(|_| ())
+    tokio::task::spawn_blocking(move || service.store.owner(&owned, Some(&life), true)).await.map_err(|_| unknown("owner_job"))
 }
+
+/// Não se sabe de quem é a sessão: o cadastro está ilegível ou a vida dela não respondeu.
+pub(crate) const GUESTS_UNREADABLE: &str = "guest_owner_unreadable";
 
 /// A pasta fica dentro da raiz do convidado; sem pasta conhecida, não.
 pub(crate) fn inside_root(cwd: Option<&str>, root: &std::path::Path) -> bool {
@@ -525,7 +554,8 @@ mod tests {
         let life = fresh_session_life(&st, "dela").await;
         assert!(life.as_deref().is_some_and(|life| life != "velha"));
         assert_eq!(st.login_guests.store.owner("dela", life.as_deref(), false).map(|g| g.id).as_deref(), Some("ana"));
-        assert!(keep_guest_owner(&st, &guest, "sem-registro").await.is_err(), "sem o registro do convidado");
+        keep_guest_owner(&st, &guest, "sem-registro").await.expect("o registro sumido é refeito");
+        assert_eq!(st.login_guests.store.owner("sem-registro", life.as_deref(), false).map(|g| g.id).as_deref(), Some("ana"));
 
         let home = tempfile::tempdir().unwrap();
         let st = guest_state(home.path(), None);
@@ -542,7 +572,7 @@ mod tests {
         let opened = reborn(&st, "dela", Some("ana"), cwd, |guest| {
             let during = st.login_guests.opening_owner("dela");
             async move { Ok((guest.map(|g| g.id), during)) }
-        }).await;
+        }, || async { panic!("não fecha") }).await;
         assert_eq!(opened, Ok((Some("ana".to_owned()), Some("ana".to_owned()))), "abre como o convidado, marcada como dele");
         assert_eq!(st.login_guests.opening_owner("dela"), None, "a marca sai depois");
         let life = fresh_session_life(&st, "dela").await;
@@ -556,10 +586,10 @@ mod tests {
     async fn a_guest_session_without_its_guest_is_not_restored() {
         let home = tempfile::tempdir().unwrap();
         let st = guest_state(home.path(), Some("nova"));
-        let opened: Result<(), String> = reborn(&st, "dela", Some("removida"), home.path().to_str(), |_| async { panic!("não abre") }).await;
+        let opened: Result<(), String> = reborn(&st, "dela", Some("removida"), home.path().to_str(), |_| async { panic!("não abre") }, || async { true }).await;
         assert_eq!(opened, Err("restore_guest_removed".to_owned()));
         let elsewhere = tempfile::tempdir().unwrap();
-        let opened: Result<(), String> = reborn(&st, "dela", Some("ana"), elsewhere.path().to_str(), |_| async { panic!("não abre") }).await;
+        let opened: Result<(), String> = reborn(&st, "dela", Some("ana"), elsewhere.path().to_str(), |_| async { panic!("não abre") }, || async { true }).await;
         assert_eq!(opened, Err("restore_guest_outside_root".to_owned()));
         assert_eq!(st.login_guests.opening_owner("dela"), None);
     }
@@ -572,7 +602,7 @@ mod tests {
         let opened = reborn(&st, "do-dono", None, Some("/fora/da/raiz"), |guest| {
             let during = st.login_guests.opening_owner("do-dono");
             async move { Ok((guest.is_none(), during)) }
-        }).await;
+        }, || async { panic!("não fecha") }).await;
         assert_eq!(opened, Ok((true, None)));
         assert!(st.login_guests.store.owner("do-dono", Some("nova"), false).is_none());
     }
@@ -584,11 +614,41 @@ mod tests {
         let st = guest_state(home.path(), Some("velha"));
         let life = fresh_session_life(&st, "dela").await;
         st.login_guests.store.claim("dela", "ana", life.as_deref()).unwrap();
-        assert_eq!(current_guest(&st, "dela").await, Ok(Some("ana".to_owned())));
-        assert_eq!(current_guest(&st, "do-dono").await, Ok(None));
+        let id = |found: Result<Option<Guest>, &'static str>| found.map(|guest| guest.map(|g| g.id));
+        assert_eq!(id(current_guest(&st, "dela").await), Ok(Some("ana".to_owned())));
+        assert_eq!(id(current_guest(&st, "do-dono").await), Ok(None));
         let home = tempfile::tempdir().unwrap();
         let st = guest_state(home.path(), Some("outra"));
-        assert_eq!(current_guest(&st, "dela").await, Ok(None), "o registro é de outra vida");
+        assert_eq!(id(current_guest(&st, "dela").await), Ok(None), "o registro é de outra vida");
+        // Sem a vida de agora não se sabe se o registro é desta sessão: nunca cai nele.
+        let home = tempfile::tempdir().unwrap();
+        let st = guest_state(home.path(), None);
+        assert_eq!(id(current_guest(&st, "dela").await), Err(GUESTS_UNREADABLE));
+    }
+
+    /// O registro da sessão sumido do `guests.json`: a restauração o refaz e a sessão continua do convidado.
+    #[tokio::test]
+    async fn a_restored_guest_session_whose_entry_vanished_stays_with_the_guest() {
+        let home = tempfile::tempdir().unwrap();
+        let st = guest_state(home.path(), Some("nova"));
+        st.login_guests.store.mutate(|doc| { doc["sessions"].as_object_mut().unwrap().remove("dela"); Ok(()) }).unwrap();
+        let opened = reborn(&st, "dela", Some("ana"), home.path().to_str(), |_| async { Ok(()) }, || async { panic!("não fecha") }).await;
+        assert_eq!(opened, Ok(()));
+        let life = fresh_session_life(&st, "dela").await;
+        assert_eq!(st.login_guests.store.owner("dela", life.as_deref(), false).map(|g| g.id).as_deref(), Some("ana"));
+    }
+
+    /// Aberta como convidado e sem o dono gravado: a sessão fecha, nunca fica viva com o dono.
+    #[tokio::test]
+    async fn a_restored_guest_session_that_could_not_be_kept_is_closed() {
+        let home = tempfile::tempdir().unwrap();
+        let st = guest_state(home.path(), None);
+        let closed = std::sync::atomic::AtomicBool::new(false);
+        let opened = reborn(&st, "dela", Some("ana"), home.path().to_str(), |_| async { Ok(()) },
+            || async { closed.store(true, std::sync::atomic::Ordering::SeqCst); true }).await;
+        assert_eq!(opened, Err("guest_life_unknown".to_owned()));
+        assert!(closed.load(std::sync::atomic::Ordering::SeqCst), "a sessão sem dono fecha");
+        assert_eq!(st.login_guests.opening_owner("dela"), None);
     }
 
     /// Login que já não existe quando o vigia nasce fecha na hora, sem esperar os 5 s.

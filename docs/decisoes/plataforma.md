@@ -2247,7 +2247,11 @@ herda o campo. A restauração e o Reabrir da caída passam por `login_guests::g
 `OpenCaller::Guest{root}`, com a marca `hold_opening` até a vida nova ser gravada por `keep_guest_owner`.
 Convidado removido (`restore_guest_removed`), pasta fora da raiz (`restore_guest_outside_root`) ou
 cadastro ilegível (`restore_guests_unreadable`, tentado de novo) não reabrem a sessão, nem como dono; o
-código vai ao diário em `sessao.restauro_falhou`.
+código vai ao diário em `sessao.restauro_falhou`. O dono é gravado com `claim`, que refaz o registro sumido;
+sem ele a sessão recém-aberta é fechada (`rust.restore_guest_unkept`), nunca fica viva com o dono. Sem saber
+de quem é a sessão agora (cadastro ilegível ou vida que não respondeu), a fotografia mantém o convidado da
+entrada anterior e as trocas de vida recusam com 503 `guest_owner_unreadable`; a vida nova que não fica
+com o convidado é erro da operação (500 `guest_life_*`).
 
 Os outros caminhos que dão vida nova já acompanham o convidado: troca de modo, recarga, bypass, conta,
 limite, motor, retomada e troca para o Codex passam por `during_life_change`; o religar no mesmo pane,
