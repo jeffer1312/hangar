@@ -453,7 +453,14 @@ fn load_at(path: &Path, tabs_full: bool) -> RowLayout {
     match crate::appearance::read_json::<Value>(path) {
         Ok(Some(value)) => RowLayout::from_value(&value, tabs_full),
         Ok(None) => RowLayout::default_for(tabs_full),
-        Err(e) => { eprintln!("{e}"); RowLayout::default_for(tabs_full) }
+        Err(e) => {
+            // Fica ao lado, com a hora no nome: a próxima gravação não apaga o layout que a pessoa tinha.
+            let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            let bad = path.with_file_name(format!("row-layout.json.bad-{stamp}"));
+            let moved = std::fs::rename(path, &bad).map_or_else(|m| format!("não movido: {m}"), |_| bad.display().to_string());
+            crate::log_line(&format!("row_layout: {e}; {moved}"));
+            RowLayout::default_for(tabs_full)
+        }
     }
 }
 
@@ -636,9 +643,11 @@ mod tests {
     }
 
     #[test]
-    fn load_unreadable_keeps_default() {
+    fn load_unreadable_keeps_default_and_sets_the_file_aside() {
         let file = tmp("bad", b"{nao e json");
         assert_eq!(load_at(&file, true), RowLayout::default_for(true));
+        let aside = std::fs::read_dir(file.parent().unwrap()).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("row-layout.json.bad-")).count();
+        assert!(!file.exists() && aside == 1, "o arquivo ruim fica ao lado, fora do caminho da próxima gravação");
         std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
     }
 
