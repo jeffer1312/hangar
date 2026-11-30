@@ -39,7 +39,7 @@ const KID_CHIP: f32 = 14.;
 const KID_CHIPS: usize = 3;
 
 /// Um pedaço da placa: o ícone (ou o logo do provider da conta), a cor dele e o nome.
-pub(crate) enum PlateMark { Icon(IconName), Provider(String) }
+pub(crate) enum PlateMark { Icon(IconName), Provider(String), None }
 pub(crate) struct PlateSegment { pub(crate) mark: PlateMark, pub(crate) color: Hsla, pub(crate) name: String }
 
 /// A placa no canto direito da borda de cima: a máquina (quando é outra) e a conta. O fundo cheio corta a linha da borda
@@ -54,8 +54,9 @@ pub(crate) fn plate_segments(segments: Vec<PlateSegment>, on: bool) -> Div {
         .child(match s.mark {
             PlateMark::Icon(icon) => chrome::small_icon(icon, 9., s.color).into_any_element(),
             PlateMark::Provider(provider) => super::tags::provider_mark(&provider, 9., s.color),
+            PlateMark::None => div().into_any_element(),
         })
-        .child(div().min_w_0().truncate().child(s.name));
+        .when(!s.name.is_empty(), |el| el.child(div().min_w_0().truncate().child(s.name)));
     div().absolute().top(px(-6.)).right(px(8.)).max_w(px(180.)).px(px(4.)).h(px(12.)).flex().items_center().gap(px(6.))
         .rounded(px(3.)).bg(theme::background().alpha(1.)).text_size(px(9.)).line_height(px(12.))
         .text_color(if on { theme::accent_text() } else { theme::muted() })
@@ -249,9 +250,13 @@ impl Hangar {
     /// Máquina sem o evento `tags` (servidor antigo) fica como antes: só a máquina, em `legacy`, quando a legenda antiga aparecia.
     /// A placa na ordem da faixa Plaquinha do layout; a máquina e a conta fora dela não entram aqui.
     fn tab_plate((mut machine, mut account): (Option<PlateSegment>, Option<PlateSegment>), on: bool, order: &[crate::row_layout::Item]) -> Option<Div> {
-        use crate::row_layout::ItemKind;
-        let segments: Vec<PlateSegment> = order.iter().filter_map(|item| match item.kind() {
-            ItemKind::Machine => machine.take(), ItemKind::Account => account.take(), _ => None,
+        use crate::row_layout::{AccountLook, Item, LabelLook};
+        // O jeito escolhido vale também na plaquinha: só o ponto (ou o ícone) some com o nome, só o nome some com a marca.
+        let segments: Vec<PlateSegment> = order.iter().filter_map(|item| match *item {
+            Item::Machine(look) => machine.take().map(|mut s| { match look {
+                LabelLook::IconOnly => s.name.clear(), LabelLook::NameOnly => s.mark = PlateMark::None, LabelLook::IconAndName => {} } s }),
+            Item::Account(look) => account.take().map(|mut s| { if look == AccountLook::DotOnly { s.name.clear(); } s }),
+            _ => None,
         }).collect();
         (!segments.is_empty()).then(|| plate_segments(segments, on))
     }

@@ -754,8 +754,7 @@ impl Hangar {
         self.runtime.spawn(async move {
             let result = tokio::task::spawn_blocking(move || crate::row_layout::save(generation)).await
                 .map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
-            // O resultado sempre volta: a nota de falha de uma gravação anterior some quando esta dá certo.
-            let _ = tx.send(Envelope { connection, selection: None, payload: Payload::AppearanceSaved(result) }).await;
+            if result.is_err() { let _ = tx.send(Envelope { connection, selection: None, payload: Payload::RowLayoutSaved(result) }).await; }
         });
     }
 

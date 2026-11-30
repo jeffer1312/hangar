@@ -184,14 +184,18 @@ impl Hangar {
         let bar = |w: f32, faint: bool| div().h(px(3.)).w(px(w)).rounded(px(2.)).bg(theme::faint()).when(faint, |el| el.opacity(0.35));
         let art = div().w(px(40.)).flex_shrink_0().flex().flex_col().gap(px(3.)).child(bar(36., false)).child(bar(24., false))
             .when(height == Height::Same, |el| el.child(bar(16., true))).child(bar(30., false));
-        div().id(SharedString::from(format!("row-editor-height-{}", height == Height::Same))).flex_1().min_w_0().p(px(10.)).rounded(px(11.)).border_1()
-            .border_color(if on { theme::accent() } else { theme::border() }).when(on, |el| el.bg(theme::accent_dim())).cursor_pointer()
-            .flex().items_center().gap(px(10.)).role(Role::RadioButton).aria_selected(on).aria_label(tr(title))
-            .child(art)
-            .child(div().min_w_0().flex().flex_col()
-                .child(div().text_size(px(12.5)).child(tr(title)))
-                .child(div().text_size(px(11.)).text_color(theme::faint()).child(tr(hint))))
-            .on_click(cx.listener(move |this, _, _, cx| if !on { this.edit_rows(view, |v| { v.height = height; Ok(None) }, cx) }))
+        // Botão do kit por dentro: recebe foco pelo Tab e escolhe com Enter ou Espaço, como as miniaturas da Aparência.
+        div().flex_1().min_w_0().rounded(px(11.)).border_1().border_color(if on { theme::accent() } else { theme::border() })
+            .child(Button::new(SharedString::from(format!("row-editor-height-{}", height == Height::Same)))
+                .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent_dim() } else { transparent_black() })
+                    .foreground(theme::text()).hover(theme::hover()).active(theme::hover()))
+                .w_full().h_auto().p(px(10.)).rounded(px(10.)).accessibility_label(tr(title)).selected(on)
+                .child(div().w_full().flex().items_center().gap(px(10.))
+                    .child(art)
+                    .child(div().min_w_0().flex().flex_col().items_start()
+                        .child(div().text_size(px(12.5)).child(tr(title)))
+                        .child(div().text_size(px(11.)).text_color(theme::faint()).child(tr(hint)))))
+                .on_click(cx.listener(move |this, _, _, cx| if !on { this.edit_rows(view, |v| { v.height = height; Ok(None) }, cx) })))
             .into_any_element()
     }
 

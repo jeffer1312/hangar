@@ -503,6 +503,8 @@ enum Payload {
     // Rede local ou Connect aprendidos para a máquina deste endereço salvo.
     Route(String, api::route::Learned),
     AppearanceSaved(Result<(), String>),
+    /// Gravação do layout das linhas: falha vira aviso próprio, sem tocar na nota da Aparência.
+    RowLayoutSaved(Result<(), String>),
     // Paleta do papel de parede pedida à conexão atual (`GET /api/desktop/palette`), com o número do pedido.
     DesktopPalette(u64, Result<Value, Failure>),
     // Imagem do fundo já decodificada, com o número do pedido; `None` = a mesma foto que já está na tela.
@@ -2238,6 +2240,10 @@ impl Hangar {
                 cx.notify();
                 return;
             }
+            Payload::RowLayoutSaved(result) => {
+                if let Err(error) = result { window.push_notification(Notification::warning(tr("settings_not_saved").replace("{error}", &error)), cx); }
+                return;
+            }
             Payload::AppearanceSaved(result) => {
                 // O arquivo é deste computador, não da conexão: vale mesmo depois de trocar de servidor.
                 self.appearance_note = result.err().map(|error| tr("settings_not_saved").replace("{error}", &error));
@@ -2776,7 +2782,7 @@ impl Hangar {
             Payload::DesktopPalette(seq, result) => { self.receive_desktop_palette(seq, result, window, cx); return; }
             Payload::Sent(..) | Payload::Interrupted(..) | Payload::Acted(..) | Payload::Files(..) | Payload::UploadStep(..)
                 | Payload::UploadsDone(..) | Payload::Saved(..) | Payload::SaveProgress(..) | Payload::UploadProgress(..) | Payload::PageOpened(..) | Payload::ConnectionNotSaved(..) | Payload::Reply(..) | Payload::HeadlessPlan(..)
-                | Payload::AppearanceSaved(..) | Payload::Backdrop(..) | Payload::BackdropPicked(..) | Payload::BackdropRemoved(..)
+                | Payload::AppearanceSaved(..) | Payload::RowLayoutSaved(..) | Payload::Backdrop(..) | Payload::BackdropPicked(..) | Payload::BackdropRemoved(..)
                 | Payload::Remote(..) | Payload::Route(..) | Payload::Keyring(..) | Payload::Presence(..) | Payload::Voice(..) | Payload::VoiceGate(..) | Payload::VoiceMemory(..) | Payload::VoiceModels(..) | Payload::QueueJev(..)
                 | Payload::Mermaid(..) | Payload::TourProgress(..) => unreachable!(),
         }

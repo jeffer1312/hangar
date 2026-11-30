@@ -174,6 +174,18 @@ fn pick<T: serde::de::DeserializeOwned>(value: &Value, key: &str) -> Option<T> {
 /// As peças que entraram depois do desenho de antes: começam ocultas em toda vista.
 fn newer() -> Vec<Item> { use Item::*; vec![Model, Plan, Loop, Limit, Dirty, WorkingTime, Children, Ports, Cost, Waiting, Queue] }
 
+/// O guardado da Compacta vem do arquivo: sem nome nem repetição, e só o que cabe sob o nome (mais a marca de sem terminal).
+fn valid_saved(saved: Vec<Item>) -> Vec<Item> {
+    let mut seen = std::collections::HashSet::new();
+    let mut below = 0;
+    saved.into_iter().filter(|item| match item {
+        Item::Name => false,
+        Item::Spacer => true,
+        Item::NoTerminal => seen.insert(ItemKind::NoTerminal),
+        other => seen.insert(other.kind()) && { below += 1; below <= Slot::Below.capacity() },
+    }).collect()
+}
+
 fn below_full() -> Vec<Item> { vec![Item::Folder(LabelLook::IconAndName), Item::Branch(LabelLook::IconAndName), Item::Sync] }
 
 impl ViewLayout {
@@ -246,7 +258,9 @@ impl ViewLayout {
 /// Acrescenta a próxima linha da barra lateral; `None` quando já tem todas.
     pub fn add_line(&mut self) -> Option<Slot> {
         let next = EXTRA_LINES.into_iter().find(|line| self.slot_mut(*line).is_none())?;
-        let at = self.slots.iter().position(|(s, _)| *s == Slot::Hidden).unwrap_or(self.slots.len());
+        // Na ordem da releitura: antes da linha extra que vem depois dela, senão antes de Ocultos.
+        let after: Vec<Slot> = EXTRA_LINES.into_iter().skip_while(|l| *l != next).skip(1).collect();
+        let at = self.slots.iter().position(|(s, _)| after.contains(s) || *s == Slot::Hidden).unwrap_or(self.slots.len());
         self.slots.insert(at, (next, Vec::new()));
         Some(next)
     }
@@ -256,7 +270,9 @@ impl ViewLayout {
         if !EXTRA_LINES.contains(&line) { return; }
         let Some(at) = self.slots.iter().position(|(s, _)| *s == line) else { return };
         let (_, items) = self.slots.remove(at);
-        let kept: Vec<Item> = items.into_iter().filter(|i| *i != Item::Spacer).collect();
+        let (name, kept): (Vec<Item>, Vec<Item>) = items.into_iter().filter(|i| *i != Item::Spacer).partition(|i| *i == Item::Name);
+        // O nome nunca some: volta para o começo da linha 1.
+        if let Some(line1) = self.slot_mut(Slot::Line1) { for item in name { line1.insert(0, item); } }
         if let Some(hidden) = self.slot_mut(Slot::Hidden) { hidden.extend(kept); }
     }
 
@@ -348,23 +364,23 @@ impl RowLayout {
 
     /// Compacta: o que estava sob o nome vai a Ocultos, guardado para a Completa devolver.
     pub fn tabs_compact(&mut self) {
-        let below = self.tabs.slot_mut(Slot::Below).map(std::mem::take).unwrap_or_default();
-        let mut kept: Vec<Item> = below.into_iter().filter(|i| *i != Item::Spacer).collect();
+        // Guardada inteira, com os espaços: a Completa devolve a faixa como estava.
+        let mut kept = self.tabs.slot_mut(Slot::Below).map(std::mem::take).unwrap_or_default();
         // A marca de sem terminal só existia na Completa: na Compacta ela sai da aba junto da linha de baixo.
         if let Some(main) = self.tabs.slot_mut(Slot::Main) && let Some(at) = main.iter().position(|i| *i == Item::NoTerminal) {
             kept.push(main.remove(at));
         }
-        if kept.is_empty() { return; }
-        if let Some(hidden) = self.tabs.slot_mut(Slot::Hidden) { hidden.extend(kept.iter().copied()); }
+        if kept.iter().all(|i| *i == Item::Spacer) { return; }
+        if let Some(hidden) = self.tabs.slot_mut(Slot::Hidden) { hidden.extend(kept.iter().copied().filter(|i| *i != Item::Spacer)); }
         self.tabs_below_saved = Some(kept);
     }
 
     /// Completa: volta o que estava, ou o padrão, tirando as peças de onde estiverem.
     pub fn tabs_full(&mut self) {
         if self.tabs.below_visible() { return; }
-        let wanted = self.tabs_below_saved.take().filter(|s| !s.is_empty())
+        let wanted = self.tabs_below_saved.take().map(valid_saved).filter(|s| s.iter().any(|i| *i != Item::Spacer))
             .unwrap_or_else(|| [below_full(), vec![Item::NoTerminal]].concat());
-        for item in &wanted {
+        for item in wanted.iter().filter(|i| **i != Item::Spacer) {
             if let Some((slot, at)) = self.tabs.find(item.kind()) { self.tabs.slot_mut(slot).expect("achada").remove(at); }
         }
         let (terminal, below): (Vec<Item>, Vec<Item>) = wanted.into_iter().partition(|i| *i == Item::NoTerminal);
@@ -450,9 +466,14 @@ fn path() -> Option<PathBuf> { Some(crate::appearance::dir()?.join("row-layout.j
 pub fn load(tabs_full: bool) -> RowLayout { path().map_or_else(|| RowLayout::default_for(tabs_full), |p| load_at(&p, tabs_full)) }
 
 fn load_at(path: &Path, tabs_full: bool) -> RowLayout {
-    match crate::appearance::read_json::<Value>(path) {
-        Ok(Some(value)) => RowLayout::from_value(&value, tabs_full),
-        Ok(None) => RowLayout::default_for(tabs_full),
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return RowLayout::default_for(tabs_full),
+        // Sem conseguir ler, o arquivo fica onde está: pode ser só permissão ou um instante.
+        Err(e) => { crate::log_line(&format!("row_layout: arquivo ilegível em {}: {e}", path.display())); return RowLayout::default_for(tabs_full) }
+    };
+    match serde_json::from_slice::<Value>(&bytes) {
+        Ok(value) => RowLayout::from_value(&value, tabs_full),
         Err(e) => {
             // Fica ao lado, com a hora no nome: a próxima gravação não apaga o layout que a pessoa tinha.
             let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
@@ -551,6 +572,36 @@ mod tests {
         assert_eq!(values.len(), 2 + 2 * (4 + ItemKind::ALL.len() - 2));
         assert!(values.contains(&("row_layout".into(), "default")) && values.contains(&("row_sidebar_lines".into(), "base")));
         assert!(values.contains(&("row_tabs_folder".into(), "hidden")), "Compacta: pasta oculta na aba");
+    }
+
+    #[test]
+    fn extra_lines_keep_their_order_and_name_survives_removal() {
+        let mut s = RowLayout::default_for(false).sidebar;
+        s.add_line();
+        s.add_line();
+        s.remove_line(Slot::Line4);
+        assert_eq!(s.add_line(), Some(Slot::Line4));
+        let order: Vec<Slot> = s.slots.iter().map(|(slot, _)| *slot).collect();
+        assert_eq!(order, [Slot::Line1, Slot::Line2, Slot::Line3, Slot::Line4, Slot::Line5, Slot::Hidden], "como a releitura monta");
+        s.move_item((Slot::Line1, 1), (Slot::Line4, 0)).unwrap();
+        s.remove_line(Slot::Line4);
+        assert_eq!(s.items(Slot::Line1)[0], Name, "o nome volta para a linha 1");
+    }
+
+    #[test]
+    fn compact_keeps_spacers_and_saved_list_is_checked() {
+        let mut layout = RowLayout::default_for(true);
+        layout.tabs.add_spacer(Slot::Below);
+        let below = layout.tabs.items(Slot::Below).to_vec();
+        layout.tabs_compact();
+        assert!(!layout.tabs.items(Slot::Hidden).contains(&Spacer));
+        layout.tabs_full();
+        assert_eq!(layout.tabs.items(Slot::Below), below, "volta com o espaço no lugar");
+        layout.tabs_compact();
+        layout.tabs_below_saved = Some(vec![Name, Engine, Engine, Model, Plan, Loop, Limit, Dirty]);
+        layout.tabs_full();
+        assert_eq!(layout.tabs.items(Slot::Below), [Engine, Model, Plan, Loop], "sem nome, sem repetição e até 4");
+        assert!(layout.tabs.items(Slot::Main).contains(&Name));
     }
 
     #[test]
