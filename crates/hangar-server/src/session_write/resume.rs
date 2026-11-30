@@ -87,8 +87,11 @@ fn choose(found: &[(PathBuf, f64)], in_use: &dyn Fn(&Path) -> Option<String>, si
 
 
 pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let guest = crate::login_guests::gate::login(&req).map(|login| login.guest.clone());
     let (_, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    let (true, Some(name)) = (owner, session_name(req.uri().path())) else { return super::not_owner(&st, peer, req).await };
+    let Some(name) = session_name(req.uri().path()) else { return super::not_owner(&st, peer, req).await };
+    // O convidado retoma só a sessão dele, que continua na pasta do spec.
+    if !owner && !crate::login_guests::gate::owns(&st, guest.as_ref(), &name).await { return super::not_owner(&st, peer, req).await }
     let headers = req.headers().clone();
     let Ok(bytes) = to_bytes(req.into_body(), BODY_LIMIT).await else { return too_large(&headers) };
     let (status, body) = serve(&st, &name, &bytes).await;

@@ -109,6 +109,7 @@ async fn inner(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Response {
     } else if let Err(r) = crate::routes::owner_gate(&st, peer, &req).await {
         return r;
     }
+    let guest_root = crate::login_guests::gate::login(&req).map(|login| login.guest.root.clone());
 
     let service = match service(&st).await {
         Ok(s) => s,
@@ -186,6 +187,10 @@ async fn inner(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Response {
             "sessao nao encontrada",
         ));
     };
+    // Comandos rodam na pasta da sessão: a do dono fora da raiz do convidado fica fechada.
+    if let Some(root) = &guest_root && let Err(refused) = crate::shortcuts::guest::confined_folder(std::path::Path::new(&cwd), root) {
+        return refused;
+    }
     let op = path
         .strip_prefix("/api/sessions/")
         .and_then(|p| p.split_once('/'))

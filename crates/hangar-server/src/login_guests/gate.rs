@@ -15,10 +15,23 @@ const GLOBAL: &[(&str, &str)] = &[
     ("GET", "/api/fs/roots"),
     ("GET", "/api/fs/scan"),
     ("GET", "/api/fs/branches"),
+    ("POST", "/api/fs/mkdir"),
+    ("GET", "/api/fs/git"),
+    ("POST", "/api/fs/git/fetch"),
+    ("POST", "/api/fs/git/pull"),
+    ("POST", "/api/fs/git/switch"),
+    ("POST", "/api/fs/git/branch"),
     ("GET", "/api/providers"),
-    ("GET", "/api/claude-configs"),
-    ("GET", "/api/codex-contas"),
-    ("GET", "/api/cotas"),
+    ("GET", "/api/session-defaults"),
+    ("GET", "/api/session-options"),
+    ("GET", "/api/news"),
+    ("GET", "/api/manual"),
+    ("GET", "/api/update/notes"),
+    ("GET", "/api/update/arrived"),
+    ("POST", "/api/update/arrived/seen"),
+    ("POST", "/api/mermaid"),
+    ("GET", "/api/tts/voices"),
+    ("GET", "/api/jev/delivery"),
     ("GET", "/api/me"),
     ("POST", "/api/diag"),
 ];
@@ -81,6 +94,24 @@ use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Duration};
 pub struct Login {
     pub guest: Guest,
     pub token: String,
+}
+
+/// O convidado com login que este porteiro admitiu no pedido.
+pub(crate) fn login(req: &Request) -> Option<&Login> { req.extensions().get::<Login>() }
+
+/// Convidado com login que vê a sessão da rota: o porteiro já conferiu e a pôs no `Caller`.
+pub(crate) fn sees(req: &Request, name: &str) -> bool {
+    login(req).is_some() && crate::share::caller::caller(req).is_some_and(|caller| caller.can(name, req.method()))
+}
+
+/// A sessão é deste convidado, não só visível a ele: reabrir, trocar de modo e retomar mexem nela.
+pub(crate) async fn owns(st: &AppState, guest: Option<&Guest>, name: &str) -> bool {
+    let Some(guest) = guest else { return false };
+    let life = session_life(st, name).await;
+    let (service, id, name) = (st.login_guests.clone(), guest.id.clone(), name.to_owned());
+    tokio::task::spawn_blocking(move || service.store.owner(&name, life.as_deref(), true).is_some_and(|owner| owner.id == id))
+        .await
+        .unwrap_or(false)
 }
 #[derive(Clone)]
 pub struct Watcher {

@@ -169,17 +169,20 @@ async fn r5_09_every_owner_route_the_python_had_refuses_the_stranger_with_the_ex
     }
 }
 
-/// R5-10 (decisão da rodada 3): o convidado com login em `/api/session-defaults`, veja ele as sessões do
-/// dono ou não, leva o 403 uniforme `erro_fora_do_convidado` (sem perder o login); o estranho, o 401.
+/// R5-10: o convidado com login em `/api/session-defaults`, veja ele as sessões do dono ou não, lê os
+/// padrões (decisão de 30/11/2026) e, ao gravar, leva o 403 uniforme `erro_fora_do_convidado` (sem perder
+/// o login); o estranho, o 401.
 #[tokio::test]
-async fn r5_10_a_login_guest_on_the_session_defaults_is_the_uniform_403() {
+async fn r5_10_a_login_guest_reads_the_session_defaults_and_saving_is_the_uniform_403() {
     let (srv, _home) = with_guests().await;
     let (refused, guest): (Value, Value) = (serde_json::from_str(REFUSED).unwrap(), serde_json::from_str(GUEST_REFUSED).unwrap());
     let path ="/api/session-defaults?provider=claude";
-    for method in ["GET", "PUT"] {
-        assert_eq!(send(srv, method, path, SEER, 100).await, (403, guest.clone()), "convidado que vê: {method}");
-        assert_eq!(send(srv, method, path, BLIND, 101).await, (403, guest.clone()), "convidado cego: {method}");
-        assert_eq!(send(srv, method, path, "errado", if method == "GET" { 1 } else { 2 }).await, (401, refused.clone()), "estranho: {method}");
+    assert_eq!(send(srv, "GET", path, SEER, 100).await.0, 200, "convidado que vê lê");
+    assert_eq!(send(srv, "GET", path, BLIND, 101).await.0, 200, "convidado cego lê");
+    assert_eq!(send(srv, "PUT", path, SEER, 100).await, (403, guest.clone()), "convidado que vê não grava");
+    assert_eq!(send(srv, "PUT", path, BLIND, 101).await, (403, guest.clone()), "convidado cego não grava");
+    for (method, origin) in [("GET", 1), ("PUT", 2)] {
+        assert_eq!(send(srv, method, path, "errado", origin).await, (401, refused.clone()), "estranho: {method}");
     }
 }
 

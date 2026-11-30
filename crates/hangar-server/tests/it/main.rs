@@ -26,6 +26,8 @@ mod json_body;
 mod json_scrub;
 mod json_large_input;
 mod login_guests;
+#[cfg(unix)]
+mod login_guests_usage;
 mod harness_routes;
 mod groups_text;
 mod delegation_guidance;

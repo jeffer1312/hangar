@@ -1,4 +1,5 @@
-//! Páginas: publicação pelo `html_render` do MCP (no processo), leitura pelo dono. Convidado segue ao Python.
+//! Páginas: publicação pelo `html_render` do MCP (no processo), leitura pelo dono e pelo convidado com
+//! login que vê a sessão. O convite da 8766 não lê.
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -376,7 +377,7 @@ pub async fn page(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
     path: Result<Path<(String, String)>, axum::extract::rejection::PathRejection>, req: Request) -> Response {
     let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
     let ticketed = path.as_ref().is_ok_and(|Path((name, id))| ticket_opens(&st, &req, name, id));
-    let (name, id) = match path { Ok(Path(p)) if owner || ticketed => p, _ => return pass(&st, req, &fwd).await };
+    let (name, id) = match path { Ok(Path(p)) if owner || ticketed || crate::login_guests::gate::sees(&req, &p.0) => p, _ => return pass(&st, req, &fwd).await };
     let query = req.uri().query();
     let (raw, source) = (crate::auth::query_param(query, "raw").is_some(), crate::auth::query_param(query, "source").is_some());
     let headers = req.headers().clone();
@@ -439,7 +440,7 @@ pub(crate) fn isolated_shell(html: &str, title: &str) -> Response {
 pub async fn shot(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>,
     path: Result<Path<(String, String)>, axum::extract::rejection::PathRejection>, req: Request) -> Response {
     let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    let (name, id) = match path { Ok(Path(p)) if owner => p, _ => return pass(&st, req, &fwd).await };
+    let (name, id) = match path { Ok(Path(p)) if owner || crate::login_guests::gate::sees(&req, &p.0) => p, _ => return pass(&st, req, &fwd).await };
     let (headers, query) = (req.headers().clone(), req.uri().query().map(str::to_owned));
     drop(req);
     let query = query.as_deref();

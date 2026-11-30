@@ -90,9 +90,9 @@ pub(crate) async fn blocking<T: Send + 'static>(home: &Path, work: impl FnOnce(&
 }
 
 /// `GET /api/update/arrived?device=<id>`: o que o aparelho ainda não viu. A primeira leitura grava o
-/// aparelho, por isso o convidado é recusado antes.
+/// aparelho; o convidado com login também lê, e só grava a marca do aparelho dele.
 pub async fn unseen(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
-    if let Err(refused) = owner_gate(&state, peer, &request, owner_only).await { return refused; }
+    if let Err(refused) = reader_gate(&state, peer, &request, owner_only).await { return refused; }
     let device = Query::<HashMap<String, String>>::try_from_uri(request.uri()).ok()
         .and_then(|Query(mut query)| query.remove("device")).filter(|device| hangar_update_news::valid_device(device));
     let Some(device) = device else { return bad_device() };
@@ -107,7 +107,7 @@ struct Seen { device: String, through: u64 }
 
 /// `POST /api/update/arrived/seen` com `{device, through}`: o cursor do aparelho avança, nunca volta.
 pub async fn seen(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
-    if let Err(refused) = owner_gate(&state, peer, &request, owner_only).await { return refused; }
+    if let Err(refused) = reader_gate(&state, peer, &request, owner_only).await { return refused; }
     let body = to_bytes(request.into_body(), 4 * 1024).await.ok()
         .and_then(|raw| serde_json::from_slice::<Seen>(&raw).ok()).filter(|body| hangar_update_news::valid_device(&body.device));
     let Some(Seen { device, through }) = body else { return bad_device() };
@@ -135,6 +135,14 @@ pub(crate) fn owner_gate(state: &AppState, peer: SocketAddr, request: &Request, 
             Err(error) => Err(crate::auth::unavailable(error)),
         }
     }
+}
+
+/// O `owner_gate` que também admite o convidado com login: leitura de uso, não administração.
+pub(crate) fn reader_gate(state: &AppState, peer: SocketAddr, request: &Request, refused: fn() -> Response)
+    -> impl Future<Output = Result<(), Response>> + Send + use<> {
+    let login = crate::login_guests::gate::login(request).is_some();
+    let admission = owner_gate(state, peer, request, refused);
+    async move { if login { Ok(()) } else { admission.await } }
 }
 
 fn owner_only() -> Response {

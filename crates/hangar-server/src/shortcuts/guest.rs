@@ -128,7 +128,7 @@ async fn started(service:&Service,terminal:&Terminal)->Result<Value,Response> {
     if !tail.is_empty() { msg.push_str(&format!(": {tail}")); }
     Err(error(422,"erro_shortcut_falhou",&msg,json!({"codigo":code,"saida":tail,"terminal":public})))
 }
-fn confined_folder(cwd:&Path,root:&Path)->Result<PathBuf,Response> {
+pub(crate) fn confined_folder(cwd:&Path,root:&Path)->Result<PathBuf,Response> {
     let real=std::fs::canonicalize(cwd).map_err(|_|unavailable())?;
     let root=std::fs::canonicalize(root).map_err(|_|unavailable())?;
     if !real.starts_with(&root) { return Err(error(403,"erro_fora_da_pasta","o convidado só abre sessão dentro da pasta dele",json!({}))); }

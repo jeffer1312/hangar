@@ -125,6 +125,18 @@ async fn context(st: &Arc<AppState>, name: Option<&str>, transfer: bool) -> Resu
         Ok(json!({"roots":roots,"sessions":sessions,"session":session,"citation_session":citation_session}))
     }).await.map_err(|_| Some("leitura"))?
 }
+/// O convidado com login só tem a pasta dele; a troca de branch conta só as sessões que ele vê.
+async fn guest_context(st: &Arc<AppState>, guest: crate::login_guests::store::Guest, git: bool) -> Result<Value, Option<&'static str>> {
+    let rows = if git { st.list.discover(None).await.map_err(|_| Some("sessoes"))?.to_vec() } else { Vec::new() };
+    let service = st.login_guests.clone();
+    tokio::task::spawn_blocking(move || {
+        let sessions: Vec<Value> = rows.iter()
+            .filter(|row| row.cwd.as_deref().is_some_and(|cwd| !cwd.is_empty()))
+            .filter(|row| service.store.visible(Some(&guest), &row.name, row.lifecycle_id.as_deref()))
+            .map(|row| json!({"name":row.name,"cwd":row.cwd})).collect();
+        Ok(json!({"roots":[guest.root],"sessions":sessions}))
+    }).await.map_err(|_| Some("leitura"))?
+}
 /// Pasta sem Git só pede as raízes: sem descoberta de sessões nem orquestrações.
 async fn roots_context(st: &Arc<AppState>) -> Result<Value, Option<&'static str>> {
     let source = st.clone();
@@ -306,10 +318,10 @@ async fn public_inner(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Resp
         };
     }
     let (parts, _) = auth_request.into_parts();
-    let guest_root = parts.extensions.get::<crate::login_guests::gate::Login>()
-        .filter(|_| name.is_none()).map(|login| login.guest.root.clone());
-    let resolved = if let Some(root) = guest_root {
-        Ok(json!({"roots":[root],"sessions":[]}))
+    let guest = parts.extensions.get::<crate::login_guests::gate::Login>()
+        .filter(|_| name.is_none()).map(|login| login.guest.clone());
+    let resolved = if let Some(guest) = guest {
+        guest_context(&st, guest, tail.starts_with("/api/fs/git")).await
     } else if name.is_none() && matches!(tail.as_str(), "/api/fs/roots" | "/api/fs/scan" | "/api/fs/mkdir") {
         roots_context(&st).await
     } else { context(&st, name.as_deref(), transfer_guarded_read(&parts.method, &tail)).await };
