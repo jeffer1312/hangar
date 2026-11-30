@@ -150,12 +150,25 @@ fn first_cursor(store: &Store) -> u64 {
         .map_or(store.seq, |arrival| arrival.seq - 1)
 }
 
+/// Aparelho de convidado com login: chave própria, que nunca é a de um aparelho do dono (`valid_device`
+/// recusa `:`) e conta num teto separado.
+pub fn guest_device(guest: &str, device: &str) -> Option<String> {
+    (valid_device(guest) && valid_device(device)).then(|| format!("{GUEST_PREFIX}{guest}:{device}"))
+}
+
+const GUEST_PREFIX: &str = "guest:";
+
+fn guest_key(device: &str) -> bool {
+    device.strip_prefix(GUEST_PREFIX).and_then(|rest| rest.split_once(':'))
+        .is_some_and(|(guest, device)| valid_device(guest) && valid_device(device))
+}
+
 pub fn valid_device(device: &str) -> bool {
     (1..=64).contains(&device.len()) && device.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-')
 }
 
 fn check(device: &str) -> io::Result<()> {
-    if valid_device(device) { Ok(()) } else { Err(io::Error::new(io::ErrorKind::InvalidInput, "id de aparelho inválido")) }
+    if valid_device(device) || guest_key(device) { Ok(()) } else { Err(io::Error::new(io::ErrorKind::InvalidInput, "id de aparelho inválido")) }
 }
 
 /// Sem novidade não há chegada.
@@ -204,10 +217,13 @@ fn read(path: &Path) -> io::Result<Store> {
 fn write(path: &Path, store: &mut Store) -> io::Result<()> {
     let extra = store.arrivals.len().saturating_sub(MAX_ARRIVALS);
     store.arrivals.drain(..extra);
-    if store.devices.len() > MAX_DEVICES {
+    // Aparelhos do dono e de convidados têm tetos separados: convidado não despeja aparelho do dono.
+    for guests in [false, true] {
         let mut seen: Vec<(Option<DateTime<Utc>>, String)> = store.devices.iter()
+            .filter(|(id, _)| id.starts_with(GUEST_PREFIX) == guests)
             .map(|(id, device)| (DateTime::parse_from_rfc3339(&device.at).ok().map(|at| at.to_utc()), id.clone()))
             .collect();
+        if seen.len() <= MAX_DEVICES { continue; }
         seen.sort();
         for (_, id) in &seen[..seen.len() - MAX_DEVICES] { store.devices.remove(id); }
     }

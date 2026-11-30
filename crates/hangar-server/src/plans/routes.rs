@@ -45,7 +45,7 @@ pub fn router() -> axum::Router<Arc<AppState>> {
 
 pub async fn public(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (forward, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner {
+    if !owner && !session_name(req.uri().path()).is_some_and(|name| crate::login_guests::gate::sees(&req, &name)) {
         return pass(&st, req, &forward).await;
     }
     let headers = req.headers().clone();

@@ -38,8 +38,8 @@ const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn public(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    // O convidado passa pelo porteiro do Python, que devolve o pedido pela ponte privada.
-    let Some(target) = owner.then(|| target_of(req.uri().path())).flatten() else { return pass(&st, req, &fwd).await };
+    let target = target_of(req.uri().path()).filter(|(name, _)| owner || crate::login_guests::gate::sees(&req, name));
+    let Some(target) = target else { return pass(&st, req, &fwd).await };
     serve(&st, target, req.uri().query(), req.headers()).await
 }
 
@@ -308,7 +308,7 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
 pub async fn message(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>,
     UrlPath((name, agent_id)): UrlPath<(String, String)>, req: Request) -> Response {
     let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner { return pass(&st, req, &fwd).await; }
+    if !owner && !crate::login_guests::gate::sees(&req, &name) { return pass(&st, req, &fwd).await; }
     let headers = req.headers().clone();
     let invalid = || refusal(StatusCode::UNPROCESSABLE_ENTITY, "erro_corpo_invalido", "body must be {\"text\": non-empty string without control characters}", &headers);
     let Ok(bytes) = axum::body::to_bytes(req.into_body(), MESSAGE_BODY_MAX).await else { return invalid() };

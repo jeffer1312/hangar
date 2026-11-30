@@ -128,7 +128,9 @@ async fn public_inner(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Resp
             || path == "/api/tts/narrar"
             || path == "/api/pensamento/pt"
             || path.starts_with("/api/tts/audio/");
-        if !grant.invite || !chat {
+        // As vozes são o catálogo da leitura: o convidado com login escolhe a dele.
+        let voice_catalog = path == "/api/tts/voices" && crate::login_guests::gate::login(&req).is_some();
+        if !voice_catalog && (!grant.invite || !chat) {
             return json_response(StatusCode::FORBIDDEN, json!({"detail":"Forbidden"}));
         }
     }
