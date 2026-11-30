@@ -77,13 +77,6 @@ pub fn claim_guest(claude_base: &Path, session: &str, guest: &str, life: Option<
         .map_err(|_| std::io::Error::other("registro de convidados indisponível"))
 }
 
-/// Atualiza a vida da sessão sob a mesma trava do cadastro.
-/// Sem dono gravado não há o que mudar; ilegível não é sobrescrito.
-pub fn guest_set_life(claude_base: &Path, session: &str, life: &str) -> std::io::Result<()> {
-    crate::login_guests::store::Store::shared(claude_base.join("guests.json")).set_life(session, Some(life))
-        .map_err(|_| std::io::Error::other("registro de convidados indisponível"))
-}
-
 fn guest_in(raw: &Value, id: &str) -> Option<LoginGuest> {
     let guest = raw["guests"].as_array()?.iter().find(|g| g["id"] == id)?;
     Some(LoginGuest { id: id.into(), name: guest["name"].as_str()?.into(), root: guest["root"].as_str()?.into() })

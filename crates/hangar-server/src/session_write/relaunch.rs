@@ -366,6 +366,8 @@ pub(crate) async fn reopen_detached(st: &Arc<AppState>, name: &str,
 
 pub(crate) async fn during_life_change<T>(st:&AppState,name:&str,work:impl Future<Output = T>) -> T {
     let Some(share)=st.share.clone() else { return work.await };
+    // Só a sessão que era do convidado passa a ele: registro velho do mesmo nome não leva a do dono.
+    let guest=crate::login_guests::gate::current_guest(st,name).await.ok().flatten();
     share.lives.facts().begin_mode_change(name);
     let result=work.await;
     let (life,uncertain)=match st.state.runtime.get() {
@@ -380,9 +382,11 @@ pub(crate) async fn during_life_change<T>(st:&AppState,name:&str,work:impl Futur
     share.lives.facts().set_life(name,life);
     if let Some(life)=share.lives.life(name,true).await {
         if let Err(error)=share.store.set_life(name,Some(life.clone())) { tracing::warn!(session=%name,kind=?error.kind(),"convite não acompanhou a vida nova"); }
-        let (base,owned)=(st.accounts.env.claude_base.clone(),name.to_owned());
-        let saved=tokio::task::spawn_blocking(move||crate::session_open::server::guest_set_life(&base,&owned,&life)).await;
-        if !matches!(saved,Ok(Ok(()))) { tracing::warn!(session=%name,"dono-convidado não acompanhou a vida nova"); }
+        if guest.is_some() {
+            let (store,owned)=(st.login_guests.store.clone(),name.to_owned());
+            let saved=tokio::task::spawn_blocking(move||store.set_life(&owned,Some(&life))).await;
+            if !matches!(saved,Ok(Ok(()))) { tracing::warn!(session=%name,"dono-convidado não acompanhou a vida nova"); }
+        }
     }
     share.lives.facts().set_transfer_uncertain(name,false);
     share.lives.facts().end_mode_change(name);
@@ -416,6 +420,46 @@ pub fn claude_refusal(action: ClaudeAction, failure: &ReopenFailure) -> (StatusC
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn life_state(home: &std::path::Path) -> AppState {
+        let mut st = AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(),
+            auth_token: "dono".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") });
+        let dirs = crate::list::discover_other::Dirs { home: home.into(), claude: home.join(".claude"), codex_home: home.join(".codex"),
+            pi_sessions: home.join("pi"), omp_config: home.join("omp"), omp_agent: home.join("omp/agent"), kimi_home: home.join("kimi") };
+        st.share = crate::share::from_env(Some(home.join("shares.json")), Some(&dirs), "missing-test-mux".into(), None);
+        st.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
+            [("HOME".to_owned(), home.to_string_lossy().into_owned())].into()));
+        st.login_guests = Arc::new(crate::login_guests::Service::new(crate::login_guests::Settings {
+            guests: st.accounts.env.claude_base.join("guests.json"), vault: home.join("vault.json"), runtime_config: home.join("config.json"), sync_enabled: false,
+            bootstrap: String::new(), secret: b"fixture".to_vec(), secure: false, rate_max: 10.into(), rate_window: 300.into() }));
+        st.login_guests.store.create("Ana", home.to_str().unwrap(), false, true, "ana".into(), "guest".into()).unwrap();
+        st
+    }
+
+    /// A vida da sessão sem terminal é a chave do sidecar dela.
+    fn put_key(home: &std::path::Path, name: &str, key: &str) {
+        let path = crate::state::parked::sidecar_path(name, home);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, json!({"key": key}).to_string()).unwrap();
+    }
+
+    /// A vida nova vai ao convidado só quando a sessão que mudou era dele: o dono que reusa o nome de uma sessão
+    /// antiga do convidado não a entrega a ele.
+    #[tokio::test]
+    async fn a_life_change_keeps_only_the_guest_that_owned_the_session() {
+        let home = tempfile::tempdir().unwrap();
+        let st = life_state(home.path());
+        let store = st.login_guests.store.clone();
+        store.claim("proj", "ana", Some("k:velha")).unwrap();
+        put_key(home.path(), "proj", "dono1");
+        during_life_change(&st, "proj", async { put_key(home.path(), "proj", "dono2") }).await;
+        assert!(store.owner("proj", Some("k:dono2"), false).is_none(), "a sessão do dono ficou com o convidado");
+
+        store.claim("dela", "ana", Some("k:a1")).unwrap();
+        put_key(home.path(), "dela", "a1");
+        during_life_change(&st, "dela", async { put_key(home.path(), "dela", "a2") }).await;
+        assert_eq!(store.owner("dela", Some("k:a2"), false).map(|g| g.id).as_deref(), Some("ana"));
+    }
 
     #[test]
     fn mode_refusals_keep_the_python_codes() {

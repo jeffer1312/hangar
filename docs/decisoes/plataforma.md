@@ -2252,9 +2252,14 @@ código vai ao diário em `sessao.restauro_falhou`.
 Os outros caminhos que dão vida nova já acompanham o convidado: troca de modo, recarga, bypass, conta,
 limite, motor, retomada e troca para o Codex passam por `during_life_change`; o religar no mesmo pane,
 o cano do sem terminal e o Codex (vida = chave do sidecar) não mudam a vida; sessão de convidado não
-adormece (`session_sleep::candidates` pula linha com `owner`). Provas: `a_restored_guest_session_stays_with_the_guest`,
+adormece (`session_sleep::candidates` pula linha com `owner`). O `during_life_change` só leva a vida nova ao
+convidado que era dono da sessão na vida de antes: o dono que reusa o nome de uma sessão antiga do convidado
+não a entrega a ele. A troca de provedor interrompida guarda o convidado na marca (`.provider-switch`), e a
+caída que a subida registra volta com ele. Provas: `a_restored_guest_session_stays_with_the_guest`,
 `a_guest_session_without_its_guest_is_not_restored`, `an_owner_session_restores_as_before` e
-`the_snapshot_names_the_guest_of_the_current_life` (`login_guests::gate`). O `restore_one` com tmux
+`the_snapshot_names_the_guest_of_the_current_life` (`login_guests::gate`),
+`a_life_change_keeps_only_the_guest_that_owned_the_session` (`session_write::relaunch`) e
+`an_interrupted_provider_switch_of_a_guest_session_falls_with_its_guest` (`tests/it/runtime_claude_reopen.rs`). O `restore_one` com tmux
 e agente reais não tem prova automática.
 
 ## Configuração compartilhada: leva o conteúdo, o destino resolve caminho e programa
