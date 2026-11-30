@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { Alert } from 'react-native';
+import { Alert, Platform, View, type LayoutChangeEvent, type ScrollView } from 'react-native';
+import { useHeaderHeight } from 'expo-router/react-navigation';
+import { useUnistyles } from 'react-native-unistyles';
 import { baseOf, getConfigForServer, type Server } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
@@ -38,15 +40,15 @@ export function useForgetMachine(onForgot?: () => void) {
   };
 }
 
-export function MachineSettings({ server, view, onNavigate, onClose }: {
-  server: Server; view: MachineView; onNavigate: (view: MachineView) => void; onClose: () => void;
+export function MachineSettings({ server, view, focus, onNavigate, onClose }: {
+  server: Server; view: MachineView; focus?: 'telemetry'; onNavigate: (view: MachineView) => void; onClose: () => void;
 }) {
   if (view === 'connection' || view === 'discover' || view === 'remote') return <MachineConnection server={server} view={view} onNavigate={onNavigate} />;
   if (view === 'identity' || view === 'terminal' || view === 'diagnostics') return <ServerSettings server={server} view={view} />;
   if (view === 'tag') return <MachinePage title={m.tags_machine_title()}><TagEditor target={{ kind: 'machine', server }} /></MachinePage>;
   if (view === 'devices') return <MachinePage title={m.machine_devices_title()}><MachineDevices server={server} /></MachinePage>;
   if (view === 'peers') return <MachinePage title={m.mobile_machines_peers_title()}><PeerSettings server={server} /></MachinePage>;
-  if (view === 'maintenance') return <MachinePage title={m.mobile_machines_maintenance()}><MachineOperations server={server} /><WebUiSetting server={server} /><AutoReportSetting key={`auto-report-${server.id}`} server={server} /><TelemetrySetting key={`telemetry-${server.id}`} server={server} /><DevModeSetting server={server} /></MachinePage>;
+  if (view === 'maintenance') return <MaintenancePage server={server} focus={focus} />;
   if (view === 'advanced') return <MachinePage title={m.mobile_machines_advanced_title()}>
     <MachineGroup>
       <MachineRow title={m.mobile_machines_identity_title()} onPress={() => onNavigate('identity')} />
@@ -57,6 +59,21 @@ export function MachineSettings({ server, view, onNavigate, onClose }: {
     </MachineGroup>
   </MachinePage>;
   return <MachineEditor server={server} onNavigate={onNavigate} onClose={onClose} />;
+}
+
+function MaintenancePage({ server, focus }: { server: Server; focus?: 'telemetry' }) {
+  const scroll = useRef<ScrollView>(null);
+  const header = useHeaderHeight();
+  const { theme } = useUnistyles();
+  const telemetry = <TelemetrySetting key={`telemetry-${server.id}`} server={server} />;
+  // Aberta pelo cartão da telemetria: a linha fica à vista, também quando o que vem antes cresce ao carregar.
+  const reveal = (e: LayoutChangeEvent) => scroll.current?.scrollTo({
+    y: Math.max(0, e.nativeEvent.layout.y - (Platform.OS === 'ios' ? header : 0) - theme.base.space[2]) });
+  return <MachinePage title={m.mobile_machines_maintenance()} scrollRef={scroll}>
+    <MachineOperations server={server} /><WebUiSetting server={server} /><AutoReportSetting key={`auto-report-${server.id}`} server={server} />
+    {focus === 'telemetry' ? <View onLayout={reveal} style={{ gap: theme.base.space[4] }}>{telemetry}</View> : telemetry}
+    <DevModeSetting server={server} />
+  </MachinePage>;
 }
 
 function MachineEditor({ server, onNavigate, onClose }: {

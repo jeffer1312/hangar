@@ -1371,6 +1371,7 @@ impl Hangar {
                     match name.as_str() {
                         "update-confirm" => crate::update::confirm::open_preview(false, window, cx),
                         "whats-new" => crate::update::confirm::open_preview(true, window, cx),
+                        "telemetry-notice" => machines::telemetry_notice::open_preview(window, cx),
                         _ => crate::news::open_preview(name, window, cx),
                     }
                 });

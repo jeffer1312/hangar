@@ -1,10 +1,11 @@
 # Telemetria anônima do Hangar
 
-Com sua autorização, o Hangar envia ao desenvolvedor contagens de uso e preferências, falhas com a
+O Hangar vem com a telemetria ligada e envia ao desenvolvedor contagens de uso e preferências, falhas com a
 causa e o estado da máquina na hora, e os passos anteriores à falha. Envia um retrato por hora e um final ao fechar o dia UTC. Também envia as
 linhas de aviso e erro do log do servidor, limpas por regras na máquina. Não envia o diário bruto nem o
 log bruto; conversa, texto digitado, nome e endereço ficam de fora.
-Os dados recebidos ficam por 400 dias.
+Os dados recebidos ficam por 400 dias. Para desligar, use "Contagens anônimas de uso" nas Configurações
+da máquina ou as variáveis de "Desligar pela máquina".
 
 A lista abaixo descreve o que o código faz. A fonte é
 [`crates/hangar-telemetry/src/events.rs`](../crates/hangar-telemetry/src/events.rs) (eventos e valores
@@ -331,8 +332,11 @@ No Windows, `~` é a pasta do seu usuário.
 
 ## Responder e mudar
 
-- Na abertura do desktop nativo e do Expo, máquinas que conhecem o mesmo aviso respondem juntas.
-  Fechar sem escolher não grava nada. O ajuste fica em "Contagens anônimas de uso" nas Configurações;
+- A telemetria vem ligada: máquina que nunca respondeu passa a enviar e, na abertura do desktop
+  nativo e do Expo, mostra uma vez o cartão "O Hangar manda dados anônimos de uso", com o que vai e o
+  que nunca vai. "Entendi" e "Desligar nas Configurações" marcam o cartão como visto (o segundo abre o
+  ajuste). O `GET /api/telemetry` diz `notice: true` enquanto ninguém viu o cartão. A recusa gravada
+  continua valendo e não volta a perguntar. O ajuste fica em "Contagens anônimas de uso" nas Configurações;
   o "Não enviar" do aviso aberto ali também grava a recusa da máquina ainda sem resposta.
 - `GET /api/telemetry` anuncia `consent_scope: 3` e, ligada, o `snapshot_period` que os apps
   devolvem com o retrato. Para ligar: `PUT {"consent":true,"consent_scope":3}`, que vale para a
@@ -352,8 +356,9 @@ No Windows, `~` é a pasta do seu usuário.
   convidado. São até quatro tentativas em segundo plano; se nenhuma chegar, o código vai ao diário de
   uso e o aviso não é tentado de novo.
 
-Sem resposta, nenhum contador é contado nem gravado: só existe o `telemetry.json`, com `consent: null` e
-os dois números aleatórios.
+Sem resposta, a coleta liga na subida: o `telemetry.json` grava um aceite marcado como padrão
+(`option_b.by_default`), que o primeiro sim desmarca. Com `HANGAR_TELEMETRY=0`, `DO_NOT_TRACK=1`, CI ou
+`.env` ilegível, nada liga. Desligar depois do padrão manda o aviso de recusa como `declined`.
 
 ## Desligar pela máquina
 

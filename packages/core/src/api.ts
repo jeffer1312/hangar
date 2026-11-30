@@ -3055,6 +3055,8 @@ export interface TelemetrySetting {
   consent_scope?: number;
   enabled?: boolean;
   snapshot_period?: string;
+  /** Ligada pelo padrão e o cartão informativo ainda não visto nesta máquina. */
+  notice?: boolean;
 }
 
 /** Sem `consent_scope` o servidor é anterior aos escopos e recebe o aviso antigo; escopo anunciado que o
@@ -3079,6 +3081,7 @@ function telemetryView(res: TelemetryReply | null | undefined): TelemetrySetting
   const snapshots = (scope === SETTINGS_CONSENT_SCOPE || scope === TELEMETRY_CONSENT_SCOPE) && res?.enabled === true && consent === true;
   return { consent, disabled_by: by === 'env' || by === 'ci' ? by : null,
     ...(scope === undefined ? {} : { consent_scope: scope, enabled: res?.enabled === true }),
+    ...(consent === true && res?.notice === true ? { notice: true } : {}),
     ...(snapshots && typeof period === 'string' && /^[a-f0-9]{32}$/.test(period) ? { snapshot_period: period } : {}) };
 }
 

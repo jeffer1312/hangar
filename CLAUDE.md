@@ -741,7 +741,9 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `telemetry_routes.rs` e `telemetry_hooks.rs`.** Um aceite só, o do escopo 3 no
   `PUT /api/telemetry`, cobre a opção B e o retrato diário de preferências do servidor e dos apps
   (`POST /api/telemetry`, lista fechada de `events::SETTINGS`); servidor que anuncia só o escopo 2
-  segue com o aviso de preferências. Um aceite anterior não liga B, e `consent: false` em qualquer
+  segue com o aviso de preferências. Máquina sem resposta coleta pelo padrão (aceite `by_default`; o
+  `GET` diz `notice` até o primeiro sim, e os apps mostram uma vez o cartão informativo); a recusa
+  gravada e os desligamentos do ambiente vencem. Um aceite anterior não liga B, e `consent: false` em qualquer
   versão revoga e apaga também as filas das versões anteriores. Fila e marcas de B são próprias
   (`telemetry-v3`); o booleano legado permanece desligado no aceite de B. Só sai ação comprovada do
   dono e situação de saúde da máquina, com campos de listas fechadas e descrições fixas, e as linhas de

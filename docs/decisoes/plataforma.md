@@ -6289,7 +6289,8 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   (argon2) e entrada só por convite de uso único; a primeira conta nasce pelo `telemetry-ingest
   set-user`, com a senha na entrada padrão. Ficou no lugar do Grafana que estava no plano: um serviço a
   menos na VPS e a mesma tela no PC e no celular.
-- **Opt-out com aviso, e nenhum contador antes da resposta.** O padrão é ligado, mas `consent: null`
+- **Opt-out com aviso, e nenhum contador antes da resposta.** (Substituída em 30/11/2026: ver
+  "Ligada por padrão, com cartão informativo".) O padrão é ligado, mas `consent: null`
   não conta nem grava contador. A subida já cria o `~/.hangar/telemetry.json` com `consent: null` e
   os dois ids aleatórios; só "Pode enviar" ou "Não enviar" gravam a escolha, e fechar o aviso pergunta
   de novo na próxima abertura. `false`, `HANGAR_TELEMETRY=0`, `DO_NOT_TRACK=1` e as variáveis de CI apagam a
@@ -6364,6 +6365,17 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   (`Telemetry::log_in`); o escopo continua 3, sem perguntar de novo a quem já aceitou, e o texto do
   aviso passou a citá-las para quem ainda vai responder. Limite aceito: quem aceitou antes leu um aviso
   que não citava as linhas limpas (dizia que logs brutos não saem, o que continua valendo).
+- **Ligada por padrão, com cartão informativo (30/11/2026).** Decisão do dono: a telemetria passa a vir
+  ligada. Máquina que nunca respondeu grava na subida um aceite do escopo 3 marcado `by_default` e
+  passa a coletar; o `GET /api/telemetry` diz `notice: true` até o primeiro `PUT` de sim, que só
+  desmarca o padrão e mantém o período de coleta. Os apps (nativo e Expo) mostram uma vez um cartão
+  informativo no lugar da pergunta, com o que vai e o que nunca vai, e os botões "Entendi" e "Desligar
+  nas Configurações"; os dois gravam o sim que marca o cartão como visto. Quem já aceitou segue igual; a
+  recusa gravada vence o padrão; `HANGAR_TELEMETRY=0`, `DO_NOT_TRACK=1`, CI e `.env` ilegível também.
+  O escopo continua 3: ninguém é perguntado de novo. A pergunta antiga só aparece para servidor que
+  ainda responde `consent: null` (versões anteriores). Desligar uma máquina que estava no padrão conta
+  como `declined` no aviso anônimo de recusa. Cliente antigo vê `consent: true` e não mostra o
+  cartão; recebe-o quando atualiza.
 - **Um aceite cobre tudo (27/11/2026, opção A).** Decisão do dono: no servidor com a opção B, o aceite
   do escopo 3 também libera o retrato diário de preferências do servidor e dos apps do PC e do
   celular, pela mesma rota `POST /api/telemetry` e pela mesma lista fechada de `events::SETTINGS`;

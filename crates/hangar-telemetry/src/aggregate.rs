@@ -392,6 +392,11 @@ impl Telemetry {
     /// `None` = ainda sem resposta.
     pub fn consent(&self) -> Option<bool> { lock(&self.settings).ok().and_then(|s| s.state.consent()) }
 
+    /// Coleta ligada pelo padrão cujo aviso informativo ninguém confirmou ainda.
+    pub fn notice(&self) -> bool {
+        lock(&self.settings).is_ok_and(|s| s.state.option_b.as_ref().is_some_and(|choice| choice.by_default))
+    }
+
     /// Carimbo local para só marcar linhas capturadas no período em vigor.
     pub fn collection(&self) -> Option<Collection> {
         let settings = lock(&self.settings).ok()?;
@@ -448,9 +453,11 @@ impl Telemetry {
                 next.option_b = None;
                 next.collection = None;
             } else if next.option_b.as_ref().is_none_or(|choice| choice.at > now) {
-                next.option_b = Some(Acceptance { scope: state::CONSENT_SCOPE, at: now });
+                next.option_b = Some(Acceptance { scope: state::CONSENT_SCOPE, at: now, by_default: false });
                 next.collection = None;
             }
+            // O "sim" a uma coleta ligada pelo padrão só marca o aviso como visto: o período segue.
+            if consent && let Some(choice) = next.option_b.as_mut() { choice.by_default = false; }
             if !consent || next.collection != settings.state.collection { self.close_post_gate()?; }
             let stored = state::store(&self.home, &next);
             // Se o disco recusar a revogação, não volta a enviar nesta vida.
@@ -468,7 +475,7 @@ impl Telemetry {
     /// devolver: no máximo um aviso por máquina, mesmo que o envio falhe. A marca que não se grava não
     /// manda nada e volta como a falha a registrar. Bloqueante.
     pub fn refuse(&self) -> io::Result<(Option<io::Error>, Option<Refusal>)> {
-        let accepted = self.consent() == Some(true);
+        let accepted = self.consent() == Some(true) && !self.notice();
         let applied = self.set_consent(false)?;
         let _io = lock(&self.io)?;
         let mut settings = lock(&self.settings)?;
@@ -625,6 +632,14 @@ impl Telemetry {
         let was_unreadable = std::mem::replace(&mut settings.env_unreadable, dotenv.is_err());
         if let Err(error) = &dotenv && !was_unreadable { self.note(Failure::Disk(io::Error::other(format!("telemetria: .env não lido: {error}")))); }
         settings.disabled = disabled;
+        // Sem resposta, a coleta nasce ligada; a recusa gravada e os desligamentos do ambiente vencem.
+        if settings.state.consent().is_none() && disabled.is_none() && !settings.env_unreadable && now.timestamp() > 0 {
+            let mut next = settings.state.clone();
+            next.legacy = Some(false);
+            next.option_b = Some(Acceptance { scope: state::CONSENT_SCOPE, at: now, by_default: true });
+            state::store(&self.home, &next)?;
+            settings.state = next;
+        }
         let on = settings.state.option_b.as_ref().is_some_and(|choice| choice.at <= now)
             && disabled.is_none() && !settings.env_unreadable;
         let mut next = settings.state.clone();
@@ -797,7 +812,8 @@ pub(crate) mod tests {
     fn telemetry_log_from_before_the_acceptance_or_after_revocation_is_not_recorded() {
         let fx = Fixture::new();
         let telemetry = fx.start_as_is();
-        log(&telemetry, LogLevel::Error, "sem aceite");
+        telemetry.set_consent(false).unwrap();
+        log(&telemetry, LogLevel::Error, "recusada");
         telemetry.set_consent(true).unwrap();
         let before = telemetry.consent_epoch();
         telemetry.set_consent(false).unwrap();
@@ -829,7 +845,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn legacy_and_scope_2_yes_do_not_enable_and_a_no_wipes_the_old_queues() {
+    fn legacy_and_scope_2_yes_fall_back_to_the_default_and_a_no_wipes_the_old_queues() {
         use serde_json::{Value, json};
         let fx = Fixture::new();
         let path = fx.home.path().join(".hangar/telemetry.json");
@@ -848,8 +864,8 @@ pub(crate) mod tests {
         for old_yes in [json!({"consent": true}), json!({"consent_scope": 2})] {
             std::fs::write(&path, with(old_yes)).unwrap();
             let telemetry = fx.start_as_is();
-            assert_eq!(telemetry.consent(), None);
-            assert!(!telemetry.enabled());
+            assert_eq!((telemetry.consent(), telemetry.notice()), (Some(true), true), "vira máquina sem resposta: ligada pelo padrão");
+            assert!(telemetry.enabled());
             assert_eq!(telemetry.owner().unwrap(), ("2".repeat(32), 123));
             let stored = read();
             assert!(stored.get("consent_scope").is_none() && stored["consent"] != json!(true), "{stored}");
@@ -935,7 +951,7 @@ pub(crate) mod tests {
     fn consent_epoch_rises_each_time_counting_turns_on() {
         let fx = Fixture::new();
         let telemetry = fx.start_as_is();
-        assert_eq!(telemetry.consent_epoch(), 0);
+        assert_eq!(telemetry.consent_epoch(), 1, "sem resposta, liga pelo padrão");
         telemetry.set_consent(true).unwrap();
         telemetry.set_consent(true).unwrap();
         assert_eq!(telemetry.consent_epoch(), 1, "já ligada não sobe");
@@ -954,17 +970,33 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn unanswered_consent_counts_and_writes_nothing() {
+    fn telemetry_unanswered_machine_collects_by_default_until_it_says_no() {
         let fx = Fixture::new();
+        let off: EnvLookup = Arc::new(|key: &str| (key == "HANGAR_TELEMETRY").then(|| "0".to_owned()));
+        let telemetry = fx.start_with(off);
+        assert_eq!((telemetry.consent(), telemetry.enabled()), (None, false), "o ambiente vence o padrão");
+        drop(telemetry);
+
         let telemetry = fx.start_as_is();
-        assert_eq!(telemetry.consent(), None);
+        assert_eq!((telemetry.consent(), telemetry.notice(), telemetry.enabled()), (Some(true), true, true));
+        let period = telemetry.collection().unwrap().id;
         telemetry.count(Event::MessageSent, message(), 1);
-        telemetry.duration(Event::SessionOpened, Dims::new(), Duration::from_millis(50));
         telemetry.save().unwrap();
-        assert!(telemetry.counters().is_empty());
+        assert!(fx.queue().join("2026-11-26.json").exists());
+        telemetry.set_consent(true).unwrap();
+        assert!(!telemetry.notice(), "o sim marca o aviso como visto");
+        assert_eq!(telemetry.collection().unwrap().id, period, "e a coleta segue a mesma");
+        drop(telemetry);
+        assert!(!fx.start_as_is().notice());
+
+        let telemetry = fx.start_as_is();
+        telemetry.set_consent(false).unwrap();
+        drop(telemetry);
+        let telemetry = fx.start_as_is();
+        assert_eq!((telemetry.consent(), telemetry.enabled()), (Some(false), false), "a recusa gravada vence o padrão");
         assert!(!fx.queue().exists());
         let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(fx.home.path().join(".hangar/telemetry.json")).unwrap()).unwrap();
-        assert_eq!(stored["consent"], serde_json::Value::Null);
+        assert_eq!(stored["consent"], false);
         assert!(is_id(stored["machine_id"].as_str().unwrap()));
         assert!(is_id(stored["owner_id"].as_str().unwrap()));
     }
@@ -1069,7 +1101,8 @@ pub(crate) mod tests {
     fn once_is_true_only_the_first_time() {
         let fx = Fixture::new();
         let telemetry = fx.start_as_is();
-        assert!(!telemetry.once("x").unwrap(), "sem consentimento nada é marcado");
+        telemetry.set_consent(false).unwrap();
+        assert!(!telemetry.once("x").unwrap(), "recusada, nada é marcado");
         telemetry.set_consent(true).unwrap();
         assert!(telemetry.once("x").unwrap());
         assert!(!telemetry.once("x").unwrap());
@@ -1094,6 +1127,7 @@ pub(crate) mod tests {
     fn consent_is_kept_when_applying_it_fails() {
         let fx = Fixture::new();
         let telemetry = fx.start_as_is();
+        telemetry.set_consent(false).unwrap();
         let today = fx.queue().join("2026-11-26.json");
         std::fs::create_dir_all(&today).unwrap();
         assert!(telemetry.set_consent(true).unwrap().is_some());
@@ -1197,13 +1231,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn unreadable_state_starts_over_unanswered() {
+    fn unreadable_state_starts_over_with_the_default() {
         let fx = Fixture::new();
         let (owner, _) = fx.start().owner().unwrap();
         std::fs::write(fx.home.path().join(".hangar/telemetry.json"), "{").unwrap();
         let telemetry = fx.start_as_is();
-        assert_eq!(telemetry.consent(), None);
-        assert!(!telemetry.enabled());
+        assert_eq!((telemetry.consent(), telemetry.notice()), (Some(true), true));
         assert_eq!(telemetry.take_notes().len(), 1);
         assert_ne!(telemetry.owner().unwrap().0, owner);
         assert_eq!(fx.start_as_is().owner().unwrap(), telemetry.owner().unwrap(), "o estado novo foi gravado");

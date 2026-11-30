@@ -634,7 +634,7 @@ fn private_view(value: Value) -> Response {
 fn view(telemetry: &Telemetry) -> Value {
     let period = telemetry.snapshot_period();
     let mut view = json!({"consent": telemetry.consent(), "consent_scope": CONSENT_SCOPE,
-        "disabled_by": telemetry.disabled_by().map(Disabled::as_str), "enabled": period.is_some()});
+        "disabled_by": telemetry.disabled_by().map(Disabled::as_str), "enabled": period.is_some(), "notice": telemetry.notice()});
     if let Some(period) = period { view["snapshot_period"] = json!(period); }
     view
 }
@@ -769,7 +769,7 @@ mod tests {
         let st = test_state(home.path(), false);
         let (status, body) = put(&st, r#"{"consent": true, "consent_scope": 3}"#, true).await;
         assert_eq!((status, &body["detail"]["code"]), (StatusCode::FORBIDDEN, &json!("telemetry_owner_only")));
-        assert_eq!(st.telemetry.as_ref().unwrap().consent(), None);
+        assert_eq!(st.telemetry.as_ref().unwrap().consent(), Some(false));
     }
 
     /// O aviso de recusa que sairia, num canal em vez da rede.
@@ -804,12 +804,12 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let st = test_state(home.path(), false);
         assert_eq!(request(&st, Method::GET, "", false).await,
-            (StatusCode::OK, json!({"consent": null, "consent_scope": 3, "disabled_by": null, "enabled": false})));
+            (StatusCode::OK, json!({"consent": false, "consent_scope": 3, "disabled_by": null, "enabled": false, "notice": false})));
         for body in [r#"{"consent": "sim"}"#, r#"{"consent": null}"#, r#"{"consent": true, "x": 1}"#, "{}", "nada"] {
             let (status, reply) = put(&st, body, false).await;
             assert_eq!((status, &reply["detail"]["code"]), (StatusCode::UNPROCESSABLE_ENTITY, &json!("erro_corpo_invalido")), "{body}");
         }
-        assert_eq!(st.telemetry.as_ref().unwrap().consent(), None);
+        assert_eq!(st.telemetry.as_ref().unwrap().consent(), Some(false));
         for body in [r#"{"consent": true}"#, r#"{"consent": true, "consent_scope": 2}"#, r#"{"consent": true, "consent_scope": 4}"#] {
             let (status, reply) = put(&st, body, false).await;
             assert_eq!((status, &reply["detail"]["code"]), (StatusCode::UNPROCESSABLE_ENTITY, &json!("telemetry_consent_scope_required")), "{body}");
@@ -819,8 +819,21 @@ mod tests {
         assert_eq!((active["consent"].as_bool(), active["consent_scope"].as_u64(), active["enabled"].as_bool()), (Some(true), Some(3), Some(true)));
         assert!(active["snapshot_period"].as_str().is_some());
         assert_eq!(put(&st, r#"{"consent": false}"#, false).await,
-            (StatusCode::OK, json!({"consent": false, "consent_scope": 3, "disabled_by": null, "enabled": false})));
+            (StatusCode::OK, json!({"consent": false, "consent_scope": 3, "disabled_by": null, "enabled": false, "notice": false})));
         assert!(!st.telemetry.as_ref().unwrap().enabled());
+    }
+
+    #[tokio::test]
+    async fn telemetry_unanswered_machine_is_on_with_the_notice_until_a_yes() {
+        let home = tempfile::tempdir().unwrap();
+        let (mut st, fresh_home) = (test_state(home.path(), false), tempfile::tempdir().unwrap());
+        Arc::get_mut(&mut st).unwrap().telemetry = Some(Arc::new(Telemetry::for_test(fresh_home.path(), Arc::new(chrono::Utc::now))));
+        let (_, fresh) = request(&st, Method::GET, "", false).await;
+        assert_eq!((fresh["consent"].as_bool(), fresh["enabled"].as_bool(), fresh["notice"].as_bool()), (Some(true), Some(true), Some(true)));
+        let (status, seen) = put(&st, r#"{"consent": true, "consent_scope": 3}"#, false).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!((seen["notice"].as_bool(), seen["snapshot_period"].clone()), (Some(false), fresh["snapshot_period"].clone()),
+            "o Entendi marca o aviso como visto e a coleta segue");
     }
 
     #[tokio::test]
@@ -1050,6 +1063,7 @@ mod tests {
         let home = tempfile::tempdir().unwrap();
         let now: DateTime<Utc> = "2026-11-27T12:00:00Z".parse().unwrap();
         let telemetry = Telemetry::for_test(home.path(), Arc::new(move || now));
+        telemetry.set_consent(false).unwrap();
         let diag = crate::diag::DiagClient::new();
         let item = |period: Value| json!({"snapshot_period": period, "cliente": "native", "device": "a-1", "ts": now,
             "values": {"theme": "dark"}});

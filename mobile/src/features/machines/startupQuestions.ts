@@ -1,6 +1,8 @@
 import { Alert, Linking } from 'react-native';
+import { router } from 'expo-router';
 import { SETTINGS_CONSENT_SCOPE, TELEMETRY_CONSENT_SCOPE, putAutoReportEm, putTelemetry, registrarDiag, type PendingTelemetry, type Server } from '@hangar/core';
 import { onTelemetrySaved } from '../../net/telemetrySaved';
+import { showTelemetryNotice } from './TelemetryNotice';
 import { toast } from '../../ui/Toast';
 import * as m from '../../paraglide/messages';
 
@@ -43,23 +45,40 @@ export async function saveTelemetryChoice(server: Server, value: boolean, scope:
   return saved;
 }
 
-/** O aviso da abertura: só "Pode enviar" e "Não enviar" gravam, em todas as máquinas de `pending`.
- *  Fechar sem escolher deixa sem resposta, e a pergunta volta na próxima abertura. */
+/** O aviso da abertura. Máquina ligada pelo padrão (`notice`) recebe o cartão informativo; as duas
+ *  respostas dele gravam o aceite, o que marca o cartão como visto. As ainda sem resposta recebem a
+ *  pergunta: só "Pode enviar" e "Não enviar" gravam. Fechar sem escolher não grava, e o aviso volta
+ *  na próxima abertura. */
 export async function askTelemetry(pending: readonly PendingTelemetry[]): Promise<void> {
+  const open = pending.filter(({ shown }) => !shown.disabled_by);
+  // O nome repetido em outro aviso também confunde: o endereço desambigua contra todas as máquinas.
+  const labelsOf = (group: readonly PendingTelemetry[]) => group.map(({ server }) => pending.filter((item) => item.server.label === server.label).length > 1
+    ? `${server.label} (${new URL(server.baseUrl).host})` : server.label);
+  const save = (group: readonly PendingTelemetry[], labels: string[], value: boolean) => {
+    void Promise.allSettled(group.map(({ server, shown }) => saveTelemetryChoice(server, value, shown.consent_scope))).then((results) => {
+      const failed = labels.filter((_, i) => results[i].status === 'rejected');
+      if (failed.length) toast.erro(m.auto_report_save_failed({ machines: failed.join(', ') }));
+    });
+  };
+  const notice = open.filter(({ shown }) => shown.notice === true);
+  if (notice.length) {
+    const labels = labelsOf(notice);
+    const choice = await showTelemetryNotice(labels.join(', '));
+    if (choice) save(notice, labels, true);
+    if (choice === 'settings') openTelemetrySetting(notice[0].server);
+  }
   // Um aviso por texto: as máquinas da opção B primeiro, depois as anteriores a ela.
   for (const scope of [TELEMETRY_CONSENT_SCOPE, SETTINGS_CONSENT_SCOPE, undefined]) {
-    const group = pending.filter(({ shown }) => shown.consent_scope === scope && !shown.disabled_by);
+    const group = open.filter(({ shown }) => shown.notice !== true && shown.consent_scope === scope);
     if (!group.length) continue;
-    // O nome repetido em outro aviso também confunde: o endereço desambigua contra todas as máquinas.
-    const labels = group.map(({ server }) => pending.filter((item) => item.server.label === server.label).length > 1
-      ? `${server.label} (${new URL(server.baseUrl).host})` : server.label);
-    await confirmTelemetry(labels.join(', '), scope, (value) => {
-      void Promise.allSettled(group.map(({ server, shown }) => saveTelemetryChoice(server, value, shown.consent_scope))).then((results) => {
-        const failed = labels.filter((_, i) => results[i].status === 'rejected');
-        if (failed.length) toast.erro(m.auto_report_save_failed({ machines: failed.join(', ') }));
-      });
-    });
+    const labels = labelsOf(group);
+    await confirmTelemetry(labels.join(', '), scope, (value) => save(group, labels, value));
   }
+}
+
+/** A linha "Contagens anônimas de uso" da máquina, onde a pessoa desliga. */
+export function openTelemetrySetting(server: Server): void {
+  router.push({ pathname: '/config/maquina', params: { id: server.id, view: 'maintenance', focus: 'telemetry' } } as never);
 }
 
 /** Mesma explicação na abertura e no ajuste; fechar sem escolher não grava. */

@@ -43,6 +43,9 @@ pub(crate) struct State {
 pub(crate) struct Acceptance {
     pub(crate) scope: u32,
     pub(crate) at: DateTime<Utc>,
+    /// Ligada pelo padrão, sem resposta da pessoa: o aviso informativo ainda não foi visto.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) by_default: bool,
 }
 
 impl State {

@@ -30,6 +30,7 @@ import { installNotificationHandler, pushRegistrationKey, registerExpoPush, retr
 import { getLocale } from '../src/paraglide/runtime';
 import { autoReportUnanswered, registrarDiag, telemetryUnanswered } from '@hangar/core';
 import { askAutoReport, askTelemetry } from '../src/features/machines/startupQuestions';
+import { TelemetryNoticeHost } from '../src/features/machines/TelemetryNotice';
 import { dropLegacyPendingNews, loadArrivedNews, whatsNewHref } from '../src/features/updates/pending';
 import { configureVideoCache } from '../src/features/attachments/videoCache';
 
@@ -241,6 +242,7 @@ export default function Layout() {
         <VaultRequestSheet />
         <IntegrationRequestSheet />
         <OutboxRequestSheet />
+        <TelemetryNoticeHost />
         <TourHost enabled={!withoutServer} />
         <Toaster position="top-center" />
       </GestureHandlerRootView>
