@@ -5,6 +5,7 @@ const GLOBAL: &[(&str, &str)] = &[
     ("GET", "/api/model-options"),
     ("GET", "/api/engines"),
     ("GET", "/api/harness/codex/opcoes"),
+    ("POST", "/api/dictation/transcribe"),
     ("POST", "/api/ditado/relimpar"),
     ("POST", "/api/pensamento/pt"),
     ("POST", "/api/tts"),
