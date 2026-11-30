@@ -400,6 +400,9 @@ async fn update_machine_step_failing_changes_nothing() {
     assert_eq!(machine.current(), old);
     assert_eq!(restart.count.load(Ordering::SeqCst), 0);
     assert!(machine.applied().is_empty(), "passo que falhou não entra no registro");
+    let state = machine.state();
+    assert!(state["passo_falhou"].as_str().is_some_and(|id| !id.is_empty()), "a rodada grava qual passo falhou: {state:?}");
+    assert_eq!(state["passo_saida"], "code_1");
 }
 
 /// O passo sobe a versão nova (como o `install.ps1 -Update` faz) e depois falha.
@@ -849,6 +852,16 @@ fn update_steps_read_like_python_and_register_after_the_proof() {
     let error = apply_machine_steps(&root, home.path(), &state_dir, &runner, &state).unwrap_err();
     assert!(error.to_string().contains("nao-existe"), "{error}");
     assert!(!steps::applied(&state_dir).unwrap().contains("2026-01-07-c"));
+    let failed = |error: UpdateError| match error { UpdateError::StepFailed { id, exit, .. } => (id, exit), other => panic!("{other:?}") };
+    assert_eq!(failed(error), ("2026-01-07-c".to_owned(), "proof_missing"), "a telemetria sabe qual passo e como");
+
+    // O comando que sai com erro diz o código em faixa, nunca a saída.
+    struct Fails;
+    impl StepRunner for Fails {
+        fn run(&self, _command: &str, _cwd: &Path) -> StepRun { StepRun { code: Some(3), output: "##HANGAR-FALHA## motivo".into() } }
+    }
+    let error = apply_machine_steps(&root, home.path(), &state_dir, &Fails, &state).unwrap_err();
+    assert_eq!(failed(error), ("2026-01-07-c".to_owned(), "code_other"));
 }
 
 /// P-44: o vizinho com o mesmo comando não roda de novo, salvo quando a prova dele falta: aí roda
@@ -917,6 +930,7 @@ fn update_shell_runner_runs_in_the_version_root() {
     assert_eq!(ok, StepRun { code: Some(0), output: "C 1\n".into() });
     assert!(dir.path().join("saida").exists());
     assert_eq!(runner.run("exit 3", dir.path()).code, Some(3));
+    assert_eq!(runner.run("kill -9 $$", dir.path()).code, Some(137), "morto por sinal sai como no shell, não como prazo");
     let slow = ShellRunner { timeout: Duration::from_millis(200) }.run("sleep 5", dir.path());
     assert_eq!(slow.code, None, "estourou o prazo");
 }

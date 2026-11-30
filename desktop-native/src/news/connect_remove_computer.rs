@@ -1,9 +1,9 @@
-//! `connect-remover-computador`: o "⋯" de um computador fora do ar abre "Remover da conta", a confirmação aparece e o
-//! bloco sai da grade "Seus computadores".
+//! `connect-remover-computador`: o "⋯" de um computador fora do ar abre "Remover da conta", a confirmação aparece e a
+//! linha sai da lista de computadores da conta.
 
 use std::time::Instant;
 use gpui_kit::{base::Selectable, component::{ActiveTheme, StyledExt, button::*, dialog::DialogFooter}, prelude::FluentBuilder, *};
-use crate::{app::{self, chrome, ComputerLook}, i18n::{tr, tr_shared}, theme};
+use crate::{app::{self, chrome, ConnectBit, ConnectRow}, i18n::{tr, tr_shared}, theme};
 
 const CYCLE: f32 = 6.;
 /// O ponteiro chega ao "⋯" do computador fora do ar.
@@ -14,9 +14,9 @@ const MENU: f32 = 1.1;
 const PICK: f32 = 1.8;
 /// O clique: o menu fecha e a confirmação aparece.
 const CONFIRM: f32 = 2.3;
-/// Confirmado: o bloco diz que está removendo.
+/// Confirmado: a linha diz que está removendo.
 const REMOVING: f32 = 3.5;
-/// O bloco some em `FADE_STEPS` degraus de `FADE_STEP`.
+/// A linha some em `FADE_STEPS` degraus de `FADE_STEP`.
 const FADE: f32 = 4.3;
 const FADE_STEP: f32 = 0.08;
 const FADE_STEPS: u8 = 3;
@@ -28,7 +28,7 @@ struct Frame {
     picked: bool,
     confirm: bool,
     removing: bool,
-    /// Degrau da saída do bloco (0 = começando); `None` fora da saída.
+    /// Degrau da saída da linha (0 = começando); `None` fora da saída.
     fading: Option<u8>,
     gone: bool,
 }
@@ -55,13 +55,14 @@ fn until_next_step(t: f32) -> f32 {
     fade.chain([HOVER, MENU, PICK, CONFIRM, REMOVING, FADE, CYCLE]).filter(|b| *b > t).fold(CYCLE, f32::min) - t
 }
 
-/// Abaixo desta largura (o cartão deitado do "Atualizar?") fica só o bloco que sai, com o menu.
+/// Abaixo desta largura (o cartão deitado do "Atualizar?") fica só a linha que sai, com o menu.
 const COMPACT_BELOW: f32 = 240.;
-/// Alturas fixas do palco: o cartão não pula quando o bloco sai.
+/// Alturas fixas do palco: o cartão não pula quando a linha sai.
 const STAGE_HEIGHT: f32 = 336.;
 const COMPACT_HEIGHT: f32 = 118.;
-/// Onde o menu nasce, medido do topo do bloco: logo abaixo do "⋯".
-const MENU_TOP: f32 = 46.;
+/// Onde o menu nasce, medido do topo da linha, à esquerda do "⋯": a caixa da lista corta o que passa dela.
+const MENU_TOP: f32 = 8.;
+const MENU_RIGHT: f32 = 48.;
 /// O computador que sai, na ordem das amostras.
 const TARGET: usize = 1;
 
@@ -72,7 +73,7 @@ const MACHINES: [(&str, bool); 2] = [("news_tags_sample_machine", true), ("news_
 fn menu(picked: bool, cx: &App) -> Div {
     let item = div().flex().items_center().h(app::menu_item_height()).refine_style(&app::menu_item_look())
         .when(picked, |el| el.bg(cx.theme().tokens.accent)).child(app::computer_remove_item());
-    div().w(px(app::COMPUTER_MENU_WIDTH)).refine_style(&app::menu_surface_look())
+    div().w(px(app::COMPUTER_MENU_WIDTH)).max_w_full().refine_style(&app::menu_surface_look())
         .child(div().flex().flex_col().refine_style(&app::menu_list_look()).child(item))
 }
 
@@ -94,38 +95,30 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
     };
     let compact = width < px(COMPACT_BELOW);
     let pad = if compact { 8. } else { 14. };
-    let account = tr_shared("news_login_sample_user", &[]);
     let target_name = tr_shared(MACHINES[TARGET].0, &[]);
-    // Os blocos como a página os monta: esta máquina com o selo e o Desligar, os outros com o "⋯".
-    let this = app::computer_block(ComputerLook { id: "news-this".into(), name: tr_shared("news_connect_sample_machine", &[]), online: true,
-        this: true, removing: false, error: None },
-        None, Some(app::this_computer_off_button(false).tab_stop(false).into_any_element()));
-    let others = MACHINES.iter().enumerate().map(|(i, (key, online))| {
+    // As linhas como a página as monta: esta máquina com a etiqueta "este", os outros com o "⋯".
+    let this = app::connect_row(ConnectRow { id: "news-this".into(), name: tr_shared("news_connect_sample_machine", &[]),
+        badge: Some(app::connect_this_badge()), legend: vec![vec![ConnectBit::Online(true)]], error: None }, None, true);
+    let left: Vec<(usize, &(&str, bool))> = MACHINES.iter().enumerate().filter(|(i, _)| !(*i == TARGET && f.gone)).collect();
+    let count = (1 + left.len(), 1 + left.iter().filter(|(_, (_, online))| *online).count());
+    let rows = left.into_iter().filter(|(i, _)| !compact || *i == TARGET).map(|(i, (key, online))| {
         let id = format!("news-remove-{i}");
         let name = tr_shared(key, &[]);
         let target = i == TARGET;
         let menu_button = app::computer_menu_button(&id, &name, f.removing).tab_stop(false).selected(target && f.hover);
-        // No ar e fora deste app: o Adicionar; fora do ar, o bloco já diz tudo.
-        let footer = online.then(|| app::computer_add_button(&id, false, false).tab_stop(false).into_any_element());
-        let look = ComputerLook { id, name, online: *online, this: false, removing: target && f.removing, error: None };
-        let block = app::computer_block(look, Some(menu_button.into_any_element()), footer).relative();
-        let block = match f.fading { Some(step) if target => block.opacity(1. - (step as f32 + 1.) / (FADE_STEPS as f32 + 1.)), _ => block };
-        block.when(target && f.menu, |el| el.child(div().absolute().top(px(MENU_TOP)).right(px(12.)).child(menu(f.picked, cx))))
+        let mut legend = vec![vec![ConnectBit::Online(*online)]];
+        if target && f.removing { legend.push(vec![ConnectBit::Text(tr("connect_computer_removing"))]); }
+        let row = app::connect_row(ConnectRow { id, name, badge: None, legend, error: None }, Some(menu_button.into_any_element()), compact).relative();
+        let row = match f.fading { Some(step) if target => row.opacity(1. - (step as f32 + 1.) / (FADE_STEPS as f32 + 1.)), _ => row };
+        row.when(target && f.menu, |el| el.child(div().absolute().top(px(MENU_TOP)).right(px(if compact { 4. } else { MENU_RIGHT })).child(menu(f.picked, cx))))
+            .into_any_element()
     });
-    let mut blocks: Vec<AnyElement> = Vec::new();
-    for (i, block) in others.enumerate() {
-        if i == TARGET && f.gone { continue; }
-        if compact && i != TARGET { continue; }
-        blocks.push(block.into_any_element());
-    }
     let content = if compact {
-        div().flex().flex_col().children(blocks)
+        app::settings_box().children(rows)
     } else {
-        let columns = app::computer_columns(f32::from(width) - 2. * pad);
-        div().flex().flex_col().gap_3().child(app::computers_head(&account))
-            .child(app::computers_grid(columns).child(this).children(blocks))
+        div().flex().flex_col().gap_3().child(app::computers_head(Some(count))).child(app::settings_box().child(this).children(rows))
     };
-    // A confirmação cobre a grade como o diálogo cobre a janela; no cartão deitado não cabe e o roteiro vai direto à saída.
+    // A confirmação cobre a lista como o diálogo cobre a janela; no cartão deitado não cabe e o roteiro vai direto à saída.
     let confirm = (f.confirm && !compact).then(|| div().absolute().top_0().left_0().size_full().flex().items_center().justify_center()
         .bg(theme::background().alpha(0.55)).child(confirm_card(&target_name, cx)));
     div().id("news-connect-remove-computer").relative().w(width).h(px(if compact { COMPACT_HEIGHT } else { STAGE_HEIGHT })).p(px(pad))

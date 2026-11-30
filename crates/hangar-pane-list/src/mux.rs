@@ -105,7 +105,12 @@ fn shared_panes(program: &OsString) -> SharedPanes {
 }
 
 /// A comparação com o CLI limita a leitura direta do psmux aos servidores conferidos.
-struct Direct { dir: std::path::PathBuf, gate: std::sync::Arc<std::sync::Mutex<Gate>> }
+struct Direct { dir: std::path::PathBuf, gate: std::sync::Arc<std::sync::Mutex<GateState>> }
+
+/// O portão de uma pasta e o que ele já contou: quedas seguidas, para a espera, e o último motivo que foi ao
+/// log e ao diário.
+#[derive(Default)]
+struct GateState { gate: Gate, strikes: u8, logged: Option<&'static str>, reported: Option<&'static str> }
 
 type GateKey = (OsString, std::path::PathBuf);
 
@@ -115,14 +120,61 @@ static MISSES: std::sync::Mutex<Vec<(std::path::PathBuf, &'static str)>> = std::
 /// Uma entrada por leitura direta concluída, por pasta de dados: o que os testes contam.
 #[cfg(test)]
 static DIRECT_READS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+/// As quedas que foram ao diário, por pasta de dados.
+#[cfg(test)]
+static REPORTS: std::sync::Mutex<Vec<(std::path::PathBuf, DirectOff)>> = std::sync::Mutex::new(Vec::new());
+
+/// A versão do programa como sai no diário: lista fechada, nunca o texto do `-V`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PsmuxVersion { BelowMin, MinOrNewer, Unreadable }
+
+impl PsmuxVersion {
+    pub fn as_str(self) -> &'static str {
+        match self { Self::BelowMin => "below_min", Self::MinOrNewer => "min_or_newer", Self::Unreadable => "unreadable" }
+    }
+
+    /// `-V` sem resposta ou sem a versão do psmux é `Unreadable`; a causa da queda separa os dois.
+    fn of(output: Option<&str>) -> Self {
+        match output.and_then(hangar_psmux::version) {
+            None => Self::Unreadable,
+            Some(number) if number >= hangar_psmux::MIN_VERSION => Self::MinOrNewer,
+            Some(_) => Self::BelowMin,
+        }
+    }
+}
+
+/// A lista passou a ir pelo CLI: `cause` é o código `psmux_direct_*` da queda.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DirectOff { pub cause: &'static str, pub version: PsmuxVersion }
+
+static DIRECT_OFF_HOOK: std::sync::OnceLock<fn(DirectOff) -> bool> = std::sync::OnceLock::new();
+
+/// Quem grava cada queda no diário e diz se gravou; só o primeiro vale. Sem ele, ou sem gravar (telemetria
+/// ainda sem aceite), a queda não conta como avisada e volta a ser avisada na próxima, para a da subida não
+/// se perder antes de o servidor ligar o diário.
+pub fn on_direct_off(hook: fn(DirectOff) -> bool) { let _ = DIRECT_OFF_HOOK.set(hook); }
+
+/// Identidade do executável: outro caminho, tamanho ou data é outro programa, e só então o `-V` é lido de novo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Stamp { path: std::path::PathBuf, len: u64, modified: std::time::SystemTime }
+
+fn stamp(program: &std::ffi::OsStr) -> Option<Stamp> {
+    let env: Vec<(String, String)> = std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect();
+    let path = hangar_core::process::resolve_program(program.to_str()?, env.iter().map(|(k, v)| (k, v)))?;
+    let meta = std::fs::metadata(&path).ok()?;
+    Some(Stamp { path, len: meta.len(), modified: meta.modified().ok()? })
+}
+
+/// A versão lida de cada programa, com a identidade do executável na leitura. `-V` sem resposta não entra.
+static VERSIONS: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<OsString, (Stamp, PsmuxVersion)>>> =
+    std::sync::LazyLock::new(Default::default);
 
 /// A conferência é do programa e da pasta de dados, não do `Mux`: quem cria um por pedido a reaproveita.
-type Gates = std::collections::HashMap<GateKey, std::sync::Arc<std::sync::Mutex<Gate>>>;
+type Gates = std::collections::HashMap<GateKey, std::sync::Arc<std::sync::Mutex<GateState>>>;
 static GATES: std::sync::LazyLock<std::sync::Mutex<Gates>> = std::sync::LazyLock::new(Default::default);
 
-fn shared_gate(program: &OsString, dir: &std::path::Path) -> std::sync::Arc<std::sync::Mutex<Gate>> {
-    GATES.lock().unwrap_or_else(|e| e.into_inner()).entry((program.clone(), dir.to_path_buf()))
-        .or_insert_with(|| std::sync::Arc::new(std::sync::Mutex::new(Gate::Unchecked))).clone()
+fn shared_gate(program: &OsString, dir: &std::path::Path) -> std::sync::Arc<std::sync::Mutex<GateState>> {
+    GATES.lock().unwrap_or_else(|e| e.into_inner()).entry((program.clone(), dir.to_path_buf())).or_default().clone()
 }
 
 /// A pasta do psmux cuja leitura direta de `program` está conferida agora para o servidor `base`. A
@@ -131,7 +183,7 @@ fn shared_gate(program: &OsString, dir: &std::path::Path) -> std::sync::Arc<std:
 pub fn verified_direct(program: &std::ffi::OsStr, base: &str) -> Option<std::path::PathBuf> {
     let gates: Vec<_> = GATES.lock().unwrap_or_else(|e| e.into_inner()).iter()
         .filter(|((p, _), _)| p.as_os_str() == program).map(|((_, dir), gate)| (dir.clone(), gate.clone())).collect();
-    gates.into_iter().find(|(_, gate)| matches!(&*gate.lock().unwrap_or_else(|e| e.into_inner()),
+    gates.into_iter().find(|(_, gate)| matches!(&gate.lock().unwrap_or_else(|e| e.into_inner()).gate,
         Gate::Verified { servers, at } if at.elapsed() < REVALIDATE && servers.iter().any(|s| s.base == base)))
         .map(|(dir, _)| dir)
 }
@@ -139,23 +191,29 @@ pub fn verified_direct(program: &std::ffi::OsStr, base: &str) -> Option<std::pat
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn verify_for_test(program: &str, dir: &std::path::Path, servers: Vec<hangar_psmux::Server>) {
-    *shared_gate(&program.into(), dir).lock().unwrap() = Gate::Verified { servers, at: std::time::Instant::now() };
+    shared_gate(&program.into(), dir).lock().unwrap().gate = Gate::Verified { servers, at: std::time::Instant::now() };
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 enum Gate {
-    /// Versão do programa ainda não lida.
+    /// Versão do programa ainda não conferida.
+    #[default]
     Unchecked,
     /// Comparações que não bateram (ou leituras que falharam) desde a última conferência.
     Trying(u8),
     /// Vale para estes servidores até `REVALIDATE` depois de `at`.
     Verified { servers: Vec<hangar_psmux::Server>, at: std::time::Instant },
-    /// Versão fora da lista, `-V` sem resposta ou tentativas esgotadas; tenta de novo após `REVALIDATE`.
-    Off { at: std::time::Instant },
+    /// Versão fora da lista: confere o executável de novo após `REVALIDATE`. `-V` sem resposta ou
+    /// tentativas esgotadas (`backoff`): tenta de novo após a espera de `BACKOFF`.
+    Off { at: std::time::Instant, backoff: bool },
 }
 
 /// Rodar o CLI de novo detecta troca do programa e conserva a limpeza do registro do psmux.
 const REVALIDATE: Duration = Duration::from_secs(30);
+
+/// Espera depois de cada queda seguida, em múltiplos de `REVALIDATE` (30 s, 1 min, 5 min e daí 30 min):
+/// a resposta não muda sozinha, e cada tentativa abre o CLI e o servidor de novo.
+const BACKOFF: [u32; 4] = [1, 2, 10, 60];
 
 /// Reserva tempo para o CLI mesmo quando o servidor direto demora.
 const DIRECT_BUDGET: Duration = Duration::from_millis(250);
@@ -164,16 +222,45 @@ const DIRECT_TRIES: u8 = 3;
 enum DirectRead { Served(String), Compare(hangar_psmux::Listing), Skip }
 
 impl Direct {
-    fn gate(&self) -> Gate { self.gate.lock().unwrap_or_else(|e| e.into_inner()).clone() }
-    fn set(&self, gate: Gate) { *self.gate.lock().unwrap_or_else(|e| e.into_inner()) = gate; }
-    /// Uma tentativa sem conferência; a terceira seguida desliga o direto nesta vida do servidor.
+    fn state(&self) -> std::sync::MutexGuard<'_, GateState> { self.gate.lock().unwrap_or_else(|e| e.into_inner()) }
+    fn gate(&self) -> Gate { self.state().gate.clone() }
+    fn set(&self, gate: Gate) { self.state().gate = gate; }
+    /// Conferido: zera a espera, e a próxima queda volta a ser avisada.
+    fn verified(&self, servers: Vec<hangar_psmux::Server>) {
+        *self.state() = GateState { gate: Gate::Verified { servers, at: std::time::Instant::now() }, ..GateState::default() };
+    }
+    /// Uma tentativa sem conferência; a terceira seguida desliga o direto até a espera vencer.
     fn missed(&self, code: &'static str) {
         #[cfg(test)]
         MISSES.lock().unwrap().push((self.dir.clone(), code));
         let tries = match self.gate() { Gate::Trying(n) => n + 1, _ => 1 };
         if tries < DIRECT_TRIES { self.set(Gate::Trying(tries)); return; }
-        self.set(Gate::Off { at: std::time::Instant::now() });
-        tracing::warn!(code, "psmux: leitura direta desligada; a lista segue pelo CLI");
+        self.off(code, PsmuxVersion::MinOrNewer, None, true);
+    }
+    /// Desliga o direto. O diário recebe a queda só quando o motivo muda, não a cada nova tentativa.
+    fn off(&self, code: &'static str, version: PsmuxVersion, seen: Option<&str>, backoff: bool) {
+        // O motivo fica reservado já sob a trava: duas leituras que caem juntas no mesmo servidor avisam uma vez só.
+        let (new, before) = {
+            let mut state = self.state();
+            state.gate = Gate::Off { at: std::time::Instant::now(), backoff };
+            if backoff { state.strikes = state.strikes.saturating_add(1); }
+            let before = state.reported.replace(code);
+            (state.logged.replace(code) != Some(code), (before != Some(code)).then_some(before))
+        };
+        // A versão recusada é reconferida a cada `REVALIDATE` sem abrir nada: só o motivo novo vai ao log.
+        if (new || backoff) && hangar_core::warn_limit::allow(None, code) {
+            let seen = seen.map(|v| v.split_whitespace().collect::<Vec<_>>().join(" "));
+            tracing::warn!(code, version = version.as_str(), ?seen, "psmux: leitura direta desligada; a lista segue pelo CLI");
+        }
+        if let Some(before) = before && !self.report(DirectOff { cause: code, version }) {
+            let mut state = self.state();
+            if state.reported == Some(code) { state.reported = before; }
+        }
+    }
+    fn report(&self, off: DirectOff) -> bool {
+        #[cfg(test)]
+        REPORTS.lock().unwrap().push((self.dir.clone(), off));
+        cfg!(test) || DIRECT_OFF_HOOK.get().is_some_and(|hook| hook(off))
     }
 }
 
@@ -275,7 +362,7 @@ impl Mux {
         if let (Some(direct), Some(listing)) = (&self.direct, unverified) {
             // Conferido byte a byte, e só para estes servidores: outro `-L` ou outra pasta não bate.
             if out.status.success() && !listing.servers.is_empty() && listing.text.as_bytes() == out.stdout.as_slice() {
-                direct.set(Gate::Verified { servers: listing.servers, at: std::time::Instant::now() });
+                direct.verified(listing.servers);
             } else {
                 #[cfg(test)]
                 MISSES.lock().unwrap().push((direct.dir.clone(), Box::leak(format!("cli {:?} {:?} x direto {:?}",
@@ -299,6 +386,12 @@ impl Mux {
     #[cfg(test)]
     fn direct_budget(mut self, budget: Duration) -> Self { self.direct_budget = budget; self }
 
+    /// Publica como se a leitura tivesse começado há `age`.
+    #[cfg(test)]
+    fn share_aged(&self, age: Duration, panes: std::sync::Arc<Vec<Pane>>) {
+        self.share(std::time::Instant::now().checked_sub(age).unwrap(), panes);
+    }
+
     /// Estado do portão e motivos das falhas desta pasta, para a mensagem de um teste que falhou.
     #[cfg(test)]
     fn why(&self) -> String {
@@ -307,32 +400,43 @@ impl Mux {
         format!("portão {:?}, falhas {misses:?}", direct.gate())
     }
 
+    /// A versão do programa, relida só quando o executável muda. Sem a identidade do arquivo, lê sempre. O último
+    /// campo diz se o `-V` respondeu: só a resposta vai ao cache, então a versão guardada sempre respondeu.
+    async fn version_band(&self, deadline: tokio::time::Instant) -> (PsmuxVersion, Option<String>, bool) {
+        let stamp = stamp(&self.program);
+        if let Some(stamp) = &stamp
+            && let Some((seen, band)) = VERSIONS.lock().unwrap_or_else(|e| e.into_inner()).get(&self.program)
+            && seen == stamp { return (*band, None, true); }
+        // É a versão do programa chamado; a dos servidores vivos fica provada só pela comparação.
+        // Tem o orçamento da leitura direta: um `-V` lento não tira o prazo do CLI.
+        let (_, probe) = direct_window(tokio::time::Instant::now(), deadline, self.direct_budget);
+        let version = self.version_until(probe).await;
+        let band = PsmuxVersion::of(version.as_deref());
+        if let Some(stamp) = stamp.filter(|_| version.is_some()) {
+            VERSIONS.lock().unwrap_or_else(|e| e.into_inner()).insert(self.program.clone(), (stamp, band));
+        }
+        let answered = version.is_some();
+        (band, version, answered)
+    }
+
     async fn read_direct(&self, direct: &Direct, deadline: tokio::time::Instant) -> DirectRead {
-        let mut gate = direct.gate();
+        let (mut gate, strikes) = { let state = direct.state(); (state.gate.clone(), state.strikes) };
         match &gate {
-            Gate::Off { at } if at.elapsed() < self.revalidate => return DirectRead::Skip,
-            Gate::Off { .. } => gate = Gate::Unchecked,
+            Gate::Off { at, backoff } => {
+                if at.elapsed() < off_wait(self.revalidate, strikes, *backoff) { return DirectRead::Skip; }
+                gate = Gate::Unchecked;
+            }
             Gate::Verified { at, .. } if at.elapsed() >= self.revalidate => gate = Gate::Unchecked,
             _ => {}
         }
         if matches!(gate, Gate::Unchecked) {
-            // É a versão do programa chamado; a dos servidores vivos fica provada só pela comparação.
-            // Tem o orçamento da leitura direta: um `-V` lento não tira o prazo do CLI.
-            let (_, probe) = direct_window(tokio::time::Instant::now(), deadline, self.direct_budget);
-            let version = self.version_until(probe).await;
-            let code = match &version {
-                Some(v) if hangar_psmux::known_version(v) => None,
-                Some(_) => Some("psmux_direct_version"),
-                None => Some("psmux_direct_version_unread"),
-            };
-            gate = match code { None => Gate::Trying(0), Some(_) => Gate::Off { at: std::time::Instant::now() } };
-            direct.set(gate.clone());
-            if let Some(code) = code {
-                if hangar_core::warn_limit::allow(None, code) {
-                    let version = version.as_deref().map(|v| v.split_whitespace().collect::<Vec<_>>().join(" "));
-                    tracing::warn!(code, ?version, "psmux: versão do programa não conferida; a lista segue pelo CLI");
-                }
-                return DirectRead::Skip;
+            let (band, seen, answered) = self.version_band(deadline).await;
+            match band {
+                PsmuxVersion::MinOrNewer => { gate = Gate::Trying(0); direct.set(gate.clone()); }
+                // Sem resposta pode ser a máquina carregada: tenta de novo com a espera. Versão lida só muda com o executável,
+                // e a resposta sem a versão do psmux também.
+                PsmuxVersion::Unreadable if !answered => { direct.off("psmux_direct_version_unread", band, None, true); return DirectRead::Skip; }
+                _ => { direct.off("psmux_direct_version", band, seen.as_deref(), false); return DirectRead::Skip; }
             }
         }
         let (until, wait) = direct_window(tokio::time::Instant::now(), deadline, self.direct_budget);
@@ -362,11 +466,23 @@ impl Mux {
     }
 }
 
+/// Quanto o portão desligado espera antes de tentar de novo, depois da queda número `strikes`.
+fn off_wait(every: Duration, strikes: u8, backoff: bool) -> Duration {
+    if !backoff { return every; }
+    every.saturating_mul(BACKOFF[usize::from(strikes.max(1) - 1).min(BACKOFF.len() - 1)])
+}
+
 /// Até quando a leitura direta pode ir (metade do que falta, no máximo `budget`) e até quando
 /// esperar por ela: um pouco depois, para o erro do próprio cliente chegar, nunca além do prazo geral.
 fn direct_window(now: tokio::time::Instant, deadline: tokio::time::Instant, budget: Duration) -> (std::time::Instant, tokio::time::Instant) {
-    let until = now + budget.min(deadline.saturating_duration_since(now) / 2);
-    (until.into_std(), (until + Duration::from_millis(50)).min(deadline))
+    let (until, wait) = window(deadline.saturating_duration_since(now), budget);
+    ((now + until).into_std(), now + wait)
+}
+
+/// `direct_window` contado a partir de agora, com `left` até o prazo geral.
+fn window(left: Duration, budget: Duration) -> (Duration, Duration) {
+    let until = budget.min(left / 2);
+    (until, (until + Duration::from_millis(50)).min(left))
 }
 
 /// Saída do `list-panes`, do CLI ou da leitura direta, que deram os mesmos bytes ao serem conferidas.

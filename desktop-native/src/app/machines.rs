@@ -431,13 +431,15 @@ struct ConsentQuestion {
 }
 
 /// Página com a lista completa do que sai, mantida junto com o código.
-const TELEMETRY_DOC: &str = "https://github.com/jeffer1312/hangar/blob/main/docs/telemetria.md";
-const LEGACY_TELEMETRY_DOC: &str = "https://github.com/jeffer1312/hangar/blob/main/docs/telemetria.md#servidores-legados";
+const TELEMETRY_DOC: [&str; 2] = ["https://hangar.dev.br/telemetria", "https://hangar.dev.br/en/telemetry"];
+const LEGACY_TELEMETRY_DOC: [&str; 2] = ["https://hangar.dev.br/telemetria#servidores-legados", "https://hangar.dev.br/en/telemetry#servidores-legados"];
 pub(crate) const TELEMETRY_B_SCOPE: u32 = 3;
 /// O aviso de preferências do servidor anterior à opção B.
 const SETTINGS_CONSENT_SCOPE: u32 = 2;
 
-fn telemetry_doc(scope: Option<u32>) -> &'static str { if scope == Some(TELEMETRY_B_SCOPE) { TELEMETRY_DOC } else { LEGACY_TELEMETRY_DOC } }
+fn telemetry_doc(scope: Option<u32>) -> &'static str {
+    (if scope == Some(TELEMETRY_B_SCOPE) { TELEMETRY_DOC } else { LEGACY_TELEMETRY_DOC })[crate::i18n::english() as usize]
+}
 /// Sem `consent_scope` o servidor é anterior aos escopos e recebe o aviso antigo; escopo que este app não conhece nunca recebe "sim".
 fn telemetry_scope_known(scope: Option<u32>) -> bool { matches!(scope, None | Some(SETTINGS_CONSENT_SCOPE | TELEMETRY_B_SCOPE)) }
 
@@ -2895,7 +2897,7 @@ mod tests {
 
 #[cfg(test)]
 mod telemetry_tests {
-    use super::{Consent, ConsentChoice, consent_value};
+    use super::{Consent, ConsentChoice, TELEMETRY_B_SCOPE, consent_value, telemetry_doc};
     use crate::{api::Failure, i18n::tr};
     use serde_json::json;
 
@@ -2935,6 +2937,16 @@ mod telemetry_tests {
         assert_eq!(super::consent_body(Consent::Telemetry, true, Some(4)), None);
         assert_eq!(super::consent_body(Consent::Telemetry, false, Some(4)), Some(json!({"consent": false})));
         assert_eq!(super::consent_body(Consent::AutoReport, false, None), Some(json!({"auto_report": false})));
+    }
+
+    #[test]
+    fn telemetry_doc_follows_the_scope_and_the_app_language() {
+        crate::i18n::english_in_this_thread(false);
+        assert_eq!(telemetry_doc(Some(TELEMETRY_B_SCOPE)), "https://hangar.dev.br/telemetria");
+        assert_eq!(telemetry_doc(None), "https://hangar.dev.br/telemetria#servidores-legados");
+        crate::i18n::english_in_this_thread(true);
+        assert_eq!(telemetry_doc(Some(TELEMETRY_B_SCOPE)), "https://hangar.dev.br/en/telemetry");
+        assert_eq!(telemetry_doc(Some(2)), "https://hangar.dev.br/en/telemetry#servidores-legados");
     }
 
     #[test]

@@ -279,8 +279,10 @@ async fn account_machines_mark_this_one_and_the_ones_already_added() {
     let w = world().await;
     let (status, body) = account_list(&w.a).await;
     assert_eq!(status, 200);
-    assert_eq!(body["this"], json!({"machine_id": "pc-a", "host": host_of("pc-a")}));
-    assert_eq!(body["machines"], json!([{"machine_id": "pc-b", "name": "pc-b", "host": host_of("pc-b"), "online": true, "added": false}]));
+    // O serviço falso não manda cidade nem quando foi visto: os campos vão nulos.
+    assert_eq!(body["this"], json!({"machine_id": "pc-a", "host": host_of("pc-a"), "city": null}));
+    assert_eq!(body["machines"], json!([{"machine_id": "pc-b", "name": "pc-b", "host": host_of("pc-b"), "online": true, "added": false,
+        "last_seen": null, "city": null}]));
 
     approve_after_link(&w).await;
     assert_eq!(account_list(&w.a).await.1["machines"][0]["added"], true, "ligada, ela já está na lista desta máquina");

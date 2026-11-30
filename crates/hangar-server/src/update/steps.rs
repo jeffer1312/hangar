@@ -54,7 +54,8 @@ impl StepRunner for ShellRunner {
         std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         let mut child = match cmd.spawn() {
             Ok(child) => child,
-            Err(e) => return StepRun { code: None, output: format!("não consegui rodar o shell: {e}") },
+            // 127 como no shell: sem código o passo leria como prazo estourado.
+            Err(e) => return StepRun { code: Some(127), output: format!("não consegui rodar o shell: {e}") },
         };
         // Leitores com buffer compartilhado: o que chegou até o prazo vale, mesmo com o cano ainda aberto.
         let (closed, closes) = std::sync::mpsc::channel::<()>();
@@ -76,7 +77,7 @@ impl StepRunner for ShellRunner {
         let deadline = Instant::now() + self.timeout;
         let code = loop {
             match child.try_wait() {
-                Ok(Some(status)) => break status.code(),
+                Ok(Some(status)) => break exit_code(status),
                 Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
                 _ => {
                     kill_tree(&mut child);
@@ -95,6 +96,16 @@ impl StepRunner for ShellRunner {
         StepRun { code, output }
     }
 }
+
+/// Morto por sinal sai 128 + o sinal, como no shell: `None` fica só para o prazo estourado.
+#[cfg(unix)]
+fn exit_code(status: std::process::ExitStatus) -> Option<i32> {
+    use std::os::unix::process::ExitStatusExt;
+    status.code().or_else(|| status.signal().map(|signal| 128 + signal))
+}
+
+#[cfg(not(unix))]
+fn exit_code(status: std::process::ExitStatus) -> Option<i32> { status.code() }
 
 /// Quanto se espera o cano fechar depois que o passo saiu.
 const READ_GRACE: Duration = Duration::from_secs(2);
@@ -237,7 +248,15 @@ fn exists(proof: &str, root: &Path, home: &Path) -> bool {
     if path.is_absolute() { path.exists() } else { root.join(path).exists() }
 }
 
-fn failure(step: &Step, why: &str) -> UpdateError { UpdateError::Step(format!("{}: {why}", step.title)) }
+/// A saída do comando do passo nos nomes de `events::STEP_EXITS`.
+fn exit_class(code: Option<i32>) -> &'static str {
+    match code { None => "timeout", Some(1) => "code_1", Some(_) => "code_other" }
+}
+
+/// O id é o nome do arquivo do passo no pacote, nunca a saída do comando: é o que a telemetria conta.
+fn failure(step: &Step, exit: &'static str, why: &str) -> UpdateError {
+    UpdateError::StepFailed { id: step.id.clone(), exit, detail: format!("{}: {why}", step.title) }
+}
 
 /// Roda os passos de máquina pendentes de `root/docs/atualizacoes`, em ordem, e registra cada um
 /// só depois da prova. Para no primeiro que falhar. Comando igual ao do passo imediatamente
@@ -271,7 +290,7 @@ fn apply_selected_steps(root: &Path, home: &Path, state_dir: &Path, runner: &dyn
         let why = if !marked.is_empty() { marked.join("\n") } else if !tail.is_empty() { tail } else {
             run.code.map_or_else(|| "estourou o prazo".to_owned(), |c| format!("saiu com {c}"))
         };
-        Err(failure(step, &why))
+        Err(failure(step, exit_class(run.code), &why))
     };
     let mut done = Vec::new();
     let mut previous: Option<String> = None;
@@ -286,7 +305,7 @@ fn apply_selected_steps(root: &Path, home: &Path, state_dir: &Path, runner: &dyn
         }
         if !absent.is_empty() {
             let prefix = if machine_only { "o passo rodou mas não deixou" } else { "o passo rodou mas nao deixou" };
-            return Err(failure(step, &format!("{prefix}: {}", absent.join(" "))));
+            return Err(failure(step, "proof_missing", &format!("{prefix}: {}", absent.join(" "))));
         }
         mark(state_dir, &step.id)?;
         if !step.command.is_empty() { previous = Some(step.command.clone()); }

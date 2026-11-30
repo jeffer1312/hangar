@@ -357,13 +357,15 @@ export function bump() {
 // Retrato do Connect: contas com máquinas e aparelhos, e as tentativas de entrada dos últimos 30 dias.
 const isoAgo = (min: number) => new Date(Date.now() - min * 60000).toISOString().slice(0, 19) + "Z";
 export function connect(): ConnectOverview {
-  const dev = (name: string, status: "approved" | "pending", createdMin: number) =>
-    ({ name, status, created_at: isoAgo(createdMin), approved_at: status === "approved" ? isoAgo(createdMin - 30) : null });
-  const pc = (name: string, seenMin: number | null, status: "approved" | "pending" | null = "approved", createdMin = 60 * 24 * 40) =>
-    ({ name, created_at: isoAgo(createdMin), last_seen: seenMin === null ? null : isoAgo(seenMin), online: seenMin !== null && seenMin < 1.5, status });
+  const dev = (name: string, status: "approved" | "pending", createdMin: number, city: string | null = "Uberlândia, MG", usedMin = 5) =>
+    ({ name, status, created_at: isoAgo(createdMin), approved_at: status === "approved" ? isoAgo(createdMin - 30) : null,
+      last_used: isoAgo(usedMin), city, test: name.startsWith("sdk_") });
+  const pc = (name: string, seenMin: number | null, status: "approved" | "pending" | null = "approved", createdMin = 60 * 24 * 40, city: string | null = "Uberlândia, MG") =>
+    ({ name, created_at: isoAgo(createdMin), last_seen: seenMin === null ? null : isoAgo(seenMin), online: seenMin !== null && seenMin < 1.5, status, city });
   const accounts = [
     { name: "jeffersonfelizardo", active: true, created_at: isoAgo(60 * 24 * 52), last_session: isoAgo(14),
-      machines: [pc("notebook", 0.2), pc("desktop", 0.5), pc("vps", 60 * 26)], devices: [dev("iPhone de Jefferson", "approved", 60 * 24 * 30), dev("Pixel 9", "approved", 60 * 24 * 12), dev("iPad", "pending", 40)] },
+      machines: [pc("notebook", 0.2), pc("desktop", 0.5), pc("vps", 60 * 26)], devices: [dev("iPhone de Jefferson", "approved", 60 * 24 * 30), dev("Pixel 9", "approved", 60 * 24 * 12, "São Paulo, SP", 60 * 50),
+        dev("sdk_gphone64_x86_64", "approved", 60 * 3, "Uberlândia, MG", 53), dev("iPad", "pending", 40, null, 40)] },
     { name: "marina", active: true, created_at: isoAgo(60 * 24 * 21), last_session: isoAgo(60 * 3),
       machines: [pc("mac-mini", 0.8)], devices: [dev("iPhone 17", "approved", 60 * 24 * 20)] },
     { name: "rafaeldev", active: true, created_at: isoAgo(60 * 24 * 9), last_session: isoAgo(60 * 24 * 2),

@@ -378,6 +378,21 @@ pub fn record_boot(hangar_dir: &std::path::Path, claude_base: &std::path::Path, 
     let mut lines = Vec::new();
     match hangar_boot::life::begin(hangar_dir, &iso(chrono::Local::now()), life_alive) {
         Ok(begin) => {
+            // O arquivo da subida é da vida de pé que segura a marca: fica com ela.
+            let trace = if begin.held_by.is_some() { None } else {
+                let birth = crate::terminal_facts::agent_birth(pid);
+                match hangar_boot::trace::start(hangar_dir, pid, birth, &iso(chrono::Local::now()), life_alive) {
+                    Ok(previous) => {
+                        let _ = TRACE_DIR.set(hangar_dir.to_path_buf());
+                        previous
+                    }
+                    Err(error) => {
+                        lines.push(json!({"evento": "hangar_server.subida_ilegivel", "nivel": "aviso", "codigo": "server_boot_trace_unwritable",
+                            "tipo": format!("{:?}", error.kind())}));
+                        None
+                    }
+                }
+            };
             if let Some(holder) = begin.held_by {
                 eprintln!("hangar-server: server_life_held: o hangar-server pid {holder} segue de pé neste HOME; esta vida não conta queda nem marca a dela");
                 lines.push(json!({"evento": "hangar_server.vida_ocupada", "nivel": "aviso", "codigo": "server_life_held", "pid_de_pe": holder}));
@@ -390,7 +405,7 @@ pub fn record_boot(hangar_dir: &std::path::Path, claude_base: &std::path::Path, 
             // A marca de intenção é da vida que o outro servidor de pé ainda vive: fica para ela.
             let exit = if begin.held_by.is_none() {
                 crate::update::stop_intent::record_previous(hangar_dir, &crate::update::state::state_dir(claude_base),
-                    begin.previous.as_ref(), begin.pid, errors)
+                    begin.previous.as_ref(), begin.pid, trace.as_ref(), errors)
             } else { Vec::new() };
             // Saída não limpa que a atualização ou o reinício explicam não é queda: no Windows eles encerram à força.
             let explained = exit.iter().any(|line| line["evento"] == "hangar_server.saida" && line["tipo"] != "crash");
@@ -406,6 +421,21 @@ pub fn record_boot(hangar_dir: &std::path::Path, claude_base: &std::path::Path, 
     if let (Some(start), Value::Object(found)) = (start.as_object_mut(), resources()) { start.extend(found); }
     lines.push(start);
     record_before_log(&lines, "subida");
+}
+
+/// A pasta do arquivo da subida desta vida (`hangar_boot::trace`); vazia quando outra vida de pé o segura.
+static TRACE_DIR: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// A subida recusada de propósito (porta tomada, identidade) não é queda: a vida fica como parada, e a subida
+/// seguinte não a conta como morta antes do pronto.
+pub fn boot_refused() { note_boot(hangar_boot::trace::stopped); }
+
+/// Anota no arquivo da subida desta vida; a falha só vai ao log: a subida segue.
+fn note_boot(note: impl FnOnce(&std::path::Path, u32) -> std::io::Result<()>) {
+    let Some(dir) = TRACE_DIR.get() else { return };
+    if let Err(error) = note(dir, std::process::id()) {
+        tracing::warn!(code = "server_boot_trace_unwritable", kind = ?error.kind(), "arquivo da subida não gravado");
+    }
 }
 
 /// Linhas do diário antes de o log desta vida existir: sem assinante do `tracing`, a falha de
@@ -432,6 +462,7 @@ pub fn record_running(hangar_dir: &std::path::Path, health: std::net::SocketAddr
     let birth = crate::terminal_facts::agent_birth(pid);
     let line = match hangar_boot::life::mark_running(hangar_dir, pid, birth, Some(health), &iso(chrono::Local::now()), life_alive) {
         Ok(hangar_boot::life::Mark::Marked) => {
+            note_boot(hangar_boot::trace::ready);
             count_startup(telemetry, birth, hangar_core::clock::wall_now());
             return;
         }
@@ -447,6 +478,7 @@ pub fn record_running(hangar_dir: &std::path::Path, health: std::net::SocketAddr
 
 /// `server_startup_step`: do nascimento do processo até `at` (hora de parede em que a etapa terminou), em faixa.
 pub fn count_startup_step(telemetry: Option<&Telemetry>, step: hangar_telemetry::events::StartupStep, at: f64, dims: Dims) {
+    note_boot(|dir, pid| hangar_boot::trace::reach(dir, pid, step.as_str()));
     static BIRTH: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
     let birth = *BIRTH.get_or_init(|| crate::terminal_facts::agent_birth(std::process::id()));
     let (Some(telemetry), Some(birth)) = (telemetry, birth) else { return };
@@ -477,6 +509,7 @@ fn count_startup(telemetry: Option<&Telemetry>, birth: Option<f64>, now: f64) {
 /// próxima subida não conta queda pela marca; `failed` ela classifica como queda. `nivel` erro
 /// quando a saída foi por falha.
 pub fn record_stop(hangar_dir: &std::path::Path, cause: &str, failed: bool) {
+    if !failed { note_boot(hangar_boot::trace::stopped); }
     let mut line = json!({"evento": "backend.encerrando", "nivel": if failed { "erro" } else { "ok" }, "causa": cause});
     match hangar_boot::life::end_with(hangar_dir, std::process::id(), Some(cause), failed, hangar_boot::life::now_secs()) {
         Ok(hangar_boot::life::Ended::Reset) => line["codigo"] = json!("server_life_reset"),

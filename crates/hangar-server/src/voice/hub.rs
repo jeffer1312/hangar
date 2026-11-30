@@ -259,11 +259,12 @@ impl VoiceHub {
         *self.lock() = Some(LiveCall { call_id, who, epoch, client, to_controller, link });
         let (hub, telemetry, opened) = (self.clone(), st.telemetry.clone(), std::time::Instant::now());
         tokio::spawn(async move {
-            controller.run(events, from_device).await;
+            let ended = controller.run(events, from_device).await;
             hub.ended(call_id);
-            // A chamada inteira, também a que passou de um aparelho a outro.
+            // A chamada inteira, também a que passou de um aparelho a outro, com o que a encerrou.
             if let Some(telemetry) = telemetry {
-                telemetry.duration(hangar_telemetry::events::Event::VoiceCall, hangar_telemetry::events::Dims::new(), opened.elapsed());
+                use hangar_telemetry::events::{Code, Dims, Event, VOICE_ENDS};
+                telemetry.duration(Event::VoiceCall, Dims::new().with("end", Code::known(ended, VOICE_ENDS)), opened.elapsed());
             }
         });
         Ok(Attached { epoch, from_call })

@@ -199,23 +199,48 @@ impl LauncherWatch {
 
 /// `health_answers` sem runtime, para o lançador. `limit` vale para a troca inteira, não para cada
 /// leitura: resposta em pedaços que passa do prazo é falha.
-pub fn health_answers_blocking(addr: SocketAddr, limit: Duration) -> bool {
-    use std::io::{Read, Write};
+pub fn health_answers_blocking(addr: SocketAddr, limit: Duration) -> bool { health_reply_blocking(addr, limit) == HealthReply::Ok }
+
+/// O que a saúde respondeu, nos nomes de `events::HEALTH_REPLIES`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealthReply { Ok, Refused, Timeout, Closed, NotHttp, HttpError }
+
+impl HealthReply {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HealthReply::Ok => "ok", HealthReply::Refused => "refused", HealthReply::Timeout => "timeout",
+            HealthReply::Closed => "closed", HealthReply::NotHttp => "not_http", HealthReply::HttpError => "http_error",
+        }
+    }
+}
+
+/// A troca da saúde inteira dentro de `limit`; o que ela respondeu separa a porta recusada, o prazo, outro programa
+/// na porta e o servidor que responde com erro.
+pub fn health_reply_blocking(addr: SocketAddr, limit: Duration) -> HealthReply {
+    use std::io::{ErrorKind, Read, Write};
     let deadline = std::time::Instant::now() + limit;
     let left = || deadline.checked_duration_since(std::time::Instant::now()).filter(|left| !left.is_zero());
-    let Some(Ok(mut stream)) = left().map(|left| std::net::TcpStream::connect_timeout(&addr, left)) else { return false };
-    if stream.set_write_timeout(left()).is_err() || left().is_none() || stream.write_all(HEALTH_REQUEST).is_err() { return false; }
+    let failed = |error: std::io::Error| match error.kind() {
+        ErrorKind::ConnectionRefused => HealthReply::Refused,
+        ErrorKind::TimedOut | ErrorKind::WouldBlock => HealthReply::Timeout,
+        _ => HealthReply::Closed,
+    };
+    let Some(left_now) = left() else { return HealthReply::Timeout };
+    let mut stream = match std::net::TcpStream::connect_timeout(&addr, left_now) { Ok(stream) => stream, Err(error) => return failed(error) };
+    let Some(left_now) = left() else { return HealthReply::Timeout };
+    if let Err(error) = stream.set_write_timeout(Some(left_now)).and_then(|()| stream.write_all(HEALTH_REQUEST)) { return failed(error); }
     let mut head = [0u8; 12];
     let mut filled = 0;
     while filled < head.len() {
-        let Some(left) = left() else { return false };
-        if stream.set_read_timeout(Some(left)).is_err() { return false; }
+        let Some(left) = left() else { return HealthReply::Timeout };
+        if let Err(error) = stream.set_read_timeout(Some(left)) { return failed(error); }
         match stream.read(&mut head[filled..]) {
-            Ok(0) | Err(_) => return false,
+            Ok(0) => return if filled == 0 { HealthReply::Closed } else { HealthReply::NotHttp },
+            Err(error) => return failed(error),
             Ok(n) => filled += n,
         }
     }
-    head.starts_with(b"HTTP/1.1 200")
+    if head.starts_with(b"HTTP/1.1 200") { HealthReply::Ok } else if head.starts_with(b"HTTP/") { HealthReply::HttpError } else { HealthReply::NotHttp }
 }
 
 async fn health_answers(addr: SocketAddr, limit: Duration) -> bool {
@@ -360,12 +385,15 @@ mod tests {
             }
         });
         assert!(health_answers_blocking(addr, Duration::from_secs(5)));
-        assert!(!health_answers_blocking(addr, Duration::from_secs(5)));
-        assert!(!health_answers_blocking(addr, Duration::from_millis(100)), "aceitou e não respondeu no prazo");
+        assert_eq!(health_reply_blocking(addr, Duration::from_secs(5)), HealthReply::HttpError);
+        assert_eq!(health_reply_blocking(addr, Duration::from_millis(100)), HealthReply::Timeout, "aceitou e não respondeu no prazo");
         accepted.recv_timeout(Duration::from_secs(10)).expect("o servidor aceitou a terceira conexão: a falha foi o prazo de resposta");
         gave_up.send(()).unwrap();
         server.join().unwrap();
-        assert!(!health_answers_blocking(addr, Duration::from_secs(5)), "ninguém escutando");
+        assert_eq!(health_reply_blocking(addr, Duration::from_secs(5)), HealthReply::Refused, "ninguém escutando");
+        for reply in [HealthReply::Ok, HealthReply::Refused, HealthReply::Timeout, HealthReply::Closed, HealthReply::NotHttp, HealthReply::HttpError] {
+            assert!(hangar_telemetry::events::HEALTH_REPLIES.contains(&reply.as_str()), "{reply:?}");
+        }
     }
 
     /// O lançador do Windows com a carência e a tolerância do vigia do servidor: nada é julgado antes

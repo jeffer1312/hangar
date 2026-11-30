@@ -1,4 +1,4 @@
-import { forClient, getArrivedNews, markArrivedSeen, registrarDiag, type PreparedUpdateAll, type Server, type UpdateAcceptance, type UpdateAllCheck, type UpdateNews } from '@hangar/core';
+import { errorClass, forClient, getArrivedNews, markArrivedSeen, registrarDiag, type PreparedUpdateAll, type Server, type UpdateAcceptance, type UpdateAllCheck, type UpdateNews } from '@hangar/core';
 import { prefs } from '../../stores/prefs';
 
 // Um id por instalação, o mesmo para todos os servidores: cada um guarda até onde este aparelho já viu.
@@ -37,7 +37,7 @@ const offered = new Set<string>();
 
 export function markSeen(server: Server, through: number): void {
   markArrivedSeen(server, updateDeviceId(), through).catch((e: unknown) => {
-    registrarDiag({ evento: 'update.arrived_seen_failed', nivel: 'aviso', codigo: 'update_arrived_seen_failed', detalhe: e instanceof Error ? e.message : String(e) });
+    registrarDiag({ evento: 'update.arrived_seen_failed', nivel: 'aviso', codigo: 'update_arrived_seen_failed', classe: errorClass(e), detalhe: e instanceof Error ? e.message : String(e) });
   });
 }
 
@@ -60,7 +60,7 @@ async function readArrivedNews(server: Server): Promise<boolean> {
   let arrived: { news: UpdateNews[]; through: number } | null;
   try { arrived = await getArrivedNews(server, updateDeviceId()); }
   catch (e) {
-    registrarDiag({ evento: 'update.arrived_failed', nivel: 'aviso', codigo: 'update_arrived_failed', detalhe: e instanceof Error ? e.message : String(e) });
+    registrarDiag({ evento: 'update.arrived_failed', nivel: 'aviso', codigo: 'update_arrived_failed', classe: errorClass(e), detalhe: e instanceof Error ? e.message : String(e) });
     return false;
   }
   if (arrived === null) {

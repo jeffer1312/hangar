@@ -10,7 +10,7 @@ const estado = vi.hoisted(() => ({
   changed: undefined as (() => void) | undefined,
 }));
 vi.mock('react-native', () => ({ Platform: { OS: 'android' }, AppState: { addEventListener: estado.appState } }));
-vi.mock('expo-updates', () => ({ updateId: 'update-fixture' }));
+vi.mock('expo-updates', () => ({ updateId: 'update-fixture', runtimeVersion: 'native-7' }));
 vi.mock('expo-constants', () => ({ default: { expoConfig: { version: '0.1.0' } } }));
 vi.mock('../stores/prefs', () => ({ prefs: { getString: () => undefined } }));
 vi.mock('../stores/servers', () => ({ useServers: {
@@ -60,7 +60,7 @@ it('separa retrato do diário, repete após 503 e descarta leitura de máquina r
   const common = JSON.parse(posts(first.baseUrl, 'diag')[0][1]!.body as string).eventos;
   expect(common).toEqual([
     expect.objectContaining({ evento: 'app.abriu', so: 'android', versao: '0.1.0' }),
-    expect.objectContaining({ evento: 'acao', req, cliente: 'android' }),
+    expect.objectContaining({ evento: 'acao', req, cliente: 'android', versao: '0.1.0', runtime: 'native-7' }),
   ]);
   expect(JSON.stringify(common)).not.toMatch(/token-a|https:/);
 

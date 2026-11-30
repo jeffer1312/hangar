@@ -28,7 +28,8 @@ class BuildTest(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_writes_pt_and_en(self):
-        self.assertEqual({p.relative_to(self.out).as_posix() for p in self.pages}, {"index.html", "en/index.html"})
+        self.assertEqual({p.relative_to(self.out).as_posix() for p in self.pages},
+                         {"index.html", "en/index.html", "telemetria.html", "en/telemetry.html"})
         self.assertIn('<html lang="pt-BR"', (self.out / "index.html").read_text(encoding="utf-8"))
         self.assertIn('<html lang="en"', (self.out / "en/index.html").read_text(encoding="utf-8"))
 
@@ -43,10 +44,10 @@ class BuildTest(unittest.TestCase):
                 target = self.out / ref.lstrip("/")
                 if ref.endswith("/"):
                     target = target / "index.html"
-                self.assertTrue(target.exists(), f"{page}: {ref}")
+                self.assertTrue(target.exists() or target.with_name(target.name + ".html").exists(), f"{page}: {ref}")
 
     def test_css_and_js_have_hashed_names_covered_by_the_immutable_rule(self):
-        for page in self.pages:
+        for page in (self.out / "index.html", self.out / "en/index.html"):
             html = page.read_text(encoding="utf-8")
             for kind in ("css", "js"):
                 self.assertRegex(html, rf'"/assets/site\.[0-9a-f]{{10}}\.{kind}"')
@@ -59,7 +60,7 @@ class BuildTest(unittest.TestCase):
         self.assertTrue((self.out / "404.html").exists())
 
     def test_hreflang_both_ways(self):
-        for page in self.pages:
+        for page in (self.out / "index.html", self.out / "en/index.html"):
             html = page.read_text(encoding="utf-8")
             self.assertIn('hreflang="pt-BR" href="https://hangar.dev.br/"', html)
             self.assertIn('hreflang="en" href="https://hangar.dev.br/en/"', html)
@@ -85,6 +86,54 @@ class BuildTest(unittest.TestCase):
             if f.suffix in {".html", ".py", ".js", ".css", ".sh", ".json", ".md", ".mjs", ".txt"}:
                 m = MACHINE.search(f.read_text(encoding="utf-8"))
                 self.assertIsNone(m, f"{f}: {m and m.group(0)}")
+
+    def test_telemetry_page_is_generated_from_the_doc(self):
+        doc = (SITE.parent / "docs" / "telemetria.md").read_text(encoding="utf-8")
+        headings = re.findall(r"^#{2,3} (.+)$", doc, re.M)
+        self.assertIn("Servidores legados", headings)
+        for rel in ("telemetria.html", "en/telemetry.html"):
+            html = (self.out / rel).read_text(encoding="utf-8")
+            for title in headings:
+                self.assertRegex(html, rf'<h[23] id="[^"]+">{re.escape(build.esc(title))}</h[23]>', title)
+            self.assertIn('id="servidores-legados"', html)
+            self.assertIn("<td><code>app_visible_minutes</code></td>", html)
+            self.assertIn('href="https://github.com/jeffer1312/hangar/blob/main/crates/hangar-telemetry/src/events.rs"', html)
+            self.assertNotRegex(html, r'\*\*|\]\(|\|---|href="\.\./')
+            self.assertIn('hreflang="pt-BR" href="https://hangar.dev.br/telemetria"', html)
+            self.assertIn('hreflang="en" href="https://hangar.dev.br/en/telemetry"', html)
+
+    def test_markdown_outside_the_supported_subset_stops_the_build(self):
+        for text in ("```\nx\n```", "1. um", "> citação", "#### quatro", "---", "um *itálico*", "linha\n- lista colada", "- item\n  - aninhado",
+                     "![imagem](https://example.org/a.png)", "um _itálico_", "| a | b |\n|---|\n| 1 | 2 |",
+                     '[a](url "título")', "[a][ref]", "Passos:\n1. liga", "[x](../../README.md)", "[x](/crates/a.rs)"):
+            with self.assertRaises(SystemExit, msg=text):
+                build.markdown_html(text)
+
+    def test_doc_text_with_guillemets_reaches_the_page(self):
+        doc = "## A\n\nO campo «origem» sai assim."
+        build.DOC, original = pathlib.Path(self.tmp.name) / "doc.md", build.DOC
+        try:
+            build.DOC.write_text(doc, encoding="utf-8")
+            self.assertIn("O campo «origem» sai assim.", build.render_telemetry(0))
+        finally:
+            build.DOC = original
+
+    def test_index_must_start_at_a_level_two_title(self):
+        with self.assertRaises(SystemExit):
+            build.render_toc(build.markdown_html("### começa em três")[1])
+        self.assertEqual(build.render_toc([]), "")
+
+    def test_repeated_titles_get_distinct_anchors(self):
+        html, _ = build.markdown_html("## A\n\n## A-1\n\n## A")
+        self.assertEqual(re.findall(r'id="([^"]+)"', html), ["a", "a-1", "a-2"])
+
+    def test_telemetry_links_go_to_the_site_page(self):
+        self.assertIn('href="/telemetria"', (self.out / "index.html").read_text(encoding="utf-8"))
+        self.assertIn('href="/en/telemetry"', (self.out / "en/index.html").read_text(encoding="utf-8"))
+        self.assertIn('href="/telemetria"', (self.out / "privacidade.html").read_text(encoding="utf-8"))
+        self.assertIn('href="/en/telemetry"', (self.out / "privacy.html").read_text(encoding="utf-8"))
+        for rel in ("index.html", "en/index.html", "privacidade.html", "privacy.html"):
+            self.assertNotIn("docs/telemetria.md", (self.out / rel).read_text(encoding="utf-8"), rel)
 
     def test_every_agent_has_a_banner(self):
         for page in ("index.html", "en/index.html"):

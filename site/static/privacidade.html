@@ -16,7 +16,7 @@ a{color:inherit}</style>
 <body>
 <main>
 <h1>Política de Privacidade do Hangar</h1>
-<p><small>Atualizada em 28 de novembro de 2026 · <a href="/privacy">English</a></small></p>
+<p><small>Atualizada em 30 de novembro de 2026 · <a href="/privacy">English</a></small></p>
 <p>O Hangar é um app para controlar, pelo celular, agentes de código que rodam em servidores do próprio usuário. O desenvolvedor não recebe suas conversas nem seus arquivos. Os serviços do desenvolvedor só entram no caminho nos casos descritos abaixo: o Hangar Connect, as contagens anônimas de uso e os relatórios de problema.</p>
 <h2>O que fica no aparelho</h2>
 <p>Endereços e credenciais dos seus servidores, guardados no armazenamento seguro do sistema, e um identificador do aparelho criado pelo app.</p>
@@ -24,8 +24,8 @@ a{color:inherit}</style>
 <p>Mensagens, anexos que você escolher, áudio de ditado ou voz, esse identificador e o token de notificações. O servidor é controlado por você, e o que ele faz com esses dados, incluindo o envio a provedores de IA ou transcrição que você configurar, segue a sua configuração.</p>
 <h2>Hangar Connect (opcional)</h2>
 <p>Se você usar o Hangar Connect para entrar de qualquer rede, o app pergunta ao serviço do desenvolvedor onde estão as suas máquinas a partir do nome da conta, e esse serviço guarda a sua conta do Connect, os nomes das suas máquinas e os aparelhos que você liberou, e repassa a conexão por um túnel. A conexão segue cifrada até a sua máquina, que guarda o certificado. Sem o Connect, o app fala direto com o seu servidor, pela rede local ou pela sua VPN.</p>
-<h2>Contagens anônimas de uso (opcional)</h2>
-<p>O seu servidor só envia ao desenvolvedor contagens anônimas de uso e de erros se você aceitar no app; sem resposta, nada é contado. Se você recusar, ele manda uma única vez um aviso anônimo de que recusou, só com tipo, versão, sistema e canal de atualização. Fora o Connect, o app do celular não fala com o desenvolvedor: as contagens saem do seu servidor. Conversas, texto digitado, nomes de sessão, contas, máquinas e endereços nunca vão. <a href="https://github.com/jeffer1312/hangar/blob/main/docs/telemetria.md">Lista completa do que é enviado</a>.</p>
+<h2>Contagens anônimas de uso</h2>
+<p>As contagens anônimas de uso vêm ligadas: o seu servidor envia ao desenvolvedor contagens de uso e de erros, as preferências escolhidas, o estado da máquina em faixas e as linhas de aviso e erro do log do servidor, limpas por regras na máquina. O app mostra uma vez um aviso com o que vai e o que nunca vai. Para desligar, use “Contagens anônimas de uso” nas Configurações da máquina: o servidor para de enviar e manda uma única vez um aviso anônimo de que recusou, só com tipo, versão, sistema e canal de atualização. <code>HANGAR_TELEMETRY=0</code> ou <code>DO_NOT_TRACK=1</code> no <code>.env</code> do Hangar também desligam, sem esse aviso. Desligar não apaga o que já chegou, que fica guardado por 400 dias. Fora o Connect, o app do celular não fala com o desenvolvedor: as contagens saem do seu servidor. Conversas, texto digitado, nomes de sessão, contas, máquinas e endereços nunca vão. <a href="/telemetria">Lista completa do que é enviado</a>.</p>
 <h2>Relatórios de problema</h2>
 <p>Quando você usa "Reportar problema", ou quando uma atualização falha e você já autorizou o envio automático, o seu servidor manda ao desenvolvedor um relatório de diagnóstico, com caminhos, nomes e segredos removidos. Sem esse pedido ou autorização, nada é enviado.</p>
 <h2>Permissões</h2>
@@ -37,7 +37,7 @@ a{color:inherit}</style>
 <h2>Crianças</h2>
 <p>O app não se destina a menores de 13 anos.</p>
 <h2>Contato</h2>
-<p><a href="mailto:jeffer1312@gmail.com">jeffer1312@gmail.com</a></p>
+<p><a href="mailto:contato@hangar.dev.br">contato@hangar.dev.br</a></p>
 </main>
 </body>
 </html>

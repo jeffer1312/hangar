@@ -100,6 +100,7 @@ export const SF_SYMBOLS: Partial<Record<IconName, SFSymbol>> = {
   ListTree: 'list.bullet.indent',
   Lock: 'lock',
   LogOut: 'rectangle.portrait.and.arrow.right',
+  MapPin: 'mappin',
   Maximize2: 'arrow.up.left.and.arrow.down.right',
   MessageCircle: 'bubble.left',
   MessageSquare: 'text.bubble',

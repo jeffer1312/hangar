@@ -3,7 +3,7 @@
 
 mod mux;
 
-pub use mux::{LIST_PANES_FORMAT, Mux, MuxUnavailable, Pane, ReadProblem, parse_list_panes, verified_direct};
+pub use mux::{DirectOff, LIST_PANES_FORMAT, Mux, MuxUnavailable, Pane, PsmuxVersion, ReadProblem, on_direct_off, parse_list_panes, verified_direct};
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub use mux::verify_for_test;

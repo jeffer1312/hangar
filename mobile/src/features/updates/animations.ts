@@ -19,6 +19,7 @@ import { ConnectAnimation } from './ConnectAnimation';
 import { ConnectSignInAnimation } from './ConnectSignInAnimation';
 import { ConnectEmailAnimation } from './ConnectEmailAnimation';
 import { ConnectRemoveComputerAnimation } from './ConnectRemoveComputerAnimation';
+import { ConnectDevicesAnimation } from './ConnectDevicesAnimation';
 import { ConversationGalleryAnimation } from './ConversationGalleryAnimation';
 import { DreamAnimation } from './DreamAnimation';
 import { FolderBranchAnimation } from './FolderBranchAnimation';
@@ -76,6 +77,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'entrar-pelo-connect': ConnectSignInAnimation,
   'email-do-connect': ConnectEmailAnimation,
   'connect-remover-computador': ConnectRemoveComputerAnimation,
+  'aparelhos-do-connect': ConnectDevicesAnimation,
   'login-usuario-senha': LoginPasswordAnimation,
   'ocultar-da-lista': HideFromListAnimation,
   'plugins-do-claude': PluginsAnimation,

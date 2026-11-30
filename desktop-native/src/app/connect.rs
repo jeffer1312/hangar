@@ -1,5 +1,5 @@
 //! Hangar Connect deste servidor: a ligação com a conta, o endereço público, os computadores e os celulares da conta.
-//! Celular novo é liberado uma vez na conta, pela faixa do pedido no topo, e passa a entrar em todos os computadores dela.
+//! Celular novo é liberado uma vez na conta, pela faixa do pedido, e passa a entrar em todos os computadores dela.
 //! O que vale só nesta máquina fica recolhido em "Acessos só deste computador".
 use super::*;
 use super::device::Remote;
@@ -53,6 +53,10 @@ pub(super) struct Device {
     #[serde(default)] approved_at: Option<f64>,
     /// O código que o aparelho mostra no pedido; serviço antigo não manda.
     #[serde(default)] install_code: Option<String>,
+    /// Último uso (segundos), cidade aproximada e emulador: serviço antigo não manda.
+    #[serde(default)] last_used: Option<f64>,
+    #[serde(default)] city: Option<String>,
+    #[serde(default)] test: bool,
 }
 
 fn parse_devices(value: Value) -> Result<Vec<Device>, String> {
@@ -63,18 +67,26 @@ fn parse_devices(value: Value) -> Result<Vec<Device>, String> {
     Ok(all)
 }
 
-/// Os botões da linha: pendente é Liberar/Recusar, liberado é Tirar acesso. Esta máquina não se tira da conta por aqui.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RowActions { Answer, Revoke, This }
+/// As linhas da conta por lista. Computador liberado fica de fora: ele está em "Computadores da conta".
+struct AccountGroups<'a> { requests: Vec<&'a Device>, phones: Vec<&'a Device>, tests: Vec<&'a Device> }
 
-/// O PC da conta tem como nome, na lista, o `machine_id` do vínculo: é por ele que esta máquina se reconhece, nunca pelo rótulo.
-fn row_actions(device: &Device, this_machine_id: &str) -> RowActions {
-    match device.status {
-        DeviceStatus::Approved if device.kind == DeviceKind::Machine && device.name == this_machine_id => RowActions::This,
-        DeviceStatus::Pending => RowActions::Answer,
-        _ => RowActions::Revoke,
+/// Pedido é celular ou computador esperando; os de teste viram uma linha só. Celular usado por último vem primeiro.
+fn account_groups(devices: &[Device]) -> AccountGroups<'_> {
+    let mut groups = AccountGroups { requests: Vec::new(), phones: Vec::new(), tests: Vec::new() };
+    for device in devices {
+        match (device.status, device.kind, device.test) {
+            (DeviceStatus::Pending, _, _) => groups.requests.push(device),
+            (DeviceStatus::Approved, DeviceKind::Device, false) => groups.phones.push(device),
+            (DeviceStatus::Approved, DeviceKind::Device, true) => groups.tests.push(device),
+            _ => {}
+        }
     }
+    groups.phones.sort_by(|a, b| used_at(b).total_cmp(&used_at(a)));
+    groups
 }
+
+/// Sem uso conhecido conta como o mais antigo.
+fn used_at(device: &Device) -> f64 { device.last_used.unwrap_or(f64::MIN) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -118,13 +130,11 @@ fn device_view<T>(list: &Remote<Vec<T>>) -> DeviceView<'_, T> {
 }
 
 /// Um pedido esperando liberação: da conta (vale em todas as máquinas) ou só desta máquina (app antigo).
+/// O "Tirar os N" dos aparelhos de teste em voo, no lugar do aparelho em `Connect::answering`.
+const TESTS_ROW: &str = "connect-tests";
+
 #[derive(Clone, Copy)]
 enum Request<'a> { Account(&'a Device), Local(&'a LocalDevice) }
-
-/// O pendente sai da lista da conta: ele vai para a faixa do topo.
-fn account_split(devices: &[Device]) -> (Vec<&Device>, Vec<&Device>) {
-    devices.iter().partition(|device| device.status == DeviceStatus::Pending)
-}
 
 /// As linhas de `GET /api/connect/devices` que não vieram pela conta, por destino.
 struct LocalGroups<'a> { pending: Vec<&'a LocalDevice>, apps: Vec<&'a LocalDevice>, peers: Vec<&'a LocalDevice> }
@@ -157,99 +167,127 @@ fn unused_for_30_days(apps: &[&LocalDevice], now: u64) -> Vec<String> {
 /// Sem prévia aberta o Parar não faria nada; com a leitura falhando, ele fica para a prévia que talvez esteja aberta.
 fn shows_stop(open: bool, read_failed: bool) -> bool { open || read_failed }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Stats { computers: Option<(usize, usize)>, phones: Option<usize>, site: usize }
+/// Um pedaço da legenda de uma linha.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Bit { Text(String), Place(String), Online(bool) }
 
-/// Os números do topo: (computadores, no ar), celulares liberados e site aberto. Lista não lida fica sem número, não com zero.
-fn stats(machines: Option<&AccountList>, devices: Option<&[Device]>, site_open: bool) -> Stats {
-    Stats {
-        computers: machines.map(|list| (1 + list.machines.len(), 1 + list.machines.iter().filter(|machine| machine.online).count())),
-        phones: devices.map(|devices| devices.iter().filter(|d| d.status == DeviceStatus::Approved && d.kind == DeviceKind::Device).count()),
-        site: usize::from(site_open),
+/// A legenda de uma linha: grupos separados por " · ". O que o serviço não mandou (antigo, sem base de cidade) não entra.
+pub(crate) type Legend = Vec<Vec<Bit>>;
+
+fn said(text: String) -> Vec<Bit> { vec![Bit::Text(text)] }
+
+fn used_text(at: f64, now: f64) -> String { tr("connect_used").replace("{when}", &super::side::ago(now - at)) }
+
+/// "liberado em <data>", ou "hoje" no mesmo dia local; `plural` é a linha dos aparelhos de teste.
+fn released_text(at: f64, now: f64, plural: bool) -> Option<String> {
+    let day = |at: f64| chrono::DateTime::from_timestamp(at as i64, 0).map(|t| t.with_timezone(&chrono::Local).date_naive());
+    let date = day(at)?;
+    let (today, on) = if plural { ("connect_tests_released_today", "connect_tests_released_on") } else { ("connect_released_today", "connect_released_on") };
+    if Some(date) == day(now) { return Some(tr(today)); }
+    Some(tr(on).replace("{date}", &date.format(if crate::i18n::english() { "%m/%d" } else { "%d/%m" }).to_string()))
+}
+
+/// Cidade, último uso e liberação de um celular; `plural` é a linha dos de teste. A miniatura da novidade usa a mesma.
+pub(crate) fn device_legend(city: Option<String>, last_used: Option<f64>, approved_at: Option<f64>, plural: bool, now: f64) -> Legend {
+    let mut legend = Legend::new();
+    legend.extend(city.map(|city| vec![Bit::Place(city)]));
+    legend.extend(last_used.map(|at| said(used_text(at, now))));
+    legend.extend(approved_at.and_then(|at| released_text(at, now, plural)).map(said));
+    legend
+}
+
+fn phone_legend(device: &Device, now: f64) -> Legend { device_legend(device.city.clone(), device.last_used, device.approved_at, false, now) }
+
+/// A linha dos de teste: cidade e uso do mais recente, e a liberação mais nova.
+fn tests_legend(tests: &[&Device], now: f64) -> Legend {
+    let Some(recent) = tests.iter().max_by(|a, b| used_at(a).total_cmp(&used_at(b))) else { return Legend::new() };
+    let released = tests.iter().filter_map(|device| device.approved_at).max_by(f64::total_cmp);
+    device_legend(recent.city.clone(), recent.last_used, released, tests.len() > 1, now)
+}
+
+fn request_legend(city: Option<&str>, created_at: Option<f64>, code: Option<&str>, now: f64) -> Legend {
+    let mut legend = Legend::new();
+    legend.extend(city.map(|city| vec![Bit::Place(city.to_owned())]));
+    legend.extend(created_at.map(|at| said(super::side::ago(now - at))));
+    legend.extend(code.map(|code| said(tr("connect_request_code").replace("{code}", code))));
+    legend
+}
+
+/// No ar com a cidade; desligado, quando e onde foi visto.
+pub(crate) fn computer_legend(online: bool, last_seen: Option<f64>, city: Option<String>, now: f64) -> Legend {
+    let mut legend = vec![vec![Bit::Online(online)]];
+    let place = city.map(Bit::Place);
+    match (online, last_seen) {
+        (false, Some(at)) => {
+            let when = super::side::ago(now - at);
+            legend.push(match place {
+                Some(place) => vec![Bit::Text(tr("connect_seen_in").replace("{when}", &when)), place],
+                None => said(tr("connect_seen").replace("{when}", &when)),
+            });
+        }
+        _ => legend.extend(place.map(|place| vec![place])),
     }
+    legend
 }
 
-/// O que a navegação das Configurações e as margens da página tiram da janela.
-const TWO_COLUMNS_FROM: f32 = 1000.;
-const COLUMN_GAP: f32 = 16.;
-const COMPUTER_MIN: f32 = 210.;
-const GRID_GAP: f32 = 12.;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Layout { two_columns: bool, computer_columns: u16 }
-
-/// Janela larga: computadores à esquerda (60%), celulares e site à direita. A grade cabe quantos blocos de 210 px houver.
-/// A conta é na coluna larga, que tem teto (`WIDE_WIDTH`): janela maior não abre mais blocos do que ela comporta.
-fn page_layout(viewport: f32) -> Layout {
-    let content = super::machines::settings_column_width(viewport).max(0.);
-    let two_columns = content >= TWO_COLUMNS_FROM;
-    let left = if two_columns { (content - COLUMN_GAP) * 0.6 } else { content };
-    Layout { two_columns, computer_columns: computer_columns(left) }
+/// `in_app`: já está na lista deste app.
+fn machine_legend(machine: &AccountMachine, in_app: bool, now: f64) -> Legend {
+    let mut legend = computer_legend(machine.online, machine.last_seen, machine.city.clone(), now);
+    if in_app { legend.push(said(tr("connect_in_your_app"))); }
+    legend
 }
 
-/// Quantos blocos de computador cabem em `width`: a página e a miniatura da novidade usam a mesma conta.
-pub(crate) fn computer_columns(width: f32) -> u16 {
-    ((width + GRID_GAP) / (COMPUTER_MIN + GRID_GAP)).floor().max(1.) as u16
+fn legend_view(legend: Legend) -> Div {
+    let mut line = div().flex().flex_wrap().items_center().gap_x(px(6.)).text_xs().text_color(theme::muted());
+    let last = legend.len().saturating_sub(1);
+    for (at, group) in legend.into_iter().enumerate() {
+        // O separador fica preso ao pedaço anterior: quebrando a linha, ele não abre a seguinte.
+        let mut piece = div().flex().items_center().gap_x(px(6.));
+        for bit in group {
+            piece = piece.child(match bit {
+                Bit::Text(text) => div().child(text),
+                Bit::Place(city) => div().flex().items_center().gap(px(3.)).text_color(theme::text())
+                    .child(chrome::small_icon(IconName::MapPin, 12., theme::muted())).child(city),
+                Bit::Online(online) => div().flex().items_center().gap(px(5.)).text_color(if online { theme::success_text() } else { theme::muted() })
+                    .child(div().size(px(7.)).rounded_full().bg(if online { theme::success() } else { theme::faint() }))
+                    .child(tr(if online { "connect_computer_online" } else { "connect_machine_offline" })),
+            });
+        }
+        if at < last { piece = piece.child(div().child("·")); }
+        line = line.child(piece);
+    }
+    line
 }
 
-/// O que um bloco da grade "Seus computadores" mostra, em dados simples: a página e a miniatura da novidade desenham
-/// pelo mesmo `computer_block`.
-pub(crate) struct ComputerLook {
+/// O que uma linha das listas da conta mostra: a página e a miniatura da novidade desenham pelo mesmo `account_row`.
+pub(crate) struct RowLook {
     pub(crate) id: String,
     pub(crate) name: String,
-    pub(crate) online: bool,
-    /// Esta máquina: realçada, com o selo no canto.
-    pub(crate) this: bool,
-    pub(crate) removing: bool,
+    /// A etiqueta ao lado do nome ("este", "3 de teste").
+    pub(crate) badge: Option<Div>,
+    pub(crate) legend: Legend,
     pub(crate) error: Option<String>,
 }
 
-/// Um bloco da grade: ícone, nome e estado, a peça do canto (selo ou "⋯") e o rodapé.
-pub(crate) fn computer_block(look: ComputerLook, corner: Option<AnyElement>, footer: Option<AnyElement>) -> Stateful<Div> {
-    let ComputerLook { id, name, online, this, removing, error } = look;
-    // Este computador está sempre no ar: no lugar do estado vai o selo, e o nome fica com a largura toda.
-    let status = if this { div().flex().child(this_computer_chip()) } else {
-        div().flex().items_center().gap(px(6.)).text_xs().text_color(theme::muted())
-            .child(div().size(px(7.)).rounded_full().flex_shrink_0().bg(if online { theme::success() } else { theme::faint() }))
-            .child(tr(if online { "connect_computer_online" } else { "connect_machine_offline" }))
-    };
-    div().id(SharedString::from(format!("connect-computer-{id}"))).min_w_0().flex().flex_col().gap_3().p_4().rounded(px(12.)).border_1()
-        .border_color(if this { theme::accent().alpha(0.5) } else { theme::settings_card_border() }).bg(theme::settings_card())
-        .child(div().flex().items_start().gap_3()
-            .child(div().size(px(32.)).flex_shrink_0().rounded(px(9.)).bg(if this { theme::accent_dim() } else { theme::inset() })
-                .flex().items_center().justify_center()
-                .child(chrome::small_icon(IconName::Monitor, 17., if this { theme::accent_text() } else { theme::muted() })))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(name))
-                .child(status))
-            .children(corner))
-        .when(removing, |el| el.child(div().text_xs().text_color(theme::muted()).child(tr("connect_computer_removing"))))
-        .children(error.map(|error| div().id(SharedString::from(format!("connect-computer-error-{id}"))).role(Role::Alert)
-            .text_xs().text_color(theme::danger_text()).whitespace_normal().child(error)))
-        .children(footer)
+/// Nome com a etiqueta, a legenda embaixo e a ação à direita.
+pub(crate) fn account_row(look: RowLook, right: Option<AnyElement>, first: bool) -> Stateful<Div> {
+    let RowLook { id, name, badge, legend, error } = look;
+    div().id(SharedString::from(format!("connect-row-{id}"))).flex().items_center().gap_3().px_4().py_3()
+        .when(!first, |el| el.border_t_1().border_color(theme::border()))
+        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
+            .child(div().flex().items_center().gap_2().min_w_0()
+                .child(div().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(name))
+                .children(badge.map(|badge| badge.flex_shrink_0())))
+            .child(legend_view(legend))
+            .children(error.map(|error| div().id(SharedString::from(format!("connect-row-error-{id}"))).role(Role::Alert)
+                .text_xs().text_color(theme::danger_text()).whitespace_normal().child(error))))
+        .children(right)
 }
 
-/// O selo "Este computador", embaixo do nome do bloco desta máquina.
-pub(crate) fn this_computer_chip() -> Div { chip(tr("connect_computer_this"), theme::accent_text(), theme::accent_dim()).flex_shrink_0() }
+/// A etiqueta "este" da linha deste computador.
+pub(crate) fn this_badge() -> Div { chip(tr("connect_this_badge"), theme::accent_text(), theme::accent_dim()) }
 
-/// O Desligar no rodapé do bloco desta máquina; quem chama liga o clique.
-pub(crate) fn this_computer_off_button(saving: bool) -> Button {
-    Button::new("connect-off").outline().small().label(tr("connect_off_this")).disabled(saving)
-}
-
-/// "Neste app" no rodapé de um computador que já está na lista.
-pub(crate) fn computer_in_app() -> Div {
-    div().flex().items_center().gap_1().text_xs().text_color(theme::muted())
-        .child(chrome::small_icon(IconName::Check, 13., theme::success_text())).child(tr("connect_computer_in_app"))
-}
-
-/// O Adicionar do rodapé; quem chama liga o clique.
-pub(crate) fn computer_add_button(id: &str, busy: bool, disabled: bool) -> Button {
-    Button::new(SharedString::from(format!("connect-add-{id}"))).outline().small().label(tr("connect_computer_add"))
-        .loading(busy).disabled(disabled)
-}
-
-/// O "⋯" do bloco sem o menu; quem chama pendura o menu.
+/// O "⋯" da linha sem o menu; quem chama pendura o menu.
 pub(crate) fn computer_menu_button(id: &str, name: &str, disabled: bool) -> Button {
     Button::new(SharedString::from(format!("connect-computer-menu-{id}"))).ghost().small().icon(IconName::Ellipsis).flex_shrink_0()
         .accessibility_label(tr("connect_computer_more").replace("{name}", name)).disabled(disabled)
@@ -261,18 +299,48 @@ pub(crate) const COMPUTER_MENU_WIDTH: f32 = 200.;
 /// O item "Remover da conta" do menu do "⋯", em vermelho.
 pub(crate) fn computer_remove_item() -> Div { div().text_color(theme::danger()).child(tr("connect_computer_remove")) }
 
-/// O cabeçalho de "Seus computadores", com a conta na explicação.
-pub(crate) fn computers_head(account: &str) -> Div {
-    section_head(IconName::Monitor, tr("connect_computers_title"), Some(tr("connect_computers_help").replace("{account}", account)), None, px(0.))
+/// O título de seção com a contagem ao lado.
+fn counted(title: String, count: Option<String>) -> Div {
+    div().flex().items_baseline().gap_2().child(title)
+        .children(count.map(|count| div().text_size(px(13.)).font_weight(FontWeight::NORMAL).text_color(theme::muted()).child(count)))
 }
 
-/// A grade dos blocos.
-pub(crate) fn computers_grid(columns: u16) -> Div { div().grid().grid_cols(columns).gap_3() }
+/// O cabeçalho de "Celulares com acesso", com quantos há quando a lista foi lida.
+pub(crate) fn phones_head(count: Option<usize>) -> Div {
+    section_head(IconName::Smartphone, counted(tr("connect_phones_title"), count.map(|n| n.to_string())), Some(tr("connect_phones_help")), None, px(0.))
+}
 
-/// Os blocos da grade, `None` sendo este computador: ele vem sempre, primeiro, porque é onde mora o Desligar, e a
-/// lista da conta pode estar carregando ou ter falhado.
-fn computer_slots(list: Option<&AccountList>) -> Vec<Option<&AccountMachine>> {
-    std::iter::once(None).chain(list.into_iter().flat_map(|list| list.machines.iter().map(Some))).collect()
+/// O "Tirar acesso" de uma linha de celular, sem a ação.
+pub(crate) fn revoke_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id).small().flex_shrink_0().outline().label(label)
+}
+
+/// A etiqueta "3 de teste" da linha dos emuladores.
+pub(crate) fn tests_badge(count: usize) -> Div {
+    chip(tr("connect_tests_badge").replace("{n}", &count.to_string()), theme::warning_text(), theme::warning().alpha(0.15))
+}
+
+/// "Tirar os 3"; um só tem o Tirar acesso de sempre.
+pub(crate) fn tests_revoke_label(count: usize) -> String {
+    if count == 1 { tr_shared("connect_device_revoke", &[]) } else { tr("connect_tests_revoke").replace("{n}", &count.to_string()) }
+}
+
+/// O cabeçalho de "Computadores da conta", com "5 · 3 no ar" quando a lista foi lida.
+pub(crate) fn computers_head(count: Option<(usize, usize)>) -> Div {
+    let count = count.map(|(all, online)| tr("connect_computers_count").replace("{n}", &all.to_string()).replace("{online}", &online.to_string()));
+    section_head(IconName::Monitor, counted(tr("connect_computers_title"), count), Some(tr("connect_computers_help")), None, px(0.))
+}
+
+/// Este computador conta, sempre no ar. Lista não lida fica sem número, não com zero.
+fn computer_count(list: Option<&AccountList>) -> Option<(usize, usize)> {
+    list.map(|list| (1 + list.machines.len(), 1 + list.machines.iter().filter(|machine| machine.online).count()))
+}
+
+/// Os outros computadores da conta, os no ar primeiro; este computador vem antes, fora desta lista.
+fn other_computers(list: Option<&AccountList>) -> Vec<&AccountMachine> {
+    let mut machines: Vec<&AccountMachine> = list.into_iter().flat_map(|list| list.machines.iter()).collect();
+    machines.sort_by_key(|machine| !machine.online);
+    machines
 }
 
 /// O erro de uma resposta fica junto de quem foi respondido: na faixa do pedido ou na linha da lista.
@@ -280,30 +348,20 @@ fn error_of(error: &Option<(String, String)>, id: &str) -> Option<String> {
     error.as_ref().filter(|(who, _)| who == id).map(|(_, text)| text.clone())
 }
 
-/// O erro da remoção cujo computador não está na grade: o bloco sumiu com ele (saiu da conta e ficou neste app),
-/// então ele vai para o aviso da seção. Lista sem leitura boa também não tem o bloco.
+/// O erro da remoção cujo computador não está na lista: a linha sumiu com ele (saiu da conta e ficou neste app),
+/// então ele vai para o aviso da seção. Lista sem leitura boa também não tem a linha.
 fn loose_remove_error<'a>(error: &'a Option<(String, String)>, machines: Option<&AccountList>) -> Option<&'a str> {
     let (id, text) = error.as_ref()?;
-    let in_grid = machines.is_some_and(|list| list.machines.iter().any(|machine| &machine.machine_id == id));
-    (!in_grid).then_some(text.as_str())
+    let listed = machines.is_some_and(|list| list.machines.iter().any(|machine| &machine.machine_id == id));
+    (!listed).then_some(text.as_str())
 }
 
-/// A frase da remoção que falhou; a que tirou da conta e não daqui diz o nome, porque aparece fora do bloco.
+/// A frase da remoção que falhou; a que tirou da conta e não daqui diz o nome, porque aparece fora da linha.
 fn remove_failure_text(error: &Failure, name: &str) -> String {
     match error.code.as_deref() {
         Some("connect_machine_peer_left") => tr("connect_machine_peer_left").replace("{name}", name),
         _ => failure_text(error),
     }
-}
-
-fn list_row(icon: IconName, name: String, caption: String, first: bool, right: AnyElement) -> AnyElement {
-    div().flex().items_center().gap_3().px_3().py_2().when(!first, |el| el.border_t_1().border_color(theme::border()))
-        .child(chrome::small_icon(icon, 16., theme::muted()))
-        .child(div().flex_1().min_w_0().flex().flex_col()
-            .child(div().text_sm().whitespace_normal().child(name))
-            .child(div().text_xs().text_color(theme::muted()).child(caption)))
-        .child(right)
-        .into_any_element()
 }
 
 /// Recusa conhecida na língua da pessoa; o resto, a frase do servidor.
@@ -392,10 +450,15 @@ fn identity_of(host: &str) -> Option<(&str, &str)> {
 enum Entry { Create, Login }
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
-pub(super) struct AccountMachine { machine_id: String, name: String, host: String, online: bool, added: bool }
+pub(super) struct AccountMachine {
+    machine_id: String, name: String, host: String, online: bool, added: bool,
+    /// Quando o serviço viu a máquina pela última vez e de que cidade: serviço antigo não manda.
+    #[serde(default)] last_seen: Option<f64>,
+    #[serde(default)] city: Option<String>,
+}
 
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
-struct ThisMachine { machine_id: String }
+struct ThisMachine { machine_id: String, #[serde(default)] city: Option<String> }
 
 /// `GET /api/connect/machines`: as outras máquinas da conta; `added` diz se já estão no `peers.json` deste servidor.
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
@@ -1027,6 +1090,34 @@ impl Hangar {
             });
     }
 
+    fn confirm_revoke_tests(&mut self, devices: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let count = devices.len().to_string();
+        let this = cx.entity().downgrade();
+        chrome::confirm_alert(window, cx, tr("connect_tests_revoke_title").replace("{n}", &count), tr("connect_tests_revoke_body"),
+            tr("connect_tests_revoke").replace("{n}", &count), ButtonVariant::Danger, move |_, cx| {
+                let _ = this.update(cx, |this, cx| this.revoke_tests(devices.clone(), cx));
+                true
+            });
+    }
+
+    /// Um DELETE por vez, até o fim: o que falha não impede os outros, e o primeiro erro aparece na seção.
+    fn revoke_tests(&mut self, devices: Vec<String>, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        if self.connect.answering.is_some() { return; }
+        (self.connect.answering, self.connect.device_error) = (Some(TESTS_ROW.to_owned()), None);
+        let done = self.connect_send_later();
+        self.runtime.spawn(async move {
+            let mut result = Ok(Value::Null);
+            for device in &devices {
+                if let Err(error) = api.server_send(reqwest::Method::DELETE, &["connect", "account-devices", device], None, 15).await {
+                    if result.is_ok() { result = Err(error); }
+                }
+            }
+            done(ConnectReply::Answered(result)).await
+        });
+        cx.notify();
+    }
+
     /// `release` libera o pendente; sem ele, a conta revoga: é o Recusar do pendente e o Tirar acesso do liberado.
     fn answer_device(&mut self, device: String, release: bool, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone() else { return };
@@ -1181,19 +1272,14 @@ impl Hangar {
         }
     }
 
-    /// Faixa do pedido esperando: Recusar e Liberar, com o código que o aparelho mostra. Pedido da conta ou só desta máquina.
-    fn render_request(&self, request: Request<'_>, cx: &mut Context<Self>) -> AnyElement {
-        let (id, name, detail, machine, local) = match request {
-            Request::Account(device) => {
-                let when = super::side::ago(super::side::now_seconds() - device.created_at);
-                let detail = match &device.install_code {
-                    Some(code) => tr_shared("connect_account_device_asked_code", &[("code", code), ("when", &when)]),
-                    None => tr_shared("connect_account_device_asked", &[("when", &when)]),
-                };
-                (device.device_id.clone(), device.name.clone(), Some(detail), device.kind == DeviceKind::Machine, false)
-            }
+    /// Faixa do pedido esperando: Recusar e Liberar, com a cidade, quando pediu e o código que o aparelho mostra. Pedido da
+    /// conta ou só desta máquina.
+    fn render_request(&self, request: Request<'_>, now: f64, cx: &mut Context<Self>) -> AnyElement {
+        let (id, name, legend, machine, local) = match request {
+            Request::Account(device) => (device.device_id.clone(), device.name.clone(),
+                request_legend(device.city.as_deref(), Some(device.created_at), device.install_code.as_deref(), now), device.kind == DeviceKind::Machine, false),
             Request::Local(device) => (device.device_id.clone(), device.name.clone(),
-                device.install_code.as_ref().map(|code| tr("connect_request_code").replace("{code}", code)), false, true),
+                request_legend(None, device.created_at.map(|at| at as f64), device.install_code.as_deref(), now), false, true),
         };
         let (busy, blocked, error) = if local {
             (self.connect.local_answering.as_deref() == Some(id.as_str()), self.connect.local_answering.is_some() || self.connect.pruning,
@@ -1214,59 +1300,78 @@ impl Hangar {
             .child(chrome::small_icon(if machine { IconName::Monitor } else { IconName::Smartphone }, 18., theme::warning()))
             .child(div().flex_1().min_w(px(240.)).flex().flex_col().gap_1()
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).whitespace_normal().child(tr("connect_request_title").replace("{name}", &name)))
-                .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("connect_request_help")))
-                .children(detail.map(|detail| div().text_sm().font_weight(FontWeight::MEDIUM).whitespace_normal().child(detail)))
+                .child(legend_view(legend))
+                // Quem libera confere o código: senha vazada também gera pedido.
+                .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr_shared("connect_request_help", &[])))
                 .children(error.map(|error| div().id(SharedString::from(format!("connect-request-error-{id}"))).role(Role::Alert)
                     .text_sm().text_color(theme::danger_text()).whitespace_normal().child(error))))
             .child(actions)
             .into_any_element()
     }
 
-    /// Os pedidos esperando, da conta e só desta máquina: saem das listas de baixo e ficam aqui, no topo.
-    fn render_requests(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let account = self.connect.devices.ok().into_iter().flatten().filter(|device| device.status == DeviceStatus::Pending).map(Request::Account);
+    /// "Pedidos de acesso": os da conta e os só desta máquina, antes das listas. Sem pedido, a seção não aparece.
+    fn render_requests(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let account = self.connect.devices.ok().map(|devices| account_groups(devices).requests).unwrap_or_default().into_iter().map(Request::Account);
         let local = self.connect.local.ok().into_iter().flatten().filter(|device| device.status == LocalStatus::Pending).map(Request::Local);
         let requests: Vec<Request<'_>> = account.chain(local).collect();
-        requests.into_iter().map(|request| self.render_request(request, cx)).collect()
+        if requests.is_empty() { return None; }
+        let now = super::side::now_seconds();
+        let head = section_head(IconName::UserPlus, counted(tr("connect_requests_title"), Some(requests.len().to_string())), None, None, px(0.));
+        Some(div().flex().flex_col().gap_3().child(head).children(requests.into_iter().map(|request| self.render_request(request, now, cx))))
     }
 
-    /// Linha liberada na conta: Tirar acesso; esta máquina, nenhum botão. O ícone diz se é PC.
-    fn render_phone_row(&self, device: &Device, this_machine_id: &str, first: bool, cx: &mut Context<Self>) -> AnyElement {
-        let machine = device.kind == DeviceKind::Machine;
-        let caption = device.approved_at.map_or_else(|| tr("connect_phone_released"),
-            |at| tr("connect_phone_released_ago").replace("{when}", &super::side::ago(super::side::now_seconds() - at)));
+    /// Celular liberado na conta, com Tirar acesso.
+    fn render_phone_row(&self, device: &Device, first: bool, now: f64, cx: &mut Context<Self>) -> AnyElement {
         let busy = self.connect.answering.as_deref() == Some(device.device_id.as_str());
         let (id, name) = (device.device_id.clone(), device.name.clone());
-        let right = match row_actions(device, this_machine_id) {
-            RowActions::This => chip(tr("connect_computer_this"), theme::accent_text(), theme::accent_dim()).into_any_element(),
-            _ => Button::new(SharedString::from(format!("connect-revoke-{}", device.device_id))).small().flex_shrink_0().outline()
-                .label(tr_shared("connect_device_revoke", &[])).loading(busy).disabled(self.connect.answering.is_some())
-                .on_click(cx.listener(move |this, _, window, cx| this.confirm_revoke(id.clone(), name.clone(), window, cx))).into_any_element(),
-        };
-        list_row(if machine { IconName::Monitor } else { IconName::Smartphone }, device.name.clone(), caption, first, right)
+        let right = revoke_button(SharedString::from(format!("connect-revoke-{}", device.device_id)), tr_shared("connect_device_revoke", &[])).loading(busy).disabled(self.connect.answering.is_some())
+            .on_click(cx.listener(move |this, _, window, cx| this.confirm_revoke(id.clone(), name.clone(), window, cx))).into_any_element();
+        let look = RowLook { id: device.device_id.clone(), name: device.name.clone(), badge: None, legend: phone_legend(device, now), error: None };
+        account_row(look, Some(right), first).into_any_element()
     }
 
-    /// Liberados na conta e, recolhidos embaixo, os acessos que valem só aqui.
-    fn render_phones(&self, this_machine_id: &str, cx: &mut Context<Self>) -> Div {
+    /// Os emuladores e simuladores numa linha só, com "Tirar os N". Um só leva o nome dele e o Tirar acesso de sempre.
+    fn render_tests_row(&self, tests: &[&Device], first: bool, now: f64, cx: &mut Context<Self>) -> AnyElement {
+        let count = tests.len();
+        let ids: Vec<String> = tests.iter().map(|device| device.device_id.clone()).collect();
+        let single = tests.first().filter(|_| count == 1).map(|device| device.name.clone());
+        let busy = self.connect.answering.as_ref().is_some_and(|id| id == TESTS_ROW || ids.contains(id));
+        let name = single.clone().unwrap_or_else(|| tr("connect_tests_name"));
+        let right = revoke_button("connect-revoke-tests", tests_revoke_label(count)).loading(busy)
+            .disabled(self.connect.answering.is_some())
+            .on_click(cx.listener(move |this, _, window, cx| match &single {
+                Some(name) => this.confirm_revoke(ids[0].clone(), name.clone(), window, cx),
+                None => this.confirm_revoke_tests(ids.clone(), window, cx),
+            })).into_any_element();
+        let look = RowLook { id: "tests".to_owned(), name, badge: Some(tests_badge(count)), legend: tests_legend(tests, now), error: None };
+        account_row(look, Some(right), first).into_any_element()
+    }
+
+    /// "Celulares com acesso" e, recolhidos embaixo, os acessos que valem só aqui.
+    fn render_phones(&self, cx: &mut Context<Self>) -> Div {
         let pending = |id: &str| self.connect.devices.ok().is_some_and(|devices| devices.iter().any(|d| d.device_id == id && d.status == DeviceStatus::Pending));
+        let count = self.connect.devices.ok().map(|devices| { let groups = account_groups(devices); groups.phones.len() + groups.tests.len() });
         let section = div().flex().flex_col().gap_3()
-            .child(section_head(IconName::Smartphone, tr("connect_phones_title"), Some(tr("connect_phones_help")), None, px(0.)))
+            .child(phones_head(count))
             .children(self.connect.device_error.as_ref().filter(|(id, _)| !pending(id.as_str())).map(|(_, error)| settings_alert_banner(theme::Alert::Danger, error.clone())
                 .id("connect-device-error").role(Role::Alert)));
+        let empty = || div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("connect_phones_empty"));
         let list = match device_view(&self.connect.devices) {
             DeviceView::Loading => div().text_sm().text_color(theme::muted()).child(tr("loading")),
             DeviceView::Failed(error) => div().flex().flex_col().gap_2()
                 .child(settings_alert_banner(theme::Alert::Danger, error.to_owned()).id("connect-devices-error").role(Role::Alert))
                 .child(div().child(Button::new("connect-devices-retry").outline().small().label(tr("server_retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_connect_devices(cx))))),
-            DeviceView::Empty => div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("connect_phones_empty")),
+            DeviceView::Empty => empty(),
             DeviceView::Loaded(devices) => {
-                let (_, released) = account_split(devices);
-                if released.is_empty() {
-                    div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("connect_phones_empty"))
+                let groups = account_groups(devices);
+                if groups.phones.is_empty() && groups.tests.is_empty() {
+                    empty()
                 } else {
-                    let rows: Vec<AnyElement> = released.iter().enumerate().map(|(at, device)| self.render_phone_row(device, this_machine_id, at == 0, cx)).collect();
-                    settings_box().children(rows)
+                    let now = super::side::now_seconds();
+                    let mut rows: Vec<AnyElement> = groups.phones.iter().enumerate().map(|(at, device)| self.render_phone_row(device, at == 0, now, cx)).collect();
+                    if !groups.tests.is_empty() { rows.push(self.render_tests_row(&groups.tests, groups.phones.is_empty(), now, cx)); }
+                    popup::anchor(settings_box().relative().children(rows), crate::tour::anchors::CONNECT_PHONES)
                 }
             }
         };
@@ -1275,17 +1380,19 @@ impl Hangar {
 
     /// Credencial só desta máquina: Tirar, com quando foi usada. A entregue a outro computador diz isso na legenda.
     fn render_local_row(&self, device: &LocalDevice, first: bool, cx: &mut Context<Self>) -> AnyElement {
-        let peer = device.peer.is_some();
         let used = device.last_seen.map_or_else(|| tr("connect_local_never_used"),
             |at| tr("connect_local_used").replace("{when}", &super::side::ago(super::side::now_seconds() - at as f64)));
-        let caption = if peer { format!("{} · {used}", tr("connect_local_peer_caption")) } else { used };
+        let mut legend = Legend::new();
+        legend.extend(device.peer.is_some().then(|| said(tr("connect_local_peer_caption"))));
+        legend.push(said(used));
         let busy = self.connect.local_answering.as_deref() == Some(device.device_id.as_str());
         let blocked = self.connect.local_answering.is_some() || self.connect.pruning;
         let (id, name) = (device.device_id.clone(), device.name.clone());
         let right = Button::new(SharedString::from(format!("connect-local-revoke-{}", device.device_id))).small().flex_shrink_0().outline()
             .label(tr("connect_local_remove")).loading(busy).disabled(blocked)
             .on_click(cx.listener(move |this, _, window, cx| this.confirm_local_revoke(id.clone(), name.clone(), window, cx))).into_any_element();
-        list_row(if peer { IconName::Monitor } else { IconName::Smartphone }, device.name.clone(), caption, first, right)
+        let look = RowLook { id: format!("local-{}", device.device_id), name: device.name.clone(), badge: None, legend, error: None };
+        account_row(look, Some(right), first).into_any_element()
     }
 
     /// "Acessos só deste computador": fechado por padrão, com os apps antigos e as chaves dadas aos outros computadores.
@@ -1449,86 +1556,71 @@ impl Hangar {
         saved_with_connect(&self.servers, host) || self.remote.contains_key(&super::servers::norm(&format!("https://{host}")))
     }
 
-    /// Um bloco da grade de computadores: o desta máquina vem realçado, com o Desligar; os outros, com Adicionar e o "⋯".
-    fn render_account_computer(&self, machine: Option<&AccountMachine>, this_name: &str, cx: &mut Context<Self>) -> AnyElement {
-        let (name, online) = machine.map_or((this_name.to_owned(), true), |m| (m.name.clone(), m.online));
-        let corner = machine.map(|machine| self.computer_menu(machine, cx).into_any_element());
-        let footer: Option<AnyElement> = match machine {
-            None => Some(this_computer_off_button(self.connect.saving)
-                .on_click(cx.listener(|this, _, window, cx| this.confirm_unlink(window, cx))).into_any_element()),
-            Some(machine) => self.computer_footer(machine, cx),
-        };
-        let look = ComputerLook {
-            id: machine.map_or_else(|| "this".to_owned(), |m| m.machine_id.clone()),
-            name,
-            online,
-            this: machine.is_none(),
-            removing: machine.is_some_and(|m| self.connect.removing.as_deref() == Some(m.machine_id.as_str())),
-            error: machine.and_then(|m| error_of(&self.connect.remove_error, &m.machine_id)),
-        };
-        computer_block(look, corner, footer).into_any_element()
-    }
-
-    /// "Neste app", ou Adicionar enquanto ela está no ar; fora do ar e fora do app o bloco já diz tudo.
-    fn computer_footer(&self, machine: &AccountMachine, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let link = self.connect.links.iter().find(|link| link.machine_id == machine.machine_id);
-        // Ligar entre PCs da conta não pede aprovação: enquanto o pedido anda, o próprio botão mostra a espera.
-        let pending = link.is_some_and(|link| matches!(link.stage.as_str(), "requesting" | "waiting_approval"));
-        if machine.added || self.in_app_list(&machine.host) || link.is_some_and(|link| link.stage == "linked") {
-            return Some(computer_in_app().into_any_element());
-        }
-        if !machine.online && !pending { return None; }
-        let id = machine.machine_id.clone();
+    /// Um computador da conta: estado, onde foi visto e se já está neste app; as ações moram no "⋯".
+    fn render_account_computer(&self, machine: &AccountMachine, now: f64, cx: &mut Context<Self>) -> AnyElement {
+        let id = machine.machine_id.as_str();
+        let link = self.connect.links.iter().find(|link| link.machine_id == id);
+        let in_app = machine.added || self.in_app_list(&machine.host) || link.is_some_and(|link| link.stage == "linked");
+        // Ligar entre PCs da conta não pede aprovação: enquanto o pedido anda, a legenda mostra a espera.
+        let adding = self.connect.linking.as_deref() == Some(id)
+            || link.is_some_and(|link| matches!(link.stage.as_str(), "requesting" | "waiting_approval"));
+        let removing = self.connect.removing.as_deref() == Some(id);
+        let mut legend = machine_legend(machine, in_app, now);
+        if adding && !in_app { legend.push(said(tr("connect_computer_adding"))); }
+        if removing { legend.push(said(tr("connect_computer_removing"))); }
         let failed = link.filter(|link| link.stage == "failed").and_then(|link| link.message.clone());
-        Some(div().flex().flex_col().items_start().gap_1()
-            .children(failed.map(|message| div().text_xs().text_color(theme::danger_text()).whitespace_normal().child(message)))
-            .child(computer_add_button(&id, pending || self.connect.linking.as_deref() == Some(id.as_str()), pending || self.connect.linking.is_some())
-                .on_click(cx.listener(move |this, _, _, cx| this.add_account_machine(id.clone(), cx))))
-            .into_any_element())
+        let can_add = !in_app && machine.online && !adding && self.connect.linking.is_none();
+        let look = RowLook { id: machine.machine_id.clone(), name: machine.name.clone(), badge: None, legend,
+            error: error_of(&self.connect.remove_error, id).or(failed) };
+        account_row(look, Some(self.computer_menu(machine, can_add, cx).into_any_element()), false).into_any_element()
     }
 
-    /// O "⋯" do bloco: o que é raro e perigoso fica no menu, longe do Adicionar.
-    fn computer_menu(&self, machine: &AccountMachine, cx: &mut Context<Self>) -> impl IntoElement {
+    /// O "⋯" da linha: Adicionar a este app quando cabe, e Remover da conta.
+    fn computer_menu(&self, machine: &AccountMachine, can_add: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let (id, name) = (machine.machine_id.clone(), machine.name.clone());
         let weak = cx.entity().downgrade();
         computer_menu_button(&id, &name, self.connect.removing.is_some())
             .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let (add_weak, add_id) = (weak.clone(), id.clone());
                 let (weak, id, name) = (weak.clone(), id.clone(), name.clone());
-                sidebar::menu_style(menu).min_w(px(COMPUTER_MENU_WIDTH))
-                    .item(PopupMenuItem::element(|_, _| computer_remove_item()).on_click(move |_, window, cx| {
-                        let _ = weak.update(cx, |this, cx| {
-                            this.root_focus.focus(window, cx);
-                            this.confirm_remove_machine(id.clone(), name.clone(), window, cx);
-                        });
+                let menu = sidebar::menu_style(menu).min_w(px(COMPUTER_MENU_WIDTH));
+                let menu = if can_add {
+                    menu.item(PopupMenuItem::new(tr_shared("connect_computer_add", &[])).on_click(move |_, _, cx| {
+                        let _ = add_weak.update(cx, |this, cx| this.add_account_machine(add_id.clone(), cx));
                     }))
+                } else { menu };
+                menu.item(PopupMenuItem::element(|_, _| computer_remove_item()).on_click(move |_, window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.root_focus.focus(window, cx);
+                        this.confirm_remove_machine(id.clone(), name.clone(), window, cx);
+                    });
+                }))
             })
     }
 
-    /// "Seus computadores": a grade com esta máquina primeiro e os outros PCs da conta.
-    fn render_computers(&self, host: &str, columns: u16, cx: &mut Context<Self>) -> Div {
-        let account = identity_of(host).map_or("", |(_, account)| account);
+    /// "Computadores da conta": este computador primeiro, depois os outros, os no ar antes.
+    fn render_computers(&self, host: &str, cx: &mut Context<Self>) -> Div {
+        let list = self.connect.machines.ok();
         let section = div().flex().flex_col().gap_3()
-            .child(computers_head(account))
+            .child(computers_head(computer_count(list)))
             .children(self.connect.link_error.clone().map(|error| settings_alert_banner(theme::Alert::Danger, error).id("connect-link-error").role(Role::Alert)))
             .children(self.connect.machines_error.clone().map(|error| div().id("connect-machines-stale")
                 .text_xs().text_color(theme::muted()).whitespace_normal().child(error)))
-            .children(loose_remove_error(&self.connect.remove_error, self.connect.machines.ok()).map(|error| settings_alert_banner(theme::Alert::Danger, error.to_owned())
+            .children(loose_remove_error(&self.connect.remove_error, list).map(|error| settings_alert_banner(theme::Alert::Danger, error.to_owned())
                 .id("connect-remove-error").role(Role::Alert)));
-        let list = self.connect.machines.ok();
-        let this_name = identity_of(host).map(|(machine, _)| machine.to_owned())
-            .or_else(|| list.map(|list| list.this.machine_id.clone())).unwrap_or_else(|| tr("connect_computer_this"));
-        let mut blocks = Vec::new();
-        for machine in computer_slots(list) { blocks.push(self.render_account_computer(machine, &this_name, cx)); }
-        let section = section.child(computers_grid(columns).children(blocks));
+        let now = super::side::now_seconds();
+        let legend = computer_legend(true, None, list.and_then(|list| list.this.city.clone()), now);
+        let this = RowLook { id: "this".to_owned(), name: self.this_name(host), badge: Some(this_badge()), legend, error: None };
+        let mut rows = vec![account_row(this, None, true).into_any_element()];
+        for machine in other_computers(list) { rows.push(self.render_account_computer(machine, now, cx)); }
+        let section = section.child(settings_box().children(rows));
         match &self.connect.machines.value {
             None => section.child(div().text_sm().text_color(theme::muted()).child(tr("loading"))),
             Some(Err(error)) => section
                 .child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("connect-machines-error").role(Role::Alert))
                 .child(div().child(Button::new("connect-machines-retry").outline().small().label(tr("server_retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_account_machines(cx))))),
-            Some(Ok(_)) => section.child(div().flex().items_start().gap_2()
-                .child(div().pt(px(2.)).child(chrome::small_icon(IconName::Info, 14., theme::faint())))
-                .child(div().flex_1().min_w_0().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("connect_computers_tip")))),
+            Some(Ok(_)) => section,
         }
     }
 
@@ -1572,36 +1664,31 @@ impl Hangar {
             .child(div().text_xs().text_color(theme::muted()).whitespace_normal().child(tr("connect_site_tip"))))
     }
 
-    /// O topo ligado: estado, endereço, os três números da página e o e-mail da conta.
-    fn render_ready_top(&self, host: &str, email: Option<Div>) -> Div {
+    /// O topo ligado: este computador no Connect, o endereço com Copiar e Desligar, e o e-mail da conta.
+    fn render_ready_top(&self, host: &str, email: Option<Div>, cx: &mut Context<Self>) -> Div {
         let address = format!("https://{host}");
-        let numbers = stats(self.connect.machines.ok(), self.connect.devices.ok().map(Vec::as_slice), self.connect.preview_open.is_some());
-        let count = |value: Option<usize>| value.map_or_else(|| "–".to_owned(), |value| value.to_string());
-        let stat = |value: String, label: String, note: Option<String>| div().flex().flex_col().items_end().gap(px(2.))
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(value))
-            .child(div().text_xs().text_color(theme::muted()).child(label))
-            .children(note.map(|note| div().text_xs().text_color(theme::success_text()).child(note)));
-        let online = numbers.computers.map(|(_, online)| tr("connect_stat_online").replace("{n}", &online.to_string()));
-        settings_box().p_5().child(div().flex().flex_wrap().items_center().gap_x(px(24.)).gap_y(px(16.))
-            .child(div().flex_1().min_w(px(280.)).flex().flex_col().gap_2()
-                .child(div().flex().items_center().gap_2()
-                    .child(div().size(px(10.)).rounded_full().flex_shrink_0().bg(theme::success()))
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("connect_on"))))
-                .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("connect_on_help")))
-                .child(div().flex().items_center().gap_2().pt_1()
-                    .child(div().min_w_0().font_family(theme::MONO).text_sm().truncate().child(address.clone()))
-                    .child(Button::new("connect-copy").outline().small().flex_shrink_0().label(tr("connect_copy"))
-                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(address.clone()))))))
-            .child(div().flex().items_start().gap_6()
-                .child(stat(count(numbers.computers.map(|(all, _)| all)), tr("connect_stat_computers"), online))
-                .child(stat(count(numbers.phones), tr("connect_stat_phones"), None))
-                .child(stat(numbers.site.to_string(), tr("connect_stat_site"), None))))
+        settings_box().p_4().child(div().flex().flex_wrap().items_center().gap_3()
+            .child(div().size(px(9.)).rounded_full().flex_shrink_0().bg(theme::success()))
+            .child(div().flex_1().min_w(px(240.)).flex().flex_col().gap(px(2.))
+                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).whitespace_normal()
+                    .child(tr("connect_this_on").replace("{name}", &self.this_name(host))))
+                .child(div().min_w_0().font_family(theme::MONO).text_sm().text_color(theme::muted()).truncate().child(host.to_owned())))
+            .child(div().flex().items_center().gap_2()
+                .child(Button::new("connect-copy").outline().small().label(tr("connect_copy_address"))
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(address.clone()))))
+                .child(Button::new("connect-off").outline().small().label(tr("connect_off")).disabled(self.connect.saving)
+                    .on_click(cx.listener(|this, _, window, cx| this.confirm_unlink(window, cx))))))
             .children(email.map(|email| popup::anchor(div().relative().mt_4().pt_3().border_t_1().border_color(theme::border()).child(email),
                 crate::tour::anchors::CONNECT_EMAIL)))
     }
 
-    pub(super) fn render_connect(&mut self, width: Pixels, cx: &mut Context<Self>) -> SettingsPage {
-        let layout = page_layout(f32::from(width));
+    /// O nome desta máquina: o primeiro rótulo do endereço, que o serviço monta com o id do vínculo.
+    fn this_name(&self, host: &str) -> String {
+        identity_of(host).map(|(machine, _)| machine.to_owned())
+            .or_else(|| self.connect.machines.ok().map(|list| list.this.machine_id.clone())).unwrap_or_else(|| tr("connect_computer_this"))
+    }
+
+    pub(super) fn render_connect(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         let mut header = PageHeader::new(Page::Connect.title()).badge(chip(tr("server_scope"), theme::muted(), theme::inset()));
         // Fora do "ligado" a página é um formulário ou um aviso: fica na largura de leitura, encostada à esquerda.
         let narrow = |page: Div| page.w_full().max_w(px(720.));
@@ -1627,10 +1714,7 @@ impl Hangar {
         }
         let (state, saving) = (phase(&status), self.connect.saving);
         let host = status.host.clone().unwrap_or_default();
-        // O id do vínculo; antes da lista da conta chegar, o primeiro rótulo do endereço, que o serviço monta com ele.
-        let this_machine_id = self.connect.machines.ok().map(|list| list.this.machine_id.clone())
-            .or_else(|| identity_of(&host).map(|(machine, _)| machine.to_owned())).unwrap_or_default();
-        // Parado ou subindo dá para desligar; ligado, o Desligar mora no bloco desta máquina.
+        // Parado ou subindo dá para desligar; ligado, o Desligar mora no topo.
         let off = |cx: &mut Context<Self>| Button::new("connect-off").outline().small().label(tr("connect_off")).disabled(saving)
             .on_click(cx.listener(|this, _, window, cx| this.confirm_unlink(window, cx)));
         match state {
@@ -1651,7 +1735,7 @@ impl Hangar {
             Phase::Ready => {
                 let account = identity_of(&host).map_or("", |(_, account)| account);
                 let (banner, email) = self.render_connect_email(account, cx);
-                page = page.children(banner).child(self.render_ready_top(&host, email));
+                page = page.children(banner).child(self.render_ready_top(&host, email, cx));
             }
         }
         // A etapa do e-mail segue aberta em qualquer fase: a conta nova chega nela ainda ligando.
@@ -1659,19 +1743,18 @@ impl Hangar {
         // A lista é da conta, lida com a chave desta máquina: parado ou subindo, os pedidos e os acessos continuam à mão.
         page = page.children(self.render_requests(cx));
         if state != Phase::Ready {
-            return SettingsPage::new(header, narrow(page.child(self.render_phones(&this_machine_id, cx))));
+            return SettingsPage::new(header, narrow(page.child(self.render_phones(cx)).child(connect_footer())));
         }
-        let computers = self.render_computers(&host, layout.computer_columns, cx);
-        let side = div().flex().flex_col().gap_6().child(self.render_phones(&this_machine_id, cx)).children(self.render_site(cx));
-        let page = if layout.two_columns {
-            page.child(div().flex().items_start().gap_4()
-                .child(div().flex_basis(relative(0.6)).flex_shrink(1.).min_w_0().child(computers))
-                .child(div().flex_basis(relative(0.4)).flex_shrink(1.).min_w_0().child(side)))
-        } else {
-            page.child(computers).child(side)
-        };
+        let page = page.gap_6().child(self.render_phones(cx)).child(self.render_computers(&host, cx)).children(self.render_site(cx))
+            .child(connect_footer());
         SettingsPage::new(header, page)
     }
+}
+
+/// O rodapé: o que trocar a senha faz com os celulares e o crédito da base de cidades (DB-IP, CC BY 4.0, que exige crédito).
+fn connect_footer() -> Div {
+    div().flex().flex_col().gap_1().text_xs().text_color(theme::muted()).whitespace_normal()
+        .child(div().child(tr("connect_password_note"))).child(div().child(tr("connect_city_credit")))
 }
 
 // As partes do e-mail da conta por dados simples: a miniatura da novidade `email-do-connect` desenha com as mesmas.
@@ -1734,7 +1817,7 @@ pub(crate) fn email_code_step(email: &str, code: Div, error: Option<String>, bus
 
 #[cfg(test)]
 mod tests {
-    use super::{account_split, address_preview, computer_slots, device_view, email_read, failure_text, identity_of, local_groups, machine_label, open_preview_port, page_layout, parse_account, parse_devices, parse_links, parse_local_devices, parse_port, parse_preview, parse_status, phase, reminder_due, reminder_shown, row_actions, shows_stop, stats, take_password, unused_for_30_days, Device, DeviceKind, DeviceStatus, DeviceView, AccountEmail, Failure, InputState, Layout, LocalStatus, Phase, Remote, RowActions, Stats, REMINDER_AGAIN};
+    use super::{account_groups, address_preview, computer_count, device_view, email_read, failure_text, identity_of, local_groups, machine_label, machine_legend, open_preview_port, other_computers, parse_account, parse_devices, parse_links, parse_local_devices, parse_port, parse_preview, parse_status, phase, phone_legend, released_text, reminder_due, reminder_shown, request_legend, shows_stop, take_password, tests_legend, tr, unused_for_30_days, Bit, Device, DeviceKind, DeviceStatus, DeviceView, AccountEmail, Failure, InputState, LocalStatus, Phase, Remote, REMINDER_AGAIN};
     use crate::i18n::tr_shared;
     // O nome explícito vence qualquer `test` trazido por glob.
     use core::prelude::v1::test;
@@ -1841,25 +1924,28 @@ mod tests {
         assert_eq!(unused_for_30_days(&groups.apps, 40 * 24 * 60 * 60), ["checked"]);
     }
 
-    /// Este computador, com o Desligar, está na grade mesmo antes da lista da conta chegar ou com ela falhando.
+    /// Os outros computadores vêm com os no ar primeiro; a contagem soma este computador, sempre no ar.
     #[test]
-    fn this_computer_is_always_the_first_block() {
-        assert_eq!(computer_slots(None), [None], "lista carregando ou com erro: só este computador");
+    fn computers_list_online_first_and_count_this_one() {
         let list = parse_account(json!({"this": {"machine_id": "a"}, "machines": [
-            {"machine_id": "b", "name": "Casa", "host": "b.j.hangar.dev.br", "online": true, "added": false}]})).unwrap();
-        let ids: Vec<Option<&str>> = computer_slots(Some(&list)).into_iter().map(|slot| slot.map(|m| m.machine_id.as_str())).collect();
-        assert_eq!(ids, [None, Some("b")]);
+            {"machine_id": "vps", "name": "vps", "host": "vps.j.hangar.dev.br", "online": false, "added": true},
+            {"machine_id": "casa", "name": "casa", "host": "casa.j.hangar.dev.br", "online": true, "added": false}]})).unwrap();
+        let ids: Vec<&str> = other_computers(Some(&list)).into_iter().map(|m| m.machine_id.as_str()).collect();
+        assert_eq!(ids, ["casa", "vps"]);
+        assert_eq!(computer_count(Some(&list)), Some((3, 2)));
+        assert_eq!(computer_count(None), None, "lista não lida não vira zero");
+        assert!(other_computers(None).is_empty());
     }
 
-    /// O erro fica no bloco enquanto o computador está na grade; saído dela, vai para o aviso da seção.
+    /// O erro fica na linha enquanto o computador está na lista; saído dela, vai para o aviso da seção.
     #[test]
     fn a_remove_error_without_its_block_goes_to_the_section() {
         let list = parse_account(json!({"this": {"machine_id": "a", "host": "a.j.hangar.dev.br"},
             "machines": [{"machine_id": "b", "name": "Casa", "host": "b.j.hangar.dev.br", "online": true, "added": true}]})).unwrap();
         let error = |id: &str| Some((id.to_owned(), "falhou".to_owned()));
-        assert_eq!(super::loose_remove_error(&error("b"), Some(&list)), None, "no bloco de b");
+        assert_eq!(super::loose_remove_error(&error("b"), Some(&list)), None, "na linha de b");
         assert_eq!(super::loose_remove_error(&error("c"), Some(&list)), Some("falhou"), "c saiu da lista na releitura");
-        assert_eq!(super::loose_remove_error(&error("b"), None), Some("falhou"), "sem lista boa não há bloco");
+        assert_eq!(super::loose_remove_error(&error("b"), None), Some("falhou"), "sem lista boa não há linha");
         assert_eq!(super::loose_remove_error(&None, None), None);
         let failure = |code: &str| crate::api::Failure { status: Some(500), detail: "do servidor".into(), retry_after: None, uncertain: false,
             code: Some(code.into()) };
@@ -1877,37 +1963,92 @@ mod tests {
         assert!(shows_stop(true, true));
     }
 
-    /// Os pendentes da conta saem da lista: a faixa do topo os mostra, com o código quando o serviço manda.
+    /// Pedido (celular ou computador) vai para "Pedidos de acesso"; computador liberado não é celular; os de teste ficam à parte.
     #[test]
-    fn pending_account_devices_leave_the_list_for_the_top() {
+    fn account_devices_split_into_requests_phones_and_tests() {
         let devices = parse_devices(json!([
-            {"device_id": "a1", "name": "iPhone", "status": "approved", "created_at": 1.0, "approved_at": 2.0},
-            {"device_id": "c3", "name": "Pixel", "status": "pending", "created_at": 5.0, "install_code": "482 913"}])).unwrap();
-        let (pending, released) = account_split(&devices);
-        assert_eq!(pending.iter().map(|d| (d.device_id.as_str(), d.install_code.as_deref())).collect::<Vec<_>>(), [("c3", Some("482 913"))]);
-        assert_eq!(released.iter().map(|d| (d.device_id.as_str(), d.approved_at)).collect::<Vec<_>>(), [("a1", Some(2.0))]);
+            {"device_id": "old", "name": "iPhone 13", "status": "approved", "created_at": 1.0, "approved_at": 2.0, "last_used": 100.0},
+            {"device_id": "new", "name": "iPhone 15", "status": "approved", "created_at": 1.0, "approved_at": 2.0, "last_used": 900.0},
+            {"device_id": "never", "name": "Galaxy", "status": "approved", "created_at": 1.0},
+            {"device_id": "pc", "name": "casa", "kind": "machine", "status": "approved", "created_at": 1.0},
+            {"device_id": "pc-ask", "name": "vps", "kind": "machine", "status": "pending", "created_at": 1.0},
+            {"device_id": "ask", "name": "Pixel", "status": "pending", "created_at": 5.0, "install_code": "482 913"},
+            {"device_id": "emu1", "name": "sdk_gphone64_x86_64", "status": "approved", "created_at": 1.0, "test": true},
+            {"device_id": "emu2", "name": "sdk_gphone64_x86_64", "status": "approved", "created_at": 1.0, "test": true}])).unwrap();
+        let groups = account_groups(&devices);
+        let ids = |rows: &[&Device]| rows.iter().map(|d| d.device_id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&groups.requests), ["pc-ask", "ask"]);
+        assert_eq!(ids(&groups.phones), ["new", "old", "never"], "computador fora dos celulares; usado por último primeiro");
+        assert_eq!(ids(&groups.tests), ["emu1", "emu2"], "os de teste viram uma linha só, fora dos celulares");
+        assert_eq!(groups.requests[1].install_code.as_deref(), Some("482 913"));
+    }
+
+    /// Um horário local fixo: "hoje" é o dia de `local_at(_, 0)`.
+    fn local_at(hour: u32, day_offset: i64) -> f64 {
+        use chrono::TimeZone;
+        let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap() + chrono::Duration::days(day_offset);
+        chrono::Local.from_local_datetime(&today.and_hms_opt(hour, 0, 0).unwrap()).earliest().unwrap().timestamp() as f64
+    }
+
+    /// Cidade com o pino, uso e liberação; o que o serviço não mandou some da legenda, sem pedaço vazio.
+    #[test]
+    fn phone_legend_shows_what_the_service_sent() {
+        crate::i18n::english_in_this_thread(false);
+        let now = local_at(12, 0);
+        let device = |extra: serde_json::Value| {
+            let mut row = json!({"device_id": "a", "name": "iPhone", "status": "approved", "created_at": 1.0});
+            row.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            parse_devices(json!([row])).unwrap().remove(0)
+        };
+        let full = device(json!({"city": "Uberlândia, MG", "last_used": now - 300., "approved_at": local_at(12, -3)}));
+        let released = released_text(local_at(12, -3), now, false).unwrap();
+        assert_eq!(released, "liberado em 27/11");
+        assert_eq!(phone_legend(&full, now), vec![vec![Bit::Place("Uberlândia, MG".into())], vec![Bit::Text(tr("connect_used").replace("{when}", "há 5 min"))],
+            vec![Bit::Text(released)]]);
+        let old = device(json!({"approved_at": now - 60.}));
+        assert_eq!(phone_legend(&old, now), vec![vec![Bit::Text(tr("connect_released_today"))]], "serviço antigo: sem cidade nem uso");
+        assert!(phone_legend(&device(json!({})), now).is_empty());
+    }
+
+    /// A linha dos de teste leva cidade e uso do mais recente e a liberação mais nova, no plural.
+    #[test]
+    fn tests_row_uses_the_most_recent_one() {
+        crate::i18n::english_in_this_thread(false);
+        let now = local_at(12, 0);
+        let devices = parse_devices(json!([
+            {"device_id": "e1", "name": "sdk", "status": "approved", "created_at": 1.0, "approved_at": local_at(8, -2), "last_used": now - 7200., "city": "Campinas, SP", "test": true},
+            {"device_id": "e2", "name": "sdk", "status": "approved", "created_at": 1.0, "approved_at": local_at(9, 0), "last_used": now - 3180., "city": "Uberlândia, MG", "test": true},
+            {"device_id": "e3", "name": "sdk", "status": "approved", "created_at": 1.0, "test": true}])).unwrap();
+        let tests = account_groups(&devices).tests;
+        assert_eq!(tests_legend(&tests, now), vec![vec![Bit::Place("Uberlândia, MG".into())],
+            vec![Bit::Text(tr("connect_used").replace("{when}", "há 53 min"))], vec![Bit::Text(tr("connect_tests_released_today"))]]);
+        assert!(tests_legend(&[], now).is_empty());
+        // Um só de teste leva o nome dele, e a legenda no singular.
+        assert_eq!(tests_legend(&tests[1..2], now).last(), Some(&vec![Bit::Text(tr("connect_released_today"))]));
     }
 
     #[test]
-    fn top_numbers_count_this_machine_and_only_released_phones() {
+    fn request_legend_has_city_when_and_code() {
+        crate::i18n::english_in_this_thread(false);
+        assert_eq!(request_legend(Some("São Paulo, SP"), Some(100.), Some("4F2K"), 110.), vec![vec![Bit::Place("São Paulo, SP".into())],
+            vec![Bit::Text(tr("ago_now"))], vec![Bit::Text(tr("connect_request_code").replace("{code}", "4F2K"))]]);
+        assert_eq!(request_legend(None, None, Some("4F2K"), 110.).len(), 1, "pedido só desta máquina, de servidor antigo");
+    }
+
+    /// No ar: estado e cidade. Desligado: quando e onde foi visto. "no seu app" quando já está aqui.
+    #[test]
+    fn machine_legend_says_where_it_is_or_was_seen() {
+        crate::i18n::english_in_this_thread(false);
         let list = parse_account(json!({"this": {"machine_id": "a"}, "machines": [
-            {"machine_id": "casa", "name": "casa", "host": "casa.j.hangar.dev.br", "online": true, "added": false},
-            {"machine_id": "vps", "name": "vps", "host": "vps.j.hangar.dev.br", "online": false, "added": true}]})).unwrap();
-        let devices = parse_devices(json!([
-            {"device_id": "a1", "name": "iPhone", "status": "approved", "created_at": 1.0},
-            {"device_id": "b2", "name": "casa", "kind": "machine", "status": "approved", "created_at": 1.0},
-            {"device_id": "c3", "name": "Pixel", "status": "pending", "created_at": 1.0}])).unwrap();
-        assert_eq!(stats(Some(&list), Some(&devices), true), Stats { computers: Some((3, 2)), phones: Some(1), site: 1 });
-        assert_eq!(stats(None, None, false), Stats { computers: None, phones: None, site: 0 }, "lista não lida não vira zero");
-    }
-
-    #[test]
-    fn wide_window_splits_the_page_and_fits_the_computer_grid() {
-        assert_eq!(page_layout(1400.), Layout { two_columns: true, computer_columns: 2 });
-        assert_eq!(page_layout(1900.), Layout { two_columns: true, computer_columns: 3 }, "a coluna para no teto da coluna larga");
-        assert_eq!(page_layout(2560.), Layout { two_columns: true, computer_columns: 3 }, "janela maior não alarga a grade");
-        assert_eq!(page_layout(1200.), Layout { two_columns: false, computer_columns: 3 });
-        assert_eq!(page_layout(400.), Layout { two_columns: false, computer_columns: 1 }, "estreita demais ainda tem uma coluna");
+            {"machine_id": "casa", "name": "casa", "host": "casa.j.hangar.dev.br", "online": true, "added": true, "city": "Uberlândia, MG", "last_seen": 990.0},
+            {"machine_id": "mac", "name": "mac", "host": "mac.j.hangar.dev.br", "online": false, "added": false, "city": "São Paulo, SP", "last_seen": 1000.0},
+            {"machine_id": "old", "name": "old", "host": "old.j.hangar.dev.br", "online": false, "added": false}]})).unwrap();
+        let now = 1000. + 6. * 86_400.;
+        assert_eq!(machine_legend(&list.machines[0], true, now), vec![vec![Bit::Online(true)], vec![Bit::Place("Uberlândia, MG".into())],
+            vec![Bit::Text(tr("connect_in_your_app"))]]);
+        assert_eq!(machine_legend(&list.machines[1], false, now), vec![vec![Bit::Online(false)],
+            vec![Bit::Text(tr("connect_seen_in").replace("{when}", "há 6 d")), Bit::Place("São Paulo, SP".into())]]);
+        assert_eq!(machine_legend(&list.machines[2], false, now), vec![vec![Bit::Online(false)]], "serviço antigo: só o estado");
     }
 
     #[test]
@@ -1977,19 +2118,6 @@ mod tests {
             ("b2", DeviceKind::Machine, DeviceStatus::Approved), ("f6", DeviceKind::Device, DeviceStatus::Approved)],
             "sem `kind` (serviço antigo) ou com um desconhecido é aparelho");
         assert!(parse_devices(json!({"devices": []})).is_err());
-    }
-
-    /// Esta máquina não se tira da conta pela própria lista: a linha dela não tem botão.
-    #[test]
-    fn this_machine_row_has_no_actions() {
-        let devices = parse_devices(json!([
-            {"device_id": "a1", "name": "pc1", "kind": "machine", "status": "approved", "created_at": 1.0},
-            {"device_id": "b2", "name": "pc1", "status": "approved", "created_at": 1.0},
-            {"device_id": "c3", "name": "casa", "kind": "machine", "status": "pending", "created_at": 1.0},
-            {"device_id": "d4", "name": "notebook", "kind": "machine", "status": "approved", "created_at": 1.0}])).unwrap();
-        let actions: Vec<(&str, RowActions)> = devices.iter().map(|device| (device.device_id.as_str(), row_actions(device, "pc1"))).collect();
-        assert_eq!(actions, [("c3", RowActions::Answer), ("a1", RowActions::This), ("b2", RowActions::Revoke), ("d4", RowActions::Revoke)],
-            "esta máquina é a do id do vínculo (pc1), não a do rótulo (notebook); celular com o mesmo nome não é ela");
     }
 
     #[test]

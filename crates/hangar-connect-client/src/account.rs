@@ -56,6 +56,19 @@ pub struct AccountDevice {
     /// O código que o aparelho mostra, pronto do serviço (que nunca manda o `install_id`); ausente em serviço antigo.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub install_code: Option<String>,
+    /// Último pedido do aparelho ao serviço, com a credencial dele; serviço antigo não manda.
+    #[serde(default)]
+    pub last_used: Option<f64>,
+    /// Cidade aproximada do último endereço, escrita pelo serviço; sem a base de localização vem nula.
+    #[serde(default)]
+    pub city: Option<String>,
+    /// Emulador ou simulador, decidido pelo serviço a partir do nome. Nulo vale `false`, como no app.
+    #[serde(default, deserialize_with = "false_when_null")]
+    pub test: bool,
+}
+
+fn false_when_null<'de, D: serde::Deserializer<'de>>(value: D) -> Result<bool, D::Error> {
+    Ok(Option::<bool>::deserialize(value)?.unwrap_or(false))
 }
 
 impl AccountDevice {

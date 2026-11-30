@@ -4,7 +4,7 @@ import Constants from 'expo-constants';
 import * as SecureStore from 'expo-secure-store';
 import { accountEmail, addMachine, approveAccountDevice, changeAccountPassword, changeEmail as changeAccountEmail, confirmEmail as confirmAccountEmail,
   confirmPasswordReset, CONNECT_SERVICE_URL, deviceStatus, endAccountSessions, installCode, listAccountDevices, listMachines, lookupName,
-  normalizeGuestUser, registerDevice, registrarDiag, removeAccountMachine, requestPasswordReset, revokeAccountDevice, signIn, signInAnywhere as signInByName, signUp,
+  intlLocale, normalizeGuestUser, registerDevice, registrarDiag, removeAccountMachine, requestPasswordReset, revokeAccountDevice, signIn, signInAnywhere as signInByName, signUp,
   upgradeToDevice } from '@hangar/core';
 import type { AccountDevice, AccountDeviceKey, AccountDeviceStatus, AccountEmail, AccountSession, ConnectMachine, Server } from '@hangar/core';
 import { validInstallField, vouchAccountDevice } from '../machines/api';
@@ -75,6 +75,8 @@ export interface ConnectState {
   refreshDevices(): Promise<void>;
   /** Liberar ou recusar o pendente; recusar o liberado tira o acesso dele em todas as máquinas. */
   answerDevice(deviceId: string, approve: boolean): Promise<void>;
+  /** Tira o acesso de vários (os de teste) e relê uma vez; tenta todos e rejeita com a frase da primeira falha. */
+  revokeDevices(deviceIds: string[]): Promise<void>;
   /** Este aparelho perdeu o acesso: registra outro pedido de liberação. */
   requestDeviceAgain(): Promise<void>;
   /** Tira o computador da conta e o servidor dele deste app, e relê a lista. Falha rejeita com a frase da tela. */
@@ -203,11 +205,75 @@ export function sameMachine(server: Server, machine: ConnectMachine): boolean {
 }
 
 const sameRow = (a: ConnectMachine, b: ConnectMachine) =>
-  a.machine_id === b.machine_id && a.name === b.name && a.host === b.host && a.online === b.online;
+  a.machine_id === b.machine_id && a.name === b.name && a.host === b.host && a.online === b.online
+  // `last_seen` de quem está no ar muda a cada sinal e não aparece na legenda.
+  && (a.online || (a.last_seen ?? null) === (b.last_seen ?? null)) && (a.city ?? null) === (b.city ?? null);
 
 const sameDevice = (a: AccountDevice, b: AccountDevice) =>
   a.device_id === b.device_id && a.name === b.name && a.status === b.status && a.created_at === b.created_at
-  && a.approved_at === b.approved_at && a.revoked_at === b.revoked_at && (a.install_code ?? null) === (b.install_code ?? null);
+  && a.approved_at === b.approved_at && a.revoked_at === b.revoked_at && (a.install_code ?? null) === (b.install_code ?? null)
+  && a.kind === b.kind && (a.last_used ?? null) === (b.last_used ?? null) && (a.city ?? null) === (b.city ?? null) && !!a.test === !!b.test;
+
+/** Pedaço da legenda de uma linha: texto, cidade (desenhada com o pino) e o ponto de ligado/desligado. */
+export type LegendPart = { text?: string; city?: string; dot?: 'on' | 'off' };
+export const legendText = (parts: LegendPart[]) => parts.map((part) => [part.text, part.city].filter(Boolean).join(' ')).join(' · ');
+
+const DAY = 86_400;
+/** Tempo desde `ts` (segundos): "agora há pouco", "há 5 min", "há 2 h", "ontem", "há 6 dias". */
+export function since(ts: number, now = Date.now() / 1000): string {
+  const diff = Math.max(0, now - ts);
+  if (diff < 60) return m.connect_ago_now();
+  if (diff < 3600) return m.connect_ago_min({ n: Math.floor(diff / 60) });
+  if (diff < DAY) return m.connect_ago_hours({ n: Math.floor(diff / 3600) });
+  const days = Math.floor(diff / DAY);
+  return days === 1 ? m.connect_ago_yesterday() : m.connect_ago_days({ n: days });
+}
+
+function released(ts: number | null | undefined, many: boolean): LegendPart[] {
+  if (!ts) return [];
+  const day = new Date(ts * 1000);
+  if (day.toDateString() === new Date().toDateString()) return [{ text: many ? m.connect_released_many_today() : m.connect_released_today() }];
+  const date = day.toLocaleDateString(intlLocale(), { day: '2-digit', month: '2-digit' });
+  return [{ text: many ? m.connect_released_many_on({ date }) : m.connect_released_on({ date }) }];
+}
+
+// Campo ausente (serviço antigo, sem base de localização) some da legenda.
+const cityOf = (city: string | null | undefined): LegendPart[] => (city ? [{ city }] : []);
+const usedOf = (row: AccountDevice): LegendPart[] => (row.last_used ? [{ text: m.connect_used({ when: since(row.last_used) }) }] : []);
+
+export const deviceLegend = (row: AccountDevice): LegendPart[] => [...cityOf(row.city), ...usedOf(row), ...released(row.approved_at, false)];
+
+export const requestLegend = (row: AccountDevice): LegendPart[] =>
+  [...cityOf(row.city), { text: since(row.created_at) }, ...(row.install_code ? [{ text: m.connect_request_code({ code: row.install_code }) }] : [])];
+
+/** Os aparelhos de teste numa linha só: nome, cidade e uso do mais recente. */
+export function testGroup(rows: AccountDevice[]): { name: string; legend: LegendPart[] } {
+  const seen = (row: AccountDevice) => row.last_used ?? row.approved_at ?? row.created_at;
+  const newest = rows.reduce((a, b) => (seen(b) > seen(a) ? b : a));
+  const approved = Math.max(0, ...rows.map((row) => row.approved_at ?? 0));
+  return { name: newest.name, legend: [...cityOf(newest.city), ...usedOf(newest), ...released(approved, rows.length > 1)] };
+}
+
+export function machineLegend(machine: ConnectMachine, inApp: boolean): LegendPart[] {
+  const parts: LegendPart[] = machine.online ? [{ dot: 'on', text: m.connect_computer_online() }, ...cityOf(machine.city)]
+    : [{ dot: 'off', text: m.connect_computer_off() }, ...(machine.last_seen
+      ? [{ text: (machine.city ? m.connect_seen_in : m.connect_seen)({ when: since(machine.last_seen) }), city: machine.city ?? undefined }]
+      : cityOf(machine.city))];
+  return inApp ? [...parts, { text: m.connect_computer_in_your_app() }] : parts;
+}
+
+/** Pedidos esperando liberação, celular ou computador; o deste aparelho é o cartão da espera, não um pedido. */
+export const accessRequests = (rows: AccountDevice[] | null, self?: string) =>
+  (rows ?? []).filter((row) => row.status === 'pending' && row.device_id !== self);
+
+/** Celulares liberados: este aparelho, os outros e os de teste à parte. Computador da conta fica na lista dele. */
+export function accountPhones(rows: AccountDevice[] | null, self?: string) {
+  const approved = (rows ?? []).filter((row) => row.status === 'approved' && row.kind !== 'machine');
+  // O usado por último primeiro, como no desktop; sem uso, no fim.
+  const others = approved.filter((row) => row.device_id !== self).sort((a, b) => (b.last_used ?? 0) - (a.last_used ?? 0));
+  return { self: approved.find((row) => row.device_id === self) ?? null, phones: others.filter((row) => !row.test),
+    tests: others.filter((row) => row.test), total: approved.length };
+}
 
 /** Recusada sem senha do dono para onde voltar: só um pedido novo devolve a entrada. */
 export const needsEntry = (server: Server) => !!server.disabled && (server.credential === 'device' || !!server.connectOff);
@@ -573,6 +639,14 @@ export const useConnect = create<ConnectState>((set, get) => {
       try { await (approve ? approveAccountDevice : revokeAccountDevice)(sessionOf(account), deviceId); }
       catch (error) { throw new Error(failure(error, 'machine')); }
       await get().refreshDevices();
+    },
+    async revokeDevices(deviceIds) {
+      const { account } = get();
+      if (!account) throw new Error(m.connect_session_ended());
+      const results = await Promise.allSettled(deviceIds.map((id) => revokeAccountDevice(sessionOf(account), id)));
+      await get().refreshDevices();
+      const failed = results.find((result) => result.status === 'rejected');
+      if (failed) throw new Error(failure(failed.reason, 'machine'));
     },
     async requestDeviceAgain() {
       renew = true;

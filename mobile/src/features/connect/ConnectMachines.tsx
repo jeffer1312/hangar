@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Alert, AppState, Text, View } from 'react-native';
 import Constants from 'expo-constants';
 import { useFocusEffect, useRouter } from 'expo-router';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { relativeTime, type AccountDevice, type ConnectMachine, type Server } from '@hangar/core';
+import type { AccountDevice, ConnectMachine, Server } from '@hangar/core';
 import { CheckRow } from '../config/CheckRow';
 import { InfoNotice } from '../config/InfoNotice';
 import { Pill } from '../config/PageHeader';
@@ -13,13 +13,16 @@ import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Field, MachineSheet, Notice, styles as machineStyles, useMachineAction } from '../machines/parts';
 import { ownServers, useServers } from '../../stores/servers';
 import { prefs } from '../../stores/prefs';
-import { looksLikeEmail, missingMachines, needsEntry, readInstallCode, sameMachine, useConnect } from './connectStore';
+import { accessRequests, accountPhones, deviceLegend, looksLikeEmail, machineLegend, missingMachines, needsEntry, readInstallCode, requestLegend,
+  sameMachine, testGroup, useConnect } from './connectStore';
+import { legendProps } from './ConnectLegend';
 import { EmailCodeStep } from './EmailCodeStep';
 import { ConnectMark } from './ConnectHero';
 import { ComputerDetail } from './ComputerDetail';
 import { TourAnchor } from '../tour/TourAnchor';
 import { LoginSubmit } from '../login/LoginFields';
 import { haptic } from '../../ui/haptics';
+import { Icon } from '../../ui/Icon';
 import * as m from '../../paraglide/messages';
 
 const DEVICES_REFRESH_MS = 10_000;
@@ -58,12 +61,15 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
   }, []);
   // A liberação deste aparelho e o pedido de outro chegam enquanto a pessoa olha esta tela: fora dela, ou com o app no
   // fundo, não consulta.
+  // O relógio refaz as legendas ("há 5 min") mesmo quando nenhuma lista muda.
+  const [, setClock] = useState(0);
   useFocusEffect(useCallback(() => {
     const timer = setInterval(() => {
       if (AppState.currentState !== 'active') return;
       void useConnect.getState().refreshDevices();
     }, DEVICES_REFRESH_MS);
-    return () => clearInterval(timer);
+    const clock = setInterval(() => { if (AppState.currentState === 'active') setClock(Date.now()); }, 60_000);
+    return () => { clearInterval(timer); clearInterval(clock); };
   }, []));
   const entered = () => { if (mounted.current) onDone(); };
   const waiting = machines?.filter((machine) => entries[machine.machine_id]?.phase === 'waiting') ?? [];
@@ -109,7 +115,7 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
       </View>
     </View>
     {/* O pedido esperando vem antes de tudo: quem pediu está com o celular na mão agora. */}
-    {status === 'approved' ? <PendingRequests /> : null}
+    {status === 'approved' ? <AccessRequests /> : null}
     <DeviceState />
     {banner.shown ? <EmailBanner onAdd={editEmail} onLater={banner.later} /> : null}
     {/* Máquina sem a versão nova ainda pede a aprovação nela mesma. */}
@@ -117,18 +123,20 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
       <ActivityIndicator color={c.accent} />
       <View style={styles.waitingText}><Notice text={m.connect_waiting_notice({ name: machine.name })} /></View>
     </View>)}
-    <SectionCard icon="Laptop" title={m.connect_computers_title()} subtitle={m.connect_computers_help({ account })}>
+    {status === 'approved' ? <AccountPhones /> : null}
+    <SectionCard icon="Laptop" title={m.connect_account_computers_title()} subtitle={m.connect_computers_hint()} count={machines
+      ? m.connect_computers_count({ n: machines.length, online: machines.filter((machine) => machine.online).length }) : undefined}>
       {machines === null && !error ? <MachineRow title={loading ? m.mobile_machines_busy() : m.comum_carregando()} /> : null}
       {machines?.length === 0 ? <MachineRow title={m.connect_machines_empty()} /> : null}
       {machines?.map((machine) => {
         const id = machine.machine_id;
         // O toque marca para entrar; as opções, como Remover da conta, ficam no toque longo.
         if (choosable.includes(machine)) {
-          return <CheckRow key={id} title={machine.name} dot="on" checked={!unpicked.has(id)} disabled={blocked} onToggle={() => toggle(id)}
-            onLongPress={() => setDetail(id)} longPressLabel={m.connect_computer_more({ name: machine.name })} />;
+          return <CheckRow key={id} title={machine.name} {...legendProps(machineLegend(machine, false))} checked={!unpicked.has(id)}
+            disabled={blocked} onToggle={() => toggle(id)} onLongPress={() => setDetail(id)} longPressLabel={m.connect_computer_more({ name: machine.name })} />;
         }
         if (!machine.online && !entries[id] && !own.some((server) => sameMachine(server, machine))) {
-          return <MachineRow key={id} title={machine.name} description={m.connect_machine_off_now()} onPress={() => setDetail(id)} />;
+          return <MachineRow key={id} title={machine.name} {...legendProps(machineLegend(machine, false))} onPress={() => setDetail(id)} />;
         }
         return <MachineItem key={id} machine={machine} onOpen={() => setDetail(id)} />;
       })}
@@ -141,7 +149,7 @@ export function ConnectMachines({ onDone }: { onDone: () => void }) {
     </MachineGroup> : null}
     {machines?.length ? <MachineHelp>{choosable.length ? m.connect_computers_tip_checks() : m.connect_computers_tip()}</MachineHelp> : null}
     <ConnectRecovery servers={enabled} />
-    {status === 'approved' ? <AccountDevices /> : null}
+    <MachineHelp>{`${m.connect_footer_password()} ${m.connect_footer_dbip()}`}</MachineHelp>
     <AccountRows onEmail={editEmail} bannerShown={banner.shown} />
     <Notice text={emailSaved} />
     {editingEmail ? <EmailSheet onClose={() => setEditingEmail(false)}
@@ -229,15 +237,14 @@ function ReleaseCard() {
 function MachineItem({ machine, onOpen }: { machine: ConnectMachine; onOpen: () => void }) {
   const entry = useConnect((s) => s.entries[machine.machine_id]);
   const server = useServers((s) => ownServers(s.servers).find((candidate) => sameMachine(candidate, machine)));
-  const title = machine.name;
-  if (entry?.phase === 'asking') return <MachineRow title={title} value={m.mobile_machines_busy()} />;
-  if (entry?.phase === 'waiting') return <MachineRow title={title} value={m.connect_waiting()} />;
   const refused = server?.disabled ? m.connect_refused_help() : undefined;
-  if (!machine.online) return <MachineRow title={title} value={m.mobile_machines_offline()} valueTone="error" description={entry?.error ?? refused} onPress={onOpen} />;
-  if (entry?.phase === 'failed') return <MachineRow title={title} description={entry.error} value={m.mobile_machines_retry()} onPress={onOpen} />;
-  if (refused) return <MachineRow title={title} description={refused} value={m.connect_reenter()} onPress={onOpen} />;
-  if (server) return <MachineRow title={title} value={m.connect_machine_added()} valueTone="success" onPress={onOpen} />;
-  return <MachineRow title={title} value={m.login_entrar()} onPress={onOpen} />;
+  const row = { title: machine.name, ...legendProps(machineLegend(machine, !!server && !refused)) };
+  if (entry?.phase === 'asking') return <MachineRow {...row} value={m.mobile_machines_busy()} />;
+  if (entry?.phase === 'waiting') return <MachineRow {...row} value={m.connect_waiting()} />;
+  if (!machine.online) return <MachineRow {...row} description={entry?.error ?? refused} onPress={onOpen} />;
+  if (entry?.phase === 'failed') return <MachineRow {...row} description={entry.error} value={m.mobile_machines_retry()} onPress={onOpen} />;
+  if (refused) return <MachineRow {...row} description={refused} value={m.connect_reenter()} onPress={onOpen} />;
+  return <MachineRow {...row} value={server ? undefined : m.login_entrar()} onPress={onOpen} />;
 }
 
 /** Detalhe de um computador: estado, a ação que cabe agora e Remover da conta. */
@@ -303,73 +310,83 @@ export function ConnectRecovery({ servers }: { servers: Server[] }) {
   </>;
 }
 
-/** Liberar e Recusar um aparelho da conta, com a mesma confirmação nas duas listas. */
+/** Liberar, Recusar e Tirar o acesso de aparelhos da conta, com a mesma confirmação nas listas. */
 function useAnswerDevice() {
   const action = useMachineAction();
-  const answer = (row: AccountDevice, approve: boolean) => {
+  const run = (work: () => Promise<void>) => {
     void action.run(async () => {
-      try { await useConnect.getState().answerDevice(row.device_id, approve); }
+      try { await work(); }
       catch (failed) { haptic.error(); throw failed; }
       haptic.success();
     }, () => {});
   };
+  const answer = (row: AccountDevice, approve: boolean) => run(() => useConnect.getState().answerDevice(row.device_id, approve));
   const release = (row: AccountDevice) => Alert.alert(m.connect_account_device_release_title({ name: row.name }), m.connect_account_device_release_body(), [
     { text: m.comum_cancelar(), style: 'cancel' },
     { text: m.connect_account_device_release(), onPress: () => answer(row, true) },
   ]);
-  return { action, answer, release };
+  const revokeAll = (rows: AccountDevice[]) => run(() => useConnect.getState().revokeDevices(rows.map((row) => row.device_id)));
+  return { action, answer, release, revokeAll };
 }
 
-/** Os pedidos esperando liberação na conta, um grupo em destaque cada, no topo da tela. */
-function PendingRequests() {
+/** Os pedidos esperando liberação, no topo da tela: quem pediu está com o aparelho na mão agora. */
+function AccessRequests() {
+  const c = useSettingsColors();
   const rows = useConnect((s) => s.devices.rows);
   const self = useConnect((s) => s.device?.id);
   const { action, answer, release } = useAnswerDevice();
-  const pending = (rows ?? []).filter((row) => row.status === 'pending' && row.device_id !== self);
+  const pending = accessRequests(rows, self);
   return <>
-    {pending.map((row) => {
-      const asked = m.connect_account_device_asked({ when: relativeTime(row.created_at) });
-      return <SectionCard key={row.device_id} icon="Smartphone" tone="warning" title={m.connect_request_title({ name: row.name })}
-        subtitle={m.connect_request_help()}>
-        {/* O código é o que o celular que pediu mostra: quem libera confere que é ele. */}
-        {row.install_code ? <MachineRow title={m.connect_request_code({ code: row.install_code })} description={asked} />
-          : <MachineRow title={asked} />}
+    {pending.length ? <SectionCard icon="Smartphone" tone="warning" title={m.connect_requests_title()} count={String(pending.length)}
+      subtitle={m.connect_request_help()}>
+      {pending.map((row) => <Fragment key={row.device_id}>
+        {/* O código é o que o aparelho que pediu mostra: quem libera confere que é ele. */}
+        <MachineRow title={m.connect_request_title({ name: row.name })} {...legendProps(requestLegend(row))}
+          leading={<Icon name={row.kind === 'machine' ? 'Laptop' : 'Smartphone'} size={18} color={c.muted} />} />
         <MachineRow title={m.connect_account_device_release()} accessibilityLabel={m.connect_request_release_label({ name: row.name })}
           action disabled={action.busy} onPress={() => release(row)} />
         <MachineRow title={m.connect_device_deny()} accessibilityLabel={m.connect_request_deny_label({ name: row.name })}
           danger action disabled={action.busy} onPress={() => answer(row, false)} />
-      </SectionCard>;
-    })}
+      </Fragment>)}
+    </SectionCard> : null}
     <Notice text={action.error} error />
   </>;
 }
 
 /** Celulares com acesso: liberados na conta, entram em todos os computadores dela; o liberado perde o acesso daqui. */
-function AccountDevices() {
+function AccountPhones() {
   const { rows, error } = useConnect((s) => s.devices);
-  const self = useConnect((s) => s.device?.id);
-  const { action, answer } = useAnswerDevice();
-  // Pendente sobe para o topo da tela; revogado fica no serviço só para as máquinas o tirarem.
-  const released = (rows ?? []).filter((row) => row.status === 'approved');
+  const selfId = useConnect((s) => s.device?.id);
+  const { action, answer, revokeAll } = useAnswerDevice();
+  const { self, phones, tests, total } = accountPhones(rows, selfId);
+  const revoke = (row: AccountDevice) => confirm(m.connect_device_revoke_title({ name: row.name }), m.connect_account_device_revoke_body(),
+    m.connect_device_revoke(), () => answer(row, false), true);
+  const group = tests.length ? testGroup(tests) : null;
+  const many = tests.length > 1;
+  const revokeTests = () => (many
+    ? confirm(m.connect_phones_test_revoke_title({ n: tests.length }), m.connect_phones_test_revoke_body(), m.connect_phones_test_revoke({ n: tests.length }),
+      () => revokeAll(tests), true)
+    : revoke(tests[0]));
   return <>
-    <SectionCard icon="Smartphone" title={m.connect_devices_all()} subtitle={m.connect_phones_help()}>
-      {rows === null && !error ? <MachineRow title={m.comum_carregando()} /> : null}
-      {rows && !released.length ? <MachineRow title={m.connect_phones_empty()} /> : null}
-      {released.map((row) => (row.device_id === self
-        ? <MachineRow key={row.device_id} title={Constants.deviceName || row.name} value={m.connect_device_this()} />
-        : <MachineRow key={row.device_id} title={row.name}
-          description={row.approved_at ? m.connect_phone_released({ when: relativeTime(row.approved_at) }) : undefined}
-          value={m.connect_device_revoke()} disabled={action.busy}
-          onPress={() => confirm(m.connect_device_revoke_title({ name: row.name }), m.connect_account_device_revoke_body(),
-            m.connect_device_revoke(), () => answer(row, false), true)} />))}
-    </SectionCard>
+    {/* A dica do tour aponta a lista: cidade, uso e liberação dizem quem entrou. */}
+    <TourAnchor id="connect-phones">
+      <SectionCard icon="Smartphone" title={m.connect_devices_all()} count={rows ? String(total) : undefined} subtitle={m.connect_phones_hint()}>
+        {rows === null && !error ? <MachineRow title={m.comum_carregando()} /> : null}
+        {rows && !total ? <MachineRow title={m.connect_phones_empty()} /> : null}
+        {self ? <MachineRow title={Constants.deviceName || self.name} value={m.connect_device_this()} {...legendProps(deviceLegend(self))} /> : null}
+        {phones.map((row) => <MachineRow key={row.device_id} title={row.name} {...legendProps(deviceLegend(row))}
+          value={m.connect_device_revoke()} disabled={action.busy} onPress={() => revoke(row)} />)}
+        {group ? <MachineRow title={group.name} badge={m.connect_phones_test({ n: tests.length })} {...legendProps(group.legend)}
+          accessibilityLabel={`${group.name}, ${m.connect_phones_test({ n: tests.length })}`}
+          value={many ? m.connect_phones_test_revoke({ n: tests.length }) : m.connect_device_revoke()} disabled={action.busy} onPress={revokeTests} /> : null}
+      </SectionCard>
+    </TourAnchor>
     {/* Com a lista antiga na tela, o erro avisa que ela pode estar velha. */}
     <Notice text={error} error />
     {error ? <MachineGroup>
       <MachineRow title={m.mobile_machines_retry()} action onPress={() => { void useConnect.getState().refreshDevices(); }} />
     </MachineGroup> : null}
     <Notice text={action.error} error />
-    <MachineHelp>{m.connect_account_devices_help()}</MachineHelp>
   </>;
 }
 
