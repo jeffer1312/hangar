@@ -685,10 +685,11 @@ impl Hangar {
                 gate = api.server_read(&["voice", "settings"], &[], 8).await;
             }
             if let Err(error) = &gate { crate::voice::log(format!("gate read failed status={:?} gave_up", error.status)); }
-            // Servidor sem `/api/me` é anterior aos convidados com login: quem chama é o dono.
-            let me = api.server_read(&["me"], &[], 8).await.ok();
-            let list = api.server_read(&["credenciais"], &[], 15).await.ok();
-            let accounts = voice_accounts(me.as_ref(), list.as_ref());
+            // Só o 404 (servidor anterior aos convidados com login) vale como dono; outra falha deixa a lista como estava.
+            let accounts = match api.server_read(&["me"], &[], 8).await {
+                Err(error) if error.status != Some(404) => None,
+                me => voice_accounts(me.ok().as_ref(), api.server_read(&["credenciais"], &[], 15).await.ok().as_ref()),
+            };
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::VoiceGate(server, gate.ok(), accounts) }).await;
         });
     }

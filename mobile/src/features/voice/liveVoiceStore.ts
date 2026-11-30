@@ -273,8 +273,9 @@ export const useLiveVoice = create<LiveVoiceStore>((set, get) => {
     const sequence = ++detailsSequence;
     updateSettings(server, view => ({ ...view, error: null, accounts: [] }));
     try {
-      // Servidor sem `/api/me` é anterior aos convidados com login: quem chama é o dono.
-      const guest = (await getMeForServer(server).catch(() => null))?.role === 'guest';
+      // Só o 404 (servidor anterior aos convidados com login) vale como dono; outra falha aparece.
+      const me = await getMeForServer(server).catch((error: { status?: number }) => { if (error.status === 404) return null; throw error; });
+      const guest = me?.role === 'guest';
       const accounts = guest ? [] : await listarCredenciais(server);
       if (sequence === detailsSequence && sameServer(get().server, server)) updateSettings(server, view => ({ ...view, guest, accounts: accounts.filter(account => account.tipo === 'codex') }));
     } catch (error) {

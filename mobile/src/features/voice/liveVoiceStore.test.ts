@@ -650,6 +650,15 @@ describe('configuração e memória do servidor capturado', () => {
     expect(useLiveVoice.getState().view.settings).toMatchObject({ guest: true, accounts: [], error: null });
   });
 
+  test('falha de /api/me que não é 404 aparece em vez de tratar o convidado como dono', async () => {
+    openA(); await settle();
+    api.me.mockRejectedValueOnce(Object.assign(new Error('503: me_failed'), { status: 503 }));
+    api.accounts.mockClear();
+    useLiveVoice.getState().openSettings(); await settle();
+    expect(useLiveVoice.getState().view.settings.error).toBe('503: me_failed');
+    expect(api.accounts).not.toHaveBeenCalled();
+  });
+
   test('falha HTTP sem código preserva causa ao carregar modelos', async () => {
     api.models.mockRejectedValueOnce(Object.assign(new Error('502: erro_codex_model_list: catálogo indisponível'), { status: 502 }));
     openA();
