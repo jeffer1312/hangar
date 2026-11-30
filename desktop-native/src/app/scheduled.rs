@@ -2,13 +2,20 @@
 mod editor;
 mod filter;
 
-use super::vault::{alert, muted};
+use super::settings::{PageHeader, SettingsPage, segments, settings_alert_banner, settings_box, settings_toolbar};
+use super::vault::{alert, chip, muted};
 use super::*;
 use gpui_kit::component::switch::Switch;
 use serde::{Deserialize, Serialize};
 
 use editor::Editor;
 use filter::Filter;
+
+const FILTERS: [(Filter, &str); 3] = [
+    (Filter::All, "scheduled_all"),
+    (Filter::Active, "scheduled_active"),
+    (Filter::Paused, "scheduled_paused"),
+];
 
 #[derive(Clone, Deserialize, Serialize)]
 struct Task {
@@ -31,6 +38,9 @@ struct Snapshot {
     tasks: Vec<Task>,
     server_time: String,
     timezone: String,
+    /// Servidor antigo não manda: vale como ligado.
+    #[serde(default)]
+    automatic: Option<bool>,
 }
 
 #[derive(Default)]
@@ -81,11 +91,12 @@ impl Hangar {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> SettingsPage {
         let Some(api) = self.api.clone() else {
-            return div()
-                .child(muted(t("scheduled_load_failed")))
-                .into_any_element();
+            return SettingsPage::new(
+                PageHeader::new(t("scheduled_title")).lead(t("scheduled_intro")),
+                muted(t("scheduled_load_failed")),
+            );
         };
         let key = api.identity();
         let (current_api, connection) = (api.clone(), self.connection);
@@ -141,7 +152,73 @@ impl Hangar {
                 page.load(window, cx);
             }
         });
-        div().child(page).into_any_element()
+        let header = self.scheduled_header(&page, cx);
+        SettingsPage::new(header, div().child(page))
+    }
+
+    /// O cabeçalho fixo mora fora da página da máquina: lê o estado dela e manda os cliques para ela.
+    fn scheduled_header(&self, page: &Entity<TaskPage>, cx: &mut Context<Self>) -> PageHeader {
+        let state = page.read(cx);
+        let (loading, ready, filter) = (state.loading, state.snapshot.is_some(), state.filter);
+        let timezone = state.snapshot.as_ref().map(|s| s.timezone.clone());
+        let refresh_page = page.clone();
+        let refresh = Button::new("scheduled-refresh")
+            .outline()
+            .small()
+            .icon(IconName::RefreshCw)
+            .label(t("scheduled_refresh"))
+            .disabled(loading)
+            .on_click(move |_, window, cx| {
+                refresh_page.update(cx, |page, cx| page.load(window, cx));
+            });
+        let new_page = page.clone();
+        let new_task = Button::new("scheduled-new")
+            .primary()
+            .small()
+            .icon(IconName::Plus)
+            .label(t("scheduled_new"))
+            .disabled(!ready)
+            .on_click(move |_, window, cx| {
+                new_page.update(cx, |page, cx| page.open_editor(None, window, cx));
+            });
+        let labels = FILTERS.map(|(_, key)| t(key));
+        let selected = FILTERS.iter().position(|(f, _)| *f == filter).unwrap_or(0);
+        let filter_page = page.clone();
+        let filters = segments(
+            "scheduled-filter",
+            &labels,
+            selected,
+            labels.len(),
+            false,
+            String::new(),
+            move |_, n, _, cx| {
+                filter_page.update(cx, |page, cx| {
+                    page.filter = FILTERS[n].0;
+                    cx.notify();
+                });
+            },
+            cx,
+        );
+        let zone = timezone.map(|zone| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .h(px(26.))
+                .px(px(9.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(theme::border())
+                .bg(theme::inset())
+                .text_size(px(12.))
+                .text_color(theme::muted())
+                .child(chrome::small_icon(IconName::Globe, 13., theme::faint()))
+                .child(tr_shared("scheduled_timezone", &[("timezone", &zone)]))
+        });
+        PageHeader::new(t("scheduled_title")).lead(t("scheduled_intro"))
+            .action(refresh)
+            .action(new_task)
+            .toolbar(settings_toolbar(filters, div().children(zone)))
     }
 
     pub(super) fn receive_scheduled(
@@ -183,16 +260,21 @@ impl TaskPage {
             async move { Ok(api.server_read(&["sessions"], &[], 20).await) },
             window,
             cx,
-            move |this, result, _, _| {
+            move |this, result, _, cx| {
                 if seq != this.load_seq {
                     return;
                 }
-                this.sessions = Some(match result {
+                let sessions = match result {
                     Ok(sessions) => sessions.map_err(|e| failure(&e)).and_then(|v| {
-                        serde_json::from_value(v).map_err(|_| tr("invalid_response"))
+                        serde_json::from_value::<Vec<Value>>(v).map_err(|_| tr("invalid_response"))
                     }),
                     Err(error) => Err(failure(&error)),
-                });
+                };
+                // O editor aberto antes da leitura chegar recebe as sessões dela.
+                if let Some(draft) = this.draft.clone() {
+                    draft.update(cx, |editor, cx| editor.set_sessions(sessions.clone(), cx));
+                }
+                this.sessions = Some(sessions);
             },
         );
         let api = self.api.clone();
@@ -520,13 +602,11 @@ impl TaskPage {
             },
             task.enabled,
         )
-        .children(task.last_error.clone().map(|error| {
-            div()
-                .text_xs()
-                .text_color(theme::danger())
-                .whitespace_normal()
-                .child(error)
-        }));
+        .children(
+            task.last_error
+                .clone()
+                .map(|error| settings_alert_banner(theme::Alert::Danger, error)),
+        );
         let destination = if task.target["kind"] == "session" {
             task.target["name"].as_str().unwrap_or_default().to_owned()
         } else {
@@ -543,7 +623,7 @@ impl TaskPage {
         let host = self.host.clone();
         let open = last_session.map(|name| {
             Button::new(SharedString::from(format!("scheduled-open-{}", task.id)))
-                .ghost()
+                .outline()
                 .small()
                 .label(t("scheduled_last_session"))
                 .self_start()
@@ -567,24 +647,44 @@ impl TaskPage {
                     });
                 })
         });
+        // O destino é caminho ou nome de conversa: em fonte fixa, num chip, para não se confundir com o pedido.
+        let destination = (!destination.is_empty()).then(|| {
+            div().flex().min_w_0().child(
+                div()
+                    .min_w_0()
+                    .px(px(7.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(theme::border())
+                    .bg(theme::inset())
+                    .font_family(theme::MONO)
+                    .text_size(px(11.5))
+                    .text_color(theme::muted())
+                    .truncate()
+                    .child(destination),
+            )
+        });
+        let badge = if task.enabled {
+            chip(t("scheduled_enable"), theme::success_text(), theme::success().alpha(0.14))
+        } else {
+            chip(t("scheduled_status_paused"), theme::muted(), theme::inset())
+        };
         row_frame(SharedString::from(format!("scheduled-row-{}", task.id)))
+            .px_4()
+            .hover(|el| el.bg(theme::hover()))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .flex()
                     .flex_col()
-                    .gap_1()
+                    .gap(px(8.))
                     .child(text)
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme::muted())
-                            .truncate()
-                            .child(destination),
-                    )
+                    .children(destination)
                     .children(open),
             )
+            .child(div().pt(px(2.)).child(badge))
             .child(
                 Switch::new(SharedString::from(format!("scheduled-toggle-{}", task.id)))
                     .checked(task.enabled)
@@ -609,88 +709,33 @@ impl Render for TaskPage {
             .flex()
             .flex_col()
             .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_4()
-                    .child(
-                        div()
-                            .text_size(px(24.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(t("scheduled_title")),
-                    )
-                    .child(
-                        Button::new("scheduled-new")
-                            .primary()
-                            .icon(IconName::Plus)
-                            .label(t("scheduled_new"))
-                            .disabled(self.snapshot.is_none())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_editor(None, window, cx)
-                            })),
-                    ),
-            )
-            .child(muted(t("scheduled_intro")))
-            .child(
-                div().flex().justify_end().child(
-                    Button::new("scheduled-refresh")
-                        .ghost()
-                        .small()
-                        .icon(IconName::RefreshCw)
-                        .label(t("scheduled_refresh"))
-                        .disabled(self.loading)
-                        .on_click(cx.listener(|this, _, window, cx| this.load(window, cx))),
-                ),
-            );
-        if let Some(snapshot) = &self.snapshot {
-            page = page.child(muted(tr_shared(
-                "scheduled_timezone",
-                &[("timezone", &snapshot.timezone)],
-            )));
-        }
-        let filters = [
-            (Filter::All, "scheduled_all"),
-            (Filter::Active, "scheduled_active"),
-            (Filter::Paused, "scheduled_paused"),
-        ];
-        page = page
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .border_b_1()
-                    .border_color(theme::border())
-                    .pb_2()
-                    .children(filters.map(|(filter, key)| {
-                        Button::new(key)
-                            .ghost()
-                            .small()
-                            .selected(self.filter == filter)
-                            .label(t(key))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.filter = filter;
-                                cx.notify();
-                            }))
-                    })),
-            )
+            // A automação desligada no servidor: as tarefas ficam salvas, mas nada roda sozinho.
+            .when(self.snapshot.as_ref().is_some_and(|s| s.automatic == Some(false)), |el| {
+                el.child(
+                    settings_alert_banner(theme::Alert::Warning, t("scheduled_automatic_off"))
+                        .id("scheduled-automatic-off")
+                        .role(Role::Alert),
+                )
+            })
             .when_some(self.notice.clone(), |el, notice| {
                 el.child(
-                    div()
+                    settings_alert_banner(theme::Alert::Info, notice)
                         .id("scheduled-notice")
-                        .role(Role::Status)
-                        .text_sm()
-                        .text_color(theme::accent_text())
-                        .child(notice),
+                        .role(Role::Status),
                 )
             })
             .when_some(self.error.clone(), |el, error| {
-                el.child(alert("scheduled-error", error)).child(
+                el.child(
+                    settings_alert_banner(theme::Alert::Danger, error)
+                        .id("scheduled-error")
+                        .role(Role::Alert),
+                )
+                .child(
                     Button::new("scheduled-retry")
                         .outline()
                         .small()
                         .label(t("scheduled_retry"))
+                        .self_start()
                         .on_click(cx.listener(|this, _, window, cx| this.load(window, cx))),
                 )
             });
@@ -711,38 +756,38 @@ impl Render for TaskPage {
                 .collect();
             if tasks.is_empty() {
                 page = page.child(
-                    div()
-                        .py(px(46.))
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap_2()
-                        .child(chrome::small_icon(IconName::Clock, 28., theme::faint()))
-                        .child(div().text_base().child(t("scheduled_empty")))
-                        .child(muted(t("scheduled_empty_hint"))),
+                    settings_box().child(
+                        div()
+                            .py(px(46.))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_2()
+                            .child(chrome::small_icon(IconName::Clock, 28., theme::faint()))
+                            .child(div().text_base().child(t("scheduled_empty")))
+                            .child(muted(t("scheduled_empty_hint"))),
+                    ),
                 );
             } else {
-                page = page.child(div().children(tasks.iter().map(|task| self.row(task, cx))));
+                page = page.child(
+                    settings_box().children(tasks.iter().map(|task| self.row(task, cx))),
+                );
             }
         }
-        page.child(
-            div()
-                .pt_4()
-                .border_t_1()
-                .border_color(theme::border())
-                .child(muted(t("scheduled_runs_closed"))),
-        )
+        page.child(muted(t("scheduled_runs_closed")))
     }
 }
 
+/// Linha de tarefa: a divisória fica em cima e a da primeira some sob a borda da caixa, como nas linhas de ajuste.
 pub(crate) fn row_frame(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
-        .py(px(22.))
+        .mt(px(-1.))
+        .py(px(18.))
         .flex()
         .items_start()
         .gap(px(14.))
-        .border_b_1()
+        .border_t_1()
         .border_color(theme::border())
 }
 

@@ -5,6 +5,90 @@ use serde_json::Value;
 use serde_json::json;
 
 #[test]
+fn skills_follow_installed_plugin_paths_for_bridge_and_codex() {
+    let root = tempfile::tempdir().unwrap();
+    let home = root.path();
+    let repo = home.join("repo");
+    let active = home.join(".claude/plugins/cache/catalog/first/1.0.0");
+    let second = home.join(".claude/plugins/cache/catalog/second/abc123");
+    let stale = home.join(".claude/plugins/cache/catalog/first/99.0.0");
+    for (plugin, name, text) in [
+        (&active, "shared", "instalada"),
+        (&second, "second", "outro plugin instalado"),
+        (&stale, "shared", "cache antigo"),
+        (&stale, "removed", "skill removida"),
+    ] {
+        let skill = plugin.join("skills").join(name);
+        std::fs::create_dir_all(&skill).unwrap();
+        std::fs::write(skill.join("SKILL.md"), text).unwrap();
+    }
+    std::fs::create_dir_all(home.join(".kimi-code")).unwrap();
+    std::fs::write(
+        home.join(".claude/plugins/installed_plugins.json"),
+        json!({"version": 2, "plugins": {
+            "first@catalog": [{"scope": "user", "installPath": active}],
+            "second@catalog": [{"scope": "user", "installPath": second}]
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let env = AccountEnvironment::from_pairs([
+        ("HOME", home.to_string_lossy().into_owned()),
+        ("USERPROFILE", home.to_string_lossy().into_owned()),
+    ]);
+    let sources = harness_setup::skills::sources(&env, &repo).unwrap();
+    assert_eq!(sources.get("shared"), Some(&active.join("skills/shared")));
+    assert_eq!(sources.get("second"), Some(&second.join("skills/second")));
+    assert!(!sources.contains_key("removed"));
+
+    let account = home.join(".codex");
+    #[cfg(unix)]
+    {
+        let agy = harness_setup::skills::agy_bridge(home);
+        for bridge in [
+            home.join(".kimi-code/skills-bridge"),
+            agy.clone(),
+            account.join("skills"),
+        ] {
+            std::fs::create_dir_all(&bridge).unwrap();
+            for name in ["shared", "removed"] {
+                std::os::unix::fs::symlink(stale.join("skills").join(name), bridge.join(name))
+                    .unwrap();
+            }
+        }
+        let report = harness_setup::skills::rebuild_report(&env, &repo, false);
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        for bridge in [home.join(".kimi-code/skills-bridge"), agy] {
+            assert_eq!(
+                std::fs::read_to_string(bridge.join("shared/SKILL.md")).unwrap(),
+                "instalada"
+            );
+            assert!(!bridge.join("removed").exists());
+        }
+    }
+    let result = hangar_server::codex_setup::skills::reconcile(
+        &env,
+        &account,
+        &repo,
+        &json!({}),
+        &json!({}),
+        &home.join("backups"),
+        cfg!(windows),
+        &mut hangar_server::codex_setup::skills::Disk,
+    )
+    .unwrap();
+    assert_eq!(
+        result["manifest"]["shared"]["source"],
+        json!(active.join("skills/shared"))
+    );
+    assert_eq!(
+        std::fs::read_to_string(account.join("skills/shared/SKILL.md")).unwrap(),
+        "instalada"
+    );
+    assert!(!account.join("skills/removed").exists());
+}
+
+#[test]
 #[cfg(unix)]
 fn harness_setup_cli_runs_without_python_or_server() {
     let root = tempfile::tempdir().unwrap();
@@ -81,28 +165,6 @@ fn skills_unreadable_source_never_prunes_other_sources() {
             .any(|v| v.get("erro").is_some()),
         "erro de fonte precisa chegar ao chamador"
     );
-}
-
-#[test]
-#[cfg(unix)]
-fn hook_tokens_keep_shell_escapes_and_unbalanced_quotes() {
-    for command in [
-        r"python /opt/Hangar\ App/backend/hooks/kimi_state_hook.py",
-        "python '/broken quote /opt/kimi_state_hook.py",
-    ] {
-        assert!(
-            harness_setup::hooks::refers(
-                &json!(command),
-                if command.contains("broken") {
-                    "/opt/kimi_state_hook.py"
-                } else {
-                    "/opt/Hangar App/backend/hooks/kimi_state_hook.py"
-                },
-                false
-            ),
-            "{command}"
-        );
-    }
 }
 
 #[test]

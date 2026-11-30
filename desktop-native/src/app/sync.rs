@@ -2,7 +2,7 @@
 use super::*;
 use super::device::Remote;
 use super::server_config::chip;
-use super::settings::Page;
+use super::settings::{settings_alert_banner, settings_box, Page, PageHeader, SettingsPage};
 use base64::{Engine as _, engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}};
 use hangar_connect_client::crypto;
 
@@ -227,36 +227,37 @@ impl Hangar {
         cx.notify();
     }
 
-    pub(super) fn render_sync(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let title = div().flex().items_center().gap_2()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(Page::Sync.title()))
-            .child(chip(tr("server_scope"), theme::muted(), theme::raised()));
-        let mut page = div().flex().flex_col().gap_4().child(title)
-            .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("sync_config_ganho")))
+    pub(super) fn render_sync(&mut self, cx: &mut Context<Self>) -> SettingsPage {
+        // A falha de gravar vale para a página toda: fica no cabeçalho, à vista de qualquer botão que a causou.
+        let write_error = self.sync.error.clone().filter(|_| self.api.is_some());
+        let header = PageHeader::new(Page::Sync.title()).badge(chip(tr("server_scope"), theme::muted(), theme::inset()))
+            .lead(tr("sync_config_ganho"))
+            .when_some(write_error, |header, error| header.note(settings_alert_banner(theme::Alert::Danger, error)
+                .id("sync-write-error").role(Role::Alert)));
+        let page = div().flex().flex_col().gap_4()
             .child(div().text_sm().text_color(theme::muted()).whitespace_normal()
                 .child(tr("sync_config_principal").replace("{servidor}", &self.server_label(cx))));
         if self.api.is_none() {
-            return page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))).into_any_element();
-        }
-        if let Some(error) = &self.sync.error {
-            page = page.child(div().id("sync-write-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error.clone()));
+            return SettingsPage::new(header, page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))));
         }
         if self.sync.setup.loading {
-            return page.child(div().text_sm().text_color(theme::muted()).child(tr("loading"))).into_any_element();
+            return SettingsPage::new(header, page.child(div().text_sm().text_color(theme::muted()).child(tr("loading"))));
         }
         let setup = match &self.sync.setup.value {
             Some(Ok(setup)) => setup,
-            Some(Err(error)) => return page.child(div().id("sync-load-error").role(Role::Alert).text_sm().text_color(theme::danger()).child(error.clone()))
+            Some(Err(error)) => return SettingsPage::new(header, page.child(div().flex().flex_col().items_start().gap(px(10.))
+                .child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("sync-load-error").role(Role::Alert))
                 .child(Button::new("sync-retry").outline().small().label(tr("server_retry"))
-                    .on_click(cx.listener(|this, _, _, cx| { this.sync.error = None; this.load_sync(cx); }))).into_any_element(),
-            None => return page.into_any_element(),
+                    .on_click(cx.listener(|this, _, _, cx| { this.sync.error = None; this.load_sync(cx); }))))),
+            None => return SettingsPage::new(header, page),
         };
+        let mut block = settings_box().p_4().gap_3();
         if setup.enabled && setup.registered {
             let mut url = self.api.as_ref().and_then(|api| url::Url::parse(&api.identity()).ok());
             if let Some(url) = &mut url { url.set_path("/"); }
             let address = url.map(|url| url.to_string()).unwrap_or_default();
             let copy = address.clone();
-            page = page.child(self.mark(div().rounded(px(6.)).font_weight(FontWeight::SEMIBOLD)
+            block = block.child(self.mark(div().rounded(px(6.)).font_weight(FontWeight::SEMIBOLD)
                 .child(tr(if self.sync.activated { "sync_config_ativada" } else { "sync_config_ativa" })), "sync_config_ativa"))
                 .when_some(setup.user.as_ref(), |el, user| el.child(div().text_sm().child(tr("sync_config_usuario_atual").replace("{usuario}", user))))
                 .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("sync_config_como_entrar")))
@@ -276,23 +277,23 @@ impl Hangar {
                         .disabled(self.sync.saving).on_click(cx.listener(|this, _, window, cx| this.confirm_disable_sync(window, cx)))), "sync_config_desativar")))
         } else {
             if !setup.enabled {
-                page = page.child(self.mark(div().rounded(px(6.)).text_sm().text_color(theme::muted()).whitespace_normal()
+                block = block.child(self.mark(div().rounded(px(6.)).text_sm().text_color(theme::muted()).whitespace_normal()
                     .child(tr("sync_config_direta")), "sync_config_ativar"));
             } else if !setup.registered {
-                page = page.child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("sync_no_account")));
+                block = block.child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr("sync_no_account")));
             }
-            if self.sync.deactivated { page = page.child(div().text_sm().child(tr("sync_config_desativada"))); }
+            if self.sync.deactivated { block = block.child(div().text_sm().child(tr("sync_config_desativada"))); }
             if setup.registered {
-                page = page.child(div().text_sm().text_color(theme::muted()).whitespace_normal()
+                block = block.child(div().text_sm().text_color(theme::muted()).whitespace_normal()
                     .child(tr("sync_config_conta_existente").replace("{usuario}", setup.user.as_deref().unwrap_or(""))))
                     .child(Button::new("sync-enable").primary().small()
                     .label(tr(if self.sync.saving { "sync_config_ativando" } else { "sync_config_reativar" }))
                         .disabled(self.sync.saving).on_click(cx.listener(|this, _, _, cx| this.write_sync(Write::Enable, cx))));
             } else {
                 let secure = self.api.as_ref().is_some_and(|api| secure_setup(&api.identity()));
-                if !secure { page = page.child(div().id("sync-insecure").role(Role::Alert).text_sm().text_color(theme::danger()).child(tr("sync_config_https"))); }
+                if !secure { block = block.child(settings_alert_banner(theme::Alert::Danger, tr("sync_config_https")).id("sync-insecure").role(Role::Alert)); }
                 if let Some(form) = &self.sync.form {
-                    page = page.child(div().flex().flex_col().gap_3()
+                    block = block.child(div().flex().flex_col().gap_3()
                         .child(sync_field(tr("login_usuario"), &form.user, self.sync.saving))
                         .child(sync_field(tr("login_senha"), &form.password, self.sync.saving))
                         .child(sync_field(tr("sync_config_confirmar_senha"), &form.confirmation, self.sync.saving))
@@ -304,10 +305,10 @@ impl Hangar {
                 }
             }
             if setup.enabled {
-                page = page.child(self.mark(div().rounded(px(8.)).child(Button::new("sync-disable").outline().small().label(tr("sync_config_desativar"))
+                block = block.child(self.mark(div().rounded(px(8.)).child(Button::new("sync-disable").outline().small().label(tr("sync_config_desativar"))
                     .disabled(self.sync.saving).on_click(cx.listener(|this, _, window, cx| this.confirm_disable_sync(window, cx)))), "sync_config_desativar"));
             }
         }
-        page.into_any_element()
+        SettingsPage::new(header, page.child(block))
     }
 }

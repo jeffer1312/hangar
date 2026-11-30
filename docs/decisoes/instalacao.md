@@ -91,7 +91,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `server-latest.json` (entrada sem o campo ganha o valor do commit dela) e `requires_api` no
   `native-latest.json`; manifesto sem o campo = 1. `scripts/check-client-api.sh` (pre-commit e CI)
   recusa mudança em `crates/hangar-api/src/`, `desktop-native/src/api/` ou literal `"/api/` novo no
-  nativo sem subir o número acima do da base; escape `HANGAR_SEM_CLIENT_API: <motivo>` na mensagem.
+  nativo sem subir o número acima do da base; escape `HANGAR_SEM_CLIENT_API: <motivo>` na mensagem de
+  qualquer commit do PR.
   O servidor só acrescenta API: remover ou quebrar rota que o app consome exige um ciclo de aviso (a
   rota fica até nenhum app publicado precisar dela). Evidência em
   [Atualização com contrato de API](#atualização-com-contrato-de-api-19102026).
@@ -219,13 +220,23 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `scripts/rule-tests.py`, que falha se um deles não rodar. Regra nova que a máquina confere entra num
   dos dois, nunca como check à parte. O `scripts/gate-areas.py` decide quais travas o diff aciona;
   mexer no próprio portão aciona todas. No PR rodam os testes dos crates mudados e dos que dependem
-  deles (o `hangar-server` em três fatias, `scripts/rust-pr-tests.py`, pelo crc32 do nome do teste
-  de unidade e um em três dos executáveis de `tests/`), o desktop inteiro e os testes do Expo
-  ligados aos arquivos mudados, com o `check:app`. As suítes inteiras do servidor (Linux e Windows) e
-  do Expo rodam no push da main e do canal. Evidência em
+  deles, o desktop inteiro e os testes do Expo ligados aos arquivos mudados, com o `check:app`.
+  O job `server` roda os testes de unidade do `hangar-server`. Ao lado dele, `server-prepare` compila
+  a integração uma vez e envia os executáveis para três fatias (`scripts/rust-pr-tests.py`).
+  As fatias dividem o executável `it` pelo CRC32 do nome de cada teste e distribuem os outros
+  executáveis inteiros. As suítes inteiras do servidor (Linux e
+  Windows) e do Expo rodam no push da main e do canal. Mudança no próprio Portão também exercita
+  na `beta` os jobs usados pelo PR. Evidência em
   [Portão do PR compila e testa o que mudou](#portão-do-pr-compila-e-testa-o-que-mudou-24112026). Linha nova em `backend/app` com autorização do dono leva
   `HANGAR_PYTHON_AUTORIZADO: <motivo>` na mensagem de um commit. Evidência em
   [Portão de merge](#portão-de-merge-22112026).
+- **O workflow `CI` cancela o run substituído no PR e seleciona os jobs pelo diff com a base.**
+  A seleção mora no `scripts/gate-areas.py --ci`; base ilegível aciona todos os jobs.
+  O `ci-gate` confere a conclusão de cada job selecionado e o skip dos outros. Os pushes da
+  `main` e da `beta` mantêm todos os jobs, inclusive o `backend` que libera o pacote do commit
+  e o `dist` que alimenta a tela publicada. Web e Expo dividem a suíte inteira do Vitest em duas
+  fatias. Os testes relacionados do Expo rodam num job. Evidência em
+  [CI seleciona os jobs pelo diff e reaproveita a compilação](#ci-seleciona-os-jobs-pelo-diff-e-reaproveita-a-compilação-29112026).
 - **No Linux a verificação prepara uma vez e roda os passos em duas faixas (cargo e o resto); o
   registro é por passo.** Faixa que abre com a memória disponível abaixo de
   `HANGAR_VERIFICAR_MEM_GB` (padrão 6) espera a anterior terminar, com os mesmos passos. Quando o
@@ -256,10 +267,19 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   testes fica fora desses limites: sob eles, teste de prazo falharia por carga. A
   segunda faixa só abre ao lado da do cargo com a reserva dela sobrando. Evidência em
   [Verificação local leve](#verificação-local-leve-11112026).
-- **Build e teste locais: target comum, binário fixado na worktree, mensagens com carimbo.** Toda
-  worktree compila no target comum da máquina pelo `scripts/cargo-pinned`, que pega a trava
-  `/tmp/hangar-build.lock` e copia os executáveis para o `crates/target` do checkout na mesma trava:
-  pytest e `CP_RUST_SERVER_BIN` rodam essa cópia, nunca o executável do target comum. Jobs e teto de
+- **Build e teste locais: cache compartilhado, binário fixado na worktree, mensagens com carimbo.**
+  No Linux e no macOS, `scripts/cargo-pinned` respeita o target configurado. Por padrão, guarda os
+  intermediários em `crates/target/.cargo-pinned-shared` do checkout principal e deixa os
+  executáveis finais na worktree. O Cargo identifica os artefatos dos
+  membros pelo caminho do wrapper na worktree e reaproveita as dependências externas entre elas.
+  A cada 24 horas, durante um build, o script poda os intermediários marcados de worktrees que
+  saíram do registro do Git e do disco, sob a trava de build, também no target configurado pelo
+  usuário. Dependências externas ficam fora dessa poda. Sem a marca da worktree dona (target passado
+  por `--target-dir`), o wrapper não entra.
+  Com wrapper do usuário, fontes substituídas, dependência local fora do workspace ou Cargo anterior
+  à 1.100, continua valendo a invalidação de fingerprints na troca de árvore. O script pega a
+  trava `/tmp/hangar-build.lock` e copia os executáveis para o `crates/target` do checkout na mesma
+  trava. O pytest e `CP_RUST_SERVER_BIN` rodam essa cópia. Jobs e teto de
   memória saem da memória livre ao pegar a trava: um job por 9 GB livres além de 2 GB de folga
   (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos, e `MemoryHigh` num escopo do systemd do
   usuário igual ao livre menos a folga (mínimo 4 GB), preso à unidade de quem chamou (`BindsTo`) para
@@ -268,6 +288,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `~/.hangar/bin` usa o release do target aquecido; o perfil dev não é mais rápido na mudança
   incremental. O `i18n:compile` de front, core e app passa por `scripts/i18n-compile.mjs` e pula
   quando entrada e saída batem com o carimbo da última compilação. Evidência em
+  [Cache Rust entre worktrees](#cache-rust-entre-worktrees-28112026) e
   [Build e teste locais rápidos](#build-e-teste-locais-rápidos-23102026).
 - **Nada depende de onde o cargo guarda os intermediários do target.** Script e teste só contam com
   o que o cargo publica na raiz do perfil (`target/<perfil>/<binário>`) e com o `executable` das
@@ -1148,6 +1169,39 @@ O que dependia do layout antigo e o que cada um fazia com a 1.100 antes do conse
 - `scripts/podar-target` achava o perfil pela pasta `deps/`: não podava nada, nem no cache do CI nem na
   máquina. A poda por teto do `verificar-local` não achava executável e apagava o target inteiro.
 
+## Cache Rust entre worktrees (28/11/2026)
+
+O Cargo calcula a identidade de um membro do workspace com o caminho absoluto do
+`RUSTC_WORKSPACE_WRAPPER`. Cada worktree conserva os próprios intermediários dos membros no cache,
+com a mesma identidade para as dependências externas. No cache padrão, o wrapper identifica a
+worktree dona da unidade e coloca o incremental junto dela antes de passar o comando ao
+compilador. O Cargo continua verificando alterações no código e na configuração de cada worktree.
+No target configurado pelo usuário vale a mesma marca: sem ela, cada worktree deixava uma cópia dos
+membros e do incremental que nenhuma poda alcançava. Como outro clone pode dividir esse target, a
+poda só remove a unidade cuja worktree saiu do registro e não existe mais no disco.
+
+No cache criado pelo script, `CARGO_BUILD_BUILD_DIR` aponta para o diretório compartilhado e
+`CARGO_TARGET_DIR` para o diretório de compilação da worktree. Os testes que executam o
+`hangar-cano` ou o `hangar-fixture-mcp` procuram o auxiliar no diretório do servidor indicado
+por `CARGO_BIN_EXE_hangar-server`. O script publica o par servidor e `hangar-auth` na worktree
+depois do sucesso, sob a mesma trava.
+
+Os cenários do `scripts/test-cargo-freshness.sh --with-cargo` usam duas árvores com executáveis
+distintos. Na sequência A → B → A, o teste verifica o executável de cada árvore, o cache na volta,
+o executável auxiliar de integração e a configuração de wrapper do usuário. A prova também remove
+uma worktree do Git, executa a poda e verifica que a outra continua voltando sem recompilar.
+
+**Medição no Linux, Cargo 1.100, perfil `dev`, dois jobs.** As duas worktrees tinham o mesmo
+código da `main` (`b9b65ccc0`). A sequência usou `cargo-pinned build --locked --timings -p hangar-server`
+com o mesmo target compartilhado. Na volta a A, a versão anterior levou **384,622 s** e compilou
+**70 unidades de 66 pacotes locais**. Com a identidade por worktree, levou **3,132 s** e compilou
+**zero unidades**. A primeira compilação de cada worktree com a identidade nova ainda compilou
+as 70 unidades locais e reaproveitou as dependências externas.
+
+Com o cache aquecido e o diretório final separado, o script publicou o par na worktree em
+**2,597 s**. Os SHA-256 do servidor e da biblioteca publicados foram conferidos contra o
+`hangar-server.auth.json`.
+
 ## Build e teste locais rápidos (23/10/2026)
 
 Regra: otimizar sem tirar verificação; cada mudança provada com o mesmo resultado. Medido nesta
@@ -1569,6 +1623,20 @@ está no CI) não exercitam a atualização nem a criação de sessão.
   executável, que só a suíte do workspace compilava. A divisão expôs um teste de log que dependia dos
   vizinhos (`connect_account_devices`, interesse do `tracing` em cache; 1 falha em 3 rodadas, 0 em 6
   depois de refazer o cache) e, rodando sobre o merge com a main, um teste que a main quebrou (#503).
+
+## CI seleciona os jobs pelo diff e reaproveita a compilação (29/11/2026)
+
+- **Caso.** O Portão compilava os mesmos testes do `hangar-server` nas três fatias, e o `CI` rodava
+  backend, web e statusline em todo PR, com o run anterior disputando runners a cada push (PR #603).
+- **Medido no GitHub Actions** (referência anterior → beta com a mudança): job de backend 10m55s →
+  8m19s; compilação dos contratos Rust do backend 8m20s → 5m16s; caminho Rust do Portão 18m30s →
+  14m41s; soma dos runners dos jobs Rust do Portão 58m44s → 41m07s; Vitest web, maior fatia, 4m27s →
+  2m07s; Vitest Expo, maior fatia, 4m50s → 4m04s. A fila dos runners varia entre execuções.
+- **Por que o push mantém tudo.** O `package.yml` só publica o pacote com o `backend` verde num run de
+  push do mesmo commit, e o `dist` alimenta a tela publicada; pular qualquer um deles no push da `main`
+  ou da `beta` seguraria a publicação.
+- **Custo.** As fatias dependem do arquivo de executáveis da própria execução (~2 GB na beta, expira em
+  um dia), baixado antes dos testes.
 
 ## Portão de merge (22/11/2026)
 

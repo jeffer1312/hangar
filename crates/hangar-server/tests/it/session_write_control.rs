@@ -10,7 +10,7 @@ use std::time::Duration;
 use axum::http::StatusCode;
 use fake::*;
 use hangar_server::routes::AppState;
-use hangar_server::interactions::{ExpectedInteraction, InteractionBinding, InteractionKind, InteractionStore, plugin_target};
+use hangar_server::interactions::{InteractionKind, InteractionStore, plugin_target};
 use hangar_server::runtime::gateway::RuntimeRegistry;
 use hangar_server::runtime::protocol::{CanoBinding, Disposition, RuntimeError, RuntimeReply, RuntimeTarget};
 use hangar_server::runtime::terminal::TerminalTarget;
@@ -55,49 +55,6 @@ fn plain(mut body: Value) -> Value {
 fn check(name: &str, got: (StatusCode, Value), case: &Value) {
     let want = (case["expect"]["status"].as_u64().unwrap() as u16, plain(case["expect"]["body"].clone()));
     assert_eq!((got.0.as_u16(), plain(got.1)), want, "{name}");
-}
-
-fn events(case: &Value) -> Vec<&str> { case["diary"].as_array().unwrap().iter().map(|e| e.as_str().unwrap()).collect() }
-
-fn check_diary(name: &str, diary: &Option<(&'static str, String)>, case: &Value) {
-    assert_eq!(diary.iter().map(|d| d.0).collect::<Vec<_>>(), events(case), "{name}: diário");
-}
-
-#[test]
-fn selection_plan_uses_the_supplied_target_not_the_first_pending_question() {
-    let mut expected = ExpectedInteraction { binding:InteractionBinding {key:"k".into(),conversation:"sid".into(),generation:1},
-        target:plugin_target(InteractionKind::Approval,"perm:a"),interaction_id:"shown-a".into(),semantic:json!({}),source_revision:Some("a".into()) };
-    assert_eq!(select_plan(&expected,1,true).unwrap(),json!({"option":1,"interaction_id":"shown-a"}));
-    assert!(select_plan(&expected,3,false).is_err());
-    expected.target = plugin_target(InteractionKind::Question,"ask:a");
-    assert_eq!(select_plan(&expected,1,false).unwrap_err().1["detail"]["code"],"erro_interacao_desatualizada");
-    expected.target.kind = InteractionKind::Menu;
-    assert_eq!(select_plan(&expected,1,true).unwrap_err().1["detail"]["code"],"erro_terminal_aberto");
-    assert_eq!(select_plan(&expected,2,false).unwrap()["interaction_id"],"shown-a");
-}
-
-#[test]
-fn select_that_the_actor_refused_is_the_drive_error_of_python() {
-    let case = golden().into_iter().find(|c| c["name"] == "select_refused").unwrap();
-    let (answer, diary) = select_terminal_answer(&rust_reply(&case));
-    check("select_refused", answer, &case);
-    assert_eq!(diary.map(|d| d.0), Some("opcao.nao_convergiu"));
-}
-
-#[test]
-fn submit_answers_match_the_python_golden() {
-    for case in golden().into_iter().filter(|c| c["route"] == "select_submit") {
-        let name = case["name"].as_str().unwrap();
-        if case["panel_open"].as_bool().unwrap() { check(name, panel_open_refusal(), &case); continue; }
-        let sent = rust_reply(&case);
-        let (answer, diary) = submit_answer(&sent);
-        if sent.as_ref().is_ok_and(|reply| reply.disposition == Disposition::Unknown) {
-            assert_eq!(answer.1["detail"]["code"], "erro_sem_confirmacao_resposta");
-            continue;
-        }
-        check(name, answer, &case);
-        check_diary(name, &diary, &case);
-    }
 }
 
 #[test]
@@ -691,15 +648,6 @@ fn codex_terminal_compact_answers_like_the_python_send() {
     refused(reply(Disposition::Rejected, json!({})), "entrada recusada pelo runtime");
 }
 
-#[test]
-fn invalid_codex_option_is_a_bad_answer_not_a_failure_to_answer() {
-    use hangar_server::session_write::control::select_headless_answer;
-    let invalid = Err(RuntimeError::new(hangar_server::runtime::codex::INVALID_ANSWER, "opção inválida"));
-    let (status, body) = select_headless_answer(&invalid);
-    assert_eq!((status, body["detail"]["code"].as_str()), (StatusCode::CONFLICT, Some("erro_codex_resposta_invalida")));
-    let (status, _) = select_headless_answer(&Err(RuntimeError::new("codex_command", "runtime sem terminal indisponível")));
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "falha de envio continua 503");
-}
 
 // ── parar uma tarefa (subagente ou shell em fundo) ───────────────────────────────────────────────
 
@@ -741,4 +689,83 @@ async fn stop_task_on_a_name_without_rust_owner_is_409_only_claude_not_python() 
     let (_, server) = serve(registry().await).await;
     let (status, body) = send(server, "POST", "shell-cru/tasks/bserqfwvd/stop", "").await;
     assert_eq!((status, body["detail"]["code"].as_str()), (409, Some("erro_parar_so_claude")), "{body}");
+}
+
+/// Pai `p` e filhas ligadas `a` (sem terminal, parada) e `b` (nenhuma sessão com esse nome), pelos arquivos de grupo.
+/// Volta também o diário do servidor, para esperar as gravações dele.
+async fn linked_family(registry: Arc<RuntimeRegistry>, dir: &Path) -> (Arc<Fake>, std::net::SocketAddr, hangar_server::diag::DiagClient) {
+    use hangar_server::groups::{orq::OrqVault, service::GroupService, store::PairDir};
+    let pair = dir.join("pair");
+    std::fs::create_dir_all(&pair).unwrap();
+    for child in ["a", "b"] {
+        let sidecar = json!({"peers": ["p"], "task": "", "gid": "g1", "harness": {child: "claude", "p": "claude"}, "linked_by": "p"});
+        std::fs::write(pair.join(format!("{child}.json")), sidecar.to_string()).unwrap();
+    }
+    let (python, _) = spawn_fake().await;
+    let mut state = AppState::new(config("127.0.0.1"));
+    state.write_gate_wait = Duration::from_secs(5);
+    state.diag = python.bind_diary(state.diag.clone());
+    state.groups = Some(Arc::new(GroupService::new(PairDir::new(pair, dir.join("arquivo")), Arc::new(OrqVault::from_state(&state)), "casa".into())));
+    assert!(state.state.runtime.set(registry).is_ok());
+    let diag = state.diag.clone();
+    let addr = spawn_state_for(&python, state).await;
+    (python, addr, diag)
+}
+
+/// O Parar para só a sessão: as filhas ligadas não recebem nada, nem com o `cascade=1` de um cliente antigo, que é
+/// ignorado. Quem interrompe as filhas é só o fechamento do pai.
+#[tokio::test]
+async fn interrupting_a_parent_does_not_touch_its_linked_children() {
+    let (dir, registry) = (tempfile::tempdir().unwrap(), registry().await);
+    open_headless(&registry, dir.path(), "p").await;
+    let child = open_headless(&registry, dir.path(), "a").await;
+    let (python, server, diag) = linked_family(registry, dir.path()).await;
+    for path in ["p/interrupt", "p/interrupt?cascade=1"] {
+        let (status, body) = send(server, "POST", path, "").await;
+        assert_eq!((status, body["detail"]["code"].as_str()), (409, Some("erro_sem_turno")), "{path}: {body}");
+        assert!(body.get("cascade").is_none(), "{path}: {body}");
+    }
+    assert!(!child.lock().unwrap().iter().any(|e| e.to_string().contains("interrupt")), "nada foi à filha");
+    diag.flush().await;
+    let tried = python.diag().into_iter().filter(|d| d["evento"] == "rust.link_cascade_failed").count();
+    assert_eq!(tried, 0, "nenhuma filha foi procurada: {:?}", python.diag());
+}
+
+/// Pai em turno: o Parar chega a ele e só a ele, também com o `cascade=1` de um cliente antigo.
+#[tokio::test]
+async fn interrupting_a_parent_in_a_turn_stops_only_the_parent() {
+    let interrupted = |sink: &Arc<std::sync::Mutex<Vec<Value>>>| sink.lock().unwrap().iter()
+        .filter_map(|e| serde_json::from_str::<Value>(e["frame"].as_str()?).ok())
+        .any(|frame| frame["request"]["subtype"] == "interrupt");
+    for path in ["p/interrupt", "p/interrupt?cascade=1"] {
+        let (dir, registry) = (tempfile::tempdir().unwrap(), registry().await);
+        let parent = open_headless(&registry, dir.path(), "p").await;
+        let child = open_headless(&registry, dir.path(), "a").await;
+        let (_python, server, _diag) = linked_family(registry, dir.path()).await;
+        // O cano falso nunca termina o turno que o envio abre.
+        let (status, body) = send(server, "POST", "p/input", r#"{"text":"um"}"#).await;
+        assert_eq!((status, &body["delivered"]), (200, &json!(true)), "{path}: o envio abre o turno: {body}");
+        let (status, body) = send(server, "POST", path, "").await;
+        assert_eq!((status, &body), (200, &json!({"ok": true})), "{path}: {body}");
+        assert!(interrupted(&parent), "{path}: o Parar chegou ao pai");
+        assert!(!interrupted(&child), "{path}: nada foi à filha");
+    }
+}
+
+/// Pai Claude sem terminal estacionado (só o arquivo dele): a recusa sem turno vem antes da entrada, sem subir o
+/// processo só para o Esc.
+#[tokio::test]
+async fn a_parked_session_answers_no_turn_without_launching_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let sidecars = dir.path().join(".hangar/claude-headless");
+    std::fs::create_dir_all(&sidecars).unwrap();
+    let parked = json!({"name": "p", "key": "cd".repeat(16), "cwd": dir.path(), "session_id": "sid-p", "headless": true, "permission_mode": "manual"});
+    std::fs::write(sidecars.join("p.json"), parked.to_string()).unwrap();
+    let env = hangar_server::accounts::environment::AccountEnvironment::from_map([("HOME".to_owned(), dir.path().to_string_lossy().into_owned())].into());
+    let registry = Arc::new(RuntimeRegistry::new("instance-test".into())
+        .with_processes(Arc::new(crate::runtime_open::RecipeProcesses("sid-1"))).with_codex_environment(env));
+    let (_, server) = serve(registry.clone()).await;
+    let (status, body) = send(server, "POST", "p/interrupt", "").await;
+    assert_eq!((status, body["detail"]["code"].as_str()), (409, Some("erro_sem_turno")), "{body}");
+    assert!(registry.writable("p").await.is_none(), "o estacionado não subiu só para o Esc");
 }

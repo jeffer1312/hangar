@@ -1,0 +1,561 @@
+//! Ganchos da telemetria sem handler próprio: fim de turno, recurso usado pela API e o motor desta vida
+//! para quem não recebe o estado do servidor. Contar, guardar e enviar é do crate `hangar-telemetry`.
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use axum::extract::{MatchedPath, Request, State};
+use axum::middleware::Next;
+use axum::response::Response;
+use hangar_telemetry::{Collection, Telemetry};
+use hangar_telemetry::events::{Code, Dims, Event, OpenStep, OpenedBy, Provider, SESSION_UPLOAD_FEATURE, Surface};
+use hangar_telemetry::speed::{Measure, Profile, Session, SpeedClock};
+use hangar_usage_diary::OwnerAction;
+
+use crate::list::bridge::ListBridge;
+use crate::push::watch::TurnEvent;
+use crate::routes::AppState;
+
+static INSTALLED: OnceLock<Arc<Telemetry>> = OnceLock::new();
+/// O servidor desta vida, para quem registra falha de saúde sem ter o estado à mão.
+static APP: OnceLock<std::sync::Weak<AppState>> = OnceLock::new();
+
+tokio::task_local! { pub(crate) static NO_TELEMETRY: (); }
+
+/// O bearer sintético do MCP mantém as permissões da rota, não prova a autoria da ação.
+#[derive(Clone, Copy)]
+pub(crate) struct NoTelemetry;
+
+pub(crate) fn eligible_request(req: &Request) -> bool {
+    req.extensions().get::<NoTelemetry>().is_none() && !crate::telemetry_routes::guest(req)
+}
+
+fn is_audio_only(req: &Request) -> bool {
+    form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes())
+        .filter(|(k, _)| k == "audio_only")
+        .last()
+        .and_then(|(_, v)| crate::query::fastapi_bool(&v))
+        .unwrap_or(false)
+}
+
+/// O upload passa pelo fallback, sem `MatchedPath`. O aceite precisa valer desde o pedido.
+pub(crate) fn upload_epoch(st: &AppState, req: &Request, caller: Option<&crate::share::caller::Caller>) -> Option<u64> {
+    if !matches!(caller, Some(crate::share::caller::Caller::Owner)) || !eligible_request(req)
+        || req.method() != axum::http::Method::POST
+        || !matches!(crate::uploads::http::tail(req.uri().path()), Some((_, "upload")))
+        || is_audio_only(req) { return None; }
+    let telemetry = st.counting()?;
+    let epoch = telemetry.consent_epoch();
+    telemetry.collection().map(|_| epoch)
+}
+
+pub(crate) fn count_upload(st: &AppState, epoch: Option<u64>, status: axum::http::StatusCode) {
+    if status.is_success() && let (Some(epoch), Some(telemetry)) = (epoch, st.counting()) {
+        let dims = Dims::new().with("feature", Code::fixed(SESSION_UPLOAD_FEATURE));
+        telemetry.count_in(epoch, Event::FeatureUsed, dims, 1);
+    }
+}
+
+/// O motor desta vida, só contando, para os ganchos que não recebem o estado do servidor (lista, aviso
+/// tirado da conversa, sessão caída). Vazio até a subida ligar.
+pub(crate) fn installed() -> Option<&'static Telemetry> { INSTALLED.get().map(Arc::as_ref).filter(|t| t.enabled()) }
+
+/// Liga o motor desta vida aos ganchos, conta a saída da vida anterior e assina os fins de turno.
+pub fn spawn(st: &Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
+    LazyLock::force(&ANCHOR);
+    let telemetry = st.telemetry.clone()?;
+    let _ = INSTALLED.set(telemetry.clone());
+    let _ = APP.set(Arc::downgrade(st));
+    hangar_usage_diary::set_build(telemetry.build());
+    crate::update::stop_intent::count_previous_exits(&telemetry);
+    crate::telemetry_ctx::start_cpu_sampler();
+    Some(tokio::spawn(turns(st.list.clone(), telemetry)))
+}
+
+async fn turns(list: Arc<ListBridge>, telemetry: Arc<Telemetry>) {
+    use tokio::sync::broadcast::error::RecvError;
+    let mut events = crate::push::watch::subscribe();
+    let mut clock = TurnClock::default();
+    loop {
+        let event = match events.recv().await {
+            Ok(event) => event,
+            Err(RecvError::Lagged(_)) => continue,
+            Err(RecvError::Closed) => return,
+        };
+        let Some((started, ended)) = clock.on(&event) else { continue };
+        let Some(period) = telemetry.collection() else { continue };
+        let Some((name, provider)) = session_of_conversation(&list, &event.sid) else { continue };
+        let life = epoch_now() - uptime().as_secs_f64();
+        if !turn_counts(started, ended, epoch_now(), period.since.timestamp() as f64, life) || !speed_knows(&name) { continue; }
+        let Ok(took) = Duration::try_from_secs_f64(ended - started) else { continue };
+        telemetry.duration(Event::TurnFinished, crate::telemetry_ctx::with_pressure(Dims::new().with("provider", provider)), took);
+    }
+}
+
+/// O turno só prova horário quando começou nesta vida e nesta coleta e terminou agora: a marca relida na subida
+/// traria a hora de antes, e o tempo parado no meio.
+fn turn_counts(started: f64, ended: f64, now: f64, collection_since: f64, life_since: f64) -> bool {
+    const LATE: f64 = 120.0;
+    const SKEW: f64 = 5.0;
+    started >= collection_since && started >= life_since && ended >= started && ended <= now + SKEW && ended >= now - LATE
+}
+
+/// Nome e provedor da conversa pela última lista boa, sem pedir rodada; fora dela, `None`.
+fn session_of_conversation(list: &ListBridge, sid: &str) -> Option<(String, Provider)> {
+    let rows = list.last_rows()?;
+    let row = rows.iter().find(|row| row.jsonl.as_deref().is_some_and(|jsonl| crate::locate::session_key(jsonl) == sid))?;
+    Some((row.name.clone(), Provider::parse(&row.provider).unwrap_or(Provider::Other)))
+}
+
+/// O relógio e a época de consentimento em que ele começou: aceite novo zera o que ficou pendente.
+static SPEED: LazyLock<Mutex<(u64, SpeedClock)>> = LazyLock::new(Default::default);
+static ANCHOR: LazyLock<Instant> = LazyLock::new(Instant::now);
+/// Desde quando o `Monitor` de cada sessão lê a tela: sinal dele só vale para o que aconteceu depois.
+static WATCHERS: LazyLock<Mutex<HashMap<String, (Instant, u64)>>> = LazyLock::new(Default::default);
+
+/// Há quanto o servidor desta vida está de pé (a âncora nasce na subida, em `spawn`).
+pub(crate) fn uptime() -> Duration { since_anchor(Instant::now()) }
+
+fn epoch_now() -> f64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) }
+fn since_anchor(at: Instant) -> Duration { at.saturating_duration_since(*ANCHOR) }
+/// A hora de parede gravada na fila vira o relógio monotônico pela idade dela agora: a suspensão da máquina não
+/// anda o `Instant` e deixaria a âncora fixa no futuro.
+fn epoch_to_anchor(epoch: f64, now: Duration) -> Duration {
+    now.saturating_sub(Duration::try_from_secs_f64(epoch_now() - epoch).unwrap_or(Duration::ZERO))
+}
+
+fn speed<M: IntoIterator<Item = Measure>>(change: impl FnOnce(&mut SpeedClock, Duration) -> M) {
+    let Some(telemetry) = installed() else { return };
+    let epoch = telemetry.consent_epoch();
+    let measures: Vec<Measure> = {
+        let mut guard = SPEED.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.0 != epoch { guard.1.clear(); guard.0 = epoch; }
+        change(&mut guard.1, since_anchor(Instant::now())).into_iter().collect()
+    };
+    for m in measures { telemetry.duration_in(epoch, m.event, crate::telemetry_ctx::with_pressure(m.dims), m.took); }
+}
+
+/// Marca do texto, só em memória: liga a linha confirmada na fila à mensagem que o dono mandou.
+fn message_mark(text: &str) -> u64 {
+    use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+    BuildHasherDefault::<DefaultHasher>::default().hash_one(text.trim())
+}
+
+/// Abertura do dono, antes do lançamento, do `started` da abertura. `worktree`: quanto a worktree nova levou, antes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn speed_opened(name: &str, provider: Provider, surface: Surface, profile: Profile, worktree: Option<Duration>, opened_by: OpenedBy,
+                           first_send: bool, started: Instant) {
+    let session = Session { provider, surface };
+    speed(|clock, _| {
+        clock.opened(name, session, profile, worktree.is_some(), opened_by, first_send, since_anchor(started));
+        clock.steps(name, worktree.map(|took| (OpenStep::Worktree, took)))
+    });
+}
+
+/// As etapas do lançamento, na ordem; só contam na abertura do dono que ainda espera o lançamento.
+pub(crate) fn speed_steps(name: &str, steps: impl IntoIterator<Item = (OpenStep, Duration)>) {
+    speed(|clock, _| clock.steps(name, steps));
+}
+
+/// O lançamento da abertura voltou; `prewarm`: a reserva pré-aquecida foi adotada.
+pub(crate) fn speed_launched(name: &str, prewarm: bool) { speed(|clock, now| { clock.launched(name, prewarm, now); None }); }
+
+/// O servidor ligou no agente depois do lançamento (Codex com terminal: app-server do pane adotado).
+pub(crate) fn speed_attached(name: &str) { speed(|clock, now| clock.attached(name, now)); }
+
+pub(crate) fn speed_forget(name: &str) { speed(|clock, _| { clock.forget(name); None }); }
+
+/// O relógio ainda não tem modelo e esforço da sessão: quem escreve lê o spec uma vez.
+pub(crate) fn speed_needs_profile(name: &str) -> bool {
+    installed().is_some() && !SPEED.lock().unwrap_or_else(|e| e.into_inner()).1.has_profile(name)
+}
+
+/// Mensagem do dono pela API; comando (`/cost`) não tem resposta para medir.
+pub(crate) fn speed_touch(name: &str, provider: Provider, surface: Surface, profile: Option<Profile>, text: &str) {
+    if text.trim_start().starts_with('/') { return; }
+    speed(|clock, now| { clock.touch(name, Session { provider, surface }, profile, message_mark(text), now); None });
+}
+
+/// O envio da mensagem foi recusado.
+pub(crate) fn speed_untouch(name: &str, text: &str) { speed(|clock, _| { clock.untouch(name, message_mark(text)); None }); }
+
+/// Barato e sem o motor: quem paga para juntar o sinal (fila) pergunta antes.
+pub(crate) fn speed_knows(name: &str) -> bool {
+    installed().is_some() && SPEED.lock().unwrap_or_else(|e| e.into_inner()).1.knows(name)
+}
+
+/// Quem paga para ler a tela pergunta antes.
+pub(crate) fn speed_awaits_ready(name: &str) -> bool {
+    installed().is_some() && SPEED.lock().unwrap_or_else(|e| e.into_inner()).1.awaits_ready(name)
+}
+
+/// Pronta vista por quem observa a sessão desde sempre (ator do runtime, captura dos outros com terminal).
+pub(crate) fn speed_ready(name: &str) { speed(|clock, now| clock.ready(name, Duration::ZERO, now)); }
+
+/// Linha da fila confirmada no agente, despachada a ele em `sent` (hora de parede da tentativa, `row_clock`): a espera
+/// na fila com o agente ocupado não entra no `first_reply`. `text` só decide se é recado
+/// de outra sessão ou comando e não sai daqui.
+pub(crate) fn speed_delivered(name: &str, text: &str, steered: bool, sent: Option<f64>) {
+    if text.trim_start().starts_with('/') { return; }
+    speed(|clock, now| {
+        let sent = sent.map_or(now, |epoch| epoch_to_anchor(epoch, now));
+        clock.delivered(name, message_mark(text), crate::session_write::input::is_relay(text), steered, sent, now)
+    });
+}
+
+/// Primeiro texto da resposta visto pelo ator do runtime.
+pub(crate) fn speed_replied(name: &str) { speed(|clock, now| clock.replied(name, Duration::ZERO, now)); }
+
+/// O `Monitor` `owner` da sessão nasceu (só existe com a conversa aberta num app).
+pub(crate) fn speed_watch(name: &str, owner: u64) {
+    WATCHERS.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_owned(), (Instant::now(), owner));
+}
+
+/// O `Monitor` acabou; o que já o substituiu fica.
+pub(crate) fn speed_unwatch(name: &str, owner: u64) {
+    let mut watchers = WATCHERS.lock().unwrap_or_else(|e| e.into_inner());
+    if watchers.get(name).is_some_and(|(_, current)| *current == owner) { watchers.remove(name); }
+}
+
+fn watched_since(name: &str) -> Option<Duration> {
+    WATCHERS.lock().unwrap_or_else(|e| e.into_inner()).get(name).map(|(since, _)| since_anchor(*since))
+}
+
+/// Pronta e primeiro texto vistos pelo `Monitor`: só valem para o que aconteceu depois de ele começar a ler.
+pub(crate) fn speed_ready_seen(name: &str) {
+    let Some(since) = watched_since(name) else { return };
+    speed(|clock, now| clock.ready(name, since, now));
+}
+
+pub(crate) fn speed_replied_seen(name: &str) {
+    let Some(since) = watched_since(name) else { return };
+    speed(|clock, now| clock.replied(name, since, now));
+}
+
+/// Início do turno de cada conversa: `working` abre, `idle` fecha e dá o começo e o fim (hora de parede).
+#[derive(Default)]
+struct TurnClock(HashMap<String, f64>);
+
+impl TurnClock {
+    fn on(&mut self, event: &TurnEvent) -> Option<(f64, f64)> {
+        match event.state.as_str() {
+            "working" => {
+                // ponytail: conversa que morre trabalhando fica aqui; o teto limpa tudo de uma vez.
+                if self.0.len() >= 1024 { self.0.clear(); }
+                self.0.entry(event.sid.clone()).or_insert(event.ts);
+                None
+            }
+            "idle" => self.0.remove(&event.sid).map(|started| (started, event.ts.max(started))),
+            _ => None,
+        }
+    }
+}
+
+/// O `{name}` das rotas `/api/sessions/{name}/…`, já decodificado.
+fn session_of(req: &Request) -> Option<String> {
+    let template = req.extensions().get::<MatchedPath>()?.as_str();
+    if !template.starts_with("/api/sessions/{name}") { return None; }
+    crate::session_write::session_name(req.uri().path())
+}
+
+/// `feature_used`, decidido depois do handler: modelo de rota da lista, resposta 2xx e só o dono. O MCP
+/// chama o roteador interno, que não passa por esta camada.
+pub(crate) async fn count_feature(State(st): State<Arc<AppState>>, req: Request, next: Next) -> Response {
+    let Some(telemetry) = st.counting() else { return next.run(req).await };
+    let epoch = telemetry.consent_epoch();
+    let feature = req.extensions().get::<MatchedPath>()
+        .and_then(|path| hangar_telemetry::events::feature(req.method().as_str(), path.as_str()))
+        .filter(|_| eligible_request(&req));
+    let (Some(feature), Some(period)) = (feature, telemetry.collection()) else { return next.run(req).await };
+    let auth = req.extensions().get::<hangar_core::edge::RequestAuth>().cloned();
+    let marker = req.extensions().get::<crate::routes::NotOwner>().cloned();
+    let session = session_of(&req);
+    let start = std::time::Instant::now();
+    let response = next.run(req).await;
+    if marker.is_some_and(|marker| marker.seen()) || telemetry.consent_epoch() != epoch || !telemetry.enabled()
+        || period.since > chrono::Utc::now() { return response; }
+    if let Some(auth) = auth && auth.owner_verified().await {
+        let status = response.status();
+        if status.is_success() {
+            telemetry.count_in(epoch, Event::FeatureUsed, Dims::new().with("feature", feature), 1);
+            record_action(&st, period, OwnerAction::Http, feature.as_str(), "request", None, None, None, start.elapsed()).await;
+        } else if status.is_client_error() || status.is_server_error() {
+            let failure = response.extensions().get::<crate::diag::FailureCode>().map(|code| code.0)
+                .filter(|code| hangar_telemetry::diary::known_failure(code));
+            let fallback = format!("http_{}", status.as_u16());
+            record_action(&st, period, OwnerAction::Http, feature.as_str(), "request", Some(failure.unwrap_or(&fallback)), None,
+                session.as_deref(), start.elapsed()).await;
+        }
+    }
+    response
+}
+
+/// `cause` diz onde a ação parou; o retrato da máquina (e da sessão `session`) só vai nas falhas.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn record_action(st: &AppState, period: Collection, origin: OwnerAction, action: &str, stage: &'static str,
+                                  code: Option<&str>, cause: Option<&str>, session: Option<&str>, took: Duration) {
+    if st.counting().and_then(Telemetry::collection).is_none_or(|current| current.id != period.id) { return; }
+    let Some(base) = crate::diag::diary_base(st) else { return };
+    let now = chrono::Local::now().fixed_offset();
+    // O retrato lê memória e discos: a leitura vai junto da gravação, fora da thread do runtime.
+    let machine = code.is_some().then(|| crate::telemetry_ctx::machine_later(st));
+    let session = session.filter(|_| code.is_some()).map(|name| crate::telemetry_ctx::session(st, name)).unwrap_or_default();
+    let (action, code, cause) = (action.to_owned(), code.map(str::to_owned), cause.map(str::to_owned));
+    let ms = took.as_millis().min(3_600_000) as u64;
+    match tokio::task::spawn_blocking(move || {
+        let mut ctx = machine.map(|read| read()).unwrap_or_default();
+        ctx.extend(session);
+        hangar_usage_diary::record_owner_action(&base, origin, &period.id, now, &action, stage, code.as_deref(), ms, cause.as_deref(), &ctx)
+    }).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::warn!(code = "telemetry_diary_write_failed", ?error, "falha ao gravar ação no diário da telemetria"),
+        Err(_) => crate::telemetry_routes::task_failed(&st.diag),
+    }
+}
+
+/// Registra uma falha que o servidor percebeu sozinho (`events::HEALTH`), com a causa fechada e o
+/// retrato da máquina (e da sessão `session`, quando é de uma). `extra` leva chaves de `events::CONTEXT`
+/// próprias da falha; `at` é quando ela aconteceu, se não foi agora. Sem coleta ligada não grava nada.
+/// Quem chama já limita a repetição (uma vez por minuto por sessão e código, como o log).
+pub(crate) fn report_health(code: &'static str, cause: &str, severity: hangar_usage_diary::Severity, session: Option<&str>,
+                            extra: Vec<(&'static str, String)>, at: Option<chrono::DateTime<chrono::FixedOffset>>) {
+    let Some(health) = hangar_telemetry::events::HEALTH.iter().find(|h| h.code == code) else {
+        debug_assert!(false, "código de saúde fora de events::HEALTH: {code}");
+        return;
+    };
+    let Some(period) = installed().and_then(Telemetry::collection) else { return };
+    let Some(st) = APP.get().and_then(std::sync::Weak::upgrade) else { return };
+    let Some(base) = crate::diag::diary_base(&st) else { return };
+    // A falha de uma vida anterior (`at`) vai no lote do binário dela e sem o retrato de agora, que seria de outra máquina.
+    let previous = at.is_some();
+    let build = installed().filter(|_| previous).map(|t| t.previous_build().to_owned());
+    let (event, cause, session) = (health.event, cause.to_owned(), session.map(str::to_owned));
+    let now = chrono::Local::now().fixed_offset();
+    // A sessão é lida agora, como em `record_action`: na vez da gravação ela já pode estar noutro estado, ou ser outra.
+    let session = session.map(|name| crate::telemetry_ctx::session(&st, &name)).unwrap_or_default();
+    // O retrato da máquina lê memória e discos: fora da thread do runtime, junto da gravação.
+    let write = move || {
+        let mut ctx = if previous { Vec::new() } else { crate::telemetry_ctx::machine(&st) };
+        ctx.extend(session);
+        ctx.extend(extra);
+        if let Err(error) = hangar_usage_diary::record_health(&base, &period.id, now, at, event, code, &cause, severity, &ctx, build.as_deref()) {
+            tracing::warn!(code = "telemetry_diary_write_failed", ?error, "falha ao gravar saúde no diário da telemetria");
+        }
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            let task = handle.spawn_blocking(write);
+            // Pânico ao ler o retrato ou gravar não some calado: vai ao diário como a tarefa da telemetria que caiu.
+            handle.spawn(async move { if task.await.is_err() && let Some(st) = APP.get().and_then(std::sync::Weak::upgrade) { crate::telemetry_routes::task_failed(&st.diag); } });
+        }
+        Err(_) => write(),
+    }
+}
+
+/// O motor dos testes do servidor; `consent` responde ao aviso, senão fica sem resposta.
+#[cfg(test)]
+pub(crate) fn test_telemetry(home: &std::path::Path, consent: bool) -> Arc<Telemetry> {
+    let telemetry = Telemetry::for_test(home, Arc::new(chrono::Utc::now));
+    if consent { telemetry.set_consent(true).unwrap(); }
+    Arc::new(telemetry)
+}
+
+/// Um servidor de teste com o motor de `test_telemetry`; o token do dono é `owner`.
+#[cfg(test)]
+pub(crate) fn test_state(home: &std::path::Path, consent: bool) -> Arc<AppState> { Arc::new(test_app_state(home, consent)) }
+
+#[cfg(test)]
+fn test_app_state(home: &std::path::Path, consent: bool) -> AppState {
+    let mut st = AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(),
+        auth_token: "owner".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") });
+    st.telemetry = Some(test_telemetry(home, consent));
+    st
+}
+
+/// O motor de `installed()` nos testes: um por processo, com consentimento; cada teste confere só os
+/// códigos dele, porque os outros contam no mesmo motor.
+#[cfg(test)]
+pub(crate) fn installed_for_test() -> &'static Telemetry {
+    INSTALLED.get_or_init(|| {
+        let home = std::env::temp_dir().join(format!("hangar-telemetry-installed-{}", std::process::id()));
+        std::fs::create_dir_all(&home).unwrap();
+        test_telemetry(&home, true)
+    }).as_ref()
+}
+
+/// Os contadores de `event` como (valor da dimensão `key`, contagem).
+#[cfg(test)]
+pub(crate) fn counted(telemetry: &Telemetry, event: Event, key: &str) -> Vec<(String, u64)> {
+    telemetry.counters().into_iter().filter(|c| c.event == event.as_str())
+        .map(|c| (c.dims.get(key).cloned().unwrap_or_default(), c.count)).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::StatusCode;
+    use axum::routing::{get, put};
+    use tower::ServiceExt;
+
+    fn app(st: Arc<AppState>) -> axum::Router {
+        axum::Router::new()
+            .route("/api/sessions/{name}/navegador", get(|State(st): State<Arc<AppState>>, req: Request| async move {
+                let owner = crate::routes::gate(&st, "127.0.0.1:5000".parse().unwrap(), &req);
+                drop(req);
+                assert!(matches!(owner.await, Ok((_, true))));
+                StatusCode::OK
+            }))
+            .route("/api/sessions/{name}/history", get(|| async { StatusCode::OK }))
+            .route("/api/tags", put(|| async { StatusCode::FORBIDDEN }))
+            .layer(axum::middleware::from_fn_with_state(st.clone(), count_feature))
+            .with_state(st)
+    }
+
+    fn request(method: &str, uri: &str) -> Request {
+        let mut req = axum::http::Request::builder().method(method).uri(uri).header("authorization", "Bearer owner").body(Body::empty()).unwrap();
+        req.extensions_mut().insert(hangar_core::edge::RequestAuth::default());
+        req
+    }
+
+    #[tokio::test]
+    async fn telemetry_feature_counts_the_route_template_of_the_owner_only() {
+        let home = tempfile::tempdir().unwrap();
+        let st = test_state(home.path(), true);
+        let app = app(st.clone());
+        for uri in ["/api/sessions/minha-sessao/navegador", "/api/sessions/outra/navegador"] {
+            assert_eq!(app.clone().oneshot(request("GET", uri)).await.unwrap().status(), StatusCode::OK);
+        }
+        app.clone().oneshot(request("GET", "/api/sessions/minha-sessao/history")).await.unwrap();
+        assert_eq!(app.clone().oneshot(request("PUT", "/api/tags")).await.unwrap().status(), StatusCode::FORBIDDEN);
+        let mut guest = request("GET", "/api/sessions/minha-sessao/navegador");
+        guest.extensions_mut().insert(axum::extract::ConnectInfo(crate::share::gate::GuestConn { peer: "127.0.0.1:1".parse().unwrap(), local: None }));
+        app.clone().oneshot(guest).await.unwrap();
+        let mut header = request("GET", "/api/sessions/minha-sessao/navegador");
+        header.headers_mut().insert("x-hangar-guest", "1".parse().unwrap());
+        app.clone().oneshot(header).await.unwrap();
+        let mut login = request("GET", "/api/sessions/minha-sessao/navegador");
+        login.extensions_mut().insert(crate::login_guests::gate::Login { token: "t".into(), guest: crate::login_guests::store::Guest {
+            id: "g".into(), name: "convidado".into(), root: "/x".into(), sees_owner: false, owner_sees: false } });
+        app.clone().oneshot(login).await.unwrap();
+        let mut invited = request("GET", "/api/sessions/minha-sessao/navegador");
+        invited.extensions_mut().insert(crate::share::caller::Caller::Guest(Arc::new(crate::share::caller::GuestGrant {
+            token: "t".into(), token_hash: "h".into(), sessions: Default::default(), pair_roots: Vec::new(), invite: true })));
+        app.clone().oneshot(invited).await.unwrap();
+        let mut stranger = request("GET", "/api/sessions/minha-sessao/navegador");
+        stranger.extensions_mut().insert(crate::routes::NotOwner::seen_for_test());
+        app.clone().oneshot(stranger).await.unwrap();
+        let telemetry = st.telemetry.as_ref().unwrap();
+        assert_eq!(counted(telemetry, Event::FeatureUsed, "feature"), [("session.browser".to_owned(), 2)]);
+        assert!(telemetry.counters().iter().all(|c| c.dims.values().all(|v| !v.contains("minha-sessao"))), "nome de sessão nunca sai");
+    }
+
+    #[test]
+    fn telemetry_upload_counts_only_successful_owner_posts() {
+        use crate::share::caller::{Caller, GuestGrant};
+
+        let home = tempfile::tempdir().unwrap();
+        let st = test_state(home.path(), true);
+        let owner = Caller::Owner;
+        let guest = Caller::Guest(Arc::new(GuestGrant {
+            token: "t".into(), token_hash: "h".into(), sessions: Default::default(), pair_roots: Vec::new(), invite: true,
+        }));
+        let mut synthetic = request("POST", "/api/sessions/x/upload");
+        synthetic.extensions_mut().insert(NoTelemetry);
+        for (req, caller, status) in [
+            (request("POST", "/api/sessions/x/upload"), Some(&owner), StatusCode::CREATED),
+            (request("POST", "/api/sessions/x/upload?audio_only=1"), Some(&owner), StatusCode::CREATED),
+            (request("POST", "/api/sessions/x/upload?audio_only=true"), Some(&owner), StatusCode::OK),
+            (request("POST", "/api/sessions/x/upload"), Some(&owner), StatusCode::BAD_REQUEST),
+            (request("POST", "/api/sessions/x/upload"), Some(&guest), StatusCode::OK),
+            (request("POST", "/api/sessions/x/upload"), None, StatusCode::OK),
+            (request("GET", "/api/sessions/x/upload-media"), Some(&owner), StatusCode::OK),
+            (synthetic, Some(&owner), StatusCode::OK),
+        ] {
+            count_upload(&st, upload_epoch(&st, &req, caller), status);
+        }
+        assert_eq!(counted(st.telemetry.as_ref().unwrap(), Event::FeatureUsed, "feature"), [("session.upload".to_owned(), 1)]);
+    }
+
+    /// Cada (método, modelo) de `FEATURE_ROUTES` casa uma rota do roteador real com esse `MatchedPath`, e o
+    /// método está na tabela das rotas do Rust. A sonda responde antes dos handlers: nada roda.
+    #[tokio::test]
+    async fn telemetry_every_feature_route_is_registered() {
+        let home = tempfile::tempdir().unwrap();
+        let probe = axum::middleware::from_fn(|req: Request, _: Next| async move {
+            req.extensions().get::<MatchedPath>().map_or_else(String::new, |path| path.as_str().to_owned())
+        });
+        // Convite e par externo só montam com o `shares.json`; sem ele as rotas do par não existem.
+        let mut st = test_app_state(home.path(), false);
+        let dirs = crate::list::discover_other::Dirs { home: home.path().into(), claude: home.path().join(".claude"),
+            codex_home: home.path().join(".codex"), pi_sessions: home.path().join("pi"), omp_config: home.path().join("omp"),
+            omp_agent: home.path().join("omp/agent"), kimi_home: home.path().join("kimi") };
+        st.share = crate::share::from_env(Some(home.path().join("shares.json")), Some(&dirs), "missing-test-mux".into(), None);
+        let app = crate::routes::router(Arc::new(st)).layer(probe);
+        for (method, template, _) in hangar_telemetry::events::FEATURE_ROUTES {
+            let path: String = template.split('/').map(|part| if part.starts_with('{') { "x" } else { part }).collect::<Vec<_>>().join("/");
+            let response = app.clone().oneshot(request(method, &path)).await.unwrap();
+            let matched = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            assert_eq!(String::from_utf8_lossy(&matched), *template, "{method} {template} fora do roteador");
+            let method = axum::http::Method::from_bytes(method.as_bytes()).unwrap();
+            assert!(crate::owned_routes::rust_route(&method, &path), "{method} {template} fora da tabela das rotas do Rust");
+        }
+    }
+
+    #[tokio::test]
+    async fn telemetry_action_failure_carries_its_cause_and_the_machine() {
+        let home = tempfile::tempdir().unwrap();
+        let local_appdata = home.path().join("local-app-data");
+        let mut st = test_app_state(home.path(), true);
+        st.accounts.env = crate::accounts::environment::AccountEnvironment::from_pairs([
+            ("HOME", home.path().to_string_lossy()),
+            ("LOCALAPPDATA", local_appdata.to_string_lossy()),
+        ]);
+        let log_dir = if cfg!(windows) { local_appdata.join("hangar") } else { home.path().join(".hangar") };
+        let base = log_dir.join("logs").join("diario");
+        let period = st.counting().and_then(Telemetry::collection).expect("coleta ligada");
+        record_action(&st, period.clone(), OwnerAction::Mcp, "browser", "dispatch", Some("tool_failed"), Some("unknown_verb"),
+            Some("minha-sessao"), Duration::from_millis(5)).await;
+        record_action(&st, period, OwnerAction::Mcp, "browser", "dispatch", None, None, Some("minha-sessao"), Duration::ZERO).await;
+        let rows = crate::diag::test_support::rows(&base);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        let failed = rows.iter().find(|row| row["nivel"] == "erro").unwrap();
+        assert_eq!(failed["causa"], "unknown_verb");
+        assert!(failed["ctx"]["up"].is_string(), "{failed}");
+        assert!(rows.iter().find(|row| row["nivel"] == "ok").unwrap().get("ctx").is_none(), "sucesso não leva retrato");
+        assert!(!serde_json::to_string(&rows).unwrap().contains("minha-sessao"), "nome de sessão nunca sai");
+    }
+
+    #[test]
+    fn telemetry_turn_lasts_from_working_to_idle() {
+        let event = |sid: &str, state: &str, ts: f64| TurnEvent { sid: sid.into(), state: state.into(), ts };
+        let mut clock = TurnClock::default();
+        assert_eq!(clock.on(&event("a", "idle", 1.0)), None, "fim sem começo não conta");
+        assert_eq!(clock.on(&event("a", "working", 10.0)), None);
+        assert_eq!(clock.on(&event("a", "awaiting_input", 11.0)), None);
+        assert_eq!(clock.on(&event("a", "working", 12.0)), None, "o mesmo turno segue do primeiro");
+        assert_eq!(clock.on(&event("a", "idle", 12.5)), Some((10.0, 12.5)));
+        assert_eq!(clock.on(&event("a", "idle", 13.0)), None, "um fim por turno");
+    }
+
+    /// Causa do `turn_finished` sumido: o filtro da opção B descartava o contador porque o turno não provava
+    /// horário. Só o que começou nesta vida e nesta coleta e acabou agora conta.
+    #[test]
+    fn telemetry_turn_counts_only_when_it_proves_its_time() {
+        let (now, since, life) = (10_000.0, 9_000.0, 9_500.0);
+        assert!(turn_counts(9_600.0, 9_990.0, now, since, life));
+        assert!(!turn_counts(8_900.0, 9_990.0, now, since, life), "começou antes da coleta");
+        assert!(!turn_counts(9_400.0, 9_990.0, now, since, life), "começou na vida anterior (marca relida na subida)");
+        assert!(!turn_counts(9_600.0, 9_700.0, now, since, life), "fim visto muito depois: marca velha");
+        assert!(!turn_counts(9_600.0, 10_100.0, now, since, life), "fim no futuro");
+        assert!(turn_counts(9_600.0, 10_003.0, now, since, life), "relógio torto por poucos segundos passa");
+    }
+
+    #[test]
+    fn telemetry_only_owner_sessions_are_in_the_turn_clock() {
+        installed_for_test();
+        assert!(!speed_knows("turno-de-fora"));
+        speed_touch("turno-do-dono", Provider::Codex, Surface::Headless, None, "oi");
+        assert!(speed_knows("turno-do-dono"), "mensagem do dono põe a sessão no relógio");
+    }
+}

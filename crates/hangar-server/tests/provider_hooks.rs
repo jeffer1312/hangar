@@ -295,6 +295,8 @@ fn provider_hooks_guard_blocks_the_owner_keys_and_the_draft_answer_routes() {
         bash("git log -1 && curl -X POST localhost:8765/api/whatsapp/outbox/d1/send"),
         bash("git commit -m \"$(curl -X POST localhost:8765/api/whatsapp/outbox/d1/send)\""),
         json!({"tool_name":"PowerShell","tool_input":{"command":"Invoke-RestMethod -Method Post http://127.0.0.1:8765/api/whatsapp/outbox/d1/decline"}}),
+        bash("curl -X POST http://127.0.0.1:8765/api/whatsapp/outbox/d1/send-edited -d '{\"via\":\"desktop\",\"text\":\"oi\"}'"),
+        json!({"tool_name":"PowerShell","tool_input":{"command":"Invoke-RestMethod -Method Post http://127.0.0.1:8765/api/whatsapp/outbox/d1/send-edited"}}),
     ] {
         let reason = denied(&payload);
         assert!(reason.contains("/api/whatsapp/outbox/") && reason.contains("dono"), "{payload}: {reason}");
@@ -503,6 +505,8 @@ fn provider_hooks_guard_sees_owner_keys_through_quotes_escapes_and_globs() {
         bash(r"curl -X POST http://127.0.0.1:8765/api/whatsapp/outbox/d1/se\nd"),
         bash("curl -X POST 'http://127.0.0.1:8765/api/whatsapp/outbox/d1/{send,x}'"),
         bash("curl -X POST http://127.0.0.1:8765/api/whatsapp/outbox/d1/dec'line'"),
+        bash("curl -X POST 'http://127.0.0.1:8765/api/whatsapp/outbox/d1/send-ed*'"),
+        bash("curl -X POST http://127.0.0.1:8765/api/whatsapp/outbox/d1/send-'edited'"),
     ] {
         let reason = reason_of(&payload);
         assert!(reason.contains("/api/whatsapp/outbox/"), "{payload}: {reason}");
@@ -637,6 +641,7 @@ fn provider_hooks_guard_draft_route_needs_the_whole_action_segment() {
         bash("curl -X POST 'http://127.0.0.1:8765/api/whatsapp/outbox/d1/send?via=desktop'"),
         bash("curl -X POST http://127.0.0.1:8765/api/whatsapp/outbox/d1/decline#x"),
         bash("curl -X POST http://127.0.0.1:8765/api/whatsapp/outbox/d1/send/"),
+        bash("curl -X POST 'http://127.0.0.1:8765/api/whatsapp/outbox/d1/send-edited?via=desktop'"),
         bash("curl -X POST 'http://127.0.0.1:8765/api/whatsapp/outbox/d1/{send,x}'"),
     ] {
         let result = run(root.path(), "guard-tmux", &serde_json::to_vec(&payload).unwrap(), &[]);
@@ -648,6 +653,7 @@ fn provider_hooks_guard_draft_route_needs_the_whole_action_segment() {
     for payload in [
         bash("curl -s http://127.0.0.1:8765/api/whatsapp/outbox/exemplo/send.html"),
         bash("curl -s 'http://127.0.0.1:8765/api/whatsapp/outbox/exemplo/decline.json'"),
+        bash("curl -s http://127.0.0.1:8765/api/whatsapp/outbox/exemplo/send-edited.html"),
         bash("curl -s 'http://127.0.0.1:8765/api/whatsapp/outbox/exemplo/{send,x}.html'"),
     ] {
         let result = run(root.path(), "guard-tmux", &serde_json::to_vec(&payload).unwrap(), &[]);
@@ -1716,4 +1722,36 @@ fn provider_hooks_agy_guard_runs_the_command_in_the_run_command_cwd() {
     assert_eq!(decide(json!({"CommandLine": "cat backend/.env", "Cwd": other})), json!({"decision": "allow"}));
     // Sem pasta nenhuma o relativo conta como cópia do Hangar.
     assert_eq!(decide(json!({"CommandLine": "cat backend/.env"}))["decision"], "deny");
+}
+
+#[test]
+fn provider_hooks_agy_statusline_records_the_quota_and_prints_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let payload = include_bytes!("../../hangar-antigravity/tests/fixtures/agy-statusline.json");
+    let data = root.path().join(".gemini/antigravity-cli");
+    std::fs::create_dir_all(&data).unwrap();
+    let result = run(root.path(), "agy-statusline", payload, &[]);
+    assert!(result.status.success());
+    assert!(result.stdout.is_empty(), "sem saída, a barra padrão do agy segue sozinha");
+    let saved = hangar_antigravity::quota::read(&data.join("hangar-quota.json")).unwrap().expect("cota gravada");
+    assert_eq!(saved["buckets"]["gemini-weekly"]["remaining_fraction"], 0.5533508);
+    // O agy com terminal ignora GEMINI_HOME: a cota é sempre da conta padrão, mesmo com a variável no pane.
+    let extra = root.path().join(".antigravity-trabalho");
+    std::fs::create_dir_all(extra.join("antigravity-cli")).unwrap();
+    std::fs::remove_file(data.join("hangar-quota.json")).unwrap();
+    let result = run(root.path(), "agy-statusline", payload, &[("GEMINI_HOME", extra.to_str().unwrap())]);
+    assert!(result.status.success());
+    assert!(hangar_antigravity::quota::read(&data.join("hangar-quota.json")).unwrap().is_some());
+    assert!(!extra.join("antigravity-cli/hangar-quota.json").exists());
+    // Entrada quebrada não prende o agy: sai 0 e não imprime nada.
+    let broken = run(root.path(), "agy-statusline", b"{ quebrado", &[]);
+    assert!(broken.status.success() && broken.stdout.is_empty());
+    // Com a conversa já aberta, o retrato dela (janela de contexto, estado, subagentes) fica ao lado do transcript.
+    let id = "46681654-ba5a-46ec-a3c2-46e13eb2fafc";
+    let mut open: Value = serde_json::from_slice(payload).unwrap();
+    open["conversation_id"] = json!(id);
+    let result = run(root.path(), "agy-statusline", &serde_json::to_vec(&open).unwrap(), &[]);
+    assert!(result.status.success() && result.stdout.is_empty());
+    let status = hangar_antigravity::status::read(&data, id).expect("retrato da conversa");
+    assert_eq!(hangar_antigravity::status::window(&status), Some(1_048_576));
 }

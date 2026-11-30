@@ -2,7 +2,7 @@
   import BottomSheet from './BottomSheet.svelte';
   import { desktop } from '../lib/desktop.svelte';
   import * as m from '../paraglide/messages';
-  import type { CommandInfo } from '@hangar/core';
+  import { codexCommandDescription, type CommandInfo } from '@hangar/core';
   import { skipChatConfirmations, rememberSkipChatConfirmations } from '../lib/confirmActions';
 
   // Folha de comandos: busca no topo + lista agrupada (Built-ins, Suas skills, Plugins).
@@ -127,7 +127,7 @@
       const t = DESCRICAO_BUILTIN[c.name];
       if (t) return t();
     }
-    return c.description ?? null;
+    return codexCommandDescription(c) ?? c.description ?? null;
   }
 </script>
 

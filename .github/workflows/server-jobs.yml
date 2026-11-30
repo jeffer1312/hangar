@@ -75,6 +75,10 @@ jobs:
       - name: Conferir tmux nos testes Unix
         if: runner.os != 'Windows'
         run: tmux -V
+      # mold acelera o link dos executáveis de teste no Linux sem alterar o fingerprint do cache do Cargo.
+      - name: Instalar mold no Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mold
       # O rustup do runner lê o crates/rust-toolchain.toml no primeiro cargo.
       # Só a main grava; as outras branches leem o dela. Cada branch gravando a própria cópia estourava o limite
       # de cache do repositório e o GitHub despejava a da main. Dois caches: o dos testes (debug, deste job) e o
@@ -90,7 +94,14 @@ jobs:
           key: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
           restore-keys: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-
       # O lib e o lib test do hangar-server compilados juntos estouram a memória do runner Linux.
-      - run: cargo test --locked --workspace --lib --no-run
+      # No Linux, o build roda sob `mold -run` e a execução abaixo roda limpa, sem LD_PRELOAD nos testes.
+      - run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            mold -run cargo test --locked --workspace --lib --no-run
+            mold -run cargo test --locked --workspace --no-run
+          else
+            cargo test --locked --workspace --lib --no-run
+          fi
       # Os testes do hangar-api leem as amostras de backend/tests/fixtures/, que vêm no mesmo checkout.
       # --no-fail-fast: sem ele o cargo para no primeiro executável que falha e esconde os outros.
       # Prazo no passo, não só no job: estouro de passo é falha, e o `continue-on-error` do sistema experimental vale
@@ -174,17 +185,23 @@ jobs:
           restore-keys: &chave-perfil-parcial server-v3-${{ runner.os }}-${{ runner.arch }}-${{ env.PERFIL }}-
       - if: matrix.target != ''
         run: rustup target add ${{ matrix.target }}
-      # Zig baixado direto (sha256 do index.json do ziglang.org): o repositório só libera actions da GitHub,
-      # de criador verificado e o setup-uv, e uma action fora da lista derruba o workflow antes de começar.
+      # Zig e cargo-zigbuild baixados prontos (sha256 conferido): evita compilar cargo-zigbuild a cada push
+      # e respeita a política do repositório (sem actions fora da lista liberada).
       - if: matrix.zigbuild
         run: &zig |
-          curl -fsSL -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 -o /tmp/zig.tar.xz https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz
           echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  /tmp/zig.tar.xz" | sha256sum -c -
           tar -xJf /tmp/zig.tar.xz -C /tmp
           echo /tmp/zig-x86_64-linux-0.16.0 >> "$GITHUB_PATH"
-          cargo install cargo-zigbuild --locked --version =0.23.4
-      # O sufixo .2.28 fixa a glibc mínima; o diretório de saída continua sem ele (target/<triplo>/<perfil>).
-      - run: &build-perfil cargo ${{ matrix.zigbuild && 'zigbuild' || 'build' }} --locked --profile "$PERFIL" --workspace ${{ matrix.target && format('--target {0}{1}', matrix.target, matrix.zigbuild && '.2.28' || '') || '' }}
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 -o /tmp/cargo-zigbuild.tar.xz https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.23.4/cargo-zigbuild-x86_64-unknown-linux-gnu.tar.xz
+          echo "6b69963040818ca1ef573d8135a95aa902e17cf7f873c32c6426642dadfe7f59  /tmp/cargo-zigbuild.tar.xz" | sha256sum -c -
+          tar -xJf /tmp/cargo-zigbuild.tar.xz -C /tmp
+          # Mesmo caminho do `cargo install` para manter idêntico o wrapper gerado pelo zigbuild e não invalidar o cache.
+          mkdir -p "$HOME/.cargo/bin"
+          install -m 755 /tmp/cargo-zigbuild-x86_64-unknown-linux-gnu/cargo-zigbuild "$HOME/.cargo/bin/cargo-zigbuild"
+      # Compila só os três artefatos publicados (sem fixtures de teste no LTO). O sufixo .2.28 fixa a glibc
+      # mínima; o diretório de saída continua sem ele (target/<triplo>/<perfil>).
+      - run: &build-perfil cargo ${{ matrix.zigbuild && 'zigbuild' || 'build' }} --locked --profile "$PERFIL" -p hangar-server -p hangar-cano -p hangar-auth --bin hangar-server --bin hangar-cano --lib ${{ matrix.target && format('--target {0}{1}', matrix.target, matrix.zigbuild && '.2.28' || '') || '' }}
       # Guarda: se o zigbuild deixar de fixar a glibc, o binário passa a exigir mais que o prometido.
       - name: glibc máxima exigida
         if: matrix.zigbuild

@@ -23,6 +23,7 @@ pub const RENAME_APPLY: &str = "rename-apply";
 /// A primeira risca do marcador de mensagens, com três perguntas ou mais.
 pub const RAIL: &str = "message-rail";
 pub const COMPOSER_GIT: &str = "composer-git";
+pub const RESOURCE_CATALOG: &str = "settings-resource-catalog";
 pub const SCHEDULED_TASKS: &str = "scheduled-tasks";
 pub const PICK_ELEMENT: &str = "browser-pick";
 /// O ícone de Revisões (PR e MR) na barra do topo.
@@ -34,9 +35,12 @@ pub const SIDE_MEDIA: &str = "side-media";
 /// O e-mail da conta em Ajustes › Connect, com o cadastrar ou trocar.
 pub const CONNECT_EMAIL: &str = "connect-email";
 
+/// O atalho do editor das linhas na barra lateral e na barra de abas.
+pub const ROW_LAYOUT: &str = "row-layout";
+
 pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
-    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, SCHEDULED_TASKS, TOPBAR_REVIEWS,
-    SIDE_REVIEW, SIDE_MEDIA, CONNECT_EMAIL];
+    CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, SCHEDULED_TASKS, TOPBAR_REVIEWS,
+    SIDE_REVIEW, SIDE_MEDIA, ROW_LAYOUT, CONNECT_EMAIL];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

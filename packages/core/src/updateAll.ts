@@ -1,4 +1,4 @@
-import { acceptUpdateWarningsEm, getAtualizacaoEm, getAutoReportEm, getIdentificadorEm, getUpdateNotesEm, iniciarAtualizacaoEm, type UpdateAcceptResult } from './api';
+import { acceptUpdateWarningsEm, getAtualizacaoEm, getAutoReportEm, getIdentificadorEm, getTelemetry, getUpdateNotesEm, iniciarAtualizacaoEm, knowsTelemetryScope, type TelemetrySetting, type UpdateAcceptResult } from './api';
 import { isOwnMachine } from './machineImport';
 import { registrar as registerDiagnostic } from './diag';
 import type { Server } from './servers';
@@ -77,15 +77,28 @@ export function ownUpdatableServers(list: readonly Server[]): Server[] {
   return list.filter((server) => isOwnMachine(server) && !server.disabled);
 }
 
-/** As máquinas próprias que ainda não responderam ao relatório automático: uma pergunta só cobre todas.
- *  Servidor sem o recurso fica de fora; falha de leitura vai ao diário e a pergunta fica para a próxima abertura. */
-export async function autoReportUnanswered(list: readonly Server[], fetcher?: typeof fetch): Promise<Server[]> {
-  const own = ownUpdatableServers(list);
-  const answers = await Promise.all(own.map((server) => getAutoReportEm(server, fetcher).catch((error: unknown) => {
-    registerDiagnostic({ evento: 'auto_report.read_failed', nivel: 'aviso', codigo: error instanceof Error ? error.name : 'erro' }, server.baseUrl);
-    return undefined;
+/** As máquinas próprias em que `isPending` vale para a leitura: uma pergunta só cobre todas.
+ *  Falha de leitura vai ao diário com `failure` e a pergunta fica para a próxima abertura. */
+async function unanswered<T, R>(list: readonly Server[], read: (server: Server) => Promise<T>, pending: (server: Server, answer: T) => R | undefined,
+  failure: string): Promise<R[]> {
+  const reads = await Promise.all(ownUpdatableServers(list).map((server) => read(server).then((answer) => ({ result: pending(server, answer) }), (error: unknown) => {
+    registerDiagnostic({ evento: failure, nivel: 'aviso', codigo: error instanceof Error ? error.name : 'erro' }, server.baseUrl);
+    return { result: undefined };
   })));
-  return own.filter((_, index) => answers[index] === null);
+  return reads.flatMap(({ result }) => result === undefined ? [] : [result]);
+}
+
+/** Relatório automático sem resposta; servidor sem o recurso fica de fora. */
+export function autoReportUnanswered(list: readonly Server[], fetcher?: typeof fetch): Promise<Server[]> {
+  return unanswered(list, (server) => getAutoReportEm(server, fetcher), (server, answer) => answer === null ? server : undefined, 'auto_report.read_failed');
+}
+
+export type PendingTelemetry = { server: Server; shown: TelemetrySetting };
+
+/** O GET vincula cada máquina ao aviso que ela pode receber, até a pessoa responder. */
+export function telemetryUnanswered(list: readonly Server[], fetcher?: typeof fetch): Promise<PendingTelemetry[]> {
+  return unanswered(list, (server) => getTelemetry(server, fetcher), (server, shown) =>
+    shown?.consent === null && !shown.disabled_by && knowsTelemetryScope(shown.consent_scope) ? { server, shown } : undefined, 'telemetry.read_failed');
 }
 
 /** O que a pessoa aceitou na folha para uma máquina: os ids lidos e, com o aviso da migração, o modo. */

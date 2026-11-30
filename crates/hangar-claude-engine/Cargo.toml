@@ -1,0 +1,22 @@
+[package]
+name = "hangar-claude-engine"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+chrono.workspace = true
+hangar-api.workspace = true
+hangar-auto-continue.workspace = true
+hangar-codex.workspace = true
+hangar-core.workspace = true
+hangar-interactions.workspace = true
+hangar-notice-actions.workspace = true
+hangar-plugins.workspace = true
+hangar-runtime-queue.workspace = true
+hangar-transcript.workspace = true
+regex.workspace = true
+serde = { workspace = true, features = ["alloc"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+sha1_smol.workspace = true
+tracing.workspace = true

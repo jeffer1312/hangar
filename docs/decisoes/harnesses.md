@@ -5,6 +5,46 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 
 ## Regras vigentes
 
+- **Reconhecimento e reconciliação de entradas de hooks são do `hangar-harness-hooks`.**
+  O crate recebe JSON, caminhos, seleção e plataforma; contas concretas, descoberta,
+  trava e gravação ficam na composição de `harness_setup/hooks.rs` do servidor.
+  A fachada conserva os consumidores e os formatos existentes. Os testes da lógica
+  acompanham o crate; os testes de instalação permanecem no servidor.
+
+- **O condutor dos agentes com terminal é do `hangar-terminal-drive`.** Pi, omp, Kimi e
+  Antigravity usam o mesmo condutor de envio e controle. O Codex aberto diretamente no terminal
+  usa a entrada física desse condutor. O `hangar-server` mantém a descoberta, a fila, a observação
+  e a implementação de `OtherIo` que fala com o terminal. A identidade das perguntas, permissões
+  e menus fica no `hangar-interactions`, compartilhado com os outros atores. Ver
+  [condutor de terminal em crate próprio](#condutor-de-terminal-em-crate-próprio-28112026).
+
+- **O Kimi segue os modos de entrega de Claude e Codex.** Com a sessão trabalhando, Direto e a escolha do
+  Jev entram no turno pelo Ctrl+S da fila da TUI, que não corta o trabalho; por isso, no Kimi, "Na conversa"
+  também sai como envio direto. A tela do Kimi não cria pergunta: `❯ 1. …` é a mensagem da pessoa (no
+  histórico e na fila da TUI). Pergunta e aprovação vêm do arquivo da conversa, e o painel aberto (rodapé
+  `↵ confirm`, `↵ choose`) só segura a caixa contra digitação e Escape. Ver
+  [o Kimi segue a entrega dos outros](#o-kimi-segue-a-entrega-dos-outros-e-não-lê-pergunta-da-tela-27112026).
+
+- **Permissão do Kimi vem do wire do agente principal.** `permission.set_mode` decide o modo,
+  com leitura incremental; ausência de evento após o primeiro registro válido é o estado inicial
+  manual do Kimi. O rodapé é configurável e não comprova permissão. A troca dirige `/permission`,
+  preserva rascunho e confirma a escolha; antes do primeiro wire, confere o tique do seletor e o
+  fecha. `--yolo` e `--auto` só entram na conversa nova: retomar conserva a escolha persistida.
+  Ver [permissões e envio direto do Kimi](#permissões-e-envio-direto-do-kimi-27112026).
+
+- **Continuação automática só depois de parada passageira, uma vez, por um registro só.** Rede, stream
+  perdido ou 5xx (este uma vez por corrente) continuam quando a sondagem compartilhada alcança o
+  provedor, até 2 h depois da parada. Toda continuação automática, inclusive a troca de conta no limite
+  e o login recusado, passa pelo `Ledger` de `hangar-auto-continue` antes de reabrir: uma por linha de
+  erro, 2 seguidas sem resposta real (a corrente expira em 30 min), 3 por hora. Na troca de conta o teto
+  só vale para o turno que o próprio Hangar começou com um "continue". A mensagem da pessoa pelo `/input`
+  (fora recado `[de: …]`/`[painel: …]` e o próprio "continue") zera a corrente. Barrada, nada reabre e
+  nenhuma conta fica gasta. A espera é nota neutra na conversa, nunca faixa; o Cancelar é marcado no
+  registro e responde na hora, e a agenda confere a marca antes de mandar. Reboot da máquina continua
+  uma vez com ressalva; falta de memória só pelo botão. O retorno da filha ligada pula o "continue"
+  automático ao decidir quem pediu o turno, e a linha de erro da API não volta como resposta. Ver
+  [continuar sozinho](#continuar-sozinho-depois-de-parada-passageira-27112026).
+
 - **O Kimi fica só com os provedores dele: motor nenhum vai ao `config.toml` do Kimi.** O espelho de
   credenciais (`engines/mirrors.rs`) leva motores só ao Pi e ao Codex (`SYNC_TARGETS`); "Sincronizar"
   e o reparo de credenciais da saúde não oferecem o Kimi, e a subida tira os blocos
@@ -18,7 +58,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Com terminal, a TUI fica no tmux; o estado vem dos hooks `SessionStart`, `PreInvocation`,
   `PostInvocation` e `Stop` (`provider_hooks` `agy-state-hook`), nunca de `PreToolUse` ou
   `PostToolUse`, onde a resposta `{}` bloqueia a ferramenta (o único `PreToolUse` é a guarda, regra abaixo). A conversa vem do
-  `transcript_full.jsonl` (`hangar-transcript/src/antigravity.rs`); a tela diz permissão e ocupado
+  `transcript_full.jsonl` (`hangar-transcript/src/antigravity.rs`), achado pelo bilhete do hook desta vida do pane e,
+  sem ele, pelo `--conversation <id>` do argv do `agy` (a reabertura numa conversa conhecida não espera o primeiro
+  pedido para mostrar o chat); a tela diz permissão e ocupado
   (`agy_analyze`), e o rodapé (`agy_footer`) diz modo e modelo. Com terminal só existe a conta
   padrão: o `agy` ignora o `GEMINI_HOME`, e conta adicional é 409 `erro_conta_antigravity_adicional`
   na abertura, no criar conta e no login. O código de conta por pasta (`hangar-antigravity`) fica para
@@ -33,24 +75,47 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   modo ou modelo só com a sessão parada e a caixa vazia. O contexto da linha é `input_tokens +
   cache_read_tokens` da última `PLANNER_RESPONSE`, com `window: 0` (janela desconhecida). Ver
   [Antigravity com terminal](#antigravity-agy-com-terminal-23112026).
+- **Antigravity sem escolha de permissão abre como o Claude da máquina.** Sem modo no pedido nem padrão
+  salvo (ou com o `manual` salvo, que não vale com terminal), o `resolve_open()` usa o `permissions.defaultMode` do `settings.json` principal
+  (`antigravity_default`): ausente é bypass, como no Claude; `bypassPermissions`, `acceptEdits` e
+  `plan` passam; `default`, `auto`, `dontAsk` ou leitura que falha deixam o `agy` sem flag (falha
+  vira aviso da abertura). A tela mostra esse modo pelo `account_permission` de `/api/session-defaults`.
+  "Sem login" lido do `agy models` vale 5 s no servidor (logado, 60 s), e a nova conversa relê a conta
+  quando o login termina pelo Hangar, quando a janela ou o app volta e, no nativo, antes de recusar o
+  Enviar. Ver [Permissão padrão e login relido](#antigravity-permissão-padrão-e-login-relido-29112026).
 
 - **Antigravity fala com o Hangar pelo MCP `hangar` em stdio e pelos hooks, como Claude e Codex.** O `agy`
   só manda cabeçalho fixo ao MCP HTTP: o `mcp-register` grava em `~/.gemini/config/mcp_config.json` o
   lançador `~/.local/bin/hangar-mcp-stdio` (`.cmd` no Windows), que roda `hangar-server mcp-stdio`
-  (crate `hangar-mcp-stdio`), com `timeoutSeconds: 660` para o cofre; a ponte lê o token do `.env` e a
+  (crate `hangar-mcp-stdio`), com `timeoutSeconds: 900` para o cofre e o `new_session` noutra máquina; a ponte lê o token do `.env` e a
   identidade do ambiente que o `agy` repassa ao filho (`CP_SESSION_KEY`, `TMUX_PANE`, `CP_SESSION_NAME`,
   `HANGAR_JEV`). No `settings.json` do `agy` entram só as regras de `settings::HANGAR_RULES`: as quatro
   tools de recado (`mcp(hangar/send)`…) e o CLI de recado e do navegador, nunca `command(hangar-send)`
-  inteiro (o `--new` escaparia da aprovação). No sandbox do terminal (modo `auto`, o padrão) o `~/.hangar`
+  inteiro (o `--new` escaparia da aprovação), e o `statusLine` da cota. No sandbox do terminal (modo `auto`, o padrão) o `~/.hangar`
   some e IP direto é recusado: `hangar-send`/`hangar-preview` só rodam com `BypassSandbox`, e o
   `SessionStart` avisa isso ao modelo. O `agy-state-hook` injeta por `injectSteps` (`systemMessage`, fora
   do chat): no `SessionStart` o aviso do sandbox e o protocolo do grupo; no `PreInvocation` com
   `invocationNum` 0 (cada mensagem) a dica do navegador. A guarda `agy-guard-tmux` (`run_command|view_file|
   grep_search`) sempre sai 0 com `decision`: `{}` ou saída diferente de zero barram a ferramenta. A
   confirmação da fila tira o `/plan ` que o modo plano põe na mensagem e aceita o carimbo em segundos
-  inteiros do mesmo segundo do despacho. A cota da conta padrão sai de `agy -p /usage --output-format json`
-  numa pasta neutra (sem turno nem token), pelo cache das cotas (`TTL`, 429), nunca em laço próprio: o grupo
-  do Gemini vira `5h`/`7d` gerais e os outros grupos janelas por modelo. A tela dos Termos e a das cores do
+  inteiros do mesmo segundo do despacho. A cota da conta padrão vem da statusline do `agy`
+  (`agy-statusline`, `hangar-antigravity/src/quota.rs`): o Hangar ocupa o `statusLine` vazio com
+  `stack_with_default` (a barra padrão, de onde o pane lê modo e modelo, continua), o `agy` passa a `quota` a
+  cada mudança de estado e o comando grava `hangar-quota.json` na pasta da conta sem imprimir nada; a lista
+  de cotas lê esse arquivo a cada pedido, e janela com `reset_time` vencido volta zerada. Statusline da
+  pessoa fica, e a conta fica sem cota. Nunca `agy -p` para ler a cota, nem a pedido. O grupo do Gemini
+  vira `5h`/`7d` gerais e os outros grupos janelas por modelo (sem ele, todos ficam por modelo); sair da conta pelo
+  Hangar apaga a cota guardada. Só com `agy` 1.5.19 ou mais novo (`version::STATUS_LINE_MIN`, a versão medida) e só na
+  conta padrão: o comando grava sempre nela, porque o `agy` com terminal ignora `GEMINI_HOME`. O mesmo comando grava o retrato da conversa
+  (`hangar-status/<conversa>.json`: janela de contexto, modelo, modo, estado, subagentes), de onde a linha da sessão
+  com terminal tira a janela do contexto. Com terminal, orientar é o Alt+M da fila da TUI (`▸ <texto> (alt+m to send
+  immediately)`), como o Ctrl+S do Kimi (`session_write::input::tui_queue`); o turno com terminal que parou numa falha do
+  modelo ou da API (o último `ERROR_MESSAGE` sem resposta do modelo depois) ganha pelo ator o mesmo aviso
+  `headless_turno_erro` do sem terminal, com o texto dele (`acp::failure_text`); a tentativa que o `agy` recupera não
+  conta. O leitor do transcript não converte o passo: o `agy acp` grava o mesmo arquivo, e o sem terminal já avisa
+  pelo ACP. Ver
+  [Cota do Antigravity pela statusline](#cota-do-antigravity-pela-statusline-28112026) e
+  [Antigravity com terminal: contexto, orientar e erros](#antigravity-com-terminal-contexto-orientar-e-erros-28112026). A tela dos Termos e a das cores do
   primeiro uso viram cartão (`agy_terms`, `agy_onboarding_list`), e a tecla só sai da opção que a pessoa
   tocou; o Hangar nunca aceita os Termos sozinho. Na página de contas o aceite é pelo painel (desktop e
   Expo): o servidor abre o `agy` numa janela escondida (`term-agy-terms-`, `@cp_hidden` antes do comando),
@@ -59,6 +124,19 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   terminal" fica como saída. Janela que não fecha no fim (o psmux responde 0 ao `kill-session` com ela viva)
   fica registrada no diário e sai na próxima tentativa ou na subida. Ver [Termos pela página de contas](#termos-do-antigravity-pela-página-de-contas-25112026). Ver
   [MCP, hooks e sandbox do Antigravity](#antigravity-mcp-hooks-e-sandbox-24112026).
+
+- **Troca entre agentes usa contexto portável; trocar só a conta Claude mantém a conversa nativa.**
+  As origens são normalizadas pelo `hangar-conversation-transfer`, com o mesmo leitor do chat;
+  a seleção segue o T3 Code: itens inteiros, pedido original e mensagens recentes primeiro,
+  ordem e papéis preservados, com referência à fonte completa. Pensamentos, anexos e estado
+  executável de ferramenta ficam fora do contexto enviado. Imagem que ficou de fora não recusa a troca:
+  o registro grava `images_omitted` e o divisor da conversa avisa no nativo e no Expo
+  (`handoff_images_omitted`), em toda troca, inclusive a pedida pelo seletor de modelos. O Codex recebe `thread/inject_items`;
+  o Claude retoma uma conversa preparada com texto atribuído. Nenhuma inferência começa na troca.
+  O histórico publicado combina a fonte integral com os turnos novos, sem a cópia injetada.
+  Antigravity → Claude/Codex exige origem parada, identidade conferida e fila vazia; uma falha
+  tenta restaurar a origem pelo registro durável; se não conseguir, informa a falha para recuperação
+  manual. Ver [contexto portável](#contexto-portável-na-troca-de-agente-29112026).
 
 - **Troca de agente pelo seletor de modelos espera o turno e segura a fila.** `POST /conta` com
   `when_idle` registra a troca (`RuntimeRegistry::hold_handoff`) e responde 202 na hora; a fila
@@ -95,7 +173,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   apagaria subagentes e perguntas do plugin. Sem isso, em
   06/11/2026 a lista, o chat e o recibo de entrega ficaram lendo um arquivo que não existia:
   `/history` vazio, sem aviso na tela, com o terminal normal.
-- **Evento da CLI do Claude sem terminal escolhe um canal que já existe; nenhum cai calado.** Rótulo
+- **Evento da CLI do Claude sem terminal escolhe um canal que já existe; nenhum cai calado.**
+  O `hangar-claude-engine` interpreta os eventos e os comandos da sessão. O ator do servidor
+  executa os efeitos, mantém a conexão com o cano e registra as quedas. Rótulo
   passageiro para o que some sozinho (nova tentativa da API, hook rodando há mais de 3 s); nota na
   conversa para falha ou mudança que a pessoa precisa saber; faixa só para o erro do turno; diário para
   o resto. Nota de configuração (MCP ou plugin que não subiu, aviso `high`/`immediate` da CLI) sai uma
@@ -182,9 +262,12 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 
 - **Observação terminal tem uma captura canônica por rodada, sem grade auxiliar.** O controle
   tmux confere sessão/pane a cada leitura; a análise acompanha esse quadro. Em Claude com
-  terminal e o Rust de pé, o estado temporal é do `Monitor` do Rust, que pega o quadro do pool em
-  processo; Pi, omp e Kimi usam o quadro compartilhado do ator em `runtime/other_terminal/`,
-  sem observador Python ou HTTP para os fatos. O cliente da ponte do observador usa somente HTTP sem proxy/redirect
+  terminal e o Rust de pé, o estado temporal é do `Monitor` do crate `hangar-terminal-monitor`,
+  integrado pelo `Sources` do servidor, que pega o quadro do pool em processo; Pi, omp e Kimi
+  usam o quadro compartilhado do ator em `runtime/other_terminal/`,
+  sem observador Python ou HTTP para os fatos. O `hangar-other-terminal-policy` interpreta o quadro
+  e a caixa de digitação. O ator confere a identidade, escreve e confirma a entrega. O cliente da
+  ponte do observador usa somente HTTP sem proxy/redirect
   e não carrega certificados por pedido (a ponte ficou sem consumidor desde a parte 4; vale se
   voltar a ser usada). Medição:
   [custo da observação terminal](#custo-da-observação-terminal).
@@ -296,6 +379,22 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Codex: `/compact` chama `thread/compact/start`, fora da fila de prompts.** A troca entre
   terminal e sem terminal preserva a thread e suas escolhas; só confirma quando o destino
   carregou a conversa. Assinar eventos com `thread/resume` não sobrescreve sandbox nem aprovação.
+  A reaprovação antecipada dos hooks pode receber resposta tardia depois do prazo e a sessão
+  pode ficar ociosa. A compactação e os pedidos de turno sem confirmação continuam bloqueando
+  outra operação que exige a sessão ociosa.
+
+- **Comandos do compositor do Codex atuam na conversa vinculada.** O catálogo da sessão inclui
+  `/goal`, `/plan` e `/pwd` (também `/cwd`), com ou sem terminal. A meta pertence ao Codex:
+  consulta, edição e estado usam `thread/goal/*`, e o compositor mostra o resultado confirmado.
+  Alterar uma meta que já existe exige `/goal edit <meta>`; essa edição conserva o estado e o
+  orçamento. A criação precedida por consulta só continua se a conversa ainda for a mesma e o
+  pedido estiver dentro do prazo. `/plan` sozinho ativa o modo Plano existente para a próxima
+  mensagem. `/pwd` lê a pasta atual de `thread/read`. Os comandos ficam fora da fila de prompts.
+  O recibo `consumed: true` retira o eco de envio. A ausência dele conserva o modo de entrega e a
+  conciliação normal, inclusive quando o cliente fala com um servidor anterior. Skill com nome de
+  controle (`clear`, `compact`, `goal`, `plan`, `pwd`, `cwd`) entra no catálogo com o sufixo das
+  homônimas (`/plan:<hash>`), e o nome puro fica com o controle.
+  Protocolo conferido no Codex 0.170.0 e exercitado no 0.171.0.
 
 - **Codex: `/clear` abre outra conversa, nunca vira prompt.** Sem terminal, o ator chama
   `thread/start` e restaura esforço e modo antes de liberar o envio; com terminal, dirige o
@@ -322,7 +421,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   aviso de extensão de rascunho da pessoa, e comparar duas capturas não resolve.
 - **Statusline e prévia vêm de sidecar do agente, não do pane.** O pane corta na largura da
   janela. `""` é resposta ("nada em voo"), `None` é ausência. Sessão Pi já aberta só publica
-  depois de `/reload`.
+  depois de `/reload`. No Claude, arquivo da prévia que existe e envelheceu vale `""`, nunca a
+  volta ao pane; no pane, a prévia corta o painel de diff lateral do Claude Code pela régua dele.
+  [Motivo](#prévia-ao-vivo-sidecar-do-agente-primeiro-pane-depois).
 - **Estado da sessão Claude vem do registro nativo (`<config>/sessions/<pid>.json`) quando ele
   existe e o pid vive**; marcador de hook e pane são o fallback. `idle`/`busy`/`waiting` são o
   estado da TUI escrito por ela mesma; `waiting` inclui diálogo aberto (`/model`), que o pane
@@ -506,6 +607,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Onde existe `AGENTS.md` de verdade, ele deixa de ser lido.
 - **A ponte de skills é a ÚNICA dona das pastas de ponte**, é stdlib-only, e só mexe em symlink
   cujo alvo está numa fonte conhecida. Config alheia é conferida, nunca editada.
+- **A versão das skills de um plugin é a registrada em `installed_plugins.json`.** Kimi,
+  Antigravity, Pi e a ponte do Codex usam os `installPath` do registro do Claude, sem ordenar
+  nomes de pastas do cache. Registro ilegível interrompe a descoberta e preserva os espelhos.
+  Ver [seleção da versão instalada](#skills-seguem-a-versão-instalada-28112026).
 - **Motor de modelo: `engines.py` é stdlib-only**, é `ANTHROPIC_AUTH_TOKEN` (nunca `_API_KEY`),
   o env entra por `execvpe` dentro do pane (nunca `tmux -e`, que expõe a chave no `cmdline`), e a
   janela é `CLAUDE_CODE_MAX_CONTEXT_TOKENS`.
@@ -536,8 +641,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `conversation` (`AppendConversation`) e, com turno, a orienta sem `now`: no Claude sem terminal a CLI
   a guarda até a pausa entre ferramentas; no Codex, com e sem terminal, vai pelo `turn/steer`. No
   Claude com terminal (o Orientar ali é `ctrl+x ctrl+s`, que corta), em Pi, omp e Kimi e em comando
-  de barra, o pedido vira a fila comum, sem marca, e a resposta diz `conversation: false`. O eco
-  `isReplay` confirma a linha marcada que abriu o turno (sessão parada), como qualquer entrada; a
+  de barra, o pedido vira a fila comum, sem marca, e a resposta diz `conversation: false`. Com
+  `/goal`, `/plan`, `/pwd` e `/cwd` do Codex, a resposta também diz `conversation: false` e o controle
+  é executado sem criar uma entrada na fila. O eco `isReplay` confirma a linha marcada que abriu o turno (sessão parada), como qualquer entrada; a
   guardada à espera da pausa é confirmada pelo recibo do transcript (`queued_command`,
   `dequeue`/`remove`), relido a cada resultado de ferramenta enquanto houver mensagem guardada. A
   linha marcada já entregue (`queued_delivered`) sai do painel da fila e vai aos aparelhos com
@@ -1267,6 +1373,19 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   vazio: o resultado sai do `toolUseResult`. Os aparelhos não sabem de Code Mode, só chamam o `REPL`
   de "Script". Ver [Code Mode](#code-mode-do-claude-code-script-entrega-e-página-20112026).
 
+## Continuar sozinho depois de parada passageira (27/11/2026)
+
+Medido nas conversas desta máquina (Claude, 60 dias, 3 contas, 4.455 transcripts):
+
+- 56 episódios de "Can't reach the API". Antes de desistir a CLI já tenta ~10 vezes em ~3 min; em 37
+  deles o dono mandou "continua" ou parecido, com mediana de 14 min depois da parada.
+- 16 "continua" dele vieram depois de fim normal e 5 depois de interrupção: esses nunca continuam
+  sozinhos. Por isso a classificação é por lista do que é passageiro, e o resto cai em `Other`.
+- Em 13/11 o "Continue de onde parou." da troca por login recusado foi mandado 4 vezes em 38 s numa
+  sessão: cada recusa reabria e mandava de novo. O teto agora vem antes de reabrir, e o caso manda no
+  máximo 2.
+- Os tetos ficam em `~/.hangar/auto-continue.json`: reiniciar o servidor no meio do laço não os zera.
+
 ## Claude relançado como filho do próprio processo (24/11/2026)
 
 Com o Claude Code 2.1.331, a sessão `whatsapp-envio-com-aprovacao` ficou com dois processos no pane:
@@ -1278,6 +1397,21 @@ turno). Como só `idle` contava como parado, a mensagem "a" ficou em `terminal_t
 17:52 UTC em diante com o Claude parado. A sessão `caso-leonardo`, na mesma versão, não se relançou;
 a causa do relançamento não foi achada. Trocar o pid gravado pelo do filho não serve: ele nasce depois
 da adoção, e o pid gravado entra na identidade da vida da sessão.
+
+## Lançador de terminais em crate próprio (28/11/2026)
+
+O `hangar-terminal-launch` monta o `new-session` e decide se o pane nasceu, se uma recusa do
+systemd deve ser repetida e se um timeout ainda precisa de confirmação pela chave da sessão.
+O servidor executa os comandos pelo `ProcessMux`, prepara o arquivo privado do pane e registra
+o diário. A mesma interface `Mux` alimenta os testes focados com o multiplexador falso. Os
+contratos de abertura completa e os testes que lançam processos continuam no servidor.
+
+**Medição incremental no Linux com Cargo 1.100 e dois jobs.** Com o alvo aquecido, foi feita a
+mesma edição temporária de uma linha no lançador e rodaram os mesmos 13 casos. No `676749b54`, o
+alvo `cargo test -p hangar-server --lib` levou **64,264 s** e recompilou a biblioteca de testes do
+servidor. O alvo `cargo test -p hangar-terminal-launch --lib` levou **1,146 s** e recompilou só
+`hangar-terminal-launch`. O crate usa as bibliotecas compartilhadas e os cenários de teste do
+checkout. `hangar-server` é consumidor do crate em produção.
 
 ## Antigravity (agy) com terminal (23/11/2026)
 
@@ -1295,7 +1429,8 @@ Medido no `agy` 1.5.13 a 1.5.15, Linux, num servidor isolado (HOME, `TMUX_TMPDIR
 - **A conversa só nasce no primeiro prompt:** a mensagem inicial ficava presa na abertura; agora a
   adoção (`gateway/other.rs`) entrega a fila. O Kimi tem o mesmo desenho e não foi testado.
 - **A caixa vazia mostra a dica do modo** (`Auto mode: … (shift+tab to cycle)`); lida como rascunho,
-  ela travava a entrega (`composer_busy`). `drive.rs` a reconhece (`AGY_MODE_HINT`).
+  ela travava a entrega (`composer_busy`). A leitura da caixa em `hangar-other-terminal-policy`
+  a reconhece (`AGY_MODE_HINT`).
 - **Modos da TUI:** `--mode accept-edits|auto|plan` e `--dangerously-skip-permissions`; sem flag, a
   TUI abre em `auto`. Não há flag para o modo que pergunta, e por isso abrir em "manual" com
   terminal é recusado (decisão do dono).
@@ -1329,6 +1464,18 @@ Medido no `agy` 1.5.13 a 1.5.15, Linux, num servidor isolado (HOME, `TMUX_TMPDIR
 - **Permissão com terminal:** a tela traz "Requesting permission for:" e as opções numeradas; o
   `/select` com `interaction_id` respondeu "No, cancel" e recusou um `rm -rf`.
 
+## Antigravity: permissão padrão e login relido (29/11/2026)
+
+- **Permissão:** sem modo escolhido, o `agy` abria sem flag, em `auto`, e o dono, com o Claude em
+  bypass, esperava o mesmo e viu a sessão pedir permissão. A pílula dizia "padrão (como está na conta)",
+  sem dizer qual. Agora a abertura segue o `defaultMode` do Claude principal, e a pílula escreve o modo
+  ("padrão (bypassPermissions)"). Escolha explícita e padrão salvo do Antigravity continuam vencendo; o
+  "manual" com terminal continua recusado.
+- **Login:** a tela de nova conversa leu "sem login" antes de a pessoa entrar e nunca releu; o Enviar
+  ficou travado com o texto digitado. O servidor guardava o "sem login" por 60 s, e um login feito fora
+  do Hangar não limpava essa leitura. Sem consulta periódica: a releitura vem do fim do login, da volta
+  da janela e da tentativa de envio.
+
 ## Termos do Antigravity pela página de contas (25/11/2026)
 
 Medido no `agy` 1.5.17, Windows (psmux), com HOME e pastas do usuário apontando para uma pasta vazia.
@@ -1345,6 +1492,25 @@ Medido no `agy` 1.5.17, Windows (psmux), com HOME e pastas do usuário apontando
   escolha da pessoa. Tela que não muda em 10 s falha com `termos_nao_convergiu`, sem repetir a tecla.
 - **O login encerra a tentativa**: a janela fecha e a etapa `login` fica publicada; os clientes passam ao login de
   sempre e reabrem os Termos depois.
+
+## Imagens da conversa do Antigravity (29/11/2026)
+
+- **Anexo mandado antes do transcript abre depois dele.** O anexo vai para `uploads/<projeto>/<sessão>/`, e a
+  sessão é a chave do transcript quando ele já existe; antes, é o nome. Numa conversa nova do `agy` sem terminal o
+  envio acontece antes de o `agy acp` devolver a conversa: os 7 prints da sessão `hangar` foram para
+  `uploads/hangar-5112ff/hangar/` às 07:54, e a leitura depois procurava em `uploads/hangar-5112ff/766d6ca7-…/` e
+  respondia 404 ("não carregou" no app). No Antigravity, a leitura, a lista e o áudio do `/transcribe` procuram na
+  pasta da chave e, depois, na do nome, só arquivo gravado até 10 min antes ou depois do primeiro passo da conversa
+  (`uploads/http.rs`, `Fallback`): a sessão fechada e recriada com o mesmo nome não alcança os anexos da anterior.
+- **Imagem colada no próprio `agy`.** O `agy` copia a imagem para `brain/<conversa>/.user_uploaded/uploaded_media_<n>_<ms>.<ext>`
+  e a lista no campo `media` do passo `USER_INPUT`, sem nada no texto. O leitor
+  (`hangar-transcript/src/antigravity.rs`, `with_media`) acrescenta o marcador `📎 imagem: <caminho>` só quando o
+  texto não tem marcador (a mensagem do Hangar já leva o do upload) e só para arquivo dessa pasta da conversa. Os
+  apps pedem `/uploads/<nome>`, e a rota, sem o arquivo nas pastas da sessão, procura na `.user_uploaded` da conversa
+  atual da sessão e, depois, nas outras conversas da mesma pasta `brain` (a mesma conta: histórico de antes de um
+  `/clear`), só com o nome que o `agy` gera, só arquivo comum e só se o nome estiver em uma conversa
+  (`hangar_antigravity::paths::find_uploaded_media`). O marcador só é dispensado quando o texto já tem o do Hangar
+  (`📎 imagem:`/`arquivo:` com caminho), não por qualquer 📎.
 
 ## Antigravity: MCP, hooks e sandbox (24/11/2026)
 
@@ -1369,6 +1535,70 @@ Medido no `agy` 1.5.16, Linux, em sessões abertas pelo Hangar desta máquina.
 - **Regras globais:** o `agy` corta cada arquivo de regras em 24.000 bytes; o `~/.claude/CLAUDE.md` desta
   máquina tem ~37 KB, então o `AGENTS.md` ligado a ele chega cortado (o fim, com o bloco das sessões-irmãs,
   fica de fora). O aviso de `SessionStart` cobre o que o `agy` precisa do Hangar.
+
+## Antigravity reaberto mostra a conversa antes do primeiro pedido (29/11/2026)
+
+- **Caso real (agy 1.5.20, sessão `hangar`, conversa `766d6ca7-2496-4abf-9033-ed6799cc5f51`):** às 07:56:45 a troca para
+  Bypass subiu o `agy acp` de novo com `session/resume` nessa conversa, e às 07:57:07 a troca para o terminal abriu
+  `agy --conversation 766d6ca7…` ("Resuming conversation" no log do CLI). O agy guardou tudo, mas o chat do Hangar
+  ficou vazio: o bilhete `.hangar-agy/6.json` do hook só foi gravado às 08:00:12, no pedido seguinte. A pessoa
+  achou que a conversa tinha se perdido e mandou o texto de novo (a conversa ficou com ele duas vezes).
+- **Causa:** a lista só ligava o pane do `agy` à conversa pelo bilhete do hook, que nasce no primeiro pedido.
+- **Regra:** sem bilhete desta vida do pane (ausente ou com `ts` anterior ao nascimento do processo), vale o
+  `--conversation <id>` do argv do `agy`, conferido como UUID. Bilhete desta vida vence: a pessoa pode abrir outra
+  conversa dentro da TUI. Conversa nova (`agy` sem `--conversation`) continua esperando o bilhete.
+- **Sem terminal:** o sidecar guarda o `conversation_id` entre as vidas (o `patch` só troca o que o `agy acp`
+  devolve), e as trocas com terminal → sem terminal e sem terminal → com terminal levam o mesmo id.
+
+## Cota do Antigravity pela statusline (28/11/2026)
+
+- **Por que saiu o `agy -p /usage`:** no fórum do Google (discuss.ai.google.dev, tópico 203779, 23/11/2026),
+  quem fala pela empresa respondeu ao caso exato de um app de terceiro que roda `agy -p /usage --output-format
+  json` para mostrar a cota: "wrapping `agy -p` inside third-party applications is not supported under
+  consumer plans", não há API pública nem método ACP de cota, e a cota se confere no cliente oficial. O FAQ do
+  Antigravity diz o mesmo do `agy -p` ("direct scripting and CI workflows"). Houve relato de suspensão de
+  conta depois de um único `agy --print` lançado por outro programa local (tópico 197943, 03/11, sem
+  confirmação). O Hangar rodava o `/usage` a cada 5 min com qualquer tela de cotas aberta.
+- **Medido no agy 1.5.19:** com um `statusLine` de teste (`stack_with_default: true`, comando que só guarda o
+  stdin), abrir o `agy` numa pasta confiada, sem mandar mensagem, chamou o comando 10 vezes em 20 s. Cada
+  chamada trouxe `quota` com as quatro janelas (`gemini-5h`, `gemini-weekly`, `3p-5h`, `3p-weekly`), cada
+  uma com `remaining_fraction`, `reset_time` e `reset_in_seconds`; janela sem uso vem com a data zero do
+  Unix. Com o comando sem saída, a barra de baixo continuou a padrão (`auto · Orchestrator · Gemini 4 Neon ·
+  high`), a mesma que o `agy_footer` lê.
+- **Desenho:** o comando regrava o arquivo só quando a cota muda ou depois de 60 s (o "visto há" da tela anda),
+  porque a statusline roda a cada poucos segundos. A cota só atualiza com o `agy` aberto com terminal; o
+  `agy acp` sem terminal e as contas adicionais não foram medidos e não entram na lista de cotas.
+
+## Antigravity com terminal: contexto, orientar e erros (28/11/2026)
+
+Medido no agy 1.5.19, TUI num tmux à parte, `--model gemini-3.8-flash-low` (a flag não grava o `settings.json`).
+
+- **Statusline durante o turno:** `agent_state` passa por `authenticating`, `idle` e `working`; `subagents` lista
+  `{name, role, model, status}` com `status` `running` e depois `completed`; `context_window.context_window_size`
+  vem 1.048.576 e `used_percentage` acompanha o turno; `conversation_id` é o da conversa principal, também com o
+  subagente rodando, e vem vazio antes do primeiro pedido.
+- **Fila e orientar:** mensagem mandada no meio do turno fica na fila da TUI, acima da caixa: `▸ e responda também:
+  ok2 (alt+m to send immediately)`, com `Press up to edit queued messages` no rodapé. Sem tecla, ela roda depois do
+  turno como turno novo. Com Alt+M (`M-m` no tmux) a linha vira `⎿  Sending to agent...` e entra no turno em curso
+  (a resposta saiu "pronto. ok3").
+- **Erros no transcript:** a falha da API grava `{"type":"ERROR_MESSAGE","error":"API error (attempt N): …"}`, uma
+  linha por tentativa (vistas oito seguidas sem rede, e o pedido seguinte da pessoa só 20 min depois); não há passo
+  próprio da falha final, que só se sabe pelo turno parado sem resposta depois. A tela da TUI mostra o mesmo; o modo sem terminal recebe a
+  falha como texto do turno pelo ACP.
+- **Faixa ao vivo:** o ator do terminal publica o `tool` do retrato ao vivo (o mesmo evento `ferramenta` do sem
+  terminal, `runtime::antigravity::live_tool`) no passo de observação, só com o chat aberto: a chamada sem saída do
+  subagente que a statusline diz `running` (pelo papel, que é o que ela traz), senão a da última resposta da conversa
+  principal (`hangar_transcript::agy_pending_tool`). A resposta nova, o erro da API e o resumo da conversa encerram a
+  chamada; a mensagem mandada no meio do turno (a fila da TUI) e o recado do sistema não. Subagente só entra vivo
+  (`SUBAGENT_STATE_ALIVE`), o que escreveu por último primeiro. Transcript, retrato e pasta de subagentes só são relidos quando
+  mudam. Limite: uma escrita de arquivo maior que o rabo lido (256 KiB) na última resposta corta a linha dela, e a
+  faixa fica vazia até a saída chegar.
+- **Clientes:** o agy entra nos modos de entrega do nativo e do Expo, com e sem terminal; "Na conversa" é o envio
+  direto, como no Kimi, porque o Alt+M e o prompt novo do ACP entram no turno sem cortá-lo. O Orientar com texto vale
+  para o agy nos dois modos.
+- **Poda:** o retrato `hangar-status/<conversa>.json` sai pela poda dos sidecars (`prune_conversations`) depois de
+  7 dias sem escrita, salvo a conversa aberta; a statusline o refaz quando a conversa volta com terminal.
+- **Fica de fora:** pensamento ao vivo (o `agy` com terminal não o grava em lugar que o Hangar alcance).
 
 ## Orientar pela fila da CLI (22/11/2026)
 
@@ -1560,8 +1790,8 @@ assim, esse era o arquivo em uso (alterado no dia), e o `~/.claude.json` estava 
 dias. Os escritores fixavam o
 `~/.claude.json`: o Computer Use tirava a pasta padrão da lista de contas e gravava só no
 `~/.claude.json` e nas outras contas, então as sessões da conta padrão não viam o
-`hangar-computer-control`; o `mcp-register` deixava o `hangar` de dentro da pasta sem o prazo de
-660 s; o espelho levava às contas os MCP do `~/.claude.json`, e o `open-design` registrado pela
+`hangar-computer-control`; o `mcp-register` deixava o `hangar` de dentro da pasta sem o prazo longo
+(hoje 900 s); o espelho levava às contas os MCP do `~/.claude.json`, e o `open-design` registrado pela
 conta padrão nunca chegava a elas. A regra única é `default_claude_json` (`hangar-core`), com o
 mesmo critério do `config_dir_to_export`. O principal do Computer Use continua o `~/.claude.json`:
 mudar para o de dentro da pasta faria a marca `registered` de quem já tinha o registro ler a
@@ -1761,7 +1991,7 @@ trabalho de fundo, hook ou status não renovam o cache e deixavam a conta atrasa
 
 ## Avisos do Claude sem terminal (02/11/2026)
 
-O ator do Claude sem terminal (`runtime/claude.rs`) jogava fora, no `_ => return` de `on_system`,
+O motor do Claude sem terminal (`crates/hangar-claude-engine/src/claude.rs`) jogava fora, no `_ => return` de `on_system`,
 eventos que o terminal mostra: nova tentativa da API, MCP e plugin que não subiram, hooks, avisos da
 CLI, troca de modelo por recusa. O `terminal_reason` do `result` também não aparecia. Plano e decisões:
 `docs/superpowers/plans/2026-11-02-claude-avisos-sem-terminal.md`.
@@ -1775,7 +2005,7 @@ CLI, troca de modelo por recusa. O `terminal_reason` do `result` também não ap
 | `model_refusal_fallback`, `model_refusal_no_fallback` | nota a cada ocorrência |
 | `result.terminal_reason` anormal | nota `Turno parado: …` e o mesmo texto no começo do detalhe da faixa de erro; fim normal e parada pela pessoa ficam de fora, e também o turno que bateu no limite de uso ou ficou sem login, que já têm aviso próprio. `stop_hook_prevented` e `hook_stopped` não viram nota: o estado leva `turn_note: "Um hook parou o turno"` por 8 s depois do fim do turno, para a linha de fim de turno dos clientes (fora do `label`, que parado ainda traz o agente em segundo plano). `blocking_limit` é o limite de **contexto** e `rapid_refill_breaker` a compactação automática em laço (lido no binário 2.1.316): o limite de uso chega como `api_error` com `api_error: "usage_limit_reached"` |
 
-Formatos lidos de um `claude -p` 2.1.316 real (fixtures em `crates/hangar-server/tests/fixtures/claude_events/`):
+Formatos lidos de um `claude -p` 2.1.316 real (fixtures em `crates/hangar-claude-engine/tests/fixtures/claude_events/`):
 `hook_name` é `Evento:matcher` ou só o evento; `exit 1` e `exit 2` chegam ambos como `outcome: "error"`,
 distintos pelo `exit_code`; hook `async` emite `hook_started` igual aos outros (não dá para separá-lo, e
 o `result` limpa o que ficar aberto); `UserPromptSubmit` emite os eventos antes do `init`; MCP com
@@ -2545,6 +2775,13 @@ registro `compacted` no rollout e exibiu “Compactando…” até concluir. Na 
 a TUI retomou o mesmo UUID; `thread/resume` confirmou `on-request` e sandbox `readOnly`, e o
 Codex lembrou o marcador enviado antes da troca. A tela passou a mostrar “Terminal” sem recarga.
 
+Em 28/11/2026, três tentativas de `/compact` numa sessão Codex com terminal foram registradas
+sem tentativa de escrita no app-server. A reaprovação antecipada dos hooks tinha RPCs vencidas
+que permaneciam no mapa aguardando resposta tardia. A guarda exigia o mapa vazio para considerar
+a sessão ociosa. Os testes reproduzem a expiração de `hooks/list` e `config/batchWrite` e conferem
+o envio de `thread/compact/start`, além da recusa de outra compactação enquanto a primeira segue
+sem confirmação.
+
 A assinatura de eventos não pode impor Full Access: isso desfazia a permissão preservada pelo
 lançador. Monitor de estado e prévia também precisam sobreviver à troca do cliente. Falha ao
 abrir o pane restaura o sidecar e o processo sem terminal; thread sem rollout é recusada antes
@@ -2602,8 +2839,8 @@ O drain resolve o adapter na hora para não enviar teclas à TUI errada.
 Sem a ponte, cada um mantinha uma fazenda de symlinks à mão apontando pro
   cache VERSIONADO dos plugins (`plugins/cache/ecc/ecc/2.2.0/skills/...`): bump de versão =
   dezenas de links pendurados, calados (03/09/2026: 3 fazendas manuais, 99/119/157 links, todas
-  com podres). A ponte varre as fontes (`~/.claude/skills`, `skills/` do repo, cache — só a
-  versão MAIS NOVA de cada plugin —, marketplaces, `~/.agents/skills`), dedup por nome na ordem
+  com podres). A ponte varre as fontes (`~/.claude/skills`, `skills/` do repo, os `installPath`
+  de `~/.claude/plugins/installed_plugins.json`, marketplaces, `~/.agents/skills`), dedup por nome na ordem
   de precedência, e materializa symlinks nas pontes: pi → `~/.pi/agent/skills-bridge`, kimi →
   `~/.kimi-code/skills-bridge`. Harness novo = uma linha em `TARGETS`;
   o omp fica fora de propósito (descobre nativo), e o Codex tem reconciliador próprio desde
@@ -2621,6 +2858,24 @@ Sem a ponte, cada um mantinha uma fazenda de symlinks à mão apontando pro
   does not exist", e o backend as recriava no restart seguinte: 67 criados, todo dia). Hoje esse
   script cuida da persona do Pi/Kimi e dos pacotes do Pi, e chama a ponte no fim. Ele não escreve
   mais no Codex: nem hooks, nem persona, nem symlinks de skills.
+
+## Skills seguem a versão instalada (28/11/2026)
+
+A descoberta escolhia o maior nome de pasta do cache por marketplace. Revisões com hash não
+codificam ordem temporal; além disso, a escolha única juntava plugins diferentes da mesma origem.
+A seleção agora usa cada `installPath` do registro de instalação, conservando a precedência das
+skills pessoais. Cache sem registro não é fonte de plugins. Erro de leitura ou de formato interrompe
+a descoberta antes de alterar os espelhos; pasta instalada ausente não autoriza escolher outra versão.
+O `installPath` gravado por uma conta passa pela pasta dela (`~/.claude-<nome>/plugins/cache/…`, link
+para a principal); a descoberta o resolve e o reescreve sob `~/.claude/plugins/cache`, senão a ponte
+toma o link por pessoal e nunca mais o troca. Caminho que não cai no cache fica de fora. Entre
+entradas do mesmo plugin, a de escopo de usuário vence a de projeto.
+O reconciliador de skills e o fingerprint do Codex consomem essa mesma descoberta. A instalação de
+plugins nativos do Codex continua usando o catálogo e os comandos do próprio CLI.
+
+A regressão verifica uma versão instalada menor que a do cache, dois plugins do mesmo marketplace
+(incluindo revisão com hash), a troca de links antigos e a remoção de skills obsoletas nas pontes
+Kimi/Antigravity e no Codex. A CLI de sincronização é conferida com diretórios isolados.
 
 ## Preparo parcial abre a sessão (31/10/2026)
 
@@ -4055,7 +4310,19 @@ prévia em voo descartava o `❯` da caixa como se fosse mensagem do usuário. A
   (3) a extensão coalesce em 150ms e `unref()` o timer, porque `message_update` dispara por token e
   um timer pendente não pode segurar o processo do Pi vivo; (4) teto de idade de 10min, pro caso da
   extensão morrer no meio do turno — aí o pane volta a mandar em vez de congelar a última frase.
-  Vale o mesmo aviso da statusline: **sessão Pi já aberta só publica depois de `/reload`**. O
+  Vale o mesmo aviso da statusline: **sessão Pi já aberta só publica depois de `/reload`**.
+
+  Em 27/11/2026 o teto de 10 min fez a prévia de uma sessão Claude pular no desktop nativo: um `scp`
+  de 13 min deixou velhos o arquivo da prévia e o marcador `working` (que só renova a cada
+  ferramenta), e o servidor voltou ao pane. O Claude Code estava com o painel de diff aberto à direita,
+  na mesma linha do terminal, e as linhas do código (`434 std::fs::create_dir_all…`) entraram na
+  prévia. Com o código grudado, o parágrafo já gravado não era reconhecido, e a prévia alternava entre
+  ele e o atual a cada rodada de 750 ms, com alturas diferentes. O hook do Claude roda um processo por
+  evento e não morre no meio do turno como a extensão do Pi: no Claude, arquivo que existe e envelheceu
+  vale `""`. O pane continua o plano B de sessão sem hook, e a prévia dele corta na coluna da régua
+  `─` do painel (a que vai da borda dele ao fim da linha). A faixa vazia entre conversa e painel não
+  serve de sinal: casava com o painel dos mods e com a caixa de prévia do AskUserQuestion nas capturas
+  dos testes. O
   **Claude Code também publica** desde 17/08/2026: `hooks/preview_hook.py` (instalado pelo
   `hook_installer.ensure_preview_hook_installed` no startup) escuta o evento `MessageDisplay`
   (Claude Code ≥ 2.1.152 — deltas INCREMENTAIS do texto em exibição, medido: 5 parágrafos = 6
@@ -5990,3 +6257,116 @@ desatualizado do painel: a recontagem agora entrega a mesma leitura à aba e inv
 anteriores. O detalhe adota a retomada do mesmo filho e volta a consultar, sem reabertura; a
 transição invalida também o detalhe antigo em voo. A versão recompilada confirmou na tela a
 retomada com o detalhe aberto e a linha Rodando com modelo, chamadas e ferramenta atual.
+
+
+## O Kimi segue a entrega dos outros e não lê pergunta da tela (27/11/2026)
+
+O commit `f702a2b57` (26/11) tirou o Kimi da escolha automática: o Ctrl+S promove a fila inteira da TUI,
+inclusive o que uma escolha anterior mandara esperar. Os clientes também o deixavam fora do Direto e do "Na
+conversa": a mensagem ficava na fila da TUI, com a bolha antiga e o chip "N na fila · mandar agora".
+Decisão do usuário em 27/11/2026: o Kimi segue exatamente a regra dos outros; com envio direto nas
+configurações, envia direto. O `ctrl-s` do Kimi injeta no turno sem parar nada (medido na seção do steer),
+então "Na conversa" vira o mesmo envio direto. O risco aceito: uma mensagem que a fila mandou esperar na
+TUI entra junto quando outra é orientada.
+
+Desde a migração para o Rust (`2239369f6`, 08/11), o estado do Kimi passava pelo leitor de tela do Claude
+Code. O Kimi desenha a mensagem da pessoa como `❯ texto`; com número, `❯ 1. corrige…` casava com o cursor
+de menu numerado e a sessão aparecia esperando resposta, com as linhas da mensagem como opções. Os painéis
+reais do Kimi não usam esse cursor (aprovação com `▶ 1. Approve`, pergunta com `→ [1] …`) e as perguntas
+dele já vinham do `wire.jsonl`. A leitura de tela do Kimi não publica mais menu; o rodapé do painel
+continua impedindo que o Hangar digite ou aperte Escape sobre ele.
+
+## Permissões e envio direto do Kimi (27/11/2026)
+
+A CLI 2.8.1 oferece manual (`Always Ask`), yolo (`Ask When Needed`) e auto (`Never Ask`).
+`/permission` abre uma lista com as três escolhas. Na abertura existem `--yolo` e `--auto`;
+sem flag, a CLI lê seu padrão. Não há flag manual de abertura. O desktop nativo e o Expo
+mostram os três modos na conversa, e os dois modos por flag mais Padrão na criação.
+
+O Kimi permite reordenar ou remover a peça de modo do rodapé e substituir a linha por um
+comando. Inferir manual pela ausência de um prefixo podia manter auto enquanto o Hangar
+confirmava manual. O evento durável `permission.set_mode`, filtrado pelo agente principal,
+é a fonte do modo. A leitura usa o mesmo leitor incremental e limitado em memória da barra.
+Antes de existir conversa, a confirmação vem do `← current` do seletor, fechado antes da resposta.
+
+As flags de abertura sobrepõem o modo de uma conversa retomada. Reaplicá-las após uma troca
+manual elevava a permissão na restauração. O comando de retomada preserva o modo persistido
+pela CLI, sem as flags da criação.
+
+Sem `permission.set_mode` do agente principal, o modo é manual: na CLI 2.8.1 o estado nasce
+`manual` (`defineState("permissionMode", () => "manual")`), e tanto o `defaultPermissionMode`
+do config quanto `--yolo`/`--auto` passam por `setMode`, que grava o evento durável na
+primeira vez mesmo sem mudança (`permissionMode.configured`).
+
+Limite conhecido: o spec de uma sessão Kimi aberta com `--yolo` grava `"permission":"yolo"`,
+valor que a versão anterior não lê. Depois da volta da atualização, restaurar ou reabrir essa
+sessão pelo spec falha com `restore_spec_unreadable`; as demais sessões não mudam.
+
+O Ctrl+S orienta a fila da própria TUI e a resposta é assíncrona. Conferir uma única captura
+300 ms depois podia responder sem confirmação enquanto a orientação estava em andamento.
+O driver agora aguarda o desaparecimento da fila por até 5 s e nunca repete a tecla nessa
+espera. O prazo esgotado continua incerto; não autoriza redigitar a mensagem.
+
+Costuras verificadas: controle público do ator com E/S externa simulada e relógio pausado;
+leitura incremental de eventos reais em arquivo temporário; comando público de abertura e
+retomada; opções compartilhadas; seleção na folha real de ajustes do Expo. As simulações não
+comprovam o tempo de resposta do serviço do modelo nem executam um turno de produção.
+
+## Condutor de terminal em crate próprio (28/11/2026)
+
+O `hangar-terminal-drive` recebe o alvo da sessão e a implementação de `OtherIo`. Ele decide
+quando digitar, como comprovar o texto e como responder ao menu ou à interação nativa. Os testes
+usam a mesma implementação do condutor com capturas e E/S controladas. A implementação real de
+`OtherIo` continua no `hangar-server`.
+
+A identidade das interações tem testes no `hangar-interactions`. O servidor continua conferindo
+o envelope HTTP desses erros. As provas do texto visível no compositor ficam com os leitores de
+tela em `hangar-other-terminal-policy`.
+
+**Medição incremental no Linux com Cargo 1.100, perfil de desenvolvimento, dois jobs.** Em cada
+lado, o alvo foi aquecido e a mesma edição temporária de uma linha foi feita no condutor. Rodaram
+os mesmos 39 casos. No `d426003f7`, `cargo test -p hangar-server --test other_terminal_drive`
+levou **288,972 s** e compilou seis unidades do servidor. Com a extração,
+`cargo test -p hangar-terminal-drive --lib -- --skip drive_agy_tests` levou **0,922 s** e compilou
+uma unidade do crate novo. Os 15 casos adicionais de controle do Antigravity e do Kimi também rodam no alvo normal
+`cargo test -p hangar-terminal-drive --lib`.
+
+
+## Contexto portável na troca de agente (29/11/2026)
+
+Pedido: continuar uma conversa do Antigravity no Claude ou no Codex e preparar a separação de
+origem e destino para outros agentes. O usuário escolheu explicitamente o comportamento do T3
+Code depois da leitura da `main` dele no commit `2933415fd`, preservando o mecanismo de troca
+entre contas Claude.
+
+A referência é `packages/provider-core/src/server/handoffBudget.ts` e
+`apps/server/src/orchestration-v2/ContextHandoffDelivery.ts` do T3 Code. O algoritmo de seleção
+foi adaptado para Rust, com a licença em `hangar-conversation-transfer/LICENSE-T3`.
+O limite inicial é de 16.000 bytes, limitado a 64.000, cobrando conservadoramente o JSON e a
+atribuição; a importação Codex ainda confere a capacidade efetiva e reserva espaço para continuar.
+A fonte completa fica em disco e é citada no contexto, permitindo recuperar o que ficou fora.
+Não há resumo gerado por outro modelo.
+
+As provas focadas separam conversão, seleção, serialização retomável do Claude, publicação do
+histórico completo e seleção da conta pelo aplicativo. Claude e Codex retomaram conversas
+preparadas e recuperaram um marcador presente só no histórico. O desktop foi conferido com
+os componentes reais e uma API de dados isolada; a recuperação usa regressões do coordenador.
+Isso não comprova uma transferência física completa de uma sessão Antigravity; esse limite
+fica explícito no PR.
+
+## Monitor de terminal em crate próprio (29/11/2026)
+
+O `hangar-terminal-monitor` reúne o monitor, as transições temporais, as bordas de entrega,
+a memória de permissões, a projeção dos cartões do plugin e a política de prévia. Depende do
+`hangar-core`, dos contratos de API e de interações, sem depender do servidor.
+
+O `hangar-server` implementa `Sources` e conserva a captura no pool ou no subprocesso,
+a leitura de sidecars e do transcript, a ligação ao runtime, o hub e a publicação. A classificação
+de diagnósticos e o registro de resposta visível chegam pela fonte; não há segunda tabela de
+códigos nem outro produtor de telemetria. Os caminhos públicos de `state` reexportam os mesmos
+tipos, preservando os consumidores e os formatos de eventos.
+
+Os testes da política acompanham a implementação; a prova de um monitor por hub continua no
+servidor, junto da composição que ela exercita. A comparação incremental usa uma edição de
+comentário no monitor, o mesmo teste de contagem de rodadas, perfil de teste e um job, com cache
+aquecido; os tempos e o alcance da prova ficam no relato da extração.

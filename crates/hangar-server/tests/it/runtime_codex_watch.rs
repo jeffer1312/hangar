@@ -1127,6 +1127,7 @@ async fn delete_r1_01_login_guest_closes_a_live_codex_headless() {
     assert!(registry.owns_codex_headless("cx-h").await);
     let cano = fx.sidecar("cx-h").unwrap()["cano"]["pid"].as_u64().map(|pid|pid as u32).expect("cano gravado");
     let (_, server, token) = serve_guest(registry.clone(), &fx.home, &fx.root.join("claude"), &fx.tmux).await;
+    crate::session_close_by_name::guest_owns(&fx.home, "cx-h");
     let response = crate::fake::client().delete(format!("http://{server}/api/sessions/cx-h")).bearer_auth(token).send().await.unwrap();
     assert_eq!(response.status().as_u16(), 200);
     assert!(!registry.owns_codex_headless("cx-h").await,"o ator saiu");
@@ -1255,6 +1256,7 @@ async fn delete_r1_01_login_guest_closes_an_adopted_codex_terminal() {
     watcher.round(&registry).await;
     assert!(registry.owns_codex_terminal("cx-proof"));
     let (_, server, token) = serve_guest(registry.clone(), &fx.home, &fx.root.join("claude"), &fx.tmux).await;
+    crate::session_close_by_name::guest_owns(&fx.home, "cx-proof");
     let response = crate::fake::client().delete(format!("http://{server}/api/sessions/cx-proof")).bearer_auth(token).send().await.unwrap();
     let status = response.status().as_u16();
     let body: Value = serde_json::from_str(&response.text().await.unwrap()).unwrap_or(Value::Null);

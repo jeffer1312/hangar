@@ -11,6 +11,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `set -g <qualquer coisa>` volta do `show -g`. Endereço é `=<sessão>:<janela>.<pane>`.
 - **No psmux a sessão de quem chama sai do pid no `TMUX` (`/tmp/psmux-<pid>/…`)**, casado com
   `list-sessions '#{pid}'`: o pane é sempre `%1` e o terceiro campo do `TMUX` é sempre `0`.
+- **Servidor do psmux sem a ficha só vira sessão caída acionável com vínculo comprovado.** O nome
+  sozinho não liga o processo ao Hangar. Reabrir e Dispensar exigem a mesma vida da linha, conferem
+  o vínculo e só prosseguem após comprovar a saída dos processos identificados. Reabrir prepara a
+  abertura da mesma conversa com permissões comprovadas antes de encerrar a anterior.
 - **Fora do Linux o Rust lê processos pelo `sysinfo` (`list/procs.rs`), e ambiente vazio é
   ilegível, não ausência**: é o que ele devolve para processo de outro dono, e a exclusão de conta
   precisa separar os dois. Nascimento vem em segundos inteiros e não há fd aberto (o transcript não
@@ -291,6 +295,10 @@ TIME_WAIT e também com ela ainda aberta.
   "WMI nao respondeu". O `Get-HangarProcessTable` esperava 5 s pelo Job, que abre um PowerShell novo;
   o diagnóstico dessa máquina mostra "Preparando módulos para primeiro uso" a cada PowerShell. O prazo
   passou a 30 s. Causa tirada do relatório, não reproduzida.
+  Com a máquina sem memória (`rfuyizzt`) a leitura estourou os 30 s uma vez e a volta 8 s depois
+  passou: quando a leitura de antes da parada estoura, ela é feita de novo uma vez (nada foi parado
+  ainda), e o erro final continua dizendo que nenhuma instância foi encerrada. A de depois da parada
+  não repete.
 - **PID 0 como dono da porta** (`qw7yzbiy`): a lista de portas deu o System Idle (PID 0) como
   dono da 8765 com o servidor vivo; o diagnóstico depois da volta dizia "ninguém escutando" com a porta
   aceitando conexão. O reinício recusava antes de parar qualquer coisa. Na conferência de antes da
@@ -1040,7 +1048,7 @@ Windows, `sh` no resto); o caminho Windows é conferido pelo job Windows do CI.
 
 ## Terminal real do dono no Windows
 
-(06/10/2026, parte 4 da migração, Task 10.) O `term/pty.rs` usa o `portable-pty` 0.9 também no
+(06/10/2026, parte 4 da migração, Task 10.) O `hangar-terminal-pty/src/pty.rs` usa o `portable-pty` 0.9 também no
 Windows. Diferenças conferidas na fonte do crate e no `conpty.py`:
 
 - O `take_writer` do Unix tem um `Drop` que escreve `"\n"` + Ctrl-D no PTY (por isso o Unix usa

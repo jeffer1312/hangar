@@ -2,7 +2,7 @@
 use super::call::{CallOptions, Spawn, Voice};
 use super::controller::{Controller, DeviceLink};
 use super::machines::{Machines, SelfApi};
-use super::organizer::tools_for;
+use super::organizer::{guest_tools_for, tools_for};
 use super::protocol::{ClientMsg, Screen, ServerMsg, ToController};
 use super::rpc::Rpc;
 use super::settings::{self, VOICES, VoiceSettings};
@@ -26,8 +26,52 @@ pub struct TestParts {
     pub spawn: Option<SpawnFactory>, pub accounts: Option<Vec<String>>,
 }
 
+/// Quem fala na chamada. O convidado com login usa a conta Codex da voz do dono, mas age com o token e a pasta dele.
+#[derive(Clone, Debug)]
+pub enum Identity { Owner, Guest { id: String, token: String, root: PathBuf } }
+
+impl Identity {
+    pub fn from_login(login: Option<&crate::login_guests::gate::Login>) -> Self {
+        login.map_or(Self::Owner, |l| Self::Guest { id: l.guest.id.clone(), token: l.token.clone(), root: l.guest.root.clone() })
+    }
+
+    /// A mesma pessoa: vê a chamada dela e muda as configurações dela.
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Owner, Self::Owner) => true,
+            (Self::Guest { id: a, .. }, Self::Guest { id: b, .. }) => a == b,
+            _ => false,
+        }
+    }
+
+    /// O que acontece com a chamada viva de `self` quando `new` chega.
+    fn arrival(&self, new: &Self) -> Arrival {
+        match (self, new) {
+            (Self::Owner, Self::Owner) => Arrival::TakeOver,
+            // A chamada guarda o token e a pasta: outro acesso nunca segue com o velho.
+            (Self::Guest { id: a, token: ta, root: ra }, Self::Guest { id: b, token: tb, root: rb }) if a == b =>
+                if ta == tb && ra == rb { Arrival::TakeOver } else { Arrival::Replace(ServerMsg::Taken) },
+            (Self::Guest { .. }, Self::Owner) => Arrival::Replace(ServerMsg::Error { code: "owner_took_call".into(), detail: None }),
+            _ => Arrival::Busy,
+        }
+    }
+
+    pub fn is_owner(&self) -> bool { matches!(self, Self::Owner) }
+
+    /// Configurações, memória, conversas e planos: os do dono onde sempre estiveram, os do convidado à parte.
+    pub fn voice_dir(&self, home: &Path) -> PathBuf {
+        match self {
+            Self::Owner => settings::voice_dir(home),
+            Self::Guest { id, .. } => settings::voice_dir(home).join("convidados").join(id),
+        }
+    }
+}
+
+enum Arrival { TakeOver, Busy, Replace(ServerMsg) }
+
 struct LiveCall {
     call_id: u64,
+    who: Identity,
     /// Dono atual; muda a cada aparelho que assume.
     epoch: u64,
     client: String,
@@ -129,18 +173,25 @@ impl VoiceHub {
 
     fn lock(&self) -> MutexGuard<'_, Option<LiveCall>> { self.live.lock().unwrap_or_else(|e| e.into_inner()) }
 
-    /// `(ativa, cliente dono)`.
-    pub fn call_status(&self) -> (bool, Option<String>) {
-        match &*self.lock() { Some(call) => (true, Some(call.client.clone())), None => (false, None) }
+    /// `(ativa, cliente dono)`; a chamada de outra pessoa não aparece.
+    pub fn call_status(&self, who: &Identity) -> (bool, Option<String>) {
+        match &*self.lock() { Some(call) if call.who.same(who) => (true, Some(call.client.clone())), _ => (false, None) }
     }
 
     /// Modelos novos valem já; voz e conta, na próxima chamada.
-    pub fn apply_settings(&self, chosen: &VoiceSettings) {
-        if let Some(call) = &*self.lock() { let _ = call.to_controller.send(ToController::Models(chosen.organizer.clone())); }
+    pub fn apply_settings(&self, who: &Identity, chosen: &VoiceSettings) {
+        if let Some(call) = &*self.lock() && call.who.same(who) { let _ = call.to_controller.send(ToController::Models(chosen.organizer.clone())); }
+    }
+
+    /// Bloqueia. A conta Codex do convidado é sempre a da voz do dono.
+    pub fn settings_for(&self, who: &Identity) -> VoiceSettings {
+        let mut chosen = settings::read_settings(&who.voice_dir(&self.home));
+        if !who.is_owner() { chosen.codex_account = settings::read_settings(&settings::voice_dir(&self.home)).codex_account; }
+        chosen
     }
 
     /// O aparelho vira dono: assume a chamada viva ou abre uma. `Err` é o código que vai ao aparelho.
-    pub async fn attach(self: &Arc<Self>, st: &AppState, hello: Hello) -> Result<Attached, &'static str> {
+    pub async fn attach(self: &Arc<Self>, st: &AppState, hello: Hello, who: Identity) -> Result<Attached, &'static str> {
         let _opening = self.opening.lock().await;
         let (owner, from_call) = mpsc::unbounded_channel();
         let epoch = self.next.fetch_add(1, Ordering::Relaxed) + 1;
@@ -148,6 +199,19 @@ impl VoiceHub {
         let device_hello = ClientMsg::Hello { client: client.clone(), screen: screen.clone(), caps: caps.clone(), actions };
         {
             let mut live = self.lock();
+            if let Some(call) = live.as_mut().filter(|c| !c.to_controller.is_closed()) {
+                match call.who.arrival(&who) {
+                    Arrival::Busy => { log_owner("voice refused: call of another person", &client); return Err("busy"); }
+                    Arrival::Replace(told) => {
+                        log_owner("voice call ended for a new access", &client);
+                        call.link.send(told);
+                        call.link.send(ServerMsg::Closed);
+                        let _ = call.to_controller.send(ToController::Device(ClientMsg::Stop));
+                        *live = None;
+                    }
+                    Arrival::TakeOver => {}
+                }
+            }
             if let Some(call) = live.as_mut().filter(|c| !c.to_controller.is_closed()) {
                 log_owner("voice call taken over", &client);
                 if let Some(old) = call.link.replace_owner(owner, caps, screen) { let _ = old.send(ServerMsg::Taken); }
@@ -159,34 +223,49 @@ impl VoiceHub {
             }
             *live = None;
         }
-        let (home, claude_dir, env_key) = (self.home.clone(), self.claude_dir.clone(), self.env_jev_key.clone());
-        let (gate, chosen) = tokio::task::spawn_blocking(move || (settings::read_gate(&home, &claude_dir, env_key), settings::read_settings(&home))).await
-            .map_err(|_| "failed")?;
+        let (hub, reader) = (self.clone(), who.clone());
+        let (gate, chosen) = tokio::task::spawn_blocking(move || {
+            (settings::read_gate(&hub.home, &hub.claude_dir, hub.env_jev_key.clone()), hub.settings_for(&reader))
+        }).await.map_err(|_| "failed")?;
         let spawn = self.spawn_for(st, &chosen.codex_account).await?;
         let Some(own) = self.self_api() else { super::log("voice refused: own api not ready"); return Err("failed") };
+        // O convidado passa pelo porteiro com o token dele: só as sessões que ele vê, na pasta dele, nesta máquina.
+        let (own, peers, jev, guest_root) = match &who {
+            Identity::Owner => (own, st.peers.clone(), gate.jev, None),
+            Identity::Guest { token, root, .. } => (own.with_token(token),
+                Arc::new(crate::groups::peers::PeerClient::new(crate::groups::peers::PeerBook::new(None))), None, Some(root.clone())),
+        };
         let name = screen.as_ref().map(|s| s.name.clone()).unwrap_or_default();
         let context = if name.is_empty() { "Nenhuma sessão aberta na tela.".to_owned() } else { format!("A sessão na tela agora é {name}.") };
-        let hangar_mcp = own.voice_mcp(&st.cfg.internal_secret);
-        if hangar_mcp.is_none() { super::log("voice mcp off: no random bytes for the signature"); }
+        let hangar_mcp = if who.is_owner() { own.voice_mcp(&st.cfg.internal_secret) } else { None };
+        if who.is_owner() && hangar_mcp.is_none() { super::log("voice mcp off: no random bytes for the signature"); }
+        let tools = if who.is_owner() { tools_for(&caps) } else { guest_tools_for(&caps) };
         let options = CallOptions { voice: chosen.voice.filter(|v| self.voice_allowed(v)), context, cwd: None, target: name,
-            organizer: chosen.organizer, tools: tools_for(&caps), handoff_same_thread: true, voice_dir: settings::voice_dir(&self.home),
+            organizer: chosen.organizer, tools, handoff_same_thread: true, voice_dir: who.voice_dir(&self.home),
             audio_grace: self.grace, hangar_mcp, command_limit: super::call::COMMAND_LIMIT, result_silence: super::organizer::RESULT_SILENCE,
-            style: chosen.style };
+            style: chosen.style, guest_root: guest_root.clone() };
         let (events_tx, events) = async_channel::unbounded();
         let voice = Voice::start(options, spawn, events_tx);
         // Sem id fica vazio: o aparelho mostra o nome que ele mesmo dá a este servidor.
         let own_label = st.groups.as_ref().map(|g| g.server_id().to_owned()).unwrap_or_default();
-        let machines = Arc::new(Machines { own, peers: st.peers.clone(), own_label });
+        let machines = Arc::new(Machines { own, peers, own_label, guest_root });
         let link = DeviceLink::default();
         link.replace_owner(owner, caps, screen);
-        let controller = Controller::new(voice, machines, gate.jev, link.clone(), st.diag.clone());
+        let controller = Controller::new(voice, machines, jev, link.clone(), st.diag.clone());
         let (to_controller, from_device) = mpsc::unbounded_channel();
         let _ = to_controller.send(ToController::Device(device_hello));
         let call_id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         log_owner("voice call opened", &client);
-        *self.lock() = Some(LiveCall { call_id, epoch, client, to_controller, link });
-        let hub = self.clone();
-        tokio::spawn(async move { controller.run(events, from_device).await; hub.ended(call_id); });
+        *self.lock() = Some(LiveCall { call_id, who, epoch, client, to_controller, link });
+        let (hub, telemetry, opened) = (self.clone(), st.telemetry.clone(), std::time::Instant::now());
+        tokio::spawn(async move {
+            controller.run(events, from_device).await;
+            hub.ended(call_id);
+            // A chamada inteira, também a que passou de um aparelho a outro.
+            if let Some(telemetry) = telemetry {
+                telemetry.duration(hangar_telemetry::events::Event::VoiceCall, hangar_telemetry::events::Dims::new(), opened.elapsed());
+            }
+        });
         Ok(Attached { epoch, from_call })
     }
 

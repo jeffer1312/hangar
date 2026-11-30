@@ -43,6 +43,11 @@ Não troque o `deploy.sh` por wrangler na raiz: ela é workspace npm e o wrangle
 Tudo em `/assets/media/` (vídeos, capas, imagens, `og.png`) sai `immutable` por um ano
 (`site/static/_headers`). Arquivo trocado precisa de nome novo.
 
+`site.css` e `site.js` ganham o hash do conteúdo no nome no build (`asset_name`, em `build.py`) e saem
+`immutable` pela regra `/assets/site.*`; o HTML é revalidado a cada visita. Arquivo novo em `/assets/` fora
+de `media/` precisa do mesmo tratamento. Endereço que não existe cai no `static/404.html` (sem ele o Pages
+responderia com o `index.html` e status 200, e um CSS apagado viraria HTML guardado como imutável).
+
 ## Regravar vídeos
 
 Só Linux/Hyprland. Abre janelas na tela de quem grava.
@@ -69,6 +74,15 @@ site/tools/record/enc.sh <cena> <lang>
 - Variáveis: `HANGAR_RECORD_MONITOR=<nome>` escolhe o monitor (padrão: o focado);
   `HANGAR_RECORD_SIZE`, `HANGAR_RECORD_POS`, `HANGAR_NATIVE_BIN` (padrão: `hangar-native` no
   `PATH`) e `HANGAR_RECORD_OUT` mudam tamanho, posição, binário e pasta de saída.
+
+Animações das novidades (`media/news-*.mp4`): build de debug do nativo, aberto com
+`HANGAR_NATIVE_PREVIEW=<nome da animação>` na mesma configuração isolada do `launch.sh`, gravando só o quadro
+da animação com o `wf-recorder` e cortando um ciclo dela (o `CYCLE` de `desktop-native/src/news/<módulo>.rs`).
+
+Cena do celular (`media/phone-approve-v2.mp4`, cena `phone` do `live.py`, que manda a pergunta como `ask_question` para abrir a folha "Precisa de você"): APK no emulador sem janela, entrando por "Endereço e token" em
+`http://127.0.0.1:47123` (com `adb reverse tcp:47123 tcp:47123`) e o token do fixture,
+gravada com `adb shell screenrecord`. Dados do app limpos (`pm clear`) e `live.py` reiniciado antes de cada
+gravação, senão a conversa sai com as respostas da gravação anterior.
 
 ## Relatórios de falha (`worker/`)
 

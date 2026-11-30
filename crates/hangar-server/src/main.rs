@@ -19,7 +19,7 @@ fn main() -> std::process::ExitCode {
     {
         std::process::exit(hangar_server::codex_setup::hook_command::run(mode, &hook_args[1..]));
     }
-    if matches!(hook_args.first().and_then(|arg| arg.to_str()), Some("kimi-state-hook" | "agy-state-hook" | "agy-guard-tmux" | "guard-tmux")) {
+    if matches!(hook_args.first().and_then(|arg| arg.to_str()), Some("kimi-state-hook" | "agy-state-hook" | "agy-guard-tmux" | "agy-statusline" | "guard-tmux")) {
         return hangar_server::provider_hooks::run(hook_args[0].to_str().unwrap());
     }
     // Hooks de marcador do Claude e do Codex: um processo por evento, nada antes deles.
@@ -273,6 +273,11 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
     hangar_server::diag::record_boot(&hangar_dir, &env.claude_base, cfg.log_path.as_deref());
     hangar_server::init_log(cfg.log_path.as_deref());
     hangar_server::install_panic_hook();
+    // Lê e grava `telemetry.json` e o `.env`: corre junto com o resto da subida e é esperada antes do estado.
+    let opening = tokio::task::spawn_blocking({
+        let home = env.home.clone();
+        move || hangar_server::telemetry_routes::open(&home, &hangar_server::diag::DiagClient::new())
+    });
     if let Some(code) = notifier.rejected {
         tracing::warn!(code, "variável do watchdog do systemd recusada; o servidor segue sem watchdog");
     }
@@ -317,6 +322,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
             std::process::exit(1);
         }
     };
+    let listening_at = hangar_core::clock::wall_now();
     tracing::info!(listen = %cfg.listen, version = env!("CARGO_PKG_VERSION"), "hangar-server de pé");
     let stopped = std::sync::Arc::new(std::sync::OnceLock::new());
     // A marca de pé e a parada sob a mesma trava: parada que chega antes do "pronto" impede a marca.
@@ -362,6 +368,17 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
     state.front = hangar_server::routes::front_address(&state.accounts.env.home, state.cfg.listen);
     state.connect = hangar_server::config::connect_listen(state.cfg.listen);
     state.preview = hangar_server::config::preview_listen(state.cfg.listen);
+    state.telemetry = opening.await.unwrap_or_else(|_| {
+        tracing::warn!(code = "telemetry_unavailable", "telemetria desligada nesta vida: a abertura não terminou");
+        state.diag.report("telemetry.unavailable", "", "telemetry_open_failed", "telemetria desligada nesta vida: a abertura não terminou");
+        None
+    });
+    let telemetry = state.telemetry.clone();
+    use hangar_telemetry::events::{Dims, StartupStep};
+    // A telemetria só abre depois da porta: a etapa da porta conta com a hora em que ela abriu.
+    hangar_server::diag::count_startup_step(telemetry.as_deref(), StartupStep::Listen, listening_at, Dims::new());
+    let prep_telemetry = telemetry.clone();
+    let step_done = move |step| hangar_server::diag::count_startup_step(prep_telemetry.as_deref(), step, hangar_core::clock::wall_now(), Dims::new());
     let startup = state.startup.clone();
     let service = hangar_server::update::git_engine::Service::from_state(&state);
     let startup_environment = state.accounts.env.clone();
@@ -370,6 +387,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
     let (alive_state, listen) = (state.state.clone(), state.cfg.listen);
     let (ready_recorded, ready_dir, ready_notifier) = (stop_recorded.clone(), hangar_dir.clone(), notifier.clone());
     let ready_stopped = stopped.clone();
+    let ready_telemetry = telemetry.clone();
     // Pronto quando a porta pública atende, antes da preparação demorada (hooks, sessões): uma máquina
     // cheia não estoura o `TimeoutStartSec` e vira um laço de religadas sem queda contada.
     let _ready = tokio::spawn(async move {
@@ -379,7 +397,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
         let marked = tokio::task::spawn_blocking(move || {
             let recorded = ready_recorded.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if *recorded || ready_stopped.get().is_some() { return false; }
-            hangar_server::diag::record_running(&ready_dir, hangar_server::watchdog::probe_address(listen));
+            hangar_server::diag::record_running(&ready_dir, hangar_server::watchdog::probe_address(listen), ready_telemetry.as_deref());
             true
         }).await;
         let marked = match marked {
@@ -412,14 +430,17 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
             },
             Err(error) => tracing::warn!(code="startup_config_failed", %error, "preparação inicial sem configuração"),
         }
+        step_done(StartupStep::UpdateSteps);
         // Antes de liberar as rotas: o `settings.json` não pode ter dois escritores no começo da vida.
         // O servidor de ensaio não grava hooks da máquina, como na varredura dos canos.
         if std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1")
             && let Err(error) = tokio::task::spawn_blocking(move || hangar_server::harness_setup::sync_startup(&startup_accounts)).await {
             tracing::warn!(code = "harness_startup_failed", %error, "tarefa dos hooks e skills da subida falhou");
         }
+        step_done(StartupStep::Harness);
         startup_prewarm.clean_receipts().await;
         hangar_server::startup::prepare_sessions(startup_environment).await;
+        step_done(StartupStep::PrepareSessions);
         startup.finish();
     });
     let prewarm = state.prewarm.clone();
@@ -430,6 +451,8 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
     // A porta do convidado não entra no bind fatal acima: o filho anterior pode ainda segurá-la.
     let served = hangar_server::serve_until_with_guest(listener, state, guest.listen, stop).await;
     let _ = notifier.send("STOPPING=1");
+    // Antes das esperas abaixo: se uma pendurar e o systemd matar, o dia já está na fila.
+    save_telemetry(telemetry.as_deref());
     connect.stop().await;
     prewarm.discard_all("saida_do_servidor").await;
     match served {
@@ -446,6 +469,13 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
             record_stop_once(&stop_recorded, &hangar_dir, "serve_failed", true);
             std::process::exit(1);
         }
+    }
+}
+
+/// O dia corrente vai à fila antes de sair: a próxima vida soma a ele.
+fn save_telemetry(telemetry: Option<&hangar_telemetry::Telemetry>) {
+    if let Some(telemetry) = telemetry && let Err(error) = telemetry.save() {
+        tracing::warn!(code = "telemetry_save_failed", kind = ?error.kind(), "telemetria: dia corrente não gravado na saída");
     }
 }
 

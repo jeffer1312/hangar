@@ -9,6 +9,8 @@ use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{HeaderMap, Method, StatusCode, header};
 use axum::response::Response;
+use hangar_telemetry::Telemetry;
+use hangar_telemetry::events::{Dims, Event};
 use serde_json::{Value, json};
 
 pub use hangar_core::diag::*;
@@ -30,13 +32,13 @@ pub async fn route(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Respons
         return response;
     }
     let (method, headers) = (req.method().clone(), req.headers().clone());
-    let mut response = reply(&st, peer, req).await;
+    let mut response = reply(&st, peer, req, diary_base(&st), chrono::Local::now().fixed_offset()).await;
     hangar_core::http_cors::apply(&headers, &mut response);
     hangar_core::http_route_response::suppress_head(&method, &mut response);
     response
 }
 
-async fn reply(st: &AppState, peer: SocketAddr, req: Request) -> Response {
+async fn reply(st: &AppState, peer: SocketAddr, req: Request, base: Option<PathBuf>, now: chrono::DateTime<chrono::FixedOffset>) -> Response {
     if let Some(response) = hangar_core::http_body_limit::precheck(req.headers()) {
         return response;
     }
@@ -53,9 +55,12 @@ async fn reply(st: &AppState, peer: SocketAddr, req: Request) -> Response {
     if !guest && let Err(response) = crate::routes::owner_gate(st, peer, &req).await {
         return response;
     }
-    let base = diary_base(st);
     if req.method() == Method::POST {
-        return record_screen_events(base, req).await;
+        let telemetry = st.telemetry.clone().filter(|_| !guest && crate::telemetry_hooks::eligible_request(&req))
+            .and_then(screen_telemetry);
+        let telemetry = if telemetry.is_some() && matches!(st.edge().gate(peer, &req).await, Ok((_, true))) { telemetry } else { None };
+        let ctx = telemetry.is_some().then(|| crate::telemetry_ctx::machine_later(st));
+        return record_screen_events(base, req, telemetry, ctx, now).await;
     }
     // O pedido não atravessa a espera: `&Request` tiraria o `Send` do handler.
     let (headers, query) = (req.headers().clone(), req.uri().query().map(str::to_owned));
@@ -68,7 +73,7 @@ async fn reply(st: &AppState, peer: SocketAddr, req: Request) -> Response {
 }
 
 /// `diario/` nos logs do Hangar da conta-base. Prova com o ambiente nos logs reais não grava.
-fn diary_base(st: &AppState) -> Option<PathBuf> {
+pub(crate) fn diary_base(st: &AppState) -> Option<PathBuf> {
     let base = crate::runtime::local_policy::log_base_in(&st.accounts.env)?;
     if hangar_core::process::cargo_test_binary() && hangar_core::paths::log_base().is_some_and(|real| real == base) {
         return None;
@@ -76,17 +81,34 @@ fn diary_base(st: &AppState) -> Option<PathBuf> {
     Some(base.join("diario"))
 }
 
-async fn record_screen_events(base: Option<PathBuf>, req: Request) -> Response {
+/// A época vai com o pedido enquanto o corpo chega e aguarda a gravação no disco.
+fn screen_telemetry(telemetry: Arc<Telemetry>) -> Option<(Arc<Telemetry>, hangar_telemetry::Collection, u64)> {
+    let epoch = telemetry.consent_epoch();
+    let period = telemetry.collection()?;
+    (telemetry.consent_epoch() == epoch).then_some((telemetry, period, epoch))
+}
+
+/// `ctx`: lê o retrato da máquina que acompanha as falhas do dono, fora da thread do runtime.
+async fn record_screen_events(base: Option<PathBuf>, req: Request, telemetry: Option<(Arc<Telemetry>, hangar_telemetry::Collection, u64)>,
+                              ctx: Option<impl FnOnce() -> Vec<(&'static str, String)> + Send + 'static>, now: chrono::DateTime<chrono::FixedOffset>) -> Response {
     let body = match hangar_core::http_body_limit::read(req.into_body()).await {
         Ok(body) => body,
         Err(error) if hangar_core::http_body_limit::is_limit(&error) => return hangar_core::http_body_limit::rejected(),
         // Cliente que desistiu no meio do corpo: como corpo ilegível, nunca erro.
         Err(_) => return hangar_core::http_cors::json_guarded(StatusCode::OK, json!({"gravadas": 0})),
     };
-    let now = chrono::Local::now().fixed_offset();
-    let written = tokio::task::spawn_blocking(move || match base {
-        Some(base) => hangar_usage_diary::record_screen(&base, &body, now),
-        None => Ok(0),
+    let started = now - chrono::TimeDelta::from_std(crate::telemetry_hooks::uptime()).unwrap_or_default();
+    let written = tokio::task::spawn_blocking(move || {
+        let ctx = ctx.map(|read| read()).unwrap_or_default();
+        let written = match base {
+            Some(base) => hangar_usage_diary::record_screen_with_owner(&base, &body, now, telemetry.as_ref().map(|(_, period, _)| (period.id.as_str(), &ctx[..], started))),
+            None => Ok(0),
+        };
+        // Só o que o diário confirmou: o cliente reenvia o lote recusado.
+        if let (Ok(accepted), Some((telemetry, period, epoch))) = (&written, &telemetry) {
+            crate::telemetry_routes::count_screen_in_period(telemetry, period, *epoch, now.to_utc(), &body, *accepted);
+        }
+        written
     }).await;
     match written {
         Ok(Ok(count)) => hangar_core::http_cors::json_guarded(StatusCode::OK, json!({"gravadas": count})),
@@ -405,11 +427,14 @@ fn life_alive(pid: u32, birth: f64) -> bool {
 }
 
 /// Pronto para atender: a marca de pé desta vida. Sem ela gravada, a queda desta vida não é contada.
-pub fn record_running(hangar_dir: &std::path::Path, health: std::net::SocketAddr) {
+pub fn record_running(hangar_dir: &std::path::Path, health: std::net::SocketAddr, telemetry: Option<&Telemetry>) {
     let pid = std::process::id();
     let birth = crate::terminal_facts::agent_birth(pid);
     let line = match hangar_boot::life::mark_running(hangar_dir, pid, birth, Some(health), &iso(chrono::Local::now()), life_alive) {
-        Ok(hangar_boot::life::Mark::Marked) => return,
+        Ok(hangar_boot::life::Mark::Marked) => {
+            count_startup(telemetry, birth, hangar_core::clock::wall_now());
+            return;
+        }
         Ok(hangar_boot::life::Mark::Held(holder)) => {
             tracing::warn!(code = "server_life_held", holder, "outro hangar-server de pé neste HOME segura a marca de pé; a queda desta vida não será contada");
             json!({"evento": "hangar_server.vida_ocupada", "nivel": "aviso", "codigo": "server_life_held", "pid_de_pe": holder})
@@ -418,6 +443,34 @@ pub fn record_running(hangar_dir: &std::path::Path, health: std::net::SocketAddr
             "codigo": "server_life_unwritable", "tipo": format!("{:?}", error.kind())}),
     };
     record_blocking(diary_dir().as_deref(), &[line], "subida");
+}
+
+/// `server_startup_step`: do nascimento do processo até `at` (hora de parede em que a etapa terminou), em faixa.
+pub fn count_startup_step(telemetry: Option<&Telemetry>, step: hangar_telemetry::events::StartupStep, at: f64, dims: Dims) {
+    static BIRTH: std::sync::OnceLock<Option<f64>> = std::sync::OnceLock::new();
+    let birth = *BIRTH.get_or_init(|| crate::terminal_facts::agent_birth(std::process::id()));
+    let (Some(telemetry), Some(birth)) = (telemetry, birth) else { return };
+    if let Ok(took) = Duration::try_from_secs_f64(at - birth) {
+        telemetry.duration(Event::ServerStartupStep, crate::telemetry_ctx::with_pressure(dims.with("step", step)), took);
+    }
+}
+
+/// A restauração das sessões da subida terminou: uma vez por vida, com quantas voltaram.
+pub fn count_restored(restored: u64) {
+    static COUNTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    // Sem a telemetria ligada ainda, a marca fica livre para a próxima decisão da restauração.
+    let Some(telemetry) = crate::telemetry_hooks::installed() else { return };
+    if COUNTED.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
+    count_startup_step(Some(telemetry), hangar_telemetry::events::StartupStep::Restore, hangar_core::clock::wall_now(),
+        Dims::new().with("restored", hangar_telemetry::events::count_band(restored)));
+}
+
+/// Do nascimento do processo até a marca de pé, em faixa.
+fn count_startup(telemetry: Option<&Telemetry>, birth: Option<f64>, now: f64) {
+    let (Some(telemetry), Some(birth)) = (telemetry, birth) else { return };
+    if let Ok(took) = Duration::try_from_secs_f64(now - birth) {
+        telemetry.duration(Event::ServerStartup, crate::telemetry_ctx::with_pressure(Dims::new()), took);
+    }
 }
 
 /// Saída deliberada (sinal, falha do servidor): a marca de pé desta vida sai com a causa, e a
@@ -480,6 +533,108 @@ fn memory() -> Result<(u64, u64), &'static str> {
     let mut system = sysinfo::System::new();
     system.refresh_memory();
     Ok((system.total_memory() / (1024 * 1024), system.available_memory() / (1024 * 1024)))
+}
+
+#[cfg(test)]
+mod telemetry_tests {
+    use super::*;
+    use hangar_telemetry::buckets::Bucket;
+    use hangar_telemetry::wire::Counter;
+
+    #[tokio::test]
+    async fn telemetry_diag_post_accepts_both_locally_but_only_projects_owner_rows() {
+        let (home, diary) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let mut st = crate::telemetry_hooks::test_state(home.path(), false);
+        let accepted = "2026-11-27T00:00:00.001Z".parse::<chrono::DateTime<chrono::Utc>>().unwrap();
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-26T21:01:00-03:00").unwrap();
+        let telemetry = Arc::new(Telemetry::for_test(home.path(), Arc::new(move || accepted)));
+        telemetry.set_consent(true).unwrap();
+        Arc::get_mut(&mut st).unwrap().telemetry = Some(telemetry.clone());
+        let collection = telemetry.collection().unwrap();
+        let post = |guest: bool, event: &str, ts: &str| {
+            let body = json!({"eventos": [{"evento": event, "nivel": "erro", "ts": ts, "tela": "chat",
+                "detalhe": "private_message_fixture", "sessao": "private_session_fixture", "pilha": "private_stack_fixture",
+                "telemetry_origin": "owner_http", "telemetry_collection": collection.id, "telemetry_at": now}]}).to_string();
+            let mut req = axum::http::Request::post("/api/diag").header("authorization", "Bearer owner")
+                .header("content-type", "application/json").body(Body::from(body)).unwrap();
+            if guest {
+                req.extensions_mut().insert(crate::share::caller::Caller::Guest(Arc::new(crate::share::caller::GuestGrant {
+                    token: "t".into(), token_hash: "h".into(), sessions: Default::default(), pair_roots: Vec::new(), invite: true })));
+            }
+            req
+        };
+        for (guest, event, ts) in [(true, "guest_fixture", "2026-11-26T21:00:00.900-03:00"),
+            (false, "sse.caiu", "2026-11-26T21:00:30-03:00"), (false, "before_fixture", "2026-11-26T20:59:59-03:00")] {
+            let response = reply(&st, "127.0.0.1:5000".parse().unwrap(), post(guest, event, ts), Some(diary.path().to_owned()), now).await;
+            assert_eq!(response.status(), StatusCode::OK);
+        }
+        let rows = test_support::rows(diary.path());
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["evento"], "guest_fixture");
+        assert!(rows[0].get("telemetry_origin").is_none());
+        assert_eq!(rows[1]["telemetry_origin"], "owner_screen");
+        assert!(rows[0].get("ctx").is_none(), "o convidado não leva o retrato");
+        assert!(rows[1]["ctx"]["up"].is_string(), "a falha do dono leva o retrato da máquina: {}", rows[1]);
+        let build = rows[1]["telemetry_build"].as_str().unwrap_or_default();
+        let projection = crate::telemetry_routes::diary_detail(diary.path(), "2026-11-27", build, &collection, now.to_utc()).unwrap();
+        assert_eq!(projection.records.len(), 1);
+        assert_eq!((projection.trail[0].t.as_str(), projection.records[0].event.as_str()), ("00:00:30", "sse.caiu"));
+        let wire = serde_json::to_string(&projection).unwrap();
+        assert!(!wire.contains("private_") && !wire.contains("guest_fixture") && !wire.contains("before_fixture"));
+    }
+
+    #[tokio::test]
+    async fn screen_snapshot_in_generic_post_is_acknowledged_but_never_written_or_counted() {
+        let (home, diary) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-27T09:00:00-03:00").unwrap();
+        let utc = now.to_utc();
+        let telemetry = Arc::new(Telemetry::for_test(home.path(), Arc::new(move || utc)));
+        let mut st = crate::telemetry_hooks::test_state(home.path(), false);
+        Arc::get_mut(&mut st).unwrap().telemetry = Some(telemetry.clone());
+        let marks = home.path().join(".hangar/telemetry-v3/once.json");
+        let send = |guest: bool, theme: &str| {
+            let body = json!({"eventos": [
+                {"evento": "settings.snapshot", "cliente": "ios", "ts": now, "aparelho": "hidden-device",
+                    "valores": {"theme": theme}, "detalhe": "hidden-detail"},
+                {"evento": "app.visible_time", "ms": 60000, "cliente": "ios", "ts": now, "started_at": now},
+            ]});
+            let mut req = axum::http::Request::post("/api/diag").header("authorization", "Bearer owner")
+                .header("content-type", "application/json").body(Body::from(body.to_string())).unwrap();
+            if guest {
+                req.extensions_mut().insert(crate::share::caller::Caller::Guest(Arc::new(crate::share::caller::GuestGrant {
+                    token: "t".into(), token_hash: "h".into(), sessions: Default::default(), pair_roots: Vec::new(), invite: true })));
+            }
+            reply(&st, "127.0.0.1:5000".parse().unwrap(), req, Some(diary.path().to_owned()), now)
+        };
+        let ack = |response: Response| async move {
+            assert_eq!(response.status(), StatusCode::OK);
+            let bytes = axum::body::to_bytes(response.into_body(), 4096).await.unwrap();
+            assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"gravadas": 2}));
+        };
+        ack(send(false, "light").await).await;
+        assert!(telemetry.counters().is_empty(), "antes do aceite nada conta");
+        telemetry.set_consent(true).unwrap();
+        ack(send(true, "light").await).await;
+        ack(send(false, "dark").await).await;
+        assert!(!marks.exists());
+        let ios = Dims::new().with("client", hangar_telemetry::events::ClientKind::Ios);
+        assert_eq!(telemetry.counters(), vec![Counter::new(Event::AppVisibleMinutes, ios, None, 1)], "o retrato só conta pela rota própria");
+        let rows = test_support::rows(diary.path());
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| row["evento"] == "app.visible_time"));
+        assert!(!json!(rows).to_string().contains("hidden-"));
+    }
+
+    #[test]
+    fn startup_telemetry_counts_from_the_process_birth() {
+        let home = tempfile::tempdir().unwrap();
+        let telemetry = crate::telemetry_hooks::test_telemetry(home.path(), true);
+        let counted = Some(&*telemetry);
+        count_startup(counted, Some(1_000.0), 1_002.5);
+        count_startup(counted, Some(1_060.0), 1_002.5);
+        count_startup(counted, None, 1_002.5);
+        assert_eq!(telemetry.counters(), vec![Counter::new(Event::ServerStartup, Dims::new(), Some(Bucket::Lt3s), 1)]);
+    }
 }
 
 #[cfg(test)]
@@ -564,17 +719,21 @@ pub(crate) mod test_support {
         watcher
             .watch(dir, notify::RecursiveMode::NonRecursive)
             .unwrap();
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
-        loop {
-            let found = rows(dir);
-            if found.iter().any(&predicate) {
-                return found;
+        // Teto generoso: só estoura se o diário travar; a espera é pelo aviso do sistema de arquivos.
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            loop {
+                let found = rows(dir);
+                if found.iter().any(&predicate) {
+                    return found;
+                }
+                changes
+                    .recv()
+                    .await
+                    .expect("a observação encerrou")
+                    .expect("a observação falhou");
             }
-            tokio::time::timeout_at(deadline, changes.recv())
-                .await
-                .expect("o evento não chegou ao diário local")
-                .expect("a observação encerrou")
-                .expect("a observação falhou");
-        }
+        })
+        .await
+        .expect("o evento não chegou ao diário local")
     }
 }

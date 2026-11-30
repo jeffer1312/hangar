@@ -16,6 +16,8 @@ pub trait Page {
     fn hold_size(&self, _held: bool) {}
     /// Trabalho pesado de CPU (decodificar e recodificar imagem) fora da thread de quem espera; sem executor, ali mesmo.
     fn background<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> impl Future<Output = T> { std::future::ready(work()) }
+    /// O navegador saiu: o erro do CDP no meio do verbo é ele ter fechado, não a página ter recusado.
+    fn closed(&self) -> bool { false }
 }
 
 /// `fut`, ou `None` quando a página não responde em `ms`.
@@ -41,7 +43,15 @@ pub fn screenshot_bytes(r: &Value) -> Result<Vec<u8>, String> {
     base64::engine::general_purpose::STANDARD.decode(r["data"].as_str().unwrap_or("")).map_err(|e| e.to_string())
 }
 
-pub enum Reply { Text(String), Png(Vec<u8>) }
+/// Até quando quem pediu espera: quanto resta, em ms, na hora em que o verbo pega a vez.
+pub trait Deadline { fn left_ms(&self) -> u64; }
+
+impl Deadline for Instant {
+    fn left_ms(&self) -> u64 { self.saturating_duration_since(Instant::now()).as_millis() as u64 }
+}
+
+/// `Error`: o texto `erro: …` com o código fechado da causa, decidido onde o erro nasce (vai no cabeçalho do `/cmd`).
+pub enum Reply { Text(String), Png(Vec<u8>), Error(&'static str, String) }
 
 /// Agente do layout de desktop. O Chromium do Linux roda headless e se apresenta como "HeadlessChrome", que Google,
 /// GitHub e afins recusam no login: vira o de um Chrome comum, com as marcas dos client hints, que a troca sem
@@ -63,9 +73,9 @@ fn desktop_agent(version: &Value) -> Value {
 /// O que o agente está fazendo agora, para a faixa do painel. `target` é o nome do alvo na árvore da página ou a tecla.
 pub struct Activity { pub verb: String, pub target: Option<String> }
 
-pub const EVENTS: [&str; 12] = ["Runtime.consoleAPICalled", "Runtime.exceptionThrown", "Log.entryAdded", "Network.requestWillBeSent",
+pub const EVENTS: [&str; 13] = ["Runtime.consoleAPICalled", "Runtime.exceptionThrown", "Log.entryAdded", "Network.requestWillBeSent",
     "Network.responseReceived", "Network.loadingFinished", "Network.loadingFailed", "Page.frameNavigated", "Page.navigatedWithinDocument",
-    "Page.javascriptDialogOpening", "Page.javascriptDialogClosed", "Page.downloadWillBegin"];
+    "Page.javascriptDialogOpening", "Page.javascriptDialogClosed", "Page.downloadWillBegin", "Page.fileChooserOpened"];
 
 const LOG_MAX: usize = 200;
 const WAIT_MS: u64 = 15_000;
@@ -93,7 +103,7 @@ const TEXT_ALL: &str = "/*__hangarText*/(()=>{const out=[];let cross=0;const sho
 /// Lista nativa do `<select>` aberta: ela consome a tecla e o documento não vê o keydown.
 const OPEN_LIST: &str = "(()=>{const a=document.activeElement;try{return !!a&&a.tagName==='SELECT'&&a.matches(':open')}catch(e){return false}})()";
 /// Verbos que mudam a página: pausado, só estes são recusados; ler continua livre.
-const ACTING: [&str; 13] = ["click", "fill", "fill-secret", "type", "press", "hover", "eval", "layout", "tema", "goto", "back", "reload", "dialog"];
+const ACTING: [&str; 14] = ["click", "fill", "fill-secret", "type", "press", "hover", "eval", "layout", "tema", "goto", "back", "reload", "dialog", "upload"];
 /// Com diálogo aberto a página não roda script: só estes respondem sem ele.
 const WITH_DIALOG: [&str; 3] = ["url", "estado", "console"];
 pub const PAUSED: &str = "erro: o usuario pausou o navegador; espere ele clicar em Retomar no painel e tente de novo";
@@ -118,6 +128,36 @@ const VERB_MARGIN_MS: u64 = 2_000;
 /// O efeito que o verbo cortado depois de mandar texto ou tecla pode ter deixado na página.
 const TEXT_SENT: &str = "o texto pode ter sido aplicado";
 const KEY_SENT: &str = "a tecla pode ter sido aplicada";
+const FILES_SENT: &str = "os arquivos podem ter sido entregues à página";
+/// Quanto o `upload` espera o seletor que o clique no alvo deveria abrir.
+const CHOOSER_MS: u64 = 5_000;
+
+/// Seletor de arquivo que a página abriu (`Page.fileChooserOpened`): o `input` que recebe os arquivos.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Chooser { node: i64, multiple: bool }
+
+/// Caminho, não alvo: absoluto, na pasta do usuário ou com letra de unidade.
+fn looks_like_path(arg: &str) -> bool {
+    let b = arg.as_bytes();
+    arg.starts_with(['/', '~']) || arg.starts_with("\\\\") || (b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/'))
+}
+
+/// `upload [alvo] <caminho...>`: sem alvo (o primeiro já é caminho), vale o seletor que a página acabou de abrir.
+pub fn upload_args(args: &[String]) -> Result<(Option<String>, Vec<String>), String> {
+    const USE: &str = "upload precisa de arquivo: upload <alvo> <caminho...> (alvo = o campo de arquivo ou o botão que abre o seletor)";
+    let Some(first) = args.first().filter(|a| !a.is_empty()) else { return Err(USE.into()) };
+    // Um argumento só é arquivo (o seletor aberto), salvo quando é alvo inequívoco: a regra do hangar-preview.
+    let target_only = is_ref(first) || first.starts_with("css=");
+    if looks_like_path(first) || (args.len() == 1 && !target_only) { return Ok((None, args.to_vec())); }
+    let files = args[1..].to_vec();
+    if files.is_empty() { return Err(USE.into()); }
+    Ok((Some(first.clone()), files))
+}
+
+/// Entrada do `Log` que veio de uma extensão do perfil.
+fn from_extension(entry: &Value) -> bool { entry["url"].as_str().is_some_and(|u| u.starts_with("chrome-extension:")) }
+
+fn file_name(path: &str) -> &str { path.rsplit(['/', '\\']).next().unwrap_or(path) }
 
 
 struct State {
@@ -147,6 +187,10 @@ struct State {
     /// Senhas já preenchidas, trocadas por `••••` em toda resposta enquanto o navegador viver (a página seguinte
     /// pode ecoá-las numa URL ou no console).
     secrets: Vec<Secret>,
+    /// Seletor de arquivo aberto pela página e ainda sem arquivos; some na navegação.
+    chooser: Option<Chooser>,
+    /// Requisições de extensão do perfil, puladas no registro: a falha delas chega sem endereço.
+    extension_requests: HashSet<String>,
 }
 
 /// Senha do cofre na memória do controlador, com as formas que a resposta troca por `••••` (preenchidas ao guardá-la):
@@ -230,6 +274,15 @@ pub struct Controller<P: Page> {
     secret_sent: Cell<bool>,
     /// Texto ou tecla já mandados à página: cortado depois disso, a resposta diz que o efeito pode ter acontecido.
     input_sent: Cell<Option<&'static str>>,
+    /// Código da recusa que o verbo vai devolver, marcado onde ela nasce (`failed`); o fim do verbo o põe na resposta.
+    failure: Cell<Option<&'static str>>,
+    /// O `upload` clicou e espera o seletor que ele mesmo abriu: o painel não abre o do sistema para a pessoa.
+    awaiting_chooser: Cell<bool>,
+    /// O seletor fica sempre com o app (Linux, Chromium sem janela). Fora dele, o `upload` o pega só enquanto age.
+    intercept_always: Cell<bool>,
+    /// A interceptação ligada pelo `upload` ficou de pé (verbo cortado no meio): o próximo verbo a desliga, senão o
+    /// WebView2 nunca mais mostra o seletor para a pessoa.
+    intercept_left_on: Cell<bool>,
 }
 
 fn push(list: &mut VecDeque<String>, line: String) {
@@ -253,9 +306,11 @@ fn without_query(url: &str) -> &str { url.split(['?', '#']).next().unwrap_or(url
 
 impl<P: Page> Controller<P> {
     pub fn new(page: P, hidden: bool) -> Self {
-        Self { page, turn: Mutex::new(()), watching: Cell::new(false), wanted_hidden: Cell::new(hidden), paused: Cell::new(false), picking: Cell::new(false), on_activity: RefCell::new(None), on_layout: RefCell::new(None), on_page_error: RefCell::new(None), dialog_open: RefCell::new(None), strip_shown: Cell::new(false), settle: Cell::new(false), dialog_answered: Cell::new(false), dialog_signal: RefCell::new(None), on_dialog_answer: RefCell::new(None), in_flight: RefCell::new(None), pressed: RefCell::new(None), secret_sent: Cell::new(false), input_sent: Cell::new(None), state: RefCell::new(State { refs: HashMap::new(), console: VecDeque::new(),
+        Self { page, turn: Mutex::new(()), watching: Cell::new(false), wanted_hidden: Cell::new(hidden), paused: Cell::new(false), picking: Cell::new(false), on_activity: RefCell::new(None), on_layout: RefCell::new(None), on_page_error: RefCell::new(None), dialog_open: RefCell::new(None), strip_shown: Cell::new(false), settle: Cell::new(false), dialog_answered: Cell::new(false), dialog_signal: RefCell::new(None), on_dialog_answer: RefCell::new(None), in_flight: RefCell::new(None), pressed: RefCell::new(None), secret_sent: Cell::new(false), input_sent: Cell::new(None), failure: Cell::new(None), awaiting_chooser: Cell::new(false),
+            intercept_always: Cell::new(cfg!(target_os = "linux")), intercept_left_on: Cell::new(false), state: RefCell::new(State { refs: HashMap::new(), console: VecDeque::new(),
             network: VecDeque::new(), inflight: HashSet::new(), requests: HashMap::new(), dialog: None, last_network: Instant::now(), noise: HashSet::new(), theme: "sistema", layout: Layout::Desktop,
-            hidden: false, scale: None, navigated: false, navs: 0, enabled: HashSet::new(), marked: HashSet::new(), secrets: Vec::new() }) }
+            hidden: false, scale: None, navigated: false, navs: 0, enabled: HashSet::new(), marked: HashSet::new(), secrets: Vec::new(),
+            chooser: None, extension_requests: HashSet::new() }) }
     }
 
     /// Algum verbo segurando a vez agora (um `wait` longo, por exemplo).
@@ -292,6 +347,12 @@ impl<P: Page> Controller<P> {
 
     /// Modo "Escolher elemento" ligado no painel.
     pub fn set_picking(&self, picking: bool) { self.picking.set(picking); }
+
+    /// O seletor que a página abriu agora é do `upload` do agente.
+    pub fn awaits_chooser(&self) -> bool { self.awaiting_chooser.get() }
+
+    /// A pessoa ficou com o seletor (o do sistema abriu no painel): o `upload` sem alvo não troca o que ela escolher.
+    pub fn forget_chooser(&self) { self.state.borrow_mut().chooser = None; }
 
     /// Por que um verbo que mexe na página não pode seguir agora.
     fn blocked(&self) -> Option<&'static str> {
@@ -389,7 +450,7 @@ impl<P: Page> Controller<P> {
             "Runtime.consoleAPICalled" if matches!(p["type"].as_str(), Some("error" | "assert")) => self.state.borrow().console.back().cloned().map(Some),
             "Runtime.exceptionThrown" => self.state.borrow().console.back().cloned().map(Some),
             // A linha do registro não leva o endereço: para a pessoa, "falhou ao carregar" sem saber o quê não ajuda.
-            "Log.entryAdded" if p["entry"]["level"] == "error" => Some(Some(match p["entry"]["url"].as_str().filter(|u| !u.is_empty()) {
+            "Log.entryAdded" if p["entry"]["level"] == "error" && !from_extension(&p["entry"]) => Some(Some(match p["entry"]["url"].as_str().filter(|u| !u.is_empty()) {
                 Some(url) => format!("{} — {url}", p["entry"]["text"].as_str().unwrap_or("")),
                 None => p["entry"]["text"].as_str().unwrap_or("").to_owned(),
             })),
@@ -408,9 +469,14 @@ impl<P: Page> Controller<P> {
                 push(&mut s.console, format!("{}: {}", p["type"].as_str().unwrap_or("log"), args.join(" ")));
             }
             "Runtime.exceptionThrown" => push(&mut s.console, exception_line(&p["exceptionDetails"])),
+            // A página sondando extensões instaladas (`chrome-extension://invalid/`) não é erro dela nem do app.
+            "Log.entryAdded" if from_extension(&p["entry"]) => {}
             "Log.entryAdded" => push(&mut s.console, format!("{}: {}", p["entry"]["level"].as_str().unwrap_or(""), p["entry"]["text"].as_str().unwrap_or(""))),
             // Extensão do perfil não é a página: fica fora do registro e da espera do `--idle`.
-            "Network.requestWillBeSent" if p["request"]["url"].as_str().is_some_and(|u| u.starts_with("chrome-extension:")) => {}
+            "Network.requestWillBeSent" if p["request"]["url"].as_str().is_some_and(|u| u.starts_with("chrome-extension:")) => {
+                if s.extension_requests.len() > 500 { s.extension_requests.clear(); }
+                if let Some(id) = p["requestId"].as_str() { s.extension_requests.insert(id.to_owned()); }
+            }
             "Network.requestWillBeSent" => {
                 let id = p["requestId"].as_str().unwrap_or("").to_owned();
                 // Teto contra requisição que nunca termina (stream, socket): o mapa só serve à linha de falha.
@@ -430,6 +496,7 @@ impl<P: Page> Controller<P> {
                 let method = p["requestId"].as_str().and_then(|id| s.requests.get(id)).map_or("GET".to_owned(), |(m, _)| m.clone());
                 push(&mut s.network, format!("{method} {} {}", p["response"]["status"], p["response"]["url"].as_str().unwrap_or("")));
             }
+            "Network.loadingFinished" | "Network.loadingFailed" if p["requestId"].as_str().is_some_and(|id| s.extension_requests.remove(id)) => {}
             "Network.loadingFinished" => { if let Some(id) = p["requestId"].as_str() { s.requests.remove(id); } }
             "Network.loadingFailed" => {
                 let id = p["requestId"].as_str().unwrap_or("");
@@ -458,8 +525,12 @@ impl<P: Page> Controller<P> {
                 let outcome = if cfg!(target_os = "linux") { "recusado (o navegador embutido nao baixa arquivos)" } else { "pedido" };
                 push(&mut s.console, format!("download {outcome}: {} {}", p["suggestedFilename"].as_str().unwrap_or(""), p["url"].as_str().unwrap_or("")));
             }
+            "Page.fileChooserOpened" => if let Some(node) = p["backendNodeId"].as_i64() {
+                s.chooser = Some(Chooser { node, multiple: p["mode"] == "selectMultiple" });
+                push(&mut s.console, "seletor de arquivo aberto pela pagina (entregue os arquivos com upload <caminho...>)".into());
+            },
             // Só o quadro principal: iframe navegando não invalida as refs da página.
-            "Page.frameNavigated" if p["frame"]["parentId"].is_null() => { s.navigated = true; s.navs += 1; }
+            "Page.frameNavigated" if p["frame"]["parentId"].is_null() => { s.navigated = true; s.navs += 1; s.chooser = None; }
             "Page.navigatedWithinDocument" => s.navs += 1,
             _ => {}
         }
@@ -467,23 +538,32 @@ impl<P: Page> Controller<P> {
 
     pub async fn run(&self, verb: &str, args: &[String]) -> Reply { self.run_with(verb, args, None).await }
 
-    pub async fn run_with(&self, verb: &str, args: &[String], secret: Option<Secret>) -> Reply { self.run_until(verb, args, secret, None).await }
+    pub async fn run_with(&self, verb: &str, args: &[String], secret: Option<Secret>) -> Reply { self.run_until(verb, args, secret, None::<Instant>).await }
 
     /// `secret`: o valor do `fill-secret`, que nunca vem nos `args`. Toda resposta de texto sai com as senhas já
     /// preenchidas trocadas por `••••`. `deadline`: até quando quem pediu espera, contado da chegada do pedido; o
     /// verbo para antes, com folga.
-    pub async fn run_until(&self, verb: &str, args: &[String], secret: Option<Secret>, deadline: Option<Instant>) -> Reply {
+    pub async fn run_until(&self, verb: &str, args: &[String], secret: Option<Secret>, deadline: Option<impl Deadline>) -> Reply {
         match self.run_inner(verb, args, secret, deadline).await {
             Reply::Text(text) => Reply::Text(self.masked(text)),
+            Reply::Error(code, text) => Reply::Error(code, self.masked(text)),
             png => png,
         }
+    }
+
+    /// `text`, a recusa do verbo, com a causa `code` guardada para a resposta.
+    fn no_ref(&self, r: &str) -> String { self.failed("ref_invalid", format!("erro: ref {r} nao existe (rode snapshot de novo)")) }
+
+    fn failed(&self, code: &'static str, text: String) -> String {
+        self.failure.set(Some(code));
+        text
     }
 
     fn masked(&self, text: String) -> String {
         self.state.borrow().secrets.iter().fold(text, |out, secret| mask(&out, &secret.forms))
     }
 
-    async fn run_inner(&self, verb: &str, args: &[String], mut secret: Option<Secret>, deadline: Option<Instant>) -> Reply {
+    async fn run_inner(&self, verb: &str, args: &[String], mut secret: Option<Secret>, deadline: Option<impl Deadline>) -> Reply {
         if let Some(why) = self.blocked().filter(|_| ACTING.contains(&verb)) { return Reply::Text(why.into()); }
         // Antes da vez: o verbo que segura a vez pode estar parado justamente no diálogo.
         if verb == "dialog" { return Reply::Text(self.answer_dialog(args).await); }
@@ -492,6 +572,7 @@ impl<P: Page> Controller<P> {
         self.pressed.borrow_mut().take();
         self.secret_sent.set(false);
         self.input_sent.set(None);
+        self.failure.set(None);
         if let Some(why) = self.blocked().filter(|_| ACTING.contains(&verb)) { return Reply::Text(why.into()); }
         for _ in 0..20 {
             if !(self.dialog_answered.get() && self.dialog_open.borrow().is_some()) { break; }
@@ -499,11 +580,11 @@ impl<P: Page> Controller<P> {
         }
         let open = self.dialog_open.borrow().is_some();
         if let Some((kind, message, _)) = self.dialog_open.borrow().clone() && !WITH_DIALOG.contains(&verb) {
-            return Reply::Text(format!("erro: a pagina esta com um dialogo {kind} aberto: “{message}”. Responda antes: {}", Self::dialog_hint(&kind)));
+            return Reply::Error("dialog_open", format!("erro: a pagina esta com um dialogo {kind} aberto: “{message}”. Responda antes: {}", Self::dialog_hint(&kind)));
         }
         // Prazo vencido na fila: quem pediu já desistiu, e o verbo não mexe na página por ele.
-        let left = deadline.map(|d| d.saturating_duration_since(Instant::now()).as_millis() as u64);
-        if left == Some(0) { return Reply::Text(format!("erro: {verb} não começou: o prazo de quem pediu venceu na fila")); }
+        let left = deadline.map(|d| d.left_ms());
+        if left == Some(0) { return Reply::Error("queue_deadline", format!("erro: {verb} não começou: o prazo de quem pediu venceu na fila")); }
         let (signal, opened) = futures::channel::oneshot::channel();
         *self.dialog_signal.borrow_mut() = Some(signal);
         let arg = |i: usize| args.get(i).map(String::as_str).unwrap_or("");
@@ -518,6 +599,7 @@ impl<P: Page> Controller<P> {
             self.enable_base().await;
             self.after_navigation().await;
             if self.watching.get() { self.drop_quiet().await; }
+            if self.intercept_left_on.get() { self.release_chooser().await; }
         }
         match verb {
             "snapshot" => self.snapshot_verb(args).await.map(Reply::Text),
@@ -530,6 +612,10 @@ impl<P: Page> Controller<P> {
             "hover" => self.hover(&args.join(" ")).await.map(Reply::Text),
             "wait" => self.wait(args).await.map(Reply::Text),
             "eval" => self.eval(arg(0)).await.map(Reply::Text),
+            "upload" => match upload_args(args) {
+                Ok((target, files)) => self.upload(target.as_deref().unwrap_or(""), &files).await.map(Reply::Text),
+                Err(e) => Ok(Reply::Text(format!("erro: {e}"))),
+            },
             // Pelo histórico do navegador, não por JS: responde mesmo com a página presa (diálogo aberto, laço de script).
             "url" => self.current_url().await.map(Reply::Text),
             "estado" => Ok(Reply::Text(if self.paused.get() { "pausado".into() } else { "livre".into() })),
@@ -570,17 +656,22 @@ impl<P: Page> Controller<P> {
                 let release = self.pressed.borrow_mut().take();
                 if let Some((method, release)) = release { let _ = within(&self.page, 500, self.page.call(method, release)).await; }
                 let _ = within(&self.page, 500, self.unmark()).await;
-                Ok(Reply::Text(if self.secret_sent.get() {
-                    format!("erro: erro_cofre_incerto: {verb} não confirmou em {ms} ms; o valor pode ter sido digitado{}", stuck_at(stuck.as_deref()))
+                Ok(if self.secret_sent.get() {
+                    Reply::Text(format!("erro: erro_cofre_incerto: {verb} não confirmou em {ms} ms; o valor pode ter sido digitado{}", stuck_at(stuck.as_deref())))
                 } else if let Some(effect) = self.input_sent.get() {
-                    format!("erro: {verb} não confirmou em {ms} ms; {effect}{}", stuck_at(stuck.as_deref()))
+                    Reply::Error("verb_unconfirmed", format!("erro: {verb} não confirmou em {ms} ms; {effect}{}", stuck_at(stuck.as_deref())))
                 } else {
-                    format!("erro: {}", stuck_text(verb, ms, stuck.as_deref()))
-                }))
+                    Reply::Error("verb_unconfirmed", format!("erro: {}", stuck_text(verb, ms, stuck.as_deref())))
+                })
             }
         };
         self.dialog_signal.borrow_mut().take();
-        result.unwrap_or_else(|e| Reply::Text(format!("erro: {e}")))
+        match (result, self.failure.take()) {
+            (Ok(Reply::Text(text)), Some(code)) => Reply::Error(code, text),
+            (Ok(reply), _) => reply,
+            (Err(e), _) if self.page.closed() => Reply::Error("cdp_closed", format!("erro: {e}")),
+            (Err(e), _) => Reply::Text(format!("erro: {e}")),
+        }
     }
 
     async fn after_navigation(&self) {
@@ -731,17 +822,17 @@ impl<P: Page> Controller<P> {
         if result["subtype"] == "node" && let Some(object) = result["objectId"].as_str() {
             let node = self.call("DOM.describeNode", json!({"objectId": object})).await?;
             let Some(id) = node["node"]["backendNodeId"].as_i64() else {
-                return Ok(Err(format!("erro: {verb}: o elemento de “{r}” sumiu antes da ação; tente de novo")));
+                return Ok(Err(self.failed("target_missing", format!("erro: {verb}: o elemento de “{r}” sumiu antes da ação; tente de novo"))));
             };
             self.state.borrow_mut().refs.insert(r.to_owned(), id);
             return Ok(Ok(()));
         }
         let said = result["value"].as_str().unwrap_or("");
         Ok(Err(if said == "nenhum" {
-            format!("erro: {verb}: nenhum elemento visível com “{r}” (aceita @eN do snapshot, texto visível ou css=seletor)")
+            self.failed("target_missing", format!("erro: {verb}: nenhum elemento visível com “{r}” (aceita @eN do snapshot, texto visível ou css=seletor)"))
         } else if let Some(rest) = said.strip_prefix("varios:") {
             let (n, list) = rest.split_once(':').unwrap_or((rest, ""));
-            format!("erro: {verb}: “{r}” casa com {n} elementos visíveis ({list}): use o @eN do snapshot --refs ou um texto mais exato")
+            self.failed("target_ambiguous", format!("erro: {verb}: “{r}” casa com {n} elementos visíveis ({list}): use o @eN do snapshot --refs ou um texto mais exato"))
         } else if !said.is_empty() {
             format!("erro: {verb}: {said}")
         } else {
@@ -800,7 +891,10 @@ impl<P: Page> Controller<P> {
                 None => format!(" — a página mudou de rota{said}"),
             };
         }
-        match within(&self.page, NAV_IN_ACTION_MS, self.settle(verb, before)).await {
+        let settled = within(&self.page, NAV_IN_ACTION_MS, self.settle(verb, before)).await;
+        // A carga que não terminou vira nota da ação que já deu certo, não a recusa dela.
+        self.failure.set(None);
+        match settled {
             Some(Ok(t)) if t.starts_with("ok:") => format!(" — a página navegou para {}", super::server::without_token(t.trim_start_matches(&format!("ok: {verb} ")))),
             Some(Ok(t)) => format!(" — a página navegou, mas {}", t.trim_start_matches("erro: ")),
             Some(Err(e)) => format!(" — a página navegou, mas a carga não foi conferida ({e})"),
@@ -832,12 +926,13 @@ impl<P: Page> Controller<P> {
         if let Err(why) = self.resolve(verb, r).await? { return Ok(why); }
         self.mark(verb, r).await;
         if let Some(why) = self.blocked() { self.unmark().await; return Ok(why.into()); }
-        let Some((x, y)) = self.measured(r).await? else { return Ok(format!("erro: ref {r} nao existe (rode snapshot de novo)")) };
+        let Some((x, y)) = self.measured(r).await? else { return Ok(self.no_ref(r)) };
         // A medida esperou a página: o modo de escolha pode ter ligado nesse meio-tempo.
         if let Some(why) = self.blocked() { self.unmark().await; return Ok(why.into()); }
         let base = |t: &str| json!({"type": t, "x": x, "y": y, "button": "left", "clickCount": 1});
         // O `fill` digita logo depois: esperar a página só no clique de verdade.
         let quiet = if verb == "click" { Some(self.arm_quiet(true).await) } else { None };
+        if verb == "click" { self.state.borrow_mut().chooser = None; }
         let ok = self.arrived(&["pointerdown", "mousedown"], async || {
             // Antes de apertar: o pedido pode chegar à página mesmo sem a resposta voltar.
             *self.pressed.borrow_mut() = Some(("Input.dispatchMouseEvent", base("mouseReleased")));
@@ -851,7 +946,10 @@ impl<P: Page> Controller<P> {
             other => { if quiet.is_some() { self.drop_quiet().await; } other? }
         };
         if !ok { return Ok(format!("erro: click {r}: o evento nao chegou na pagina (aba escondida sem quadro) — tire um shot e repita")); }
-        let after = match quiet { Some(q) => self.calm(verb, q, 150).await, None => String::new() };
+        let mut after = match quiet { Some(q) => self.calm(verb, q, 150).await, None => String::new() };
+        if verb == "click" && self.state.borrow().chooser.is_some() {
+            after.push_str(" — a página abriu um seletor de arquivo: entregue os arquivos com upload <caminho...>");
+        }
         Ok(format!("ok: click {r}{after}"))
     }
 
@@ -903,7 +1001,7 @@ impl<P: Page> Controller<P> {
         if let Some(focus) = self.not_editable().await? {
             return Ok(format!("erro: fill-secret {r}: o clique nao deixou um campo de texto com foco (foco em {focus}) — rode snapshot"));
         }
-        let Some(id) = self.state.borrow().refs.get(r).copied() else { return Ok(format!("erro: ref {r} nao existe (rode snapshot de novo)")) };
+        let Some(id) = self.state.borrow().refs.get(r).copied() else { return Ok(self.no_ref(r)) };
         self.enable("DOM").await?;
         let node = self.call("DOM.resolveNode", json!({"backendNodeId": id})).await?;
         let object = node["object"]["objectId"].as_str().ok_or("fill-secret: o alvo nao tem objeto na pagina")?;
@@ -992,10 +1090,96 @@ impl<P: Page> Controller<P> {
         if let Err(why) = self.resolve("hover", r).await? { return Ok(why); }
         self.mark("hover", r).await;
         if let Some(why) = self.blocked() { self.unmark().await; return Ok(why.into()); }
-        let Some((x, y)) = self.measured(r).await? else { return Ok(format!("erro: ref {r} nao existe (rode snapshot de novo)")) };
+        let Some((x, y)) = self.measured(r).await? else { return Ok(self.no_ref(r)) };
         self.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y})).await?;
         self.frame().await;
         Ok(format!("ok: hover {r}"))
+    }
+
+    /// `upload <alvo> <arquivo...>` com os arquivos já conferidos e nesta máquina (o app resolve os caminhos antes): no
+    /// `input[type=file]` do alvo, ou no seletor que o clique no alvo abriu; sem alvo, no seletor que a página já abriu.
+    /// Só o caminho vai à página: o Chromium lê o arquivo do disco.
+    async fn upload(&self, r: &str, files: &[String]) -> Result<String, String> {
+        if files.is_empty() { return Ok("erro: upload precisa de ao menos um arquivo".into()); }
+        let shown = if r.is_empty() { "no seletor aberto".to_owned() } else { r.to_owned() };
+        // Seletor aberto pela página (o de antes ou o que o clique no alvo abriu): recusa abaixo não o gasta, e o
+        // agente repete sem alvo com os arquivos certos.
+        let (chooser, opened) = if r.is_empty() {
+            let open = self.state.borrow().chooser;
+            match open {
+                Some(chooser) => (chooser, true),
+                None => return Ok(self.failed("target_missing", "erro: upload: a página não tem seletor de arquivo aberto; passe o alvo: o campo de arquivo ou o botão que abre o seletor (upload <alvo> <caminho...>)".into())),
+            }
+        } else {
+            if let Err(why) = self.resolve("upload", r).await? { return Ok(why); }
+            let Some(node) = self.state.borrow().refs.get(r).copied() else { return Ok(self.no_ref(r)) };
+            match self.file_input(node).await? {
+                Some(multiple) => (Chooser { node, multiple }, false),
+                None => match self.open_chooser(r).await? { Ok(chooser) => (chooser, true), Err(why) => return Ok(why) },
+            }
+        };
+        let keep = || if opened { self.state.borrow_mut().chooser = Some(chooser); };
+        if files.len() > 1 && !chooser.multiple {
+            keep();
+            return Ok(format!("erro: upload {shown}: o campo aceita um arquivo só, e vieram {}", files.len()));
+        }
+        let quiet = self.arm_quiet(true).await;
+        // A espera acima dá tempo de a pessoa pausar: nada vai à página pausada, e o seletor fica para a próxima.
+        if let Some(why) = self.blocked() { self.drop_quiet().await; keep(); return Ok(why.into()); }
+        self.state.borrow_mut().chooser = None;
+        self.input_sent.set(Some(FILES_SENT));
+        if let Err(e) = self.call("DOM.setFileInputFiles", json!({"files": files, "backendNodeId": chooser.node})).await {
+            self.drop_quiet().await;
+            keep();
+            return Ok(format!("erro: upload {shown}: a página não aceitou os arquivos: {e}"));
+        }
+        let names = files.iter().map(|f| file_name(f)).collect::<Vec<_>>().join(", ");
+        let after = self.calm("upload", quiet, 150).await;
+        Ok(format!("ok: upload {names}{after}"))
+    }
+
+    /// `Some(multiple)` quando o nó é um `input[type=file]`.
+    async fn file_input(&self, node: i64) -> Result<Option<bool>, String> {
+        let described = self.call("DOM.describeNode", json!({"backendNodeId": node})).await?;
+        let node = &described["node"];
+        if !node["nodeName"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("input")) { return Ok(None); }
+        let attributes: Vec<&str> = node["attributes"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        let pairs: Vec<(&str, &str)> = attributes.chunks(2).map(|c| (c[0], c.get(1).copied().unwrap_or(""))).collect();
+        let file = pairs.iter().any(|(name, value)| name.eq_ignore_ascii_case("type") && value.eq_ignore_ascii_case("file"));
+        Ok(file.then(|| pairs.iter().any(|(name, _)| name.eq_ignore_ascii_case("multiple"))))
+    }
+
+    /// Clica no alvo (o botão "Carregar do computador", que chama `input.click()`) e pega o seletor que abriu. O seletor
+    /// fica com o app enquanto isso: no Linux sempre, no Windows só agora, para o do sistema não aparecer para a pessoa.
+    async fn open_chooser(&self, r: &str) -> Result<Result<Chooser, String>, String> {
+        struct Awaiting<'a>(&'a Cell<bool>);
+        impl Drop for Awaiting<'_> { fn drop(&mut self) { self.0.set(false); } }
+        if !self.intercept_always.get() { self.intercept_left_on.set(true); }
+        self.call("Page.setInterceptFileChooserDialog", json!({"enabled": true})).await
+            .map_err(|e| format!("upload {r}: o navegador não deixou pegar o seletor de arquivo: {e}"))?;
+        self.state.borrow_mut().chooser = None;
+        let found = async {
+            let _awaiting = { self.awaiting_chooser.set(true); Awaiting(&self.awaiting_chooser) };
+            let clicked = self.click_as("upload", r).await?;
+            if clicked.starts_with("erro:") { return Ok(Err(clicked)); }
+            let mut waited = 0;
+            while waited < CHOOSER_MS {
+                if let Some(chooser) = self.state.borrow_mut().chooser.take() { return Ok(Ok(chooser)); }
+                self.page.sleep(POLL_MS).await;
+                waited += POLL_MS;
+            }
+            Ok::<_, String>(Err(self.failed("target_missing", format!("erro: upload {r}: o clique em {r} não abriu seletor de arquivo em {} s; o alvo é o campo de arquivo ou o botão que o abre?", CHOOSER_MS / 1000))))
+        }.await;
+        if self.intercept_left_on.get() { self.release_chooser().await; }
+        found
+    }
+
+    /// Devolve o seletor de arquivo ao WebView2; falhou, o próximo verbo tenta de novo.
+    async fn release_chooser(&self) {
+        match self.call("Page.setInterceptFileChooserDialog", json!({"enabled": false})).await {
+            Ok(_) => self.intercept_left_on.set(false),
+            Err(e) => eprintln!("[nav] seletor de arquivo do sistema nao voltou: {e}"),
+        }
     }
 
     async fn eval(&self, js: &str) -> Result<String, String> {
@@ -1083,10 +1267,10 @@ impl<P: Page> Controller<P> {
             self.page.sleep(POLL_MS).await;
             waited += POLL_MS + spent;
         }
-        Ok(match cross.get() {
+        Ok(self.failed("wait_timeout", match cross.get() {
             0 => format!("erro: wait {joined} nao aconteceu em {limit}ms"),
             n => format!("erro: wait {joined} nao aconteceu em {limit}ms {}", cross_note(n, "wait --text")),
-        })
+        }))
     }
 
     /// Navegação pedida por verbo: as refs antigas morrem já, e a resposta só sai com o documento novo carregado.
@@ -1107,7 +1291,7 @@ impl<P: Page> Controller<P> {
             self.page.sleep(POLL_MS).await;
             waited += POLL_MS + t0.elapsed().as_millis() as u64;
         }
-        Ok(format!("erro: {verb}: a pagina nao terminou de carregar em {WAIT_MS}ms"))
+        Ok(self.failed("wait_timeout", format!("erro: {verb}: a pagina nao terminou de carregar em {WAIT_MS}ms")))
     }
 
     async fn goto(&self, url: &str) -> Result<String, String> {
@@ -1349,6 +1533,10 @@ impl Page for CdpPage {
     fn panel_size(&self) -> Option<(u32, u32, f32)> { self.cdp.viewport.panel.get() }
     #[cfg(target_os = "linux")]
     fn hold_size(&self, held: bool) { self.cdp.viewport.held.set(held) }
+    #[cfg(target_os = "linux")]
+    fn closed(&self) -> bool { !self.cdp.browser().alive() }
+    #[cfg(target_os = "windows")]
+    fn closed(&self) -> bool { self.cdp.closed() }
     fn background<T: Send + 'static>(&self, work: impl FnOnce() -> T + Send + 'static) -> impl Future<Output = T> {
         self.executor.spawn(async move { work() })
     }
@@ -1364,7 +1552,7 @@ mod tests {
     /// `stuck`: método (ou função do `callFunctionOn`) que nunca responde, como página presa num laço de JS.
     /// `panel`/`held`: o lado do motor do painel, que guarda o tamanho aplicado e obedece ao layout pedido.
     struct Fake { calls: RefCell<Vec<(String, Value)>>, answer: Box<dyn Fn(&str, &Value) -> Result<Value, String>>, stuck: &'static str,
-        panel: Cell<Option<(u32, u32, f32)>>, held: Cell<bool> }
+        panel: Cell<Option<(u32, u32, f32)>>, held: Cell<bool>, gone: Cell<bool> }
     /// A espera depois da ação responde como numa página que assentou, salvo quando o teste responde ela mesma.
     fn fake(answer: impl Fn(&str, &Value) -> Result<Value, String> + 'static, stuck: &'static str) -> Fake {
         let answer = move |m: &str, p: &Value| {
@@ -1376,11 +1564,12 @@ mod tests {
                 _ => said,
             })
         };
-        Fake { calls: RefCell::default(), answer: Box::new(answer), stuck, panel: Cell::new(None), held: Cell::new(false) }
+        Fake { calls: RefCell::default(), answer: Box::new(answer), stuck, panel: Cell::new(None), held: Cell::new(false), gone: Cell::new(false) }
     }
     impl Page for Fake {
         fn panel_size(&self) -> Option<(u32, u32, f32)> { self.panel.get() }
         fn hold_size(&self, held: bool) { self.held.set(held) }
+        fn closed(&self) -> bool { self.gone.get() }
         fn call(&self, method: &str, params: Value) -> impl Future<Output = Result<Value, String>> {
             self.calls.borrow_mut().push((method.into(), params.clone()));
             // `stuck` também casa a função de um `Runtime.callFunctionOn`: só aquela chamada fica presa.
@@ -1392,7 +1581,8 @@ mod tests {
     fn ctl(answer: impl Fn(&str, &Value) -> Result<Value, String> + 'static) -> Controller<Fake> {
         Controller::new(fake(answer, ""), false)
     }
-    fn text(r: Reply) -> String { match r { Reply::Text(t) => t, Reply::Png(_) => "png".into() } }
+    fn text(r: Reply) -> String { match r { Reply::Text(t) | Reply::Error(_, t) => t, Reply::Png(_) => "png".into() } }
+    fn code(r: &Reply) -> Option<&'static str> { match r { Reply::Error(code, _) => Some(code), _ => None } }
     fn methods(c: &Controller<Fake>) -> Vec<String> { c.page.calls.borrow().iter().map(|(m, _)| m.clone()).collect() }
     fn s(v: &[&str]) -> Vec<String> { v.iter().map(|x| x.to_string()).collect() }
 
@@ -1424,7 +1614,7 @@ mod tests {
         let c = ctl(move |m, _| Ok(if m == "Page.captureScreenshot" { json!({"data": data}) } else { json!({}) }));
         match block_on(c.run("shot", &s(&["/tmp/x.png", "--max", "1568"]))) {
             Reply::Png(png) => assert_eq!(size_of(&png), (1568, 980)),
-            Reply::Text(t) => panic!("{t}"),
+            Reply::Text(t) | Reply::Error(_, t) => panic!("{t}"),
         }
         assert!(text(block_on(c.run("shot", &s(&["/tmp/x.png", "--max", "0"])))).starts_with("erro: shot: --max"));
         assert!(text(block_on(c.run("shot", &s(&["/tmp/x.png", "--max", "abc"])))).starts_with("erro: shot: --max"));
@@ -2094,7 +2284,37 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
         assert_eq!(text(block_on(c.run("url", &[]))), "ok: \"http://a/\"");
     }
 
-    fn in_ms(ms: u64) -> Instant { Instant::now() + std::time::Duration::from_millis(ms) }
+    /// Prazo com o que resta já decidido: o teste não depende do relógio.
+    struct Left(u64);
+    impl Deadline for Left { fn left_ms(&self) -> u64 { self.0 } }
+
+    /// Cada recusa sai com o código da causa, decidido onde nasceu: é ele que vai no cabeçalho do `/cmd`.
+    #[test]
+    fn refusals_carry_the_code_of_their_cause() {
+        let c = stuck_click();
+        block_on(c.run("snapshot", &[]));
+        assert_eq!(code(&block_on(c.run("hover", &s(&["@e9"])))), Some("ref_invalid"));
+        assert_eq!(code(&block_on(c.run("click", &s(&["@e1"])))), Some("verb_unconfirmed"));
+        assert_eq!(code(&block_on(c.run("url", &[]))), None, "resposta boa não leva código");
+        c.set_dialog(Some(("confirm".into(), "Excluir?".into(), String::new())));
+        assert_eq!(code(&block_on(c.run("click", &s(&["@e1"])))), Some("dialog_open"));
+
+        let missing = ctl(|m, p| Ok(if m == "Runtime.evaluate" && finder(p) { json!({"result": {"type": "string", "value": "nenhum"}}) } else { json!({}) }));
+        assert_eq!(code(&block_on(missing.run("click", &s(&["Salvar"])))), Some("target_missing"));
+        let many = ctl(|m, p| Ok(if m == "Runtime.evaluate" && finder(p) { json!({"result": {"type": "string", "value": "varios:2:a, b"}}) } else { json!({}) }));
+        assert_eq!(code(&block_on(many.run("hover", &s(&["Salvar"])))), Some("target_ambiguous"));
+        let waiting = ctl(|_, _| Ok(json!({"result": {"value": "http://a/"}})));
+        assert_eq!(code(&block_on(waiting.run("wait", &s(&["--url", "/done"])))), Some("wait_timeout"));
+        assert_eq!(code(&block_on(waiting.run("goto", &s(&["http://b/"])))), Some("wait_timeout"), "carga que não termina");
+    }
+
+    #[test]
+    fn a_cdp_error_after_the_browser_left_is_cdp_closed() {
+        let c = ctl(|_, _| Err("chromium_exited: o Chromium fechou".into()));
+        assert_eq!(code(&block_on(c.run("text", &[]))), None, "erro da página com o navegador vivo não é queda");
+        c.page.gone.set(true);
+        assert_eq!(code(&block_on(c.run("text", &[]))), Some("cdp_closed"));
+    }
 
     /// O teto que a resposta do verbo cortado cita (`… em N ms …`).
     fn ceiling_in(said: &str) -> u64 {
@@ -2105,7 +2325,7 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
     fn a_shorter_deadline_bounds_the_verb_below_it() {
         let c = stuck_click();
         block_on(c.run("snapshot", &[]));
-        let said = text(block_on(c.run_until("click", &s(&["@e1"]), None, Some(in_ms(8000)))));
+        let said = text(block_on(c.run_until("click", &s(&["@e1"]), None, Some(Left(8000)))));
         assert!(said.starts_with("erro: click não respondeu em ") && said.ends_with("(preso em Input.dispatchMouseEvent)"), "{said}");
         assert!((5000..=6000).contains(&ceiling_in(&said)), "{said}");
         assert_eq!(verb_ceiling("click", &s(&["@e1"]), Some(8000)), Some(6000));
@@ -2118,9 +2338,8 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
     fn the_ceiling_uses_only_what_is_left_of_the_deadline() {
         let c = stuck_click();
         block_on(c.run("snapshot", &[]));
-        let deadline = in_ms(8000);
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        let said = text(block_on(c.run_until("click", &s(&["@e1"]), None, Some(deadline))));
+        // 50 ms dos 8 s já passaram na fila.
+        let said = text(block_on(c.run_until("click", &s(&["@e1"]), None, Some(Left(7950)))));
         assert!((4000..6000).contains(&ceiling_in(&said)), "{said}");
     }
 
@@ -2129,10 +2348,10 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
     fn a_verb_whose_deadline_expired_in_the_queue_never_touches_the_page() {
         let c = stuck_click();
         block_on(c.run("snapshot", &[]));
-        let expired = Instant::now();
         let (first, second) = block_on(futures::future::join(c.run("click", &s(&["@e1"])),
-            c.run_until("click", &s(&["@e1"]), None, Some(expired))));
+            c.run_until("click", &s(&["@e1"]), None, Some(Left(0)))));
         assert!(text(first).starts_with("erro: click não respondeu"));
+        assert_eq!(code(&second), Some("queue_deadline"));
         assert_eq!(text(second), "erro: click não começou: o prazo de quem pediu venceu na fila");
         let input = c.page.calls.borrow().iter().filter(|(m, _)| m.starts_with("Input.")).count();
         assert_eq!(input, 2, "só o botão apertado e solto pelo primeiro");
@@ -2145,7 +2364,7 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
         assert_eq!(text(block_on(c.run("wait", &s(&["--idle", "--timeout", "30000"])))), "erro: wait não respondeu em 32000 ms (preso em Network.enable)");
         // O prazo de quem espera continua mandando.
         assert_eq!(verb_ceiling("wait", &s(&["--idle", "--timeout", "30000"]), Some(10_000)), Some(8000));
-        let said = text(block_on(c.run_until("wait", &s(&["--idle", "--timeout", "30000"]), None, Some(in_ms(10_000)))));
+        let said = text(block_on(c.run_until("wait", &s(&["--idle", "--timeout", "30000"]), None, Some(Left(10_000)))));
         assert!((7000..=8000).contains(&ceiling_in(&said)) && said.ends_with("(preso em Network.enable)"), "{said}");
         assert_eq!(verb_ceiling("wait", &s(&["30000"]), None), Some(32_000), "a pausa em ms é o teto dela");
         assert_eq!(verb_ceiling("click", &s(&["@e1"]), None), Some(VERB_MS));
@@ -2160,7 +2379,7 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
             assert_eq!(verb_ceiling(verb, &s(&["http://a/"]), Some(45_000)), Some(43_000), "{verb}");
         }
         let c = Controller::new(fake(|_, _| Ok(json!({})), "Page.navigate"), false);
-        let said = text(block_on(c.run_until("goto", &s(&["http://a/"]), None, Some(in_ms(8000)))));
+        let said = text(block_on(c.run_until("goto", &s(&["http://a/"]), None, Some(Left(8000)))));
         assert!(said.starts_with("erro: goto não respondeu em ") && (5000..=6000).contains(&ceiling_in(&said)), "{said}");
     }
 
@@ -2232,5 +2451,152 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
         let c = ctl(|_, _| Ok(json!({})));
         assert!(text(block_on(c.run("tab-list", &[]))).starts_with("erro: o app nativo ainda nao tem abas"));
         assert_eq!(text(block_on(c.run("voar", &[]))), "erro: verbo desconhecido: voar");
+    }
+
+    #[test]
+    fn upload_args_tell_the_target_from_the_files() {
+        assert_eq!(upload_args(&s(&["@e1", "/tmp/a.mp4", "/tmp/b.png"])), Ok((Some("@e1".into()), s(&["/tmp/a.mp4", "/tmp/b.png"]))));
+        assert_eq!(upload_args(&s(&["Carregar do computador", "~/v.mp4"])), Ok((Some("Carregar do computador".into()), s(&["~/v.mp4"]))));
+        // Sem alvo: o primeiro já é caminho, e vale o seletor que a página abriu.
+        assert_eq!(upload_args(&s(&["/tmp/a.mp4"])), Ok((None, s(&["/tmp/a.mp4"]))));
+        assert_eq!(upload_args(&s(&["C:\\Users\\a.mp4"])), Ok((None, s(&["C:\\Users\\a.mp4"]))));
+        assert!(upload_args(&s(&["@e1"])).is_err(), "alvo sem arquivo");
+        assert!(upload_args(&s(&["css=#f"])).is_err(), "alvo sem arquivo");
+        assert_eq!(upload_args(&s(&["out/demo.mp4"])), Ok((None, s(&["out/demo.mp4"]))), "um argumento só é arquivo");
+        assert!(upload_args(&[]).is_err());
+    }
+
+    /// Página com um alvo `@e1` (backend 7) que é `node` (`INPUT` com atributos, ou um botão).
+    fn upload_page(node: Value, chooser: Option<Value>) -> std::rc::Rc<Controller<Fake>> { upload_page_pausing(node, chooser, false) }
+
+    /// `pause_on_arm`: a pessoa pausa enquanto o verbo arma a espera da página, logo antes de entregar.
+    fn upload_page_pausing(node: Value, chooser: Option<Value>, pause_on_arm: bool) -> std::rc::Rc<Controller<Fake>> {
+        let me: std::rc::Rc<RefCell<std::rc::Weak<Controller<Fake>>>> = std::rc::Rc::default();
+        let weak = me.clone();
+        let pause_once = Cell::new(pause_on_arm);
+        let c = std::rc::Rc::new(ctl(move |m, p| Ok(match m {
+            "Accessibility.getFullAXTree" => tree(),
+            "DOM.describeNode" => json!({"node": node}),
+            "DOM.getBoxModel" => json!({"model": {"content": [0, 0, 20, 0, 20, 10, 0, 10]}}),
+            // O clique no botão faz a página abrir o seletor, como o `input.click()` do "Carregar do computador".
+            "Input.dispatchMouseEvent" if p["type"] == "mousePressed" => {
+                if let (Some(event), Some(c)) = (&chooser, weak.borrow().upgrade()) { c.on_event("Page.fileChooserOpened", event); }
+                json!({})
+            }
+            "Runtime.evaluate" if p["expression"].as_str().is_some_and(|e| e.starts_with("(typeof window.__hangarSonda")) => json!({"result": {"value": 1}}),
+            "Runtime.evaluate" if p["expression"].as_str().is_some_and(|e| e.starts_with(QUIET_ARM)) && pause_once.replace(false) => {
+                if let Some(c) = weak.borrow().upgrade() { c.set_paused(true); }
+                json!({})
+            }
+            _ => json!({}),
+        })));
+        *me.borrow_mut() = std::rc::Rc::downgrade(&c);
+        block_on(c.run("snapshot", &[]));
+        c
+    }
+
+    #[test]
+    fn a_pause_while_the_upload_waits_sends_nothing_and_keeps_the_chooser() {
+        let opened = json!({"frameId": "f", "mode": "selectSingle", "backendNodeId": 9});
+        let c = upload_page_pausing(json!({"nodeName": "BUTTON", "attributes": []}), Some(opened), true);
+        c.on_event("Page.fileChooserOpened", &json!({"frameId": "f", "mode": "selectSingle", "backendNodeId": 9}));
+        assert_eq!(text(block_on(c.run("upload", &s(&["/tmp/a"])))), PAUSED);
+        assert!(files_set(&c).is_empty(), "pausado, nada vai à página");
+        c.set_paused(false);
+        assert_eq!(text(block_on(c.run("upload", &s(&["/tmp/a"])))), "ok: upload a", "o seletor continuou aberto para a próxima");
+    }
+
+    /// Fora do Linux o `upload` liga a interceptação só enquanto age; cortado no clique, o verbo seguinte a desliga.
+    #[test]
+    fn an_upload_cut_mid_click_gives_the_chooser_back_on_the_next_verb() {
+        let c = Controller::new(fake(|m, p| Ok(match m {
+            "Accessibility.getFullAXTree" => tree(),
+            "DOM.describeNode" => json!({"node": {"nodeName": "BUTTON", "attributes": []}}),
+            "DOM.getBoxModel" => json!({"model": {"content": [0, 0, 20, 0, 20, 10, 0, 10]}}),
+            "Page.getNavigationHistory" => json!({"currentIndex": 0, "entries": [{"url": "http://a/"}]}),
+            "Runtime.evaluate" if p["expression"].as_str().is_some_and(|e| e.starts_with("(typeof window.__hangarSonda")) => json!({"result": {"value": 1}}),
+            _ => json!({}),
+        }), "Input.dispatchMouseEvent"), false);
+        c.intercept_always.set(false);
+        block_on(c.run("snapshot", &[]));
+        assert!(text(block_on(c.run("upload", &s(&["@e1", "/tmp/a"])))).starts_with("erro: upload não respondeu"));
+        block_on(c.run("url", &[]));
+        let intercept: Vec<Value> = c.page.calls.borrow().iter().filter(|(m, _)| m == "Page.setInterceptFileChooserDialog").map(|(_, p)| p["enabled"].clone()).collect();
+        assert_eq!(intercept, [json!(true), json!(false)]);
+    }
+
+    fn files_set(c: &Controller<Fake>) -> Vec<Value> {
+        c.page.calls.borrow().iter().filter(|(m, _)| m == "DOM.setFileInputFiles").map(|(_, p)| p.clone()).collect()
+    }
+
+    #[test]
+    fn upload_into_a_file_input_sends_only_the_paths() {
+        let c = upload_page(json!({"nodeName": "INPUT", "attributes": ["type", "file", "multiple", ""]}), None);
+        assert_eq!(text(block_on(c.run("upload", &s(&["@e1", "/tmp/a.mp4", "/tmp/b.png"])))), "ok: upload a.mp4, b.png");
+        assert_eq!(files_set(&c), [json!({"files": ["/tmp/a.mp4", "/tmp/b.png"], "backendNodeId": 7})]);
+        assert!(!methods(&c).iter().any(|m| m == "Input.dispatchMouseEvent"), "campo de arquivo não precisa de clique");
+    }
+
+    #[test]
+    fn upload_through_a_button_fills_the_chooser_it_opened() {
+        let opened = json!({"frameId": "f", "mode": "selectSingle", "backendNodeId": 9});
+        let c = upload_page(json!({"nodeName": "BUTTON", "attributes": []}), Some(opened));
+        assert_eq!(text(block_on(c.run("upload", &s(&["@e1", "/tmp/a.mp4"])))), "ok: upload a.mp4");
+        assert_eq!(files_set(&c), [json!({"files": ["/tmp/a.mp4"], "backendNodeId": 9})]);
+        assert!(methods(&c).iter().any(|m| m == "Page.setInterceptFileChooserDialog"));
+        assert!(!c.awaits_chooser(), "o painel volta a mostrar o seletor do sistema para a pessoa");
+    }
+
+    #[test]
+    fn upload_refuses_what_the_page_cannot_take() {
+        let c = upload_page(json!({"nodeName": "BUTTON", "attributes": []}), None);
+        let r = block_on(c.run("upload", &s(&["@e1", "/tmp/a.mp4"])));
+        assert_eq!(code(&r), Some("target_missing"));
+        assert!(text(r).contains("não abriu seletor de arquivo"));
+        let r = block_on(c.run("upload", &s(&["/tmp/a.mp4"])));
+        assert_eq!(code(&r), Some("target_missing"), "sem alvo e sem seletor aberto");
+        let single = upload_page(json!({"nodeName": "INPUT", "attributes": ["type", "file"]}), None);
+        assert!(text(block_on(single.run("upload", &s(&["@e1", "/tmp/a", "/tmp/b"])))).contains("aceita um arquivo só"));
+        assert!(files_set(&c).is_empty() && files_set(&single).is_empty());
+    }
+
+    #[test]
+    fn upload_after_a_click_that_opens_a_chooser() {
+        let opened = json!({"frameId": "f", "mode": "selectMultiple", "backendNodeId": 9});
+        let c = upload_page(json!({"nodeName": "BUTTON", "attributes": []}), Some(opened));
+        assert!(text(block_on(c.run("click", &s(&["@e1"])))).ends_with("entregue os arquivos com upload <caminho...>"));
+        assert_eq!(text(block_on(c.run("upload", &s(&["/tmp/a", "/tmp/b"])))), "ok: upload a, b");
+        assert_eq!(code(&block_on(c.run("upload", &s(&["/tmp/a"])))), Some("target_missing"), "o seletor preenchido não vale de novo");
+        assert_eq!(files_set(&c), [json!({"files": ["/tmp/a", "/tmp/b"], "backendNodeId": 9})]);
+    }
+
+    /// Seletor de um arquivo só: a recusa de dois não o gasta, e a repetição com um entra nele.
+    #[test]
+    fn a_refused_upload_keeps_the_open_chooser() {
+        let opened = json!({"frameId": "f", "mode": "selectSingle", "backendNodeId": 9});
+        let c = upload_page(json!({"nodeName": "BUTTON", "attributes": []}), Some(opened));
+        block_on(c.run("click", &s(&["@e1"])));
+        assert!(text(block_on(c.run("upload", &s(&["/tmp/a", "/tmp/b"])))).contains("aceita um arquivo só"));
+        assert_eq!(text(block_on(c.run("upload", &s(&["/tmp/a"])))), "ok: upload a");
+        assert_eq!(files_set(&c), [json!({"files": ["/tmp/a"], "backendNodeId": 9})]);
+        // Com alvo: o seletor que o clique abriu também fica para a repetição sem alvo.
+        let opened = json!({"frameId": "f", "mode": "selectSingle", "backendNodeId": 11});
+        let c = upload_page(json!({"nodeName": "BUTTON", "attributes": []}), Some(opened));
+        assert!(text(block_on(c.run("upload", &s(&["@e1", "/tmp/a", "/tmp/b"])))).contains("aceita um arquivo só"));
+        assert_eq!(text(block_on(c.run("upload", &s(&["/tmp/a"])))), "ok: upload a");
+        assert_eq!(files_set(&c), [json!({"files": ["/tmp/a"], "backendNodeId": 11})]);
+    }
+
+    #[test]
+    fn extension_probes_are_not_page_errors() {
+        let c = ctl(|_, _| Ok(json!({})));
+        let seen = std::rc::Rc::new(Cell::new(0));
+        let count = seen.clone();
+        c.on_page_error(move |e| if e.is_some() { count.set(count.get() + 1) });
+        let entry = |url: &str| json!({"entry": {"level": "error", "text": "Failed to load resource: net::ERR_FAILED", "url": url}});
+        for _ in 0..3 { c.on_event("Log.entryAdded", &entry("chrome-extension://invalid/")); }
+        assert_eq!((seen.get(), c.console(false).contains("ERR_FAILED")), (0, false));
+        c.on_event("Log.entryAdded", &entry("https://site.test/app.js"));
+        assert_eq!(seen.get(), 1, "erro da página continua contando");
     }
 }

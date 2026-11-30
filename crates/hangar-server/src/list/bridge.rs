@@ -5,7 +5,8 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use hangar_core::clock::wall_now;
+use std::time::{Duration, Instant};
 
 use hangar_api::session::SessionRow;
 use serde_json::Value;
@@ -174,7 +175,7 @@ impl<T> Guarded<T> {
 
 /// O que a decoração das linhas Claude e de todas guarda entre rodadas.
 #[derive(Default)]
-struct Decor { context: ContextCache, agy: super::agy_context::AgyContextCache, replies: ReplyCache, limits: super::limit::LimitWatch, refusals: super::limit::LimitWatch }
+struct Decor { context: ContextCache, agy: super::agy_context::AgyContextCache, replies: ReplyCache, limits: super::limit::LimitWatch, refusals: super::limit::LimitWatch, stops: super::limit::LimitWatch }
 
 /// Marcadores junto da classificação: duas produções seguidas não releem tudo do zero.
 #[derive(Default)]
@@ -196,6 +197,10 @@ struct Caches {
     /// Avisos de limite que a rodada viu, à espera do vigia da troca de conta.
     limits: Mutex<Vec<crate::runtime::gateway::LimitHit>>,
     refusals: Mutex<Vec<crate::runtime::gateway::AuthHit>>,
+    /// Fins de turno do Claude com terminal, à espera da agenda de continuar depois da queda.
+    stops: Mutex<Vec<hangar_auto_continue::StopHit>>,
+    /// Contagem da fila de cada sessão, relida só quando o arquivo dela muda.
+    queue: super::queue_count::QueueCounts,
 }
 
 struct GitGate { at: Instant, activity: u64, fingerprint: Option<Vec<u128>> }
@@ -292,8 +297,6 @@ fn joined(e: tokio::task::JoinError, detail: &'static str) -> ListError {
     tracing::error!(code = "list_task_failed", detail, panic = e.is_panic(), "ponte da lista: tarefa interrompida");
     fail("list_task_failed", detail)
 }
-
-fn wall_now() -> f64 { SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64()) }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
@@ -407,7 +410,18 @@ impl ListBridge {
             row.options = state.options;
             row.interaction_id = state.interaction_id;
             // A pergunta que o plugin segura vai inteira, com o ID do formulário: o card a responde pelo `/answer`.
-            if let Some(form) = state.codex_question { row.ask_form = Some(Value::Object(form)); }
+            if let Some(mut form) = state.codex_question {
+                // O plugin guarda só o ID do pedido (`ask:<chamada>`) e as perguntas: a chamada e a marca de repasse, que o
+                // retorno da filha procura, saem dele e do registro do hook da mesma chamada.
+                if let Some(call) = form.get("request_id").and_then(Value::as_str).and_then(|id| id.strip_prefix("ask:"))
+                    .filter(|call| !call.is_empty()).map(str::to_owned) {
+                    if let Some(source) = row.jsonl.as_deref().and_then(|jsonl| crate::state::ask::source_of_call(std::path::Path::new(jsonl), &call)) {
+                        form.insert("source".into(), source.into());
+                    }
+                    form.insert("tool_use_id".into(), call.into());
+                }
+                row.ask_form = Some(Value::Object(form));
+            }
             if let Ok(local) = &reading.facts { row.pending_questions = row.pending_questions.max(local.questions.len().min(u32::MAX as usize) as u32); }
         }
     }
@@ -491,6 +505,9 @@ impl ListBridge {
             None => Ok(None),
         }
     }
+
+    /// As linhas da última rodada boa, sem pedir outra; `None` antes da primeira.
+    pub(crate) fn last_rows(&self) -> Option<Arc<Vec<SessionRow>>> { lock(&self.last_good).as_ref().map(|(_, _, rows)| rows.clone()) }
 
     fn recent_row(&self, name: &str) -> Option<SessionRow> {
         let epoch = self.epoch.load(Ordering::SeqCst);
@@ -660,6 +677,7 @@ impl ListBridge {
         self.flush_notes();
         let Some((mut changed, effects)) = done else { return Ok(Partial::Unchanged) };
         crate::dictation::rename_suggestion::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed).await;
+        crate::auto_continue::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
         let plugins = self.plugin_facts(&changed).await;
         self.project_plugins(&mut changed, &plugins);
         public_problems(&mut changed);
@@ -788,6 +806,8 @@ impl ListBridge {
         }
         let terminal = match self.plugin_runtime.get() { Some(registry) => registry.terminal_problems().await, None => BTreeMap::new() };
         let problems = claude_problems(&rows, &facts.problems, &terminal);
+        // Os caminhos saem das entradas abertas, sem pedir ao ator: um ocupado não atrasa a lista.
+        let queue_files = match self.plugin_runtime.get() { Some(registry) => registry.queue_files().await, None => Default::default() };
         let (env, caches) = (self.env.clone(), self.caches.clone());
         let inputs = Arc::new(RoundInputs { targets: Arc::new(targets),
             headless: runtime.map(|by_key| headless_by_name(&rows, by_key)), facts: facts.clone(), agent_pids, problems });
@@ -806,6 +826,7 @@ impl ListBridge {
             let io = MuxCapture::new(env.capture_program.clone(), CAPTURE_TIMEOUT, inp.targets.clone());
             // Antes do `pre`: a rodada parcial reclassifica a partir dele e não pode perder as portas.
             super::ports::fill(&mut rows, &round_panes, &inp.agent_pids, &round_children, &dirs);
+            caches.queue.fill(&mut rows, &queue_files);
             let pre: Vec<SessionRow> = if keep { rows.iter().filter(|r| r.provider == "claude").cloned().collect() } else { Vec::new() };
             let (stall, wall) = (inp.facts.stall_seconds, io.wall());
             for row in rows.iter_mut().filter(|r| r.provider == "codex") {
@@ -836,6 +857,7 @@ impl ListBridge {
         self.demote(effects);
         let mut rows = rows;
         crate::dictation::rename_suggestion::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows).await;
+        crate::auto_continue::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
         self.project_plugins(&mut rows, &plugins);
         public_problems(&mut rows);
         rows.extend(aside);
@@ -959,6 +981,15 @@ impl ListBridge {
             match self.plugin_runtime.get() {
                 Some(runtime) => runtime.auth_failed(&hit.name, hit.account.map(PathBuf::from), &hit.code),
                 None => self.facts.diag.report("rust.list_limit_seen", &hit.name, "auth_no_runtime", "a lista viu a recusa do login sem o runtime para entregá-la"),
+            }
+        }
+        let stops = std::mem::take(&mut *self.caches.stops.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        for hit in stops {
+            match self.plugin_runtime.get() {
+                Some(runtime) => runtime.turn_stopped(hit),
+                // O fim normal é a maioria: só a parada passageira perdida vai ao diário.
+                None if hit.kind.is_transient() => self.facts.diag.report("rust.list_limit_seen", &hit.name, "stop_no_runtime", "a lista viu a parada passageira sem o runtime para entregá-la"),
+                None => {}
             }
         }
     }
@@ -1114,10 +1145,20 @@ impl ListBridge {
                 // A linha não traz o detalhe do problema: vão o estado e o tipo da sessão, que situam o código.
                 list_facts::note_with("rust.problem_hidden", &row.name, code.to_owned(), "aviso de diagnóstico fora da tela",
                     serde_json::json!({"via": "lista", "estado": &row.state, "provider": &row.provider, "sem_terminal": if row.headless { 1 } else { 0 }}));
+                // A lista não tem o detalhe: a causa sai `other`, num registro separado do que a conversa grava com causa.
+                if let Some((code, cause)) = crate::problem_gate::health(code, None)
+                    && crate::warn_limit::allow(Some(&row.name), &format!("health_list:{code}")) {
+                    crate::telemetry_hooks::report_health(code, cause, hangar_usage_diary::Severity::Warn, Some(&row.name), Vec::new(), None);
+                }
                 row.problema = None;
             }
-            let gate = gates.entry(row.name.clone()).or_default();
-            if matches!(gate.admit(row.problema.as_deref(), now, hold), Gate::Hold(_)) { row.problema = None; }
+            let (gate, first) = gates.entry(row.name.clone()).or_default().admit_noting(row.problema.as_deref(), now, hold);
+            if matches!(gate, Gate::Hold(_)) { row.problema = None; }
+            // Só a passagem de esperando para mostrado: o tique seguinte devolve `Show` de novo.
+            if first && let (Some(telemetry), Some(code)) = (crate::telemetry_hooks::installed(), row.problema.as_deref()) {
+                telemetry.count(hangar_telemetry::events::Event::ProblemShown,
+                    hangar_telemetry::events::Dims::new().with("code", hangar_telemetry::events::Code::known(code, crate::problem_gate::SCREEN)), 1);
+            }
             self.shown.set(&row.name, row.problema.as_deref());
         }
     }
@@ -1257,6 +1298,9 @@ fn decorate(env: &ListEnv, caches: &Caches, dirs: &Dirs, config_dirs: &[PathBuf]
                 let account = super::context::config_dir_of(row.conta.as_deref()).unwrap_or_else(|| dirs.claude.clone());
                 caches.refusals.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(crate::runtime::gateway::AuthHit {
                     name: row.name.clone(), account: Some(account.to_string_lossy().into_owned()), code });
+            }
+            if let Some(hit) = d.stops.seen_stop(row, started) {
+                caches.stops.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(hit);
             }
         }
         for (name, error) in d.replies.decorate(rows, |_| None) {
@@ -1495,6 +1539,29 @@ mod tests {
         assert_eq!(round("working", INTERACTION_UNAVAILABLE).1, None, "P1: fora da espera, diário");
         assert_eq!(round("awaiting_input", INTERACTION_UNAVAILABLE).1.as_deref(), Some(INTERACTION_UNAVAILABLE), "P1: esperando a pessoa, tela");
         assert_eq!(round("idle", "headless_processo_caiu").1.as_deref(), Some("headless_processo_caiu"), "de tela segue saindo");
+    }
+
+    /// O problema que segue na tela por várias rodadas conta uma vez; código fora da lista sai `other`.
+    /// O motor é o de `installed()`, dividido com os outros testes: só os códigos daqui são conferidos.
+    #[tokio::test]
+    async fn telemetry_problem_shown_counts_once_per_problem() {
+        let bridge = ListBridge::new(ListEnv { mux: Mux::default(), capture_program: "missing-test-mux".into(),
+            procs: Arc::new(procs::SystemProcs::default()), dirs: None }, FactsClient::new());
+        bridge.set_problem_hold(std::time::Duration::ZERO);
+        let telemetry = crate::telemetry_hooks::installed_for_test();
+        let shown = |code: &str| crate::telemetry_hooks::counted(telemetry, hangar_telemetry::events::Event::ProblemShown, "code")
+            .into_iter().filter(|(counted, _)| counted == code).map(|(_, n)| n).sum::<u64>();
+        let (before, other_before) = (shown("codex_turno_cortado"), shown("other"));
+        let round = |name: &str, problema: &str| {
+            let mut rows = vec![serde_json::from_value::<SessionRow>(json!({"name":name,"provider":"claude","state":"idle","problema":problema})).unwrap()];
+            bridge.gate_problems(&mut rows, true);
+            rows[0].problema.clone()
+        };
+        for _ in 0..10 { assert_eq!(round("telemetry-a", "codex_turno_cortado").as_deref(), Some("codex_turno_cortado")); }
+        assert_eq!(shown("codex_turno_cortado"), before + 1);
+        for _ in 0..3 { round("telemetry-b", "telemetry_codigo_sem_lista"); }
+        assert!(shown("other") > other_before);
+        assert!(telemetry.counters().iter().all(|c| c.dims.values().all(|v| v != "telemetry_codigo_sem_lista")));
     }
 
     /// Mensagem presa e fatos do plugin indisponíveis juntos: a linha leva a mensagem presa, que o portão mostra;

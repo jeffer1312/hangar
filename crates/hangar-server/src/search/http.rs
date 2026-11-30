@@ -1,5 +1,5 @@
 // crates/hangar-server/src/search/http.rs
-//! `GET /api/search?q=`: só o dono; o resto segue ao Python, que responde 403 `erro_busca_so_dono`.
+//! `GET /api/search?q=`: o dono, e o convidado com login só nas conversas de pasta dentro da dele.
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -17,7 +17,8 @@ const CONVERSATIONS: &str = "x-hangar-conversations";
 
 pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (forward, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner || req.method() != Method::GET {
+    let guest = if owner { None } else { req.extensions().get::<crate::login_guests::gate::Login>().map(|login| login.guest.clone()) };
+    if (!owner && guest.is_none()) || req.method() != Method::GET {
         return pass(&st, req, &forward).await;
     }
     // Parâmetro repetido: vale o último, como no FastAPI.
@@ -28,10 +29,14 @@ pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
             detail_body("erro_lista_indisponivel", "a lista de sessões está indisponível", json!({"detalhe": code}))),
         Ok(live) => {
             let index = st.search.clone();
-            match tokio::task::spawn_blocking(move || super::hits::search_counted(&index, &q, &live, super::hits::MAX_HITS)).await {
+            let store = st.login_guests.store.clone();
+            let shown = guest.is_none();
+            match tokio::task::spawn_blocking(move || super::hits::as_viewer(&store, guest.as_ref(),
+                |viewer| super::hits::search_counted_in(&index, &q, &live, super::hits::MAX_HITS, viewer))).await {
                 Ok(Ok((hits, considered))) => {
                     let mut resp = json_response(StatusCode::OK, json!(hits));
-                    resp.headers_mut().insert(CONVERSATIONS, HeaderValue::from(considered));
+                    // A contagem é de todas as conversas da máquina: o convidado não a recebe.
+                    if shown { resp.headers_mut().insert(CONVERSATIONS, HeaderValue::from(considered)); }
                     resp
                 }
                 Ok(Err(code)) => json_response(StatusCode::SERVICE_UNAVAILABLE,

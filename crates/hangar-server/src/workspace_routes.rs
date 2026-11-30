@@ -125,6 +125,25 @@ async fn context(st: &Arc<AppState>, name: Option<&str>, transfer: bool) -> Resu
         Ok(json!({"roots":roots,"sessions":sessions,"session":session,"citation_session":citation_session}))
     }).await.map_err(|_| Some("leitura"))?
 }
+/// O convidado com login só tem a pasta dele; a troca de branch conta só as sessões que ele vê.
+async fn guest_context(st: &Arc<AppState>, guest: crate::login_guests::store::Guest, git: bool) -> Result<Value, Option<&'static str>> {
+    let rows = if git { st.list.discover(None).await.map_err(|_| Some("sessoes"))?.to_vec() } else { Vec::new() };
+    let service = st.login_guests.clone();
+    tokio::task::spawn_blocking(move || {
+        let (sessions, hidden) = visible_sessions(&service.store, &guest, &rows).ok_or(Some("convidados"))?;
+        Ok(json!({"roots":[guest.root],"sessions":sessions,"hidden":hidden,"guest":true}))
+    }).await.map_err(|_| Some("leitura"))?
+}
+/// As sessões que o convidado vê e as pastas das que ele não vê (só contadas, nunca mostradas).
+/// `None`: cadastro de convidados sem leitura boa, que não pode virar "vê as do dono".
+fn visible_sessions(store: &crate::login_guests::store::Store, guest: &crate::login_guests::store::Guest,
+    rows: &[hangar_api::session::SessionRow]) -> Option<(Vec<Value>, Vec<Value>)> {
+    store.snapshot(true)?;
+    let (seen, hidden): (Vec<_>, Vec<_>) = rows.iter()
+        .filter(|row| row.cwd.as_deref().is_some_and(|cwd| !cwd.is_empty()))
+        .partition(|row| store.visible(Some(guest), &row.name, row.lifecycle_id.as_deref()));
+    Some((seen.iter().map(|row| json!({"name":row.name,"cwd":row.cwd})).collect(), hidden.iter().map(|row| json!(row.cwd)).collect()))
+}
 /// Pasta sem Git só pede as raízes: sem descoberta de sessões nem orquestrações.
 async fn roots_context(st: &Arc<AppState>) -> Result<Value, Option<&'static str>> {
     let source = st.clone();
@@ -179,6 +198,13 @@ fn git_cwd(ctx: &Value) -> Option<&str> {
 
 fn operation(name: &str, args: Value) -> Option<Operation> {
     serde_json::from_value(json!({"op":name,"args":args})).ok()
+}
+/// Sessões que o convidado não vê sob o repositório: só a quantidade sai dele.
+fn hidden(ctx: &Value, top: Option<&str>) -> usize {
+    let Some(top) = top else { return 0 };
+    let root = hangar_workspace::real(Path::new(top));
+    ctx["hidden"].as_array().into_iter().flatten().filter_map(Value::as_str)
+        .filter(|cwd| hangar_workspace::real(Path::new(cwd)).starts_with(&root)).count()
 }
 fn sessions(ctx: &Value, top: Option<&str>) -> Vec<String> {
     let Some(top) = top else { return Vec::new() };
@@ -306,10 +332,10 @@ async fn public_inner(st: Arc<AppState>, peer: SocketAddr, req: Request) -> Resp
         };
     }
     let (parts, _) = auth_request.into_parts();
-    let guest_root = parts.extensions.get::<crate::login_guests::gate::Login>()
-        .filter(|_| name.is_none()).map(|login| login.guest.root.clone());
-    let resolved = if let Some(root) = guest_root {
-        Ok(json!({"roots":[root],"sessions":[]}))
+    let guest = parts.extensions.get::<crate::login_guests::gate::Login>()
+        .filter(|_| name.is_none()).map(|login| login.guest.clone());
+    let resolved = if let Some(guest) = guest {
+        guest_context(&st, guest, tail.starts_with("/api/fs/git")).await
     } else if name.is_none() && matches!(tail.as_str(), "/api/fs/roots" | "/api/fs/scan" | "/api/fs/mkdir") {
         roots_context(&st).await
     } else { context(&st, name.as_deref(), transfer_guarded_read(&parts.method, &tail)).await };
@@ -648,6 +674,11 @@ fn map_operation(
     operation(op, json!(a))
 }
 
+/// Pasta fora de repositório; worktree quebrada é repositório com defeito (409).
+fn without_git(detail: &str) -> bool {
+    detail.strip_prefix("fatal: ").unwrap_or(detail).starts_with("not a git repository (or any")
+}
+
 async fn folder_operation(
     st: &Arc<AppState>,
     guard: Operation,
@@ -681,7 +712,12 @@ async fn folder_operation(
     if tail == "/api/fs/branches" {
         let mut info = execute(st, Operation::ListBranches { cwd: cwd.clone() }, ingress)
             .await
-            .map_err(session_error)?;
+            .map_err(|e| {
+                // Pasta sem Git não é falha: os apps leem 404 como "sem Git", e o 409 ia como erro às falhas recentes.
+                let missing = e.status == 409 && e.detail.as_str().is_some_and(without_git);
+                let e = session_error(e);
+                if missing { hangar_workspace::WorkspaceError { status: 404, ..e } } else { e }
+            })?;
         // Onde a worktree nova vai nascer, para a tela de criação mostrar; fora da operação, que o Python também atende.
         let (root, home) = (root.to_owned(), st.origins_home.clone());
         let parent = tokio::task::spawn_blocking(move || {
@@ -694,12 +730,18 @@ async fn folder_operation(
         return Ok(info);
     }
     let status = execute(st, Operation::FolderStatus { cwd: cwd.clone() }, ingress).await?;
-    let affected = sessions(ctx, status["toplevel"].as_str());
-    if tail != "/api/fs/git"
+    let mut affected = sessions(ctx, status["toplevel"].as_str());
+    let others = hidden(ctx, status["toplevel"].as_str());
+    // A troca conta também as que o convidado não vê, sem nome nem pasta delas.
+    if others > 0 { affected.push(format!("{others} outra(s) sessão(ões)")); }
+    let guest = ctx["guest"] == true;
+    if (tail != "/api/fs/git" || guest)
         && let Some(top) = status["toplevel"].as_str()
         && !hangar_workspace::real(Path::new(top))
             .starts_with(hangar_workspace::real(Path::new(root)))
     {
+        // O convidado não lê o estado do repositório acima da pasta dele.
+        if tail == "/api/fs/git" { return Ok(json!({"repo": false})); }
         return Err(hangar_workspace::error(
             400,
             "repositório fora da raiz autorizada",
@@ -738,6 +780,7 @@ async fn folder_operation(
     };
     if result["repo"] == true {
         result["sessions"] = json!(sessions(ctx, result["toplevel"].as_str()));
+        if guest { result["other_sessions"] = json!(hidden(ctx, result["toplevel"].as_str())); }
     }
     Ok(result)
 }
@@ -833,6 +876,20 @@ async fn serve_file(path: &Path, headers: &HeaderMap, download: bool, width: Opt
 mod tests {
     use super::*;
 
+    /// Cadastro ilegível sem leitura boa anterior não vira "o convidado vê as do dono".
+    #[test]
+    fn an_unreadable_guest_file_makes_no_session_visible() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("guests.json");
+        std::fs::write(&path, "{quebrado").unwrap();
+        let store = crate::login_guests::store::Store::new(path);
+        let guest = crate::login_guests::store::Guest { id: "ana".into(), name: "Ana".into(), root: dir.path().into(),
+            sees_owner: true, owner_sees: true };
+        let row: hangar_api::session::SessionRow = serde_json::from_value(json!({"name": "s0", "provider": "claude",
+            "state": "idle", "cwd": "/x", "last_activity": 0.0})).unwrap();
+        assert!(visible_sessions(&store, &guest, &[row]).is_none());
+    }
+
     #[test]
     fn git_follows_the_agent_worktree_and_files_stay_in_the_opening_folder() {
         let ctx = json!({"session":{"name":"s","cwd":"/repo","jsonl":"/repo/s.jsonl","git_cwd":"/repo-x"}});
@@ -841,6 +898,16 @@ mod tests {
         assert!(op("git/files").contains("\"/repo-x\""));
         assert!(op("branches").contains("\"/repo-x\""));
         assert!(op("files/list").contains("cwd: \"/repo\""));
+    }
+
+    #[test]
+    fn without_git_is_only_a_folder_outside_any_repository() {
+        assert!(without_git("fatal: not a git repository (or any of the parent directories): .git"));
+        assert!(without_git("fatal: not a git repository (or any parent up to mount point /)\nStopping at filesystem boundary"));
+        // Worktree quebrada é repositório com defeito: continua 409.
+        assert!(!without_git("fatal: not a git repository: /repo/.git/worktrees/x"));
+        assert!(!without_git("fatal: gitfile does not point to a valid repository: /repo-x/.git"));
+        assert!(!without_git("fatal: not a git repository: /tmp/not a git repository (or any/.git"));
     }
 
     #[test]

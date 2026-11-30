@@ -51,6 +51,7 @@ enum Life {
     Headless { meta:Value, open:bool },
     /// Com terminal e sem conversa provada (aberto sem id): só o pane, sem entrada aqui.
     Bare { pane_pid:i64 },
+    Antigravity { transcript:PathBuf, meta:Option<Value>, root:i64 },
 }
 
 /// A sessão Claude como está: o spec dela (gravado ⊕ observado), a conversa, a chave, a geração da fila
@@ -131,9 +132,34 @@ pub trait Between: Send + Sync {
 
 /// Árvore do processo com o nascimento de cada um: some quando todos saíram (ou foram reaproveitados).
 fn tree(root:i64) -> Result<Vec<(i64,f64)>,RuntimeError> {
-    let procs=SystemProcs::default();
-    let children=procs.children(Duration::ZERO).map_err(|_|refused("lifecycle_process_read","os processos da máquina não puderam ser lidos"))?;
-    Ok(crate::list::discover::descendants(root,&children).into_iter().filter_map(|pid|procs.start_time(pid).map(|birth|(pid,birth))).collect())
+    tree_from(&SystemProcs::default(),root)
+}
+
+fn tree_from(procs:&dyn ProcessView,root:i64) -> Result<Vec<(i64,f64)>,RuntimeError> {
+    let unread=||refused("lifecycle_process_read","a identidade dos processos não pôde ser confirmada");
+    let children=procs.children(Duration::ZERO).map_err(|_|unread())?;
+    let mut lives=Vec::new();
+    for pid in crate::list::discover::descendants(root,&children) {
+        if let Some(birth)=procs.start_time(pid).filter(|birth|birth.is_finite() && *birth > 0.) {lives.push((pid,birth));continue;}
+        match procs.recipe(pid) {
+            Ok(recipe) if recipe.birth.is_finite() && recipe.birth > 0.=>lives.push((pid,recipe.birth)),
+            Err(error) if crate::list::procs::exited(&error)=>{},
+            Err(error) if error.kind()==std::io::ErrorKind::NotFound=>{
+                let fresh=procs.children(Duration::ZERO).map_err(|_|unread())?;
+                if fresh.values().any(|children|children.contains(&pid)) {return Err(unread());}
+            },
+            _=>return Err(unread()),
+        }
+    }
+    // Reaproveitamento de PID ou mudança de pai durante a leitura não autoriza matar outro processo.
+    let fresh=procs.children(Duration::ZERO).map_err(|_|unread())?;
+    let owned=crate::list::discover::descendants(root,&fresh);
+    let mut confirmed=Vec::new();
+    for (pid,birth) in lives {
+        if owned.contains(&pid) {confirmed.push((pid,birth));}
+        else if !super::lifecycle::process_absent(procs,pid,birth)? {return Err(unread());}
+    }
+    Ok(confirmed)
 }
 
 fn cleanup_uncertain(detail: &str) -> RuntimeError {
@@ -423,7 +449,7 @@ fn spec_of(procs:&dyn ProcessView,pid:i64,key:&str,name:&str,cwd:String,created:
         subagent_model:if engine {None} else {env("CLAUDE_CODE_SUBAGENT_MODEL")},customizations:None,
         jev:env("HANGAR_JEV").as_deref()==Some("on"),code_mode:env(crate::session_open::claude::CODE_MODE_ENV).is_some_and(|v|crate::config_sync::runtime::env_value_on(&Value::from(v))),
         read_only:env("HANGAR_ORQ_READ_ONLY").as_deref()==Some("1"),
-        worktree:None,creator:None,created_at:created,conversation:None,name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,hooks_off:false };
+        worktree:None,creator:None,created_at:created,conversation:None,name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,hooks_off:false,auto_continue_off:false };
     Ok((spec,settings))
 }
 
@@ -439,7 +465,10 @@ pub(super) async fn reconcile_account(env:&crate::accounts::environment::Account
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
-struct ProviderSwitchRecord { generation: u64, source: SessionSpec, spec: SessionSpec }
+struct ProviderSwitchRecord { generation: u64, source: SessionSpec, spec: SessionSpec,
+    /// O convidado com login dono da sessão: a caída da subida volta com ele.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    guest: Option<String> }
 
 struct SwitchMark { path: PathBuf, keep: bool }
 impl SwitchMark {
@@ -459,12 +488,12 @@ impl SwitchMark {
         crate::session_open::record::switching_path(home,&next.key).map(|path|Some(SwitchMark { path, keep: false })).map_err(unmarked)
     }
 
-    fn provider(home: &std::path::Path, current: &Current, next: &SessionSpec) -> std::io::Result<Self> {
+    fn provider(home: &std::path::Path, current: &Current, next: &SessionSpec, guest: Option<&str>) -> std::io::Result<Self> {
         let path = crate::session_open::record::path(home, &next.key)?.with_extension("provider-switch");
         std::fs::create_dir_all(crate::session_open::record::dir(home))?;
         let mut source = current.spec.clone();
         source.conversation = Some(current.sid.clone());
-        let record = ProviderSwitchRecord { generation: current.generation + 1, source, spec: next.clone() };
+        let record = ProviderSwitchRecord { generation: current.generation + 1, source, spec: next.clone(), guest: guest.map(str::to_owned) };
         super::queue::atomic_write(&path, &serde_json::to_vec(&record)?)?;
         Ok(Self { path, keep: true })
     }
@@ -493,15 +522,17 @@ pub fn settle_switches(env:&crate::accounts::environment::AccountEnvironment) {
         let provider = path.extension().is_some_and(|x|x=="provider-switch");
         let read = super::queue::read_replaced(&path).and_then(|raw| {
             if provider {
-                provider_switch_recovery(env, serde_json::from_slice(&raw)?)
+                let record: ProviderSwitchRecord = serde_json::from_slice(&raw)?;
+                let guest = record.guest.clone();
+                provider_switch_recovery(env, record).map(|found| found.map(|(spec, committed)| (spec, committed, guest)))
             } else {
                 let spec: SessionSpec = serde_json::from_slice(&raw)?;
                 let moved = spec.conversation.as_deref().is_some_and(|sid| super::claude_launch::transcript(env, &spec, sid).is_file());
-                Ok(moved.then_some((spec, true)))
+                Ok(moved.then_some((spec, true, None)))
             }
         });
         match read {
-            Ok(Some((to, committed)))=>{
+            Ok(Some((to, committed, guest)))=>{
                 let terminal_switch = provider && to.surface == Surface::Terminal;
                 let result = if committed {
                     let sidecar = if terminal_switch { Ok(()) } else { settle_sidecar(env, &to, provider) };
@@ -518,7 +549,7 @@ pub fn settle_switches(env:&crate::accounts::environment::AccountEnvironment) {
                         key: to.key.clone(), provider: to.provider, conversation: to.conversation,
                         permission_mode: to.permission_mode.map(|mode| mode.name().to_owned()), cwd: Some(to.cwd),
                         died_at: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64(),
-                        cause: "provider_switch_interrupted".into(),
+                        cause: "provider_switch_interrupted".into(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: None, guest,
                     });
                     if !recorded { continue; }
                 }
@@ -806,12 +837,13 @@ impl RuntimeRegistry {
     }
 
     async fn reopen_by_spec(&self,name:&str,change:SessionChange,between:Option<&dyn Between>,resume:Option<&str>) -> Result<Reopened,ReopenFailure> {
-        self.reopen_checked(name, change, between, resume, None, None).await
+        self.reopen_checked(name, change, between, resume, None, None, None).await
     }
 
-    pub(crate) async fn reopen_claude_provider(&self, name: &str, source: &hangar_api::session::ClaudeProviderSource, change: SessionChange) -> Option<Result<Reopened, ReopenFailure>> {
+    /// `guest`: o convidado com login dono da sessão, que a marca da troca guarda para a caída da subida.
+    pub(crate) async fn reopen_claude_provider(&self, name: &str, source: &hangar_api::session::ClaudeProviderSource, change: SessionChange, guest: Option<&str>) -> Option<Result<Reopened, ReopenFailure>> {
         if let Err(error) = self.claude_spec(name).await? { return Some(Err(ReopenFailure::refused(error))); }
-        Some(self.reopen_checked(name, change, None, None, Some(source), None).await)
+        Some(self.reopen_checked(name, change, None, None, Some(source), None, guest).await)
     }
 
     pub(crate) async fn claude_engine_source(&self, name: &str, expected: &SessionSpec) -> Result<EngineReopenSource, ReopenFailure> {
@@ -821,10 +853,10 @@ impl RuntimeRegistry {
     }
 
     pub(crate) async fn reopen_claude_engine(&self, name: &str, source: &EngineReopenSource, change: SessionChange) -> Result<Reopened, ReopenFailure> {
-        self.reopen_checked(name, change, None, None, None, Some(source)).await
+        self.reopen_checked(name, change, None, None, None, Some(source), None).await
     }
 
-    async fn reopen_checked(&self,name:&str,change:SessionChange,between:Option<&dyn Between>,resume:Option<&str>,provider_source:Option<&hangar_api::session::ClaudeProviderSource>,engine_source:Option<&EngineReopenSource>) -> Result<Reopened,ReopenFailure> {
+    async fn reopen_checked(&self,name:&str,change:SessionChange,between:Option<&dyn Between>,resume:Option<&str>,provider_source:Option<&hangar_api::session::ClaudeProviderSource>,engine_source:Option<&EngineReopenSource>,guest:Option<&str>) -> Result<Reopened,ReopenFailure> {
         let transfer=|| {
             // A troca de agente à espera também conta: a vida nova do Claude levaria a fila que ela segurou para o Codex.
             let open=self.handoff_held(name) || super::codex_relaunch::transfer_open(&self.codex_environment().home,name,None,None);
@@ -943,7 +975,7 @@ impl RuntimeRegistry {
         } else { None };
         let mut provider_mark = if provider_source.is_some() {
             // A geração avançada prova a saída da origem; sem ela a marca só permite recuperar a origem.
-            Some(SwitchMark::provider(&self.codex_environment().home, &current, &next).map_err(|error|
+            Some(SwitchMark::provider(&self.codex_environment().home, &current, &next, guest).map_err(|error|
                 ReopenFailure::refused(refused("reopen_switch_mark", &format!("a troca não pôde ser registrada ({error})"))))?)
         } else { None };
         match self.stop_claude(name,&current,next.surface).await {
@@ -1023,7 +1055,7 @@ impl RuntimeRegistry {
         let (transcript, terminal_life) = match &current.life {
             Life::Terminal { target } => (PathBuf::from(&target.transcript), Some(format!("t:{}", target.binding.created))),
             Life::Headless { .. } => (super::claude_launch::transcript(&self.codex_environment(), &current.spec, &current.sid), None),
-            Life::Bare { .. } => return Err(changed()),
+            Life::Bare { .. } | Life::Antigravity { .. } => return Err(changed()),
         };
         if source.lifecycle_id != format!("k:{}", current.spec.key) && terminal_life.as_deref() != Some(source.lifecycle_id.as_str()) {
             return Err(changed());
@@ -1220,6 +1252,15 @@ impl RuntimeRegistry {
         let key=current.spec.key.clone();
         let before=Stop::Before;
         match &current.life {
+            Life::Antigravity { meta, root, .. } => {
+                let lives=if *root > 0 {tree(*root).map_err(before)?} else {Vec::new()};
+                if meta.is_some() {
+                    self.stop_antigravity_transfer(name, &current.spec.key, current.generation).await.map_err(Stop::Alive)?;
+                } else {
+                    self.stop_other_for_switch(name).await.map_err(Stop::Alive)?;
+                }
+                stop_tree(lives).await.map_err(Stop::Alive)?;
+            },
             Life::Terminal { target }=>{
                 let io=crate::terminal_input::ProcessIo::default();
                 let pane=super::lifecycle::pane(&io,&target.binding).await.map_err(before)?;
@@ -1271,7 +1312,7 @@ impl RuntimeRegistry {
             Start::Terminal(pane,terminal)=>{
                 let watcher=self.watcher_ref().ok_or_else(||refused("runtime_binding","sem a vigia do terminal"))?;
                 if let Err(error)=crate::session_open::terminal::spawn(&watcher.spawn_mux(),&terminal,&pane).await {
-                    self.drop_failed_terminal(name).await?;
+                    self.drop_failed_terminal(name,&next.key).await?;
                     return Err(refused("reopen_terminal_spawn",&format!("o terminal não abriu: {}",error.stderr)));
                 }
                 let io=crate::terminal_input::ProcessIo::default();
@@ -1285,12 +1326,12 @@ impl RuntimeRegistry {
                         let running=process_spec(pid,&next.key,name,next.cwd.clone(),0.0).map(|(spec,_)|identity(&env,&spec));
                         if running.as_ref().is_ok_and(|running|*running==identity(&env,next)) {return Ok(());}
                         if running.is_ok() {
-                            self.drop_failed_terminal(name).await?;
+                            self.drop_failed_terminal(name,&next.key).await?;
                             return Err(refused("reopen_identity","o Claude reabriu com uma identidade diferente da escolhida (conta, motor ou Fast)"));
                         }
                     }
                     if tokio::time::Instant::now()>=deadline {
-                        self.drop_failed_terminal(name).await?;
+                        self.drop_failed_terminal(name,&next.key).await?;
                         return Err(refused("relaunch_confirmation","o Claude não voltou no terminal na conversa e no modo pedidos em 5 minutos"));
                     }
                     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1403,14 +1444,21 @@ impl RuntimeRegistry {
     }
 
     /// Fecha o terminal da tentativa que falhou e espera a árvore dele sair; ficou vivo = `NEW_ALIVE`.
-    async fn drop_failed_terminal(&self,name:&str) -> Result<(),RuntimeError> {
-        if let Some((target,_))=self.claude_terminal_entry(name).await {let _=self.close_claude_entry(&target.key,target.generation).await;}
+    async fn drop_failed_terminal(&self,name:&str,expected_key:&str) -> Result<(),RuntimeError> {
+        if let Some((target,_))=self.claude_terminal_entry(name).await {
+            if target.key != expected_key {return Err(cleanup_uncertain("o nome agora pertence a outra sessão"));}
+            let _=self.close_claude_entry(&target.key,target.generation).await;
+        }
         let watcher=self.watcher_ref().ok_or_else(||refused(NEW_ALIVE,"sem a vigia do terminal para fechar a tentativa"))?;
         let session=crate::session_open::terminal::target(cfg!(windows),name);
         let mux = watcher.spawn_mux();
         let program = watcher.mux_program();
         let pane = mux.run(vec![program.clone(), "display-message".into(), "-p".into(), "-t".into(), session.clone(), "#{pane_pid}".into()]).await;
         let Some(pid) = failed_terminal_pid(&pane)? else { return Ok(()); };
+        let identity = mux.run(vec![program.clone(),"show-environment".into(),"-t".into(),session.clone(),"CP_SESSION_KEY".into()]).await;
+        if identity.code != Some(0) || identity.stdout.trim().strip_prefix("CP_SESSION_KEY=") != Some(expected_key) {
+            return Err(cleanup_uncertain("o terminal não comprovou a chave da tentativa; nenhum processo foi encerrado"));
+        }
         let lives = tree(pid).map_err(|error| cleanup_uncertain(&error.message))?;
         let killed = mux.run(vec![program, "kill-session".into(), "-t".into(), session]).await;
         if killed.code != Some(0) && !(killed.code == Some(1) && crate::list::mux::is_absence(&killed.stderr)) {
@@ -1439,7 +1487,7 @@ impl RuntimeRegistry {
         let (key,name)=(key.to_owned(),name.to_owned());
         tokio::task::spawn_blocking(move||{
             let _lease=super::queue::acquire_lease_within(&lease_path,Duration::from_secs(3)).map_err(|_|refused("queue_lease","a fila da sessão está presa"))?;
-            let mut store=super::queue::Store::open(&state_path,&queue,super::queue::State::new(&key,generation,&name,Vec::new())).map_err(|_|refused("queue_io","fila da sessão inacessível"))?;
+            let mut store=super::queue::open_observed_store(&state_path,&queue,super::queue::State::new(&key,generation,&name,Vec::new())).map_err(|_|refused("queue_io","fila da sessão inacessível"))?;
             if store.state().generation!=generation {return Err(refused("runtime_generation","a vida da sessão mudou durante a reabertura"));}
             let clock=super::protocol::ClockSample {monotonic_s:0.0,epoch_s:std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64())};
             store.exec(generation,&format!("claude-reopen:{}",crate::mods::state::random_hex(8)),clock,
@@ -1458,7 +1506,7 @@ impl RuntimeRegistry {
         tokio::task::spawn_blocking(move||{
             let committed=committed_user_lines(&transcript).map_err(|_|refused("reopen_transcript_read","o transcript da conversa não pôde ser lido"))?;
             let _lease=super::queue::acquire_lease_within(&lease_path,Duration::from_secs(3)).map_err(|_|refused("queue_lease","a fila da sessão está presa"))?;
-            let mut store=match super::queue::Store::open(&state_path,&queue,super::queue::State::new(&key,1,"",Vec::new())) {
+            let mut store=match super::queue::open_observed_store(&state_path,&queue,super::queue::State::new(&key,1,"",Vec::new())) {
                 Ok(store)=>store,
                 Err(_)=>return Err(refused("queue_io","fila da sessão inacessível")),
             };
@@ -1529,7 +1577,7 @@ mod tests {
             provider:crate::session_open::AgentProvider::Claude,surface:Surface::Terminal,account:Account::Default,
             account_source:crate::session_open::AccountSource::Explicit,model:None,effort:None,service_tier:None,permission_mode:None,
             subagent_model:None,customizations:None,jev:false,code_mode:false,read_only:false,worktree:None,creator:None,created_at:0.0,conversation:None,
-            name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,hooks_off:false };
+            name_auto:None,rename_suggestion:None,rename_weak_at:None,rename_dismissed:false,hooks_off:false,auto_continue_off:false };
         let adopted = format!("terminal_{}", "e6".repeat(32));
         assert!(SwitchMark::write(home.path(),&spec(&adopted)).unwrap().is_none());
         let key = "0123456789abcdef0123456789abcdef";
@@ -1583,5 +1631,39 @@ mod tests {
     fn an_unreadable_environment_refuses_instead_of_guessing_not_read_only() {
         let error=spec_of(&Sealed,7,"k","s1","/w".into(),0.0).unwrap_err();
         assert_eq!(error.code,"lifecycle_process_read");
+    }
+}
+
+#[cfg(test)]
+mod tree_identity_tests {
+    use super::*;
+    use std::sync::{Arc,atomic::{AtomicBool,Ordering}};
+    struct Snapshot {gone:AtomicBool,permission:bool,vanish_on_read:bool,moved:bool}
+    impl ProcessView for Snapshot {
+        fn children(&self,_:Duration)->std::io::Result<Arc<crate::list::procs::ChildrenMap>> {
+            Ok(Arc::new([(0,vec![1]),(1,if self.gone.load(Ordering::SeqCst) {Vec::new()} else {vec![2]})].into()))
+        }
+        fn argv(&self,_:i64)->Vec<String> {Vec::new()}
+        fn cwd(&self,_:i64)->Option<PathBuf> {None}
+        fn env_var(&self,_:i64,_:&str)->std::io::Result<Option<std::ffi::OsString>> {Ok(None)}
+        fn start_time(&self,pid:i64)->Option<f64> {
+            if pid == 1 {Some(10.0)} else if self.moved {self.gone.store(true,Ordering::SeqCst);Some(20.0)} else {None}
+        }
+        fn recipe(&self,pid:i64)->std::io::Result<crate::list::procs::ProcessRecipe> {
+            if self.moved {return Ok(crate::list::procs::ProcessRecipe {pid,birth:20.,executable:"program".into(),cwd:"/".into(),argv:Vec::new(),environ:Vec::new(),cgroup:None});}
+            if self.permission {Err(std::io::ErrorKind::PermissionDenied.into())}
+            else {if self.vanish_on_read {self.gone.store(true,Ordering::SeqCst);}Err(std::io::ErrorKind::NotFound.into())}
+        }
+    }
+    #[test]
+    fn a_process_with_unreadable_birth_is_not_silently_omitted_from_the_tree() {
+        let blocked=Snapshot {gone:AtomicBool::new(false),permission:true,vanish_on_read:false,moved:false};
+        assert_eq!(tree_from(&blocked,1).unwrap_err().code,"lifecycle_process_read");
+        let vanished=Snapshot {gone:AtomicBool::new(false),permission:false,vanish_on_read:true,moved:false};
+        assert_eq!(tree_from(&vanished,1).unwrap(),vec![(1,10.0)]);
+        let present=Snapshot {gone:AtomicBool::new(false),permission:false,vanish_on_read:false,moved:false};
+        assert_eq!(tree_from(&present,1).unwrap_err().code,"lifecycle_process_read");
+        let moved=Snapshot {gone:AtomicBool::new(false),permission:false,vanish_on_read:false,moved:true};
+        assert_eq!(tree_from(&moved,1).unwrap_err().code,"lifecycle_process_read","um PID vivo fora da árvore não autoriza encerramento");
     }
 }

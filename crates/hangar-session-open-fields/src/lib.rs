@@ -54,6 +54,8 @@ pub const FIELDS: &[OpenField] = &[
     field("headless", "headless", &["--headless"], true),
     field("inherit", "inherit", &["--inherit"], false),
     field("link", "link", &["--link"], false),
+    // `auto` pede a escolha da máquina; omitido, abre nesta.
+    field("machine", "machine", &["--machine", "nb"], false),
 ];
 
 /// Os campos que uma tarefa agendada guarda para abrir a conversa a cada rodada: sem nome, branch,
@@ -68,11 +70,21 @@ pub const SERVER_ONLY: &[(&str, &str)] = &[
     ("creator", "quem abre sai da identidade de quem chama (pane, chave), nunca do que ele escreve"),
     ("prewarm", "a reserva pré-aquecida existe só com a tela de criar aberta"),
     ("engine_binding", "confere o vínculo da conta do motor que a tela de criar mostrou; CLI e MCP não mostram vínculo"),
+    ("placed", "marca o corpo que outra máquina encaminhou pela escolha de máquina; só o servidor o põe"),
 ];
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// O Expo guarda o launch da tarefa pela cópia em TypeScript; campo a mais ali volta 400 no salvar.
+    #[test]
+    fn the_core_package_keeps_the_same_scheduled_launch() {
+        let source = include_str!("../../../packages/core/src/scheduledTasks.ts");
+        let list = source.split("SCHEDULED_LAUNCH_FIELDS = [").nth(1).and_then(|rest| rest.split(']').next()).expect("lista no core");
+        let names: Vec<&str> = list.split(',').map(|name| name.trim().trim_matches('\'')).filter(|name| !name.is_empty()).collect();
+        assert_eq!(names, SCHEDULED_LAUNCH);
+    }
 
     #[test]
     fn the_scheduled_launch_only_keeps_open_fields() {

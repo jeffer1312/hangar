@@ -386,7 +386,7 @@ fn catalog_check_runs_once_per_interval_across_readers() {
     calls.store(0, SeqCst);
     index.search(&terms("agulha"), 50).unwrap();
     index.archive_rows();
-    ask::search_terms(&index, &terms("agulha palheiro feno"), &std::collections::HashMap::new()).unwrap();
+    ask::search_terms(&index, &terms("agulha palheiro feno"), &std::collections::HashMap::new(), None).unwrap();
     assert_eq!(calls.load(SeqCst), 1);
     *now.lock().unwrap() += Duration::from_secs(2);
     index.search(&terms("agulha"), 50).unwrap();
@@ -656,6 +656,16 @@ fn archive_rows_carry_the_head_and_the_last_message() {
     assert_eq!((reserve.has_user, reserve.last_text.as_str()), (false, ""));
     assert_eq!(row(MTIMES[6]).last_text, "tem como dedesativar esse mod do ponytail? eu nao queria isso ativo nao querof icar vendo esse botao ai");
     assert_eq!(row(MTIMES[11]).last_text, "O ator do Rust chama POST /internal/runtime/policy no Python ao abrir e recebe 503. Vou ver por quê.");
+}
+
+#[test]
+fn a_linked_child_preview_is_the_request_not_the_child_line() {
+    // A linha que abre o prompt de toda filha ligada sai do resumo, que vira título na Busca e no Arquivo.
+    let env = Env::small(quiet());
+    let first = format!("{} revisa o parser", hangar_delegation::guidance::child_prefix("pai"));
+    let path = env.write(SID, &[line(&first, "u1", "user"), line("feito", "a1", "assistant")], false);
+    env.index.update().unwrap();
+    assert_eq!(env.index.archive_rows()[&*path.to_string_lossy()].preview, "revisa o parser");
 }
 
 #[test]
@@ -1511,14 +1521,14 @@ fn fast_scan_returns_exactly_what_the_sequential_scan_did() {
     for q in queries {
         let terms = super::hits::terms(q);
         for limit in [50, 7, 2] {
-            let fast = super::hits::scan_with(&env.index, &accounts, &terms, &live, limit, true);
-            let slow = super::hits::scan_with(&env.index, &accounts, &terms, &live, limit, false);
+            let fast = super::hits::scan_with(&env.index, &accounts, &terms, &live, limit, true, None);
+            let slow = super::hits::scan_with(&env.index, &accounts, &terms, &live, limit, false, None);
             assert_eq!(fast, slow, "q={q:?} limit={limit}");
             found += slow.0.len();
         }
     }
     assert!(found > 100, "as consultas acham trechos: {found}");
-    let ids = |q: &str| super::hits::scan_with(&env.index, &accounts, &super::hits::terms(q), &live, 50, true).0
+    let ids = |q: &str| super::hits::scan_with(&env.index, &accounts, &super::hits::terms(q), &live, 50, true, None).0
         .into_iter().filter_map(|h| h.event_id).filter(|id| id.starts_with('e') && id.len() == 2).collect::<Vec<_>>();
     assert_eq!((ids("configuracao"), ids("login"), ids("ação")), (vec!["e1".to_owned()], vec!["e2".to_owned(), "e3".to_owned()], vec!["e2".to_owned(), "e1".to_owned()]),
         "o `\\u` do JSON, a junção do `<system-reminder>` e o acento (D28: \"AÇÃO\" inteira antes de \"Configuração\")");

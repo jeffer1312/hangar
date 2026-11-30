@@ -4,7 +4,7 @@
 //! fora do rascunho: são gravadas no servidor e silenciam o push que chega no celular. A Voz usa o mesmo rascunho.
 use super::*;
 use super::device::Remote;
-use super::settings::{segments_with_hints, settings_box, Disclosure, Page};
+use super::settings::{section_head, segments_with_hints, settings_alert_banner, settings_box, settings_footer, Disclosure, Page, PageHeader, SettingsPage};
 use gpui_kit::component::{select::{Select, SelectEvent, SelectState}, searchable_list::{SearchableListDelegate, SearchableListItem},
     slider::{Slider, SliderEvent, SliderState}, switch::Switch, tooltip::Tooltip, combobox::{Combobox, ComboboxEvent, ComboboxState}, IndexPath};
 use serde_json::Map;
@@ -90,6 +90,8 @@ const TUNES: [Tune; 4] = [
 struct Field { key: &'static str, label: &'static str, help: &'static str, icon: IconName, kind: Kind, page: Page }
 
 const AUX_MODEL: &str = "jev_aux_modelo";
+/// `session` ou `api`; vazio segue o auxiliar gravado.
+const AUX_MODE: &str = "jev_aux_mode";
 
 /// Na ordem do `CAMPOS` do web, filtrada por página.
 const FIELDS: [Field; 36] = [
@@ -544,6 +546,9 @@ impl ServerConfig {
     fn removing(&self, key: &str) -> bool { self.draft.get(key) == Some(&Value::Null) }
 
     fn filled(&self, key: &str) -> bool { !text_of(&self.current(key)).trim().is_empty() }
+
+    /// Ajuda pela sessão só com a escolha gravada ou no rascunho: vazio, o servidor segue com o auxiliar.
+    fn aux_by_session(&self) -> bool { text_of(&self.current(AUX_MODE)).trim() == "session" }
 
     /// Chave guardada no servidor e que não sai no próximo Salvar.
     fn key_set(&self, key: &str) -> bool { self.secret_mask(key).is_some() && !self.removing(key) }
@@ -1429,16 +1434,15 @@ impl Hangar {
         cx.notify();
     }
 
-    pub(super) fn render_server_page(&mut self, page: Page, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_server_page(&mut self, page: Page, cx: &mut Context<Self>) -> SettingsPage {
         let s = &self.server_config;
-        let top = div().text_xl().font_weight(FontWeight::SEMIBOLD).child(page.title());
         let body = if self.api.is_none() {
-            div().mt_4().text_sm().text_color(theme::muted()).child(tr("settings_offline"))
+            div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))
         } else if s.load.loading || (s.fields.is_empty() && s.load.value.is_none()) {
-            div().mt_4().text_sm().text_color(theme::muted()).child(tr("server_loading"))
+            div().text_sm().text_color(theme::muted()).child(tr("server_loading"))
         } else if let (true, Some(Err(error))) = (s.fields.is_empty(), &s.load.value) {
-            div().mt_4().flex().flex_col().items_start().gap(px(10.))
-                .child(div().text_sm().text_color(theme::danger()).whitespace_normal().child(error.clone()))
+            div().flex().flex_col().items_start().gap(px(10.))
+                .child(settings_alert_banner(theme::Alert::Danger, error.clone()))
                 .child(Button::new("server-config-retry").outline().small().label(tr("server_retry"))
                     .on_click(cx.listener(move |this, _, _, cx| this.server_config_opened(page, cx))))
         } else if page == Page::Jev {
@@ -1447,15 +1451,18 @@ impl Hangar {
             self.render_voice(cx)
         } else {
             let rows = FIELDS.iter().filter(|f| f.page == page).map(|f| self.config_row(f, cx)).collect::<Vec<_>>();
-            div().mt(px(24.)).child(settings_box().children(rows))
+            div().flex().flex_col().gap(px(16.)).child(settings_box().children(rows))
                 .when(page == Page::Advanced, |el| el.child(self.render_roots(cx)).children(self.render_read()).children(self.render_env()))
         };
         let replaced = FIELDS.iter().filter(|f| f.page == page && s.replaced.contains(&f.label)).map(|f| tr(f.label)).collect::<Vec<_>>();
-        let replaced = (!replaced.is_empty()).then(|| div().id("server-config-replaced").role(Role::Status).mt_2().text_size(px(12.5))
-            .text_color(theme::warning()).whitespace_normal().child(tr("server_draft_replaced").replace("{fields}", &replaced.join(", "))));
-        div().flex().flex_col().child(top).children(replaced).child(body)
-            .when(page == Page::Notifications && self.api.is_some(), |el| el.child(self.render_quiet(cx)))
-            .into_any_element()
+        let replaced = (!replaced.is_empty()).then(|| settings_alert_banner(theme::Alert::Warning,
+            tr("server_draft_replaced").replace("{fields}", &replaced.join(", "))).id("server-config-replaced").role(Role::Status));
+        let body = div().flex().flex_col().gap(px(16.)).child(body)
+            .when(page == Page::Notifications && self.api.is_some(), |el| el.child(self.render_quiet(cx)));
+        // A explicação do Jev vale para a página toda, carregada ou não: vai para o cabeçalho.
+        let header = PageHeader::new(page.title()).when(page == Page::Jev, |header| header.lead(tr("server_jev_intro")))
+            .when_some(replaced, |header, note| header.note(note));
+        SettingsPage::new(header, body).when_some(self.server_config_footer(page, cx), |view, footer| view.footer(footer))
     }
 
     fn render_jev(&self, cx: &mut Context<Self>) -> Div {
@@ -1463,8 +1470,7 @@ impl Hangar {
         let route = s.jev_route();
         let openrouter = route.as_ref().map(|(openrouter, ..)| *openrouter);
         let provider = |openrouter: bool| if openrouter { "OpenRouter" } else { "TypeSafe" };
-        let card_title = |text: String, aside: Option<Div>| div().px_4().pt(px(14.)).pb(px(4.)).flex().items_center().justify_between().gap(px(8.))
-            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(text)).children(aside);
+        let card_title = |icon: IconName, text: String, aside: Option<Div>| section_head(icon, text, None, aside.map(IntoElement::into_any_element), px(16.));
         let line = || div().mt(px(-1.)).border_t_1().border_color(theme::border()).px_4().py(px(14.)).flex().flex_col().gap(px(8.));
         let label = |key: &str, chip_text: Option<String>| div().flex().flex_wrap().items_center().gap(px(8.))
             .child(div().font_weight(FontWeight::MEDIUM).child(tr(key)))
@@ -1509,15 +1515,15 @@ impl Hangar {
             .children(input("jev_model").map(|i| Input::new(&i).small().aria_label(tr("server_jev_model"))))
             .children(in_use(&model));
         let config_card = settings_box()
-            .child(card_title(tr("server_jev_decisions_title"), None))
-            .child(self.config_row(field("jev_api_key"), cx))
+            .child(card_title(IconName::Sparkles, tr("server_jev_decisions_title"), None))
+            .child(self.config_row_plain(field("jev_api_key"), cx))
             .child(self.mark(provider_row, "server_jev_provider"))
             .child(self.mark(url_row, "server_jev_endpoint"))
             .child(self.mark(model_row, "server_jev_model"));
-        let summary = route.as_ref().map(|(openrouter, _, model)| chip(format!("{} · {model}", provider(*openrouter)), theme::muted(), theme::raised()));
+        let summary = route.as_ref().map(|(openrouter, _, model)| chip(format!("{} · {model}", provider(*openrouter)), theme::muted(), theme::inset()));
         let has_key = route.is_some();
         let status = move || if has_key { chip(tr("server_jev_uses"), theme::accent_text(), theme::accent_dim()) }
-            else { chip(tr("server_jev_no_key"), theme::warning(), theme::raised()) };
+            else { chip(tr("server_jev_no_key"), theme::warning(), theme::inset()) };
         let cell = |(name, about): (&str, &str)| div().flex_1().min_w(px(220.)).p_3().rounded(px(8.)).border_1().border_color(theme::border())
             .flex().flex_col().gap(px(4.))
             .child(div().flex().items_center().justify_between().gap(px(8.))
@@ -1535,14 +1541,13 @@ impl Hangar {
             .child(div().flex().child(Button::new("jev-open-computer").ghost().xsmall().label(tr("server_jev_open_computer"))
                 .icon(IconName::ArrowRight).on_click(cx.listener(|this, _, window, cx| this.open_settings(Page::Windows, window, cx)))));
         let where_card = settings_box()
-            .child(card_title(tr("server_jev_where_title"), summary))
-            .child(self.config_row(field("jev_padrao"), cx))
+            .child(card_title(IconName::Workflow, tr("server_jev_where_title"), summary))
+            .child(self.config_row_plain(field("jev_padrao"), cx))
             .child(div().px_4().pb(px(14.)).pt(px(10.)).flex().flex_wrap().gap(px(10.))
                 .child(cell(("server_jev_use_orchestration", "server_jev_use_orchestration_help")))
                 .child(cell(("server_jev_use_voice", "server_jev_use_voice_help")))
                 .child(computer));
-        div().mt_4().flex().flex_col().gap_4()
-            .child(help(tr("server_jev_intro")))
+        div().flex().flex_col().gap_4()
             .child(config_card)
             .child(self.render_jev_aux(cx))
             .child(where_card)
@@ -1569,20 +1574,34 @@ impl Hangar {
                     .when(s.cliproxy_key(), |el| el.child(muted(tr("server_jev_aux_cliproxy_pending")))))
             }
             // Servidor sem o Rust: o atalho e a busca não funcionam, e a página diz por quê.
-            Some(Err(error)) if *error == tr("server_jev_aux_needs_rust") => Some(line().child(div().text_size(px(12.5))
-                .text_color(theme::warning()).whitespace_normal().child(error.clone()))),
+            Some(Err(error)) if *error == tr("server_jev_aux_needs_rust") => Some(line().child(settings_alert_banner(theme::Alert::Warning, error.clone()))),
             // Servidor sem a rota (mais antigo) ou sem resposta: o atalho só não aparece.
             Some(Err(_)) | None => None,
         };
-        let model = self.render_model_box(cx);
-        settings_box()
-            .child(div().px_4().pt(px(14.)).pb(px(4.)).text_base().font_weight(FontWeight::SEMIBOLD).child(tr("server_jev_aux_title")))
-            .child(div().px_4().pb(px(10.)).child(muted(tr("server_jev_aux_help"))))
-            .children(proxy)
-            .child(self.config_row(field("jev_aux_base_url"), cx))
-            .child(self.config_row(field("jev_aux_api_key"), cx))
-            .child(self.config_row_with(field(AUX_MODEL), model, cx))
-            .child(self.config_row(field("jev_aux_esforco"), cx))
+        let by_session = s.aux_by_session();
+        // Servidor que não publica a escolha (mais antigo) fica só com o auxiliar por API, como antes.
+        let mode_row = s.fields.contains_key(AUX_MODE).then(|| {
+            let names = [tr("server_jev_aux_mode_session"), tr("server_jev_aux_mode_api")];
+            line().child(div().text_sm().font_weight(FontWeight::MEDIUM).child(tr("server_jev_aux_mode")))
+                .child(div().flex().child(segments_with_hints("jev-aux-mode", &names, &[], usize::from(!by_session), 2, false, String::new(),
+                    |this, n, _, cx| { this.server_config.stage(AUX_MODE, Value::String((if n == 0 { "session" } else { "api" }).into())); cx.notify(); }, cx)))
+                .when(by_session, |el| el.child(muted(tr("server_jev_aux_mode_session_help"))))
+        });
+        // A busca que achou um campo do auxiliar mostra o campo, mesmo com a ajuda pela sessão.
+        let searched = ["server_jev_aux_endpoint", "server_jev_aux_key", "server_jev_aux_model", "server_jev_aux_effort"].iter().any(|k| self.search_hit(k));
+        let api = !s.fields.contains_key(AUX_MODE) || !by_session || searched;
+        let model = if api { self.render_model_box(cx) } else { None };
+        let mut card = settings_box()
+            .child(section_head(IconName::Eye, tr("server_jev_aux_title"), Some(tr("server_jev_aux_help")), None, px(16.)))
+            .children(mode_row.map(|row| self.mark(row, "server_jev_aux_mode")));
+        if api {
+            card = card.children(proxy)
+                .child(self.config_row_plain(field("jev_aux_base_url"), cx))
+                .child(self.config_row_plain(field("jev_aux_api_key"), cx))
+                .child(self.config_row_with(field(AUX_MODEL), model, true, cx))
+                .child(self.config_row_plain(field("jev_aux_esforco"), cx));
+        }
+        card
     }
 
     /// O campo Modelo: o valor atual no gatilho; aberto, a lista do provedor com busca, e os estados dela dentro.
@@ -1652,16 +1671,19 @@ impl Hangar {
     /// Chip de onde a linha grava, e "editado" quando o valor veio do app e não do `.env`.
     fn config_badges(&self, key: &str) -> Div {
         div().flex().items_center().gap(px(6.))
-            .child(chip(tr("server_scope"), theme::muted(), theme::raised()))
+            .child(chip(tr("server_scope"), theme::muted(), theme::inset()))
             .when(self.server_config.edited_in_app(key) && !self.server_config.removing(key),
                 |el| el.child(chip(tr("server_edited"), theme::accent_text(), theme::accent_dim())))
     }
 
     /// A linha de cada campo, no desenho do `row` das outras páginas, com as etiquetas ao lado do título.
-    fn config_row(&self, field: &Field, cx: &mut Context<Self>) -> Div { self.config_row_with(field, None, cx) }
+    fn config_row(&self, field: &Field, cx: &mut Context<Self>) -> Div { self.config_row_with(field, None, false, cx) }
+
+    /// A linha sem a caixinha do ícone, para dentro de uma seção que já mostra o dela.
+    fn config_row_plain(&self, field: &Field, cx: &mut Context<Self>) -> Div { self.config_row_with(field, None, true, cx) }
 
     /// `custom` toma o lugar do campo de texto embaixo da ajuda.
-    fn config_row_with(&self, field: &Field, custom: Option<AnyElement>, cx: &mut Context<Self>) -> Div {
+    fn config_row_with(&self, field: &Field, custom: Option<AnyElement>, plain: bool, cx: &mut Context<Self>) -> Div {
         let s = &self.server_config;
         let key = field.key;
         let input = s.inputs.iter().find(|(k, _)| *k == key).map(|(_, i)| i.clone());
@@ -1712,7 +1734,7 @@ impl Hangar {
         // "Remover"/"Desfazer" do `removivel` do web: só na Voz, e só com valor gravado pelo app.
         let removal = (field.page == Page::Voice).then(|| if removing {
             Some(div().id(SharedString::from(format!("server-{key}-removing"))).role(Role::Status).flex().items_center().gap(px(8.))
-                .text_size(px(12.5)).text_color(theme::warning()).child(tr("server_remove_on_save"))
+                .text_size(px(12.5)).text_color(theme::warning_text()).child(tr("server_remove_on_save"))
                 .child(Button::new(SharedString::from(format!("server-{key}-undo"))).ghost().xsmall().label(tr("server_undo"))
                     .on_click(cx.listener(move |this, _, window, cx| this.undo_config(key, window, cx))))
                 .into_any_element())
@@ -1725,25 +1747,23 @@ impl Hangar {
         // Com o campo embaixo a linha fica alta: o ícone sobe para junto do título em vez de flutuar no meio dela.
         let tall = below.is_some() || removal.is_some();
         let head = div().flex_1().min_w_0().flex().gap(px(14.)).map(|el| if tall { el.items_start() } else { el.items_center() })
-            .child(icon_box(field.icon))
+            .when(!plain, |el| el.child(icon_box(field.icon)))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(div().flex().flex_wrap().items_center().gap(px(8.))
                     .child(div().font_weight(FontWeight::MEDIUM).child(tr(field.label))).child(self.config_badges(key)))
                 .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr(field.help)))
                 .children(verdict).children(below).children(removal)
                 .children(error.map(|error| div().id(SharedString::from(format!("server-{key}-error"))).role(Role::Alert)
-                    .text_sm().text_color(theme::danger()).whitespace_normal().child(error.to_owned()))));
+                    .text_sm().text_color(theme::danger_text()).whitespace_normal().child(error.to_owned()))));
         let row = div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().items_center().gap(px(14.)).px_4().py(px(14.))
+            .hover(|el| el.bg(theme::hover()))
             .child(head).children(control.map(|c| div().flex_shrink_0().child(c)));
         self.mark(row, field.label)
     }
 
-    /// Título de um bloco do Avançado, com as etiquetas ao lado, e a ajuda embaixo.
-    fn block_head(&self, key: &'static str, help: &'static str, chips: Div) -> Div {
-        div().mt(px(28.)).mb(px(10.)).flex().flex_col().gap(px(4.))
-            .child(self.mark(div().flex().flex_wrap().items_center().gap(px(8.))
-                .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(tr(key))).child(chips), key))
-            .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr(help)))
+    /// Topo da caixa de um bloco do Avançado: o cabeçalho de seção, com as etiquetas à direita.
+    fn block_head(&self, icon: IconName, key: &'static str, help: &'static str, chips: Option<AnyElement>) -> Div {
+        self.mark(section_head(icon, tr(key), Some(tr(help)), chips, px(16.)), key)
     }
 
     /// Pastas mapeadas (`scan_roots`): lista, remover, adicionar pelo campo ou pelo seletor de pasta do sistema.
@@ -1768,11 +1788,10 @@ impl Hangar {
             .child(Button::new("server-root-pick").outline().small().icon(IconName::FolderOpen).label(tr("server_root_pick"))
                 .loading(s.picking).disabled(s.picking).on_click(cx.listener(|this, _, window, cx| this.pick_root(window, cx))));
         let chips = self.config_badges("scan_roots");
-        div().child(self.block_head("server_roots", "server_roots_help", chips))
-            .child(settings_box()
+        div().child(settings_box().child(self.block_head(IconName::FolderOpen, "server_roots", "server_roots_help", Some(chips.into_any_element())))
                 .when(roots.is_empty(), |el| el.child(line().py(px(12.)).text_sm().text_color(theme::muted()).whitespace_normal().child(tr("server_roots_empty"))))
                 .children(rows).child(add))
-            .when_some(s.pick_error.clone(), |el, error| el.child(div().mt_2().text_sm().text_color(theme::danger()).child(error)))
+            .when_some(s.pick_error.clone(), |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error).mt_2()))
     }
 
     /// O que só a máquina decide: o app lê e não grava. Sem etiqueta de escopo, como no web.
@@ -1784,7 +1803,7 @@ impl Hangar {
                 .child(div().flex_shrink_0().max_w(px(280.)).text_right().whitespace_normal().font_family(theme::MONO).text_size(px(12.5))
                     .text_color(theme::muted()).child(shown(v)))
         }).collect::<Vec<_>>();
-        (!rows.is_empty()).then(|| div().child(self.block_head("server_machine_only", "server_machine_only_help", div())).child(settings_box().children(rows)))
+        (!rows.is_empty()).then(|| settings_box().child(self.block_head(IconName::HardDrive, "server_machine_only", "server_machine_only_help", None)).children(rows))
     }
 
     /// Variáveis do `.env`: o servidor manda códigos e a tela traduz pelas mensagens do web; código que ela não conhece
@@ -1809,21 +1828,23 @@ impl Hangar {
                         .font_family(theme::MONO).text_size(px(12.5)).text_color(theme::muted()).when(!set, |el| el.italic()).child(env_value(var))))
                 .children(description.map(|d| div().id(id("desc")).role(Role::Definition).text_size(px(12.5)).text_color(theme::muted())
                     .whitespace_normal().child(d)))
-                .children(alert.map(|a| div().id(id("alert")).role(Role::Note).text_size(px(12.5)).text_color(theme::warning())
+                .children(alert.map(|a| div().id(id("alert")).role(Role::Note).text_size(px(12.5)).text_color(theme::warning_text())
                     .whitespace_normal().child(a)))
         }).collect::<Vec<_>>();
-        let chips = chip(tr("server_env_scope"), theme::muted(), theme::raised());
-        Some(div().child(self.block_head("server_env", "server_env_help", div().child(chips)))
-            .child(settings_box().id("server-env-list").role(Role::DescriptionList).aria_label(tr("server_env")).children(rows)))
+        let chips = chip(tr("server_env_scope"), theme::muted(), theme::inset());
+        // O cabeçalho fica fora da lista de definição: o leitor de tela só acha nome, valor, descrição e alerta dentro dela.
+        Some(settings_box().child(self.block_head(IconName::SquareTerminal, "server_env", "server_env_help", Some(chips.into_any_element())))
+            .child(div().id("server-env-list").role(Role::DescriptionList).aria_label(tr("server_env")).flex().flex_col().children(rows)))
     }
 
     /// Voz (`VozSettings.svelte`), na ordem do caminho do áudio: transcrever, o que vem depois, organizar o texto.
     fn render_voice(&self, cx: &mut Context<Self>) -> Div {
         let s = &self.server_config;
-        let rows = |keys: &[&str], cx: &mut Context<Self>| settings_box().children(keys.iter().map(|k| self.config_row(field(k), cx)).collect::<Vec<_>>());
+        // O ícone de cada trecho fica no cabeçalho dele: as linhas das caixas vão sem o seu.
+        let rows = |keys: &[&str], cx: &mut Context<Self>| settings_box().children(keys.iter().map(|k| self.config_row_plain(field(k), cx)).collect::<Vec<_>>());
         let transcribe = s.transcribe_status();
         div()
-            .child(self.voice_head("voice_transcribe", "voice_transcribe_help", transcribe))
+            .child(self.voice_head(IconName::Mic, "voice_transcribe", "voice_transcribe_help", transcribe).pt(px(0.)))
             .when(transcribe.is_none(), |el| el.child(div().mb(px(10.)).text_sm().text_color(theme::muted()).whitespace_normal()
                 .child(tr("voice_transcribe_no_key"))))
             .child(rows(&["groq_api_key"], cx))
@@ -1833,14 +1854,14 @@ impl Hangar {
                 .child(self.section_toggle(0, "voice_transcribe_other", cx)))
             .when(s.open[0], |el| el.child(div().mt(px(8.)).child(rows(SECTIONS[0], cx))))
             .children(self.render_providers(cx))
-            .child(div().mt(px(28.)).mb(px(10.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(tr("voice_after")))
-            .child(settings_box().child(self.hands_free_row(cx)).child(self.config_row(field("ditado_vocabulario"), cx))
-                .child(self.config_row(field("dictation_max_minutes"), cx)))
-            .when_some(self.appearance_note.clone(), |el, note| el.child(div().id("voice-hands-free-save-error").role(Role::Alert)
-                .mt_2().text_sm().text_color(theme::danger()).whitespace_normal().child(note)))
-            .child(self.voice_head("voice_cleanup", "voice_cleanup_help", s.cleanup_status()))
+            .child(section_head(IconName::TextQuote, tr("voice_after"), None, None, px(0.)).pt(px(28.)).pb(px(10.)))
+            .child(settings_box().child(self.hands_free_row(cx)).child(self.config_row_plain(field("ditado_vocabulario"), cx))
+                .child(self.config_row_plain(field("dictation_max_minutes"), cx)))
+            .when_some(self.appearance_note.clone(), |el, note| el.child(settings_alert_banner(theme::Alert::Danger, note).mt_2()
+                .id("voice-hands-free-save-error").role(Role::Alert)))
+            .child(self.voice_head(IconName::Sparkles, "voice_cleanup", "voice_cleanup_help", s.cleanup_status()))
             .child(self.organization_row(cx))
-            .when(s.organization_mode()!="none",|el|el.child(settings_box().child(self.style_row(cx)).child(self.config_row(field("dictation_include_recent_messages"),cx))))
+            .when(s.organization_mode()!="none",|el|el.child(settings_box().child(self.style_row(cx)).child(self.config_row_plain(field("dictation_include_recent_messages"),cx))))
             .when(s.organization_mode()=="harness",|el|el.child(self.harness_model_rows(cx)))
             .when(s.organization_mode()=="external_api",|el|el.child(div().mt(px(8.)).child(rows(SECTIONS[1], cx)))
                 .child(div().mt(px(8.)).flex().child(self.section_toggle(2, "voice_briefing_own", cx)))
@@ -1882,7 +1903,7 @@ impl Hangar {
         }
         body
             .when(state.dictation_catalog.loading,|el|el.child(div().id("voice-models-loading").role(Role::Status).child(tr("voice_harness_models_loading"))))
-            .when_some(state.dictation_catalog.value.as_ref().and_then(|value|value.as_ref().err()).cloned(),|el,error|el.child(div().id("voice-models-error").role(Role::Alert).text_sm().text_color(theme::warning()).whitespace_normal().child(error)))
+            .when_some(state.dictation_catalog.value.as_ref().and_then(|value|value.as_ref().err()).cloned(),|el,error|el.child(settings_alert_banner(theme::Alert::Warning,error).id("voice-models-error").role(Role::Alert)))
             .when(catalog.is_some_and(|catalog|catalog["models"].as_array().is_some_and(Vec::is_empty)),|el|el.child(tr("voice_models_empty")))
             .child(Button::new("voice-models-refresh").ghost().small().label(tr("voice_models_refresh")).disabled(state.dictation_catalog.loading)
                 .on_click(cx.listener(|this,_,_,cx|this.load_dictation_models(true,cx))))
@@ -1932,8 +1953,8 @@ impl Hangar {
                 .child(labeled(if kind == "openai" { "voice_provider_key_optional" } else { "voice_provider_key" }, key))
                 .children(mask.map(|mask| div().flex().items_center().gap(px(6.)).text_size(px(12.5)).text_color(theme::muted())
                     .child(div().font_family(theme::MONO).child(mask)).child(tr("server_secret_set"))))
-                .when(no_key, |el| el.child(div().id(SharedString::from(format!("provider-{id}-no-key"))).role(Role::Status)
-                    .text_size(px(12.5)).text_color(theme::warning()).child(tr("voice_provider_missing_key"))))
+                .when(no_key, |el| el.child(settings_alert_banner(theme::Alert::Warning, tr("voice_provider_missing_key"))
+                    .id(SharedString::from(format!("provider-{id}-no-key"))).role(Role::Status)))
                 .child(labeled("voice_provider_model", model))
             });
             let kinds = div().flex().flex_wrap().gap(px(6.)).children([("openai", "voice_provider_kind_openai"), ("elevenlabs", "voice_provider_kind_elevenlabs"), ("whisper_cpp", "voice_provider_kind_whisper")]
@@ -1966,7 +1987,7 @@ impl Hangar {
                         .label(tr("server_remove")).accessibility_label(tr("voice_provider_remove").replace("{name}", &name))
                         .on_click(cx.listener(move |this, _, window, cx| this.remove_transcription_provider(&remove, window, cx)))))
                 .children(waiting.map(|text| div().id(SharedString::from(format!("provider-{id}-waiting"))).role(Role::Status)
-                    .text_size(px(12.5)).text_color(theme::warning()).whitespace_normal().child(text)))
+                    .text_sm().text_color(theme::warning_text()).whitespace_normal().child(text)))
                 .child(kinds)
                 .children(fields)
                 .when(kind == "whisper_cpp", |el| el.children(local.and_then(|p| p.state.as_deref()).map(|state|
@@ -1974,7 +1995,8 @@ impl Hangar {
                         "ready" => "voice_provider_local_ready", "starting" => "voice_provider_local_starting",
                         "failed" => "voice_provider_local_failed", _ => "voice_provider_local_not_started",
                     }))))
-                    .children(local.and_then(|p| p.error.clone()).map(|error| div().id(SharedString::from(format!("provider-{id}-local-error"))).role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error))))
+                    .children(local.and_then(|p| p.error.clone()).map(|error| settings_alert_banner(theme::Alert::Danger, error)
+                        .id(SharedString::from(format!("provider-{id}-local-error"))).role(Role::Alert))))
                 .child(Button::new(SharedString::from(format!("provider-{id}-test"))).outline().small()
                     .disabled(s.draft.contains_key(PROVIDERS) || test_busy)
                     .label(tr(if test_busy { "voice_provider_test_running" } else { "voice_provider_test_audio" }))
@@ -1982,7 +2004,7 @@ impl Hangar {
                 .when(s.draft.contains_key(PROVIDERS), |el| el.child(div().text_sm().text_color(theme::muted()).child(tr("voice_provider_test_saved"))))
                 .children(test.and_then(|t| t.value.as_ref()).map(|value| match value {
                     Ok(text) => div().id(SharedString::from(format!("provider-{id}-test-result"))).role(Role::Status).text_sm().whitespace_normal().child(tr("voice_provider_test_success")).child(text.clone()),
-                    Err(error) => div().id(SharedString::from(format!("provider-{id}-test-error"))).role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error.clone()),
+                    Err(error) => settings_alert_banner(theme::Alert::Danger, error.clone()).id(SharedString::from(format!("provider-{id}-test-error"))).role(Role::Alert),
                 }))
         }).collect::<Vec<_>>();
         let staged = s.draft.contains_key(PROVIDERS);
@@ -2001,8 +2023,8 @@ impl Hangar {
                 .child(line().py(px(10.)).flex().child(Button::new("voice-provider-add").outline().small().icon(IconName::Plus)
                     .label(tr("voice_provider_add")).on_click(cx.listener(|this, _, window, cx| this.add_transcription_provider(window, cx))))))
             .when_some(status_error, |el, error| el.child(div().mt_2().flex().items_center().gap(px(8.))
-                .child(div().id("voice-providers-status-error").role(Role::Alert).flex_1().min_w_0().text_sm().text_color(theme::danger())
-                    .whitespace_normal().child(tr("voice_providers_status_failed").replace("{error}", &error)))
+                .child(div().id("voice-providers-status-error").role(Role::Alert).flex_1().min_w_0().text_sm()
+                    .text_color(theme::danger_text()).whitespace_normal().child(tr("voice_providers_status_failed").replace("{error}", &error)))
                 .child(Button::new("voice-providers-status-retry").outline().small().label(tr("server_retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_provider_status(cx)))))))
     }
@@ -2011,10 +2033,10 @@ impl Hangar {
     fn render_read_aloud(&self, cx: &mut Context<Self>) -> Div {
         let s = &self.server_config;
         let can_read = s.can_read();
-        let eleven = settings_box().child(self.config_row(field("elevenlabs_api_key"), cx))
+        let eleven = settings_box().child(self.config_row_plain(field("elevenlabs_api_key"), cx))
             .when(s.key_set("elevenlabs_api_key"), |el| el.child(self.voice_row(cx)).child(self.sample_row()));
         div()
-            .child(self.voice_head("voice_read", "voice_read_help", s.read_status()))
+            .child(self.voice_head(IconName::Volume2, "voice_read", "voice_read_help", s.read_status()))
             .when(!can_read, |el| el.child(div().mb(px(10.)).text_sm().text_color(theme::muted()).whitespace_normal().child(tr("voice_read_no_reader"))))
             .child(div().flex().child(self.section_toggle(3, "voice_elevenlabs_section", cx)))
             .when(s.open[3], |el| el.child(div().mt(px(8.)).child(eleven))
@@ -2023,14 +2045,13 @@ impl Hangar {
                     .when(s.open[4], |el| el.child(div().mt(px(8.)).child(settings_box()
                         .children(TUNES.iter().map(|t| self.tune_row(t, cx)).collect::<Vec<_>>()))))))
             .child(div().mt(px(8.)).flex().child(self.section_toggle(5, "voice_local_section", cx)))
-            .when(s.open[5], |el| el.child(div().mt(px(8.)).child(settings_box().child(self.config_row(field("tts_local_cmd"), cx)))))
-            .when(can_read, |el| el.child(div().mt(px(12.)).child(settings_box().child(self.config_row(field("tts_max_chars"), cx)))))
+            .when(s.open[5], |el| el.child(div().mt(px(8.)).child(settings_box().child(self.config_row_plain(field("tts_local_cmd"), cx)))))
+            .when(can_read, |el| el.child(div().mt(px(12.)).child(settings_box().child(self.config_row_plain(field("tts_max_chars"), cx)))))
     }
 
-    /// Cabeça de uma linha própria da Voz (voz, ajuste): ícone, título com as etiquetas e a ajuda.
-    fn own_head(&self, icon: IconName, key: &str, label: &'static str, help: &'static str) -> Div {
+    /// Cabeça de uma linha própria da Voz (voz, ajuste): título com as etiquetas e a ajuda. O ícone é o da seção.
+    fn own_head(&self, key: &str, label: &'static str, help: &'static str) -> Div {
         div().flex_1().min_w_0().flex().items_start().gap(px(14.))
-            .child(icon_box(icon))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(div().flex().flex_wrap().items_center().gap(px(8.))
                     .child(div().font_weight(FontWeight::MEDIUM).child(tr(label))).child(self.config_badges(key)))
@@ -2066,11 +2087,12 @@ impl Hangar {
             None => None,
         };
         let notes = error.map(|e| (e, true)).into_iter().chain(usage).map(|(text, bad)| div().text_size(px(12.5)).whitespace_normal()
-            .text_color(if bad { theme::danger() } else { theme::muted() }).child(text));
-        let head = self.own_head(IconName::AudioLines, key, "voice_voice", "voice_voice_help");
+            .text_color(if bad { theme::danger_text() } else { theme::muted() }).child(text));
+        let head = self.own_head(key, "voice_voice", "voice_voice_help");
         let row = div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().flex_col().gap(px(8.)).px_4().py(px(14.))
+            .hover(|el| el.bg(theme::hover()))
             .child(div().flex().items_start().gap(px(14.)).child(head).child(div().flex_shrink_0().child(control)))
-            .child(div().pl(px(50.)).flex().flex_col().gap(px(4.))
+            .child(div().flex().flex_col().gap(px(4.))
                 .child(div().flex().items_center().gap(px(8.)).text_size(px(13.))
                     .child(div().id("voice-current").role(Role::Status).child(tr("voice_current").replace("{valor}", &s.voice_name())))
                     .children(self.back_button(key, &tr("voice_voice"), cx)))
@@ -2083,14 +2105,14 @@ impl Hangar {
     fn sample_row(&self) -> Div {
         let next = tr("settings_next_version");
         let head = div().flex_1().min_w_0().flex().items_center().gap(px(14.))
-            .child(icon_box(IconName::Volume2))
             .child(div().flex().flex_wrap().items_center().gap(px(8.))
                 .child(div().font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(tr("voice_sample")))
-                .child(chip(next.trim_end_matches('.').to_owned(), theme::muted(), theme::raised())));
+                .child(chip(next.trim_end_matches('.').to_owned(), theme::muted(), theme::inset())));
         // O kit não dá descrição ao `Button`: o motivo entra no nome, para o leitor de tela não anunciar só "desligado".
         let button = Button::new("voice-sample").outline().small().icon(IconName::Volume2).label(tr("voice_sample")).disabled(true)
             .accessibility_label(format!("{}. {next}", tr("voice_sample")));
         div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().items_center().gap(px(14.)).px_4().py(px(14.))
+            .hover(|el| el.bg(theme::hover()))
             .child(head).child(div().flex_shrink_0().child(button))
     }
 
@@ -2116,23 +2138,21 @@ impl Hangar {
             .child(self.config_badges(key))
             .children(self.back_button(key, &label, cx));
         let row = div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().flex_col().gap(px(6.)).px_4().py(px(14.))
+            .hover(|el| el.bg(theme::hover()))
             .child(title)
             .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr(&format!("voice_tune_{name}_help"))))
             .child(div().flex().items_center().gap(px(10.)).child(end("left")).children(slider).child(end("right")));
         self.mark(row, &format!("voice_tune_{name}"))
     }
 
-    /// Título de seção da Voz com o estado dela à direita; o texto diz o estado, a cor só reforça.
-    fn voice_head(&self, title: &'static str, help: &'static str, status: Option<&'static str>) -> Div {
+    /// Cabeçalho de seção da Voz com o estado dela à direita; o texto diz o estado, a cor só reforça.
+    fn voice_head(&self, icon: IconName, title: &'static str, help: &'static str, status: Option<&'static str>) -> Div {
         let pill = match status {
             Some(key) => chip(tr(key), theme::success(), theme::success().alpha(0.14)),
-            None => chip(tr("voice_status_off"), theme::muted(), theme::raised()),
+            None => chip(tr("voice_status_off"), theme::muted(), theme::inset()),
         };
-        div().mt(px(28.)).mb(px(10.)).flex().items_start().gap(px(16.))
-            .child(div().flex_1().min_w_0().flex().flex_col().gap(px(4.))
-                .child(self.mark(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(tr(title)), title))
-                .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr(help))))
-            .child(div().flex_shrink_0().child(pill))
+        let head = section_head(icon, tr(title), Some(tr(help)), Some(div().flex_shrink_0().child(pill).into_any_element()), px(0.));
+        self.mark(head, title).pt(px(28.)).pb(px(10.))
     }
 
     /// Abre e fecha uma seção de `SECTIONS`, como o `<details>` do web.
@@ -2152,13 +2172,13 @@ impl Hangar {
                 this.apply_appearance(next, true, cx);
             })));
         let head = div().flex_1().min_w_0().flex().items_center().gap(px(14.))
-            .child(icon_box(IconName::Mic))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(div().flex().flex_wrap().items_center().gap(px(8.))
                     .child(div().font_weight(FontWeight::MEDIUM).child(tr("voice_hands_free")))
-                    .child(chip(tr("settings_group_device"), theme::muted(), theme::raised())))
+                    .child(chip(tr("settings_group_device"), theme::muted(), theme::inset())))
                 .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr("voice_hands_free_help"))));
         let row = div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().items_center().gap(px(14.)).px_4().py(px(14.))
+            .hover(|el| el.bg(theme::hover()))
             .child(head).child(div().flex_shrink_0().child(switch));
         self.mark(row, "voice_hands_free")
     }
@@ -2175,13 +2195,12 @@ impl Hangar {
         let control = segments_with_hints("voice-style", &labels, &hints, selected, available, false, tr("settings_next_version"),
             |this, n, _, cx| { this.server_config.stage("ditado_estilo", Value::String(STYLES[n].to_owned())); cx.notify(); }, cx);
         let head = div().flex_1().min_w_0().flex().items_start().gap(px(14.))
-            .child(icon_box(IconName::Type))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                 .child(div().flex().flex_wrap().items_center().gap(px(8.))
-                    .child(div().font_weight(FontWeight::MEDIUM).child(tr("voice_style"))).child(chip(tr("server_scope"), theme::muted(), theme::raised())))
+                    .child(div().font_weight(FontWeight::MEDIUM).child(tr("voice_style"))).child(chip(tr("server_scope"), theme::muted(), theme::inset())))
                 .child(div().text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(tr("voice_style_help")))
                 .child(div().mt(px(8.)).flex().child(control)));
-        self.mark(div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().px_4().py(px(14.)).child(head), "voice_style")
+        self.mark(div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().px_4().py(px(14.)).hover(|el| el.bg(theme::hover())).child(head), "voice_style")
     }
 
     fn render_quiet(&self, cx: &mut Context<Self>) -> Div {
@@ -2190,7 +2209,7 @@ impl Hangar {
         let head = div().flex().flex_wrap().items_center().gap(px(8.))
             .child(chrome::small_icon(IconName::Moon, 16., theme::muted()))
             .child(div().font_weight(FontWeight::MEDIUM).child(tr("server_quiet")))
-            .child(div().px(px(6.)).rounded_full().bg(theme::raised()).text_size(px(10.5)).font_weight(FontWeight::BOLD)
+            .child(div().px(px(6.)).rounded_full().bg(theme::inset()).text_size(px(10.5)).font_weight(FontWeight::BOLD)
                 .text_color(theme::muted()).child(tr("server_scope")));
         let this = cx.entity().downgrade();
         let why = div().flex().items_center().gap(px(6.)).text_size(px(13.))
@@ -2206,14 +2225,15 @@ impl Hangar {
                 .child(Button::new("server-quiet-save").outline().small().label(tr("server_save")).loading(q.saving).disabled(busy)
                     .on_click(cx.listener(|this, _, _, cx| this.save_quiet(cx)))),
         };
-        let note = q.note.clone().map(|(text, error)| div().text_sm().whitespace_normal().text_color(if error { theme::danger() } else { theme::success() }).child(text));
+        let note = q.note.clone().map(|(text, error)| if error { settings_alert_banner(theme::Alert::Danger, text) }
+            else { div().text_sm().whitespace_normal().text_color(theme::success()).child(text) });
         let retry = (!q.confirmed && !q.load.loading && q.load.value.as_ref().is_some_and(Result::is_err)).then(|| div().flex()
             .child(Button::new("server-quiet-retry").outline().small().label(tr("server_retry")).on_click(cx.listener(|this, _, _, cx| this.load_quiet(cx)))));
         let body = div().px_4().py(px(14.)).flex().flex_col().gap(px(10.))
             .child(head).child(why)
             .when(q.why, |el| el.child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(tr("server_quiet_why"))))
             .child(fields).children(note).children(retry);
-        div().mt(px(28.)).child(settings_box().child(self.mark(body, "server_quiet")))
+        div().child(settings_box().child(self.mark(body, "server_quiet")))
     }
 
     /// Rodapé do Salvar, fora da rolagem: só existe com o que salvar, salvando ou com o "salvo" na tela, e grava o que foi
@@ -2226,8 +2246,7 @@ impl Hangar {
         if s.fields.is_empty() {
             match &s.load.value {
                 Some(Err(error)) if !s.load.loading => return div().flex().flex_col().items_start().gap(px(8.))
-                    .child(div().id("machines-config-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal()
-                        .child(error.clone()))
+                    .child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("machines-config-error").role(Role::Alert))
                     .child(Button::new("machines-config-retry").outline().small().label(tr("server_retry"))
                         .on_click(cx.listener(|this, _, _, cx| this.load_server_config(cx)))),
                 Some(Ok(())) if !s.load.loading => {}
@@ -2238,11 +2257,10 @@ impl Hangar {
         let blocked = s.provider_missing_key();
         div().flex().flex_col().gap(px(8.))
             .child(settings_box().child(self.config_row(field("term_origins"), cx)))
-            .when_some(s.save_error.clone(), |el, error| el.child(div().id("machines-save-error").role(Role::Alert)
-                .text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error)))
+            .when_some(s.save_error.clone(), |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error).id("machines-save-error").role(Role::Alert)))
             // O rodapé das páginas do servidor não aparece aqui: o motivo do Salvar desligado fica junto do botão.
             .when(blocked, |el| el.child(div().id("machines-config-blocked").role(Role::Status).text_size(px(12.5))
-                .text_color(theme::warning()).whitespace_normal().child(tr("server_save_blocked_provider_key"))))
+                .text_color(theme::warning_text()).whitespace_normal().child(tr("server_save_blocked_provider_key"))))
             .when(dirty || s.saving || s.saved.is_some(), |el| el.child(div().flex().items_center().justify_end().gap(px(12.))
                 .when(s.saved.is_some(), |el| el.child(div().id("machines-saved").role(Role::Status).text_size(px(12.5))
                     .text_color(theme::success()).child(tr("server_saved"))))
@@ -2256,27 +2274,25 @@ impl Hangar {
         let dirty = s.dirty();
         let blocked = s.provider_missing_key();
         if !is_server_page(page) || s.load.loading || s.fields.is_empty() || !(dirty || s.saving || s.saved.is_some()) { return None; }
-        // O botão fica na mesma coluna de 720px do conteúdo, não na borda da janela.
         // O erro do Salvar mora aqui, junto do botão, e não no fim da página: no Avançado ele ficava abaixo do `.env`, fora
         // da vista de quem clicou Salvar no topo. O web o põe no fim da coluna, que lá é curta.
-        let column = div().w(px(720.)).max_w_full().px_4().flex().items_center().justify_end().gap(px(12.))
+        let column = settings_footer()
             .when_some(s.save_error.clone(), |el, error| el.child(div().id("server-config-error").flex_1().min_w_0().truncate().text_right()
-                .text_size(px(12.5)).text_color(theme::danger()).child(error.clone())
+                .text_size(px(12.5)).text_color(theme::danger_text()).child(error.clone())
                 .tooltip(move |window, cx| Tooltip::new(error.clone()).build(window, cx))))
             .when(blocked, |el| el.child(div().id("server-config-blocked").role(Role::Status).flex_1().min_w_0().text_right()
-                .text_size(px(12.5)).text_color(theme::warning()).whitespace_normal().child(tr("server_save_blocked_provider_key"))))
+                .text_size(px(12.5)).text_color(theme::warning_text()).whitespace_normal().child(tr("server_save_blocked_provider_key"))))
             .when(s.saved.is_some(), |el| el.child(div().text_size(px(12.5)).text_color(theme::success()).child(tr("server_saved"))))
             .when(dirty || s.saving, |el| el.child(Button::new("server-config-save").primary().small()
                 .label(tr(if s.saving { "server_saving" } else { "server_save" })).loading(s.saving).disabled(s.saving || blocked)
                 .on_click(cx.listener(|this, _, _, cx| this.save_server_config(cx)))));
-        Some(div().h(px(56.)).flex_shrink_0().border_t_1().border_color(theme::border()).bg(theme::chrome())
-            .flex().items_center().justify_center().child(column))
+        Some(column)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Kind, PROVIDERS, Quiet, ServerConfig, TUNES, Voice, env_value, shown, text_of};
+    use super::{AUX_MODE, Kind, PROVIDERS, Quiet, ServerConfig, TUNES, Voice, env_value, shown, text_of};
     use serde_json::{Map, Value, json};
 
     #[test]
@@ -2515,6 +2531,18 @@ mod tests {
         assert!(!s.dirty(), "desfeito o endereço, não sobra pedido de chave");
         s.reconnected("outro".into());
         assert!(s.aux_use_cliproxy.is_none(), "outro servidor não herda o pedido");
+    }
+
+    #[test]
+    fn the_session_helps_only_when_chosen() {
+        let mut s = ServerConfig::default();
+        s.fields.insert(AUX_MODE.into(), json!({"valor": ""}));
+        s.fields.insert("jev_aux_base_url".into(), json!({"valor": ""}));
+        assert!(!s.aux_by_session(), "vazio é o auxiliar de antes, como no servidor, mesmo sem endereço");
+        s.stage(AUX_MODE, json!("session"));
+        assert!(s.aux_by_session() && s.dirty(), "tocar em A própria sessão grava a escolha");
+        s.stage(AUX_MODE, json!("api"));
+        assert!(!s.aux_by_session());
     }
 
     #[test]

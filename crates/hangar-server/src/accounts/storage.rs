@@ -4,19 +4,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const PENDING: &str = ".hangar-account-pending";
-pub const CLAUDE_MARKER: &str = hangar_core::account_env::CLAUDE_ACCOUNT_MARKER;
-pub const CODEX_MARKER: &str = ".hangar-codex-conta";
-
-pub fn real_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.is_file() && !m.file_type().is_symlink())
-}
-pub fn real_dir(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink())
-}
-pub fn pending(path: &Path) -> bool {
-    fs::symlink_metadata(path.join(PENDING)).is_ok()
-}
+pub use hangar_account_catalog::{PENDING, CLAUDE_MARKER, CODEX_MARKER, real_file, real_dir, pending};
 
 struct DirectoryIdentity {
     _file: fs::File,
@@ -141,31 +129,7 @@ impl Drop for NewDirectory {
     }
 }
 
-pub fn remove_tree(path: &Path) -> io::Result<()> {
-    let meta = fs::symlink_metadata(path)?;
-    if meta.file_type().is_symlink() {
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::FileTypeExt;
-            if meta.file_type().is_symlink_dir() {
-                return fs::remove_dir(path);
-            }
-        }
-        return fs::remove_file(path);
-    }
-    if meta.is_dir() {
-        // Por descritor: uma subpasta trocada por link no meio da remoção não leva o que fica fora.
-        fs::remove_dir_all(path)
-    } else {
-        #[cfg(windows)]
-        if meta.permissions().readonly() {
-            let mut permissions = meta.permissions();
-            permissions.set_readonly(false);
-            fs::set_permissions(path, permissions)?;
-        }
-        fs::remove_file(path)
-    }
-}
+pub use hangar_core::fs::remove_tree;
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {

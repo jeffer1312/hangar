@@ -90,11 +90,12 @@ pub(crate) async fn blocking<T: Send + 'static>(home: &Path, work: impl FnOnce(&
 }
 
 /// `GET /api/update/arrived?device=<id>`: o que o aparelho ainda não viu. A primeira leitura grava o
-/// aparelho, por isso o convidado é recusado antes.
+/// aparelho; o convidado com login também lê, e só grava a marca do aparelho dele.
 pub async fn unseen(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
-    if let Err(refused) = owner_gate(&state, peer, &request, owner_only).await { return refused; }
+    let guest = guest_id(&request);
+    if let Err(refused) = reader_gate(&state, peer, &request, owner_only).await { return refused; }
     let device = Query::<HashMap<String, String>>::try_from_uri(request.uri()).ok()
-        .and_then(|Query(mut query)| query.remove("device")).filter(|device| hangar_update_news::valid_device(device));
+        .and_then(|Query(mut query)| query.remove("device")).and_then(|device| device_key(guest.as_deref(), device));
     let Some(device) = device else { return bad_device() };
     match blocking(&state.accounts.env.home, move |home| hangar_update_news::unseen(home, &device)).await {
         Ok(found) => json_response(StatusCode::OK, json!({"news": by_kind(found.news), "through": found.through})),
@@ -107,10 +108,11 @@ struct Seen { device: String, through: u64 }
 
 /// `POST /api/update/arrived/seen` com `{device, through}`: o cursor do aparelho avança, nunca volta.
 pub async fn seen(State(state): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, request: Request) -> Response {
-    if let Err(refused) = owner_gate(&state, peer, &request, owner_only).await { return refused; }
+    let guest = guest_id(&request);
+    if let Err(refused) = reader_gate(&state, peer, &request, owner_only).await { return refused; }
     let body = to_bytes(request.into_body(), 4 * 1024).await.ok()
-        .and_then(|raw| serde_json::from_slice::<Seen>(&raw).ok()).filter(|body| hangar_update_news::valid_device(&body.device));
-    let Some(Seen { device, through }) = body else { return bad_device() };
+        .and_then(|raw| serde_json::from_slice::<Seen>(&raw).ok());
+    let Some((device, through)) = body.and_then(|Seen { device, through }| Some((device_key(guest.as_deref(), device)?, through))) else { return bad_device() };
     match blocking(&state.accounts.env.home, move |home| hangar_update_news::mark_seen(home, &device, through)).await {
         Ok(cursor) => json_response(StatusCode::OK, json!({"through": cursor})),
         Err(error) => unavailable(&error),
@@ -135,6 +137,26 @@ pub(crate) fn owner_gate(state: &AppState, peer: SocketAddr, request: &Request, 
             Err(error) => Err(crate::auth::unavailable(error)),
         }
     }
+}
+
+fn guest_id(request: &Request) -> Option<String> {
+    crate::login_guests::gate::login(request).map(|login| login.guest.id.clone())
+}
+
+/// O id que o aparelho mandou, ou, para o convidado, a chave dele: nunca o aparelho do dono.
+fn device_key(guest: Option<&str>, device: String) -> Option<String> {
+    match guest {
+        Some(guest) => hangar_update_news::guest_device(guest, &device),
+        None => hangar_update_news::valid_device(&device).then_some(device),
+    }
+}
+
+/// O `owner_gate` que também admite o convidado com login: leitura de uso, não administração.
+pub(crate) fn reader_gate(state: &AppState, peer: SocketAddr, request: &Request, refused: fn() -> Response)
+    -> impl Future<Output = Result<(), Response>> + Send + use<> {
+    let login = crate::login_guests::gate::login(request).is_some();
+    let admission = owner_gate(state, peer, request, refused);
+    async move { if login { Ok(()) } else { admission.await } }
 }
 
 fn owner_only() -> Response {

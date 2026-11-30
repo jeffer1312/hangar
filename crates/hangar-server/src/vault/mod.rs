@@ -5,7 +5,7 @@ pub mod config;
 pub mod exec;
 pub mod files;
 pub mod http;
-pub mod key;
+pub use hangar_vault_keys as key;
 pub mod remote;
 pub mod requests;
 pub mod store;
@@ -13,8 +13,6 @@ pub mod store;
 mod tests;
 #[cfg(test)]
 mod tests_backup;
-#[cfg(all(test, windows))]
-mod tests_credman;
 #[cfg(test)]
 mod tests_remote;
 #[cfg(test)]

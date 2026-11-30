@@ -10,9 +10,11 @@ use gpui_kit::component::{color_picker::{ColorPicker, ColorPickerEvent, ColorPic
     IndexPath, select::{Select, SelectEvent, SelectState}, searchable_list::{SearchableListItem, SearchableVec}};
 
 mod appearance_page;
+mod row_layout_box;
 mod beta_page;
 pub(crate) mod memory_dream;
 mod guide;
+pub(super) use guide::markdown_block;
 mod manual_page;
 mod updates_page;
 
@@ -23,15 +25,15 @@ pub(crate) use guide::{group_heading as news_group_heading, kind_icon as news_ki
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Page {
     General, Appearance, Sessions, Beta, Updates, Manual, Diary, About,
-    Servers, Sync, Guests, Connect, Devices, SharedConfig, Accounts, Status, Plugins, Scheduled, Memory, Vault, WhatsApp, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Advanced,
+    Servers, Sync, Guests, Connect, Devices, SharedConfig, Accounts, Status, Plugins, Scheduled, Memory, Vault, Integrations, WhatsApp, ResourceCatalog, Orchestration, Harnesses, Voice, Jev, Windows, Notifications, Shortcuts, Attachments, Worktrees, Placement, Advanced,
 }
 
 impl Page {
     // Sessões fica no geral: a configuração vale para todas as máquinas, sem seletor.
     const DEVICE: [Page; 7] = [Page::General, Page::Appearance, Page::Sessions, Page::Beta, Page::Updates, Page::Manual, Page::About];
     // O diário é do servidor escolhido no seletor ("O registro de uso de <servidor>"), não do aparelho.
-    const SERVER: [Page; 24] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Devices, Page::SharedConfig, Page::Accounts, Page::Status, Page::Plugins, Page::Scheduled, Page::Memory, Page::Vault, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
-        Page::Voice, Page::Jev, Page::Windows, Page::Notifications, Page::Shortcuts, Page::Attachments, Page::Worktrees, Page::Advanced];
+    const SERVER: [Page; 27] = [Page::Diary, Page::Servers, Page::Sync, Page::Guests, Page::Connect, Page::Devices, Page::SharedConfig, Page::Accounts, Page::Status, Page::Plugins, Page::ResourceCatalog, Page::Scheduled, Page::Memory, Page::Vault, Page::Integrations, Page::WhatsApp, Page::Orchestration, Page::Harnesses,
+        Page::Voice, Page::Jev, Page::Windows, Page::Notifications, Page::Shortcuts, Page::Attachments, Page::Worktrees, Page::Placement, Page::Advanced];
 
     /// As seções da navegação, na ordem dela; a voz abre uma pelo `key`.
     pub(super) fn sections() -> impl Iterator<Item = Page> { Self::DEVICE.into_iter().chain(Self::SERVER) }
@@ -45,9 +47,9 @@ impl Page {
     pub(super) fn key(self) -> &'static str {
         match self {
             Page::General => "general", Page::Appearance => "appearance", Page::Sessions => "sessions", Page::Beta => "beta", Page::Updates => "updates", Page::Manual => "manual", Page::Diary => "diary", Page::About => "about",
-            Page::Servers => "servers", Page::Sync => "sync", Page::Guests => "guests", Page::Connect => "connect", Page::Devices => "devices", Page::SharedConfig => "shared_config", Page::Accounts => "accounts", Page::Status => "status", Page::Plugins => "plugins", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::Vault => "vault", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
+            Page::Servers => "servers", Page::Sync => "sync", Page::Guests => "guests", Page::Connect => "connect", Page::Devices => "devices", Page::SharedConfig => "shared_config", Page::Accounts => "accounts", Page::Status => "status", Page::Plugins => "plugins", Page::ResourceCatalog => "resource_catalog", Page::Scheduled => "scheduled", Page::Memory => "memory", Page::Vault => "vault", Page::Integrations => "integrations", Page::WhatsApp => "whatsapp", Page::Orchestration => "orchestration",
             Page::Harnesses => "harnesses", Page::Voice => "voice", Page::Jev => "jev", Page::Windows => "windows", Page::Notifications => "notifications",
-            Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::Worktrees => "worktrees", Page::Advanced => "advanced",
+            Page::Shortcuts => "shortcuts", Page::Attachments => "attachments", Page::Worktrees => "worktrees", Page::Placement => "placement", Page::Advanced => "advanced",
         }
     }
 
@@ -56,9 +58,9 @@ impl Page {
             Page::General => IconName::Globe, Page::Appearance => IconName::Palette, Page::Sessions => IconName::EyeOff, Page::Beta => IconName::FlaskConical, Page::Diary => IconName::FileText,
             Page::Updates => IconName::Sparkles, Page::Manual => IconName::BookOpen,
             Page::About => IconName::Info, Page::Servers => IconName::Server, Page::Sync => IconName::RefreshCw, Page::Guests => IconName::UserPlus, Page::Connect => IconName::Globe, Page::Devices => IconName::Smartphone, Page::SharedConfig => IconName::Layers,
-            Page::Accounts => IconName::User, Page::Status => IconName::Gauge, Page::Plugins => IconName::Package, Page::Scheduled => IconName::Clock, Page::Memory => IconName::Moon, Page::Vault => IconName::KeyRound, Page::WhatsApp => IconName::MessageCircle, Page::Orchestration => IconName::Users, Page::Harnesses => IconName::Activity,
+            Page::Accounts => IconName::User, Page::Status => IconName::Gauge, Page::Plugins => IconName::Package, Page::ResourceCatalog => IconName::Plug, Page::Scheduled => IconName::Clock, Page::Memory => IconName::Moon, Page::Vault => IconName::KeyRound, Page::Integrations => IconName::Plug, Page::WhatsApp => IconName::MessageCircle, Page::Orchestration => IconName::Users, Page::Harnesses => IconName::Activity,
             Page::Voice => IconName::Mic, Page::Jev => IconName::Zap, Page::Windows => IconName::Monitor, Page::Notifications => IconName::Bell,
-            Page::Shortcuts => IconName::Keyboard, Page::Attachments => IconName::Paperclip, Page::Worktrees => IconName::GitBranch, Page::Advanced => IconName::SlidersHorizontal,
+            Page::Shortcuts => IconName::Keyboard, Page::Attachments => IconName::Paperclip, Page::Worktrees => IconName::GitBranch, Page::Placement => IconName::Workflow, Page::Advanced => IconName::SlidersHorizontal,
         }
     }
 
@@ -71,6 +73,7 @@ impl Page {
             Page::SharedConfig => tr_shared("shared_config_title", &[]),
             Page::Status => tr("status_title"),
             Page::Guests => tr_shared("convidados_titulo", &[]),
+            Page::Integrations => tr_shared("integrations_title", &[]),
             _ => tr(&format!("settings_page_{}", self.key())),
         }
     }
@@ -78,7 +81,7 @@ impl Page {
 
 /// Linhas da Aparência que a busca acha: título e descrição, como chaves de tradução. O título é também
 /// o que a linha desenhada compara para se destacar.
-const APPEARANCE_ROWS: [(&str, Option<&str>); 39] = [
+const APPEARANCE_ROWS: [(&str, Option<&str>); 40] = [
     ("settings_live", None), ("settings_reset", Some("settings_reset_hint")),
     ("settings_style", Some("settings_style_hint")), ("settings_theme", None),
     ("settings_panels", Some("settings_panels_floating_desc")), ("settings_palette", Some("settings_palette_desc")),
@@ -95,7 +98,7 @@ const APPEARANCE_ROWS: [(&str, Option<&str>); 39] = [
     ("settings_tool_calls", None), ("settings_task_list", None), ("settings_thinking", None), ("settings_table_chart", None),
     ("settings_ask_highlight", Some("settings_ask_highlight_desc")),
     ("settings_collapsed_nav", None), ("settings_sidebar_density", Some("settings_sidebar_density_hint")), ("settings_sidebar_height", Some("settings_only_floating")),
-    ("settings_sidebar_grouping", Some("settings_sidebar_grouping_desc")),
+    ("settings_sidebar_grouping", Some("settings_sidebar_grouping_desc")), ("settings_row_layout", Some("settings_row_layout_hint")),
 ];
 
 /// Linhas das outras páginas prontas, no mesmo formato.
@@ -108,8 +111,8 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("sync_config_desativar", Some("sync_config_desativar_aviso")), ("sync_config_copiar", None)]),
     (Page::Guests, &[("convidados_adicionar", Some("guests_connect_description")), ("convidados_ve_minhas", None),
         ("guests_legacy_title", Some("guests_legacy_bring"))]),
-    (Page::Connect, &[("connect_devices_title", None), ("connect_machines_title", Some("connect_machines_help")),
-        ("connect_preview_title", Some("connect_preview_help"))]),
+    (Page::Connect, &[("connect_computers_title", Some("connect_computers_tip")), ("connect_phones_title", Some("connect_phones_help")),
+        ("connect_local_title_plain", Some("connect_local_help")), ("connect_site_title", Some("connect_site_tip"))]),
     (Page::Appearance, &APPEARANCE_ROWS),
     (Page::General, &[("settings_language", Some("settings_language_desc")), ("settings_currency", Some("settings_currency_search")),
         ("settings_delivery_mode", Some("settings_delivery_mode_search")),
@@ -127,10 +130,17 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("plugins_tab_marketplaces", None), ("plugins_check", None), ("plugins_marketplace_auto_update", None)]),
     (Page::Vault, &[("vault_entries", Some("vault_entries_hint")), ("vault_add", Some("vault_token_hint")),
         ("vault_backup", Some("vault_backup_hint")), ("vault_recovery", None)]),
+    (Page::Integrations, &[("integrations_search_row_catalog", Some("integrations_catalog_hint")),
+        ("integrations_search_row_custom", None), ("integrations_search_row_configured", None)]),
     (Page::WhatsApp, &[("whatsapp_intro_title", Some("whatsapp_intro")), ("whatsapp_risk_title", Some("whatsapp_risk_unofficial")),
         ("whatsapp_media_title", Some("whatsapp_media_desc")), ("whatsapp_usage_title", Some("whatsapp_usage_skill_hint")),
         ("whatsapp_remove", Some("whatsapp_remove_body"))]),
-    (Page::Orchestration, &[("orchestration_intro", None), ("orchestration_unrestricted", None)]),
+    (Page::ResourceCatalog, &[("catalog_intro", None)]),
+    (Page::Orchestration, &[
+        ("orchestration_intro", None),
+        ("orchestration_skills_enabled", Some("orchestration_skills_enabled_help")),
+        ("orchestration_unrestricted", None),
+    ]),
     (Page::Shortcuts, &[("shortcuts_add", Some("shortcuts_lead")), ("shortcuts_restore", Some("shortcuts_restore_help")),
         ("keyboard_title", Some("keyboard_lead")), ("keyboard_hold_title", Some("keyboard_hold_help"))]),
     (Page::Harnesses, &[("agents_subtitle", None)]),
@@ -166,6 +176,7 @@ const PAGE_ROWS: &[(Page, &[(&str, Option<&str>)])] = &[
         ("server_roots", Some("server_roots_help")), ("server_machine_only", Some("server_machine_only_help")), ("server_env", Some("server_env_help"))]),
     (Page::Jev, &[("server_jev_key", Some("server_jev_key_help")), ("server_jev_default", Some("server_jev_default_help")),
         ("server_jev_endpoint", Some("server_jev_endpoint_help")), ("server_jev_model", Some("server_jev_model_help")),
+        ("server_jev_aux_mode", Some("server_jev_aux_mode_session_help")),
         ("server_jev_aux_endpoint", Some("server_jev_aux_endpoint_help")), ("server_jev_aux_key", Some("server_jev_aux_key_help")),
         ("server_jev_aux_model", Some("server_jev_aux_model_help")), ("server_jev_aux_effort", Some("server_jev_aux_effort_help")),
         ("server_jev_provider", Some("server_jev_provider_help"))]),
@@ -192,8 +203,8 @@ impl Found {
 }
 
 /// Minúsculas e sem acento, para "aparencia" achar "Aparência".
-fn fold(text: &str) -> String {
-    text.chars().flat_map(char::to_lowercase).map(|c| match c {
+pub(super) fn fold(text: &str) -> String {
+    text.chars().flat_map(char::to_lowercase).filter(|c| !('\u{300}'..='\u{36f}').contains(c)).map(|c| match c {
         'á' | 'à' | 'â' | 'ã' | 'ä' => 'a', 'é' | 'è' | 'ê' | 'ë' => 'e', 'í' | 'ì' | 'î' | 'ï' => 'i',
         'ó' | 'ò' | 'ô' | 'õ' | 'ö' => 'o', 'ú' | 'ù' | 'û' | 'ü' => 'u', 'ç' => 'c', 'ñ' => 'n', c => c,
     }).collect()
@@ -373,7 +384,7 @@ pub(super) struct SettingsUi {
     pick: usize,
     /// Linha levada pela busca: fica destacada até outra busca ou até sair da página.
     hit: Option<&'static str>,
-    scroll: ScrollHandle,
+    pub(super) scroll: ScrollHandle,
     /// A posição da linha só é conhecida no desenho: este sinal pede a rolagem até ela lá.
     reveal: Rc<Cell<bool>>,
     /// Seção da Aparência levada pelo atalho: rola até ela como a busca, sem o destaque.
@@ -386,6 +397,12 @@ pub(super) struct SettingsUi {
     drag: Option<(Point<Pixels>, [f32; 2])>,
     /// Onde ligar o desfoque, aberto pelo botão da linha (o tooltip não chega pelo teclado).
     blur_hint: bool,
+    /// Peça que o editor das linhas acabou de mudar e quando: ela brilha na barra e nas abas por um instante.
+    pub(super) row_flash: Option<(crate::row_layout::Change, Instant)>,
+    /// O editor das linhas aberto sobre a conversa, na vista escolhida.
+    pub(super) row_editor: Option<crate::row_layout::View>,
+    /// Recusa ou aviso do editor das linhas, com a hora em que apareceu.
+    row_notice: Option<(String, Instant)>,
     /// Code Mode já ligado no settings.json do servidor (`GET /api/claude/code-mode`), por conexão; `None` antes de perguntar.
     code_mode_settings: Option<(u64, bool)>,
     /// Opções da tela Beta no servidor (`/api/session-options`), por conexão; `None` dentro = ainda lendo.
@@ -523,7 +540,7 @@ impl SettingsUi {
         }));
         Self { sliders, fonts, type_picks, custom_sizes, custom_open: Vec::new(),
             accent_picker, tint_picker, search, found: Vec::new(), pick: 0, hit: None, scroll: ScrollHandle::new(),
-            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, code_mode_settings: None, session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
+            reveal: Rc::new(Cell::new(false)), jump: None, preview: None, live: false, drag: None, blur_hint: false, row_flash: None, row_editor: None, row_notice: None, code_mode_settings: None, session_options: None, session_options_error: None, session_options_saving: None, conversation_pending: None, _subscriptions: subscriptions,
             _disk_watch: watch_disk(window, cx) }
     }
 
@@ -546,6 +563,7 @@ impl Hangar {
         let opening = self.settings.replace(page).is_none();
         // O Cofre relê a cada abertura, e a senha revelada não passa para a próxima.
         self.vault_page = None;
+        self.integrations_page = None;
         self.plugins_page = None;
         self.settings_ui.live = false;
         self.settings_ui.hit = None;
@@ -565,6 +583,18 @@ impl Hangar {
         cx.notify();
     }
 
+    /// Só para fotografar no build de debug: `HANGAR_NATIVE_OPEN=settings:<chave da página>` abre a página quando o servidor conecta.
+    #[cfg(debug_assertions)]
+    pub(super) fn open_settings_from_env(&mut self, cx: &mut Context<Self>) {
+        let Ok(open) = std::env::var("HANGAR_NATIVE_OPEN") else { return };
+        let Some(page) = open.strip_prefix("settings:").and_then(|key| Page::sections().find(|p| p.key() == key)) else { return };
+        // Só na primeira conexão: fechada a página, a reconexão não a reabre. As leituras dela vêm do fluxo da reconexão.
+        static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if self.settings.is_some() || OPENED.swap(true, std::sync::atomic::Ordering::Relaxed) { return; }
+        self.settings = Some(page);
+        cx.notify();
+    }
+
     /// Idioma trocado: o texto guardado no campo de busca acompanha.
     pub(super) fn relabel_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_ui.search.update(cx, |input, cx| input.set_placeholder(tr("settings_search"), window, cx));
@@ -577,6 +607,7 @@ impl Hangar {
         if self.settings.take().is_some() {
             self.keyboard.cancel_edit();
             self.vault_page = None;
+            self.integrations_page = None;
             self.plugins_page = None;
             self.accounts_page_left();
             self.sync_page_left();
@@ -625,6 +656,7 @@ impl Hangar {
         if opened {
             // Como no `open_settings`: a senha revelada não sobrevive à saída da página.
             self.vault_page = None;
+            self.integrations_page = None;
             self.plugins_page = None;
             self.settings_opened(found.page, cx);
         }
@@ -684,6 +716,17 @@ impl Hangar {
         }
         if !next.tab_preview || !next.navigation.tabs() { self.close_tab_preview(cx); }
         if before.keep_in_tray != next.keep_in_tray { self.sync_tray(cx); }
+        // O editor das linhas acompanha a navegação: mexer na vista que não está na tela não mostra nada.
+        if before.navigation != next.navigation && self.settings_ui.row_editor.is_some() {
+            self.settings_ui.row_editor = Some(if next.navigation.tabs() { crate::row_layout::View::Tabs } else { crate::row_layout::View::Sidebar });
+        }
+        // Compacta/Completa (daqui, da bandeja, do Restaurar ou de outra máquina) manda na faixa sob o nome das abas.
+        let mut layout = crate::row_layout::get();
+        if layout.tabs.below_visible() != next.tabs_full {
+            layout.align_tabs(next.tabs_full);
+            let change = crate::row_layout::set(layout, None);
+            if save { self.save_row_layout(change.generation); }
+        }
         if save {
             let (connection, tx) = (self.connection, self.tx.clone());
             self.runtime.spawn(async move {
@@ -693,6 +736,26 @@ impl Hangar {
             });
         }
         cx.notify();
+    }
+
+    /// Aplica o layout das linhas na hora e grava; a Compacta/Completa da Aparência acompanha a faixa sob o nome.
+    pub(super) fn apply_row_layout(&mut self, next: crate::row_layout::RowLayout, piece: Option<crate::row_layout::ItemKind>, cx: &mut Context<Self>)
+        -> crate::row_layout::Change {
+        let below = next.tabs.below_visible();
+        let change = crate::row_layout::set(next, piece);
+        self.save_row_layout(change.generation);
+        let appearance = appearance::get();
+        if appearance.tabs_full != below { self.apply_appearance(Appearance { tabs_full: below, ..appearance }, true, cx); } else { cx.notify(); }
+        change
+    }
+
+    fn save_row_layout(&self, generation: u64) {
+        let (connection, tx) = (self.connection, self.tx.clone());
+        self.runtime.spawn(async move {
+            let result = tokio::task::spawn_blocking(move || crate::row_layout::save(generation)).await
+                .map_err(|e| e.to_string()).and_then(|r| r.map_err(|e| e.to_string()));
+            if result.is_err() { let _ = tx.send(Envelope { connection, selection: None, payload: Payload::RowLayoutSaved(result) }).await; }
+        });
     }
 
     fn receive_disk_appearance(&mut self, read: Result<Appearance, String>, window: &mut Window, cx: &mut Context<Self>) {
@@ -895,7 +958,8 @@ impl Hangar {
                         .size(px(7.)).flex_shrink_0().rounded_full().bg(color))))
                 .when_some(status_dot.clone().filter(|_| page_item == Page::Status), |el, (_, text)| el.tooltip(text))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_settings(page_item, window, cx)))
-                .map(|button| div().when(page_item == Page::Scheduled, |el| popup::anchor(el, crate::tour::anchors::SCHEDULED_TASKS)).child(button))
+                .map(|button| div().when(page_item == Page::Scheduled, |el| popup::anchor(el, crate::tour::anchors::SCHEDULED_TASKS))
+                    .when(page_item == Page::ResourceCatalog, |el| popup::anchor(el, crate::tour::anchors::RESOURCE_CATALOG)).child(button))
         };
         let searching = !self.settings_ui.search.read(cx).value().trim().is_empty();
         let group = |label: String| div().px(px(10.)).pt(px(12.)).pb(px(6.)).flex().items_center().gap_2()
@@ -927,17 +991,14 @@ impl Hangar {
                         .child(div().flex_1().text_sm().text_color(theme::muted()).child(tr("settings_back")))
                         .child(chrome::kbd("Esc")))
                     .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx)))));
-        // Com espaço para a coluna da prévia ao lado do conteúdo de 720px; a caixa ao vivo nunca tem.
+        // Com espaço para a coluna da prévia ao lado do conteúdo; a caixa ao vivo nunca tem.
         let wide = page == Page::Appearance && !self.settings_ui.live && window.viewport_size().width >= px(1400.);
         // Contas cabe em colunas (uma por janela de cota) quando sobra largura ao lado da navegação.
         let accounts_wide = page == Page::Accounts && window.viewport_size().width >= px(1320.);
-        // Servidores põe o detalhe num painel ao lado da lista: usa a largura que houver.
-        let servers_wide = page == Page::Servers;
-        // O artigo do Manual leva o "Nesta página" ao lado do texto.
-        let article_wide = page == Page::Manual && self.article_wide(window);
-        // Status é um painel de gráficos e Agentes e Contas são tabelas: ocupam a largura toda ao lado da navegação.
-        let status_wide = matches!(page, Page::Status | Page::Harnesses | Page::Accounts);
-        let body = match page {
+        // O artigo do Manual é texto corrido: fica na largura de leitura, com o "Nesta página" ao lado quando cabe.
+        let article = (page == Page::Manual && self.guide.article_open.is_some())
+            .then(|| if self.article_wide(window) { 960. } else { READING_WIDTH });
+        let view = match page {
             Page::Updates => self.render_updates(window, cx),
             Page::Manual => self.render_manual(window, cx),
             Page::Appearance => self.render_appearance(wide, cx),
@@ -949,40 +1010,52 @@ impl Hangar {
             Page::Status => self.render_status(window, cx),
             Page::Accounts => self.render_accounts(accounts_wide, window, cx),
             Page::Vault => self.render_vault(window, cx),
+            Page::Integrations => self.render_integrations(window, cx),
             Page::WhatsApp => self.render_whatsapp(cx),
             Page::Plugins => self.render_plugins(window, cx),
             Page::Scheduled => self.render_scheduled(window, cx),
             Page::Memory => self.render_memory_dream(window, cx),
+            Page::ResourceCatalog => self.render_resource_catalog(window, cx),
             Page::Orchestration => self.render_orchestration(cx),
             Page::Shortcuts => self.render_shortcuts_page(cx),
             Page::Worktrees => self.render_worktree_settings(window, cx),
+            Page::Placement => self.render_placement(window, cx),
             Page::Harnesses => self.render_harness(cx),
             Page::Voice | Page::Jev | Page::Notifications | Page::Attachments | Page::Advanced => self.render_server_page(page, cx),
             Page::Servers => self.render_machines(window.viewport_size().width, cx),
             Page::Sync => self.render_sync(cx),
             Page::Guests => self.render_guests_page(cx),
-            Page::Connect => self.render_connect(cx),
+            Page::Connect => self.render_connect(window.viewport_size().width, cx),
             Page::SharedConfig => self.render_shared_config(cx),
             Page::Windows => self.render_computer(cx),
             Page::Devices => self.render_devices(window, cx),
         };
+        // Grades de cartões (máquinas, cotas, a tabela dos agentes com o painel ao lado) usam a coluna larga; o artigo do
+        // Manual, a de leitura; o resto, a confortável.
+        let grid = accounts_wide || matches!(page, Page::Status | Page::Servers | Page::Connect)
+            || (page == Page::Harnesses && self.harness.detail_open());
+        let column = move || match article { Some(width) => reading_column(div(), width), None if grid => wide_column(div()), None => page_column(div()) };
+        let SettingsPage { header, body, footer } = view;
+        // O cabeçalho tem teto relativo ao painel e rola sozinho: numa janela baixa o corpo nunca fica sem altura.
+        let header = div().id("settings-header").flex_shrink_0().max_h(relative(0.45)).overflow_y_scroll().border_b_1().border_color(theme::border()).bg(theme::settings_header_bg())
+            .child(motion::fade_quick(column().pt(px(20.)).pb(px(14.)), body_in).child(header));
         let scroll = div().id("settings-content").role(Role::TabPanel).aria_label(page.title())
-            .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
-            .child(div().w_full().flex().justify_center().child(motion::fade_quick(div()
-                .when(status_wide, |el| el.w_full().px(px(20.)))
-                .when(!status_wide, |el| el.w(px(if servers_wide { 1040. } else if article_wide { 960. } else { 720. })).px_4())
-                .max_w_full().pt(px(44.)).pb(px(40.)), body_in).child(body)));
-        let strip = match page { Page::Appearance => Some(self.section_tabs(cx)), Page::Manual => self.manual_tabs(cx), _ => None };
-        let tabs = strip.map(|strip| div().w_full().flex_shrink_0().flex().justify_center().px_4().pt(px(14.)).pb(px(6.))
-            .child(div().w(px(720.)).max_w_full().when(page == Page::Manual, |el| el.flex().justify_center()).child(strip)));
-        let content = div().flex_1().min_w_0().h_full().flex().flex_col().children(tabs).child(scroll).children(self.server_config_footer(page, cx));
-        // A prévia fica fora da rolagem: continua à vista enquanto a página desce.
-        let content = if wide {
-            div().flex_1().min_w_0().h_full().flex().child(content)
-                .child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll().pt(px(44.)).pr(px(24.)).pb(px(40.))
-                    .child(self.render_appearance_aside(cx)))
-        } else { content };
-        div().id("settings-dialog").role(Role::Dialog).aria_label(tr("settings")).size_full().flex().opacity(shown).when(floating, |el| el.p(px(10.)).gap(px(10.))).child(nav).child(content).into_any_element()
+            .accessibility_id(format!("settings-page-{}", page.key())).flex_1().min_w_0().min_h_0().overflow_y_scroll().track_scroll(&self.settings_ui.scroll)
+            .child(motion::fade_quick(column().pt(px(20.)).pb(px(36.)), body_in).child(body));
+        // A prévia fica fora da rolagem, ao lado dentro do mesmo painel: continua à vista enquanto a página desce.
+        let middle = div().flex_1().min_h_0().flex().child(scroll)
+            .when(wide, |el| el.child(div().id("appearance-aside").w(px(360.)).flex_shrink_0().h_full().overflow_y_scroll()
+                .border_l_1().border_color(theme::border()).px(px(20.)).pt(px(20.)).pb(px(36.)).child(self.render_appearance_aside(cx))));
+        // Teto do rodapé, como o do cabeçalho: falhas acumuladas (uma por máquina) não tiram a altura do corpo.
+        let footer = footer.map(|footer| div().id("settings-footer").flex_shrink_0().max_h(relative(0.3)).overflow_y_scroll().border_t_1().border_color(theme::border())
+            .bg(theme::settings_header_bg()).child(column().py(px(12.)).child(footer)));
+        // Com o material Vidro, os dois painéis desfocam o que está atrás, como a barra da conversa.
+        let radius = px(if floating { theme::PANEL_RADIUS } else { 0. });
+        // O conteúdo é o painel irmão da navegação: a mesma superfície, e na caixa solta o mesmo canto, borda e sombra.
+        let panel = div().flex_1().min_w_0().h_full().flex().flex_col().bg(theme::settings_panel())
+            .when(floating, |el| el.rounded(px(theme::PANEL_RADIUS)).border_1().border_color(theme::border()).shadow(theme::panel_shadow()).overflow_hidden())
+            .child(header).child(middle).children(footer);
+        div().id("settings-dialog").role(Role::Dialog).aria_label(tr("settings")).size_full().flex().opacity(shown).when(floating, |el| el.p(px(10.)).gap(px(10.))).child(chrome::glass_panel(nav, radius)).child(chrome::glass_panel(panel, radius)).into_any_element()
     }
 
     /// Resultados da busca no lugar da navegação: "Página › Linha", o marcado pelas setas em destaque.
@@ -1021,6 +1094,16 @@ impl Hangar {
         el.relative().when(hit, |el| el.bg(theme::accent_dim())).child(reveal_here(self.settings_ui.scroll.clone(), self.settings_ui.reveal.clone()))
     }
 
+    /// O destaque da busca para o que mora no cabeçalho fixo: não há o que rolar até ela; o corpo volta ao topo, onde a página
+    /// começa logo abaixo dela.
+    pub(super) fn mark_fixed(&self, el: Div, key: &str) -> Div {
+        let hit = self.settings_ui.hit == Some(key);
+        let jump = self.settings_ui.hit.is_none() && self.settings_ui.jump == Some(key);
+        if !hit && !jump { return el; }
+        if self.settings_ui.reveal.replace(false) { self.settings_ui.scroll.set_offset(point(px(0.), px(0.))); }
+        el.when(hit, |el| el.bg(theme::accent_dim()))
+    }
+
     /// A Aparência numa caixa de 360px sobre a conversa, arrastável pelo cabeçalho; a posição fica gravada.
     pub(super) fn render_live(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let [right, bottom] = self.live_corner(window);
@@ -1044,7 +1127,7 @@ impl Hangar {
                 })))
             .child(chrome::icon_button("live-close", IconName::Close, tr("close"), cx)
                 .on_click(cx.listener(|this, _, window, cx| this.close_settings(window, cx))));
-        let body = self.render_appearance(false, cx);
+        let body = self.render_appearance(false, cx).into_body();
         div().id("live-box").absolute().right(px(right)).bottom(px(bottom - 2. * (1. - shown))).opacity(shown).w(px(LIVE_WIDTH)).max_h(px(height))
             // Opaca mesmo na caixa solta: a conversa atrás não pode atravessar as linhas.
             .flex().flex_col().rounded(px(14.)).border_1().border_color(theme::border_strong()).bg(theme::raised())
@@ -1067,6 +1150,11 @@ impl Hangar {
         self.row_with(icon, title, description.map_or_else(div, |d| div().child(d)), enabled, control)
     }
 
+    /// A linha sem o ícone, para dentro de uma seção com `section_head`.
+    pub(super) fn row_plain(&self, title: &'static str, description: Option<String>, enabled: bool, control: AnyElement) -> Div {
+        self.mark(setting_row_plain(self.settings_ui.live, tr(title), description.map_or_else(div, |d| div().child(d)), enabled, control), title)
+    }
+
     /// Linha cuja descrição carrega um controle (o "Copiar do claro" do Destaque).
     pub(super) fn row_with(&self, icon: IconName, title: &'static str, description: Div, enabled: bool, control: AnyElement) -> Div {
         self.mark(setting_row(self.settings_ui.live, icon, tr(title), description, enabled, control), title)
@@ -1074,7 +1162,7 @@ impl Hangar {
 }
 
 /// Rola a página até o elemento (`relative`) que leva este filho, uma vez por pedido em `reveal`.
-fn reveal_here(scroll: ScrollHandle, reveal: Rc<Cell<bool>>) -> impl IntoElement {
+pub(super) fn reveal_here(scroll: ScrollHandle, reveal: Rc<Cell<bool>>) -> impl IntoElement {
     canvas(move |bounds, window, _| {
         if !reveal.get() { return; }
         let area = scroll.bounds();
@@ -1091,36 +1179,205 @@ fn reveal_here(scroll: ScrollHandle, reveal: Rc<Cell<bool>>) -> impl IntoElement
 /// A vista da linha de configuração, sem o destaque da busca. O título aceita um elemento: a linha de novidade leva
 /// a bolinha e o selo nele.
 pub(crate) fn setting_row(live: bool, icon: IconName, title: impl IntoElement, description: Div, enabled: bool, control: AnyElement) -> Div {
+    row_frame(live, Some(icon), title, description, enabled, control)
+}
+
+/// A linha sem a caixinha do ícone: dentro de uma seção cujo cabeçalho já mostra o ícone, ele se repetiria em cada linha.
+pub(crate) fn setting_row_plain(live: bool, title: impl IntoElement, description: Div, enabled: bool, control: AnyElement) -> Div {
+    row_frame(live, None, title, description, enabled, control)
+}
+
+fn row_frame(live: bool, icon: Option<IconName>, title: impl IntoElement, description: Div, enabled: bool, control: AnyElement) -> Div {
     // Na caixa ao vivo (360px) o controle desce para baixo do título, senão espreme o texto.
     let head = div().flex_1().min_w_0().flex().items_center().gap(px(if live { 10. } else { 14. }))
-        .child(div().size(px(if live { 28. } else { 36. })).flex_shrink_0().rounded(px(if live { 8. } else { 10. })).border_1()
-            .border_color(theme::border()).bg(theme::inset()).flex().items_center().justify_center().child(chrome::small_icon(icon, 16., theme::muted())))
+        .children(icon.map(|icon| div().size(px(if live { 28. } else { 36. })).flex_shrink_0().rounded(px(if live { 8. } else { 10. })).border_1()
+            .border_color(theme::border()).bg(theme::inset()).flex().items_center().justify_center().child(chrome::small_icon(icon, 16., theme::muted()))))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
             .child(div().font_weight(FontWeight::MEDIUM).text_color(if enabled { theme::text() } else { theme::muted() }).child(title))
-            .child(description.text_size(px(13.)).text_color(theme::muted())));
-    // Divisória em cima de toda linha; a da primeira sobe 1px e some sob a borda da caixa.
-    div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex()
+            .child(description.max_w(px(READING_WIDTH)).text_size(px(13.)).text_color(theme::muted())));
+    // Divisória em cima de toda linha; a da primeira sobe 1px e some sob a borda da caixa. O realce de passagem liga o
+    // rótulo, à esquerda, ao controle lá na direita.
+    div().mt(px(-1.)).border_t_1().border_color(theme::border()).flex().hover(|el| el.bg(theme::hover()))
         .map(|el| if live { el.flex_col().gap(px(10.)).px_3().py(px(12.)) } else { el.items_center().gap(px(14.)).px_4().py(px(14.)) })
         .child(head)
         // Desligado, quem esmaece é o próprio controle; esmaecer a linha também somava as duas e sumia o texto.
         // `flex` no invólucro: embaixo do título o controle fica do tamanho dele, sem esticar a borda.
-        .child(div().flex_shrink_0().when(live, |el| el.flex().pl(px(38.))).child(control))
+        .child(div().flex_shrink_0().when(live, |el| el.flex().when(icon.is_some(), |el| el.pl(px(38.)))).child(control))
+}
+
+/// Texto corrido das Configurações tem teto de largura; caixas e controles não.
+pub(crate) const READING_WIDTH: f32 = 720.;
+/// Teto da coluna das páginas: o rótulo e o controle da mesma linha ficam ao alcance do olho.
+pub(crate) const COMFORT_WIDTH: f32 = 960.;
+/// Teto das páginas em grade de cartões (máquinas, cotas, Status).
+pub(crate) const WIDE_WIDTH: f32 = 1240.;
+const COLUMN_INSET: f32 = 28.;
+
+/// Coluna padrão das páginas de Configurações, encostada à esquerda do painel; página nova não define largura própria.
+pub(crate) fn page_column(el: Div) -> Div {
+    el.w_full().max_w(px(COMFORT_WIDTH)).px(px(COLUMN_INSET))
+}
+
+/// Largura útil da coluna larga para a janela dada: menos a navegação, as margens da caixa solta (as duas pontas e o vão
+/// entre os painéis) e o recuo da coluna. Quem decide colunas pela largura conta com isto, senão a janela grande abre
+/// colunas que a coluna larga não comporta.
+pub(crate) fn wide_column_width(window: f32) -> f32 {
+    let floating_margins = if theme::is_floating() { 30. } else { 0. };
+    (window - 284. - floating_margins).min(WIDE_WIDTH) - 2. * COLUMN_INSET
+}
+
+/// A coluna das páginas em grade de cartões.
+pub(crate) fn wide_column(el: Div) -> Div {
+    el.w_full().max_w(px(WIDE_WIDTH)).px(px(COLUMN_INSET))
+}
+
+/// A coluna do artigo do Manual: texto do começo ao fim, na largura de leitura.
+fn reading_column(el: Div, width: f32) -> Div {
+    el.w_full().max_w(px(width + 2. * COLUMN_INSET)).px(px(COLUMN_INSET))
 }
 
 pub(crate) fn settings_box() -> Div {
-    div().flex().flex_col().rounded(px(14.)).border_1().border_color(theme::border()).bg(theme::boxed()).overflow_hidden()
+    div().flex().flex_col().rounded(px(12.)).border_1().border_color(theme::settings_card_border()).bg(theme::settings_card()).overflow_hidden()
 }
 
 /// Cabeçalho de seção das Configurações: ícone no quadradinho de destaque, título e a linha que explica. É ele que faz as
-/// páginas parecerem da mesma família; seção nova usa este, não um desenho próprio.
+/// páginas parecerem da mesma família; seção nova usa este, não um desenho próprio. Com recuo, mora no topo de uma caixa
+/// e ganha o tom que o separa das linhas.
 pub(super) fn section_head(icon: IconName, title: String, subtitle: Option<String>, extra: Option<AnyElement>, inset: Pixels) -> Div {
     div().flex().items_center().gap(px(12.)).px(inset).py(px(14.))
+        .when(inset > px(0.), |el| el.bg(theme::settings_section_head_bg()))
         .child(div().size(px(32.)).flex_shrink_0().rounded(px(9.)).bg(theme::accent_dim()).flex().items_center().justify_center()
             .child(chrome::small_icon(icon, 17., theme::accent_text())))
         .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
             .child(div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title))
-            .when_some(subtitle, |el, s| el.child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(s))))
+            .when_some(subtitle, |el, s| el.child(div().max_w(px(READING_WIDTH)).text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(s))))
         .children(extra)
+}
+
+/// Uma página das Configurações em três faixas: o cabeçalho fixo, o corpo que rola e, com rascunho, o rodapé fixo do
+/// Salvar. `render_settings` monta as três no painel; a página só diz o que vai em cada uma.
+pub(crate) struct SettingsPage {
+    header: PageHeader,
+    body: AnyElement,
+    footer: Option<AnyElement>,
+}
+
+impl SettingsPage {
+    pub(crate) fn new(header: PageHeader, body: impl IntoElement) -> Self {
+        Self { header, body: body.into_any_element(), footer: None }
+    }
+
+    /// O rodapé fixo, fora da rolagem; o conteúdo dele costuma ser um `settings_footer`.
+    pub(crate) fn footer(mut self, footer: impl IntoElement) -> Self { self.footer = Some(footer.into_any_element()); self }
+
+    /// Só o corpo: a caixa ao vivo da Aparência desenha cabeçalho próprio.
+    pub(crate) fn into_body(self) -> AnyElement { self.body }
+}
+
+impl FluentBuilder for SettingsPage {}
+
+/// O cabeçalho fixo de uma página: título, explicação, ações à direita e a faixa de filtros embaixo. Fica fora da
+/// rolagem; toda página monta o seu por aqui.
+#[derive(IntoElement)]
+pub(crate) struct PageHeader {
+    back: Option<AnyElement>,
+    title: AnyElement,
+    badges: Vec<AnyElement>,
+    lead: Option<AnyElement>,
+    actions: Vec<AnyElement>,
+    toolbar: Option<AnyElement>,
+    notes: Vec<AnyElement>,
+}
+
+impl PageHeader {
+    pub(crate) fn new(title: impl IntoElement) -> Self {
+        Self { back: None, title: title.into_any_element(), badges: Vec::new(), lead: None, actions: Vec::new(), toolbar: None, notes: Vec::new() }
+    }
+
+    /// A linha que explica a página, na largura de leitura.
+    pub(crate) fn lead(mut self, lead: impl IntoElement) -> Self { self.lead = Some(lead.into_any_element()); self }
+
+    /// O voltar de uma página de detalhe, acima do título.
+    pub(crate) fn back(mut self, back: impl IntoElement) -> Self { self.back = Some(back.into_any_element()); self }
+
+    /// Selo ao lado do título (tipo da novidade, estado ao vivo, contagem).
+    pub(crate) fn badge(mut self, badge: impl IntoElement) -> Self { self.badges.push(badge.into_any_element()); self }
+
+    /// Ação da página, à direita do título; várias ficam lado a lado, na ordem em que chegam.
+    pub(crate) fn action(mut self, action: impl IntoElement) -> Self { self.actions.push(action.into_any_element()); self }
+
+    /// A faixa de filtros, abas e busca embaixo do título; costuma ser um `settings_toolbar`.
+    pub(crate) fn toolbar(mut self, toolbar: impl IntoElement) -> Self { self.toolbar = Some(toolbar.into_any_element()); self }
+
+    /// Aviso que vale para a página toda (rascunho trocado, servidor fora do ar), embaixo da faixa.
+    pub(crate) fn note(mut self, note: impl IntoElement) -> Self { self.notes.push(note.into_any_element()); self }
+}
+
+impl RenderOnce for PageHeader {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        let Self { back, title, badges, lead, actions, toolbar, notes } = self;
+        let heading = div().flex().flex_wrap().items_center().gap_x(px(10.)).gap_y(px(4.))
+            .child(div().min_w_0().text_xl().font_weight(FontWeight::SEMIBOLD).child(title)).children(badges);
+        // Com pouca largura as ações descem para baixo do título em vez de espremer a explicação.
+        let text = div().flex_1().min_w(px(240.)).flex().flex_col().child(heading)
+            .children(lead.map(|lead| div().mt(px(4.)).max_w(px(READING_WIDTH)).text_size(px(13.)).text_color(theme::muted()).whitespace_normal().child(lead)));
+        div().flex().flex_col()
+            .children(back.map(|back| div().flex().ml(px(-8.)).mb(px(6.)).child(back)))
+            .child(div().flex().flex_wrap().items_start().justify_between().gap(px(16.)).child(text)
+                .when(!actions.is_empty(), |el| el.child(div().max_w_full().flex().flex_wrap().items_center().gap(px(8.)).children(actions))))
+            .children(toolbar.map(|bar| div().mt(px(13.)).child(bar)))
+            // Os avisos têm teto e rolagem própria: muitos, ou numa janela baixa, não podem tirar a altura do corpo.
+            .when(!notes.is_empty(), |el| el.child(div().id("settings-header-notes").mt(px(10.)).max_h(px(160.)).overflow_y_scroll()
+                .flex().flex_col().gap(px(10.)).children(notes.into_iter().map(|note| div().flex_shrink_0().child(note)))))
+    }
+}
+
+/// Faixa do cabeçalho: filtros (segmentos, abas) à esquerda; busca, ordem e selos à direita.
+pub(crate) fn settings_toolbar(left: impl IntoElement, right: impl IntoElement) -> Div {
+    div().flex().flex_wrap().items_center().gap(px(10.)).child(left)
+        .child(div().ml_auto().flex().flex_wrap().items_center().gap(px(8.)).child(right))
+}
+
+/// O conteúdo do rodapé fixo: aviso à esquerda, Descartar e Salvar à direita.
+pub(crate) fn settings_footer() -> Div {
+    div().w_full().flex().items_center().justify_end().gap(px(12.))
+}
+
+/// Aviso no meio da página: erro, alerta ou nota, com a cor do estado em véu. Nunca texto vermelho solto sobre o fundo,
+/// que some sobre uma imagem.
+pub(crate) fn settings_alert_banner(kind: theme::Alert, text: impl IntoElement) -> Div {
+    let (fill, line, ink) = theme::alert_surface(kind);
+    let icon = match kind { theme::Alert::Danger => IconName::CircleAlert, theme::Alert::Warning => IconName::TriangleAlert, theme::Alert::Info => IconName::Info };
+    div().flex().items_start().gap(px(8.)).px(px(12.)).py(px(9.)).rounded(px(8.)).border_1().border_color(line).bg(fill)
+        .text_size(px(12.5)).text_color(ink)
+        .child(div().pt(px(1.)).flex_shrink_0().child(chrome::small_icon(icon, 14., ink)))
+        .child(div().flex_1().min_w_0().whitespace_normal().child(text))
+}
+
+/// Cabeçalho de uma tabela dentro de `settings_box`. Cada coluna é `(rótulo, largura)`: `None` estica, `Some` é fixa
+/// e alinhada à direita, para números.
+pub(crate) fn settings_table_head(columns: &[(String, Option<f32>)]) -> Div {
+    table_line(columns.iter().map(|(_, width)| *width), columns.iter().map(|(label, _)| label.clone().into_any_element()))
+        .py(px(10.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::faint())
+        .bg(theme::inset()).border_b_1().border_color(theme::border())
+}
+
+/// Linha da tabela, com as larguras do cabeçalho.
+pub(crate) fn settings_table_row(widths: &[Option<f32>], cells: impl IntoIterator<Item = AnyElement>) -> Div {
+    table_line(widths.iter().copied(), cells).mt(px(-1.)).border_t_1().border_color(theme::border()).py(px(12.)).hover(|el| el.bg(theme::hover()))
+}
+
+fn table_line(widths: impl Iterator<Item = Option<f32>>, cells: impl IntoIterator<Item = AnyElement>) -> Div {
+    div().flex().items_center().gap(px(14.)).px(px(18.))
+        .children(widths.zip(cells).map(|(width, cell)| match width {
+            None => div().flex_1().min_w_0().child(cell),
+            Some(width) => div().w(px(width)).flex_shrink_0().flex().justify_end().child(cell),
+        }))
+}
+
+/// Número de tabela, em fonte de largura fixa para as colunas alinharem.
+pub(crate) fn table_number(text: impl Into<SharedString>) -> Div {
+    div().font_family(theme::MONO).text_size(px(12.5)).text_color(theme::text()).child(text.into())
 }
 
 /// Botão que abre e fecha um trecho (seção da Voz, "por quê?"): o `AccordionTrigger` do kit anuncia aberto/fechado, que o
@@ -1299,6 +1556,23 @@ mod tests {
     fn jev_search_finds_every_jev_field() {
         let (_, rows) = super::PAGE_ROWS.iter().find(|(page, _)| *page == super::Page::Jev).expect("Jev na busca");
         for label in ["server_jev_key", "server_jev_default", "server_jev_endpoint", "server_jev_model", "server_jev_aux_endpoint", "server_jev_aux_key", "server_jev_aux_model", "server_jev_aux_effort", "server_jev_provider"] {
+            assert!(rows.iter().any(|(row, _)| *row == label), "{label} fora da busca");
+        }
+    }
+
+    #[test]
+    fn connect_search_finds_each_section_of_the_page() {
+        let (_, rows) = super::PAGE_ROWS.iter().find(|(page, _)| *page == super::Page::Connect).expect("Connect na busca");
+        for label in ["connect_computers_title", "connect_phones_title", "connect_local_title_plain", "connect_site_title"] {
+            assert!(rows.iter().any(|(row, _)| *row == label), "{label} fora da busca");
+        }
+    }
+
+    #[test]
+    fn integrations_is_registered_in_navigation_and_search() {
+        assert!(super::Page::sections().any(|page| page == super::Page::Integrations));
+        let (_, rows) = super::PAGE_ROWS.iter().find(|(page, _)| *page == super::Page::Integrations).expect("Integrações na busca");
+        for label in ["integrations_search_row_catalog", "integrations_search_row_custom", "integrations_search_row_configured"] {
             assert!(rows.iter().any(|(row, _)| *row == label), "{label} fora da busca");
         }
     }

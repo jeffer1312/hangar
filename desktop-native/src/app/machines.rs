@@ -13,7 +13,7 @@ use add::{AddMachine, Found};
 use pair::Pair;
 use super::server_config::chip;
 use crate::api::route::{RouteKind, route_kind};
-use super::settings::{section_head, settings_box, Page};
+use super::settings::{section_head, setting_row, settings_alert_banner, settings_box, Page, PageHeader, SettingsPage};
 use gpui_kit::component::{WindowExt, switch::Switch, tooltip::Tooltip};
 
 /// O web espera o serviço voltar por até 2 minutos, perguntando a cada 2 segundos.
@@ -69,6 +69,8 @@ fn tile(content: impl IntoElement, size: f32, fill: Hsla, dot: Option<(Hsla, boo
         .when_some(dot, |el, (color, filled)| el.child(div().absolute().right(px(-2.)).bottom(px(-2.)).size(px(10.)).rounded_full()
             .map(|d| if filled { d.bg(color) } else { d.border_2().border_color(color) })))
 }
+
+pub(super) fn settings_column_width(window: f32) -> f32 { super::settings::wide_column_width(window) }
 
 fn initial(name: &str) -> String { name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default() }
 
@@ -410,16 +412,187 @@ fn web_ui_value(result: Result<Value, Failure>) -> Result<Option<bool>, String> 
     }
 }
 
-/// `GET`/`PUT /api/auto-report`. Servidor sem a rota: `Ok(None)`, e a linha some. `Ok(Some(None))` = não respondido.
-fn auto_report_value(result: Result<Value, Failure>) -> Result<Option<Option<bool>>, String> {
+/// Uma escolha do dono gravada no servidor e perguntada na abertura do app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Consent { AutoReport, Telemetry }
+
+/// Os ids dos elementos da linha nas Configurações.
+struct ConsentIds { switch: &'static str, load_error: &'static str, retry: &'static str, save_error: &'static str }
+
+/// Os textos e ids da pergunta da abertura; `what_is_sent` é a página com o que sai, quando há.
+#[derive(Clone, Copy)]
+struct ConsentQuestion {
+    title: &'static str,
+    body: &'static str,
+    no: (&'static str, &'static str),
+    yes: (&'static str, &'static str),
+    what_is_sent: Option<&'static str>,
+}
+
+/// Página com a lista completa do que sai, mantida junto com o código.
+const TELEMETRY_DOC: &str = "https://github.com/jeffer1312/hangar/blob/main/docs/telemetria.md";
+const LEGACY_TELEMETRY_DOC: &str = "https://github.com/jeffer1312/hangar/blob/main/docs/telemetria.md#servidores-legados";
+pub(crate) const TELEMETRY_B_SCOPE: u32 = 3;
+/// O aviso de preferências do servidor anterior à opção B.
+const SETTINGS_CONSENT_SCOPE: u32 = 2;
+
+fn telemetry_doc(scope: Option<u32>) -> &'static str { if scope == Some(TELEMETRY_B_SCOPE) { TELEMETRY_DOC } else { LEGACY_TELEMETRY_DOC } }
+/// Sem `consent_scope` o servidor é anterior aos escopos e recebe o aviso antigo; escopo que este app não conhece nunca recebe "sim".
+fn telemetry_scope_known(scope: Option<u32>) -> bool { matches!(scope, None | Some(SETTINGS_CONSENT_SCOPE | TELEMETRY_B_SCOPE)) }
+
+fn consent_machine_label(label: &str, api: &Api) -> String {
+    let identity = api.identity();
+    let Some(url) = reqwest::Url::parse(&identity).ok() else { return label.to_owned() };
+    let Some(host) = url.host_str() else { return label.to_owned() };
+    match url.port() { Some(port) => format!("{label} ({host}:{port})"), None => format!("{label} ({host})") }
+}
+
+impl Consent {
+    fn path(self) -> &'static str { match self { Consent::AutoReport => "auto-report", Consent::Telemetry => "telemetry" } }
+    /// O campo da escolha no JSON da rota.
+    fn key(self) -> &'static str { match self { Consent::AutoReport => "auto_report", Consent::Telemetry => "consent" } }
+    fn ids(self) -> ConsentIds {
+        match self {
+            Consent::AutoReport => ConsentIds { switch: "machines-auto-report", load_error: "machines-auto-report-load-error",
+                retry: "machines-auto-report-retry", save_error: "machines-auto-report-error" },
+            Consent::Telemetry => ConsentIds { switch: "machines-telemetry", load_error: "machines-telemetry-load-error",
+                retry: "machines-telemetry-retry", save_error: "machines-telemetry-error" },
+        }
+    }
+    fn question(self, scope: Option<u32>) -> ConsentQuestion {
+        match self {
+            Consent::AutoReport => ConsentQuestion { title: "auto_report_question_title", body: "auto_report_question_body",
+                no: ("auto-report-no", "auto_report_no"), yes: ("auto-report-yes", "auto_report_yes"), what_is_sent: None },
+            Consent::Telemetry => ConsentQuestion { title: "telemetry_question_title",
+                body: match scope {
+                    Some(TELEMETRY_B_SCOPE) => "telemetry_b_question_body",
+                    Some(SETTINGS_CONSENT_SCOPE) => "telemetry_question_body",
+                    _ => "telemetry_legacy_question_body",
+                },
+                no: ("telemetry-no", "telemetry_no"), yes: ("telemetry-yes", "telemetry_yes"), what_is_sent: Some(telemetry_doc(scope)) },
+        }
+    }
+}
+
+/// A resposta do dono (`None` = não respondida) e se o ambiente da máquina desligou o recurso (só a telemetria diz).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ConsentChoice {
+    pub(crate) answer: Option<bool>,
+    pub(crate) disabled: bool,
+    /// Aceite gravado num servidor com escopo que ainda não está enviando: só a revogação muda.
+    pub(crate) inactive: bool,
+    pub(crate) scope: Option<u32>,
+}
+
+impl ConsentChoice {
+    fn can_change(self, kind: Consent) -> bool {
+        self.answer == Some(true) || (!self.disabled && !self.inactive && (kind == Consent::AutoReport || telemetry_scope_known(self.scope)))
+    }
+}
+
+/// O período que o app devolve com o retrato de preferências: só com aceite ligado do escopo 2 ou 3.
+pub(super) fn settings_snapshot_period(reply: &Value) -> Option<&str> {
+    let scope = reply["consent_scope"].as_u64();
+    if !matches!(scope, Some(2 | 3)) || reply["consent"].as_bool() != Some(true) || reply["enabled"].as_bool() != Some(true)
+        || !reply["disabled_by"].is_null() { return None; }
+    reply["snapshot_period"].as_str().filter(|period| period.len() == 32
+        && period.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+/// `GET`/`PUT` da rota da escolha. Servidor sem o recurso (sem a rota; na telemetria, também o 503
+/// `telemetry_unavailable`): `Ok(None)`, e a linha some sem erro.
+fn consent_value(kind: Consent, result: Result<Value, Failure>) -> Result<Option<ConsentChoice>, String> {
     match result {
         Err(error) if matches!(error.status, Some(404 | 405)) => Ok(None),
+        Err(error) if kind == Consent::Telemetry && error.code.as_deref() == Some("telemetry_unavailable") => Ok(None),
         Err(error) => Err(Hangar::setting_failure(&error)),
-        Ok(value) => match value.get("auto_report") {
-            Some(Value::Bool(on)) => Ok(Some(Some(*on))),
-            Some(Value::Null) => Ok(Some(None)),
-            _ => Err(tr("invalid_response")),
-        },
+        Ok(value) => {
+            let answer = match value.get(kind.key()) {
+                Some(Value::Bool(on)) => Some(*on),
+                Some(Value::Null) => None,
+                _ => return Err(tr("invalid_response")),
+            };
+            let scope = match (kind, value.get("consent_scope")) {
+                (Consent::Telemetry, Some(value)) => Some(value.as_u64().and_then(|n| u32::try_from(n).ok()).filter(|n| *n > 0)
+                    .ok_or_else(|| tr("invalid_response"))?),
+                _ => None,
+            };
+            let inactive = kind == Consent::Telemetry && matches!(scope, Some(SETTINGS_CONSENT_SCOPE | TELEMETRY_B_SCOPE))
+                && answer == Some(true) && value["enabled"].as_bool() != Some(true);
+            Ok(Some(ConsentChoice { answer, disabled: !value["disabled_by"].is_null(), inactive, scope }))
+        }
+    }
+}
+
+/// A vista da linha de uma escolha, sem a marca da busca: a tela e a animação da novidade desenham por aqui.
+/// `choice` = `None` enquanto não há leitura boa; `toggle` chega só com o id e o clique.
+pub(crate) fn consent_row(kind: Consent, live: bool, choice: Option<ConsentChoice>, loading: bool, saving: bool, read_failed: bool, toggle: Switch) -> Div {
+    let (icon, title, hint) = match kind {
+        Consent::AutoReport => (IconName::FileText, tr("auto_report_title"), tr_shared("auto_report_setting_hint", &[])),
+        Consent::Telemetry => {
+            let hint = match choice {
+                Some(choice) if choice.scope == Some(TELEMETRY_B_SCOPE) => tr_shared("telemetry_b_setting_hint", &[]),
+                Some(choice) if choice.scope == Some(SETTINGS_CONSENT_SCOPE) => tr_shared("telemetry_setting_hint", &[]),
+                Some(choice) if telemetry_scope_known(choice.scope) => tr_shared("telemetry_legacy_setting_hint", &[]),
+                Some(_) => tr_shared("telemetry_scope_unknown", &[]),
+                None => String::new(),
+            };
+            (IconName::ChartBar, tr_shared("telemetry_setting", &[]), hint)
+        }
+    };
+    let status = match choice {
+        _ if saving => tr("server_saving"),
+        Some(ConsentChoice { disabled: true, .. }) => format!("{} · {}", tr_shared("auto_report_off", &[]), tr_shared("telemetry_disabled_env", &[])),
+        Some(ConsentChoice { inactive: true, .. }) => format!("{} · {}", tr_shared("auto_report_off", &[]), tr_shared("telemetry_not_active", &[])),
+        Some(c) if kind == Consent::Telemetry && !telemetry_scope_known(c.scope) => hint,
+        Some(ConsentChoice { answer: Some(on), .. }) => format!("{} · {hint}", tr_shared(if on { "auto_report_on" } else { "auto_report_off" }, &[])),
+        Some(ConsentChoice { answer: None, .. }) => format!("{} · {hint}", tr_shared("auto_report_value_unanswered", &[])),
+        None if !read_failed => tr("server_loading"),
+        None => hint,
+    };
+    let enabled = choice.is_some_and(|choice| choice.can_change(kind));
+    let toggle = toggle.checked(choice.is_some_and(|c| c.answer == Some(true)))
+        .accessibility_label(title.clone())
+        .disabled(!enabled || loading || saving);
+    setting_row(live, icon, title, div().whitespace_normal().child(status), enabled, toggle.into_any_element())
+}
+
+/// "O que é enviado" abaixo da linha das contagens anônimas, como no Expo. `tab_stop` falso na miniatura só leitura.
+pub(crate) fn telemetry_doc_row(tab_stop: bool, scope: Option<u32>) -> Div {
+    div().mt(px(-1.)).border_t_1().border_color(theme::border()).px_4().py(px(10.))
+        .child(Button::new("machines-telemetry-what").ghost().small().tab_stop(tab_stop).label(tr_shared("telemetry_what_is_sent", &[]))
+            .on_click(move |_, _, cx| cx.open_url(telemetry_doc(scope))))
+}
+
+fn consent_body(kind: Consent, on: bool, scope: Option<u32>) -> Option<Value> {
+    if kind == Consent::Telemetry && on && !telemetry_scope_known(scope) { return None; }
+    let mut body = serde_json::Map::new();
+    body.insert(kind.key().to_owned(), Value::Bool(on));
+    if kind == Consent::Telemetry && on && let Some(scope) = scope { body.insert("consent_scope".to_owned(), json!(scope)); }
+    Some(Value::Object(body))
+}
+
+/// Leitura e gravação de uma escolha; a gravação não mexe no valor até o servidor confirmar.
+#[derive(Default)]
+struct ConsentSetting { remote: Remote<Option<ConsentChoice>>, saving: bool, seq: u64, error: Option<String> }
+
+impl ConsentSetting {
+    /// Falha na gravação deixa o valor de antes e mostra o motivo, também a recusa que a leitura leria como
+    /// servidor sem a escolha: a revogação que não gravou fica à vista para repetir.
+    fn saved(&mut self, kind: Consent, seq: u64, result: Result<Value, Failure>) {
+        if seq != self.seq { return; }
+        self.saving = false;
+        let saved = match result {
+            // 422 da opção B, 409 do servidor do escopo 2: o aviso mostrado já não é o da máquina.
+            Err(error) if matches!(error.code.as_deref(), Some("telemetry_consent_scope_required" | "telemetry_consent_scope_mismatch")) =>
+                Err(tr_shared("telemetry_consent_scope_mismatch", &[])),
+            Err(error) => Err(Hangar::setting_failure(&error)),
+            reply => consent_value(kind, reply),
+        };
+        match saved {
+            Ok(saved) => { self.remote.set(Ok(saved)); self.error = None; }
+            Err(error) => self.error = Some(error),
+        }
     }
 }
 
@@ -476,8 +649,8 @@ pub(super) enum MachinesReply {
     Paired(u64, Result<Value, Failure>),
     WebUi(u64, Result<Value, Failure>),
     WebUiSaved(u64, Result<Value, Failure>),
-    AutoReport(u64, Result<Value, Failure>),
-    AutoReportSaved(u64, Result<Value, Failure>),
+    ConsentRead(Consent, u64, Result<Value, Failure>),
+    ConsentSaved(Consent, u64, Result<Value, Failure>),
 }
 
 #[derive(Default)]
@@ -566,11 +739,9 @@ pub(in crate::app) struct Machines {
     web_ui_saving: bool,
     web_ui_seq: u64,
     web_ui_error: Option<String>,
-    /// Relatório automático da atualização; `Ok(None)` = servidor sem a rota, `Ok(Some(None))` = não respondido.
-    auto_report: Remote<Option<Option<bool>>>,
-    auto_report_saving: bool,
-    auto_report_seq: u64,
-    auto_report_error: Option<String>,
+    /// Relatório automático da atualização e contagens anônimas de uso.
+    auto_report: ConsentSetting,
+    telemetry: ConsentSetting,
     /// Pacote ou modo desenvolvedor; `Ok(None)` = servidor sem a troca pela tela (só antes de [`Self::dev_mode_seen`]).
     dev_mode: Remote<Option<DevMode>>,
     /// Já houve uma leitura boa do modo neste servidor: a linha não some mais.
@@ -627,13 +798,11 @@ impl Machines {
         }
     }
 
-    fn auto_report_saved(&mut self, seq: u64, result: Result<Value, Failure>) {
-        if seq != self.auto_report_seq { return; }
-        self.auto_report_saving = false;
-        match auto_report_value(result) {
-            Ok(saved) => { self.auto_report.set(Ok(saved)); self.auto_report_error = None; }
-            Err(error) => self.auto_report_error = Some(error),
-        }
+    fn consent(&mut self, kind: Consent) -> &mut ConsentSetting {
+        match kind { Consent::AutoReport => &mut self.auto_report, Consent::Telemetry => &mut self.telemetry }
+    }
+    fn consent_ref(&self, kind: Consent) -> &ConsentSetting {
+        match kind { Consent::AutoReport => &self.auto_report, Consent::Telemetry => &self.telemetry }
     }
 }
 
@@ -663,7 +832,9 @@ impl Hangar {
         m.checks.clear();
         if !m.id_saving { self.load_machine_id(cx); }
         if !self.machines.web_ui_saving { self.load_web_ui(cx); }
-        if !self.machines.auto_report_saving { self.load_auto_report(cx); }
+        for kind in [Consent::AutoReport, Consent::Telemetry] {
+            if !self.machines.consent_ref(kind).saving { self.load_consent(kind, cx); }
+        }
         if !self.machines.dev_switch.busy() { self.load_dev_mode(cx); }
         self.load_reach(cx);
         self.load_saved_ids(cx);
@@ -946,69 +1117,174 @@ impl Hangar {
         cx.notify();
     }
 
-    fn load_auto_report(&mut self, cx: &mut Context<Self>) {
+    fn load_consent(&mut self, kind: Consent, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone().filter(|_| !self.active_invite()) else { return };
-        let seq = self.machines.auto_report.start();
-        self.machines.auto_report_error = None;
+        let setting = self.machines.consent(kind);
+        let seq = setting.remote.start();
+        setting.error = None;
         let done = self.machines_send_later();
-        self.runtime.spawn(async move { done(MachinesReply::AutoReport(seq, api.server_read(&["auto-report"], &[], 15).await)).await });
+        self.runtime.spawn(async move { done(MachinesReply::ConsentRead(kind, seq, api.server_read(&[kind.path()], &[], 15).await)).await });
         cx.notify();
     }
 
-    fn save_auto_report(&mut self, on: bool, cx: &mut Context<Self>) {
+    fn change_consent(&mut self, kind: Consent, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if kind != Consent::Telemetry || !on { self.save_consent(kind, on, cx); return; }
+        let Some(api) = self.api.as_ref().filter(|_| !self.active_invite()) else { return };
+        let setting = self.machines.consent_ref(kind);
+        let Some(choice) = setting.remote.ok().copied().flatten().filter(|choice| !choice.disabled && !choice.inactive && telemetry_scope_known(choice.scope)) else { return };
+        if setting.saving || setting.remote.loading { return; }
+        let target = api.identity();
+        let label = self.server_entry(&servers::norm(&target)).map_or_else(|| servers::default_label(&target), |entry| entry.label.clone());
+        let machine = consent_machine_label(&label, api);
+        let question = kind.question(choice.scope);
+        let body = tr_shared(question.body, &[("machines", &machine)]);
+        let entity = cx.entity().downgrade();
+        // "Não enviar" grava só a máquina ainda sem resposta; quem já recusou fica como está.
+        let answer = move |on: bool, entity: &WeakEntity<Self>, target: &str, cx: &mut App| {
+            let _ = entity.update(cx, |this, cx| {
+                if this.api.as_ref().is_some_and(|api| api.identity() == target)
+                    && this.machines.consent_ref(kind).remote.ok().copied().flatten() == Some(choice) && (on || choice.answer.is_none()) {
+                    this.save_consent(kind, on, cx);
+                }
+            });
+        };
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (yes_entity, no_entity, yes_target, no_target) = (entity.clone(), entity.clone(), target.clone(), target.clone());
+            popup::dialog(dialog).w(px(480.)).title(tr_shared(question.title, &[]))
+                .child(div().flex().flex_col().gap(px(14.))
+                    .child(div().whitespace_normal().child(body.clone()))
+                    .child(div().flex().items_center().gap(px(8.))
+                        .child(Button::new("consent-what").ghost().small().label(tr_shared("telemetry_what_is_sent", &[]))
+                            .on_click(move |_, _, cx| cx.open_url(telemetry_doc(choice.scope))))
+                        .child(div().flex_1())
+                        .child(Button::new(question.no.0).outline().label(tr_shared(question.no.1, &[]))
+                            .on_click(move |_, window, cx| { answer(false, &no_entity, &no_target, cx); window.close_dialog(cx); }))
+                        .child(Button::new(question.yes.0).primary().label(tr_shared(question.yes.1, &[]))
+                            .on_click(move |_, window, cx| { answer(true, &yes_entity, &yes_target, cx); window.close_dialog(cx); }))))
+        });
+    }
+
+    fn save_consent(&mut self, kind: Consent, on: bool, cx: &mut Context<Self>) {
         let Some(api) = self.api.clone().filter(|_| !self.active_invite()) else { return };
-        let m = &mut self.machines;
-        if m.auto_report_saving || m.auto_report.loading || m.auto_report.ok().copied().flatten().is_none() { return; }
-        m.auto_report_seq += 1;
-        (m.auto_report_saving, m.auto_report_error) = (true, None);
-        let (seq, done) = (m.auto_report_seq, self.machines_send_later());
+        let setting = self.machines.consent(kind);
+        if setting.saving || setting.remote.loading { return; }
+        let Some(choice) = setting.remote.ok().copied().flatten().filter(|choice| choice.can_change(kind)) else { return };
+        let Some(body) = consent_body(kind, on, choice.scope) else { return };
+        setting.seq += 1;
+        (setting.saving, setting.error) = (true, None);
+        let seq = setting.seq;
+        let done = self.machines_send_later();
         self.runtime.spawn(async move {
-            done(MachinesReply::AutoReportSaved(seq, api.server_send(reqwest::Method::PUT, &["auto-report"], Some(json!({"auto_report": on})), 15).await)).await
+            done(MachinesReply::ConsentSaved(kind, seq, api.server_send(reqwest::Method::PUT, &[kind.path()], Some(body), 15).await)).await
         });
         cx.notify();
     }
 
-    /// Uma vez por abertura do app: as máquinas próprias sem resposta ao relatório automático entram numa pergunta só.
-    /// Leitura que falha não pergunta; fica para a próxima abertura.
-    pub(super) fn ask_auto_report(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-        if ASKED.swap(true, std::sync::atomic::Ordering::SeqCst) { return; }
+    /// Uma pergunta por aviso conhecido e por abertura. Só um botão grava; fechar deixa a escolha em aberto.
+    pub(super) fn ask_consent(&mut self, kind: Consent, window: &mut Window, cx: &mut Context<Self>) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static ASKED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+        if ASKED[kind as usize].swap(true, Ordering::SeqCst) { return; }
         let entries: Vec<_> = self.servers.iter().filter(|s| !s.disabled && !s.invite && !s.ephemeral).cloned().collect();
+        // A máquina recém-conectada só entra em `servers` com a primeira lista: sem ela, ficaria sem a pergunta.
+        let current = self.api.clone().filter(|api| !self.active_invite() && self.server_entry(&servers::norm(&api.identity())).is_none())
+            .map(|api| (servers::default_label(&api.identity()), api));
         let task = self.runtime.spawn(async move {
-            let mut pending: Vec<(String, Api)> = Vec::new();
+            let mut machines: Vec<(String, Api)> = current.into_iter().collect();
             for entry in entries {
                 let Ok(api) = Api::new(&entry.address, &entry.token) else { continue };
-                if pending.iter().any(|(_, known)| known.identity() == api.identity()) { continue; }
-                if let Ok(value) = api.server_read(&["auto-report"], &[], 10).await && value.get("auto_report") == Some(&Value::Null) {
-                    pending.push((entry.label.clone(), api));
-                }
+                if !machines.iter().any(|(_, known)| known.identity() == api.identity()) { machines.push((entry.label.clone(), api)); }
             }
-            pending
+            let reads = futures::future::join_all(machines.iter().map(|(_, api)| async move { api.server_read(&[kind.path()], &[], 10).await })).await;
+            machines.into_iter().zip(reads)
+                .filter_map(|(machine, read)| {
+                    let choice = consent_value(kind, read).ok().flatten()?;
+                    (choice.answer.is_none() && !choice.disabled && choice.can_change(kind)).then_some((machine, choice.scope))
+                })
+                .collect::<Vec<_>>()
         });
         let runtime = self.runtime.clone();
-        cx.spawn_in(window, async move |_, cx| {
-            let pending = task.await.unwrap_or_default();
-            if pending.is_empty() { return; }
-            let machines = pending.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>().join(", ");
-            let body = tr_shared("auto_report_question_body", &[("machines", &machines)]);
-            let apis: Vec<Api> = pending.into_iter().map(|(_, api)| api).collect();
-            let answer = move |value: bool| {
-                for api in apis.clone() {
-                    runtime.spawn(async move { let _ = api.server_send(reqwest::Method::PUT, &["auto-report"], Some(json!({"auto_report": value})), 15).await; });
-                }
-            };
-            let _ = cx.update(|window, cx| window.open_dialog(cx, move |dialog, _, _| {
-                let (yes, no) = (answer.clone(), answer.clone());
-                popup::dialog(dialog).w(px(480.)).title(tr_shared("auto_report_question_title", &[]))
-                    .child(div().flex().flex_col().gap(px(14.))
-                        .child(div().whitespace_normal().child(body.clone()))
-                        .child(div().flex().justify_end().gap(px(8.))
-                            .child(Button::new("auto-report-no").outline().label(tr_shared("auto_report_no", &[]))
-                                .on_click(move |_, window, cx| { no(false); window.close_dialog(cx); }))
-                            .child(Button::new("auto-report-yes").primary().label(tr_shared("auto_report_yes", &[]))
-                                .on_click(move |_, window, cx| { yes(true); window.close_dialog(cx); }))))
-            }));
+        cx.spawn_in(window, async move |this, cx| {
+            let reads = task.await.unwrap_or_default();
+            for scope in [Some(TELEMETRY_B_SCOPE), Some(SETTINGS_CONSENT_SCOPE), None] {
+                let pending: Vec<_> = reads.iter().filter(|(_, read_scope)| *read_scope == scope).map(|(machine, _)| (*machine).clone()).collect();
+                if pending.is_empty() { continue; }
+                let question = kind.question(scope);
+                let machines = pending.iter().map(|(label, api)| {
+                    if pending.iter().filter(|(other, _)| other == label).count() > 1 { consent_machine_label(label, api) } else { label.clone() }
+                }).collect::<Vec<_>>().join(", ");
+                let body = tr_shared(question.body, &[("machines", &machines)]);
+                let (close, closed) = tokio::sync::oneshot::channel();
+                let close = std::rc::Rc::new(std::cell::RefCell::new(Some(close)));
+                let done = move || { if let Some(close) = close.borrow_mut().take() { let _ = close.send(()); } };
+                let (runtime, this) = (runtime.clone(), this.clone());
+                let answer = move |on: bool, window: &mut Window, cx: &mut App| {
+                    let Some(body) = consent_body(kind, on, scope) else { return };
+                    let pending = pending.clone();
+                    let saved = runtime.spawn(async move {
+                        let saves = pending.iter().map(|(label, api)| {
+                            let body = body.clone();
+                            async move {
+                                let ok = api.server_send(reqwest::Method::PUT, &[kind.path()], Some(body), 15).await.is_ok();
+                                (label.clone(), servers::norm(&api.identity()), ok)
+                            }
+                        });
+                        futures::future::join_all(saves).await
+                    });
+                    let this = this.clone();
+                    window.spawn(cx, async move |cx| {
+                        let saved = saved.await.unwrap_or_default();
+                        // O retrato do app só sai depois do aceite gravado na máquina ativa.
+                        let _ = this.update(cx, |this, cx| {
+                            if kind == Consent::Telemetry && on && saved.iter().any(|(_, key, ok)| *ok && *key == this.active_key()) {
+                                this.send_settings_snapshot(true, cx);
+                            }
+                        });
+                        let failed = saved.iter().filter(|(_, _, ok)| !ok).map(|(label, _, _)| label.as_str()).collect::<Vec<_>>();
+                        if failed.is_empty() { return; }
+                        let text = tr_shared("auto_report_save_failed", &[("machines", &failed.join(", "))]);
+                        let _ = cx.update(|window, cx| window.push_notification(Notification::error(text), cx));
+                    }).detach();
+                };
+                if cx.update(|window, cx| window.open_dialog(cx, move |dialog, _, _| {
+                    let (yes, no) = (answer.clone(), answer.clone());
+                    let (dismiss, yes_done, no_done) = (done.clone(), done.clone(), done.clone());
+                    popup::dialog(dialog).w(px(480.)).title(tr_shared(question.title, &[]))
+                        .on_close(move |_, _, _| dismiss())
+                        .child(div().flex().flex_col().gap(px(14.))
+                            .child(div().whitespace_normal().child(body.clone()))
+                            .child(div().flex().items_center().gap(px(8.))
+                                .when_some(question.what_is_sent, |el, url| el.child(Button::new("consent-what").ghost().small()
+                                    .label(tr_shared("telemetry_what_is_sent", &[])).on_click(move |_, _, cx| cx.open_url(url))))
+                                .child(div().flex_1())
+                                .child(Button::new(question.no.0).outline().label(tr_shared(question.no.1, &[]))
+                                    .on_click(move |_, window, cx| { no(false, window, cx); window.close_dialog(cx); no_done(); }))
+                                .child(Button::new(question.yes.0).primary().label(tr_shared(question.yes.1, &[]))
+                                    .on_click(move |_, window, cx| { yes(true, window, cx); window.close_dialog(cx); yes_done(); }))))
+                })).is_err() { break; }
+                let _ = closed.await;
+            }
         }).detach();
+    }
+
+    /// A linha de uma escolha nas Configurações. Convidado não escolhe; servidor sem o recurso não oferece.
+    fn render_consent(&self, kind: Consent, cx: &mut Context<Self>) -> Option<Div> {
+        let setting = self.machines.consent_ref(kind);
+        if self.active_invite() || matches!(setting.remote.value, Some(Ok(None))) { return None; }
+        let ids = kind.ids();
+        let choice = setting.remote.ok().copied().flatten();
+        let read_error = setting.remote.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !setting.remote.loading).cloned();
+        let toggle = Switch::new(ids.switch).on_click(cx.listener(move |this, on: &bool, window, cx| this.change_consent(kind, *on, window, cx)));
+        let alert = |id: &'static str, text: String| settings_alert_banner(theme::Alert::Danger, text).flex_1().id(id).role(Role::Alert);
+        let row = consent_row(kind, self.settings_ui.live, choice, setting.remote.loading, setting.saving, read_error.is_some(), toggle);
+        let mark = match kind { Consent::AutoReport => "auto_report_title", Consent::Telemetry => "telemetry_setting" };
+        Some(settings_box().child(self.mark(row, mark))
+            .when_some(choice.filter(|choice| kind == Consent::Telemetry && telemetry_scope_known(choice.scope)), |el, choice| el.child(telemetry_doc_row(true, choice.scope)))
+            .when_some(read_error, |el, error| el.child(div().flex().items_center().gap(px(10.)).px_4().pb_4()
+                .child(alert(ids.load_error, error))
+                .child(Button::new(ids.retry).outline().small().label(tr("server_retry"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.load_consent(kind, cx))))))
+            .when_some(setting.error.clone(), |el, error| el.child(div().px_4().pb_4().child(alert(ids.save_error, error)))))
     }
 
     pub(super) fn load_dev_mode(&mut self, cx: &mut Context<Self>) {
@@ -1421,8 +1697,13 @@ impl Hangar {
             MachinesReply::Paired(seq, result) => self.paired(seq, result, window),
             MachinesReply::WebUi(seq, result) => { self.machines.web_ui.finish(seq, web_ui_value(result)); }
             MachinesReply::WebUiSaved(seq, result) => self.machines.web_ui_saved(seq, result),
-            MachinesReply::AutoReport(seq, result) => { self.machines.auto_report.finish(seq, auto_report_value(result)); }
-            MachinesReply::AutoReportSaved(seq, result) => self.machines.auto_report_saved(seq, result),
+            MachinesReply::ConsentRead(kind, seq, result) => { self.machines.consent(kind).remote.finish(seq, consent_value(kind, result)); }
+            MachinesReply::ConsentSaved(kind, seq, result) => {
+                let setting = self.machines.consent(kind);
+                let saved = setting.seq == seq && result.is_ok();
+                setting.saved(kind, seq, result);
+                if saved && kind == Consent::Telemetry { self.send_settings_snapshot(true, cx); }
+            }
         }
         cx.notify();
     }
@@ -1531,12 +1812,11 @@ impl Hangar {
         }
     }
 
-    /// O detalhe da máquina escolhida fica num painel ao lado da lista; com a janela pequena demais para as duas colunas, ele
+    /// O detalhe da máquina escolhida fica num painel ao lado da lista; com a coluna estreita demais para as duas, ele
     /// desce para baixo da lista. `width` é a largura da janela.
-    pub(super) fn render_machines(&mut self, width: Pixels, cx: &mut Context<Self>) -> AnyElement {
-        let width = f32::from(width);
-        let wide = width >= 1320.;
-        let list_w = (width >= 1100.).then_some(if wide { 400. } else { 320. });
+    pub(super) fn render_machines(&mut self, width: Pixels, cx: &mut Context<Self>) -> SettingsPage {
+        let usable = settings_column_width(f32::from(width));
+        let list_w = (usable >= 740.).then_some(if usable >= 960. { 400. } else { 320. });
         self.machines.stacked = list_w.is_none();
         let offline = self.api.is_none();
         // Os dois abrem diálogo: o foco volta a eles no Esc.
@@ -1556,21 +1836,15 @@ impl Hangar {
             .label(crate::i18n::tr_shared("convite_colar_titulo", &[])), open: Rc::new(move |window, cx| {
                 let _ = this.update(cx, |this, cx| this.open_invite_dialog(None, window, cx));
             }) };
-        // Título em cima e botões embaixo, o topo de toda página das Configurações.
-        let top = div().flex().flex_col().gap(px(14.))
-            .child(div().flex().flex_col().gap(px(4.))
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(Page::Servers.title()))
-                .child(div().text_size(px(13.5)).text_color(theme::muted()).whitespace_normal().child(tr("machines_subtitle"))))
-            .child(div().flex().flex_wrap().items_center().gap(px(8.))
-                // Consertar ou acrescentar agentes e Tailscale: o assistente roda na pasta já instalada.
-                .when(super::setup::supported(), |el| el.child(Button::new("machines-setup").ghost().small().icon(IconName::Wrench)
-                    .label(tr("setup_open_menu")).on_click(cx.listener(|this, _, window, cx| this.open_setup_from_menu(window, cx)))))
-                .child(invite)
-                .child(self.mark(div().rounded(px(8.)).child(add), "machines_search_tailscale"))
-                .child(pair));
+        let header = PageHeader::new(Page::Servers.title()).lead(tr("machines_subtitle"))
+            // Consertar ou acrescentar agentes e Tailscale: o assistente roda na pasta já instalada.
+            .when(super::setup::supported(), |header| header.action(Button::new("machines-setup").ghost().small().icon(IconName::Wrench)
+                .label(tr("setup_open_menu")).on_click(cx.listener(|this, _, window, cx| this.open_setup_from_menu(window, cx)))))
+            .action(invite)
+            .action(self.mark_fixed(div().rounded(px(8.)).child(add), "machines_search_tailscale"))
+            .action(pair);
         if self.api.is_none() {
-            return div().flex().flex_col().child(top).child(div().mt_4().text_sm().text_color(theme::muted()).child(tr("settings_offline")))
-                .into_any_element();
+            return SettingsPage::new(header, div().text_sm().text_color(theme::muted()).child(tr("settings_offline")));
         }
         // O painel mostra a máquina aberta; sem uma (ou se ela saiu da lista), este servidor.
         let open_line = self.machines.peer_open.clone()
@@ -1606,7 +1880,7 @@ impl Hangar {
                             .font_family(theme::MONO).text_size(px(11.)).text_color(theme::muted()).child(id.clone()))))
                     .child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(summary))
                     .when_some(update, |el, text| el.child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text)))
-                    .when(no_id, |el| el.child(div().text_size(px(12.5)).text_color(theme::warning())
+                    .when(no_id, |el| el.child(div().text_size(px(12.5)).text_color(theme::warning_text())
                         .child(tr("machines_no_id_short")))))
                 .child(chrome::small_icon(IconName::ChevronRight, 16., if this_selected { theme::accent_text() } else { theme::muted() })));
         let this = cx.entity().downgrade();
@@ -1618,11 +1892,10 @@ impl Hangar {
             .child(section_head(IconName::Plug, tr("machines_this_server"), Some(tr("machines_this_server_lead")), None, px(16.)))
             .child(div().px(px(6.)).pb(px(6.)).child(card))
             .when_some(m.id.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !m.id.loading).cloned(), |el, error| el.child(div()
-                .id("machines-id-read-error").role(Role::Alert).px_4().pb(px(12.)).text_size(px(12.5)).text_color(theme::danger()).child(error)));
+                .px_4().pb(px(12.)).child(settings_alert_banner(theme::Alert::Danger, error).id("machines-id-read-error").role(Role::Alert))));
         let sign_out_error = m.leave_error.clone().filter(|(leave, _)| *leave == Leave::SignOut).map(|(_, error)| error);
         let actions = div().flex().flex_col().gap(px(8.))
-            .when_some(sign_out_error, |el, error| el.child(div().id("machines-sign-out-error").role(Role::Alert)
-                .text_size(px(12.5)).text_color(theme::danger()).child(error)))
+            .when_some(sign_out_error, |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error).id("machines-sign-out-error").role(Role::Alert)))
             .child(div().flex().items_center().justify_between()
                 .child(self.mark(div().rounded(px(8.)).child(Button::new("machines-reconnect").ghost().small().icon(IconName::RefreshCw)
                     .label(tr("machines_reconnect")).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx)))), "machines_reconnect"))
@@ -1637,10 +1910,10 @@ impl Hangar {
         let pane = self.mark(div().flex_1().min_w_0().p(px(22.)).rounded(px(16.)).border_1().border_color(theme::border())
             .bg(theme::inset()).child(detail), "machines_detail").id("machines-detail-pane");
         let body = match list_w {
-            Some(w) => div().mt(px(24.)).flex().items_start().gap(px(24.)).child(div().w(px(w)).flex_shrink_0().child(list)).child(pane),
-            None => div().mt(px(24.)).flex().flex_col().gap(px(24.)).child(list).child(pane),
+            Some(w) => div().flex().items_start().gap(px(24.)).child(div().w(px(w)).flex_shrink_0().child(list)).child(pane),
+            None => div().flex().flex_col().gap(px(24.)).child(list).child(pane),
         };
-        div().flex().flex_col().child(top).child(body).into_any_element()
+        SettingsPage::new(header, body)
     }
 
     /// "Máquinas neste aparelho": as outras máquinas deste servidor, e as que não respondem recolhidas embaixo (ListaMaquinas.svelte).
@@ -1661,7 +1934,7 @@ impl Hangar {
         let head = self.mark(section_head(IconName::Server, tr("machines_others"), count, update, px(16.)), "machines_others");
         let rows = div().px(px(6.)).pb(px(6.)).flex().flex_col().gap(px(2.))
             .when_some(error, |el, error| el.child(div().id("machines-peers-error").role(Role::Alert).flex().items_center().gap(px(10.)).px(px(10.)).py(px(10.))
-                .child(div().flex_1().text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error))
+                .child(settings_alert_banner(theme::Alert::Danger, error).flex_1())
                 .child(Button::new("machines-peers-retry").outline().small().label(tr("server_retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_peers(cx))))))
             .map(|el| if shown.is_empty() {
@@ -1671,8 +1944,8 @@ impl Hangar {
                 el.children(shown.iter().map(|(line, row)| self.peer_row(line, *row, false, open == Some(line.open_key()), cx)).collect::<Vec<_>>())
             });
         let list = div().flex().flex_col().gap(px(8.)).child(settings_box().child(head).child(rows))
-            .when(m.far_failed, |el| el.child(div().id("machines-far-failed").role(Role::Status).px(px(6.)).text_size(px(12.5)).text_color(theme::warning())
-                .whitespace_normal().child(tr("machines_remove_far_failed"))));
+            .when(m.far_failed, |el| el.child(settings_alert_banner(theme::Alert::Warning, tr("machines_remove_far_failed"))
+                .id("machines-far-failed").role(Role::Status)));
         let open_silent = m.silent_open;
         let this = cx.entity().downgrade();
         let silent_block = (!silent.is_empty()).then(|| div().mt(px(12.)).flex().flex_col().gap(px(8.))
@@ -1689,8 +1962,8 @@ impl Hangar {
         let (light, color, phrase) = match row {
             Row::Shown => (Light::Ok, theme::success(), tr("machines_row_shown")),
             Row::Testing => (Light::Test, theme::muted(), tr("machines_testing")),
-            Row::TokenRefused => (Light::No, theme::danger(), tr("machines_row_token_refused")),
-            Row::NoToken => (Light::Ok, theme::warning(), tr("machines_peer_no_token")),
+            Row::TokenRefused => (Light::No, theme::danger_text(), tr("machines_row_token_refused")),
+            Row::NoToken => (Light::Ok, theme::warning_text(), tr("machines_peer_no_token")),
             Row::Off => (Light::Neutral, theme::muted(), tr("machines_peer_off")),
             Row::OffHere => (Light::Neutral, theme::muted(), tr("machines_row_off_here")),
             Row::Silent => (Light::Neutral, theme::muted(),
@@ -1722,7 +1995,7 @@ impl Hangar {
                 update.clone()]
                 .into_iter().flatten().collect::<Vec<_>>().join(". "))
             .child(div().w_full().flex().items_center().gap(px(12.))
-                .child(tile(face, 38., theme::raised(), Some(dot)))
+                .child(tile(face, 38., theme::inset(), Some(dot)))
                 .child(div().flex_1().min_w_0().flex().flex_col().items_start().gap(px(3.))
                     .child(div().flex().flex_wrap().items_center().gap(px(8.)).child(div().font_weight(FontWeight::MEDIUM).child(name))
                         .when_some(chip, |el, chip| el.child(div().px(px(8.)).rounded_full().border_1().border_color(theme::border())
@@ -1730,7 +2003,7 @@ impl Hangar {
                     .child(div().text_size(px(12.5)).text_color(color).whitespace_normal().child(phrase))
                     .when_some(route, |el, text| el.child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text)))
                     .when_some(update, |el, text| el.child(div().text_size(px(12.5)).text_color(theme::muted()).whitespace_normal().child(text)))
-                    .when_some(repeated, |el, text| el.child(div().text_size(px(12.5)).text_color(theme::warning()).child(text))))
+                    .when_some(repeated, |el, text| el.child(div().text_size(px(12.5)).text_color(theme::warning_text()).child(text))))
                 .when(!silent, |el| el.child(chrome::small_icon(IconName::ChevronRight, 16., if selected { theme::accent_text() } else { theme::muted() }))));
         let this = cx.entity().downgrade();
         let open_id = id.clone();
@@ -1753,7 +2026,7 @@ impl Hangar {
         div().flex().flex_col()
             .child(div().flex().items_center().child(div().flex_1().min_w_0().child(line)).child(div().pr(px(8.)).flex_shrink_0().child(remove)))
             .when_some(self.peer_error_at(&id, Spot::Row), |el, error| el.child(div().id(SharedString::from(format!("machines-peer-{id}-error")))
-                .role(Role::Alert).px(px(12.)).pb(px(10.)).text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error)))
+                .role(Role::Alert).px(px(12.)).pb(px(10.)).text_size(px(12.5)).text_color(theme::danger_text()).whitespace_normal().child(error)))
     }
 
     /// Detalhe de outra máquina (DetalheServidor.svelte): o que o aparelho guarda dela, os recados e o avançado.
@@ -1780,8 +2053,8 @@ impl Hangar {
         let setting = |title: String, help: String| div().border_t_1().border_color(theme::border()).flex().items_center().gap(px(14.)).px_4().py(px(12.))
             .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(div().font_weight(FontWeight::MEDIUM).child(title)).child(muted(help)));
         let error = |id: &str, error: Option<String>| error.map(|error| div().id(SharedString::from(id.to_owned())).role(Role::Alert).px_4().pb(px(12.))
-            .text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error));
-        let scope = || chip(tr("server_scope"), theme::muted(), theme::raised());
+            .text_size(px(12.5)).text_color(theme::danger_text()).whitespace_normal().child(error));
+        let scope = || chip(tr("server_scope"), theme::muted(), theme::inset());
         let peer_id = line.peer.as_ref().map(|p| p.id.clone());
         let adopting = peer_id.is_some() && m.adopting == peer_id;
         let adopt_error = m.adopt_error.as_ref().filter(|(id, _)| Some(id) == peer_id.as_ref()).map(|(_, e)| e.clone()).filter(|_| !adopting);
@@ -1822,7 +2095,7 @@ impl Hangar {
         let device = settings_box().child(section_head(IconName::Monitor, tr("machines_peer_on_device"), None, None, px(16.))).child(setting(tr("machines_peer_show_sessions"), legend).child(div().flex_shrink_0().child(follow)))
             .children(error("machines-peer-adopt-error", adopt_error.clone()))
             .children(entries)
-            .when(line.entries.len() > 1, |el| el.child(div().px_4().pb(px(12.)).text_size(px(12.5)).text_color(theme::warning()).whitespace_normal()
+            .when(line.entries.len() > 1, |el| el.child(div().px_4().pb(px(12.)).text_size(px(12.5)).text_color(theme::warning_text()).whitespace_normal()
                 .child(tr("machines_saved_explain").replace("{n}", &line.entries.len().to_string()))));
 
         // Recados: ligar registra as duas pontas com o token deste aparelho; desligar é remover, com a mesma pergunta do Remover.
@@ -1876,13 +2149,13 @@ impl Hangar {
                         _ => el,
                     })
                     .when_some(back_going.as_ref().and_then(|(g, _)| g.error.clone()), |el, error| el.child(div().id("machines-peer-back-error")
-                        .text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error))),
+                        .text_size(px(12.5)).text_color(theme::danger_text()).whitespace_normal().child(error))),
                 Card::BackOther => el.child(phrase(fill("machines_peer_back_other"))).child(muted(tr("machines_peer_back_other_p")
                     .replace("{endereco}", back_going.as_ref().map(|(_, url)| url.as_str()).unwrap_or_default())
                     .replace("{outro}", back_going.as_ref().map(|(g, _)| g.answered_as.as_str()).unwrap_or_default()))),
                 Card::GoingFailed => el.child(phrase(fill("machines_peer_going_failed"))).child(muted(tr("machines_peer_going_failed_p")))
                     .when_some(going.as_ref().and_then(|g| g.error.clone()), |el, error| el.child(div().id("machines-peer-check-error")
-                        .text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error))),
+                        .text_size(px(12.5)).text_color(theme::danger_text()).whitespace_normal().child(error))),
                 Card::GoingOther => el.child(phrase(fill("machines_peer_going_other"))).child(muted(fill("machines_peer_going_other_p")
                     .replace("{endereco}", line.peer.as_ref().map(|p| p.url.as_str()).unwrap_or_default())
                     .replace("{outro}", going.as_ref().map(|g| g.answered_as.as_str()).unwrap_or_default()))),
@@ -1892,14 +2165,14 @@ impl Hangar {
                         .on_click(cx.listener(move |this, _, _, cx| if let Some(id) = turn_on.clone() {
                             this.write_peer(id, Spot::TurnOn, PeerWrite::Enabled(true), cx) }))))
                     .when_some(peer_id.as_deref().and_then(|id| self.peer_error_at(id, Spot::TurnOn)), |el, error| el.child(div()
-                        .id("machines-peer-turn-on-error").role(Role::Alert).text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error))),
+                        .id("machines-peer-turn-on-error").role(Role::Alert).text_size(px(12.5)).text_color(theme::danger_text()).whitespace_normal().child(error))),
                 Card::NoOwnId => el.child(phrase(fill("machines_peer_no_own_id"))).child(muted(fill("machines_peer_no_own_id_p"))),
                 Card::NoTheirId => el.child(phrase(fill("machines_peer_no_their_id"))).child(muted(tr("machines_peer_no_their_id_p"))),
                 Card::NoAnswer => el.child(phrase(fill("machines_peer_no_answer"))).child(muted(tr("machines_peer_no_answer_p"))),
                 Card::Off => el,
             })
             .when_some(adopt_error.filter(|_| card == Card::MissingToken), |el, error| el.child(div().id("machines-peer-use-token-error")
-                .role(Role::Alert).text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error)))
+                .role(Role::Alert).text_size(px(12.5)).text_color(theme::danger_text()).whitespace_normal().child(error)))
             // Os dois sentidos medidos viram o desenho de ida e volta; faltando um, cada medida é uma linha.
             .when_some(going.as_ref().zip(back_going.as_ref()).filter(|_| card == Card::Ok).and_then(|(g, (b, _))| g.ms.zip(b.ms)),
                 |el, (go, back)| el.child(two_way(&here, &name, go, back)))
@@ -1916,7 +2189,7 @@ impl Hangar {
             .child(section_head(IconName::MessageSquare, tr("machines_peer_messages"), None, Some(scope().flex_shrink_0().into_any_element()), px(16.)))
             .child(setting(fill("machines_peer_messages_title"), fill(if card == Card::Off { "machines_peer_messages_off" } else { "machines_peer_messages_legend" }))
                 .child(div().flex_shrink_0().child(messages_switch)))
-            .when(!has_id && !no_token, |el| el.child(div().px_4().pb(px(12.)).text_size(px(12.5)).text_color(theme::warning()).whitespace_normal()
+            .when(!has_id && !no_token, |el| el.child(div().px_4().pb(px(12.)).text_size(px(12.5)).text_color(theme::warning_text()).whitespace_normal()
                 .child(tr("machines_no_id_short"))))
             // Pelo identificador da linha: antes de ligar ainda não há registro com o id.
             .children(error("machines-peer-messages-error", line.ident.as_deref().and_then(|id| self.peer_error_at(id, Spot::Messages))))
@@ -1964,7 +2237,7 @@ impl Hangar {
         }) };
         let footer = div().flex().flex_col().items_end().gap(px(6.))
             .children(peer_id.as_deref().and_then(|id| self.peer_error_at(id, Spot::Footer)).map(|error| div().id("machines-peer-remove-error")
-                .role(Role::Alert).text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error)))
+                .role(Role::Alert).text_size(px(12.5)).text_color(theme::danger_text()).whitespace_normal().child(error)))
             .child(remove);
 
         let chip_id = line.ident.clone().filter(|ident| *ident != name);
@@ -1978,7 +2251,7 @@ impl Hangar {
         let tag_title = format!("{} · {name}", tr_shared("tags_machine_title", &[]));
         div().flex().flex_col().gap(px(16.)).pb(px(8.))
             .child(div().mb(px(4.)).flex().items_center().gap(px(14.))
-                .child(tile(face, 46., theme::raised(), Some(head_dot)))
+                .child(tile(face, 46., theme::inset(), Some(head_dot)))
                 .child(div().flex_1().min_w_0().flex().flex_col().gap(px(3.))
                     .child(div().flex().items_center().gap(px(8.)).child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
                         .when_some(chip_id, |el, id| el.child(div().px(px(8.)).rounded_full().border_1().border_color(theme::border())
@@ -2044,12 +2317,12 @@ impl Hangar {
                 .text_size(px(12.5)).text_color(color).whitespace_normal().child(text);
             let lines: Vec<Stateful<Div>> = match &m.announced {
                 None => Vec::new(),
-                Some(Err(error)) => vec![line("error", error.clone(), theme::danger())],
+                Some(Err(error)) => vec![line("error", error.clone(), theme::danger_text())],
                 Some(Ok(list)) if list.is_empty() => vec![line("none", tr("machines_announce_none"), theme::muted())],
                 Some(Ok(list)) => list.iter().map(|(peer, ok, why)| if *ok {
                     line(peer, tr("machines_announce_ok").replace("{maquina}", peer), theme::success())
                 } else {
-                    line(peer, tr("machines_announce_failed").replace("{maquina}", peer).replace("{erro}", why), theme::danger())
+                    line(peer, tr("machines_announce_failed").replace("{maquina}", peer).replace("{erro}", why), theme::danger_text())
                 }).collect(),
             };
             div().flex().flex_col().gap(px(4.))
@@ -2060,23 +2333,22 @@ impl Hangar {
         });
         let identifier = div().flex().flex_col().gap(px(8.))
             .when(id_ready && id.is_empty(), |el| el.child(muted(tr("machines_id_legend")))
-                .child(div().text_size(px(12.5)).text_color(theme::warning()).whitespace_normal().child(tr("machines_id_unset"))))
+                .child(div().text_size(px(12.5)).text_color(theme::warning_text()).whitespace_normal().child(tr("machines_id_unset"))))
             .child(id_row)
             .children(id_state)
             .children(announce)
             .when_some(m.id_error.clone(), |el, error| el.child(div().id("machines-id-error").role(Role::Alert).text_size(px(12.5))
-                .text_color(theme::danger()).whitespace_normal().child(error)))
+                .text_color(theme::danger_text()).whitespace_normal().child(error)))
             // Sem leitura boa o campo não grava: o vazio de uma falha apagaria o nome que o servidor tem.
             .when_some(id_read_error, |el, error| el.child(div().flex().items_center().gap(px(10.))
-                .child(div().id("machines-id-load-error").role(Role::Alert).flex_1().text_size(px(12.5)).text_color(theme::danger())
-                    .whitespace_normal().child(error))
+                .child(settings_alert_banner(theme::Alert::Danger, error).flex_1().id("machines-id-load-error").role(Role::Alert))
                 .child(Button::new("machines-id-retry").outline().small().label(tr("server_retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_machine_id(cx))))));
 
         // Endereços medidos pelo servidor; enquanto a medida não chega, as duas linhas que todo servidor tem aparecem testando.
         let line = |reach: &Reach, a: &Address, n: usize| {
             let light = reach.light(a);
-            let text_color = match light { Light::Ok => theme::success(), Light::No => theme::danger(), _ => theme::muted() };
+            let text_color = match light { Light::Ok => theme::success(), Light::No => theme::danger_text(), _ => theme::muted() };
             let copy = (a.status == Status::Ok && a.kind != Kind::Here).then(|| {
                 let url = a.url.clone();
                 Button::new(SharedString::from(format!("machines-copy-{n}"))).ghost().small().icon(IconName::Copy).label(tr("machines_copy"))
@@ -2105,7 +2377,7 @@ impl Hangar {
         let reach_error = m.reach.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !m.reach.loading).cloned();
         let addresses = settings_box().child(section_head(IconName::Wifi, tr("machines_addresses"), None, None, px(16.))).map(|el| match (&reach, &reach_error) {
             (_, Some(error)) => el.child(div().id("machines-reach-error").role(Role::Alert).flex().items_center().gap(px(10.)).px_4().py(px(12.))
-                .child(div().flex_1().text_size(px(12.5)).text_color(theme::danger()).whitespace_normal().child(error.clone()))
+                .child(settings_alert_banner(theme::Alert::Danger, error.clone()).flex_1())
                 .child(Button::new("machines-reach-retry").outline().small().label(tr("server_retry"))
                     .on_click(cx.listener(|this, _, _, cx| this.load_reach(cx))))),
             (Some(reach), None) => el.children(reach.addresses.iter().filter(|a| reach.main(a)).enumerate().map(|(n, a)| line(reach, a, n))
@@ -2169,7 +2441,7 @@ impl Hangar {
                 .replace("{step}", &step.to_string()).replace("{total}", &total.to_string()).replace("{text}", text))
                 .unwrap_or_else(|| tr("update_running")), theme::muted()))
         } else if let Some(at) = &u.at { Some((tr("machines_updated").replace("{hora}", at), theme::success())) }
-        else if u.manual { Some((tr("update_done_manual"), theme::warning())) } else { None };
+        else if u.manual { Some((tr("update_done_manual"), theme::warning_text())) } else { None };
         let upgrade_error = u.error.clone();
         let upgrade_warnings = (!u.busy() && !u.warnings.is_empty()).then(|| u.warnings.clone());
         // A ponte do app do computador só existe no Electron; o web a mostra para o servidor desta máquina, depois de um erro
@@ -2179,10 +2451,7 @@ impl Hangar {
             .unwrap_or(false);
         let desktop_note = tr("settings_next_version");
         let service = div().flex().flex_col().gap(px(8.))
-            .when_some(outdated, |el, text| el.child(div().id("machines-server-outdated").role(Role::Status).flex().items_start().gap(px(6.))
-                .text_size(px(12.5)).text_color(theme::warning())
-                .child(div().pt(px(2.)).flex_shrink_0().child(Icon::new(IconName::TriangleAlert).size(px(14.)).text_color(theme::warning())))
-                .child(div().flex_1().min_w_0().whitespace_normal().child(text))))
+            .when_some(outdated, |el, text| el.child(settings_alert_banner(theme::Alert::Warning, text).id("machines-server-outdated").role(Role::Status)))
             .child(muted(tr("machines_service_help")))
             .child(div().flex().flex_wrap().items_center().gap(px(10.))
                 .child(Button::new("machines-restart").primary().small().icon(IconName::RotateCw)
@@ -2198,17 +2467,12 @@ impl Hangar {
                     .text_color(theme::success()).child(tr("machines_restarted").replace("{hora}", &at)))))
             .when_some(upgrade_status, |el, (text, color)| el.child(div().id("machines-update-status").role(Role::Status)
                 .text_size(px(12.5)).text_color(color).whitespace_normal().child(text)))
-            .when_some(upgrade_warnings, |el, warnings| el.child(div().id("machines-update-warnings").role(Role::Status)
-                .flex().flex_col().gap(px(4.)).text_size(px(12.5)).text_color(theme::warning())
-                .child(div().flex().items_start().gap(px(6.))
-                    .child(div().pt(px(2.)).flex_shrink_0().child(Icon::new(IconName::TriangleAlert).size(px(14.)).text_color(theme::warning())))
-                    .child(div().flex_1().min_w_0().whitespace_normal().child(tr_shared("atualizar_com_avisos", &[]))))
-                .children(warnings.into_iter().map(|w| div().pl(px(20.)).whitespace_normal().text_color(theme::text())
-                    .child(format!("• {w}"))))))
-            .when_some(upgrade_error, |el, error| el.child(div().id("machines-update-error").role(Role::Alert).text_size(px(12.5))
-                .text_color(theme::danger()).whitespace_normal().child(error)))
-            .when_some(r.error.clone(), |el, error| el.child(div().id("machines-restart-error").role(Role::Alert).text_size(px(12.5))
-                    .text_color(theme::danger()).whitespace_normal().child(error))
+            .when_some(upgrade_warnings, |el, warnings| el.child(settings_alert_banner(theme::Alert::Warning, div().flex().flex_col().gap(px(4.))
+                .child(tr_shared("atualizar_com_avisos", &[]))
+                .children(warnings.into_iter().map(|w| div().whitespace_normal().text_color(theme::text()).child(format!("• {w}")))))
+                .id("machines-update-warnings").role(Role::Status)))
+            .when_some(upgrade_error, |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error).id("machines-update-error").role(Role::Alert)))
+            .when_some(r.error.clone(), |el, error| el.child(settings_alert_banner(theme::Alert::Danger, error).id("machines-restart-error").role(Role::Alert))
                 .when(!r.refused, |el| el.child(muted(tr("machines_restart_stuck"))))
                 .when(!r.refused && local, |el| el.child(div().flex().items_center().gap(px(8.))
                     .child(Button::new("machines-restart-desktop").outline().small().label(tr("machines_restart_desktop")).disabled(true)
@@ -2228,8 +2492,7 @@ impl Hangar {
             let toggle = Switch::new("machines-web-ui").checked(on.unwrap_or(false)).accessibility_label(tr("web_ui_title"))
                 .disabled(on.is_none() || m.web_ui.loading || m.web_ui_saving)
                 .on_click(cx.listener(|this, on: &bool, _, cx| this.save_web_ui(*on, cx)));
-            let alert = |id: &'static str, text: String| div().id(id).role(Role::Alert).flex_1().text_size(px(12.5)).text_color(theme::danger())
-                .whitespace_normal().child(text);
+            let alert = |id: &'static str, text: String| settings_alert_banner(theme::Alert::Danger, text).flex_1().id(id).role(Role::Alert);
             settings_box().child(self.row_with(IconName::Globe, "web_ui_title", div().whitespace_normal().child(status), on.is_some(), toggle.into_any_element()))
                 .when_some(read_error, |el, error| el.child(div().flex().items_center().gap(px(10.)).px_4().pb_4()
                     .child(alert("machines-web-ui-load-error", error))
@@ -2238,29 +2501,8 @@ impl Hangar {
                 .when_some(m.web_ui_error.clone(), |el, error| el.child(div().px_4().pb_4().child(alert("machines-web-ui-error", error))))
         });
 
-        // Convidado não escolhe; servidor sem a rota não oferece. `Some(None)` = ainda não respondido.
-        let auto_report = (!self.active_invite() && !matches!(m.auto_report.value, Some(Ok(None)))).then(|| {
-            let answer = m.auto_report.ok().copied().flatten();
-            let read_error = m.auto_report.value.as_ref().and_then(|v| v.as_ref().err()).filter(|_| !m.auto_report.loading).cloned();
-            let status = match answer {
-                _ if m.auto_report_saving => tr("server_saving"),
-                Some(Some(on)) => format!("{} · {}", tr_shared(if on { "auto_report_on" } else { "auto_report_off" }, &[]), tr_shared("auto_report_setting_hint", &[])),
-                Some(None) => format!("{} · {}", tr_shared("auto_report_value_unanswered", &[]), tr_shared("auto_report_setting_hint", &[])),
-                None if read_error.is_none() => tr("server_loading"),
-                None => tr_shared("auto_report_setting_hint", &[]),
-            };
-            let toggle = Switch::new("machines-auto-report").checked(answer.flatten().unwrap_or(false)).accessibility_label(tr("auto_report_title"))
-                .disabled(answer.is_none() || m.auto_report.loading || m.auto_report_saving)
-                .on_click(cx.listener(|this, on: &bool, _, cx| this.save_auto_report(*on, cx)));
-            let alert = |id: &'static str, text: String| div().id(id).role(Role::Alert).flex_1().text_size(px(12.5)).text_color(theme::danger())
-                .whitespace_normal().child(text);
-            settings_box().child(self.row_with(IconName::FileText, "auto_report_title", div().whitespace_normal().child(status), answer.is_some(), toggle.into_any_element()))
-                .when_some(read_error, |el, error| el.child(div().flex().items_center().gap(px(10.)).px_4().pb_4()
-                    .child(alert("machines-auto-report-load-error", error))
-                    .child(Button::new("machines-auto-report-retry").outline().small().label(tr("server_retry"))
-                        .on_click(cx.listener(|this, _, _, cx| this.load_auto_report(cx))))))
-                .when_some(m.auto_report_error.clone(), |el, error| el.child(div().px_4().pb_4().child(alert("machines-auto-report-error", error))))
-        });
+        let auto_report = self.render_consent(Consent::AutoReport, cx);
+        let telemetry = self.render_consent(Consent::Telemetry, cx);
 
         let dev_mode = self.render_dev_mode(cx);
 
@@ -2283,7 +2525,7 @@ impl Hangar {
         let remove_error = m.leave_error.clone().filter(|(leave, _)| *leave == Leave::Remove).map(|(_, error)| error);
         let remove = div().flex().flex_col().items_end().gap(px(6.))
             .when_some(remove_error, |el, error| el.child(div().id("machines-remove-error").role(Role::Alert)
-                .text_size(px(12.5)).text_color(theme::danger()).child(error)))
+                .text_size(px(12.5)).text_color(theme::danger_text()).child(error)))
             .child(Button::new("machines-remove").ghost().small().label(tr("machines_remove_here")).text_color(theme::danger())
                 .on_click(cx.listener(|this, _, window, cx| this.confirm_leave(Leave::Remove, window, cx))));
 
@@ -2306,7 +2548,7 @@ impl Hangar {
                 }))))
             .when(!id.is_empty(), |el| el.child(div().flex_shrink_0().px(px(10.)).py(px(2.)).rounded_full().border_1().border_color(theme::border())
                 .font_family(theme::MONO).text_size(px(12.)).text_color(theme::muted()).child(id.clone())));
-        let scope_env = chip(tr("machines_scope_env"), theme::muted(), theme::raised()).flex_shrink_0().into_any_element();
+        let scope_env = chip(tr("machines_scope_env"), theme::muted(), theme::inset()).flex_shrink_0().into_any_element();
         div().flex().flex_col().gap(px(16.)).pb(px(8.))
             .child(head)
             .children(rename_editor)
@@ -2318,6 +2560,7 @@ impl Hangar {
                 .child(div().px_4().pb_4().child(service)))
             .children(web_ui)
             .children(auto_report)
+            .children(telemetry)
             .children(dev_mode)
             .child(advanced)
             .child(remove)
@@ -2352,10 +2595,9 @@ impl Hangar {
         let toggle = Switch::new("machines-dev-mode").checked(developer || lost).accessibility_label(tr("dev_mode_title"))
             .disabled((mode.is_none() && !lost) || m.dev_mode.loading || busy || no_folder)
             .on_click(cx.listener(|this, on: &bool, window, cx| this.confirm_dev_mode(*on, window, cx)));
-        let done = if d.manual { Some((tr("dev_mode_done_manual"), theme::warning())) }
+        let done = if d.manual { Some((tr("dev_mode_done_manual"), theme::warning_text())) }
             else { d.at.as_ref().map(|_| (tr("dev_mode_done"), theme::success())) };
-        let alert = |id: &'static str, text: String| div().id(id).role(Role::Alert).flex_1().text_size(px(12.5)).text_color(theme::danger())
-            .whitespace_normal().child(text);
+        let alert = |id: &'static str, text: String| settings_alert_banner(theme::Alert::Danger, text).flex_1().id(id).role(Role::Alert);
         Some(settings_box().child(self.row_with(IconName::SquareTerminal, "dev_mode_title", div().whitespace_normal().child(status), mode.is_some() || lost,
                 toggle.into_any_element()))
             .when_some(folder, |el, input| el.child(div().px_4().pb_4().flex().flex_col().gap(px(6.))
@@ -2618,5 +2860,80 @@ mod tests {
     fn identifier_follows_the_backend_rule() {
         for ok in ["casa", "notebook-2", "a", "x_y", &"a".repeat(32)] { assert!(valid_id(ok), "{ok}"); }
         for bad in ["", "Casa", "-casa", "_x", "casa nova", "ção", &"a".repeat(33)] { assert!(!valid_id(bad), "{bad}"); }
+    }
+}
+
+#[cfg(test)]
+mod telemetry_tests {
+    use super::{Consent, ConsentChoice, consent_value};
+    use crate::{api::Failure, i18n::tr};
+    use serde_json::json;
+
+    fn refused(status: u16, code: &str) -> Failure {
+        Failure { status: Some(status), detail: "fixture".into(), retry_after: None, uncertain: false, code: Some(code.into()) }
+    }
+
+    #[test]
+    fn telemetry_row_hides_on_servers_without_it() {
+        let telemetry = |result| consent_value(Consent::Telemetry, result);
+        assert_eq!(telemetry(Err(refused(404, "not_found"))), Ok(None), "servidor sem a rota");
+        assert_eq!(telemetry(Err(refused(405, "method"))), Ok(None));
+        assert_eq!(telemetry(Err(refused(503, "telemetry_unavailable"))), Ok(None), "estado ilegível nesta vida do servidor");
+        assert!(telemetry(Err(refused(502, "upstream"))).is_err(), "outra falha aparece");
+        assert_eq!(telemetry(Ok(json!({"consent": null, "disabled_by": null}))), Ok(Some(ConsentChoice { answer: None, disabled: false, inactive: false, scope: None })));
+        assert_eq!(telemetry(Ok(json!({"consent": true, "disabled_by": "env"}))), Ok(Some(ConsentChoice { answer: Some(true), disabled: true, inactive: false, scope: None })));
+        for scope in [2, 3] {
+            let inactive = telemetry(Ok(json!({"consent": true, "consent_scope": scope, "enabled": false}))).unwrap().unwrap();
+            assert!(inactive.inactive && !inactive.disabled && inactive.can_change(Consent::Telemetry), "o aceite continua disponível para revogação");
+            assert_eq!(inactive.answer, Some(true));
+        }
+        assert_eq!(telemetry(Ok(json!({"consent": null, "consent_scope": null}))), Err(tr("invalid_response")));
+        assert_eq!(telemetry(Ok(json!({"consent": "sim"}))), Err(tr("invalid_response")));
+    }
+
+    #[test]
+    fn telemetry_and_auto_report_read_their_own_field() {
+        let auto = |result| consent_value(Consent::AutoReport, result);
+        assert_eq!(auto(Err(refused(404, "not_found"))), Ok(None));
+        assert!(auto(Err(refused(503, "telemetry_unavailable"))).is_err(), "o código da telemetria não esconde o relatório");
+        assert_eq!(auto(Ok(json!({"auto_report": null}))), Ok(Some(ConsentChoice { answer: None, disabled: false, inactive: false, scope: None })));
+        assert_eq!(auto(Ok(json!({"auto_report": false}))), Ok(Some(ConsentChoice { answer: Some(false), disabled: false, inactive: false, scope: None })));
+        assert_eq!(auto(Ok(json!({"consent": true}))), Err(tr("invalid_response")));
+        assert_eq!(super::consent_body(Consent::Telemetry, true, None), Some(json!({"consent": true})));
+        assert_eq!(super::consent_body(Consent::Telemetry, true, Some(3)), Some(json!({"consent": true, "consent_scope": 3})));
+        assert_eq!(super::consent_body(Consent::Telemetry, true, Some(2)), Some(json!({"consent": true, "consent_scope": 2})));
+        assert_eq!(super::consent_body(Consent::Telemetry, true, Some(4)), None);
+        assert_eq!(super::consent_body(Consent::Telemetry, false, Some(4)), Some(json!({"consent": false})));
+        assert_eq!(super::consent_body(Consent::AutoReport, false, None), Some(json!({"auto_report": false})));
+    }
+
+    #[test]
+    fn telemetry_question_and_snapshot_follow_the_announced_scope() {
+        let kind = Consent::Telemetry;
+        assert_eq!(kind.question(Some(3)).body, "telemetry_b_question_body");
+        assert_eq!(kind.question(Some(2)).body, "telemetry_question_body");
+        assert_eq!(kind.question(None).body, "telemetry_legacy_question_body");
+        let period = "a".repeat(32);
+        for scope in [2, 3] {
+            let on = json!({"consent": true, "consent_scope": scope, "enabled": true, "disabled_by": null, "snapshot_period": period});
+            assert_eq!(super::settings_snapshot_period(&on), Some(period.as_str()), "escopo {scope}");
+        }
+        for state in [json!({"consent": true, "enabled": true, "snapshot_period": period}),
+            json!({"consent": true, "consent_scope": 4, "enabled": true, "snapshot_period": period}),
+            json!({"consent": null, "consent_scope": 3, "enabled": false}),
+            json!({"consent": true, "consent_scope": 3, "enabled": true, "disabled_by": "env", "snapshot_period": period})] {
+            assert_eq!(super::settings_snapshot_period(&state), None, "{state}");
+        }
+    }
+
+    #[test]
+    fn telemetry_refused_save_keeps_the_choice_and_shows_why() {
+        let on = ConsentChoice { answer: Some(true), disabled: false, inactive: false, scope: Some(3) };
+        let mut setting = super::ConsentSetting::default();
+        setting.remote.set(Ok(Some(on)));
+        (setting.seq, setting.saving) = (1, true);
+        setting.saved(Consent::Telemetry, 1, Err(refused(503, "telemetry_unavailable")));
+        assert_eq!(setting.remote.ok().copied().flatten(), Some(on), "a escolha de antes fica");
+        assert!(setting.error.is_some(), "a revogação recusada aparece");
     }
 }

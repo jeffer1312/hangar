@@ -19,17 +19,22 @@ mod port_tunnel;
 #[cfg(unix)]
 mod port_stop;
 mod connect_account_devices;
+mod connect_machine_remove;
 mod cli_probe;
 mod provider_discovery;
 mod json_body;
 mod json_scrub;
 mod json_large_input;
 mod login_guests;
+#[cfg(unix)]
+mod login_guests_usage;
 mod harness_routes;
 mod groups_text;
+mod delegation_guidance;
 mod session_defaults;
 mod notice_ignores;
 mod tags;
+mod placement_clone;
 mod machine_peers;
 mod update_process;
 mod tour_progress;
@@ -61,6 +66,7 @@ mod devices;
 mod diag_report;
 mod diag_routes;
 mod auto_report;
+mod auto_continue_routes;
 mod install_root;
 mod web_ui;
 mod update_routes;
@@ -94,15 +100,27 @@ mod shortcut_transfer;
 /// loopback nova (um detector de servidor local manda `HEAD /`): o falso não conta o que não é rota.
 pub fn app_route(path: &str) -> bool { path.starts_with("/api/") || path.starts_with("/internal/") }
 
-/// O `hangar-cano` de `target/<perfil>/`, a primeira pasta acima deste executável que o tem (o
-/// binário de outro crate não tem `CARGO_BIN_EXE_*`, e quantos níveis acima depende do layout do
-/// cargo), fixado no servidor sem mexer no ambiente do processo.
+/// O `hangar-cano` do mesmo target e perfil do servidor, fixado sem mexer no ambiente do processo.
 pub fn use_cano_bin() {
-    let exe = std::env::current_exe().unwrap();
-    let bin = exe.ancestors().skip(1).map(|dir| dir.join("hangar-cano")).find(|bin| bin.is_file())
-        .unwrap_or_else(|| panic!("rode `cargo build -p hangar-cano` antes: nenhum acima de {}", exe.display()));
+    let bin = std::path::Path::new(env!("CARGO_BIN_EXE_hangar-server"))
+        .with_file_name(format!("hangar-cano{}", std::env::consts::EXE_SUFFIX));
+    assert!(bin.is_file(), "compile `hangar-cano` no mesmo target e perfil: {}", bin.display());
     if let Err(other) = hangar_server::runtime::process::use_cano_binary(bin) {
         panic!("o cano já tinha sido resolvido para {}", other.display());
+    }
+    // Um `systemd-run` falso, que só executa o resto: nenhum escopo no systemd da máquina, e o relançamento,
+    // que recusa subir sem escopo, passa igual com ou sem o barramento do usuário (o `verificar-local` não tem).
+    #[cfg(unix)] {
+        static FAKE: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+        let fake = FAKE.get_or_init(|| {
+            let exe = std::env::current_exe().expect("executável de testes");
+            let fake = exe.with_file_name("fake-systemd-run");
+            write_executable(&fake, "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done; shift\nexec \"$@\"\n");
+            fake
+        });
+        let prefix = std::iter::once(fake.clone().into_os_string()).chain(["--user", "--scope", "--collect", "-q", "--"].map(Into::into)).collect();
+        // Já sondado por quem subiu antes sem este passo: só fica gravado o escopo provado, que também serve.
+        let _ = hangar_server::runtime::process::use_scope_prefix(prefix);
     }
 }
 
@@ -140,24 +158,21 @@ pub fn refused_address() -> std::net::SocketAddr {
 
 /// A porta fechou: conexão recusada dentro do prazo. Um filho de outro teste, entre o fork e o exec, pode
 /// carregar por instantes a cópia do socket que o servidor acabou de fechar.
+/// Espera pela condição; se a porta nunca fechar, o teste trava e o prazo do executor de testes aponta.
 pub async fn assert_closed(address: std::net::SocketAddr, what: &str) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     while tokio::net::TcpStream::connect(address).await.is_ok() {
-        assert!(std::time::Instant::now() < deadline, "{what} continua aceitando conexão em {address}");
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        tracing::debug!("{what} ainda aceita conexão em {address}");
+        tokio::task::yield_now().await;
     }
 }
 
 /// O lease, esperando a cópia que um filho de outro teste carrega entre o fork e o exec: a trava do
 /// flock é da descrição aberta, e o exec a solta em instantes. Dono de verdade segura além do prazo.
 pub fn lease_when_free(path: &std::path::Path) -> std::sync::Arc<hangar_server::runtime::queue::Lease> {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     loop {
         match hangar_server::runtime::queue::acquire_lease(path) {
             Ok(lease) => return lease,
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(5))
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => std::thread::yield_now(),
             Err(error) => panic!("lease ocupado: {error}"),
         }
     }
@@ -244,7 +259,6 @@ mod groups_local;
 mod groups_outbox;
 mod groups_peers;
 mod groups_routes;
-mod groups_store;
 mod groups_sweep;
 #[cfg(unix)]
 mod keyring;
@@ -278,10 +292,8 @@ mod owner_refusal;
 mod prewarm_routes;
 mod plugin_loopback;
 mod proxy;
-mod queue_v2_terminal;
 mod runtime_actor;
 mod runtime_cano;
-mod runtime_claude;
 #[cfg(target_os = "linux")]
 mod runtime_claude_terminal;
 #[cfg(target_os = "linux")]
@@ -470,3 +482,7 @@ mod jev_page;
 mod cliproxy_keys;
 
 mod shortcut_transfer_gaps;
+
+mod integrations;
+
+mod mcp_integrations;

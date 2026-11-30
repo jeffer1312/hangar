@@ -216,3 +216,21 @@ async fn ask_route_answer_is_not_cut_nor_refused() {
     assert!(long.chars().count() > 2000);
     assert_eq!(body["answer"], long.trim_end());
 }
+
+
+/// O Perguntar do convidado com login só leva ao modelo trechos de conversa com pasta dentro da dele.
+#[tokio::test]
+async fn guest_ask_sends_only_its_own_excerpts() {
+    let cli = FakeCli::answering(&["ok"]);
+    let scene = scene(&cli).await;
+    let token = scene.guest(super::search_route::NORMAL_CWD);
+    let response = client().post(format!("http://{}/api/ask-history", scene.address)).bearer_auth(token)
+        .json(&json!({"question": "onde falei da rodada do revisor?"})).send().await.unwrap();
+    let status = response.status();
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["hits"].as_array().unwrap().iter().all(|h| h["cwd"] == super::search_route::NORMAL_CWD && h["conta"] == ""
+        && h["config_dir"].is_null() && h["codex_account"].is_null() && h["session_name"].is_null()), "{body}");
+    let (prompt, _) = cli.calls().remove(0);
+    assert!(!prompt.contains("mobile-deliveries") && !body["hits"].as_array().unwrap().is_empty(), "{prompt}");
+}

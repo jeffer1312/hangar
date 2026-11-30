@@ -4,7 +4,7 @@
 //! do lançador (`CREATE_BREAKAWAY_FROM_JOB`), em grupo próprio e sem janela. O binário é o do
 //! servidor que o lançou, pelo caminho real da versão: a troca do `current` não o tira de baixo.
 //!
-//!   hangar-server update --run [--channel <canal>] [--listen <ip:porta>]
+//!   hangar-server update --run [--origin manual|auto] [--channel <canal>] [--listen <ip:porta>]
 //!   hangar-server update --restart --request-id <id> [--listen <ip:porta>]
 //!   hangar-server update --dev [--listen <ip:porta>]
 //!   hangar-server update --dev-mode-on <checkout> | --dev-mode-off [--listen <ip:porta>]
@@ -22,10 +22,29 @@ use hangar_api::status::ExitKind;
 use super::{HealthProbe, Layout, Outcome, Reading, Release, Restarter, Settings, StateFile, UpdateLock};
 use crate::accounts::environment::AccountEnvironment;
 
+/// Quem pediu a atualização: a pessoa (rota da tela, linha de comando) ou a verificação periódica.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin { Manual, Auto }
+
+impl Origin {
+    /// O nome que o `estado.json` grava em `origem` e o `--origin` leva.
+    pub fn as_str(self) -> &'static str {
+        match self { Origin::Manual => "manual", Origin::Auto => "auto" }
+    }
+
+    fn parse(value: &str) -> Result<Origin, String> {
+        match value {
+            "manual" => Ok(Origin::Manual),
+            "auto" => Ok(Origin::Auto),
+            other => Err(format!("--origin inválido: {other}")),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Task {
     /// Pacote: índice, download, passos, troca, reinício e prova.
-    Update { channel: Option<String> },
+    Update { channel: Option<String>, origin: Origin },
     /// Só reinicia; `request_id` liga o desfecho ao pedido da tela.
     Restart { request_id: String },
     /// Modo desenvolvedor: `git pull --ff-only` no checkout e reinício.
@@ -49,7 +68,7 @@ impl Args {
     /// `args` sem o nome do programa nem o `update`.
     pub fn parse(args: &[String]) -> Result<Args, String> {
         let (mut task, mut channel, mut request_id, mut listen) = (None, None, None, DEFAULT_LISTEN.parse().expect("endereço padrão"));
-        let mut checkout = None;
+        let (mut checkout, mut origin) = (None, Origin::Manual);
         let mut it = args.iter();
         while let Some(arg) = it.next() {
             let mut value = |name: &str| it.next().cloned().ok_or_else(|| format!("{name} sem valor"));
@@ -58,13 +77,14 @@ impl Args {
                 "--checkout" => checkout = Some(value("--checkout")?),
                 "--dev-mode-on" if task.is_none() => { task = Some(arg.clone()); checkout = Some(value("--dev-mode-on")?); }
                 "--channel" => channel = Some(value("--channel")?),
+                "--origin" => origin = Origin::parse(&value("--origin")?)?,
                 "--request-id" => request_id = Some(value("--request-id")?),
                 "--listen" => listen = value("--listen")?.parse().map_err(|e| format!("--listen inválido: {e}"))?,
                 other => return Err(format!("argumento inesperado: {other}")),
             }
         }
         let task = match task.as_deref() {
-            Some("--run") => Task::Update { channel },
+            Some("--run") => Task::Update { channel, origin },
             Some("--restart") => Task::Restart { request_id: request_id.ok_or("--restart pede --request-id")? },
             Some("--dev") => Task::Dev,
             Some("--dev-mode-on") => Task::DevMode(DevRequest::On(checkout.unwrap_or_default().into())),
@@ -79,8 +99,8 @@ impl Args {
     pub fn argv(&self) -> Vec<String> {
         let mut argv = vec!["update".to_owned()];
         match &self.task {
-            Task::Update { channel } => {
-                argv.push("--run".into());
+            Task::Update { channel, origin } => {
+                argv.extend(["--run".into(), "--origin".into(), origin.as_str().into()]);
                 if let Some(channel) = channel { argv.extend(["--channel".into(), channel.clone()]); }
             }
             Task::Restart { request_id } => argv.extend(["--restart".into(), "--request-id".into(), request_id.clone()]),
@@ -131,7 +151,7 @@ impl Parts {
     pub fn new(env: &AccountEnvironment, args: &Args, release_base: &str) -> Parts {
         let layout = Layout::new(&env.home);
         let channel = match &args.task {
-            Task::Update { channel: Some(channel) } => channel.clone(),
+            Task::Update { channel: Some(channel), .. } => channel.clone(),
             _ => super::channel(&layout),
         };
         let host = if args.listen.ip().is_unspecified() { std::net::Ipv4Addr::LOCALHOST.into() } else { args.listen.ip() };
@@ -295,19 +315,36 @@ pub enum StartError {
     Busy,
     /// O executor não subiu; o motivo também vai ao estado.
     Launch(String),
+    /// Recusado antes de gravar o estado: nada foi trocado nem reiniciado.
+    Refused(String),
+}
+
+/// O servidor no ar não saiu de um pacote: o lançador prefere o `CP_RUST_SERVER_BIN` ao `bin/` da versão.
+pub(crate) const TEST_SERVER: &str = "servidor no ar fora de pacote (binário de teste, CP_RUST_SERVER_BIN)";
+
+/// Só o CP_RUST_SERVER_BIN prende a atualização; o binário de reserva é trocado pelo do pacote novo.
+pub(crate) fn test_server_bin() -> bool { std::env::var_os("CP_RUST_SERVER_BIN").is_some_and(|bin| !bin.is_empty()) }
+
+/// O motivo da recusa, na rota e no botão da tela.
+pub(crate) fn test_server_refusal() -> String {
+    format!("{TEST_SERVER}: a atualização trocaria a versão e reiniciaria o mesmo binário; tire o CP_RUST_SERVER_BIN e reinicie para atualizar")
 }
 
 /// Uma decisão de lançar por vez neste processo (rota e verificação periódica).
 static STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Lança o executor. O estado de "começando" é gravado antes, sem pid: quem grava o pid é o próprio
-/// executor, e um pid escrito por aqui poderia correr com a primeira escrita dele. Bloqueante.
-pub fn start(home: &Path, claude_base: &Path, args: &Args, spawner: &dyn Spawner) -> Result<Started, StartError> {
+/// executor, e um pid escrito por aqui poderia correr com a primeira escrita dele. `running`: a versão
+/// do pacote de onde este servidor subiu (`super::running_package`); `test_server`: `test_server_bin`.
+/// Bloqueante.
+pub fn start(home: &Path, claude_base: &Path, args: &Args, spawner: &dyn Spawner, running: Option<&str>, test_server: bool)
+    -> Result<Started, StartError> {
     let _one = STARTING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Antes do estado: a recusa não vira atualização falha (nem relatório automático).
+    if matches!(args.task, Task::Update { .. }) && test_server { return Err(StartError::Refused(test_server_refusal())); }
     let layout = Layout::new(home);
     let state_dir = super::state_dir(claude_base);
     // Com a versão no ar: executor que morreu no reinício que deu certo conta como concluído.
-    let running = super::running_package().map(|p| p.version.as_str());
     if super::for_screen(&state_dir, &layout, running).get("fase").and_then(serde_json::Value::as_str) == Some("rodando") {
         return Err(StartError::Busy);
     }
@@ -316,6 +353,11 @@ pub fn start(home: &Path, claude_base: &Path, args: &Args, spawner: &dyn Spawner
     let state = StateFile::new(&state_dir);
     let mut fresh = json!({"fase": "rodando", "ok": null, "erro": null, "pid": null, "passo": 0, "total": super::state::STEPS.len(),
         "texto": "Começando", "voltou": null, "no_ar": null, "reiniciar_manual": false, "avisos": [], "log": []});
+    // Rodada que não é de pacote zera a `origem` da anterior: o servidor conta só a atualização de pacote.
+    fresh["origem"] = match &args.task { Task::Update { origin, .. } => origin.as_str().into(), _ => serde_json::Value::Null };
+    fresh["codigo"] = serde_json::Value::Null;
+    fresh["duracoes"] = serde_json::Value::Null;
+    fresh["canal"] = serde_json::Value::Null;
     let request_id = match &args.task {
         Task::Restart { request_id } => {
             fresh["texto"] = "Começando o reinício".into();
@@ -347,9 +389,10 @@ impl Spawner for Missing {
 /// Lança o executor destacado deste servidor. `require_scope`: a máquina roda pela unit do systemd.
 /// Bloqueante.
 pub fn launch(home: &Path, claude_base: &Path, args: &Args, require_scope: bool) -> Result<Started, StartError> {
+    let (running, test_server) = (super::running_package().map(|p| p.version.as_str()), test_server_bin());
     match Detached::current(require_scope, super::state_dir(claude_base)) {
-        Ok(spawner) => start(home, claude_base, args, &spawner),
-        Err(e) => start(home, claude_base, args, &Missing(e.to_string())),
+        Ok(spawner) => start(home, claude_base, args, &spawner, running, test_server),
+        Err(e) => start(home, claude_base, args, &Missing(e.to_string()), running, test_server),
     }
 }
 
@@ -361,6 +404,8 @@ pub async fn restart_only<R: Restarter, H: HealthProbe>(parts: &Parts, request_i
         "pid": std::process::id(), "reinicio_erro": null, "avisos": [], "log": [], "commit_de": "", "commit_para": null,
         // As versões são da última atualização: a subida leria este reinício como ela.
         "versao_de": null, "versao_para": null,
+        // Chamado direto pela CLI, sem o `start`: sem isto a subida contaria de novo a atualização de antes.
+        "origem": null, "codigo": null, "duracoes": null, "canal": null,
         "reiniciar_manual": false, "shell_mudou": false, "waiting_for_server_build": false, "request_id": request_id})) { return false; }
     for note in &parts.notes { state.warn(note); }
     state.step("reiniciar");
@@ -402,7 +447,8 @@ pub async fn dev_update<R: Restarter, H: HealthProbe>(parts: &Parts, root: &Path
     };
     if !state.publish(json!({"fase": "rodando", "ok": null, "erro": null, "resgate": null, "voltou": null, "no_ar": null, "pid": std::process::id(),
         "commit_de": "", "commit_para": null, "reiniciar_manual": false, "shell_mudou": false, "waiting_for_server_build": false,
-        "request_id": null, "log": [], "avisos": [], "passos_invalidos": []})) { return false; }
+        "request_id": null, "log": [], "avisos": [], "passos_invalidos": [],
+        "origem": null, "codigo": null, "duracoes": null, "canal": null})) { return false; }
     for note in &parts.notes { state.warn(note); }
     state.step("baixar");
     let root_owned = root.to_path_buf();
@@ -565,7 +611,7 @@ pub fn cli(args: &[String]) -> ExitCode {
     let args = match Args::parse(args) {
         Ok(args) => args,
         Err(e) => {
-            eprintln!("hangar-server update: {e}\nuso: hangar-server update --run [--channel C] | --restart --request-id ID | --dev \
+            eprintln!("hangar-server update: {e}\nuso: hangar-server update --run [--origin manual|auto] [--channel C] | --restart --request-id ID | --dev \
                 | --dev-mode-on PASTA | --dev-mode-off | --migrate [--checkout PASTA]  [--listen IP:PORTA]");
             return ExitCode::from(2);
         }
@@ -601,14 +647,15 @@ async fn execute(env: &AccountEnvironment, args: &Args) -> bool {
         },
         Task::DevMode(request) => dev_mode(&parts, request, super::migrate::in_service_group(), &restarter, &health, &settings, fetch_runner).await,
         Task::Migrate { checkout } => migrate(&parts, checkout.clone()).await,
-        Task::Update { .. } => {
+        Task::Update { origin, .. } => {
             let client = match crate::http_client().build() {
                 Ok(client) => client,
                 Err(e) => { tracing::warn!("update: cliente http: {e}"); return false; }
             };
             let platform = super::platform();
             let job = super::Job { client: &client, release: &parts.release, platform: &platform, layout: &parts.layout, home: &parts.home,
-                state_dir: &parts.state_dir, diary_dir: parts.diary_dir.clone(), ui: Some(&super::ReleaseUi), notes: parts.notes.clone(), settings, startup_output: Some(parts.port) };
+                state_dir: &parts.state_dir, diary_dir: parts.diary_dir.clone(), ui: Some(&super::ReleaseUi), notes: parts.notes.clone(), settings, startup_output: Some(parts.port),
+                origin: Some(*origin) };
             let outcome = super::run(&job, runner, &restarter, &health, Arc::new(super::ProcInUse)).await;
             tracing::info!(?outcome, "update: fim");
             matches!(outcome, Outcome::Updated { .. } | Outcome::UpdatedManual { .. } | Outcome::UpToDate)
@@ -629,8 +676,12 @@ mod tests {
     #[test]
     fn update_executor_args_parse_and_round_trip() {
         let run = Args::parse(&strings(&["--run", "--channel", "beta", "--listen", "0.0.0.0:9000"])).unwrap();
-        assert_eq!(run, Args { task: Task::Update { channel: Some("beta".into()) }, listen: "0.0.0.0:9000".parse().unwrap() });
+        assert_eq!(run, Args { task: Task::Update { channel: Some("beta".into()), origin: Origin::Manual }, listen: "0.0.0.0:9000".parse().unwrap() },
+            "sem --origin, quem chamou foi uma pessoa");
         assert_eq!(Args::parse(&run.argv()[1..]).unwrap(), run, "o que o servidor lança é o que o executor lê");
+        let auto = Args::parse(&strings(&["--run", "--origin", "auto"])).unwrap();
+        assert_eq!(auto.task, Task::Update { channel: None, origin: Origin::Auto });
+        assert_eq!(Args::parse(&auto.argv()[1..]).unwrap(), auto);
         assert_eq!(run.argv()[0], "update");
         let restart = Args::parse(&strings(&["--restart", "--request-id", "abc"])).unwrap();
         assert_eq!(restart, Args { task: Task::Restart { request_id: "abc".into() }, listen: DEFAULT_LISTEN.parse().unwrap() });
@@ -640,7 +691,7 @@ mod tests {
             let args = Args { task, listen: DEFAULT_LISTEN.parse().unwrap() };
             assert_eq!(Args::parse(&args.argv()[1..]).unwrap(), args);
         }
-        for bad in [&[][..], &["--restart"], &["--run", "--listen"], &["--run", "--dev"], &["--run", "--x"], &["--run", "--listen", "nada"],
+        for bad in [&[][..], &["--restart"], &["--run", "--listen"], &["--run", "--origin"], &["--run", "--origin", "cron"], &["--run", "--dev"], &["--run", "--x"], &["--run", "--listen", "nada"],
                     &["--dev-mode-on"], &["--dev-mode-off", "--dev"]] {
             assert!(Args::parse(&strings(bad)).is_err(), "{bad:?}");
         }
@@ -678,6 +729,9 @@ mod tests {
         assert_eq!(Parts::new(&env(home, None), &asked, "x").health_url, "http://127.0.0.1:8765");
     }
 
+    /// O servidor do teste como se tivesse subido do pacote.
+    const PACKAGED: Option<&str> = Some("0.1.0.5");
+
     #[derive(Default)]
     struct FakeSpawner {
         spawned: Mutex<Vec<Vec<String>>>,
@@ -697,34 +751,63 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (home, claude) = (dir.path(), dir.path().join(".claude"));
         let spawner = FakeSpawner::default();
-        let args = Args { task: Task::Update { channel: None }, listen: DEFAULT_LISTEN.parse().unwrap() };
-        assert_eq!(start(home, &claude, &args, &spawner), Ok(Started { pid: 4242, request_id: None }));
+        let args = Args { task: Task::Update { channel: None, origin: Origin::Auto }, listen: DEFAULT_LISTEN.parse().unwrap() };
+        assert_eq!(start(home, &claude, &args, &spawner, PACKAGED, false), Ok(Started { pid: 4242, request_id: None }));
         let state = StateFile::new(&super::super::state_dir(&claude)).read();
         assert_eq!((state["fase"].clone(), state["pid"].clone(), state["texto"].clone()), (json!("rodando"), json!(null), json!("Começando")));
+        assert_eq!(state["origem"], "auto");
         assert_eq!(spawner.spawned.lock().unwrap().as_slice(), [args.argv()]);
-        assert_eq!(start(home, &claude, &args, &spawner), Err(StartError::Busy), "o executor ainda sobe");
+        assert_eq!(start(home, &claude, &args, &spawner, PACKAGED, false), Err(StartError::Busy), "o executor ainda sobe");
         assert_eq!(spawner.spawned.lock().unwrap().len(), 1);
 
         StateFile::new(&super::super::state_dir(&claude)).write(json!({"fase": "pronto", "ok": true}));
         let restart = Args { task: Task::Restart { request_id: "pedido-1".into() }, listen: DEFAULT_LISTEN.parse().unwrap() };
-        assert_eq!(start(home, &claude, &restart, &spawner), Ok(Started { pid: 4242, request_id: Some("pedido-1".into()) }));
-        assert_eq!(StateFile::new(&super::super::state_dir(&claude)).read()["request_id"], "pedido-1");
+        assert_eq!(start(home, &claude, &restart, &spawner, PACKAGED, false), Ok(Started { pid: 4242, request_id: Some("pedido-1".into()) }));
+        let state = StateFile::new(&super::super::state_dir(&claude)).read();
+        assert_eq!(state["request_id"], "pedido-1");
+        assert_eq!(state["origem"], json!(null), "o reinício não é lido como a atualização de antes");
 
         // A trava de um executor de pé recusa também.
         StateFile::new(&super::super::state_dir(&claude)).write(json!({"fase": "pronto", "ok": true}));
         let _held = UpdateLock::try_acquire(&Layout::new(home)).unwrap();
-        assert_eq!(start(home, &claude, &args, &spawner), Err(StartError::Busy));
+        assert_eq!(start(home, &claude, &args, &spawner, PACKAGED, false), Err(StartError::Busy));
     }
 
     #[test]
     fn update_start_that_cannot_launch_says_why_in_the_state() {
         let dir = tempfile::tempdir().unwrap();
         let claude = dir.path().join(".claude");
-        let args = Args { task: Task::Update { channel: None }, listen: DEFAULT_LISTEN.parse().unwrap() };
-        let Err(StartError::Launch(why)) = start(dir.path(), &claude, &args, &FakeSpawner { fail: true, ..FakeSpawner::default() }) else { panic!() };
+        let args = Args { task: Task::Update { channel: None, origin: Origin::Manual }, listen: DEFAULT_LISTEN.parse().unwrap() };
+        let Err(StartError::Launch(why)) = start(dir.path(), &claude, &args, &FakeSpawner { fail: true, ..FakeSpawner::default() }, PACKAGED, false) else { panic!() };
         assert!(why.contains("sem permissão"));
         let state = StateFile::new(&super::super::state_dir(&claude)).read();
         assert_eq!((state["fase"].clone(), state["ok"].clone()), (json!("pronto"), json!(false)));
+    }
+
+    #[test]
+    fn update_start_refuses_an_update_while_a_test_server_is_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, claude) = (dir.path(), dir.path().join(".claude"));
+        let spawner = FakeSpawner::default();
+        let args = Args { task: Task::Update { channel: None, origin: Origin::Manual }, listen: DEFAULT_LISTEN.parse().unwrap() };
+        let refused = start(home, &claude, &args, &spawner, PACKAGED, true);
+        assert!(matches!(&refused, Err(StartError::Refused(why)) if why.contains("CP_RUST_SERVER_BIN")), "{refused:?}");
+        assert!(spawner.spawned.lock().unwrap().is_empty(), "nada lançado");
+        assert!(!StateFile::new(&super::super::state_dir(&claude)).path().exists(), "o estado não vira falha (nem relatório)");
+        // O reinício avulso não troca versão: segue com o servidor de teste.
+        let restart = Args { task: Task::Restart { request_id: "pedido-1".into() }, listen: DEFAULT_LISTEN.parse().unwrap() };
+        assert!(start(home, &claude, &restart, &spawner, PACKAGED, true).is_ok());
+    }
+
+    #[test]
+    fn update_start_goes_on_out_of_a_package_without_a_test_server() {
+        // Binário de reserva (versão sem `bin/`) sem CP_RUST_SERVER_BIN: a atualização traz o pacote com `bin/`.
+        let dir = tempfile::tempdir().unwrap();
+        let (home, claude) = (dir.path(), dir.path().join(".claude"));
+        let spawner = FakeSpawner::default();
+        let args = Args { task: Task::Update { channel: None, origin: Origin::Manual }, listen: DEFAULT_LISTEN.parse().unwrap() };
+        assert_eq!(start(home, &claude, &args, &spawner, None, false), Ok(Started { pid: 4242, request_id: None }));
+        assert_eq!(spawner.spawned.lock().unwrap().len(), 1);
     }
 
     /// Conta os reinícios e guarda a intenção de cada um.
@@ -755,8 +838,11 @@ mod tests {
         let args = Args::parse(&strings(&["--restart", "--request-id", "r1"])).unwrap();
         let parts = Parts::new(&env(dir.path(), None), &args, "x");
         let restart = Restart::default();
+        StateFile::new(&parts.state_dir).write(json!({"fase": "pronto", "ok": true, "origem": "manual", "canal": "beta", "duracoes": {"baixar": 10}}));
         assert!(restart_only(&parts, "r1", &restart, &Health(&restart.0, false), &fast()).await);
         let state = StateFile::new(&parts.state_dir).read();
+        assert_eq!((state["origem"].clone(), state["canal"].clone(), state["duracoes"].clone()), (json!(null), json!(null), json!(null)),
+            "o reinício pela CLI não é lido como a atualização de antes");
         assert_eq!((state["fase"].clone(), state["ok"].clone(), state["request_id"].clone(), state["pid"].clone()),
             (json!("pronto"), json!(true), json!("r1"), json!(std::process::id())));
         assert_eq!(*restart.1.lock().unwrap(), [RestartIntent::new(ExitKind::Requested, "restart_only")], "a marca diz que foi o reinício avulso");
@@ -834,10 +920,14 @@ mod tests {
         let parts = Parts::new(&env(dir.path(), None), &Args::parse(&strings(&["--dev"])).unwrap(), "x");
         std::fs::write(clone.join("a"), "editado").unwrap();
         let restart = Restart::default();
+        StateFile::new(&parts.state_dir).write(json!({"fase": "pronto", "ok": true, "origem": "manual", "codigo": "update_io", "canal": "beta", "duracoes": {"baixar": 10}}));
         assert!(!dev_update(&parts, &clone, &restart, &Health(&restart.0, false), &fast(), silent()).await);
         assert_eq!(restart.0.load(Ordering::SeqCst), 0);
         assert!(!clone.join("b").exists(), "nada foi puxado");
-        assert!(StateFile::new(&parts.state_dir).read()["erro"].as_str().unwrap().contains("com edição"));
+        let state = StateFile::new(&parts.state_dir).read();
+        assert!(state["erro"].as_str().unwrap().contains("com edição"));
+        assert_eq!((state["origem"].clone(), state["codigo"].clone(), state["canal"].clone(), state["duracoes"].clone()),
+            (json!(null), json!(null), json!(null), json!(null)), "a rodada do desenvolvedor não é lida como a atualização de antes");
 
         super::super::dev::tests::sh(&clone, "git checkout -q -- a");
         assert!(dev_update(&parts, &clone, &restart, &Health(&restart.0, false), &fast(), silent()).await);

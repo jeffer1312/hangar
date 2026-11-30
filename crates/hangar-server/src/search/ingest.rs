@@ -181,7 +181,16 @@ pub(super) type Report<'a> = &'a dyn Fn(&'static str, String);
 /// `known` dá o cwd guardado do transcript de agente que não mudou desde a leitura do índice.
 pub(super) fn discover(accounts: &[Account], agents: Option<&AccountEnvironment>, index: &super::Index, known: crate::archive_list::KnownCwd)
     -> (BTreeMap<String, Found>, Vec<(PathBuf, String)>, Vec<crate::archive_list::Unread>) {
-    let (mut current, unreadable) = conversations(accounts);
+    let (mut current, mut unreadable) = conversations(accounts);
+    if let Some(env) = agents {
+        current.retain(|path, found| {
+            match transfer::native_record(&env.home,"claude",&found.sid) {
+                Ok(Some(record)) => {found.cwd = record["origin_meta"]["cwd"].as_str().map(str::to_owned);found.transfer = Some((record,env.home.clone()));true}
+                Ok(None) => true,
+                Err(error) => {unreadable.push((PathBuf::from(path),error.to_string()));false}
+            }
+        });
+    }
     index.failing("busca.pasta_ilegivel", unreadable.iter()
         .map(|(path, e)| (path.to_string_lossy().into_owned(), format!("{}: {e}", path.display()))).collect());
     let (others, failed) = agents.map(|env| super::agents::discover(env, known)).unwrap_or_default();
@@ -346,7 +355,8 @@ fn absorb_events(st: &mut FileState, events: Vec<ChatEvent>, cwd: Option<&str>, 
             st.cwd = cwd.map(str::to_owned);
         }
         if st.preview.is_empty() {
-            if let Some(text) = first_user { st.preview = cut(&crate::list::reply::plain_text(text)); }
+            // A filha ligada abre pela linha de retorno, igual em todas; o resumo é o pedido.
+            if let Some(text) = first_user { st.preview = cut(&crate::list::reply::plain_text(hangar_delegation::guidance::without_child_prefix(text))); }
         }
         st.head_done = (st.cwd.is_some() && !st.preview.is_empty()) || st.lines >= HEAD_LINES;
     }
@@ -457,6 +467,13 @@ fn ingest(tx: &Transaction, path: &str, found: &Found, ino: i64, old: Option<&Kn
             let start = boundary["min_offset"].as_i64().ok_or_else(invalid)?;
             let imported: std::collections::HashSet<&str> = boundary["imported_item_ids"].as_array().ok_or_else(invalid)?
                 .iter().filter_map(Value::as_str).collect();
+            if found.provider == "claude" && st.offset < start {
+                let source = record["source"]["path"].as_str().ok_or_else(invalid)?;
+                let head = crate::archive_list::read_head(Path::new(source));
+                let tail = transfer::archived_claude_tail(record,Path::new(path),home,1)?;
+                st.preview = head.preview;st.has_user = true;st.head_done = true;st.cwd = found.cwd.clone();
+                st.last_text = tail.iter().rev().find_map(|event|event.text.as_ref().filter(|text|!text.is_empty())).cloned().unwrap_or_default();
+            }
             st.offset = st.offset.max(start);
             Some((record["id"].as_str().ok_or_else(invalid)?, imported))
         }
@@ -492,7 +509,7 @@ fn ingest(tx: &Transaction, path: &str, found: &Found, ino: i64, old: Option<&Kn
             Some(provider) => absorb_agent_line(&mut st, &raw, provider, prefixes),
             None => absorb_line(&mut st, &raw, prefixes),
         };
-        if let Some((id, _)) = &transferred {
+        if let Some((id, _)) = &transferred && found.provider == "codex" {
             for msg in &mut msgs { msg.0 = format!("transfer:{id}:codex:{}", msg.0); }
         }
         if before == 0 && st.illegible == 1 {

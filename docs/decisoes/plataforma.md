@@ -3,6 +3,118 @@
 Decisões medidas, com data e número. O `CLAUDE.md` carrega a regra;
 a medição que a sustenta mora aqui. Conteúdo movido sem alteração.
 
+## Balanceamento de sessões entre máquinas (27/11/2026)
+
+- **Caso que motivou.** O dono tem três máquinas sempre ligadas (PC e notebook em Linux, VM em
+  Windows) e cria sessões sem escolher onde: todas nasciam na máquina em uso. Em 27/11 o notebook
+  tinha mais de 20 sessões e o PC 6. Desenho completo em
+  `docs/superpowers/specs/2026-11-27-balanceamento-de-sessoes-design.md`.
+- **Decisões do dono.** (1) Projeto = repositório, pelo `origin` normalizado
+  (`ProjectId::from_origin`, que desceu do `hangar-dream` para o `hangar-core` e junta ssh e https).
+  (2) Máquina sem o repositório entra com clone na pasta onde fica a maioria dos repositórios dela,
+  trocável por máquina na tela. (3) A tela sugere; o agente abre direto e diz onde e por quê; modo
+  separado para tela (`off`/`suggest`/`ask`) e agente (`off`/`auto`/`ask`). (4) Filha ligada vale
+  entre máquinas. (5) Mesma pasta, mesma máquina. (6) Trabalho não publicado (commit não enviado,
+  mudança não commitada, branch sem upstream) fica onde está, sem push automático. (7) Limite, não
+  pontuação: sai da escolha a máquina com menos de 15% de memória livre, 6 ou mais sessões
+  trabalhando, 10 ou mais sessões abertas ou processador acima de 80% nos últimos 5 min; entre as
+  que ficam, vence a com menos sessões abertas (emenda de 28/11, abaixo). (8) Regras do dono (projeto → máquina,
+  horário → máquina a evitar) vencem a carga; máquina da regra fora ou acima do limite cai para a
+  próxima, com aviso; 5 e 6 vencem as regras, com aviso. (9) O agente clona; a sessão nasce com a
+  nota "clone novo: instale as dependências pelo README/CLAUDE.md do projeto; `.env` não veio". O
+  Hangar não instala nada.
+- **Onde a escolha roda.** Não no `resolve_open()`: ele é síncrono, só vê fatos locais e roda também
+  com o servidor fora (`hangar-server open`). A escolha é um passo assíncrono antes do `decide()` no
+  `POST /api/sessions` (`placement::suggest::step`), e o `choose` puro mora no crate
+  `hangar-placement` (fatos + regras + hora → máquina, motivo, clone e avisos). Só o pedido com
+  `machine: "auto"` é balanceado; omitido, abre aqui como antes; id de máquina abre nela. A tela pede
+  `POST /api/placement/suggest` (a mesma escolha, sem criar nada) e cria na máquina marcada; o MCP
+  `new_session` sem `machine` nem `servidor::nome` e o `hangar-send --new` sem `servidor::` nem
+  `--machine`, rodando dentro de uma sessão, mandam `auto`, e o modo do agente gravado no servidor
+  decide. O `hangar-send` sem sessão de origem (terminal fora de sessão, o vigia da orquestração)
+  abre local: não manda `machine`. `--machine`/`machine` aceitam a chave do `peers.json` ou o id
+  que a máquina informa (o `CP_SERVER_ID` de lá, achado nos fatos); valor que não é nenhum dos dois
+  recebe `placement_machine_unknown`.
+- **Quem nunca é balanceado.** O que não manda `machine` (terminal digitado, tarefa agendada,
+  reabrir, restaurar, retomar, `/conta`) e, com `auto`, o pedido de convidado (`guest`), a reserva
+  pré-aquecida (`prewarm`), o pedido com conta, motor ou perfil desta máquina (`local_field`:
+  `config_dir`, `engine`, `engine_account`, `codex_account`, `omp_profile`), o modo desligado
+  (`mode_off`) e a orquestração (`orq`). A resposta diz isso em `placement.reason`
+  (`not_balanced` com o `why`). Leitura que falha deixa a abertura aqui, com o código no `why`; a das
+  regras, da pasta e dos fatos daqui também vai ao diário (`rust.placement_skipped`), nunca à tela.
+- **Orquestração fica sempre aqui.** O grupo `orq` recusa membro de fora. Olhar só o grupo da
+  criadora não bastava: o árbitro abre executor e revisor antes de juntá-los ao grupo, e essas
+  aberturas iam a outra máquina. Quem conduz uma execução viva (o condutor `<gid>-orq` ou o
+  árbitro, pela mesma leitura de `groups::orq::is_orchestrator`) também fica aqui; leitura que falha
+  fica aqui (`orq_unreadable`).
+- **Id da máquina = o `CP_SERVER_ID` que ela informa.** Regras, reservas e o `machine` encaminhado
+  usam o `server_id` dos fatos de cada máquina; sem ele a máquina entra como incapaz e não é
+  candidata (a regra não teria por onde achá-la). A chave é o nome
+  que uma máquina dá à outra (ex.: chave `notebook`, id `nb`) e pode mudar de uma para outra; a
+  regra é gravada em todas e precisa de um nome que todas leiam igual.
+- **Fatos por máquina, só na hora.** `GET /api/placement/facts?project=<id>` (só do dono): memória
+  total e livre, sessões trabalhando, processador (Linux: carga média de 5 min dividida pelos
+  núcleos; Windows: uso na hora pelo sysinfo), repositórios conhecidos (worktrees, pastas recentes
+  de 30 dias e um nível da pasta de clone, com o `origin` normalizado) e a pasta de clone. Nada roda
+  em segundo plano: a consulta só sai quando a local está acima do limite ou uma regra aponta outra
+  máquina, em paralelo, 2 s cada; quem não responde ou está `enabled: false` sai. Rota inexistente
+  lá (404 sem código) é versão sem o balanceamento: entra como incapaz, e a tela diz isso.
+- **Mesma pasta.** A raiz git do pedido igual (comparação exata) ao `git_cwd` de uma sessão aberta;
+  a pasta pessoal não conta. Pasta sem git que não é a pessoal fica aqui. Uma reserva de 30 s
+  pasta → máquina, em memória, impede que duas aberturas seguidas na mesma pasta se separem antes
+  de a lista republicar. Ela é gravada na escolha que fica aqui e, para outra máquina, só quando lá
+  confirmou a abertura: recusada ou incerta não prende a próxima. A pasta reservada para outra
+  máquina lê só os fatos das outras; com a reservada fora deles (desligou), a reserva cai e a pasta
+  volta à escolha, nunca 503.
+- **Abrir lá.** O pedido vai pronto (`placement::forward`): `machine` fixada (lá não se escolhe de
+  novo nem volta para cá), sem criadora e sem `link` (a ligação é feita daqui) e com a pasta
+  traduzida para a raiz do mesmo projeto lá, na branch daqui. Lá a sessão abre numa worktree limpa
+  da branch, depois de buscar no remoto; a busca falha só como aviso. Sem resposta da abertura, o
+  texto é "incerto, confira em B", nunca reabertura aqui.
+- **Herança só da criadora.** Aqui só a criadora é lida (`facts.creator`), sem a resolução da
+  abertura: nome em uso, cota e conta são de lá, e o nome que só existe aqui não recusa a filha.
+  Vai explícito o provedor herdado e a superfície (com ou sem terminal); o modo só com
+  `inherit: true`, e modelo e esforço nunca vêm da criadora. Sem `inherit: true` valem os padrões salvos de lá, como numa abertura local valem os daqui. Mandar o padrão salvo
+  daqui explícito passaria por cima do de lá. Codex com terminal não leva modo, porque recusa modo
+  pedido.
+- **Clone em passo próprio.** `POST /api/placement/clone {origin, dir}` (só do dono) clona numa pasta
+  temporária e renomeia no fim; `origin` começando por `-` ou pasta relativa são recusados
+  (`placement_clone_invalid`). Clone que falha (inclusive repositório privado sem credencial lá) é
+  erro visível e a sessão não abre.
+- **Prazos.** Fatos: 2 s por máquina. Abertura lá: 150 s (`OPEN_TIMEOUT`), divididos com a busca no
+  remoto, que leva no máximo 60 s: preparar a conta, buscar e criar a worktree passa dos 30 s, e a
+  criação não manda nada antes de terminar. Clone: o `git clone` tem 600 s lá, e quem espera tem
+  660 s (`CLONE_TIMEOUT`), para não desistir com o clone ainda correndo. Cliente: o MCP passou a ser
+  registrado com 900 s (`TOOL_TIMEOUT_S` do `mcp-register`, antes 660 s, que o cofre ainda cabe) e
+  o `hangar-send --new` espera 900 s com máquina pedida (`auto` ou id) e 120 s sem ela. O pior
+  caso, 2 × 2 s + 660 s + 150 s = 814 s, fica abaixo do corte do cliente; um teste do servidor confere essa soma.
+- **Perguntar.** No agente, `ask` devolve 409 `placement_ask` com a sugestão, só quando ela sai desta
+  máquina (a que fica aqui abre direto); o agente pergunta à pessoa e abre de novo com a máquina escolhida. Na tela, `ask` ainda não tem desenho: a Nova
+  conversa abre sem máquina marcada.
+- **Resposta.** `placement: {server, reason, text}` e `target: "B::nome"`. A tool manda usar `target` em
+  `send`, `close_session` e `interrupt`, senão o nome cai numa homônima local. O `text` sai em
+  português; os clientes montam o motivo dos códigos no idioma do app.
+- **Regras num arquivo do servidor.** `~/.hangar/placement.json` (`GET`/`PUT /api/placement/config`,
+  só do dono). As telas do nativo e do Expo gravam em todas as máquinas ligadas e mostram a que
+  ficou com regras diferentes ou numa versão sem o balanceamento; a configuração compartilhada leva
+  o item `placement` dentro de `hangar_prefs`. Não sincroniza sozinho.
+- **Filha ligada entre máquinas.** Com `link`, a ligação é feita pela máquina do pai depois da
+  abertura lá; o vínculo, o retorno e o `interrupt` estão em
+  [Sessão filha ligada a quem a abriu](#sessão-filha-ligada-a-quem-a-abriu).
+- **Fora do escopo.** Mover sessão já aberta, favoritos de projeto e levar `.env`, dependências e
+  banco local junto.
+- **Emenda de 28/11/2026: sessões abertas e a pasta na Nova conversa.** Em uso, nenhuma sessão saiu
+  do notebook: com 30 abertas, só 2 trabalhavam e a memória livre estava em 56%, então ele seguia
+  dentro dos três limites; e a Nova conversa pedia a sugestão com `cwd: "~"`, só ao abrir e sem trocar
+  a máquina quando já havia pasta marcada. Telemetria do dia: 23 aberturas, uma só passou pela
+  escolha. Mudou: os fatos levam `open` (sessões da lista fora de `dead`; versão sem o campo não
+  reprova e fica por último), o limite `open` (padrão 10) entra em `Limits`, e a ordem entre as
+  candidatas é abertas, trabalhando, memória. Na tela (nativo e Expo), a pergunta com a pasta
+  escolhida, que só servia à regra de projeto, também aceita `least_loaded`: a máquina mais livre
+  já vem marcada, sem clique, e a abertura vai pelo servidor daqui com `machine` (pasta traduzida,
+  clone se faltar); máquina trocada à mão só recebe a oferta. A regra de projeto continua esperando o
+  clique. Pasta sem git, mesma worktree e trabalho não publicado seguem presos aqui.
+
 ## Portas da sessão, túnel e navegador emprestado (23/11/2026)
 
 O agente sobe um servidor na máquina da sessão (Next na 3000, Postgres na 5432), e o Hangar mostra a
@@ -434,10 +546,10 @@ Decisões:
 Do lado do Hangar (C6):
 
 - **Tool `whatsapp_draft(chat, text, file?, reply_to?)`.** Recusa em sessão compartilhada
-  (`whatsapp_shared_session`, a mesma conferência das leituras) e em sessão sem o prazo de 660 s,
+  (`whatsapp_shared_session`, a mesma conferência das leituras) e em sessão sem o prazo longo do MCP (600 s no mínimo),
   como `erro_cofre_sessao_sem_prazo`; binário com `api` menor que 2 dá `whatsapp_send_unsupported`.
   A origem é `servidor::sessao` e a pasta da sessão que chama. Ela espera o rascunho chegar ao fim,
-  com prazo próprio de 570 s desde o início da chamada, abaixo do corte do cliente MCP (660 s no Claude,
+  com prazo próprio de 570 s desde o início da chamada, abaixo do corte do cliente MCP (900 s no Claude,
   600 s no mínimo aceito): sem ele, o modelo recebia o corte sem o `id` e podia criar outro rascunho para
   uma mensagem já saindo. No prazo, rascunho ainda pendente é recusado (`expired`) e aprovado ainda
   saindo devolve `sending`. Devolve `sent`, `declined`, `expired`, `failed` ou `sending`; erro depois
@@ -461,6 +573,99 @@ Do lado do Hangar (C6):
   porque passa pelo Expo e pelo Web Push; mesmo caminho do pedido do cofre.
 
 Fora: PWA Svelte, áudio, imagem com miniatura, prévia de link, lista de transmissão e canal.
+
+## WhatsApp: foto, conversa e edição no cartão (26/11/2026)
+
+O cartão do rascunho mostra a foto da conversa (ou a inicial), as últimas mensagens como conversa com o tipo da
+mídia, e deixa o dono editar o texto antes de enviar. Contrato C7 em `docs/api.md` do binário (api 3).
+
+- **Edição por rota própria.** `POST /api/whatsapp/outbox/{id}/send-edited` repassa `{"via","text"}`. Binário com
+  `api < 3` recebe 409 `whatsapp_edit_unsupported` sem chamada, e o 404 de rota de um binário antigo vira o mesmo
+  409: versão velha em qualquer ponta nunca manda o texto original no lugar do editado. O evento `whatsapp_outbox`
+  leva `edit` (`api >= 3`); sem ele o cartão não oferece "Editar".
+- **O cliente confere o `sent_text` do 202.** Diferente do editado, avisa e não diz que saiu o editado.
+- **A sessão fica sabendo.** A tool devolve `edited`, `sent_text` e a nota "o dono editou o texto antes de enviar".
+- **A trava de linha de comando do Claude Code (`guard-tmux`) cobre `send-edited`** como `/send` e `/decline`.
+- **Foto e recentes são de terceiro.** Foto só JPEG (os clientes recusam outro formato); nome de documento e
+  legenda passam pela marca de invisíveis e nunca vão à tool.
+
+
+## WhatsApp atualiza sozinho (26/11/2026)
+
+Com o WhatsApp instalado, a release nova do `hangar-whatsapp` chega sem o dono abrir Configurações >
+WhatsApp, e a página mostra a versão instalada e "Atualizar" quando há outra, não só em erro. A release
+que muda o formato do `messages.db` só entra com o dono confirmando. Pedido do usuário (26/11/2026):
+atualizar o Hangar leva o WhatsApp à release mais nova, mudança de formato pede confirmação e falha não
+deixa o WhatsApp parado.
+
+Caso medido: a v0.2.0 subiu o `user_version` do `messages.db` de 1 para 2 (`SchemaVersion = 2`, a única
+tag com o commit d7fd50b), e o binário 0.1.x recusa o arquivo depois disso (`schema_newer`): de 0.1.1 para
+0.2.0 não há volta sem cópia. A v0.3.0 (api 3) acrescenta colunas (`outbox.edited`, `outbox.sent_text`) e
+tabelas (`avatars`, `avatar_fetches`) sem subir o `user_version`, de propósito, para o binário antigo
+continuar abrindo o arquivo. Só subir o `user_version` é mudança sem volta. O `--version` não diz o
+esquema, e acrescentar texto nessa linha quebra o `parse_version` dos Hangar já instalados
+(`whatsapp_version_unreadable`).
+
+Decisões do usuário (26/11, opção A nas quatro):
+
+- **D1. Relógio no servidor com os portões do hcu.** Primeira passada 2 min depois da subida, depois de
+  hora em hora (`update::periodic::INTERVAL`), só com automações ligadas, modo pacote e canal `latest`
+  (a mesma leitura de `policy()` do Computer Use), WhatsApp instalado, nenhum job em curso e nenhum envio
+  segurando a vez. É o precedente que já funciona no hcu; esperar a subida não disputa a partida com o
+  resto do servidor. A troca vai ao log e ao diário (`whatsapp.atualizado` com as duas tags), sem
+  novidade na tela de atualização; falha vai ao diário (`whatsapp.atualizar` com o código). Só a falha
+  depois de registrar o serviço trava a tag (`failed`, não tentada de novo sozinha); falha antes
+  (download, conferência, leitura do esquema) fica em `last_error` e a passada seguinte tenta de novo
+  (decisão 3b, 26/11). A passada consulta o GitHub fora da vez do `Installer` e só a pega para trocar:
+  sem nada a fazer, um envio aprovado não recebe "atualizando". O job dela tem `kind: "auto_update"`,
+  que as telas não tratam como ação do dono. Sem release nova, a passada não religa a instalada (isso
+  continua do "Atualizar" e do `ensure_up` manual).
+- **D2. A versão nova diz o esquema dela e o do arquivo.** `--schema-version` imprime o esquema que ela
+  grava; `--data-schema-version --data <pasta>` imprime o `user_version` do `messages.db` no disco (`0`
+  sem arquivo), só leitura e com o serviço de pé. Migra quando o arquivo existe e está abaixo do esquema
+  novo; qualquer resposta que falte conta como "muda". O binário instalado não é consultado: até a v0.3.0
+  ele não tem as flags, e pela regra antiga (comparar os dois binários) a ida v0.3.0 → v0.3.1, que não mexe
+  no arquivo, pediria confirmação a todo mundo (decisão 3 = D, 26/11). O `--version` não muda: texto a mais
+  nessa linha quebra o `parse_version` dos Hangar instalados.
+- **D3. Mudança de `user_version` nunca entra sozinha.** A passada automática e o "Atualizar" comum
+  param em `needs_confirm`, apagam o baixado e não registram nada; a página mostra "muda o formato do
+  arquivo" e um diálogo de confirmação, que manda `{"confirm_migration": true}` ao
+  `POST /api/whatsapp/update`. É a única troca que não se desfaz trocando o binário, e o dono decide
+  quando. O estado da última procura (`latest`, `migration`, `checked_at`, `failed`, `last_error`)
+  fica em `~/.hangar/whatsapp-service/update-check.json` e chega à tela por `installed_tag`,
+  `update_checked_at` e `update` no `GET /api/whatsapp`. O diálogo só abre sozinho para o "Atualizar"
+  que a própria tela pediu.
+- **D4. Cópia antes de migrar e volta automática.** Antes de subir o `user_version` de `v` o binário
+  grava `messages.db.schema<v>.bak` (`VACUUM INTO`, uma por `v`, sobrescrita); sem conseguir gravar,
+  não migra e sai com código 4 (`backup_failed`). Se a nova não responde depois de abrir os dados, o
+  Hangar para o serviço sem desregistrar (`service::stop`), confere que o processo saiu, devolve a cópia
+  no lugar de `messages.db`, `-wal` e `-shm`, religa a anterior e responde
+  `whatsapp_update_restored`. Sem a parada confirmada ou sem cópia fica o `whatsapp_update_data_migrated`
+  de antes, com o serviço parado. Cópia que não volta (disco cheio na cópia de trabalho, troca que falha)
+  com os arquivos do banco no lugar religa a nova sobre os dados migrados; religar que falha aparece no
+  resultado. Arquivo que segue preso depois de três tentativas (cerca de 10 s) vai a `restore-pending.json`
+  com cada par, e a subida no logon desliga (sem desinstalar), para o logon não criar um `messages.db` vazio.
+  Cada passada do relógio e todo Atualizar ou Instalar tentam pôr os arquivos de volta primeiro; voltaram,
+  a subida no logon volta, o serviço sobe e, com a resposta assinada dele, o marcador sai (diário
+  `whatsapp.recuperado`, sem aviso na tela); a subida que falha deixa o marcador para a próxima tentativa, que
+  acha os arquivos no lugar e só religa. Sem nenhum dos dois arquivos a pendência fica, e só "Apagar dados" a tira.
+  Remover o WhatsApp recusa enquanto houver arquivo fora do lugar. A confirmação leva a tag que o dono viu
+  (`tag` no `POST`); outra mais nova na hora volta a perguntar.
+  Só o Atualizar ou Instalar do dono recusa enquanto não voltam: `whatsapp_restore_pending` com a lista.
+  Registrar a anterior antes de parar a nova deixaria ela abrir o banco
+  migrado e sair com 3. Uma cópia gravada nesta tentativa vale como prova de que a nova abriu os dados
+  (o binário migra antes de gravar o `control.json`) e estende a espera da subida até 10 min enquanto o
+  processo vive: copiar e converter um banco grande passa dos 30 s. A troca de arquivos tira o conjunto
+  migrado do caminho por rename (`messages.db.migrated*`) em vez de apagar o WAL, e a parada só conta com o
+  gerenciador e o pid do `control.json` confirmando. Saída 4 não religa (`RestartPreventExitStatus=3 4`) e
+  aparece como `whatsapp_backup_failed`, sem devolver cópia. "Apagar dados" leva também as cópias.
+
+O envio de rascunho (`…/send` e `…/send-edited`) segura a vez do `Installer` durante a chamada ao
+binário: troca em curso devolve 409 `whatsapp_updating` (outra operação na vez, `whatsapp_busy`), com
+frase própria nos clientes em cada idioma, e envio em curso adia a troca. Antes, a troca no meio cortava
+o envio e o rascunho ficava `unconfirmed`.
+
+Fora: atualizar para outra versão maior (continua recusado) e um painel de versões de componentes.
 
 ## CLIProxyAPI instalado e configurado pelo Hangar (19/11/2026)
 
@@ -1679,6 +1884,20 @@ tinha a TypeSafe fixa.
   Migração: o primeiro valor gravado em `jev_aux_*` e a subida do backend copiam o `jev_texto_*`, ou
   o `LLM_*` do MCP quando o primeiro não existe. Se o legado estiver ilegível, a gravação recusa em
   vez de perdê-lo. O `llm_*` do ditado continua separado, pela regra de capacidades separadas.
+- **27/11/2026: a ajuda pode ser a própria sessão (`jev_aux_mode`).** Vazio segue o de antes (o
+  auxiliar gravado, quando há um); `api` usa o auxiliar; `session` não manda a página nem a tela ao
+  auxiliar. O Jev continua recebendo o print pelo provedor dele (entrada "Jev vê o print"). Nesse modo a sessão recebe `JEV_AUX_MODE=session` e nenhum `JEV_AUX_*`, o
+  `objetivo` do hangar-preview para na dúvida e diz a quem chamou para olhar a página (menos na
+  parada por operação arriscada, que espera a ordem do usuário), e o MCP do Computer Use fica sem
+  `LLM_*`. O texto dos campos do formulário passa a sair do comando local (`jev_texto_cmd`, padrão
+  `claude -p` com o Haiku); sem ele instalado, o `objetivo` para no campo e a decisão volta à
+  sessão. A tela só marca "A própria sessão" com o valor `session`: vazio aparece como "Um modelo
+  por API", que é o que o servidor faz. Motivo: a sessão que chamou o Jev já é um modelo de texto e imagem
+  com o contexto do trabalho, e um auxiliar por API era uma segunda conta a manter. Em 27/11/2026 a
+  chave da Anthropic do auxiliar ficou sem crédito, e as sessões culpavam o Jev pelo
+  `Your credit balance is too low`. Limite: sem `LLM_*`, o binário do `hangar-computer-control`
+  ainda tenta o CLIProxy padrão e devolve "ajuda visual indisponível" por falta de chave, sem chamar
+  nada; a dúvida chega à sessão do mesmo jeito.
 - **12/10/2026: a busca de modelos é do auxiliar, e mora no Rust.** As rotas `GET
   /api/jev/aux/cliproxy` e `POST /api/jev/aux/models` ficam no `hangar-server` e só leem o
   runtime-config; quem grava continua sendo o Python. A Anthropic recebe `x-api-key` e
@@ -1940,6 +2159,112 @@ pública já recusava motores antes dos efeitos, inclusive ao reconferir a orige
 As provas de contrato estão em `tests/it/engines*`, `login_guests`, `machine_peers`, `update_*`,
 `harness_routes` e nos módulos `harness_setup`, `codex_setup` e `startup` do servidor. A revisão
 de integração também conferiu os imports Python após as exclusões.
+
+**Arquivo, busca e worktrees do convidado com login (30/11/2026).** Decisão do dono: o convidado usa
+o Hangar preso à pasta dele. O porteiro libera Arquivo (`/api/archive*`, histórico, imagem e
+retomada), busca, trecho, Perguntar e worktrees (menos `/api/worktrees/settings`), e cada handler
+prende o pedido à pasta: só entra conversa cujo cwd real está dentro dela, `config_dir` e
+`codex_account` do pedido são ignorados, e conversa ou pasta de fora responde como inexistente
+(404), sem revelar que existe. Conta, caminhos das contas e nome de sessão que ele não vê saem
+das respostas. A retomada abre como `OpenCaller::Guest`, na conta e na pasta onde a conversa já
+está (precisando mover, 409 `erro_retomada_convidado_mover`), e registra a sessão no convidado. A
+busca filtra a pasta durante a coleta (o lote do FTS pagina pelo rowid até se encher dentro dela; a
+varredura pula o arquivo de fora antes de ele ocupar vaga) e não manda ao convidado a contagem de
+conversas da máquina; o Perguntar só leva ao modelo trechos da pasta dele. Nas worktrees a pasta dele é a única raiz, a worktree nasce em
+`<pasta>/.worktrees` (a pasta de worktrees do dono fica fora do alcance dele), a lista só nomeia
+sessões que ele vê e a remoção continua protegida por todas as sessões da máquina. Tarefas
+agendadas seguem só do dono. Provas: `guest_archive_stays_inside_its_root`,
+`guest_search_stays_inside_its_root`, `guest_ask_sends_only_its_own_excerpts` e
+`login_guest_worktrees_stay_inside_its_root`, `guest_search_finds_its_own_when_the_owner_fills_the_cap` e
+`guest_history_opens_only_the_conversation_asked` em `tests/it`, e
+`a_guest_resumes_in_place_and_never_moves_the_conversation` no `session_open`.
+
+## Convidado com login usa o Hangar preso à pasta dele (30/11/2026)
+
+Decisão do dono: o convidado com login usa o Hangar como o dono, limitado à pasta `root` e às
+sessões que vê; a administração da máquina continua fechada. O porteiro (`login_guests/gate.rs`)
+passou a admitir criar pasta e o Git da pasta (`/api/fs/mkdir`, `/api/fs/git*`), a leitura dos
+padrões de abertura (`GET /api/session-defaults` e `/api/session-options`; gravar segue do dono),
+novidades, manual e avisos da atualização (o aparelho dele vira a chave `guest:<id>:<aparelho>`, com
+teto próprio: nunca marca visto nem despeja um aparelho do dono), Mermaid,
+vozes da leitura e a escolha de envio do Jev. Contas e cotas do dono (`/api/claude-configs`,
+`/api/codex-contas`, `/api/cotas`) saíram da lista: o handler nunca as atendia, e o 404 calado
+parecia rota inexistente.
+
+Nas rotas da sessão, planos, subagentes, artefatos e páginas da conversa atendem o convidado que
+vê a sessão (`gate::sees`); o convite da 8766 continua sem páginas. Reabrir e dispensar a caída,
+trocar de modo e retomar valem só na sessão que é dele (`gate::owns`), nunca na do dono que ele
+enxerga, e só com a pasta da sessão dentro do `root`. Depois de reabrir, a vida nova vai ao cadastro
+(algumas tentativas curtas); sem isso a sessão passaria ao dono, e a rota responde 500 com o código
+(`guest_life_unknown`, `guest_life_unsaved`, `guest_owner_missing`) e não manda o `continue`. Comandos (`runners`, `run*`), atalhos do projeto e terminais
+de atalho rodam na pasta da sessão: a do dono fora do `root` responde 403 `erro_fora_da_pasta`.
+No Git da pasta, repositório acima do `root` aparece como `{"repo": false}`. A troca de branch conta
+todas as sessões da pasta, mas só as que o convidado vê vão com nome; as outras saem como quantidade
+(`other_sessions`). Cadastro de convidados sem leitura boa responde 503, nunca "vê as do dono". Provas em
+`tests/it/login_guests_usage.rs`.
+
+## Convidado com login: o MCP da sessão dele age como ele (30/11/2026)
+
+Decisão do dono: o convidado com login usa o Hangar preso à pasta dele e às sessões que vê; a
+administração da máquina fica fechada. Antes, o agente da sessão do convidado chamava o MCP com o
+token do dono e alcançava tudo: recado e fechamento em qualquer sessão, abertura em outra máquina,
+cofre, agenda, navegador e Mission.
+
+- O MCP resolve no começo de cada chamada se quem chama é sessão de convidado com login
+  (`guests.json`). Sendo, toda rota que a tool chama vai pelo mesmo porteiro do login
+  (`login_guests::gate::admit`), sem o token do dono: valem as sessões visíveis, a pasta `root`,
+  a lista `BLOCKED` e as recusas de cada handler. Abrir sessão segue `OpenCaller::Guest{root}`.
+- O convidado tem uma lista de permissão: `who_am_i`, `sessions`, `html_render` e as tools que agem
+  pela sessão (`send`, `new_session`, `close_session`, `interrupt`, `child_*`, `contract`, `group`,
+  `pair`, `unpair`). O resto recusa com `erro_fora_do_convidado`, e um teste falha quando surge tool
+  sem classificação. Outra máquina (`servidor::sessao`) também recusa: ela só se alcança com a
+  credencial do dono. Para o convidado, `close_session` e `interrupt` não dizem se a sessão existe.
+- Só o cliente sem cabeçalho de identidade (o CLI do dono) age como o dono. Cabeçalho que não
+  resolve sessão viva recusa com `caller_unknown`. Com `guests.json` ilegível e a sessão
+  identificada, só `who_am_i`, `sessions` (que recusa sozinho) e `html_render` seguem; as outras
+  recusam com `sessions_guests_unreadable`. Motivo: o agente do convidado roda como o usuário do
+  sistema do dono e poderia corromper o arquivo para cair no dono.
+- A sessão aberta para um convidado age como ele desde logo antes de o agente subir, por uma marca
+  em memória que dura até o dono ser gravado no `guests.json`.
+- `DELETE /api/sessions/{n}` do convidado com login só fecha sessão dele, mesmo com `sees_owner`,
+  como o convite da 8766 já fazia. As escritas na sessão do dono que ele vê não mudaram.
+- `browser-cmd`, `ports`, `engine` e `work-review` entram no `BLOCKED` do porteiro: o convidado
+  recebe 403 `erro_fora_do_convidado` em vez do 401 contado como senha errada.
+
+O limite segue sendo o das ferramentas e rotas: o agente roda como o usuário do sistema do dono.
+Provas: `a_login_guest_session_acts_as_the_guest` (`tests/it/mcp.rs`),
+`login_guest_closes_only_its_own_sessions` e `login_guest_owner_session_routes_are_the_gate_403`
+(`tests/it/login_guests.rs`).
+
+## Convidado com login: a sessão dele volta dele depois do reboot (30/11/2026)
+
+O dono de cada sessão do convidado fica no `guests.json` preso ao nome e à vida (chave do sidecar ou
+nascimento do terminal). A restauração depois do reboot ou da queda do tmux abria como dono, e a vida
+nova deixava a sessão do convidado com o dono. Agora a fotografia (`session-restore.json`) guarda em
+cada entrada o convidado dono na vida de agora (`guest`, só para nome que algum convidado registrou;
+cadastro ilegível sem leitura boa não muda a fotografia), e o registro de caída (`fallen-sessions.json`)
+herda o campo. A restauração e o Reabrir da caída passam por `login_guests::gate::reborn`: abre como
+`OpenCaller::Guest{root}`, com a marca `hold_opening` até a vida nova ser gravada por `keep_guest_owner`.
+Convidado removido (`restore_guest_removed`), pasta fora da raiz (`restore_guest_outside_root`) ou
+cadastro ilegível (`restore_guests_unreadable`, tentado de novo) não reabrem a sessão, nem como dono; o
+código vai ao diário em `sessao.restauro_falhou`. O dono é gravado com `claim`, que refaz o registro sumido;
+sem ele a sessão recém-aberta é fechada (`rust.restore_guest_unkept`), nunca fica viva com o dono. Sem saber
+de quem é a sessão agora (cadastro ilegível ou vida que não respondeu), a fotografia mantém o convidado da
+entrada anterior e as trocas de vida recusam com 503 `guest_owner_unreadable`; a vida nova que não fica
+com o convidado é erro da operação (500 `guest_life_*`).
+
+Os outros caminhos que dão vida nova já acompanham o convidado: troca de modo, recarga, bypass, conta,
+limite, motor, retomada e troca para o Codex passam por `during_life_change`; o religar no mesmo pane,
+o cano do sem terminal e o Codex (vida = chave do sidecar) não mudam a vida; sessão de convidado não
+adormece (`session_sleep::candidates` pula linha com `owner`). O `during_life_change` só leva a vida nova ao
+convidado que era dono da sessão na vida de antes: o dono que reusa o nome de uma sessão antiga do convidado
+não a entrega a ele. A troca de provedor interrompida guarda o convidado na marca (`.provider-switch`), e a
+caída que a subida registra volta com ele. Provas: `a_restored_guest_session_stays_with_the_guest`,
+`a_guest_session_without_its_guest_is_not_restored`, `an_owner_session_restores_as_before` e
+`the_snapshot_names_the_guest_of_the_current_life` (`login_guests::gate`),
+`a_life_change_keeps_only_the_guest_that_owned_the_session` (`session_write::relaunch`) e
+`an_interrupted_provider_switch_of_a_guest_session_falls_with_its_guest` (`tests/it/runtime_claude_reopen.rs`). O `restore_one` com tmux
+e agente reais não tem prova automática.
 
 ## Configuração compartilhada: leva o conteúdo, o destino resolve caminho e programa
 
@@ -3221,6 +3546,33 @@ nas vagas de escrita). No Windows, os três arquivos focados tiveram 92 aprovado
 as mesmas 11 se reproduziram na base pura, incluindo diferenças nos campos `sessions` e
 `closed` anteriores à correção.
 
+### Worktree sem branch e busca de repositórios até o fim (27/11/2026)
+
+Worktree aberta direto na base do remoto (`worktree add --detach … origin/develop`), usada para
+correção que vai direto na develop, não tinha base: a base saía da branch, e sem branch o status
+vinha com `base: null`. A limpeza automática a descartava antes de qualquer regra (mesclada,
+sem alterações, parada), e a tela mostrava "Sem branch" para sempre. Em 27/11/2026 havia quatro
+assim num repositório, todas com os commits já na `origin/develop`. Agora a base dela é a
+branch principal do remoto (`refs/remotes/origin/HEAD`; sem `origin`, a do único remoto que
+tem HEAD). Não é a branch do checkout principal, que costuma estar numa branch de trabalho.
+Sem HEAD de remoto, com `origin` sem HEAD, ou sem `origin` e com mais de um remoto publicando
+HEAD, continua sem base. Worktree sem branch com commit fora da base nunca entra na limpeza
+automática: só ela alcança esse commit. A prova por PR fica
+de fora: ela precisa do nome da branch.
+
+A busca de repositórios percorria as raízes numa linha só, com teto de 20 mil pastas e 2 s. As
+raízes desta máquina somam cerca de 244 mil pastas (uma pasta de dados tem 108 mil), e o aviso
+"A busca não terminou" aparecia sempre. Respeitar o `.gitignore`, como o `fd`, foi medido e
+descartado: perdia 120 dos 239 repositórios, porque um repositório guarda-chuva ignora os clones
+que tem dentro. A busca agora roda no pool do `rayon`, lê o `.git` na listagem da própria pasta
+(sem stat extra por pasta), faz uma varredura por lista de raízes (quem chega durante ela espera o
+resultado, outra lista não espera) e tem teto de 1 milhão de pastas e 5 s. Cada raiz configurada,
+inclusive a pasta das worktrees dentro de outra raiz, parte já no começo, e a raiz de fora não a
+lê de novo. No Windows a pasta do OneDrive que ainda está só na nuvem fica de fora (listá-la
+busca o conteúdo pela rede); a já baixada é percorrida. Medido nas mesmas raízes, em release: antes, 0,16 a 0,54 s com 232 repositórios e
+busca incompleta; agora, 0,2 a 0,26 s com cache de disco quente e 1,2 s na primeira leitura, os
+mesmos 232, completa.
+
 ## Passagem ao Rust no boot com a fila Python ocupada
 
 (05/10/2026, DELPHI-02.) Nos dois reinícios do dia, a sessão terminal abriu no Python e
@@ -3958,7 +4310,11 @@ defeitos achados nele (todos consertados no Rust, decisão do usuário) estão n
   `terminal_died` para o resto), com Reabrir (`POST /api/sessions/{name}/reopen`, pelo spec, como o
   restore) e Dispensar (`POST /api/sessions/{name}/dismiss`, que só age se o nome ainda está caído: a
   linha velha no app não fecha a sessão que acabou de reabrir). `/exit` e kill pedido não deixam `Failed with result`: é a pessoa
-  saindo, sem linha (decisão do usuário). Sem journal (Windows/psmux) não há registro. A linha caída
+  saindo, sem linha (decisão do usuário). Sem journal (Windows/psmux) não há registro pela queda; lá a
+  linha vem do servidor do psmux vivo que perdeu a ficha em `~/.psmux` (`<nome>.port`): o `ls` não o vê, e
+  ele seguia com o agente e segurando o nome. A busca roda a cada tique do restore (`session_open/orphans.rs`,
+  processo com mais de 60 s). O nome conta como ocupado, mas a linha só é acionável se a própria instância
+  estiver ligada ao registro da sessão, como define [Windows](windows.md#regras-vigentes). A linha caída
   fica fora do push e da varredura de grupos. O build roda em escopo próprio com teto: o `cargo-pinned`
   abre o dele (`MemoryHigh` pela memória livre) e o `verificar-local` roda inteiro no `scripts/memory-scope`
   (só `MemoryMax`: com `MemoryHigh` o Node tira o heap do teto menor e o `svelte-check` estoura). Falta de
@@ -4126,9 +4482,21 @@ provedor, grupos e recados. Faltavam quatro coisas, que entraram assim.
   sozinho, o pai também recebia, e na filha o texto entrava na fila como segundo turno, depois do
   `initial_prompt`. Aí a última mensagem do usuário antes da resposta final era o protocolo, e o
   retorno nunca disparava. O hook do `SessionStart` (`pair_hook.py`) também pula a filha ligada.
-- **Só o dono liga, só local, nunca em `orq`.** Convidado mandando `creator=<sessão do dono>`
-  viraria filha dela e receberia recados do dono: 403 antes de abrir. Grupo é local: 400 para
-  `servidor::nome`.
+- **Só o dono liga, nunca em `orq`.** Convidado mandando `creator=<sessão do dono>`
+  viraria filha dela e receberia recados do dono: 403 antes de abrir. A criadora é sempre desta
+  máquina: criadora `servidor::nome` é 400 `erro_link_remoto`.
+- **Filha noutra máquina (27/11/2026, com o [balanceamento](#balanceamento-de-sessões-entre-máquinas-27112026)).**
+  A filha pode nascer noutra máquina (`servidor::nome`, `machine` ou a escolha automática). A
+  abertura lá vai sem criadora, e a máquina do pai faz a ligação depois, pela federação: o registro do
+  grupo leva `links` (filha → pai, os dois `srv::nome`), só para as máquinas de uma das pontas (a
+  versão antiga recusaria o campo), e a máquina da filha grava `linked_by = "<id A>::pai"` no
+  sidecar dela; a do pai grava `linked_children`. O retorno roda na máquina da filha e entrega pela
+  `/input` do pai lá, assinado `[de: <id B>::filha]`, com a mesma fila e o mesmo prazo de 2 h; o
+  homônimo daqui não passa por pai. O `interrupt` vai a `POST /api/sessions/{name}/linked-interrupt`
+  na máquina da filha, que confere `linked_parent` no arquivo de grupo de lá antes do `/interrupt`.
+  Desfazer (pai sai ou morre) passa pela fila em disco do grupo entre máquinas. Pai com filha ligada
+  noutra máquina não adormece (`session_sleep` só via as filhas daqui), e grupo ilegível também o
+  segura.
 - **`interrupt` em vez de controle livre.** Mapeia na rota `/interrupt` que já existe e só passa
   com `linked_by == quem chama` e quem chama entre os `peers` da filha.
 - **Sem "esperar" bloqueante.** No T3 o `delegate_task` pode travar até a filha acabar. Aqui a
@@ -4150,6 +4518,146 @@ provedor, grupos e recados. Faltavam quatro coisas, que entraram assim.
 - **A linha "N subagentes" é calculada em cada cliente, não é mod.** Mod só existe em sessão Claude
   (`AbovePrompt` do plugin); o pai pode ser Codex, Pi ou Kimi. A lista já traz estado, provedor,
   modelo e `last_reply` de cada filha (`SessionRow.linked_by`).
+
+## Filhas ligadas: pergunta ao pai, Parar só na sessão e pai que fecha (27/11/2026)
+
+Origem: a comparação com o orchestration-v2 do T3 Code (`~/Projetos/t3code/apps/server/src/orchestration-v2/`):
+`DelegatedTaskQuestionReactor.ts` leva a pergunta da tarefa delegada à conversa do pai, e
+`ThreadManagementService.ts:1743-1810` (`stopDelegatedTasks`) para a árvore de filhas junto com o
+pai. Medição nas conversas desta máquina, 30 dias (scripts em `/tmp/analise-t3/`): 43 filhas ligadas
+contra 3 583 chamadas do subagente nativo (`Agent`); em 15 das 43 o pai esperou com `sleep` (68
+vezes); 15 de 29 filhas mandaram a resposta final por recado à mão, além da que já voltava sozinha;
+26 de 29 rodavam em `bypassPermissions`; `AskUserQuestion` apareceu em 4. A filha que travava numa
+pergunta ficava parada até o dono abrir a conversa dela, e parar ou fechar o pai não alcançava
+ninguém.
+
+- **Texto de quando delegar no pai, linha curta na filha.** O pai lê o texto (marca `Delegar:`,
+  `hangar_delegation::guidance::MARKER`) na descrição do `new_session`, no `help.txt` do
+  `hangar-send` e no bloco do `CLAUDE.md`; o teste confere só a marca, porque cada superfície quebra
+  linha de um jeito. A filha recebe `guidance::child_prefix` no começo do `initial_prompt` só nos
+  provedores com retorno automático (`link_return::returnable`: Claude, Codex e Antigravity). Pi, omp e
+  Kimi ficam sem a linha: ela manda não responder por recado, e nada voltaria sozinho ao pai. Não no `SessionStart`: o `link_child` grava o `linked_by` depois de o processo subir, e
+  o hook pode rodar antes. Sem `initial_prompt`, nada: um segundo turno quebraria o retorno (a última
+  mensagem do usuário deixaria de ser o pedido do pai). O resumo e o título tiram a linha
+  (`without_child_prefix`).
+- **`child_status` lê pela rota `/history`.** Devolve estado, pergunta aberta e a resposta final
+  inteira em páginas de `MAX_CHARS` (`offset`/`next_offset`), o mesmo turno que o retorno lê; o pai
+  deixa de esperar com `sleep`. A página leva `answer_key`, a identidade da resposta: pedida com ela
+  depois de a filha responder outra coisa, volta `child_status_cursor_expired` em vez de juntar pedaços
+  de duas respostas. `returned` só conta o texto: o aviso de que a resposta não voltou (limite, turno
+  sem texto) grava a mesma chave com `returned_notice`. O `interaction_id` é o de `open_interaction`,
+  o mesmo do aviso e do `/answer`. `sessions` ganha `linked_by`, `question` e `orphaned_from`; chamada
+  de sessão de convidado com login lista só as sessões que ele alcança, sem nome das outras.
+- **Pergunta encaminhada uma vez por `interaction_id`; menu e permissão só avisam.** A vigia do
+  retorno (`groups/link_return.rs`) manda `[de: <filha>]` ao pai depois de 20 s de pergunta aberta,
+  com teto por filha em 10 min. Só `InteractionKind::Question` (o `AskUserQuestion`) traz "Responda com
+  child_answer"; a chave gravada (`asked_key`) é o ID, e um ID novo para a mesma pergunta vai de novo
+  porque o pai precisa dele. Menu da TUI, aprovação de plano (`plan:<id>`) e permissão são do dono: o
+  aviso não cita o ID e a chave é o texto, então não se repete, e o `child_answer` recusa com
+  `erro_permissao_do_dono`. No Claude com terminal todo menu é `Menu`, inclusive "Do you want to
+  proceed?". Interação resolvida com o aviso ainda na fila do pai tira a linha dela
+  (`asked_queue_id`); pai ocupado ou acordando mantém a linha registrada e tenta de novo em 30 s.
+  Gravação do registro que falha guarda a linha na memória da vigia, para o cancelamento ainda achá-la.
+  Interação fechada leva junto o `asked_key`: senão, depois de um reinício, o próximo pedido de mesmo
+  texto seria dado como já avisado.
+  Tipo ilegível (vínculo da conversa ainda por ligar logo ao subir) espera mais `KIND_GRACE` (60 s)
+  antes de virar aviso ao dono: o aviso não se refaz como pergunta depois. `[de: …]` e não
+  `[painel: …]`: o painel diz "não responda".
+- **`child_answer` passa pela `/answer` com o `interaction_id` do aviso.** Codex com terminal não
+  informa quem resolveu: a resposta sai "enviada, sem confirmação" e não se tenta de novo.
+- **Pergunta respondida na filha chega ao pai, pela chamada (28/11/2026).** Caso: o pai `x-respostas`
+  (Claude sem terminal) repassou ao dono, num `AskUserQuestion` próprio, a pergunta de
+  `site-hangar-atualizar`; o dono respondeu na filha e o cartão do pai ficou aberto (recado não entra
+  com pergunta aberta). Respondido depois no pai, o `child_answer` voltou `erro_interacao_desatualizada`,
+  o pai mandou a resposta por recado e a filha a leu como conflito e perguntou de novo.
+  - A pergunta é identificada pelo `tool_use_id` da chamada, não pelo `interaction_id`, que nasce outro
+    ao reabrir: a mesma chamada com ID novo é a mesma pergunta, avisada de novo com o ID novo. A chamada
+    vem do `control_request` (sem terminal) e do registro `.hangar-askq/` na revisão em que a pergunta foi
+    publicada (com terminal), e vai à linha em `ask_form.tool_use_id`, junto com `ask_form.source`. A
+    pergunta segurada pelo plugin traz a chamada no ID do pedido (`ask:<chamada>`), e a marca vem do registro
+    do hook só quando ele é da mesma chamada.
+  - O aviso pede, para repassar ao dono, `AskUserQuestion` com `metadata {source: "hangar-child:<chamada>"}`
+    (o dono não vê o campo), só a pai Claude, o único com essa ferramenta. Sem a chamada conhecida (Codex) a
+    linha não sai, e nada é contado ao pai.
+  - `asked_call` no `link-returns.json` guarda a chamada do aviso que chegou ao pai. Aviso recusado de vez,
+    ou tirado da fila antes de entregar, não a grava: o pai que não leu a pergunta não ouve como acabou.
+  - O fim só vale com o resultado da chamada no transcript da filha: resposta (até 1 000 caracteres),
+    "resposta omitida" com item `isSecret` (ou a chamada fora da janela lida), e "encerrada sem resposta"
+    para recusa, Esc ou interrupção (`is_error`, ou o envelope da CLI no começo do resultado: "The user
+    doesn't want to proceed with this tool use", "[Request interrupted by user").
+    Sem resultado não houve fim: a vigia espera 10 min e solta o registro calada. O fim lido fica guardado
+    na vigia até o pai ouvir: com o pai ocupado, a filha que segue trabalhando tira o resultado da janela
+    lida. Outra pergunta aberta (de chamada conhecida e diferente) no lugar da avisada tem `SETTLE` para a
+    avisada ser contada antes; depois o aviso novo sai, e a avisada segue sendo resolvida à parte.
+  - O `child_answer` grava uma marca em `parent_answers` antes da rota (falhou a gravação, não responde),
+    uma por tentativa, com o `interaction_id` e a chamada quando o aviso já está gravado; a conclusão da
+    tentativa confirma ou tira só a marca dela, numa tarefa própria que sobrevive ao cliente MCP que corta a
+    chamada. Só o que prova que nada chegou à pergunta tira a marca (`erro_interacao_desatualizada` = o dono
+    respondeu antes, ID sem identidade, corpo recusado, porta ocupada); o resto, falha depois da escrita
+    inclusive, confirma. Marca com a rota ainda rodando segura sem prazo; a de antes de um reinício, por
+    até 120 s. O aviso
+    entregue que o registro não gravou fica na memória da vigia, que repete só a gravação.
+  - Com pergunta de repasse aberta no pai, o servidor a responde pelo `/answer` com o `interaction_id`
+    publicado, em texto livre, e grava a mesma marca no registro do pai como filha: o avô não ouve isso como
+    resposta do dono. Múltipla escolha pelas teclas do terminal não tem prova de que o texto livre entra e
+    recebe o recado; sem terminal e pelo plugin, entra. Sem pergunta de repasse, vai
+    `[de: <filha>] a pergunta (interaction_id …) foi respondida pelo dono na filha: … Não responda nem
+    repita.` pela entrega normal. Nunca casar pela redação da pergunta.
+- **Pergunta repetida e resposta sem a tool (28/11/2026).** Caso: o pai `telemetria-anonima-hanagr` (Claude com
+  terminal, aberto antes de a tool `child_answer` existir) recebeu a pergunta de `telemetria-contexto`, respondeu
+  por recado, que ficou na fila com a filha parada na pergunta; a atualização reiniciou o servidor, a mesma chamada
+  voltou com outro `interaction_id`, o pai a tratou como nova, interrompeu a filha e mandou o recado de novo. A
+  filha recebeu as duas respostas.
+  - O aviso da chamada já avisada (`asked_call` igual ao `tool_use_id` aberto) com outro ID diz "a mesma pergunta
+    já avisada, ainda aberta, agora com interaction_id …" e pede a resposta pelo ID novo, decidido pelas marcas do pai
+    (`parent_mark`): sem marca, "nenhuma resposta a fechou (recado não responde pergunta)"; com marca confirmada, "sua
+    resposta anterior não a fechou"; com a rota da resposta ainda à espera, o aviso espera. Nunca diz para não
+    responder: a pergunta segue aberta, e quem desiste deixa a filha parada. Aviso gravado sem a chamada (servidor de
+    antes do `asked_call`) não tem como ser reconhecido e sai como pergunta nova.
+  - `hangar-send --responder <filha> <interaction_id> <resposta...>` responde pela rota
+    `POST /api/sessions/{name}/child-answer` (`{interaction_id, replies}`), montada no roteador do MCP: a
+    rota resolve quem chama pelos mesmos cabeçalhos da tool (`X-Hangar-Key`, `X-Hangar-Pane`, `X-Hangar-Session`,
+    pelo `Tools::caller`), nunca por campo do corpo, e chama as mesmas `answerable_child`, `kind_refusal` e
+    `answer_child` (recusas, menu e permissão do dono antes de montar respostas, marca em `parent_answers`,
+    `/answer` numa tarefa própria). O CLI recusa a identidade que só sai do cliente tmux anexado.
+    A rota monta as respostas pelo formulário da linha (`ask_form`, ou as opções da linha): `N`/`N,M` escolhe
+    opções contadas de 1, `texto:…` é texto livre no campo depois das opções; sem o prefixo, só texto sem
+    algarismo vira texto, e `1 3` ou `opção 2` volta `answer_reply_invalid` em vez de ir calado como texto; item
+    sem opções só aceita texto. O montador é puro e mora em `hangar-delegation::answer`; o servidor só liga a rota.
+    Recusa sem código vira `answer_refused`; `groups_unavailable` e `group_file_unreadable` são 503. ID diferente da pergunta aberta na linha volta `erro_interacao_desatualizada` antes de qualquer
+    envio. Toda resposta leva `maybe_sent` (`answer_maybe_sent` para o que a `/answer` devolveu): o CLI sai 1 só
+    quando nada saiu, 0 só com `ok` ou "enviada, sem confirmação", e 4 ("pode ter saído, não repita") no resto,
+    inclusive sem resposta no prazo e resposta acima do teto do corpo.
+  - Todo aviso de pergunta leva a linha `Sem a tool child_answer: hangar-send --responder …` e diz que pergunta de
+    senha ou token fica com o dono, na filha.
+- **Parar para só a sessão.** O `/interrupt` não alcança filha ligada, e o `cascade=1` de cliente
+  antigo é ignorado; a tool `interrupt` para só a filha nomeada, sem as netas. O dono não pediu o
+  Parar em cascata e o tirou (27/11): a filha segue o trabalho dela quando o pai para; quem alcança as
+  filhas é o fechamento do pai, que pergunta antes. Sessão adormecida ou estacionada
+  responde sem turno sem acordar. O nativo e o Expo só devolvem ao campo a mensagem ainda não mostrada
+  depois do Esc confirmado: com falha ela segue onde estava.
+- **Fechar o pai interrompe as filhas e as mantém abertas (4B).** Só no fechamento do dono: o
+  convidado alcança a sessão, não a árvore dela. Só depois de a morte do pai ser
+  confirmada: com o kill falho, nada muda nelas. As descendentes são lidas antes do fechamento (o de
+  Pi/omp/Kimi sai do grupo por dentro, e a saída apaga o `linked_by`) e interrompidas depois dele. A
+  árvore sai de `cascade::plan`, em largura, até `MAX_DEPTH = 3` níveis e sem voltar a quem já apareceu
+  (vínculo em ciclo termina); sem turno conta como parada, e adormecida ou estacionada não acorda.
+  Arquivos de grupo ilegíveis não seguram o fechamento: vão ao diário (`rust.link_cascade_failed`) e ao
+  `warning` do fechamento (`linked_children_unchecked`, código `groups_unavailable`), porque as filhas
+  podem seguir trabalhando e a tela precisa dizer que não foram conferidas; o
+  Pi/omp/Kimi que some sozinho só marca, como a varredura. A filha que não parou volta no `warning` do
+  fechamento (`linked_child_not_stopped`), em todo agente do pai: é o campo que os clientes leem. Toda saída do grupo grava a marca em
+  `~/.hangar/link-orphans.json` (`hangar_delegation::orphans`): o DELETE (dono ou convidado), a
+  limpeza de Pi/omp/Kimi, o `DELETE /pair` e a varredura de membro morto, que é quem tira o pai que
+  morreu sozinho. A saída que falha depois de valer (o contrato que não foi para o arquivo) marca as
+  filhas que já perderam o vínculo; a desfeita não marca nenhuma. A marca é só o rótulo da linha: a
+  falha ao gravá-la ou tirá-la vai ao diário (`rust.link_orphan_failed`), nunca ao aviso da tela. A linha leva
+  `orphaned_from`, e os clientes mostram "sem pai · era de <pai>" em toda lista e barra (linha, trilho, abas, bandeja, busca;
+  no Expo, a linha, o chip e o trilho do tablet). A marca sai quando a filha fecha, é
+  religada, some da lista ou nome reusado abre outra vida; rename a leva junto. Pela tela, fechar um
+  pai com filhas abertas pergunta "fechar também as N filhas?".
+- **Sem teto de recados pai↔filha.** Nenhum laço medido nos 30 dias; o `storm` do grupo e o teto do
+  retorno já seguram a tempestade.
 
 ## Aviso na tela só para ação que falhou ou bloqueio real (20/10/2026)
 
@@ -4698,8 +5206,8 @@ edição dos campos continua no escritor da configuração geral; a capacidade
 `somente_leitura.traducao_pensamento` é calculada no Rust sobre a resposta geral existente,
 sem uma chamada adicional ao Python. Mudar configuração vale no pedido seguinte.
 
-**Equivalência.** Referências congeladas em `crates/hangar-server/tests/fixtures/speech/`,
-capturadas dos helpers e handlers Python antes da remoção: 724 casos de preparo, 60 hashes,
+**Equivalência.** Referências congeladas em `crates/hangar-server/tests/fixtures/speech/` e,
+as de preparo e comandos locais da síntese, em `crates/hangar-speech/tests/fixtures/`, capturadas dos helpers e handlers Python antes da remoção: 724 casos de preparo, 60 hashes,
 417 comandos locais, 36 de cliente de texto, 84 HTTP, 12 de ranges de áudio, 10 de histórico
 Pi/omp/Kimi, quatro de janela nativa e 11 de histórico transferido. Os programas de captura estão preservados nas
 próprias referências. Os testes Rust comparam as saídas e exercitam HTTP com o upstream Python
@@ -4820,13 +5328,14 @@ na entrada `hangar` (`--strict-mcp-config`, sem variável), aprovação em 370 s
 total. A variável global foi recusada: baixaria o teto de relógio de todos os outros servidores MCP de
 ~28 h para 11 min. O campo por servidor cobre o temporizador de 60 s e a ociosidade (o Claude Code usa
 o maior entre os dois). Por isso o `scripts/registrar-mcp.py` grava `timeout` no `mcpServers.hangar`
-do `.claude.json` de cada conta e `tool_timeout_sec = 660` no `[mcp_servers.hangar]` do `config.toml`
+do `.claude.json` de cada conta e `tool_timeout_sec = 900` no `[mcp_servers.hangar]` do `config.toml`
 (o padrão do Codex também é 60 s), e `erro_cofre_sessao_sem_prazo` confere essa configuração da conta
 da sessão. No Codex não vai por `-c`: com o `config.toml` da conta sem `[mcp_servers.hangar]`, `-c
 mcp_servers.hangar.tool_timeout_sec=660` cria o servidor sem transporte e o Codex recusa subir
 ("invalid transport in mcp_servers.hangar"). O rmcp não larga o futuro da tool no
 `notifications/cancelled`, só cancela o token: o `call_tool` das tools do cofre corre contra ele, e
-largar a espera cancela o pedido na dona.
+largar a espera cancela o pedido na dona. Desde 27/11/2026 o prazo gravado é 900 s: o `new_session`
+noutra máquina espera o clone e a abertura lá ([Balanceamento](#balanceamento-de-sessões-entre-máquinas-27112026)).
 
 **O que sai da máquina e quando a cópia tenta de novo.** O aviso de pedido do cofre leva o nome da
 senha (ou o rótulo do cadastro) e o `servidor::sessao` de quem pede aos provedores de push (Expo e
@@ -4836,7 +5345,7 @@ de novo em 1 h, não no dia seguinte.
 **Windows: a chave no Gerenciador de Credenciais (12/11/2026).** No Windows a chave e o item da
 senha de recuperação são credenciais genéricas do usuário (`hangar/vault-key` e
 `hangar/vault-backup-key`, `CRED_PERSIST_LOCAL_MACHINE`), gravadas por `CredWriteW` e lidas por
-`CredReadW` (`vault/key.rs`, módulo `credman`). A DPAPI as cifra com o login do Windows; o mesmo
+`CredReadW` (`hangar-vault-keys/src/key.rs`, módulo `credman`). A DPAPI as cifra com o login do Windows; o mesmo
 usuário as lê sem prompt, o mesmo limite do `login` aberto no Linux. Não existe estado trancado: a
 credencial abre com a sessão do usuário. A persistência local, e não a `ENTERPRISE`, mantém a chave
 fora do perfil itinerante do domínio. Fora de Linux e Windows (macOS) o cofre segue sem chaveiro.
@@ -4847,6 +5356,13 @@ cofre, a senha gravada voltou igual, e depois de matar o servidor o novo process
 (`ERROR_NO_SUCH_LOGON_SESSION`): esse logon não tem Gerenciador de Credenciais. Servidor subido fora da
 sessão do usuário vê a máquina como sem chaveiro (`KeyError::Unsupported`, não "tente de novo"), e a
 credencial só se confere ou apaga pela sessão gráfica.
+
+**Extração da gestão de chaves (29/11/2026).** O crate `hangar-vault-keys`, sobre o
+`hangar-core`, contém a implementação do Secret Service e do Credential Manager, o contrato
+`KeyStore` e a abertura e criação da chave. O servidor conserva `vault::key` por reexportação;
+HTTP, autorização, estado do cofre e formato do `vault.bin` continuam no servidor. O código de produção
+foi movido sem alterações: atributos Linux, nomes de credenciais Windows, prazos e fila preservados.
+Os testes do Credential Manager acompanham a implementação; os testes do cofre continuam no consumidor.
 
 **`vault_fill`: o que a árvore de acessibilidade mostra. Medição (30/10/2026, Chromium 149.0.7827.55
 do Playwright, sem janela, perfil temporário):** página com um `input type=text` e dois
@@ -5593,6 +6109,11 @@ curvas, linha do tempo, cartões de máquina, barra dividida, colunas por hora e
   sessões a cada 15 s, peers a cada 30 s. O amostrador do processo roda sempre (60 pontos, um por
   minuto) para a média da última hora existir. As rotas da tela não entram na linha `api.servidor`
   do diário: a espera dela não pode aparecer como lentidão nos números que ela mesma mostra.
+- **Intenção de reinício em crate próprio.** `hangar-restart-intent` registra e consome a marca,
+  classifica a saída e lê o estado do executor sobre `hangar-core` e `hangar-boot`, sem depender do
+  servidor. Relógio, identidade do processo e journal entram por injeção; o journal do systemd,
+  a leitura do nascimento, o estado global de pânico e a telemetria permanecem na composição em
+  `hangar-server/src/update/stop_intent.rs`. Os formatos persistidos e as linhas do diário são os mesmos.
 - **Motivo da parada gravado na parada, nunca cruzando horário.** Antes de todo
   `restarter.restart()` o executor grava `~/.hangar/stop-intent.json` (tipo, causa, pid do servidor
   substituído); vale só para esse pid e por 10 min, e reinício recusado com o servidor ainda de pé
@@ -5752,3 +6273,291 @@ motor no crate `hangar-work-review`, ligado em `crates/hangar-server/src/work_re
   provedor, modelo, esforço, modo e contas; tarefa agendada nova guarda só o que a pessoa escolheu.
   O `hangar-send --new` não escolhe mais o provedor omitido. O `--jev` do `orq` fica: é escolha do
   fluxo para os papéis dele.
+
+## Telemetria anônima: só o dono, lista fechada, envio diário (26/11/2026)
+
+- **Para que.** Saber quantos donos e máquinas usam o Hangar, como as máquinas se ligam, quais
+  recursos são usados, quais erros a pessoa vê e se uma versão ficou mais lenta. Só fatos do próprio
+  Hangar; a lista do que sai, para quem usa, está em [`docs/telemetria.md`](../telemetria.md).
+- **Receptor próprio, não ferramenta pronta.** OpenPanel 2.3, medido em 26/11 já ajustado: ~950 MB
+  de memória parado e ~1,4 GB com 4,3 mil eventos, com tela inicial pensada para site. A versão 3
+  exige Redpanda (2 GB) e publica imagens só para apoiadores. Aptabase não tem id de usuário, e o
+  dono quer ver máquinas por dono. Com volume pequeno e perguntas específicas, ficou um receptor
+  axum + Postgres na VPS (`services/telemetry-ingest`), com workspace próprio para o driver do
+  Postgres não entrar no `Cargo.lock` nem no portão do PR; ele reusa só o módulo `wire` do
+  `hangar-telemetry`. Para ver os dados, o próprio receptor serve o painel na página inicial (`/`; `/panel` antigo redireciona), com conta de e-mail e senha
+  (argon2) e entrada só por convite de uso único; a primeira conta nasce pelo `telemetry-ingest
+  set-user`, com a senha na entrada padrão. Ficou no lugar do Grafana que estava no plano: um serviço a
+  menos na VPS e a mesma tela no PC e no celular.
+- **Opt-out com aviso, e nenhum contador antes da resposta.** O padrão é ligado, mas `consent: null`
+  não conta nem grava contador. A subida já cria o `~/.hangar/telemetry.json` com `consent: null` e
+  os dois ids aleatórios; só "Pode enviar" ou "Não enviar" gravam a escolha, e fechar o aviso pergunta
+  de novo na próxima abertura. `false`, `HANGAR_TELEMETRY=0`, `DO_NOT_TRACK=1` e as variáveis de CI apagam a
+  fila. O `.env` vale porque exportar no shell não chega ao systemd nem à tarefa do Windows.
+- **Convidado nunca conta.** Mensagem, rota, tela e evento de cliente vindos da 8766, de convite,
+  par ou login de convidado ficam fora: ele não aceitou nada, e o `/api/diag` e as rotas dele passam
+  pelos mesmos handlers do dono. Saúde do servidor (fim de turno, queda, erro, troca por limite)
+  conta para todas as sessões da máquina: os ganchos por sessão não sabem quem a abriu. Onde dá para
+  saber, o convidado fica fora: a falha de abertura conta só a pedida pelo dono, e a tool do MCP de
+  sessão listada no `guests.json` (ou que não se resolve) não conta.
+- **Dono comum entre as máquinas.** `machine_id` e `owner_id` são aleatórios e próprios; não
+  reaproveitam `device-id`, `install_id` do Connect nem `CP_SERVER_ID`, que já vão a outro serviço
+  ou são nomes da pessoa. Uma vez por dia a máquina pergunta aos peers habilitados do `peers.json`
+  (`GET /api/telemetry/owner`, só do dono) e adota o `owner_id` mais antigo (empate: menor id). Peer
+  fora do ar ou sem a rota não muda nada. O anúncio entre máquinas não serve: só sai na troca de
+  identificador. Limite aceito: registrar a máquina de outra pessoa no `peers.json` junta os dois
+  donos.
+- **Dia em UTC: o final uma vez por dia; na opção B, também o parcial de hora em hora.** O pacote
+  final do dia sai depois que ele fecha em UTC, com espera aleatória de até 1 h; fila de até 14 dias em
+  `~/.hangar/telemetry-v3/queue/`. Antes da opção B só saía o final, porque hora a hora entregaria
+  rotina e fuso. Na opção B o dia aberto sai a cada hora como parcial do mesmo `batch_id`, que o
+  receptor troca até chegar o final (ver "Opção B, escopo 3").
+- **Revisão da spec.** `problem_shown` conta uma vez por problema, na passagem de esperando para
+  mostrado no portão da lista: o `admit` devolve `Show` a cada tique, e contar ali repetiria o
+  mesmo aviso a cada 1,5 s. `feature_used` sai de uma camada depois do handler, pelo modelo de rota
+  do axum (`MatchedPath`), só com resposta 2xx do dono; o `masked_route` do diário deixava passar
+  pedaço de nome.
+- **Revisão do plano.** `feature_used` casa método + modelo de rota (a mesma rota com `GET` e
+  `PUT` separa leitura de escrita). O canal de atualização é lista fechada (`latest`, `beta`;
+  branch é nome escolhido e sai `other`). O receptor recusa dia mais de 2 dias no futuro: a folga
+  cobre relógio torto, e além dela o dia não existe ainda. O envio roda em laço separado da gravação de 15 min: receptor lento ou
+  fora do ar não atrasa a gravação.
+- **Linhas de aviso e erro do servidor, limpas (27/11/2026).** O dono pediu a mensagem do erro, não só
+  o código: a contagem dizia que algo falhou, mas não o quê. Uma camada do `tracing`
+  (`telemetry_log.rs`) põe cada WARN/ERROR num canal limitado, sem esperar; a tarefa de
+  `telemetry_routes.rs` limpa em lote (`telemetry_scrub.rs`: as regras do "Reportar problema" e,
+  depois, caminho, URL, e-mail, nome de sessão viva e de máquina e número de 6 dígitos viram
+  marcador) e chama `Telemetry::log`, com o mesmo consentimento do `count`. Lote sem a lista de
+  sessões não sai: sem os nomes não há como tirá-los. O próprio módulo da telemetria fica fora, para
+  o aviso dela não virar outra linha. Teto de 100 linhas distintas por dia e 300 caracteres por
+  linha; o excesso só soma `log_dropped`. O campo `logs` é opcional no `schema: 1`, e o receptor
+  passou a aceitar 256 KB por pacote: as 100 linhas junto dos contadores passariam dos 64 KB, e o 413
+  apagaria o dia inteiro na máquina.
+- **Retrato diário das preferências (27/11/2026).** Pedido do dono: saber como cada pessoa configurou
+  o Hangar para decidir onde melhorar. O app do PC e o do celular mandam o retrato ao
+  `POST /api/telemetry` do servidor ativo uma vez por dia, já nos nomes de `events::SETTINGS`; o servidor manda
+  as dele no mesmo laço do `peers`. Lista fechada por preferência: fonte instalada vira `custom`, cor e
+  número ficam de fora (o tamanho do texto vira menor/igual/maior que o de fábrica), e valor fora da
+  lista sai `other`. O servidor conta um retrato por dia por app e aparelho, pelo id das novidades
+  da atualização, guardado só como marca `settings:<cliente>:<aparelho>` em `snapshot_keys` do arquivo do
+  dia, que nunca vai no pacote. O painel mostra máquinas, não vezes. O canal de
+  atualização não entrou: já vai no `env` do pacote.
+- **Opção B, escopo 3 (27/11/2026).** O
+  `GET /api/telemetry` anuncia o escopo; o sim precisa citar exatamente o do aviso, e o não antigo
+  continua válido. A escolha de B é separada do booleano legado (gravado como `false`) e a pasta
+  `telemetry-v3` nunca é lida por uma versão revertida. Lotes antigos não são importados.
+  O servidor marca a linha de tela só depois de autenticar o dono, preservando o horário original;
+  HTTP usa rota registrada e autenticação verificada, MCP exige chave da sessão e confirmação de
+  propriedade e de que não está compartilhada. Campos saem de listas fechadas, não de texto raspado
+  dos logs. Parcial horário e final UTC substituem o mesmo lote no receptor; o servidor grava ID e
+  projeção antes de enviar, congela o final no disco e limita os bytes entregues a 2 MiB. A revogação
+  impede novos envios, não apaga os já recebidos (retenção atual: 400 dias). A opção B ainda não foi
+  publicada.
+- **Um aceite cobre tudo (27/11/2026, opção A).** Decisão do dono: no servidor com a opção B, o aceite
+  do escopo 3 também libera o retrato diário de preferências do servidor e dos apps do PC e do
+  celular, pela mesma rota `POST /api/telemetry` e pela mesma lista fechada de `events::SETTINGS`;
+  sem ele o painel perderia as preferências dos apps, e um segundo aviso pediria a mesma coisa duas
+  vezes. O texto do aviso do escopo 3 diz que as preferências dos apps vão junto. O app continua a
+  negociar pelo `consent_scope` do `GET`: escopo 3 recebe o aviso de B, escopo 2 o aviso de
+  preferências daquela versão, nenhum escopo o aviso antigo (sem retrato do app), e escopo
+  desconhecido só a revogação. Um sim gravado sem escopo ou com o escopo 2 sai do `telemetry.json`
+  na subida: o servidor com B pergunta de novo. A recusa apaga também as filas `telemetry/` e
+  `telemetry-scope-2/` das versões anteriores.
+- **Falha com causa, versão e estado da máquina (28/11/2026).** Pedido do dono: a telemetria tem de
+  servir para resolver as falhas que mostra, e com dado válido. A triagem do banco real mostrou falhas
+  marcadas na versão do pacote de envio (12238, publicada horas depois da falha), `tool_failed` sem o
+  porquê, e as falhas do servidor (`state_facts_unavailable`, `limit_switch_no_room`…) fora da opção B
+  desde que o filtro tirou os contadores sem horário. Regras: cada binário grava o próprio arquivo do
+  dia e manda o próprio lote (`<dia>_<versão>-<commit>.json` quando já não roda), e cada linha do diário
+  da coleta leva `telemetry_build`; arquivo de antes da divisão sai sem reenvio. As falhas do servidor
+  voltam como registros `server_health`, gravados no ponto onde nascem com o horário da ocorrência,
+  por `telemetry_hooks::report_health` e a tabela `HEALTH`. Toda falha ganha `causa` de lista
+  fechada, retrato da máquina e da sessão na primeira e na última vez, a trilha antes de cada uma e o
+  desfecho (`after`). O pacote leva `machine` (sistema, faixas de hardware, versões das CLIs e do
+  multiplexador, contas, Connect e Tailscale), `env.install` e `sent_at`. Decisão do dono sobre o
+  aceite: fica o escopo 3, sem perguntar de novo a quem já aceitou; o texto do aviso passou a citar o
+  estado da máquina e as falhas que o servidor percebe sozinho para quem ainda vai responder.
+- **Aviso anônimo de recusa (28/11/2026).** Decisão do dono: contar quantas pessoas respondem "Não
+  enviar". O `PUT {"consent":false}` do dono (`Telemetry::refuse`) grava a recusa e, se a máquina nunca
+  mandou o aviso e nenhum desligamento do ambiente vale, grava `refusal_reported` antes de mandar um
+  `POST /v1/declined` com só `kind` (`declined`/`revoked`), versão, sistema e canal. Marca antes do
+  envio: no máximo um aviso por máquina, mesmo que todas as tentativas falhem (o código vai ao diário).
+  Sem identificador, o receptor guarda só a soma por dia e combinação (`refusals`), e o painel compara
+  com as máquinas que mandaram pacote no período. Limite aceito: a recusa conta no dia em que chega, e
+  as máquinas que enviam contam pelo período, então a proporção do painel é aproximada. A máquina que
+  desligou depois de aceitar pode ter mandado pacote no mesmo período: o painel mostra esse número à
+  parte, fora da barra. Outro limite aceito, raro: um binário antigo (volta de atualização) regrava o
+  `telemetry.json` sem `refusal_reported`, e o aviso pode sair de novo nessa máquina se ela recusar de
+  novo depois de voltar à versão nova. Não vale mudar o formato do arquivo por isso.
+- **Velocidade: um relógio em memória no servidor, quatro sinais.** `telemetry_hooks` guarda o
+  `SpeedClock` (`hangar-telemetry/src/speed.rs`): a abertura do dono liga a sessão, e chegam pronta
+  (vista do ator, borda `deliverable` do `Monitor`, captura dos atores Pi/omp/Kimi), entrega (linha da
+  fila que passa a confirmada, em `queue.rs`) e primeiro texto (prévia). Não há sinal único de "pronta":
+  Claude com terminal e a prévia dos outros com terminal só existem com a conversa aberta num app. O sinal
+  do `Monitor` só vale para o que aconteceu depois de ele nascer (abertura até 10 s antes, entrega depois),
+  senão o chat aberto minutos depois viraria a medida; a primeira resposta só arma com mensagem do dono
+  confirmada até 15 s depois do envio e sem texto do agente no meio (a conferência do fim do turno também
+  confirma). Fora desses casos a medida fica de fora em vez de inventar número. A primeira tarefa da abertura não passa
+  pela fila: `session_first_send` mede só a sessão aberta por agente sem ela. `opened_by` sai do
+  `creator` do pedido, da restauração e da tarefa agendada (`SCHEDULED_OPEN`). Reiniciar o servidor
+  esquece o relógio. O painel mostra mediana e p90 como faixa, nunca número exato.
+- **Velocidade que diz por quê (29/11/2026).** Pedido do dono: a telemetria dizia que a abertura do Codex com
+  terminal levava de 3 a 10 s, mas não onde. As etapas da abertura saem do próprio diário da abertura
+  (`sessao.criar_etapa`, cada uma até a seguinte), mais a conta, a worktree, o `agent_up` (app-server do pane
+  adotado) e o `ready_wait`; o `send_ack` separa a entrega do Hangar do tempo do modelo. As faixas de 2, 5 e
+  20 s dividem as antigas sem mudar nenhum limite, e o painel junta as duas épocas pelo limite de cima. A
+  duração do ditado só sai do WAV (nativo e iPhone); o `.m4a` do Android sai `unknown`, porque decodificar o
+  áudio só para medir não vale. **`turn_finished` parado desde a 12238:** o filtro da opção B tirava do
+  arquivo do dia todo contador sem horário comprovado, e o turno entrou junto. Voltou com a prova: só turno de
+  sessão que está no relógio de velocidade (aberta ou escrita pelo dono nesta vida), começado nesta vida e no
+  período de coleta e visto terminar até 2 min antes. **Os avisos `other` da lista** eram as linhas `acao` e
+  `leitura` do `apiFetchRes` e nomes de tela fora da lista: o nome agora vem de uma lista fechada dos que os
+  apps gravam, e a rota genérica do `detalhe` vira o código do recurso.
+- **Estado da máquina nas medidas de tempo (29/11/2026).** Pedido do dono: o `chat_open` do desktop no Linux tinha
+  ~5% das aberturas entre 1 e 10 s e duas acima de 20 s, com duas máquinas em 10% e 14% acima de 1 s, e nada
+  dizia se era o Hangar ou a máquina. Toda medida de tempo leva `load` (no Windows, `cpu`) e `mem_free`, nas
+  faixas do retrato da falha, lidos quando a medida termina; duas dimensões em poucas faixas, porque cada uma
+  multiplica as combinações dos contadores, e uma máquina num dia passa por poucas. O servidor lê só memória e
+  carga (`telemetry_ctx::with_pressure`, sem disco) a cada medida; o desktop manda os números e o servidor põe
+  nas faixas (`events::with_pressure`). No Windows, uma amostra do processador a cada 5 s numa tarefa só: a
+  diferença entre duas leituras avulsas era a média desde a medida anterior, horas às vezes; o retrato da falha
+  passou a ler a mesma amostra. O Expo não manda: ler carga ou memória lá pede módulo nativo e binário novo. O
+  painel junta as faixas em três estados (folgada; processador ocupado: carga ≥ 1 por núcleo ou uso ≥ 80%;
+  memória quase cheia: menos de 10% livre, que vence o processador) e mostra o tempo só com a máquina folgada.
+  Sem leitura do processador (desktop no Windows, servidor no Windows nos primeiros 5 s) a medida não é
+  "folgada": fica em "processador não medido". O celular e a PWA ficam em "o app não manda", não em "versão antiga".
+
+## Servidor tmux antigo vivo não ganha outro por cima (27/11/2026)
+
+Uma máquina passou a mostrar sessões pulando entre "trabalhando" e "parada" a cada 1,5–3 s na lista
+de todos os clientes. Cada conversa afetada tinha dois processos Claude vivos: o da sessão e um
+antigo, preso num servidor tmux que ninguém mais alcançava.
+
+- **Como os dois nasceram.** Minutos depois de uma atualização automática, o servidor tmux deixou de
+  atender pelo socket, mas seguiu vivo com as sessões e os agentes. O cliente do tmux responde
+  `no server running` tanto para o socket ausente quanto para a conexão recusada, e o restore leu
+  isso como servidor morto (`multiplexador.perdido`, `mux_died_machine_up`). O `new-session` da
+  restauração, ao encontrar o socket recusando, apaga o arquivo e sobe outro servidor; cada sessão
+  voltou com `--resume`, e os agentes antigos seguiram rodando nas mesmas conversas. A prova com um
+  socket sem ouvinte reproduz as duas mensagens; apagar o socket de um servidor vivo e mandar
+  `SIGUSR1` faz o mesmo servidor voltar a atender, com as sessões dele.
+- **Por que a lista pulava.** O registro nativo do Claude (`<conta>/sessions/<pid>.json`) era lido
+  para um mapa por id de conversa; com dois arquivos do mesmo id, valia o último da iteração de um
+  `HashMap` novo a cada tique. Um dizia `busy`, o outro `idle`.
+- **Regras.** A lista guarda todos os registros da conversa e só usa o nativo quando há um vivo; com
+  dois vivos, vale o marcador do hook. A fotografia guarda o pid do servidor tmux (`mux_pid`); a
+  antiga, sem ele, o acha pelo nascimento perto do `#{start_time}`, nunca contando o servidor de
+  agora. Antigo vivo e nada no socket: `SIGUSR1` (até 3 vezes), sem reabrir nada. Antigo vivo com
+  outro no socket, ou dúvida sobre qual é: nada reaberto por cima, e o servidor de agora passa a ser o
+  da fotografia, para as sessões novas seguirem guardadas; as do antigo ficam à parte (`stranded`),
+  seguras para a varredura de grupos e fora da contagem de ausência, e voltam a ser restauradas quando
+  ele acabar. Com o pid gravado, o antigo só conta se não nasceu depois do servidor da fotografia
+  (o pid reaproveitado depois do reboot nasceu depois; o relógio ajustado pelo NTP desloca o
+  nascimento lido, por isso não se exige o mesmo segundo). Antes de cada `--resume`, só sai o agente
+  `claude` da conversa cujo servidor tmux (a variável `TMUX` dele) já acabou e cujo pai é o init
+  ou o `systemd` do usuário (a `TMUX` é herdada por um terminal aberto de dentro do pane), junto
+  com os processos abaixo dele, com `SIGTERM` e, passado o prazo, `SIGKILL`; o registro nativo que
+  o `SIGKILL` deixa é apagado. Já aberta no servidor de agora, a restauração é pulada
+  (`restore_already_open`); fora do tmux, ela recua (`restore_conversation_open`). Pid reaproveitado por outro programa não conta.
+- **Não confirmado:** por que o servidor tmux parou de atender naquela janela. A memória da máquina
+  estava sob pressão, e os comandos ao tmux já falhavam por tempo antes da restauração.
+
+## Tarefas agendadas: limite, nova tentativa e acesso dos agentes (29/11/2026)
+
+Os cinco achados deixados pelo PR #406 eram reais no código de 29/11. As regras de agora:
+
+- **Intervalo com conversa nova não empilha conversas.** A ocorrência automática não abre outra
+  enquanto a conversa da execução anterior ainda está aberta: pane no multiplexador (com terminal, de
+  qualquer agente), sidecar (sem terminal) ou marca de adormecida. Ela sai com o estado `skipped` ("Pulada") e o nome da conversa no
+  `last_error`. "Executar agora" abre mesmo assim. Antes, uma tarefa a cada 5 min abria 288 sessões
+  por dia, e 288 worktrees com a opção ligada. Horário semanal e data única ficam como eram.
+- **Envio que não saiu é repetido três vezes, em 1, 5 e 15 min.** Só a falha comprovada
+  (`failed`) é repetida, nunca a incerta (`uncertain`) nem a execução manual; a tarefa única deixou
+  de perder a única execução. A espera usa a ocorrência regular quando ela vem antes; a quarta falha
+  encerra as tentativas, e a próxima ocorrência regular recomeça a conta, assim como editar o horário
+  ou ligar e desligar. "Executar agora" na tarefa única com nova tentativa marcada a substitui, para
+  o pedido não sair duas vezes. No envio para sessão, só
+  `uncertain: true` na resposta é incerteza: 503 do runtime que ainda não abriu, sessão com
+  problema ou conversa que não pôde ser conferida vêm antes de qualquer escrita e contam como falha.
+- **A execução não sobe a revisão.** A revisão protege a edição da pessoa. Antes, cada execução a
+  subia duas vezes, e o editor aberto durante uma rodada só podia descartar o rascunho (409).
+- **A edição traz só o que muda.** `PUT /api/scheduled-tasks/{id}` aceita qualquer subconjunto de
+  `name`, `prompt`, `enabled`, `schedule` e `target`, com a revisão; o resto vem da tarefa gravada
+  nessa revisão. Os clientes continuam mandando a tarefa inteira.
+- **O despachante dorme até a próxima ocorrência.** Ele relia o banco a cada segundo; agora lê só
+  quando a lista muda (criar, editar, ligar, apagar, reservar, gravar resultado) ou quando chega a
+  hora, com teto de 60 s sem ler o banco, porque a suspensão da máquina e o NTP movem o relógio sem
+  o tokio ver. Toda chamada ao SQLite roda em `spawn_blocking`, fora das threads do servidor.
+- **Restauro com prazo e fuso com reserva.** O agendador espera o restauro das sessões por até
+  5 min e depois nasce mesmo assim (`scheduled_restoration_timeout` no log). Fuso da máquina
+  ilegível vale UTC (`scheduled_timezone_fallback`), e a lista mostra o fuso usado; antes, a subida
+  tentava para sempre.
+- **Uma lista de campos de abertura.** `SCHEDULED_LAUNCH` (`hangar-session-open-fields`) é a única;
+  o nativo a importa, e o `SCHEDULED_LAUNCH_FIELDS` do `packages/core` é conferido contra ela por
+  teste. A cópia do nativo tinha `engine_binding`, que o servidor recusa: editar uma tarefa e trocar
+  para um motor do CLIProxy com conta fixa dava 400 no salvar.
+- **Automação desligada aparece.** A lista leva `automatic` (`CP_AUTOMACOES`); com `false`, nativo
+  e Expo avisam que as tarefas só rodam por "Executar agora".
+- **Agentes alcançam as tarefas.** A tool MCP `scheduled_tasks` (`action`: list, create, update,
+  enable, disable, delete, run) chama as rotas de `/api/scheduled-tasks` dentro do processo, como o
+  dono; `hangar-send --tasks` é a reserva para sessão sem a tool. Criar sem `target` agenda na
+  própria sessão de quem chama. Antes, o dono criava à mão o que um agente pedia.
+
+## Tarefas agendadas do convidado com login (30/11/2026)
+
+O convidado com login (`login_guests`) usa as tarefas agendadas, mas só as dele.
+
+- **Cada tarefa tem dono.** A coluna `guest` do `scheduled-tasks.sqlite3` guarda o id do convidado;
+  vazia é o dono. A abertura do banco acrescenta a coluna, e as tarefas que já existiam ficam do
+  dono sem reescrever nada. A edição regrava só o corpo: a tarefa nunca troca de dono.
+- **O convidado só alcança as dele.** Lista, edição, ligar/desligar, executar e apagar de tarefa do
+  dono ou de outro convidado respondem 404 `scheduled_task_not_found`, como tarefa que não existe.
+  O `request_id` de outro dono dá 409 `scheduled_request_conflict`, nunca a tarefa dele. O dono vê
+  todas, e a do convidado vem com `guest`. Convidado tem teto de 32 tarefas, dentro das 256 do
+  servidor. O convite de sessão e a porta 8766 continuam recusados (403 `scheduled_owner_only`).
+- **O alcance é o do convidado de hoje.** Destino em sessão existente só se ela é visível a ele
+  (`Store::visible`), conferido ao gravar e a cada execução. Conversa nova só com a pasta dentro do
+  `root` dele (403 `scheduled_outside_guest_root` ao gravar) e abre como `OpenCaller::Guest{root}`,
+  com a pasta atual do cadastro, registrada no nome dele (`ServerHost::claim`), como no
+  `POST /api/sessions` do convidado.
+- **Convidado removido não roda.** A execução sai `failed` com o motivo, sem abrir nada, e desliga a
+  tarefa (`Outcome.disable`), para não falhar a cada ocorrência. Cadastro ilegível é outra coisa:
+  `failed` que tenta de novo, com a tarefa ligada, e o alcance nunca cai no `sees_owner` por falta de
+  leitura (503 `scheduled_guests_unreadable`). A edição que não troca o destino não o confere de novo,
+  e o dono ainda edita ou apaga a tarefa de quem saiu.
+- **Conversa sem dono que não fechou fica à vista.** Se o registro do dono falha e o `kill-session` não
+  confirma, a recusa leva `params.session` e `cleanup: false`, e a tarefa sai `uncertain` com o nome
+  da sessão; a falha da worktree vai ao log sem trocar a causa (`owner_unregistered`).
+- **Fica de fora:** a tool MCP `scheduled_tasks` chama as rotas como dono; a recusa dela para a
+  sessão do convidado vem em outra mudança (`fix/guest-mcp-scope`). Nativo e Expo não escondem as
+  tarefas de quem entra como convidado pelo Connect: a tela passa a funcionar sem mudança neles.
+
+## Voz ao vivo do convidado com login (30/11/2026)
+
+O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas com o acesso dele.
+
+- **Porteiro e identidade.** `/api/voice`, `/api/voice/settings` e `/api/voice/memory*` entram na lista
+  do login (`login_guests/gate.rs`). O handler lê o `Login` e monta `voice::hub::Identity`; o vigia
+  do login fecha a chamada quando o convidado é revogado. No WebSocket, o login por cookie só vale com a
+  Origin do próprio Hangar (`terminal_origin_allowed`); `Authorization` e `?token=` não conferem Origin.
+- **Uma chamada por servidor, de uma pessoa.** Convidado nunca toma a chamada do dono nem a de outro
+  convidado: recebe `busy`. O dono toma a do convidado: ela acaba (o convidado recebe
+  `owner_took_call`) e a do dono abre nova, com o acesso dele. O mesmo convidado em outro aparelho
+  toma a dele; com token ou pasta diferentes da chamada viva, ela acaba e abre outra com o acesso
+  novo. `call_status` e o `call` das configurações não mostram a chamada de outra pessoa.
+- **Tudo pelo porteiro.** A API da chamada do convidado usa o token dele, sem peers: lista, histórico,
+  envio, pastas e abertura passam por `visible` e pelo root, e a `hangar_api` herda o limite
+  (`/api/config` volta 403 `erro_fora_do_convidado`). Sem MCP `hangar`, sem Jev, sem shell do Codex
+  (`features.shell_tool`, `features.view_image` e `skills.include_instructions` falsos, sandbox
+  `read-only`; das nativas que sobram, `apply_patch` só escreve e o sandbox recusa, e as de recurso MCP
+  ficam sem servidor), sem os limites da conta Codex do dono no aparelho, `cwd` no root e o prompt
+  `organizer::GUEST_PROMPT`, derivado do prompt do dono sem shell, arquivos, máquinas, atalhos,
+  Arquivo nem rotas de administração; o convite da primeira conversa, que lê arquivos, não acontece.
+- **Catálogo próprio, conferido duas vezes.** `guest_tools_for` fica só com `organizer::GUEST_TOOLS`, lista
+  de permissão (de fora: máquinas, grupos, `computer`, `observe_system`, atalhos e o Arquivo, que volta
+  quando a busca tiver escopo de convidado), e tira os campos de servidor, conta, motor e permissão. A
+  chamada recusa na entrada o que não está na lista, mesmo que o modelo chame. Sessão nova sem pasta dita abre no root.
+- **Pasta por pessoa.** Configurações, memória, conversas e planos do convidado ficam em
+  `~/.hangar/voz/convidados/<id>`; os do dono continuam em `~/.hangar/voz`. A conta Codex que o
+  convidado mandar é trocada pela da voz do dono antes de qualquer leitura, e a do dono não volta
+  nas respostas a ele.

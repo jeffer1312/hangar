@@ -1,19 +1,8 @@
 //! Uma leitura de arquivos e um quadro alimentam estado, interação e prévia da mesma rodada.
 use super::*;
-use crate::interactions::{InteractionKind, InteractionTarget};
 use crate::terminal_state::{ReducerFacts, ReducerMemory};
 use hangar_api::state::StateEvent;
-use regex::Regex;
-use std::sync::LazyLock;
 
-#[derive(Clone)]
-pub struct PendingInteraction {
-    pub target: InteractionTarget,
-    pub semantic: Value,
-    pub native_id: String,
-    pub questions: Vec<Value>,
-    pub approval: Option<Value>,
-}
 pub(super) struct Observation {
     pub state: StateEvent,
     pub memory: ReducerMemory,
@@ -29,6 +18,9 @@ pub(super) struct FileCache {
     states: crate::list::facts_files::HookStates,
     previews: crate::state::preview::HookFiles,
     agy_bypass: Option<((String, i64), bool)>,
+    kimi_wire: super::kimi_status::WireTail,
+    kimi_config: super::kimi_status::Stamped<toml::Table>,
+    kimi_quotas: super::kimi_status::Stamped<Value>,
 }
 impl FileCache {
     /// O bypass do `agy` é flag do processo e não aparece no rodapé: o registro da abertura diz, lido uma vez por processo.
@@ -46,92 +38,14 @@ impl FileCache {
         self.agy_bypass = Some((life, bypass));
         bypass
     }
-}
-static APPROVAL: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"↵\s*confirm|Type feedback").unwrap());
-static PICKER: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"↵\s*(choose|toggle|save)|type answer").unwrap());
-pub fn approval_open(pane: &str) -> bool {
-    APPROVAL.is_match(pane)
-}
-pub fn picker_open(pane: &str) -> bool {
-    PICKER.is_match(pane)
-}
-fn source_error(error: std::io::Error) -> RuntimeError {
-    failed(if error.kind() == std::io::ErrorKind::NotFound {
-        "other_terminal_transcript_missing"
-    } else {
-        "other_terminal_transcript_unreadable"
-    })
-}
-pub(super) fn pending(target: &OtherTarget) -> Result<Option<PendingInteraction>, RuntimeError> {
-    use hangar_transcript::interactions::*;
-    let read = match target.provider {
-        hangar_transcript::Provider::Pi => read_pending_pi_call(&target.transcript, "question"),
-        hangar_transcript::Provider::Omp => read_pending_pi_call(&target.transcript, "ask"),
-        hangar_transcript::Provider::Kimi => read_pending_kimi_call(&target.transcript),
-        // O `agy` não grava pergunta pendente no transcript: a pergunta é lida da tela (menu).
-        hangar_transcript::Provider::Antigravity => return Ok(None),
-        _ => return Err(failed("other_terminal_provider")),
-    };
-    let call = match read {
-        Ok(call) => call,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(source_error(error)),
-    };
-    if let Some(call) = call {
-        let questions = if target.provider == hangar_transcript::Provider::Kimi {
-            call.args
-                .get("questions")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-        } else {
-            vec![Value::Object(call.args)]
-        };
-        let native = crate::interactions::native_target(
-            InteractionKind::Question,
-            &target.binding.conversation,
-            &json!(call.id),
-        );
-        let semantic =
-            json!({"questions":questions,"request_id":call.id,"provider":target.provider.as_str()});
-        return Ok(Some(PendingInteraction {
-            target: native,
-            semantic,
-            native_id: call.id,
-            questions,
-            approval: None,
-        }));
+    /// O Kimi não publica statusline: a barra sai da conversa, do `config.toml` e do cache de cota.
+    fn kimi_line(&mut self, target: &OtherTarget, quota_cache: &std::path::Path, now: f64) -> Option<String> {
+        let facts = self.kimi_wire.read(&target.transcript).ok()?.clone();
+        let config = self.kimi_config.get(&target.dirs.kimi_home.join("config.toml"), |bytes| std::str::from_utf8(bytes).ok()?.parse().ok());
+        let quotas = self.kimi_quotas.get(quota_cache, |bytes| serde_json::from_slice(bytes).ok());
+        super::kimi_status::line(&facts, config, quotas, now)
     }
-    if target.provider == hangar_transcript::Provider::Kimi {
-        let approval = match read_pending_kimi_interaction(&target.transcript) {
-            Ok(approval) => approval,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(source_error(error)),
-        };
-        if let Some(approval) = approval {
-            let id = approval["id"]
-                .as_str()
-                .ok_or_else(|| failed("other_terminal_interaction_invalid"))?
-                .to_owned();
-            let native = crate::interactions::native_target(
-                InteractionKind::Approval,
-                &target.binding.conversation,
-                &json!(id),
-            );
-            return Ok(Some(PendingInteraction {
-                target: native,
-                semantic: approval.clone(),
-                native_id: id,
-                questions: vec![],
-                approval: Some(approval),
-            }));
-        }
-    }
-    Ok(None)
 }
-
 pub(super) fn read(
     target: &OtherTarget,
     pane: &str,
@@ -146,15 +60,15 @@ pub(super) fn read(
         .get_state(Some(&target.binding.conversation), |_| false)
         .filter(|marker| marker.ts >= target.agent_birth.max(target.created));
     let mut hook = marker.as_ref().map(|marker| marker.state.clone());
-    let mut pending = pending(target)?;
+    let mut pending = read_pending_interaction(target)?;
     if pending
         .as_ref()
         .is_some_and(|pending| pending.approval.is_some())
-        && !approval_open(pane)
+        && !kimi_approval_open(pane)
     {
         pending = None;
     }
-    let mut analysis = super::drive::screen(target.provider, pane);
+    let mut analysis = hangar_other_terminal_policy::screen(target.provider, pane);
     if target.provider == hangar_transcript::Provider::Kimi
         && hook.as_deref() != Some("awaiting_input")
     {
@@ -192,7 +106,15 @@ pub(super) fn read(
         ReducerFacts {
             hook_state: hook,
             hook_grace: None,
-            status_line: status.map(|status| status.line),
+            status_line: status.map(|status| status.line).or_else(|| {
+                (target.provider == hangar_transcript::Provider::Kimi)
+                    .then(|| {
+                        let local = std::env::var("LOCALAPPDATA").ok();
+                        let quota_cache = crate::accounts::quotas::cache_path(&target.dirs.home, local.as_deref());
+                        cache.kimi_line(target, &quota_cache, now)
+                    })
+                    .flatten()
+            }),
             ..Default::default()
         },
     );
@@ -215,6 +137,8 @@ pub(super) fn read(
         .then(|| crate::terminal_state::agy_footer(pane)).flatten();
     state.claude_permission_mode = if footer.is_some() && cache.agy_bypass(target) {
         Some("bypassPermissions".to_owned())
+    } else if target.provider == hangar_transcript::Provider::Kimi {
+        cache.kimi_wire.read(&target.transcript).ok().and_then(|facts| facts.permission.clone())
     } else {
         footer.as_ref().and_then(|footer| footer.mode).map(str::to_owned)
     };
@@ -242,7 +166,7 @@ pub(super) fn read(
         && state.state == "awaiting_input"
         && let Some(options) = &state.options
     {
-        pending = Some(menu(state.question.clone(), options.clone()));
+        pending = Some(menu_interaction(state.question.clone(), options.clone()));
     }
     let files = if interested {
         cache
@@ -260,23 +184,6 @@ pub(super) fn read(
         now,
         footer,
     })
-}
-
-pub fn menu(question: Option<String>, options: Vec<String>) -> PendingInteraction {
-    let semantic = json!({"question":question,"options":options});
-    PendingInteraction {
-        target: InteractionTarget {
-            kind: InteractionKind::Menu,
-            request_key: format!(
-                "other-menu:{}",
-                sha1_smol::Sha1::from(semantic.to_string()).digest()
-            ),
-        },
-        semantic,
-        native_id: String::new(),
-        questions: vec![],
-        approval: None,
-    }
 }
 
 fn kimi_session_mtime(path: &std::path::Path) -> Option<f64> {
@@ -311,5 +218,31 @@ fn kimi_session_mtime(path: &std::path::Path) -> Option<f64> {
             }
             own
         }
+    }
+}
+
+#[cfg(test)]
+mod kimi_line_tests {
+    use super::*;
+
+    /// A barra do Kimi vem dos arquivos da máquina, sem plugin nem tela.
+    #[test]
+    fn kimi_line_reads_the_conversation_config_and_quota_cache() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut target = super::super::tests::target();
+        target.provider = hangar_transcript::Provider::Kimi;
+        target.dirs.home = dir.path().to_owned();
+        target.dirs.kimi_home = dir.path().join(".kimi-code");
+        target.transcript = dir.path().join("wire.jsonl");
+        std::fs::create_dir_all(&target.dirs.kimi_home).unwrap();
+        std::fs::write(target.dirs.kimi_home.join("config.toml"),
+            "[models.\"kimi-code/k3\"]\nprovider = \"managed:kimi-code\"\nmax_context_size = 262144\ndisplay_name = \"K3\"\n").unwrap();
+        std::fs::write(&target.transcript,
+            "{\"type\":\"profile.bind\",\"agentId\":\"main\",\"modelAlias\":\"kimi-code/k3\",\"thinkingEffort\":\"high\"}\n{\"type\":\"token_counting.measured\",\"agentId\":\"main\",\"tokens\":52000}\n").unwrap();
+        let quota_cache = dir.path().join("cotas-cache.json");
+        std::fs::write(&quota_cache,
+            r#"{"kimi:managed:kimi-code":{"cota":{"estado":"lida","janelas":[{"rotulo":"30d","pct":12.0,"reset_ts":null}]}}}"#).unwrap();
+        let mut cache = FileCache::default();
+        assert_eq!(cache.kimi_line(&target, &quota_cache, 0.0).as_deref(), Some("🤖 K3 (high) │ 💬 ctx 52k/262k │ 🗓30d:12%"));
     }
 }

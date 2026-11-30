@@ -1,7 +1,7 @@
 import 'react-native-url-polyfill/auto';
 import '../src/theme/unistyles';
 import { useEffect, useMemo, useRef } from 'react';
-import { Alert, AppState, Dimensions, Platform, type AppStateStatus } from 'react-native';
+import { AppState, Dimensions, Platform, type AppStateStatus } from 'react-native';
 import { DarkTheme, DefaultTheme, Stack, ThemeProvider, useGlobalSearchParams, usePathname, useRouter, useSegments } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
@@ -18,15 +18,18 @@ import { isTabletLandscape, useTabletLandscape } from '../src/features/tablet/la
 import { TabletShell } from '../src/features/tablet/TabletShell';
 import { aplicarMaterial } from '../src/theme/aplicarMaterial';
 import { Toaster, toast } from '../src/ui/Toast';
+import { TourHost } from '../src/features/tour/TourHost';
 import { LiveVoiceRoot } from '../src/features/voice/LiveVoiceRoot';
 import { VaultRequestSheet } from '../src/features/vault/VaultRequests';
+import { IntegrationRequestSheet } from '../src/features/integrations/IntegrationRequests';
 import { OutboxRequestSheet } from '../src/features/whatsapp/OutboxRequests';
 import { applyOrientationLock } from '../src/features/tablet/orientationLock';
 import { setFatalErrorRoute, takeFatalErrorNotice } from '../src/net/fatalErrors';
 import * as m from '../src/paraglide/messages';
 import { installNotificationHandler, pushRegistrationKey, registerExpoPush, retryExpoPushIfDenied, useNotificationNavigation } from '../src/features/push/expoPush';
 import { getLocale } from '../src/paraglide/runtime';
-import { autoReportUnanswered, putAutoReportEm, registrarDiag } from '@hangar/core';
+import { autoReportUnanswered, registrarDiag, telemetryUnanswered } from '@hangar/core';
+import { askAutoReport, askTelemetry } from '../src/features/machines/startupQuestions';
 import { dropLegacyPendingNews, loadArrivedNews, whatsNewHref } from '../src/features/updates/pending';
 import { configureVideoCache } from '../src/features/attachments/videoCache';
 
@@ -138,26 +141,22 @@ export default function Layout() {
     return () => { alive = false; subscription.remove(); };
   }, [ready, withoutServer]);
 
-  // Relatório automático da atualização: uma pergunta só, na abertura, para as máquinas próprias sem resposta.
+  // Relatório automático da atualização e telemetria: uma pergunta de cada, na abertura, para as
+  // máquinas próprias sem resposta. Uma depois da outra, para não empilhar dois avisos. A cadeia
+  // não é cortada quando ready/withoutServer mudam: o ref já impede repetir, e cortar perderia a telemetria.
   const autoReportAsked = useRef(false);
   useEffect(() => {
     if (!ready || withoutServer || autoReportAsked.current) return;
     autoReportAsked.current = true;
-    let alive = true;
-    autoReportUnanswered(servers).then((pending) => {
-      if (!alive || !pending.length) return;
-      const answer = (value: boolean) => {
-        void Promise.allSettled(pending.map((server) => putAutoReportEm(server, value))).then((results) => {
-          const failed = pending.filter((_, i) => results[i].status === 'rejected');
-          if (failed.length) toast.erro(m.auto_report_save_failed({ machines: failed.map((s) => s.label).join(', ') }));
-        });
-      };
-      Alert.alert(m.auto_report_question_title(), m.auto_report_question_body({ machines: pending.map((s) => s.label).join(', ') }), [
-        { text: m.auto_report_no(), style: 'cancel', onPress: () => answer(false) },
-        { text: m.auto_report_yes(), onPress: () => answer(true) },
-      ]);
+    const telemetryPending = telemetryUnanswered(servers);
+    void (async () => {
+      const report = await autoReportUnanswered(servers);
+      if (report.length) await askAutoReport(report);
+      const telemetry = await telemetryPending;
+      if (telemetry.length) await askTelemetry(telemetry);
+    })().catch((e) => {
+      registrarDiag({ evento: 'startup.questions_failed', nivel: 'erro', codigo: 'startup_questions_failed', detalhe: e instanceof Error ? e.message : String(e) });
     });
-    return () => { alive = false; };
   }, [ready, withoutServer]);
 
   useNotificationNavigation();
@@ -216,7 +215,10 @@ export default function Layout() {
           {/* Página inteira, como a do T3: voltar pelo cabeçalho e pelo gesto. */}
           <Stack.Screen name="s/[server]/[name]/page" options={{ headerShown: false }} />
           <Stack.Screen name="s/[server]/[name]/ask" options={sheetOptions} />
-          <Stack.Screen name="s/[server]/[name]/activity" options={sheetOptions} />
+          {/* No Android, a folha nativa captura o arrasto da conversa do subagente. */}
+          <Stack.Screen name="s/[server]/[name]/activity" options={Platform.OS === 'android'
+            ? { presentation: 'transparentModal', animation: 'slide_from_bottom' }
+            : sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/orchestration" options={sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/loop" options={sheetOptions} />
           <Stack.Screen name="s/[server]/[name]/pair" options={sheetOptions} />
@@ -237,7 +239,9 @@ export default function Layout() {
         </TabletShell>
         <LiveVoiceRoot />
         <VaultRequestSheet />
+        <IntegrationRequestSheet />
         <OutboxRequestSheet />
+        <TourHost enabled={!withoutServer} />
         <Toaster position="top-center" />
       </GestureHandlerRootView>
     </KeyboardProvider>

@@ -120,13 +120,17 @@ pub(crate) fn band_view(icon: IconName, title: String, color: Hsla, route: Div, 
         .children(cancel)
 }
 
-/// O divisor da conversa onde o agente mudou.
-pub(crate) fn divider_view(route: Div) -> Div {
+/// O divisor da conversa onde o agente mudou; `images_omitted` avisa que as imagens da origem não foram levadas.
+pub(crate) fn divider_view(route: Div, images_omitted: bool) -> Div {
     let content = div().flex().items_center().gap(px(8.)).flex_none().text_color(theme::muted())
         .child(chrome::small_icon(IconName::RefreshCw, 13., theme::faint()))
         .child(div().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(tr_shared("handoff_divider", &[])))
         .child(route);
-    super::super::notice_line::notice_rule_line(content)
+    div().w_full().flex().flex_col().items_center().gap(px(2.))
+        .child(super::super::notice_line::notice_rule_line(content))
+        .when(images_omitted, |el| el.child(div().id("handoff-images-omitted").flex().items_center().gap(px(5.)).text_size(px(12.)).text_color(theme::muted())
+            .child(chrome::small_icon(IconName::Info, 12., theme::faint()))
+            .child(tr_shared("handoff_images_omitted", &[]))))
 }
 
 /// Favoritos primeiro, cada grupo na ordem do agente; a ordem dos favoritos não muda a da lista.
@@ -377,7 +381,7 @@ impl Hangar {
         let (from, to) = (handoff.from_provider.as_deref().unwrap_or_default(), handoff.to_provider.as_deref().unwrap_or_default());
         let route = route_view(from, model_display(from, handoff.from_model.as_deref().unwrap_or_default()),
             to, model_display(to, handoff.to_model.as_deref().unwrap_or_default()), 12.5);
-        divider_view(route).into_any_element()
+        divider_view(route, handoff.images_omitted).into_any_element()
     }
 
     fn picker_row(&self, n: usize, c: Choice, lit: bool, busy: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -539,7 +543,7 @@ impl Hangar {
         let shown = match (self.provider().0, ctl) {
             ("claude", Ctl::Mode) => tr(&format!("mode_{value}")),
             ("codex", Ctl::Mode) => tr(&format!("codex_mode_{value}")),
-            ("antigravity", Ctl::Mode) => shown(Ctl::Mode, value),
+            ("antigravity" | "kimi", Ctl::Mode) => shown(self.provider().0, Ctl::Mode, value),
             _ => value,
         };
         Some(Button::new("picker-access").ghost().small().disabled(!self.chat_online)

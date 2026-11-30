@@ -2177,6 +2177,106 @@ fn terminal_safe(effects:&[Effect]) {
 }
 
 #[test]
+fn codex_slash_goal_uses_the_bound_thread_with_and_without_terminal() {
+    for mut engine in [modeled_terminal(), engine()] {
+        let request = |engine: &mut Engine, id: &str, text: &str, method: &str, now: f64| {
+            let effects = engine.command(op(id, OperationKind::CodexSlash, json!({"text":text})), clock(now)).unwrap();
+            let frame = frames(&effects).into_iter().find(|frame| frame["method"] == method).expect("pedido do comando");
+            assert_eq!(frame["params"]["threadId"], "thread-1");
+            frame.clone()
+        };
+        let goal = |objective: &str, status: &str| json!({
+            "goal":{"threadId":"thread-1","objective":objective,"status":status}
+        });
+        let note = |effects: &[Effect], text: &str| effects.iter().any(|effect| match effect {
+            Effect::Policy { kind, payload, .. } if kind == "local_output" =>
+                payload["text"].as_str().is_some_and(|output| output.contains(text)),
+            _ => false,
+        });
+
+        let read = request(&mut engine, "create", "/goal entregar a mudança", "thread/goal/get", 13.0);
+        let created = line(&mut engine, json!({"id":read["id"],"result":{"goal":null}}), 13.1);
+        let set = frames(&created).into_iter().find(|frame| frame["method"] == "thread/goal/set").unwrap();
+        assert_eq!(set["params"]["threadId"], "thread-1");
+        assert_eq!(set["params"]["objective"], "entregar a mudança");
+        assert_eq!(set["params"]["status"], "active");
+        assert_eq!(set["params"]["origin"], "user");
+        let done = line(&mut engine, json!({"id":set["id"],"result":goal("entregar a mudança","active")}), 13.2);
+        assert!(accepted_payload(&done, "create").is_some());
+        assert!(note(&done, "entregar a mudança"));
+
+        let read = request(&mut engine, "replace", "/goal outra meta", "thread/goal/get", 14.0);
+        let refused = line(&mut engine, json!({"id":read["id"],"result":goal("entregar a mudança","active")}), 14.1);
+        assert!(frames(&refused).iter().all(|frame| frame["method"] != "thread/goal/set"));
+        assert!(refused.iter().any(|effect| matches!(effect,
+            Effect::Reply { operation_id, disposition: Disposition::Rejected, .. } if operation_id == "replace")));
+
+        let read = request(&mut engine, "edit", "/goal edit entregar com testes", "thread/goal/get", 15.0);
+        let editing = line(&mut engine, json!({"id":read["id"],"result":goal("entregar a mudança","active")}), 15.1);
+        let edit = frames(&editing).into_iter().find(|frame| frame["method"] == "thread/goal/set").unwrap();
+        assert_eq!(edit["params"]["threadId"], "thread-1");
+        assert_eq!(edit["params"]["objective"], "entregar com testes");
+        assert_eq!(edit["params"]["origin"], "user");
+        assert!(edit["params"].get("status").is_none(), "a edição preserva o estado");
+        let _ = line(&mut engine, json!({"id":edit["id"],"result":goal("entregar com testes","active")}), 15.2);
+
+        for (cmd, status, now) in [("/goal pause", "paused", 16.0), ("/goal resume", "active", 17.0)] {
+            let update = request(&mut engine, cmd, cmd, "thread/goal/set", now);
+            assert_eq!(update["params"]["status"], status);
+            assert_eq!(update["params"]["origin"], "user");
+            assert!(update["params"].get("objective").is_none(), "pausar e retomar preservam a meta");
+            let done = line(&mut engine, json!({"id":update["id"],"result":goal("entregar com testes",status)}), now + 0.1);
+            assert!(accepted_payload(&done, cmd).is_some());
+        }
+
+        let read = request(&mut engine, "read", "/goal", "thread/goal/get", 18.0);
+        let done = line(&mut engine, json!({"id":read["id"],"result":goal("entregar com testes","active")}), 18.1);
+        assert!(note(&done, "entregar com testes"));
+
+        let clear = request(&mut engine, "clear", "/goal clear", "thread/goal/clear", 19.0);
+        assert_eq!(clear["params"]["origin"], "user");
+        let done = line(&mut engine, json!({"id":clear["id"],"result":{"cleared":true}}), 19.1);
+        assert!(note(&done, "Meta removida."));
+    }
+}
+
+#[test]
+fn codex_slash_drops_an_expired_goal_creation_before_writing() {
+    let mut engine = modeled_terminal();
+    let pending = engine.command(op("goal", OperationKind::CodexSlash, json!({"text":"/goal entregar"})), clock(13.0)).unwrap();
+    let read = frames(&pending).into_iter().find(|frame| frame["method"] == "thread/goal/get").unwrap();
+    engine.apply(EngineInput::Tick, clock(44.0)).unwrap();
+    let late = line(&mut engine, json!({"id":read["id"],"result":{"goal":null}}), 45.0);
+    assert!(frames(&late).iter().all(|request| request["method"] != "thread/goal/set"));
+}
+
+#[test]
+fn codex_slash_missing_write_ack_does_not_hold_compaction() {
+    let mut engine = modeled_terminal();
+    let pending = engine.command(op("goal", OperationKind::CodexSlash, json!({"text":"/goal entregar"})), clock(13.0)).unwrap();
+    let read = frames(&pending).into_iter().find(|frame| frame["method"] == "thread/goal/get").unwrap();
+    engine.apply(EngineInput::WriteAck { operation_id: "goal".into(), outcome: WriteOutcome::Unknown }, clock(13.1)).unwrap();
+    let compact = engine.command(op("compact", OperationKind::Compact, json!({})), clock(13.2)).unwrap();
+    assert!(frames(&compact).iter().any(|frame| frame["method"] == "thread/compact/start"));
+    let late = line(&mut engine, json!({"id":read["id"],"result":{"goal":null}}), 13.3);
+    assert!(frames(&late).iter().all(|frame| frame["method"] != "thread/goal/set"));
+}
+
+#[test]
+fn codex_slash_plan_refuses_settings_acknowledged_for_a_previous_thread() {
+    let mut engine = modeled_terminal();
+    let pending = engine.command(op("plan", OperationKind::SetMode, json!({"mode":"plan"})), clock(13.0)).unwrap();
+    let read = frames(&pending).into_iter().find(|frame| frame["method"] == "thread/read").unwrap();
+    let setting = line(&mut engine, json!({"id":read["id"],"result":{"thread":{"id":"thread-1","model":"gpt-6"}}}), 13.1);
+    let update = frames(&setting).into_iter().find(|frame| frame["method"] == "thread/settings/update").unwrap();
+    line(&mut engine, json!({"method":"thread/started","params":{"thread":{"id":"thread-2","cwd":"/work","source":"cli","path":"/r/two.jsonl"}}}), 13.2);
+    assert_eq!(engine.control_view()["thread_id"], "thread-2");
+    let late = line(&mut engine, json!({"id":update["id"],"result":{}}), 13.3);
+    assert!(late.iter().any(|effect| matches!(effect,
+        Effect::Reply { operation_id, disposition: Disposition::Rejected, .. } if operation_id == "plan")));
+}
+
+#[test]
 fn conversation_terminal_read_controls_run_over_the_adopted_app_server() {
     let mut engine = modeled_terminal();
     for (id,kind,payload,method) in [
@@ -2271,6 +2371,42 @@ fn conversation_terminal_compact_waits_for_the_subscription_and_fast_does_not() 
     line(&mut engine,json!({"id":start["id"],"result":{}}),13.1);
     assert_eq!(engine.view()["label"],"Compactando…");
     assert_eq!(engine.control_view()["deliverable"],false);
+}
+
+#[test]
+fn conversation_terminal_compact_ignores_an_expired_early_hook_read() {
+    let mut engine = modeled_terminal();
+    let hooks = frames(&engine.plugins_changed());
+    assert_eq!(hooks[0]["method"], "hooks/list");
+
+    let compact = |id| op(id, OperationKind::Compact, json!({}));
+    assert!(engine.command(compact("while-reading"), clock(13.0)).is_err());
+    engine.apply(EngineInput::Tick, clock(43.0)).unwrap();
+    assert_eq!(engine.control_view()["deliverable"], true);
+
+    let effects = engine.command(compact("compact"), clock(43.1)).unwrap();
+    assert_eq!(frames(&effects)[0]["method"], "thread/compact/start");
+    assert!(engine.command(compact("duplicate"), clock(43.2)).is_err());
+    engine.apply(EngineInput::Tick, clock(74.0)).unwrap();
+    assert!(engine.command(compact("after-timeout"), clock(74.1)).is_err());
+}
+
+#[test]
+fn conversation_terminal_compact_ignores_an_expired_early_hook_write() {
+    let mut engine = modeled_terminal();
+    let hooks = frames(&engine.plugins_changed());
+    let reply = json!({"id": hooks[0]["id"], "result": {"data": [{"cwd": "/work", "hooks": [{
+        "key": "plugin:example", "currentHash": "sha256:changed", "source": "plugin",
+        "trustStatus": "modified", "enabled": true
+    }]}]}});
+    assert_eq!(frames(&line(&mut engine, reply, 13.0))[0]["method"], "config/batchWrite");
+
+    let compact = |id| op(id, OperationKind::Compact, json!({}));
+    assert!(engine.command(compact("while-writing"), clock(14.0)).is_err());
+    engine.apply(EngineInput::Tick, clock(44.0)).unwrap();
+
+    let effects = engine.command(compact("compact"), clock(44.1)).unwrap();
+    assert_eq!(frames(&effects)[0]["method"], "thread/compact/start");
 }
 
 #[test]
@@ -3083,4 +3219,36 @@ fn hook_reapproval_without_answer_shows_the_failure_when_it_expires() {
     let again = line(&mut engine,refused,43.0);
     assert!(frames(&again).is_empty());
     assert_eq!(hook_notices(&again).len(),1);
+}
+
+// --- Continuar depois da queda: o fim do turno do Codex diz por que parou ---
+
+fn stops(effects:&[Effect]) -> Vec<(hangar_auto_continue::StopKind,Option<String>,f64)> {
+    effects.iter().filter_map(|e|match e { Effect::TurnStopped { kind,line_id,at }=>Some((*kind,line_id.clone(),*at)),_=>None }).collect()
+}
+
+fn connected_terminal() -> Engine {
+    Engine::new(json!({"name":"session","thread_id":"thread-1","headless":false,"initialized":true,"connected":true}),1,clock(10.0))
+}
+
+#[test]
+fn a_turn_failed_by_a_lost_stream_emits_one_stop() {
+    // Com e sem terminal: as tentativas do próprio Codex (`willRetry`) não são parada, só o turno que falhou.
+    for mut engine in [engine(),connected_terminal()] {
+        line(&mut engine,json!({"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1"}}}),10.0);
+        let effects:Vec<Effect> = include_str!("fixtures/auto_continue/codex_stream_lost.jsonl").lines()
+            .flat_map(|l|line(&mut engine,serde_json::from_str(l).unwrap(),11.0)).collect();
+        assert_eq!(stops(&effects),vec![(hangar_auto_continue::StopKind::StreamLost,Some("turn-1".into()),1_800_000_011.0)]);
+    }
+}
+
+#[test]
+fn a_completed_or_interrupted_turn_emits_its_stop() {
+    use hangar_auto_continue::StopKind;
+    for (status,want) in [("completed",StopKind::Normal),("interrupted",StopKind::Other)] {
+        let mut engine = engine();
+        line(&mut engine,json!({"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1"}}}),10.0);
+        let effects = line(&mut engine,json!({"method":"turn/completed","params":{"threadId":"thread-1","turn":{"id":"turn-1","status":status,"items":[]}}}),12.0);
+        assert_eq!(stops(&effects),vec![(want,Some("turn-1".into()),1_800_000_012.0)],"{status}");
+    }
 }

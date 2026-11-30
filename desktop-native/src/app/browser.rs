@@ -930,6 +930,7 @@ impl BrowserPanel {
         #[cfg(target_os = "windows")]
         { self.listen_relay(&cdp); *self.relay.borrow_mut() = Some(cdp.clone()); }
         self.listen_pick(&cdp, cx);
+        self.listen_file_chooser(&cdp, &ctl, cx);
         let (activity, acted) = async_channel::unbounded();
         ctl.on_activity(move |a| { let _ = activity.try_send(a); });
         let (answer, answers) = async_channel::unbounded::<(bool, Option<String>, futures::channel::oneshot::Sender<Result<(), String>>)>();
@@ -972,6 +973,55 @@ impl BrowserPanel {
         self.cdp = Some(cdp);
         #[cfg(target_os = "linux")]
         self.scale.set(0.);
+    }
+
+    /// A página pediu arquivo (`input[type=file]`): o Chromium sem janela não mostra seletor nenhum, e o do sistema abre
+    /// aqui, com o painel à vista; o que a pessoa escolher vai à página. O seletor que o `upload` do agente abriu fica
+    /// com ele, e também o que abre durante um verbo do agente ou com o painel escondido: a resposta do clique diz ao
+    /// agente como entregar os arquivos.
+    #[cfg(not(target_os = "macos"))]
+    fn listen_file_chooser(&self, cdp: &Rc<crate::browser::cdp::Cdp>, ctl: &Rc<crate::browser::control::Controller<crate::browser::control::CdpPage>>,
+        cx: &mut Context<Self>) {
+        let (opened, choosers) = async_channel::unbounded::<serde_json::Value>();
+        let agent = Rc::downgrade(ctl);
+        let listened = cdp.on("Page.fileChooserOpened", move |params| {
+            if agent.upgrade().is_some_and(|ctl| ctl.awaits_chooser()) { return; }
+            let _ = opened.try_send(params);
+        });
+        if let Err(e) = listened { eprintln!("[nav] evento Page.fileChooserOpened sem ouvinte: {e}"); }
+        // No Windows o WebView2 mostra o seletor dele, e o `upload` só pega o que ele mesmo abre.
+        #[cfg(target_os = "linux")]
+        {
+            let intercept = cdp.call("Page.setInterceptFileChooserDialog", serde_json::json!({"enabled": true}));
+            cx.spawn(async move |_, _| if let Err(e) = intercept.await { eprintln!("[nav] seletor de arquivo sem interceptação: {e}") }).detach();
+        }
+        // O `backendNodeId` só vale na página que abriu o seletor: motor refeito no meio descarta o pedido.
+        let (origin_ctl, origin_cdp) = (Rc::downgrade(ctl), Rc::downgrade(cdp));
+        let same = move |this: &Self| this.controller.as_ref().is_some_and(|c| origin_ctl.upgrade().is_some_and(|o| Rc::ptr_eq(c, &o)))
+            && this.cdp.as_ref().is_some_and(|c| origin_cdp.upgrade().is_some_and(|o| Rc::ptr_eq(c, &o)));
+        cx.spawn(async move |this, cx| {
+            while let Ok(params) = choosers.recv().await {
+                let Some(node) = params["backendNodeId"].as_i64() else { continue };
+                let options = PathPromptOptions { files: true, directories: false, multiple: params["mode"] == "selectMultiple", prompt: None };
+                let Ok(prompt) = this.update(cx, |this, cx| (same(this) && this.shown && this.agent_running == 0).then(|| {
+                    if let Some(ctl) = &this.controller { ctl.forget_chooser(); }
+                    cx.prompt_for_paths(options)
+                })) else { break };
+                let Some(prompt) = prompt else { continue };
+                let paths = match prompt.await {
+                    Ok(Ok(Some(paths))) => paths,
+                    Ok(Ok(None)) => continue,
+                    Ok(Err(e)) => { eprintln!("[nav] seletor de arquivo do sistema falhou: {e}"); continue }
+                    Err(_) => continue,
+                };
+                let files: Vec<String> = paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                let Ok(call) = this.update(cx, |this, _| this.cdp.as_ref().filter(|_| same(this))
+                    .map(|cdp| cdp.call("DOM.setFileInputFiles", serde_json::json!({"files": files, "backendNodeId": node})))) else { break };
+                if let Some(call) = call && let Err(e) = call.await {
+                    let _ = this.update(cx, |this, cx| { this.local_notice = Some(tr("browser_upload_failed").replace("{e}", &e)); cx.notify(); });
+                }
+            }
+        }).detach();
     }
 
     /// Entrega ao espectador atual os eventos que a tela remota acompanha.
@@ -2432,10 +2482,11 @@ impl Hangar {
         cx: &mut Context<Self>) {
         use crate::browser::control::Reply;
         fn answer(reply: futures::channel::oneshot::Sender<Reply>, text: String) { let _ = reply.send(Reply::Text(text)); }
-        let missing = |key: &str| format!("erro: a sessao {key} nao tem navegador aberto");
+        fn refuse(reply: futures::channel::oneshot::Sender<Reply>, refusal: Reply) { let _ = reply.send(refusal); }
+        let missing = |key: &str| unavailable(key, false, None);
         if tab.is_some() { return answer(reply, "erro: o app nativo ainda nao tem abas: e um navegador por sessao".into()); }
         if verb == "login" {
-            let Some(browser) = self.side.browsers.get(&key).cloned() else { return answer(reply, missing(&key)) };
+            let Some(browser) = self.side.browsers.get(&key).cloned() else { return refuse(reply, missing(&key)) };
             let site = match args.first().map(|a| crate::browser::chrome_import::site_of(a)) {
                 Some(None) => return answer(reply, "erro: login [site]: site invalido (ex.: hangar-preview login github.com)".into()),
                 Some(site) => site,
@@ -2450,33 +2501,83 @@ impl Hangar {
         }
         if verb == "close" {
             let closed = self.side.browsers.remove(&key).inspect(|b| b.read(cx).end_viewer()).is_some();
-            if closed { crate::browser::server::remove_sidecar(&key); self.side.browser_open.remove(&key); cx.notify(); }
-            return answer(reply, if closed { "ok: close".into() } else { format!("erro: a sessao {key} nao tem navegador aberto") });
+            if closed { crate::browser::server::remove_sidecar(&key); crate::browser::server::remove_uploads(&key); self.side.browser_open.remove(&key); cx.notify(); }
+            return if closed { answer(reply, "ok: close".into()) } else { refuse(reply, missing(&key)) };
         }
-        let Some(browser) = self.side.browsers.get(&key).cloned() else { return answer(reply, missing(&key)) };
+        let Some(browser) = self.side.browsers.get(&key).cloned() else { return refuse(reply, missing(&key)) };
         #[cfg(target_os = "windows")]
         let woke = browser.update(cx, |panel, cx| panel.touch(cx));
         let panel = browser.read(cx);
         // Página que caiu não responde: sem isto cada verbo esperava o prazo inteiro do controlador.
-        if panel.engine().is_some_and(|e| !e.alive()) {
-            return answer(reply, format!("erro: a pagina da sessao {key} caiu; abra de novo com hangar-preview open <url>"));
-        }
-        let Some(ctl) = panel.controller() else {
-            return answer(reply, match panel.engine_status() {
-                Some(Err(e)) => format!("erro: o navegador da sessao {key} falhou ao iniciar: {e}"),
-                Some(Ok(())) => format!("erro: o navegador da sessao {key} ainda esta iniciando, tente de novo em instantes"),
-                None => format!("erro: a sessao {key} nao tem navegador aberto"),
-            });
-        };
+        let fell = panel.engine().is_some_and(|e| !e.alive());
+        let Some(ctl) = panel.controller().filter(|_| !fell) else { return refuse(reply, unavailable(&key, fell, panel.engine_status())) };
+        // Os caminhos viram arquivos desta máquina antes do verbo, fora da vez da página: quem confere é o servidor da sessão.
+        let files = if verb == "upload" {
+            let (target, paths) = match crate::browser::control::upload_args(&args) { Ok(parsed) => parsed, Err(e) => return answer(reply, format!("erro: {e}")) };
+            Some((target, self.runtime.spawn(self.browser_upload_files(&key, paths, UPLOAD_COPY_MAX))))
+        } else { None };
         let browser = browser.downgrade();
+        let closed_key = key.clone();
         let _ = browser.update(cx, |panel, _| panel.agent_started());
         #[cfg(target_os = "windows")]
         let settle = woke.then(|| cx.background_executor().timer(WAKE_SETTLE));
         cx.spawn(async move |_, cx| {
             #[cfg(target_os = "windows")]
             if let Some(settle) = settle { settle.await; }
-            let _ = reply.send(ctl.run_until(&verb, &args, secret, deadline).await);
+            let resolved = match files {
+                None => Ok(args),
+                Some((target, files)) => match files.await {
+                    // Fechado no meio da conferência: as cópias desta chamada não ficam (as de um navegador reaberto, sim).
+                    Ok(Ok(files)) if browser.update(cx, |_, _| ()).is_err() => {
+                        let root = crate::browser::server::upload_dir(&closed_key);
+                        for dir in files.iter().filter_map(|f| std::path::Path::new(f).parent()) {
+                            if root.as_ref().is_some_and(|root| dir.starts_with(root)) && let Err(e) = std::fs::remove_dir_all(dir) {
+                                crate::log_line(&format!("nav: copia do upload de {closed_key} nao apagada: {e}"));
+                            }
+                        }
+                        Err("erro: upload: o navegador da sessão fechou durante a conferência dos arquivos".into())
+                    }
+                    Ok(Ok(files)) => Ok(target.into_iter().chain(files).collect::<Vec<_>>()),
+                    Ok(Err(e)) => Err(if e.starts_with("erro:") { e } else { format!("erro: {e}") }),
+                    Err(e) => Err(format!("erro: upload: a conferência dos arquivos parou: {e}")),
+                },
+            };
+            let _ = reply.send(match resolved {
+                Ok(args) => ctl.run_until(&verb, &args, secret, deadline).await,
+                Err(refusal) => Reply::Text(refusal),
+            });
             let _ = browser.update(cx, |panel, cx| panel.agent_finished(cx));
         }).detach();
+    }
+}
+
+/// Teto para trazer de outra máquina o arquivo do `upload`: quem pediu espera até 45 s pelo app, e o verbo vem depois.
+#[cfg(not(target_os = "macos"))]
+const UPLOAD_COPY_MAX: Duration = Duration::from_secs(25);
+
+/// Por que o verbo não chega à página da sessão `key`: `fell`, a página caiu; `status`, o motor que ainda não atende.
+#[cfg(not(target_os = "macos"))]
+fn unavailable(key: &str, fell: bool, status: Option<Result<(), &str>>) -> crate::browser::control::Reply {
+    use crate::browser::control::Reply;
+    if fell { return Reply::Error("page_gone", format!("erro: a pagina da sessao {key} caiu; abra de novo com hangar-preview open <url>")); }
+    match status {
+        Some(Err(e)) => Reply::Error("browser_start_failed", format!("erro: o navegador da sessao {key} falhou ao iniciar: {e}")),
+        Some(Ok(())) => Reply::Error("browser_starting", format!("erro: o navegador da sessao {key} ainda esta iniciando, tente de novo em instantes")),
+        None => Reply::Error("browser_not_open", format!("erro: a sessao {key} nao tem navegador aberto")),
+    }
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod tests {
+    use crate::browser::control::Reply;
+
+    fn code(r: Reply) -> Option<&'static str> { match r { Reply::Error(code, _) => Some(code), _ => None } }
+
+    #[test]
+    fn a_verb_that_never_reaches_the_page_says_why() {
+        assert_eq!(code(super::unavailable("s::a", true, Some(Ok(())))), Some("page_gone"));
+        assert_eq!(code(super::unavailable("s::a", false, Some(Err("sem gpu")))), Some("browser_start_failed"));
+        assert_eq!(code(super::unavailable("s::a", false, Some(Ok(())))), Some("browser_starting"));
+        assert_eq!(code(super::unavailable("s::a", false, None)), Some("browser_not_open"));
     }
 }

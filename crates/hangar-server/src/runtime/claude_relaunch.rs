@@ -431,10 +431,8 @@ pub async fn helper(endpoint:&OsStr)->io::Result<i32> {
     Ok(child.wait()?.code().unwrap_or(1))
 }
 
-pub fn quote(arg:&str,windows:bool)->String {
-    if !arg.is_empty() && arg.chars().all(|c|c.is_ascii_alphanumeric() || "@%+=:,./-_".contains(c)) {return arg.into();}
-    format!("'{}'",arg.replace('\'',if windows {"''"} else {"'\"'\"'"}))
-}
+pub use hangar_terminal_launch::quote;
+
 #[cfg(test)]
 mod tests {
     use super::*;

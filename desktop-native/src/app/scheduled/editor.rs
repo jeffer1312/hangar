@@ -350,13 +350,19 @@ impl Editor {
         )
     }
 
+    pub(super) fn set_sessions(&mut self, sessions: Result<Vec<Value>, String>, cx: &mut Context<Self>) {
+        self.sessions = Some(sessions);
+        cx.notify();
+    }
+
     fn session_picker(&self, cx: &mut Context<Self>) -> AnyElement {
         let sessions = match &self.sessions {
             None => return muted(t("scheduled_loading_sessions")).into_any_element(),
             Some(Err(error)) => {
                 return alert("scheduled-sessions-error", error.clone()).into_any_element();
             }
-            Some(Ok(sessions)) => sessions.clone(),
+            // A sessão que já caiu não recebe mais pedidos: fica fora da escolha.
+            Some(Ok(sessions)) => sessions.iter().filter(|s| s["state"] != "dead").cloned().collect::<Vec<_>>(),
         };
         let current = self.target["name"].as_str().unwrap_or_default().to_owned();
         let weak = cx.entity().downgrade();

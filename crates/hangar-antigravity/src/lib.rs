@@ -5,12 +5,14 @@
 pub mod acp;
 pub mod env;
 pub mod hooks;
+pub mod inbox;
 pub mod login;
 pub mod paths;
 pub mod probe;
+pub mod quota;
 pub mod settings;
+pub mod status;
 pub mod terms;
-pub mod usage;
 pub mod version;
 
 pub use paths::Account;

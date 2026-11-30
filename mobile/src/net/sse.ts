@@ -1,6 +1,7 @@
 import EventSource from 'react-native-sse';
 import type { EventSourceLike } from '@hangar/core';
 import { registrarDiag, novoReqDiag, rotaGenerica } from '@hangar/core';
+import { takeChatOpenFields } from './chatOpen';
 
 const quedas = new Map<string, { inicio: number; tentativa: number }>();
 
@@ -16,6 +17,7 @@ export function createEventSource(
   opts: { withCredentials: boolean; headers?: Record<string, string> },
 ): EventSourceLike {
   const inicio = Date.now();
+  const chatFields = takeChatOpenFields();
   let req = '';
   let destino = '';
   let chave = '';
@@ -55,7 +57,10 @@ export function createEventSource(
     const queda = quedas.get(chave);
     if (!primeiroQuadro && !queda) return;
     primeiroQuadro = false;
-    anotar(queda ? 'sse.voltou' : 'sse.conectou', undefined, Date.now() - (queda?.inicio ?? inicio));
+    const took = Date.now() - (queda?.inicio ?? inicio);
+    anotar(queda ? 'sse.voltou' : 'sse.conectou', undefined, took);
+    // Conversa aberta: o primeiro quadro da conversa; a lista (`/api/sessions/events`) fica de fora.
+    if (!queda && destino && rota === '/api/sessions/*/events') registrarDiag({ ...chatFields, evento: 'chat.opened', req, ms: took }, destino);
     quedas.delete(chave);
   };
   anotar(anterior ? 'sse.reconectando' : 'sse.abrir');

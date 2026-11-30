@@ -1,123 +1,114 @@
 ---
 name: pr-review-auto
-description: Automatic CodeRabbit follow-up for a GitHub PR of the current repo (made for Hangar) — watches the PR by events (no model polling), fixes or answers every CodeRabbit thread and nitpick, fixes CI failures caused by the PR, and merges when the PR is stable and green, if the GitHub user may merge. Use when the user or a sibling session asks to look at CodeRabbit on a PR, to follow a PR until it is ready, or to merge it once ready ("/pr-review-auto 154", "olha o CodeRabbit do PR", "vê se o PR tá pronto e mescla", "acompanha o PR e faz o merge"). Not for GitLab MRs, not a local code review.
+description: |
+  Acompanhamento automático de PR no GitHub (CodeRabbit, CI e merge) no repo atual do Hangar.
+  Use ao pedir para olhar o CodeRabbit do PR, acompanhar o PR até ficar pronto ou mesclar quando
+  estiver verde. Não usar para MR do GitLab nem revisão local.
 ---
 
 # PR review auto (Hangar, GitHub)
 
-Invoking this skill authorizes, for the named PR only: fixing code on the PR branch, committing,
-pushing to that branch, replying to and resolving CodeRabbit threads, and **merging when ready**
-when §5 allows it. It does not authorize: force push, rebase, `--admin` outside §5, closing the
-PR, pushing to `main`, deleting the branch. CodeRabbit already reviews on GitHub: never run the `coderabbit` CLI.
+Scope authorized for the named PR only: fix code on the PR branch, commit, push to that branch,
+reply to and resolve CodeRabbit threads, and merge when ready (§5). Forbidden: force push, rebase,
+`--admin` outside §5, closing PR, pushing to `main`, deleting branch, or running `coderabbit` CLI.
 
-`SKILL_DIR` is this skill's base directory. `<repo>` is `gh repo view --json nameWithOwner -q
-.nameWithOwner` run in the PR's tree; `<main tree>` is the first line of `git worktree list`.
-All user-facing text in the user's language.
+`SKILL_DIR` = this skill's directory; `<repo>` = `gh repo view --json nameWithOwner -q .nameWithOwner`
+in PR tree; `<main tree>` = line 1 of `git worktree list`.
 
-## 1. Pick the PR and the tree
+## 1. Pick PR and tree
 
-1. PR number from the request; none → `gh pr view --json number,headRefName` on the current branch.
-2. `gh pr view <N> --json headRefName,author,isCrossRepository,maintainerCanModify,state`.
-3. Find the tree holding the branch: `git worktree list`.
-   - It is this session's cwd → work here.
-   - Another live session's cwd (`hangar-send --list`) → hand over: `hangar-send <session>
-     "Rode a skill pr-review-auto no PR #<N>."`, tell the user who got it, and stop.
-   - No checkout → ask the user where to check it out (never create a worktree or switch the
-     shared `main` tree on your own).
-   - Cross-repo PR without `maintainerCanModify` → you cannot push: handle threads by reply only
-     and report what the author must change.
-4. `git status` in that tree: someone else's dirty files stay out of every commit.
+1. Get PR number from request or `gh pr view --json number,headRefName`.
+2. Run `gh pr view <N> --json headRefName,author,isCrossRepository,maintainerCanModify,state`.
+3. Locate the branch checkout via `git worktree list`:
+   - Current cwd → work here.
+   - Another live session's cwd (`hangar-send --list`) → hand over via
+     `hangar-send <session> "Rode a skill pr-review-auto no PR #<N>."`, tell the user who got it,
+     and stop.
+   - Not checked out → ask user where to check it out (never create a worktree or switch `<main tree>` on your own).
+   - Cross-repo PR with `maintainerCanModify: false` → reply to threads only; report needed fixes.
+4. Check `git status`: exclude foreign dirty files from all commits.
 
 ## 2. Watch
 
-Start the **Monitor** tool with `timeout_ms: 1800000`:
+Arm **Monitor** (`timeout_ms: 1800000`; keep exactly one per PR):
 
 ```bash
 python3 -u "SKILL_DIR/scripts/pr_watch.py" <N>
 ```
 
-It polls GitHub every 60 s and prints only lines worth acting on. State is saved in
-`~/.cache/hangar-pr-watch/`, so re-arming does not repeat events; `--reset` replays the current
-snapshot. `--once` prints the snapshot (with `ready`) and exits — use it for checks, not loops.
+Polls GitHub every 60 s, prints actionable events only, and persists state in
+`~/.cache/hangar-pr-watch/` (`--once` prints snapshot + `ready` for one-off checks, never loops).
+Your own notes never wake the watch — including notes the user wrote by hand under the same GitHub
+account. Re-arm the same command silently (no `--reset`) on `{"control":"window_ended"}` or Monitor
+expiry; on `{"control":"expired"}` (24 h), inform user and stop. After arming, **end the turn** (no
+sleeps, crons, or periodic updates).
 
-On `{"control":"window_ended"}` or the Monitor expiry notice, re-arm the same command silently.
-On `{"control":"expired"}` (24 h) tell the user and stop. Keep exactly one Monitor per PR.
-
-After arming, **end the turn**. No sleeps, no CronCreate, no periodic status messages.
-
-## 3. Events
+## 3. Handle events
 
 | Event | Action |
 |---|---|
-| `change` | Handle everything below that is new, then end the turn. |
+| `change` | Process new items below in order, then end turn. |
 | `ready` | Go to §5. |
-| `closed` | PR merged/closed by someone: report it, stop. |
-| `query_failed` | Warn once; the script retries by itself. |
-| `query_recovered` | Re-read with `--once` and carry on. |
-| `crashed` / `state_reset` | `crashed`: the watch died — tell the user the `error` and stop. `state_reset`: the snapshot that follows is a replay; skip what the log says is done. |
+| `closed` | Report merged/closed PR, stop. |
+| `query_failed` | Warn once (script retries). |
+| `query_recovered` | Run `--once` and continue. |
+| `crashed` | Report `error`, stop. |
+| `state_reset` | Replay follows — skip items already done in log. |
 
-A `change` carries the full snapshot. Handle, in this order:
+Order inside `change` (full snapshot):
+1. **`threads`** (`last_by` ≠ you): read full thread (`gh api repos/<repo>/pulls/<N>/comments` or
+   `url`) against current code. Fix every valid point (small ones included). Reject only factually
+   wrong or out-of-scope points with **one** reply (`@coderabbitai` + evidence), then resolve
+   (unresolved threads block `ready`).
+2. **`replies_in_resolved_threads`**: ignore agreements; handle new objections like open threads.
+3. **`reviews_on_head` (`nitpicks: true`)**: read `gh api repos/<repo>/pulls/<N>/reviews/<id>` and
+   handle each nitpick identically; if any nitpick was skipped, post one top-level `@coderabbitai`
+   comment listing which and why.
+4. **`bot_comments`** replying to you: ignore agreements; analyze new technical objections.
+5. **`coderabbit: "NEUTRAL"`** (concluded without reviewing this head, usually rate-limited): run
+   `code-review` skill once (`high <N>`; without it, run stack reviewer on `gh pr diff <N>`), fix
+   valid findings (§4), log rest, then run
+   `python3 SKILL_DIR/scripts/pr_watch.py <N> --mark-local-review <last-pushed-head>`. For a
+   subsequent head that only adds those fixes, mark it with `--mark-local-review <head>` without
+   re-reviewing (`ready` requires `SUCCESS` on the head, or `NEUTRAL` marked for that head).
+6. **`failed` checks**: `gh run view <run> --log-failed`. Caused by PR → fix. Known flaky/infra →
+   `gh run rerun <run> --failed` once (fails again → report and stop). Unrelated non-flaky → report
+   and stop (do not merge).
+7. **`mergeable: CONFLICTING`**: `git merge origin/main` (never rebase), resolve, commit.
 
-- **`threads`** whose `last_by` is not you: read the whole thread
-  (`gh api repos/<repo>/pulls/<N>/comments` or the `url`), check it against the
-  current code. Fix every valid point, small ones included. Reject only what is factually wrong
-  or out of scope, with **one** reply in the thread, `@coderabbitai` + evidence, then resolve it
-  (an unresolved thread blocks `ready` forever).
-- **`replies_in_resolved_threads`**: CodeRabbit answered in a thread already resolved. Agreement
-  needs nothing; a new objection is treated like an open thread.
-- **`reviews_on_head` with `nitpicks: true`**: read the review body
-  (`gh api repos/<repo>/pulls/<N>/reviews/<id>`) and treat each nitpick the same way.
-  Skipped nitpicks get one top-level `@coderabbitai` comment saying which and why.
-- **`bot_comments`** that answer you: read; a new technical objection needs analysis, agreement
-  needs nothing.
-- **`coderabbit: "NEUTRAL"`** (it concluded without reviewing this head, usually its rate limit):
-  run the `code-review` skill once on the PR (`high <N>`; a harness without it runs the stack
-  reviewer on `gh pr diff <N>`). Fix every valid finding (§4), log the rest, then
-  `python3 SKILL_DIR/scripts/pr_watch.py <N> --mark-local-review <head of the last push>`. A head
-  that only adds those fixes is marked without another review.
-- **`failed`** checks: `gh run view <run> --log-failed`. Caused by the PR → fix. Known flaky or
-  infra (runner, network) → `gh run rerun <run> --failed` once; fails again → report and stop.
-  Unrelated to the PR and not flaky → report and stop; do not merge.
-- **`mergeable: CONFLICTING`**: `git merge origin/main` into the branch (never rebase), resolve,
-  commit.
-- Pending CI only, or a new `head` you just pushed: nothing to do.
-
-Keep a log at `~/.cache/hangar-pr-watch/<owner>_<name>_<N>.log.md`: thread/review id,
-decision, fix commit, reply sent. Read it after a context compaction; never reply twice to the
-same point.
+Maintain `~/.cache/hangar-pr-watch/<owner>_<name>_<N>.log.md` (thread/review id, decision, fix
+commit, reply); read after compaction so you never reply twice to the same item.
 
 ## 4. Publish a round
 
-1. Stage by explicit path, only this round's files. Descriptive English message
-   (`fix(scope): …`), never the branch name.
-2. Push to the PR branch. The review hook blocks the first push: run the stack reviewer once on
-   the round's diff, apply what holds, push again — fixes from the reviewer are not reviewed again.
-   Do not run `scripts/verificar-local`: the PR's CI is the gate, and §5 only merges on green CI.
-3. For each fixed thread reply once:
-   `gh api repos/<repo>/pulls/<N>/comments/<root_comment_id>/replies -f body="@coderabbitai Corrigido em <sha>. <what changed>."`
-   then resolve it:
-   `gh api graphql -f query='mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{isResolved}}}' -F t=<thread_id>`.
-   A later bot reply in that thread arrives in `replies_in_resolved_threads`.
+1. Stage round files by explicit path; commit with descriptive English message (`fix(scope): …`),
+   never the branch name.
+2. Push to PR branch. When the review hook blocks the first push, run stack reviewer once on the
+   round diff, apply valid fixes, and push again (fixes from reviewer need no second review). Skip
+   `scripts/verificar-local` (PR CI is the gate).
+3. Reply once per fixed thread and resolve:
+   ```bash
+   gh api repos/<repo>/pulls/<N>/comments/<root_comment_id>/replies \
+     -f body="@coderabbitai Corrigido em <sha>. <what changed>."
+   gh api graphql -f query='mutation($t:ID!){resolveReviewThread(input:{threadId:$t}){thread{isResolved}}}' -F t=<thread_id>
+   ```
 
 ## 5. Ready → merge
 
-`ready` means: PR open, not draft, mergeable, CodeRabbit status `SUCCESS` on the head (or `NEUTRAL`
-with the local review marked for it), no unresolved thread, every check terminal and none failed, unchanged for 90 s. The script does not
-know about nitpicks: confirm every nitpick in the log was handled. Your own notes never wake
-you, including ones the user wrote by hand under the same GitHub account.
+The script computes `ready` (open, non-draft, mergeable, CodeRabbit `SUCCESS` on the head or
+`NEUTRAL` marked for that head, zero unresolved threads, every check terminal with none failed,
+unchanged 90 s), except it does not track nitpicks.
 
-1. `python3 SKILL_DIR/scripts/pr_watch.py <N> --once` → `ready: true` and the same `head`.
-   Otherwise keep watching.
-2. `main` requires one approval, and nobody else approves: only an admin merges, bypassing it.
-   `viewer_permission` not `ADMIN` (`WRITE`, `MAINTAIN`, …) → do not merge: stop the Monitor,
-   tell the user the PR is ready and waits for an admin's approval or merge, and stop.
-3. `ADMIN` → `gh pr merge <N> --merge --admin --match-head-commit <head>` (merge commit, the
-   repo's convention; keep the branch). The head check refuses the merge if someone pushed
-   after step 1.
-4. Stop the Monitor with **TaskStop**.
-5. Align the shared checkout: in `<main tree>`, on `main` with a clean tree,
-   `git fetch origin && git merge --ff-only origin/main`. Not fast-forward or dirty → just say so.
-6. Report: PR, merge commit, what was fixed vs. answered, the main CI run
-   (`gh run list --branch main -L 1`).
+1. Confirm every nitpick in your log is handled, and verify
+   `python3 SKILL_DIR/scripts/pr_watch.py <N> --once` returns `ready: true` on the same `head`
+   (else keep watching).
+2. Check `viewer_permission`: if not `ADMIN` (`main` requires 1 approval with no other reviewer),
+   do not merge — stop Monitor, tell user the PR is ready for admin approval/merge, and stop.
+3. If `ADMIN`: `gh pr merge <N> --merge --admin --match-head-commit <head>` (merge commit, keeps
+   branch; fails if new commit arrived).
+4. Stop Monitor via **TaskStop**.
+5. In `<main tree>` (if on `main` and clean): `git fetch origin && git merge --ff-only origin/main`
+   (if dirty or non-FF, just report it).
+6. Report: PR, merge commit, fixed vs answered summary, and `gh run list --branch main -L 1`.
 
-User says stop → TaskStop, no resume.
+User says stop → **TaskStop**, do not resume.

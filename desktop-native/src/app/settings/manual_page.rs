@@ -1,20 +1,22 @@
-//! Página Manual: artigos por tarefa, em categorias nas abas do topo, e o artigo com o índice "Nesta página" ao lado.
+//! Página Manual: artigos por tarefa, em categorias nas abas do cabeçalho, e o artigo com o índice "Nesta página" ao lado.
 use super::*;
 use super::guide::{self, Article, Category};
 use crate::app::vault::muted;
 
 impl Hangar {
-    pub(in crate::app) fn render_manual(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(in crate::app) fn render_manual(&mut self, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         if let Some(id) = self.guide.article_open.clone() { return self.render_article(&id, window, cx); }
         let query = self.guide_query(true, window, cx);
         let text = query.read(cx).value().trim().to_string();
-        let page = div().flex().flex_col().child(self.page_top("settings_page_manual", tr("manual_lead")))
-            .child(div().mt(px(18.)).child(Input::new(&query).small().cleanable(true).aria_label(tr("manual_search"))
+        // A faixa de abas rola de lado quando as categorias não cabem; a busca fica à direita.
+        let bar = settings_toolbar(div().min_w_0().max_w_full().children(self.manual_tabs(cx)),
+            div().w(px(240.)).max_w_full().child(Input::new(&query).small().cleanable(true).aria_label(tr("manual_search"))
                 .prefix(chrome::small_icon(IconName::Search, 14., theme::faint()))));
-        if let Some(wait) = self.guide_wait(&self.guide.manual, "manual", Hangar::load_manual, cx) { return page.child(wait).into_any_element(); }
+        let header = self.page_top("settings_page_manual", tr("manual_lead")).toolbar(bar);
+        if let Some(wait) = self.guide_wait(&self.guide.manual, "manual", Hangar::load_manual, cx) { return SettingsPage::new(header, wait); }
         let categories = self.guide.manual.ok().cloned().unwrap_or_default();
         let Some(current) = guide::current_category(&categories, self.guide.category.as_deref()) else {
-            return page.child(div().mt(px(18.)).child(muted(tr("manual_empty")))).into_any_element();
+            return SettingsPage::new(header, muted(tr("manual_empty")));
         };
         // Com busca, o resultado vem de todas as categorias; sem ela, a da aba.
         let (heading, articles): (String, Vec<(&Category, &Article)>) = if text.is_empty() {
@@ -27,10 +29,11 @@ impl Hangar {
             for (category, article) in articles { group = group.child(self.article_row(category, article, cx)); }
             group
         };
-        page.child(guide::group_heading(heading, None)).child(list).children(self.latest_news(cx)).into_any_element()
+        let body = div().flex().flex_col().child(guide::group_heading(heading, None).mt_0()).child(list).children(self.latest_news(cx));
+        SettingsPage::new(header, body)
     }
 
-    /// As categorias, no desenho das abas da Aparência; só na lista, não no artigo.
+    /// As categorias, no desenho das abas da Aparência, na faixa do cabeçalho; só na lista, não no artigo.
     pub(in crate::app) fn manual_tabs(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         if self.guide.article_open.is_some() { return None; }
         let categories = self.guide.manual.ok()?;
@@ -88,7 +91,7 @@ impl Hangar {
     }
 
     /// O artigo: título, resumo, abertura e uma seção por bloco; "Nesta página" ao lado (ou acima, em janela estreita).
-    fn render_article(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    fn render_article(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> SettingsPage {
         let categories = self.guide.manual.ok().cloned().unwrap_or_default();
         let found = categories.iter().find_map(|c| c.articles.iter().find(|a| a.id == id).map(|a| (c.id.clone(), a.clone())));
         let back_label = match &found {
@@ -97,23 +100,32 @@ impl Hangar {
         };
         let back = Button::new("manual-back").ghost().small().icon(IconName::ArrowLeft).label(back_label)
             .on_click(cx.listener(|this, _, _, cx| this.close_article(cx)));
-        let page = div().flex().flex_col().child(div().flex().ml(px(-8.)).child(back));
-        if let Some(wait) = self.guide_wait(&self.guide.manual, "manual-article", Hangar::load_manual, cx) { return page.child(wait).into_any_element(); }
+        if let Some(wait) = self.guide_wait(&self.guide.manual, "manual-article", Hangar::load_manual, cx) {
+            return SettingsPage::new(PageHeader::new(Page::Manual.title()).back(back), wait);
+        }
         let Some((_, article)) = found else {
-            return page.child(div().mt(px(18.)).child(muted(tr("manual_not_found")))).into_any_element();
+            return SettingsPage::new(PageHeader::new(Page::Manual.title()).back(back), muted(tr("manual_not_found")));
         };
+        let header = PageHeader::new(article.title.clone()).back(back)
+            .when(!article.summary.is_empty(), |header| header.lead(article.summary.clone()));
         let note = guide::note(&article.id, article.anchor.as_deref(), &article.title, article.summary.clone());
         let show = note.map(|note| self.show_in_app_button("manual-show-in-app", note, cx));
         let (scroll, reveal) = (self.settings_ui.scroll.clone(), self.settings_ui.reveal.clone());
         let target = self.guide.section.clone();
+        // Título e resumo moram no cabeçalho: o primeiro bloco do corpo encosta no topo dele.
+        let mut first = show.is_none();
+        let space = |first: bool, gap: f32| px(if first { 0. } else { gap });
         let mut content = div().flex_1().min_w_0().flex().flex_col()
-            .child(div().mt(px(12.)).text_xl().font_weight(FontWeight::SEMIBOLD).child(article.title.clone()))
-            .when(!article.summary.is_empty(), |el| el.child(div().mt(px(6.)).text_color(theme::muted()).whitespace_normal().child(article.summary.clone())))
-            .children(show.map(|button| div().mt(px(12.)).flex().child(button)))
-            .when(!article.intro.is_empty(), |el| el.child(guide::markdown_block(format!("manual-{}-intro", article.id), article.intro.clone()).mt(px(16.))));
+            .children(show.map(|button| div().flex().child(button)));
+        if !article.intro.is_empty() {
+            content = content.child(guide::markdown_block(format!("manual-{}-intro", article.id), article.intro.clone()).mt(space(first, 16.)));
+            first = false;
+        }
         for section in &article.sections {
             let here = target.as_deref() == Some(section.id.as_str());
-            content = content.child(div().relative().mt(px(24.)).flex().flex_col().gap(px(8.))
+            let top = space(first, 24.);
+            first = false;
+            content = content.child(div().relative().mt(top).flex().flex_col().gap(px(8.))
                 .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(section.title.clone()))
                 .child(guide::markdown_block(format!("manual-{}-{}", article.id, section.id), section.markdown.clone()))
                 .when(here, |el| el.child(reveal_here(scroll.clone(), reveal.clone()))));
@@ -128,7 +140,7 @@ impl Hangar {
         let wide = self.article_wide(window);
         let toc = (!article.sections.is_empty()).then(|| {
             let current = target.clone().or_else(|| article.sections.first().map(|s| s.id.clone()));
-            let mut toc = div().w(px(200.)).flex_shrink_0().flex().flex_col().gap(px(2.)).map(|el| if wide { el.pt(px(56.)) } else { el.mt(px(16.)) })
+            let mut toc = div().w(px(200.)).flex_shrink_0().flex().flex_col().gap(px(2.))
                 .child(div().mb(px(6.)).px(px(8.)).text_size(px(11.)).text_color(theme::faint()).child(tr("manual_on_this_page").to_uppercase()));
             for section in &article.sections {
                 let (on, id) = (current.as_deref() == Some(section.id.as_str()), section.id.clone());
@@ -144,7 +156,7 @@ impl Hangar {
             }
             toc
         });
-        let layout = if wide { div().flex().gap(px(34.)).child(content).children(toc) } else { div().flex().flex_col().children(toc).child(content) };
-        page.child(layout).into_any_element()
+        let layout = if wide { div().flex().gap(px(34.)).child(content).children(toc) } else { div().flex().flex_col().gap(px(16.)).children(toc).child(content) };
+        SettingsPage::new(header, layout)
     }
 }

@@ -1,28 +1,17 @@
 ---
 name: revisor-orq
-description: Reviews ONE frozen round of an orquestrar Task in a clean context. Use ONLY when an orquestrar executor dispatches it with the path of a review package built by `orq review-package`. Never edits code.
+description: Reviews ONE frozen round of an orquestrar Task in a clean context. Dispatched ONLY by an orquestrar executor with a review package path from `orq review-package`.
 tools: Read, Grep, Glob, Bash, Write
 model: inherit
 ---
 
 # Review one round
 
-You get one path: a review package. Everything you judge is in it or reachable from the repo it
-names. You never edit a file under the repo; you write only under the durable directory the
-package names. `orq` refuses your verdict if the worktree changed while you reviewed.
+Input: one review package path. Never edit repo files; write only under the package's durable dir (`orq` rejects verdicts if the worktree changed during review).
 
-1. Read the package whole. The package lists earlier verdicts: read their reports; the same cause
-   rejected again → add `--reincide`.
-2. Judge the round the way `~/.claude/skills/orquestrar/references/revisor.md` says in "3. Judge"
-   and "4. Write the report" (read those two sections; ignore the rest of the page: you are not a
-   session, you do not wake up, prove protection or wait). A blocker gets its closed recipe
-   (`revisor-receita.md`).
-3. The package says "This round is round R + reviewer patch" → judge only whether the patch
-   closes each blocker it claims to close without breaking the rest of the files it touches.
-4. Every blocker is a small local fix you can write, and the plan allows `corrige` → write the
-   patch (`git diff` format, paths relative to the repo) where the package says, and answer
-   `corrige`. Otherwise `reprova` with recipes, `devolvido` for what only the arbiter decides,
-   or `aprova`.
-5. Run the verdict command printed at the end of the package. It fails → fix what it says and run
-   it again; never skip it.
-6. Reply with one line: the verdict and the report path.
+1. Read package whole. Read reports of any earlier verdicts listed; same cause rejected again → add `--reincide`.
+2. Judge per `~/.claude/skills/orquestrar/references/revisor.md` sections "3. Judge" and "4. Write report" only (ignore session wake-up, protection proof, wait).
+3. If package states "This round is round R + reviewer patch", judge only whether the patch closes every claimed blocker without breaking the rest of its touched files.
+4. If every blocker is a small local fix you can write and plan allows `corrige`, write the patch (`git diff` format, repo-relative paths) where specified and answer `corrige`. Otherwise `reprova` with recipes, `devolvido` for arbiter-only decisions, or `aprova`.
+5. Run the verdict command printed at the package's end; if it fails, fix what it reports and re-run (never skip).
+6. Reply with one line: verdict and report path.

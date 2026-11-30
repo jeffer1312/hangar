@@ -45,6 +45,15 @@ pub struct Task {
     pub last_session: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub(crate) attempt: Option<String>,
+    /// Novas tentativas já marcadas depois de envios que falharam em seguida.
+    #[serde(skip_serializing_if = "is_zero", default)]
+    pub(crate) retries: u32,
+    /// O convidado com login dono da tarefa; `None` é o dono do servidor. Mora na coluna, não no corpo.
+    #[serde(skip)]
+    pub guest: Option<String>,
+}
+fn is_zero(value: &u32) -> bool {
+    *value == 0
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -55,6 +64,8 @@ pub enum Status {
     Sent,
     Failed,
     Uncertain,
+    /// A ocorrência não abriu nada: a conversa da execução anterior ainda está aberta.
+    Skipped,
 }
 
 #[derive(Clone, Debug)]
@@ -62,6 +73,43 @@ pub struct Attempt {
     pub task: Task,
     pub id: String,
     pub session_name: String,
+    /// Pedida pelo "Executar agora": não é repetida nem pulada.
+    pub manual: bool,
+    /// A sessão que a execução anterior deixou, antes de esta reserva gravar a dela.
+    pub previous_session: Option<String>,
+}
+
+/// A edição: o campo ausente fica como está gravado.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskPatch {
+    pub name: Option<String>,
+    pub prompt: Option<String>,
+    pub enabled: Option<bool>,
+    pub schedule: Option<Schedule>,
+    pub target: Option<Target>,
+}
+impl TaskPatch {
+    pub fn apply(self, base: TaskInput) -> TaskInput {
+        TaskInput {
+            name: self.name.unwrap_or(base.name),
+            prompt: self.prompt.unwrap_or(base.prompt),
+            enabled: self.enabled.unwrap_or(base.enabled),
+            schedule: self.schedule.unwrap_or(base.schedule),
+            target: self.target.unwrap_or(base.target),
+        }
+    }
+}
+impl From<TaskInput> for TaskPatch {
+    fn from(input: TaskInput) -> Self {
+        Self {
+            name: Some(input.name),
+            prompt: Some(input.prompt),
+            enabled: Some(input.enabled),
+            schedule: Some(input.schedule),
+            target: Some(input.target),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -69,6 +117,8 @@ pub struct Outcome {
     pub status: Status,
     pub error: Option<String>,
     pub session: Option<String>,
+    /// A tarefa nunca mais pode rodar (o convidado dono foi removido): sai desligada, sem nova tentativa.
+    pub disable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -105,7 +155,7 @@ impl Error {
             message: "O armazenamento das tarefas está indisponível.".into(),
         }
     }
-    pub(crate) fn missing() -> Self {
+    pub fn missing() -> Self {
         Self {
             status: 404,
             code: "scheduled_task_not_found",
@@ -120,7 +170,7 @@ impl Error {
                 .into(),
         }
     }
-    pub(crate) fn conflict() -> Self {
+    pub fn conflict() -> Self {
         Self {
             status: 409,
             code: "scheduled_revision_conflict",

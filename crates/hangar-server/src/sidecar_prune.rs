@@ -52,7 +52,15 @@ async fn round(state: Arc<AppState>) -> bool {
     let accounts = state.accounts.clone();
     let done = tokio::task::spawn_blocking(move || {
         let (bases, catalog) = bases(&accounts);
-        (sweep(discovered, recorded, &bases, SystemTime::now()), catalog)
+        let now = SystemTime::now();
+        // Descoberta parcial não diz quem está aberto: os retratos do agy ficam nesta rodada.
+        let agy = discovered.as_ref().ok().filter(|found| !found.2).map(|(rows, _, _)| agy_conversations(rows));
+        let mut swept = sweep(discovered, recorded, &bases, now);
+        if let (Ok((report, _)), Some(live)) = (&mut swept, agy) {
+            let data = hangar_antigravity::Account::default().data_dir(&accounts.env.home);
+            merge(report, hangar_sidecar_prune::prune_conversations(&data, hangar_antigravity::status::DIR, &live, now));
+        }
+        (swept, catalog)
     }).await;
     let (line, ran) = match done {
         Err(error) => {
@@ -70,6 +78,19 @@ async fn round(state: Arc<AppState>) -> bool {
     line["evento"] = json!("rust.sidecar_prune");
     state.diag.record_line(line);
     ran
+}
+
+/// As conversas do `agy` abertas na lista: o retrato delas na statusline fica.
+fn agy_conversations(rows: &[SessionRow]) -> std::collections::HashSet<String> {
+    rows.iter().filter(|row| row.provider == "antigravity").filter_map(|row| row.jsonl.as_deref())
+        .filter_map(|jsonl| hangar_antigravity::paths::conversation_of_transcript(std::path::Path::new(jsonl))).collect()
+}
+
+fn merge(report: &mut Report, other: Report) {
+    for (dir, n) in other.removed { *report.removed.entry(dir).or_default() += n; }
+    report.outside += other.outside;
+    report.failed += other.failed;
+    report.skipped.extend(other.skipped);
 }
 
 /// Pastas de conta Claude do catálogo e a base do servidor; catálogo ilegível fica só com a base.

@@ -38,8 +38,8 @@ const LOOKUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub async fn public(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    // O convidado passa pelo porteiro do Python, que devolve o pedido pela ponte privada.
-    let Some(target) = owner.then(|| target_of(req.uri().path())).flatten() else { return pass(&st, req, &fwd).await };
+    let target = target_of(req.uri().path()).filter(|(name, _)| owner || crate::login_guests::gate::sees(&req, name));
+    let Some(target) = target else { return pass(&st, req, &fwd).await };
     serve(&st, target, req.uri().query(), req.headers()).await
 }
 
@@ -125,11 +125,20 @@ fn headless_lives(map: &Value) -> HashMap<String, AgentLife> {
 /// sinal do plugin (null sem sinal); Kimi e Pi dizem sozinhos que acabaram (`finished`).
 fn decorate(a: &mut Map<String, Value>, life: Option<&AgentLife>, blocked: Option<&str>, problem: Option<&str>) {
     let instant = |t: Option<&str>| t.and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok());
-    // O `running` do plugin não tem fim quando o agente é interrompido: a interrupção do arquivo, se for mais nova, vence.
-    let interrupted_after = |life: &AgentLife| life.state == AgentState::Running && a.get("state").and_then(Value::as_str) == Some("failed")
-        && instant(a.get("endedAt").and_then(Value::as_str)).zip(instant(life.since.as_deref())).is_some_and(|(ended, since)| ended > since);
+    let file_state = a.get("state").and_then(Value::as_str);
+    let file_ended = instant(a.get("endedAt").and_then(Value::as_str));
+    let file_end_wins = |life: &AgentLife| {
+        if life.state != AgentState::Running { return false; }
+        let times = file_ended.zip(instant(life.since.as_deref()));
+        match file_state {
+            Some("failed") => times.is_some_and(|(ended, since)| ended > since),
+            Some("finished") => times.is_none_or(|(ended, since)| ended >= since),
+            _ => false,
+        }
+    };
     let (state, ended) = match (life, a.get("finished").and_then(Value::as_bool)) {
-        (Some(life), _) if interrupted_after(life) => (json!("failed"), a.get("endedAt").cloned().unwrap_or(Value::Null)),
+        (Some(life), _) if file_end_wins(life) =>
+            (json!(file_state), a.get("endedAt").cloned().unwrap_or(Value::Null)),
         (Some(life), _) => (json!(life.state), json!(life.ended_at)),
         (None, Some(true)) => (json!("finished"), a.get("updatedAt").filter(|v| v.as_str().is_some_and(|t| !t.is_empty())).cloned().unwrap_or(Value::Null)),
         (None, Some(false)) => (json!("running"), Value::Null),
@@ -190,10 +199,19 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
             blocked = Some(STATE_UNAVAILABLE);
         }
     }
+    let mut resumed_at = HashMap::new();
     // Claude sem terminal: o stream-json do runtime diz o ciclo de vida e vence o sinal do plugin.
     if provider == "claude" && let Some(runtime) = st.state.runtime.get() {
         match runtime.claude_subagents(&name).await {
-            Some(Ok(map)) => lives.extend(headless_lives(&map)),
+            Some(Ok(map)) => {
+                for (id, life) in headless_lives(&map) {
+                    if life.state == AgentState::Running && life.since.is_none()
+                        && let Some(since) = lives.get(&id).and_then(|previous| previous.since.clone()) {
+                        resumed_at.insert(id.clone(), since);
+                    }
+                    lives.insert(id, life);
+                }
+            }
             Some(Err(e)) => { warn_once(&name, "runtime_subagents_unavailable"); tracing::debug!(session = %name, ?e, "subagentes do runtime"); problem = Some("runtime_subagents_unavailable".into()); }
             None => {}
         }
@@ -244,8 +262,14 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
     let problem = problem.map(|_| STATE_UNAVAILABLE);
     let done = tokio::task::spawn_blocking(move || {
         let mut fill = |mut a: Map<String, Value>| {
-            let life = a.get("agentId").and_then(Value::as_str).and_then(|id| lives.get(id));
-            decorate(&mut a, life, blocked, problem);
+            let id = a.get("agentId").and_then(Value::as_str);
+            let life = id.and_then(|id| lives.get(id));
+            // Um horário antigo do plugin não pode transformar um Running do runtime em falha.
+            let resumed = if a.get("state").and_then(Value::as_str) == Some("finished") {
+                life.zip(id.and_then(|id| resumed_at.get(id)))
+                    .map(|(life, since)| AgentLife { since: Some(since.clone()), ..life.clone() })
+            } else { None };
+            decorate(&mut a, resumed.as_ref().or(life), blocked, problem);
             if provider == "codex" {
                 let status = a.get("agentId").and_then(Value::as_str).map(|id| &codex_status[id]);
                 let can_message = status.is_some_and(|status| status["can_message"] == true);
@@ -284,7 +308,7 @@ async fn serve(st: &AppState, (name, agent): (String, Option<String>), query: Op
 pub async fn message(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>,
     UrlPath((name, agent_id)): UrlPath<(String, String)>, req: Request) -> Response {
     let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner { return pass(&st, req, &fwd).await; }
+    if !owner && !crate::login_guests::gate::sees(&req, &name) { return pass(&st, req, &fwd).await; }
     let headers = req.headers().clone();
     let invalid = || refusal(StatusCode::UNPROCESSABLE_ENTITY, "erro_corpo_invalido", "body must be {\"text\": non-empty string without control characters}", &headers);
     let Ok(bytes) = axum::body::to_bytes(req.into_body(), MESSAGE_BODY_MAX).await else { return invalid() };
@@ -410,9 +434,14 @@ pub fn list_subagents(provider: &str, jsonl: &Path) -> Vec<Map<String, Value>> {
             tracing::warn!(code = "agy_subagents_unreadable", kind = ?error.kind(), "subagents: pasta de subagentes do Antigravity ilegível");
             Vec::new()
         });
+        let died = if ids.is_empty() { HashMap::new() } else { agy_died(jsonl) };
         for id in ids {
             let descriptor = hangar_antigravity::paths::subagent_descriptor(&brain, &conversation, &id).unwrap_or_default();
-            if let Some((agent, _)) = read_agent_agy(&brain, &descriptor, &id, LIST_TAIL) { out.push(agent); }
+            let killed = hangar_antigravity::paths::subagent_state(&brain, &conversation, &id).as_deref() == Some(AGY_KILLED);
+            if let Some((mut agent, f)) = read_agent_agy(&brain, &descriptor, &id, LIST_TAIL, killed) {
+                if let Some(at) = died.get(&id) { mark_died(&mut agent, &f, *at); }
+                out.push(agent);
+            }
         }
     } else if let Some(root) = pi_agents_dir(provider, jsonl) {
         for task in sorted_dirs(&root) {
@@ -454,7 +483,9 @@ pub fn get_subagent(provider: &str, jsonl: &Path, agent_id: &str, events: i64) -
             .map_err(|error| tracing::warn!(code = "agy_subagents_unreadable", kind = ?error.kind(), "subagents: pasta de subagentes do Antigravity ilegível")).ok()?;
         if !ids.iter().any(|id| id == agent_id) { return None; }
         let descriptor = hangar_antigravity::paths::subagent_descriptor(&brain, &conversation, agent_id).unwrap_or_default();
-        let (agent, f) = read_agent_agy(&brain, &descriptor, agent_id, DETAIL_TAIL)?;
+        let killed = hangar_antigravity::paths::subagent_state(&brain, &conversation, agent_id).as_deref() == Some(AGY_KILLED);
+        let (mut agent, f) = read_agent_agy(&brain, &descriptor, agent_id, DETAIL_TAIL, killed)?;
+        if let Some(at) = agy_died(jsonl).get(agent_id) { mark_died(&mut agent, &f, *at); }
         (agent, f, Layout::Agy)
     } else if let Some(root) = pi_agents_dir(provider, jsonl) {
         let task = child(&root, agent_id)?;
@@ -722,9 +753,23 @@ fn parse_agent_claude(f: &Path, tail: usize) -> Option<Map<String, Value>> {
     if let Some(ended) = interrupted {
         m.insert("state".into(), json!("failed"));
         m.insert("endedAt".into(), json!(ended));
+    } else if let Some(ended) = finished_in_meta(f, meta.as_ref()) {
+        m.insert("state".into(), json!("finished"));
+        m.insert("endedAt".into(), json!(ended));
     }
     if let Some(model) = model { m.insert("model".into(), Value::String(model)); }
     Some(m)
+}
+
+/// O Claude Code regrava o `.meta.json` com `finished` no fim de cada execução, e o agente lançado de dentro de
+/// um script não avisa o fim ao plugin nem ao runtime. Escrita do agente depois disso é retomada.
+fn finished_in_meta(f: &Path, meta: Option<&Value>) -> Option<String> {
+    if meta?.get("finished") != Some(&Value::Bool(true)) { return None; }
+    let done = f.with_extension("meta.json").metadata().and_then(|m| m.modified()).ok()?;
+    let wrote = f.metadata().and_then(|m| m.modified()).ok()?;
+    // A última linha do agente chega ao disco logo depois do `.meta.json`.
+    (wrote <= done + Duration::from_secs(2))
+        .then(|| chrono::DateTime::<chrono::Utc>::from(done).to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
 }
 
 // ── Kimi ──────────────────────────────────────────────────────────────────────
@@ -736,17 +781,62 @@ fn agy_place(provider: &str, jsonl: &Path) -> Option<(PathBuf, String)> {
     hangar_antigravity::paths::place_of_transcript(jsonl)
 }
 
-/// O subagente pelo leitor do chat: o pedido é o primeiro recado do principal, e o estado fica vazio porque o
-/// arquivo do `agy` diz "vivo" para sempre; quem fecha o subagente é o relatório no chat do pai.
+/// O subagente pelo leitor do chat: o pedido é o primeiro recado do principal. O arquivo do `agy` diz "vivo"
+/// mesmo depois do relatório, então quem fecha é o chat do pai; sem relatório, fecham o erro como último passo
+/// e o estado `KILLED`.
 /// `None` só para id que não é UUID; transcript que não abre volta marcado `ilegivel`.
-fn read_agent_agy(brain: &Path, descriptor: &Value, id: &str, tail: usize) -> Option<(Map<String, Value>, PathBuf)> {
+const AGY_KILLED: &str = "SUBAGENT_STATE_KILLED";
+/// Marca de leitura rápida antes de decodificar a linha: o principal tem milhares de passos.
+const AGY_DIED_MARK: &[u8] = b"encountered an error";
+
+/// Folga entre o aviso do sistema e a última escrita do subagente que morreu.
+const AGY_REVIVED_AFTER_SECS: f64 = 60.0;
+
+/// Subagentes que o sistema avisou ao principal terem morrido (cota, rede), com a hora do último aviso: eles não gravam
+/// erro no próprio transcript.
+fn agy_died(parent: &Path) -> HashMap<String, f64> {
+    let file = match File::open(parent) {
+        Ok(file) => file,
+        Err(error) => {
+            tracing::warn!(code = "agy_parent_unreadable", kind = ?error.kind(), "subagents: transcript do principal do Antigravity ilegível");
+            return HashMap::new();
+        }
+    };
+    let mut died = HashMap::new();
+    for line in BufReader::new(file).split(b'\n') {
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => {
+                tracing::warn!(code = "agy_parent_unreadable", kind = ?error.kind(), "subagents: leitura do transcript do principal do Antigravity parou");
+                break;
+            }
+        };
+        if !line.windows(AGY_DIED_MARK.len()).any(|w| w == AGY_DIED_MARK) { continue; }
+        let Some(value) = decode_line(&line).filter(|value| value["type"] == "SYSTEM_MESSAGE") else { continue };
+        let Some(id) = value["content"].as_str().and_then(crate::transcript::agy_failed_subagent) else { continue };
+        let at = value["created_at"].as_str().and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok()).map_or(0.0, |t| t.timestamp() as f64);
+        died.insert(id, at);
+    }
+    died
+}
+
+/// O agy revive o subagente morto quando o principal lhe manda outra mensagem: escrita bem depois do aviso é vida.
+fn mark_died(agent: &mut Map<String, Value>, transcript: &Path, died_at: f64) {
+    if agent.get("state").and_then(Value::as_str) == Some("finished") { return; }
+    if mtime(transcript) > died_at + AGY_REVIVED_AFTER_SECS { return; }
+    agent.insert("state".into(), json!("failed"));
+}
+
+fn read_agent_agy(brain: &Path, descriptor: &Value, id: &str, tail: usize, killed: bool) -> Option<(Map<String, Value>, PathBuf)> {
     let f = hangar_antigravity::paths::transcript_in(brain, id)?;
     let Ok(file) = File::open(&f) else { return Some((unreadable(id, mtime(&f)), f)) };
     let mut stream = crate::transcript::AgyStream::for_transcript(Some(&f));
     let mut acc = Acc::default();
+    let mut errored = false;
     for line in BufReader::new(file).split(b'\n') {
         let Ok(line) = line else { return Some((unreadable(id, mtime(&f)), f)) };
         let Some(value) = decode_line(&line) else { continue };
+        errored = value["type"] == "ERROR_MESSAGE";
         for ev in stream.feed(&value) {
             if let Some(ts) = ev.ts { acc.when(ms_iso(Some(&json!(ts * 1000.0)))); }
             match ev.kind {
@@ -763,6 +853,11 @@ fn read_agent_agy(brain: &Path, descriptor: &Value, id: &str, tail: usize) -> Op
     acc.agent_type = descriptor["typeName"].as_str().map(str::to_owned);
     let mut m = acc.into_map(id, mtime(&f), tail);
     if let Some(role) = descriptor["role"].as_str().filter(|r| !r.trim().is_empty()) { m.insert("nickname".into(), role.into()); }
+    let ended = if killed { Some("finished") } else if errored { Some("failed") } else { None };
+    if let Some(state) = ended {
+        m.insert("state".into(), json!(state));
+        m.insert("endedAt".into(), json!(ms_iso(Some(&json!(mtime(&f) * 1000.0)))));
+    }
     Some((m, f))
 }
 
@@ -1072,6 +1167,60 @@ mod tests {
         assert!(get_subagent("antigravity", &jsonl, "../x", 40).is_none());
     }
 
+    /// Subagente do `agy` que terminou em erro ou foi encerrado não manda relatório: o estado vem do que o agy gravou.
+    #[test]
+    fn an_antigravity_subagent_that_errored_or_was_killed_is_not_running() {
+        const PARENT: &str = "d4260961-71cd-4a60-9ae1-410cae6b046d";
+        const ERRORED: &str = "5837ea9c-4418-4a9b-84da-33407ae57b6f";
+        const KILLED: &str = "e7addc04-83fa-4acc-802c-54538338ad72";
+        let root = tempfile::tempdir().unwrap();
+        let brain = root.path();
+        let parent = brain.join(PARENT).join(".system_generated");
+        let jsonl = parent.join("logs/transcript_full.jsonl");
+        write(&jsonl, &[json!({"step_index": 0, "type": "USER_INPUT", "content": "oi"})]);
+        for (id, state) in [(ERRORED, "SUBAGENT_STATE_ALIVE"), (KILLED, "SUBAGENT_STATE_KILLED")] {
+            std::fs::create_dir_all(parent.join("subagents")).unwrap();
+            std::fs::write(parent.join("subagents").join(format!("{id}.json")),
+                json!({"conversationId": id, "subagentDescriptor": {"typeName": "pm-implementador", "role": "Implementador"}, "state": state}).to_string()).unwrap();
+            let last = if id == ERRORED { json!({"step_index": 1, "type": "ERROR_MESSAGE", "content": ""}) }
+                else { json!({"step_index": 1, "type": "PLANNER_RESPONSE", "content": "fazendo"}) };
+            write(&brain.join(id).join(".system_generated/logs/transcript_full.jsonl"),
+                &[json!({"step_index": 0, "type": "USER_INPUT", "content": "faça"}), last]);
+        }
+        let list = list_subagents("antigravity", &jsonl);
+        let state = |id: &str| list.iter().find(|a| a["agentId"] == id).map(|a| (a["state"].clone(), a["endedAt"].is_string())).unwrap();
+        assert_eq!(state(ERRORED), (json!("failed"), true));
+        assert_eq!(state(KILLED), (json!("finished"), true));
+    }
+
+    /// Subagente que morreu por cota não grava erro no próprio transcript: só o principal recebe o aviso do sistema.
+    #[test]
+    fn an_antigravity_subagent_the_system_reports_as_failed_is_failed() {
+        const PARENT: &str = "d4260961-71cd-4a60-9ae1-410cae6b046d";
+        const DIED: &str = "946a2776-fe24-464a-8939-c17ab34556ab";
+        let root = tempfile::tempdir().unwrap();
+        let parent = root.path().join(PARENT).join(".system_generated");
+        let jsonl = parent.join("logs/transcript_full.jsonl");
+        let notice = format!("<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-26T14:07:22Z sender=system priority=MESSAGE_PRIORITY_HIGH content=The subagent Desktop Native Implementer C (self) with id \"{DIED}\" encountered an error and has either stopped or failed to start execution: RESOURCE_EXHAUSTED (code 429): Individual quota reached.\n</SYSTEM_MESSAGE>");
+        write(&jsonl, &[json!({"step_index": 0, "type": "USER_INPUT", "content": "oi"}),
+            json!({"step_index": 1, "type": "SYSTEM_MESSAGE", "created_at": "2026-11-26T14:07:22Z", "content": notice})]);
+        std::fs::create_dir_all(parent.join("subagents")).unwrap();
+        std::fs::write(parent.join("subagents").join(format!("{DIED}.json")),
+            json!({"conversationId": DIED, "subagentDescriptor": {"typeName": "self", "role": "Desktop Native Implementer C"}, "state": "SUBAGENT_STATE_ALIVE"}).to_string()).unwrap();
+        write(&root.path().join(DIED).join(".system_generated/logs/transcript_full.jsonl"),
+            &[json!({"step_index": 0, "type": "USER_INPUT", "content": "faça"}), json!({"step_index": 1, "type": "GENERIC", "content": "Made 1 replacement"})]);
+        let sub_jsonl = root.path().join(DIED).join(".system_generated/logs/transcript_full.jsonl");
+        let at = |t: &str| std::fs::File::options().write(true).open(&sub_jsonl).unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(chrono::DateTime::parse_from_rfc3339(t).unwrap().timestamp() as u64)).unwrap();
+        at("2026-11-26T14:07:20Z");
+        let list = list_subagents("antigravity", &jsonl);
+        assert_eq!(list[0]["state"], "failed");
+        assert_eq!(get_subagent("antigravity", &jsonl, DIED, 40).unwrap()["state"], "failed");
+        // Revivido por uma mensagem nova do principal: voltou a escrever depois do aviso.
+        at("2026-11-26T14:30:00Z");
+        assert!(list_subagents("antigravity", &jsonl)[0].get("state").is_none_or(|state| state != "failed"));
+    }
+
     fn write(p: &Path, lines: &[Value]) {
         std::fs::create_dir_all(p.parent().unwrap()).unwrap();
         std::fs::write(p, lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
@@ -1101,9 +1250,10 @@ mod tests {
         let foreign = dir.path().join("foreign.jsonl");
         write(&own, &[json!({"type": "user"})]);
         claude_agent(dir.path(), "own", "mine", "meu");
-        std::thread::sleep(Duration::from_millis(20));
         write(&foreign, &[json!({"type": "user"})]);
         claude_agent(dir.path(), "foreign", "theirs", "deles");
+        let newer = own.metadata().unwrap().modified().unwrap() + Duration::from_secs(60);
+        std::fs::File::options().write(true).open(&foreign).unwrap().set_modified(newer).unwrap();
 
         let tracked = row(json!({"name": "s", "provider": "claude", "jsonl": own, "tracked": true}));
         let (provider, jsonl) = conversation(&tracked, None).unwrap();
@@ -1162,6 +1312,47 @@ mod tests {
         let mut a = list_subagents("claude", &own).remove(0);
         decorate(&mut a, None, None, None);
         assert_eq!(a["state"], Value::Null);
+    }
+
+    /// O Claude Code regrava o `.meta.json` com `finished` no fim de cada execução; agente lançado de dentro de
+    /// script nunca manda o fim ao plugin nem ao runtime, e o `running` deles ficava para sempre.
+    #[test]
+    fn claude_agent_finished_in_its_meta_is_reported_ended_until_it_writes_again() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let dir = tempfile::tempdir().unwrap();
+        let own = dir.path().join("c.jsonl");
+        claude_agent(dir.path(), "c", "a1", "faz X");
+        let f = dir.path().join("c/subagents/agent-a1.jsonl");
+        let meta = f.with_extension("meta.json");
+        std::fs::write(&meta, r#"{"agentType":"Explore","finished":true}"#).unwrap();
+        let at = |p: &Path, t| std::fs::File::options().write(true).open(p).unwrap().set_modified(t).unwrap();
+        let done = UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        at(&meta, done);
+        at(&f, done + Duration::from_millis(50));
+        let running = AgentLife { state: AgentState::Running, ended_at: None, since: None };
+        let mut a = list_subagents("claude", &own).remove(0);
+        decorate(&mut a, Some(&running), None, None);
+        assert_eq!((a["state"].clone(), a["endedAt"].clone()), (json!("finished"), json!("2027-01-15T08:00:00.000Z")));
+
+        let resumed = AgentLife {
+            state: AgentState::Running,
+            ended_at: None,
+            since: Some("2027-01-15T08:00:00.100Z".into()),
+        };
+        let mut a = list_subagents("claude", &own).remove(0);
+        decorate(&mut a, Some(&resumed), None, None);
+        assert_eq!((a["state"].clone(), a["endedAt"].clone()), (json!("running"), Value::Null));
+
+        at(&meta, done + Duration::from_secs(1));
+        let mut a = list_subagents("claude", &own).remove(0);
+        decorate(&mut a, Some(&resumed), None, None);
+        assert_eq!((a["state"].clone(), a["endedAt"].clone()), (json!("finished"), json!("2027-01-15T08:00:01.000Z")));
+
+        // Uma escrita bem depois do fim indica retomada mesmo sem sinal do plugin.
+        at(&f, done + Duration::from_secs(60));
+        let mut a = list_subagents("claude", &own).remove(0);
+        decorate(&mut a, Some(&running), None, None);
+        assert_eq!(a["state"], "running");
     }
 
     /// O modelo que respondeu, não o apelido do Agent do pai: num motor "opus" vira o modelo do motor.
@@ -1252,6 +1443,7 @@ mod tests {
         let life = AgentLife { state: AgentState::Finished, ended_at: Some("2026-10-13T10:00:09.000Z".into()), since: None };
         decorate(&mut a, Some(&life), Some(NO_PLUGIN), None);
         assert_eq!(pick(&a), json!(["finished", "2026-10-13T10:00:09.000Z", false, NO_PLUGIN]));
+        let mut a = item(json!({}));
         decorate(&mut a, Some(&AgentLife { state: AgentState::Running, ended_at: None, since: None }), None, None);
         assert_eq!(pick(&a), json!(["running", null, true, null]));
 

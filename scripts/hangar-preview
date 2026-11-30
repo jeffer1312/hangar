@@ -13,6 +13,8 @@
 //   hangar-preview wait <@eN|--url texto|--text texto|--idle|Nms> [--timeout ms]   espera algo acontecer
 //   hangar-preview goto <url> | back | reload    navega e espera carregar
 //   hangar-preview eval '<js>'             roda JS na página e imprime o resultado
+//   hangar-preview upload <alvo> <arquivo...>  entrega arquivos ao campo de arquivo ou ao seletor que o alvo abre
+//                                          (sem alvo: o seletor que a página acabou de abrir); só arquivo citado
 //   hangar-preview tema <claro|escuro|sistema>
 //   hangar-preview layout [mobile|desktop|<largura> <altura>]
 //   hangar-preview console [--limpar]      log do console da página
@@ -61,7 +63,7 @@ const PAUSADO = 'o usuario pausou o navegador; espere ele clicar em Retomar no p
 // Endereço do navegador da sessão, para a frase de reabertura quando o app cai no meio do comando.
 let urlAberta = '';
 const VERBOS_SERVIDOR = new Set([
-  'snapshot', 'click', 'fill', 'type', 'press', 'hover', 'wait', 'eval',
+  'snapshot', 'click', 'fill', 'type', 'press', 'hover', 'wait', 'eval', 'upload',
   'tema', 'layout', 'console', 'network', 'text', 'url', 'shot', 'close', 'goto', 'back', 'reload', 'login', 'dialog', 'estado',
 ]);
 
@@ -155,7 +157,8 @@ Identidade: sidecar da sessão no modo sem terminal; tmux no modo com terminal.
     --dados <json>        valores para os campos, com as chaves que você quiser: o Jev casa cada
                           um com o rótulo da página. Campo não coberto cai no LLM pequeno
                           (modelo auxiliar do Jev: JEV_AUX_BASE_URL/_API_KEY/_MODELO/_ESFORCO,
-                          ou JEV_TEXTO_CMD)
+                          ou JEV_TEXTO_CMD). Com JEV_AUX_MODE=session ("a própria sessão" na
+                          página Jev), a dúvida volta para quem chamou, sem modelo por API
   confere <estado>        o Jev diz se a tela já mostra o estado (sai 0 = sim); use antes do shot.
                           Em dúvida, pergunta de novo mandando o print da página ao Jev
                           (objetivo faz o mesmo no passo em que a decisão sai fraca)
@@ -575,6 +578,7 @@ if (cmd === 'tab') {
 
 if (VERBOS_SERVIDOR.has(cmd)) {
   if (cmd === 'eval' && !pos[1]) erro('eval precisa de um trecho JS: hangar-preview eval \'document.title\'');
+  if (cmd === 'upload' && !pos[1]) erro('upload precisa de arquivo: hangar-preview upload <alvo> <arquivo...>');
   const chave = chaveAlvo();
   const cmdArgs = pos.slice(1);
   // Sempre absoluto, resolvido contra o cwd do CLI (é o cwd que o agente conhece) — um caminho
@@ -588,6 +592,7 @@ if (VERBOS_SERVIDOR.has(cmd)) {
       cmdArgs.unshift(join(pastaShots(), `${Date.now()}.png`));
     } else cmdArgs[0] = resolve(cmdArgs[0]);
   }
+  if (cmd === 'upload') resolveUploadPaths(cmdArgs);
   process.exit(await comando(chave, cmd, cmdArgs));
 }
 
@@ -610,6 +615,20 @@ if (cmd === 'folha') {
   process.exit(0);
 }
 
+/**
+ * Arquivo relativo do `upload` vale contra o cwd do agente, como no shot; o alvo vai como veio. `@eN` e `css=` são
+ * sempre alvo, mesmo com arquivo de mesmo nome aqui; fora deles, o primeiro é arquivo quando é absoluto, quando é o
+ * único ou quando existe aqui.
+ */
+function resolveUploadPaths(args) {
+  if (!args.length) return;
+  const first = args[0];
+  const isTarget = /^@e\d+$/.test(first) || first.startsWith('css=');
+  const noTarget = !isTarget && (args.length === 1 || /^([/~]|[A-Za-z]:[\\/]|\\\\)/.test(first)
+    || (existsSync(first) && statSync(first).isFile()));
+  for (let i = noTarget ? 0 : 1; i < args.length; i++) if (!args[i].startsWith('~')) args[i] = resolve(args[i]);
+}
+
 if (cmd === 'batch') {
   const chave = chaveAlvo();
   const linhas = readFileSync(0, 'utf8'); // stdin inteiro
@@ -623,6 +642,7 @@ if (cmd === 'batch') {
     if (aba !== undefined && !Number.isInteger(aba)) {
       erro(`--aba precisa do numero da aba (linha ${i + 1}: ${verbo})`);
     }
+    if (verbo === 'upload') resolveUploadPaths(a);
     const codigo = await comando(chave, verbo, a, aba);
     if (codigo !== 0) {
       console.error(`hangar-preview: batch parou na linha ${i + 1} (${verbo})`);
@@ -772,8 +792,10 @@ function problemaDoEscritor(env = process.env) {
 /**
  * Quem escolhe o passo quando o Jev fica sem alvo: só o modelo auxiliar configurado, nunca um
  * modelo fixo no código. Falta de endereço, chave ou modelo devolve o aviso no lugar do callback.
+ * Com a ajuda pela sessão (`JEV_AUX_MODE=session`) não há callback nem aviso: a dúvida volta a quem chamou.
  */
 function auxiliarDoObjetivo(env = process.env, avisar = () => {}) {
+  if (String(env.JEV_AUX_MODE ?? '').trim() === 'session') return { sessionHelps: true };
   const base = envTexto(env, 'JEV_TEXTO_BASE_URL').replace(/\/$/, '');
   const chave = envTexto(env, 'JEV_TEXTO_API_KEY');
   const modelo = envTexto(env, 'JEV_TEXTO_MODELO');
@@ -968,7 +990,7 @@ if (cmd === 'objetivo') {
   process.on('exit', (codigo) => {
     if (!fechado) gravar({ tipo: 'fim', sucesso: false, parou: `saiu com codigo ${codigo} antes do fim do laco (motivo no stderr)` });
   });
-  const { ajudar, aviso } = auxiliarDoObjetivo(process.env, (texto) => gravar({ tipo: 'aviso', texto }));
+  const { ajudar, aviso, sessionHelps } = auxiliarDoObjetivo(process.env, (texto) => gravar({ tipo: 'aviso', texto }));
   const askJevWithImage = jevAsker(chaveJev);
   const captureWithCeiling = jev.withCaptureCeiling(() => captureScreenshot(chave));
   if (aviso) console.error(`hangar-preview: aviso: ${aviso}`);
@@ -1017,6 +1039,10 @@ if (cmd === 'objetivo') {
     roteiro: resultado.roteiro ?? null, feito: resultado.feito, segundos: (Date.now() - inicio) / 1000 });
   fechado = true;
   console.log(`\nparou: ${resultado.parou}`);
+  // Parada por risco espera a ordem do usuário (permitir_risco), nunca o clique da sessão.
+  if (sessionHelps && resultado.sucesso !== true && !String(resultado.parou ?? '').startsWith('operacao arriscada')) {
+    console.log('a decisão volta para esta sessão: veja a página com `shot` ou `snapshot --refs` e siga com click/fill, ou chame objetivo de novo com o que falta');
+  }
   if (resultado.roteiro) console.log(`roteiro: ${resultado.roteiro}`);
   console.log(`jev: acoes=${resultado.jev.acoes} verificacao=${resultado.jev.verificacao} tempo=${((Date.now() - inicio) / 1000).toFixed(1)}s`);
   // Onde a página ficou, para quem chamou não precisar de um `url` e um `text` a mais. Falha aqui

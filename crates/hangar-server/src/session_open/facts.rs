@@ -305,6 +305,11 @@ async fn engine_models(base: &str, key: &str) -> Result<Vec<Value>, String> {
     Ok(data.iter().filter(|m| m["id"].as_str().is_some_and(|id| !id.is_empty())).cloned().collect())
 }
 
+/// `permissions.defaultMode` do `settings.json` da pasta de conta Claude; `Err` = settings ilegível.
+pub(crate) fn claude_default_mode(config_dir: &Path) -> Result<Option<String>, String> {
+    Ok(read_json(&config_dir.join("settings.json"))?.and_then(|settings| text(&settings["permissions"]["defaultMode"])))
+}
+
 /// `Ok(None)` = arquivo ausente; `Err` = existe e não se lê como JSON.
 fn read_json(path: &Path) -> Result<Option<Value>, String> {
     match crate::runtime::queue::read_replaced(path) {
@@ -341,6 +346,14 @@ fn cliproxy_base(home: &Path) -> Option<String> {
     let config = hangar_cliproxy_setup::config::read(home).ok()??;
     if config.client_keys.is_empty() { return None; }
     config.base_url.ok()
+}
+
+pub(super) fn is_name_claimed(name: &str, take_reserved: bool) -> bool {
+    if take_reserved {
+        super::open::NameClaim::opening_without_reserves(name)
+    } else {
+        super::open::NameClaim::opening(name)
+    }
 }
 
 impl OpenFacts for LocalFacts {
@@ -518,10 +531,11 @@ impl OpenFacts for LocalFacts {
     fn account_mode(&self, config_dir: Option<&str>) -> Result<Option<String>, String> {
         // A conta padrão é a do servidor (`CLAUDE_CONFIG_DIR`), não `~/.claude` fixo.
         let dir = config_dir.map_or_else(|| self.env().claude_base.clone(), |dir| expand_home(dir, &self.env().home));
-        Ok(read_json(&dir.join("settings.json"))?.and_then(|settings| text(&settings["permissions"]["defaultMode"])))
+        claude_default_mode(&dir)
     }
 
     fn name_in_use(&self, name: &str) -> Result<bool, OpenError> {
+        if super::orphans::holds(name) { return Ok(true); }
         if self.headless_sidecar(name).exists() || self.codex_sidecar(name).exists() || self.antigravity_sidecar(name).exists() { return Ok(true); }
         // Sem resposta do multiplexador o nome não está livre: só a ausência conhecida (sem servidor ou
         // sem o programa) é "nenhum pane".
@@ -531,6 +545,10 @@ impl OpenFacts for LocalFacts {
             Err(e) => return Err(super::open::mux_unavailable(e.code)),
         };
         Ok(panes.iter().any(|p| p.session == name))
+    }
+
+    fn name_claimed(&self, name: &str, take_reserved: bool) -> bool {
+        is_name_claimed(name, take_reserved)
     }
 
     fn name_has_leftovers(&self, name: &str) -> Result<bool, OpenError> {
@@ -549,7 +567,7 @@ impl OpenFacts for LocalFacts {
     fn transfer_busy(&self, name: &str) -> Result<bool, OpenError> {
         let base = self.hangar().join("conversation-transfers");
         let digest: String = ring::digest::digest(&ring::digest::SHA256, name.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect();
-        let invalid = || OpenError::new(409, "erro_criacao_sessao", "índice de transferência inválido");
+        let invalid = || OpenError::new(409, "erro_criacao_sessao", "índice de transferência inválido").because("transfer_index_invalid");
         let ids = match read_json(&base.join("indexes").join(format!("session-{digest}.json"))) {
             Ok(None) => return Ok(false),
             Ok(Some(Value::Array(ids))) => ids,

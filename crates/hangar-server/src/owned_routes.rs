@@ -23,8 +23,9 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
         || crate::speech::http::matches(method, path) { return true; }
     // O serviço MCP responde também aos métodos recusados, sem repasse ao Python.
     if matches!(path, "/mcp" | "/mcp/") { return true; }
-    if *method == Method::GET && path == "/api/whoami" { return true; }
-    if matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/auto-report" | "/api/session-defaults" | "/api/session-options" | "/api/tags" | "/api/notice-ignores" | "/api/tour-progress" | "/api/web-ui" | "/api/session-auto-hide") { return true; }
+    if *method == Method::GET && matches!(path, "/api/whoami" | "/api/resource-catalog") { return true; }
+    if matches!(*method, Method::GET | Method::PUT) && matches!(path, "/api/auto-report" | "/api/session-defaults" | "/api/session-options" | "/api/tags" | "/api/notice-ignores" | "/api/tour-progress" | "/api/web-ui" | "/api/session-auto-hide" | "/api/telemetry") { return true; }
+    if (*method == Method::GET && path == "/api/telemetry/owner") || (*method == Method::POST && path == "/api/telemetry") { return true; }
     if (matches!(*method, Method::GET | Method::PUT) && path == "/api/update-channel") { return true; }
     if (*method == Method::GET && path == "/api/atualizacao")
         || (*method == Method::POST && matches!(path, "/api/atualizacao/iniciar" | "/api/atualizacao/reiniciar" | "/api/atualizacao/dev-mode")) { return true; }
@@ -46,6 +47,8 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if *method == Method::POST && path == "/api/keyring/unlock" { return true; }
     // Cofre de senhas (`vault::http`): nunca repassado.
     if crate::vault::http::matches(method, path) { return true; }
+    // Integrações MCP (`integrations::http`): nunca repassado.
+    if crate::integrations::http::matches(method, path) { return true; }
     // Relatório de diagnóstico (`diag_report::report_route`): só o dono, nunca repassado.
     if *method == Method::POST && path == "/api/diag/report" { return true; }
     // SideStore no aparelho do cabo (`device_install::routes`): nunca repassado.
@@ -55,6 +58,11 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if *method == Method::POST && path == "/api/ask-history" { return true; }
     // Code Mode já ligado no settings.json principal (`claude_defaults::code_mode`).
     if *method == Method::GET && path == "/api/claude/code-mode" { return true; }
+    // Balanceamento de sessões (`placement`) e o interromper da filha pedido pelo pai de outra máquina.
+    if (matches!(*method, Method::GET | Method::PUT) && path == "/api/placement/config")
+        || (*method == Method::GET && path == "/api/placement/facts")
+        || (*method == Method::POST && matches!(path, "/api/placement/suggest" | "/api/placement/clone")) { return true; }
+    if *method == Method::POST && path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).is_some_and(|(_, t)| matches!(t, "linked-interrupt" | "child-answer")) { return true; }
     // `peer-address` saiu: o Rust responde qualquer método com o 404 de rota inexistente.
     if path.strip_prefix("/api/sessions/").and_then(|r| r.split_once('/')).is_some_and(|(_, t)| t == "peer-address") { return true; }
     if *method == Method::GET {
@@ -128,6 +136,10 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     }
     // Ocultar da lista (`session_visibility`): só o dono, nunca repassada.
     if matches!(*method, Method::PUT | Method::DELETE) && tail == Some("hidden") {
+        return true;
+    }
+    // Continuar sozinho depois de queda (`auto_continue`): interruptor e Cancelar, só do dono, nunca repassada.
+    if matches!(*method, Method::PUT | Method::DELETE) && tail == Some("auto-continue") {
         return true;
     }
     // A pergunta lateral do Claude, com e sem terminal, e o histórico dela.
@@ -292,5 +304,28 @@ mod tests {
         ] {
             assert!(rust_route(&method, path), "rota de voz fora do Rust: {method} {path}");
         }
+    }
+
+    #[test]
+    fn integrations_routes_belong_to_rust() {
+        for (method, path) in [
+            (Method::GET, "/api/integrations/catalog"),
+            (Method::GET, "/api/integrations"),
+            (Method::POST, "/api/integrations"),
+            (Method::PATCH, "/api/integrations/github"),
+            (Method::DELETE, "/api/integrations/github"),
+            (Method::POST, "/api/integrations/github/oauth/start"),
+            (Method::POST, "/api/integrations/github/oauth/open-on-desktop"),
+            (Method::GET, "/api/integrations/oauth/callback"),
+            (Method::POST, "/api/integrations/github/test"),
+            (Method::GET, "/api/integrations/github/tools"),
+            (Method::POST, "/api/integrations/approvals/req-1"),
+            (Method::DELETE, "/api/integrations/approvals/req-1"),
+        ] {
+            assert!(rust_route(&method, path), "rota de integrações fora do Rust: {method} {path}");
+        }
+        assert!(!rust_route(&Method::GET, "/api/integrations/oauth/other"));
+        assert!(!rust_route(&Method::GET, "/api/integrations/approvals/req-1"));
+        assert!(!rust_route(&Method::POST, "/api/integrations/catalog"));
     }
 }

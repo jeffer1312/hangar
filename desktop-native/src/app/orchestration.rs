@@ -2,7 +2,7 @@
 use super::*;
 use super::device::Remote;
 use super::server_config::chip;
-use super::settings::{Page, settings_box};
+use super::settings::{Page, PageHeader, SettingsPage, settings_alert_banner, settings_box, settings_footer};
 use super::chrome::Skeleton;
 use gpui_kit::component::switch::Switch;
 use serde::Deserialize;
@@ -25,8 +25,12 @@ impl Account {
     fn name(&self) -> &str { if self.apelido.is_empty() { &self.conta } else { &self.apelido } }
 }
 
+fn default_true() -> bool { true }
+
 #[derive(Deserialize)]
 struct OrchestrationData {
+    #[serde(default = "default_true")]
+    active: bool,
     arquivo: String,
     mtime: f64,
     #[serde(rename = "politica")]
@@ -60,6 +64,7 @@ pub(super) struct Orchestration {
 pub(super) enum OrchestrationReply {
     Loaded(u64, Result<Value, Failure>),
     Saved(u64, Policy, bool, Result<Value, Failure>),
+    ActiveSaved(u64, Result<Value, Failure>),
 }
 
 pub(super) fn provider_name(provider: &str) -> &'static str {
@@ -214,6 +219,23 @@ impl Hangar {
         cx.notify();
     }
 
+    fn toggle_orchestration_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        if self.orchestration.saving || self.orchestration.data.loading { return; }
+        self.orchestration.save_seq += 1;
+        let seq = self.orchestration.save_seq;
+        self.orchestration.saving = true;
+        self.orchestration.error = None;
+        self.orchestration.saved = false;
+        let (tx, connection) = (self.tx.clone(), self.connection);
+        self.runtime.spawn(async move {
+            let result = api.server_send(reqwest::Method::PUT, &["orquestracao", "active"], Some(json!({"active": active})), 10).await;
+            let _ = tx.send(Envelope { connection, selection: None,
+                payload: Payload::Orchestration(OrchestrationReply::ActiveSaved(seq, result)) }).await;
+        });
+        cx.notify();
+    }
+
     pub(super) fn receive_orchestration(&mut self, reply: OrchestrationReply, cx: &mut Context<Self>) {
         match reply {
             OrchestrationReply::Loaded(seq, result) => {
@@ -256,57 +278,81 @@ impl Hangar {
                     }
                 }
             }
+            OrchestrationReply::ActiveSaved(seq, result) => {
+                if seq != self.orchestration.save_seq { return; }
+                self.orchestration.saving = false;
+                match result {
+                    Ok(value) => match value.get("active").and_then(Value::as_bool) {
+                        Some(next) if value.get("ok").and_then(Value::as_bool) == Some(true) => {
+                            if let Some(Ok(data)) = &mut self.orchestration.data.value {
+                                data.active = next;
+                                self.orchestration.data.seq += 1;
+                                self.orchestration.saved = true;
+                            }
+                        }
+                        _ => { self.orchestration.error = Some(tr("invalid_response")); }
+                    },
+                    Err(error) => { self.orchestration.error = Some(Self::fetch_failure(&error)); }
+                }
+            }
         }
         cx.notify();
     }
 
-    pub(super) fn render_orchestration(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let title = div().flex().items_center().gap_2()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(Page::Orchestration.title()))
-            .child(chip(tr("server_scope"), theme::muted(), theme::raised()));
-        let page = div().flex().flex_col().gap_4().child(title)
-            .child(self.mark(div().text_sm().text_color(theme::muted()).whitespace_normal()
-                .child(tr("orchestration_intro")), "orchestration_intro"));
+    pub(super) fn render_orchestration(&mut self, cx: &mut Context<Self>) -> SettingsPage {
+        let header = PageHeader::new(Page::Orchestration.title())
+            .badge(chip(tr("server_scope"), theme::muted(), theme::inset()))
+            .lead(self.mark_fixed(div().rounded(px(6.)).child(tr("orchestration_intro")), "orchestration_intro"));
+        let page = div().flex().flex_col().gap_4();
         if self.api.is_none() {
-            return page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))).into_any_element();
+            return SettingsPage::new(header, page.child(div().text_sm().text_color(theme::muted()).child(tr("settings_offline"))));
         }
         if self.orchestration.data.loading {
-            return page.child(div().id("orchestration-loading").role(Role::Status).aria_label(tr("loading"))
+            return SettingsPage::new(header, page.child(div().id("orchestration-loading").role(Role::Status).aria_label(tr("loading"))
                 .children((0..4usize).map(|i| settings_box().id(("orchestration-skeleton", i))
                     .p_3().mb_2().flex_row().items_center().gap_3()
                     .child(Skeleton::new(("orchestration-avatar", i)).size(px(28.)).rounded_full())
                     .child(div().flex().flex_col().gap_2()
                         .child(Skeleton::new(("orchestration-name", i)).w(px(140.)).h(px(12.)))
-                        .child(Skeleton::new(("orchestration-detail", i)).w(px(210.)).h(px(10.)))))))
-                .into_any_element();
+                        .child(Skeleton::new(("orchestration-detail", i)).w(px(210.)).h(px(10.))))))));
         }
         let data = match &self.orchestration.data.value {
             Some(Ok(data)) => data,
-            Some(Err(error)) => return page
-                .child(div().id("orchestration-load-error").role(Role::Alert).text_sm()
-                    .text_color(theme::danger()).whitespace_normal().child(error.clone()))
+            Some(Err(error)) => return SettingsPage::new(header, page.items_start()
+                .child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("orchestration-load-error").role(Role::Alert))
                 .child(Button::new("orchestration-retry").outline().small().label(tr("server_retry"))
-                    .on_click(cx.listener(|this, _, _, cx| this.load_orchestration(cx))))
-                .into_any_element(),
-            None => return page.into_any_element(),
+                    .on_click(cx.listener(|this, _, _, cx| this.load_orchestration(cx))))),
+            None => return SettingsPage::new(header, page),
         };
-        let mut page = page;
+        let mut page = page.child(settings_box().p_3().flex_row().items_center().justify_between().gap_3()
+            .child(div().flex_1().min_w_0().flex().flex_col().gap_1()
+                .child(self.mark(div().font_weight(FontWeight::MEDIUM).child(tr("orchestration_skills_enabled")),
+                    "orchestration_skills_enabled"))
+                .child(self.mark(div().text_sm().text_color(theme::muted()).whitespace_normal()
+                    .child(tr("orchestration_skills_enabled_help")), "orchestration_skills_enabled_help")))
+            .child(Switch::new("orchestration-skills-active").checked(data.active)
+                .disabled(self.orchestration.saving || self.orchestration.data.loading)
+                .accessibility_label(tr("orchestration_skills_enabled"))
+                .on_click(cx.listener(|this, on: &bool, _, cx| this.toggle_orchestration_active(*on, cx)))));
         if data.policy.is_empty() {
-            page = page.child(self.mark(div().text_sm().text_color(theme::muted()).whitespace_normal()
-                .child(tr("orchestration_unrestricted")), "orchestration_unrestricted")
+            page = page.child(self.mark(settings_alert_banner(theme::Alert::Info, tr("orchestration_unrestricted")), "orchestration_unrestricted")
                 .id("orchestration-unrestricted").role(Role::Status));
         }
+        // Com o editor aberto, o desfecho do Salvar fica no rodapé, junto do botão; sem ele, no corpo.
+        let (detail, save) = self.render_orchestration_detail(data, cx);
+        let editing = save.is_some();
+        let save_error = || self.orchestration.error.as_ref().map(|error| settings_alert_banner(theme::Alert::Danger, error.clone())
+            .id("orchestration-save-error").role(Role::Alert));
+        let saved = || self.orchestration.saved.then(|| div().id("orchestration-saved").role(Role::Status).text_sm()
+            .text_color(theme::success()).child(tr("orchestration_saved")));
         page = page
-            .when_some(self.orchestration.error.as_ref(), |el, error| el.child(div().id("orchestration-save-error").role(Role::Alert)
-                .text_sm().text_color(theme::danger()).whitespace_normal().child(error.clone())))
-            .when(self.orchestration.saved, |el| el.child(div().id("orchestration-saved").role(Role::Status).text_sm()
-                .text_color(theme::success()).child(tr("orchestration_saved"))))
+            .when(!editing, |el| el.children(save_error()).children(saved()))
             .when(self.orchestration.reload_required, |el| el.child(Button::new("orchestration-reload")
-                .outline().small().label(tr("orchestration_reload"))
+                .outline().small().self_start().label(tr("orchestration_reload"))
                 .on_click(cx.listener(|this, _, _, cx| this.load_orchestration(cx)))));
         if data.accounts.is_empty() {
-            return page.child(div().text_sm().text_color(theme::muted())
-                .child(tr("orchestration_empty"))).into_any_element();
+            return SettingsPage::new(header, page.child(div().text_sm().text_color(theme::muted())
+                .child(tr("orchestration_empty"))));
         }
         let draft_dirty = self.orchestration.draft.as_ref().is_some_and(|draft| {
             let current = data.policy.iter().find(|p| p.provider == draft.provider &&
@@ -328,8 +374,8 @@ impl Hangar {
                 let (switch_trocar, switch_models) = policy.map_or_else(|| (true, vec!["*".into()]),
                     |p| (p.trocar, p.modelos.clone()));
                 let status = if data.policy.is_empty() { None }
-                    else if forbidden { Some(("orchestration_forbidden", theme::danger())) }
-                    else if policy.is_some_and(|entry| !entry.trocar) { Some(("orchestration_locked", theme::warning())) }
+                    else if forbidden { Some(("orchestration_forbidden", theme::danger_text())) }
+                    else if policy.is_some_and(|entry| !entry.trocar) { Some(("orchestration_locked", theme::warning_text())) }
                     else { None };
                 let mut subtitle = account.conta.clone();
                 if !account.modelos.is_empty() {
@@ -338,7 +384,7 @@ impl Hangar {
                         else { tr("orchestration_model_many").replace("{n}", &account.modelos.len().to_string()) });
                 }
                 let body = div().flex().items_center().gap_2().min_w_0().w_full()
-                    .child(div().size(px(28.)).flex_shrink_0().rounded_full().bg(theme::raised())
+                    .child(div().size(px(28.)).flex_shrink_0().rounded_full().bg(theme::inset())
                         .flex().items_center().justify_center().text_xs().font_weight(FontWeight::BOLD)
                         .text_color(if forbidden { theme::muted() } else { theme::provider(&account.provider).0 })
                         .child(initials(account.name())))
@@ -354,8 +400,8 @@ impl Hangar {
                         .ghost().flex_1().min_w_0().child(body)
                         .disabled(self.orchestration.saving)
                         .on_click(cx.listener(move |this, _, window, cx| this.choose_orchestration(provider.clone(), conta.clone(), window, cx))))
-                    .when(account.reduced, |row| row.child(chip(tr("orchestration_reduced"), theme::muted(), theme::raised()).text_xs()))
-                    .when_some(status, |row, (key, color)| row.child(chip(tr(key), color, theme::raised()).text_xs()))
+                    .when(account.reduced, |row| row.child(chip(tr("orchestration_reduced"), theme::muted(), theme::inset()).text_xs()))
+                    .when_some(status, |row, (key, color)| row.child(chip(tr(key), color, theme::inset()).text_xs()))
                     .child(Switch::new(SharedString::from(format!("orchestration-toggle-{}-{}", account.provider, account.conta)))
                         .checked(!forbidden).disabled(self.orchestration.saving || draft_dirty || self.orchestration.reload_required)
                         .accessibility_label(account.name().to_owned())
@@ -368,18 +414,19 @@ impl Hangar {
                     .child(chrome::provider_glyph(provider, 16.)).child(provider_name(provider)))
                 .children(rows));
         }
-        let detail = self.render_orchestration_detail(data, cx);
         page = page.child(div().flex().flex_wrap().items_start().gap_4().child(list).child(detail));
-        page.into_any_element()
+        SettingsPage::new(header, page).when_some(save, |view, save| view.footer(settings_footer()
+            .children(save_error().map(|error| error.flex_1().min_w_0())).children(saved()).child(save)))
     }
 
-    fn render_orchestration_detail(&self, data: &OrchestrationData, cx: &mut Context<Self>) -> AnyElement {
+    /// O editor da conta escolhida e o Salvar dele, que vai para o rodapé fixo da página.
+    fn render_orchestration_detail(&self, data: &OrchestrationData, cx: &mut Context<Self>) -> (AnyElement, Option<Button>) {
         let Some(draft) = self.orchestration.draft.as_ref() else {
-            return div().flex_1().min_w(px(280.)).p_4().text_color(theme::muted())
-                .child(tr("orchestration_choose_account")).into_any_element();
+            return (div().flex_1().min_w(px(280.)).p_4().text_color(theme::muted())
+                .child(tr("orchestration_choose_account")).into_any_element(), None);
         };
         let Some(account) = data.accounts.iter().find(|i| i.provider == draft.provider && i.conta == draft.conta) else {
-            return div().into_any_element();
+            return (div().into_any_element(), None);
         };
         let all = draft.modelos.iter().any(|m| m == "*");
         let mut models: Vec<(String, String)> = account.modelos.iter().filter_map(|m| {
@@ -398,9 +445,9 @@ impl Hangar {
         let trocar = draft.trocar;
         let selected_models = draft.modelos.clone();
         let disabled = self.orchestration.saving || data.mtime.is_nan();
-        settings_box().flex_1().min_w(px(280.)).p_4().gap_4()
+        let detail = settings_box().flex_1().min_w(px(280.)).p_4().gap_4()
             .child(div().flex().items_center().gap_3()
-                .child(div().size(px(44.)).rounded_full().bg(theme::raised()).flex().items_center().justify_center()
+                .child(div().size(px(44.)).rounded_full().bg(theme::inset()).flex().items_center().justify_center()
                     .font_weight(FontWeight::BOLD).text_color(theme::provider(&account.provider).0).child(initials(account.name())))
                 .child(div().flex().flex_col().min_w_0()
                     .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).truncate().child(account.name().to_owned()))
@@ -461,11 +508,12 @@ impl Hangar {
                     .on_click(cx.listener(|this, _, window, cx| this.add_orchestration_model(window, cx)))))
             .child(div().text_sm().text_color(theme::muted()).whitespace_normal()
                 .child(tr("orchestration_policy_path").replace("{arquivo}", &data.arquivo)))
-            .child(Button::new("orchestration-save").primary().label(if self.orchestration.saving {
-                tr("orchestration_saving") } else { tr("orchestration_save") })
-                .disabled(disabled || self.orchestration.reload_required)
-                .on_click(cx.listener(move |this, _, window, cx| this.save_orchestration(
-                    provider.clone(), conta.clone(), ligada, trocar, selected_models.clone(), window, cx))))
-            .into_any_element()
+            .into_any_element();
+        let save = Button::new("orchestration-save").primary().small().label(if self.orchestration.saving {
+            tr("orchestration_saving") } else { tr("orchestration_save") })
+            .disabled(disabled || self.orchestration.reload_required)
+            .on_click(cx.listener(move |this, _, window, cx| this.save_orchestration(
+                provider.clone(), conta.clone(), ligada, trocar, selected_models.clone(), window, cx)));
+        (detail, Some(save))
     }
 }

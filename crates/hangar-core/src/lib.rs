@@ -36,12 +36,15 @@ pub mod paths;
 #[allow(unsafe_code)]
 pub mod private_acl;
 pub mod process;
+pub mod project;
 pub mod provider_state;
 pub mod pycompat;
 pub mod qr;
 pub mod query;
 pub mod session_dirs;
 pub mod queue_row;
+pub mod runtime_reply;
+pub mod terminal_delivery;
 pub mod terminal_lock;
 // Grupo de processos e job object do Windows: chamadas de `libc` e `windows-sys`.
 #[allow(unsafe_code)]

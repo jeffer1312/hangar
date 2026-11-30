@@ -1,6 +1,6 @@
 use super::{
     AccountKey, AccountLocks, GuardMode, LockError, Provider,
-    environment::{AccountEnvironment, expand},
+    environment::AccountEnvironment,
     storage,
 };
 use serde_json::{Value, json};
@@ -9,87 +9,16 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub use hangar_core::account_env::Account;
+pub use hangar_core::account_env::{Account, resolve_account_path as resolved};
+pub(crate) use hangar_core::account_env::display_account_path as displayed;
 
-#[derive(Debug)]
-pub struct AccountError {
-    pub status: u16,
-    pub code: &'static str,
-    pub message: String,
-    pub params: Value,
-}
-impl AccountError {
-    pub fn new(status: u16, code: &'static str, message: impl Into<String>, params: Value) -> Self {
-        Self {
-            status,
-            code,
-            message: message.into(),
-            params,
-        }
-    }
-    pub fn codex(status: u16, code: &'static str, id: Option<&str>) -> Self {
-        let message = match code {
-            "codex_account_not_found" => "conta Codex não encontrada",
-            "codex_account_exists" => "conta Codex já existe",
-            "codex_account_default_protected" => "a conta padrão do Codex não pode ser apagada",
-            "codex_account_invalid_marker" => "conta Codex inválida",
-            "codex_account_in_use" => "conta Codex está em uso",
-            "codex_account_prepare_required" => "prepare a conta Codex antes do login",
-            "codex_account_auth_storage_invalid" => "a conta Codex precisa usar armazenamento em arquivo",
-            "codex_login_attempt_mismatch" => "a tentativa de login já mudou",
-            "codex_account_delete_failed" => "não foi possível apagar a conta Codex",
-            "codex_account_sign_out_failed" => "o Codex não conseguiu sair da conta",
-            "codex_account_sign_out_unconfirmed" => {
-                "o Codex saiu, mas não consegui confirmar que a conta ficou deslogada"
-            }
-            _ => "operação de conta Codex recusada",
-        };
-        Self::new(
-            status,
-            code,
-            message,
-            id.map(|id| json!({"account_id":id}))
-                .unwrap_or_else(|| json!({})),
-        )
-    }
-    pub fn io() -> Self {
-        Self::new(
-            503,
-            "account_storage_unavailable",
-            "não foi possível consultar as contas",
-            json!({}),
-        )
-    }
-}
-
-pub fn valid_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 32
-        && (name.as_bytes()[0].is_ascii_lowercase() || name.as_bytes()[0].is_ascii_digit())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-}
+pub use hangar_account_catalog::{AccountError, valid_name};
+pub(crate) use hangar_account_catalog::projects_mtime;
 fn canonical(provider: Provider, path: &Path) -> Result<PathBuf, AccountError> {
     AccountKey::new(provider, path)
         .map(|key| key.canonical_home)
         .map_err(|_| AccountError::io())
 }
-pub(crate) fn displayed(path: &Path) -> String {
-    // O prefixo estendido do Windows é detalhe do canonicalize, ausente nos DTOs Python.
-    let value = path.to_string_lossy();
-    value
-        .strip_prefix(r"\\?\UNC\")
-        .map(|rest| format!(r"\\{rest}"))
-        .or_else(|| value.strip_prefix(r"\\?\").map(str::to_owned))
-        .unwrap_or_else(|| value.into_owned())
-}
-pub fn resolved(path: &Path) -> PathBuf {
-    path.canonicalize()
-        .map(|p| PathBuf::from(displayed(&p)))
-        .unwrap_or_else(|_| path.to_owned())
-}
-
 #[derive(Clone)]
 pub struct AccountService {
     pub quotas: super::quotas::Quotas,
@@ -138,256 +67,22 @@ impl AccountService {
         }
     }
     pub fn target(&self, provider: Provider, name: &str) -> PathBuf {
-        self.env.home.join(format!(".{}-{name}", provider.as_str()))
+        hangar_account_catalog::AccountCatalog::new(&self.env).target(provider, name)
     }
     pub fn managed(&self, provider: Provider, path: &Path, name: &str) -> bool {
-        if !storage::real_dir(path) || storage::pending(path) {
-            return false;
-        }
-        let marker = path.join(match provider {
-            Provider::Claude => storage::CLAUDE_MARKER,
-            Provider::Codex => storage::CODEX_MARKER,
-        });
-        if !storage::real_file(&marker) {
-            return false;
-        }
-        if provider == Provider::Claude {
-            return true;
-        }
-        fs::read(marker)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .is_some_and(|data| {
-                data["version"].as_u64() == Some(1) && data["id"].as_str() == Some(name)
-            })
+        hangar_account_catalog::AccountCatalog::new(&self.env).managed(provider, path, name)
     }
     pub fn snapshot(&self, provider: Provider) -> Result<Vec<Account>, AccountError> {
-        let mut accounts = vec![];
-        if provider == Provider::Codex {
-            accounts.push(Account {
-                id: "default".into(),
-                home: resolved(&self.env.codex_default),
-                is_default: true,
-            });
-        }
-        let prefix = format!(".{}-", provider.as_str());
-        let entries = fs::read_dir(&self.env.home).map_err(|_| AccountError::io())?;
-        let mut managed = vec![];
-        for entry in entries {
-            let entry = entry.map_err(|_| AccountError::io())?;
-            let name = entry.file_name();
-            let Some(id) = name.to_str().and_then(|name| name.strip_prefix(&prefix)) else {
-                continue;
-            };
-            if valid_name(id)
-                && !(provider == Provider::Codex && id == "default")
-                && self.managed(provider, &entry.path(), id)
-            {
-                managed.push(Account {
-                    id: id.into(),
-                    home: resolved(&entry.path()),
-                    is_default: false,
-                });
-            }
-        }
-        managed.sort_by(|a, b| a.id.cmp(&b.id));
-        accounts.extend(managed);
-        Ok(accounts)
+        hangar_account_catalog::AccountCatalog::new(&self.env).snapshot(provider)
     }
     pub fn resolve(&self, provider: Provider, id: &str) -> Result<Account, AccountError> {
-        if !valid_name(id) {
-            return Err(if provider == Provider::Codex {
-                AccountError::codex(400, "codex_account_invalid_name", None)
-            } else {
-                AccountError::new(
-                    400,
-                    "erro_conta_nome_invalido",
-                    "nome: use minúsculas, números, '-' ou '_' (até 32 caracteres)",
-                    json!({}),
-                )
-            });
-        }
-        if provider == Provider::Codex && id == "default" {
-            return Ok(Account {
-                id: id.into(),
-                home: resolved(&self.env.codex_default),
-                is_default: true,
-            });
-        }
-        let path = self.target(provider, id);
-        if !storage::real_dir(&path)
-            || (provider == Provider::Claude && !self.managed(provider, &path, id))
-        {
-            return Err(if provider == Provider::Codex {
-                AccountError::codex(404, "codex_account_not_found", Some(id))
-            } else {
-                AccountError::new(
-                    404,
-                    "erro_conta_inexistente",
-                    format!("{} não é uma conta criada pelo hangar", displayed(&path)),
-                    json!({"nome":id}),
-                )
-            });
-        }
-        if !self.managed(provider, &path, id) {
-            return Err(AccountError::codex(
-                409,
-                "codex_account_invalid_marker",
-                Some(id),
-            ));
-        }
-        Ok(Account {
-            id: id.into(),
-            home: resolved(&path),
-            is_default: false,
-        })
+        hangar_account_catalog::AccountCatalog::new(&self.env).resolve(provider, id)
     }
     pub fn claude_catalog(&self) -> Result<Value, AccountError> {
-        let mut entries = vec![];
-        if !self.env.claude_fixed.trim().is_empty() {
-            for item in self
-                .env
-                .claude_fixed
-                .split(',')
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-            {
-                let pair = item.split_once(':').filter(|(label, tail)| {
-                    !(cfg!(windows)
-                        && label.len() == 1
-                        && label.as_bytes()[0].is_ascii_alphabetic()
-                        && tail.starts_with(['\\', '/']))
-                });
-                let (label, path) = pair.unwrap_or(("", item));
-                let path = resolved(&expand(path, &self.env.home));
-                if !storage::pending(&path) {
-                    entries.push((label.trim().to_owned(), path));
-                }
-            }
-        } else {
-            let mut found = vec![];
-            // HOME ausente não tem conta a listar, como o glob do Python; outro erro é falha.
-            let listing = match fs::read_dir(&self.env.home) {
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-                other => Some(other.map_err(|_| AccountError::io())?),
-            };
-            for entry in listing.into_iter().flatten() {
-                let entry = entry.map_err(|_| AccountError::io())?;
-                let path = entry.path();
-                if !entry.file_name().to_string_lossy().starts_with(".claude")
-                    || !storage::real_dir(&path)
-                    || storage::pending(&path)
-                {
-                    continue;
-                }
-                let name = entry.file_name();
-                let name = name.to_string_lossy();
-                let managed = self.managed(
-                    Provider::Claude,
-                    &path,
-                    name.strip_prefix(".claude-").unwrap_or(""),
-                );
-                let unmarked = fs::symlink_metadata(path.join(storage::CLAUDE_MARKER)).is_err();
-                if managed
-                    || (unmarked
-                        && storage::real_file(&path.join(".credentials.json"))
-                        && storage::real_dir(&path.join("projects")))
-                {
-                    found.push(resolved(&path));
-                }
-            }
-            // Empate (sem `projects`) desempata pelo caminho: a ordem do disco muda de máquina para máquina.
-            found.sort_by_cached_key(|path| {
-                (std::cmp::Reverse(projects_mtime(&path.join("projects"))), path.clone())
-            });
-            let base = resolved(&self.env.claude_base);
-            if !found.contains(&base) && !storage::pending(&base) {
-                found.insert(0, base);
-            }
-            entries.extend(found.into_iter().map(|path| (String::new(), path)));
-        }
-        let aliases: Value = fs::read(super::quotas::other::read_path(self.env.home.join(".claude/.hangar-apelidos.json")))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or(Value::Null);
-        let active = canonical(Provider::Claude, &self.env.claude_base)?;
-        let mut seen = std::collections::HashSet::new();
-        let mut output = vec![];
-        for (label, path) in entries {
-            let canonical = canonical(Provider::Claude, &path)?;
-            if !seen.insert(canonical.clone()) {
-                continue;
-            }
-            let path_text = displayed(&path);
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
-            let default_label = name.strip_prefix(".claude-").unwrap_or(&name);
-            let default_label = default_label
-                .strip_prefix(".claude")
-                .unwrap_or(default_label);
-            let label = aliases
-                .get(format!("claude:{path_text}"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|v| !v.is_empty())
-                .unwrap_or(if label.is_empty() {
-                    if default_label.is_empty() {
-                        "default"
-                    } else {
-                        default_label
-                    }
-                } else {
-                    &label
-                });
-            output.push(json!({"path":path_text,"label":label,"active":canonical == active}));
-        }
-        Ok(json!(output))
+        hangar_account_catalog::AccountCatalog::new(&self.env).claude_catalog()
     }
-    pub fn protect_delete(
-        &self,
-        provider: Provider,
-        account: &Account,
-    ) -> Result<(), AccountError> {
-        let key = canonical(provider, &account.home)?;
-        if provider == Provider::Codex {
-            if account.is_default || key == canonical(provider, &self.env.codex_default)? {
-                return Err(AccountError::codex(
-                    409,
-                    "codex_account_default_protected",
-                    Some(&account.id),
-                ));
-            }
-        } else {
-            if key == canonical(provider, &self.env.claude_base)?
-                || key == canonical(provider, &self.env.home.join(".claude"))?
-            {
-                return Err(AccountError::new(
-                    409,
-                    "erro_conta_ativa_backend",
-                    "esta conta é a configuração ativa do backend — não dá pra apagar por aqui",
-                    json!({}),
-                ));
-            }
-            if !self.env.claude_fixed.trim().is_empty()
-                && self
-                    .claude_catalog()?
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|row| {
-                        row["path"].as_str().is_some_and(|path| {
-                            canonical(provider, Path::new(path)).is_ok_and(|path| path == key)
-                        })
-                    })
-            {
-                return Err(AccountError::new(
-                    409,
-                    "erro_conta_lista_fixa",
-                    "CP_CLAUDE_CONFIG_DIRS está setado: esta conta está na lista fixa por ambiente. Remova-a da variável antes de apagar.",
-                    json!({}),
-                ));
-            }
-        }
-        Ok(())
+    pub fn protect_delete(&self, provider: Provider, account: &Account) -> Result<(), AccountError> {
+        hangar_account_catalog::AccountCatalog::new(&self.env).protect_delete(provider, account)
     }
     /// A Task de preparo fornece a semeadura; só o retorno publica o marcador.
     pub fn create(
@@ -624,51 +319,6 @@ impl AccountService {
     }
 }
 
-/// A varredura só ordena a lista por recência: um minuto de atraso na ordem não aparece, a
-/// varredura inteira a cada busca de conta sim. O Python guarda o mesmo minuto.
-pub(crate) fn projects_mtime(path: &Path) -> std::time::SystemTime {
-    use std::{
-        collections::HashMap,
-        sync::{LazyLock, Mutex},
-        time::{Duration, Instant, SystemTime},
-    };
-    static CACHE: LazyLock<Mutex<HashMap<PathBuf, (Instant, SystemTime)>>> =
-        LazyLock::new(Default::default);
-    if let Some((at, value)) = CACHE.lock().unwrap().get(path)
-        && at.elapsed() < Duration::from_secs(60)
-    {
-        return *value;
-    }
-    // Pasta ilegível não entra no cache: congelaria a ordem errada por um minuto.
-    let Ok(entries) = fs::read_dir(path) else {
-        return std::time::UNIX_EPOCH;
-    };
-    let value = latest_mtime(entries);
-    CACHE
-        .lock()
-        .unwrap()
-        .insert(path.to_owned(), (Instant::now(), value));
-    value
-}
-
-fn latest_mtime(entries: fs::ReadDir) -> std::time::SystemTime {
-    let mut latest = std::time::UNIX_EPOCH;
-    for entry in entries.flatten() {
-        if let Ok(meta) = fs::symlink_metadata(entry.path()) {
-            if meta.file_type().is_symlink() {
-                continue;
-            }
-            let time = if meta.is_dir() {
-                fs::read_dir(entry.path()).map_or(latest, latest_mtime)
-            } else {
-                meta.modified().unwrap_or(latest)
-            };
-            latest = latest.max(time);
-        }
-    }
-    latest
-}
-
 pub fn idle_sync() -> Value {
     json!({"status":"idle","trust_pending":false,"issues":[],"etapa":null,"herdado":null})
 }
@@ -693,20 +343,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_home_lists_no_extra_claude_account() {
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("missing").to_string_lossy().into_owned();
-        let service = AccountService::new(AccountEnvironment::from_map(
-            [("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into(),
-        ));
-        let rows = service.claude_catalog().unwrap();
-        assert!(
-            rows.as_array().unwrap().iter().all(|row| row["label"] != "missing"),
-            "{rows}"
-        );
-    }
-
-    #[test]
     fn claude_delete_refuses_while_a_process_carries_the_account() {
         let root = tempfile::tempdir().unwrap();
         let home = root.path().to_string_lossy().into_owned();
@@ -729,23 +365,6 @@ mod tests {
         assert_eq!(error.code, "erro_processos_usam_conta");
         assert_eq!(error.params, json!({"pids":[83]}));
         assert!(account.home.exists());
-    }
-
-    /// Máquina que só tem o arquivo de apelidos do nome antigo (link de arquivo exige privilégio
-    /// no Windows) continua vendo o apelido.
-    #[test]
-    fn alias_falls_back_to_the_old_file_name() {
-        let root = tempfile::tempdir().unwrap();
-        let service = service_in(root.path());
-        let account = service.create(Provider::Claude, "work", |_| Ok(())).unwrap();
-        let id = format!("claude:{}", account.home.to_string_lossy());
-        fs::create_dir_all(root.path().join(".claude")).unwrap();
-        fs::write(root.path().join(".claude/.claude-pocket-apelidos.json"), json!({&id: "Antigo"}).to_string()).unwrap();
-        let labels = || service.claude_catalog().unwrap().as_array().unwrap().iter()
-            .map(|row| row["label"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
-        assert!(labels().contains(&"Antigo".to_owned()), "{:?}", labels());
-        fs::write(root.path().join(".claude/.hangar-apelidos.json"), json!({&id: "Novo"}).to_string()).unwrap();
-        assert!(labels().contains(&"Novo".to_owned()), "o nome novo vence: {:?}", labels());
     }
 
     fn service_in(root: &Path) -> AccountService {

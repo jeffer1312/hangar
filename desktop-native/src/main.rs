@@ -28,6 +28,7 @@ mod port_forward;
 #[cfg(target_os = "linux")]
 mod socks;
 mod queue_panel;
+mod row_layout;
 mod single_instance;
 mod term_view;
 mod status;
@@ -49,7 +50,7 @@ mod a11y_snapshot_tests {
     include!("../vendor/gpui-pre-0.3.12/src/window/a11y/snapshot.rs");
 }
 use gpui_kit::{component::{Root, Theme, ThemeMode}, *};
-use std::{borrow::Cow, sync::Arc};
+use std::{borrow::Cow, sync::{Arc, LazyLock}, time::Instant};
 
 gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, GitBranch, GitPullRequest, ShieldCheck, Video, RotateCcwClock, Paperclip, Plug, SquareSlash,
     Activity, Contrast, Droplet, Image, Keyboard, Layers, Lightbulb, List, Mic, Monitor, RefreshCw, Server, SlidersHorizontal, Type, Users,
@@ -59,7 +60,7 @@ gpui_kit::assets::icon_assets!(ExtraIcons, [ArrowUp, GitBranch, GitPullRequest, 
     CircleStop, Upload, Workflow, CloudDownload, ArrowDownToLine, ArrowUpFromLine, GitFork, Trash, MessageCircleQuestionMark, Brain,
     ListOrdered, CornerUpRight, TextQuote, MousePointerClick, Code, Hourglass,
     CreditCard, House, Laptop, Briefcase, Cloud, KeyRound, Wallet, UserRound, CircleUser, Contact, BadgeCheck, AtSign, Ticket, IdCard,
-    Recycle, ChartLine, PiggyBank, Gauge, Database, Coins, Boxes, TrendingUp, TrendingDown, Package, Puzzle, FlaskConical, UserPlus]);
+    Recycle, ChartLine, ChartBar, PiggyBank, Gauge, Database, Coins, Boxes, TrendingUp, TrendingDown, Package, Puzzle, FlaskConical, UserPlus]);
 
 pub const HANGAR_MARK: &str = "brand/hangar-mark.svg";
 /// Os três arcos da marca da página (`assets/brand/mark.svg`), um arquivo cada: a abertura do Connect acende um depois do outro.
@@ -96,6 +97,15 @@ install_guide!("android-01-abrir-navegador.png", "android-02-baixando.png", "and
     "ios-sidestore-30-adicionar-fonte.png", "ios-sidestore-31-confirmar-fonte.png", "ios-sidestore-32-obter-hangar.png",
     "ios-sidestore-33-confirmar-instalar.png", "ios-sidestore-34-hangar-instalado-pela-fonte.png", "ios-sidestore-39-sair-sem-certificado.png");
 
+/// Logos dos serviços do catálogo de integrações (Simple Icons, CC0), pelo `brand.icon` que o servidor manda.
+fn integration_logo(path: &str) -> Option<&'static [u8]> {
+    macro_rules! logos { ($($name:literal),*) => {{ $(if path == concat!("integrations/", $name, ".svg") {
+        return Some(include_bytes!(concat!("../assets/integrations/", $name, ".svg")));
+    })* None }} }
+    logos!("gmail", "googledrive", "googlecalendar", "notion", "linear", "slack", "figma", "atlassian", "github", "cloudflare",
+        "sentry", "supabase")
+}
+
 struct AppAssets;
 
 impl AssetSource for AppAssets {
@@ -116,7 +126,7 @@ impl AssetSource for AppAssets {
             "providers/antigravity.svg" => return Ok(Some(Cow::Borrowed(include_bytes!("../assets/providers/antigravity.svg")))),
             _ => {}
         }
-        if let Some(bytes) = fileicons::load(path).or_else(|| install_guide(path)) { return Ok(Some(Cow::Borrowed(bytes))); }
+        if let Some(bytes) = fileicons::load(path).or_else(|| install_guide(path)).or_else(|| integration_logo(path)) { return Ok(Some(Cow::Borrowed(bytes))); }
         if let Some(bytes) = ExtraIcons.load(path)? { return Ok(Some(bytes)); }
         gpui_kit::assets::Assets.load(path)
     }
@@ -222,7 +232,11 @@ fn askpass_prompt(mut args: impl Iterator<Item = String>) -> Option<(String, boo
     Some((reason, args.next().as_deref() == Some("--retry")))
 }
 
+/// O início do processo, para o `app.pronto`.
+static STARTED: LazyLock<Instant> = LazyLock::new(Instant::now);
+
 fn main() {
+    LazyLock::force(&STARTED);
     // Antes da instância única: senão esta execução viraria um repasse para a janela e sairia sem imprimir a senha.
     if let Some((reason, retry)) = askpass_prompt(std::env::args()) { std::process::exit(single_instance::askpass_client(&reason, retry)); }
     log_panics();
@@ -238,6 +252,7 @@ fn main() {
     // Lida antes da primeira janela: o tema já nasce na escolha salva. Falha de leitura abre no padrão e aparece na tela.
     let appearance_error = match appearance::load() { Ok(value) => { appearance::set(value); None } Err(e) => Some(e) };
     i18n::set_language(appearance::get().language);
+    row_layout::set(row_layout::load(appearance::get().tabs_full), None);
     let app = gpui_kit::application().with_assets(AppAssets);
     // macOS entrega o link por aqui; Linux e Windows, pela linha de comando (acima).
     app.on_open_urls(move |urls| for url in urls.into_iter().filter(|u| u.starts_with("hangar://")) { let _ = url_tx.try_send(url); });

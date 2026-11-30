@@ -143,6 +143,8 @@ pub struct SessionInfo {
     #[serde(default)] pub ask_form: Option<Value>,
     /// Perguntas esperando resposta fora do terminal (as assíncronas do Codex); a aba mostra "? N".
     #[serde(default)] pub pending_questions: u32,
+    /// Mensagens no painel "Na fila" desta sessão; servidor antigo não manda, e fica zero.
+    #[serde(default)] pub queue_waiting: u32,
     pub problema: Option<String>,
     pub label: Option<String>,
     #[serde(default)] pub startup_steps: Vec<String>,
@@ -191,6 +193,10 @@ pub struct SessionInfo {
     #[serde(default)] pub pair_owner: Option<String>,
     /// Sessão que abriu esta como filha ligada; o servidor só manda se ela está em `pair_peers`.
     #[serde(default)] pub linked_by: Option<String>,
+    /// Pai que esta filha ligada perdeu (fechou ou morreu); ela segue aberta, sem `linked_by`.
+    #[serde(default)] pub orphaned_from: Option<String>,
+    /// O dono desligou o continuar sozinho depois de queda passageira nesta sessão.
+    #[serde(default)] pub auto_continue_off: bool,
     /// Sessão que formou o grupo (`--pair`/`--link`), na visão da máquina desta; o servidor só manda enquanto vale.
     #[serde(default)] pub pair_lead: Option<String>,
     /// Há convite ativo desta sessão (pendente ou já usado): o 🔗 da linha.
@@ -686,6 +692,7 @@ pub struct AskPayload {
 pub struct Delivery {
     pub ok: bool,
     #[serde(default)] pub delivered: bool,
+    #[serde(default)] pub consumed: bool,
     #[serde(default)] pub timing_note: Option<String>,
     /// Pedida "Na conversa": `Some(false)` é a fila comum (servidor que não leva o modo a esta sessão ou anterior a ele).
     #[serde(default)] pub conversation: Option<bool>,

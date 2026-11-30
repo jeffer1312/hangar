@@ -198,6 +198,7 @@ impl OpenFacts for Facts {
     }
     fn account_mode(&self, config_dir: Option<&str>) -> Result<Option<String>, String> { self.local.account_mode(config_dir) }
     fn name_in_use(&self, name: &str) -> Result<bool, OpenError> { self.local.name_in_use(name) }
+    fn name_claimed(&self, name: &str, take_reserved: bool) -> bool { self.local.name_claimed(name, take_reserved) }
     fn name_has_leftovers(&self, name: &str) -> Result<bool, OpenError> { self.local.name_has_leftovers(name) }
     fn transfer_busy(&self, name: &str) -> Result<bool, OpenError> { self.local.transfer_busy(name) }
     fn real_path(&self, path: &str) -> PathBuf { self.local.real_path(path) }
@@ -295,6 +296,7 @@ impl OpenHost for Host {
         self.record.lock().unwrap().runtime_requests.push(json!({"op": "claude_headless.acordar", "name": name}));
     }
     fn prewarm(&self) -> Option<&crate::prewarm::Store> { self.prewarm.as_deref() }
+    fn telemetry(&self) -> Option<&hangar_telemetry::Telemetry> { None }
     /// O transcript que a lista do Python dava aos panes Claude do cenário: o id do comando, na conta do pane.
     fn live_sessions(&self) -> BoxFuture<'_, Result<Vec<(String, String)>, OpenError>> {
         Box::pin(async move {
@@ -378,6 +380,8 @@ pub async fn run_with(scenario: &Value, root: &Path, env: BTreeMap<String, Strin
             let (runtime, server_projects, home) = (tokio::runtime::Handle::current(), host.server_projects(), home.clone());
             let body = if step["json"].is_null() { String::new() } else { step["json"].to_string() };
             let (p, s) = (project.clone(), sid.clone());
+            let caller = step["guest_root"].as_str().map_or(OpenCaller::Owner, |guest| OpenCaller::Guest { root: PathBuf::from(place(guest, root)) });
+            let open_caller = caller.clone();
             let planned = tokio::task::spawn_blocking(move || {
                 let local = super::facts::LocalFacts::new(crate::accounts::environment::AccountEnvironment::from_map(facts_env.clone()), runtime)
                     .with_terminal(crate::list::mux::Mux::with_program(facts_root.join("bin/tmux"), Duration::from_secs(2)),
@@ -386,12 +390,12 @@ pub async fn run_with(scenario: &Value, root: &Path, env: BTreeMap<String, Strin
                 let config_dirs = facts.config_dirs()?;
                 let w = super::archive::Where { home: &home, env: &facts_env, server_projects: &server_projects, config_dirs: &config_dirs, live: &live };
                 let plan = super::archive::plan(&w, &facts, &p, &s, super::archive::ArchiveBody::parse(body.as_bytes())?)?;
-                let resolved = super::resolve_open(&plan.request, &OpenCaller::Owner, &facts)?;
+                let resolved = super::resolve_open(&plan.request, &open_caller, &facts)?;
                 Ok::<_, OpenError>((plan, resolved))
             }).await.unwrap();
             let (status, body) = match planned {
-                Ok((plan, resolved)) => match { let project = plan.project.clone(); super::archive::open(&host, plan, resolved, &project, &sid).await } {
-                    Ok(body) => (200, body),
+                Ok((plan, resolved)) => match { let project = plan.project.clone(); super::archive::open_as(&host, plan, resolved, &project, &sid, &caller).await } {
+                    Ok(opened) => (200, opened.body),
                     Err(error) => (error.status, error.body()),
                 },
                 Err(error) => (error.status, error.body()),

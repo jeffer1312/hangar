@@ -72,6 +72,8 @@ struct Harness {
     reports: Arc<Mutex<Vec<(&'static str, String)>>>,
     list: Arc<hangar_server::list::bridge::ListBridge>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
+    /// O cadastro de convidados com login deste servidor.
+    guests: PathBuf,
 }
 
 impl Drop for Harness {
@@ -131,9 +133,13 @@ impl Harness {
         state.search = search.clone();
         let list = Arc::new(live_list(dir.path(), &home));
         state.list = list.clone();
+        let guests = dir.path().join("guests.json");
+        state.login_guests = Arc::new(hangar_server::login_guests::Service::new(hangar_server::login_guests::Settings {
+            guests: guests.clone(), vault: dir.path().join("vault.json"), runtime_config: dir.path().join("runtime-config.json"),
+            sync_enabled: false, bootstrap: String::new(), secret: b"fixture".to_vec(), secure: false, rate_max: 10.into(), rate_window: 300.into() }));
         let app = router(Arc::new(state));
         let server = tokio::spawn(async move { axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap() });
-        Self { _dir: dir, home, address, client: reqwest::Client::new(), search, reports, list, tasks: vec![server] }
+        Self { _dir: dir, home, address, client: reqwest::Client::new(), search, reports, list, tasks: vec![server], guests }
     }
 
     fn reported(&self, code: &str) -> usize { self.reports.lock().unwrap().iter().filter(|(c, _)| *c == code).count() }
@@ -149,6 +155,74 @@ impl Harness {
     }
 
     fn dir(&self, name: &str) -> String { self.home.join(name).to_string_lossy().into_owned() }
+
+    /// Cadastra a convidada `ana`, presa a `root`, e devolve o token dela.
+    fn guest(&self, root: &str) -> &'static str {
+        let hash = hangar_server::login_guests::store::hash(GUEST.as_bytes());
+        std::fs::write(&self.guests, json!({"guests": [{"id": "ana", "name": "Ana", "root": root, "token_hash": hash}], "sessions": {}})
+            .to_string()).unwrap();
+        GUEST
+    }
+
+    async fn get_as(&self, token: &str, path: &str) -> (u16, Value) {
+        let response = self.client.get(self.url(path)).bearer_auth(token).send().await.unwrap();
+        let status = response.status().as_u16();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+}
+
+const GUEST: &str = "token-da-convidada";
+const NORMAL_PROJECT: &str = "-home-jefferson-Projetos-hangar-computer-control-9c0b634f-t1";
+const NORMAL_SID: &str = "0cc60e6c-eafc-4915-9936-f0c7b81191d9";
+const HANGAR_SID: &str = "75fea57d-2237-43fe-a669-bb1ed97c6eae";
+
+/// O convidado com login vê no Arquivo só as conversas cuja pasta fica dentro da dele, ignora a
+/// conta pedida e não sabe se uma pasta de fora existe; o dono continua vendo tudo.
+#[tokio::test]
+async fn guest_archive_stays_inside_its_root() {
+    for mode in [Mode::Index, Mode::NoIndex] {
+        let h = Harness::new(mode).await;
+        let token = h.guest(NORMAL_CWD);
+        let closed = |rel: &str| h.home.join(rel).canonicalize().unwrap().to_string_lossy().into_owned();
+        std::fs::write(h.home.join(".claude-a/closed-sessions.json"), json!({closed(MTIMES[8]): {"name": "nome-fechado", "closed_at": T0},
+            closed(MTIMES[13]): {"name": "sessao-do-dono", "closed_at": T0}}).to_string()).unwrap();
+        // Conta, caminhos das contas e nome de sessão do dono não chegam ao convidado.
+        let scrubbed = |v: &Value| v.as_array().unwrap().iter().all(|e| e["config_dir"].is_null() && e["conta"] == ""
+            && e["codex_home"].is_null() && e["codex_account"].is_null() && e["name"].is_null());
+        let inside = |v: &Value| !v.as_array().unwrap().is_empty()
+            && v.as_array().unwrap().iter().all(|e| e["cwd"].as_str().is_some_and(|c| Path::new(c).starts_with(NORMAL_CWD)));
+        let (status, folders) = h.get_as(token, "/api/archive").await;
+        assert_eq!(status, 200, "{folders}");
+        assert!(inside(&folders), "{folders}");
+        let (status, recent) = h.get_as(token, "/api/archive/recent").await;
+        assert_eq!(status, 200, "{recent}");
+        assert!(inside(&recent), "{recent}");
+        assert!(scrubbed(&recent), "{recent}");
+        let (status, list) = h.get_as(token, &format!("/api/archive/{NORMAL_PROJECT}?config_dir=/conta/do/dono")).await;
+        assert_eq!(status, 200, "a conta pedida não vale para o convidado: {list}");
+        assert!(inside(&list), "{list}");
+        assert!(scrubbed(&list), "{list}");
+        let (_, owner_list) = h.get(&format!("/api/archive/{NORMAL_PROJECT}")).await;
+        assert!(owner_list.as_array().unwrap().iter().any(|e| e["name"] == "sessao-do-dono" && !e["config_dir"].is_null()), "{owner_list}");
+        assert_eq!(h.get_as(token, &format!("/api/archive/{HANGAR}")).await.0, 404, "pasta de fora é inexistente");
+        let (status, by_cwd) = h.get_as(token, &format!("/api/archive-por-cwd?cwd={}", enc("/home/jefferson/Projetos/hangar"))).await;
+        assert_eq!((status, by_cwd), (200, json!([])));
+        let (status, history) = h.get_as(token, &format!("/api/archive/{NORMAL_PROJECT}/{NORMAL_SID}/history")).await;
+        assert_eq!(status, 200, "{history}");
+        let (status, history) = h.get_as(token, &format!("/api/archive/{HANGAR}/{HANGAR_SID}/history")).await;
+        assert_eq!((status, history["detail"]["code"].as_str()), (404, Some("erro_transcript_nao_encontrado")), "{history}");
+        let response = h.client.post(h.url(&format!("/api/archive/{HANGAR}/{HANGAR_SID}/resume"))).bearer_auth(token).send().await.unwrap();
+        let status = response.status().as_u16();
+        let body: Value = response.json().await.unwrap();
+        assert_eq!((status, body["detail"]["code"].as_str()), (404, Some("erro_transcript_nao_encontrado")), "retomar só do Arquivo dele: {body}");
+        let response = h.client.post(h.url(&format!("/api/archive/{HANGAR}/{HANGAR_SID}/resume"))).bearer_auth(token)
+            .json(&json!({"provider": "bogus"})).send().await.unwrap();
+        let status = response.status().as_u16();
+        let body: Value = response.json().await.unwrap();
+        assert_eq!((status, body["detail"]["code"].as_str()), (400, Some("erro_provider_invalido")), "{body}");
+        let (_, owner) = h.get("/api/archive").await;
+        assert!(owner.as_array().unwrap().iter().any(|f| f["project"] == HANGAR), "o dono continua vendo tudo: {owner}");
+    }
 }
 
 /// A lista do dono com uma sessão Claude viva (`sessao-viva`) no transcript normal da captura.
@@ -1029,5 +1103,79 @@ async fn antigravity_conversations_of_every_account_enter_by_the_history_folder(
         let (_, folders) = h.get("/api/archive").await;
         let agy = folders.as_array().unwrap().iter().find(|f| f["project"] == "-tmp-agy-prova").cloned();
         assert_eq!(agy.map(|f| (f["count"].clone(), f["cwd"].clone())), Some((json!(2), json!("/tmp/agy-prova"))));
+    }
+}
+
+#[tokio::test]
+async fn transferred_claude_without_a_snapshot_remains_listed_without_injected_preview() {
+    let project="-transfer-unreadable";let sid="11111111-1111-4111-8111-111111111111";
+    let h=Harness::with(Mode::NoIndex,|home| {
+        use hangar_conversation_transfer::{ConversationSource,ImportBoundary,Store,TransferPhase,TransferRecord,digest};
+        let source=home.join("source.jsonl");let raw=b"{\"uuid\":\"u\",\"parentUuid\":null,\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":\"Pedido original\"}}\n";
+        std::fs::write(&source,raw).unwrap();
+        let context=hangar_conversation_transfer::portable_context(raw,&source.to_string_lossy(),16000).unwrap();
+        let prefix=hangar_conversation_transfer::claude_history(&context,sid,"/project","opus","2026-11-29T10:00:00Z").unwrap();
+        let path=home.join(".claude-a/projects").join(project).join(format!("{sid}.jsonl"));std::fs::create_dir_all(path.parent().unwrap()).unwrap();std::fs::write(&path,&prefix).unwrap();
+        Store::new(home.join(".hangar/conversation-transfers")).save(&TransferRecord {id:sid.into(),name:"transferred".into(),source_life:"k:key".into(),phase:TransferPhase::Complete,
+            source:Some(ConversationSource {path:source.to_string_lossy().into_owned(),provider:"claude".into(),digest:digest(raw),selected_uuids:vec!["u".into()]}),
+            origin_meta:json!({"provider":"antigravity","key":"key","cwd":"/project"}),destination_meta:Some(json!({"provider":"claude","session_id":sid,"jsonl":path})),
+            boundary:Some(ImportBoundary {thread_id:sid.into(),rollout_path:path.to_string_lossy().into_owned(),min_offset:prefix.len() as u64,imported_item_ids:Vec::new(),prefix_digest:Some(digest(&prefix))}),error_code:None}).unwrap();
+        std::fs::remove_file(source).unwrap();
+    }).await;
+    let (status,folders)=h.get("/api/archive").await;assert_eq!(status,200);
+    assert_eq!(folders.as_array().unwrap().iter().find(|folder|folder["project"] == project).unwrap()["count"],1);
+    let (status,items)=h.get(&format!("/api/archive/{project}")).await;assert_eq!(status,200);assert_eq!(items.as_array().unwrap().len(),1);
+    assert_eq!(items[0]["preview"],"");assert_eq!(items[0]["ultima"],"");
+}
+
+/// A conversa pedida pelo convidado é conferida sozinha: fora do índice, nenhum outro transcript abre.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn guest_history_opens_only_the_conversation_asked() {
+    let h = Harness::new(Mode::NoIndex).await;
+    let token = h.guest(NORMAL_CWD);
+    let roots = [h.home.join(".claude-a/projects"), h.home.join(".claude-b/projects")];
+    let opened = opened_during(&roots, async {
+        let (status, body) = h.get_as(token, &format!("/api/archive/{NORMAL_PROJECT}/{NORMAL_SID}/history")).await;
+        assert_eq!(status, 200, "{body}");
+    }).await;
+    let opened: std::collections::HashSet<PathBuf> = opened.into_iter().collect();
+    assert_eq!(opened, std::collections::HashSet::from([h.home.join(MTIMES[13])]));
+}
+
+/// A mesma conversa em duas contas: a cópia mais nova, dentro da pasta do convidado, é a que o Arquivo
+/// dele mostra; a mais velha, de fora, nunca é a lida, venha a conta dela antes ou depois no catálogo.
+#[tokio::test]
+async fn guest_reads_only_the_copy_its_archive_authorized() {
+    const SID: &str = "0dd0dd0d-0000-4000-8000-000000000001";
+    for (inside, outside) in [(".claude-a", ".claude-b"), (".claude-b", ".claude-a")] {
+        for mode in [Mode::Index, Mode::NoIndex] {
+            let h = Harness::with(mode, |home| {
+                let copy = |account: &str, cwd: &str, word: &str, mtime: u64| {
+                    let dir = home.join(account).join("projects").join(NORMAL_PROJECT);
+                    std::fs::create_dir_all(&dir).unwrap();
+                    let path = dir.join(format!("{SID}.jsonl"));
+                    std::fs::write(&path, format!("{}\n", json!({"type": "user", "uuid": format!("{word}-0"), "cwd": cwd, "sessionId": SID,
+                        "message": {"role": "user", "content": format!("segredo-{word}")}}))).unwrap();
+                    set_mtime(&path, UNIX_EPOCH + Duration::from_secs(mtime));
+                };
+                copy(inside, NORMAL_CWD, "dentro", T0 + 5000);
+                copy(outside, "/home/jefferson/Projetos/hangar", "fora", T0 + 4000);
+            }).await;
+            let token = h.guest(NORMAL_CWD);
+            let case = format!("dentro em {inside}, {}", if mode == Mode::Index { "com índice" } else { "sem índice" });
+            let read = |path: String| { let h = &h; async move {
+                let response = h.client.get(h.url(&path)).bearer_auth(token).send().await.unwrap();
+                (response.status().as_u16(), response.text().await.unwrap())
+            } };
+            let (status, body) = read(format!("/api/archive/{NORMAL_PROJECT}/{SID}/history")).await;
+            assert!(!body.contains("segredo-fora"), "{case}: {body}");
+            assert!(status == 404 || (status == 200 && body.contains("segredo-dentro")), "{case}: {status} {body}");
+            for event in ["fora-0", "dentro-0"] {
+                let (status, body) = read(format!("/api/search/context?project={NORMAL_PROJECT}&session_id={SID}&event_id={event}")).await;
+                assert!(!body.contains("segredo-fora"), "{case}: {body}");
+                assert!(status == 404 || body.contains("segredo-dentro"), "{case}: {status} {body}");
+            }
+        }
     }
 }

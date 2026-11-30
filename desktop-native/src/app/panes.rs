@@ -117,7 +117,9 @@ impl Hangar {
     pub(super) fn pane_element(&self, area: Area, style: StyleRefinement) -> AnyElement {
         // Na chegada da primeira mensagem a conversa, o painel e a faixa de baixo (que, antes de a sessão nascer, desenha a
         // conversa por vir) desenham a cada quadro: a cópia guardada não acompanha a opacidade de quem a envolve.
-        let live = self.landing_active() && matches!(area, Area::Conversation | Area::Side | Area::Bottom);
+        let live = self.landing_active() && matches!(area, Area::Conversation | Area::Side | Area::Bottom)
+            // A peça que o editor das linhas acabou de mudar brilha na barra: a cópia guardada não anima.
+            || matches!(area, Area::Nav) && self.row_flash().is_some();
         self.pane_element_live(area, style, live)
     }
 

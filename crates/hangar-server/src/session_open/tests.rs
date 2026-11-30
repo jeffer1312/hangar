@@ -3,6 +3,7 @@
 use super::*;
 use proptest::prelude::*;
 use regex::Regex;
+use serde_json::{Value, json};
 use std::path::PathBuf;
 
 /// `(nome, fixture)` de cada cenário de criação, em ordem.
@@ -79,20 +80,59 @@ fn link_is_decided_before_opening() {
     let owner = resolve::OpenCaller::Owner;
     let plain = parse(r#"{"name":"f","cwd":"/x","creator":"pai"}"#);
     assert!(!plain.link);
-    assert_eq!(plain.link_plan(&owner).unwrap(), LinkPlan::No);
+    assert_eq!(link_plan(&plain, &owner).unwrap(), LinkPlan::No);
     assert!(serde_json::to_value(&plain).unwrap().get("link").is_none(), "sem link, o pedido segue igual");
     assert!(SessionOpenRequest::parse(br#"{"name":"f","cwd":"/x","link":1}"#).is_err());
     let linked = parse(r#"{"name":"f","cwd":"/x","creator":"pai","link":true}"#);
-    assert_eq!(linked.link_plan(&owner).unwrap(), LinkPlan::Join("pai".into()));
+    assert_eq!(link_plan(&linked, &owner).unwrap(), LinkPlan::Join("pai".into()));
+    // A filha que abre noutra máquina continua ligada à criadora daqui.
+    let elsewhere = parse(r#"{"name":"f","cwd":"/x","creator":"pai","link":true,"machine":"lab"}"#);
+    assert_eq!(link_plan(&elsewhere, &owner).unwrap(), LinkPlan::Join("pai".into()));
     let guest = resolve::OpenCaller::Guest { root: "/x".into() };
-    let refused = linked.link_plan(&guest).unwrap_err();
+    let refused = link_plan(&linked, &guest).unwrap_err();
     assert_eq!((refused.status, refused.code), (403, Some("erro_link_convidado")));
     for body in [r#"{"name":"srv::f","cwd":"/x","creator":"pai","link":true}"#, r#"{"name":"f","cwd":"/x","creator":"srv::pai","link":true}"#] {
-        let refused = parse(body).link_plan(&owner).unwrap_err();
+        let refused = link_plan(&parse(body), &owner).unwrap_err();
         assert_eq!((refused.status, refused.code), (400, Some("erro_link_remoto")), "{body}");
     }
-    let orphan = parse(r#"{"name":"f","cwd":"/x","link":true}"#).link_plan(&owner).unwrap();
+    let orphan = link_plan(&parse(r#"{"name":"f","cwd":"/x","link":true}"#), &owner).unwrap();
     assert_eq!(orphan, LinkPlan::Unlinked("erro_link_sem_criador", "sem sessão criadora, a sessão abriu sem ligação"));
+}
+
+#[test]
+fn a_linked_child_gets_the_child_line_in_the_first_prompt() {
+    use hangar_delegation::guidance::child_prefix;
+    let owner = resolve::OpenCaller::Owner;
+    let link = |body: &str| link_plan(&SessionOpenRequest::parse(body.as_bytes()).unwrap(), &owner).unwrap();
+    let joined = link(r#"{"name":"f","cwd":"/x","creator":"pai","link":true}"#);
+    // A linha só vai quando a ligação deve dar certo: pai fora de grupo `orq` e grupos legíveis.
+    assert_eq!(joined.line_parent(Some(false)), Some("pai"));
+    assert_eq!(joined.line_parent(Some(true)), None, "grupo orq recusa filha ligada");
+    assert_eq!(joined.line_parent(None), None, "sem grupos a ligação falha");
+    assert_eq!(link(r#"{"name":"f","cwd":"/x","creator":"pai"}"#).line_parent(Some(false)), None, "sem link");
+    assert_eq!(link(r#"{"name":"f","cwd":"/x","link":true}"#).line_parent(Some(false)), None, "sem criadora não há pai a nomear");
+
+    // O provedor que vale é o resolvido (o omitido vem da criadora), por isso a linha entra no `Resolved`.
+    let (_, fixture) = create_fixtures().into_iter().find(|(n, _)| n == "create_claude_headless_initial_prompt").unwrap();
+    let resolved = resolve_fixture(&fixture).unwrap();
+    let first_prompt = |provider: AgentProvider, prompt: Option<&str>| {
+        let mut resolved = resolved.clone();
+        resolved.spec.provider = provider;
+        resolved.initial_prompt = prompt.map(str::to_owned);
+        prefix_child_line(&mut resolved, "pai");
+        resolved.initial_prompt
+    };
+    for provider in [AgentProvider::Claude, AgentProvider::Codex, AgentProvider::Antigravity] {
+        let linked = first_prompt(provider, Some("faz a busca")).unwrap_or_else(|| panic!("{provider:?}: o prompt sumiu"));
+        assert!(linked.starts_with(&child_prefix("pai")), "{provider:?}: {linked}");
+        assert!(linked.ends_with("faz a busca"), "{provider:?}: o pedido continua inteiro: {linked}");
+        assert_eq!(linked.matches(&child_prefix("pai")).count(), 1, "{provider:?}: a linha vai uma vez");
+        assert_eq!(first_prompt(provider, None), None, "{provider:?}: sem initial_prompt a filha não ganha um prompt");
+    }
+    // Pi, omp e Kimi não devolvem a resposta: a linha mandaria não responder, e nada voltaria.
+    for provider in [AgentProvider::Pi, AgentProvider::Omp, AgentProvider::Kimi] {
+        assert_eq!(first_prompt(provider, Some("faz a busca")).as_deref(), Some("faz a busca"), "{provider:?}");
+    }
 }
 
 #[test]
@@ -115,6 +155,7 @@ fn reopen_keeps_what_the_change_does_not_name() {
         permission_mode: Some(PermissionMode::Manual), subagent_model: None, customizations: None, jev: true, code_mode: false,
         read_only: false, worktree: None, creator: None, created_at: 1.0, conversation: None,
         name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, hooks_off: false,
+        auto_continue_off: false,
     };
     let change = SessionChange { reason: ChangeReason::Bypass, surface: None, account: None,
         permission_mode: Some(PermissionMode::BypassPermissions), model: None, effort: None, service_tier: None };
@@ -339,6 +380,10 @@ impl resolve::OpenFacts for FixtureFacts {
 
     fn name_in_use(&self, name: &str) -> Result<bool, OpenError> {
         Ok(self.tmux.iter().any(|s| s["name"] == name) || self.sidecar("claude-headless", name).is_some() || self.sidecar("codex-sessions", name).is_some())
+    }
+
+    fn name_claimed(&self, name: &str, take_reserved: bool) -> bool {
+        facts::is_name_claimed(name, take_reserved)
     }
 
     fn name_has_leftovers(&self, _name: &str) -> Result<bool, OpenError> { Ok(false) }
@@ -770,16 +815,54 @@ fn the_saved_default_beats_the_creator_and_fills_model_and_effort() {
     assert_eq!(spec.account, unsaved.account);
 }
 
-/// O `agy` com terminal não abre no modo que pergunta: o `manual` salvo some, o pedido explícito é recusado.
+/// O `agy` com terminal não abre no modo que pergunta: o `manual` salvo cai no padrão do Claude, o pedido explícito é recusado.
 #[test]
 fn antigravity_with_a_terminal_drops_a_saved_manual_and_refuses_an_explicit_one() {
     let mut fixture = with_saved_default("antigravity", json!({"model": "", "effort": "", "permission": "manual"}));
     fixture["scenario"]["steps"][0]["json"]["provider"] = json!("antigravity");
     fixture["scenario"]["steps"][0]["json"]["headless"] = json!(false);
-    assert_eq!(resolve_fixture(&fixture).unwrap().spec.permission_mode, None);
+    fixture["scenario"]["state"]["files"]["<ROOT>/home/.claude/settings.json"] = json!({"permissions": {"defaultMode": "plan"}});
+    assert_eq!(resolve_fixture(&fixture).unwrap().spec.permission_mode, Some(PermissionMode::Plan),
+        "o manual salvo cai no padrão do Claude, o mesmo que a tela mostra");
     fixture["scenario"]["steps"][0]["json"]["permission_mode"] = json!("manual");
     let error = resolve_fixture(&fixture).unwrap_err();
     assert_eq!((error.status, error.code), (409, Some("erro_permissao_manual_sem_terminal")));
+}
+
+/// Sem escolha nem padrão salvo, o `agy` abre no "padrão" do Claude principal da máquina, com e sem terminal; o
+/// pedido e o padrão salvo do Antigravity vencem, e settings ilegível abre no padrão do `agy`.
+#[test]
+fn antigravity_without_a_choice_follows_the_claude_default_mode() {
+    let settings = "<ROOT>/home/.claude/settings.json";
+    for headless in [true, false] {
+        for (mode, expected) in [(Some("bypassPermissions"), Some(PermissionMode::BypassPermissions)),
+            (Some("acceptEdits"), Some(PermissionMode::AcceptEdits)), (Some("plan"), Some(PermissionMode::Plan)),
+            (Some("default"), None), (Some("auto"), None), (None, Some(PermissionMode::BypassPermissions))] {
+            let mut fixture = with_saved_default("antigravity", Value::Null);
+            fixture["scenario"]["steps"][0]["json"]["provider"] = json!("antigravity");
+            fixture["scenario"]["steps"][0]["json"]["headless"] = json!(headless);
+            match mode {
+                Some(mode) => fixture["scenario"]["state"]["files"][settings] = json!({"permissions": {"defaultMode": mode}}),
+                None => { fixture["scenario"]["state"]["files"].as_object_mut().unwrap().remove(settings); }
+            }
+            assert_eq!(resolve_fixture(&fixture).unwrap().spec.permission_mode, expected, "{mode:?} headless={headless}");
+        }
+    }
+    let mut fixture = with_saved_default("antigravity", json!({"model": "", "effort": "", "permission": "plan"}));
+    fixture["scenario"]["steps"][0]["json"]["provider"] = json!("antigravity");
+    fixture["scenario"]["steps"][0]["json"]["headless"] = json!(true);
+    fixture["scenario"]["state"]["files"][settings] = json!({"permissions": {"defaultMode": "bypassPermissions"}});
+    assert_eq!(resolve_fixture(&fixture).unwrap().spec.permission_mode, Some(PermissionMode::Plan), "o padrão salvo vence");
+    fixture["scenario"]["steps"][0]["json"]["permission_mode"] = json!("acceptEdits");
+    assert_eq!(resolve_fixture(&fixture).unwrap().spec.permission_mode, Some(PermissionMode::AcceptEdits), "o pedido vence");
+    let mut fixture = with_saved_default("antigravity", Value::Null);
+    fixture["scenario"]["steps"][0]["json"]["provider"] = json!("antigravity");
+    fixture["scenario"]["steps"][0]["json"]["headless"] = json!(true);
+    let facts = FixtureFacts { broken_mode: true, ..FixtureFacts::of(&fixture) };
+    let request = SessionOpenRequest::parse(&request_body(&fixture)).unwrap();
+    let resolved = resolve::resolve_open(&request, &OWNER, &facts).expect("settings ilegível não impede abrir");
+    assert_eq!(resolved.spec.permission_mode, None);
+    assert!(resolved.warnings.iter().any(|w| w.contains("modo padrão do Claude")));
 }
 
 /// O `agy` grava os dados em `~/.gemini` com qualquer `GEMINI_HOME`: conta adicional é recusada com e sem
@@ -978,6 +1061,25 @@ fn fast_recognizes_cliproxy_client_keys_in_both_config_formats() {
         "engine": "gpt", "model": "gpt-6.1-sol", "service_tier": "default"}).to_string().as_bytes()).unwrap();
     let spec = resolve::resolve_open(&normal, &OWNER, &facts).unwrap().spec;
     assert_eq!(spec.service_tier, None, "Normal num motor sem Fast não vira `service_tier` no provedor");
+}
+
+/// Só o corpo encaminhado por outra máquina nasce do remoto: o pedido direto com o id daqui (`machine`) é uma abertura comum.
+#[test]
+fn only_the_forwarded_body_opens_a_fresh_worktree() {
+    let runtime = test_runtime();
+    let home = tempfile::tempdir().unwrap();
+    let home = home.path().canonicalize().unwrap();
+    for dir in ["work", ".claude"] { std::fs::create_dir_all(home.join(dir)).unwrap(); }
+    let facts = local_facts(&home, &runtime);
+    let fresh = |extra: Value| {
+        let mut body = json!({"name": "s1", "cwd": home.join("work"), "provider": "claude", "headless": false, "branch": "feat"});
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        let request = SessionOpenRequest::parse(body.to_string().as_bytes()).unwrap();
+        resolve::resolve_open(&request, &OWNER, &facts).unwrap().spec.worktree.unwrap().fresh
+    };
+    assert!(!fresh(json!({})));
+    assert!(!fresh(json!({"machine": "pc"})), "id desta máquina: Step::Here, sem o 409 placement_branch_busy");
+    assert!(fresh(json!({"machine": "pc", "placed": true})));
 }
 
 /// Sessão que já existe e perdeu o suporte volta mais devagar em vez de não voltar: Ultra Fast em Fast, Fast na normal.
@@ -1284,6 +1386,25 @@ fn names_longer_than_the_terminal_accepts_are_refused() {
     assert!(resolve_fixture(&fixture).is_ok());
 }
 
+/// Toda recusa de criação da resolução leva a causa fechada da telemetria (`events::HEALTH`).
+#[test]
+fn telemetry_every_creation_refusal_of_the_resolution_has_its_cause() {
+    let causes = hangar_telemetry::events::HEALTH.iter().find(|h| h.code == "erro_criacao_sessao").unwrap().causes;
+    let mut seen = std::collections::BTreeSet::new();
+    for (name, fixture) in create_fixtures() {
+        let Ok(request) = SessionOpenRequest::parse(&request_body(&fixture)) else { continue };
+        let Err(error) = resolve::resolve_open(&request, &OWNER, &FixtureFacts::of(&fixture)) else { continue };
+        if error.code != Some("erro_criacao_sessao") { continue; }
+        let cause = error.cause.unwrap_or_else(|| panic!("{name}: {} sem causa", error.msg));
+        assert!(causes.contains(&cause), "{name}: {cause}");
+        seen.insert(cause);
+    }
+    let (_, mut fixture) = create_fixtures().into_iter().find(|(n, _)| n == "create_claude_terminal_default").unwrap();
+    fixture["scenario"]["steps"][0]["json"]["name"] = json!("a".repeat(65));
+    assert_eq!(resolve_fixture(&fixture).unwrap_err().cause, Some("name_invalid"));
+    assert!(seen.len() >= 3, "{seen:?}");
+}
+
 /// Settings da conta ilegível sem modo pedido: recusa com código, nunca o modo mais permissivo
 /// calado. Com o modo pedido, abre.
 #[test]
@@ -1522,7 +1643,8 @@ fn pretrust_leaves_a_stale_lock_alone() {
     std::fs::write(&file, r#"{"projects": {}}"#).unwrap();
     let lock = home.path().join(".claude.json.lock");
     std::fs::create_dir(&lock).unwrap();
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
+    // Instante fixo bem além dos 10 s de `STALE`: a trava vale como largada sem ler o relógio.
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
     std::fs::File::open(&lock).unwrap().set_modified(old).unwrap();
     claude::pretrust(&file, "/x", false).unwrap();
     let data: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
@@ -1540,8 +1662,9 @@ fn the_folder_is_pretrusted_and_a_foreign_default_model_is_dropped() {
     claude::pretrust(&file, "/x", false).unwrap();
     let data: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(data, json!({"numStartups": 3, "projects": {"/x": {"allowedTools": [], "hasTrustDialogAccepted": true}}}));
-    let before = std::fs::metadata(&file).unwrap().modified().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(20));
+    // mtime fixo no passado: qualquer regravação (tmp+rename) o troca pelo de agora.
+    let before = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    std::fs::OpenOptions::new().write(true).open(&file).unwrap().set_modified(before).unwrap();
     claude::pretrust(&file, "/x", false).unwrap();
     assert_eq!(std::fs::metadata(&file).unwrap().modified().unwrap(), before, "já confiada não reescreve");
     claude::pretrust(&file, "C:\\x\\y", true).unwrap();
@@ -1598,6 +1721,18 @@ fn the_jev_auxiliary_model_falls_back_to_the_browser_one() {
     assert_eq!(keys, ["HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_BASE_URL", "JEV_AUX_MODELO", "JEV_TEXTO_CMD"]);
     assert_eq!(pairs[4].1, "https://h/v1?api-version=2");
     assert_eq!(claude::jev_pairs(false, &runtime), [("HANGAR_JEV".to_owned(), "off".to_owned())]);
+}
+
+/// Ajuda pela sessão: o auxiliar gravado não chega ao pane, e o marcador diz ao hangar-preview que a dúvida volta.
+#[test]
+fn the_session_itself_helps_instead_of_the_auxiliary_model() {
+    let runtime = json!({"jev_api_key": "sk-or-x", "jev_aux_mode": "session", "jev_aux_base_url": "https://api.anthropic.com/v1",
+        "jev_aux_api_key": "sk-ant-x", "jev_aux_modelo": "claude-sonnet-5-5"});
+    let keys: Vec<String> = claude::jev_pairs(true, &runtime).into_iter().map(|(k, _)| k).collect();
+    assert_eq!(keys, ["HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT", "JEV_MODEL", "JEV_AUX_MODE"]);
+    let api = json!({"jev_api_key": "sk-or-x", "jev_aux_mode": "api", "jev_aux_base_url": "https://h/v1", "jev_aux_api_key": "k", "jev_aux_modelo": "m"});
+    let keys: Vec<String> = claude::jev_pairs(true, &api).into_iter().map(|(k, _)| k).collect();
+    assert!(keys.iter().any(|k| k == "JEV_AUX_API_KEY") && !keys.iter().any(|k| k == "JEV_AUX_MODE"), "{keys:?}");
 }
 
 /// O prompt inicial do Claude com terminal é entregue (o Python o perdia calado): vai como o
@@ -2495,10 +2630,12 @@ fn confirm_refuses_a_reserve_when_the_open_has_a_worktree() {
     let mut request = SessionOpenRequest { cwd: cwd.clone(), ..Default::default() };
     let mut adopting = runtime.block_on(adopt::Adopting::take(world.store.clone(), &world.reserve.id, &mut request));
     assert!(adopting.reserve().is_some());
+    assert!(!adopting.was_adopted(), "tirada não é adotada");
     let meta = json!({"cwd": cwd, "key": world.key, "name": "proj", "session_id": world.session_id});
     let mut spec = record::claude_from_meta(&meta, "proj", 0.0).unwrap();
-    spec.worktree = Some(WorktreeSpec { branch: "feat".into(), new_branch: true, base: None, path: Some(cwd.clone()) });
+    spec.worktree = Some(WorktreeSpec { branch: "feat".into(), new_branch: true, base: None, path: Some(cwd.clone()), fresh: false });
     assert!(!runtime.block_on(adopting.confirm(&spec)));
+    assert!(!adopting.was_adopted(), "a abertura que descartou a reserva não conta como pré-aquecida");
     assert_eq!(runtime.block_on(adopting.finish("proj", None))["resultado"], "descartada:pasta_diferente");
     assert_eq!(world.killed(), vec![world.pid]);
 }
@@ -2610,12 +2747,16 @@ fn the_account_guard_covers_the_preparation() {
     let mut holder = None;
     let (raw, _dir, root) = run_contract_with("create_claude_terminal_hangar_account", |_| {}, |root| {
         let home = root.join("home");
-        let script = format!(concat!("exec 9>>'{h}/.hangar-contas.lock'; flock -x 9; touch '{h}/segurando'; i=0\n",
+        let script = format!(concat!("exec 9>>'{h}/.hangar-contas.lock'; flock -x 9; echo segurando; i=0\n",
             "while [ $i -lt 600 ]; do for f in '{h}'/.hangar/account-locks/*.lock; do\n",
             "  [ -e \"$f\" ] && ! flock -n -x \"$f\" true && {{ echo presa > '{h}/guarda'; exit 0; }}\n",
             "done; i=$((i+1)); sleep 0.05; done; echo livre > '{h}/guarda'\n"), h = home.display());
-        holder = Some(std::process::Command::new("sh").arg("-c").arg(script).spawn().unwrap());
-        while !home.join("segurando").exists() { std::thread::sleep(std::time::Duration::from_millis(10)); }
+        let mut child = std::process::Command::new("sh").arg("-c").arg(script).stdout(std::process::Stdio::piped()).spawn().unwrap();
+        // A linha só sai com a trava já presa: é o sinal de que a abertura pode começar.
+        let mut line = String::new();
+        std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.take().unwrap()), &mut line).unwrap();
+        assert_eq!(line, "segurando\n");
+        holder = Some(child);
     });
     holder.unwrap().wait().unwrap();
     assert_eq!(raw["steps"][0]["status"], 200, "{}", raw["steps"][0]["body"]);
@@ -2693,23 +2834,25 @@ fn the_hangar_account_reconciles_in_process() {
     assert_eq!(raw["diary"][1]["conta_id"].as_str(), Some(&digest[..16]), "conta_id = sha256 do caminho, como o Python");
 }
 
-/// A trava das contas presa por outro dono até ele soltar `released` (marcado logo antes de soltar); devolve
-/// se as guardas de conta estavam livres nesse momento.
+/// A trava das contas presa por outro dono até o teste mandar soltar (`released` marcado logo antes de
+/// soltar); a thread devolve se as guardas de conta estavam livres nesse momento.
 #[cfg(target_os = "linux")]
 fn hold_accounts_lock(root: &std::path::Path, released: std::sync::Arc<std::sync::atomic::AtomicBool>)
-    -> std::thread::JoinHandle<bool> {
+    -> (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<bool>) {
+    let (release, wait) = std::sync::mpsc::channel();
     let lock = std::fs::OpenOptions::new().read(true).append(true).create(true).open(root.join("home/.hangar-contas.lock")).unwrap();
     lock.lock().unwrap();
     let guards = root.join("home/.hangar/account-locks");
-    std::thread::spawn(move || {
-        // Teto generoso: a abertura recusa aos 0,3 s e a tarefa da reconciliação para no mesmo prazo.
-        std::thread::sleep(std::time::Duration::from_millis(1500));
+    let holder = std::thread::spawn(move || {
+        // O teste solta depois da recusa; o teto só estoura se a abertura esperar a trava, e aí `released` acusa.
+        let _ = wait.recv_timeout(std::time::Duration::from_secs(10));
         let free = std::fs::read_dir(&guards).into_iter().flatten().flatten()
             .all(|e| std::fs::File::open(e.path()).unwrap().try_lock().is_ok());
         released.store(true, std::sync::atomic::Ordering::SeqCst);
         lock.unlock().unwrap();
         free
-    })
+    });
+    (release, holder)
 }
 
 /// Nada da reconciliação na conta nem no `~/.claude`: nem a memória do projeto ligada.
@@ -2738,7 +2881,9 @@ fn a_stuck_reconciliation_refuses_the_open_at_the_limit() {
         (json!(500), json!("erro_conta_reconciliacao_falhou"),
          json!({"nome_conta": "conta2", "erro": "a reconciliação da conta passou do limite de 0.3 s"})), "{body}");
     assert!(!raw["subprocesses"].as_array().unwrap().iter().any(|p| p["argv"][0] == "new-session"), "nenhum pane");
-    assert!(holder.unwrap().join().unwrap(), "a guarda da conta seguiu presa depois da recusa");
+    let (release, holder) = holder.unwrap();
+    release.send(()).unwrap();
+    assert!(holder.join().unwrap(), "a guarda da conta seguiu presa depois da recusa");
     assert_not_reconciled(&root);
     // D23: a reconciliação que passou do limite deixa o fim dela no diário da abertura.
     let ends: Vec<&Value> = raw["diary"].as_array().unwrap().iter().filter(|e| e["evento"] == "conta.reconciliar.fim").collect();
@@ -2753,7 +2898,7 @@ fn a_stuck_reconciliation_refuses_the_open_at_the_limit() {
 fn the_terminal_command_stops_a_stuck_reconciliation_at_the_limit() {
     let (scenario, _dir, root, env) = contract_setup("create_claude_terminal_hangar_account", |_| {});
     let released = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let holder = hold_accounts_lock(&root, released.clone());
+    let (release, holder) = hold_accounts_lock(&root, released.clone());
     let host = local::LocalHost::new(env.clone(), None).with_reconcile_limit(std::time::Duration::from_millis(300));
     let step: Value = serde_json::from_str(&contract::place(&scenario["steps"][0]["json"].to_string(), &root)).unwrap();
     let request = SessionOpenRequest::parse(step.to_string().as_bytes()).unwrap();
@@ -2767,6 +2912,7 @@ fn the_terminal_command_stops_a_stuck_reconciliation_at_the_limit() {
     assert!(!released.load(std::sync::atomic::Ordering::SeqCst), "o comando esperou a trava presa para terminar");
     let error = opened.err().expect("a reconciliação presa devia recusar");
     assert_eq!((error.status, error.code), (500, Some("erro_conta_reconciliacao_falhou")), "{:?}", error.body());
+    release.send(()).unwrap();
     assert!(holder.join().unwrap(), "a guarda da conta seguiu presa depois da recusa");
     assert_not_reconciled(&root);
     // D23: o fim no limite vai ao diário do comando sem esperar a trava das contas, que é a presa.
@@ -3137,6 +3283,34 @@ fn a_chosen_folder_replaces_the_recorded_one() {
         "a conversa foi junto para a pasta nova: {jsonl}");
     let (_, raw, _dir, _root) = run_resume_patched("archive_resume_claude", chosen, |_| {});
     assert_eq!((&raw["steps"][0]["status"], &raw["steps"][0]["body"]["detail"]["code"]), (&json!(400), &json!("erro_cwd_inexistente")));
+}
+
+/// O convidado retoma a conversa onde ela está; pedir outra pasta, que a levaria junto, é recusado
+/// sem mexer no transcript do dono.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_guest_resumes_in_place_and_never_moves_the_conversation() {
+    let as_guest = |s: &mut Value| s["steps"][0]["guest_root"] = json!("<ROOT>");
+    let (_, raw, _dir, _root) = run_resume_patched("archive_resume_claude", as_guest, |_| {});
+    assert_eq!(raw["steps"][0]["status"], 200, "{}", raw["steps"][0]["body"]);
+    let body = &raw["steps"][0]["body"];
+    for field in ["config_dir", "account_source", "codex_home", "conta"] {
+        assert!(body.get(field).is_none(), "a resposta ao convidado não leva {field} do dono: {body}");
+    }
+    let elsewhere = |s: &mut Value| {
+        s["steps"][0]["guest_root"] = json!("<ROOT>");
+        s["steps"][0]["json"] = json!({"cwd": "<ROOT>/escolhida"});
+    };
+    let (_, raw, _dir, root) = run_resume_patched("archive_resume_claude", elsewhere, |root| std::fs::create_dir(root.join("escolhida")).unwrap());
+    assert_eq!((&raw["steps"][0]["status"], &raw["steps"][0]["body"]["detail"]["code"]), (&json!(409), &json!("erro_retomada_convidado_mover")),
+        "{}", raw["steps"][0]["body"]);
+    let moved = hangar_workspace::worktrees::sanitize_cwd(&root.join("escolhida").to_string_lossy());
+    assert!(!walk_has(&root.join("home"), &moved), "a conversa ficou onde estava");
+}
+
+#[cfg(target_os = "linux")]
+fn walk_has(dir: &std::path::Path, name: &str) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.file_name() == name || (e.path().is_dir() && !e.path().is_symlink() && walk_has(&e.path(), name)))
 }
 
 /// Com o padrão do servidor sem terminal, a conversa do Arquivo volta sem terminal (matriz, item 21): o

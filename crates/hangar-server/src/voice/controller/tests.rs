@@ -123,19 +123,21 @@ async fn launch_with(caps: &[&str], peers: Option<Value>, audio_grace: Duration)
 
 /// `memory`: conteúdo do `memoria.json`, gravado antes de a chamada abrir.
 async fn launch_seeded(caps: &[&str], peers: Option<Value>, audio_grace: Duration, memory: Option<&str>) -> Rig {
-    launch_full(caps, peers, audio_grace, memory, None).await
+    launch_full(caps, peers, audio_grace, memory, None, None).await
 }
 
 /// Chamada viva como `rig`, com o HCC trocado por `computer`.
 async fn rig_computer(computer: ComputerRunner) -> Rig {
-    let mut rig = launch_full(&[], None, Duration::from_secs(600), None, Some(computer)).await;
+    let mut rig = launch_full(&[], None, Duration::from_secs(600), None, Some(computer), None).await;
     rig.to_ctl.send(ToController::Device(ClientMsg::Offer { sdp: "v=0 offer".into() })).unwrap();
     loop { if let ServerMsg::Answer { .. } = rig.device.recv().await.unwrap() { break; } }
     rig.to_ctl.send(ToController::Device(ClientMsg::Live)).unwrap();
     rig
 }
 
-async fn launch_full(caps: &[&str], peers: Option<Value>, audio_grace: Duration, memory: Option<&str>, computer: Option<ComputerRunner>) -> Rig {
+/// `guest_root`: a chamada é de um convidado com login com essa pasta.
+async fn launch_full(caps: &[&str], peers: Option<Value>, audio_grace: Duration, memory: Option<&str>, computer: Option<ComputerRunner>,
+    guest_root: Option<&str>) -> Rig {
     let dir = tempfile::tempdir().unwrap();
     if let Some(body) = memory {
         std::fs::create_dir_all(dir.path().join("voz")).unwrap();
@@ -148,14 +150,14 @@ async fn launch_full(caps: &[&str], peers: Option<Value>, audio_grace: Duration,
     }));
     let addr = fake_api(api.clone()).await;
     // Token longo: a `hangar_api` troca cada ocorrência dele por `[token]` na resposta.
-    let machines = Arc::new(Machines { own: SelfApi::new(addr, "tok-dono"), peers: Arc::new(PeerClient::new(PeerBook::new(peers_path))), own_label: "casa".into() });
+    let machines = Arc::new(Machines { own: SelfApi::new(addr, "tok-dono"), peers: Arc::new(PeerClient::new(PeerBook::new(peers_path))), own_label: "casa".into(), guest_root: guest_root.map(Into::into) });
     let caps: Vec<String> = caps.iter().map(|c| (*c).to_owned()).collect();
     let (spawn, seen, push) = fake_app_server();
     let (tx, events) = async_channel::unbounded();
     let options = CallOptions { voice: None, context: "ctx".into(), cwd: None, target: "hangar".into(), organizer: ModeModels::default(),
         tools: tools_for(&caps), handoff_same_thread: true, voice_dir: dir.path().join("voz"), audio_grace,
         hangar_mcp: Some(json!({"enabled": true, "url": format!("http://{addr}/mcp/"), "http_headers": {"X-Hangar-Voice": "n.sig"}})),
-        command_limit: crate::voice::call::COMMAND_LIMIT, result_silence: crate::voice::organizer::RESULT_SILENCE, style: Default::default() };
+        command_limit: crate::voice::call::COMMAND_LIMIT, result_silence: crate::voice::organizer::RESULT_SILENCE, style: Default::default(), guest_root: None };
     let voice = Voice::start(options, spawn, tx);
     let (link, device) = DeviceLink::channel(caps, Some(Screen { server: String::new(), name: "hangar".into() }));
     let diag = DiagClient::new();
@@ -1132,6 +1134,20 @@ async fn interrupt_session_asks_then_interrupts() {
     push_tool(&rig.push, "i2", "interrupt_session", json!({"name": "web", "confirmed": true}), "turn-2");
     assert_eq!(text(&rig.reply("i2").await), "Sessão web interrompida.");
     assert_eq!(rig.api.lock().unwrap().interrupted, vec!["web".to_owned()]);
+}
+
+/// O convidado abre na pasta dele quando não diz outra, e conta, motor e permissão ficam com o servidor.
+#[tokio::test]
+async fn guest_open_session_lands_in_the_guest_folder_without_owner_choices() {
+    let mut rig = launch_full(&[], None, Duration::from_secs(600), None, None, Some("/p/ana")).await;
+    rig.to_ctl.send(ToController::Device(ClientMsg::Offer { sdp: "v=0 offer".into() })).unwrap();
+    loop { if let ServerMsg::Answer { .. } = rig.device.recv().await.unwrap() { break; } }
+    push_speech(&rig.push, "turn-1", "abre uma sessão nova em modo plano na outra conta");
+    push_tool(&rig.push, "n1", "open_session", json!({"name": "x", "permission": "plan", "account": "/h/.claude-b", "engine": "kimi"}), "turn-1");
+    assert_eq!(rig.reply("n1").await["success"], true);
+    let created = rig.api.lock().unwrap().created.clone();
+    assert_eq!(created[0]["cwd"], "/p/ana");
+    for key in ["config_dir", "engine", "permission_mode"] { assert!(created[0].get(key).is_none(), "{key}: {}", created[0]); }
 }
 
 #[tokio::test]

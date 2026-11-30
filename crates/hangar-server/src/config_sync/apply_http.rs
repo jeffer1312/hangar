@@ -199,14 +199,16 @@ async fn work(
         backups,
         programs,
         report: Default::default(),
-        accounts: state.accounts.clone(),
-        runtime_config: super::runtime::RuntimeConfig::from_state(&state),
+        services: super::apply::Services {
+            accounts: state.accounts.clone(),
+            runtime_config: super::runtime::RuntimeConfig::from_state(&state),
+        },
     };
     let mut result = super::apply_run::run_items(apply, &chosen)
         .await
         .map_err(|error| (StatusCode::INTERNAL_SERVER_ERROR, error))?;
     let codex_enabled = result
-        .runtime_config
+        .services.runtime_config
         .as_ref()
         .map(|config| crate::orchestration::truthy(&config.get("codex_sync")))
         .unwrap_or(true);

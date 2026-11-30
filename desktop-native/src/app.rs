@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 mod activity;
 mod session_tabs;
+mod row_pieces;
+pub(crate) use row_pieces::flash_look;
 mod tab_preview;
 mod backdrop;
 mod baton;
@@ -23,6 +25,7 @@ pub(crate) mod chrome;
 mod computer;
 mod whatsapp;
 mod controls;
+pub(crate) use controls::control_option;
 mod plan_review;
 mod create;
 mod device;
@@ -40,6 +43,8 @@ mod hangar_live;
 mod harness;
 mod keyring;
 mod plugins;
+mod integrations;
+mod integration_requests;
 mod vault;
 mod vault_requests;
 mod whatsapp_outbox;
@@ -55,6 +60,7 @@ mod disk;
 mod player;
 mod machines;
 mod status;
+pub(crate) mod resource_catalog;
 mod orchestration;
 mod orq_roles;
 mod orq_panel;
@@ -79,6 +85,7 @@ mod mention;
 mod server_config;
 mod scheduled;
 mod worktree_settings;
+mod placement;
 mod auto_hide;
 mod invite;
 mod pair_accept;
@@ -92,7 +99,7 @@ pub(crate) use quotes::ref_chip;
 pub(crate) use desktop_look::{call_button as desktop_call_button, desktop_summary, group_block as desktop_group_block, summary_button as desktop_summary_button};
 pub(crate) use session_tabs::{PlateMark, PlateSegment, plate, tab_frame, tab_title, with_context_ring};
 pub(crate) use tags::{account_icon, machine_icon};
-pub(crate) use notice_line::{api_error_box, fix_open_button, fix_result_row, ignore_button, ignored_text, notice_action_button, notice_body,
+pub(crate) use notice_line::{api_error_box, auto_continue_row, fix_open_button, fix_result_row, ignore_button, ignored_text, notice_action_button, notice_body,
     notice_fixed, notice_fixing, notice_head, notice_head_marked, notice_reinstalled, notice_rule_line, notice_spin, undo_button};
 pub(crate) use voice_ui::{call_actions, call_footer, call_header, call_status, equalizer as voice_equalizer, mute_button, speech_pause_button, stop_button};
 pub(crate) use rename_suggest::{Strip as RenameStrip, beta_rename_strip, rename_strip};
@@ -101,9 +108,11 @@ pub(crate) use settings::segments_preview;
 pub(crate) use whatsapp::{ConnectedFacts as WhatsAppConnected, connected_summary as whatsapp_connected_summary, pair_card as whatsapp_pair_card,
     qr_row as whatsapp_qr_row, risk_box as whatsapp_risk_box, usage_box as whatsapp_usage_box};
 pub(crate) use vault_requests::{approve_body, approve_title, request_button, request_card, request_command, request_heading, request_pair};
-pub(crate) use whatsapp_outbox::{Draft as WhatsAppDraft, countdown_label as whatsapp_countdown_label, draft_card as whatsapp_draft_card,
+pub(crate) use whatsapp_outbox::{Draft as WhatsAppDraft, TextBlock as WhatsAppTextBlock, avatar_image as whatsapp_avatar_image,
+    countdown_label as whatsapp_countdown_label, draft_card as whatsapp_draft_card, edit_button as whatsapp_edit_button,
     mark_invisibles as whatsapp_mark_invisibles};
 pub(crate) use create::{base_button, base_row, mode_row, provider_segment, provider_track, quiet_button, worktree_field_label, worktree_warning};
+pub(crate) use placement::reason_text as placement_reason_text;
 pub(crate) use reviews::{Comment as ReviewComment, Summary as ReviewSummary, Thread as ReviewThread,
     row_view as review_row_view, thread_actions as review_thread_actions, thread_box as review_thread_box, thread_buttons as review_thread_buttons};
 pub(crate) use scheduled::{row_frame as scheduled_row_frame, row_text as scheduled_row_text};
@@ -118,6 +127,7 @@ pub(crate) use sign_in::{account_top as sign_in_account_top, default_picks as si
 pub(crate) use viewer::{STRIP_THUMB, play_badge, show_in_chat_button, strip_day, strip_frame, strip_row, strip_thumb, strip_window, viewer_counter,
     viewer_stage, viewer_title};
 pub(crate) use media_panel::{media_cell, media_cell_side, media_day_title, media_filter_chip, media_filter_row, media_grid_row, media_section_tabs};
+pub(crate) use machines::{Consent, ConsentChoice, TELEMETRY_B_SCOPE, consent_row, telemetry_doc_row};
 pub(crate) use settings::{memory_dream, news_group_heading, news_kind_icon, news_kind_pill, news_markdown_block, setting_row, settings_box};
 pub(crate) use plugins::{plugin_meta, plugin_name, plugin_switch, plugin_update_button, reopen_notice as plugins_reopen_notice,
     row_box as plugin_row_box, text_block as plugin_text_block};
@@ -130,7 +140,10 @@ pub(crate) use controls::{picker as model_picker, providers as provider_picker};
 pub(crate) use search::{ScopeFound, highlighted as search_highlighted, search_agent_label, search_chat_header, search_chat_sub, search_field, search_filter_chip, search_found_frame,
     search_group_frame, search_group_header, search_group_sub, search_hit_line, search_live_label, search_open_look, search_scope_block,
     search_scope_summary, search_status_line, search_who};
-pub(crate) use sidebar::{Sub as RowSub, group_header_look, menu_item_height, menu_item_look, menu_label, menu_list_look, menu_surface_look};
+pub(crate) use connect::{COMPUTER_MENU_WIDTH, ComputerLook, computer_add_button, computer_block, computer_columns,
+    computer_menu_button, computer_remove_item, computers_grid, computers_head, this_computer_off_button};
+pub(crate) use sidebar::{Sub as RowSub, close_children_buttons, close_children_footer, close_children_text, group_header_look, menu_item_height,
+    menu_item_look, menu_label, menu_list_look, menu_surface_look};
 mod shortcuts;
 mod shortcut_transfer;
 mod keyboard;
@@ -202,6 +215,8 @@ const COLUMN: f32 = 780.;
 /// Abrir a sessão pede só a cauda que enche a tela: o backend lê o transcript de trás para a frente, e a janela
 /// inteira (`HISTORY_PAGE`) custa muito mais em transcript grande. Ela vem logo depois, por baixo.
 const FIRST_PAGE: usize = 60;
+/// Stream que nunca assenta não segura a conversa além disto.
+const HISTORY_HOLD_MAX: Duration = Duration::from_millis(400);
 const HISTORY_PAGE: usize = 400;
 
 /// Conexão, máquina e nome da sessão aberta (`session_owner`).
@@ -395,6 +410,9 @@ fn problem_banner(state: &SessionState, panel_stalled: bool) -> Option<String> {
     // O painel "Na fila" já mostra a entrega parada, com o Reabrir.
     if panel_stalled && state.problema.as_deref() == Some(STALLED) { return None; }
     let code = state.problema.as_deref().filter(|code| !code.trim().is_empty());
+    if code == Some("limit_switch_failed") && let Some(text) = state.problema_detalhe.as_deref().and_then(auto_continue_capped_text) {
+        return Some(text);
+    }
     match code.and_then(problem_text) {
         Some(text) => Some(match state.problema_detalhe.as_deref().and_then(|d| d.lines().next()).filter(|d| !d.trim().is_empty()) {
             Some(detail) => format!("{text} — {detail}"),
@@ -406,6 +424,13 @@ fn problem_banner(state: &SessionState, panel_stalled: bool) -> Option<String> {
 
 /// A frase do web para o código de problema, se houver.
 fn problem_text(code: &str) -> Option<String> { crate::i18n::tr_web(&format!("problema_{code}"), &HashMap::new()) }
+
+/// Um teto do continuar sozinho barrou (`auto_continue_capped`, ou com `:<teto>`): a frase do teto, nunca o código cru.
+/// Teto sem frase própria fica com a geral.
+fn auto_continue_capped_text(detail: &str) -> Option<String> {
+    let cap = detail.trim().strip_prefix("auto_continue_capped").filter(|cap| cap.is_empty() || cap.starts_with(':'))?;
+    problem_text(&format!("auto_continue_capped{}", cap.replace(':', "_"))).or_else(|| problem_text("auto_continue_capped"))
+}
 
 /// O `list_error` da lista sobre o erro mostrado: aviso só sem linha nenhuma na tela. Com a lista anterior de pé,
 /// uma rodada que falhou é diagnóstico (a próxima costuma voltar) e vai ao log (o `native.log`: lançado pelo
@@ -455,7 +480,8 @@ enum Payload {
     History(u64, usize, Result<api::History, Failure>),
     // Mensagem entregue e o texto do campo que a originou (com anexo os dois diferem).
     Sent(SessionKey, String, String, Result<Delivery, Failure>),
-    Interrupted(SessionKey, Result<(), Failure>),
+    /// `bool`: o pedido levou `clear` (havia texto a devolver ao campo).
+    Interrupted(SessionKey, bool, Result<(), Failure>),
     Acted(SessionKey, Action, String, Result<serde_json::Value, Failure>),
     Files(SessionKey, Option<SessionOwner>, u64, Vec<Result<Picked, String>>),
     // `None` marca o início do envio daquele anexo.
@@ -480,6 +506,8 @@ enum Payload {
     // Rede local ou Connect aprendidos para a máquina deste endereço salvo.
     Route(String, api::route::Learned),
     AppearanceSaved(Result<(), String>),
+    /// Gravação do layout das linhas: falha vira aviso próprio, sem tocar na nota da Aparência.
+    RowLayoutSaved(Result<(), String>),
     // Paleta do papel de parede pedida à conexão atual (`GET /api/desktop/palette`), com o número do pedido.
     DesktopPalette(u64, Result<Value, Failure>),
     // Imagem do fundo já decodificada, com o número do pedido; `None` = a mesma foto que já está na tela.
@@ -496,6 +524,7 @@ enum Payload {
     Device(device::DeviceReply),
     // Contas e modelos da conexão atual.
     Accounts(accounts::AccountsReply),
+    ResourceCatalog(u64, Result<Value, Failure>),
     Orchestration(orchestration::OrchestrationReply),
     // Página Atalhos da conexão atual.
     Shortcuts(shortcuts::ShortcutsReply),
@@ -593,6 +622,8 @@ enum Reply {
 }
 
 pub struct Picked { name: String, bytes: Vec<u8> }
+
+type NewChatSnapshot = (u64, String, Vec<u64>);
 
 #[derive(Clone)]
 /// `sent`: quanto já saiu do envio em curso (enviado, total).
@@ -785,6 +816,9 @@ pub struct Hangar {
     loading: bool,
     history_started: bool,
     history_installed: bool,
+    stream_caught_up: bool,
+    /// Retido até o stream assentar, para o estado, o mod e a fila não empurrarem a conversa depois.
+    held_history: Option<Envelope>,
     pending_chat: Vec<ChatUpdate>,
     history_limit: usize,
     has_older: bool,
@@ -828,10 +862,14 @@ pub struct Hangar {
     keyring: HashMap<String, keyring::Prompt>,
     /// Pedidos do cofre esperando resposta, pelo evento `vault` da lista de cada máquina dona (chave `servers::norm`).
     vault: HashMap<String, Entity<vault_requests::VaultRequests>>,
+    /// Pedidos de aprovação de escrita das integrações MCP esperando resposta (evento `integrations_approvals`).
+    integrations: HashMap<String, Entity<integration_requests::IntegrationRequests>>,
     /// Rascunhos de WhatsApp esperando Enviar ou Recusar, pelo evento `whatsapp_outbox` da lista de cada máquina (chave `servers::norm`).
     whatsapp_outbox: HashMap<String, Entity<whatsapp_outbox::WhatsAppOutbox>>,
     /// Página Cofre aberta, com a conexão em que nasceu.
     vault_page: Option<(u64, Entity<vault::VaultPage>)>,
+    /// Página Integrações aberta, com a conexão em que nasceu.
+    integrations_page: Option<(u64, Entity<integrations::IntegrationsPage>)>,
     /// Página Plugins aberta, com a conexão em que nasceu.
     plugins_page: Option<(u64, Entity<plugins::PluginsPage>)>,
     /// Atualizações e Manual das Configurações: o que foi lido e onde a pessoa está nas duas páginas.
@@ -1024,6 +1062,7 @@ pub struct Hangar {
     grain: Arc<RenderImage>,
     device: device::Device,
     accounts: accounts::Accounts,
+    resource_catalog: resource_catalog::CatalogPage,
     orchestration: orchestration::Orchestration,
     orq_history: Option<orq_history::History>,
     orq_history_serial: u64,
@@ -1038,6 +1077,7 @@ pub struct Hangar {
     server_config: server_config::ServerConfig,
     scheduled: scheduled::Scheduled,
     worktree_settings: worktree_settings::WorktreeSettings,
+    placement: placement::PlacementSettings,
     auto_hide: auto_hide::AutoHidePage,
     sync: sync::Sync,
     guests: guests::Guests,
@@ -1059,6 +1099,7 @@ pub struct Hangar {
     topbar: topbar::TopBar,
     window_tray: window_tray::WindowTray,
     presence: presence::Presence,
+    client_telemetry: device::ClientTelemetry,
     system_notifications: SystemNotifications,
     computer: computer::Computer,
     whatsapp: whatsapp::WhatsApp,
@@ -1088,6 +1129,8 @@ pub struct Hangar {
     landing: Option<landing::Landing>,
     /// A mensagem mandada da tela sem sessão, mostrada como enviada até o transcript trazer a real (`landing.rs`).
     opening: Option<landing::Opening>,
+    /// O que estava no campo da tela sem sessão no Enviar que esperou a conta do Antigravity reler.
+    agy_resend: Option<NewChatSnapshot>,
     /// O painel direito do último quadro (conversa e largura), para ver quando ele abre ou fecha.
     side_seen: Option<(Option<SessionKey>, Option<f32>)>,
     /// O painel entrando ou saindo: quando começou, se está abrindo e a largura dele.
@@ -1169,6 +1212,7 @@ fn show_system_notification(title: &str, body: &str) {
 impl Hangar {
     pub fn new(runtime: Arc<Runtime>, appearance_error: Option<String>, crash: Option<String>, links: async_channel::Receiver<String>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.set_global(links::Owner(cx.entity().downgrade()));
+        let mut client_telemetry = device::ClientTelemetry::new(crash.as_deref());
         if let Some(error) = crash {
             cx.defer_in(window, move |_, window, cx| {
                 let desc = tr("crash_desc").replace("{error}", &error);
@@ -1188,6 +1232,7 @@ impl Hangar {
         }).detach();
         cx.defer_in(window, |this, _, cx| this.sync_tray(cx));
         cx.defer_in(window, |this, _, cx| this.start_presence(cx));
+        cx.defer_in(window, |this, _, cx| this.start_client_telemetry(cx));
         let tray_owner = cx.weak_entity();
         window.on_window_should_close(cx, move |window, cx| {
             let Some(this) = tray_owner.upgrade() else { return true };
@@ -1227,6 +1272,8 @@ impl Hangar {
         // estava rodando reabre onde parou.
         let resume = setup::saved_run();
         let probe = saved.is_none() && resume.is_none() && !setup::demo() && setup::supported();
+        // O assistente aberto cobre a lista: a primeira lista que chegar não é a tela que a pessoa vê.
+        if resume.is_some() || setup::demo() || setup::interrupted_fix() { client_telemetry.take_app_ready(false); }
         match resume {
             Some(state) => cx.defer_in(window, move |this: &mut Self, window, cx| {
                 setup::opening_at_launch();
@@ -1253,6 +1300,8 @@ impl Hangar {
         let address = cx.new(|cx| InputState::new(window, cx).default_value(saved_address).placeholder(tr("server")));
         let token = cx.new(|cx| InputState::new(window, cx).masked(true).default_value(saved_token).placeholder(tr("token")));
         if saved.is_some() { cx.defer_in(window, |this: &mut Self, window, cx| this.connect(window, cx)); }
+        // Sem conexão salva, a primeira lista espera a pessoa digitar: não é tempo do app.
+        else { client_telemetry.take_app_ready(false); }
         // A imagem escolhida abre sem depender de conexão; o papel de parede em Vidro vem ao conectar.
         cx.defer_in(window, |this: &mut Self, window, cx| this.refresh_backdrop(window, cx));
         let connection_focus = cx.focus_handle();
@@ -1373,11 +1422,11 @@ impl Hangar {
             chat: Chat::default(), list_task: None, session_task: None, history_task: None,
             address, token, unsaved_connection: None, connection_focus, root_focus, composer, composer_placeholder: String::new(), _input_subscription: input_subscription, _keyboard_subscription: keyboard_subscription,
             connection_dialog: true, list_online: false, chat_online: false, loading: false, history_started: false,
-            history_installed: false, pending_chat: Vec::new(),
+            history_installed: false, stream_caught_up: false, held_history: None, pending_chat: Vec::new(),
             history_limit: 400, has_older: false, etag: None, error: None, list_error: None, list_down_since: None,
             delivery: DeliveryTracker::default(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
-            note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), whatsapp_outbox: HashMap::new(), vault_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
+            note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), whatsapp_outbox: HashMap::new(), vault_page: None, integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), kept_expanded: HashMap::new(), orq_days: HashSet::new(),
@@ -1400,17 +1449,17 @@ impl Hangar {
             appearance_note: appearance_error.map(|error| tr("settings_not_loaded").replace("{error}", &error)),
             desktop_note: None,
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
-            device: device::Device::new(window, cx), accounts: accounts::Accounts::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
-            worktree_settings: worktree_settings::WorktreeSettings::default(), auto_hide: Default::default(),
+            device: device::Device::new(window, cx), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
+            worktree_settings: worktree_settings::WorktreeSettings::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
             system_notifications: SystemNotifications::default(),
-            window_tray: window_tray::WindowTray::new(tray_tx), presence: Default::default(),
+            window_tray: window_tray::WindowTray::new(tray_tx), presence: Default::default(), client_telemetry,
             act: activity::ActivityState::new(cx), files: files::Files::new(window, cx), keyboard: keyboard::Keyboard::new(window, cx), session_picker: Default::default(),
             tree: tree::Tree::new(window, cx), find: find::Find::new(window, cx), ctl_search: controls::search_field(window, cx), panes, dossier: None, turn_seen: None, sent_until: None,
             new_chat: None, new_chat_focus: cx.focus_handle().tab_stop(true),
-            new_chat_folders: Default::default(), landing: None, opening: None, side_seen: None, side_slide: None, arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false, active_token: String::new(), ready_sessions: None,
+            new_chat_folders: Default::default(), landing: None, opening: None, agy_resend: None, side_seen: None, side_slide: None, arrived: HashMap::new(), tree_parts: HashSet::new(), part_arrived: HashMap::new(), tree_folds: HashMap::new(), tree_motion: false, active_token: String::new(), ready_sessions: None,
             servers: known_servers, remote: HashMap::new(), remote_tasks: Vec::new(), remote_gen: 0, servers_rev: 0, invite_ended: HashSet::new(), pending_open: None, pending_remote: None,
             external_pairs: Vec::new(), outside_names: HashMap::new(), external_seen: None, attached: HashSet::new(), external_seq: 0,
             dictation: Default::default(),
@@ -1452,6 +1501,7 @@ impl Hangar {
                 return;
             }
             this.refresh_desktop_palette(cx);
+            this.recheck_new_chat_agy(false, cx);
             // Página do navegador escondida por um diálogo que levou outra janela à frente: sem foco não há quadro, e é
             // no quadro que ela volta ao lugar. A volta do foco pede esse quadro.
             if !this.side.browsers.is_empty() { cx.notify(); }
@@ -1657,6 +1707,9 @@ impl Hangar {
         let same_server = self.server.as_deref().map(servers::norm) == Some(servers::norm(&api.identity()));
         let connect = same_server.then(|| std::mem::take(&mut self.connect).carry_over());
         self.drop_connection(window, cx);
+        if !same_server {
+            integration_requests::drop_requests(&mut self.integrations, &servers::norm(&api.identity()), cx);
+        }
         if let Some(connect) = connect { self.connect = connect; }
         self.active_token = token;
         self.api = Some(api.clone());
@@ -1666,7 +1719,12 @@ impl Hangar {
         }
         self.start_remote_lists(cx);
         self.sync_updater(cx);
-        if !self.active_invite() { self.ask_auto_report(window, cx); }
+        if !self.active_invite() {
+            self.ask_consent(machines::Consent::AutoReport, window, cx);
+            self.ask_consent(machines::Consent::Telemetry, window, cx);
+            self.send_crash_telemetry();
+            self.send_settings_snapshot(false, cx);
+        }
         self.connection_dialog = false;
         // Conectado por qualquer caminho: reabrir o cartão mostra endereço + token, não a entrada da primeira abertura.
         self.entry = None;
@@ -1695,6 +1753,8 @@ impl Hangar {
                 }
             });
             self.costs_reconnected(cx);
+            #[cfg(debug_assertions)]
+            self.open_settings_from_env(cx);
             self.worktrees_reconnected(cx);
             self.reviews_reconnected(cx);
             self.search_reconnected(cx);
@@ -1750,6 +1810,8 @@ impl Hangar {
         self.vault.remove(&self.active_key());
         // O diálogo aberto pelo botão segura a entidade: esvaziada, ele não segue com o cartão e a Api antigos.
         let key = self.active_key();
+        integration_requests::drop_requests(&mut self.integrations, &key, cx);
+        self.integrations_page = None;
         whatsapp_outbox::drop_outbox(&mut self.whatsapp_outbox, &key, cx);
         self.close_terminal(false, window, cx);
         // As respostas da conexão velha são descartadas: a prévia ficaria esperando para sempre.
@@ -1789,6 +1851,7 @@ impl Hangar {
         self.loading = false;
         self.history_started = false;
         self.history_installed = false;
+        (self.stream_caught_up, self.held_history) = (false, None);
         self.pending_chat.clear();
         self.composer.update(cx, |input, cx| input.set_value("", window, cx));
         self.sync_rows(cx);
@@ -1802,6 +1865,7 @@ impl Hangar {
         self.shared = shared_config::SharedConfig::default();
         self.controls = std::mem::take(&mut self.controls).after_connection();
         self.accounts = accounts::Accounts::default();
+        self.resource_catalog = Default::default();
         self.orchestration = orchestration::Orchestration::default();
         self.shortcuts = shortcuts::Shortcuts::default();
         self.harness = harness::Harnesses::default();
@@ -1875,8 +1939,10 @@ impl Hangar {
         self.error = None;
         let opens_chat = session.readable() || session.waiting_for_first_input();
         self.loading = opens_chat;
+        self.chat_open_started(opens_chat);
         self.history_started = false;
         self.history_installed = false;
+        (self.stream_caught_up, self.held_history) = (false, None);
         self.pending_chat.clear();
         self.chat_online = false;
         self.history_limit = FIRST_PAGE;
@@ -1935,6 +2001,8 @@ impl Hangar {
                 let selection = self.selection;
                 self.session_task = Some(self.runtime.spawn(forward_stream(api, Some(session.name), connection, Some(selection), tx)));
             }
+            // Junto com o stream, não depois dele: esperar o stream conectar somava uma ida e volta à abertura.
+            self.load_history(cx);
         }
         self.conversation = Default::default();
         self.sync_activity(cx);
@@ -1958,7 +2026,11 @@ impl Hangar {
         self.stash_view_draft(cx);
         self.close_open_session(window, cx);
         self.reopen = None;
-        if !home { self.load_view_draft(window, cx); }
+        if !home {
+            self.load_view_draft(window, cx);
+            // Voltar à nova conversa é abri-la de novo: a máquina volta a ser a sugerida.
+            if let (Some(view), Some(api)) = (self.new_chat.clone(), self.api.clone()) { view.update(cx, |view, cx| view.ask_placement(api, cx)); }
+        }
         self.composer.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
@@ -2042,10 +2114,29 @@ impl Hangar {
         let etag = self.etag.clone();
         let tx = self.tx.clone();
         self.history_task = Some(self.runtime.spawn(async move {
+            api::route::ensure(&api).await;
             let result = api.history(&name, limit, etag.as_deref()).await;
             let _ = tx.send(Envelope { connection, selection: Some(selection), payload: Payload::History(revision, limit, result) }).await;
         }));
         cx.notify();
+    }
+
+    /// Instala o histórico que esperava o stream assentar; sem nada guardado, não faz nada. Depois do prazo ou da queda
+    /// a espera acabou: o stream conta como assentado, senão a mesma guarda reteria o histórico de novo.
+    fn arm_history_hold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (selection, revision) = (self.selection, self.revision);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(HISTORY_HOLD_MAX).await;
+            let _ = this.update_in(cx, |this, window, cx| if this.selection == selection && this.revision == revision { this.release_held_history(window, cx) });
+        }).detach();
+    }
+
+    fn release_held_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.stream_caught_up = true;
+        if let Some(envelope) = self.held_history.take() {
+            api::open_trace(|| "history released".into());
+            self.receive(envelope, window, cx);
+        }
     }
 
     fn receive(&mut self, envelope: Envelope, window: &mut Window, cx: &mut Context<Self>) {
@@ -2152,6 +2243,10 @@ impl Hangar {
                 cx.notify();
                 return;
             }
+            Payload::RowLayoutSaved(result) => {
+                if let Err(error) = result { window.push_notification(Notification::warning(tr("settings_not_saved").replace("{error}", &error)), cx); }
+                return;
+            }
             Payload::AppearanceSaved(result) => {
                 // O arquivo é deste computador, não da conexão: vale mesmo depois de trocar de servidor.
                 self.appearance_note = result.err().map(|error| tr("settings_not_saved").replace("{error}", &error));
@@ -2164,8 +2259,8 @@ impl Hangar {
                 cx.notify();
                 return;
             }
-            Payload::Interrupted(key, result) => {
-                self.receive_interrupted(key, result);
+            Payload::Interrupted(key, clear, result) => {
+                self.receive_interrupted(key, clear, result, window, cx);
                 cx.notify();
                 return;
             }
@@ -2228,6 +2323,16 @@ impl Hangar {
                         },
                         _ => (None, None),
                     };
+                    // Pedidos de aprovação das integrações MCP dela (quedas e 401/403/410; o frame `integrations_approvals` é validado e aplicado em `receive_remote`).
+                    let integrations = match &update {
+                        servers::RemoteUpdate::Stream(Update::Offline(_)) => Some(None),
+                        servers::RemoteUpdate::Sessions(Err(error))
+                            if matches!(error.status, Some(401 | 403 | 410)) =>
+                        {
+                            Some(None)
+                        }
+                        _ => None,
+                    };
                     // Pedido de navegador de uma sessão desta máquina chega pela lista dela, seja ela a ativa ou não.
                     let nav = match &update {
                         servers::RemoteUpdate::Stream(Update::Frame(frame)) if frame.event == "nav" => Some(frame.data.clone()),
@@ -2252,6 +2357,10 @@ impl Hangar {
                         cx.notify();
                     }
                     if let Some(data) = vault && self.set_vault_requests(&key, data.as_ref(), window, cx) {
+                        self.redraw(panes::Area::Nav, cx);
+                        cx.notify();
+                    }
+                    if let Some(data) = integrations && self.set_integration_requests(&key, data.as_ref(), cx) {
                         self.redraw(panes::Area::Nav, cx);
                         cx.notify();
                     }
@@ -2281,6 +2390,7 @@ impl Hangar {
             Payload::Sessions(Ok(sessions)) => {
                 self.list_error = None;
                 self.list_down_since = None;
+                self.first_list_arrived(true, window);
                 if let Some((address, token)) = self.unsaved_connection.take() {
                     let known = self.servers.iter().any(|s| servers::norm(&s.address) == servers::norm(&address));
                     let label = if known { String::new() } else { servers::default_label(&address) };
@@ -2303,7 +2413,12 @@ impl Hangar {
             }
             Payload::Sessions(Err(error)) => {
                 self.pending_open = None;
+                self.first_list_arrived(false, window);
                 if self.auth_lost(&error) {
+                    let key = self.active_key();
+                    if self.set_integration_requests(&key, None, cx) {
+                        self.redraw(panes::Area::Nav, cx);
+                    }
                     self.open_connection(window, cx);
                     self.error = Some(Self::failure(&error));
                 }
@@ -2318,6 +2433,7 @@ impl Hangar {
                     self.chat_online = true;
                     self.error = None;
                     if !self.history_started { self.load_history(cx); }
+                    if self.held_history.is_some() { self.arm_history_hold(window, cx); }
                 } else {
                     let back = !self.list_online;
                     self.list_online = true;
@@ -2328,7 +2444,17 @@ impl Hangar {
                     self.refresh_voice_gate(cx);
                 }
             }
+            Payload::Stream(Update::CaughtUp) => {
+                if is_chat {
+                    api::open_trace(|| "sse caught up".into());
+                    self.stream_caught_up = true;
+                    self.release_held_history(window, cx);
+                }
+                visible = false;
+            }
             Payload::Stream(Update::Offline(error)) => {
+                // Sem stream, nada mais vem assentar a conversa: o histórico guardado entra já.
+                if is_chat { self.release_held_history(window, cx); }
                 if if is_chat { self.chat_auth_lost(&error) } else { self.auth_lost(&error) } {
                     self.open_connection(window, cx);
                     self.error = Some(Self::failure(&error));
@@ -2341,6 +2467,7 @@ impl Hangar {
                     let server = self.active_key();
                     if self.set_keyring(&server, false, window, cx) { self.redraw(panes::Area::Nav, cx); }
                     if self.set_vault_requests(&server, None, window, cx) { self.redraw(panes::Area::Nav, cx); }
+                    if self.set_integration_requests(&server, None, cx) { self.redraw(panes::Area::Nav, cx); }
                     if self.set_whatsapp_outbox(&server, None, cx) == Some(true) { self.redraw(panes::Area::Nav, cx); }
                     // Stream da lista caído: o chip e os blocos não mostram terminal velho dele.
                     if !std::mem::take(&mut self.live_terms).is_empty() {
@@ -2383,6 +2510,12 @@ impl Hangar {
                     visible = self.set_vault_requests(&server, Some(&frame.data), window, cx);
                     if visible { self.redraw(panes::Area::Nav, cx); }
                     vault_requests::parse(&frame.data).is_some()
+                }
+                else if frame.event == "integrations_approvals" {
+                    let server = self.active_key();
+                    visible = self.set_integration_requests(&server, Some(&frame.data), cx);
+                    if visible { self.redraw(panes::Area::Nav, cx); }
+                    integration_requests::parse(&frame.data).is_some()
                 }
                 else if frame.event == "whatsapp_outbox" {
                     let server = self.active_key();
@@ -2433,6 +2566,15 @@ impl Hangar {
                 else { visible = false; true };
                 let _ = frame.applied.send(applied);
             }
+            Payload::History(revision, limit, result) if revision == self.revision && limit == self.history_limit
+                && result.is_ok() && !self.history_installed && !self.stream_caught_up && self.held_history.is_none() => {
+                api::open_trace(|| "history held".into());
+                self.held_history = Some(Envelope { connection: envelope.connection, selection: envelope.selection,
+                    payload: Payload::History(revision, limit, result) });
+                // Antes do stream conectar o prazo não corre: ele mede a entrega inicial, que ainda não começou.
+                if self.chat_online { self.arm_history_hold(window, cx); }
+                visible = false;
+            }
             Payload::History(revision, limit, result) if revision == self.revision && limit == self.history_limit => {
                 rows = true;
                 self.history_task = None;
@@ -2443,7 +2585,9 @@ impl Hangar {
                         self.etag = history.etag;
                         if let Some(events) = history.events {
                             self.has_older = limit > 0 && events.len() >= limit;
-                            if let Some(key) = self.selected_key() { self.delivery.confirm_history(&key, &events); }
+                            if let Some(key) = self.selected_key() && let Some(arrived) = self.delivery.confirm_history(&key, &events) {
+                                self.uncertain_arrived(&key, arrived, window, cx);
+                            }
                             self.chat.merge_history(events);
                             api::open_trace(|| "history merged".into());
                             if self.chat.preview.text.is_empty() {
@@ -2459,7 +2603,8 @@ impl Hangar {
                         self.history_installed = true;
                         for update in std::mem::take(&mut self.pending_chat) { self.apply_chat_update(update, window, cx); }
                         api::open_trace(|| "pending applied".into());
-                        self.error = None;
+                        // Stream que caiu enquanto a página vinha: o aviso dele fica.
+                        if self.chat_online { self.error = None; }
                         self.ensure_commands(false, cx);
                         self.discover_plan();
                         // A primeira conta de subagentes espera a conversa chegar, como o `aoAquecer` do web.
@@ -2498,8 +2643,12 @@ impl Hangar {
                                 });
                             }
                         }
-                        self.history_installed = true;
-                        for update in std::mem::take(&mut self.pending_chat) { self.apply_chat_update(update, window, cx); }
+                        // Primeira página que falhou antes do stream conectar: o `Online` pede de novo.
+                        if !self.chat_online && !self.history_installed { self.history_started = false; }
+                        else {
+                            self.history_installed = true;
+                            for update in std::mem::take(&mut self.pending_chat) { self.apply_chat_update(update, window, cx); }
+                        }
                         self.error = Some(Self::failure(&error));
                     }
                 }
@@ -2570,6 +2719,10 @@ impl Hangar {
             }
             Payload::Device(reply) => { self.receive_device(reply, window, cx); return; }
             Payload::Accounts(reply) => { self.receive_accounts(reply, window, cx); return; }
+            Payload::ResourceCatalog(seq, result) => {
+                self.receive_resource_catalog(seq, result, cx);
+                return;
+            }
             Payload::Orchestration(reply) => { self.receive_orchestration(reply, cx); return; }
             Payload::Shortcuts(reply) => { self.receive_shortcuts(reply, window, cx); return; }
             Payload::Harness(reply) => { self.receive_harness(reply, cx); return; }
@@ -2632,7 +2785,7 @@ impl Hangar {
             Payload::DesktopPalette(seq, result) => { self.receive_desktop_palette(seq, result, window, cx); return; }
             Payload::Sent(..) | Payload::Interrupted(..) | Payload::Acted(..) | Payload::Files(..) | Payload::UploadStep(..)
                 | Payload::UploadsDone(..) | Payload::Saved(..) | Payload::SaveProgress(..) | Payload::UploadProgress(..) | Payload::PageOpened(..) | Payload::ConnectionNotSaved(..) | Payload::Reply(..) | Payload::HeadlessPlan(..)
-                | Payload::AppearanceSaved(..) | Payload::Backdrop(..) | Payload::BackdropPicked(..) | Payload::BackdropRemoved(..)
+                | Payload::AppearanceSaved(..) | Payload::RowLayoutSaved(..) | Payload::Backdrop(..) | Payload::BackdropPicked(..) | Payload::BackdropRemoved(..)
                 | Payload::Remote(..) | Payload::Route(..) | Payload::Keyring(..) | Payload::Presence(..) | Payload::Voice(..) | Payload::VoiceGate(..) | Payload::VoiceMemory(..) | Payload::VoiceModels(..) | Payload::QueueJev(..)
                 | Payload::Mermaid(..) | Payload::TourProgress(..) => unreachable!(),
         }
@@ -2664,10 +2817,17 @@ impl Hangar {
             // Entregue sem fila pelo que o servidor diz, com ou sem o Jev: a nota dele só existe quando ele decidiu.
             let delivered = delivery.delivered || matches!(delivery.timing_note.as_deref(), Some("direct" | "delivered"));
             // "Na conversa" que o servidor pôs na fila comum: o destino local passa do fim da conversa ao painel.
-            if delivery.conversation == Some(false) { self.send_queued_instead(&key, &text); }
-            self.send_settled(&key, &text, delivered, cx);
+            if delivery.consumed { self.send_consumed(&key, &text, cx); }
+            else {
+                if delivery.conversation == Some(false) { self.send_queued_instead(&key, &text); }
+                self.send_settled(&key, &text, delivered, cx);
+            }
         }
-        if !self.delivery.complete(&key, &text, outcome) { return; }
+        let consumed = result.as_ref().is_ok_and(|delivery| delivery.consumed);
+        let completed = if consumed { self.delivery.complete_control(&key, &text) }
+            else { self.delivery.complete(&key, &text, outcome) };
+        if !completed { return; }
+        self.log_untimed_proofs();
         if let Some(note) = result.as_ref().ok().and_then(|d| d.timing_note.as_deref()) {
             let (message, warning) = match note {
                 "direct" => ("queue_jev_direct", false),
@@ -2702,33 +2862,15 @@ impl Hangar {
             }).detach();
         }
         if result.is_ok() {
-            self.bridge_sending(key.clone(), cx);
+            if !consumed { self.bridge_sending(key.clone(), cx); }
             self.offer_tip("history");
         }
         self.sync_working_row(cx);
         let current = self.selected_key().as_ref() == Some(&key);
         let confirmed = self.delivery.outcome(&key).is_none();
         if result.is_ok() || confirmed {
-            if let Some(field) = history { self.input_history.entry(key.clone()).or_default().record(&field); }
             // O que saiu do campo no Enter já não está nele: o que estiver lá agora é texto novo, mesmo que igual.
-            if typed.is_none() {
-                if self.drafts.get(&key).is_some_and(|saved| saved == &draft) { self.drafts.remove(&key); }
-                if current && !draft.is_empty() && self.composer.read(cx).value().as_ref() == draft {
-                    self.composer.update(cx, |input, cx| input.set_value("", window, cx));
-                }
-            }
-            // Só os anexos que subiram nesta mensagem saem; um anexado depois continua no campo.
-            if let Some(list) = self.attachments.get_mut(&key) {
-                let mut gone = Vec::new();
-                list.retain(|a| {
-                    let keep = !matches!(&a.state, AttachState::Uploaded(up) if text.contains(&up.path));
-                    if !keep { gone.extend(a.image.clone()); }
-                    keep
-                });
-                if list.is_empty() { self.attachments.remove(&key); }
-                for image in gone { release_image(image, window, cx); }
-            }
-            self.sent_context_refs(&key, &text);
+            self.clear_sent(&key, history, typed.is_none().then_some(&draft), &text, window, cx);
             // Quem esperava este envio sai agora, na ordem em que foi mandado.
             if let Some((next, field, steer, group)) = self.delivery.next_held(&key) {
                 let known = if current { self.known_event_ids() } else { HashSet::new() };
@@ -2754,9 +2896,22 @@ impl Hangar {
         }
     }
 
-    fn receive_interrupted(&mut self, key: SessionKey, result: Result<(), Failure>) {
+    fn receive_interrupted(&mut self, key: SessionKey, clear: bool, result: Result<(), Failure>, window: &mut Window, cx: &mut Context<Self>) {
         self.stopping.remove(&key);
-        let note = match result { Ok(()) => (tr("stop_requested"), false), Err(error) => (Self::failure(&error), true) };
+        let note = match result {
+            Ok(()) => {
+                // Só com o Esc confirmado a mensagem sai do registro e volta ao campo: com falha ela fica onde estava,
+                // e no campo iria em dobro.
+                if clear && let Some(text) = self.delivery.take_unconfirmed(&key) {
+                    let current = self.selected_key().as_ref() == Some(&key);
+                    self.return_to_field(&key, vec![text], current, window, cx);
+                    if current { self.composer.update(cx, |input, cx| input.focus(window, cx)); }
+                    self.action_feedback.insert(key.clone(), (tr("stop_returned"), false));
+                }
+                (tr("stop_requested"), false)
+            }
+            Err(error) => (Self::failure(&error), true),
+        };
         self.stop_feedback.insert(key, note);
     }
 
@@ -2986,7 +3141,7 @@ impl Hangar {
             return (true, Changed::Nothing);
         }
         if self.in_tab_preview {
-            self.apply_preview_update(update,cx);
+            self.apply_preview_update(update,window,cx);
             return (true,Changed::Rows);
         }
         // Estado não mexe nos eventos: redesenha (chip, "em execução") sem refazer a conversa.
@@ -3010,7 +3165,7 @@ impl Hangar {
                 if self.chat.events.iter().any(|known| known.id == event.id) { self.chat.apply(event); }
             }
             ChatUpdate::Message(event) => {
-                self.confirm_chat_message(&event);
+                self.confirm_chat_message(&event, window, cx);
                 // O primeiro pedido feito com a conversa aberta também vale para a sugestão de nome.
                 let asked = event.kind == "user_msg" && !event.queued();
                 self.chat.apply(event);
@@ -3083,12 +3238,9 @@ impl Hangar {
             }
             ChatUpdate::Question(ask) => if self.chat.update_ask(ask) { self.ask_form = AskForm::default(); },
             ChatUpdate::Thinking(text) => {
-                // Vazio é o bloco fechado: o registro chega pelo transcript; esperar deixava o primeiro pedaço preso na tela.
-                if text.is_empty() {
-                    self.chat.live_thinking.clear();
-                    self.live_clear_epoch[Live::Thinking as usize] += 1;
-                }
-                else if self.chat.update_live_thinking(text) { self.live_clear_epoch[Live::Thinking as usize] += 1; }
+                if self.chat.update_live_thinking(text) { self.live_clear_epoch[Live::Thinking as usize] += 1; }
+                // Quadro que chega depois da parada não tem outro estado para tirá-lo.
+                if self.chat.state.state != "working" { self.defer_live_clear(Live::Thinking, cx); }
             }
             ChatUpdate::LiveTool(tool) => match tool {
                 Some(tool) => if self.chat.update_live_tool(tool) { self.live_clear_epoch[Live::Tool as usize] += 1; },
@@ -3105,6 +3257,7 @@ impl Hangar {
                     self.plugin_body_scrolls.remove(&key);
                 }
                 self.revision += 1;
+                self.held_history = None;
                 self.media_panel.release();
                 self.terminal_suggestion.clear();
                 self.plugin_band = Value::Null;
@@ -3335,9 +3488,53 @@ impl Hangar {
         self.chat.events.iter().map(|event| event.id.clone()).collect()
     }
 
-    fn confirm_chat_message(&mut self, event: &ChatEvent) {
-        if event.kind == "user_msg" && let (Some(key), Some(text)) = (self.selected_key(), event.text.as_deref()) {
-            self.delivery.confirm_real(&key, &event.id, text);
+    fn confirm_chat_message(&mut self, event: &ChatEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.kind == "user_msg" && let (Some(key), Some(text)) = (self.selected_key(), event.text.as_deref())
+            && let Some(arrived) = self.delivery.confirm_real(&key, &event.id, event.ts, text) {
+            self.uncertain_arrived(&key, arrived, window, cx);
+        }
+    }
+
+    /// O envio saiu: o histórico ganha o texto, e o rascunho, o campo, as citações e os anexos que ainda o guardam
+    /// (iguais) saem.
+    fn clear_sent(&mut self, key: &SessionKey, history: Option<String>, draft: Option<&String>, text: &str, window: &mut Window,
+        cx: &mut Context<Self>) {
+        if let Some(field) = history { self.input_history.entry(key.clone()).or_default().record(&field); }
+        if let Some(draft) = draft {
+            if self.drafts.get(key).is_some_and(|saved| saved == draft) { self.drafts.remove(key); }
+            let current = self.selected_key().as_ref() == Some(key);
+            if current && !draft.is_empty() && self.composer.read(cx).value().as_ref() == draft {
+                self.composer.update(cx, |input, cx| input.set_value("", window, cx));
+            }
+        }
+        self.sent_context_refs(key, text);
+        // Só os anexos que subiram nesta mensagem saem; um anexado depois continua no campo.
+        if let Some(list) = self.attachments.get_mut(key) {
+            let mut gone = Vec::new();
+            list.retain(|a| {
+                let keep = !matches!(&a.state, AttachState::Uploaded(up) if text.contains(&up.path));
+                if !keep { gone.extend(a.image.clone()); }
+                keep
+            });
+            if list.is_empty() { self.attachments.remove(key); }
+            for image in gone { release_image(image, window, cx); }
+        }
+    }
+
+    /// O envio incerto apareceu na conversa: o aviso já saiu do registro, e o texto que voltou ao campo sai se
+    /// ninguém o mexeu.
+    fn uncertain_arrived(&mut self, key: &SessionKey, arrived: crate::delivery::Arrived, window: &mut Window, cx: &mut Context<Self>) {
+        self.log_untimed_proofs();
+        self.clear_sent(key, arrived.history, Some(&arrived.field), &arrived.text, window, cx);
+        self.sync_working_row(cx);
+        self.redraw(panes::Area::Bottom, cx);
+        cx.notify();
+    }
+
+    /// Sem texto nem nome: só o rastro de que a prova foi uma linha sem horário, que outro aparelho também daria.
+    fn log_untimed_proofs(&mut self) {
+        for _ in 0..self.delivery.take_untimed_proofs() {
+            crate::log_line("envio: incerto dado por chegado por uma linha sem horário na conversa");
         }
     }
 
@@ -3396,6 +3593,12 @@ impl Hangar {
         self.plugin_caps.iter().any(|cap| cap == "btw")
     }
 
+    /// Conversa escolhida, texto e anexos da tela sem sessão: o reenvio só sai com tudo igual ao do Enviar.
+    fn new_chat_snapshot(&self, cx: &App) -> NewChatSnapshot {
+        let attached = self.attachments.get(&create::new_chat_key()).map(|list| list.iter().map(|a| a.id).collect()).unwrap_or_default();
+        (self.selection, self.composer.read(cx).value().to_string(), attached)
+    }
+
     // `confirmed` = a pessoa já aceitou o aviso de comando destrutivo para este mesmo texto.
     fn submit(&mut self, steer: bool, confirmed: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.submit_as(steer, confirmed, false, window, cx);
@@ -3414,6 +3617,12 @@ impl Hangar {
                 .unwrap_or_default();
             if text.trim().is_empty() && attached.is_empty() { return; }
             if let Some(view) = self.new_chat.clone() {
+                // Barrado só pelo "sem login" do Antigravity: relê a conta antes de recusar, e a resposta envia.
+                if view.update(cx, |view, cx| view.recheck_agy_before_send(cx)) {
+                    self.agy_resend = Some(self.new_chat_snapshot(cx));
+                    cx.notify();
+                    return;
+                }
                 let selection = self.selection;
                 let names = attached.iter().map(|(name, ..)| name.clone()).collect();
                 view.update(cx, |view, cx| view.create(Some((selection, text.clone(), attached)), cx));
@@ -3544,11 +3753,15 @@ impl Hangar {
             cx.notify();
             return false;
         };
-        if !self.delivery.begin(key.clone(), text.clone(), known) { cx.notify(); return false; }
-        // O `/steer` do Claude com terminal ignora o texto; `/input` orienta somente a entrada deste envio.
         let selected = self.selected_key().as_ref() == Some(&key);
-        let kind = self.sessions_of(&key.server).iter().find(|s| s.name == key.name).map(|s| (s.provider == "claude", s.headless))
-            .or_else(|| selected.then(|| { let (provider, headless) = self.provider(); (provider == "claude", headless) }));
+        // Só a conversa aberta tem o painel "Na fila" à vista; a de fora vai sem histórico conhecido.
+        let queued: Vec<String> = if selected { self.chat.queue_panel().entries.iter().map(|e| e.text.clone()).collect() } else { Vec::new() };
+        if !self.delivery.begin_beside(key.clone(), text.clone(), known, &queued) { cx.notify(); return false; }
+        // O `/steer` do Claude com terminal ignora o texto, e o do Kimi e do Antigravity com terminal só aperta a tecla
+        // da fila da TUI; `/input` orienta somente a entrada deste envio.
+        let typed = |provider: &str| matches!(provider, "claude" | "kimi" | "antigravity");
+        let kind = self.sessions_of(&key.server).iter().find(|s| s.name == key.name).map(|s| (typed(&s.provider), s.headless))
+            .or_else(|| selected.then(|| { let (provider, headless) = self.provider(); (typed(provider), headless) }));
         let terminal_claude = steer == SendTiming::Direct && kind == Some((true, false));
         let (connection, tx) = (self.connection, self.tx.clone());
         self.runtime.spawn(async move {
@@ -4053,31 +4266,25 @@ impl Hangar {
         cx.notify();
     }
 
-    // Mensagem aceita que a conversa ainda não mostrou volta ao campo, e só então o backend limpa a entrada do terminal.
+    // Com mensagem aceita que a conversa ainda não mostrou, o backend limpa a entrada do terminal; ela volta ao campo
+    // na resposta, só com o Esc confirmado.
     fn interrupt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.confirm = None;
         if self.connection_dialog || !self.can_interrupt() { cx.notify(); return; }
         let (Some(api), Some(session)) = (self.session_api(), self.selected.as_ref()) else { return; };
         let Some(key) = self.selected_key() else { return; };
         if self.stopping.contains(&key) { return; }
-        let returned = self.delivery.take_unconfirmed(&key);
-        if let Some(text) = &returned {
-            let current = self.composer.read(cx).value().to_string();
-            let merged = if current.trim().is_empty() { text.clone() } else { format!("{text}\n{current}") };
-            self.composer.update(cx, |input, cx| { input.set_value(merged, window, cx); input.focus(window, cx); });
-        }
+        let clear = self.delivery.has_unconfirmed(&key);
         self.stopping.insert(key.clone());
         self.error = None;
         self.stop_feedback.remove(&key);
         let name = session.name.clone();
-        let clear = returned.is_some();
         let (connection, selection) = (self.connection, self.selection);
         let tx = self.tx.clone();
         self.runtime.spawn(async move {
             let result = api.interrupt(&name, clear).await;
-            let _ = tx.send(Envelope { connection, selection: Some(selection), payload: Payload::Interrupted(key, result) }).await;
+            let _ = tx.send(Envelope { connection, selection: Some(selection), payload: Payload::Interrupted(key, clear, result) }).await;
         });
-        if clear { self.action_feedback.insert(self.selected_key().expect("selected"), (tr("stop_returned"), false)); }
         cx.notify();
     }
 
@@ -4438,6 +4645,10 @@ impl Hangar {
         let heir = self.row_ids[patch.remove.clone()].iter().any(|id| id == PREVIEW).then(|| {
             patch.insert.clone().rev().find(|&i| kind_of(&self.conversation.items, from + i, events) == Some("assistant_msg")).map(|i| ids[i].clone())
         }).flatten().filter(|id| !self.rich.contains_key(id));
+        // O pensamento gravado toma o lugar do ao vivo: aparece direto, sem entrar de novo.
+        let thought = self.row_ids[patch.remove.clone()].iter().any(|id| id == LIVE_THINKING).then(|| {
+            patch.insert.clone().find(|&i| matches!(self.conversation.items.get(from + i), Some(Item::Thinking { .. }))).map(|i| ids[i].clone())
+        }).flatten();
         let mut old_parts = HashSet::new();
         if rebuilt.is_some() {
             for assets in self.row_assets.drain(from..) {
@@ -4480,7 +4691,7 @@ impl Hangar {
         if entering {
             let now = Instant::now();
             for (n, id) in ids[patch.insert.clone()].iter().enumerate() {
-                if id == WORKING || Some(id) == heir.as_ref() { continue; }
+                if id == WORKING || Some(id) == heir.as_ref() || Some(id) == thought.as_ref() { continue; }
                 self.arrived.insert(id.clone(), now);
                 // A que toma o lugar de uma linha que saiu já tem o espaço; as demais abrem a altura junto com o fade.
                 if n >= taken { self.row_opens(id, cx); }
@@ -5831,7 +6042,7 @@ impl Hangar {
                 .into_any_element(),
             Some(Ok(list)) => {
                 let matches: Vec<&CommandInfo> = list.iter().filter(|c| query.is_empty() || c.name.to_lowercase().contains(&query)
-                    || c.description.as_deref().is_some_and(|d| d.to_lowercase().contains(&query))).collect();
+                    || composer::command_description(c).is_some_and(|d| d.to_lowercase().contains(&query))).collect();
                 if matches.is_empty() { div().px(px(8.)).text_sm().text_color(theme::muted()).child(tr("commands_empty")).into_any_element() }
                 else {
                     let mut groups = div().flex().flex_col().gap(px(2.));
@@ -5843,7 +6054,7 @@ impl Hangar {
                         // Linha do web: nome em mono e descrição embaixo; argumentos e selo da origem à direita.
                         for command in items {
                             let picked = (*command).clone();
-                            let description = command.description.clone().unwrap_or_default();
+                            let description = composer::command_description(command).unwrap_or_default();
                             groups = groups.child(popup::row(SharedString::from(format!("command-{}", command.name)), false)
                                 .child(div().w_full().flex().items_center().gap_3()
                                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
@@ -5929,7 +6140,7 @@ impl Hangar {
                     .child(Button::new(SharedString::from(format!("suggest-{}", command.name))).ghost().small().w_full()
                         .child(div().flex_shrink_0().font_family(crate::theme::MONO).child(format!("/{}", command.name)))
                         .when_some(command.argument_hint.clone(), |el, hint| el.child(div().flex_shrink_0().text_xs().text_color(theme::muted()).child(hint)))
-                        .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme::muted()).child(command.description.clone().unwrap_or_default()))
+                        .child(div().flex_1().min_w_0().truncate().text_xs().text_color(theme::muted()).child(composer::command_description(&command).unwrap_or_default()))
                         .on_click(cx.listener(move |this, _, window, cx| this.pick_command(picked.clone(), false, window, cx))))
                     .when(marked, |el| el.child(div().absolute().left_0().top(px(4.)).bottom(px(4.)).w(px(3.)).rounded(px(2.)).bg(theme::accent())))
             }))
@@ -5943,7 +6154,7 @@ impl Hangar {
         let resuming = reopen && self.reopen_sending();
         let new_chat = !reopen && self.selected.is_none() && self.new_chat.is_some();
         let creating = new_chat && self.new_chat.as_ref().is_some_and(|view| view.read(cx).creating);
-        let can_create = new_chat && self.new_chat.as_ref().is_some_and(|view| view.read(cx).can_create(cx));
+        let can_create = new_chat && self.new_chat.as_ref().is_some_and(|view| { let view = view.read(cx); view.can_create(cx) || view.waits_only_for_agy_login(cx) });
         let key = self.composer_key();
         // A tela sem sessão anexa e dita antes de a sessão existir; os anexos sobem depois que ela nasce.
         let attachable = readable || (new_chat && key.is_some());
@@ -5986,7 +6197,7 @@ impl Hangar {
             self.composer.update(cx, |input, cx| input.set_placeholder(placeholder, window, cx));
         }
         let editing = readable && self.queue_edit_active();
-        let steer_text = readable && has_input && !editing && (provider == "codex" || headless) && self.chat.state.state == "working"
+        let steer_text = readable && has_input && !editing && (provider == "codex" || provider == "antigravity" || headless) && self.chat.state.state == "working"
             && self.selected_key().is_none_or(|key| self.group_targets(&key, "").is_none());
         // Só o anexo espera o envio em voo; texto sai do campo e vai na vez dele.
         let blocked = self.dictation.send_pending() || if reopen { resuming || self.reopen_blocked(cx) } else if new_chat { !can_create } else { sending && attached || uploading.is_some() || !self.can_send() };
@@ -6145,7 +6356,7 @@ impl Hangar {
         let draft_hint = beta_draft.then(|| {
             // O mesmo critério do `queue_timing`: sem como entrar no turno, Na conversa e Jev caem na fila.
             let joins = queue::sends_direct(true, &self.chat.state.state, self.provider().0);
-            let key = match appearance::get().delivery_mode() {
+            let key = match self.queue_mode() {
                 appearance::DeliveryMode::Direct => "beta_draft_direct",
                 appearance::DeliveryMode::Conversation if joins => "beta_draft_conversation",
                 appearance::DeliveryMode::Jev if joins && self.queue_jev_ready() => "beta_draft_jev",
@@ -6727,11 +6938,14 @@ impl RenderOnce for CopyButton {
 }
 
 /// Hora da mensagem: só "HH:MM" se for de hoje, com o dia antes se não for.
-fn stamp(ts: Option<f64>) -> Option<String> {
+fn stamp(ts: Option<f64>) -> Option<String> { stamp_on(ts, chrono::Local::now().date_naive()) }
+
+/// O dia de hoje vem de fora: o teste fixa o dia em vez de ler o relógio.
+fn stamp_on(ts: Option<f64>, today: chrono::NaiveDate) -> Option<String> {
     use chrono::{Datelike, Local, TimeZone, Timelike};
     let at = Local.timestamp_opt(ts.filter(|ts| ts.is_finite() && *ts > 0.)? as i64, 0).single()?;
     let time = format!("{:02}:{:02}", at.hour(), at.minute());
-    if at.date_naive() == Local::now().date_naive() { return Some(time); }
+    if at.date_naive() == today { return Some(time); }
     let day = tr("message_date").replace("{d}", &format!("{:02}", at.day())).replace("{m}", &format!("{:02}", at.month()));
     Some(format!("{day} {time}"))
 }
@@ -7203,7 +7417,8 @@ impl Hangar {
                 .child(chrome::small_icon(IconName::Server, 16., theme::muted()))
                 .child(div().flex_1().min_w_0().truncate().child(tr("sidebar_all_sessions")))
                 .child(div().font_family(theme::MONO).text_size(px(11.)).text_color(theme::faint()).child(total.to_string()))
-                .child(self.render_group_picker(cx)))
+                .child(self.render_group_picker(cx))
+                .child(self.row_editor_button("sidebar-row-layout", cx)))
             .children(filter)
             .child(list)
             .when_some(self.list_error.clone(), |el, text| el.child(div().px_4().py_1().flex().items_center().gap_2().text_xs().text_color(theme::warning())
@@ -7298,6 +7513,7 @@ impl Hangar {
                 .when(hidden_right > 0, |el| el.child(Button::new("tabs-more-right").ghost().small().flex_shrink_0()
                     .label(format!("+{hidden_right}")).icon(IconName::ChevronRight).tooltip(tr("tabs_more_right"))
                     .on_click(cx.listener(|this, _, _, cx| this.scroll_tabs(1., cx)))))
+                .child(self.row_editor_button("tabs-row-layout", cx))
                 .child(chrome::icon_button("tabs-new-chat", IconName::SquarePen, tr("new_chat_title"), cx).flex_shrink_0().selected(self.new_chat_screen() && self.reopen.is_none())
                     .disabled(self.api.is_none()).on_click(cx.listener(|this, _, window, cx| this.go_home(window, cx))))
                 .child(popup::anchor(div().flex_shrink_0(), crate::tour::anchors::NEW_SESSION).child(self.new_session_button(true, cx))))
@@ -7306,6 +7522,7 @@ impl Hangar {
                 .child(Button::new("reconnect").xsmall().ghost().label(tr("retry")).on_click(cx.listener(|this, _, window, cx| this.connect(window, cx))))))
             .children(self.keyring_keys().iter().filter_map(|key| self.render_keyring_notice(key, true, cx)).collect::<Vec<_>>())
             .children(self.render_vault_chips(false, cx))
+            .children(self.render_integration_chips(false, cx))
             .children(self.render_whatsapp_chips(false, cx)),
             px(if floating { theme::PANEL_RADIUS } else { 0. }))
     }
@@ -7331,13 +7548,16 @@ impl Hangar {
         let state = conversation_row_state(&session, outcome, queued);
         let mut status_label = tr(&format!("sidebar_state_{state}"));
         if session.asleep { status_label.push_str(&format!(" · {}", tr_shared("session_asleep_badge", &[]))); }
+        if let Some(parent) = &session.orphaned_from { status_label.push_str(&format!(" · {}", orphan_label(parent))); }
         let label = self.session_number_label(&target,
             match folder_name(&session) { Some(folder) => format!("{name} · {folder} · {status_label}"), None => format!("{name} · {status_label}") });
         let branch = shown_branch(&session).filter(|_| !compact);
         // Como a branch, o chip e o aviso de worktree apagada ficam fora do modo compacto.
         let worktree = worktree_label(&session).filter(|_| !compact && !session.worktree_gone);
         let worktree_gone = !compact && session.worktree_gone;
-        let second_line = server.is_some() || branch.is_some() || worktree.is_some() || worktree_gone;
+        // A marca de sem pai leva o nome do pai: não cabe na linha do nome.
+        let orphan = session.orphaned_from.as_deref().map(orphan_label);
+        let second_line = server.is_some() || branch.is_some() || worktree.is_some() || worktree_gone || orphan.is_some();
         let worktree_target = session.worktree_path.clone().or_else(|| session.cwd.clone()).unwrap_or_default();
         let worktree_server = target.server.clone();
         let merged = self.worktrees.status(&target.server, &worktree_target).is_some_and(|s| s.merged);
@@ -7403,6 +7623,7 @@ impl Hangar {
                     .child(div().flex_shrink_0().max_w(px(112.)).flex().items_center().gap(px(4.))
                         .child(chrome::small_icon(IconName::Monitor, 12., theme::muted()))
                         .child(div().min_w_0().truncate().child(server))))
+                .when_some(orphan, |el, text| el.child(div().min_w_0().truncate().child(text)))
                 .when_some(branch, |el, branch| el
                     .child(chrome::small_icon(IconName::GitBranch, 12., theme::muted()))
                     .child(div().flex_1().min_w_0().truncate().child(branch)))
@@ -7459,7 +7680,14 @@ impl Hangar {
         let untracked = session.tracked == Some(false);
         let working = state == "working" && !limited;
         // Trabalhando, a animação é pintada fora da lista guardada: a batida não redesenha a lista.
-        let avatar = self.nav_avatar(format!("row-mark-{row_key}"), sidebar::session_look(&session), 30.);
+        use crate::row_layout::{Item as RowItem, ItemKind, MarkSize, StateShow, SummaryLook, TimeLook};
+        let all = crate::row_layout::shared();
+        let layout = &all.sidebar;
+        let mark_size = layout.mark.side(30., 22.);
+        let avatar = mark_size.map(|size| {
+            let mark = self.nav_avatar(format!("row-mark-{row_key}"), row_pieces::look_for(layout.state, &session), size);
+            if layout.ring { session_tabs::with_context_ring(mark, session_tabs::context_pct(&session), size) } else { mark }
+        });
         let state_label = tr(&format!("chip_{}", if limited { "limited" } else { state }));
         let reply = session.last_reply.as_deref().filter(|r| state == "idle" && !r.trim().is_empty());
         let asking = state == "awaiting_input" || session.pending_questions > 0;
@@ -7473,11 +7701,13 @@ impl Hangar {
         let sub = self.sidebar.keep_sub(&target, session.jsonl.as_deref(), fresh);
         // Âmbar só com a pergunta aberta agora: a guardada de antes, já respondida, fica na cor de sempre.
         let sub_color = if asking && matches!(sub, Some((_, sidebar::Sub::Question))) { theme::warning() } else { theme::muted() };
-        let when = session.last_reply_at.filter(|_| state == "idle").map(side::since);
+        let when = session.last_reply_at.filter(|_| state == "idle");
         let account = account_chip(session.conta.as_deref());
         // Como o web: a pasta só com a lista por servidor (por projeto o cabeçalho já a diz), e sempre na worktree.
         let folder = folder_name(&session).filter(|_| session.worktree == Some(true) || (self.multi_server() && !Self::by_project()));
         let branch = shown_branch(&session);
+        // A marca de sem pai leva o nome do pai: não cabe na linha do nome.
+        let orphan = session.orphaned_from.as_deref().map(orphan_label);
         let (added, removed) = (session.git_added.filter(|n| *n > 0), session.git_removed.filter(|n| *n > 0));
         let (ahead, behind) = (session.git_ahead.filter(|n| *n > 0), session.git_behind.filter(|n| *n > 0));
         let sync_title = tr("git_sync_title").replace("{ahead}", &ahead.unwrap_or(0).to_string()).replace("{behind}", &behind.unwrap_or(0).to_string());
@@ -7500,34 +7730,82 @@ impl Hangar {
                     .dropdown_menu_with_anchor(Anchor::TopRight, sidebar::session_menu(weak.clone(), target.server.clone(), session.clone()))
                     .on_open_change(move |open, _, cx| { let _ = weak.update(cx, |this, cx| this.button_menu(target.clone(), *open, cx)); }))
         });
+        let mut parts = row_pieces::Parts::default();
+        parts.put(ItemKind::Number, self.session_number_badge(&target));
         let name_el = match editing {
             // O campo não deixa o clique nele virar clique na linha.
-            Some(input) => div().flex_1().min_w_0().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            Some(input) => div().flex_1().min_w(px(80.)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_action(cx.listener(|this, _: &Escape, window, cx| this.cancel_session_rename(window, cx)))
                 .child(Input::new(&input).xsmall().aria_label(tr("sidebar_new_name"))).into_any_element(),
-            None => div().flex_1().min_w_0().flex().items_center().gap_2()
+            None => div().min_w(px(56.)).flex_shrink_1().flex().items_center().gap(px(6.)).when(untracked, |el| el.opacity(0.45))
                 .child(session_row_name(name.clone()))
-                .when(session.headless, |el| el.child(div().id(SharedString::from(format!("row-headless-{row_key}"))).flex_shrink_0().flex().opacity(0.72)
-                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("create_mode_headless")).build(window, cx))
-                    .child(chrome::no_terminal_mark(12., theme::muted()))))
-                .when(session.asleep, |el| el.child(badge(tr_shared("session_asleep_badge", &[]), theme::muted())))
-                .when(session.orq(), |el| el.child(badge(tr_shared("orq_row_badge", &[]), theme::muted())))
-                .when(session.shared, |el| el.child(div().id(SharedString::from(format!("row-shared-{row_key}"))).flex_shrink_0().flex()
-                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr_shared("sessao_compartilhada", &[])).build(window, cx))
-                    .child(chrome::small_icon(IconName::Link, 12., theme::accent()))))
-                .when_some(session.owner.clone(), |el, owner| el.child(badge(format!("👤 {owner}"), theme::muted())))
-                .children(pair_badges(&session))
-                .children(self.work_review_chip_button(&target, false, cx))
-                .children(seal.map(|seal| self.render_seal(&target, seal, cx)))
-                .when(questions > 0, |el| el.child(div().flex_shrink_0().text_xs().text_color(theme::warning()).child(format!("? {questions}"))))
                 .when(untracked, |el| el.child(badge(tr("untracked_badge"), theme::faint()))).into_any_element(),
         };
+        parts.put(ItemKind::Name, Some(name_el));
+        parts.put(ItemKind::NoTerminal, session.headless.then(|| div().id(SharedString::from(format!("row-headless-{row_key}"))).flex_shrink_0().flex().opacity(0.72)
+            .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr("create_mode_headless")).build(window, cx))
+            .child(chrome::no_terminal_mark(12., theme::muted()))));
+        let mut badges: Vec<AnyElement> = Vec::new();
+        if session.asleep { badges.push(badge(tr_shared("session_asleep_badge", &[]), theme::muted()).into_any_element()); }
+        if session.orq() { badges.push(badge(tr_shared("orq_row_badge", &[]), theme::muted()).into_any_element()); }
+        if session.shared {
+            badges.push(div().id(SharedString::from(format!("row-shared-{row_key}"))).flex_shrink_0().flex()
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new(tr_shared("sessao_compartilhada", &[])).build(window, cx))
+                .child(chrome::small_icon(IconName::Link, 12., theme::accent())).into_any_element());
+        }
+        if let Some(owner) = session.owner.clone() { badges.push(badge(format!("👤 {owner}"), theme::muted()).into_any_element()); }
+        parts.put(ItemKind::Badges, (!badges.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(badges)));
+        let group: Vec<AnyElement> = pair_badges(&session).map(IntoElement::into_any_element)
+            .chain(seal.map(|seal| self.render_seal(&target, seal, cx).into_any_element())).collect();
+        parts.put(ItemKind::Group, (!group.is_empty()).then(|| div().flex_shrink_0().flex().items_center().gap(px(6.)).children(group)));
+        parts.put(ItemKind::Review, self.work_review_chip_button(&target, false, cx));
+        parts.put(ItemKind::Questions, (questions > 0).then(|| div().flex_shrink_0().text_xs().text_color(theme::warning()).child(format!("? {questions}"))));
+        parts.put(ItemKind::Orphan, orphan.map(|text| badge(text, theme::muted()).flex_shrink_1().min_w_0().truncate()));
+        parts.put(ItemKind::Engine, engine_label.clone().map(|label| div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).text_color(theme::accent()).child(label)));
+        // Zero não desenha: a ausência da seta é "em dia".
+        parts.put(ItemKind::Sync, (ahead.is_some() || behind.is_some()).then(|| div().id(SharedString::from(format!("row-sync-{row_key}")))
+            .flex_shrink_0().flex().gap(px(4.)).font_weight(FontWeight::SEMIBOLD)
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(sync_title.clone()).build(window, cx))
+            .when_some(ahead, |el, n| el.child(div().text_color(theme::accent()).child(format!("↑{n}"))))
+            .when_some(behind, |el, n| el.child(div().text_color(theme::warning()).child(format!("↓{n}"))))));
+        parts.put(ItemKind::Diff, (added.is_some() || removed.is_some()).then(|| div().flex_shrink_0().flex().gap(px(6.))
+            .when_some(added, |el, a| el.child(div().text_color(theme::success()).child(format!("+{a}"))))
+            .when_some(removed, |el, r| el.child(div().text_color(theme::removed()).child(format!("−{r}"))))));
+        parts.put(ItemKind::ContextPercent, session_tabs::context_pct(&session)
+            .map(|p| div().flex_shrink_0().text_size(px(10.)).text_color(theme::faint()).child(format!("{}%", p.round()))));
+        self.put_more_parts(&mut parts, layout, &target, &session, &row_key);
+        for item in layout.slots.iter().filter(|(slot, _)| *slot != crate::row_layout::Slot::Hidden).flat_map(|(_, items)| items.iter().copied()) {
+            match item {
+                RowItem::Account(look) => parts.put(ItemKind::Account, account.clone().map(|(label, color)| account_part(format!("row-account-{row_key}"), label, color, look))),
+                RowItem::Time(look) => parts.put(ItemKind::Time, when.map(|at| div().flex_shrink_0().text_size(px(10.)).text_color(theme::faint())
+                    .child(match look { TimeLook::Short => side::since(at), TimeLook::Clock => clock(Some(at)).unwrap_or_default() }))),
+                RowItem::Summary(look) => parts.put(ItemKind::Summary, sub.clone().map(|(text, kind)| {
+                    let lines = if look == SummaryLook::TwoLines { 2 } else { 1 };
+                    session_row_sub_lines(text, kind, sub_color, kind == sidebar::Sub::Working && working, lines).flex_1().min_w_0()
+                })),
+                RowItem::Machine(look) => parts.put(ItemKind::Machine, server.clone().map(|s| div().flex_shrink_0().max_w(px(112.)).flex()
+                    .child(row_pieces::label(SharedString::from(format!("row-machine-{row_key}")), IconName::Monitor, s, look, 12.)))),
+                RowItem::Folder(look) => parts.put(ItemKind::Folder, folder.clone()
+                    .map(|f| row_pieces::label(SharedString::from(format!("row-folder-{row_key}")), IconName::Folder, f, look, 12.))),
+                RowItem::Branch(look) => parts.put(ItemKind::Branch, branch.clone()
+                    .map(|b| row_pieces::label(SharedString::from(format!("row-branch-{row_key}")), IconName::GitBranch, b, look, 12.))),
+                _ => {}
+            }
+        }
+        let state_mark = (layout.state == StateShow::IconAtEnd && working)
+            .then(|| self.working_mark_slot(panes::Area::Nav, format!("row-state-{row_key}"), 14., theme::accent()));
+        let state_end = row_pieces::state_end(layout.state, &session, state_mark);
+        let mut lines = row_pieces::assemble(layout, parts, self.row_flash());
+        if let Some((end, first)) = state_end.zip(lines.first_mut()) { first.elements.push(end); }
+        // O ⋯ fica por cima do fim da primeira linha: ela cede o espaço dele.
+        let text = session_row_text().children(lines.into_iter().enumerate().map(|(at, line)| sidebar_line(line.slot, at == 0 && show_menu).children(line.elements)));
         let (hover_target, press_target, menu_target, key_open, click_target) = (target.clone(), target.clone(), target.clone(), target.clone(), target.clone());
         let row_id = row_key.clone();
         let mut spoken = vec![name.clone()];
         if let Some(label) = &agent_label { spoken.push(label.clone()); }
         spoken.push(state_label);
         if session.asleep { spoken.push(tr_shared("session_asleep_badge", &[])); }
+        if let Some(parent) = &session.orphaned_from { spoken.push(orphan_label(parent)); }
         if session.headless { spoken.push(tr("create_mode_headless")); }
         if let Some((text, _)) = self.work_review_badge(&target.server, &session.name) { spoken.push(text); }
         session_row_frame(SharedString::from(row_id), selected)
@@ -7546,40 +7824,9 @@ impl Hangar {
             }))
             .role(Role::Button).aria_selected(selected)
             .aria_label(self.session_number_label(&target, spoken.join(" · ")))
-            .child(div().id(SharedString::from(format!("row-agent-{row_key}"))).flex().child(avatar)
-                .when_some(agent_label, |el, label| el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx))))
-            .child(session_row_text()
-            // O ⋯ fica por cima do fim da linha do nome: ela cede o espaço dele.
-            .child(div().flex().items_center().gap(px(8.)).when(show_menu, |el| el.pr(px(22.)))
-                .children(self.session_number_badge(&target))
-                .child(div().flex_1().min_w_0().flex().items_center().gap(px(6.)).when(untracked, |el| el.opacity(0.45)).child(name_el))
-                .when_some(account, |el, (label, color)| el.child(div().flex_shrink_1().min_w_0().max_w(px(96.)).h(px(16.)).px(px(6.))
-                    .flex().items_center().gap(px(4.)).rounded_full().bg(theme::hover())
-                    .text_size(px(10.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted())
-                    .child(div().size(px(5.)).flex_shrink_0().rounded_full().bg(color))
-                    .child(div().min_w_0().truncate().child(label))))
-                .when_some(when, |el, w| el.child(div().flex_shrink_0().text_size(px(10.)).text_color(theme::faint()).child(w))))
-            .when_some(sub, |el, (text, kind)| el.child(session_row_sub(text, kind, sub_color, kind == sidebar::Sub::Working && working)))
-            .when(server.is_some() || engine_label.is_some() || folder.is_some() || branch.is_some() || added.is_some() || removed.is_some() || ahead.is_some() || behind.is_some(), |el| el.child(div().flex().items_center().gap(px(8.))
-                .text_size(px(11.5)).text_color(theme::faint())
-                .child(div().flex_1().min_w_0().flex().items_center().gap(px(6.))
-                    .when_some(engine_label, |el, label| el.child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::accent()).child(label)))
-                    .when_some(server, |el, server| el.child(div().flex_shrink_0().max_w(px(112.)).flex().items_center().gap(px(4.))
-                        .child(chrome::small_icon(IconName::Monitor, 12., theme::faint()))
-                        .child(div().min_w_0().truncate().child(server))))
-                    .when_some(folder, |el, f| el.child(chrome::small_icon(IconName::Folder, 12., theme::faint()))
-                        .child(div().min_w_0().truncate().child(f)))
-                    .when_some(branch, |el, b| el.child(chrome::small_icon(IconName::GitBranch, 12., theme::faint()))
-                        .child(div().min_w_0().truncate().child(b)))
-                    // Zero não desenha: a ausência da seta é "em dia".
-                    .when(ahead.is_some() || behind.is_some(), |el| el.child(div().id(SharedString::from(format!("row-sync-{row_key}")))
-                        .flex_shrink_0().flex().gap(px(4.)).font_weight(FontWeight::SEMIBOLD)
-                        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(sync_title.clone()).build(window, cx))
-                        .when_some(ahead, |el, n| el.child(div().text_color(theme::accent()).child(format!("↑{n}"))))
-                        .when_some(behind, |el, n| el.child(div().text_color(theme::warning()).child(format!("↓{n}"))))))
-                    .when_some(added, |el, a| el.child(div().flex_shrink_0().text_color(theme::success()).child(format!("+{a}"))))
-                    .when_some(removed, |el, r| el.child(div().flex_shrink_0().text_color(theme::removed()).child(format!("−{r}"))))))))
+            .when_some(avatar, |el, avatar| el.child(div().id(SharedString::from(format!("row-agent-{row_key}"))).flex().child(avatar)
+                .when_some(agent_label, |el, label| el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)))))
+            .child(text)
             .children(menu_button)
             .map(|el| self.group_row(el, &session, remote.as_deref(), 10., outside_block, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -7668,6 +7915,38 @@ pub(crate) fn session_row_sub(text: String, kind: sidebar::Sub, color: Hsla, ita
             .child(div().min_w_0().truncate().when(italic, |el| el.italic()).child(text)))
 }
 
+/// A segunda linha em uma ou duas linhas de texto; uma é a de sempre, cortada com reticências.
+pub(crate) fn session_row_sub_lines(text: String, kind: sidebar::Sub, color: Hsla, italic: bool, lines: usize) -> Div {
+    if lines <= 1 { return session_row_sub(text, kind, color, italic); }
+    div().min_w_0().flex().items_start().gap(px(4.)).text_xs().text_color(color)
+        .when(kind == sidebar::Sub::Reply, |el| el.child(div().flex_shrink_0().text_size(px(8.)).text_color(theme::faint()).child("◆")))
+        .child(div().min_w_0().line_clamp(lines).when(italic, |el| el.italic()).child(text))
+}
+
+/// Uma faixa da linha da barra: a primeira no tamanho do nome, a segunda menor, a terceira miúda e apagada.
+fn sidebar_line(slot: crate::row_layout::Slot, menu_room: bool) -> Div {
+    use crate::row_layout::Slot;
+    let line = div().min_w_0().overflow_hidden().flex().items_center().gap(px(6.)).when(menu_room, |el| el.pr(px(22.)));
+    match slot {
+        Slot::Line2 => line.min_h(px(16.)).text_xs().text_color(theme::muted()),
+        Slot::Line3 | Slot::Line4 | Slot::Line5 => line.min_h(px(15.)).text_size(px(11.5)).text_color(theme::faint()),
+        _ => line.min_h(px(18.)),
+    }
+}
+
+/// A conta da linha: o selo com o nome ou só o ponto da cor, com o nome na dica.
+fn account_part(id: String, label: String, color: Hsla, look: crate::row_layout::AccountLook) -> AnyElement {
+    match look {
+        crate::row_layout::AccountLook::DotOnly => div().id(SharedString::from(id)).flex_shrink_0().size(px(7.)).rounded_full().bg(color)
+            .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)).into_any_element(),
+        crate::row_layout::AccountLook::DotAndName => div().flex_shrink_1().min_w_0().max_w(px(96.)).h(px(16.)).px(px(6.))
+            .flex().items_center().gap(px(4.)).rounded_full().bg(theme::hover())
+            .text_size(px(10.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted())
+            .child(div().size(px(5.)).flex_shrink_0().rounded_full().bg(color))
+            .child(div().min_w_0().truncate().child(label)).into_any_element(),
+    }
+}
+
 /// Selo curto da linha da sessão ("Adormecida", "orq"…); a miniatura da novidade "adormecer ocultas" desenha o mesmo.
 pub(crate) fn badge(text: String, color: Hsla) -> Div {
     div().flex_shrink_0().px(px(5.)).py(px(1.)).rounded(px(6.)).bg(theme::raised()).border_1().border_color(theme::border())
@@ -7728,8 +8007,12 @@ impl PrivateCopy {
 
 impl Drop for PrivateCopy {
     fn drop(&mut self) {
-        if let Some(path) = self.0.take() { std::thread::spawn(move || { let _ = std::fs::remove_file(path); }); }
+        if let Some(path) = self.0.take() { drop(remove_in_background(path)); }
     }
+}
+
+fn remove_in_background(path: PathBuf) -> std::thread::JoinHandle<()> {
+    std::thread::spawn(move || { let _ = std::fs::remove_file(path); })
 }
 
 /// O Reabrir só vale se o cartão continua "baixado" no arquivo que ele leu: um Salvar mais novo trocou o arquivo.
@@ -8059,6 +8342,9 @@ pub(crate) fn message_label(label: String, error: bool) -> Div {
     div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(if error { theme::warning() } else { theme::muted() }).child(label)
 }
 
+/// A marca da filha cujo pai fechou ou morreu: ela segue aberta, sem pai.
+fn orphan_label(parent: &str) -> String { tr_shared("session_orphaned_from", &[("name", parent)]) }
+
 /// O verbo do spinner do terminal ("Sketching… (6s · esc to interrupt)" → "Sketching…"); rótulo sem ele, "Trabalhando…".
 /// Os segundos são contados por nós, então os do terminal saem junto com o resto dos parênteses.
 fn working_verb(label: Option<&str>) -> String {
@@ -8308,6 +8594,7 @@ impl Hangar {
         self.media.next_frame();
         api::open_trace(|| format!("conversation render rows={} loading={}", self.row_ids.len(), self.loading));
         if api::open_trace_on() { window.on_next_frame(|_, _| api::open_trace(|| "next frame".into())); }
+        self.chat_open_rendered(window);
         let mut content = div().size_full().flex().flex_col();
         let prethread = self.render_prethread(cx);
         if let Some(selected) = &self.selected {
@@ -8315,11 +8602,16 @@ impl Hangar {
                 // Sem transcript não há stream nem faixa de problema: a frase vem da linha da lista, com o Reabrir.
                 let target = sidebar::Target::new(&self.open_server(), &selected.name);
                 let busy = self.sidebar.reopening.contains(&target);
-                let label = if busy { format!("{}…", tr("session_reopen")) } else { tr("session_reopen") };
+                let buttons: Vec<Button> = sidebar::reopen_choices(selected).iter().map(|choice| {
+                    let (target, continue_turn, life) = (target.clone(), choice.continues(), selected.lifecycle_id.clone());
+                    let label = if busy { format!("{}…", choice.label()) } else { choice.label() };
+                    Button::new(if continue_turn { "fallen-reopen-continue" } else { "fallen-reopen" }).small().when(continue_turn, |b| b.outline())
+                        .label(label).disabled(busy)
+                        .on_click(cx.listener(move |this, _, _, cx| this.reopen_with(target.clone(), continue_turn, life.clone(), cx)))
+                }).collect();
                 content = content.child(div().flex_1().p_6().flex().flex_col().items_start().gap_3().text_sm().text_color(theme::warning())
                     .child(selected.problema.as_deref().and_then(problem_text).unwrap_or_default())
-                    .child(Button::new("fallen-reopen").small().label(label).disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| this.reopen_target(target.clone(), cx)))));
+                    .child(div().flex().items_center().gap_2().children(buttons)));
             } else if let Some(card) = prethread {
                 content = content.child(card);
             } else if selected.waiting_for_first_input() {
@@ -8956,6 +9248,7 @@ impl Hangar {
     /// "Mostrar no app" do modal de novidades: o balão aponta a peça por cima do tour.
     pub(crate) fn show_news(&mut self, note: crate::tour::Note, window: &mut Window, cx: &mut Context<Self>) {
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
+        if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
         self.tour.show_news(note);
         cx.notify();
     }
@@ -9020,8 +9313,8 @@ impl Hangar {
     fn offer_root_tips(&mut self) {
         for tip in crate::tour::steps::TIPS.iter().filter(|tip| tip.on_sight).map(|tip| tip.step) {
             // Com o envio Direto escolhido não há o que ensinar no painel.
-            if tip.id == "queue-direct" && (appearance::get().delivery_mode() == appearance::DeliveryMode::Direct
-                || !matches!(self.provider().0, "claude" | "codex")) { continue; }
+            if tip.id == "queue-direct" && (self.queue_mode() == appearance::DeliveryMode::Direct
+                || !queue::steers_by_message(self.provider().0)) { continue; }
             // Antes da âncora: lida, ela pediria outro quadro a cada movimento, mesmo de dica já vista.
             if self.tour.may_offer(tip.id) && popup::anchor_bounds(tip.anchor).is_some() { self.offer_step_tip(tip); }
         }
@@ -9179,9 +9472,34 @@ impl Render for Hangar {
         // Terminal e faixa do cofre mudam o teto da faixa de baixo sem mudar a coluna: só ela, guardada, refaz.
         let term = self.docked_terminal_height(window).unwrap_or(0.);
         if (self.panes.docked_term.replace(term) - term).abs() > 0.5 { self.redraw(panes::Area::Bottom, cx); }
-        let vault = self.render_vault_session(cx)
-            .map(|band| div().relative().flex_shrink_0().w_full().flex().flex_col().child(band).child(self.cap_measure(&self.panes.vault_height)));
-        if vault.is_none() && self.panes.vault_height.replace(0.) > 0. { self.redraw(panes::Area::Bottom, cx); }
+        let vault = self.render_vault_session(cx);
+        let integration = self.render_integration_session(cx);
+        let session_requests = (vault.is_some() || integration.is_some()).then(|| {
+            let column = self.panes.column_height.get();
+            let reserved = SESSION_HEADER_HEIGHT + self.panes.bottom_height.get() + queue_step + term;
+            let band = div()
+                .id("session-requests-band")
+                .flex_shrink_1()
+                .min_h_0()
+                .w_full()
+                .when(column > 0., |el| el.max_h(px((column - reserved).max(120.))))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .children(vault)
+                .children(integration);
+            div().relative().flex_shrink_1().min_h_0().w_full().flex().flex_col().child(band).child(self.cap_measure(&self.panes.vault_height))
+        });
+        if session_requests.is_none() && self.panes.vault_height.replace(0.) > 0. { self.redraw(panes::Area::Bottom, cx); }
+        let page_open = self.page_open();
+        let vault_float = self.render_vault_float(cx);
+        let integration_float = (!page_open)
+            .then(|| self.render_integration_float_at(if vault_float.is_some() { 392. } else { 0. }, window, cx))
+            .flatten();
+        // Quando outra página cobre a conversa, mantém um ponto flutuante na raiz para aprovações pendentes.
+        let root_integration_float = (!self.connection_dialog && page_open)
+            .then(|| self.render_integration_float_from(topbar::height() + 12., 0., window, cx))
+            .flatten();
         let content = div().relative().flex_1().min_w_0().h_full().flex().flex_col()
             .when(!beside_sidebar, |el| chat_fill(el, self, window))
             .child(self.cap_measure(&self.panes.column_height))
@@ -9228,14 +9546,15 @@ impl Render for Hangar {
             // Entre a conversa e a faixa de baixo: o que a faixa abre por cima (comandos, sugestões) cobre a marca. Sem a
             // conversa na tela, os lugares dela são do último desenho, de outra sessão.
             .when(page.is_none() && !self.new_chat_screen(), |el| el.child(self.working_mark_float(panes::Area::Conversation, WORKING_FADE, cx.reduce_motion())))
-            .children(vault)
+            .children(session_requests)
             .child(self.pane_element(panes::Area::Bottom, if self.new_chat_screen() { StyleRefinement::default().w_full().flex_1().min_h_0() }
                 else { StyleRefinement::default().w_full().flex_shrink_0().h(px(self.panes.bottom_height.get() + queue_step)).top(px(-drop)) }))
             // Os avatares animados da faixa de baixo (subagentes e pai da filha), pintados fora da cópia guardada dela.
             .when(page.is_none() && !self.new_chat_screen(), |el| el.child(self.working_mark_float(panes::Area::Bottom, WORKING_FADE, cx.reduce_motion())))
             .children(self.render_terminal(window, cx))
             .children(self.render_file_view(window, cx))
-            .children(self.render_vault_float(cx))
+            .children(vault_float)
+            .children(integration_float)
             // Depois das áreas: lê onde elas desenharam o campo, a linha da fila e a bolha.
             .children(self.render_send_flight(window, cx));
         // Visor de arquivos expandido: sem a lista de sessões e sem o painel direito.
@@ -9337,6 +9656,7 @@ impl Render for Hangar {
         let ticker = motion::ticker(window, cx);
         let dialog_in = self.connection_dialog.then(|| motion::enter("connection-dialog-in", motion::DIALOG_IN, window, cx)).unwrap_or(1.);
         let live = self.settings_live().then(|| self.render_live(window, cx));
+        let row_editor = self.settings_ui.row_editor.map(|view| self.render_row_editor(view, window, cx));
         let preview_popup = self.tab_preview_owns_popup(cx);
         div().id("hangar-root").track_focus(&self.root_focus).relative().size_full().flex()
             .capture_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
@@ -9442,7 +9762,7 @@ impl Render for Hangar {
             .capture_action(cx.listener(|this, _: &gpui_kit::base::input::OutdentInline, window, cx| {
                 if this.connection_dialog || !this.composer.read(cx).focus_handle(cx).is_focused(window) { return; }
                 match this.provider().0 {
-                    "claude" | "antigravity" => this.cycle_permission(cx),
+                    "claude" | "antigravity" | "kimi" => this.cycle_permission(cx),
                     "codex" => this.toggle_codex_mode(cx),
                     _ => return,
                 }
@@ -9552,6 +9872,8 @@ impl Render for Hangar {
                     }),
             }))
             .children(live)
+            .children(row_editor)
+            .children(root_integration_float)
             .children(self.render_landing_ghost(cx))
             // O painel aberto pelo compositor da prévia (modelo, histórico, comandos) é desenhado com a conversa dela.
             .children(if preview_popup { None } else { self.render_popup(window, cx) })
@@ -9637,19 +9959,15 @@ mod tests {
 
     #[test]
     fn a_private_copy_leaves_unless_kept() {
-        let dir = std::env::temp_dir().join(format!("hangar-private-copy-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let (dropped, kept) = (dir.join("dropped.pdf"), dir.join("kept.pdf"));
+        let dir = tempfile::tempdir().unwrap();
+        let (dropped, kept) = (dir.path().join("dropped.pdf"), dir.path().join("kept.pdf"));
         std::fs::write(&dropped, b"x").unwrap();
         std::fs::write(&kept, b"x").unwrap();
-        drop(super::PrivateCopy(Some(dropped.clone())));
+        // A remoção do `Drop` roda numa thread própria: o teste espera por ela, não pelo relógio.
+        super::remove_in_background(dropped.clone()).join().unwrap();
         super::PrivateCopy(Some(kept.clone())).keep();
-        // A remoção roda numa thread própria.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while dropped.exists() && std::time::Instant::now() < deadline { std::thread::sleep(std::time::Duration::from_millis(10)); }
         assert!(!dropped.exists());
         assert!(kept.exists());
-        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -9917,6 +10235,21 @@ mod tests {
     }
 
     #[test]
+    fn problem_banner_auto_continue_capped_uses_the_text_of_the_cap() {
+        use super::{problem_banner, SessionState};
+        crate::i18n::english_in_this_thread(false);
+        let capped = |detail: &str| SessionState { problema: Some("limit_switch_failed".into()), problema_detalhe: Some(detail.into()), ..Default::default() };
+        assert_eq!(problem_banner(&capped("auto_continue_capped"), false).unwrap(),
+            "Continuei sozinho 2 vezes seguidas sem resposta e parei para não virar laço. Mande uma mensagem para seguir.");
+        assert_eq!(problem_banner(&capped("auto_continue_capped:hourly"), false).unwrap(),
+            "Já continuei sozinho 3 vezes na última hora e parei para não virar laço. Mande uma mensagem para seguir.");
+        assert_eq!(problem_banner(&capped("auto_continue_capped:server_5xx"), false), problem_banner(&capped("auto_continue_capped"), false),
+            "teto sem frase própria fica com a geral");
+        let other = problem_banner(&capped("reopen_failed"), false).unwrap();
+        assert!(other.ends_with(" — reopen_failed"), "outra falha da troca segue com o detalhe: {other}");
+    }
+
+    #[test]
     fn problem_banner_leaves_the_stalled_delivery_to_the_queue_panel() {
         use super::{problem_banner, SessionState, STALLED};
         crate::i18n::set_language(crate::appearance::Language::Pt);
@@ -9962,12 +10295,11 @@ mod tests {
         assert_eq!(tr_shared("orq_talk_to_arbiter", &[]), "Falar com o árbitro");
     }
 
-    #[test]
-    fn system_notifications_require_live_transitions_and_confirmed_preferences() {
+    #[tokio::test(start_paused = true)]
+    async fn system_notifications_require_live_transitions_and_confirmed_preferences() {
         use super::{PushPreferences, SystemNotifications};
         use chrono::NaiveTime;
         use serde_json::json;
-        use std::time::Instant;
         let time = |h, m| NaiveTime::from_hms_opt(h, m, 0).unwrap();
         let prefs = PushPreferences::parse(json!({"muted": ["muted"], "quiet_hours": {"start": "22:00", "end": "07:00"}})).unwrap();
         assert!(prefs.suppressed("muted", time(12, 0)));
@@ -9977,7 +10309,8 @@ mod tests {
         assert!(!equal.suppressed("open", time(12, 0)));
         assert!(PushPreferences::parse(json!({"muted": [], "quiet_hours": {"start": "bad", "end": "07:00"}})).is_none());
         assert!(PushPreferences::parse(json!({})).is_none());
-        let now = Instant::now();
+        // Relógio pausado: o instante só serve de origem, e o teste avança somando a ele.
+        let now = tokio::time::Instant::now().into_std();
         let mut n = SystemNotifications { finished: Some((true, 45)), ..Default::default() };
         assert_eq!(n.advance("working", now), None);
         assert_eq!(n.advance("idle", now + Duration::from_secs(90)), None);
@@ -10029,10 +10362,11 @@ mod tests {
         assert!(!super::long_message(&markdown));
         let super::Prepared::Message { markdown, .. } = super::prepare_message(&event("assistant_msg"), &HashSet::new()) else { panic!() };
         assert_eq!(markdown.matches("hangar-file:").count(), 2);
-        assert_eq!(super::stamp(None), None);
-        let now = chrono::Local::now().timestamp() as f64;
-        assert_eq!(super::stamp(Some(now)), super::clock(Some(now)));
-        assert!(super::stamp(Some(now - 3. * 86_400.)).is_some_and(|s| s.len() > 5));
+        let at = 1_764_158_400.;
+        let today = chrono::TimeZone::timestamp_opt(&chrono::Local, at as i64, 0).single().unwrap().date_naive();
+        assert_eq!(super::stamp_on(None, today), None);
+        assert_eq!(super::stamp_on(Some(at), today), super::clock(Some(at)));
+        assert!(super::stamp_on(Some(at - 3. * 86_400.), today).is_some_and(|s| s.len() > 5));
     }
 
     #[test]

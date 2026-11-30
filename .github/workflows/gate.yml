@@ -30,6 +30,8 @@ jobs:
       mobile: ${{ steps.areas.outputs.mobile }}
       rust_packages: ${{ steps.areas.outputs.rust_packages }}
       rust_server: ${{ steps.areas.outputs.rust_server }}
+      pr_checks: ${{ github.event_name == 'pull_request' || (github.ref == 'refs/heads/beta' && steps.areas.outputs.gate_changed == 'true') }}
+      mobile_shards: ${{ steps.areas.outputs.mobile_full == 'true' && '[1,2]' || '[0]' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -49,9 +51,8 @@ jobs:
             exit 0
           fi
           # Sem `--no-renames` a mudança de pasta só traz o destino, e a área de onde o arquivo saiu não roda.
-          git diff --no-renames --name-only "$BASE...$HEAD_SHA" > "$RUNNER_TEMP/mudados"
-          echo "arquivos mudados: $(wc -l < "$RUNNER_TEMP/mudados")"
-          python3 -I scripts/gate-areas.py < "$RUNNER_TEMP/mudados" | tee -a "$GITHUB_OUTPUT"
+          git diff --no-renames --name-only -z "$BASE...$HEAD_SHA" \
+            | python3 -I scripts/gate-areas.py --null | tee -a "$GITHUB_OUTPUT"
 
   # As regras que se conferem pelo diff, sem compilar, e a trava de texto da interface.
   regras:
@@ -76,6 +77,8 @@ jobs:
             echo "::warning::sem base comparável; as regras do diff não foram conferidas"
           fi
       - run: python3 -I scripts/test_check_rules.py
+      - run: python3 -I scripts/test_ci_areas.py
+      - run: python3 -I scripts/test_rust_pr_tests.py
       - name: Regras do diff
         if: always() && steps.base.outputs.sha != ''
         run: python3 -I scripts/check-rules.py "${{ steps.base.outputs.sha }}" "$HEAD_SHA"
@@ -88,11 +91,12 @@ jobs:
       - name: CLIENT_API
         if: always() && steps.base.outputs.sha != ''
         run: bash scripts/check-client-api.sh "${{ steps.base.outputs.sha }}..$HEAD_SHA"
-      # Mudança visível no app sem novidade em docs/novidades/: só avisa, nunca falha.
+      # Mudança visível no app ou commit feat sem novidade em docs/novidades/ (nem HANGAR_SEM_NOVIDADE).
       - name: novidade
         if: always() && steps.base.outputs.sha != ''
-        continue-on-error: true
-        run: bash scripts/check-novidade.sh "${{ steps.base.outputs.sha }}..$HEAD_SHA" || true
+        run: |
+          bash scripts/test-check-novidade.sh
+          bash scripts/check-novidade.sh "${{ steps.base.outputs.sha }}..$HEAD_SHA"
       - uses: actions/setup-node@v4
         if: always()
         with:
@@ -107,7 +111,7 @@ jobs:
 
   server:
     needs: areas
-    if: needs.areas.outputs.server == 'true' && github.event_name == 'pull_request'
+    if: needs.areas.outputs.server == 'true' && needs.areas.outputs.pr_checks == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -135,22 +139,27 @@ jobs:
             crates/target/debug
           key: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
           restore-keys: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-
+      # A biblioteca de teste compila em paralelo com a normal usada pela integração em server-prepare.
+      - if: needs.areas.outputs.rust_server == 'true'
+        run: sudo apt-get update && sudo apt-get install -y mold
+      - id: server-lib-build
+        if: needs.areas.outputs.rust_server == 'true'
+        working-directory: crates
+        run: mold -run cargo test --locked -p hangar-server --lib --no-run
       - run: python3 -I scripts/rule-tests.py server
+      - if: ${{ !cancelled() && steps.server-lib-build.outcome == 'success' }}
+        working-directory: crates
+        run: cargo test --locked -p hangar-server --lib --no-fail-fast
       - name: Testes dos crates mudados e dos que dependem deles
         if: ${{ !cancelled() }}
         env:
           PACOTES: ${{ needs.areas.outputs.rust_packages }}
         run: python3 -I scripts/rust-pr-tests.py rest $PACOTES
 
-  # Os testes do hangar-server levam a maior parte da suíte: três máquinas, cada uma com um terço.
-  server-tests:
+  # As fatias recebem só os executáveis do commit. Cargo e o cache ficam no job de compilação.
+  server-prepare:
     needs: areas
-    if: needs.areas.outputs.rust_server == 'true' && github.event_name == 'pull_request'
-    name: server-tests (${{ matrix.fatia }}/3)
-    strategy:
-      fail-fast: false
-      matrix:
-        fatia: [0, 1, 2]
+    if: needs.areas.outputs.rust_server == 'true' && needs.areas.outputs.pr_checks == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -159,16 +168,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      # O que os testes do servidor chamam: python3 do cano, CLI do Codex dos contratos de contas e tmux.
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"
-      - uses: actions/setup-node@v4
-        with:
-          node-version: "24"
-      # Mesma versão do server-jobs.yml.
-      - run: npm install --global @openai/codex@0.161.0
-      - run: tmux -V
+      - run: sudo apt-get update && sudo apt-get install -y mold zstd
       - uses: actions/cache/restore@v4
         with:
           path: |
@@ -177,11 +180,51 @@ jobs:
             crates/target/debug
           key: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-${{ hashFiles('crates/Cargo.lock', 'crates/rust-toolchain.toml') }}
           restore-keys: server-v3-${{ runner.os }}-${{ runner.arch }}-dev-
-      - run: python3 -I scripts/rust-pr-tests.py server ${{ matrix.fatia }} 3
+      - run: python3 -I scripts/rust-pr-tests.py prepare "$RUNNER_TEMP/server-tests.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: server-tests
+          path: ${{ runner.temp }}/server-tests.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  server-tests:
+    needs: server-prepare
+    name: server-tests (${{ matrix.fatia }}/3)
+    strategy:
+      fail-fast: false
+      matrix:
+        fatia: [0, 1, 2]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # O que os testes chamam: Python do cano, Codex dos contratos de contas e tmux.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+      - run: npm install --global @openai/codex@0.161.0
+      - run: tmux -V
+      # Fixtures chamam rustc durante os testes. Instale o toolchain antes de o libtest abrir threads.
+      - working-directory: crates
+        run: rustc --version
+      - uses: actions/download-artifact@v4
+        with:
+          name: server-tests
+          path: ${{ runner.temp }}
+      - run: |
+          tar -I zstd -xf "$RUNNER_TEMP/server-tests.tar.zst" -C crates
+          python3 -I scripts/rust-pr-tests.py server ${{ matrix.fatia }} 3
 
   native:
     needs: areas
-    if: needs.areas.outputs.native == 'true' && github.event_name == 'pull_request'
+    if: needs.areas.outputs.native == 'true' && needs.areas.outputs.pr_checks == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -198,7 +241,7 @@ jobs:
       - run: |
           sudo apt-get update
           sudo apt-get install -y pkg-config libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev \
-            libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev rpm
+            libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev rpm mold
       # Só lê o cache que o native-check.yml grava na main: mesmos caminhos e mesma chave de lá.
       - uses: actions/cache/restore@v4
         id: cache-check
@@ -213,16 +256,21 @@ jobs:
       - name: Reaproveitar o vendor do cache
         if: steps.cache-check.outputs.cache-hit == 'true'
         run: git ls-files -z vendor | xargs -0 touch -t 200001010000
+      - run: mold -run cargo test --locked --no-run
       - run: python3 -I ../scripts/rule-tests.py native
-      # A suíte do desktop inteira: as travas acima já compilaram os testes dela.
+      # A suíte do desktop inteira: os testes já foram compilados acima com mold.
       - if: ${{ !cancelled() }}
         run: cargo test --locked --no-fail-fast
 
   mobile:
     needs: areas
-    if: needs.areas.outputs.mobile == 'true' && github.event_name == 'pull_request'
+    if: needs.areas.outputs.mobile == 'true' && needs.areas.outputs.pr_checks == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.areas.outputs.mobile_shards) }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -241,25 +289,26 @@ jobs:
       # As mensagens compiladas não vêm no repositório: sem elas o typecheck do app não acha as chaves.
       - run: npm run i18n:compile -w @hangar/core
       - run: npm run i18n:compile --prefix mobile
+        if: matrix.shard != 2
       - run: python3 -I scripts/rule-tests.py mobile
+        if: matrix.shard != 2
       - run: npm run check:app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard != 2 }}
+      - run: npm run test:app -- --shard=${{ matrix.shard }}/2
+        if: ${{ !cancelled() && matrix.shard != 0 }}
       # Os testes ligados aos arquivos do app que o PR muda. Dependência, configuração, core ou mensagens
       # mudados valem para o app inteiro: não há "relacionado" a eles.
       - name: Testes do que mudou no app
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && matrix.shard == 0 }}
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
-          tudo=0 app=()
-          git diff --no-renames --name-only "$BASE...$HEAD_SHA" > "$RUNNER_TEMP/mudados"
-          while IFS= read -r f; do
+          app=()
+          git diff --no-renames --name-only -z "$BASE...$HEAD_SHA" > "$RUNNER_TEMP/mudados"
+          while IFS= read -r -d '' f; do
             case "$f" in
-              mobile/package.json|mobile/package-lock.json|mobile/tsconfig*.json|mobile/vitest*.ts|mobile/babel.config.js|\
-              mobile/metro.config.js|mobile/app.json|mobile/eas.json|mobile/plugins/*|packages/core/*|messages/*|\
-              project.inlang/*|package.json|package-lock.json|.node-version|scripts/i18n-compile.mjs|scripts/verificar-app.mjs) tudo=1 ;;
               mobile/*)
                 [ -f "$f" ] || continue
                 app+=("$GITHUB_WORKSPACE/$f")
@@ -267,19 +316,21 @@ jobs:
                 while IFS= read -r t; do app+=("$GITHUB_WORKSPACE/$t"); done < <(grep -rlF --include='*.test.*' "$(basename "$f")" mobile/src || true) ;;
             esac
           done < "$RUNNER_TEMP/mudados"
-          if (( tudo )); then
-            npm run test:app
-          elif (( ${#app[@]} )); then
+          if (( ${#app[@]} )); then
             cd mobile && npx vitest related --run --passWithNoTests "${app[@]}"
           else
             echo "nenhum arquivo do app mudou"
           fi
 
-  # A suíte do app inteiro, que nenhum outro workflow roda: só no push, o PR não espera por ela.
+  # No push a suíte do app roda para qualquer mudança de mobile, inclusive as que só pedem related no PR.
   mobile-suite:
     needs: areas
-    if: needs.areas.outputs.mobile == 'true' && github.event_name == 'push'
+    if: needs.areas.outputs.mobile == 'true' && needs.areas.outputs.pr_checks != 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     permissions:
       contents: read
     steps:
@@ -300,16 +351,17 @@ jobs:
       - run: npm run i18n:compile -w @hangar/core
       - run: npm run i18n:compile --prefix mobile
       - run: npm run check:app
-      - run: npm run test:app
+        if: matrix.shard == 1
+      - run: npm run test:app -- --shard=${{ matrix.shard }}/2
 
   merge-gate:
-    needs: [areas, regras, server, server-tests, native, mobile, mobile-suite]
+    needs: [areas, regras, server, server-prepare, server-tests, native, mobile, mobile-suite]
     if: always()
     runs-on: ubuntu-latest
     permissions: {}
     steps:
       - env:
-          EVENT: ${{ github.event_name }}
+          PR_CHECKS: ${{ needs.areas.outputs.pr_checks }}
           AREAS: ${{ needs.areas.result }}
           REGRAS: ${{ needs.regras.result }}
           SERVER_ON: ${{ needs.areas.outputs.server }}
@@ -317,6 +369,7 @@ jobs:
           MOBILE_ON: ${{ needs.areas.outputs.mobile }}
           SERVER: ${{ needs.server.result }}
           SERVER_TESTS_ON: ${{ needs.areas.outputs.rust_server }}
+          SERVER_PREPARE: ${{ needs.server-prepare.result }}
           SERVER_TESTS: ${{ needs.server-tests.result }}
           NATIVE: ${{ needs.native.result }}
           MOBILE: ${{ needs.mobile.result }}
@@ -326,8 +379,8 @@ jobs:
           falhou=0
           if [ "$AREAS" != success ]; then echo "::error::não consegui decidir as partes do portão ($AREAS)"; exit 1; fi
           SUITE_ON=$MOBILE_ON
-          # No push, as travas rodam dentro das suítes; no PR, a suíte do Expo fica de fora.
-          if [ "$EVENT" = pull_request ]; then SUITE_ON=false; else SERVER_ON=false; SERVER_TESTS_ON=false; NATIVE_ON=false; MOBILE_ON=false; fi
+          # O canal também prova o caminho do PR quando muda o próprio Portão.
+          if [ "$PR_CHECKS" = true ]; then SUITE_ON=false; else SERVER_ON=false; SERVER_TESTS_ON=false; NATIVE_ON=false; MOBILE_ON=false; fi
           confere() {
             local parte=$1 acionada=$2 resultado=$3 esperado=skipped
             [ "$acionada" = true ] && esperado=success
@@ -340,6 +393,7 @@ jobs:
           }
           confere regras true "$REGRAS"
           confere servidor "$SERVER_ON" "$SERVER"
+          confere build-e-doctests-do-servidor "$SERVER_TESTS_ON" "$SERVER_PREPARE"
           confere testes-do-servidor "$SERVER_TESTS_ON" "$SERVER_TESTS"
           confere desktop "$NATIVE_ON" "$NATIVE"
           confere expo "$MOBILE_ON" "$MOBILE"

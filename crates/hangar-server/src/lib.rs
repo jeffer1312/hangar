@@ -4,6 +4,7 @@ pub mod scheduled_tasks;
 mod session_tools;
 mod projects_routes;
 pub mod accounts;
+pub mod auto_continue;
 mod auxiliary;
 pub mod archive_history;
 pub mod archive_list;
@@ -35,6 +36,7 @@ pub mod diag;
 pub(crate) mod diag_report;
 pub use hangar_core::display_env;
 pub mod groups;
+pub mod integrations;
 pub mod interactions;
 pub(crate) use hangar_core::json_envelope;
 pub mod list;
@@ -63,6 +65,7 @@ pub mod search_context;
 pub mod session_open;
 pub mod session_rename;
 pub mod session_defaults;
+pub mod placement;
 pub mod session_sleep;
 pub mod session_visibility;
 pub mod notice_ignores;
@@ -84,6 +87,9 @@ pub mod state;
 pub mod speech;
 pub mod stats;
 pub mod status;
+pub mod telemetry_routes;
+pub mod telemetry_hooks;
+mod telemetry_ctx;
 pub mod usage_cli;
 pub mod send_cli;
 pub mod subagents;
@@ -127,6 +133,7 @@ pub mod reviews;
 pub mod dream;
 mod computer_control;
 mod computer_control_install;
+mod whatsapp_update;
 mod worktree_context;
 mod worktree_fetch;
 pub mod worktree_policy;
@@ -242,6 +249,7 @@ pub async fn serve_until_with_guest(
     let browser_list = state.list.clone();
     let transcription = state.transcription.clone();
     let connectors = state.connectors.clone();
+    let integrations = state.integrations.clone();
     let startup_producers = state.startup_producers.clone();
     let omp_sync = state.omp_sync.clone();
     let codex_setup = state.codex_setup.clone();
@@ -378,6 +386,7 @@ pub async fn serve_until_with_guest(
         transcription.shutdown().await;
         // Conectores vivos saem com a árvore inteira, não só o processo líder.
         connectors.shutdown().await;
+        integrations.shutdown().await;
         let refresh = refresh_loop.lock().unwrap().take();
         if let Some((stop, task)) = refresh { let _ = stop.send(true); let _ = task.await; }
         tokio::join!(codex_readers.close(),codex_logins.close(),device_logins.close());
@@ -423,12 +432,35 @@ pub fn install_panic_hook() {
     std::panic::set_hook(Box::new(|info| {
         let t = std::thread::current();
         tracing::error!("{}", panic_line(info.location(), t.name()));
+        // Para a subida seguinte dizer onde a vida caiu: só o lugar, nunca a mensagem.
+        // Só o pânico da thread principal derruba o servidor; o de uma tarefa o runtime captura e a vida segue.
+        if t.name() == Some("main") && let (Some(path), Some(at)) = (PANIC_MARKER.get(), info.location())
+            && let Err(error) = std::fs::write(path, serde_json::json!({"pid": std::process::id(), "at": panic_site(at.file(), at.line())}).to_string()) {
+            tracing::warn!(code = "panic_marker_write_failed", kind = ?error.kind(), "lugar do pânico não gravado");
+        }
     }));
+}
+
+/// O arquivo do pânico desta vida (`update::stop_intent::PANIC_FILE`), marcado na subida; sem ele (testes) o gancho
+/// não grava nada.
+pub(crate) static PANIC_MARKER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// O lugar do pânico no formato da telemetria (`events::Kind::Site`): o arquivo do workspace sem `.rs`, com `.`
+/// no lugar das pastas, e a linha, em até 64 caracteres. Fora do workspace é `dependency`.
+pub fn panic_site(file: &str, line: u32) -> String {
+    let file = file.replace('\\', "/");
+    let file = file.strip_prefix("crates/").unwrap_or(&file);
+    // Caminho absoluto (registro do cargo, `/rustc`) ou fora da pasta é de dependência.
+    if file.starts_with('/') || file.starts_with("..") || file.contains(':') { return "dependency".to_owned(); }
+    let line = format!(":{line}");
+    let site: String = format!("crates.{}", file.trim_end_matches(".rs").replace('/', ".")).chars().take(64 - line.len()).collect();
+    site + &line
 }
 
 use hangar_core::log_rotate::{LOG_MAX_BYTES, rotate_log};
 
-/// Log em arquivo (HANGAR_SERVER_LOG) ou no stderr. Nunca recebe texto de conversa.
+/// Log em arquivo (HANGAR_SERVER_LOG) ou no stderr. Nunca recebe texto de conversa. Avisos e erros
+/// também vão à camada da telemetria, que só os conta com consentimento e depois da limpeza.
 pub fn init_log(path: Option<&std::path::Path>) {
     if let Some(p) = path {
         rotate_log(p, LOG_MAX_BYTES);
@@ -441,10 +473,14 @@ pub fn init_log(path: Option<&std::path::Path>) {
             None
         }
     });
-    let builder = tracing_subscriber::fmt().with_target(false);
+    use tracing_subscriber::layer::SubscriberExt;
+    use tracing_subscriber::util::SubscriberInitExt;
+    // O mesmo INFO que o `fmt()` sozinho aplicava.
+    let registry = tracing_subscriber::registry().with(tracing_subscriber::filter::LevelFilter::INFO);
+    let fmt = tracing_subscriber::fmt::layer().with_target(false);
     let init = match file {
-        Some(f) => builder.with_writer(std::sync::Mutex::new(f)).try_init(),
-        None => builder.with_writer(std::io::stderr).try_init(),
+        Some(f) => registry.with(fmt.with_writer(std::sync::Mutex::new(f))).try_init(),
+        None => registry.with(fmt.with_writer(std::io::stderr)).try_init(),
     };
     if let Err(e) = init {
         eprintln!("hangar-server: log não iniciou: {e}");
@@ -454,6 +490,21 @@ pub fn init_log(path: Option<&std::path::Path>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn telemetry_panic_site_is_the_workspace_file_or_dependency() {
+        assert_eq!(panic_site("crates/hangar-server/src/runtime/claude.rs", 12), "crates.hangar-server.src.runtime.claude:12");
+        assert_eq!(panic_site("hangar-server/src/side.rs", 3), "crates.hangar-server.src.side:3", "o workspace mora em crates/");
+        assert_eq!(panic_site("hangar-server\\src\\side.rs", 3), "crates.hangar-server.src.side:3");
+        assert_eq!(panic_site("/home/u/.cargo/registry/src/index/tokio-1.0/src/lib.rs", 9), "dependency");
+        assert_eq!(panic_site("/rustc/abc/library/core/src/option.rs", 9), "dependency");
+        assert_eq!(panic_site("../vendor/gpui/src/x.rs", 9), "dependency");
+        let long = panic_site(&format!("hangar-server/src/{}.rs", "a".repeat(80)), 1234);
+        assert!(long.len() <= 64 && long.ends_with(":1234") && long.starts_with("crates.hangar-server.src.a"), "{long}");
+        let here = std::panic::Location::caller();
+        let site = panic_site(here.file(), here.line());
+        assert_eq!(hangar_telemetry::events::closed(hangar_telemetry::events::CONTEXT, "panic_at", &site).as_deref(), Some(site.as_str()));
+    }
 
     #[test]
     fn panic_line_has_location_and_thread_only() {
@@ -485,17 +536,8 @@ mod tests {
     }
 }
 
-/// Grava um executável de teste sem abrir o arquivo para escrita neste processo: quem grava é um
-/// `install` à parte. Gravado aqui, um filho de outro teste nascido nesse instante herdaria o descritor
-/// de escrita, e rodar o arquivo daria "Text file busy" (ETXTBSY).
 #[cfg(all(unix, test))]
-pub(crate) fn write_test_executable(path: &std::path::Path, content: impl AsRef<[u8]>) {
-    let source = path.with_extension("conteudo");
-    std::fs::write(&source, content).unwrap();
-    let status = std::process::Command::new("install").arg("-m").arg("755").arg(&source).arg(path).status().unwrap();
-    assert!(status.success(), "install não gravou {}", path.display());
-    std::fs::remove_file(&source).unwrap();
-}
+pub(crate) use hangar_core::terminal_process::write_test_executable;
 
 pub mod codex_setup;
 pub mod codex_tui;

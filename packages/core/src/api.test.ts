@@ -12,17 +12,18 @@ function overwriteGetLocale(fn: () => 'en' | 'pt') {
 import { configureApi } from './apiEnv';
 // `getHistoryDesde` veio da main junto com o histórico condicional (304 + ETag).
 import { getConfig, getConfigForServer, patchConfig, patchConfigForServer, createSession, getHistory, getHistoryDesde, isAbortError, transcribeFile, transcribeFileForServer, transcribeUploaded, transcribeUploadedForServer, uploadFile, uploadFileForServer, uploadFromDiskForServer, uploadTimeoutMs, waitUploadMediaForServer, getModelOptions, setEngineModel, rotaGenerica, pairSession } from './api';
-import { createSessionForServer, getSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, commitsLeftOut, resumeArchivedConversation } from './api';
+import { createSessionForServer, getSessionDefaultsForServer, readSessionDefaultsForServer, getFolderGitForServer, folderGitActionForServer, defaultBase, freshBase, baseChoices, commitsLeftOut, resumeArchivedConversation } from './api';
 import { logoutWhatsApp, uninstallWhatsApp, updateWhatsApp, wipeWhatsApp } from './api';
 import { mensagemDeErro, formataErro } from './errosApi';
 import { passarBastao, getSyncSetupForServer, setupSyncForServer, disableSyncForServer, getNewChatCommandsForServer } from './api';
 import { fetchSessionsForServer, getSessions, openSessionsStream, probeServerResponse } from './api';
 import { scanDir, scanDirForServer, listClaudeConfigs, listClaudeConfigsForServer } from './api';
-import { answerQuestions, closePluginPane, inputPluginField, interrupt, openEventStreamForServer, pressPluginButton, selectOption, selectOptionForServer, sendInputForServer, showPluginPane, skipQuestion, submitSelected, submitSelectedForServer } from './api';
+import { answerQuestions, closePluginPane, inputPluginField, interrupt, isInputRefusal, openEventStreamForServer, pressPluginButton, selectOption, selectOptionForServer, sendInputForServer, showPluginPane, skipQuestion, submitSelected, submitSelectedForServer } from './api';
 import type { AskQuestionPayload, StateEvent } from './types';
 import { discardFile, fileAuthHeader, fileUrlNative, getPairContract, getPlans, listFiles, pathDiff, readFile, searchFiles, setPlanPin, unpairSession, writeFile } from './api';
 import type { Server } from './servers';
 import { createShare, exportShortcuts, sendSubagentMessage } from './api';
+import { deleteSession, deleteSessionForServer } from './api';
 import { cancelQueuedMessage, editQueuedMessage, reorderQueuedMessage, steerQueuedMessage, terminateCodexCommand } from './api';
 import { fileUrl, uploadUrl, uploadUrlNative } from './api';
 import { relimparDitado, transcribePiece } from './api';
@@ -224,6 +225,16 @@ describe('padrões de criação do servidor', () => {
   it.each(['erro_fora_do_convidado', 'session_defaults_owner_only'])('convidado fica sem padrão, sem falha: %s', async (code) => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify({ detail: { code, message: 'x' } }), { status: 403 }));
     expect(await getSessionDefaultsForServer(server, 'claude')).toBeNull();
+  });
+
+  it('no Antigravity a leitura traz o modo que a abertura usa sem escolha', async () => {
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
+      configured: false, defaults: null, account_permission: 'plan', account_permission_headless: 'manual',
+    }))).mockResolvedValueOnce(new Response(JSON.stringify({ configured: false, defaults: null })));
+    expect(await readSessionDefaultsForServer(server, 'antigravity'))
+      .toEqual({ defaults: null, accountPermission: 'plan', accountPermissionHeadless: 'manual' });
+    expect(await readSessionDefaultsForServer(server, 'claude'))
+      .toEqual({ defaults: null, accountPermission: null, accountPermissionHeadless: null });
   });
 
   it('403 de quem não é o Hangar continua falha de leitura', async () => {
@@ -660,6 +671,37 @@ describe('contratos de conversa com servidor explícito', () => {
     expect(onUnauthorizedSpy).not.toHaveBeenCalled();
   });
 
+  it('sendInputForServer leva o código do 503 (envelope e server_starting)', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(
+        JSON.stringify({ detail: { code: 'runtime_unhealthy', params: {}, msg: 'entrada doente' } }), { status: 503 }))
+      .mockResolvedValueOnce(new Response('{"detail":"server_starting"}', { status: 503 }));
+    const unhealthy = await sendInputForServer(target, 'sessao', 'texto').catch((e: unknown) => e);
+    expect(unhealthy).toMatchObject({ status: 503, code: 'runtime_unhealthy' });
+    expect(isInputRefusal(unhealthy)).toBe(true);
+    const starting = await sendInputForServer(target, 'sessao', 'texto').catch((e: unknown) => e);
+    expect(starting).toMatchObject({ status: 503, code: 'server_starting', message: '503: server_starting' });
+    expect(isInputRefusal(starting)).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('503 que pode vir depois de gravar, 5xx sem código, 408 e queda continuam incertos', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch');
+    for (const code of ['runtime_reply_lost', 'other_terminal_life_changed', 'queue_io']) {
+      fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ detail: { code, params: {}, msg: 'x' } }), { status: 503 }));
+      const error = await sendInputForServer(target, 'sessao', 'texto').catch((e: unknown) => e);
+      expect(error).toMatchObject({ status: 503, code });
+      expect(isInputRefusal(error)).toBe(false);
+    }
+    fetchMock.mockResolvedValueOnce(new Response('', { status: 503 }));
+    expect(isInputRefusal(await sendInputForServer(target, 'sessao', 'texto').catch((e: unknown) => e))).toBe(false);
+    expect(isInputRefusal({ status: 502, code: 'runtime_unhealthy' })).toBe(false);
+    expect(isInputRefusal({ status: 408 })).toBe(false);
+    expect(isInputRefusal({ status: 409 })).toBe(true);
+    expect(isInputRefusal(new TypeError('Network request failed'))).toBe(false);
+    expect(isInputRefusal(null)).toBe(false);
+  });
+
   it('"Na conversa" manda delivery e, no 422 do servidor antigo, reenvia como fila comum', async () => {
     const fetchMock = vi.spyOn(globalThis, 'fetch')
       .mockResolvedValueOnce(new Response(JSON.stringify({ detail: [{ type: 'extra_forbidden', loc: ['body', 'delivery'],
@@ -705,6 +747,14 @@ describe('contratos de conversa com servidor explícito', () => {
       .rejects.toMatchObject({ status: 409, code: 'erro_nome_em_uso' });
     await expect(resumeArchivedConversation('p', 's', null, null, 'claude', null, target))
       .rejects.toMatchObject({ status: 409, code: 'erro_conversa_viva', envelope: { params: { sessao: 'web' } } });
+  });
+
+  it('criação com machine espera o pior caso da outra máquina; sem machine, o prazo de sempre', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"name":"repo"}', { status: 200 }));
+    const timeout = vi.spyOn(AbortSignal, 'timeout');
+    await createSessionForServer(target, { name: 'repo', cwd: '/repo', machine: 'nb' });
+    await createSessionForServer(target, { name: 'repo', cwd: '/repo' });
+    expect(timeout.mock.calls.map(([ms]) => ms)).toEqual([900_000, 120_000]);
   });
 
   it('criação com transporte incerto não inventa status nem tenta de novo', async () => {
@@ -1341,6 +1391,21 @@ describe('pairSession', () => {
   });
 });
 
+describe('fechar sessão com servidor explícito', () => {
+  const target = { id: 'b', label: 'Servidor B', baseUrl: 'https://b.test', token: 'token-b' };
+
+  it('deleteSessionForServer fecha em B e o deleteSession continua no ativo', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"ok":true,"warning":null}'));
+    await expect(deleteSessionForServer(target, 'pai filha')).resolves.toEqual({ ok: true, warning: null });
+    await deleteSession('pai filha');
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ['https://b.test/api/sessions/pai%20filha', 'DELETE'],
+      ['https://a.test/api/sessions/pai%20filha', 'DELETE'],
+    ]);
+    expect(fetchMock.mock.calls[0][1]?.headers).toMatchObject({ Authorization: 'Bearer token-b' });
+  });
+});
+
 describe('catálogos da criação com servidor explícito', () => {
   const target = { id: 'b', label: 'Servidor B', baseUrl: 'https://b.test', token: 'token-b' };
 
@@ -1514,6 +1579,16 @@ describe('prazos do WhatsApp', () => {
     timeout.mockClear();
     await updateWhatsApp(server);
     expect(timeout).toHaveBeenCalledExactlyOnceWith(30_000);
+  });
+
+  it('atualizar confirmado manda confirm_migration; o de sempre vai sem corpo', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{}'));
+    await updateWhatsApp(server);
+    await updateWhatsApp(server, true);
+    await updateWhatsApp(server, true, 'v0.3.1');
+    expect(fetchMock.mock.calls[0][1]?.body).toBeUndefined();
+    expect(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).toEqual({ confirm_migration: true });
+    expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({ confirm_migration: true, tag: 'v0.3.1' });
   });
 });
 

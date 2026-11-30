@@ -5,6 +5,7 @@ import type { ChatEvent } from '@hangar/core';
 import { chatStore, resetCreatedChat, syncChatTranscripts, _resetChatsForTests, filaCount, setChatsForeground, submitConversationDraft, isSubmitting } from './chat';
 import * as m from '../paraglide/messages';
 import { attachDictationPath, readDraft, writeDraft } from './drafts';
+import { takeChatOpenFields } from '../net/chatOpen';
 const disk = vi.hoisted(() => ({ values: new Map<string, string>(), fail: false }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({
   getString: (key: string) => disk.values.get(key),
@@ -115,6 +116,26 @@ afterEach(() => {
   configureDiag({ registrar: () => {}, novoReq: () => '' });
   _resetChatsForTests();
   vi.unstubAllGlobals();
+});
+
+test('abrir entrega ao chat.opened provedor, superfície, rota, histórico e se a conversa já estava no aparelho', async () => {
+  vi.useFakeTimers();
+  try {
+    const fields: unknown[] = [];
+    configureApi({ getBaseUrl: () => 'http://10.0.0.1:8765', getToken: () => 'tok', onUnauthorized: () => {}, origin: null,
+      createEventSource: ((url: string) => { fields.push(takeChatOpenFields()); return fakeCreateEventSource(url); }) as never });
+    syncChatTranscripts([{ serverId: 'srv1', name: 'aberta', provider: 'codex', headless: true }]);
+    historyResponses = [[ev({ id: 'a:1' }), ev({ id: 'a:2' })]];
+    const chat = chatStore('srv1', 'aberta');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    chat.release();
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    chat.release();
+    const opened = { provider: 'codex', surface: 'headless', route: 'principal', history: 2 };
+    expect(fields).toEqual([{ ...opened, cache: 'cold' }, { ...opened, cache: 'warm' }]);
+  } finally { vi.useRealTimers(); }
 });
 
 test('reabrir uma sessão com histórico vazio descarta a conversa anterior', async () => {
@@ -748,6 +769,119 @@ test('/clear aceito só retira seu eco quando o servidor confirma a troca de con
   expect(chat.use.getState().events).toEqual([]);
   expect(chat.use.getState().pending).toEqual([]);
   chat.release();
+});
+
+test('comando de barra com a sessão trabalhando fica na conversa até ela repeti-lo, fora do painel "Na fila"', async () => {
+  vi.useFakeTimers();
+  try {
+    historyResponses = [[]];
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    created[0].trigger('state', JSON.stringify({ session: 'sess', state: 'working' }));
+    const requests = fetchManual();
+    const sending = chat.send('/effort xhigh');
+    expect(chat.use.getState().pending.map((p) => [p.text, p.queue])).toEqual([['/effort xhigh', undefined]]);
+    requests[0].responder({ ok: true });
+    await sending;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(chat.use.getState().pending.map((p) => p.text)).toEqual(['/effort xhigh']);
+    created[0].trigger('message', JSON.stringify(ev({ id: 'u:1', text: '/effort xhigh' })));
+    expect(chat.use.getState().pending).toEqual([]);
+    chat.release();
+  } finally { vi.useRealTimers(); }
+});
+
+test('comando que a conversa não repete (/compact) sai do eco depois de a sessão parar', async () => {
+  vi.useFakeTimers();
+  try {
+    historyResponses = [[]];
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    created[0].trigger('state', JSON.stringify({ session: 'sess', state: 'working' }));
+    const requests = fetchManual();
+    const sending = chat.send('/compact');
+    requests[0].responder({ ok: true });
+    await sending;
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(chat.use.getState().pending.map((p) => p.text)).toEqual(['/compact']);
+    created[0].trigger('state', JSON.stringify({ session: 'sess', state: 'idle' }));
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(chat.use.getState().pending.map((p) => p.text)).toEqual(['/compact']);
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(chat.use.getState().pending).toEqual([]);
+    chat.release();
+  } finally { vi.useRealTimers(); }
+});
+
+test('comando de barra no Codex trabalhando vai para o painel "Na fila": lá o servidor o enfileira', async () => {
+  historyResponses = [[]];
+  const chat = chatStore('srv1', 'sess');
+  chat.setIdentity({ provider: 'codex' });
+  chat.retain();
+  await tick();
+  created[0].trigger('state', JSON.stringify({ session: 'sess', state: 'working' }));
+  const requests = fetchManual();
+  const sending = chat.send('/review');
+  expect(chat.use.getState().pending.map((p) => [p.text, p.queue])).toEqual([['/review', true]]);
+  requests[0].responder({ ok: true });
+  await sending;
+  chat.release();
+});
+
+test.each([true, false])('recibo do Codex determina se o envio tem eco, com consumed=%s', async (consumed) => {
+  vi.useFakeTimers();
+  historyResponses = [[]];
+  const chat = chatStore('srv1', 'sess');
+  chat.setIdentity({ provider: 'codex' });
+  chat.retain();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    created[0].trigger('state', JSON.stringify({ session: 'sess', state: 'working' }));
+    const requests = fetchManual();
+    const sending = chat.send('/goal pause', undefined, 'steer');
+    expect(requests[0].url).toContain('/api/sessions/sess/steer');
+    requests[0].responder(consumed ? { ok: true, consumed: true } : { ok: true });
+    await sending;
+    expect(chat.use.getState().pending.map((entry) => entry.text)).toEqual(consumed ? [] : ['/goal pause']);
+  } finally {
+    chat.release();
+    vi.useRealTimers();
+  }
+});
+
+test('/clear com a rede caindo no POST não fica para sempre: sem reset, o eco sai no prazo', async () => {
+  vi.useFakeTimers();
+  try {
+    historyResponses = [[]];
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Network request failed'); }));
+    await chat.send('/clear').catch(() => undefined);
+    expect(chat.use.getState().pending.map((p) => p.text)).toEqual(['/clear']);
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(chat.use.getState().pending).toEqual([]);
+    chat.release();
+  } finally { vi.useRealTimers(); }
+});
+
+test('comando de barra com a rede caindo no POST mantém o eco: o envio pode ter chegado', async () => {
+  vi.useFakeTimers();
+  try {
+    historyResponses = [[]];
+    const chat = chatStore('srv1', 'sess');
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Network request failed'); }));
+    await chat.send('/compact').catch(() => undefined);
+    expect(chat.use.getState().pending.map((p) => p.text)).toEqual(['/compact']);
+    expect(readDraft('srv1', 'sess')?.submission?.status).toBe('unknown');
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(chat.use.getState().pending).toEqual([]);
+    chat.release();
+  } finally { vi.useRealTimers(); }
 });
 
 test('(c) preview some quando o assistant_msg real chega', async () => {
@@ -1645,12 +1779,77 @@ describe('send vai ao servidor da conversa', () => {
     const err = await chatStore('srv1', 'sess').send('oi').catch((e: unknown) => e);
     expect((err as { status?: number }).status).toBe(404);
   });
+
+  const coded503 = (code: string) => new Response(JSON.stringify({ detail: { code, params: {}, msg: 'x' } }), { status: 503 });
+
+  test('503 com código devolve o texto como recusado', async () => {
+    const fetchMock = vi.fn(async () => coded503('runtime_unhealthy'));
+    vi.stubGlobal('fetch', fetchMock);
+    const chat = chatStore('srv1', 'sess');
+    await expect(chat.send('oi')).rejects.toMatchObject({ status: 503, code: 'runtime_unhealthy' });
+    expect(readDraft('srv1', 'sess')).toMatchObject({ text: 'oi', submission: { status: 'rejected' } });
+    expect(chat.use.getState().pending).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('503 server_starting devolve o texto como recusado, dito em frase e sem o código cru', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{"detail":"server_starting"}', { status: 503 })));
+    const chat = chatStore('srv1', 'sess');
+    const err = await chat.send('oi').catch((e: unknown) => e);
+    expect(err).toMatchObject({ status: 503, code: 'server_starting', message: m.chat_envio_servidor_subindo() });
+    expect((err as Error).message).not.toContain('server_starting');
+    expect(readDraft('srv1', 'sess')).toMatchObject({ text: 'oi', submission: { status: 'rejected' } });
+    expect(chat.use.getState().pending).toEqual([]);
+  });
+
+  test('503 runtime_reply_lost continua incerto', async () => {
+    const fetchMock = vi.fn(async () => coded503('runtime_reply_lost'));
+    vi.stubGlobal('fetch', fetchMock);
+    const chat = chatStore('srv1', 'sess');
+    await expect(chat.send('oi')).rejects.toMatchObject({ status: 503, code: 'runtime_reply_lost' });
+    expect(readDraft('srv1', 'sess')?.submission?.status).toBe('unknown');
+    expect(chat.use.getState().pending.map((p) => p.text)).toEqual(['oi']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('503 sem corpo continua incerto', async () => {
+    const fetchMock = vi.fn(async () => new Response(null, { status: 503 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const chat = chatStore('srv1', 'sess');
+    await expect(chat.send('oi')).rejects.toMatchObject({ status: 503 });
+    expect(readDraft('srv1', 'sess')?.submission?.status).toBe('unknown');
+    expect(chat.use.getState().pending.map((p) => p.text)).toEqual(['oi']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('503 com código no modo Jev devolve o texto como recusado', async () => {
+    const fetchMock = vi.fn(async (_url: string) => coded503('runtime_unhealthy'));
+    vi.stubGlobal('fetch', fetchMock);
+    const chat = chatStore('srv1', 'sess');
+    await expect(chat.send('usar azul', undefined, { kind: 'jev', task: 'criar tela', message: 'usar azul' }))
+      .rejects.toMatchObject({ status: 503, code: 'runtime_unhealthy' });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe('http://10.0.0.1:8765/api/sessions/sess/input');
+    expect(readDraft('srv1', 'sess')).toMatchObject({ text: 'usar azul', submission: { status: 'rejected' } });
+    expect(chat.use.getState().pending).toEqual([]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  test('503 com código no /steer continua incerto', async () => {
+    const fetchMock = vi.fn(async (_url: string) => coded503('runtime_unhealthy'));
+    vi.stubGlobal('fetch', fetchMock);
+    const chat = chatStore('srv1', 'sess');
+    await expect(chat.send('usar azul', undefined, { kind: 'direct', terminalClaude: false })).rejects.toMatchObject({ status: 503 });
+    expect(String(fetchMock.mock.calls[0]?.[0])).toBe('http://10.0.0.1:8765/api/sessions/sess/steer');
+    expect(readDraft('srv1', 'sess')?.submission?.status).toBe('unknown');
+    expect(chat.use.getState().pending.map((p) => p.text)).toEqual(['usar azul']);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });
 
 type Pedido = {
   url: string;
   init?: RequestInit;
-  responder: (body: ChatEvent[] | { ok: boolean } | null, opts?: { status?: number; etag?: string }) => void;
+  responder: (body: ChatEvent[] | { ok: boolean; consumed?: boolean } | null, opts?: { status?: number; etag?: string }) => void;
 };
 
 // fetch que só responde quando o teste manda: permite resposta atrasada chegar fora de ordem.

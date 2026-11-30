@@ -1,3 +1,4 @@
+import { KimiPermissionsAnimation } from './kimi-permissions-animation';
 import { ScheduledTasksAnimation } from './ScheduledTasksAnimation';
 import { ReviewsAnimation } from './reviews-animation';
 import type { ComponentType } from 'react';
@@ -17,6 +18,7 @@ import { DesktopToolLookAnimation } from './DesktopToolLookAnimation';
 import { ConnectAnimation } from './ConnectAnimation';
 import { ConnectSignInAnimation } from './ConnectSignInAnimation';
 import { ConnectEmailAnimation } from './ConnectEmailAnimation';
+import { ConnectRemoveComputerAnimation } from './ConnectRemoveComputerAnimation';
 import { ConversationGalleryAnimation } from './ConversationGalleryAnimation';
 import { DreamAnimation } from './DreamAnimation';
 import { FolderBranchAnimation } from './FolderBranchAnimation';
@@ -38,9 +40,16 @@ import { WorkReviewAnimation } from './WorkReviewAnimation';
 import { WhatsAppReadonlyAnimation } from './WhatsAppReadonlyAnimation';
 import { WhatsAppDraftAnimation } from './WhatsAppDraftAnimation';
 import { PortsAnimation } from './PortsAnimation';
+import { TelemetryConsentAnimation } from './TelemetryConsentAnimation';
+import { PlacementSuggestAnimation } from './PlacementSuggestAnimation';
+import { AutoContinueAnimation } from './AutoContinueAnimation';
+import { ResourceCatalogAnimation } from './resource-catalog-animation';
+import { LinkedChildrenAnimation } from './LinkedChildrenAnimation';
+import { TourAnimation } from './TourAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
+  'kimi-permissions': KimiPermissionsAnimation,
   'ajustes-sessao-abas': SessionSettingsAnimation,
   antigravity: AntigravityAnimation,
   'termos-antigravity': AntigravityTermsAnimation,
@@ -65,6 +74,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'hangar-connect': ConnectAnimation,
   'entrar-pelo-connect': ConnectSignInAnimation,
   'email-do-connect': ConnectEmailAnimation,
+  'connect-remover-computador': ConnectRemoveComputerAnimation,
   'login-usuario-senha': LoginPasswordAnimation,
   'ocultar-da-lista': HideFromListAnimation,
   'plugins-do-claude': PluginsAnimation,
@@ -80,6 +90,12 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'whatsapp-somente-leitura': WhatsAppReadonlyAnimation,
   'whatsapp-draft': WhatsAppDraftAnimation,
   'portas-da-sessao': PortsAnimation,
+  'contagens-anonimas': TelemetryConsentAnimation,
+  'maquina-sugerida': PlacementSuggestAnimation,
+  'continuar-depois-da-queda': AutoContinueAnimation,
+  'skills-mcp': ResourceCatalogAnimation,
+  'filhas-ligadas': LinkedChildrenAnimation,
+  'tour-no-celular': TourAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>

@@ -16,15 +16,21 @@ mod tools;
 const REQUEST_OPEN: &str = "<USER_REQUEST>";
 const REQUEST_CLOSE: &str = "</USER_REQUEST>";
 static EXIT_CODE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"Command exited with code (-?\d+)").unwrap());
+/// O marcador de anexo que o Hangar escreve na mensagem (`📎 imagem: <caminho>`), também em inglês.
+static ATTACHMENT_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"📎\s*(?:imagem|arquivo|image|file):\s*\S").unwrap());
 static LAUNCH_UNREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static EXIT_UNREAD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Como aparece, nos recados dentro de um subagente, a conversa que o lançou.
 pub const MAIN_SENDER: &str = "principal";
 const SUBAGENT_CREATED: &str = "Created the following subagent:";
 const BACKGROUND_TASK: &str = "Tool is running as a background task with task id: ";
+const SUBAGENTS_KILLED: &str = "Successfully killed ";
 
 /// Recado entre conversas do `agy` (relatório de subagente, pedido do principal, fim de tarefa de fundo), dentro de
 /// um `SYSTEM_MESSAGE`.
+static SUBAGENT_FAILED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"^The subagent .* with id "([^"]+)" encountered an error"#).unwrap()
+});
 static MESSAGE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?s)\[Message\] timestamp=\S+ sender=(\S+) priority=\S+ content=(.*)").unwrap()
 });
@@ -32,8 +38,8 @@ static MESSAGE: LazyLock<Regex> = LazyLock::new(|| {
 /// Pareia saída de ferramenta com a chamada pela ordem. Leitor que começa no meio do arquivo pode ver uma saída
 /// sem chamada: ela sai sem `tool_use_id`, nunca ligada à chamada errada.
 pub struct AgyStream {
-    /// Id e nome no `agy` de cada chamada da última resposta ainda sem saída.
-    pending: VecDeque<(String, Option<String>)>,
+    /// Id e nome no `agy` de cada chamada da última resposta ainda sem saída, e os subagentes que ela encerra.
+    pending: VecDeque<(String, Option<String>, Vec<String>)>,
     /// A pasta `brain` e o id desta conversa: dizem se quem manda um recado é subagente dela ou o principal.
     place: Option<(PathBuf, String)>,
 }
@@ -52,7 +58,8 @@ impl AgyStream {
         match value["type"].as_str() {
             Some("USER_INPUT") => {
                 self.pending.clear();
-                let text = user_request(content);
+                let mut text = user_request(content);
+                if !ATTACHMENT_MARK.is_match(&text) { text = with_media(text, &value["media"], self.place.as_ref()); }
                 if !py::strip(&text).is_empty() {
                     events.push(ChatEvent { ts, text: Some(text), ..event(ChatKind::UserMsg, format!("agy:{step}")) });
                 }
@@ -65,7 +72,7 @@ impl AgyStream {
                 }
                 for (n, call) in value["tool_calls"].as_array().into_iter().flatten().enumerate() {
                     let id = format!("agy:{step}:{n}");
-                    self.pending.push_back((id.clone(), call["name"].as_str().map(str::to_owned)));
+                    self.pending.push_back((id.clone(), call["name"].as_str().map(str::to_owned), killed_subagents(call)));
                     let (tool_name, tool_input) = match call["name"].as_str() {
                         Some(name) => { let (name, input) = tools::canonical(name, args(&call["args"])); (Some(name), input) }
                         None => (None, args(&call["args"])),
@@ -76,8 +83,10 @@ impl AgyStream {
             }
             // Versão do agy que grava a saída do comando em passo próprio, com o código de saída.
             Some("GENERIC" | "RUN_COMMAND") => {
-                let (call, tool) = self.pending.pop_front().unzip();
-                let tool = tool.flatten();
+                let (call, tool, killed) = match self.pending.pop_front() {
+                    Some((call, tool, killed)) => (Some(call), tool, killed),
+                    None => (None, None, Vec::new()),
+                };
                 let failed = value["status"] == "ERROR" || value["exit_code"].as_i64().is_some_and(|code| code != 0);
                 // Só a saída da própria chamada vale: um `cat` de arquivo com o mesmo texto não lança nada.
                 let launched = tool.as_deref().filter(|t| *t == "invoke_subagent").and_then(|_| {
@@ -90,6 +99,14 @@ impl AgyStream {
                 });
                 events.push(ChatEvent { ts, tool_use_id: call, result: Some(content.to_owned()), is_error: Some(failed),
                     bg_agent_id: launched, ..event(ChatKind::ToolResult, format!("res:agy:{step}")) });
+                // Subagente encerrado não manda relatório: o cartão dele fecha aqui.
+                // A saída diz quantos saíram, não quais: só fecha quando bate com os pedidos.
+                let count = content.split(SUBAGENTS_KILLED).nth(1).and_then(|rest| rest.split_whitespace().next()).and_then(|n| n.parse::<usize>().ok());
+                if count == Some(killed.len()) {
+                    for (n, id) in killed.iter().enumerate() {
+                        events.push(ChatEvent { ts, ..crate::claude::task_result(format!("agy:{step}:kill:{n}"), id) });
+                    }
+                }
                 // O comando foi para o fundo depois de chamado: os clientes só acompanham um `Bash` de fundo.
                 if let Some((task, command)) = tool.as_deref().filter(|t| *t == "run_command").and_then(|_| background_task(content)) {
                     let id = format!("agy:{step}:bg");
@@ -130,6 +147,11 @@ impl AgyStream {
             if task.starts_with("task-") { events.push(ChatEvent { is_error: code.map(|code| code != 0), ..finish(task) }); }
             return;
         }
+        // Subagente que morreu (cota, rede) não manda relatório: só o sistema avisa o principal.
+        if sender == "system" {
+            if let Some(id) = failed_subagent_in(&text) { events.push(ChatEvent { is_error: Some(true), ..finish(&id) }); }
+            return;
+        }
         if !hangar_antigravity::paths::valid_conversation_id(sender) { return; }
         use hangar_antigravity::paths::{subagent_descriptor, subagent_name};
         let mine = self.place.as_ref().and_then(|(brain, me)| subagent_descriptor(brain, me, sender));
@@ -145,6 +167,25 @@ impl AgyStream {
         }
         if !parent { events.push(finish(sender)); }
     }
+}
+
+fn failed_subagent_in(text: &str) -> Option<String> {
+    SUBAGENT_FAILED.captures(text).map(|found| found[1].to_owned()).filter(|id| hangar_antigravity::paths::valid_conversation_id(id))
+}
+
+/// O subagente que o sistema avisa ter morrido, no `content` de um `SYSTEM_MESSAGE` do principal.
+pub fn failed_subagent(content: &str) -> Option<String> {
+    let found = MESSAGE.captures(content)?;
+    if &found[1] != "system" { return None; }
+    failed_subagent_in(found[2].trim())
+}
+
+/// Os subagentes que uma chamada `manage_subagents` com `kill` encerra.
+fn killed_subagents(call: &Value) -> Vec<String> {
+    let args = &call["args"];
+    if call["name"] != "manage_subagents" || args["Action"] != "kill" { return Vec::new(); }
+    args["ConversationIds"].as_array().into_iter().flatten().filter_map(Value::as_str)
+        .filter(|id| hangar_antigravity::paths::valid_conversation_id(id)).map(str::to_owned).collect()
 }
 
 /// A conversa do subagente que a saída do `invoke_subagent` informa (`Created the following subagent: {…}`).
@@ -166,6 +207,24 @@ fn background_task(content: &str) -> Option<(String, String)> {
 
 /// O texto da pessoa vem dentro de `<USER_REQUEST>`, seguido de metadados que o CLI acrescenta (hora, troca de
 /// modelo). Sem a marca, o conteúdo inteiro é o pedido.
+/// Imagem colada no próprio `agy` só existe no `media` do passo: vira o marcador de anexo que os apps já desenham,
+/// com o arquivo da pasta da conversa, que a rota de anexos serve pelo nome. Arquivo de fora dela fica de fora.
+fn with_media(text: String, media: &Value, place: Option<&(PathBuf, String)>) -> String {
+    let Some(dir) = place.and_then(|(brain, conversation)| hangar_antigravity::paths::uploaded_media_dir(brain, conversation)) else { return text };
+    let marks: Vec<String> = media.as_array().into_iter().flatten().filter_map(|item| {
+        let path = Path::new(item["uri"].as_str()?);
+        let name = path.file_name()?.to_str()?;
+        if path.parent() != Some(dir.as_path()) || hangar_antigravity::paths::uploaded_media(&dir, name).is_none() { return None }
+        let kind = if item["mime_type"].as_str().is_some_and(|m| m.starts_with("image/")) { "imagem" } else { "arquivo" };
+        Some(format!("📎 {kind}: {}", path.display()))
+    }).collect();
+    match (marks.is_empty(), text.trim_end()) {
+        (true, _) => text,
+        (false, "") => marks.join(" "),
+        (false, caption) => format!("{caption} — {}", marks.join(" ")),
+    }
+}
+
 fn user_request(content: &str) -> String {
     let Some(start) = content.find(REQUEST_OPEN) else { return content.to_owned() };
     let rest = &content[start + REQUEST_OPEN.len()..];
@@ -175,6 +234,49 @@ fn user_request(content: &str) -> String {
 
 /// Mesmo nome e entrada do transcript, para o cliente casar o bloco ao vivo com o definitivo.
 pub fn live_tool(name: &str, input: &Value) -> (String, Map<String, Value>) { tools::canonical(name, args(input)) }
+
+/// A ferramenta em curso no rabo de um transcript: a primeira chamada da última resposta que ainda não tem saída, com
+/// o nome e a entrada da faixa ao vivo (`live_tool`). As saídas chegam na ordem das chamadas. Só encerra a chamada o
+/// passo que a encerra: resposta nova, erro da API ou resumo da conversa; a mensagem que a pessoa manda no meio do turno
+/// (a fila da TUI) e o recado do sistema não. `cut`: o rabo começa no meio de uma linha.
+pub fn pending_tool(bytes: &[u8], cut: bool) -> Option<(String, Map<String, Value>)> {
+    let (mut calls, mut outputs) = (Vec::new(), 0usize);
+    for value in tail_steps(bytes, cut) {
+        match value["type"].as_str() {
+            Some("PLANNER_RESPONSE") => { calls = value["tool_calls"].as_array().cloned().unwrap_or_default(); outputs = 0; }
+            Some("GENERIC" | "RUN_COMMAND") => outputs += 1,
+            Some("ERROR_MESSAGE" | "CHECKPOINT") => { calls.clear(); outputs = 0; }
+            _ => {}
+        }
+    }
+    let call = calls.get(outputs)?;
+    Some(live_tool(call["name"].as_str()?, &call["args"]))
+}
+
+/// A falha que encerrou o último turno, com o texto do modo sem terminal (`acp::failure_text`): o último `ERROR_MESSAGE`
+/// depois do pedido, sem resposta do modelo depois dele. O `agy` grava cada tentativa; a que ele recupera (vem uma
+/// resposta depois) não é falha. Quem chama só olha com o turno parado.
+pub fn turn_failure(bytes: &[u8], cut: bool) -> Option<String> {
+    let mut failure = None;
+    for value in tail_steps(bytes, cut) {
+        match value["type"].as_str() {
+            Some("USER_INPUT" | "PLANNER_RESPONSE") => failure = None,
+            Some("ERROR_MESSAGE") => {
+                let error = value["error"].as_str().or_else(|| value["content"].as_str()).unwrap_or("").trim();
+                // `API error (attempt N): …`: a tentativa não muda o que a pessoa lê.
+                let message = error.strip_prefix("API error (attempt ").and_then(|rest| rest.split_once("):")).map_or(error, |(_, m)| m.trim());
+                failure = Some(hangar_antigravity::acp::failure_text(message)).filter(|text| !text.is_empty());
+            }
+            _ => {}
+        }
+    }
+    failure
+}
+
+fn tail_steps(bytes: &[u8], cut: bool) -> impl Iterator<Item = Value> + '_ {
+    bytes.split(|b| *b == b'\n').enumerate().filter(move |(index, _)| !(cut && *index == 0))
+        .filter_map(|(_, line)| serde_json::from_slice::<Value>(line).ok())
+}
 
 /// Os argumentos às vezes chegam com o valor em texto JSON (`"\"ls -la\""`): desembrulha só quando o texto
 /// inteiro é uma string JSON, senão fica como veio.
@@ -206,6 +308,30 @@ mod tests {
             .flat_map(|l| stream.feed(&l)).collect()
     }
 
+    /// Imagem colada no próprio `agy`: o `media` do passo vira o marcador de anexo, só com arquivo da pasta da
+    /// conversa; a mensagem do Hangar, que já leva o marcador do upload, fica como está.
+    #[test]
+    fn the_media_of_an_agy_message_becomes_the_attachment_marker() {
+        let conversation = "766d6ca7-2496-4abf-9033-ed6799cc5f51";
+        let transcript = PathBuf::from(format!("/g/antigravity-cli/brain/{conversation}/.system_generated/logs/transcript_full.jsonl"));
+        let mut stream = AgyStream::for_transcript(Some(&transcript));
+        let own = format!("/g/antigravity-cli/brain/{conversation}/.user_uploaded/uploaded_media_0_1795949695146.jpg");
+        let step = |n: u64, text: &str, media: Value| json!({"step_index": n, "type": "USER_INPUT", "status": "DONE",
+            "created_at": "2026-11-29T10:54:55Z", "media": media,
+            "content": format!("<USER_REQUEST>\n{text}\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe user has uploaded 1 image(s):\n- {own}\n</ADDITIONAL_METADATA>")});
+        let text = |events: Vec<ChatEvent>| events.into_iter().find(|e| e.kind == ChatKind::UserMsg).and_then(|e| e.text);
+        let pasted = stream.feed(&step(0, "olha isso", json!([{"mime_type": "image/jpeg", "uri": own},
+            {"mime_type": "image/png", "uri": "/etc/outra.png"}])));
+        assert_eq!(text(pasted), Some(format!("olha isso — 📎 imagem: {own}")));
+        let alone = stream.feed(&step(1, "", json!([{"mime_type": "image/jpeg", "uri": own}])));
+        assert_eq!(text(alone), Some(format!("📎 imagem: {own}")));
+        let clip = stream.feed(&step(3, "o 📎 da tela", json!([{"mime_type": "image/jpeg", "uri": own}])));
+        assert_eq!(text(clip), Some(format!("o 📎 da tela — 📎 imagem: {own}")), "um 📎 solto no texto não é marcador");
+        let from_hangar = "legenda — 📎 imagem: /h/.hangar/uploads/p/hangar/1795949692-2a9949.png";
+        let sent = stream.feed(&step(2, from_hangar, json!([{"mime_type": "image/jpeg", "uri": own}])));
+        assert_eq!(text(sent).as_deref(), Some(from_hangar));
+    }
+
     fn task_end(events: &[ChatEvent], id: &str) -> bool {
         events.iter().any(|e| e.kind == ChatKind::ToolResult && e.tool_use_id.as_deref() == Some(&format!("task:{id}")) && e.result.as_deref() == Some("task-notification"))
     }
@@ -227,6 +353,30 @@ mod tests {
         assert!(task_end(&events, SUB) && task_end(&events, "task-5"));
         let ids: std::collections::HashSet<_> = events.iter().map(|e| e.id.clone()).collect();
         assert_eq!(ids.len(), events.len(), "ids repetidos");
+    }
+
+    /// Subagente encerrado pelo principal (`manage_subagents` com `kill`) fecha o cartão dele, sem relatório.
+    #[test]
+    fn a_subagent_killed_by_the_main_agent_finishes_its_card() {
+        let call = json!({"step_index": 10, "type": "PLANNER_RESPONSE", "content": "",
+            "tool_calls": [{"name": "manage_subagents", "args": {"Action": "kill", "ConversationIds": [SUB]}}]});
+        let done = json!({"step_index": 11, "type": "GENERIC", "content": "Successfully killed 1 subagent(s) and their descendants. Killed roles: Revisor"});
+        assert!(task_end(&feed_all(&[call.clone(), done]), SUB));
+        let two = json!({"step_index": 10, "type": "PLANNER_RESPONSE", "content": "",
+            "tool_calls": [{"name": "manage_subagents", "args": {"Action": "kill", "ConversationIds": [SUB, PARENT]}}]});
+        let one = json!({"step_index": 11, "type": "GENERIC", "content": "Successfully killed 1 subagent(s) and their descendants. Killed roles: Revisor"});
+        assert!(!task_end(&feed_all(&[two, one]), SUB), "parte encerrada não diz qual: nenhum cartão fecha");
+        let refused = json!({"step_index": 11, "type": "GENERIC", "content": "Error: no subagent with that id"});
+        assert!(!task_end(&feed_all(&[call, refused]), SUB));
+    }
+
+    /// Subagente que morreu (cota, rede) não manda relatório: o aviso do sistema ao principal fecha o cartão como falha.
+    #[test]
+    fn a_subagent_the_system_reports_as_failed_finishes_its_card_as_an_error() {
+        let line = json!({"step_index": 1552, "type": "SYSTEM_MESSAGE", "content": format!("<SYSTEM_MESSAGE>\n[Message] timestamp=2026-11-26T14:07:22Z sender=system priority=MESSAGE_PRIORITY_HIGH content=The subagent Desktop Native Implementer C (self) with id \"{SUB}\" encountered an error and has either stopped or failed to start execution: RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 37m33s.\n</SYSTEM_MESSAGE>")});
+        let events = feed_all(&[line]);
+        assert!(task_end(&events, SUB));
+        assert!(events.iter().any(|e| e.tool_use_id.as_deref() == Some(&format!("task:{SUB}")) && e.is_error == Some(true)));
     }
 
     /// Tarefa de fundo que acaba com código diferente de zero fecha como falha.
@@ -311,6 +461,42 @@ mod tests {
         assert!(results[0].1.contains("primeiro"));
         assert_eq!(results[1].0.as_deref(), Some("agy:1:1"));
         assert!(results[1].1.contains("segundo"));
+    }
+
+    #[test]
+    fn the_pending_tool_is_the_first_call_of_the_last_response_without_output() {
+        let lines = |values: &[Value]| values.iter().map(|v| format!("{v}\n")).collect::<String>();
+        let call = |name: &str, command: &str| json!({"name": name, "args": {"CommandLine": format!("\"{command}\""), "Cwd": "/w"}});
+        let response = json!({"type": "PLANNER_RESPONSE", "tool_calls": [call("run_command", "ls"), call("run_command", "sleep 8")]});
+        let running = lines(&[json!({"type": "USER_INPUT", "content": "x"}), response.clone(), json!({"type": "GENERIC", "content": "a b"})]);
+        let (name, input) = pending_tool(running.as_bytes(), false).expect("a segunda chamada ainda roda");
+        assert_eq!(name, "Bash");
+        assert_eq!(input["command"], "sleep 8");
+        let done = format!("{running}{}", lines(&[json!({"type": "GENERIC", "content": "fim"})]));
+        assert_eq!(pending_tool(done.as_bytes(), false), None, "toda chamada já tem saída");
+        let answered = format!("{running}{}", lines(&[json!({"type": "PLANNER_RESPONSE", "content": "pronto"})]));
+        assert_eq!(pending_tool(answered.as_bytes(), false), None, "resposta sem chamada encerra a faixa");
+        assert_eq!(pending_tool(b"", false), None);
+        let failed = format!("{running}{}", lines(&[json!({"type": "ERROR_MESSAGE", "error": "API error (attempt 1): x"})]));
+        assert_eq!(pending_tool(failed.as_bytes(), false), None, "o erro da API encerra a chamada em curso");
+        // A mensagem que a pessoa manda no meio do turno e o recado do sistema não encerram a chamada.
+        let steered = format!("{running}{}", lines(&[json!({"type": "USER_INPUT", "content": "<USER_REQUEST>e ok</USER_REQUEST>"}),
+            json!({"type": "SYSTEM_MESSAGE", "content": "lembrete"})]));
+        assert_eq!(pending_tool(steered.as_bytes(), false).map(|(_, input)| input["command"].clone()), Some(json!("sleep 8")));
+    }
+
+    #[test]
+    fn the_turn_failure_is_the_last_api_error_without_an_answer_after_it() {
+        let lines = |values: &[Value]| values.iter().map(|v| format!("{v}\n")).collect::<String>();
+        let net = |n: u64| json!({"type": "ERROR_MESSAGE", "error": format!("API error (attempt {n}): request failed: Post \"https://x\": dial tcp: lookup x: Temporary failure in name resolution")});
+        let failed = lines(&[json!({"type": "USER_INPUT", "content": "x"}), net(1), net(2), net(3)]);
+        assert_eq!(turn_failure(failed.as_bytes(), false).as_deref(), Some("O Antigravity não alcançou o Google: Temporary failure in name resolution"));
+        let recovered = lines(&[json!({"type": "USER_INPUT", "content": "x"}), net(1), json!({"type": "PLANNER_RESPONSE", "content": "pronto"})]);
+        assert_eq!(turn_failure(recovered.as_bytes(), false), None, "tentativa que o agy recupera não é falha");
+        let next = format!("{failed}{}", lines(&[json!({"type": "USER_INPUT", "content": "de novo"})]));
+        assert_eq!(turn_failure(next.as_bytes(), false), None, "o pedido seguinte começa outro turno");
+        let quota = lines(&[json!({"type": "ERROR_MESSAGE", "error": "RESOURCE_EXHAUSTED: quota. Resets in 2h10m."})]);
+        assert_eq!(turn_failure(quota.as_bytes(), false).as_deref(), Some("Cota do Antigravity esgotada; volta em 2h10m"));
     }
 
     #[test]

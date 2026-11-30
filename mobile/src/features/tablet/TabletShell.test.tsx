@@ -62,6 +62,7 @@ vi.mock('../../chat/useQueueDelivery', () => ({ setQueueDeliveryForeground: () =
 vi.mock('../../net/fatalErrors', () => ({ setFatalErrorRoute: () => {}, takeFatalErrorNotice: () => false }));
 vi.mock('../push/expoPush', () => ({ installNotificationHandler: () => {}, pushRegistrationKey: () => '',
   registerExpoPush: async () => {}, retryExpoPushIfDenied: async () => {}, useNotificationNavigation: () => {} }));
+vi.mock('../tour/TourHost', () => ({ TourHost: () => null }));
 vi.mock('../voice/LiveVoiceRoot', () => ({ LiveVoiceRoot: () => null }));
 vi.mock('../../ui/Toast', () => ({ Toaster: () => null, toast: { aviso: vi.fn(), erro: vi.fn() } }));
 vi.mock('react-native-keyboard-controller', () => ({ KeyboardProvider: ({ children }: { children: ReactNode }) => children }));
@@ -70,6 +71,7 @@ vi.mock('react-native-gesture-handler', async original => ({ ...await original<t
 vi.mock('../../chat/ChatBody', () => ({ ChatBody: () => createElement('article', null, 'conversation') }));
 vi.mock('../files/FilesPanel', () => ({ FilesPanel: () => null }));
 vi.mock('../vault/VaultRequests', () => ({ VaultRequestsButton: () => null, VaultRequestSheet: () => null }));
+vi.mock('../integrations/IntegrationRequests', () => ({ IntegrationRequestsButton: () => null, IntegrationRequestSheet: () => null }));
 vi.mock('../whatsapp/OutboxRequests', () => ({ OutboxRequestsButton: () => null, OutboxRequestSheet: () => null }));
 vi.mock('../activity/ActivityPanel', () => ({ ActivityPanel: () => null }));
 vi.mock('../git/GitPanel', () => ({ GitPanel: ({ name }: { name: string }) => createElement('section', { 'data-git-session': name }) }));

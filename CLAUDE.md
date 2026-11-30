@@ -14,8 +14,10 @@ Python tools that are not the server yet (Codex launcher, orq scripts, push keys
 The app never scrapes the terminal for chat content — it reads structured transcripts/events.
 Only terminal sessions use the tmux pane for live **state** and input. Server pieces:
 
-- Lista, transcript, estado, entrada e fila das sessões Claude/Codex são do Rust
-  (`crates/hangar-server/src/runtime/`, `list/`, `state/`); o `backend/app/` não tem motor de chat.
+- Lista, transcript, estado, entrada e fila das sessões Claude/Codex são do Rust. O servidor
+  coordena a execução em `runtime/`, `list/` e `state/`. A persistência e os recibos da fila
+  moram em `crates/hangar-runtime-queue/`. O motor que interpreta eventos e comandos do Claude
+  sem terminal fica em `crates/hangar-claude-engine/`.
 - Codex (`runtime/codex*.rs`) — um app-server WebSocket de loopback por sessão Codex; o servidor
   consome eventos JSON-RPC enquanto a TUI `codex --remote` da mesma thread roda no tmux.
   O app-server é do PANE, não do servidor. Sem terminal, ele roda em stdio
@@ -94,7 +96,7 @@ npm --prefix frontend run dev              # Vite dev server
 npm --prefix frontend run build            # production build — does NOT typecheck
 npm --prefix frontend run check            # svelte-check + tsc — THIS is the type gate
 
-scripts/cargo-pinned build -p hangar-server   # target comum da máquina, trava, jobs e teto pela memória livre; fixa o binário em crates/target da worktree
+scripts/cargo-pinned build -p hangar-server   # cache entre worktrees, trava e teto pela memória livre; fixa o binário em crates/target da worktree
 scripts/verificar-local                    # opcional: só o ligado aos arquivos mudados (quem trava o PR é o CI)
 scripts/verificar-local --completo         # o que o CI rodaria para o commit (Linux + VM Windows)
 scripts/verificar-local --passos rust      # repete só um passo (o que já passou nesta árvore fica gravado)
@@ -111,9 +113,10 @@ arquivos tocados (`cd backend && uv run pytest tests/test_x.py tests/test_y.py`,
 Pedido o completo: `npm run check` na raiz, `vitest` e `pytest` inteiros. **Quem trava o PR é o CI, não a
 máquina**: o check `merge-gate` (`.github/workflows/gate.yml`) barra regra descumprida
 (`scripts/check-*` e os testes de `scripts/rule-tests.py`) e o que não compila ou quebra teste do que o
-PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`; o `hangar-server` em três
-fatias, `scripts/rust-pr-tests.py`), o desktop inteiro e os testes do Expo ligados aos arquivos mudados;
-backend e front ficam no workflow `CI`; as suítes inteiras rodam no push da `main`. Push e
+PR mudou: crates mudados e os que dependem deles (`scripts/gate-areas.py`), o desktop inteiro e os
+testes do Expo ligados aos arquivos mudados. A integração do `hangar-server` compila uma vez para
+três fatias (`scripts/rust-pr-tests.py`). O workflow `CI` também seleciona os jobs pelo
+diff do PR. As suítes inteiras e a publicação continuam no push da `main` e da `beta`. Push e
 `gh pr create` não exigem nada local. Regra que a máquina confere ganha trava no portão; a que pede
 julgamento é checagem do CodeRabbit (`.coderabbit.yaml`), que só avisa. A marca
 `HANGAR_<REGRA>_AUTORIZADO: <motivo>` só entra num commit com a autorização dita pelo dono; decisão em
@@ -280,6 +283,13 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 - **Config e opção moram em MODAL, não em painel docado.** Só o `DesktopSessionContext` fica
   docado. Tela de config usa **container query**, nunca media query — quem aperta a linha é a
   largura do painel.
+- **Configurações do nativo: o conteúdo é um painel irmão da navegação, em três faixas.** A página
+  devolve `SettingsPage` (cabeçalho fixo `PageHeader`, corpo que rola, rodapé fixo do Salvar) e o
+  `render_settings` (`desktop-native/src/app/settings.rs`) monta o painel; página não põe título no
+  corpo nem define largura. Coluna encostada à esquerda: 960 px (`page_column`), 1240 px nas grades
+  (`wide_column`), `READING_WIDTH` no artigo do Manual. Cartão é `settings_box`, aviso é
+  `settings_alert_banner`, linha em seção com `section_head` não repete o ícone (`row_plain`).
+  [Decisão](docs/decisoes/frontend.md#configurações-do-nativo-painel-de-vidro-unificado-29112026).
 - **Configurações do Expo usam listas de ajustes agrupados.** Cada linha mostra o nome e o
   valor atual; o toque edita ou abre os detalhes. Agrupe opções relacionadas, com rótulos únicos
   e explicações curtas quando ajudarem a decidir. Ações frequentes ficam à vista; diagnóstico
@@ -307,6 +317,16 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   e em `/api/tour-progress` de cada servidor (junção que nunca desfaz). O primeiro acesso de um
   celular chega pelo parâmetro `device` da lista ao vivo do dono, lido só no ramo do dono; o aparelho
   que entra pelo Connect com credencial própria também é registrado. Evidência em [frontend.md](docs/decisoes/frontend.md#tour-de-primeiro-uso-do-nativo-30102026).
+- **Mudança visível ou commit `feat` sem novidade barra o portão, e peça nova do nativo ganha dica.**
+  `scripts/check-novidade.sh` falha sem arquivo novo em `docs/novidades/` (escape:
+  `HANGAR_SEM_NOVIDADE` no próprio commit, só para o que a pessoa não percebe); toda âncora de `tour/anchors.rs` tem passo
+  ou dica em `tour/steps.rs` (`every_anchor_has_a_tour_step_or_a_tip`). Quem escreve é a skill
+  `hangar-novidade`. [Motivo](docs/decisoes/frontend.md#novidade-barra-o-portão-e-peça-nova-ganha-dica-28112026).
+- **Tour e dicas do Expo seguem o nativo, com o mesmo `/api/tour-progress`.** Passos e dicas em
+  `MOBILE_TOUR`/`MOBILE_TIPS` (`packages/core/src/tour.ts`); a peça se registra com `useTourAnchor`
+  e o balão é o `TourHost` (`mobile/src/features/tour/`). O visto do celular entra na lista `tips`
+  (`mobile-tour:done|skipped`, `mobile-tip:<id>`), sem campo novo no servidor; `tips_off` vale para
+  PC e celular. Recurso novo com peça própria no Expo também ganha dica.
 - **Mensagem esperando na fila do Hangar aparece no painel "Na fila", não como bolha.** A lista e a
   ordem vêm do evento `queue`; o modelo é `packages/core/src/queuePanel.ts` (o nativo repete em
   `desktop-native/src/queue_panel.rs`). Exceção: linha mandada "Na conversa" (`queued_conversation`)
@@ -314,6 +334,10 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   transcript confirmar. [Regra](docs/decisoes/harnesses.md#mensagem-na-conversa-sem-cortar-o-turno-16112026).
 - **Dedup de fila/pending é delicado** — bolhas `pending`/`queued-` reconciliam por texto
   normalizado contra o transcript real.
+- **Envio só é incerto quando pode ter chegado; 503 com código anterior à escrita e conexão que
+  não abriu voltam o texto como recusa, e o incerto some quando a conversa mostra a mensagem.** As
+  cópias são `input_not_sent`/`settle_input_refusal` (nativo) e `isInputRefusal` (core), com a
+  mesma lista de códigos. [Medição](docs/decisoes/frontend.md#envio-que-não-saiu-e-envio-incerto-27112026).
 - **Vite HMR pode servir componente VAZIO** (stub <1KB, sem erro no console): a tela some sem
   nada quebrar. Remédio: reiniciar o serviço do front. Verificação de front SEMPRE inclui abrir
   a tela e confirmar que montou.
@@ -346,6 +370,9 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   junto a sessão do `webContents.debugger` (`Not attached to an active page`, e o navegador só
   volta com `close` + `open`). Quem for navegar abre a janela `navegando(true)` ANTES do
   `loadURL` e fecha no `did-stop-loading`.
+- **Arquivo para a página do navegador embutido vai por caminho (`upload`), nunca pelo canal de comandos.**
+  O caminho passa antes pela rota `/file` da sessão (citado na conversa); o `/cmd` lê o corpo acima do
+  teto antes de recusar. [Medição](docs/decisoes/frontend.md#arquivo-para-a-página-do-navegador-embutido-vai-por-caminho-28112026).
 - **Aba que NASCE com a sessão fora da tela vem 0×0**, apesar da skill prometer 1280×800
   (`main.cjs:688` assume visível quando não há aba anterior). Saída: `layout 1280 800`;
   `layout desktop` não serve, porque limpa a emulação. Confira com `eval 'innerWidth'`.
@@ -398,7 +425,9 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 ### Harnesses — Claude, Codex, Pi, omp, Kimi, Antigravity → [`docs/decisoes/harnesses.md`](docs/decisoes/harnesses.md)
 
 **Antes de mexer em** `backend/app/adapters/codex/`, `codex_*.py`, `crates/hangar-server/src/harness_setup/`,
-`crates/hangar-antigravity/`, `crates/hangar-server/src/runtime/` (atores Claude/Codex,
+`crates/hangar-antigravity/`, `crates/hangar-auto-continue/`, `crates/hangar-claude-engine/`,
+`crates/hangar-server/src/session_write/limit_switch.rs`,
+`crates/hangar-server/src/runtime/` (atores Claude/Codex,
 lançamento, relançamento e religação ao mesmo cano em `cano_reconnect.rs`), statusline/prévia, hooks de estado, ou em sessão sem terminal:
 **leia a seção "Regras vigentes" de `docs/decisoes/harnesses.md`**. Cada regra ali já custou um
 bug calado.
@@ -477,7 +506,10 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   internos `orq/*` foram removidos. [Contrato](docs/decisoes/plataforma.md#provedores-e-orquestração-no-rust).
 - **Worktrees mescladas usam a origem e a base publicada.** Base explícita vence; sem ela,
   referência nomeada de criação no reflog, com fallback para a branch principal. Base local usa
-  seu upstream ou o único remoto correspondente. Ambiguidade e falha de leitura impedem marcar
+  seu upstream ou o único remoto correspondente. Worktree sem branch compara com a branch
+  principal do remoto (`origin/HEAD`; sem `origin`, a do único remoto que a publica); sem ela, não
+  há base.
+  Ambiguidade e falha de leitura impedem marcar
   mesclada; upstream apagado nunca comprova merge. Pontas iguais continuam protegidas. Evidência
   e limites em [plataforma.md](docs/decisoes/plataforma.md#worktrees-mescladas-usam-a-origem-e-a-base-publicada).
 - **Worktree registrada com pasta existente sem `.git` é residual.** A identidade vem da
@@ -705,6 +737,21 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   da máquina (`~/.hangar/auto-report.json`, perguntado uma vez pelos clientes; sem resposta, nada
   sai); o resultado mora em `.hangar-update/relatorio.json`, fora do `estado.json`. Contrato em
   [plataforma.md](docs/decisoes/plataforma.md#relatório-automático-quando-a-atualização-falha-30102026).
+- **Telemetria anônima é do Rust: crate `hangar-telemetry`, ligado pelo servidor em
+  `telemetry_routes.rs` e `telemetry_hooks.rs`.** Um aceite só, o do escopo 3 no
+  `PUT /api/telemetry`, cobre a opção B e o retrato diário de preferências do servidor e dos apps
+  (`POST /api/telemetry`, lista fechada de `events::SETTINGS`); servidor que anuncia só o escopo 2
+  segue com o aviso de preferências. Um aceite anterior não liga B, e `consent: false` em qualquer
+  versão revoga e apaga também as filas das versões anteriores. Fila e marcas de B são próprias
+  (`telemetry-v3`); o booleano legado permanece desligado no aceite de B. Só sai ação comprovada do
+  dono e situação de saúde da máquina, com campos de listas fechadas e descrições fixas, nunca logs
+  genéricos ou diário bruto. A época de coleta é conferida a cada POST; `HANGAR_TELEMETRY=0`,
+  `DO_NOT_TRACK=1` e CI vencem. O "Não enviar" do dono manda uma única vez por máquina o aviso
+  anônimo `POST /v1/declined` (só tipo, versão, sistema e canal; marca `refusal_reported`), nunca com
+  desligamento do ambiente nem por convidado. Retratos de hora em hora e final do dia UTC usam o mesmo
+  `batch_id`; teto de 2 MiB no JSON, 413 não remove o lote. Evento ou valor novo entra em `events.rs` e em
+  [`docs/telemetria.md`](docs/telemetria.md) no mesmo commit. Motivo em
+  [plataforma.md](docs/decisoes/plataforma.md#telemetria-anônima-só-o-dono-lista-fechada-envio-diário-26112026).
 - **Aviso na tela só para ação que falhou ou bloqueio real.** Falha de acompanhamento, dado velho
   ou condição que some sozinha vai ao diário de uso e ao log, nunca a faixa, anel ou linha. A
   classificação é uma só, `problem_gate::diagnostic`; os dois portões de saída (`gate_problem` da
@@ -743,7 +790,8 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `desktop-native/src/app/server_config.rs`, `destinoDoJev` em `shell/jev_objetivo.cjs` (só o CLI
   fora de sessão) e `jev_destination` de `runtime/codex_launch.rs` (ambiente do Codex que o Rust
   lança). Precedência única: runtime-config acima do ambiente. O modelo auxiliar (texto e
-  imagem) também é um só, `jev_aux_*`, lido pelo navegador e pelo Computer Use. O hangar-preview
+  imagem) também é um só, `jev_aux_*`, lido pelo navegador e pelo Computer Use; com
+  `jev_aux_mode=session` nenhum dos dois o chama e a dúvida volta à sessão que chamou o Jev. O hangar-preview
   manda o print ao Jev só quando a decisão sem ele sai fraca (o `confere`, só na faixa de dúvida); o
   Computer Use manda em todo passo; o print vai ao provedor do Jev sem exceção. Pelo OpenRouter a
   imagem só vale como parte `image_url` no `state` (o `assets` da Typesafe é ignorado calado); o
@@ -830,13 +878,24 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   (`jeffer1312/hangar-whatsapp`), só do dono.** O modelo só cria rascunho (`whatsapp_draft`); a
   mensagem sai pelo "Enviar" do cartão no desktop nativo ou no Expo, nunca por outro caminho. Tetos
   (3/min, 20/dia, rascunhos abertos), expiração em 10 min, recusa a contato novo, filtro de anexo e
-  trava 463/475 sem reenvio ficam no binário. `whatsapp_draft` recusa em sessão compartilhada e sem o
-  prazo de 660 s; `MarkRead`, `SendPresence` e `SubscribePresence` seguem proibidos (lista fechada).
+  trava 463/475 sem reenvio ficam no binário. O dono pode editar só o texto no cartão (`send-edited`, binário api 3;
+  binário antigo recebe 409 `whatsapp_edit_unsupported`, nunca o original no lugar). Atualiza sozinho: 2 min após a subida e de hora em hora, com os portões do hcu;
+  release que muda o `user_version` só com confirmação do dono, e o binário grava
+  `messages.db.schema<v>.bak` antes de migrar, que o Hangar tenta devolver se a nova não sobe; envio durante a troca é
+  409 `whatsapp_updating` (outra operação na vez: `whatsapp_busy`). `whatsapp_draft` recusa em sessão compartilhada e sem o
+  prazo longo do MCP; `MarkRead`, `SendPresence` e `SubscribePresence` seguem proibidos (lista fechada).
   Instalar exige aceite (`accepted.json`); o router usa `Edge::owner_only` e a 8766 não o monta; as
   ferramentas marcam texto de terceiros. Mídia antiga só a pedido, com teto. Loopback com HMAC nos dois
   sentidos: resposta sem assinatura é 502 `whatsapp_untrusted`. Evidência em
   [plataforma.md](docs/decisoes/plataforma.md#whatsapp-só-leitura-22112026) e
-  [envio](docs/decisoes/plataforma.md#whatsapp-envio-por-rascunho-aprovado-24112026).
+  [envio](docs/decisoes/plataforma.md#whatsapp-envio-por-rascunho-aprovado-24112026) e
+  [edição](docs/decisoes/plataforma.md#whatsapp-foto-conversa-e-edição-no-cartão-26112026) e
+  [atualização](docs/decisoes/plataforma.md#whatsapp-atualiza-sozinho-26112026).
+- **Tarefas agendadas (`hangar-scheduled-tasks`): o despachante dorme até a próxima ocorrência, o
+  SQLite roda fora das threads do servidor e a execução não sobe a revisão.** Intervalo com conversa
+  nova não abre outra com a anterior aberta (`skipped`); falha comprovada se repete em 1, 5 e 15 min,
+  incerta nunca; agentes usam a tool `scheduled_tasks` ou `hangar-send --tasks`.
+  [Regras](docs/decisoes/plataforma.md#tarefas-agendadas-limite-nova-tentativa-e-acesso-dos-agentes-29112026).
 - **Nada nasce no Python: o objetivo é tirá-lo do projeto.** Rota, ponte, poller, integração e
   qualquer recurso novo vão para o Rust (`crates/`). Sem pedido explícito do usuário, no
   `backend/app/` só se apaga código. Toda linha que ACRESCENTA no Python — lógica, releitura,
@@ -984,9 +1043,10 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   "negado por você".
 - **Abrir, reabrir, retomar e restaurar sessão é do Rust, por um lançador só.** Toda origem (telas,
   voz, `hangar-send`, MCP, `orq`, outro servidor, `claude`/`codex`/`pi`/`omp`/`kimi` digitados no
-  terminal) manda um `SessionOpenRequest`; `resolve_open()` decide conta, modo, modelo, plugin e
-  com/sem terminal (os padrões que as telas preenchiam moram aqui) e grava o `SessionSpec` da sessão
-  em `~/.hangar/session-specs/<chave>.json`. Modelo, esforço e permissão omitidos vêm do padrão
+  terminal) manda um `SessionOpenRequest`; `resolve_open()`, em `hangar-session-open-policy`,
+  decide conta, modo, modelo, plugin e com/sem terminal. O servidor fornece os fatos, reserva
+  o nome e grava o `SessionSpec` em `~/.hangar/session-specs/<chave>.json`. Modelo, esforço e
+  permissão omitidos vêm do padrão
   salvo no servidor (`~/.hangar/session-defaults.json`), que vence a criadora; `inherit: true` traz
   a permissão dela; convidado não recebe. Reabrir é `reopen_session(spec ⊕ SessionChange)`;
   retomar do Arquivo e `/resume` passam pelas mesmas guardas da criação. Com o servidor fora, o
@@ -994,6 +1054,9 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `--resume` explícito, subcomando e flag desconhecida seguem com o CLI cru. Depois de reboot ou
   queda do tmux o Rust restaura as sessões com terminal pelo spec (`~/.hangar/session-restore.json`,
   comando no `new-session`, nunca digitado no shell); o tmux-resurrect pula as sessões do Hangar.
+  Servidor tmux da fotografia ainda vivo nunca ganha outro por cima (sem socket, `SIGUSR1` o faz
+  recriá-lo), e a conversa presa num agente vivo não ganha um segundo processo pelo `--resume`;
+  a lista não escolhe entre dois registros nativos vivos da mesma conversa. [Motivo](docs/decisoes/plataforma.md#servidor-tmux-antigo-vivo-não-ganha-outro-por-cima-27112026).
   Sessão que bate o limite de uso troca de conta sozinha pela reabertura (só Claude). Login recusado
   segue o mesmo vigia: com login no disco reabre uma vez na mesma conta; recusou de novo ou o login
   sumiu, vai à conta logada de mais folga; sem nenhuma, avisa `limit_switch_login_lost`. Não há lançador
@@ -1011,6 +1074,17 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   (`hangar-send/tests/open_fields.rs`) e `the_open_body_does_not_depend_on_what_this_computer_saved`
   (`desktop-native/src/app/create/default_tests.rs`). Evidência em
   [plataforma.md](docs/decisoes/plataforma.md#padrão-de-abertura-é-do-servidor-22112026).
+- **Balanceamento: a máquina da sessão nova é escolhida pelo servidor, só com `machine: "auto"`.**
+  Passo antes do `decide()` no `POST /api/sessions` (`placement/`), com o `choose` puro no crate
+  `hangar-placement`; nunca no `resolve_open()`. A tela pede `/api/placement/suggest` (sem efeito) e
+  cria na máquina marcada; MCP e `hangar-send` sem máquina mandam `auto`. Não balanceia convidado,
+  reserva, campo só daqui nem orquestração (criadora em grupo `orq` ou que conduz execução viva).
+  Mesma raiz git de sessão aberta e trabalho não publicado ficam; regras do dono vencem a carga;
+  limite, não pontuação. O id da máquina é o `CP_SERVER_ID` que ela informa nos fatos. O pedido
+  encaminhado vai com `machine` fixada e a herança só da criadora, lida aqui sem a resolução da abertura.
+  Prazos: fatos 2 s, abertura lá 150 s, clone 660 s, cliente (MCP, `hangar-send` com máquina) 900 s. Regras em
+  `~/.hangar/placement.json`, gravadas pela tela em todas as máquinas.
+  [Decisão](docs/decisoes/plataforma.md#balanceamento-de-sessões-entre-máquinas-27112026).
 - **Trocar o nome da sessão é do Rust (`session_rename/`), com desfazer.** Tudo que recusa vem antes
   do primeiro efeito; a troca segura a reserva do nome novo e as portas dos dois nomes; a sessão viva
   fecha sem matar e reabre no nome novo na mesma geração; falha no meio desfaz e diz o que não voltou.
@@ -1055,7 +1129,8 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [plataforma.md](docs/decisoes/plataforma.md#tempo-da-sessão-parada-vem-da-conversa-não-do-mtime-05112026).
 - **A lista do dono é do Rust; o estado vem dos atores em processo.** `GET /api/sessions` e
   `/api/sessions/events` do dono saem do `ListHub` (`list/hub.rs`): um produtor por servidor,
-  ligado enquanto houver lista aberta, tique de 1,5 s, JSON só quando a assinatura muda; cada
+  ligado enquanto houver lista aberta ou assinatura interna (filha ligada; continuar sozinho com sessão
+  Claude com terminal ativa há pouco ou à espera da rede), tique de 1,5 s, JSON só quando a assinatura muda; cada
   conexão só lê o publicado. Escrita nas pastas de estado das contas (marcador, registro nativo,
   pergunta aberta) reclassifica só a sessão afetada sobre a última rodada boa, juntada em 150 ms;
   observador que falha vai ao diário e o tique continua valendo. Pi/omp/Kimi usam o estado
@@ -1081,13 +1156,30 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   alcança a máquina do par; par 1:1 antigo vira grupo sozinho. Sem rede sob o lock de grupo.
   Evidência em [plataforma.md](docs/decisoes/plataforma.md#grupo-entre-máquinas-do-dono-uma-dona-um-gid-e-fila-em-disco-20102026).
 - **Sessão filha ligada: `link` na abertura, vínculo no arquivo de grupo da filha.** Só o dono liga
-  (`erro_link_convidado`), só local (`erro_link_remoto`), nunca em grupo `orq`. O vínculo é
-  `linked_by` no sidecar da filha e vale só com o pai entre os `peers`; o pai sair o apaga. Ligar
-  não injeta protocolo de grupo, nem no `SessionStart`. `interrupt` (MCP) só alcança filha ligada a
-  quem chama. A resposta final de turno pedido pelo pai volta sozinha como `[de: <filha>]` (só
-  Claude e Codex), por uma assinatura interna da lista que não conta como app aberto; sem esperar
-  bloqueante. Os clientes calculam a linha "N subagentes" da lista. Motivo em
-  [plataforma.md](docs/decisoes/plataforma.md#sessão-filha-ligada-a-quem-a-abriu).
+  (`erro_link_convidado`), a criadora é desta máquina (`erro_link_remoto`), nunca em grupo `orq`. A
+  filha pode abrir noutra máquina (`servidor::nome`, `machine`): a ligação é feita daqui, e o vínculo
+  vai pela federação (`GroupRecord.links`, `linked_by = "<id A>::pai"` no sidecar da filha lá). O
+  vínculo vale só com o pai entre os `peers`; o pai sair o apaga, pela fila do grupo quando é de outra
+  máquina. Ligar não injeta protocolo de grupo, nem no `SessionStart`: a filha desta máquina recebe uma
+  linha curta no começo do `initial_prompt` (sem ele, nada). `interrupt` (MCP) só alcança filha ligada
+  a quem chama; a de outra máquina, por `POST /api/sessions/{name}/linked-interrupt`, que confere
+  `linked_parent` lá. `child_status` e `child_answer` (MCP) só alcançam filha ligada desta máquina. A
+  resposta final de turno pedido pelo pai volta sozinha como `[de: <filha>]` (de outra máquina,
+  `[de: <id B>::filha]`, pela rede, com a mesma fila de 2 h; só Claude e Codex), por uma assinatura
+  interna da lista que não conta como app aberto; sem esperar bloqueante. A pergunta
+  (`AskUserQuestion`) da filha desta máquina chega ao pai uma vez por `interaction_id` e é respondida
+  por `child_answer` (sem a tool no catálogo, por `hangar-send --responder`, que chama a mesma função pela rota
+  `POST /api/sessions/{name}/child-answer` do roteador do MCP); a mesma chamada avisada de novo com outro ID
+  diz que é a pergunta de antes; menu e permissão só avisam. Respondida pelo dono na filha, o pai sabe pela chamada
+  (`tool_use_id`), com o resultado dela no transcript: a pergunta de repasse dele com `metadata.source`
+  `hangar-child:<chamada>` é respondida pelo servidor quando a rota aceita texto livre (sem terminal ou pelo
+  plugin); múltipla escolha pelas teclas do terminal, ou sem a marca, recebe um recado. Parar (botão e tool `interrupt`) para só a sessão,
+  nunca as filhas. Fechar o pai com filhas abertas pergunta antes se fecha também as filhas; fechar só
+  o pai, pelo dono e com a morte confirmada, interrompe as filhas (pelo convidado, não) e as mantém
+  abertas; toda saída do grupo grava `orphaned_from` nelas. Pai com filha ligada noutra máquina não
+  adormece. Os clientes calculam a linha "N subagentes" da lista. Motivo em
+  [plataforma.md](docs/decisoes/plataforma.md#sessão-filha-ligada-a-quem-a-abriu) e
+  [plataforma.md](docs/decisoes/plataforma.md#filhas-ligadas-pergunta-ao-pai-parar-só-na-sessão-e-pai-que-fecha-27112026).
 - **A porta privada de loopback do Rust mora no mesmo processo**, anunciada na saúde somente como
   endereço; o segredo é gerado na subida e nunca sai dele. Uma captura canônica
   por rodada, sem grade auxiliar: quem captura o pane de Claude com terminal para o
@@ -1116,6 +1208,8 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   Python não os produz em nenhum modo. Evidência em
   [plataforma.md](docs/decisoes/plataforma.md#estado-do-claude-sem-terminal-no-feed-do-runtime).
 - **A fila durável ao vivo do chat é do hub do Rust, em qualquer porta.**
+  Estado, persistência, lotes e recibos estão no `hangar-runtime-queue`. O servidor fornece a
+  telemetria de entrega, chamada depois da gravação durável.
   Um produtor por hub e por geração (`queue_feed.rs`) lê a projeção da fila e publica
   `message`/`queue_confirmed` pelo retrato; o login de convidado lê o mesmo hub no Rust. A
   baixa da fila do Codex sem terminal é pedida pelo hub ao ator, em processo. Contrato e diferenças em

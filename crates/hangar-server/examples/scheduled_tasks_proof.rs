@@ -21,7 +21,7 @@ struct ProofHost {
     pause_after_delivery: bool,
 }
 impl Host for ProofHost {
-    fn prepare_target(&self, target: Target) -> HostFuture<'_, Result<Target, Error>> {
+    fn prepare_target<'a>(&'a self, target: Target, _guest: Option<&'a str>) -> HostFuture<'a, Result<Target, Error>> {
         Box::pin(async move {
             Ok(match target {
                 Target::Session { name, .. } => Target::Session {
@@ -32,6 +32,9 @@ impl Host for ProofHost {
                 other => other,
             })
         })
+    }
+    fn is_open(&self, _name: &str) -> HostFuture<'_, Result<bool, Error>> {
+        Box::pin(async { Ok(false) })
     }
     fn dispatch(&self, attempt: Attempt) -> HostFuture<'_, Outcome> {
         Box::pin(async move {
@@ -61,6 +64,7 @@ impl Host for ProofHost {
                     .err()
                     .map(|_| "Não foi possível gravar a entrega de prova.".into()),
                 session: Some(session),
+                disable: false,
             }
         })
     }

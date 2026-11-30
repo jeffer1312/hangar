@@ -13,6 +13,7 @@ use super::agents::{self, Conversation};
 use super::claude::{self, PluginBridge};
 use super::terminal::{self, Mux, MuxOutput, PaneSpec, TerminalEnv};
 use super::{Account, AgentProvider, OpenCaller, OpenError, PermissionMode, Resolved, SessionSpec, Surface};
+use hangar_telemetry::events::OpenStep;
 
 
 /// O que a sessão que acabou de nascer avisa a quem guarda estado do nome.
@@ -70,6 +71,8 @@ pub trait OpenHost: Send + Sync {
     fn wake(&self, name: &str);
     /// As reservas pré-aquecidas deste servidor; `None` onde não há (comando de terminal, harness).
     fn prewarm(&self) -> Option<&crate::prewarm::Store>;
+    /// A telemetria do servidor, só quando conta; `None` no comando de terminal e no harness.
+    fn telemetry(&self) -> Option<&hangar_telemetry::Telemetry>;
 }
 
 /// Leitura presa (FIFO, montagem travada) ou trava que não solta recusa a abertura em vez de segurá-la
@@ -89,14 +92,24 @@ pub fn uuid4(hex: &str) -> String {
 pub(crate) fn new_session_id() -> String { uuid4(&crate::mods::state::random_hex(16)) }
 
 /// Os eventos do diário de uma criação, na ordem do `registry.create` (`@diag.rastrear`).
-struct Diary { events: Vec<Value>, op: String, started: Instant, name: String, provider: &'static str }
+/// `marks`: quando cada etapa começou; cada uma dura até a seguinte (a última, até o fim do lançamento).
+struct Diary { events: Vec<Value>, op: String, started: Instant, name: String, provider: &'static str, marks: Vec<(OpenStep, Instant)> }
 
 impl Diary {
     fn new(op: String, name: &str, provider: &'static str) -> Self {
-        Self { events: vec![json!({"evento": "sessao.criar.inicio", "nivel": "ok", "operacao": op})], op, started: Instant::now(), name: name.into(), provider }
+        Self { events: vec![json!({"evento": "sessao.criar.inicio", "nivel": "ok", "operacao": op})], op, started: Instant::now(), name: name.into(), provider,
+            marks: Vec::new() }
+    }
+    fn steps(&self) -> Vec<(OpenStep, Duration)> {
+        let now = Instant::now();
+        self.marks.iter().enumerate().map(|(i, (step, at))| {
+            let until = self.marks.get(i + 1).map_or(now, |(_, next)| *next);
+            (*step, until.saturating_duration_since(*at))
+        }).collect()
     }
     fn session(&self) -> Value { if self.name.is_empty() { Value::Null } else { Value::from(self.name.clone()) } }
     fn step(&mut self, etapa: &str) {
+        self.marks.push((OpenStep::from_diary(etapa), Instant::now()));
         let mut e = json!({"evento": "sessao.criar_etapa", "nivel": "ok", "sessao": self.session(), "provider": self.provider, "etapa": etapa, "operacao": self.op});
         if e["sessao"].is_null() { e.as_object_mut().unwrap().remove("sessao"); }
         self.events.push(e);
@@ -168,7 +181,7 @@ fn allowed_root(host: &dyn OpenHost, caller: &OpenCaller, cwd: &str, runtime: &V
     };
     let target = Path::new(cwd).canonicalize().unwrap_or_else(|_| PathBuf::from(cwd));
     roots.into_iter().find(|root| target.starts_with(root))
-        .ok_or_else(|| OpenError::new(403, "erro_criacao_sessao", "root not allowed"))
+        .ok_or_else(|| OpenError::new(403, "erro_criacao_sessao", "root not allowed").because("root_not_allowed"))
 }
 
 fn creation(msg: impl Into<String>) -> OpenError { OpenError::new(409, "erro_criacao_sessao", msg) }
@@ -277,7 +290,8 @@ async fn read_only_prefix(host: &dyn OpenHost, cwd: &str, config_dir: Option<&st
 /// Codex (que o reaplica) usam o mesmo.
 pub(crate) async fn read_only_envelope<'a>(env: &BTreeMap<String, String>, home: &Path, cwd: &str, config_dir: Option<&str>,
     run: &'a (dyn Fn(Vec<String>, Duration) -> BoxFuture<'a, MuxOutput> + Sync)) -> Result<Vec<String>, OpenError> {
-    let refuse = |msg: String| OpenError::new(400, "erro_criacao_sessao", msg);
+    let refuse = |msg: String| OpenError::new(400, "erro_criacao_sessao", msg).because("read_only_unavailable");
+    let refused = |msg: String| OpenError::new(400, "erro_criacao_sessao", msg).because("read_only_refused");
     if !cfg!(target_os = "linux") { return Err(refuse("read-only exige Linux com bubblewrap (bwrap)".into())); }
     let bwrap = crate::runtime::process::resolve_program("bwrap", env)
         .ok_or_else(|| refuse("read-only exige bubblewrap: instale bwrap antes de criar a sessão".into()))?;
@@ -297,7 +311,7 @@ pub(crate) async fn read_only_envelope<'a>(env: &BTreeMap<String, String>, home:
     }
     let home_real = home.canonicalize().unwrap_or_else(|_| home.to_owned());
     if paths.iter().any(|p| home_real.starts_with(p)) {
-        return Err(refuse("read-only não pode proteger a HOME inteira ou um diretório acima dela".into()));
+        return Err(refused("read-only não pode proteger a HOME inteira ou um diretório acima dela".into()));
     }
     let mut runtimes: Vec<PathBuf> = [".claude", ".codex", ".pi", ".omp", ".kimi-code", ".hangar"].iter().map(|n| home.join(n)).collect();
     runtimes.extend(config_dir.map(PathBuf::from));
@@ -311,7 +325,7 @@ pub(crate) async fn read_only_envelope<'a>(env: &BTreeMap<String, String>, home:
     let runtimes = runtimes.iter().map(resolved).collect::<Result<Vec<_>, _>>()
         .map_err(|e| refuse(format!("read-only não pôde preparar a proteção: {e}")))?;
     if runtimes.iter().any(|r| paths.iter().any(|p| r.starts_with(p))) {
-        return Err(refuse("read-only recusado: o código protegido contém o runtime de um agente".into()));
+        return Err(refused("read-only recusado: o código protegido contém o runtime de um agente".into()));
     }
     paths.sort_by_key(|p| (p.components().count(), p.to_string_lossy().into_owned()));
     let mut argv: Vec<String> = [bwrap.to_string_lossy().as_ref(), "--bind", "/", "/", "--dev-bind", "/dev", "/dev", "--setenv", "HANGAR_ORQ_READ_ONLY", "1"]
@@ -324,7 +338,7 @@ pub(crate) async fn read_only_envelope<'a>(env: &BTreeMap<String, String>, home:
     match out.code {
         Some(0) => Ok(argv),
         None => Err(refuse(format!("read-only não pôde preparar a proteção: {}", out.stderr.trim()))),
-        Some(_) => Err(refuse(format!("read-only recusado pelo bubblewrap: {}", out.stderr.trim()))),
+        Some(_) => Err(refused(format!("read-only recusado pelo bubblewrap: {}", out.stderr.trim()))),
     }
 }
 
@@ -372,9 +386,9 @@ pub struct WorktreeUndo { pub source: String, pub path: String, pub branch: Stri
 impl WorktreeUndo {
     /// O `git` roda fora do runtime.
     pub async fn undo(self) -> Result<(), OpenError> {
-        let failed = |detail: String| OpenError::new(500, "erro_criacao_sessao", format!("falha ao desfazer a worktree: {detail}"));
+        let failed = |detail: String| OpenError::new(500, "erro_criacao_sessao", format!("falha ao desfazer a worktree: {detail}")).because("worktree_undo_failed");
         tokio::task::spawn_blocking(move || {
-            let made = hangar_workspace::git::Worktree { path: self.path.clone(), created: true, branch_created: self.branch_created };
+            let made = hangar_workspace::git::Worktree { path: self.path.clone(), branch: self.branch.clone(), created: true, branch_created: self.branch_created };
             hangar_workspace::git::undo_worktree(Path::new(&self.source), &made, &self.branch)
                 .map_err(|e| e.detail.as_str().map_or_else(|| e.detail.to_string(), str::to_owned))
         }).await.map_err(|e| failed(e.to_string()))?.map_err(failed)
@@ -408,7 +422,24 @@ async fn claim_name(host: &dyn OpenHost, name: &str) -> Result<NameClaim, OpenEr
 
 /// `open_session` com a reserva pré-aquecida tirada para este pedido: o Claude sem terminal a adota se
 /// ela ainda cabe; senão ela sai e a abertura segue como sempre. Quem chama fecha com `Adopting::finish`.
-pub async fn open_adopting(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCaller, mut adopting: Option<&mut super::adopt::Adopting>)
+pub async fn open_adopting(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCaller, adopting: Option<&mut super::adopt::Adopting>)
+    -> Result<Opened, OpenError> {
+    // Toda recusa daqui em diante, antes ou dentro do `launch`, conta aqui.
+    let (provider, name, ctx) = (resolved.spec.provider.name(), resolved.spec.name.clone(), failure_ctx(&resolved.spec));
+    let opened = open_resolved(host, resolved, caller, adopting, None).await;
+    if let Err(error) = &opened { count_open_failed(host.telemetry(), caller, provider, error, &name, ctx); }
+    opened
+}
+
+pub(super) async fn reopen_orphan(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCaller, fallen: &super::fallen::Fallen) -> Result<Opened, OpenError> {
+    let (provider, name, ctx) = (resolved.spec.provider.name(), resolved.spec.name.clone(), failure_ctx(&resolved.spec));
+    let opened = open_resolved(host, resolved, caller, None, Some(fallen)).await;
+    if let Err(error) = &opened { count_open_failed(host.telemetry(), caller, provider, error, &name, ctx); }
+    opened
+}
+
+async fn open_resolved(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCaller, mut adopting: Option<&mut super::adopt::Adopting>,
+    orphan: Option<&super::fallen::Fallen>)
     -> Result<Opened, OpenError> {
     let Resolved { mut spec, mut warnings, provider_source, initial_prompt, remember_provider, previous_non_plan, resume, restore } = resolved;
     let _claim = match adopting.as_deref_mut().and_then(|a| a.claim_for(&spec.name)) {
@@ -430,25 +461,39 @@ pub async fn open_adopting(host: &dyn OpenHost, resolved: Resolved, caller: &Ope
     // Modelo de motor deixado no `settings.json` faria a sessão Anthropic nascer nele.
     if !engine && spec.provider == AgentProvider::Claude { warnings.extend(claude::drop_foreign_model(host.home(), spec.account.config_dir())); }
     let mut undo = None;
+    let worktree_started = Instant::now();
+    let mut worktree_took = None;
     if let Some(wt) = spec.worktree.clone().filter(|_| !restore) {
         let root = allowed_root(host, caller, &spec.cwd, &runtime)?;
         let stem = crate::list::discover_other::sanitize_session_name(&wt.branch);
         let stem = if stem.is_empty() { "worktree".to_owned() } else { stem };
         let source = spec.cwd.clone();
         let home = host.home().to_owned();
+        let fresh = wt.fresh;
         // A pasta das worktrees é a configurada neste servidor, como na rota de worktrees.
         let made = tokio::task::spawn_blocking(move || {
             let location = hangar_workspace::worktree_settings::WorktreeSettings::load_at(&home.join(".hangar/worktree-settings.json"))?
                 .location_path(&home)?;
-            hangar_workspace::git::create_branch_worktree(Path::new(&source), &wt.branch, &stem, &root, wt.new_branch, wt.base.as_deref(), &location)
-        }).await.map_err(|_| creation("a criação da worktree não terminou"))?
-            .map_err(|e| OpenError::new(e.status, "erro_criacao_sessao", e.detail.as_str().map_or_else(|| e.detail.to_string(), str::to_owned)))?;
+            let base = if wt.fresh && wt.new_branch { remote_base(Path::new(&source), wt.base.as_deref()) } else { wt.base.clone() };
+            hangar_workspace::git::create_branch_worktree(Path::new(&source), &wt.branch, &stem, &root, wt.new_branch, base.as_deref(), &location)
+        }).await.map_err(|_| creation("a criação da worktree não terminou").because("task_panic"))?
+            .map_err(|e| OpenError::new(e.status, "erro_criacao_sessao", e.detail.as_str().map_or_else(|| e.detail.to_string(), str::to_owned)).because("worktree_failed"))?;
         if made.created {
-            undo = Some(WorktreeUndo { source: spec.cwd.clone(), path: made.path.clone(), branch: spec.worktree.as_ref().unwrap().branch.clone(),
+            undo = Some(WorktreeUndo { source: spec.cwd.clone(), path: made.path.clone(), branch: made.branch.clone(),
                 branch_created: made.branch_created });
         }
+        if fresh {
+            let (path, branch, created) = (made.path.clone(), made.branch.clone(), made.created);
+            let updated = tokio::task::spawn_blocking(move || fresh_update(Path::new(&path), &branch, created)).await
+                .unwrap_or_else(|_| Err(creation("a atualização da worktree não terminou").because("task_panic")));
+            match updated {
+                Ok(warning) => warnings.extend(warning),
+                Err(error) => { if let Some(undo) = undo { undo.undo().await?; } return Err(error); }
+            }
+        }
         spec.cwd = made.path.clone();
-        if let Some(w) = spec.worktree.as_mut() { w.path = Some(made.path); }
+        if let Some(w) = spec.worktree.as_mut() { w.path = Some(made.path); w.branch = made.branch; }
+        worktree_took = Some(worktree_started.elapsed());
         if read_only.is_some() {
             match read_only_prefix(host, &spec.cwd, read_only_home.as_deref()).await {
                 Ok(prefix) => read_only = Some(prefix),
@@ -456,44 +501,178 @@ pub async fn open_adopting(host: &dyn OpenHost, resolved: Resolved, caller: &Ope
             }
         }
     }
+    let started = Instant::now();
+    let opened_by = opened_by(restore || orphan.is_some(), spec.creator.is_some());
+    let first_send = opened_by == hangar_telemetry::events::OpenedBy::Agent && initial_prompt.is_none();
+    // Antes do lançamento: o agente sem terminal pode ficar pronto dentro dele.
+    let timed = matches!(caller, OpenCaller::Owner) && host.telemetry().is_some();
+    if timed {
+        let (provider, surface) = wire_session(&spec);
+        crate::telemetry_hooks::speed_opened(&spec.name, provider, surface, telemetry_profile(&spec), worktree_took, opened_by, first_send, started);
+    }
     match launch(host, &mut spec, read_only, warnings, initial_prompt.as_deref(), remember_provider, previous_non_plan, &runtime, codex_home.as_deref(),
-                 resume.as_deref(), restore, adopting).await {
+                 resume.as_deref(), restore, adopting.as_deref_mut(), orphan).await {
         Ok((jsonl, warnings, route)) => {
+            // A reserva que não coube abriu frio: não é aberta pré-aquecida.
+            let prewarm = adopting.as_deref().is_some_and(super::adopt::Adopting::was_adopted);
+            count_opened(host.telemetry(), caller, &spec, Opening { restore, prewarm, opened_by, took: started.elapsed() });
+            if timed { crate::telemetry_hooks::speed_launched(&spec.name, prewarm); }
+            // A reserva pré-aquecida adotada já estava pronta.
+            if timed && prewarm { crate::telemetry_hooks::speed_ready(&spec.name); }
             // O Codex sem terminal já subiu dentro da abertura (`warm_codex`).
             if spec.surface == Surface::Headless && matches!(spec.provider, AgentProvider::Claude | AgentProvider::Antigravity) { host.wake(&spec.name); }
             Ok(Opened { body: created_body(&spec, jsonl.as_deref(), warnings, route.as_ref(), codex_home.as_deref(), provider_source), undo, key: spec.key.clone() })
         }
         // Incerta, a sessão pode estar de pé na worktree: desfazer apagaria a pasta debaixo dela.
         Err(error) => {
+            if timed { crate::telemetry_hooks::speed_forget(&spec.name); }
             if let Some(undo) = undo && error.code != Some(UNCERTAIN) { undo.undo().await?; }
             Err(error)
         }
     }
 }
 
+/// A branch nova da abertura vinda de outra máquina parte do remoto da base, nunca da cópia local dela,
+/// que pode estar velha aqui.
+fn remote_base(source: &Path, base: Option<&str>) -> Option<String> {
+    let base = base.filter(|b| !b.is_empty())?;
+    upstream(source, base).or_else(|| Some(base.to_owned()))
+}
+
+/// `origin/x` da branch `x`; `None` sem upstream.
+fn upstream(dir: &Path, branch: &str) -> Option<String> {
+    let out = hangar_workspace::git::command(dir, &["rev-parse", "--abbrev-ref", "--symbolic-full-name", &format!("{branch}@{{u}}")]).ok()?;
+    Some(out.stdout.trim().to_owned()).filter(|up| out.code == 0 && !up.is_empty())
+}
+
+/// A worktree da abertura vinda de outra máquina avança até o remoto recém-buscado. A pasta que já estava
+/// na branch (`created` falso) só serve sem mudança: o trabalho de lá não recebe a sessão por cima.
+fn fresh_update(dir: &Path, branch: &str, created: bool) -> Result<Option<String>, OpenError> {
+    let git = |args: &[&str]| hangar_workspace::process::run(dir, args, Duration::from_secs(120));
+    if !created {
+        let status = git(&["status", "--porcelain", "--untracked-files=no"]).map_err(|_| creation("não consegui ler o estado da pasta").because("git_status_failed"))?;
+        if status.code != 0 || !status.stdout.trim().is_empty() {
+            return Err(OpenError::new(409, "placement_branch_busy", format!("a branch {branch} está aberta em {} com mudança não \
+                commitada: a sessão vinda de outra máquina não abre por cima dela", dir.display()))
+                .with_params(json!({"branch": branch, "path": dir.to_string_lossy()})));
+        }
+    }
+    let Some(up) = upstream(dir, branch) else { return Ok(None) };
+    match git(&["merge", "--ff-only", "--quiet", &up]) {
+        Ok(out) if out.code == 0 => Ok(None),
+        _ => Ok(Some(format!("a branch {branch} em {} não avançou até {up}: ficou como estava, sem o que veio do remoto", dir.display()))),
+    }
+}
+
+fn permission_name(mode: PermissionMode) -> &'static str {
+    match mode {
+        PermissionMode::AcceptEdits => "accept_edits", PermissionMode::Auto => "auto", PermissionMode::Yolo => "yolo",
+        PermissionMode::BypassPermissions => "bypass_permissions", PermissionMode::Manual => "manual",
+        PermissionMode::DontAsk => "dont_ask", PermissionMode::Plan => "plan", PermissionMode::AskForApproval => "ask_for_approval",
+        PermissionMode::ApproveForMe => "approve_for_me", PermissionMode::FullAccess => "full_access",
+    }
+}
+
+fn wire_provider(provider: &str) -> hangar_telemetry::events::Provider {
+    hangar_telemetry::events::Provider::parse(provider).unwrap_or(hangar_telemetry::events::Provider::Other)
+}
+
+tokio::task_local! {
+    /// A abertura que uma tarefa agendada pediu (`scheduled_tasks`): `opened_by` sai `scheduled`.
+    pub(crate) static SCHEDULED_OPEN: ();
+}
+
+fn opened_by(restore: bool, creator: bool) -> hangar_telemetry::events::OpenedBy {
+    use hangar_telemetry::events::OpenedBy;
+    if restore { OpenedBy::Restore }
+    else if SCHEDULED_OPEN.try_with(|_| ()).is_ok() { OpenedBy::Scheduled }
+    else if creator { OpenedBy::Agent }
+    else { OpenedBy::Person }
+}
+
+/// O que a telemetria da abertura precisa além do spec.
+struct Opening { restore: bool, prewarm: bool, opened_by: hangar_telemetry::events::OpenedBy, took: Duration }
+
+fn wire_session(spec: &SessionSpec) -> (hangar_telemetry::events::Provider, hangar_telemetry::events::Surface) {
+    use hangar_telemetry::events::Surface as WireSurface;
+    (wire_provider(spec.provider.name()), match spec.surface { Surface::Terminal => WireSurface::Terminal, Surface::Headless => WireSurface::Headless })
+}
+
+/// Modelo e esforço do spec nas listas fechadas; motor sai `engine`, nunca o nome dele.
+pub(crate) fn telemetry_profile(spec: &SessionSpec) -> hangar_telemetry::speed::Profile {
+    use hangar_telemetry::events::{Code, EFFORTS, model};
+    let (provider, _) = wire_session(spec);
+    let engine = matches!(spec.account, Account::Engine { .. });
+    hangar_telemetry::speed::Profile { model: model(provider, spec.model.as_deref().unwrap_or("default"), engine),
+        effort: Code::known(spec.effort.as_deref().unwrap_or("default"), EFFORTS) }
+}
+
+/// `session_opened` do spec resolvido, só do dono: só valores das listas, e motor sai `engine`, nunca o nome dele.
+fn count_opened(telemetry: Option<&hangar_telemetry::Telemetry>, caller: &OpenCaller, spec: &SessionSpec, opening: Opening) {
+    use hangar_telemetry::events::{Code, Dims, Event};
+    let Some(telemetry) = telemetry.filter(|_| matches!(caller, OpenCaller::Owner)) else { return };
+    let Opening { restore, prewarm, opened_by, took } = opening;
+    let (provider, surface) = wire_session(spec);
+    let profile = telemetry_profile(spec);
+    let dims = Dims::new().with("provider", provider).with("surface", surface)
+        .with("model", profile.model).with("effort", profile.effort)
+        .with("permission", Code::fixed(spec.permission_mode.map_or("default", permission_name)))
+        .with("restore", restore).with("jev", spec.jev).with("prewarm", prewarm).with("worktree", spec.worktree.is_some())
+        .with("opened_by", opened_by);
+    telemetry.duration(Event::SessionOpened, crate::telemetry_ctx::with_pressure(dims), took);
+}
+
+/// `session_open_failed` da abertura e da recusa da resolução (`refusal_diary`), só do dono. A recusa de criação
+/// também vai ao registro de saúde da sessão `name`, com `ctx` (de `failure_ctx`, quando o spec foi resolvido).
+pub(crate) fn count_open_failed(telemetry: Option<&hangar_telemetry::Telemetry>, caller: &OpenCaller, provider: &str, error: &OpenError,
+                                name: &str, ctx: Vec<(&'static str, String)>) {
+    use hangar_telemetry::events::{Code, Dims, Event};
+    let Some(telemetry) = telemetry.filter(|_| matches!(caller, OpenCaller::Owner)) else { return };
+    let creation = error.code == Some("erro_criacao_sessao");
+    let cause = error.cause.filter(|_| creation);
+    let dims = Dims::new().with("provider", wire_provider(provider)).with("code", Code::fixed(error.code.unwrap_or("none")))
+        .with("cause", Code::fixed(cause.unwrap_or("none")));
+    telemetry.count(Event::SessionOpenFailed, dims, 1);
+    let cause = cause.unwrap_or("other");
+    if creation && crate::warn_limit::allow(Some(name), &format!("health:erro_criacao_sessao:{cause}")) {
+        crate::telemetry_hooks::report_health("erro_criacao_sessao", cause, hangar_usage_diary::Severity::Error, Some(name), ctx, None);
+    }
+}
+
+/// Provedor, superfície e modelo do spec, para o registro da abertura que falhou: a sessão não existe para o retrato.
+pub(crate) fn failure_ctx(spec: &SessionSpec) -> Vec<(&'static str, String)> {
+    let (provider, surface) = wire_session(spec);
+    let model = hangar_telemetry::events::model(provider, spec.model.as_deref().unwrap_or("default"), matches!(spec.account, Account::Engine { .. }));
+    vec![("provider", provider.as_str().to_owned()), ("surface", surface.as_str().to_owned()), ("model", model.as_str().to_owned())]
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn launch(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: Option<Vec<String>>, warnings: Vec<String>, initial_prompt: Option<&str>,
                 remember_provider: bool, previous_non_plan: Option<PermissionMode>, runtime: &Value, codex_home: Option<&str>,
-                resume: Option<&str>, restore: bool, adopting: Option<&mut super::adopt::Adopting>)
+                resume: Option<&str>, restore: bool, adopting: Option<&mut super::adopt::Adopting>, orphan: Option<&super::fallen::Fallen>)
                 -> Result<(Option<String>, Vec<String>, Option<claude::EngineRoute>), OpenError> {
     // `ciclo_conta`: a guarda compartilhada da conta vale da reconciliação ao pane, e a exclusão dela
     // (exclusiva) espera a sessão que está subindo. Também na adoção: o `--prep` pode mudar a
     // configuração que a reserva leu, e a guarda segura a conta até o sidecar existir.
+    let account_started = Instant::now();
     let (_guard, mut avisos) = prepare_account(host, spec, codex_home).await?;
+    let account = account_started.elapsed();
     avisos.extend(warnings);
     progress_step(&spec.name, "criando", json!({}));
     let mut diary = Diary::new(crate::mods::state::random_hex(8), &spec.name, spec.provider.name());
     let result = match (spec.surface, codex_home) {
-        (Surface::Terminal, _) => terminal_life(host, spec, read_only.as_deref(), initial_prompt, &mut diary, remember_provider, runtime, codex_home, resume, restore).await,
+        (Surface::Terminal, _) => terminal_life(host, spec, read_only.as_deref(), initial_prompt, &mut diary, remember_provider, runtime, codex_home, resume, restore, orphan).await,
         (Surface::Headless, Some(home)) =>
             codex_headless_life(host, spec, home, initial_prompt, &mut diary, remember_provider, resume).await.map(|w| (None, w, None)),
         (Surface::Headless, None) if spec.provider == AgentProvider::Antigravity =>
             antigravity_headless_life(host, spec, initial_prompt, &mut diary, remember_provider, resume).await.map(|(jsonl, w)| (jsonl, w, None)),
         (Surface::Headless, None) => headless_life(host, spec, previous_non_plan, initial_prompt, &mut diary, remember_provider, resume, adopting).await,
     };
+    let steps = diary.steps();
     let events = diary.end(result.as_ref().err());
     host.diary(events);
     let (jsonl, mut born_warnings, route) = result?;
+    crate::telemetry_hooks::speed_steps(&spec.name, std::iter::once((OpenStep::Account, account)).chain(steps));
     avisos.append(&mut born_warnings);
     Ok((jsonl, avisos, route))
 }
@@ -506,7 +685,7 @@ pub(crate) fn account_key(host: &dyn OpenHost, spec: &SessionSpec, codex_home: O
     match codex_home {
         Some(home) => crate::accounts::AccountKey::new(crate::accounts::Provider::Codex, Path::new(home)),
         None => crate::accounts::AccountKey::new(crate::accounts::Provider::Claude, &account_home),
-    }.map_err(|e| creation(format!("conta inválida: {e}")))
+    }.map_err(|e| creation(format!("conta inválida: {e}")).because("account_invalid"))
 }
 
 /// O começo de toda abertura e da reserva pré-aquecida: login da conta do Hangar, guarda compartilhada
@@ -532,7 +711,7 @@ pub(crate) async fn prepare_account(host: &dyn OpenHost, spec: &SessionSpec, cod
         true => Some(crate::accounts::claude_refresh::acquire_for_session(&locks, &key, Instant::now() + Duration::from_secs(5)).await
             .map_err(|e| match e {
                 crate::accounts::LockError::Busy => OpenError::new(409, "account_busy", "a conta está ocupada por outra operação"),
-                crate::accounts::LockError::Io(e) => creation(format!("trava da conta: {e}")),
+                crate::accounts::LockError::Io(e) => creation(format!("trava da conta: {e}")).because("account_lock_io"),
             })?),
         false => None,
     };
@@ -579,7 +758,7 @@ fn engine_route(host: &dyn OpenHost, spec: &SessionSpec) -> Result<Option<claude
     if let Account::Engine { .. } = spec.account {
         if crate::runtime::process::resolve_program("hangar-engine", host.env()).is_none() {
             return Err(creation("hangar-engine nao esta no PATH deste servidor — sem ele a sessao com motor nasce e morre na \
-                hora, sem erro. Instale o lancador: no Linux, scripts/install-claude-wrapper.sh; no Windows, install.ps1."));
+                hora, sem erro. Instale o lancador: no Linux, scripts/install-claude-wrapper.sh; no Windows, install.ps1.").because("engine_missing"));
         }
     }
     let Account::Engine { name, account, binding, .. } = &spec.account else { return Ok(None) };
@@ -621,7 +800,7 @@ async fn claude_plan(host: &dyn OpenHost, spec: &SessionSpec, sid: &str, read_on
     let windows = host.terminal().windows;
     let settings_file = match settings.as_ref().filter(|s| windows && s.as_object().is_some_and(|o| !o.is_empty())) {
         Some(settings) => Some(claude::settings_file(host.home(), settings)
-            .map_err(|e| OpenError::new(500, "erro_criacao_sessao", format!("as escolhas da conversa não foram gravadas: {e}")))?),
+            .map_err(|e| OpenError::new(500, "erro_criacao_sessao", format!("as escolhas da conversa não foram gravadas: {e}")).because("choices_unwritten"))?),
         None => None,
     };
     let ctx = claude::ClaudeContext { plugin_roots: &roots, bridge: bridge.as_ref(), bridge_key: &key, runtime_config: runtime,
@@ -674,10 +853,10 @@ pub(crate) fn headless_sidecar(spec: &SessionSpec, sid: &str, previous_non_plan:
 /// A linha da primeira mensagem na fila da sessão nova (`runtime/<key>.json`), carimbada antes da
 /// conversa existir (`pre_transcript`, como o kick-off do bastão). Bloqueante.
 fn enqueue_first(queue_dir: &Path, key: &str, name: &str, text: &str) -> std::io::Result<()> {
-    use crate::runtime::queue::{Action, State, Store, acquire_lease_within};
+    use crate::runtime::queue::{Action, State, acquire_lease_within, open_observed_store};
     let runtime = queue_dir.join("runtime");
     let _lease = acquire_lease_within(&runtime.join(format!("{key}.lock")), Duration::from_secs(3))?;
-    let mut store = Store::open(&runtime.join(format!("{key}.json")), queue_dir, State::new(key, 1, name, Vec::new()))?;
+    let mut store = open_observed_store(&runtime.join(format!("{key}.json")), queue_dir, State::new(key, 1, name, Vec::new()))?;
     let epoch_s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
     let id = crate::mods::state::random_hex(16);
     store.exec(1, &format!("append:{id}"), crate::runtime::protocol::ClockSample { monotonic_s: 0.0, epoch_s },
@@ -738,13 +917,13 @@ async fn headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, previous_non
             .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
         if let Err(error) = queued {
             diary.refused("erro", "fila_nao_gravada", Some("sidecar_gravado"), Some(&error.kind().to_string()));
-            return Err(OpenError::new(500, "erro_criacao_sessao", format!("a primeira mensagem não entrou na fila: {error}")));
+            return Err(OpenError::new(500, "erro_criacao_sessao", format!("a primeira mensagem não entrou na fila: {error}")).because("first_message_unqueued"));
         }
     }
     let mut meta = headless_sidecar(spec, &sid, previous_non_plan, settings.as_ref(), route.as_ref()).as_object().cloned().unwrap_or_default();
     if let Some(reserve) = adopting.as_deref().and_then(super::adopt::Adopting::reserve) {
         // O `cano` inteiro, como a subida grava: o `wake` acha o processo vivo e conecta sem subir outro.
-        let cano = serde_json::to_value(&reserve.cano).map_err(|e| OpenError::new(500, "erro_criacao_sessao", format!("o processo da reserva não foi gravado: {e}")))?;
+        let cano = serde_json::to_value(&reserve.cano).map_err(|e| OpenError::new(500, "erro_criacao_sessao", format!("o processo da reserva não foi gravado: {e}")).because("prewarm_unwritten"))?;
         meta.insert("cano".into(), cano);
     }
     persist(host, spec, diary, "sidecar_gravado", &sidecars.join("claude-headless"), &meta)?;
@@ -760,7 +939,7 @@ async fn headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, previous_non
 fn write_record(host: &dyn OpenHost, spec: &SessionSpec, diary: &mut Diary, stage: &'static str) -> Result<(), OpenError> {
     super::record::write(host.home(), spec).map_err(|error| {
         diary.refused("erro", "registro_nao_gravado", Some(stage), Some(&error.kind().to_string()));
-        OpenError::new(500, "erro_criacao_sessao", format!("o registro da sessão não foi gravado: {error}"))
+        OpenError::new(500, "erro_criacao_sessao", format!("o registro da sessão não foi gravado: {error}")).because("record_unwritten")
     })
 }
 
@@ -777,7 +956,7 @@ fn persist(host: &dyn OpenHost, spec: &SessionSpec, diary: &mut Diary, stage: &'
     crate::runtime::codex_sidecar::put(dir, &spec.name, meta).map_err(|error| {
         diary.refused("erro", "sidecar_nao_gravado", Some(stage), Some(&error.kind().to_string()));
         forget_record(host, &spec.key);
-        OpenError::new(500, "erro_criacao_sessao", format!("o arquivo da sessão não foi gravado: {error}"))
+        OpenError::new(500, "erro_criacao_sessao", format!("o arquivo da sessão não foi gravado: {error}")).because("sidecar_unwritten")
     })
 }
 
@@ -820,7 +999,7 @@ async fn antigravity_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, 
     let mut warnings = host.leave_old_group(&spec.name).await?;
     spec.conversation = resume.map(str::to_owned);
     diary.step("confiar_pasta");
-    agents::agy_pretrust(host.home(), &spec.account, &spec.cwd);
+    agents::agy_pretrust(host.home(), host.env(), &spec.account, &spec.cwd);
     host.release_name(&spec.name).await?;
     if let Some(text) = initial_prompt.filter(|p| !p.is_empty()) {
         progress_step(&spec.name, "recado", json!({}));
@@ -830,7 +1009,7 @@ async fn antigravity_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, 
             .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
         if let Err(error) = queued {
             diary.refused("erro", "fila_nao_gravada", Some("sidecar_gravado"), Some(&error.kind().to_string()));
-            return Err(OpenError::new(500, "erro_criacao_sessao", format!("a primeira mensagem não entrou na fila: {error}")));
+            return Err(OpenError::new(500, "erro_criacao_sessao", format!("a primeira mensagem não entrou na fila: {error}")).because("first_message_unqueued"));
         }
     }
     let account = agents::agy_account(&spec.account);
@@ -871,8 +1050,8 @@ async fn codex_headless_life(host: &dyn OpenHost, spec: &mut SessionSpec, codex_
 /// Do `validar` ao `sessao.criada`: o pane e o que muda em volta dele.
 #[allow(clippy::too_many_arguments)]
 async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: Option<&[String]>, initial_prompt: Option<&str>, diary: &mut Diary,
-                       remember_provider: bool, runtime: &Value, codex_home: Option<&str>, resume: Option<&str>, restore: bool)
-                       -> Result<(Option<String>, Vec<String>, Option<claude::EngineRoute>), OpenError> {
+                       remember_provider: bool, runtime: &Value, codex_home: Option<&str>, resume: Option<&str>, restore: bool,
+                       orphan: Option<&super::fallen::Fallen>) -> Result<(Option<String>, Vec<String>, Option<claude::EngineRoute>), OpenError> {
     diary.step("validar");
     let claude = spec.provider == AgentProvider::Claude;
     if matches!(spec.provider, AgentProvider::Pi | AgentProvider::Kimi | AgentProvider::Antigravity) { sync_skills(host).await; }
@@ -887,7 +1066,7 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
         spec.service_tier = tokio::task::spawn_blocking(move || {
             let facts = super::facts::LocalFacts::new(crate::accounts::environment::AccountEnvironment::from_map(env), handle);
             claude::relaunch_tier(&saved, &facts)
-        }).await.map_err(|_| creation("a velocidade da sessão não pôde ser conferida"))?;
+        }).await.map_err(|_| creation("a velocidade da sessão não pôde ser conferida").because("service_tier_unchecked"))?;
     }
     let (pane, jsonl, route) = if claude {
         let (pane, jsonl, route) = claude_plan(host, spec, &sid, read_only, initial_prompt, runtime, resume.is_some()).await?;
@@ -908,6 +1087,10 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
         // O transcript nasce no 1º turno, num layout próprio: nada a semear.
         (agents::pane(spec, conversation, &ctx)?, None, None)
     };
+    if let Some(fallen) = orphan {
+        super::orphans::end(host.home(), &spec.name, fallen).await
+            .map_err(|code| OpenError::new(409, code, "a sessão anterior não pôde ser encerrada"))?;
+    }
     // O Kimi e o Antigravity novos e o Codex só sabem a conversa depois da TUI (bilhete, sidecar).
     spec.conversation = match spec.provider {
         AgentProvider::Kimi | AgentProvider::Antigravity | AgentProvider::Codex => resume.map(str::to_owned),
@@ -919,9 +1102,11 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
             spec.cwd.clone(), host.terminal().windows).await { diary.trust_failed(&error); },
         AgentProvider::Kimi => {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
-            agents::kimi_pretrust(&agents::kimi_home(host.home(), host.env()), &spec.cwd, now);
+            let kimi = agents::kimi_home(host.home(), host.env());
+            agents::kimi_pretrust(&kimi, &spec.cwd, now);
+            crate::harness_setup::persona::sync_kimi(host.home(), &kimi);
         }
-        AgentProvider::Antigravity => agents::agy_pretrust(host.home(), &spec.account, &spec.cwd),
+        AgentProvider::Antigravity => agents::agy_pretrust(host.home(), host.env(), &spec.account, &spec.cwd),
         // A conta adicional confia pelo preparo que o lançador pede antes da TUI.
         AgentProvider::Codex if matches!(&spec.account, Account::Codex { account_id } if account_id == "default") => {
             super::codex::pretrust(Path::new(codex_home.unwrap_or_default()), &spec.cwd);
@@ -945,7 +1130,7 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
                 Err(error) => {
                     diary.refused("erro", "prompt_inicial_nao_gravado", Some("criar_terminal"), Some(&error.kind().to_string()));
                     forget_record(host, &spec.key);
-                    return Err(OpenError::new(500, "erro_criacao_sessao", format!("o prompt inicial não entrou na fila: {error}")));
+                    return Err(OpenError::new(500, "erro_criacao_sessao", format!("o prompt inicial não entrou na fila: {error}")).because("first_message_unqueued"));
                 }
             }
         }
@@ -958,7 +1143,7 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
         if let Err(error) = crate::runtime::claude_terminal::queue_first_message(&queue_dir, &spec.key, &spec.name, text) {
             diary.refused("erro", "prompt_inicial_nao_gravado", Some("criar_terminal"), Some(error.code.as_str()));
             forget_record(host, &spec.key);
-            return Err(OpenError::new(500, "erro_criacao_sessao", format!("o prompt inicial não entrou na fila: {}", error.message)));
+            return Err(OpenError::new(500, "erro_criacao_sessao", format!("o prompt inicial não entrou na fila: {}", error.message)).because("first_message_unqueued"));
         }
     }
     if let Err(error) = terminal::spawn(host.mux(), host.terminal(), &pane).await {
@@ -981,14 +1166,146 @@ async fn terminal_life(host: &dyn OpenHost, spec: &mut SessionSpec, read_only: O
         if first_message.is_some() && let Err(error) = crate::runtime::claude_terminal::forget_first_message(&queue_dir, &spec.key) {
             tracing::warn!(kind = ?error.kind(), "prompt inicial da abertura que não nasceu ficou na fila");
         }
-        return Err(creation(match error.code {
-            "terminal_morreu_ao_nascer" => format!("o terminal fechou logo depois de abrir: {}", error.stderr),
-            _ => "falha ao criar sessao no tmux".to_owned(),
-        }));
+        return Err(match error.code {
+            "terminal_morreu_ao_nascer" => creation(format!("o terminal fechou logo depois de abrir: {}", error.stderr)).because("terminal_died_at_birth"),
+            _ => creation("falha ao criar sessao no tmux").because("tmux_new_session_failed"),
+        });
     }
     diary.step("limpar_estado_anterior");
     let born = Born { name: spec.name.clone(), provider: spec.provider, jsonl: jsonl.clone(), remember_provider, codex_terminal: codex_home.map(str::to_owned), restored: restore,
         first_message: first_message.is_some() };
     warnings.extend(announce(host, spec, diary, &born, "terminal_criado").await);
     Ok((jsonl, warnings, route))
+}
+
+#[cfg(test)]
+mod telemetry_tests {
+    use super::*;
+
+    fn spec() -> SessionSpec {
+        SessionSpec {
+            version: super::super::SPEC_VERSION, key: "k".into(), name: "minha-sessao".into(), cwd: "/x".into(), provider: AgentProvider::Claude,
+            surface: Surface::Terminal, account: Account::Engine { name: "meu-motor".into(), account: None, config_dir: None, context_window: None,
+                binding: None, context_window_unknown: false },
+            account_source: super::super::AccountSource::Default, model: Some("opus".into()), effort: Some("high".into()), service_tier: None,
+            permission_mode: Some(PermissionMode::BypassPermissions), subagent_model: None, customizations: None, jev: false, code_mode: false,
+            read_only: false, worktree: None, creator: None, created_at: 1.0, conversation: None,
+            name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, hooks_off: false,
+            auto_continue_off: false,
+        }
+    }
+
+    #[test]
+    fn telemetry_session_opened_counts_the_owner_only() {
+        use hangar_telemetry::events::Event;
+        let home = tempfile::tempdir().unwrap();
+        let telemetry = crate::telemetry_hooks::test_telemetry(home.path(), true);
+        let guest = OpenCaller::Guest { root: "/x".into() };
+        let opening = || Opening { restore: false, prewarm: false, opened_by: opened_by(false, true), took: Duration::from_millis(50) };
+        count_opened(Some(&*telemetry), &guest, &spec(), opening());
+        assert!(telemetry.counters().is_empty(), "abertura de convidado não conta");
+        count_opened(Some(&*telemetry), &OpenCaller::Owner, &spec(), opening());
+        let counters = telemetry.counters();
+        assert_eq!(counters.len(), 1);
+        assert_eq!(counters[0].event, Event::SessionOpened.as_str());
+        assert_eq!((counters[0].dims["model"].as_str(), counters[0].dims["permission"].as_str()), ("engine", "bypass_permissions"));
+        assert_eq!(counters[0].dims["opened_by"].as_str(), "agent", "criadora na abertura é agente");
+        assert!(counters[0].dims.values().all(|v| !v.contains("motor") && !v.contains("minha-sessao")));
+    }
+
+    #[test]
+    fn telemetry_session_open_failed_counts_the_owner_only() {
+        let home = tempfile::tempdir().unwrap();
+        let telemetry = crate::telemetry_hooks::test_telemetry(home.path(), true);
+        let in_use = OpenError::new(409, "erro_nome_em_uso", "x");
+        count_open_failed(Some(&*telemetry), &OpenCaller::Guest { root: "/x".into() }, "claude", &in_use, "s", Vec::new());
+        assert!(telemetry.counters().is_empty(), "falha de convidado não conta");
+        count_open_failed(Some(&*telemetry), &OpenCaller::Owner, "claude", &in_use, "s", Vec::new());
+        assert_eq!(telemetry.counters().len(), 1);
+    }
+
+    #[test]
+    fn telemetry_session_open_failed_carries_the_creation_cause() {
+        let home = tempfile::tempdir().unwrap();
+        let telemetry = crate::telemetry_hooks::test_telemetry(home.path(), true);
+        let tmux = creation("falha ao criar sessao no tmux").because("tmux_new_session_failed");
+        count_open_failed(Some(&*telemetry), &OpenCaller::Owner, "claude", &tmux, "s", failure_ctx(&spec()));
+        // Causa só vale com o código de criação.
+        count_open_failed(Some(&*telemetry), &OpenCaller::Owner, "claude", &name_in_use().because("tmux_new_session_failed"), "s", Vec::new());
+        let mut causes = crate::telemetry_hooks::counted(&telemetry, hangar_telemetry::events::Event::SessionOpenFailed, "cause");
+        causes.sort();
+        assert_eq!(causes, [("none".to_owned(), 1), ("tmux_new_session_failed".to_owned(), 1)]);
+        for (key, value) in failure_ctx(&spec()) {
+            assert_eq!(hangar_telemetry::events::closed(hangar_telemetry::events::CONTEXT, key, &value).as_deref(), Some(value.as_str()), "{key}");
+        }
+        assert_eq!(failure_ctx(&spec())[2].1, "engine", "motor nunca sai pelo nome");
+    }
+}
+
+#[cfg(test)]
+mod fresh_tests {
+    use std::{path::Path, process::Command};
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_owned()
+    }
+
+    /// `remote.git` com dois commits em `main` e `here`, o clone que ficou no primeiro e já buscou o segundo.
+    fn behind() -> (tempfile::TempDir, std::path::PathBuf, String) {
+        let base = tempfile::tempdir().unwrap();
+        let (remote, there, here) = (base.path().join("remote.git"), base.path().join("there"), base.path().join("here"));
+        git(base.path(), &["init", "--bare", "-b", "main", &remote.to_string_lossy()]);
+        git(base.path(), &["clone", &remote.to_string_lossy(), &there.to_string_lossy()]);
+        std::fs::write(there.join("a.txt"), "1").unwrap();
+        git(&there, &["add", "a.txt"]);
+        git(&there, &["commit", "-m", "um"]);
+        git(&there, &["push", "origin", "HEAD:main"]);
+        git(base.path(), &["clone", &remote.to_string_lossy(), &here.to_string_lossy()]);
+        std::fs::write(there.join("a.txt"), "2").unwrap();
+        git(&there, &["commit", "-am", "dois"]);
+        git(&there, &["push", "origin", "HEAD:main"]);
+        git(&here, &["fetch"]);
+        let tip = git(&there, &["rev-parse", "HEAD"]);
+        (base, here, tip)
+    }
+
+    #[test]
+    fn a_clean_folder_on_the_branch_moves_to_what_the_remote_has() {
+        let (_base, here, tip) = behind();
+        assert_eq!(super::fresh_update(&here, "main", false).unwrap(), None);
+        assert_eq!(git(&here, &["rev-parse", "HEAD"]), tip);
+    }
+
+    #[test]
+    fn a_folder_with_work_from_there_refuses_the_session_and_keeps_the_work() {
+        let (_base, here, tip) = behind();
+        std::fs::write(here.join("a.txt"), "trabalho de lá").unwrap();
+        let error = super::fresh_update(&here, "main", false).unwrap_err();
+        assert_eq!((error.status, error.code), (409, Some("placement_branch_busy")));
+        assert_ne!(git(&here, &["rev-parse", "HEAD"]), tip);
+        assert_eq!(std::fs::read_to_string(here.join("a.txt")).unwrap(), "trabalho de lá");
+    }
+
+    #[test]
+    fn a_branch_with_its_own_commits_stays_with_a_warning() {
+        let (_base, here, tip) = behind();
+        std::fs::write(here.join("b.txt"), "só aqui").unwrap();
+        git(&here, &["add", "b.txt"]);
+        git(&here, &["commit", "-m", "só aqui"]);
+        let own = git(&here, &["rev-parse", "HEAD"]);
+        let warning = super::fresh_update(&here, "main", true).unwrap().expect("aviso");
+        assert!(warning.contains("origin/main"), "{warning}");
+        assert_eq!(git(&here, &["rev-parse", "HEAD"]), own);
+        assert_ne!(own, tip);
+    }
+
+    #[test]
+    fn the_new_branch_starts_from_the_remote_of_the_base() {
+        let (_base, here, _) = behind();
+        assert_eq!(super::remote_base(&here, Some("main")).as_deref(), Some("origin/main"));
+        assert_eq!(super::remote_base(&here, Some("origin/main")).as_deref(), Some("origin/main"));
+        assert_eq!(super::remote_base(&here, None), None);
+    }
 }

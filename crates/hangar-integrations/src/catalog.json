@@ -1,0 +1,251 @@
+[
+  {
+    "id": "google-gmail",
+    "name": "Google Gmail",
+    "category": "productivity",
+    "description": "Leitura, busca e gerenciamento de e-mails no Gmail via servidor MCP oficial do Google.",
+    "url": "https://gmailmcp.googleapis.com/mcp/v1self",
+    "url_editable": false,
+    "auth_kind": "oauth_manual_client",
+    "default_scopes": [
+      "https://www.googleapis.com/auth/gmail.readonly"
+    ],
+    "requires_loopback_redirect": true,
+    "setup_guide": {
+      "title": "Criar o acesso no Google Cloud (uma vez)",
+      "steps": [
+        "Abra o Google Cloud Console pelo botão abaixo, escolha ou crie um projeto e ative a API do Gmail e também o serviço MCP dela (gmailmcp.googleapis.com); são duas ativações separadas.",
+        "Em Google Auth Platform → Público-alvo, escolha Externo se a conta for @gmail.com ou Interno se for Google Workspace. Em Externo, ainda em Público-alvo, use Usuários de teste → Adicionar usuários e cadastre o seu próprio e-mail.",
+        "Em Clientes, use um cliente OAuth para agentes deste projeto ou crie um Aplicativo da Web com \"Use this client for an AI-powered agent\" (is_agentic). No cliente escolhido, confira se http://127.0.0.1:<porta>/api/integrations/oauth/callback está nas URIs de redirecionamento autorizadas.",
+        "Use as credenciais do mesmo projeto já salvas no Hangar ou informe o Client ID e o Client Secret. Ao salvar, o Google pede autorização para este serviço.",
+        "Conta @gmail.com em Externo fica em modo de teste: o Google derruba a autorização a cada 7 dias e a integração pede Reconectar."
+      ],
+      "docs_hint": "Google Cloud Console → Google Auth Platform → Clientes",
+      "docs_url": "https://console.cloud.google.com/auth/clients"
+    },
+    "brand": {
+      "icon": "gmail",
+      "color": "#EA4335"
+    }
+  },
+  {
+    "id": "google-drive",
+    "name": "Google Drive",
+    "category": "productivity",
+    "description": "Busca e leitura de arquivos, documentos e pastas no Google Drive via servidor MCP oficial do Google (endpoint /mcp/v1self da própria conta, sem formulários interativos).",
+    "url": "https://drivemcp.googleapis.com/mcp/v1self",
+    "url_editable": false,
+    "auth_kind": "oauth_manual_client",
+    "default_scopes": [
+      "https://www.googleapis.com/auth/drive.readonly"
+    ],
+    "requires_loopback_redirect": true,
+    "setup_guide": {
+      "title": "Criar o acesso no Google Cloud (uma vez)",
+      "steps": [
+        "Abra o Google Cloud Console pelo botão abaixo, escolha ou crie um projeto e ative a API do Google Drive e também o serviço MCP dela (drivemcp.googleapis.com); são duas ativações separadas.",
+        "Em Google Auth Platform → Público-alvo, escolha Externo se a conta for @gmail.com ou Interno se for Google Workspace. Em Externo, ainda em Público-alvo, use Usuários de teste → Adicionar usuários e cadastre o seu próprio e-mail.",
+        "Em Clientes, use um cliente OAuth para agentes deste projeto ou crie um Aplicativo da Web com \"Use this client for an AI-powered agent\" (is_agentic). No cliente escolhido, confira se http://127.0.0.1:<porta>/api/integrations/oauth/callback está nas URIs de redirecionamento autorizadas.",
+        "Use as credenciais do mesmo projeto já salvas no Hangar ou informe o Client ID e o Client Secret. Ao salvar, o Google pede autorização para este serviço.",
+        "Conta @gmail.com em Externo fica em modo de teste: o Google derruba a autorização a cada 7 dias e a integração pede Reconectar."
+      ],
+      "docs_hint": "Google Cloud Console → Google Auth Platform → Clientes",
+      "docs_url": "https://console.cloud.google.com/auth/clients"
+    },
+    "brand": {
+      "icon": "googledrive",
+      "color": "#4285F4"
+    }
+  },
+  {
+    "id": "google-calendar",
+    "name": "Google Agenda",
+    "category": "productivity",
+    "description": "Consulta de compromissos no Google Agenda via servidor MCP oficial do Google (somente leitura com calendar.readonly; endpoint /mcp/v1self da própria conta, sem formulários interativos).",
+    "url": "https://calendarmcp.googleapis.com/mcp/v1self",
+    "url_editable": false,
+    "auth_kind": "oauth_manual_client",
+    "default_scopes": [
+      "https://www.googleapis.com/auth/calendar.readonly"
+    ],
+    "requires_loopback_redirect": true,
+    "setup_guide": {
+      "title": "Criar o acesso no Google Cloud (uma vez)",
+      "steps": [
+        "Abra o Google Cloud Console pelo botão abaixo, escolha ou crie um projeto e ative a API do Google Calendar e também o serviço MCP dela (calendarmcp.googleapis.com); são duas ativações separadas.",
+        "Em Google Auth Platform → Público-alvo, escolha Externo se a conta for @gmail.com ou Interno se for Google Workspace. Em Externo, ainda em Público-alvo, use Usuários de teste → Adicionar usuários e cadastre o seu próprio e-mail.",
+        "Em Clientes, use um cliente OAuth para agentes deste projeto ou crie um Aplicativo da Web com \"Use this client for an AI-powered agent\" (is_agentic). No cliente escolhido, confira se http://127.0.0.1:<porta>/api/integrations/oauth/callback está nas URIs de redirecionamento autorizadas.",
+        "Use as credenciais do mesmo projeto já salvas no Hangar ou informe o Client ID e o Client Secret. Ao salvar, o Google pede autorização para este serviço.",
+        "Conta @gmail.com em Externo fica em modo de teste: o Google derruba a autorização a cada 7 dias e a integração pede Reconectar."
+      ],
+      "docs_hint": "Google Cloud Console → Google Auth Platform → Clientes",
+      "docs_url": "https://console.cloud.google.com/auth/clients"
+    },
+    "brand": {
+      "icon": "googlecalendar",
+      "color": "#4285F4"
+    }
+  },
+  {
+    "id": "notion",
+    "name": "Notion",
+    "category": "productivity",
+    "description": "Busca, leitura e atualização de páginas e bases de dados no Notion.",
+    "url": "https://mcp.notion.com/mcp",
+    "url_editable": false,
+    "auth_kind": "oauth_dcr",
+    "default_scopes": [],
+    "requires_loopback_redirect": false,
+    "setup_guide": null,
+    "brand": {
+      "icon": "notion",
+      "color": "#000000"
+    }
+  },
+  {
+    "id": "linear",
+    "name": "Linear",
+    "category": "dev",
+    "description": "Consulta e edição de issues, ciclos, projetos e comentários no Linear.",
+    "url": "https://mcp.linear.app/mcp",
+    "url_editable": false,
+    "auth_kind": "oauth_dcr",
+    "default_scopes": [],
+    "requires_loopback_redirect": false,
+    "setup_guide": null,
+    "brand": {
+      "icon": "linear",
+      "color": "#5E6AD2"
+    }
+  },
+  {
+    "id": "slack",
+    "name": "Slack",
+    "category": "productivity",
+    "description": "Busca de mensagens, leitura de canais e contexto do workspace no Slack.",
+    "url": "https://mcp.slack.com/mcp",
+    "url_editable": false,
+    "auth_kind": "oauth_manual_client",
+    "default_scopes": [],
+    "requires_loopback_redirect": true,
+    "setup_guide": {
+      "title": "Criar um app do Slack com MCP (uma vez)",
+      "steps": [
+        "Abra api.slack.com/apps pelo botão abaixo, crie um app no seu workspace e, no manifesto, ligue o MCP (is_mcp_enabled) e o PKCE.",
+        "Em OAuth & Permissions, adicione a URI de redirecionamento http://localhost:<porta>/api/integrations/oauth/callback e, em User Token Scopes, os escopos: search:read.public, search:read.private, search:read.mpim, search:read.im, channels:history, groups:history, im:history, mpim:history, channels:read e users:read.",
+        "Copie o Client ID (e o Client Secret, se o app tiver) para os campos abaixo e salve: o navegador abre para você autorizar."
+      ],
+      "docs_hint": "api.slack.com/apps → OAuth & Permissions → Redirect URLs",
+      "docs_url": "https://api.slack.com/apps"
+    },
+    "brand": {
+      "icon": "slack",
+      "color": "#4A154B"
+    }
+  },
+  {
+    "id": "figma",
+    "name": "Figma",
+    "category": "design",
+    "description": "Inspeção de arquivos, componentes, variáveis de design e frames no Figma.",
+    "url": "https://mcp.figma.com/mcp",
+    "url_editable": false,
+    "auth_kind": "oauth_dcr",
+    "default_scopes": [],
+    "requires_loopback_redirect": false,
+    "setup_guide": null,
+    "brand": {
+      "icon": "figma",
+      "color": "#F24E1E"
+    }
+  },
+  {
+    "id": "atlassian",
+    "name": "Atlassian",
+    "category": "dev",
+    "description": "Consulta e atualização de tickets no Jira e páginas no Confluence.",
+    "url": "https://mcp.atlassian.com/v2/mcp",
+    "url_editable": false,
+    "auth_kind": "oauth_dcr",
+    "default_scopes": [],
+    "requires_loopback_redirect": false,
+    "setup_guide": null,
+    "brand": {
+      "icon": "atlassian",
+      "color": "#0052CC"
+    }
+  },
+  {
+    "id": "github",
+    "name": "GitHub",
+    "category": "dev",
+    "description": "Repositórios, pull requests, issues e busca de código no GitHub.",
+    "url": "https://api.githubcopilot.com/mcp/",
+    "url_editable": false,
+    "auth_kind": "bearer",
+    "default_scopes": [],
+    "requires_loopback_redirect": false,
+    "setup_guide": {
+      "title": "Conectar com um token pessoal do GitHub (PAT)",
+      "steps": [
+        "O login do GitHub não aceita o cadastro automático de aplicativo que o Conectar por OAuth usa; a conexão é por token pessoal.",
+        "Em github.com/settings/tokens, crie um token fine-grained com acesso só aos repositórios e às permissões que os agentes podem usar.",
+        "Cole o token no campo Token Bearer abaixo, salve e clique em Testar."
+      ],
+      "docs_hint": "github.com/settings/tokens",
+      "docs_url": "https://github.com/settings/personal-access-tokens/new"
+    },
+    "brand": {
+      "icon": "github",
+      "color": "#181717"
+    }
+  },
+  {
+    "id": "cloudflare",
+    "name": "Cloudflare",
+    "category": "cloud",
+    "description": "Busca na documentação da Cloudflare pela URL padrão (docs.mcp.cloudflare.com/mcp); edite a URL para conectar aos endpoints MCP de Workers, DNS e serviços da conta.",
+    "url": "https://docs.mcp.cloudflare.com/mcp",
+    "url_editable": true,
+    "auth_kind": "none",
+    "default_scopes": [],
+    "requires_loopback_redirect": false,
+    "setup_guide": null,
+    "brand": {
+      "icon": "cloudflare",
+      "color": "#F38020"
+    }
+  },
+  {
+    "id": "sentry",
+    "name": "Sentry",
+    "category": "dev",
+    "description": "Análise de erros, stack traces, issues e releases no Sentry (edite a URL se usar instância própria).",
+    "url": "https://mcp.sentry.dev/mcp",
+    "url_editable": true,
+    "auth_kind": "oauth_dcr",
+    "default_scopes": [],
+    "requires_loopback_redirect": false,
+    "setup_guide": null,
+    "brand": {
+      "icon": "sentry",
+      "color": "#362D59"
+    }
+  },
+  {
+    "id": "supabase",
+    "name": "Supabase",
+    "category": "cloud",
+    "description": "Inspeção e gestão de projetos, bancos Postgres e funções no Supabase (edite a URL para incluir project_ref ou read_only).",
+    "url": "https://mcp.supabase.com/mcp",
+    "url_editable": true,
+    "auth_kind": "oauth_dcr",
+    "default_scopes": [],
+    "requires_loopback_redirect": false,
+    "setup_guide": null,
+    "brand": {
+      "icon": "supabase",
+      "color": "#3FCF8E"
+    }
+  }
+]

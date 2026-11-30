@@ -32,7 +32,7 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         let tab = |name: String, on: bool, waiting: bool, state: &str| {
             let avatar = chrome::session_avatar(&chrome::AvatarLook::new("claude", None, state, false), 20., None);
             app::tab_frame(on, false, false, waiting).w(px(if compact { f32::from(width) - 2. * pad } else { 170. }))
-                .child(avatar).child(app::tab_title(name, None, false, false, None, None))
+                .child(avatar).child(app::tab_title(name, None, false, false, None))
         };
         let tabs = div().flex().gap(px(8.)).flex_wrap()
             .child(tab(tr_shared("news_rename_sample_name", &[]), true, false, "working"))

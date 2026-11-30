@@ -204,6 +204,10 @@ Ele sobe sozinho pelo serviço do sistema; o Python que sobra em `backend/` são
 do Codex no terminal, scripts do orquestrar, chaves do push). Contratos e limites:
 [contas e anexos](docs/decisoes/accounts-uploads-rust.md).
 
+A listagem e a identificação dos panes ficam em `crates/hangar-pane-list`, sobre o `hangar-core`:
+parser, alvos, cache compartilhado e leitura direta conferida do psmux, com fallback para o CLI.
+O servidor compõe esse leitor na descoberta das sessões.
+
 Repository map: `crates/` (Rust server), `backend/` (Python tools and `.env`), `desktop-native/` (Rust
 desktop app), `frontend/` (Svelte PWA), `mobile/` (Expo app, in development), `packages/core`
 (shared TypeScript), `site/` (hangar.dev.br), `skills/` (agent skills shipped with Hangar).

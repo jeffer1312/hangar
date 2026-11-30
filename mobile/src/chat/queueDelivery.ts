@@ -1,6 +1,6 @@
 import {
-  comTeto, splitContextRefs, errorDetail, parseImageMessage, parsePeerMessage,
-  probeServerResponse, sendInputForServer, type AnswerItem, type AskQuestionPayload, type ChatEvent, type Server,
+  comTeto, splitContextRefs, failureWithCode, parseImageMessage, parsePeerMessage,
+  isSlashCommand, probeServerResponse, sendInputForServer, sendInputReceiptForServer, type AnswerItem, type AskQuestionPayload, type ChatEvent, type Server,
 } from '@hangar/core';
 import * as m from '../paraglide/messages';
 
@@ -34,11 +34,21 @@ const caption = (value: string) => {
   return splitContextRefs(body)?.typed ?? body;
 };
 
+/** Quem entra no turno em andamento por mensagem: os modos de entrega valem para ele. */
+export const deliveryProvider = (provider: string | null | undefined) =>
+  provider === 'claude' || provider === 'codex' || provider === 'kimi' || provider === 'antigravity';
+
 export function queueSendMode(mode: DeliveryMode, ready: boolean, state: string, provider: string | null | undefined,
   headless: boolean, message: string, events: ChatEvent[], ask: AskQuestionPayload | null): QueueSendMode | undefined {
-  if (state !== 'working' || (provider !== 'claude' && provider !== 'codex') || message.trimStart().startsWith('/')) return;
-  if (mode === 'direct') return { kind: 'direct', terminalClaude: provider === 'claude' && !headless };
-  if (mode === 'conversation') return { kind: 'conversation' };
+  if (state !== 'working' || !deliveryProvider(provider) || isSlashCommand(message)) return;
+  // O Ctrl+S do Kimi, o Alt+M do Antigravity com terminal e o prompt do ACP sem terminal entram no turno sem cortá-lo:
+  // neles "Na conversa" é o mesmo envio direto.
+  const effective = (provider === 'kimi' || provider === 'antigravity') && mode === 'conversation' ? 'direct' : mode;
+  // `terminalClaude`: vai pelo `/input` com `steer`. O `/steer` do Claude com terminal ignora o texto, e o do Kimi e do
+  // Antigravity com terminal só aperta a tecla da fila da TUI.
+  if (effective === 'direct') return { kind: 'direct',
+    terminalClaude: (provider === 'claude' && !headless) || provider === 'kimi' || (provider === 'antigravity' && !headless) };
+  if (effective === 'conversation') return { kind: 'conversation' };
   if (mode !== 'jev' || !ready) return;
   let latest = -1;
   for (let i = events.length - 1; i >= 0; i--) {
@@ -67,7 +77,7 @@ export function timingFeedback(note: string): DeliveryFeedback {
 
 async function request(server: Server, path: string, init: RequestInit): Promise<unknown> {
   const response = await probeServerResponse(server, path, init);
-  if (!response.ok) throw Object.assign(new Error(`${response.status}: ${await errorDetail(response)}`), { status: response.status });
+  if (!response.ok) throw await failureWithCode(response);
   try { return await response.json(); }
   catch (error) {
     if (error instanceof SyntaxError) throw new Error(m.mobile_machines_invalid_response(), { cause: error });
@@ -85,10 +95,15 @@ export async function readQueueJev(server: Server, signal: AbortSignal): Promise
 
 /** O "Na conversa" que o servidor mandou para a fila comum: o eco passa para o painel "Na fila". */
 export const QUEUED_INSTEAD = Symbol('queued-instead');
+export const CONTROL_CONSUMED = Symbol('control-consumed');
 
-export async function sendWithDelivery(server: Server, name: string, text: string, mode: Exclude<QueueSendMode, 'steer'>): Promise<DeliveryFeedback | null | typeof QUEUED_INSTEAD> {
+export async function sendWithDelivery(server: Server, name: string, text: string, mode: Exclude<QueueSendMode, 'steer'>): Promise<DeliveryFeedback | null | typeof QUEUED_INSTEAD | typeof CONTROL_CONSUMED> {
   if (mode.kind === 'conversation') {
     // A bolha "Em espera" na conversa já descreve o envio.
+    if (isSlashCommand(text)) {
+      const reply = await sendInputReceiptForServer(server, name, text, 'conversation');
+      return reply.consumed ? CONTROL_CONSUMED : reply.conversation ? null : QUEUED_INSTEAD;
+    }
     return await sendInputForServer(server, name, text, 'conversation') ? null : QUEUED_INSTEAD;
   }
   const steer = mode.kind === 'direct' && !mode.terminalClaude;
@@ -98,6 +113,7 @@ export async function sendWithDelivery(server: Server, name: string, text: strin
   const result = await request(server, `/api/sessions/${encodeURIComponent(name)}/${steer ? 'steer' : 'input'}`,
     { method: 'POST', signal: undefined, body: JSON.stringify(body) });
   if (!result || typeof result !== 'object' || (result as { ok?: unknown }).ok !== true) throw new Error(m.native_action_uncertain());
+  if ((result as { consumed?: unknown }).consumed === true) return CONTROL_CONSUMED;
   if (mode.kind === 'direct') {
     const reply = result as { steered?: unknown; delivered?: unknown };
     if (steer || reply.steered === true) return { text: m.native_queue_panel_steered(), warning: false };

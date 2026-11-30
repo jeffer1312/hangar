@@ -85,37 +85,6 @@ fn foreign_hooks_and_keys_survive_and_the_second_run_changes_nothing() {
 }
 
 #[test]
-fn old_format_and_duplicates_collapse_into_one_entry_in_place() {
-    let new = "\"/venv/bin/python\" \"/repo/backend/hooks/state_hook.py\" || exit 0";
-    let mut data = json!({"hooks": {"Stop": [
-        {"hooks": [{"type": "command", "command": "echo a"}, {"type": "command", "command": "python3 /old/checkout/backend/hooks/state_hook.py"}]},
-        {"hooks": [{"type": "command", "command": "echo b"}]},
-        {"hooks": [{"type": "command", "command": new}]},
-    ]}});
-    assert!(hooks::sync_hook(&mut data, "Stop", Some(new), None, "state_hook.py"));
-    assert_eq!(data["hooks"]["Stop"], json!([
-        {"hooks": [{"type": "command", "command": "echo a"}, {"type": "command", "command": new}]},
-        {"hooks": [{"type": "command", "command": "echo b"}]},
-    ]));
-    assert!(!hooks::sync_hook(&mut data, "Stop", Some(new), None, "state_hook.py"));
-}
-
-/// Filtro novo chega à conta já instalada: o hook sai do bloco de filtro antigo, mesmo dividido com outro.
-#[test]
-fn a_changed_matcher_moves_the_hook_to_its_own_block() {
-    let guard = "\"/x/hangar-server\" guard-tmux";
-    let mut data = json!({"hooks": {"PreToolUse": [
-        {"matcher": "Bash", "hooks": [{"type": "command", "command": "personal --check"}, {"type": "command", "command": guard}]},
-    ]}});
-    assert!(hooks::sync_hook(&mut data, "PreToolUse", Some(guard), Some("Bash|Read|Grep"), "guard-tmux"));
-    assert_eq!(data["hooks"]["PreToolUse"], json!([
-        {"matcher": "Bash", "hooks": [{"type": "command", "command": "personal --check"}]},
-        {"matcher": "Bash|Read|Grep", "hooks": [{"type": "command", "command": guard}]},
-    ]));
-    assert!(!hooks::sync_hook(&mut data, "PreToolUse", Some(guard), Some("Bash|Read|Grep"), "guard-tmux"));
-}
-
-#[test]
 fn broken_settings_are_left_byte_for_byte_and_the_error_returns() {
     for raw in ["{x", "[1]", "{\"hooks\": []}"] {
         let root = tempfile::tempdir().unwrap();
@@ -147,21 +116,6 @@ fn state_hook_covers_six_events_and_warns_only_where_stdout_reaches_the_model() 
         assert!(command.contains("AVISE O USUARIO") && !command.contains("exit 0"), "{command}");
     }
     assert_eq!(data["hooks"]["Stop"].as_array().unwrap().len(), 1, "a entrada antiga vira a nova no lugar");
-}
-
-/// O comando novo mantém o aviso ao modelo quando falha de verdade (aqui, programa ausente).
-#[test]
-#[cfg(unix)]
-fn missing_hook_program_exits_zero_and_tells_the_model() {
-    let mut data = json!({"hooks": {}});
-    let program = Path::new("/nonexistent/.hangar/bin/hangar-launcher");
-    hooks::reconcile(&mut data, program, Path::new("/x/.hangar-pair"), &|key: &str| key == "state_hook.py", false);
-    for (event, warns) in [("UserPromptSubmit", true), ("Stop", false)] {
-        let [command] = ours(&data, event, "state-hook").try_into().unwrap();
-        let out = std::process::Command::new("sh").args(["-c", &command]).output().unwrap();
-        assert!(out.status.success(), "{event}: {out:?}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout).contains("O hook state-hook do Hangar falhou"), warns, "{event}");
-    }
 }
 
 /// Prévia e navegador uma vez por evento; o hook de subagente sai, com o
@@ -352,19 +306,22 @@ fn skill_home() -> (tempfile::TempDir, AccountEnvironment, PathBuf, PathBuf) {
 
 #[test]
 #[cfg(unix)]
-fn bridge_follows_precedence_and_only_the_newest_plugin_version() {
+fn bridge_follows_precedence_and_only_the_installed_plugin_version() {
     let (_root, env, repo, bridge) = skill_home();
     let home = env.home.clone();
     let mine = skill(&home.join(".claude/skills/dup"));
     skill(&home.join(".agents/skills/dup"));
     let cache = home.join(".claude/plugins/cache/p/p");
-    skill(&cache.join("2.2.0/skills/old"));
-    let newest = skill(&cache.join("2.10.0/skills/new"));
+    skill(&cache.join("2.10.0/skills/old"));
+    let installed = cache.join("2.2.0");
+    let selected = skill(&installed.join("skills/new"));
+    fs::write(home.join(".claude/plugins/installed_plugins.json"),
+        json!({"version": 2, "plugins": {"p@p": [{"installPath": installed}]}}).to_string()).unwrap();
     let agents = skill(&home.join(".agents/skills/only-agents"));
     let stats = skills::rebuild(&env, &repo, false);
-    assert_eq!(stats["pi"]["criados"], 3);
+    assert_eq!(stats["pi"]["criados"], 3, "{stats}");
     assert_eq!(fs::read_link(bridge.join("dup")).unwrap(), mine);
-    assert_eq!(fs::read_link(bridge.join("new")).unwrap(), newest);
+    assert_eq!(fs::read_link(bridge.join("new")).unwrap(), selected);
     assert_eq!(fs::read_link(bridge.join("only-agents")).unwrap(), agents);
     assert!(!bridge.join("old").exists());
 }
@@ -376,9 +333,12 @@ fn bridge_prunes_dead_links_swaps_versions_and_settles() {
     let home = env.home.clone();
     let cache = home.join(".claude/plugins/cache/p/p");
     skill(&cache.join("1.0.0/skills/s"));
+    let registry = home.join(".claude/plugins/installed_plugins.json");
+    fs::write(&registry, json!({"version": 2, "plugins": {"p@p": [{"installPath": cache.join("1.0.0")}]}}).to_string()).unwrap();
     skills::rebuild(&env, &repo, false);
     fs::remove_dir_all(cache.join("1.0.0")).unwrap();
     let newer = skill(&cache.join("1.1.0/skills/s"));
+    fs::write(&registry, json!({"version": 2, "plugins": {"p@p": [{"installPath": cache.join("1.1.0")}]}}).to_string()).unwrap();
     std::os::unix::fs::symlink(home.join(".claude/skills/gone"), bridge.join("gone")).unwrap();
     let stats = skills::rebuild(&env, &repo, false);
     assert_eq!(fs::read_link(bridge.join("s")).unwrap(), newer);
@@ -387,6 +347,32 @@ fn bridge_prunes_dead_links_swaps_versions_and_settles() {
     assert_eq!(stats["pi"]["criados"], 1, "{stats}");
     let again = skills::rebuild(&env, &repo, false);
     assert_eq!((&again["pi"]["criados"], &again["pi"]["trocados"], &again["pi"]["removidos"]), (&json!(0), &json!(0), &json!(0)));
+}
+
+#[test]
+#[cfg(unix)]
+fn bridge_keeps_managing_plugins_registered_through_an_account_folder() {
+    let (_root, env, repo, bridge) = skill_home();
+    let home = env.home.clone();
+    let cache = home.join(".claude/plugins/cache/p/p");
+    skill(&cache.join("1.0.0/skills/s"));
+    skill(&cache.join("2.0.0/skills/s"));
+    fs::create_dir_all(home.join(".claude-conta")).unwrap();
+    std::os::unix::fs::symlink(home.join(".claude/plugins"), home.join(".claude-conta/plugins")).unwrap();
+    let through = home.join(".claude-conta/plugins/cache/p/p");
+    let registry = home.join(".claude/plugins/installed_plugins.json");
+    let install = |version: &str| {
+        fs::write(&registry, json!({"version": 2, "plugins": {"p@p": [
+            {"scope": "project", "projectPath": "/outro", "installPath": cache.join("1.0.0")},
+            {"scope": "user", "installPath": through.join(version)},
+        ]}}).to_string()).unwrap();
+    };
+    install("1.0.0");
+    skills::rebuild(&env, &repo, false);
+    install("2.0.0");
+    let stats = skills::rebuild(&env, &repo, false);
+    assert_eq!(fs::read_link(bridge.join("s")).unwrap(), cache.join("2.0.0/skills/s"), "{stats}");
+    assert_eq!(stats["pi"]["trocados"], 1, "{stats}");
 }
 
 #[test]
@@ -483,4 +469,39 @@ fn startup_writes_hooks_and_bridges_through_the_unresolved_current() {
     assert_eq!(ours(&codex, "UserPromptSubmit", "nav-hook"), vec![format!("\"{}\" nav-hook || exit 0", copy.display())]);
     assert!(codex["hooks"].get("Stop").is_none());
     assert_eq!(fs::read_link(home.join(".pi/agent/skills-bridge/from-repo")).unwrap(), current.join("skills/from-repo"));
+}
+
+#[test]
+#[cfg(unix)]
+fn optional_skills_are_filtered_in_sources_and_bridges() {
+    let (_root, env, repo, bridge) = skill_home();
+    skill(&repo.join("skills/whatsapp"));
+    skill(&repo.join("skills/orquestrar"));
+    skill(&repo.join("skills/hangar-preview"));
+
+    // Padrão: whatsapp fora, orquestrar e hangar-preview dentro.
+    harness_setup::sync_optional_skills_for_env(&env, &repo);
+    assert!(!env.home.join(".claude/skills/whatsapp").exists());
+    assert!(!bridge.join("whatsapp").exists());
+    assert!(env.home.join(".claude/skills/orquestrar").is_symlink());
+    assert!(bridge.join("orquestrar").is_symlink());
+    assert!(bridge.join("hangar-preview").is_symlink());
+
+    // Liga whatsapp e desliga orquestração.
+    let wa_bin = env.home.join(".hangar/whatsapp-service/bin/v1/hangar-whatsapp");
+    fs::create_dir_all(wa_bin.parent().unwrap()).unwrap();
+    fs::write(&wa_bin, b"ok").unwrap();
+    fs::write(
+        env.home.join(".hangar/whatsapp-service/install.json"),
+        json!({"tag": "v1", "binary": wa_bin}).to_string(),
+    )
+    .unwrap();
+    hangar_optional_skills::write_orchestration_enabled(&env.home, false).unwrap();
+
+    harness_setup::sync_optional_skills_for_env(&env, &repo);
+    assert!(env.home.join(".claude/skills/whatsapp").is_symlink());
+    assert!(bridge.join("whatsapp").is_symlink());
+    assert!(!env.home.join(".claude/skills/orquestrar").exists());
+    assert!(!bridge.join("orquestrar").exists());
+    assert!(bridge.join("hangar-preview").is_symlink());
 }

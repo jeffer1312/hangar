@@ -85,6 +85,9 @@ pub struct HandoffDivider {
     pub to_provider: Option<String>,
     pub to_model: Option<String>,
     pub to_effort: Option<String>,
+    /// A origem tinha imagens que o novo agente não recebeu.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub images_omitted: bool,
 }
 
 /// Campos na ordem de models.py: o JSON sai com as chaves na ordem do `model_dump_json`.

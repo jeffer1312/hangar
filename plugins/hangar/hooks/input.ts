@@ -12,7 +12,9 @@ const BACKOFF_DONO_MS = 30000;
 /** 409 da sessão reabrindo no Hangar (vínculo trocando): passa em segundos. O resto do 409 é de outra instância ou de
  *  outra conversa e não muda insistindo. */
 const SHORT_409 = ["erro_interacao_desatualizada", "plugin_identity_missing"];
-const wait409 = (text: string) => SHORT_409.some((code) => text.includes(code)) ? BACKOFF_MS : BACKOFF_DONO_MS;
+/** A reserva pré-aquecida: o servidor já segurou o pedido até ela ser adotada ou o prazo passar. */
+const wait409 = (text: string) => text.includes("plugin_session_reserved") ? REARM_MS
+  : SHORT_409.some((code) => text.includes(code)) ? BACKOFF_MS : BACKOFF_DONO_MS;
 
 /** Entrada sem `tmux send-keys` digitando: o backend segura a resposta até ter
  *  texto na fila e diz COMO entregar.
@@ -129,20 +131,22 @@ export async function returnFocus(read: () => Promise<{ text: string }>,
   return { moved, restored };
 }
 
-type AgentSent = { isDelivered: boolean; reason?: string };
+type AgentSent = { isDelivered: boolean; reason?: string; attemptedAt: number };
 // Id já tratado: de novo, só a confirmação sai outra vez, nunca uma segunda entrega.
 const agentHandled = new Map<string, AgentSent>();
 const AGENT_HANDLED_KEPT = 32;
 
 /** O `SendMessage` direto, sem o modelo pai: agente vivo recebe na fila, o parado é retomado. */
-export async function deliverAgentMessage($: Pick<EngineInterface, "session" | "http" | "ui">, ponte: Bridge,
+export async function deliverAgentMessage($: Pick<EngineInterface, "session" | "http" | "ui" | "clock">, ponte: Bridge,
   msg: { id: string; to: string; text: string }): Promise<void> {
   let sent: AgentSent | undefined = agentHandled.get(msg.id);
   if (!sent) {
+    const attemptedAt = await $.clock.now();
     try {
-      sent = (await $.session.send({ to: { agentId: msg.to }, text: msg.text })) ?? { isDelivered: false, reason: "sem resposta do Claude Code" };
+      const result = await $.session.send({ to: { agentId: msg.to }, text: msg.text });
+      sent = { ...(result ?? { isDelivered: false, reason: "sem resposta do Claude Code" }), attemptedAt };
     } catch (err) {
-      sent = { isDelivered: false, reason: String(err) };
+      sent = { isDelivered: false, reason: String(err), attemptedAt };
     }
     agentHandled.set(msg.id, sent);
     if (agentHandled.size > AGENT_HANDLED_KEPT) agentHandled.delete(agentHandled.keys().next().value!);

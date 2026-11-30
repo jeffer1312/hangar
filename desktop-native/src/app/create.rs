@@ -285,7 +285,7 @@ fn choose_codex_account(accounts: &[CodexAccount], requested: Option<&str>) -> O
 enum SessionDialogPurpose {
     Create,
     Tickets,
-    TransferClaudeToCodex { target: Target, source_life: String, source_jsonl: String },
+    TransferConversation { target: Target, source_life: String, source_jsonl: String },
 }
 
 #[derive(Clone, Debug)]
@@ -347,10 +347,11 @@ fn effective_transfer_choices(value: &Value) -> Option<(&str, Option<&str>)> {
 }
 
 async fn transferred(api: &Api, request: &TransferRequest) -> Result<SessionInfo, Failure> {
-    let value = api.act(&request.target.name, &["conta"], Some(request.body()), false, 300).await?;
+    let provider = request.credential_id.split_once(':').map(|(provider,_)|provider).filter(|p| matches!(*p, "claude" | "codex")).ok_or_else(|| Failure::local(tr("invalid_response")))?;
+    let value = api.act(&request.target.name, &["conta"], Some(request.body()), false, crate::api::REOPEN_SECONDS).await?;
     let id = value.get("transfer_id").and_then(Value::as_str).filter(|id| !id.is_empty());
     let choices = request.confirmed_choices(&value);
-    if value.get("ok").and_then(Value::as_bool) != Some(true) || value.get("provider").and_then(Value::as_str) != Some("codex")
+    if value.get("ok").and_then(Value::as_bool) != Some(true) || value.get("provider").and_then(Value::as_str) != Some(provider)
         || value.get("conta").and_then(Value::as_str) != Some(request.credential_id.as_str()) || id.is_none() || choices.is_none() {
         return Err(Failure::local(tr("invalid_response")));
     }
@@ -360,11 +361,11 @@ async fn transferred(api: &Api, request: &TransferRequest) -> Result<SessionInfo
         .map_err(|error| Failure::local(format!("{} {}", tr("session_transfer_refresh_failed"), Hangar::fetch_failure(&error))))?;
     let sessions: Vec<SessionInfo> = serde_json::from_value(snapshot.clone()).map_err(|_| Failure::local(tr("invalid_response")))?;
     let Some(rows) = snapshot.as_array() else { return Err(Failure::local(tr("invalid_response"))) };
-    sessions.into_iter().zip(rows).find(|(s, row)| s.name == request.target.name && s.provider == "codex" && s.readable()
+    sessions.into_iter().zip(rows).find(|(s, row)| s.name == request.target.name && s.provider == provider && s.readable()
         && s.conta.as_deref() == Some(request.credential_id.as_str()) && s.transfer_id.as_deref() == Some(id)
         && s.transfer_phase.as_deref() == Some("complete")
-        && row.get("model").is_none_or(|value| value.as_str() == Some(model))
-        && row.get("effort").is_none_or(|value| match value { Value::Null => effort.is_none(), Value::String(value) => Some(value.as_str()) == effort, _ => false }))
+        && (provider == "claude" || row.get("model").is_none_or(|value| value.as_str() == Some(model)))
+        && (provider == "claude" || row.get("effort").is_none_or(|value| match value { Value::Null => effort.is_none(), Value::String(value) => Some(value.as_str()) == effort, _ => false })))
         .map(|(session, _)| session)
         .ok_or_else(|| Failure::local(tr("session_transfer_refresh_failed")))
 }
@@ -399,6 +400,8 @@ pub(super) enum CreateReply {
     Customizations(u64, customizations::CustomizationContext, Result<Value, Failure>),
     Codex(u64, Result<Value, Failure>),
     Antigravity(u64, Result<Value, Failure>),
+    /// O modo que a abertura sem escolha vai usar, lido com o padrão marcado (só o Antigravity o diz).
+    AccountMode(u64, crate::api::AccountMode),
     /// Passo da criação em voo; `None` é consulta que falhou, e o passo anterior fica.
     Step(u64, Option<String>),
     Created(u64, Result<Opened, String>),
@@ -432,6 +435,10 @@ pub(super) enum CreateReply {
     Repos(u64, Result<Value, Failure>),
     /// "Em todas as minhas máquinas": o resultado de uma máquina (chave) na rodada `u64`.
     Spread(choices::SpreadOf, u64, String, choices::Applied),
+    /// A máquina sugerida pelo balanceamento e o motivo, no pedido `u64`.
+    Placement(u64, Result<Option<(String, String)>, Failure>),
+    /// A oferta da regra de projeto para a pasta escolhida.
+    RuleOffer(u64, Result<Option<super::placement::RuleOffer>, Failure>),
 }
 
 /// A regra do backend (`names.sanitize_session_name`): acento vira a letra sem ele, o que não for letra, número, `_` ou `-` vira `-`,
@@ -612,6 +619,12 @@ pub(in crate::app) struct NewSession {
     enter_repeat: bool,
     /// Enter dado enquanto o nome sugerido ainda chegava: a sessão começa quando ele chegar.
     create_when_ready: bool,
+    /// O modo que o "padrão" de permissão vai usar, dito pelo servidor (só o Antigravity).
+    pub(super) account_mode: crate::api::AccountMode,
+    /// Enviar recusado por "sem login": a conta foi relida e a resposta decide se a criação segue.
+    send_after_agy: bool,
+    /// A releitura achou a conta logada: o app tenta o Enviar de novo.
+    pub(super) agy_send_ready: bool,
     checkout: Remote<Option<Checkout>>,
     branch: String,
     /// Worktrees do repositório da pasta, para abrir a sessão numa que já existe.
@@ -756,6 +769,16 @@ pub(in crate::app) struct NewSession {
     pub(in crate::app) room: Rc<Cell<[f32; 5]>>,
     /// As recentes só entram se couberem sem empurrar o compositor para fora da área.
     pub(in crate::app) recents_fit: bool,
+    /// A máquina que o balanceamento sugeriu (`ServerChoice::key`) e o motivo, para a dica da pílula.
+    placement: Option<(String, String)>,
+    placement_seq: u64,
+    /// A pessoa trocou a máquina à mão: a sugestão que chega depois não a desfaz.
+    machine_touched: bool,
+    /// A pasta escolhida tem regra de projeto para outra máquina; com o clique, a sessão é pedida para lá.
+    rule_offer: Option<super::placement::RuleOffer>,
+    rule_seq: u64,
+    /// A máquina onde a última criação nasceu, quando foi encaminhada pela regra: a conversa abre lá.
+    born_on: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -819,7 +842,7 @@ impl NewSession {
         let mut dialog = Self {
             link, purpose: SessionDialogPurpose::Create, transfer_blocked: false, compact: false, scheduled: false, scheduled_template: None, scheduled_original: None, scheduled_changed: HashSet::new(), menu: Default::default(), access_open: false, menu_query, servers: Remote::default(),
             roots: Remote::default(), root: None, dir: String::new(), scan: Remote::default(), folders: Vec::new(),
-            folder_active: None, folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None, picked_query: String::new(), picked_dir: String::new(), enter_repeat: false, create_when_ready: false,
+            folder_active: None, folder_scroll: UniformListScrollHandle::new(), root_scans: Vec::new(), search_all, search_error, query, picked: None, picked_query: String::new(), picked_dir: String::new(), enter_repeat: false, create_when_ready: false, account_mode: Default::default(), send_after_agy: false, agy_send_ready: false,
             checkout: Remote::default(), branch: String::new(), worktrees: Remote::default(), existing: None, picking: false, agents_open: false, base_open: false,
             preset: None, new_branch: false, base: String::new(), new_branch_name,
             git: Default::default(), git_name,
@@ -838,7 +861,9 @@ impl NewSession {
             preview_scroll: ScrollHandle::new(), resuming: false, baton, baton_by_model: false, baton_open: false,
             baton_preview: Remote::default(), suggested_name: String::new(), prewarm, tags: HashMap::new(),
             recent: Vec::new(), repos: Remote::default(), copies_open: HashSet::new(), merged_open: HashSet::new(),
-            room: Rc::new(Cell::new([0.; 5])), recents_fit: true, _subscriptions: subscriptions,
+            room: Rc::new(Cell::new([0.; 5])), recents_fit: true, placement: None, placement_seq: 0, machine_touched: false,
+            rule_offer: None, rule_seq: 0, born_on: None,
+            _subscriptions: subscriptions,
         };
         dialog.start_prewarm(cx);
         dialog
@@ -847,11 +872,19 @@ impl NewSession {
     pub(in crate::app) fn for_transfer(link: Link, target: Target, source_life: String, source_jsonl: String,
         account: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut dialog = Self::new(link, None, window, cx);
-        dialog.purpose = SessionDialogPurpose::TransferClaudeToCodex { target, source_life, source_jsonl };
-        dialog.provider = "codex";
-        dialog.codex_account = account;
+        dialog.purpose = SessionDialogPurpose::TransferConversation { target, source_life, source_jsonl };
+        dialog.provider_touched = true;
         dialog.permission_touched = true;
-        dialog.load_codex(cx);
+        if let Some(path) = account.strip_prefix("claude:") {
+            dialog.provider = "claude";
+            dialog.load_configs(cx);
+            dialog.config = Some(path.to_owned());
+            dialog.account_touched = true;
+        } else {
+            dialog.provider = "codex";
+            dialog.codex_account = account;
+            dialog.load_codex(cx);
+        }
         let seq = dialog.quotas.start();
         dialog.request(cx, move |api, send| Box::pin(async move {
             send(CreateReply::Quotas(seq, api.server_read(&["cotas"], &[], 30).await)).await
@@ -859,31 +892,36 @@ impl NewSession {
         dialog
     }
 
-    fn is_transfer(&self) -> bool { matches!(self.purpose, SessionDialogPurpose::TransferClaudeToCodex { .. }) }
+    fn is_transfer(&self) -> bool { matches!(self.purpose, SessionDialogPurpose::TransferConversation { .. }) }
 
     pub(super) fn transfer_busy_for(&self, target: Option<&Target>) -> bool {
-        self.creating && matches!(&self.purpose, SessionDialogPurpose::TransferClaudeToCodex { target: captured, .. } if Some(captured) == target)
+        self.creating && matches!(&self.purpose, SessionDialogPurpose::TransferConversation { target: captured, .. } if Some(captured) == target)
     }
 
     fn accepts_transfer(&self, request: &TransferRequest) -> bool {
         self.creating && self.create_seq == request.seq && matches!(&self.purpose,
-            SessionDialogPurpose::TransferClaudeToCodex { target, source_life, source_jsonl }
+            SessionDialogPurpose::TransferConversation { target, source_life, source_jsonl }
                 if *target == request.target && *source_life == request.source_life && *source_jsonl == request.source_jsonl)
     }
 
     fn can_transfer(&self) -> bool {
-        self.is_transfer() && !self.creating && !self.transfer_blocked && !self.quotas.loading && self.codex_ready()
-            && !self.models.loading && self.has_transfer_models()
-            && self.codex.ok().and_then(|l| l.iter().find(|a| a.id == self.codex_account))
+        let account_ready = if self.provider == "claude" {
+            !self.configs.loading && self.config.as_ref().is_some_and(|path| self.configs.ok().is_some_and(|list| list.iter().any(|c| &c.path == path)))
+                && !self.model.is_empty()
+        } else {
+            self.codex_ready() && self.codex.ok().and_then(|l| l.iter().find(|a| a.id == self.codex_account))
                 .and_then(|a| a.credential_id.as_deref()).is_some_and(|id| id.starts_with("codex:"))
-            && self.transfer_quota_pct().is_none_or(|pct| pct < 99.)
+        };
+        self.is_transfer() && !self.creating && !self.transfer_blocked && !self.quotas.loading && account_ready
+            && !self.models.loading && self.has_transfer_models() && self.transfer_quota_pct().is_none_or(|pct| pct < 99.)
     }
 
     fn transfer(&mut self, cx: &mut Context<Self>) {
         if !self.can_transfer() { return; }
-        let SessionDialogPurpose::TransferClaudeToCodex { target, source_life, source_jsonl } = &self.purpose else { return };
-        let Some(credential_id) = self.codex.ok().and_then(|l| l.iter().find(|a| a.id == self.codex_account))
-            .and_then(|a| a.credential_id.clone()) else { return };
+        let SessionDialogPurpose::TransferConversation { target, source_life, source_jsonl } = &self.purpose else { return };
+        let credential_id = if self.provider == "claude" { self.config.as_ref().map(|path| format!("claude:{path}")) }
+            else { self.codex.ok().and_then(|l| l.iter().find(|a| a.id == self.codex_account)).and_then(|a| a.credential_id.clone()) };
+        let Some(credential_id) = credential_id else { return };
         self.create_seq += 1;
         let choice = |s: &String| (!s.is_empty()).then(|| s.clone());
         let request = TransferRequest { target: target.clone(), source_life: source_life.clone(), source_jsonl: source_jsonl.clone(),
@@ -900,15 +938,15 @@ impl NewSession {
     }
 
     fn render_transfer(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let SessionDialogPurpose::TransferClaudeToCodex { target, .. } = &self.purpose else { return div() };
+        let SessionDialogPurpose::TransferConversation { target, .. } = &self.purpose else { return div() };
         let account = self.codex.ok().and_then(|l| l.iter().find(|a| a.id == self.codex_account));
         let quota = self.transfer_quota_pct();
         let height = (window.viewport_size().height - px(DIALOG_TOP + 80.)).min(window.rem_size() * 36.).max(window.rem_size() * 12.);
         div().w_full().max_h(height).flex().flex_col().gap_4()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(tr("session_transfer_title").replace("{name}", &target.name)))
+            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(tr_shared("provider_transfer_title", &[("name", &target.name), ("agent", provider_name(self.provider))])))
             .child(div().id("session-transfer-fields").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap_4()
                 .child(muted(tr("session_transfer_help")))
-                .child(self.render_codex_account(cx))
+                .child(if self.provider == "claude" { self.render_claude_account(cx) } else { self.render_codex_account(cx) })
                 .when_some(account.filter(|a| a.credential_id.as_deref().is_none_or(|id| !id.starts_with("codex:"))),
                     |el, _| el.child(alert("transfer-account-invalid", tr("session_transfer_account_removed"))))
                 .when(self.quotas.loading, |el| el.child(muted(tr("loading"))))
@@ -939,7 +977,7 @@ impl NewSession {
                             cx.notify();
                         }
                     })))
-                .child(Button::new("session-transfer-confirm").primary().label(tr("session_transfer_confirm"))
+                .child(Button::new("session-transfer-confirm").primary().label(tr_shared("provider_transfer_confirm", &[("agent", provider_name(self.provider))]))
                     .disabled(!self.can_transfer() || self.quotas.loading).loading(self.creating)
                     .on_click(cx.listener(|this, _, _, cx| this.transfer(cx)))))
     }
@@ -983,7 +1021,11 @@ impl NewSession {
     /// Escolher outra máquina troca só o destino deste diálogo e relê o que é dela (raízes, pastas, contas, modelos); o app
     /// continua na máquina ativa até a sessão nascer, como o `targetServer` do web.
     fn pick_machine(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.machine_touched = true;
         self.menu.set(None);
+        // Troca à mão descarta a oferta da regra; voltar à máquina desta tela depois do clique só a desfaz.
+        (self.rule_offer, self.rule_seq) = (None, self.rule_seq + 1);
+        if key == self.here_key() { cx.notify(); return; }
         if self.creating || self.account_busy || self.baton.is_some() { return; }
         let Some(choice) = self.servers.ok().and_then(|list| list.iter().find(|c| c.key == key)).cloned() else { return };
         match Api::new(&choice.address, &choice.token) {
@@ -1021,6 +1063,8 @@ impl NewSession {
         self.engine.clear();
         self.model.clear();
         self.effort.clear();
+        self.permission.clear();
+        self.permission_touched = false;
         self.engine_account.clear();
         self.engine_pick = None;
         self.engine_account_pick = None;
@@ -1052,20 +1096,23 @@ impl NewSession {
             1 => Some(tr("create_servers_offline_one")),
             n => Some(tr("create_servers_offline").replace("{n}", &n.to_string())),
         };
+        let marked = self.shown_key();
         Some(div().flex().flex_col().gap(px(6.))
             .when(shown.len() > 1, |el| el.child(div().id("create-machines").role(Role::Group).aria_label(tr("new_chat_server"))
                 .flex().flex_wrap().items_center().gap(px(6.))
                 .child(div().text_sm().text_color(theme::muted()).child(tr("new_chat_server")))
                 .children(shown.iter().map(|machine| {
-                    let on = self.current_server(machine);
+                    let on = machine.key == marked;
                     let key = machine.key.clone();
                     let tip = if machine.offline { tr("create_server_offline").replace("{label}", &machine.label) } else { machine.address.clone() };
+                    let tip = self.machine_reason(&machine.key).map_or(tip.clone(), |reason| format!("{tip}\n{reason}"));
                     choice(SharedString::from(format!("create-machine-{}", machine.key)), on, cx).small().rounded_full()
                         .when(machine.offline, |b| b.icon(IconName::TriangleAlert))
                         .label(machine.label.clone()).tooltip(tip).disabled(!on && locked)
                         .when(!on, |b| b.on_click(cx.listener(move |this, _, window, cx| this.pick_machine(key.clone(), window, cx))))
                 }))))
             .children(hint.map(muted))
+            .children(self.render_rule_offer(cx))
             .when(self.baton.is_some() && shown.len() > 1, |el| el.child(muted(tr("create_baton_server_locked").replace("{s}", &self.server_label()))))
             .into_any_element())
     }
@@ -1081,6 +1128,74 @@ impl NewSession {
         if self.compact { self.load_repos(cx); }
     }
 
+    /// A Nova conversa abre na máquina que o balanceamento sugere ao servidor ativo (`active`), com o motivo na dica da pílula.
+    /// Com pasta já escolhida nada muda: trocar de máquina a tiraria.
+    pub(in crate::app) fn ask_placement(&mut self, active: Api, cx: &mut Context<Self>) {
+        self.placement_seq += 1;
+        (self.placement, self.machine_touched) = (None, false);
+        if self.picked.is_some() || self.baton.is_some() { return; }
+        let (seq, machines) = (self.placement_seq, self.link.servers.clone());
+        self.request(cx, move |_, send| Box::pin(async move {
+            send(CreateReply::Placement(seq, super::placement::suggestion(active, machines).await)).await
+        }));
+    }
+
+    /// A pasta escolhida pode ir para outra máquina, pela regra de projeto ou pela carga: pergunta à máquina marcada. Pasta nova refaz a pergunta.
+    fn ask_rule(&mut self, cx: &mut Context<Self>) {
+        (self.rule_offer, self.rule_seq) = (None, self.rule_seq + 1);
+        if self.baton.is_some() || self.scheduled { return; }
+        let Some(cwd) = self.picked.clone().filter(|cwd| cwd != NO_PROJECT_CWD) else { return };
+        let (seq, machines) = (self.rule_seq, self.link.servers.clone());
+        self.request(cx, move |api, send| Box::pin(async move {
+            send(CreateReply::RuleOffer(seq, super::placement::rule_offer(api, machines, cwd).await)).await
+        }));
+    }
+
+    /// A oferta que vale para a pasta escolhida agora.
+    fn offer(&self) -> Option<&super::placement::RuleOffer> {
+        self.rule_offer.as_ref().filter(|offer| self.picked.as_deref() == Some(offer.cwd.as_str()))
+    }
+
+    /// A carga marcada vale só sem conta ou motor escolhidos aqui, que não vão a outra máquina: escolhê-los volta a pílula para esta.
+    fn taken_offer(&self) -> Option<&super::placement::RuleOffer> {
+        let local_choice = self.account_touched || !self.engine.is_empty();
+        self.offer().filter(|offer| offer.taken && (offer.project.is_some() || !local_choice))
+    }
+
+    /// A máquina que a pílula mostra: a da regra depois do clique, senão a desta tela.
+    fn shown_key(&self) -> String {
+        self.taken_offer().map_or_else(|| self.here_key(), |offer| offer.key.clone())
+    }
+
+    fn choice_of(&self, key: &str) -> Option<&ServerChoice> { self.servers.ok().and_then(|list| list.iter().find(|c| c.key == key)) }
+
+    /// O nome da máquina `key` como a pessoa o conhece: o da etiqueta, senão o desta tela.
+    fn machine_title(&self, key: &str) -> String {
+        self.choice_of(key).map_or_else(|| key.to_owned(), |c| super::tags::machine_name(self.machine_tag(key), &c.label, &c.address))
+    }
+
+    /// A pessoa já mexeu na tela (nome, provedor, modelo, conta, modo ou pasta): a sugestão de máquina que chega depois não
+    /// troca a máquina, porque a troca desfaria essas escolhas.
+    fn edited(&self, cx: &App) -> bool {
+        self.provider_touched || self.model_choice_touched || self.account_touched || self.headless_touched || self.picked.is_some()
+            || !self.name.read(cx).value().trim().is_empty()
+    }
+
+    /// O aviso da regra e o "Abrir na <máquina>", junto da máquina; sem o clique nada muda.
+    fn render_rule_offer(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let offer = self.offer().filter(|offer| !offer.taken)?;
+        let machine = self.machine_title(&offer.key);
+        let notice = offer.notice(&machine);
+        Some(div().flex().items_center().gap(px(6.)).text_size(px(12.5)).min_w_0()
+            .child(div().id("new-chat-rule-notice").max_w(px(260.)).truncate().text_color(theme::faint()).child(notice.clone())
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(notice.clone()).build(window, cx)))
+            .child(Button::new("new-chat-rule-open").outline().xsmall().label(offer.action(&machine)).disabled(self.creating)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if let Some(offer) = this.rule_offer.as_mut() { offer.taken = true; }
+                    cx.notify();
+                }))))
+    }
+
     /// Uma leitura por máquina escolhida, sem medir o disco: o menu de pasta não mostra espaço.
     fn load_repos(&mut self, cx: &mut Context<Self>) {
         let seq = self.repos.start();
@@ -1092,6 +1207,7 @@ impl NewSession {
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.load_servers(window, cx);
         self.load_target(cx);
+        self.ask_placement(self.link.api.clone(), cx);
         if self.compact { return; }
         // A continuação trabalha na mesma árvore: a pasta da origem já vem escolhida. Sem pasta conhecida, o nome sai já e a
         // pasta fica por escolher.
@@ -1143,6 +1259,8 @@ impl NewSession {
 
     /// Saiu do Antigravity: a lista em voo cai, senão ela relê o catálogo do provider novo.
     fn drop_agy(&mut self) {
+        // O Enviar que esperava esta leitura não volta sozinho quando a pessoa voltar ao Antigravity.
+        (self.send_after_agy, self.agy_send_ready) = (false, false);
         let seq = self.agy.seq + 1;
         self.agy = Remote::default();
         self.agy.seq = seq;
@@ -1155,7 +1273,7 @@ impl NewSession {
         // A pasta da criação em voo não muda: a coluna da esquerda fica parada até a resposta.
         if self.creating { return; }
         self.root = Some(root);
-        if self.compact && pick { self.picked = Some(path.clone()); self.reset_git(); self.load_branches(window, cx); }
+        if self.compact && pick { self.picked = Some(path.clone()); self.reset_git(); self.load_branches(window, cx); self.ask_rule(cx); }
         let remember = path.clone();
         self.link.runtime.spawn_blocking(move || crate::appearance::remember_root(&remember));
         self.scan_dir(path, cx);
@@ -1199,6 +1317,7 @@ impl NewSession {
         // A escolhida vira a realçada: um realce velho de antes da escolha não rouba o Enter seguinte.
         (self.folder_active, self.picked, self.error, self.same_folder) = (Some(path.clone()), Some(path), None, false);
         (self.picked_query, self.picked_dir, self.create_when_ready) = (self.query.read(cx).value().to_string(), self.dir.clone(), false);
+        self.ask_rule(cx);
         if self.compact {
             self.menu.set(None);
             self.reset_git();
@@ -1311,6 +1430,35 @@ impl NewSession {
             && self.codex.ok().and_then(|list| list.iter().find(|a| a.id == self.codex_account)).is_some_and(|a| a.auth.status == "connected"))
     }
 
+    /// A conta padrão do Antigravity lida como sem login.
+    fn agy_signed_out(&self) -> bool {
+        self.provider == "antigravity" && !self.agy.loading
+            && self.agy.ok().and_then(|list| default_agy_account(list)).is_some_and(|a| a.signed_in == Some(false))
+    }
+
+    /// Relê a conta do Antigravity quando ela estava sem login (login feito em Contas ou fora do Hangar, foco que
+    /// voltou à janela). `true` quando pediu a leitura.
+    pub(super) fn recheck_agy(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.agy_signed_out() || self.creating { return false; }
+        self.load_agy(cx);
+        cx.notify();
+        true
+    }
+
+    /// A sequência nova descarta a resposta da leitura em voo, então não há duas respostas aplicadas.
+    pub(super) fn reload_agy_after_login(&mut self, cx: &mut Context<Self>) {
+        if self.provider != "antigravity" || self.creating { return; }
+        self.load_agy(cx);
+        cx.notify();
+    }
+
+    /// O Enviar barrado só pelo "sem login": relê a conta uma vez antes de recusar.
+    pub(super) fn recheck_agy_before_send(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.can_create(cx) || !self.recheck_agy(cx) { return false; }
+        self.send_after_agy = true;
+        true
+    }
+
     /// Antigravity: a conta padrão existe e o agy não disse que ela está sem login.
     fn agy_ready(&self) -> bool {
         self.provider != "antigravity" || (!self.agy.loading
@@ -1407,9 +1555,16 @@ impl NewSession {
         cx.notify();
     }
 
-    pub(super) fn can_create(&self, cx: &App) -> bool {
+    pub(super) fn can_create(&self, cx: &App) -> bool { self.agy_ready() && self.ready_except_agy(cx) }
+
+    /// Só o "sem login" do Antigravity barra: o Enviar fica ativo para o clique também reler a conta.
+    pub(super) fn waits_only_for_agy_login(&self, cx: &App) -> bool {
+        self.agy_signed_out() && self.ready_except_agy(cx)
+    }
+
+    fn ready_except_agy(&self, cx: &App) -> bool {
         !self.is_transfer() && self.defaults_ready && !self.default_saving && !self.customizations.is_open() && !self.creating && !self.headless_saving && !self.jev.loading && self.picked.is_some() && !self.sessions.loading && (self.scheduled || self.compact || !self.name.read(cx).value().trim().is_empty())
-            && self.provider_ready() == Some(true) && self.codex_ready() && self.agy_ready() && self.engine_ready() && !(self.provider == "codex" && self.context_busy)
+            && self.provider_ready() == Some(true) && self.codex_ready() && self.engine_ready() && !(self.provider == "codex" && self.context_busy)
             && !self.checkout.loading && (self.scheduled || !self.typed_branch_taken(cx))
             && (!self.compact || ((self.provider != "claude" || (!self.configs.loading && self.configs.ok().is_some_and(|list| !list.is_empty())))
                 && !self.models.loading && self.models.ok().is_some()))
@@ -1444,7 +1599,7 @@ impl NewSession {
             }
             "codex" => { body["codex_account"] = json!(self.codex_account); },
             // Sem `config_dir`: a sessão abre na conta padrão do agy.
-            "antigravity" => { if !self.permission.is_empty() { body["permission_mode"] = json!(self.permission); } }
+            "antigravity" | "kimi" => { if !self.permission.is_empty() { body["permission_mode"] = json!(self.permission); } }
             "omp" => { let profile = self.omp.read(cx).value().trim().to_owned(); if !profile.is_empty() { body["omp_profile"] = json!(profile); } }
             _ => {}
         }
@@ -1506,8 +1661,22 @@ impl NewSession {
         // Worktree que já existe: a sessão nasce dentro dela, sem pedir worktree nova.
         let cwd = self.existing.clone().filter(|_| !self.new_branch).unwrap_or(cwd);
         let mut name = if self.compact { basename(&cwd).to_owned() } else { self.name.read(cx).value().trim().to_owned() };
-        // A reserva deste mesmo pedido vai no POST; sem nome digitado pela pessoa, o nome é o dela.
-        let reserve = self.prewarm_want(cx).and_then(|want| self.prewarm.adoptable(&want));
+        // Oferta aceita (regra ou carga): o servidor desta tela traduz a pasta e encaminha; a sessão é de lá.
+        let there = match self.taken_offer().map(|offer| (offer.server.clone(), offer.key.clone())) {
+            None => None,
+            Some((server, key)) => match self.choice_of(&key).map(|c| Api::new(&c.address, &c.token)) {
+                Some(Ok(api)) => Some((server, api)),
+                Some(Err(error)) => { self.error = Some(Hangar::failure(&error)); cx.notify(); return; }
+                None => {
+                    self.error = Some(tr("placement_rule_machine_missing").replace("{maquina}", &self.machine_title(&key)));
+                    self.rule_offer = None;
+                    cx.notify();
+                    return;
+                }
+            },
+        };
+        // A reserva deste mesmo pedido vai no POST; sem nome digitado pela pessoa, o nome é o dela. A reserva é desta máquina.
+        let reserve = self.prewarm_want(cx).and_then(|want| self.prewarm.adoptable(&want)).filter(|_| there.is_none());
         let named = reserve.as_ref().filter(|_| self.compact || name == self.suggested_name).map(|(_, reserved)| reserved.clone());
         if let Some(reserved) = &named { name = reserved.clone(); }
         let provider = self.provider;
@@ -1527,7 +1696,7 @@ impl NewSession {
             body = json!({"name": name, "cwd": cwd, "provider": provider, "model": text(&self.model), "effort": text(&self.effort),
                 "config_dir": if claude { self.requested_config() } else { Value::Null },
                 "engine": if claude { text(&self.engine) } else { Value::Null },
-                "permission_mode": if claude { text(&self.permission) } else { Value::Null },
+                "permission_mode": if claude || provider == "kimi" { text(&self.permission) } else { Value::Null },
                 "omp_profile": if provider == "omp" { text(&omp) } else { Value::Null },
                 "headless": has_surfaces(provider) && self.headless,
                 "resumo_por_modelo": self.baton_by_model});
@@ -1544,6 +1713,9 @@ impl NewSession {
         }
         // Nome digitado diferente do da reserva: o servidor a descartaria, então ela fica para a próxima.
         if let Some((id, _)) = reserve.as_ref().filter(|_| named.is_some()) { body["prewarm"] = json!(id); }
+        if let Some((server, _)) = &there { super::placement::elsewhere(&mut body, server); }
+        self.born_on = there.as_ref().map(|(_, api)| api.identity());
+        let there = there.map(|(_, api)| api);
         // A renovação para antes do POST: atrasada, ela subiria outra reserva depois da adoção.
         self.prewarm.stop();
         self.create_seq += 1;
@@ -1554,8 +1726,10 @@ impl NewSession {
             if !this.update(cx, |this, cx| { cx.notify(); this.creating }).unwrap_or(false) { break; }
         }));
         self.request(cx, move |api, send| Box::pin(async move {
+            // Onde a sessão nasce: lá ficam o nome livre, a etapa da criação, a lista e a primeira mensagem.
+            let born = there.unwrap_or_else(|| api.clone());
             if first.is_some() && named.is_none() {
-                let sessions = match api.sessions().await {
+                let sessions = match born.sessions().await {
                     Ok(sessions) => sessions,
                     Err(error) => { send(CreateReply::Created(seq, Err(Hangar::fetch_failure(&error)))).await; return; }
                 };
@@ -1571,7 +1745,7 @@ impl NewSession {
                 && let Err(error) = api.server_send(reqwest::Method::POST, &["config"], Some(json!({"jev_padrao": on})), 8).await {
                 eprintln!("jev-padrao-salvar: {}", error.detail);
             }
-            let (poll_api, poll_send, poll_name) = (api.clone(), send.clone(), name.clone());
+            let (poll_api, poll_send, poll_name) = (born.clone(), send.clone(), name.clone());
             let poll = tokio::spawn(async move {
                 loop {
                     let step = poll_api.server_read(&["sessions", "creation-progress"], &[("name", poll_name.as_str())], 5).await.ok();
@@ -1587,9 +1761,11 @@ impl NewSession {
                     handed(&api, result, &name, &cwd).await
                 }
                 None => {
-                    let result = api.server_send(reqwest::Method::POST, &["sessions"], Some(body), 120).await;
+                    // Noutra máquina a criação pode clonar o repositório lá: o prazo é o do pior caso (`hangar-send` CREATE_TIMEOUT).
+                    let wait = if body.get("machine").and_then(|m| m.as_str()).is_some_and(|s| !s.is_empty()) { 900 } else { 120 };
+                    let result = api.server_send(reqwest::Method::POST, &["sessions"], Some(body), wait).await;
                     poll.abort();
-                    opened(&api, result, &name, &cwd, requested_branch.as_deref()).await
+                    opened(&born, result, &name, &cwd, requested_branch.as_deref()).await
                 }
             };
             match (first, opened) {
@@ -1599,7 +1775,7 @@ impl NewSession {
                     let mut failed = None;
                     let mut gaps = Vec::new();
                     for (file, bytes, image) in files {
-                        match api.upload(&opened.session.name, &file, composer::mime_for(&file), bytes.to_vec()).await {
+                        match born.upload(&opened.session.name, &file, composer::mime_for(&file), bytes.to_vec()).await {
                             Ok(up) => {
                                 if let Some(gap) = up.note { gaps.push(format!("{file}: {}", gap.shown())); }
                                 uploads.push((image, up));
@@ -1609,7 +1785,7 @@ impl NewSession {
                         }
                     }
                     let message = composer::compose_prompt(&text, &uploads, |speech| tr("attach_video_speech").replace("{texto}", speech));
-                    let result = match failed { Some(error) => Err(error), None => api.send(&opened.session.name, &message).await };
+                    let result = match failed { Some(error) => Err(error), None => born.send(&opened.session.name, &message).await };
                     // Como no campo da conversa: o vídeo que foi sem quadros nem fala fica dito, senão o agente o recebe calado.
                     if result.is_ok() && !gaps.is_empty() {
                         let gaps = gaps.join(" ");
@@ -1665,6 +1841,30 @@ impl NewSession {
                 if seq != self.worktrees.seq { return None; }
                 let list = self.folder_worktrees(result);
                 self.worktrees.finish(seq, list);
+            }
+            CreateReply::Placement(seq, result) => {
+                // Troca à mão enquanto a sugestão vinha: a escolha da pessoa vence.
+                if seq != self.placement_seq || self.machine_touched { return None; }
+                match result {
+                    Err(error) => eprintln!("[nova-conversa] sugestão de máquina não lida: {}", error.detail),
+                    Ok(None) => {}
+                    Ok(Some((key, text))) => {
+                        // Depois de a pessoa mexer na tela, a troca de máquina zeraria o que ela escolheu: fica só o motivo.
+                        if key != self.here_key() && !self.edited(cx) {
+                            self.pick_machine(key.clone(), window, cx);
+                            self.machine_touched = false;
+                        }
+                        self.placement = Some((key, text));
+                    }
+                }
+            }
+            CreateReply::RuleOffer(seq, result) => {
+                if seq != self.rule_seq { return None; }
+                match result {
+                    Err(error) => eprintln!("[nova-conversa] máquina da pasta não lida: {}", error.detail),
+                    // Máquina trocada à mão: a carga só oferece, como a regra.
+                    Ok(offer) => self.rule_offer = offer.map(|offer| super::placement::RuleOffer { taken: offer.taken && !self.machine_touched, ..offer }),
+                }
             }
             CreateReply::Repos(seq, result) => {
                 // Falha aqui só tira as cópias e a dobra das recentes: a escolha da pasta segue igual, e o motivo vai ao log.
@@ -1728,14 +1928,16 @@ impl NewSession {
                 let list = result.map_err(|e| Hangar::fetch_failure(&e))
                     .and_then(|v| serde_json::from_value::<Vec<ConfigDir>>(v).map_err(|_| tr("invalid_response")));
                 if !self.configs.finish(seq, list) { return None; }
-                self.config = self.config.clone().filter(|path| self.scheduled && self.configs.ok().is_some_and(|list| list.iter().any(|c| &c.path == path)))
-                    .or_else(|| self.fallback_config());
+                if !self.is_transfer() {
+                    self.config = self.config.clone().filter(|path| self.scheduled && self.configs.ok().is_some_and(|list| list.iter().any(|c| &c.path == path)))
+                        .or_else(|| self.fallback_config());
+                }
                 (self.switched_from, self.force_account) = (None, false);
                 self.leave_exhausted_account();
                 self.build_config_pick(window, cx);
                 // Lista que falhou também pede o catálogo: sem conta, o backend usa a padrão.
                 self.load_models(window, cx);
-                if self.provider == "claude" && self.engine.is_empty() {
+                if self.provider == "claude" && self.engine.is_empty() && !self.is_transfer() {
                     let models = self.models.seq;
                     self.request(cx, move |api, send| Box::pin(async move {
                         send(CreateReply::ConfigSuggestion(seq, models, api.server_read(&["cotas", "sugestao"], &[], 15).await)).await
@@ -1777,6 +1979,20 @@ impl NewSession {
                 let list = result.map_err(|e| Hangar::fetch_failure(&e))
                     .and_then(|v| serde_json::from_value::<AgyList>(v).map(|l| l.accounts).map_err(|_| tr("invalid_response")));
                 if !self.agy.finish(seq, list) { return None; }
+                // O Enviar que esperou a conta reler: logada agora, a criação segue pelo mesmo caminho. Na tela sem
+                // sessão quem envia é o app, que leva o texto do compositor.
+                if std::mem::take(&mut self.send_after_agy) {
+                    if self.agy_ready() {
+                        if self.compact { self.agy_send_ready = true; } else { self.submit(cx); }
+                    } else if let Some(Err(error)) = self.agy.value.as_ref() {
+                        // A releitura falhou ou passou do prazo: o Enviar diz por que não saiu.
+                        self.error = Some(tr("create_agy_recheck_failed").replace("{erro}", error));
+                    }
+                }
+            }
+            CreateReply::AccountMode(seq, mode) => {
+                if seq != self.models.seq { return None; }
+                self.account_mode = mode;
             }
             reply @ (CreateReply::Models(..) | CreateReply::Engines(..) | CreateReply::Config(..) | CreateReply::Quotas(..)
                 | CreateReply::Context(..) | CreateReply::Account(..) | CreateReply::Spread(..)) => self.receive_extra(reply, window, cx),
@@ -2112,6 +2328,7 @@ impl NewSession {
         if !self.scheduled && self.target().is_some() { return self.resume(cx); }
         if self.can_create(cx) { self.create(None, cx); }
         else if self.sessions.loading && !self.creating { self.create_when_ready = true; }
+        else { self.recheck_agy_before_send(cx); }
     }
 
     /// Enter no campo de busca escolhe a realçada; sem realce, com algo digitado, a primeira que casou.
@@ -2713,7 +2930,10 @@ impl NewSession {
             .into_any_element()
     }
 
-    fn current_server(&self, choice: &ServerChoice) -> bool { choice.key == super::servers::norm(&self.link.api.identity()) }
+    /// A chave desta máquina, no formato de `ServerChoice::key`.
+    fn here_key(&self) -> String { super::servers::norm(&self.link.api.identity()) }
+
+    fn current_server(&self, choice: &ServerChoice) -> bool { choice.key == self.here_key() }
 
     fn server_label(&self) -> String {
         self.servers.ok().and_then(|list| list.iter().find(|c| self.current_server(c))).map(|c| c.label.clone())
@@ -2852,7 +3072,7 @@ impl NewSession {
 
     /// A etiqueta da conta `id` (o id de `/api/credenciais`), lida na máquina desta tela.
     fn account_badge(&self, id: &str) -> Option<&super::tags::Badge> {
-        self.tags.get(&super::servers::norm(&self.link.api.identity()))?.accounts.get(id)
+        self.tags.get(&self.here_key())?.accounts.get(id)
     }
 
     /// Onde o agente trabalha, curto, para a pílula de baixo; o texto completo da branch vai na dica. Sem Git, nada.
@@ -2891,19 +3111,38 @@ impl NewSession {
         let badge = credential.as_deref().and_then(|id| self.account_badge(id)).cloned();
         // A conta forçada acima do limite mostra o uso na pílula, na cor do menu de contas.
         let forced = self.forced_window().map(|(window, pct)| format!("{window} {}%", pct.round()));
-        let tag = self.machine_tag(&super::servers::norm(&self.link.api.identity())).cloned();
-        let machine = super::tags::machine_name(tag.as_ref(), &self.server_label(), &self.link.api.identity());
+        // Com a oferta aceita (regra ou carga), a pílula mostra a máquina dela; a pasta continua a escolhida aqui.
+        let shown = self.shown_key();
+        let tag = self.machine_tag(&shown).cloned();
+        let (machine, mark_id) = match self.taken_offer().and(self.choice_of(&shown)) {
+            Some(choice) => (super::tags::machine_name(tag.as_ref(), &choice.label, &choice.address), choice.id.clone()),
+            None => (super::tags::machine_name(tag.as_ref(), &self.server_label(), &self.link.api.identity()), self.machine_id()),
+        };
         let place = if self.no_project() { None } else { self.place_label() };
         let text = place.map_or_else(|| machine.clone(), |place| format!("{machine} · {place}"));
         div().flex().items_center().gap(px(2.)).pt(px(2.)).pl(px(6.))
-            .child(mark_pill(Menu::Machine, open == Some(Menu::Machine), machine_mark(tag.as_ref(), &self.machine_id(), 14.), text, None, tr("new_chat_where"),
-                self.branch_pill_label(cx).filter(|_| !self.no_project()), false, cx))
+            .child(mark_pill(Menu::Machine, open == Some(Menu::Machine), machine_mark(tag.as_ref(), &mark_id, 14.), text, None, tr("new_chat_where"),
+                self.machine_pill_tip(cx), false, cx))
+            .children(self.render_rule_offer(cx))
             .children(account.map(|(label, aria)| {
                 let label = badge.as_ref().map(|b| b.name.trim()).filter(|n| !n.is_empty()).map_or(label, str::to_owned);
                 mark_pill(Menu::Account, open == Some(Menu::Account), account_mark(badge.as_ref(), self.provider, 14.), label, forced.clone(), aria, None,
                     self.configs.loading || self.codex.loading || self.agy.loading, cx)
             }))
             .children(self.render_mode_pill(open == Some(Menu::Mode), cx))
+    }
+
+    /// O motivo do balanceamento na linha da máquina sugerida, também quando ela não foi marcada porque a pessoa já mexeu.
+    fn machine_reason(&self, key: &str) -> Option<String> {
+        self.placement.as_ref().filter(|(suggested, _)| suggested == key).map(|(_, text)| tr("new_chat_machine_suggested").replace("{motivo}", text))
+    }
+
+    /// A dica da pílula de máquina: o motivo da sugestão, enquanto a máquina é a sugerida, e a branch.
+    fn machine_pill_tip(&self, cx: &App) -> Option<String> {
+        let reason = self.machine_reason(&self.here_key()).filter(|_| self.taken_offer().is_none());
+        let rule = self.taken_offer().map(|offer| offer.notice(&self.machine_title(&offer.key)));
+        let lines = [reason, rule, self.branch_pill_label(cx).filter(|_| !self.no_project())].into_iter().flatten().collect::<Vec<_>>();
+        (!lines.is_empty()).then(|| lines.join("\n"))
     }
 
     /// Com ou sem terminal, só para esta conversa; antes da escolha mostra o padrão do servidor.
@@ -3062,8 +3301,9 @@ impl NewSession {
                     _ if self.servers.loading => popup::skeleton("new-chat-machines", 2).into_any_element(),
                     (Some(Err(error)), _) => Self::menu_failure("new-chat-machines-error", error.clone(), |this, window, cx| this.load_servers(window, cx), cx),
                     (_, Some(list)) => {
+                        let shown = self.shown_key();
                         let rows = list.iter().filter(|c| wanted(&query, &c.label, &c.address)).map(|choice| {
-                            let current = self.current_server(choice);
+                            let current = choice.key == shown;
                             let key = choice.key.clone();
                             let tag = self.machine_tag(&choice.key);
                             let name = super::tags::machine_name(tag, &choice.label, &choice.address);
@@ -3074,7 +3314,8 @@ impl NewSession {
                                 .into_iter().flatten().collect::<Vec<_>>().join(" · ");
                             let aria = [Some(name.clone()), (!hint.is_empty()).then(|| hint.clone()), current.then(|| tr("create_current"))]
                                 .into_iter().flatten().collect::<Vec<_>>().join(", ");
-                            let tip = self.accounts_tip(&choice.key);
+                            let tip = [self.machine_reason(&choice.key), self.accounts_tip(&choice.key)].into_iter().flatten().collect::<Vec<_>>();
+                            let tip = (!tip.is_empty()).then(|| tip.join("\n"));
                             menu_row_marked(SharedString::from(format!("new-chat-machine-{}", choice.key)), current,
                                 Some(machine_tile(tag, &choice.id)), name, hint, self.machine_accounts(&choice.key))
                                 .accessibility_label(aria)
@@ -3574,7 +3815,7 @@ impl Hangar {
         let Some(entity) = self.new_session.clone() else { return };
         if matches!(&reply, TransferReply::Canceled) {
             if entity.read(cx).creating { return; }
-            let SessionDialogPurpose::TransferClaudeToCodex { target, .. } = &entity.read(cx).purpose else { return };
+            let SessionDialogPurpose::TransferConversation { target, .. } = &entity.read(cx).purpose else { return };
             let target = target.clone();
             self.new_session = None;
             window.close_dialog(cx);
@@ -3826,6 +4067,15 @@ impl Hangar {
         query.update(cx, |input, cx| input.focus(window, cx));
     }
 
+    /// O login do Antigravity pode ter mudado (Contas, o `agy` fora do Hangar, a janela de volta ao foco): a tela de
+    /// criação que leu "sem login" relê a conta.
+    /// `after_login`: relê mesmo com uma leitura em voo, que pode ter saído antes do login.
+    pub(super) fn recheck_new_chat_agy(&mut self, after_login: bool, cx: &mut Context<Self>) {
+        for view in [self.new_chat.clone(), self.new_session.clone()].into_iter().flatten() {
+            view.update(cx, |view, cx| { if after_login { view.reload_agy_after_login(cx); } else { view.recheck_agy(cx); } });
+        }
+    }
+
     pub(super) fn receive_create(&mut self, dialog: EntityId, reply: CreateReply, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entity) = self.new_session.iter().chain(self.new_chat.iter()).find(|d| d.entity_id() == dialog).cloned() else { return };
         let compact = entity.read(cx).compact;
@@ -3835,6 +4085,12 @@ impl Hangar {
         };
         let finished = matches!(&reply, CreateReply::Created(..) | CreateReply::CreatedWithInput(..));
         let Some(Opened { session, notes, warning }) = entity.update(cx, |d, cx| d.receive(reply, window, cx)) else {
+            // A conta relida depois do Enviar barrado está logada: o Enviar da tela sem sessão vai de novo.
+            // Texto, anexo ou conversa trocados durante a releitura: o envio não sai com o que a pessoa não mandou.
+            if compact && entity.update(cx, |d, _| std::mem::take(&mut d.agy_send_ready)) {
+                if self.agy_resend.take().is_some_and(|sent| sent == self.new_chat_snapshot(cx)) { self.submit(false, false, window, cx); }
+                return;
+            }
             // A tela sem sessão já mostrava a mensagem como enviada: volta com o erro dela e o texto no campo.
             if compact && finished && !entity.read(cx).creating { self.fail_opening(window, cx); cx.notify(); }
             return;
@@ -3846,7 +4102,7 @@ impl Hangar {
         let current = first.as_ref().is_none_or(|(selection, ..)| *selection == self.selection && self.selected.is_none());
         // Nasceu em outra máquina: abre lá sem trocar o servidor ativo. A lista guardada já a inclui, para a leitura
         // que chega primeiro não fechá-la.
-        let server = entity.read(cx).link.api.identity();
+        let server = entity.read(cx).born_on.clone().unwrap_or_else(|| entity.read(cx).link.api.identity());
         let target = super::servers::norm(&server);
         if let Some(list) = self.remote.get_mut(&target).filter(|l| l.loaded && !l.sessions.iter().any(|s| s.name == session.name)) {
             list.sessions.push(session.clone());

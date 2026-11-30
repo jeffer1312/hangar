@@ -118,6 +118,8 @@ pub struct AppState {
     pub artifacts: Arc<crate::artifacts::Catalogs>,
     /// Onde está o Chromium do servidor, perguntado a cada medição; o teste força "ausente".
     pub chromium: fn() -> Option<std::path::PathBuf>,
+    /// Units do CLIProxy que o sistema pode ter, a partir da HOME; o teste troca por uma lista sem as do sistema.
+    pub cliproxy_units: fn(&std::path::Path) -> Vec<std::path::PathBuf>,
     /// Quanto uma escrita espera a porta de entrada da sessão reabrir (os testes encurtam).
     pub write_gate_wait: std::time::Duration,
     /// O `claude` e o `hangar-engine` do fork do `/btw` (os testes trocam por falsos).
@@ -153,6 +155,8 @@ pub struct AppState {
     pub vault: Arc<crate::vault::Vault>,
     /// Pedidos do cofre (aprovação e cadastro) na memória; o `hub` publica o evento `vault` deles.
     pub vault_requests: Arc<crate::vault::requests::Requests>,
+    /// Integrações MCP externas (catálogo, segredos isolados, OAuth e fila de aprovações).
+    pub integrations: Arc<crate::integrations::IntegrationsService>,
     /// Cadeado das mudanças em plugins do Claude e o último `check` bem-sucedido.
     pub claude_plugins: Arc<crate::plugins::Service>,
     /// Host dos conectores (`hangar-connectors`): catálogo em `~/.hangar/connectors.json`, processos sob demanda.
@@ -164,13 +168,25 @@ pub struct AppState {
     pub ticket_actions: std::sync::OnceLock<Arc<hangar_ticket_actions::Engine>>,
     /// WhatsApp: leitura e envio de rascunho aprovado (`hangar-whatsapp`); nasce com o roteador, pela pasta pessoal das contas.
     pub whatsapp: std::sync::OnceLock<Arc<hangar_whatsapp::WhatsApp>>,
+    /// Continuar sozinho depois de parada passageira: a agenda e o registro, ligados na subida com o runtime.
+    pub auto_continue: std::sync::OnceLock<Arc<crate::auto_continue::AutoContinue>>,
     /// Tela Status: hub do retrato e amostrador do processo; o teste troca a coleta.
     pub status: Arc<crate::status::Status>,
     /// Revisão do trabalho (`work_review/v1`) das sessões ligadas a um ticket.
     pub work_review: Arc<hangar_work_review::Engine>,
+    /// Telemetria anônima; só a subida real (`main.rs`) liga, e `None` quando o estado não se lê.
+    pub telemetry: Option<Arc<hangar_telemetry::Telemetry>>,
+    /// Pasta → máquina das aberturas balanceadas dos últimos 30 s.
+    pub placement_reservations: Arc<crate::placement::context::Reservations>,
 }
 
 impl AppState {
+    /// A telemetria só quando ela conta: desligada, os ganchos nem montam as dimensões.
+    pub fn counting(&self) -> Option<&hangar_telemetry::Telemetry> {
+        if crate::telemetry_hooks::NO_TELEMETRY.try_with(|_| ()).is_ok() { return None; }
+        self.telemetry.as_deref().filter(|t| t.enabled())
+    }
+
     /// O boot inicializa antes de servir; o lazy permite injetar contas nas provas isoladas.
     pub fn settings_snapshot(&self)->Result<Arc<crate::machine_peers::dotenv::SettingsSnapshot>,String>{
         self.settings_snapshot.get_or_init(||{
@@ -299,6 +315,7 @@ impl AppState {
                     list.env().dirs.as_ref().map(|d| d.claude.join(".hangar-pair")).unwrap_or_default())
                 .with_mux(list.env().capture_program.to_string_lossy().into_owned())), list.clone(), diag.clone(), mission.clone());
         let vault_requests = Arc::new(crate::vault::requests::Requests::default());
+        let integrations = Arc::new(crate::integrations::IntegrationsService::system(&hangar_dir));
         let accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::capture());
         let search = crate::search::Index::server(accounts.clone());
         AppState { scheduled_tasks: Arc::default(), desktop_theme: Arc::new(hangar_desktop_theme::DesktopTheme::system()), local_commands: Arc::new(crate::auxiliary::NativeCommands(accounts.env.clone())), startup: Default::default(), startup_producers: Arc::default(), settings_snapshot: std::sync::OnceLock::new(), login_guests: Arc::new(crate::login_guests::Service::uninitialized(&accounts.env.home,&accounts.env.claude_base)), accounts, search, claude_p: None, command_catalog: Arc::default(), groups, server_id, machine_identity: std::sync::RwLock::new(None), peers: Arc::new(crate::groups::peers_from_env().with_connect_route()), auth: Auth::configured(&cfg.auth_token), http, side, cfg, terminal, public_v6: None, front: None, connect: None, preview: None, connect_previews: Arc::default(), connect_preview_reach: Arc::new(crate::share::owner_routes::Reach::preview()), diag,
@@ -327,7 +344,8 @@ impl AppState {
             update_release_base: crate::update::RELEASE_BASE.to_owned(),
             diag_report_base: crate::diag_report::WORKER_BASE.to_owned(),
             vault: Arc::new(crate::vault::Vault::system()),
-            hub: Arc::new(crate::list::hub::ListHub::with_vault(vault_requests.feed())),
+            hub: Arc::new(crate::list::hub::ListHub::with_feeds(vault_requests.feed(), integrations.approvals.feed())),
+            integrations,
             vault_requests,
             claude_plugins: Arc::default(),
             connectors,
@@ -335,8 +353,11 @@ impl AppState {
             mission_notify,
             ticket_actions: Default::default(),
             whatsapp: Default::default(),
+            auto_continue: Default::default(),
             status: Arc::default(),
             work_review,
+            telemetry: None,
+            placement_reservations: Arc::default(),
             hangar_dir, device_install,
             upload_naming: Default::default(),
             upload_media: Default::default(),
@@ -348,6 +369,7 @@ impl AppState {
             mermaid: Arc::new(crate::mermaid::cache::Cache::new(crate::mermaid::cache::Cache::default_root())),
             artifacts: Arc::default(),
             chromium: crate::pages::chrome::find,
+            cliproxy_units: hangar_cliproxy_setup::detect::system_units,
             write_gate_wait: std::time::Duration::from_secs(30),
             btw_programs: Default::default(),
             voice: Arc::new(crate::voice::hub::VoiceHub::new()),
@@ -406,8 +428,11 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
         false
     });
     let plugin = crate::plugin_listener::bind(&listener).await?;
-    state.voice.set_self(listener.local_addr()?, &state.cfg.auth_token);
-    state.connect_previews.reserve([listener.local_addr()?.port()].into_iter()
+    let local_addr = listener.local_addr()?;
+    // Guarda a porta real vinculada (mesmo quando cfg.listen usa :0) para o callback OAuth.
+    state.integrations.set_local_port(local_addr.port());
+    state.voice.set_self(local_addr, &state.cfg.auth_token);
+    state.connect_previews.reserve([local_addr.port()].into_iter()
         .chain(plugin.as_ref().and_then(|plugin| plugin.local_addr().ok()).map(|addr| addr.port()))
         .chain([guest, state.front, state.connect, state.preview].into_iter().flatten().map(|addr| addr.port())));
     let public_v6 = state.public_v6.take();
@@ -447,6 +472,8 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _vault_backup = crate::AbortOnDrop(crate::vault::backup::spawn(state.clone()));
     let _vault_files = crate::AbortOnDrop(tokio::spawn(crate::vault::files::sweep_at_start()));
     let _auto_report = crate::AbortOnDrop(crate::diag_report::auto::spawn(state.clone()));
+    let _telemetry: Vec<crate::AbortOnDrop> = crate::telemetry_routes::spawn(&state).into_iter().map(crate::AbortOnDrop).collect();
+    let _telemetry_hooks = crate::telemetry_hooks::spawn(&state).map(crate::AbortOnDrop);
     // O Connect gravado volta junto com o servidor: é o evento "Connect ligado" da subida.
     crate::machine_peers::connect_route::spawn(&state, None);
     // Abortada na saída: a tarefa segura o estado do servidor, que sobreviveria a ele.
@@ -469,6 +496,8 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
     let _push_watch: Vec<crate::AbortOnDrop> = crate::push::start(state.clone()).into_iter().map(crate::AbortOnDrop).collect();
     // Assina as transições depois do vigia de avisos, que as publica.
     let _loop_watch: Vec<crate::AbortOnDrop> = crate::loops::watch::start(state.clone()).into_iter().map(crate::AbortOnDrop).collect();
+    // Antes da troca de conta no limite: ela usa o mesmo registro de continuações.
+    let _auto_continue: Vec<crate::AbortOnDrop> = crate::auto_continue::spawn(state.clone()).into_iter().map(crate::AbortOnDrop).collect();
     let _limit_switch = crate::session_write::limit_switch::spawn(state.clone()).map(crate::AbortOnDrop);
     // A varredura só revoga com ausência confirmada (ver `life::sweep`); o túnel religa já.
     let _share_sweep = state.share.clone().map(|share| crate::AbortOnDrop(tokio::spawn(
@@ -527,6 +556,7 @@ pub async fn serve_with_guest(listener: TcpListener, mut state: AppState, guest:
             }
         } => result,
     };
+    state.integrations.shutdown().await;
     result
 }
 
@@ -823,6 +853,8 @@ fn router_with(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router {
     let _ = state.mission_notify.state.set(Arc::downgrade(&state));
     // O MCP chama as tools pelas mesmas rotas que o `hangar-send` chama: o roteador público inteiro.
     api.clone().merge(crate::mcp::router(state.clone(), api))
+        // Por dentro do porteiro: o login do convidado e a marca `NotOwner` já estão no pedido.
+        .layer(axum::middleware::from_fn_with_state(state.clone(), crate::telemetry_hooks::count_feature))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::login_guests::gate::guard))
         .layer(axum::middleware::from_fn(request_auth))
         .layer(axum::middleware::from_fn_with_state(state.clone(), crate::login_guests::body_limit))
@@ -1051,10 +1083,16 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/claude/code-mode", get(crate::claude_defaults::code_mode).fallback(pass_registered))
         .route("/api/session-defaults", axum::routing::get(crate::session_defaults::handle).put(crate::session_defaults::handle))
         .route("/api/session-options", axum::routing::get(crate::session_defaults::handle_options).put(crate::session_defaults::handle_options))
+        // Regras do balanceamento: só o dono, nunca repassadas (o Python não tem a rota).
+        .route("/api/placement/config", axum::routing::get(crate::placement::routes::config).put(crate::placement::routes::config))
+        .route("/api/placement/facts", get(crate::placement::facts::facts))
+        .route("/api/placement/suggest", axum::routing::post(crate::placement::suggest::suggest))
+        .route("/api/placement/clone", axum::routing::post(crate::placement::clone::clone))
         // O que já foi visto do tour do nativo: só o dono, nunca repassado (o Python não tem a rota).
         .merge(crate::scheduled_tasks::router())
         .route("/api/tour-progress", axum::routing::get(crate::tour_progress::handle).put(crate::tour_progress::handle))
         // Plugins do Claude da pasta principal: só o dono, nunca repassados (o Python não tem as rotas).
+        .route("/api/resource-catalog", get(crate::mcp::resource_catalog))
         .route("/api/plugins", get(crate::plugins::state))
         .route("/api/plugins/check", axum::routing::post(crate::plugins::check))
         .route("/api/plugins/available", get(crate::plugins::available))
@@ -1070,6 +1108,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/plugins/{id}/disable", axum::routing::post(crate::plugins::disable))
         // Sugestão de nome da sessão genérica: só o dono, nunca repassada (o Python não tem a rota).
         .route("/api/sessions/{name}/rename-suggestion", axum::routing::post(crate::dictation::rename_suggestion::route).delete(crate::dictation::rename_suggestion::route))
+        // Continuar sozinho depois de queda: interruptor e Cancelar, só do dono (o Python não tem a rota).
+        .route("/api/sessions/{name}/auto-continue", axum::routing::put(crate::auto_continue::route).delete(crate::auto_continue::route))
         .route("/api/peers", axum::routing::any(crate::machine_peers::handle))
         .route("/api/peers/{*path}", axum::routing::any(crate::machine_peers::handle))
         .route("/api/alcance", axum::routing::any(crate::machine_peers::handle))
@@ -1122,8 +1162,16 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
                 state.mission.clone(),state.connectors.clone(),state.mission_notify.clone())).clone()))
         .merge(hangar_work_review::http::router(state.edge(), state.work_review.clone()))
         // WhatsApp: só o dono, nunca na porta do convidado (o Python não tem as rotas).
-        .merge(hangar_whatsapp::router(state.edge(),
-            state.whatsapp.get_or_init(|| hangar_whatsapp::WhatsApp::new(&state.accounts.env.home)).clone()))
+        .merge(hangar_whatsapp::router(state.edge(), {
+            let wa = state.whatsapp.get_or_init(|| hangar_whatsapp::WhatsApp::new(&state.accounts.env.home)).clone();
+            let weak = Arc::downgrade(&state);
+            wa.on_install_change(Arc::new(move || {
+                if let Some(st) = weak.upgrade() {
+                    crate::harness_setup::sync_optional_skills_async(&st);
+                }
+            }));
+            wa
+        }))
         .route("/api/claude/customizations", get(crate::claude_customizations::catalog_route).fallback(pass_registered))
         .route("/api/claude/commands", get(crate::commands::new_chat_route).fallback(pass_registered))
         // Senha do chaveiro: só o dono; o preflight do CORS cai no caminho sem rota.
@@ -1141,6 +1189,8 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/vault/recovery", axum::routing::post(crate::vault::http::recovery).options(pass_any))
         .route("/api/vault/restore", axum::routing::post(crate::vault::http::restore).options(pass_any))
         .route("/api/vault/backup/{server_id}", get(crate::vault::http::backup_copy).put(crate::vault::http::backup_copy).options(pass_any))
+        // Integrações MCP externas: catálogo, configuração, OAuth e aprovações.
+        .merge(crate::integrations::http::router(state.clone()))
         // Relatório de diagnóstico: só o dono; o preflight do CORS cai no caminho sem rota.
         .route("/api/diag/report", axum::routing::post(crate::diag_report::report_route).options(pass_any))
         // SideStore no iPhone/iPad do cabo: só o dono, nunca repassado (a senha da Apple ID não vai ao Python).
@@ -1155,6 +1205,9 @@ fn public_routes(state: Arc<AppState>, pair: Option<&Arc<PairState>>) -> Router 
         .route("/api/web-ui", get(crate::ui::setting).put(crate::ui::setting))
         // Consentimento do relatório automático da atualização: só o dono, nunca repassado.
         .route("/api/auto-report", get(crate::diag_report::auto::setting).put(crate::diag_report::auto::setting))
+        // Telemetria anônima: a escolha e o dono comum entre as máquinas; só o dono, nunca repassado.
+        .route("/api/telemetry", get(crate::telemetry_routes::setting).put(crate::telemetry_routes::setting).post(crate::telemetry_routes::snapshot))
+        .route("/api/telemetry/owner", get(crate::telemetry_routes::owner))
         // Atualização do pacote e do checkout, com a mesma decisão do dono.
         .route("/api/atualizacao", get(crate::update::http::status).fallback(pass_registered))
         .route("/api/atualizacao/iniciar", axum::routing::post(crate::update::http::start).fallback(pass_registered))
@@ -1307,6 +1360,14 @@ async fn request_auth(mut req: Request, next: axum::middleware::Next) -> Respons
 /// Um handler já decidiu, por `gate` ou `who`, que quem pede não é o dono: o `pass` não leva o pedido ao Python.
 #[derive(Clone, Default)]
 pub(crate) struct NotOwner(Arc<std::sync::atomic::AtomicBool>);
+
+impl NotOwner {
+    /// Algum handler deste pedido viu que quem pede não é o dono.
+    pub(crate) fn seen(&self) -> bool { self.0.load(Ordering::Relaxed) }
+
+    #[cfg(test)]
+    pub(crate) fn seen_for_test() -> Self { Self(Arc::new(std::sync::atomic::AtomicBool::new(true))) }
+}
 
 pub(crate) fn gate(st: &AppState, peer: SocketAddr, req: &Request)
     -> impl std::future::Future<Output = Result<(Forward, bool), auth::AuthError>> + Send + use<> {
@@ -1564,12 +1625,11 @@ async fn dispatch(st: Arc<AppState>, peer: SocketAddr, mut req: Request, registe
     // Valores próprios: um `&Request` vivo através de `await` tira o `Send` do handler.
     let (session, method) = (req.extensions().get::<SessionPath>().map(|p| p.session.clone()), req.method().clone());
     let session_ok = |who: &Option<Caller>| who.as_ref().is_some_and(|c| session.as_ref().is_some_and(|s| c.can(s, &method)));
-    if (uploads || crate::accounts::http::matches(req.method(), req.uri().path()))
-        && match (match who(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) }).1 {
-            Some(Caller::Owner) => true,
-            guest => uploads && session_ok(&guest),
-        }
-    {
+    let caller = if uploads || crate::accounts::http::matches(req.method(), req.uri().path()) {
+        match who(&st, peer, &req).await { Ok((_, caller)) => caller, Err(e) => return crate::auth::unavailable(e) }
+    } else { None };
+    if matches!(&caller, Some(Caller::Owner)) || (uploads && session_ok(&caller)) {
+        let upload_epoch = crate::telemetry_hooks::upload_epoch(&st, &req, caller.as_ref());
         let headers = req.headers().clone();
         let path = req.uri().path().to_owned();
         let mut response = if uploads {
@@ -1579,6 +1639,7 @@ async fn dispatch(st: Arc<AppState>, peer: SocketAddr, mut req: Request, registe
         };
         // Sem o Python nessas rotas, a falha só chega ao diário exportável por aqui.
         if uploads {
+            crate::telemetry_hooks::count_upload(&st, upload_epoch, response.status());
             let session = crate::uploads::http::tail(&path).map_or("", |(name, _)| name);
             st.diag.report_response("rust.uploads_failed", session, &response, "a operação de anexo falhou");
         } else {
@@ -1742,7 +1803,7 @@ pub(crate) async fn history(
     let inm = req.headers().get(header::IF_NONE_MATCH).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let log_name = name.clone();
     // Conversa que veio de outro agente: o divisor marca onde o Codex assumiu.
-    let handoff_home = (hreq.provider == crate::transcript::Provider::Codex)
+    let handoff_home = (matches!(hreq.provider, crate::transcript::Provider::Codex | crate::transcript::Provider::Claude))
         .then(|| st.state.runtime.get().map(|runtime| runtime.codex_environment().home)).flatten();
     let done = tokio::task::spawn_blocking(move || -> std::io::Result<(Option<String>, Option<Vec<u8>>)> {
         let etag = history_etag(&hreq);
@@ -1751,10 +1812,13 @@ pub(crate) async fn history(
         }
         let before = SKIPPED_LINES.load(Ordering::Relaxed);
         // Já vem com o corte `evs[-limit:]` da rota (Task 9).
-        let mut evs = merged_history_with_notices(&hreq)?;
+        let mut composed_info = info.clone(); composed_info.jsonl = Some(hreq.jsonl.clone());
+        let composed = handoff_home.as_ref().map(|home|crate::speech::history::transfer_history::published_history(home,&log_name,&composed_info,hreq.limit.unwrap_or(usize::MAX))).transpose()?.flatten();
+        let was_composed = composed.is_some();
+        let mut evs = match composed { Some(events)=>events, None=>merged_history_with_notices(&hreq)? };
         let mut etag = etag;
         // O ETag não cobre o registro da troca: lido antes de a troca concluir, a resposta não vira cache.
-        if let Some(home) = &handoff_home && !crate::speech::history::transfer_history::insert_handoff_divider(home, &log_name, &hreq.jsonl, &mut evs) {
+        if let Some(home) = &handoff_home && !was_composed && !crate::speech::history::transfer_history::insert_handoff_divider(home, &log_name, &hreq.jsonl, &mut evs) {
             etag = None;
         }
         tail::log_skipped(&log_name, before);

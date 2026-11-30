@@ -430,6 +430,36 @@ Decisão de desenho de 2026-07-30, vale
   Tailscale no servidor). O interruptor nunca muda sozinho: `checked` é o dado, o `onchange` repõe
   o dado e chama a ação, e a ação confirmada é quem muda a lista.
 
+## Configurações do nativo: painel de vidro unificado (29/11/2026)
+
+Decisão do dono, sobre o mock comparativo das propostas A, B e C (aprovada a A). Antes, o lado
+direito das Configurações era um `div` nu sobre o papel de parede: o título rolava junto com a
+página, `settings_box` usava `boxed()` (`panel_alpha() * 0.9`) e sobre imagem ficava mais fraco
+que o próprio painel e sumia, e com a coluna na largura toda o controle de uma linha ficava a mais de
+1.500 px do rótulo numa janela de 1920 px. Substitui a [decisão de 27/11](superado.md#configurações-do-nativo-ocupam-a-largura-do-painel-27112026).
+
+- O conteúdo é um painel irmão da navegação (`render_settings`, `desktop-native/src/app/settings.rs`):
+  na caixa solta, a mesma superfície (`theme::chrome()`), canto de 24 px, borda e sombra; colado, com
+  fundo "em tudo", a mesma `chrome()` translúcida; colado e liso, `theme::settings_panel()`, um degrau
+  ao lado da barra (escuro `#141117`-ish, claro entre a barra e o fundo, para o cartão branco aparecer).
+- Três faixas: cabeçalho fixo fora da rolagem (`PageHeader`: título, explicação na largura de leitura,
+  ações à direita, faixa de filtros/abas/busca e avisos da página), corpo que rola e rodapé fixo do
+  Salvar quando há rascunho. A página devolve `SettingsPage`; título no corpo e margem de topo do
+  primeiro bloco não existem mais.
+- Coluna encostada à esquerda com teto: 960 px (`page_column`), 1240 px nas grades de cartões
+  (`wide_column`: Status, Servidores, Connect e Contas larga) e `READING_WIDTH` no artigo do Manual
+  (960 com o "Nesta página"). O painel em si ocupa toda a largura ao lado da navegação.
+- Cartão (`settings_box`): `theme::settings_card()`. Sobre o vidro é um degrau fixo acima do painel
+  (escuro: tinta clara a 5 %, borda a 12 %; claro: branco a 55 %), nunca cheio, para a Solidez continuar
+  valendo; opaco, o `boxed` da paleta com borda nítida. `section_head` dentro da caixa ganha um tom de
+  topo; as linhas ganham realce de passagem.
+- Dentro de seção com `section_head` a linha não repete o ícone (`setting_row_plain` /
+  `row_plain`). Erro e aviso de página ou de bloco são `settings_alert_banner` (véu da cor do estado
+  a 14 %, borda a 30 %, texto clareado), nunca texto vermelho solto, que some sobre imagem.
+- Tabelas (Skills / MCP): `settings_table_head`/`settings_table_row`, números em `theme::MONO`.
+- A caixa "Ver ao vivo" da Aparência (360 px, opaca, sobre a conversa) não muda: usa só o corpo da
+  página (`SettingsPage::into_body`).
+
 ## Bloco rolável dentro da conversa é `position: relative`, ou o `.sr-only` dele vaza pra lista
 
 
@@ -1394,3 +1424,116 @@ textura de trás.
   que os TTFs.
 - Trocar a Geist pela Inter não mudaria a legibilidade: a 14 px as duas quase não se distinguem.
   A Inter é opção de Aparência, não a fonte padrão.
+
+## Envio que não saiu e envio incerto (27/11/2026)
+
+O `/input` que falha cai em dois baldes: **recusa** (o texto volta ao campo, reenviar é seguro) e
+**incerto** (pode ter chegado; o aviso pede conferir antes de reenviar). Antes, conexão que nem
+abriu e 503 com código do servidor caíam no incerto, e o aviso ficava na tela mesmo depois de a
+mensagem aparecer na conversa.
+
+Medição nesta máquina: 7 dias de diário de uso, 0 envios incertos em 1.695 mensagens recebidas;
+60 dias de transcripts, 0 mensagens duplicadas por falha de envio. O conserto é de correção da
+regra, não de volume: por isso a chave de envio (idempotência) ficou de fora.
+
+- **Recusa só com prova de que nada foi gravado.** Conexão que não abriu (nativo:
+  `reqwest::Error::is_connect() || is_builder()`, em `input_not_sent`), 4xx exceto 408 (prazo
+  vencido no meio do caminho) e 503 com um código da lista abaixo. Todo o resto continua incerto:
+  corte depois de conectar, 5xx sem código, 502/504 de proxy, 200 ilegível, 503 com código fora
+  da lista. A regra tem duas cópias que mudam juntas: `input_not_sent` + `settle_input_refusal`
+  (`desktop-native/src/api/mod.rs`) e `isInputRefusal` (`packages/core/src/api.ts`), cada uma com
+  a lista `INPUT_REFUSED_BEFORE_WRITE`.
+- **Os 503 conferidos em `crates/hangar-server/src/session_write/`**, todos devolvidos antes de
+  qualquer escrita na fila ou no agente:
+
+  | Código | De onde sai |
+  |---|---|
+  | `server_starting` | `startup::guard` (`{"detail":"server_starting"}`, texto no `detail`) |
+  | `runtime_unhealthy` | `route_write` com a entrada doente (`mod.rs`) |
+  | `runtime_unavailable` | `no_runtime`, servidor sem o registro de sessões (`mod.rs`) |
+  | `runtime_watcher` | fila da sessão que abre ou adormecida sem registro (`input.rs`), `bridge.rs` |
+  | `orq_runs_unavailable` | `orchestration_guard` sem conseguir ler as execuções (`mod.rs`) |
+  | `codex_terminal_unadopted` | Codex com terminal adotado que fechou em seguida (`route_write`) |
+  | `codex_sidecar_invalid`, `claude_sidecar_invalid`, `antigravity_sidecar_invalid` | arquivo de sessão sem dono no Rust (`unowned.rs`) |
+  | `erro_lista_indisponivel`, `erro_mux_indisponivel` | lista ou multiplexador fora ao procurar a sessão (`unowned.rs`) |
+
+- **Exceção: `runtime_reply_lost` fica incerto.** As filas da sessão adormecida ou que ainda abre
+  (`queue_while_asleep`, `queue_opening` em `input.rs`) devolvem 503 com o código do ator, e esse
+  código (`runtime/protocol.rs`) pode vir depois de a linha ter sido gravada. Pelo mesmo motivo a
+  lista é fechada: código novo de ator (`other_terminal_life_changed`, `queue_io`) nunca vira
+  recusa sem ser conferido aqui.
+- **O incerto some sozinho quando a conversa mostra a mensagem.** Vale uma `user_msg` com id fora
+  do que estava na tela no Enter, que não começa com `queued-` (a linha da fila não prova entrega),
+  com o mesmo texto (`matches_real` no nativo, `sameMessage` no Expo) e `ts >= Enter − 30 s` (folga
+  para relógio adiantado). Sem `ts` (fala comum do Claude), só vale quando o histórico já estava
+  carregado no Enter e não havia outra mensagem igual a caminho nem no painel "Na fila" (salvo no
+  reenvio do próprio incerto). Igual mandado de outro aparelho e ainda sem eco não aparece em nenhum
+  dos dois: o primeiro eco sem `ts` dele também prova. Cada prova sem `ts` deixa uma linha no
+  `native.log` (sem texto nem nome), para separar esse caso depois. No nativo (`desktop-native/src/delivery.rs`) o texto que voltou ao campo sai
+  dele só se ninguém o mexeu, como no Expo (`mobile/src/stores/chat.ts`).
+- **Expo: queda de rede continua incerta.** O `fetch` do React Native não separa conexão recusada
+  de corte no meio; só o 503 com código passou a ser recusa, e só no `/input`: o 503 do `/steer`
+  continua incerto. `sendInputForServer` e o `request` de `mobile/src/chat/queueDelivery.ts` põem
+  `code` no erro (`failureWithCode`).
+- **`hangar-send` cortado confere na conversa do destino, nunca reenvia.** Lê
+  `/history?limit=40` no mesmo servidor e token do envio, por `HANGAR_SEND_CHECK_SECONDS` (padrão
+  6 s): prova é a fala do mesmo remetente (com ou sem o `servidor::` de quem recebe) e mesmo texto
+  com hora `>= início − 30 s`, a `ts` da fala ou, na linha `queued-…`, a `queued_ts` da entrada
+  na fila; o mesmo texto de outro remetente é outro recado, e fala igual sem hora não prova e deixa
+  incerto (4). Servidor daqui fora antes de consultar os pares externos sai 2, como os outros
+  "nada saiu". Saída 0 "chegou" e 4 em todo o resto (não apareceu na janela, fala igual sem `ts`,
+  conversa ilegível, par externo). Não há saída "não chegou": o corte vem depois de o pedido sair, e
+  o servidor ocupado (ator, fila que abre, trava da sessão) pode gravar o recado depois da janela.
+
+Fora do conserto, notado: sem terminal, `Disposition::Unknown` ou `runtime_reply_lost` no
+`session_write/input.rs` volta 400 `erro_envio_falhou`, que os clientes tratam como recusa (0 casos
+nos 7 dias); e o `SEND_TIMEOUT_S = 30` do `skills/orquestrar/scripts/orq.py` mata o `hangar-send`
+antes da conferência.
+
+## Novidade barra o portão e peça nova ganha dica (28/11/2026)
+
+O aviso de novidade só avisava (`continue-on-error`) e olhava só as pastas dos apps. Em 27–28/11 entraram
+recursos e consertos que a pessoa percebe sem nenhuma novidade nova: o #555 mexeu em 4 arquivos de tela
+e passou só com o aviso; o #579 e o #571 (pergunta da filha ligada) eram só de servidor e nem foram
+cobrados; #566, #568, #559 e #576 saíram com `HANGAR_SEM_NOVIDADE` escolhido pela sessão. A tela de
+Atualizações parou em 27/11 com quatro atualizações chegando depois.
+
+O tour e as dicas do nativo ficaram iguais desde 31/10. Tarefas agendadas, Revisões, aba Revisão, aba
+Mídia e o seletor de modelos ganharam âncora para o "Mostrar no app" da novidade, nenhuma ganhou dica:
+quem já tinha visto o tour nunca soube delas pela tela.
+
+Escolha do dono: o portão falha (mudança nas pastas dos apps ou commit `feat` em qualquer pasta, sem
+arquivo novo), e a dica vira etapa da `hangar-novidade`, travada pelo teste
+`every_anchor_has_a_tour_step_or_a_tip`. As cinco dicas que faltavam entraram no mesmo PR.
+
+## Arquivo para a página do navegador embutido vai por caminho (28/11/2026)
+
+Caso: anexar um vídeo num post do LinkedIn pelo navegador da sessão (nativo do Linux). Reproduzido numa
+página local com `<input type=file>` escondido e um botão que chama `input.click()`:
+
+- O clique no botão não abria nada. O Chromium do Linux roda sem janela, e sem interceptar o seletor
+  (`Page.setInterceptFileChooserDialog`) ele o cancela calado.
+- O agente não tinha verbo para campo de arquivo e tentou passar o arquivo em pedaços por `eval`. O
+  `/cmd` do app tem teto de 128 KB no corpo e respondia 413 sem ler o resto: a conexão fechava com o
+  corpo ainda chegando, e o MCP devolvia "o app desktop não respondeu: error sending request" (medido
+  com 1 MB). Com 300 KB a recusa chegava ("corpo grande demais"), sem dizer o caminho certo.
+
+Decisão:
+
+- No Linux o painel intercepta o seletor desde que a página nasce; com o painel à vista, abre o
+  seletor do sistema e entrega à página o que a pessoa escolher (`DOM.setFileInputFiles`). No Windows
+  o WebView2 já mostra o dele.
+- Verbo `upload <alvo> <arquivo...>` (CLI e tool `browser`): `input[type=file]` recebe direto; botão é
+  clicado e o seletor que ele abre recebe os arquivos; sem alvo, o seletor que a página acabou de
+  abrir. Só o caminho trafega, e o Chromium lê o arquivo do disco.
+- O caminho passa antes pela rota `/file` do servidor da sessão (arquivo citado na conversa, fora do
+  `.git`), a mesma regra dos arquivos do Hangar: o app não decide sozinho o que vai a um site de
+  terceiro. Sessão de outra máquina recebe uma cópia em `~/.hangar/nav/uploads/<pid>/`, com teto de
+  25 s, apagada ao fechar o navegador ou na subida seguinte do app.
+- Corpo acima do teto é lido (até 64 MiB, só para quem tem o token) antes do 413, e a recusa aponta o `upload`.
+- A citação não segura o agente: o próprio comando já cita o caminho, e um site com instrução escondida pode
+  pedir uma chave. Por escolha do dono (29/11), o app recusa caminho sensível conhecido mesmo citado. Pastas
+  só na pasta da pessoa (desta máquina ou `/home/<nome>`, `C:/Users/<nome>` de outra): `.ssh`, `.aws`,
+  `.gnupg`, `.config`, `.hangar` (menos `worktrees`), `.claude*`/`.codex*`; em qualquer lugar, o arquivo
+  temporário do cofre, `.env*`, chaves privadas e arquivos de credencial. Confere o caminho pedido e, na sessão
+  desta máquina, o real; na de outra, o atalho só é visto pelo nome.

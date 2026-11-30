@@ -4,6 +4,7 @@ mod account_tags;
 mod agent_fix;
 mod agy_terms;
 mod antigravity;
+mod auto_continue;
 mod auto_report;
 mod claude_notices;
 mod cliproxy_wizard;
@@ -14,6 +15,7 @@ mod compact_idle;
 mod composer_history;
 mod connect_approval;
 mod connect_email;
+mod connect_remove_computer;
 mod connect_sign_in;
 mod conversation_gallery;
 mod desktop_tool_look;
@@ -26,13 +28,18 @@ mod new_chat_mode;
 mod new_conversation;
 mod no_project;
 mod password_vault;
+mod placement_suggest;
 mod plugins;
+mod resource_catalog;
 mod proxy_update;
 mod adopt_cliproxy;
 mod scheduled_tasks;
 mod hide_from_list;
 mod image_reveal;
+mod linked_children;
+mod kimi_permissions;
 mod rename_suggestion;
+mod row_layout;
 mod search_conversations;
 mod server_status;
 mod session_ports;
@@ -40,6 +47,7 @@ mod sleep_hidden;
 mod speech_pause;
 mod speed_choice;
 mod session_vault;
+mod telemetry_consent;
 mod tour;
 mod updates_manual;
 mod worktree_fresh;
@@ -77,6 +85,7 @@ pub type NewsAnimation = fn(started: Instant, width: Pixels, window: &mut Window
 /// A animação pelo nome do arquivo da novidade (`animacao:`); nome desconhecido = cartão só com texto.
 pub fn animation(name: &str) -> Option<NewsAnimation> {
     match name {
+        "kimi-permissions" => Some(kimi_permissions::render),
         "historico-compositor" => Some(composer_history::render),
         "codex-atividade" => Some(codex_activity::render),
         "etiquetas-maquina-conta" => Some(account_tags::render),
@@ -122,9 +131,16 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "whatsapp-draft" => Some(whatsapp_draft::render),
         "entrar-pelo-connect" => Some(connect_sign_in::render),
         "email-do-connect" => Some(connect_email::render),
+        "connect-remover-computador" => Some(connect_remove_computer::render),
         "portas-da-sessao" => Some(session_ports::render),
         "antigravity" => Some(antigravity::render),
         "termos-antigravity" => Some(agy_terms::render),
+        "contagens-anonimas" => Some(telemetry_consent::render),
+        "maquina-sugerida" => Some(placement_suggest::render),
+        "continuar-depois-da-queda" => Some(auto_continue::render),
+        "skills-mcp" => Some(resource_catalog::render),
+        "filhas-ligadas" => Some(linked_children::render),
+        "linhas-das-sessoes" => Some(row_layout::render),
         _ => None,
     }
 }

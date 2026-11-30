@@ -153,6 +153,9 @@ impl Store {
         self.lock().inflight.get(client_id).is_some_and(|(_, current)| *current != generation)
     }
 
+    /// A chave é de uma reserva viva: o `claude -p` dela já roda, sem sessão até a adoção.
+    pub fn holds(&self, key: &str) -> bool { self.lock().reserves.values().any(|r| r.key == key) }
+
     /// O nome que a reserva `id` segura.
     #[cfg(test)]
     pub fn name_of(&self, id: &str) -> Option<String> { self.lock().reserves.get(id).map(|r| r.name.clone()) }

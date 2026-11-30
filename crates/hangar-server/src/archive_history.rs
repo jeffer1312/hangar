@@ -86,7 +86,11 @@ fn find(st: &AppState, project: &str, sid: &str, a: &Asked) -> Result<(PathBuf, 
         .as_array().into_iter().flatten().filter_map(|row| row["path"].as_str().map(str::to_owned)).collect();
     let w = archive::Where { home: &env.home, env: &env.base, server_projects: &server_projects, config_dirs: &config_dirs, live: &[] };
     let (path, codex_home) = archive::locate(&w, project, sid, a.config_dir.as_deref(), a.provider, a.codex_account.as_deref())?;
-    let Some(codex_home) = codex_home else { return Ok((path, None)) };
+    let Some(codex_home) = codex_home else {
+        let record = transfer::native_record(&env.home,a.provider.name(),&crate::locate::session_key(&path.to_string_lossy()))
+            .map_err(|e|transfer_failed(st,&path,e))?;
+        return Ok((path,record.map(|record|(record,env.home.clone()))));
+    };
     let record = transfer::archive_record(&env.home, &codex_home, &crate::locate::session_key(&path.to_string_lossy()))
         .map_err(|e| transfer_failed(st, &path, e))?;
     Ok((path, record.map(|r| (r, codex_home))))
@@ -165,19 +169,38 @@ fn walk(st: &AppState, dir: &Path, name: &std::ffi::OsStr, out: &mut Vec<PathBuf
     }
 }
 
+fn missing() -> OpenError { OpenError::new(404, "erro_transcript_nao_encontrado", "transcript not found") }
+
+/// `find` como quem pede: o convidado com login lê só a cópia que o Arquivo dele mostra, procurada na
+/// conta dela e conferida depois de achada; a de fora é inexistente.
+fn find_as(st: &AppState, root: Option<&Path>, project: &str, sid: &str, a: &mut Asked) -> Result<(PathBuf, Option<(Value, PathBuf)>), OpenError> {
+    let Some(root) = root else { return find(st, project, sid, a) };
+    let copy = crate::archive_list::guest_copy(st, root, project, sid, a.provider)?.ok_or_else(missing)?;
+    a.config_dir = copy.config_dir.clone();
+    let found = find(st, project, sid, a)?;
+    if copy.opens(&found.0) { Ok(found) } else { Err(missing()) }
+}
+
+/// O dono, ou o convidado com login (a pasta dele, sem escolher conta); `Err` = segue ao `pass`.
+fn caller_query(owner: bool, req: &Request) -> Result<(Option<PathBuf>, Option<String>), ()> {
+    let root = if owner { None } else { crate::archive_list::guest_root(req) };
+    if (!owner && root.is_none()) || req.method() != Method::GET { return Err(()); }
+    let query = match root { Some(_) => Some(crate::archive_list::without_accounts(req.uri().query())), None => req.uri().query().map(str::to_owned) };
+    Ok((root, query))
+}
+
 pub async fn history(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>,
                      RoutePath((project, sid)): RoutePath<(String, String)>, req: Request) -> Response {
     let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner || req.method() != Method::GET { return pass(&st, req, &fwd).await; }
-    let query = req.uri().query().map(str::to_owned);
+    let Ok((root, query)) = caller_query(owner, &req) else { return pass(&st, req, &fwd).await };
     let tail = match crate::auth::query_param(query.as_deref(), "tail") {
         None => 0,
         Some(raw) => match raw.trim().parse::<i64>() { Ok(n) => n, Err(_) => return int_parsing(req.headers(), ["query", "tail"], &raw) },
     };
     let worker = st.clone();
     let done = tokio::task::spawn_blocking(move || -> Result<Outcome, OpenError> {
-        let a = asked(&worker, query.as_deref())?;
-        let (path, transfer) = find(&worker, &project, &sid, &a)?;
+        let mut a = asked(&worker, query.as_deref())?;
+        let (path, transfer) = find_as(&worker, root.as_deref(), &project, &sid, &mut a)?;
         let tail = (tail > 0).then(|| tail.min(TAIL_MAX) as usize);
         let read = match transfer {
             Some((record, owner_home)) => {
@@ -211,6 +234,13 @@ pub async fn history(State(st): State<Arc<AppState>>, ConnectInfo(peer): Connect
 
 /// O histórico inteiro ou as últimas `tail` mensagens com texto.
 pub(crate) fn read_history(st: &AppState, path: &Path, provider: AgentProvider, tail: Option<usize>) -> io::Result<Vec<ChatEvent>> {
+    if let Some(record) = transfer::native_record(&st.accounts.env.home,provider.name(),&crate::locate::session_key(&path.to_string_lossy()))? {
+        let owner = record["destination_meta"]["codex_home"].as_str().map(Path::new).unwrap_or(&st.accounts.env.home);
+        let mut events = transfer::archived_history(&record,path,owner)?;
+        if let Some(n) = tail {events.retain(is_message);events.drain(..events.len().saturating_sub(n));}
+        return Ok(events);
+    }
+
     if provider == AgentProvider::Claude {
         // Nome de fila que não existe: só o transcript, como o `merged_history("__archive__")`.
         let req = HistoryRequest { provider: Provider::Claude, jsonl: path.to_owned(),
@@ -304,22 +334,27 @@ fn no_image() -> Response { json_response(StatusCode::NOT_FOUND, detail_body("er
 pub async fn image(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>,
                    RoutePath((project, sid, uuid, idx)): RoutePath<(String, String, String, String)>, req: Request) -> Response {
     let (fwd, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner || req.method() != Method::GET { return pass(&st, req, &fwd).await; }
+    let Ok((root, query)) = caller_query(owner, &req) else { return pass(&st, req, &fwd).await };
     let Ok(idx) = idx.trim().parse::<i64>() else { return int_parsing(req.headers(), ["path", "idx"], &idx) };
-    let query = req.uri().query().map(str::to_owned);
     let worker = st.clone();
     let done = tokio::task::spawn_blocking(move || -> Result<Outcome, OpenError> {
-        let a = asked(&worker, query.as_deref())?;
+        let mut a = asked(&worker, query.as_deref())?;
+        let absent = |e: OpenError| match e.code {
+            Some("erro_path_invalido" | "erro_transcript_nao_encontrado") => not_found(),
+            _ => e,
+        };
+        // O convidado confere a cópia antes de qualquer leitura, também a da imagem transferida.
+        let checked = match root.as_deref() {
+            Some(root) => Some(find_as(&worker, Some(root), &project, &sid, &mut a).map_err(absent)?),
+            None => None,
+        };
         let found = if uuid.starts_with("transfer:") {
             archived_image(&worker, &sid, &uuid, idx, a.codex_account.as_deref())?
         } else {
-            let (path, transfer) = find(&worker, &project, &sid, &a).map_err(|e| match e.code {
-                Some("erro_path_invalido" | "erro_transcript_nao_encontrado") => not_found(),
-                _ => e,
-            })?;
+            let (path, transfer) = match checked { Some(found) => found, None => find(&worker, &project, &sid, &a).map_err(absent)? };
             match transfer {
-                Some((record, _)) => transfer::historical_image(&record, &uuid, idx).map_err(|e| transfer_failed(&worker, &path, e))?,
-                None => match crate::session_media::find_image(&path, &uuid, idx) {
+                Some((record, _)) if record["destination_meta"]["provider"] != "claude" => transfer::historical_image(&record, &uuid, idx).map_err(|e| transfer_failed(&worker, &path, e))?,
+                _ => match crate::session_media::find_image(&path, &uuid, idx) {
                     Ok(found) => found.map(|(raw, media)| (raw, media.to_owned())),
                     Err(e) => {
                         note(&worker, "arquivo.transcript_ilegivel", &path.to_string_lossy(), e);

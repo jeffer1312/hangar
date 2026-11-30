@@ -6,6 +6,25 @@ use tokio::process::{Child,Command};
 pub const PRIVATE_ENV_KEYS: [&str; 6] = ["HANGAR_INTERNAL_SECRET", "CP_AUTH_TOKEN", "HANGAR_RUNTIME_INSTANCE", "HANGAR_AUTH_CONTEXT", "HANGAR_PLUGIN_TOKEN",
     "HANGAR_SERVER_LISTEN"];
 
+/// Do servidor: nunca para o pane, nem para o cliente que pode subir o servidor tmux.
+pub const SERVER_SECRETS: [&str; 4] = ["CP_AUTH_TOKEN", "HANGAR_INTERNAL_SECRET", "HANGAR_RUNTIME_INSTANCE", "HANGAR_AUTH_CONTEXT"];
+
+pub fn child_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut command = Command::new(program);
+    // O multiplexador e o clipboard não recebem a autoridade privada do servidor.
+    for name in SERVER_SECRETS { command.env_remove(name); }
+    #[cfg(unix)]
+    if let Some(home) = home_cwd() { command.current_dir(home).env("PWD", home); }
+    command
+}
+/// O servidor tmux herda a pasta de quem o sobe e nunca sai dela: pasta de worktree apagada faz
+/// todo pane novo nascer nela, ignorando o `-c`. No psmux o pane herda essa pasta, então fica.
+#[cfg(unix)]
+fn home_cwd() -> Option<&'static std::path::Path> {
+    static HOME: std::sync::LazyLock<Option<std::path::PathBuf>> =
+        std::sync::LazyLock::new(|| std::env::home_dir().filter(|home| home.is_dir()));
+    HOME.as_deref()
+}
 /// Faz o programa gráfico sobreviver aos sinais da sessão do servidor, como `start_new_session`.
 /// No Windows o parâmetro do Python não altera a criação do processo.
 pub fn detach_launch(command: &mut Command) {
@@ -262,6 +281,18 @@ mod windows {
     }
 }
 #[cfg(windows)]pub use windows::CommandTree;
+
+/// Grava um executável de teste sem abrir o arquivo para escrita neste processo: quem grava é um
+/// `install` à parte. Gravado aqui, um filho de outro teste nascido nesse instante herdaria o descritor
+/// de escrita, e rodar o arquivo daria "Text file busy" (ETXTBSY).
+#[cfg(all(unix, any(test, feature = "test-support")))]
+pub fn write_test_executable(path: &std::path::Path, content: impl AsRef<[u8]>) {
+    let source = path.with_extension("conteudo");
+    std::fs::write(&source, content).unwrap();
+    let status = std::process::Command::new("install").arg("-m").arg("755").arg(&source).arg(path).status().unwrap();
+    assert!(status.success(), "install não gravou {}", path.display());
+    std::fs::remove_file(&source).unwrap();
+}
 
 #[cfg(test)]
 mod tests {

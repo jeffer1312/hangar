@@ -44,6 +44,7 @@ fn with_code(error: &RuntimeError) -> String { format!("{} ({})", error.message,
 /// a troca interrompida por pânico, sem fase conhecida, é 500 com o código.
 pub fn mode_refusal(error: &RuntimeError) -> (StatusCode, Value) {
     if error.code == "session_transfer_busy" { return (StatusCode::CONFLICT, busy_body()); }
+    if let Some(refused) = super::guest_refusal(error) { return refused; }
     if error.code == PANICKED {
         return (StatusCode::INTERNAL_SERVER_ERROR, super::detail_body(&error.code, &error.message, json!({})));
     }
@@ -59,6 +60,7 @@ pub fn mode_refusal(error: &RuntimeError) -> (StatusCode, Value) {
 /// O `_reload_session` do Codex: com terminal é 409; fase incerta é 500 com o código; o reinício que
 /// falha é 502, com o código de origem em `params.code`.
 pub fn reload_refusal(error: &RuntimeError) -> (StatusCode, Value) {
+    if let Some(refused) = super::guest_refusal(error) { return refused; }
     match error.code.as_str() {
         "session_transfer_busy" => (StatusCode::CONFLICT, busy_body()),
         "erro_recarregar_so_sem_terminal" => (StatusCode::CONFLICT, super::detail_body(&error.code, &error.message, json!({}))),
@@ -71,8 +73,18 @@ pub fn reload_refusal(error: &RuntimeError) -> (StatusCode, Value) {
 }
 
 pub async fn mode(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let guest = crate::login_guests::gate::login(&req).map(|login| login.guest.clone());
     let (_, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    let (true, Some(name)) = (owner, session_name(req.uri().path())) else { return super::not_owner(&st, peer, req).await };
+    let Some(name) = session_name(req.uri().path()) else { return super::not_owner(&st, peer, req).await };
+    // O convidado troca o modo só da sessão dele: a reabertura segue o spec, na mesma pasta.
+    if !owner && !crate::login_guests::gate::owns(&st, guest.as_ref(), &name).await { return super::not_owner(&st, peer, req).await }
+    let guest = guest.filter(|_| !owner);
+    if let Some(guest) = &guest && !crate::login_guests::gate::session_inside_root(&st, guest, &name).await {
+        let (status, body) = crate::login_guests::gate::outside_root();
+        let mut response = json_response(status, body);
+        cors(req.headers(), response.headers_mut());
+        return response;
+    }
     let Some(runtime) = st.state.runtime.get().cloned() else { return super::no_runtime(req.headers()) };
     let (parts, body) = req.into_parts();
     let Ok(bytes) = to_bytes(body, BODY_LIMIT).await else { return too_large(&parts.headers) };
@@ -94,6 +106,7 @@ pub async fn mode(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
         Some(Relaunched::Claude(Ok(reopened), _)) => (StatusCode::OK, reopened.answer(json!({"ok": true, "terminal": terminal}))),
         Some(Relaunched::Claude(Err(failure), _)) => claude_refusal(CLAUDE_MODE, &failure),
     };
+    let (status, body) = crate::login_guests::gate::kept_answer(&st, guest.as_ref(), &name, (status, body)).await;
     // A identidade da sessão mudou (ou pode ter mudado no meio de uma falha).
     st.list.invalidate();
     let mut response = json_response(status, body);
@@ -275,7 +288,7 @@ async fn antigravity_switch(st: &Arc<AppState>, runtime: &Arc<crate::runtime::ga
 async fn open_agy_terminal(st: &Arc<AppState>, home: &std::path::Path, key: &str, name: &str, conversation: &str) -> Result<(), RuntimeError> {
     let host = crate::session_open::server::ServerHost::new(st.clone()).await;
     let entry = crate::session_open::restore::Entry { name: name.to_owned(), provider: crate::session_open::AgentProvider::Antigravity,
-        conversation: Some(conversation.to_owned()), permission_mode: None, missing_since: None, unit: None };
+        conversation: Some(conversation.to_owned()), transcript: None, permission_mode: None, missing_since: None, unit: None, turn_open: false, last_line: None, guest: None };
     let projects = st.accounts.env.claude_base.join("projects");
     match crate::session_open::restore::resolved_for(home, &projects, key, &entry) {
         Ok(resolved) => crate::session_open::open::open_session(&host, resolved, &crate::session_open::OpenCaller::Owner).await
@@ -353,8 +366,60 @@ pub(crate) async fn reopen_detached(st: &Arc<AppState>, name: &str,
     outcome
 }
 
-pub(crate) async fn during_life_change<T>(st:&AppState,name:&str,work:impl Future<Output = T>) -> T {
-    let Some(share)=st.share.clone() else { return work.await };
+/// O que a troca de vida devolve: recusa antes de mexer (dono desconhecido) ou falha depois (vida nova
+/// sem o convidado), no tipo de erro de cada operação.
+pub(crate) trait LifeOutcome {
+    fn guest_failure(code: &'static str, stopped: bool) -> Self;
+    fn failed(&self) -> bool;
+}
+fn guest_message(code: &str) -> &'static str {
+    if code == crate::login_guests::gate::GUESTS_UNREADABLE { "não sei se a sessão é de um convidado; nada foi trocado" }
+    else { "a sessão trocou de vida, mas não ficou com o convidado" }
+}
+impl<T: LifeOutcome> LifeOutcome for Option<T> {
+    fn guest_failure(code: &'static str, stopped: bool) -> Self { Some(T::guest_failure(code, stopped)) }
+    fn failed(&self) -> bool { self.as_ref().is_none_or(LifeOutcome::failed) }
+}
+impl<V> LifeOutcome for Result<V, RuntimeError> {
+    fn guest_failure(code: &'static str, _: bool) -> Self { Err(RuntimeError::new(code, guest_message(code))) }
+    fn failed(&self) -> bool { self.is_err() }
+}
+impl<V> LifeOutcome for Result<V, ReopenFailure> {
+    fn guest_failure(code: &'static str, stopped: bool) -> Self {
+        Err(ReopenFailure { error: RuntimeError::new(code, guest_message(code)), stopped, landed: None })
+    }
+    fn failed(&self) -> bool { self.is_err() }
+}
+impl<V> LifeOutcome for Result<V, hangar_conversation_transfer::TransferError> {
+    fn guest_failure(code: &'static str, _: bool) -> Self {
+        let status = if code == crate::login_guests::gate::GUESTS_UNREADABLE { 503 } else { 500 };
+        Err(hangar_conversation_transfer::TransferError::new(code).with_status(status))
+    }
+    fn failed(&self) -> bool { self.is_err() }
+}
+
+/// A troca de vida da sessão: sem saber se ela é de um convidado não começa; a do convidado continua dele
+/// na vida nova, ou a operação falha com o código.
+pub(crate) async fn during_life_change<T: LifeOutcome>(st:&AppState,name:&str,work:impl Future<Output = T>) -> T {
+    // Só a sessão que era do convidado passa a ele: registro velho do mesmo nome não leva a do dono.
+    let guest=match crate::login_guests::gate::current_guest(st,name).await {
+        Ok(guest)=>guest,
+        Err(code)=>return T::guest_failure(code,false),
+    };
+    let result=match st.share.clone() {
+        Some(share)=>share_life_change(&share,st,name,work).await,
+        None=>work.await,
+    };
+    let Some(guest)=guest else { return result };
+    match crate::login_guests::gate::keep_guest_owner(st,&guest,name).await {
+        // Falha da própria operação vence: ela já diz o que deu errado.
+        Err(code) if !result.failed()=>T::guest_failure(code,true),
+        _=>result,
+    }
+}
+
+/// Durante a troca a varredura dos convites não os revoga, e no fim o convite passa à vida nova.
+async fn share_life_change<T>(share:&crate::share::ShareState,st:&AppState,name:&str,work:impl Future<Output = T>) -> T {
     share.lives.facts().begin_mode_change(name);
     let result=work.await;
     let (life,uncertain)=match st.state.runtime.get() {
@@ -367,12 +432,8 @@ pub(crate) async fn during_life_change<T>(st:&AppState,name:&str,work:impl Futur
         return result;
     }
     share.lives.facts().set_life(name,life);
-    if let Some(life)=share.lives.life(name,true).await {
-        if let Err(error)=share.store.set_life(name,Some(life.clone())) { tracing::warn!(session=%name,kind=?error.kind(),"convite não acompanhou a vida nova"); }
-        let (base,owned)=(st.accounts.env.claude_base.clone(),name.to_owned());
-        let saved=tokio::task::spawn_blocking(move||crate::session_open::server::guest_set_life(&base,&owned,&life)).await;
-        if !matches!(saved,Ok(Ok(()))) { tracing::warn!(session=%name,"dono-convidado não acompanhou a vida nova"); }
-    }
+    if let Some(life)=share.lives.life(name,true).await
+        && let Err(error)=share.store.set_life(name,Some(life)) { tracing::warn!(session=%name,kind=?error.kind(),"convite não acompanhou a vida nova"); }
     share.lives.facts().set_transfer_uncertain(name,false);
     share.lives.facts().end_mode_change(name);
     result
@@ -405,6 +466,74 @@ pub fn claude_refusal(action: ClaudeAction, failure: &ReopenFailure) -> (StatusC
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn life_state(home: &std::path::Path) -> AppState {
+        let mut st = AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(),
+            auth_token: "dono".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") });
+        let dirs = crate::list::discover_other::Dirs { home: home.into(), claude: home.join(".claude"), codex_home: home.join(".codex"),
+            pi_sessions: home.join("pi"), omp_config: home.join("omp"), omp_agent: home.join("omp/agent"), kimi_home: home.join("kimi") };
+        st.share = crate::share::from_env(Some(home.join("shares.json")), Some(&dirs), "missing-test-mux".into(), None);
+        st.accounts = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(
+            [("HOME".to_owned(), home.to_string_lossy().into_owned())].into()));
+        st.login_guests = Arc::new(crate::login_guests::Service::new(crate::login_guests::Settings {
+            guests: st.accounts.env.claude_base.join("guests.json"), vault: home.join("vault.json"), runtime_config: home.join("config.json"), sync_enabled: false,
+            bootstrap: String::new(), secret: b"fixture".to_vec(), secure: false, rate_max: 10.into(), rate_window: 300.into() }));
+        st.login_guests.store.create("Ana", home.to_str().unwrap(), false, true, "ana".into(), "guest".into()).unwrap();
+        st
+    }
+
+    /// A vida da sessão sem terminal é a chave do sidecar dela.
+    fn put_key(home: &std::path::Path, name: &str, key: &str) {
+        let path = crate::state::parked::sidecar_path(name, home);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, json!({"key": key}).to_string()).unwrap();
+    }
+
+    /// A vida nova vai ao convidado só quando a sessão que mudou era dele: o dono que reusa o nome de uma sessão
+    /// antiga do convidado não a entrega a ele.
+    #[tokio::test]
+    async fn a_life_change_keeps_only_the_guest_that_owned_the_session() {
+        let home = tempfile::tempdir().unwrap();
+        let st = life_state(home.path());
+        let store = st.login_guests.store.clone();
+        store.claim("proj", "ana", Some("k:velha")).unwrap();
+        put_key(home.path(), "proj", "dono1");
+        let _: Result<(), RuntimeError> = during_life_change(&st, "proj", async { put_key(home.path(), "proj", "dono2"); Ok(()) }).await;
+        assert!(store.owner("proj", Some("k:dono2"), false).is_none(), "a sessão do dono ficou com o convidado");
+
+        store.claim("dela", "ana", Some("k:a1")).unwrap();
+        put_key(home.path(), "dela", "a1");
+        let _: Result<(), RuntimeError> = during_life_change(&st, "dela", async { put_key(home.path(), "dela", "a2"); Ok(()) }).await;
+        assert_eq!(store.owner("dela", Some("k:a2"), false).map(|g| g.id).as_deref(), Some("ana"));
+    }
+
+    /// Sem saber de quem é a sessão, a troca não começa: recusa com o código, nunca vira do dono.
+    #[tokio::test]
+    async fn a_life_change_with_an_unknown_owner_is_refused() {
+        let home = tempfile::tempdir().unwrap();
+        let st = life_state(home.path());
+        st.login_guests.store.claim("proj", "ana", Some("k:x")).unwrap();
+        let ran = std::sync::atomic::AtomicBool::new(false);
+        let result: Result<(), RuntimeError> = during_life_change(&st, "proj", async {
+            ran.store(true, std::sync::atomic::Ordering::SeqCst); Ok(())
+        }).await;
+        assert_eq!(result.map_err(|e| e.code), Err(crate::login_guests::gate::GUESTS_UNREADABLE.to_owned()));
+        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst), "a troca não roda");
+        let (status, _) = super::super::busy_refusal(&RuntimeError::new(crate::login_guests::gate::GUESTS_UNREADABLE, "x")).expect("recusa própria");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    /// A vida nova que não fica com o convidado falha a troca, com o código.
+    #[tokio::test]
+    async fn a_life_change_that_loses_the_guest_fails() {
+        let home = tempfile::tempdir().unwrap();
+        let st = life_state(home.path());
+        st.login_guests.store.claim("dela", "ana", Some("k:a1")).unwrap();
+        put_key(home.path(), "dela", "a1");
+        let sidecar = crate::state::parked::sidecar_path("dela", home.path());
+        let result: Result<(), RuntimeError> = during_life_change(&st, "dela", async { std::fs::remove_file(&sidecar).unwrap(); Ok(()) }).await;
+        assert_eq!(result.map_err(|e| e.code), Err("guest_life_unknown".to_owned()));
+    }
 
     #[test]
     fn mode_refusals_keep_the_python_codes() {

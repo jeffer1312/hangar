@@ -16,6 +16,8 @@ import { SessionSettingsContent, SessionSettingsFrame, SessionSettingsLink } fro
 import { SettingsList } from '../ui/SettingsList';
 import { Icon, type IconName } from '../ui/Icon';
 import * as m from '../paraglide/messages';
+import { reportTourAction } from '../features/tour/anchors';
+import { useTourAnchor } from '../features/tour/TourAnchor';
 import { useModelControl } from '../features/pills/modelControl';
 import { useEffortControl } from '../features/pills/effortControl';
 import { SPEED_TIERS, speedHint, speedLabel, useServiceTierControl } from '../features/pills/serviceTierControl';
@@ -23,7 +25,7 @@ import { haptic } from '../ui/haptics';
 import { usePermissionControl } from '../features/pills/permissionControl';
 import { approvalShortLabel, useCodexApproval } from '../features/pills/codexApproval';
 import { permissionLabel } from '../features/pills/permissionLabel';
-import { reconcileChosen, type Chosen } from '../features/pills/pills';
+import { effortLabel, reconcileChosen, type Chosen } from '../features/pills/pills';
 
 interface Props {
   serverId: string;
@@ -31,23 +33,21 @@ interface Props {
   provider: string | null;
   headless: boolean;
   openRequest?: { which: 'model' | 'effort' | 'mode' | 'account' | 'usage'; n: number } | null;
+  /** Id da peça para o tour: o próprio botão da pílula, sem nó a mais entre ela e o Enviar. */
+  tourAnchor?: string;
 }
 
 const MODE_ICON: Record<string, IconName> = {
-  manual: 'Hand', auto: 'Sparkles', acceptEdits: 'Pencil', plan: 'Diamond', bypassPermissions: 'Zap', dontAsk: 'ShieldOff',
+  yolo: 'ShieldCheck', manual: 'Hand', auto: 'Sparkles', acceptEdits: 'Pencil', plan: 'Diamond', bypassPermissions: 'Zap', dontAsk: 'ShieldOff',
 };
 const APPROVAL_ICON: Record<string, IconName> = { 'Ask for approval': 'Hand', 'Approve for me': 'Sparkles', 'Full Access': 'Zap' };
-const LEVEL: Record<string, () => string> = {
-  low: m.reasoning_level_low, medium: m.reasoning_level_medium, high: m.reasoning_level_high,
-  xhigh: m.reasoning_level_xhigh, max: m.reasoning_level_max, ultra: m.reasoning_level_ultra,
-};
-const effortLabel = (lv: string) => LEVEL[lv.toLowerCase()]?.() ?? lv.charAt(0).toUpperCase() + lv.slice(1);
 
-export function SessionSettingsButton({ serverId, name, provider, headless, openRequest }: Props) {
+
+export function SessionSettingsButton({ serverId, name, provider, headless, openRequest, tourAnchor }: Props) {
   const router = useRouter();
   const server = useServers((s) => s.servers.find((row) => row.id === serverId) ?? null);
-  const canSwitchAccount = provider === 'claude' && !!server && !server.removed && !server.invite && !server.inviteEnded;
   const session = useSessions((s) => s.rows.find((row) => row.serverId === serverId && row.name === name) ?? null);
+  const canSwitchAccount = (provider === 'claude' || provider === 'antigravity') && session?.guest_kind !== 'pair' && !!server && !server.removed && !server.invite && !server.inviteEnded;
   const account = session ? sessionAccountLabel(session) : null;
   const chat = chatStore(serverId, name);
   const statusLine = chat.use((s) => s.statusLine);
@@ -57,8 +57,8 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const [tab, setTab] = useState<'model' | 'session' | 'usage'>('model');
   const [detail, setDetail] = useState<'models' | 'effort' | 'mode' | 'approval' | 'providers' | null>(null);
   const [providerBusy, setProviderBusy] = useState(false);
-  const providerInventory = useClaudeProviderEngines(server, open && canSwitchAccount && !!session?.lifecycle_id);
-  const source = session?.lifecycle_id && session.jsonl && !session.guest_kind && canSwitchAccount
+  const providerInventory = useClaudeProviderEngines(server, open && provider === 'claude' && canSwitchAccount && !!session?.lifecycle_id);
+  const source = provider === 'claude' && session?.lifecycle_id && session.jsonl && !session.guest_kind && canSwitchAccount
     ? { lifecycle_id: session.lifecycle_id, jsonl: session.jsonl, headless: !!session.headless, engine: session.engine ?? null,
       engine_account: session.engine_account ?? null, engine_binding: session.engine_binding ?? null } : null;
   const providerCatalog = source && server && providerInventory.result?.inventory?.claude_provider_switch ? providerInventory.result.inventory : null;
@@ -85,7 +85,7 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const isCodex = provider === 'codex';
   const isClaude = !provider || provider === 'claude';
   const permission = usePermissionControl({ serverId, name,
-    provider: isCodex ? 'codex' : isClaude ? 'claude' : provider === 'antigravity' ? 'antigravity' : null });
+    provider: isCodex ? 'codex' : isClaude ? 'claude' : provider === 'antigravity' ? 'antigravity' : provider === 'kimi' ? 'kimi' : null });
   const approval = useCodexApproval({ serverId, name, headless, enabled: isCodex });
   const choose = useCallback((next: Chosen) => { setChosen(next); setTab('model'); setDetail(null); }, []);
   const model = useModelControl({ serverId, name, provider, chosen, onChosen: choose, close });
@@ -118,7 +118,7 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
     ? (isCodex && !plan ? (approval.current ? APPROVAL_ICON[approval.current] : undefined) : MODE_ICON[permission.current])
     : undefined;
   const modeText = permission.current
-    ? (isCodex ? (plan ? m.chat_mode_plan() : m.chat_mode_normal()) : permissionLabel(permission.current)) : null;
+    ? (isCodex ? (plan ? m.chat_mode_plan() : m.chat_mode_normal()) : permissionLabel(permission.current, provider ?? undefined)) : null;
   const pickMode = async (mo: string) => {
     if (mo === permission.current || await permission.select(mo)) setDetail(null);
   };
@@ -136,7 +136,7 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
     </>;
   const modeControls = permission.enabled ? <>
       {permission.options.length ? <SettingsList comfortable searchable={false}
-        items={permission.options.map((mo) => ({ id: mo, label: isCodex ? (mo === 'plan' ? m.chat_mode_plan() : m.chat_mode_normal()) : permissionLabel(mo), selected: mo === permission.current, disabled: permission.applying }))}
+        items={permission.options.map((mo) => ({ id: mo, label: isCodex ? (mo === 'plan' ? m.chat_mode_plan() : m.chat_mode_normal()) : permissionLabel(mo, provider ?? undefined), selected: mo === permission.current, disabled: permission.applying }))}
         onPick={(mo) => void pickMode(mo)} /> : null}
       {permission.probing ? <Skeleton rows={1} /> : permission.canProbe ? <Probe hint={m.native_mode_probe_hint()} onPress={() => void permission.probe()} />
         : permission.noCycle ? <Empty text={m.permissao_sem_ciclo()} /> : null}
@@ -153,7 +153,7 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const featured = model.items.slice(0, 3);
   const selected = model.items.find(it => it.selected);
   if (selected && !featured.includes(selected)) featured.splice(2, 1, selected);
-  return <SessionSettingsControl open={open} onOpen={() => { setTab('model'); setDetail(null); setOpen(true); }} onClose={close}
+  return <SessionSettingsControl tourAnchor={tourAnchor} open={open} onOpen={() => { reportTourAction('model'); setTab('model'); setDetail(null); setOpen(true); }} onClose={close}
     model={model} effort={effort} fast={fast} plan={plan} icon={icon} modeText={modeText}
     panel={<Sheet open={open} onDismiss={() => {
       const action = afterDismiss.current;
@@ -229,19 +229,23 @@ export type FastView = Pick<ReturnType<typeof useServiceTierControl>, 'tier' | '
   Partial<Pick<ReturnType<typeof useServiceTierControl>, 'hidden' | 'fast' | 'ultrafast' | 'loading' | 'applying' | 'error' | 'notice' | 'load'>>;
 
 // A criação entrega escolhas locais; só o controlador do chat conhece uma sessão viva.
-export function SessionSettingsControl({ open, onOpen, onClose, model, effort, fast, plan = false, icon, glyph, leading, modeText, header, children, panel }: {
+export function SessionSettingsControl({ open, onOpen, onClose, model, effort, fast, plan = false, icon, glyph, leading, modeText, header, children, panel, tourAnchor }: {
   open: boolean; onOpen: () => void; onClose: () => void;
   model: ModelView; effort: EffortView; fast: FastView;
   // `glyph`: o chip mostra só ele e a seta; modelo e esforço seguem no valor lido e no painel.
   // `leading`: vem antes do modelo e do esforço, como o logo do agente na pílula do PC.
   plan?: boolean; icon?: IconName; glyph?: ReactNode; leading?: ReactNode; modeText?: string | null; header?: ReactNode; children?: ReactNode; panel?: ReactNode;
+  tourAnchor?: string;
 }) {
   const { theme } = useUnistyles();
-  const anchor = useRef<View>(null);
+  const anchor = useRef<View | null>(null);
+  const tour = useTourAnchor(tourAnchor ?? null);
+  const tourRef = tour.ref;
+  const setAnchor = useCallback((view: View | null) => { anchor.current = view; tourRef(view); }, [tourRef]);
   const tint = plan ? theme.tokens.accent.base : theme.tokens.text.secondary;
   const effortText = !plan && !effort.hidden && effort.value ? effort.value : null;
   return <>
-    <Pressable ref={anchor} onPress={onOpen} hitSlop={{ top: 7, bottom: 7 }}
+    <Pressable ref={setAnchor} onLayout={tour.onLayout} onPress={onOpen} hitSlop={{ top: 7, bottom: 7 }}
       style={({ pressed }) => [styles.chip, { backgroundColor: plan ? theme.tokens.accent.dim : pressed ? theme.tokens.bg.hover : theme.tokens.fillSubtle }]}
       accessibilityRole="button" accessibilityLabel={m.composer_session_settings()} accessibilityHint={m.composer_session_settings_hint()}
       accessibilityValue={{ text: [modeText, model.display, effortText, fast.tier !== 'default' ? speedLabel(fast.tier) : null].filter(Boolean).join(', ') }}>

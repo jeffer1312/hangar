@@ -30,6 +30,8 @@ import {
 import { HomeIntroMark, HomeQuietMark } from './HomeAmbient';
 import { useHomeDictation } from './useHomeDictation';
 import * as m from '../../paraglide/messages';
+import { TourHidden, useTourAnchor } from '../tour/TourAnchor';
+import { reportTourAction } from '../tour/anchors';
 
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 const RISE_SPRING = { damping: 18, stiffness: 210, mass: 1 };
@@ -70,6 +72,9 @@ type Props = {
   commandSource?: NewChatCommandSource | null;
   // Distância fixa do topo da janela até a tela; sem ela o recuo do teclado é medido na janela.
   keyboardOffset?: number;
+  // "Abrir na <máquina>" da regra de projeto: `server` encaminha o pedido para `at`, que a máquina informa como `machine`;
+  // a tentativa, a primeira mensagem e a conversa ficam em `at`.
+  forward?: { at: Server; machine: string } | null;
 };
 
 // O form remonta ao trocar de máquina: o que já foi digitado e anexado vai junto.
@@ -109,14 +114,15 @@ function HistoryButton({ onPress, disabled, busy }: { onPress: () => void; disab
 export function NewConversation({
   server, destination, destinationPending, providerLabel, folderPanel,
   topPills, optionPills, providerChip, resume, notices, optionNotice, body, takePrewarm, resumePrewarm, blocked, keyboardOffset, home,
-  commandSource = null,
+  commandSource = null, forward = null,
 }: Props) {
   const collapsed = home?.mode === 'sessions';
+  const launcherAnchor = useTourAnchor(home && collapsed ? 'home-new' : null);
   const input = useRef<TextInput>(null);
   const focusedRequest = useRef(0);
   const router = useRouter();
   const { theme } = useUnistyles();
-  const serverId = server.id;
+  const serverId = (forward?.at ?? server).id;
   const attempt = useNewConversation((s) => s.attempts[serverId] ?? null);
   const issue = useNewConversation((s) => s.issues[serverId] ?? null);
   const busy = useNewConversation((s) => !!s.busy[serverId]);
@@ -292,10 +298,12 @@ export function NewConversation({
     if (!body || blocked || busy || !restored || recording || (!text.trim() && !attachment) || submitting.current) return;
     submitting.current = true;
     try {
-      const ticket = takePrewarm?.() ?? null;
+      // A reserva é desta máquina: encaminhada, a sessão nasce fria lá.
+      const ticket = forward ? null : takePrewarm?.() ?? null;
       await beginAttempt(serverId, {
         body: ticket ? { ...body, prewarm: ticket.id } : body, reserveName: ticket?.name,
         text, attachment: attachment ? withoutUpload(attachment) : null,
+        forward: forward ? { via: server.id, machine: forward.machine } : null,
       });
       if (!useNewConversation.getState().attempts[serverId]?.sessionName) resumePrewarm?.();
       await advanceOnce();
@@ -368,7 +376,7 @@ export function NewConversation({
       <View style={styles.middle}>
       {home ? <Animated.View style={[styles.homeList, listStyle]} pointerEvents={collapsed ? 'auto' : 'none'}
         accessibilityElementsHidden={!collapsed} importantForAccessibility={collapsed ? 'auto' : 'no-hide-descendants'}>
-        {home.sessions}
+        <TourHidden.Provider value={!collapsed}>{home.sessions}</TourHidden.Provider>
       </Animated.View> : null}
       <Animated.View style={[styles.states, home && conversationStyle]} pointerEvents={collapsed ? 'none' : 'auto'}
         accessibilityElementsHidden={collapsed} importantForAccessibility={collapsed ? 'no-hide-descendants' : 'auto'}>
@@ -449,8 +457,9 @@ export function NewConversation({
         onLayout={(event) => { launcherHeight.value = event.nativeEvent.layout.height; }}>
         <Glass variant="chrome" style={styles.launcher}>
           <View style={styles.launcherRow}>
-            <Pressable style={styles.launcherText} accessibilityRole="button" accessibilityLabel={m.home_new_conversation()}
-              onPress={() => home.onNewConversation(true)}>
+            <Pressable ref={launcherAnchor.ref} onLayout={launcherAnchor.onLayout} collapsable={false} style={styles.launcherText}
+              accessibilityRole="button" accessibilityLabel={m.home_new_conversation()}
+              onPress={() => { reportTourAction('new'); home.onNewConversation(true); }}>
               <Icon name="SquarePen" size={18} color={theme.tokens.text.secondary} />
               <Text style={styles.hint} numberOfLines={1}>{m.home_new_conversation()}</Text>
             </Pressable>

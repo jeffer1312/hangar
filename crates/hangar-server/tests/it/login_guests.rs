@@ -43,12 +43,44 @@ async fn login_guests_public_gate_denies_owner_routes_before_upstream() {
     let task=tokio::spawn(async move { axum::serve(listener,hangar_server::routes::router(Arc::new(state))
         .into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap(); });
     let client=reqwest::Client::new();
-    for path in ["/api/config", "/api/voice", "/api/peers", "/api/sessions/owner/share", "/api/push/vapid", "/api/push/settings", "/api/push/subscribe", "/api/push/mute", "/api/push/quiet-hours", "/api/push/expo/subscribe"] {
+    for path in ["/api/config", "/api/peers", "/api/sessions/owner/share", "/api/push/vapid", "/api/push/settings", "/api/push/subscribe", "/api/push/mute", "/api/push/quiet-hours", "/api/push/expo/subscribe"] {
         let response=client.get(format!("http://{address}{path}")).bearer_auth("guest").send().await.unwrap();
         assert_eq!(response.status().as_u16(),403,"GUE-030/032: {path}");
         let body:Value=response.json().await.unwrap();
         assert_eq!(body["detail"]["code"],"erro_fora_do_convidado");
     }
+    // A voz atende o convidado com o acesso dele: o GET comum chega ao handler, que pede o WebSocket.
+    let voice=client.get(format!("http://{address}/api/voice")).bearer_auth("guest").send().await.unwrap();
+    assert_eq!(voice.status().as_u16(),400);
+    assert_eq!(voice.json::<Value>().await.unwrap()["error_code"],"voice_websocket_required");
+    task.abort();
+}
+
+/// O ditado atende convidado (a organização pelo harness do dono fica de fora no próprio handler):
+/// o porteiro do login não pode barrá-lo antes da rota.
+#[tokio::test]
+async fn login_guest_dictation_reaches_the_handler() {
+    use hangar_server::login_guests::{Service, Settings};
+    let home = crate::physical_tempdir();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut state = AppState::new(Config { listen:address,
+        internal_secret:"fixture".into(), auth_token:"owner".into(), log_path:None,
+        trusted:TrustedHosts::parse("127.0.0.1") });
+    let service = Service::new(Settings { guests:home.path().join("guests.json"), vault:home.path().join("vault.json"),
+        runtime_config:home.path().join("runtime-config.json"), sync_enabled:false, bootstrap:String::new(),
+        secret:b"fixture".to_vec(), secure:false, rate_max:10.into(), rate_window:300.into() });
+    service.store.create("Ana", home.path().to_str().unwrap(), false, true, "ana".into(), "guest".into()).unwrap();
+    state.share = None;
+    state.login_guests = Arc::new(service);
+    let task=tokio::spawn(async move { axum::serve(listener,hangar_server::routes::router(Arc::new(state))
+        .into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap(); });
+    let response=reqwest::Client::new().post(format!("http://{address}/api/dictation/transcribe")).bearer_auth("guest")
+        .header("content-type","application/octet-stream").body(Vec::<u8>::new()).send().await.unwrap();
+    let status=response.status().as_u16();
+    let body:Value=response.json().await.unwrap();
+    // A recusa do próprio handler para áudio vazio prova que o porteiro deixou passar.
+    assert_eq!((status, body["detail"]["code"].as_str()), (400, Some("transcription_audio_empty")), "{body}");
     task.abort();
 }
 
@@ -110,6 +142,70 @@ async fn login_guest_whoami_is_the_rust_403() {
     assert_eq!(response.status().as_u16(),403);
     let body:Value=response.json().await.unwrap();
     assert_eq!(body,serde_json::json!({"detail":{"code":"erro_fora_do_convidado","params":{},"msg":"fora do acesso do convidado"}}));
+    task.abort();
+}
+
+/// Sobe o roteador com a convidada Ana (token `guest`) dona da sessão `dela`; `sees_owner`: ela vê as do dono.
+async fn serve_ana(sees_owner: bool) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+    use hangar_server::login_guests::{Service, Settings};
+    let home = crate::physical_tempdir();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut state = AppState::new(Config { listen:address,
+        internal_secret:"fixture".into(), auth_token:"owner".into(), log_path:None,
+        trusted:TrustedHosts::parse("127.0.0.1") });
+    let service = Service::new(Settings { guests:home.path().join("guests.json"), vault:home.path().join("vault.json"),
+        runtime_config:home.path().join("runtime-config.json"), sync_enabled:false, bootstrap:String::new(),
+        secret:b"fixture".to_vec(), secure:false, rate_max:10.into(), rate_window:300.into() });
+    service.store.create("Ana", home.path().to_str().unwrap(), sees_owner, true, "ana".into(), "guest".into()).unwrap();
+    service.store.claim("dela", "ana", None).unwrap();
+    state.share = None;
+    state.login_guests = Arc::new(service);
+    let task=tokio::spawn(async move { let _home = home; axum::serve(listener,hangar_server::routes::router(Arc::new(state))
+        .into_make_service_with_connect_info::<std::net::SocketAddr>()).await.unwrap(); });
+    (address, task)
+}
+
+/// O andamento da criação atende o convidado com login que o porteiro já identificou.
+#[tokio::test]
+async fn login_guest_reads_the_creation_progress() {
+    let (address, task) = serve_ana(false).await;
+    let response = reqwest::Client::new().get(format!("http://{address}/api/sessions/creation-progress?name=dela-nova"))
+        .bearer_auth("guest").send().await.unwrap();
+    let status = response.status().as_u16();
+    let body: Value = response.json().await.unwrap_or_default();
+    assert_eq!(status, 200, "{body}");
+    task.abort();
+}
+
+/// Ver as sessões do dono não dá ao convidado com login o poder de fechá-las: o DELETE só alcança a dele.
+#[tokio::test]
+async fn login_guest_closes_only_its_own_sessions() {
+    let (address, task) = serve_ana(true).await;
+    let client = reqwest::Client::new();
+    let owner = client.delete(format!("http://{address}/api/sessions/do-dono")).bearer_auth("guest").send().await.unwrap();
+    let status = owner.status().as_u16();
+    let body: Value = owner.json().await.unwrap();
+    assert_eq!((status, body["detail"]["code"].as_str()), (403, Some("erro_fora_do_convidado")), "{body}");
+    let own = client.delete(format!("http://{address}/api/sessions/dela")).bearer_auth("guest").send().await.unwrap();
+    let body: Value = own.json().await.unwrap();
+    assert_ne!(body["detail"]["code"], "erro_fora_do_convidado", "a própria sessão chega ao fechamento: {body}");
+    task.abort();
+}
+
+/// Rotas de sessão só do dono recusam o convidado com login no porteiro: 403 sem contar senha errada, nunca o 401.
+#[tokio::test]
+async fn login_guest_owner_session_routes_are_the_gate_403() {
+    let (address, task) = serve_ana(false).await;
+    let client = reqwest::Client::new();
+    for (method, route) in [("POST", "browser-cmd"), ("POST", "ports/5173/stop"), ("POST", "engine/model"),
+        ("POST", "engine/provider"), ("GET", "work-review"), ("PUT", "work-review/draft")] {
+        let response = client.request(method.parse().unwrap(), format!("http://{address}/api/sessions/dela/{route}")).bearer_auth("guest")
+            .header("content-type", "application/json").body("{}").send().await.unwrap();
+        let status = response.status().as_u16();
+        let body: Value = response.json().await.unwrap_or_default();
+        assert_eq!((status, body["detail"]["code"].as_str()), (403, Some("erro_fora_do_convidado")), "{method} {route}: {body}");
+    }
     task.abort();
 }
 
@@ -457,4 +553,20 @@ mod guest_accounts {
         let (status, refused, _) = call(&enabled, true, "127.0.0.1", "POST", "/api/guest-accounts", Some(account("Jeff.F", Some("y"))), None).await;
         assert_eq!((status, refused["detail"]["code"].as_str()), (409, Some("erro_usuario_em_uso")), "o nome do dono do cofre antigo fica com ele");
     }
+}
+
+/// Duas aberturas com o mesmo nome: a que falha e solta a marca não tira a da outra, ainda antes do dono gravado.
+#[test]
+fn an_opening_that_ends_never_drops_the_mark_of_another_with_the_same_name() {
+    use hangar_server::login_guests::{Service, Settings};
+    let home = crate::physical_tempdir();
+    let service = Service::new(Settings { guests:home.path().join("guests.json"), vault:home.path().join("vault.json"),
+        runtime_config:home.path().join("runtime-config.json"), sync_enabled:false, bootstrap:String::new(),
+        secret:b"fixture".to_vec(), secure:false, rate_max:10.into(), rate_window:300.into() });
+    service.hold_opening("proj", "ana");
+    service.hold_opening("proj", "ana");
+    service.release_opening("proj");
+    assert_eq!(service.opening_owner("proj").as_deref(), Some("ana"), "a primeira abertura segue marcada");
+    service.release_opening("proj");
+    assert_eq!(service.opening_owner("proj"), None);
 }

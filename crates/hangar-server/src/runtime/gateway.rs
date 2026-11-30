@@ -1,4 +1,4 @@
-use super::{actor::{LaunchConfig,PolicyClient,RuntimeActor,RuntimeEngine,RuntimeHandle},cano,process,protocol::*,queue::{Action,QueueActor,State as QueueState,Status,Store,acquire_lease_within}};
+use super::{actor::{LaunchConfig,PolicyClient,RuntimeActor,RuntimeEngine,RuntimeHandle},cano,process,protocol::*,queue::{Action,QueueActor,State as QueueState,Status,Store,acquire_lease_within,open_observed_store}};
 use super::codex_terminal::{Adoption,AdoptionCell,CodexTerminalTarget};
 use axum::{Router,body::to_bytes,extract::{ConnectInfo,State,Request},http::StatusCode,
     middleware::{self,Next},response::{IntoResponse,Response,sse::{Event,KeepAlive,Sse}},routing::{get,post}};
@@ -133,6 +133,8 @@ pub struct RuntimeRegistry {
     limits:std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<LimitHit>>,
     /// O mesmo vigia, para a sessão cuja conta teve o login recusado.
     auth_refusals:std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<AuthHit>>,
+    /// Quem continua sozinho depois da parada passageira (`auto_continue`).
+    stops:std::sync::OnceLock<tokio::sync::mpsc::UnboundedSender<hangar_auto_continue::StopHit>>,
     /// Sessões Claude paradas no limite à espera da troca: a fila não entrega nada até ela terminar.
     limit_holds:std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// Troca de agente pedida com a sessão trabalhando: a fila para até a troca terminar, e o que estiver
@@ -225,7 +227,7 @@ async fn open_store(state_path:&std::path::Path,projection_dir:&std::path::Path,
     let call_id = format!("open-recover:{}:{}:{}",std::process::id(),epoch_s,OPENS.fetch_add(1,std::sync::atomic::Ordering::Relaxed));
     tokio::task::spawn_blocking(move || {
         let _lease = lease;
-        let mut store = Store::open(&state_path,&projection_dir,initial)?;
+        let mut store = open_observed_store(&state_path,&projection_dir,initial)?;
         if store.state().generation != generation { return Ok(Err(failure("runtime_generation"))); }
         store.exec(generation,&call_id,ClockSample { monotonic_s:0.0,epoch_s },Action::Recover)?;
         store.ensure_projection()?;
@@ -456,7 +458,7 @@ impl RuntimeRegistry {
         Self { startup: Default::default(), other:std::sync::OnceLock::new(), diag:crate::diag::DiagClient::new(),reopening:Default::default(),terminal_problems:Default::default(),terminal_status:Default::default(),heal_attempts:Default::default(),interactions:None,entries:Arc::new(Mutex::new(BTreeMap::new())),terminal_states:None,terms:None,events:broadcast::channel(1024).0,
             policy:PolicyClient::new().with_preparation(preparation),instance,lifecycle:Mutex::new(BTreeMap::new()),revisions:Mutex::new(BTreeMap::new()),mods:None,plugin:None,ingress:Default::default(),
             respawn_base:Duration::from_secs(5),reconnect_waits:Default::default(),permissions:None,processes:Arc::new(crate::list::procs::SystemProcs::default()),live:Default::default(),codex_owned:Default::default(),hubs:std::sync::OnceLock::new(),self_ref:std::sync::OnceLock::new(),
-            watcher:std::sync::OnceLock::new(),watcher_pending:tokio::sync::watch::channel(false).0,codex_wake:Arc::new(tokio::sync::Notify::new()),native:Default::default(),limits:std::sync::OnceLock::new(),auth_refusals:std::sync::OnceLock::new(),limit_holds:Default::default(),handoffs:Default::default(),waking:Default::default(),rewake:Default::default() }
+            watcher:std::sync::OnceLock::new(),watcher_pending:tokio::sync::watch::channel(false).0,codex_wake:Arc::new(tokio::sync::Notify::new()),native:Default::default(),limits:std::sync::OnceLock::new(),auth_refusals:std::sync::OnceLock::new(),stops:std::sync::OnceLock::new(),limit_holds:Default::default(),handoffs:Default::default(),waking:Default::default(),rewake:Default::default() }
     }
     /// Prova de vida para o watchdog do systemd: o mapa das entradas não está preso por ninguém.
     pub async fn responsive(&self) {
@@ -473,6 +475,21 @@ impl RuntimeRegistry {
     /// Liga a troca de conta no limite; sem ela o aviso de limite só fica no estado da sessão.
     pub fn set_limit_sink(&self,sink:tokio::sync::mpsc::UnboundedSender<LimitHit>) { let _ = self.limits.set(sink); }
     pub fn set_auth_sink(&self,sink:tokio::sync::mpsc::UnboundedSender<AuthHit>) { let _ = self.auth_refusals.set(sink); }
+    /// Liga a continuação depois da parada passageira; sem ela o fim de turno só fica no estado da sessão.
+    pub fn set_stop_sink(&self,sink:tokio::sync::mpsc::UnboundedSender<hangar_auto_continue::StopHit>) { let _ = self.stops.set(sink); }
+    /// Todo fim de turno passa aqui; só a parada passageira perdida vai ao diário, o fim normal é a maioria.
+    pub fn turn_stopped(&self,hit:hangar_auto_continue::StopHit) {
+        let transient = hit.kind.is_transient();
+        let name = hit.name.clone();
+        let code = match self.stops.get() {
+            None => "stop_sink_absent",
+            Some(sink) => match sink.send(hit) { Ok(()) => return, Err(_) => "stop_sink_closed" },
+        };
+        if transient && crate::warn_limit::allow(Some(name.as_str()),code) {
+            tracing::warn!(session=%name,code,"parada passageira sem a agenda de continuar; o turno fica parado");
+            self.diag.report("runtime.stop_sink_closed",&name,code,"a agenda de continuar sozinho não recebeu a parada passageira");
+        }
+    }
     /// A fila do Claude para já, no mesmo passo do aviso: o que estiver nela iria para a conta esgotada.
     /// `true`: o vigia recebeu. Sem vigia vai ao diário.
     pub fn usage_limit(&self,hit:LimitHit) -> bool {
@@ -771,7 +788,7 @@ impl RuntimeRegistry {
             let (state_path,lease_path) = super::codex_terminal::queue_files(&queue_dir,&key);
             if let Some(dir) = state_path.parent() { std::fs::create_dir_all(dir).map_err(|_|failure("queue_io"))?; }
             let _lease = acquire_lease_within(&lease_path,Duration::from_secs(3)).map_err(|_|RuntimeError::new("runtime_lease","a fila da sessão já tem dono"))?;
-            let mut store = Store::open(&state_path,&queue_dir,QueueState::new(&key,1,&name,Vec::new())).map_err(|_|failure("queue_io"))?;
+            let mut store = open_observed_store(&state_path,&queue_dir,QueueState::new(&key,1,&name,Vec::new())).map_err(|_|failure("queue_io"))?;
             let epoch_s = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64());
             let generation = store.state().generation;
             store.exec(generation,&call_id,ClockSample { monotonic_s:0.0,epoch_s },action).map_err(|_|failure("queue_io"))
@@ -788,7 +805,7 @@ impl RuntimeRegistry {
             let (state_path,lease_path) = super::codex_terminal::queue_files(&queue_dir,&key);
             if !state_path.exists() { return Ok(0); }
             let _lease = acquire_lease_within(&lease_path,Duration::from_secs(3)).map_err(|_|RuntimeError::new("runtime_lease","a fila da sessão já tem dono"))?;
-            let mut store = Store::open(&state_path,&queue_dir,QueueState::new(&key,1,"",Vec::new())).map_err(|_|failure("queue_io"))?;
+            let mut store = open_observed_store(&state_path,&queue_dir,QueueState::new(&key,1,"",Vec::new())).map_err(|_|failure("queue_io"))?;
             let generation = store.state().generation;
             let rows:Vec<Value> = store.state().rows.iter()
                 .filter(|row|super::queue::row_waits(row) && row["ts"].as_f64().is_some_and(|ts|ts >= since)).cloned().collect();
@@ -2340,7 +2357,7 @@ impl RuntimeRegistry {
                 // Ator parado e processo morto: falha ao gravar o fechamento na fila não prende a sessão
                 // em `runtime_stopping`; vai ao log e ao diário, e a entrada sai.
                 let recorded:std::io::Result<Option<Store>>=(|| {
-                    let mut store=Store::open(&closed.state_path,&closed.projection,QueueState::new(key,generation,&closed.name,vec![]))?;
+                    let mut store=open_observed_store(&closed.state_path,&closed.projection,QueueState::new(key,generation,&closed.name,vec![]))?;
                     if store.state().owner_key!=key || store.state().generation!=generation {return Ok(None);}
                     let clock=ClockSample {monotonic_s:0.0,epoch_s:SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64())};
                     store.exec(generation,&format!("close-clear:{key}:{generation}"),clock,Action::Clear)?;
@@ -2606,7 +2623,7 @@ impl RuntimeRegistry {
         let retained=self.entries.lock().await.get(key).and_then(|entry|entry.relaunch.clone());
         self.close_locked(key,generation,false).await?;
         let lease=wait_lease(&target.lease_path).await?;
-        let mut store=Store::open(&target.state_path,&target.projection_dir,QueueState::new(key,generation,name,vec![])).map_err(|_|failure("queue_io"))?;
+        let mut store=open_observed_store(&target.state_path,&target.projection_dir,QueueState::new(key,generation,name,vec![])).map_err(|_|failure("queue_io"))?;
         if store.state().owner_key!=key || store.state().generation!=generation {return Err(failure("runtime_generation"));}
         let mut next=target.clone();next.generation=generation.checked_add(1).ok_or_else(||failure("runtime_generation"))?;
         next.binding.generation=next.generation;next.binding.conversation=sid.clone();
@@ -2719,7 +2736,7 @@ impl RuntimeRegistry {
         let original=procs.recipe(i64::from(target.metadata.agent_pid)).map_err(|_|failure("lifecycle_process_read"))?;
         self.close_locked(key,generation,false).await?;
         let lease=wait_lease(&target.lease_path).await?;
-        let mut store=Store::open(&target.state_path,&target.projection_dir,QueueState::new(key,generation,name,vec![])).map_err(|_|failure("queue_io"))?;
+        let mut store=open_observed_store(&target.state_path,&target.projection_dir,QueueState::new(key,generation,name,vec![])).map_err(|_|failure("queue_io"))?;
         if store.state().owner_key!=key || store.state().generation!=generation {return Err(failure("runtime_generation"));}
         // O Claude novo já subiu no destino: a origem morreu antes, então a limpeza não pode matá-lo.
         let started=std::sync::atomic::AtomicBool::new(false);
@@ -2888,7 +2905,7 @@ impl RuntimeRegistry {
             self.close_locked(key,generation,false).await?;
         }
         let lease=wait_lease(&target.lease_path).await?;
-        let mut store=Store::open(&target.state_path,&target.projection_dir,QueueState::new(key,generation,name,vec![])).map_err(|_|failure("queue_io"))?;
+        let mut store=open_observed_store(&target.state_path,&target.projection_dir,QueueState::new(key,generation,name,vec![])).map_err(|_|failure("queue_io"))?;
         let cancelled=context.as_ref().is_some_and(|ctx|ctx.cancelled.load(std::sync::atomic::Ordering::Acquire));
         let (current_generation,next_generation)=super::lifecycle::retry_fence(&binding,store.state(),id,attempt,cancelled,None)?;
         let intent=json!({"operation_id":id,"key":key,"conversation":binding.conversation,"from_generation":generation,"target_generation":next_generation});
@@ -3026,7 +3043,7 @@ impl RuntimeRegistry {
             }
             if headless.is_some() {self.close_locked(key,generation,false).await?;}
             let lease=wait_lease(&closed.lease_path).await?;
-            let mut store=Store::open(&closed.state_path,&closed.projection,QueueState::new(key,generation,name,vec![])).map_err(|_|failure("queue_io"))?;
+            let mut store=open_observed_store(&closed.state_path,&closed.projection,QueueState::new(key,generation,name,vec![])).map_err(|_|failure("queue_io"))?;
             if store.state().owner_key!=key || store.state().generation!=generation {return Ok(Dead::InTransfer);}
             let clock=ClockSample {monotonic_s:0.0,epoch_s:SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64())};
             store.exec(generation,&format!("dead-clear:{key}:{generation}"),clock,Action::Clear).map_err(|_|failure("queue_io"))?;
@@ -3063,7 +3080,7 @@ impl RuntimeRegistry {
         let target=target.clone();
         tokio::task::spawn_blocking(move || {
             let _lease=lease;
-            let mut store=Store::open(&target.state_path,&target.projection_dir,QueueState::new(&target.key,target.generation,&target.name,vec![])).map_err(|_|failure("queue_io"))?;
+            let mut store=open_observed_store(&target.state_path,&target.projection_dir,QueueState::new(&target.key,target.generation,&target.name,vec![])).map_err(|_|failure("queue_io"))?;
             if store.state().owner_key!=target.key || store.state().generation!=generation {return Err(failure("runtime_generation"));}
             let clock=ClockSample {monotonic_s:0.0,epoch_s:SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0,|d|d.as_secs_f64())};
             if gone {store.exec(generation,&format!("dead-clear:{key}:{generation}",key=target.key),clock,Action::Clear).map_err(|_|failure("queue_io"))?;}
@@ -3427,7 +3444,10 @@ async fn dispatch(registry:&RuntimeRegistry,envelope:&Envelope) -> Result<Value,
         "submit"=> {
             if matches!(&handle,EntryHandle::Terminal {..}) && (command.get("steer").is_some_and(|value|!value.is_boolean())
                 || command.get("pre_transcript").is_some_and(|value|!value.is_boolean())) {return Err(failure("terminal_payload"));}
-            let kind = if command["steer"] == true && !matches!(&handle,EntryHandle::Terminal {..}) { OperationKind::Steer } else { OperationKind::Input };
+            // O `steer` do Kimi só aperta Ctrl+S e perderia o texto: lá ele é digitado.
+            let typed = matches!(&handle,EntryHandle::Terminal {..})
+                || matches!(&handle,EntryHandle::OtherTerminal {target,..} if target.provider == hangar_transcript::Provider::Kimi);
+            let kind = if command["steer"] == true && !typed { OperationKind::Steer } else { OperationKind::Input };
             let reply = handle.command(RuntimeCommand { operation_id:envelope.operation_id.clone(),kind,
                 payload:json!({"text":command["text"],"pre_transcript":command["pre_transcript"].as_bool().unwrap_or(false)}) }).await?;
             serde_json::to_value(reply).map_err(|_|failure("reply_json"))

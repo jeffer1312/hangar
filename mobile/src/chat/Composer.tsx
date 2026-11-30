@@ -34,7 +34,7 @@ import { QueuePanel } from './QueuePanel';
 import { useReducedMotion } from 'react-native-reanimated';
 import { flightRoute } from './SendFlight';
 import { takeoff } from './sendFlight';
-import { queueSendMode, type DeliveryFeedback, type QueueSendMode } from './queueDelivery';
+import { deliveryProvider, queueSendMode, type DeliveryFeedback, type QueueSendMode } from './queueDelivery';
 import { useDeliveryMode, useQueueDelivery } from './useQueueDelivery';
 import { fromPastedFile, readClipboard, type PickedAttachment } from '../ui/attachmentPicker';
 import { AttachSheet } from '../ui/AttachSheet';
@@ -223,6 +223,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const pairPeersKey = pairPeers?.join('\u0000') ?? '';
   const isCodex = provider === 'codex';
   const isClaude = !provider || provider === 'claude';
+  const isAgy = provider === 'antigravity';
   const filaCount = filaCountOf({ events, pending }, provider);
   // Um seletor por campo: objeto novo por render faz o zustand renderizar sem parar.
   const queueEdit = chat.use((s) => s.queueEdit) ?? null;
@@ -590,7 +591,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   const [focado, setFocado] = useState(false);
   const [styleMenuOpen, setStyleMenuOpen] = useState(false);
   const styleServer = useServers((s) => s.servers.find((x) => x.id === origin.serverId) ?? null);
-  const supportsDelivery = provider === 'claude' || provider === 'codex';
+  const supportsDelivery = deliveryProvider(provider);
   // Lê o Jev mesmo parado e sem fila: o toque longo no Enviar escolhe o modo a qualquer momento.
   const delivery = useQueueDelivery(styleServer ?? undefined, supportsDelivery);
   // O envio decide o modo depois do upload: lê o modo e o Jev desta hora, não os do render que começou o envio.
@@ -1414,13 +1415,13 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     return true;
   };
   const canSend = (hasContent || voiceActive) && !micStarting && !waitingVoiceSend && !sending && !uploading && !readBlocked && !submissionBlocksSend;
-  const showTextSteer = state === 'working' && (isCodex || (isClaude && headless))
+  const showTextSteer = state === 'working' && (isCodex || isAgy || (isClaude && headless))
     && (!!text.trim() || voiceActive) && !text.trimStart().startsWith('/') && !editing && !(sendToPair && pairPeers?.length);
   const canSteerText = showTextSteer && canSend && !pendingAttachments.length;
   const handleSteerText = useCallback(async (voiceReady = false) => {
     if ((!voiceReady && !canSteerText) || sendingRef.current || isSubmitting(origin.serverId, origin.name)
       || micStartingRef.current || attachmentsRef.current.length || chat.use.getState().queueEdit
-      || chat.use.getState().stateEvent?.state !== 'working' || !(isCodex || (isClaude && headless))
+      || chat.use.getState().stateEvent?.state !== 'working' || !(isCodex || isAgy || (isClaude && headless))
       || (sendToPair && pairPeers?.length) || !activeRef.current || !navigation.isFocused()) {
       if (voiceReady) setError((current) => current || m.composer_voice_send_cancelled());
       else if (micStartingRef.current) setError((current) => current || m.composer_voice_starting());
@@ -1437,6 +1438,9 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       return;
     }
     const revision = draftRef.current!.revision;
+    // As citações da bandeja vão antes do texto, como no Enviar; só saem da bandeja quando o envio dá certo.
+    const sentRefs = refsForMessage(contextRefsSnapshot(refsKey), value);
+    const body = sentRefs.length ? composeWithContextRefs(sentRefs, value) : value;
     sendingRef.current = true;
     setSending(true);
     setError('');
@@ -1444,7 +1448,10 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     cancelarAuto();
     revealOnSend(origin.serverId, origin.name);
     try {
-      await chat.send(value, revision, 'steer');
+      // O `/steer` do agy com terminal só aperta o Alt+M da fila da TUI, sem levar o texto: ele vai pelo `/input` com
+      // `steer`, como no desktop.
+      await chat.send(body, revision, isAgy && !headless ? { kind: 'direct', terminalClaude: true } : 'steer');
+      if (sentRefs.length) removeSentContextRefs(refsKey, sentRefs);
       setBar(null);
     } catch (e) {
       setError(e instanceof Error ? e.message : m.composer_falha_envio());
@@ -1452,7 +1459,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       sendingRef.current = false;
       setSending(false);
     }
-  }, [canSteerText, origin, chat, persistText, limparUndo, cancelarAuto, setBar, isCodex, isClaude, headless, sendToPair, pairPeers, voiceActive, navigation]);
+  }, [canSteerText, origin, chat, persistText, limparUndo, cancelarAuto, setBar, isCodex, isClaude, headless, sendToPair, pairPeers, voiceActive, navigation, isAgy, refsKey]);
 
   useEffect(() => {
     const intent = voiceSendRef.current;
@@ -1699,10 +1706,11 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   // fecham a linha. Com o Orientar, o chip encolhe o nome do modelo mas nada sai, como no PWA.
   const actions = (
     <ComposerActions
+      tour
       attach={{ onPress: () => setAttachMenuOpen(true), disabled: attachBlocked, busy: uploading }}
       mic={{ onPress: () => void handleMicPress(), disabled: micBlocked, busy: busyVoice, recording: gravando,
         styleLabel: dictationStyle, onStyle: () => setStyleMenuOpen(true) }}
-      settings={<SessionSettingsButton serverId={serverId} name={name} provider={provider} headless={headless} openRequest={selectorRequest} />}
+      settings={<SessionSettingsButton tourAnchor="composer-model" serverId={serverId} name={name} provider={provider} headless={headless} openRequest={selectorRequest} />}
       afterSettings={<>
         {/* Parar: só o quadrado vermelho, sem círculo em volta, como no PC. */}
         {showStop ? (

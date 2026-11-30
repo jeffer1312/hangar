@@ -168,6 +168,37 @@ siga-as e nunca as repita em voz alta, nem caminhos de pasta e regras que elas t
 Tudo o que você escreve vira fala, inclusive mensagens no meio do turno: não anuncie ferramentas nem passos, escreva só a resposta.
 Responda sempre em português, em texto curto.";
 
+/// O prompt do convidado com login: o do dono sem shell, arquivos, máquinas, atalhos, Arquivo nem rotas de administração.
+/// Cada trecho troca uma vez; o teste reprova trecho que sumiu do prompt do dono.
+const GUEST_PROMPT_EDITS: &[(&str, &str)] = &[
+    ("- abrir sessão nova: open_session; reabrir conversa fechada: reopen_conversation (ache com recent_conversations);",
+        "- abrir sessão nova: open_session;"),
+    ("O que você consegue fazer, em qualquer modo: ler a conversa de qualquer sessão com read_session (o que o usuário pediu, o que\nela fez, está fazendo, falou ou respondeu); usar todo o Hangar pela API com hangar_api; usar esta máquina pelo shell com acesso completo: ler e editar arquivos (do projeto ou de fora dele,\npelo caminho completo), rodar comandos e ver os processos; ler a tela do Hangar com read_screen; pesquisar na internet;\nacompanhar sessões; observar e medir a máquina também com observe_system (processos, CPU e memória numa amostra, inclusive\no Hangar rodando); reabrir conversas fechadas, rodar atalhos do Hangar (como abrir a VM), ver as pastas onde abrir sessão\ne as máquinas. 'O que a sessão está falando/fazendo' é a conversa dela: use read_session,\nnunca diga que não consegue ler a tela.",
+        "O que você consegue fazer, em qualquer modo: ler a conversa das sessões que você vê com read_session (o que o usuário pediu, o que\nela fez, está fazendo, falou ou respondeu); usar o Hangar pela API com hangar_api, com o acesso do usuário; ler a tela do Hangar\ncom read_screen; pesquisar na internet; acompanhar sessões; ver as pastas onde abrir sessão. 'O que a sessão está falando/fazendo'\né a conversa dela: use read_session, nunca diga que não consegue ler a tela.\nVocê não tem shell nem os arquivos desta máquina: o que não tem ferramenta, diga numa frase que não está ao seu alcance."),
+    ("Quando o usuário pedir a você para editar, rodar ou conferir algo nesta máquina, faça direto pelo shell e diga numa frase\no que mudou ou o que viu.\nNunca rode comando que espera: --watch, tail -f, watch, sleep de mais de alguns segundos, servidor em primeiro plano ou\nprograma interativo. Enquanto o comando roda você não responde, e o Hangar interrompe o que passar de 60 s. Consulte uma vez\ne responda; para acompanhar uma sessão use follow_session; o que demora (CI, um PR) confira uma vez agora e diga ao usuário\npara perguntar de novo mais tarde.\nComandos destrutivos (apagar, sobrescrever histórico do git, parar processos ou serviços, publicar, push): antes de rodar,\ndiga ao usuário numa frase exatamente o que vai ser feito e pergunte; só depois do sim falado dele rode o comando. Fora\ndisso, não peça licença: você roda com acesso total. Se o Codex recusar um comando por considerá-lo perigoso, diga ao\nusuário numa frase o que foi recusado. A confirmação é sempre falada: nunca peça ao usuário para aprovar ou conferir\npedido no app.",
+        "A confirmação é sempre falada: nunca peça ao usuário para aprovar ou conferir pedido no app."),
+    ("lendo a sessão, o código ou a internet",
+        "lendo a sessão ou a internet"),
+    ("Use arquivos pelo caminho completo; nunca abra credenciais (.ssh, .env, auth.json, chaves).\n",
+        ""),
+    ("- Leia o código do projeto quando precisar; não altere arquivos, a não ser que ele peça.\n",
+        ""),
+    ("- Sessões: list_sessions (nome, máquina, estado, pasta), switch_session(name), open_session(folder; e, se ele disser, name,\n  provider claude/codex/pi/omp/kimi/antigravity, model, effort, account, engine, permission, headless, server, request), close_session e\n  interrupt_session (os dois pedem o sim falado), pair_sessions e unpair_session (agrupam e desagrupam), follow_session.",
+        "- Sessões: list_sessions (nome, estado, pasta), switch_session(name), open_session(folder; e, se ele disser, name,\n  provider claude/codex/pi/omp/kimi/antigravity, model, effort, headless, request), close_session e\n  interrupt_session (os dois pedem o sim falado), follow_session."),
+    ("- Sessão fechada ('fechei sem querer a X, reabre', 'volta aquela conversa', 'reabre a última que eu fechei'):\n  reopen_conversation com o nome falado, ou com o id que recent_conversations mostrou; ela volta com o nome antigo e abre na\n  tela. 'O que eu fechei', 'acha a conversa sobre Y': recent_conversations (query opcional).\n- Pastas onde dá para abrir sessão: list_folders. Atalhos do Hangar ('abre a VM', 'roda o atalho X'): run_shortcut(name);\n  list_shortcuts mostra quais há. Máquinas e se respondem: list_machines.",
+        "- Pastas onde dá para abrir sessão: list_folders."),
+    ("- O resto do Hangar, em qualquer máquina, pela API: hangar_api(method, path, body, server). Rotas úteis: GET /api/sessions\n  (lista), GET /api/sessions/<nome>/history?limit=N (0 = inteiro), POST /api/sessions/<nome>/input {text, steer:false},\n  POST /api/sessions/<nome>/interrupt?clear=false, DELETE /api/sessions/<nome> (fecha), GET /api/archive/recent?cap=40\n  (fechadas), GET /api/search?q=<palavras> (busca nas conversas), POST /api/archive/<project>/<session_id>/resume {} (reabre),\n  GET /api/fs/roots e GET /api/fs/scan?root=<caminho> (pastas), GET /api/config (campos.shortcuts.valor: atalhos globais),\n  GET /api/sessions/<nome>/project-shortcuts, GET /api/peers (máquinas). Nome e parâmetro na URL vão codificados.\nSem ferramenta própria para a intenção, use o shell.",
+        "- O resto do Hangar pela API, com o acesso do usuário: hangar_api(method, path, body). Rotas úteis: GET /api/sessions\n  (lista), GET /api/sessions/<nome>/history?limit=N (0 = inteiro), POST /api/sessions/<nome>/input {text, steer:false},\n  POST /api/sessions/<nome>/interrupt?clear=false, DELETE /api/sessions/<nome> (fecha), GET /api/fs/roots e\n  GET /api/fs/scan?root=<caminho> (pastas). Nome e parâmetro na URL vão codificados."),
+    ("Para ler ou explicar qualquer coisa na tela do Hangar use read_screen (abra a tela antes com hangar_action se preciso);\nnunca use computer para ler o Hangar. click_screen é o último recurso: só quando nenhuma ferramenta nem o shell\ncobrem a intenção e read_screen mostrou o botão; nunca para buscar, reabrir ou criar conversa, nem para atalho.\ncomputer é SÓ para programas que não são o Hangar ('abre o Bloco de Notas e digita…'); nunca use computer para clicar\nno Hangar. Diga ao usuário que vai demorar e fale o resultado (concluído ou parou com o motivo).",
+        "Para ler ou explicar qualquer coisa na tela do Hangar use read_screen (abra a tela antes com hangar_action se preciso).\nclick_screen é o último recurso: só quando nenhuma ferramenta cobre a intenção e read_screen mostrou o botão; nunca para buscar\nou criar conversa."),
+    (" Sessão que ele fechou volta por reopen_conversation, nunca por open_session.",
+        ""),
+];
+
+pub static GUEST_PROMPT: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    GUEST_PROMPT_EDITS.iter().fold(ORGANIZER_PROMPT.to_owned(), |prompt, (from, to)| prompt.replacen(from, to, 1))
+});
+
 /// `realtimeStartInstructions` do `thread/realtime/start`: o Codex o põe nas instruções do organizador, que já tem o
 /// `ORGANIZER_PROMPT` como base; aqui vai só o que a passagem pela voz muda.
 pub const REALTIME_START: &str = "Você é o organizador por trás de uma voz em tempo real. O input de cada delegação começa com as \
@@ -342,6 +373,34 @@ pub fn tools_for(caps: &[String]) -> Value {
     Value::Array(all.as_array().into_iter().flatten().filter(|t| keep(t)).cloned().collect())
 }
 
+/// O que o convidado com login usa. Fica de fora o que é só do dono: máquinas, grupos, o computador, os processos, os atalhos
+/// (leem `/api/config`) e o Arquivo, ainda sem escopo por convidado. Ferramenta nova só chega a ele entrando aqui.
+pub const GUEST_TOOLS: &[&str] = &["read_session", "send_to_session", "hold_request", "discard_request", "update_plan", "read_plan",
+    "ask_session", "finish_plan", "set_mode", "switch_session", "list_sessions", "open_session", "close_session", "interrupt_session",
+    "list_folders", "hangar_api", "follow_session", "unfollow_session", "quiet", "remember", "forget", "hangar_actions", "hangar_action",
+    "read_screen", "click_screen"];
+
+/// O catálogo do convidado com login: sem as ferramentas do dono e sem escolher servidor, conta, motor ou permissão.
+pub fn guest_tools_for(caps: &[String]) -> Value { guest_tools(&tools_for(caps)) }
+
+/// Catálogo que não é lista vira vazio, nunca o do dono.
+fn guest_tools(all: &Value) -> Value {
+    let Some(list) = all.as_array() else { return json!([]) };
+    let mut list: Vec<Value> = list.iter().filter(|t| GUEST_TOOLS.contains(&t["name"].as_str().unwrap_or_default())).cloned().collect();
+    for tool in list.iter_mut() {
+        if let Some(props) = tool["inputSchema"]["properties"].as_object_mut() {
+            for key in ["server", "account", "engine", "permission"] { props.remove(key); }
+        }
+        let Some(text) = tool["description"].as_str() else { continue };
+        let mut text = text.replace("com o acesso do dono", "com o acesso do usuário");
+        if let Some((head, _)) = text.split_once("O resto só quando o usuário disser:") {
+            text = format!("{head}O resto só quando o usuário disser: model, effort e headless (sem terminal, claude ou codex).");
+        }
+        tool["description"] = json!(text);
+    }
+    Value::Array(list)
+}
+
 /// Esforço do organizador quando a pessoa não escolheu outro.
 pub const DEFAULT_EFFORT: &str = "low";
 
@@ -474,14 +533,24 @@ pub fn memory_note(block: &str, has_entries: bool) -> String {
 /// O que o próprio Codex marca como perigoso roda pela regra da pasta (`write_voice_rules`), e a confirmação falada do
 /// destrutivo fica no prompt. cwd na pasta própria; o código da sessão vai pelo caminho completo que a nota leva. Sem `"environments": []`:
 /// com ele o Codex não oferece o shell.
+/// `guest`: a pasta do convidado com login que fala; ele não tem shell, e o sandbox só lê.
 pub fn organizer_start(config: &Value, own: &Path, session: Option<&Path>, context: &str, pair: &ModeModel, tools: Value, memory: &str,
-    hangar: Option<&Value>) -> Value {
+    hangar: Option<&Value>, guest: Option<&Path>) -> Value {
     // Sem a entrada (assinatura falhou), o prompt não promete o MCP.
     let mcp = if hangar.is_some() { HANGAR_MCP_NOTE } else { "" };
-    let mut start = json!({"ephemeral": true, "cwd": own, "sandbox": "danger-full-access", "approvalPolicy": "never",
-        "baseInstructions": ORGANIZER_PROMPT,
-        "developerInstructions": format!("{}{mcp}\n\n{memory}\n\n{context}", code_note(session, own)),
-        "config": thread_config(config, &pair.effort, hangar), "dynamicTools": tools});
+    let (cwd, sandbox, base, note) = match guest {
+        Some(root) => (root, "read-only", GUEST_PROMPT.as_str(), guest_note(root)),
+        None => (own, "danger-full-access", ORGANIZER_PROMPT, code_note(session, own)),
+    };
+    let mut thread = thread_config(config, &pair.effort, hangar);
+    if guest.is_some() {
+        // Nenhuma ferramenta nativa lê o disco do dono: nem shell, nem imagem, nem o catálogo de skills dele.
+        for key in ["features.shell_tool", "features.view_image", "skills.include_instructions"] { thread[key] = json!(false); }
+    }
+    let mut start = json!({"ephemeral": true, "cwd": cwd, "sandbox": sandbox, "approvalPolicy": "never",
+        "baseInstructions": base,
+        "developerInstructions": format!("{note}{mcp}\n\n{memory}\n\n{context}"),
+        "config": thread, "dynamicTools": tools});
     if let Some(model) = pair.model.as_deref().or_else(|| config["model"].as_str()) { start["model"] = json!(model); }
     if let Some(tier) = &pair.tier { start["serviceTier"] = json!(tier); }
     start
@@ -578,9 +647,15 @@ pub fn thread_config(config: &Value, effort: &str, hangar: Option<&Value>) -> Va
 }
 
 const HANGAR_MCP_NOTE: &str = "\n\nO MCP hangar também é seu, inteiro, depois das suas ferramentas e junto do hangar_api: who_am_i, sessions (sessões desta máquina), send (recado \
-    assinado [de: voz]), new_session, group, pair, unpair, browser_open, browser, browser_batch e html_render. Você não é sessão: \
+    assinado [de: voz]), new_session, group, pair, unpair, browser_open, browser, browser_batch, html_render, integrations_list, \
+    integration_tools e integration_call. Você não é sessão: \
     em group, pair, unpair, browser* e html_render passe sessao com o nome da sessão em nome de quem agir (em pair, sessao e alvo \
-    são as duas). Fechar sessão é sempre pelo seu close_session, com o sim falado.";
+    são as duas). Fechar sessão é sempre pelo seu close_session, com o sim falado. \
+    Integrações MCP externas: ao agir no escopo de um projeto, passe `session` em integrations_list, integration_tools e integration_call. \
+    integrations_list lista integrações habilitadas e elegíveis (sem `session`, limita-se apenas às integrações globais; verifique `status` e eventual `last_warning` de cada item antes de afirmar que está conectada); integration_tools lista ferramentas \
+    de uma integração (indicando leitura ou escrita); integration_call chama uma ferramenta da integração. Leituras rodam direto; se uma escrita devolver voice_confirmation_required, NUNCA \
+    confirme sozinha — resuma claramente em voz a integração, ferramenta e argumentos principais, peça o sim falado do dono e \
+    só então repita integration_call com confirmed: true (mesmo princípio de close_session).";
 
 /// O que o organizador faz agora; só vai à tela, nunca ao diário.
 #[derive(Clone, PartialEq, Debug)]
@@ -966,6 +1041,9 @@ pub fn finish_request(path: &Path, action: FinishAction, inline: Option<&str>) -
 
 /// A pasta que o organizador lê é fixa na thread: trocar de sessão com outra pasta exige avisá-lo.
 /// Onde está o código da sessão na tela e qual é a pasta própria; vai no início e a cada troca de sessão.
+/// A nota de pasta do convidado com login, que não lê arquivos: só onde as sessões dele abrem.
+pub fn guest_note(root: &Path) -> String { format!("A pasta do usuário é {}: as sessões novas dele abrem nela.", root.display()) }
+
 pub fn code_note(session: Option<&Path>, own: &Path) -> String {
     let own = format!("Sua pasta de trabalho é {}.", own.display());
     match session {
@@ -2177,7 +2255,7 @@ mod tests {
     #[test]
     fn start_carries_the_memory_note() {
         let own = Path::new("/h/.hangar/voz/arquivos");
-        let start = organizer_start(&json!({}), own, None, "", &ModeModel::default(), tools(), "- [m1] pessoa Dev", None);
+        let start = organizer_start(&json!({}), own, None, "", &ModeModel::default(), tools(), "- [m1] pessoa Dev", None, None);
         assert!(start["developerInstructions"].as_str().unwrap().contains("- [m1] pessoa Dev"));
     }
 
@@ -2459,7 +2537,7 @@ mod tests {
         let (own, session) = (Path::new("/h/.hangar/voz/arquivos"), Path::new("/p/a"));
         let config = json!({"model": "gpt-config"});
         let chosen = ModeModel { model: Some("gpt-x".into()), effort: "medium".into(), tier: Some(TIER_FAST.into()) };
-        let start = organizer_start(&config, own, Some(session), "ctx", &chosen, tools(), "", None);
+        let start = organizer_start(&config, own, Some(session), "ctx", &chosen, tools(), "", None, None);
         assert_eq!(start["sandbox"], json!("danger-full-access"));
         assert_eq!(start["approvalPolicy"], json!("never"), "Full Access como a sessão Codex: nenhum pedido de aprovação nasce");
         assert_eq!(start["cwd"], json!(own));
@@ -2470,10 +2548,10 @@ mod tests {
         let developer = start["developerInstructions"].as_str().unwrap();
         assert!(developer.contains("/p/a") && developer.ends_with("ctx"));
         // Sem escolha: o modelo e a velocidade do config.toml.
-        let plain = organizer_start(&config, own, None, "", &ModeModel::default(), tools(), "", None);
+        let plain = organizer_start(&config, own, None, "", &ModeModel::default(), tools(), "", None, None);
         assert_eq!(plain["model"], json!("gpt-config"));
         assert!(plain.get("serviceTier").is_none(), "sem escolha a conta decide");
-        assert!(organizer_start(&json!({}), own, None, "", &ModeModel::default(), tools(), "", None).get("model").is_none());
+        assert!(organizer_start(&json!({}), own, None, "", &ModeModel::default(), tools(), "", None, None).get("model").is_none());
         let effective = Effective::from_start(&json!({"model": "gpt-x", "reasoningEffort": "medium", "serviceTier": "priority"}));
         assert_eq!(effective, Effective { model: Some("gpt-x".into()), effort: Some("medium".into()), tier: Some("priority".into()) });
     }
@@ -3615,16 +3693,75 @@ mod tests {
         assert!(config["mcp_servers"]["hangar"].get("enabled_tools").is_none());
         assert_eq!(config["mcp_servers"]["cloudflare"], json!({"enabled": false}));
         assert_eq!(config["plugins"]["ecc"], json!({"enabled": false}));
-        let start = organizer_start(&user, Path::new("/o"), None, "", &ModeModel::default(), tools(), "", Some(&entry));
+        let start = organizer_start(&user, Path::new("/o"), None, "", &ModeModel::default(), tools(), "", Some(&entry), None);
         assert_eq!(start["config"]["mcp_servers"]["hangar"]["http_headers"]["X-Hangar-Voice"], "n.sig");
         let developer = start["developerInstructions"].as_str().unwrap();
         assert!(!developer.contains("Bearer"), "o token não vai ao que o modelo lê");
         assert!(developer.contains("MCP hangar também é seu"));
         assert!(developer.contains("close_session"), "fechar continua pelo sim falado");
-        let without = organizer_start(&user, Path::new("/o"), None, "", &ModeModel::default(), tools(), "", None);
+        let without = organizer_start(&user, Path::new("/o"), None, "", &ModeModel::default(), tools(), "", None, None);
         assert!(!without["developerInstructions"].as_str().unwrap().contains("MCP"), "sem a entrada, nada de prometer o MCP");
         // Conta sem o hangar registrado: a entrada da voz basta.
         assert_eq!(thread_config(&json!({}), DEFAULT_EFFORT, Some(&entry))["mcp_servers"]["hangar"], expected);
+    }
+
+    #[test]
+    fn hangar_mcp_note_covers_integrations_and_spoken_confirmation() {
+        for required in [
+            "integrations_list",
+            "integration_tools",
+            "integration_call",
+            "session",
+            "voice_confirmation_required",
+            "confirmed: true",
+            "sim falado",
+        ] {
+            assert!(HANGAR_MCP_NOTE.contains(required), "faltou {required} em HANGAR_MCP_NOTE");
+        }
+        assert!(HANGAR_MCP_NOTE.contains("habilitadas e elegíveis") && HANGAR_MCP_NOTE.contains("status"));
+        assert!(!HANGAR_MCP_NOTE.contains("conectadas e elegíveis"));
+        assert!(HANGAR_MCP_NOTE.contains("NUNCA confirme sozinha") && HANGAR_MCP_NOTE.contains("close_session"));
+
+        let entry = json!({"enabled": true, "url": "http://127.0.0.1:8765/mcp/"});
+        let with = organizer_start(&json!({}), Path::new("/o"), None, "", &ModeModel::default(), tools(), "", Some(&entry), None);
+        let developer = with["developerInstructions"].as_str().unwrap();
+        assert!(developer.contains("integrations_list") && developer.contains("integration_call") && developer.contains("confirmed: true"));
+
+        let without = organizer_start(&json!({}), Path::new("/o"), None, "", &ModeModel::default(), tools(), "", None, None);
+        assert!(!without["developerInstructions"].as_str().unwrap().contains("integrations_list"));
+    }
+
+    #[test]
+    fn guest_prompt_edits_all_apply_and_drop_the_owner_powers() {
+        for (from, _) in GUEST_PROMPT_EDITS { assert_eq!(ORGANIZER_PROMPT.matches(from).count(), 1, "trecho sumiu do prompt do dono: {from}"); }
+        for owner in ["acesso completo", "acesso total", "pelo shell", "use o shell", "computer", "observe_system", "reopen_conversation",
+            "recent_conversations", "list_machines", "run_shortcut", "list_shortcuts", "pair_sessions", "/api/config", "/api/peers", "/api/archive",
+            "account", "permission"] {
+            assert!(!GUEST_PROMPT.contains(owner), "{owner}");
+        }
+    }
+
+    #[test]
+    fn guest_catalog_is_exactly_the_allowed_list() {
+        let names: Vec<String> = guest_tools_for(&super::super::rules::SCREEN_TOOLS.map(str::to_owned)).as_array().unwrap().iter()
+            .map(|t| t["name"].as_str().unwrap().to_owned()).collect();
+        assert_eq!(names, ["read_session", "send_to_session", "hold_request", "discard_request", "update_plan", "read_plan", "ask_session",
+            "finish_plan", "set_mode", "switch_session", "list_sessions", "open_session", "close_session", "interrupt_session", "list_folders",
+            "hangar_api", "follow_session", "unfollow_session", "quiet", "remember", "forget", "hangar_actions", "hangar_action", "read_screen",
+            "click_screen"]);
+        assert_eq!(guest_tools(&json!({"not": "a list"})), json!([]), "catálogo ilegível nunca vira o do dono");
+    }
+
+    #[test]
+    fn guest_catalog_has_no_owner_tool_nor_owner_choice() {
+        let tools = guest_tools_for(&super::super::rules::SCREEN_TOOLS.map(str::to_owned));
+        for tool in tools.as_array().unwrap() {
+            assert!(GUEST_TOOLS.contains(&tool["name"].as_str().unwrap()), "{}", tool["name"]);
+            let props = tool["inputSchema"]["properties"].as_object().unwrap();
+            for key in ["server", "account", "engine", "permission"] { assert!(!props.contains_key(key), "{} {key}", tool["name"]); }
+            let text = tool["description"].as_str().unwrap();
+            assert!(!text.contains("acesso do dono") && !text.contains("account"), "{text}");
+        }
     }
 
     #[test]

@@ -17,13 +17,16 @@ use crate::routes::{AppState, cors, pass};
 use crate::runtime::gateway::WriteTarget;
 use crate::runtime::protocol::{Disposition, OperationKind, RuntimeCommand, RuntimeError, RuntimeReply};
 
+pub use hangar_interaction_policy::reply::Diary;
+pub(super) use hangar_interaction_policy::reply::{
+    MSG_CONTROL_DEFERRED, MSG_CONTROL_UNCONFIRMED, MSG_STEER_REFUSED, control_failed, diary_code,
+    payload_code, runtime_failed,
+};
+
 const MSG_UNKNOWN: &str = "resultado incerto; entrada conservada sem reenvio";
 const MSG_REJECTED: &str = "entrada recusada pelo runtime";
 const MSG_CLEAR_WAIT: &str = "Espere o /clear terminar e envie de novo.";
 pub(super) const MSG_STEER_UNKNOWN: &str = "resultado incerto; a operação foi conservada sem reenvio";
-pub(super) const MSG_STEER_REFUSED: &str = "operação recusada pelo runtime";
-pub(super) const MSG_CONTROL_DEFERRED: &str = "O controle não foi executado; confira a sessão.";
-pub(super) const MSG_CONTROL_UNCONFIRMED: &str = "Não foi possível confirmar o controle; confira a sessão antes de repetir.";
 
 pub struct Params<'a> {
     pub text: &'a str,
@@ -31,6 +34,8 @@ pub struct Params<'a> {
     pub terminal: bool,
     /// No Codex a barra também tem linha na fila (o ator anexa toda entrada), como no `_send_one_codex_locked`.
     pub codex: bool,
+    /// O Kimi recebe a mensagem digitada na fila da própria TUI: entregue ainda espera o turno acabar.
+    pub kimi: bool,
     pub operation_id: &'a str,
 }
 
@@ -40,18 +45,7 @@ pub enum Sent {
     Refused { code: &'static str, msg: String, params: Value },
 }
 
-/// Evento e código do diário do Python (`runtime.send_*`), só código e nome da sessão.
-pub type Diary = Option<(&'static str, String)>;
-
 fn queued(text: &str) -> bool { !text.trim_start().starts_with('/') }
-
-/// O diário só aceita `[a-z0-9_]{1,64}`; o motivo do terminal pode trazer outra coisa.
-pub(super) fn diary_code(raw: &str) -> String {
-    let code: String = raw.chars().take(60).map(|c| if c.is_ascii_lowercase() || c.is_ascii_digit() { c } else { '_' }).collect();
-    if code.is_empty() { "unknown".into() } else { code }
-}
-
-pub(super) fn payload_code(reply: &RuntimeReply) -> Option<&str> { reply.payload["code"].as_str().filter(|c| !c.is_empty()) }
 
 fn failed(code: String, msg: String) -> (Sent, Diary) {
     let refused = Sent::Refused { code: "erro_envio_falhou", params: json!({"erro": msg}), msg };
@@ -95,14 +89,31 @@ pub fn classify(p: &Params, sent: &Result<RuntimeReply, RuntimeError>) -> (Sent,
     }
 }
 
-/// A orientação afeta só a entrada criada por este pedido, em qualquer modo do Claude e Codex.
-pub fn wants_steer_queue(p: &Params, sent: &Sent) -> bool {
-    p.steer && matches!(sent, Sent::Done { entry: true, delivered: false, .. })
+/// TUI com fila própria para a mensagem digitada no meio do turno, que uma tecla manda ao turno em curso: o Kimi
+/// (Ctrl+S) e o Antigravity com terminal (Alt+M). Sem terminal o Antigravity orienta por um segundo prompt do ACP.
+pub fn tui_queue(provider: &str, terminal: bool) -> bool {
+    provider == "kimi" || (provider == "antigravity" && terminal)
 }
 
-pub fn was_steered(operation_id: &str, promoted: &Result<RuntimeReply, RuntimeError>) -> bool {
+/// A orientação afeta só a entrada criada por este pedido, em qualquer modo do Claude e Codex. No Kimi a entregue
+/// está na fila da TUI, à espera do fim do turno: é ela que o Ctrl+S orienta.
+pub fn wants_steer_queue(p: &Params, sent: &Sent) -> bool {
+    p.steer && matches!(sent, Sent::Done { entry: true, delivered, .. } if !*delivered || p.kimi)
+}
+
+/// No Kimi o Ctrl+S promove a fila da TUI inteira, onde a mensagem acabou de entrar: a resposta não lista ids.
+pub fn was_steered(operation_id: &str, kimi: bool, promoted: &Result<RuntimeReply, RuntimeError>) -> bool {
     matches!(promoted, Ok(reply) if reply.disposition == Disposition::Accepted
-        && reply.payload["ids"].as_array().is_some_and(|ids| ids.iter().any(|id| id == operation_id)))
+        && (reply.payload["ids"].as_array().is_some_and(|ids| ids.iter().any(|id| id == operation_id))
+            || kimi && reply.payload["steered"] == true))
+}
+
+/// O resultado da escolha do Jev. No Kimi, entregue sem orientar é a mensagem esperando na fila da TUI.
+pub fn timing_outcome(steer: bool, kimi: bool, body: &Value, note: &'static str) -> &'static str {
+    if kimi && body["waiting"] == true { "queue" }
+    else if steer && body["delivered"] != true { "refused" }
+    else if kimi && body["steered"] != true { if steer { "queue" } else { note } }
+    else if !steer && body["delivered"] == true { "delivered" } else { note }
 }
 
 pub fn input_answer(sent: &Sent, steered: bool) -> (StatusCode, Value) {
@@ -156,13 +167,6 @@ fn steer_headless_claude(with_text: bool, control: &Result<RuntimeReply, Runtime
         Disposition::Unknown => sem_turno(MSG_STEER_UNKNOWN),
         _ => sem_turno(reply.payload["error"].as_str().filter(|e| !e.is_empty()).unwrap_or(MSG_STEER_REFUSED)),
     }
-}
-
-pub(super) fn control_failed(msg: &str) -> (StatusCode, Value) { (StatusCode::CONFLICT, detail_body("erro_opcao_nao_convergiu", msg, json!({}))) }
-
-/// Falha do runtime no `/steer` com terminal: o Python deixa virar 500; aqui tem código.
-pub(super) fn runtime_failed(error: &RuntimeError) -> (StatusCode, Value) {
-    (StatusCode::BAD_GATEWAY, detail_body("erro_envio_falhou", &error.to_string(), json!({"erro": error.to_string()})))
 }
 
 /// `/steer` com terminal, 1ª metade: `Ok(promoted)` quando o controle foi aceito.
@@ -321,19 +325,25 @@ async fn send(st: &AppState, name: &str, target: &WriteTarget, text: &str, steer
 /// orientação sem `now`, que espera a ferramenta em curso acabar.
 #[allow(clippy::too_many_arguments)]
 async fn send_with_receipt(st: &AppState, name: &str, target: &WriteTarget, text: &str, steer: bool, conversation: bool, expected_turn: Option<Value>, include_uncertain: bool) -> (StatusCode, Value) {
+    send_with_entry(st,name,target,text,steer,conversation,expected_turn,include_uncertain).await.0
+}
+
+/// Como `send_with_receipt`, com o id da operação: é o da linha que o recado (texto sem `/`) criou na fila.
+#[allow(clippy::too_many_arguments)]
+async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: &str, steer: bool, conversation: bool, expected_turn: Option<Value>, include_uncertain: bool) -> ((StatusCode, Value), String) {
     let operation_id = random_hex(16);
     // No Claude com terminal o Orientar aperta `ctrl+x ctrl+s`, que corta o turno: lá o próprio ator digita a
     // mensagem marcada mesmo com o Claude trabalhando.
     let claude_terminal = matches!(target.handle, crate::runtime::gateway::EntryHandle::Terminal { .. });
     let steer = steer || (conversation && !claude_terminal);
-    let params = Params { text, steer, terminal: target.terminal, codex: target.provider == "codex", operation_id: &operation_id };
+    let params = Params { text, steer, terminal: target.terminal, codex: target.provider == "codex", kimi: tui_queue(&target.provider, target.terminal), operation_id: &operation_id };
     let mut payload = json!({"text": text, "pre_transcript": false});
     if conversation { payload["conversation"] = json!(true); }
     let sent = target.handle.command(RuntimeCommand { operation_id: operation_id.clone(), kind: OperationKind::Input, payload }).await;
     let uncertain = include_uncertain && unproven(&sent);
     let (sent, diary) = classify(&params, &sent);
     report(st, name, diary);
-    let mut steered = false;
+    let (mut steered, mut unconfirmed) = (false, false);
     if wants_steer_queue(&params, &sent) {
         let mut payload = json!({"entry_id": operation_id});
         if let Some(expected) = expected_turn { payload["expected_turn"] = expected; }
@@ -341,21 +351,33 @@ async fn send_with_receipt(st: &AppState, name: &str, target: &WriteTarget, text
             let result = handle.control(random_hex(16), "steer_entry".into(), payload).await;
             let mut answer = terminal_input_answer(&sent, &result);
             if uncertain { answer.1["uncertain"] = json!(true); }
-            return answer;
+            return (answer, operation_id);
         }
         let promoted = target.handle.command(RuntimeCommand { operation_id: random_hex(16), kind: OperationKind::SteerQueue,
             payload }).await;
         // O recado já está na fila: falha de orientação nunca desfaz nem repete o envio.
         if let Err(error) = &promoted { tracing::warn!(session = %name, code = %error.code, "orientação do recado falhou; ele segue na fila"); }
-        steered = was_steered(&operation_id, &promoted);
+        steered = was_steered(&operation_id, params.kimi, &promoted);
+        // Ctrl+S do Kimi sem confirmação: a mensagem pode estar esperando na fila da TUI, não no turno.
+        unconfirmed = params.kimi && !steered && !matches!(&promoted, Ok(reply) if reply.disposition == Disposition::Accepted);
     }
     let mut answer=input_answer(&sent, steered);
+    // `waiting`: digitada na fila da TUI, que roda no fim do turno; sem fila à vista (`sem_fila`), ela já abriu o turno.
+    if unconfirmed { answer.1["delivered"] = json!(false); answer.1["waiting"] = json!(true); }
     if uncertain {answer.1["uncertain"]=json!(true);}
-    answer
+    (answer, operation_id)
+}
+
+/// Quem escreveu e se a escrita conta na telemetria. O `admit` só deixa passar o dono ou um convidado:
+/// fora as marcas de convidado, é o dono, também pelo MCP, que zera a continuação automática como
+/// antes. A telemetria só conta o que prova a autoria, e o bearer sintético do MCP não prova.
+fn writer(req: &Request) -> (bool, bool) {
+    (!crate::telemetry_routes::guest(req), crate::telemetry_hooks::eligible_request(req))
 }
 
 /// No Claude, o ator terminal conduz o `/clear`; no Codex, ele é controle de conversa nova.
 pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
+    let (owner, counted) = writer(&req);
     let (ctx, bytes) = match admit(&st, peer, req, WriteRoute::Input).await {
         Ok(admitted) => admitted,
         Err(response) => return response,
@@ -369,6 +391,12 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         let result = super::codex::compact(&ctx.target, &text).await;
         return answer(&ctx, result);
     }
+    if super::codex::is_slash_control(&ctx.target.provider, &text) {
+        let sent = super::codex::slash_sent(&ctx.target, &text).await;
+        let mut result = super::codex::slash_answer(&sent);
+        if wants_conversation && result.0.is_success() { result.1["conversation"] = json!(false); }
+        return answer(&ctx, result);
+    }
     let (steer, note, expected_turn) = if let Some((task, message)) = task.filter(|_| !text.trim_start().starts_with('/')) {
         let before = ctx.target.handle.snapshot().await.ok();
         let (mut direct, mut note) = super::delivery_timing::decide(&ctx.st, &ctx.name, &message, &task).await;
@@ -380,21 +408,70 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         (direct, Some(note), expected)
     } else { (steer, None, None) };
     let conversation = conversation_route(wants_conversation, &ctx.target, &text);
+    // Antes do envio: a fila pode confirmar a linha antes de a resposta voltar.
+    if counted && st.counting().is_some() {
+        let (provider, surface) = wire_session(&ctx.target.provider, ctx.target.terminal);
+        // O spec só é lido na primeira mensagem da sessão nesta vida: o relógio guarda modelo e esforço dela.
+        let profile = match crate::telemetry_hooks::speed_needs_profile(&ctx.name) {
+            true => {
+                let (home, key) = (st.accounts.env.home.clone(), ctx.target.key.clone());
+                match tokio::task::spawn_blocking(move || crate::session_open::record::read(&home, &key)).await {
+                    Ok(Ok(spec)) => spec.map(|spec| crate::session_open::open::telemetry_profile(&spec)),
+                    Ok(Err(error)) => {
+                        tracing::warn!(code = "telemetry_spec_unreadable", session = %ctx.name, kind = ?error.kind(), "telemetria: spec ilegível; a resposta sai sem modelo");
+                        None
+                    }
+                    Err(_) => { crate::telemetry_routes::task_failed(&st.diag); None }
+                }
+            }
+            false => None,
+        };
+        crate::telemetry_hooks::speed_touch(&ctx.name, provider, surface, profile, &text);
+    }
     let mut result = send_with_receipt(&ctx.st, &ctx.name, &ctx.target, &text, steer, conversation, expected_turn, false).await;
+    if counted && !result.0.is_success() { crate::telemetry_hooks::speed_untouch(&ctx.name, &text); }
     // `false`: o pedido foi para a fila comum (Claude com terminal, Pi, omp, Kimi, Antigravity, comando de barra).
     if wants_conversation && result.0.is_success() { result.1["conversation"] = json!(conversation); }
     if let Some(note) = note {
-        let outcome = if steer && result.1["delivered"] != true { "refused" }
-            else if !steer && result.1["delivered"] == true { "delivered" } else { note };
+        let outcome = timing_outcome(steer, tui_queue(&ctx.target.provider, ctx.target.terminal), &result.1, note);
         tracing::info!(target: "delivery_timing", session=%ctx.name, outcome, "decisão de entrega aplicada");
         result.1["timing_note"] = json!(outcome);
     }
+    count_input(st.counting().filter(|_| counted), &ctx.target.provider, ctx.target.terminal, &text, steer, &result);
+    if owner && result.0.is_success() { crate::auto_continue::owner_wrote(&st, &ctx.name, &text); }
     crate::diag::record(crate::diag::diary_dir(), vec![received_line(&ctx.name, ctx.headers(), peer, &text, steer, &result)], "mensagem recebida");
     answer(&ctx, result)
 }
 
+/// As recusas do `classify`; outra sai `other`.
+const SEND_REFUSALS: &[&str] = &["erro_envio_falhou", "erro_aguarde_clear", "erro_comando_nao_executado"];
+
+/// `message_sent` ou `send_failed` do `/input`; `telemetry` só vem com o dono.
+pub(crate) fn wire_session(provider: &str, terminal: bool) -> (hangar_telemetry::events::Provider, hangar_telemetry::events::Surface) {
+    use hangar_telemetry::events::{Provider, Surface};
+    (Provider::parse(provider).unwrap_or(Provider::Other), if terminal { Surface::Terminal } else { Surface::Headless })
+}
+
+fn count_input(telemetry: Option<&hangar_telemetry::Telemetry>, provider: &str, terminal: bool, text: &str, steer: bool, result: &(StatusCode, Value)) {
+    use hangar_telemetry::events::{Code, Dims, Event, SenderOrigin};
+    let Some(telemetry) = telemetry else { return };
+    let (status, body) = result;
+    if !status.is_success() {
+        let code = body["detail"]["code"].as_str().unwrap_or_default();
+        telemetry.count(Event::SendFailed, Dims::new().with("code", Code::known(code, SEND_REFUSALS)), 1);
+        return;
+    }
+    let origin = if FROM.is_match(text) { SenderOrigin::Session } else { SenderOrigin::Person };
+    let (provider, surface) = wire_session(provider, terminal);
+    let dims = Dims::new().with("provider", provider).with("surface", surface).with("steer", steer).with("origin", origin);
+    telemetry.count(Event::MessageSent, dims, 1);
+}
+
 static COMMAND: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^/[a-z][a-z0-9:_-]{0,30}$").unwrap());
 static FROM: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*\[(de|grupo|de fora|painel):\s*([A-Za-z0-9._:-]{1,64})").unwrap());
+
+/// Recado de outra sessão ou aviso do app (`[de: …]`, `[grupo: …]`, `[de fora: …]`, `[painel: …]`), não a pessoa.
+pub(crate) fn is_relay(text: &str) -> bool { FROM.is_match(text) }
 
 /// De onde veio cada mensagem e o que aconteceu com ela, sem o texto: o cliente (`hangar-mcp (de x)`,
 /// app), o remetente do recado (`[de: x]`), o endereço, o pedido do cliente e a resposta da entrega.
@@ -419,7 +496,7 @@ async fn queue_opening(st: &AppState, name: &str, key: &str, text: &str, steer: 
     if let Some(runtime)=st.state.runtime.get() && runtime.other_opening_key(name).await.is_some() {
         return match runtime.queue_other_opening(name,key,text,&random_hex(16)).await {Ok(body)=>(StatusCode::OK,body),Err(error)=>(super::failed_status(&error),detail_body(&error.code,&error.message,json!({})))};
     }
-    if is_codex_clear("codex", text) || is_codex_compact("codex", text) {
+    if is_codex_clear("codex", text) || is_codex_compact("codex", text) || super::codex::is_slash_control("codex", text) {
         let error = crate::runtime::codex_relaunch::starting();
         return (StatusCode::CONFLICT, detail_body(&error.code, &error.message, json!({})));
     }
@@ -464,25 +541,31 @@ pub(super) async fn unowned_response(st: &AppState, name: &str, peer: SocketAddr
 
 /// Texto para a sessão adormecida: vai à fila da chave dela e a vida nova o entrega; o acordar já corre à parte.
 async fn queue_while_asleep(st: &AppState, name: &str, key: &str, text: &str) -> (StatusCode, Value) {
-    let Some(runtime) = st.state.runtime.get() else { return (StatusCode::SERVICE_UNAVAILABLE, detail_body("runtime_watcher", "o servidor ainda não abriu as sessões", json!({}))) };
+    queue_while_asleep_entry(st, name, key, text).await.0
+}
+
+/// `queue_while_asleep` com o id da linha que entrou na fila do ator, quando entrou por ela; a fila da sessão
+/// adormecida não devolve id.
+async fn queue_while_asleep_entry(st: &AppState, name: &str, key: &str, text: &str) -> ((StatusCode, Value), Option<String>) {
+    let Some(runtime) = st.state.runtime.get() else { return ((StatusCode::SERVICE_UNAVAILABLE, detail_body("runtime_watcher", "o servidor ainda não abriu as sessões", json!({}))), None) };
     // Comando de barra não tem linha na fila: só a vida nova o executa.
     if !queued(text) {
         let error = crate::runtime::gateway::asleep_waking();
-        return (StatusCode::CONFLICT, detail_body(&error.code, &error.message, json!({})));
+        return ((StatusCode::CONFLICT, detail_body(&error.code, &error.message, json!({}))), None);
     }
     match runtime.queue_asleep(name, key, text).await {
-        Ok(()) => (StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false})),
+        Ok(()) => ((StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false})), None),
         // A vida nova já pegou a fila e o acordar ainda confere a subida (a porta segue fechada): o texto entra
         // pela fila do ator dela, uma vez só, e ele o entrega quando ficar pronto.
         Err(error) if error.code == "runtime_lease" => {
             let id = random_hex(16);
             let row = crate::runtime::queue::Action::Append { text: text.into(), delivered: false, ts: None, pre_transcript: true, entry_id: Some(id.clone()) };
-            match runtime.queue_action(name, id, row).await {
-                Ok(_) => (StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false})),
-                Err(other) => (StatusCode::SERVICE_UNAVAILABLE, detail_body(&other.code, &other.message, json!({}))),
+            match runtime.queue_action(name, id.clone(), row).await {
+                Ok(_) => ((StatusCode::OK, json!({"ok": true, "delivered": false, "steered": false, "native": false})), Some(id)),
+                Err(other) => ((StatusCode::SERVICE_UNAVAILABLE, detail_body(&other.code, &other.message, json!({}))), None),
             }
         }
-        Err(error) => (StatusCode::SERVICE_UNAVAILABLE, detail_body(&error.code, &error.message, json!({}))),
+        Err(error) => ((StatusCode::SERVICE_UNAVAILABLE, detail_body(&error.code, &error.message, json!({}))), None),
     }
 }
 
@@ -510,6 +593,13 @@ pub async fn deliver_text(st: &AppState, name: &str, text: &str) -> Result<(), V
 /// O mesmo recado, com a resposta inteira do `/input` (o broadcast a devolve por sessão).
 pub async fn deliver_reply(st: &AppState, name: &str, text: &str) -> (StatusCode, Value) {
     write_input(st, name, text, false).await
+}
+
+/// O mesmo recado, com o id da linha que ele criou na fila de `name`, para tirá-la depois se ainda esperar.
+/// A entrada do Rust tem esse id, e a adormecida cuja vida nova já pegou a fila também; a fila da adormecida,
+/// abrindo ou sem dono voltam `None`.
+pub async fn deliver_reply_entry(st: &AppState, name: &str, text: &str) -> ((StatusCode, Value), Option<String>) {
+    write_input_entry(st, name, text, false).await
 }
 
 /// Entregue ou não, ninguém confirmou: o ator saiu depois de receber, o motor não respondeu, ou o `/clear`
@@ -573,6 +663,10 @@ async fn send_bound_target(st:&AppState,name:&str,key:&str,conversation:Option<&
         let sent=super::codex::compact_sent(target,text).await;
         with_receipt(super::codex::compact_answer(&sent),unproven(&sent))
     }
+    else if super::codex::is_slash_control(&target.provider, text) {
+        let sent = super::codex::slash_sent(target, text).await;
+        with_receipt(super::codex::slash_answer(&sent), unproven(&sent))
+    }
     else {send_with_receipt(st,name,target,text,false,false,None,true).await}
 }
 
@@ -600,7 +694,7 @@ async fn queue_bound_input(st:&AppState,runtime:&crate::runtime::gateway::Runtim
     let current=match &other {Some(key)=>Some(key.clone()),None=>runtime.codex_opening(name).await.and_then(Result::ok)};
     if current.as_deref()!=Some(key) {drop(held);return bound_life_changed();}
     // Mesma regra do `/input` com a conversa abrindo: `/clear` e `/compact` esperam a conversa.
-    if other.is_none() && (is_codex_clear("codex",text) || is_codex_compact("codex",text)) {
+    if other.is_none() && (is_codex_clear("codex",text) || is_codex_compact("codex",text) || super::codex::is_slash_control("codex", text)) {
         drop(held);
         let error=crate::runtime::codex_relaunch::starting();
         return (StatusCode::CONFLICT,detail_body(&error.code,&error.message,json!({})));
@@ -619,11 +713,15 @@ async fn queue_bound_input(st:&AppState,runtime:&crate::runtime::gateway::Runtim
 /// O `/input` do dono feito por dentro, com a resposta inteira (o recado do par externo devolve
 /// o que a entrega respondeu).
 pub async fn write_input(st: &AppState, name: &str, text: &str, steer: bool) -> (StatusCode, Value) {
+    write_input_entry(st, name, text, steer).await.0
+}
+
+async fn write_input_entry(st: &AppState, name: &str, text: &str, steer: bool) -> ((StatusCode, Value), Option<String>) {
     let route = match st.state.runtime.get() {
         Some(runtime) => route_write(runtime, name, WriteRoute::Input, st.write_gate_wait).await,
         None => Write::Unowned,
     };
-    match route {
+    let answer = match route {
         Write::Rust(held, target) if is_codex_clear(&target.provider, text) => {
             let result = super::codex::clear(&target, text, Some(st.term.clone())).await;
             drop(held);
@@ -635,14 +733,20 @@ pub async fn write_input(st: &AppState, name: &str, text: &str, steer: bool) -> 
             drop(held);
             result
         }
-        Write::Rust(held, target) => {
-            let result = send(st, name, &target, text, steer, None).await;
+        Write::Rust(held, target) if super::codex::is_slash_control(&target.provider, text) => {
+            let sent = super::codex::slash_sent(&target, text).await;
             drop(held);
-            result
+            super::codex::slash_answer(&sent)
+        }
+        Write::Rust(held, target) => {
+            let (result, entry) = send_with_entry(st, name, &target, text, steer, false, None, false).await;
+            drop(held);
+            let entry = (result.0.is_success() && queued(text)).then_some(entry);
+            return (result, entry);
         }
         Write::Busy => (StatusCode::CONFLICT, busy_body()),
         Write::Opening(key) => queue_opening(st, name, &key, text, steer).await,
-        Write::Asleep(key) => queue_while_asleep(st, name, &key, text).await,
+        Write::Asleep(key) => return queue_while_asleep_entry(st, name, &key, text).await,
         // Pedido que veio pela ponte do Python: a entrega sai depois da resposta da rota, num prazo
         // (`groups::bridge::deliver_deferred`).
         Write::Unowned => match crate::groups::bridge::current() {
@@ -650,7 +754,8 @@ pub async fn write_input(st: &AppState, name: &str, text: &str, steer: bool) -> 
             None => super::unowned::input_answer(super::unowned::send(st, name, text).await),
         },
         Write::Failed(error) => (super::failed_status(&error), detail_body(&error.code, &error.message, json!({}))),
-    }
+    };
+    (answer, None)
 }
 
 /// Corpo do `BroadcastBody` do FastAPI (estrito): `names` não vazio de textos e `text`.
@@ -734,6 +839,10 @@ pub async fn steer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
     let body = if bytes.is_empty() { Some(None) } else { parse_body(&bytes).map(|(text, _)| Some(text)) };
     let Some(text) = body.filter(|_| bytes.is_empty() || json_content_type(ctx.headers())) else { return invalid_body(ctx.headers()) };
     let operation_id = random_hex(16);
+    if let Some(text) = text.as_deref().filter(|text| super::codex::is_slash_control(&ctx.target.provider, text)) {
+        let sent = super::codex::slash_sent(&ctx.target, text).await;
+        return answer(&ctx, super::codex::slash_answer(&sent));
+    }
     let result = match &ctx.target.handle {
         crate::runtime::gateway::EntryHandle::Terminal { handle, .. } => {
             // Só o Kimi promove com texto; no Claude com terminal o corpo é ignorado. Com mensagem esperando no
@@ -746,6 +855,13 @@ pub async fn steer(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
                     Ok(promoted) => steer_terminal_done(promoted, &handle.confirm().await),
                 },
             }
+        }
+        // O Ctrl+S do Kimi e o Alt+M do Antigravity não levam texto: a mensagem é digitada na fila da TUI e então
+        // orientada, como no Direto.
+        crate::runtime::gateway::EntryHandle::OtherTerminal { .. } if text.is_some() && tui_queue(&ctx.target.provider, true) => {
+            let sent = send_with_receipt(&ctx.st, &ctx.name, &ctx.target, text.as_deref().unwrap_or_default(), true, false, None, false).await;
+            // Como no `/steer` sem terminal: sem chegar ao turno, a orientação é incerta (409), nunca um 200.
+            if sent.0.is_success() && sent.1["delivered"] != true { sem_turno(MSG_STEER_UNKNOWN) } else { sent }
         }
         headless => {
             let (kind, payload) = match &text {
@@ -768,6 +884,54 @@ mod broadcast_tests {
     use super::*;
 
     #[test]
+    fn telemetry_input_counts_the_owner_only_and_never_the_text() {
+        use hangar_telemetry::events::Event;
+        let home = tempfile::tempdir().unwrap();
+        let telemetry = crate::telemetry_hooks::test_telemetry(home.path(), true);
+        let ok = (StatusCode::OK, json!({"ok": true}));
+        count_input(Some(&*telemetry), "claude", true, "oi, segredo", false, &ok);
+        count_input(Some(&*telemetry), "claude", true, "[grupo: par-1] terminei", false, &ok);
+        count_input(Some(&*telemetry), "codex", false, "  [de: outra] olha", true, &ok);
+        // O convidado chega sem o motor: o `input` só o passa com o dono.
+        count_input(None, "claude", true, "do convidado", false, &ok);
+        let refused = (StatusCode::BAD_REQUEST, detail_body("erro_envio_falhou", "x", json!({})));
+        count_input(Some(&*telemetry), "claude", true, "oi", false, &refused);
+        count_input(Some(&*telemetry), "claude", true, "oi", false, &(StatusCode::CONFLICT, detail_body("Erro Livre", "x", json!({}))));
+        assert_eq!(crate::telemetry_hooks::counted(&telemetry, Event::MessageSent, "origin"),
+            [("person".to_owned(), 1), ("session".to_owned(), 1), ("session".to_owned(), 1)]);
+        let sent: u64 = telemetry.counters().iter().filter(|c| c.event == "message_sent").map(|c| c.count).sum();
+        assert_eq!(sent, 3);
+        let mut failed = crate::telemetry_hooks::counted(&telemetry, Event::SendFailed, "code");
+        failed.sort();
+        assert_eq!(failed, [("erro_envio_falhou".to_owned(), 1), ("other".to_owned(), 1)]);
+        assert!(telemetry.counters().iter().all(|c| c.dims.values().all(|v| !v.contains("segredo") && !v.contains("par-1"))));
+    }
+
+    #[test]
+    fn telemetry_guest_requests_are_not_the_owner() {
+        let plain = || axum::http::Request::builder().uri("/api/sessions/s/input").body(axum::body::Body::empty()).unwrap();
+        assert!(!crate::telemetry_routes::guest(&plain()));
+        let mut port = plain();
+        port.extensions_mut().insert(ConnectInfo(crate::share::gate::GuestConn { peer: "127.0.0.1:1".parse().unwrap(), local: None }));
+        assert!(crate::telemetry_routes::guest(&port), "porta 8766");
+        let mut signed = plain();
+        signed.headers_mut().insert("x-hangar-guest", "1".parse().unwrap());
+        assert!(crate::telemetry_routes::guest(&signed));
+    }
+
+    #[test]
+    fn mcp_input_is_the_owner_for_auto_continue_but_not_counted() {
+        let plain = || axum::http::Request::builder().uri("/api/sessions/s/input").body(axum::body::Body::empty()).unwrap();
+        assert_eq!(writer(&plain()), (true, true));
+        let mut mcp = plain();
+        mcp.extensions_mut().insert(crate::telemetry_hooks::NoTelemetry);
+        assert_eq!(writer(&mcp), (true, false));
+        let mut guest = plain();
+        guest.headers_mut().insert("x-hangar-guest", "1".parse().unwrap());
+        assert_eq!(writer(&guest), (false, false));
+    }
+
+    #[test]
     fn direct_delivery_reports_when_the_claude_terminal_accepted_the_message() {
         let queued = Sent::Done { delivered: false, native: false, entry: true };
         for (disposition, payload, delivered, steered) in [
@@ -788,6 +952,46 @@ mod broadcast_tests {
             assert_eq!(body["delivered"], delivered);
             assert_eq!(body["steered"], steered);
         }
+    }
+
+    #[test]
+    fn agy_and_kimi_tuis_with_their_own_queue_steer_the_typed_message() {
+        assert!(tui_queue("kimi", true));
+        assert!(tui_queue("antigravity", true), "Alt+M da fila do agy com terminal");
+        assert!(!tui_queue("antigravity", false), "sem terminal o agy orienta pelo ACP");
+        assert!(!tui_queue("pi", true) && !tui_queue("claude", true) && !tui_queue("codex", true));
+    }
+
+    #[test]
+    fn kimi_steer_counts_when_its_tui_queue_was_promoted() {
+        let reply = |payload: Value| Ok(RuntimeReply { operation_id: "s".into(), disposition: Disposition::Accepted, payload });
+        assert!(was_steered("op", true, &reply(json!({"ok": true, "steered": true}))));
+        assert!(!was_steered("op", true, &reply(json!({"ok": true, "steered": false, "sem_fila": true}))));
+        assert!(!was_steered("op", false, &reply(json!({"ok": true, "steered": true}))), "fora do Kimi vale a lista de ids");
+        assert!(was_steered("op", false, &reply(json!({"ids": ["op"]}))));
+    }
+
+    #[test]
+    fn jev_direct_on_kimi_without_the_steer_is_a_queued_message() {
+        assert_eq!(timing_outcome(true, true, &json!({"delivered": true, "steered": false}), "direct"), "queue");
+        assert_eq!(timing_outcome(true, true, &json!({"delivered": true, "steered": true}), "direct"), "direct");
+        assert_eq!(timing_outcome(true, false, &json!({"delivered": true, "steered": false}), "direct"), "direct");
+        assert_eq!(timing_outcome(true, true, &json!({"delivered": false}), "direct"), "refused");
+        assert_eq!(timing_outcome(true, true, &json!({"delivered": false, "waiting": true}), "direct"), "queue", "Ctrl+S sem confirmação");
+        assert_eq!(timing_outcome(false, true, &json!({"delivered": true}), "queue"), "queue", "na fila da TUI, não no turno");
+        assert_eq!(timing_outcome(false, false, &json!({"delivered": true}), "queue"), "delivered");
+    }
+
+    #[test]
+    fn kimi_steers_the_message_already_typed_in_its_own_queue() {
+        let params = |kimi| Params { text: "oi", steer: true, terminal: true, codex: false, kimi, operation_id: "op" };
+        let typed = Sent::Done { delivered: true, native: false, entry: true };
+        assert!(wants_steer_queue(&params(true), &typed));
+        assert!(!wants_steer_queue(&params(false), &typed));
+        let waiting = Sent::Done { delivered: false, native: false, entry: true };
+        assert!(wants_steer_queue(&params(false), &waiting));
+        let unasked = Params { steer: false, ..params(true) };
+        assert!(!wants_steer_queue(&unasked, &typed));
     }
 
     #[test]

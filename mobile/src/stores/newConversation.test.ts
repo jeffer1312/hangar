@@ -47,6 +47,7 @@ vi.mock('../net/uploadFromDisk', () => ({ sendFromDisk: (uri: string) => ({ from
 
 import { useServers } from './servers';
 import { readDraft, writeDraft } from './drafts';
+import * as m from '../paraglide/messages';
 import {
   _resetNewConversationForTests, abandonUnknownAttempt, adoptCandidate, beginAttempt, discardAttempt, recoverAttempt,
   restoreAttempt, useNewConversation, sendFirstInput, readFirstInput, confirmFirstInput, autoSessionName,
@@ -117,6 +118,37 @@ describe('newConversation', () => {
     expect(calls.create.mock.calls[0][0]).toBe(serverA);
     expect(calls.create.mock.calls[0][1]).toEqual(saved.body);
     expect(JSON.stringify([...memory.values()])).not.toContain('secret');
+  });
+
+  it('"Abrir na <máquina>": o pedido vai ao servidor daqui com a máquina da regra; tentativa, envio e recuperação são de lá', async () => {
+    calls.create.mockImplementation(async (_server, body) => ({ name: body.name, state: 'idle' }));
+    calls.send.mockResolvedValue(undefined);
+    await beginAttempt('server-a', {
+      body: { cwd: '/repo/mobile', provider: 'claude', config_dir: '/h/.claude-x', prewarm: 'r1' }, reserveName: 'mobile',
+      text: 'oi', forward: { via: 'server-b', machine: 'vm' },
+    });
+    expect(calls.create).toHaveBeenCalledOnce();
+    const [asked, body] = calls.create.mock.calls[0];
+    expect(asked).toBe(serverB);
+    expect(body).toMatchObject({ cwd: '/repo/mobile', provider: 'claude', name: 'mobile', machine: 'vm' });
+    expect(body).not.toHaveProperty('config_dir');
+    expect(body).not.toHaveProperty('prewarm');
+    // O nome livre é conferido na máquina da regra, onde a sessão nasce.
+    expect(calls.sessions).toHaveBeenCalledWith(serverA);
+    expect(attempt('server-b')).toBeUndefined();
+    expect(stored()).toMatchObject({ serverId: 'server-a', phase: 'created', sessionName: 'mobile' });
+    await sendFirstInput('server-a', attempt()!.id);
+    expect(calls.send).toHaveBeenCalledWith(serverA, 'mobile', 'oi');
+  });
+
+  it('encaminhada e incerta, a recuperação aceita a sessão lá numa pasta traduzida', async () => {
+    calls.create.mockRejectedValue(httpError(503));
+    await beginAttempt('server-a', { body: { cwd: '/repo/mobile', provider: 'claude' }, text: 'oi', forward: { via: 'server-b', machine: 'vm' } });
+    expect(attempt()?.phase).toBe('create_unknown');
+    calls.sessions.mockResolvedValue([{ name: 'mobile', cwd: '/home/vm/repo/mobile', provider: 'claude' }]);
+    await recoverAttempt('server-a');
+    expect(calls.sessions).toHaveBeenLastCalledWith(serverA);
+    expect(issue()?.kind).toBe('candidate');
   });
 
   it('dois toques e remontagem durante a criação disparam um único POST', async () => {
@@ -497,6 +529,37 @@ describe('primeiro input', () => {
     expect(calls.send).toHaveBeenCalledTimes(2);
     expect(calls.send.mock.calls[1]).toEqual([serverA, created.sessionName, 'oi']);
     expect(attempt()?.phase).toBe('sent');
+  });
+
+  it('503 com código anterior à escrita é recusa no primeiro envio, igual ao rascunho', async () => {
+    await beginAttempt('server-a', input);
+    const created = attempt()!;
+    calls.send.mockRejectedValueOnce(Object.assign(httpError(503, '503: ator doente'), { code: 'runtime_unhealthy' }));
+    await sendFirstInput('server-a', created.id);
+    expect(attempt()).toMatchObject({ id: created.id, phase: 'created', text: 'oi' });
+    expect(issue()?.kind).toBe('rejected');
+    expect(readDraft('server-a', created.sessionName!)).toMatchObject({ text: 'oi', submission: { text: 'oi', status: 'rejected' } });
+    expect(calls.send).toHaveBeenCalledOnce();
+  });
+
+  it('503 server_starting no primeiro envio é recusa dita em frase, sem o código cru', async () => {
+    await beginAttempt('server-a', input);
+    const created = attempt()!;
+    calls.send.mockRejectedValueOnce(Object.assign(httpError(503, '503: server_starting'), { code: 'server_starting' }));
+    await sendFirstInput('server-a', created.id);
+    expect(issue()).toEqual({ kind: 'rejected', message: m.nova_conversa_envio_servidor_subindo() });
+    expect(issue()?.message).not.toContain('server_starting');
+    expect(readDraft('server-a', created.sessionName!)).toMatchObject({ text: 'oi', submission: { text: 'oi', status: 'rejected' } });
+  });
+
+  it('503 runtime_reply_lost no primeiro envio continua incerto', async () => {
+    await beginAttempt('server-a', input);
+    const created = attempt()!;
+    calls.send.mockRejectedValueOnce(Object.assign(httpError(503), { code: 'runtime_reply_lost' }));
+    await sendFirstInput('server-a', created.id);
+    expect(stored()).toMatchObject({ phase: 'send_unknown', text: 'oi' });
+    expect(issue()?.kind).toBe('unknown');
+    expect(readDraft('server-a', created.sessionName!)?.submission?.status).toBe('unknown');
   });
 
   it.each([new TypeError('offline'), new Error('sem status'), httpError(503), httpError(408)])(

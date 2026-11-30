@@ -203,15 +203,27 @@ impl Hangar {
         self.fetch_tab_preview(cx);
     }
 
-    pub(super) fn apply_preview_update(&mut self,update: ChatUpdate,cx: &mut Context<Self>) {
+    pub(super) fn apply_preview_update(&mut self,update: ChatUpdate,window: &mut Window,cx: &mut Context<Self>) {
         match update {
-            ChatUpdate::Message(event)=>{self.confirm_chat_message(&event);self.chat.apply(event);}
+            ChatUpdate::Message(event)=>{self.confirm_chat_message(&event,window,cx);self.chat.apply(event);}
             // Como na conversa aberta: só troca a nota que a prévia já mostra.
             ChatUpdate::NoticeUpdate(event)=>{if self.chat.events.iter().any(|known|known.id==event.id) {self.chat.apply(event);}}
             ChatUpdate::Preview(preview)=>{self.chat.update_preview(preview);self.visible_preview=self.chat.preview.clone();}
-            ChatUpdate::State(state)=>{self.chat.update_state(state);if self.chat.ask.is_none() {self.ask_form=AskForm::default();}}
+            ChatUpdate::State(state)=>{
+                // Sem o cronômetro da conversa aberta: o que o registro não cobriu sai com o fim do turno (pedido de
+                // permissão não é fim: o registro ainda vem).
+                if !matches!(state.state.as_str(),"working"|"awaiting_input") {
+                    self.chat.live_thinking.clear();
+                    self.chat.drop_unawaited_preview();
+                }
+                self.chat.update_state(state);if self.chat.ask.is_none() {self.ask_form=AskForm::default();}
+            }
             ChatUpdate::Question(ask)=>{if self.chat.update_ask(ask) {self.ask_form=AskForm::default();}}
-            ChatUpdate::Thinking(text)=>{self.chat.update_live_thinking(text);}
+            ChatUpdate::Thinking(text)=>{
+                self.chat.update_live_thinking(text);
+                // Quadro que chega depois do fim do turno não tem outro estado para tirá-lo.
+                if !matches!(self.chat.state.state.as_str(),"working"|"awaiting_input") {self.chat.live_thinking.clear();}
+            }
             ChatUpdate::LiveTool(tool)=>{if let Some(tool)=tool {self.chat.update_live_tool(tool);} else {self.chat.live_tool=None;}}
             ChatUpdate::CommandOutput(output)=>self.chat.command_output=output,
             ChatUpdate::Reset=>{},
@@ -540,6 +552,8 @@ impl Hangar {
                         if installed {if let Some(preview)=self.tab_preview.as_mut() {preview.error=None;}}
                         else {self.fetch_tab_preview(cx);}
                     }
+                    // A prévia mostra a conversa como chegar; não espera o stream assentar.
+                    Update::CaughtUp=>{}
                     Update::Offline(error)=>{
                         if let Some(preview)=self.tab_preview.as_mut().filter(|p|!p.loaded) {preview.error=Some(Hangar::fetch_failure(&error));}
                         self.with_tab_preview_slot(cx,|this,_|this.chat_online=false);
@@ -591,11 +605,13 @@ impl Hangar {
                     }
                     if let Some(events) = history.events {
                         this.has_older = events.len() >= limit;
-                        if let Some(key) = this.selected_key() { this.delivery.confirm_history(&key, &events); }
+                        if let Some(key) = this.selected_key() && let Some(arrived) = this.delivery.confirm_history(&key, &events) {
+                            this.uncertain_arrived(&key, arrived, window, cx);
+                        }
                         this.chat.merge_history(events);
                     }
                     (this.loading, this.history_installed) = (false, true);
-                    for update in std::mem::take(&mut this.pending_chat) {this.apply_preview_update(update,cx);}
+                    for update in std::mem::take(&mut this.pending_chat) {this.apply_preview_update(update,window,cx);}
                     this.sync_tab_preview_rows(cx);
                     // Página anterior chegou: a linha que estava no topo continua na tela.
                     if let Some(index) = anchor.and_then(|id| this.row_ids.iter().position(|row| *row == id)) {

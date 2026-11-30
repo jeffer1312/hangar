@@ -5,6 +5,7 @@ import {
   getHistoryDesde,
   openEventStreamForServer,
   baseOf,
+  routeLabel,
   decidirRota,
   esquecerRota,
   UNCONFIRMED_BASE,
@@ -17,6 +18,7 @@ import {
   especificidade,
   donoDaLinha,
   sendInputForServer,
+  sendInputReceiptForServer,
   steerSession,
   queuedMessages,
   registrarDiag,
@@ -42,14 +44,17 @@ import {
   splitContextRefs,
   parseCodexOutput,
   givenUpSlot,
+  isInputRefusal,
+  isSlashCommand,
   type ContextRef,
 } from '@hangar/core';
 import type { ChatEvent, StateEvent, PreviewEvent, AskQuestionPayload, StatsEvent, EventSourceLike, Server, QueuePanel, QueueEdit } from '@hangar/core';
 import * as m from '../paraglide/messages';
 import { bindQueued, ECHO_SETTLE_MS, QUEUE_APPEAR_MS, reconcilePending, sameMessage, settleQueued, type PendingMsg } from '../chat/pending';
 import { useServers } from './servers';
+import { openingChat } from '../net/chatOpen';
 import { clearDraft, deliveredDraft, readDictation, readDraft, writeDraft, type ConversationDraft } from './drafts';
-import { QUEUED_INSTEAD, sendWithDelivery, type DeliveryFeedback, type QueueSendMode } from '../chat/queueDelivery';
+import { CONTROL_CONSUMED, QUEUED_INSTEAD, sendWithDelivery, type DeliveryFeedback, type QueueSendMode } from '../chat/queueDelivery';
 
 // Store vivo do chat de UMA sessão — porte do núcleo de frontend/src/screens/Chat.svelte
 // para zustand. Histórico janelado (cauda primeiro), merge SSE com dedup por id, preview ao
@@ -137,7 +142,7 @@ export function filaCount(state: Pick<ChatState, 'events' | 'pending'>, provider
 
 export interface ChatApi {
   resetConversation: () => void;
-  setIdentity: (identity: { jsonl?: string | null; lifecycle_id?: string | null; provider?: string | null }) => void;
+  setIdentity: (identity: { jsonl?: string | null; lifecycle_id?: string | null; provider?: string | null; headless?: boolean }) => void;
   use: UseBoundStore<StoreApi<ChatState>>;
   retain: () => void;
   release: () => void;
@@ -223,7 +228,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   let sseAttempt = 0;
   let alive = false;
   let refs = 0;
-  let identity: { jsonl?: string | null; lifecycle_id?: string | null; provider?: string | null } | undefined;
+  let identity: { jsonl?: string | null; lifecycle_id?: string | null; provider?: string | null; headless?: boolean } | undefined;
+  // A conversa já estava no aparelho quando a tela abriu: desenhada antes da resposta do servidor.
+  let openedWarm = false;
   let releaseTimer: ReturnType<typeof setTimeout> | null = null;
   function teardown() {
     releaseTimer = null;
@@ -589,6 +596,20 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     echoDeadlines.set(entry, setTimeout(() => { echoDeadlines.delete(entry); drop(false); }, ECHO_SETTLE_MS));
   }
 
+  // A conversa repete o comando digitado, menos o /clear e o que o Claude Code só anuncia (/compact):
+  // o eco que ela não confirmou sai um prazo inteiro depois de a sessão ser vista parada.
+  function settleCommandEcho(id: string, stopped = false): void {
+    setTimeout(() => {
+      const { pending, stateEvent } = useChatStore.getState();
+      if (!pending.some((p) => p.id === id)) return;
+      // Sem a tela o estado não anda mais: o eco sai em vez de esperar um "parou" que não chega.
+      const open = alive && foreground;
+      const working = open && stateEvent?.state === 'working';
+      if (working || (open && !stopped)) settleCommandEcho(id, !working);
+      else useChatStore.setState({ pending: pending.filter((p) => p.id !== id) });
+    }, ECHO_SETTLE_MS);
+  }
+
   function connectSSE(): void {
     if (!alive || !foreground) return;
     const target = destino();
@@ -622,7 +643,13 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       return;
     }
 
-    const opened = openEventStreamForServer(target, name, undefined, lastEventId);
+    const opened = openingChat({
+      provider: identity?.provider ?? undefined,
+      surface: identity?.headless === undefined ? undefined : identity.headless ? 'headless' : 'terminal',
+      route: routeLabel(target),
+      history: useChatStore.getState().events.length,
+      cache: openedWarm ? 'warm' : 'cold',
+    }, () => openEventStreamForServer(target, name, undefined, lastEventId));
     // O adapter pode entregar um quadro já enfileirado depois do close.
     es = {
       addEventListener: (type, listener) => opened.addEventListener(type, event => {
@@ -1026,7 +1053,8 @@ function criarChatStore(serverId: string, name: string): ChatApi {
           || identity.provider && next.provider && next.provider !== identity.provider)) resetConversation();
       else if (!identity?.jsonl && next.jsonl && baseLoaded && alive && foreground) void loadHistory();
       // Linha sem um campo não apaga o que já se sabia: o próximo valor diferente ainda reinicia a conversa.
-      identity = { jsonl: next.jsonl || identity?.jsonl, lifecycle_id: next.lifecycle_id || identity?.lifecycle_id, provider: next.provider || identity?.provider };
+      identity = { jsonl: next.jsonl || identity?.jsonl, lifecycle_id: next.lifecycle_id || identity?.lifecycle_id, provider: next.provider || identity?.provider,
+        headless: next.headless ?? identity?.headless };
     },
     historyLoaded: () => baseLoaded,
     startQueueEdit(id: string, draft: string): string {
@@ -1096,6 +1124,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       if (releaseTimer !== null) { clearTimeout(releaseTimer); teardown(); }
       if (refs === 1) {
         alive = true;
+        openedWarm = useChatStore.getState().events.length > 0;
         retryDelay = SSE_RETRY_MIN_MS;
         // Recusa da abertura anterior (sessão morta, 404) não vale para a sessão recriada com o mesmo nome.
         useChatStore.setState({ sseRecusado: false });
@@ -1185,14 +1214,17 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         const solid = state === 'idle';
         // "Na conversa" fica no fim da conversa, inteiro; trabalhando, o resto que não é Direto espera no painel.
         const conversation = typeof mode === 'object' && mode.kind === 'conversation';
-        const queue = state === 'working' && mode !== 'steer' && !conversation && !(typeof mode === 'object' && mode.kind === 'direct');
+        // Comando de barra só tem linha na fila do servidor no Codex: nos outros o eco fica na conversa.
+        const command = isSlashCommand(trimmed) && identity?.provider !== 'codex';
+        const queue = state === 'working' && mode !== 'steer' && !conversation && !command && !(typeof mode === 'object' && mode.kind === 'direct');
         // A bolha `queued-` da fila durável sai depois, e o registro real chega com outro id.
         const afterId = useChatStore.getState().events.findLast((e) => e.kind === 'user_msg' && !e.id.startsWith('queued-'))?.id;
         const known = useChatStore.getState().queuePanel?.entries.map((entry) => entry.id) ?? [];
         useChatStore.setState((s) => ({ pending: [...s.pending, { id, text: trimmed, solid, afterId, ...(conversation && { conversation }),
           ...(queue && { queue, known }) }] }));
         try {
-          if (mode === 'steer') await steerSession(name, trimmed, target);
+          let consumed = false;
+          if (mode === 'steer') consumed = (await steerSession(name, trimmed, target))?.consumed === true;
           else if (mode) {
             const sent = await sendWithDelivery(target, name, trimmed, mode);
             // Servidor que não leva "Na conversa" a esta sessão a pôs na fila comum: o eco vai para o painel.
@@ -1200,16 +1232,29 @@ function criarChatStore(serverId: string, name: string): ChatApi {
               // O evento da fila pode ter chegado antes da resposta: a entrada já listada leva o eco agora.
               const listed = useChatStore.getState().queuePanel?.entries ?? [];
               useChatStore.setState((s) => ({ pending: settleQueued(s.pending.map((p) => p.id === id ? { ...p, conversation: undefined, queue: true, known } : p), listed, []) }));
-            } else showDeliveryFeedback(sent);
+            } else if (sent === CONTROL_CONSUMED) consumed = true;
+            else showDeliveryFeedback(sent);
+          } else if (identity?.provider === 'codex' && isSlashCommand(trimmed)) {
+            consumed = (await sendInputReceiptForServer(target, name, trimmed)).consumed;
+          } else await sendInputForServer(target, name, trimmed);
+          if (consumed) {
+            useChatStore.setState((s) => ({ pending: s.pending.filter((p) => p.id !== id) }));
+            return;
           }
-          else await sendInputForServer(target, name, trimmed);
+          // O /clear aceito sai no reset da conversa.
+          if (command && trimmed.trim() !== '/clear') settleCommandEcho(id);
         } catch (err) {
           // O /steer também usa 409 quando escreveu sem confirmar: não presumir recusa.
-          if ((mode === 'steer' || (typeof mode === 'object' && mode.kind === 'direct' && !mode.terminalClaude)) && (err as { status?: number } | null)?.status === 409) {
+          const steer = mode === 'steer' || (typeof mode === 'object' && mode.kind === 'direct' && !mode.terminalClaude);
+          const status = (err as { status?: number } | null)?.status;
+          if (steer && status === 409) {
             throw new Error(m.queue_steer_uncertain(), { cause: err });
           }
+          // O 503 com código só é recusa no `/input`: o do `/steer` continua incerto.
+          if (steer && status === 503) throw Object.assign(new Error((err as Error).message, { cause: err }), { status });
           // A linha local do painel sai em qualquer falha: se a mensagem entrou na fila mesmo assim, o servidor a lista.
-          if (queue || isInputRejected(err)) useChatStore.setState((s) => ({ pending: s.pending.filter((p) => p.id !== id) }));
+          if (queue || isInputRefusal(err)) useChatStore.setState((s) => ({ pending: s.pending.filter((p) => p.id !== id) }));
+          else if (command) settleCommandEcho(id);
           throw err;
         }
       }, draftRevision).catch((error: unknown) => {
@@ -1237,11 +1282,6 @@ export function settleDelivered(serverId: string, name: string, draft: Conversat
     }).catch(() => {});
   }
   chatStore(serverId, name).use.setState((s) => ({ draftUpdate: s.draftUpdate + 1 }));
-}
-
-function isInputRejected(error: unknown): boolean {
-  const status = (error as { status?: number } | null)?.status;
-  return typeof status === 'number' && status >= 400 && status < 500 && status !== 408;
 }
 
 // O snapshot precede qualquer POST e já esvazia o campo enviado; só a falha devolve o texto.
@@ -1302,9 +1342,13 @@ export async function submitConversationDraft(serverId: string, name: string, te
       });
     };
     try { await deliver(); } catch (error) {
-      const rejected = isInputRejected(error);
+      const rejected = isInputRefusal(error);
       settle(rejected ? 'rejected' : 'unknown');
       if (!rejected && (error instanceof TypeError || isNoResponse(error))) throw new Error(m.chat_envio_incerto(), { cause: error });
+      // O porteiro da subida manda só o código; status e código seguem para quem decide pelo erro.
+      if (rejected && (error as { code?: unknown } | null)?.code === 'server_starting') {
+        throw Object.assign(new Error(m.chat_envio_servidor_subindo(), { cause: error }), { status: 503, code: 'server_starting' });
+      }
       throw error;
     }
     // Entregue: falha local aqui não pode virar "não enviado", senão a pessoa reenvia e duplica.
@@ -1339,10 +1383,10 @@ export function resetCreatedChat(serverId: string, name: string): void {
   chats.get(`${serverId}::${name}`)?.resetConversation();
 }
 
-export function syncChatTranscripts(rows: readonly { serverId: string; name: string; jsonl?: string | null; lifecycle_id?: string | null; provider?: string | null }[]): void {
+export function syncChatTranscripts(rows: readonly { serverId: string; name: string; jsonl?: string | null; lifecycle_id?: string | null; provider?: string | null; headless?: boolean }[]): void {
   for (const row of rows) {
     const key = `${row.serverId}::${row.name}`;
-    const identity = { jsonl: row.jsonl ?? null, lifecycle_id: row.lifecycle_id, provider: row.provider };
+    const identity = { jsonl: row.jsonl ?? null, lifecycle_id: row.lifecycle_id, provider: row.provider, headless: !!row.headless };
     chatIdentities.set(key, identity);
     chats.get(key)?.setIdentity(identity);
   }

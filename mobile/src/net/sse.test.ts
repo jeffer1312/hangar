@@ -1,5 +1,6 @@
 import { test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { configureApi, configureDiag, openEventStream } from '@hangar/core';
+import { openingChat } from './chatOpen';
 
 let ultimo: {
   url: string;
@@ -103,6 +104,30 @@ test('registra queda, reconexão e primeiro quadro no destino original sem paylo
   expect(registrar.mock.calls.filter(([e]) => e.evento === 'sse.voltou')).toHaveLength(1);
   expect(JSON.stringify(registrar.mock.calls.map(([e]) => e))).not.toMatch(/segredo|novo|privado|https:/);
   segundo.close();
+});
+
+test('conversa aberta registra chat.opened com o tempo até o primeiro quadro, e a lista não', () => {
+  vi.useFakeTimers();
+  const registrar = vi.fn();
+  configureDiag({ registrar, novoReq: () => 'req-chat' });
+  const source = createEventSource('https://chat-aberto.test/api/sessions/events', { withCredentials: false });
+  source.addEventListener('ping', () => {});
+  ultimo!.listeners.ping[0]({ data: '' });
+  const fields = { provider: 'codex', surface: 'headless', route: 'rede_local', history: 12, cache: 'warm' } as const;
+  const chat = openingChat(fields, () => createEventSource('https://chat-aberto.test/api/sessions/nome-privado/events', { withCredentials: false }));
+  chat.addEventListener('ping', () => {});
+  vi.advanceTimersByTime(700);
+  ultimo!.listeners.ping[0]({ data: '' });
+  ultimo!.listeners.ping[0]({ data: '' });
+  const opened = registrar.mock.calls.filter(([e]) => e.evento === 'chat.opened');
+  expect(opened).toEqual([[expect.objectContaining({ ms: 700, ...fields }), 'https://chat-aberto.test']]);
+  expect(JSON.stringify(opened)).not.toContain('nome-privado');
+  // Os campos valem só para a conexão aberta dentro do `openingChat`.
+  const other = createEventSource('https://chat-aberto.test/api/sessions/outra/events', { withCredentials: false });
+  other.addEventListener('ping', () => {});
+  ultimo!.listeners.ping[0]({ data: '' });
+  expect(registrar.mock.calls.filter(([e]) => e.evento === 'chat.opened').at(-1)![0]).not.toHaveProperty('provider');
+  source.close(); chat.close(); other.close();
 });
 
 test('registra silêncio de 25s sem tratar fechamento voluntário como falha', () => {

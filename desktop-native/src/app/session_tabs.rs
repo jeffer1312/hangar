@@ -38,41 +38,29 @@ const KID_CHIP: f32 = 14.;
 /// Etiquetas de filhas à vista na borda; o resto vira "+N".
 const KID_CHIPS: usize = 3;
 
-/// A linha sob o nome, na Completa: a pasta (se difere do nome) e a branch.
-pub(super) fn meta_line(session: &SessionInfo, full: bool) -> Option<Div> {
-    let folder = full.then(|| folder_name(session)).flatten().filter(|f| *f != session.name);
-    let branch = full.then(|| shown_branch(session)).flatten();
-    // Commits para enviar e para puxar, os mesmos ↑↓ da barra lateral; ficam inteiros no fim da linha.
-    let ahead = session.git_ahead.filter(|n| full && *n > 0);
-    let behind = session.git_behind.filter(|n| full && *n > 0);
-    if folder.is_none() && branch.is_none() && ahead.is_none() && behind.is_none() { return None; }
-    // `overflow_hidden` deixa cada pedaço encolher até zero: só com `min_w_0` o texto cortado segurava a aba larga.
-    let item = |icon: IconName, text: String| div().min_w_0().overflow_hidden().flex().items_center().gap(px(3.))
-        .child(chrome::small_icon(icon, 10., theme::faint())).child(div().min_w_0().truncate().child(text));
-    Some(div().min_w_0().overflow_hidden().flex().items_center().gap(px(8.)).text_size(px(10.)).line_height(px(12.)).text_color(theme::faint())
-        .children(folder.map(|f| item(IconName::Folder, f)))
-        .children(branch.map(|b| item(IconName::GitBranch, b)))
-        .children(ahead.map(|n| div().flex_shrink_0().text_color(theme::accent()).child(format!("↑{n}"))))
-        .children(behind.map(|n| div().flex_shrink_0().text_color(theme::warning()).child(format!("↓{n}")))))
-}
-
 /// Um pedaço da placa: o ícone (ou o logo do provider da conta), a cor dele e o nome.
-pub(crate) enum PlateMark { Icon(IconName), Provider(String) }
+pub(crate) enum PlateMark { Icon(IconName), Provider(String), None }
 pub(crate) struct PlateSegment { pub(crate) mark: PlateMark, pub(crate) color: Hsla, pub(crate) name: String }
 
 /// A placa no canto direito da borda de cima: a máquina (quando é outra) e a conta. O fundo cheio corta a linha da borda
 /// atrás do texto.
 pub(crate) fn plate(machine: Option<PlateSegment>, account: Option<PlateSegment>, on: bool) -> Div {
+    plate_segments(machine.into_iter().chain(account).collect(), on)
+}
+
+/// A placa com os pedaços na ordem dada.
+pub(crate) fn plate_segments(segments: Vec<PlateSegment>, on: bool) -> Div {
     let segment = |s: PlateSegment| div().min_w_0().flex().items_center().gap(px(3.))
         .child(match s.mark {
             PlateMark::Icon(icon) => chrome::small_icon(icon, 9., s.color).into_any_element(),
             PlateMark::Provider(provider) => super::tags::provider_mark(&provider, 9., s.color),
+            PlateMark::None => div().into_any_element(),
         })
-        .child(div().min_w_0().truncate().child(s.name));
+        .when(!s.name.is_empty(), |el| el.child(div().min_w_0().truncate().child(s.name)));
     div().absolute().top(px(-6.)).right(px(8.)).max_w(px(180.)).px(px(4.)).h(px(12.)).flex().items_center().gap(px(6.))
         .rounded(px(3.)).bg(theme::background().alpha(1.)).text_size(px(9.)).line_height(px(12.))
         .text_color(if on { theme::accent_text() } else { theme::muted() })
-        .children(machine.map(segment)).children(account.map(segment))
+        .children(segments.into_iter().map(segment))
 }
 
 /// Contexto usado da sessão, em %: o que o backend leu do transcript, senão o da linha de status (a ordem do PWA e do
@@ -101,11 +89,6 @@ pub(crate) fn with_context_ring(mark: AnyElement, pct: Option<f64>, side: f32) -
         .child(mark).into_any_element()
 }
 
-/// Na Completa, a marca de sessão sem terminal da linha da barra lateral, ao lado do nome.
-fn terminal_mark(session: &SessionInfo) -> Option<Div> {
-    (appearance::get().tabs_full && session.headless)
-        .then(|| div().flex_shrink_0().flex().opacity(0.72).child(chrome::no_terminal_mark(11., theme::muted())))
-}
 /// O pedaço do nome de cada filha que a distingue: tira o começo (até um `-`/`_`) que ela divide com outro nome do
 /// grupo, sem diferenciar maiúsculas. `ABC-42-backend` ao lado de `ABC-42-Lead` vira `backend`.
 pub(super) fn short_names(names: &[&str]) -> Vec<String> {
@@ -164,15 +147,14 @@ pub(crate) fn beta_tab_end(state: &str, waiting: bool, mark: Option<AnyElement>)
 }
 
 /// O nome da aba, com o rótulo do grupo em cima, a marca sem terminal ao lado e a linha de baixo.
-pub(crate) fn tab_title(name: String, group_label: Option<&str>, grouped: bool, full: bool, terminal: Option<Div>, meta: Option<Div>) -> Div {
+pub(crate) fn tab_title(name: String, group_label: Option<&str>, grouped: bool, full: bool, meta: Option<Div>) -> Div {
     div().min_w_0().overflow_hidden().flex_1().flex().flex_col().when(full, |el| el.gap(px(1.)))
         .when_some(group_label, |el, text| el.child(div().truncate().text_size(px(9.)).line_height(px(11.))
             .text_color(theme::accent_text()).child(text.to_owned())))
         .child(div().min_w_0().flex().items_center().gap(px(4.))
             // Conversa nova: o nome da aba solta em 14 px, como no mockup.
             .child(div().min_w_0().truncate().text_size(px(if grouped { 11. } else if appearance::conversation_beta() { 14. } else { 13. }))
-                .line_height(px(if !grouped && appearance::conversation_beta() { 18. } else { 14. })).child(name))
-            .children(terminal))
+                .line_height(px(if !grouped && appearance::conversation_beta() { 18. } else { 14. })).child(name)))
         .children(meta)
 }
 
@@ -266,12 +248,34 @@ impl Hangar {
 
     /// A placa da aba e, para a leitura de tela (que não vê a placa), a conta dela; a máquina o rótulo da aba já diz.
     /// Máquina sem o evento `tags` (servidor antigo) fica como antes: só a máquina, em `legacy`, quando a legenda antiga aparecia.
-    fn tab_plate(&self, target: &Target, session: &SessionInfo, on: bool, legacy: Option<String>, machines: &PlateMachines)
-        -> Option<(Div, Option<String>)> {
+    /// A placa na ordem da faixa Plaquinha do layout; a máquina e a conta fora dela não entram aqui.
+    fn tab_plate((mut machine, mut account): (Option<PlateSegment>, Option<PlateSegment>), on: bool, order: &[crate::row_layout::Item]) -> Option<Div> {
+        use crate::row_layout::{AccountLook, Item, LabelLook};
+        // O jeito escolhido vale também na plaquinha: só o ponto (ou o ícone) some com o nome, só o nome some com a marca.
+        let segments: Vec<PlateSegment> = order.iter().filter_map(|item| match *item {
+            Item::Machine(look) => machine.take().map(|mut s| { match look {
+                LabelLook::IconOnly => s.name.clear(), LabelLook::NameOnly => s.mark = PlateMark::None, LabelLook::IconAndName => {} } s }),
+            Item::Account(look) => account.take().map(|mut s| { if look == AccountLook::DotOnly { s.name.clear(); } s }),
+            _ => None,
+        }).collect();
+        (!segments.is_empty()).then(|| plate_segments(segments, on))
+    }
+
+    /// A máquina e a conta da placa uma vez por aba: o nome da máquina vai ao corpo, a conta ao rótulo falado.
+    fn plate_info(&self, target: &Target, session: &SessionInfo, on: bool, legacy: Option<String>, machines: &PlateMachines)
+        -> ((Option<PlateSegment>, Option<PlateSegment>), Option<String>, Option<String>) {
+        let parts = self.plate_parts(target, session, on, legacy, machines);
+        let machine = parts.0.as_ref().map(|m| m.name.clone());
+        let spoken = parts.1.as_ref().map(|a| tr_shared("tags_plate_account", &[("name", &a.name)]));
+        (parts, machine, spoken)
+    }
+
+    /// Os dois pedaços possíveis da placa: a máquina, quando é outra, e a conta.
+    fn plate_parts(&self, target: &Target, session: &SessionInfo, on: bool, legacy: Option<String>, machines: &PlateMachines)
+        -> (Option<PlateSegment>, Option<PlateSegment>) {
         let Some(tags) = self.tags.get(&target.server) else {
-            let name = legacy?;
-            let machine = PlateSegment { mark: PlateMark::Icon(IconName::Monitor), color: if on { theme::accent_text() } else { theme::faint() }, name };
-            return Some((plate(Some(machine), None, on), None));
+            let machine = legacy.map(|name| PlateSegment { mark: PlateMark::Icon(IconName::Monitor), color: if on { theme::accent_text() } else { theme::faint() }, name });
+            return (machine, None);
         };
         let loopback = machines.loopback.contains(&target.server);
         let machine = super::tags::shows_machine(tags.machine_id.as_deref(), machines.local_id.as_deref(), loopback).then(|| {
@@ -293,9 +297,7 @@ impl Hangar {
                 name: badge.name.clone(),
             }
         }));
-        if machine.is_none() && account.is_none() { return None; }
-        let label = account.as_ref().map(|a| tr_shared("tags_plate_account", &[("name", &a.name)]));
-        Some((plate(machine, account, on), label))
+        (machine, account)
     }
 
     /// Recalculado só quando muda o que `groups` lê: as abas, os campos de grupo delas e os identificadores.
@@ -525,6 +527,66 @@ impl Hangar {
         }).collect()
     }
 
+    /// O corpo da aba pelo layout das abas: as peças antes e depois do nome, e o nome com a linha de baixo, montado por `title`.
+    #[allow(clippy::too_many_arguments)]
+    fn tab_body(&self, target: &Target, session: &SessionInfo, layout: &crate::row_layout::ViewLayout, questions: usize, machine: Option<String>, mother: bool,
+        title: impl FnOnce(Option<Div>) -> AnyElement, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        use crate::row_layout::{Item as RowItem, ItemKind, Slot, SummaryLook, TimeLook};
+        let id = target.id();
+        let mut parts = row_pieces::Parts::default();
+        parts.put(ItemKind::Name, Some(div()));
+        parts.put(ItemKind::Number, self.session_number_badge(target));
+        parts.put(ItemKind::NoTerminal, session.headless.then(|| div().flex_shrink_0().flex().opacity(0.72).child(chrome::no_terminal_mark(11., theme::muted()))));
+        // A aba-mãe não tinha selo nem revisão: a largura fixa dela fica para o nome e o contador das filhas.
+        parts.put(ItemKind::Badges, (session.asleep && !mother).then(|| badge(tr_shared("session_asleep_badge", &[]), theme::muted())));
+        parts.put(ItemKind::Review, (!mother).then(|| self.work_review_badge(&target.server, &target.name).and_then(|_| self.work_review_chip_button(target, false, cx))).flatten());
+        parts.put(ItemKind::Questions, (questions > 0).then(|| div().flex_shrink_0().text_size(px(12.)).text_color(theme::warning()).child(format!("? {questions}"))));
+        parts.put(ItemKind::Group, session.pair_task.as_deref().filter(|t| !t.trim().is_empty())
+            .map(|t| badge(format!("🤝 {t}"), theme::muted()).max_w(px(120.)).truncate()));
+        parts.put(ItemKind::Orphan, session.orphaned_from.as_deref()
+            .map(|p| badge(tr_shared("session_orphaned_from", &[("name", p)]), theme::muted()).max_w(px(120.)).truncate()));
+        parts.put(ItemKind::Engine, session.engine.as_deref().filter(|e| !e.is_empty() && session.provider == "claude" && !session.orq())
+            .map(|e| div().flex_shrink_0().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::accent()).child(format!("⚙ {e}"))));
+        let (ahead, behind) = (session.git_ahead.filter(|n| *n > 0), session.git_behind.filter(|n| *n > 0));
+        // Na aba as peças seguem o tamanho da linha de baixo, não o do nome.
+        parts.put(ItemKind::Sync, (ahead.is_some() || behind.is_some()).then(|| div().flex_shrink_0().flex().gap(px(3.)).text_size(px(10.))
+            .when_some(ahead, |el, n| el.child(div().text_color(theme::accent()).child(format!("↑{n}"))))
+            .when_some(behind, |el, n| el.child(div().text_color(theme::warning()).child(format!("↓{n}"))))));
+        let (added, removed) = (session.git_added.filter(|n| *n > 0), session.git_removed.filter(|n| *n > 0));
+        parts.put(ItemKind::Diff, (added.is_some() || removed.is_some()).then(|| div().flex_shrink_0().flex().gap(px(4.)).text_size(px(10.))
+            .when_some(added, |el, a| el.child(div().text_color(theme::success()).child(format!("+{a}"))))
+            .when_some(removed, |el, r| el.child(div().text_color(theme::removed()).child(format!("−{r}"))))));
+        parts.put(ItemKind::ContextPercent, context_pct(session).map(|p| div().flex_shrink_0().text_size(px(10.)).text_color(theme::faint()).child(format!("{}%", p.round()))));
+        self.put_more_parts(&mut parts, layout, target, session, &format!("tab-{id}"));
+        for item in layout.slots.iter().filter(|(slot, _)| !matches!(slot, Slot::Plate | Slot::Hidden)).flat_map(|(_, items)| items.iter().copied()) {
+            match item {
+                RowItem::Account(look) => parts.put(ItemKind::Account, account_chip(session.conta.as_deref())
+                    .map(|(label, color)| super::account_part(format!("tab-account-{id}"), label, color, look))),
+                RowItem::Time(look) => parts.put(ItemKind::Time, session.last_reply_at.filter(|_| session.state == "idle")
+                    .map(|at| div().flex_shrink_0().text_size(px(10.)).text_color(theme::faint())
+                        .child(match look { TimeLook::Short => side::since(at), TimeLook::Clock => super::clock(Some(at)).unwrap_or_default() }))),
+                RowItem::Summary(look) => parts.put(ItemKind::Summary, session.last_reply.as_deref().filter(|r| !r.trim().is_empty())
+                    .map(|r| div().min_w_0().flex_1().text_size(px(10.)).text_color(theme::muted())
+                        .map(|el| if look == SummaryLook::TwoLines { el.line_clamp(2) } else { el.truncate() })
+                        .child(conversation::one_line(r, 120)))),
+                RowItem::Machine(look) => parts.put(ItemKind::Machine, machine.clone()
+                    .map(|m| row_pieces::label(SharedString::from(format!("tab-machine-{id}")), IconName::Monitor, m, look, 10.))),
+                RowItem::Folder(look) => parts.put(ItemKind::Folder, folder_name(session).filter(|f| *f != session.name)
+                    .map(|f| row_pieces::label(SharedString::from(format!("tab-folder-{id}")), IconName::Folder, f, look, 10.))),
+                RowItem::Branch(look) => parts.put(ItemKind::Branch, shown_branch(session)
+                    .map(|b| row_pieces::label(SharedString::from(format!("tab-branch-{id}")), IconName::GitBranch, b, look, 10.))),
+                _ => {}
+            }
+        }
+        let mut lines = row_pieces::assemble(layout, parts, self.row_flash());
+        let below = lines.iter().position(|l| l.slot == Slot::Below).map(|at| lines.remove(at))
+            .map(|line| div().min_w_0().overflow_hidden().flex().items_center().gap(px(8.)).text_size(px(10.)).line_height(px(12.))
+                .text_color(theme::faint()).children(line.elements));
+        let Some(mut main) = lines.into_iter().find(|l| l.slot == Slot::Main) else { return vec![title(below)] };
+        match main.name_at { Some(at) => main.elements[at] = title(below), None => main.elements.insert(0, title(below)) }
+        main.elements
+    }
+
     /// Grupo com mãe: uma aba só, a dela. As filhas viram etiquetas pequenas sobre o nome (o clique abre a filha); o clique no
     /// resto abre a mãe e a janela com as abas inteiras das filhas, para cima quando a faixa fica embaixo.
     fn render_mother_tab(&self, group: &TabGroup, label: &str, tab_index: usize, kids_anchor: bool, machines: &PlateMachines, window: &mut Window,
@@ -548,7 +610,8 @@ impl Hangar {
         let state = |s: &SessionInfo| {
             let text = tr(&format!("chip_{}", if s.limited == Some(true) { "limited" } else { s.state.as_str() }));
             // A etiqueta da filha e a aba-mãe não têm largura para o selo: ele vai na dica e no que o leitor de tela diz.
-            if s.asleep { format!("{text} · {}", tr_shared("session_asleep_badge", &[])) } else { text }
+            let text = if s.asleep { format!("{text} · {}", tr_shared("session_asleep_badge", &[])) } else { text };
+            match &s.orphaned_from { Some(parent) => format!("{text} · {}", tr_shared("session_orphaned_from", &[("name", parent)])), None => text }
         };
         let host = self.server_label(cx);
         let machine = |t: &Target| self.server_entry(&t.server).map(|s| s.label.clone()).unwrap_or_else(|| host.clone());
@@ -593,11 +656,28 @@ impl Hangar {
         }
         let count = tr_shared("tab_group_children", &[("n", &kids.len().to_string())]);
         let ctx = context_pct(session);
-        let plate = self.tab_plate(mother, session, on, multi.then(|| machine(mother)), machines);
+        let all = crate::row_layout::shared();
+        let layout = &all.tabs;
+        let (parts, plate_machine, account_spoken) = self.plate_info(mother, session, on, multi.then(|| machine(mother)), machines);
+        let plate = Self::tab_plate(parts, on, layout.items(crate::row_layout::Slot::Plate));
         let mut spoken = format!("{} · {} · {} · {label} · {count}", session.name, machine(mother), state(session));
-        speak_extras(&mut spoken, plate.as_ref().and_then(|(_, account)| account.clone()), ctx);
+        speak_extras(&mut spoken, account_spoken, ctx);
         let aria = self.session_number_label(mother, spoken);
-        let mark = with_context_ring(self.avatar_slot(panes::Area::Nav, format!("tab-mark-{}", mother.id()), sidebar::session_look(session), 20.), ctx, 20.);
+        let side = layout.mark.side(20., 16.);
+        let mark = side.map(|side| {
+            let mark = self.avatar_slot(panes::Area::Nav, format!("tab-mark-{}", mother.id()), row_pieces::look_for(layout.state, session), side);
+            if layout.ring { with_context_ring(mark, ctx, side) } else { mark }
+        });
+        let state_end = row_pieces::state_end(layout.state, session,
+            (layout.state == crate::row_layout::StateShow::IconAtEnd && session.state == "working")
+                .then(|| self.working_mark_slot(panes::Area::Nav, format!("tab-state-{}", mother.id()), 14., theme::accent())));
+        let name = session.name.clone();
+        let body = self.tab_body(mother, session, layout, session.pending_questions as usize + waiting, plate_machine, true, move |below| {
+            let full = below.is_some();
+            div().min_w_0().overflow_hidden().flex_1().flex().flex_col().when(full, |el| el.gap(px(1.)))
+                .child(div().min_w_0().truncate().text_size(px(12.)).line_height(px(14.)).child(name))
+                .children(below).into_any_element()
+        }, cx);
         let window_tabs = was_open.then(|| {
             let tabs = kids.iter().enumerate().filter_map(|(i, (t, _, _))| self.render_session_tab(t, None, None, tab_index + 1 + i, machines, window, cx))
                 .collect::<Vec<_>>();
@@ -616,7 +696,6 @@ impl Hangar {
         let (pick, open, menu_target, key) = (mother.clone(), mother.clone(), mother.clone(), mother.clone());
         let weak = cx.entity().downgrade();
         let tooltip = aria.clone();
-        let full = appearance::get().tabs_full;
         let tab = div().id(SharedString::from(format!("tab-{}", mother.id()))).relative().track_focus(&focus)
             .flex_shrink_0().w(px(TAB_WIDTH)).h(px(tab_height())).px(px(8.)).flex().items_center().gap(px(6.)).rounded(px(6.)).border_1().cursor_pointer()
             .map(|el| if on { el.bg(theme::accent_dim()).border_color(theme::accent()).text_color(theme::text()).font_weight(FontWeight::SEMIBOLD) }
@@ -626,14 +705,9 @@ impl Hangar {
             .when(focus.is_focused(window), |el| el.focus_ring_style(window, cx))
             .role(Role::Tab).aria_selected(on).aria_label(aria)
             .when(!appearance::get().tab_preview, |el| el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)))
-            .child(mark).children(self.session_number_badge(mother))
-            .child(div().min_w_0().overflow_hidden().flex_1().flex().flex_col().when(full, |el| el.gap(px(1.)))
-                .child(div().min_w_0().flex().items_center().gap(px(4.))
-                    .child(div().min_w_0().truncate().text_size(px(12.)).line_height(px(14.)).child(session.name.clone()))
-                    .children(terminal_mark(session)))
-                .children(meta_line(session, full)))
-            .when(session.pending_questions > 0 || waiting > 0, |el| el.child(div().flex_shrink_0().text_size(px(12.)).text_color(theme::warning())
-                .child(format!("? {}", session.pending_questions as usize + waiting))))
+            .children(mark)
+            .children(body)
+            .children(state_end)
             // A janela das filhas abre só pelo contador; o resto da aba abre a sessão-mãe. Alterna descendo, no mesmo
             // despacho do "clique fora" da janela (que já fechou): `was_open` ainda é o do quadro com ela aberta.
             .child(div().id(SharedString::from(format!("tab-kids-{}", mother.id()))).flex_shrink_0().h(px(22.)).px(px(5.))
@@ -674,7 +748,7 @@ impl Hangar {
             .child(popup::anchor(tab, crate::tour::anchors::session_row(&mother.server, &mother.name))
                 .context_menu(sidebar::session_menu(weak, mother.server.clone(), session.clone())))
             .child(legend)
-            .children(plate.map(|(plate, _)| plate)).into_any_element())
+            .children(plate).into_any_element())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -696,28 +770,53 @@ impl Hangar {
         if session.pending_questions > 0 { label.push_str(&format!(" · ? {}", session.pending_questions)); }
         let asleep = tr_shared("session_asleep_badge", &[]);
         if session.asleep { label.push_str(&format!(" · {asleep}")); }
+        if let Some(parent) = &session.orphaned_from { label.push_str(&format!(" · {}", tr_shared("session_orphaned_from", &[("name", parent)]))); }
         let review = self.work_review_badge(&target.server, &target.name);
         if let Some((text, _)) = &review { label.push_str(&format!(" · {text}")); }
         // A aba de trás de um grupo é posicionada pela faixa dele: sem placa.
         // Conversa nova: o estado entra na aba; a conta fica na placa de cima, como no visual de sempre.
         let beta_end = appearance::conversation_beta() && slot.is_none();
-        let plate = if slot.is_some() { None } else { self.tab_plate(target, session, on, self.multi_server().then(|| machine.to_owned()), machines) };
+        let all = crate::row_layout::shared();
+        let layout = &all.tabs;
+        let (parts, plate_machine, account_spoken) = self.plate_info(target, session, on, self.multi_server().then(|| machine.to_owned()), machines);
+        // A aba de trás de um grupo é posicionada pela faixa dele: sem placa.
+        let plate = if slot.is_some() { None } else { Self::tab_plate(parts, on, layout.items(crate::row_layout::Slot::Plate)) };
         let ctx = context_pct(session);
-        speak_extras(&mut label, plate.as_ref().and_then(|(_, account)| account.clone()), ctx);
-        let tab_end = beta_end.then(|| {
-            let mark = (session.state == "working").then(|| self.working_mark_slot(panes::Area::Nav, format!("tab-state-{}", target.id()), 14., theme::accent()));
-            beta_tab_end(&session.state, waits(session), mark)
+        // A conta vai no rótulo falado mesmo fora da plaquinha.
+        speak_extras(&mut label, account_spoken, ctx);
+        use crate::row_layout::{StateShow};
+        let state_show = if compact { StateShow::Auto } else { layout.state };
+        let working_mark = || (session.state == "working").then(|| self.working_mark_slot(panes::Area::Nav, format!("tab-state-{}", target.id()), 14., theme::accent()));
+        let tab_end = match state_show {
+            StateShow::Auto => beta_end.then(|| beta_tab_end(&session.state, waits(session), working_mark()).into_any_element()),
+            other => row_pieces::state_end(other, session, (other == StateShow::IconAtEnd).then(working_mark).flatten()),
+        };
+        let side = if compact { Some(16.) } else { layout.mark.side(20., 16.) };
+        let mark = side.map(|side| {
+            let mark = self.avatar_slot(panes::Area::Nav, format!("tab-mark-{}", target.id()), row_pieces::look_for(state_show, session), side);
+            if compact || layout.ring { with_context_ring(mark, ctx, side) } else { mark }
         });
-        let side = if compact { 16. } else { 20. };
-        let mark = with_context_ring(self.avatar_slot(panes::Area::Nav, format!("tab-mark-{}", target.id()), sidebar::session_look(session), side), ctx, side);
         let pick = target.clone();
         let open = target.clone();
         let menu_target = target.clone();
         let label = self.session_number_label(target, label);
         let weak = cx.entity().downgrade();
-        // A aba estreita de trás da faixa fica só com a máquina: pasta e branch não cabem nela.
-        let full = appearance::get().tabs_full && !compact;
-        let title = tab_title(session.name.clone(), group_label, grouped, full, terminal_mark(session).filter(|_| !compact), meta_line(session, full));
+        // A aba estreita de trás da faixa fica com a marca e o nome: o layout não cabe nela.
+        let medium = beta_end && !on;
+        let body: Vec<AnyElement> = if compact {
+            vec![tab_title(session.name.clone(), group_label, grouped, false, None).into_any_element()]
+        } else {
+            let name = session.name.clone();
+            let (end, after) = if state_show == StateShow::Auto { (tab_end, None) } else { (None, tab_end) };
+            let mut body = self.tab_body(target, session, layout, session.pending_questions as usize, plate_machine, false, move |below| {
+                let full = below.is_some();
+                div().min_w_0().flex_1().flex().items_center().gap(px(8.))
+                    .child(tab_title(name, group_label, grouped, full, below).when(medium, |el| el.font_weight(FontWeight::MEDIUM)))
+                    .children(end).into_any_element()
+            }, cx);
+            body.extend(after);
+            body
+        };
         let tab = tab_frame(on, grouped, compact, waits(session))
             .id(SharedString::from(format!("tab-{}", target.id()))).relative().track_focus(&focus)
             .when_some(slot, |el, (left, width)| el.absolute().top_0().left(px(left)).w(px(width)).block_mouse_except_scroll())
@@ -725,15 +824,11 @@ impl Hangar {
             .when(focus.is_focused(window), |el| el.focus_ring_style(window, cx))
             .role(Role::Tab).aria_selected(on).aria_label(label.clone())
             .when(!appearance::get().tab_preview, |el| el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx)))
-            .child(mark).children(self.session_number_badge(target))
-            .child(title.when(beta_end && !on, |el| el.font_weight(FontWeight::MEDIUM)))
-            .children(tab_end)
-            // A aba estreita de trás da faixa não tem largura para o selo: lá ele fica só na dica.
-            .when(session.asleep && !compact, |el| el.child(badge(asleep, theme::muted())))
-            // Como o selo de adormecida: a aba estreita só tem a dica.
-            .children(review.filter(|_| !compact).and_then(|_| self.work_review_chip_button(target, false, cx)))
-            .when(session.pending_questions > 0, |el| el.child(div().flex_shrink_0().text_size(px(if compact { 9. } else { 12. })).text_color(theme::warning())
-                .child(if compact { format!("?{}", session.pending_questions) } else { format!("? {}", session.pending_questions) })))
+            .children(mark).when(compact, |el| el.children(self.session_number_badge(target)))
+            .children(body)
+            // A aba estreita de trás da faixa só tem a contagem das perguntas; o resto fica na dica.
+            .when(compact && session.pending_questions > 0, |el| el.child(div().flex_shrink_0().text_size(px(9.)).text_color(theme::warning())
+                .child(format!("?{}", session.pending_questions))))
             .on_click(cx.listener(move |this, _, window, cx| this.open_target(&pick, window, cx)))
             .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                 if matches!(event.keystroke.key.as_str(), "enter" | "space") {
@@ -747,7 +842,7 @@ impl Hangar {
             });
         let tab = popup::anchor(tab, crate::tour::anchors::session_row(&target.server, &target.name))
             .context_menu(sidebar::session_menu(weak, target.server.clone(), session.clone()));
-        let Some((plate, _)) = plate else { return Some(tab.into_any_element()) };
+        let Some(plate) = plate else { return Some(tab.into_any_element()) };
         Some(div().relative().flex_shrink_0().child(tab).child(plate).into_any_element())
     }
 }

@@ -16,6 +16,7 @@ import { SectionCard } from './SectionCard';
 import { SettingsRow } from './SettingsRow';
 import { useSettingsColors } from './colors';
 import { antigravityAccountLabel } from '../accounts/antigravity';
+import { announceAntigravitySignedIn } from '../accounts/antigravitySignal';
 import * as m from '../../paraglide/messages';
 
 const POLL_MS = 1000;
@@ -55,9 +56,11 @@ export function AntigravityContaLogin({ server, accounts, accountId, onComplete,
   const stopReading = () => { clearTimeout(timer.current); reader.current?.abort(); reader.current = null; };
 
   function finish(next: AntigravityLoginAttempt) {
+    const ended = live.current;
     live.current = null;
     if (next.estado !== 'concluido') { haptic.error(); return; }
     haptic.success();
+    if (ended) announceAntigravitySignedIn(ended.server.id);
     void Promise.resolve().then(() => complete.current()).catch((e: unknown) => setError(fail(e)));
   }
 

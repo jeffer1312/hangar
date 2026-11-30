@@ -77,13 +77,6 @@ pub fn claim_guest(claude_base: &Path, session: &str, guest: &str, life: Option<
         .map_err(|_| std::io::Error::other("registro de convidados indisponível"))
 }
 
-/// Atualiza a vida da sessão sob a mesma trava do cadastro.
-/// Sem dono gravado não há o que mudar; ilegível não é sobrescrito.
-pub fn guest_set_life(claude_base: &Path, session: &str, life: &str) -> std::io::Result<()> {
-    crate::login_guests::store::Store::shared(claude_base.join("guests.json")).set_life(session, Some(life))
-        .map_err(|_| std::io::Error::other("registro de convidados indisponível"))
-}
-
 fn guest_in(raw: &Value, id: &str) -> Option<LoginGuest> {
     let guest = raw["guests"].as_array()?.iter().find(|g| g["id"] == id)?;
     Some(LoginGuest { id: id.into(), name: guest["name"].as_str()?.into(), root: guest["root"].as_str()?.into() })
@@ -103,7 +96,7 @@ pub(crate) fn read_guests(claude_base: &Path) -> Result<Option<Value>, OpenError
 }
 
 /// O id do convidado dono de `session` no `guests.json`. Só outra vida desfaz o dono, como no `owner_of`.
-fn session_guest(raw: &Value, session: &str, life: Option<&str>) -> Option<String> {
+pub(crate) fn session_guest(raw: &Value, session: &str, life: Option<&str>) -> Option<String> {
     let entry = &raw["sessions"][session];
     let stored = entry["life"].as_str();
     if stored.is_some() && life.is_some() && stored != life { return None; }
@@ -158,7 +151,7 @@ impl ServerHost {
 
     /// O dono da sessão que o convidado com login abriu vai ao `guests.json`. Falhou: a sessão sai
     /// com a worktree que ela criou, como no `_kill_unclaimed`.
-    async fn claim(&self, mut opened: super::open::Opened, guest: &LoginGuest) -> Result<super::open::Opened, OpenError> {
+    pub(crate) async fn claim(&self, mut opened: super::open::Opened, guest: &LoginGuest) -> Result<super::open::Opened, OpenError> {
         let name = opened.body["name"].as_str().unwrap_or_default().to_owned();
         let lives = self.lives();
         // Logo após criar, o multiplexador pode ainda não responder a vida (`claim` do Python).
@@ -180,14 +173,22 @@ impl ServerHost {
         };
         tracing::warn!(cause, "o dono da sessão do convidado não foi registrado; a sessão sai");
         // No psmux o `=` não vale no `kill-session` e o nome cru já é exato.
-        self.mux.run(vec![self.terminal.program.clone(), "kill-session".into(), "-t".into(), super::terminal::target(self.terminal.windows, &name)]).await;
+        let killed = self.mux.run(vec![self.terminal.program.clone(), "kill-session".into(), "-t".into(), super::terminal::target(self.terminal.windows, &name)]).await;
+        let closed = killed.code == Some(0);
+        if !closed {
+            tracing::warn!(code = "guest_unclaimed_session_alive", "a sessão do convidado sem dono não foi encerrada");
+        }
         if let Err(error) = super::record::remove(&self.env.home, &opened.key) {
             tracing::warn!(kind = ?error.kind(), "registro da sessão do convidado ficou para trás");
         }
         self.st.list.forget(&name);
         self.st.list.invalidate();
-        if let Some(undo) = opened.undo { undo.undo().await?; }
-        Err(OpenError::new(500, "erro_criacao_sessao", format!("o dono da sessão não foi registrado: {cause}")))
+        // A causa que vale é o dono não gravado; a worktree que ficou só vai ao log.
+        if let Some(undo) = opened.undo && let Err(error) = undo.undo().await {
+            tracing::warn!(code = "guest_unclaimed_worktree_left", msg = %error.msg, "a worktree da sessão do convidado sem dono ficou");
+        }
+        Err(OpenError::new(500, "erro_criacao_sessao", format!("o dono da sessão não foi registrado: {cause}"))
+            .with_params(json!({"session": name, "cleanup": closed})).because("owner_unregistered"))
     }
 }
 
@@ -263,6 +264,8 @@ impl OpenHost for ServerHost {
     fn release_name<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<(), OpenError>> {
         Box::pin(async move {
             self.st.list.forget(name);
+            // A marca de filha sem pai era da vida que acabou; a falha fica no diário e não impede abrir.
+            crate::groups::link_orphans::reused(&self.st, name).await;
             self.st.list.invalidate();
             let (base, owned) = (self.env.claude_base.clone(), name.to_owned());
             if let Err(error) = tokio::task::spawn_blocking(move || forget_queue(&base, &owned)).await
@@ -362,6 +365,7 @@ impl OpenHost for ServerHost {
     }
 
     fn prewarm(&self) -> Option<&crate::prewarm::Store> { Some(&self.st.prewarm) }
+    fn telemetry(&self) -> Option<&hangar_telemetry::Telemetry> { self.st.counting() }
 }
 
 pub enum Decision { Opened(super::open::Opened), Refused(OpenError), NotOurs }
@@ -388,37 +392,56 @@ async fn decide_detached(st: &Arc<AppState>, request: SessionOpenRequest, caller
         };
         // A filha de sessão de convidado segue as regras dele, mesmo aberta com o token do dono.
         let caller = claim.as_ref().map_or(caller, |g| OpenCaller::Guest { root: g.root.clone() });
-        let link = match request.link_plan(&caller) {
+        let link = match super::link_plan(&request, &caller) {
             Ok(link) => link,
             Err(error) => return Decision::Refused(error),
         };
-        let decision = match (decide(&st, &host, request, caller).await, claim) {
-            (Decision::Opened(opened), Some(guest)) => match host.claim(opened, &guest).await {
-                Ok(opened) => Decision::Opened(opened),
-                Err(error) => Decision::Refused(error),
-            },
+        let line_parent = child_line_parent(&st, &link).await;
+        let opening = claim.as_ref().map(|g| g.id.clone());
+        let decision = match (decide(&st, &host, request, caller, line_parent.as_deref(), opening.as_deref()).await, claim) {
+            (Decision::Opened(opened), Some(guest)) => {
+                let name = opened.body["name"].as_str().unwrap_or_default().to_owned();
+                let claimed = host.claim(opened, &guest).await;
+                st.login_guests.release_opening(&name);
+                match claimed { Ok(opened) => Decision::Opened(opened), Err(error) => Decision::Refused(error) }
+            }
             (decision, _) => decision,
         };
         match decision {
             Decision::Opened(mut opened) => {
-                if let Some(error) = link_child(&st, link, &opened.body).await
-                    && let Some(body) = opened.body.as_object_mut() { body.insert("link_error".into(), error); }
+                let child = opened.body["name"].as_str().unwrap_or_default().to_owned();
+                if let Some(error) = link_child(&st, link, &child).await {
+                    // A filha já leu que a resposta volta sozinha; sem a ligação ela não volta.
+                    if line_parent.is_some() {
+                        crate::groups::link_return::line_unlinked(&st, &child, error["detail"].as_str().unwrap_or_default());
+                    }
+                    if let Some(body) = opened.body.as_object_mut() { body.insert("link_error".into(), error); }
+                }
                 Decision::Opened(opened)
             }
             decision => decision,
         }
-    }).await.unwrap_or_else(|_| Decision::Refused(OpenError::new(500, "erro_criacao_sessao", "a abertura não terminou")))
+    }).await.unwrap_or_else(|_| Decision::Refused(OpenError::unfinished("a abertura não terminou")))
 }
 
-/// Põe a sessão aberta no grupo da criadora pela rota de grupo. Falhar não fecha a sessão: devolve o
-/// `link_error` da resposta.
-async fn link_child(st: &Arc<AppState>, link: super::LinkPlan, opened: &Value) -> Option<Value> {
+/// O pai cuja linha a filha recebe (`LinkPlan::line_parent`), com o grupo dele lido agora.
+async fn child_line_parent(st: &AppState, link: &super::LinkPlan) -> Option<String> {
+    let super::LinkPlan::Join(parent) = link else { return None };
+    let parent_orq = match &st.groups {
+        Some(groups) => groups.link(parent).await.ok().map(|sidecar| sidecar.is_some_and(|s| s.orq)),
+        None => None,
+    };
+    link.line_parent(parent_orq).map(str::to_owned)
+}
+
+/// Põe a sessão aberta (`child`, `srv::nome` quando abriu noutra máquina) no grupo da criadora pela rota
+/// de grupo. Falhar não fecha a sessão: devolve o `link_error` da resposta.
+async fn link_child(st: &Arc<AppState>, link: super::LinkPlan, child: &str) -> Option<Value> {
     let parent = match link {
         super::LinkPlan::No => return None,
         super::LinkPlan::Unlinked(code, detail) => return Some(json!({"code": code, "detail": detail})),
         super::LinkPlan::Join(parent) => parent,
     };
-    let child = opened["name"].as_str().unwrap_or_default();
     let code = match crate::groups::bridge::route(st.clone(), "POST", &parent, "pair", json!({"peer": child, "link": true})).await {
         Ok(reply) if reply["status"] == 200 => return None,
         Ok(reply) => {
@@ -436,7 +459,10 @@ async fn link_child(st: &Arc<AppState>, link: super::LinkPlan, opened: &Value) -
 
 /// Resolve e abre o que é do Rust: com terminal de todo provedor, e o Claude e o Codex sem terminal.
 /// Recusa da resolução é do Rust: as dele são as do Python mais os consertos.
-pub async fn decide(st: &Arc<AppState>, host: &ServerHost, mut request: SessionOpenRequest, caller: OpenCaller) -> Decision {
+/// `child_of`: o pai cuja linha vai no começo do primeiro prompt da filha ligada. `guest`: o id do convidado que vai
+/// ser o dono, que quem chama grava depois e então solta com `release_opening`.
+pub async fn decide(st: &Arc<AppState>, host: &ServerHost, mut request: SessionOpenRequest, caller: OpenCaller, child_of: Option<&str>,
+                    guest: Option<&str>) -> Decision {
     // A reserva pré-aquecida é só do dono: o nome derivado que só ela segura fica para esta abertura.
     let owner = matches!(caller, OpenCaller::Owner);
     request.take_reserved_name = owner;
@@ -444,7 +470,7 @@ pub async fn decide(st: &Arc<AppState>, host: &ServerHost, mut request: SessionO
         Some(id) if owner => Some(super::adopt::Adopting::take(st.prewarm.clone(), &id, &mut request).await),
         _ => None,
     };
-    let decision = decide_adopting(st, host, &request, &caller, adopting.as_mut()).await;
+    let decision = decide_adopting(st, host, &request, &caller, child_of, guest, adopting.as_mut()).await;
     if let Some(adopting) = adopting {
         let error = match &decision { Decision::Refused(error) => Some(error), _ => None };
         let name = match &decision { Decision::Opened(opened) => opened.body["name"].as_str().unwrap_or_default(), _ => request.name.as_deref().unwrap_or_default() };
@@ -453,8 +479,8 @@ pub async fn decide(st: &Arc<AppState>, host: &ServerHost, mut request: SessionO
     decision
 }
 
-async fn decide_adopting(st: &Arc<AppState>, host: &ServerHost, request: &SessionOpenRequest, caller: &OpenCaller,
-                         mut adopting: Option<&mut super::adopt::Adopting>) -> Decision {
+async fn decide_adopting(st: &Arc<AppState>, host: &ServerHost, request: &SessionOpenRequest, caller: &OpenCaller, child_of: Option<&str>,
+                         guest: Option<&str>, mut adopting: Option<&mut super::adopt::Adopting>) -> Decision {
     let facts_env = host.env.clone();
     let runtime = tokio::runtime::Handle::current();
     let (request_for_facts, caller_for_facts, accounts) = (request.clone(), caller.clone(), st.accounts.clone());
@@ -462,25 +488,32 @@ async fn decide_adopting(st: &Arc<AppState>, host: &ServerHost, request: &Sessio
         let facts = super::facts::LocalFacts::shared(facts_env, &accounts, runtime);
         super::resolve_open(&request_for_facts, &caller_for_facts, &facts)
     }).await;
-    let mut resolved = match resolved.unwrap_or_else(|_| Err(OpenError::new(500, "erro_criacao_sessao", "a resolução da abertura não terminou"))) {
+    let mut resolved = match resolved.unwrap_or_else(|_| Err(OpenError::unfinished("a resolução da abertura não terminou"))) {
         Ok(resolved) => resolved,
         Err(error) => {
-            if let Some(events) = super::open::refusal_diary(crate::mods::state::random_hex(8), request.name.as_deref().unwrap_or(""), super::open::requested_provider(request), &error) { host.diary(events); }
+            if let Some(events) = super::open::refusal_diary(crate::mods::state::random_hex(8), request.name.as_deref().unwrap_or(""), super::open::requested_provider(request), &error) {
+                host.diary(events);
+                super::open::count_open_failed(host.telemetry(), caller, super::open::requested_provider(request), &error, request.name.as_deref().unwrap_or(""), Vec::new());
+            }
             return Decision::Refused(error);
         }
     };
     // O spec desta resolução contra o guardado na reserva: nada resolvido nem montado de novo para ela.
     if let Some(adopting) = adopting.as_deref_mut() { adopting.compare(&resolved).await; }
     if !super::open::opens_here(&resolved.spec) { return Decision::NotOurs; }
+    if let Some(parent) = child_of { super::prefix_child_line(&mut resolved, parent); }
     if let super::Account::Codex { account_id } = &resolved.spec.account {
         match codex_preparation(st,account_id).await {
             Ok(warning) => resolved.warnings.extend(warning),
             Err(error) => return Decision::Refused(error),
         }
     }
+    // Antes de o agente nascer: o MCP dele já age como o convidado até o dono ser gravado.
+    let name = resolved.spec.name.clone();
+    if let Some(id) = guest { st.login_guests.hold_opening(&name, id); }
     match super::open::open_adopting(host, resolved, caller, adopting).await {
         Ok(opened) => Decision::Opened(opened),
-        Err(error) => Decision::Refused(error),
+        Err(error) => { st.login_guests.release_opening(&name); Decision::Refused(error) }
     }
 }
 
@@ -531,6 +564,49 @@ pub(crate) fn reply(error: &OpenError) -> Response {
     }
 }
 
+/// A criadora como ela é lida aqui (`None`: não achada), para a abertura noutra máquina, onde ela não existe.
+pub(crate) async fn creator_here(st: &Arc<AppState>, name: &str) -> Result<Option<super::resolve::CreatorFacts>, OpenError> {
+    let (name, accounts, runtime) = (name.to_owned(), st.accounts.clone(), tokio::runtime::Handle::current());
+    tokio::task::spawn_blocking(move || {
+        use super::OpenFacts;
+        super::facts::LocalFacts::shared(accounts.env.clone(), &accounts, runtime).creator(&name)
+    }).await.unwrap_or_else(|_| Err(OpenError::unfinished("a leitura da sessão criadora não terminou")))
+}
+
+/// A abertura que a escolha mandou a outra máquina: a resposta é a de lá, com `target`, `placement` e, com
+/// `link`, a ligação feita daqui (a criadora é daqui; lá a filha nasce sem ela). A pasta só fica reservada para
+/// lá (`reserve`) quando lá confirmou: abertura recusada ou incerta não prende a próxima.
+async fn forwarded(st: &Arc<AppState>, server: &str, body: &Value, placement: Option<Value>, cloned: bool, reserve: Option<(String, String)>,
+    mut warnings: Vec<String>, link: super::LinkPlan) -> Response {
+    use crate::groups::peers::PeerError;
+    let opened = crate::placement::forward::open(&st.peers, server, body, true).await
+        .and_then(|info| if info["name"].is_string() { Ok(info) } else { Err(PeerError::Transport(format!("{server}: resposta da abertura sem o nome"))) });
+    match opened {
+        Ok(mut info) => {
+            if let Some((root, id)) = reserve { st.placement_reservations.reserve(&root, &id); }
+            let target = format!("{server}::{}", info["name"].as_str().unwrap_or_default());
+            let link_error = link_child(st, link, &target).await;
+            if let Some(fields) = info.as_object_mut() {
+                if let Some(error) = link_error { fields.insert("link_error".into(), error); }
+                fields.insert("target".into(), json!(target));
+                if let Some(placement) = placement { fields.insert("placement".into(), placement); }
+            }
+            if cloned { warnings.push(super::baton::FRESH_CLONE_NOTE.to_owned()); }
+            crate::placement::forward::add_avisos(&mut info, warnings);
+            crate::session_write::json_response(StatusCode::OK, info)
+        }
+        Err(error) => {
+            let (status, body) = crate::placement::forward::failure(server, &error);
+            let code = match error {
+                PeerError::Refused { .. } => "placement_forward_refused",
+                PeerError::Unknown => "placement_machine_unknown",
+                _ => "placement_uncertain",
+            };
+            crate::diag::coded(crate::session_write::json_response(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), body), code)
+        }
+    }
+}
+
 /// `POST /api/sessions`: o dono e o convidado com login abrem Claude com terminal no Rust (o do
 /// convidado na pasta dele, com o dono registrado no `guests.json`). Corpo que não é pedido válido é o 422
 /// do Rust, e o que não abre aqui recebe a recusa que o Python dava; quem não é dono nem convidado segue
@@ -544,9 +620,12 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     let Ok(bytes) = to_bytes(body, crate::session_write::BODY_LIMIT).await else {
         return crate::session_write::too_large(&parts.headers);
     };
+    // O porteiro já disse quem é; o MCP da sessão do convidado chega assim, sem o token dele.
+    let admitted = parts.extensions.get::<crate::login_guests::gate::Login>()
+        .map(|login| LoginGuest { id: login.guest.id.clone(), name: login.guest.name.clone(), root: login.guest.root.clone() });
     let guest = if owner { None } else {
-        crate::auth::presented_token(&parts.headers, parts.uri.query(), &parts.method, fwd.https)
-            .and_then(|token| login_guest(&AccountEnvironment::capture().claude_base, &token))
+        admitted.or_else(|| crate::auth::presented_token(&parts.headers, parts.uri.query(), &parts.method, fwd.https)
+            .and_then(|token| login_guest(&AccountEnvironment::capture().claude_base, &token)))
     };
     let pass = |parts: axum::http::request::Parts, bytes: axum::body::Bytes| {
         let st = st.clone();
@@ -556,26 +635,35 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     let Ok(request) = SessionOpenRequest::parse(&bytes) else { return crate::session_write::invalid_body(&parts.headers) };
     let _progress = super::open::Progress::track(request.name.as_deref().unwrap_or(""));
     let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone() });
+    let done = |mut response: Response| {
+        crate::routes::cors(&parts.headers, response.headers_mut());
+        access_diary("POST /api/sessions", &response, started, &diag);
+        response
+    };
+    use crate::placement::suggest::Step;
+    // Ligação recusada não chega a escolher máquina nem a clonar; a abertura aqui confere de novo.
+    let link = match super::link_plan(&request, &caller) {
+        Ok(link) => link,
+        Err(error) => return done(reply(&error)),
+    };
+    let placement = match crate::placement::suggest::step(&st, &request, &caller).await {
+        Step::Here(placement) => placement,
+        Step::Refused(error) => return done(reply(&error)),
+        Step::There { server, body, placement, cloned, reserve, warnings } => return done(forwarded(&st, &server, &body, placement, cloned, reserve, warnings, link).await),
+    };
     match decide_detached(&st, request, caller, guest, None).await {
-        Decision::Opened(opened) => {
-            let mut response = crate::session_write::json_response(StatusCode::OK, opened.body);
-            crate::routes::cors(&parts.headers, response.headers_mut());
-            access_diary("POST /api/sessions", &response, started, &diag);
-            response
+        Decision::Opened(mut opened) => {
+            // O nome que vale em recado e fechamento: aqui, o próprio.
+            if let Some(placement) = placement && let Some(fields) = opened.body.as_object_mut() {
+                let target = fields.get("name").cloned().unwrap_or(Value::Null);
+                fields.insert("placement".into(), placement);
+                fields.insert("target".into(), target);
+            }
+            done(crate::session_write::json_response(StatusCode::OK, opened.body))
         }
-        Decision::Refused(error) => {
-            let mut response = reply(&error);
-            crate::routes::cors(&parts.headers, response.headers_mut());
-            access_diary("POST /api/sessions", &response, started, &diag);
-            response
-        }
+        Decision::Refused(error) => done(reply(&error)),
         // Só Pi, omp e Kimi sem terminal chegam aqui (`opens_here`): a combinação não existe, o servidor está de pé.
-        Decision::NotOurs => {
-            let mut response = reply(&OpenError::new(400, "erro_orq_headless_provider", "sem terminal só vale para claude ou codex"));
-            crate::routes::cors(&parts.headers, response.headers_mut());
-            access_diary("POST /api/sessions", &response, started, &diag);
-            response
-        }
+        Decision::NotOurs => done(reply(&OpenError::new(400, "erro_orq_headless_provider", "sem terminal só vale para claude ou codex"))),
     }
 }
 
@@ -583,8 +671,9 @@ pub async fn create(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
 /// login (as duas pontas que criam). O resto segue ao Python, que recusa.
 pub async fn creation_progress(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (fwd, owner) = match crate::routes::gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    let guest = !owner && crate::auth::presented_token(req.headers(), req.uri().query(), req.method(), fwd.https)
-        .and_then(|token| login_guest(&AccountEnvironment::capture().claude_base, &token)).is_some();
+    let guest = !owner && (req.extensions().get::<crate::login_guests::gate::Login>().is_some()
+        || crate::auth::presented_token(req.headers(), req.uri().query(), req.method(), fwd.https)
+            .and_then(|token| login_guest(&AccountEnvironment::capture().claude_base, &token)).is_some());
     if !owner && !guest { return crate::routes::pass(&st, req, &fwd).await; }
     let name = form_urlencoded::parse(req.uri().query().unwrap_or("").as_bytes()).find(|(k, _)| k == "name").map(|(_, v)| v.into_owned());
     let mut response = crate::session_write::json_response(StatusCode::OK, super::open::progress(name.as_deref().unwrap_or("")));
@@ -654,13 +743,13 @@ pub async fn bastao(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
         Err(mut response) => { crate::http_cors::apply(&headers,&mut response); return response; }
     };
     let mut response = match SessionOpenRequest::parse(prepared.body["open"].to_string().as_bytes()) {
-        Err(_) => reply(&OpenError::new(502, "erro_criacao_sessao", "o preparo do bastão não devolveu um pedido de abertura")),
+        Err(_) => reply(&OpenError::new(502, "erro_criacao_sessao", "o preparo do bastão não devolveu um pedido de abertura").because("baton_invalid")),
         Ok(request) => match decide_detached(&st, request, OpenCaller::Owner, None, Some(prepared._ingress.clone())).await {
             Decision::Opened(opened) => crate::session_write::json_response(StatusCode::OK, json!({"name": opened.body["name"],
                 "dossie": prepared.body["dossie"], "texto": prepared.body["texto"], "kickoff": prepared.body["kickoff"], "aviso": prepared.body["aviso"],
                 "avisos": opened.body["avisos"]})),
             Decision::Refused(error) => reply(&error),
-            Decision::NotOurs => reply(&OpenError::new(500, "erro_criacao_sessao", "a sucessora do bastão não abre com terminal no Rust")),
+            Decision::NotOurs => reply(&OpenError::new(500, "erro_criacao_sessao", "a sucessora do bastão não abre com terminal no Rust").because("baton_invalid")),
         },
     };
     crate::routes::cors(&headers, response.headers_mut());
@@ -669,12 +758,12 @@ pub async fn bastao(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
 
 /// `POST /api/archive/{project}/{session_id}/resume`: a conversa do Arquivo volta numa sessão nova, pela
 /// resolução da criação. Dono pela porta pública ou pelo repasse do Python (Connect).
-pub async fn serve_archive_resume(st: &Arc<AppState>, project: &str, sid: &str, bytes: &[u8]) -> Response {
+pub async fn serve_archive_resume(st: &Arc<AppState>, project: &str, sid: &str, bytes: &[u8], guest: Option<LoginGuest>) -> Response {
     let body = match super::archive::ArchiveBody::parse(bytes) {
         Ok(body) => body,
         Err(error) => return reply(&error),
     };
-    match resume_archived(st, project, sid, body).await {
+    match resume_archived_as(st, project, sid, body, guest).await {
         Ok(body) => crate::session_write::json_response(StatusCode::OK, body),
         Err(error) => reply(&error),
     }
@@ -682,6 +771,24 @@ pub async fn serve_archive_resume(st: &Arc<AppState>, project: &str, sid: &str, 
 
 /// A retomada do Arquivo; `-` no lugar do projeto procura a conversa pelo id.
 pub async fn resume_archived(st: &Arc<AppState>, project: &str, sid: &str, body: super::archive::ArchiveBody) -> Result<Value, OpenError> {
+    resume_archived_as(st, project, sid, body, None).await
+}
+
+/// A retomada pedida pelo convidado com login: só conversa do Arquivo dele, sem escolher conta, aberta
+/// como ele e registrada no nome dele.
+async fn resume_archived_as(st: &Arc<AppState>, project: &str, sid: &str, mut body: super::archive::ArchiveBody, guest: Option<LoginGuest>)
+    -> Result<Value, OpenError> {
+    if guest.is_some() { (body.config_dir, body.codex_account) = (None, None); }
+    let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone() });
+    let copy = if let OpenCaller::Guest { root } = &caller {
+        let (worker, root, p, s) = (st.clone(), hangar_workspace::real(root), project.to_owned(), sid.to_owned());
+        let provider = super::AgentProvider::parse(&body.provider)
+            .ok_or_else(|| OpenError::new(400, "erro_provider_invalido", "provider invalido"))?;
+        let copy = tokio::task::spawn_blocking(move || crate::archive_list::guest_copy(&worker, &root, &p, &s, provider)).await
+            .unwrap_or_else(|_| Err(OpenError::unfinished("a conferência da conversa não terminou")))?;
+        if copy.is_none() { return Err(OpenError::new(404, "erro_transcript_nao_encontrado", "transcript not found")); }
+        copy
+    } else { None };
     let st = st.clone();
     let (project, sid) = (project.to_owned(), sid.to_owned());
     // Tarefa própria: cliente que desconecta não deixa a conversa movida de conta sem a sessão.
@@ -689,33 +796,48 @@ pub async fn resume_archived(st: &Arc<AppState>, project: &str, sid: &str, body:
         let host = ServerHost::new(st.clone()).await;
         let live = host.live_sessions().await?;
         let (env, runtime, server_projects) = (host.env.clone(), tokio::runtime::Handle::current(), host.server_projects());
-        let (p, s, accounts) = (project.clone(), sid.clone(), st.accounts.clone());
+        let (p, s, accounts, open_caller) = (project.clone(), sid.clone(), st.accounts.clone(), caller.clone());
         let planned = tokio::task::spawn_blocking(move || {
             let facts = super::facts::LocalFacts::shared(env.clone(), &accounts, runtime);
             let config_dirs = super::OpenFacts::config_dirs(&facts)?;
             let w = super::archive::Where { home: &env.home, env: &env.base, server_projects: &server_projects, config_dirs: &config_dirs, live: &live };
             let plan = super::archive::plan(&w, &facts, &p, &s, body)?;
-            let resolved = super::resolve_open(&plan.request, &OpenCaller::Owner, &facts)?;
+            // A retomada abre o transcript que o plano achou: o do convidado tem de ser a cópia autorizada.
+            if copy.as_ref().is_some_and(|c| !c.opens(&plan.found.transcript)) {
+                return Err(OpenError::new(404, "erro_transcript_nao_encontrado", "transcript not found"));
+            }
+            let resolved = super::resolve_open(&plan.request, &open_caller, &facts)?;
             Ok::<_, OpenError>((plan, resolved))
-        }).await.unwrap_or_else(|_| Err(OpenError::new(500, "erro_criacao_sessao", "a resolução da retomada não terminou")));
+        }).await.unwrap_or_else(|_| Err(OpenError::unfinished("a resolução da retomada não terminou")));
         let (plan, resolved) = planned?;
         let _progress = super::open::Progress::track(&resolved.spec.name);
         let project = plan.project.clone();
-        super::archive::open(&host, plan, resolved, &project, &sid).await
-    }).await.unwrap_or_else(|_| Err(OpenError::new(500, "erro_criacao_sessao", "a retomada não terminou")))
+        // Antes de o agente nascer: o MCP dele já age como o convidado até o dono ser gravado; a marca sai
+        // ao fim do bloco, também em pânico ou cancelamento.
+        let _opening = guest.as_ref().map(|guest| crate::login_guests::gate::Opening::hold(st.login_guests.clone(), &resolved.spec.name, &guest.id));
+        let opened = super::archive::open_as(&host, plan, resolved, &project, &sid, &caller).await?;
+        match &guest {
+            Some(guest) => host.claim(opened, guest).await.map(|opened| opened.body),
+            None => Ok(opened.body),
+        }
+    }).await.unwrap_or_else(|_| Err(OpenError::unfinished("a retomada não terminou")))
 }
 
-/// A rota pública do Arquivo: só o dono; o resto segue ao Python, que recusa.
+/// A rota pública do Arquivo: o dono e o convidado com login; o resto recebe a recusa do `pass`.
 pub async fn archive_resume(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>,
                             axum::extract::Path((project, sid)): axum::extract::Path<(String, String)>, req: Request) -> Response {
     let (started, diag) = (Instant::now(), crate::routes::diag_req(&req));
     let (fwd, owner) = match crate::routes::gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    if !owner { return crate::routes::pass(&st, req, &fwd).await; }
+    let guest = if owner { None } else {
+        req.extensions().get::<crate::login_guests::gate::Login>()
+            .map(|login| LoginGuest { id: login.guest.id.clone(), name: login.guest.name.clone(), root: login.guest.root.clone() })
+    };
+    if !owner && guest.is_none() { return crate::routes::pass(&st, req, &fwd).await; }
     let headers = req.headers().clone();
     let Ok(bytes) = to_bytes(req.into_body(), crate::session_write::BODY_LIMIT).await else {
         return crate::session_write::too_large(&headers);
     };
-    let mut response = serve_archive_resume(&st, &project, &sid, &bytes).await;
+    let mut response = serve_archive_resume(&st, &project, &sid, &bytes, guest).await;
     crate::routes::cors(&headers, response.headers_mut());
     access_diary("POST /api/archive/{project}/{session_id}/resume", &response, started, &diag);
     response
@@ -723,6 +845,27 @@ pub async fn archive_resume(State(st): State<Arc<AppState>>, ConnectInfo(peer): 
 
 #[cfg(test)]
 mod tests {
+    /// O dono não foi gravado e o terminal não saiu: a recusa leva o nome da sessão que pode ter ficado de pé.
+    #[tokio::test]
+    async fn a_failed_claim_whose_session_did_not_close_says_which_one() {
+        use std::sync::Arc;
+        let home = tempfile::tempdir().unwrap();
+        let claude = home.path().join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::write(claude.join("guests.json"), "ilegível").unwrap();
+        let cfg = crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(), auth_token: "dono".into(),
+            log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") };
+        let env = super::AccountEnvironment::from_map([("HOME".into(), home.path().to_string_lossy().into_owned())].into());
+        let terminal = super::TerminalEnv { windows: false, program: home.path().join("sem-tmux").to_string_lossy().into_owned(),
+            display: vec![], server_config_dir: None, default_config_dir: claude.clone(), birth: std::time::Duration::ZERO };
+        let host = super::ServerHost { st: Arc::new(crate::routes::AppState::new(cfg)), env, terminal, mux: super::ProcessMux::default() };
+        let opened = crate::session_open::open::Opened { body: serde_json::json!({"name": "dela"}), undo: None, key: "k-dela".into() };
+        let guest = super::LoginGuest { id: "ana".into(), name: "Ana".into(), root: home.path().into() };
+        let Err(error) = host.claim(opened, &guest).await else { panic!("o dono ilegível não pode virar registro") };
+        assert_eq!((error.status, error.cause), (500, Some("owner_unregistered")), "{error:?}");
+        assert_eq!(error.params, serde_json::json!({"session": "dela", "cleanup": false}));
+    }
+
     #[test]
     fn a_session_guest_is_undone_only_by_another_life() {
         let raw = serde_json::json!({"sessions": {"dela": {"guest": "g1", "life": "k:1"}, "nova": {"guest": "g1", "life": null}}});

@@ -11,33 +11,33 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::request::Parts;
 use axum::http::{Method, StatusCode};
 use axum::response::Response;
+use hangar_delegation::cascade::CascadeTarget;
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
 
 use super::input::{
     Diary, MSG_CODEX_CONTROL, MSG_CONTROL_DEFERRED, MSG_CONTROL_UNCONFIRMED, MSG_STEER_REFUSED, MSG_STEER_UNKNOWN, answer, codex_control,
-    control_failed, diary_code, json_content_type, payload_code, runtime_failed, sem_turno,
+    control_failed, json_content_type, payload_code, runtime_failed, sem_turno,
 };
-use super::{Ctx, WriteRoute, admit, busy_body, detail_body, invalid_body, json_response};
+use super::{Ctx, Write, WriteRoute, admit, busy_body, detail_body, failed_status, invalid_body, json_response, route_write};
 use crate::mods::state::random_hex;
 use crate::interactions::{ExpectedInteraction, InteractionError};
 use crate::routes::{AppState, cors};
-use crate::runtime::gateway::{EntryHandle, RuntimeRegistry};
+use crate::runtime::gateway::{EntryHandle, RuntimeRegistry, WriteTarget};
 use crate::runtime::protocol::{Disposition, OperationKind, RuntimeCommand, RuntimeError, RuntimeReply};
 use crate::runtime::queue::{Action, queue_text_ok};
+
+use hangar_interaction_policy::selection::{parse_option, parse_submit};
+pub use hangar_interaction_policy::selection::{
+    no_terminal, panel_open_refusal, plan_interaction, select_headless_answer, select_plan,
+    select_terminal_answer, submit_answer, submit_headless,
+};
+pub(super) use hangar_interaction_policy::reply::{MSG_UNCONFIRMED_ANSWER, interaction_failure, interaction_result};
 
 type Answer = (StatusCode, Value);
 
 const MSG_NO_TURN: &str = "Não há turno ativo para interromper.";
 const MSG_CODEX_NO_TURN: &str = "Não há turno Codex ativo para interromper.";
-const MSG_PERM_OPTION: &str = "opção fora do pedido de permissão";
-const MSG_PANEL_OPEN: &str = "Terminal aberto nesta sessao. Feche o painel pra responder por aqui.";
-const MSG_NOT_SENT: &str = "não consegui responder pelo terminal — opção NÃO enviada";
-pub(super) const MSG_UNCONFIRMED_ANSWER: &str = "resposta enviada, mas nao deu pra confirmar a tempo — confira na sessao antes de responder de novo";
-const MSG_NOT_MARKED: &str = "não consegui marcar essa opção no terminal — tente de novo";
-const MSG_NOT_SUBMITTED: &str = "não consegui enviar as opções marcadas — tente de novo";
-const MSG_PLAN_GONE: &str = "o terminal não mostra mais a aprovação do plano — nada foi enviado";
-const MSG_NO_PERMISSION: &str = "nenhum pedido de permissão pendente";
 const MSG_NOT_IN_QUEUE: &str = "entrada não está na fila";
 const GIVE_UP_COMPOSER_BUSY_CODE: &str = "erro_fila_campo_ocupado";
 const MSG_COMPOSER_BUSY: &str = "Há texto no campo do terminal: apague ou envie para a fila andar";
@@ -49,19 +49,6 @@ const MSG_COMPOSER_UNREAD: &str = "Não deu para ler o campo do terminal agora; 
 
 fn ok() -> Answer { (StatusCode::OK, json!({"ok": true})) }
 
-pub(super) fn interaction_failure(error: InteractionError) -> Answer {
-    (error.status(), detail_body(error.code(), error.message(), json!({})))
-}
-
-pub(super) fn interaction_result(sent: &Result<RuntimeReply, RuntimeError>) -> Option<Answer> {
-    let code = match sent {
-        Err(error) => error.code.as_str(),
-        Ok(reply) if reply.disposition == Disposition::Rejected => payload_code(reply)?,
-        _ => return None,
-    };
-    InteractionError::from_code(code).map(interaction_failure)
-}
-
 pub(super) async fn expected(ctx: &Ctx, supplied: Option<&str>) -> Result<ExpectedInteraction, Answer> {
     if supplied.is_none_or(str::is_empty) { return Err(interaction_failure(InteractionError::Missing)); }
     let runtime = ctx.st.state.runtime.get().ok_or_else(|| interaction_failure(InteractionError::Unavailable))?;
@@ -72,129 +59,11 @@ pub(super) async fn expected(ctx: &Ctx, supplied: Option<&str>) -> Result<Expect
 
 fn failure(code: &str, msg: &str, params: Value) -> Answer { (StatusCode::CONFLICT, detail_body(code, msg, params)) }
 
-/// O painel de terminal anexado trunca o pane: quem conta linha nele escolheria errado.
-pub fn panel_open_refusal() -> Answer { failure("erro_terminal_aberto", MSG_PANEL_OPEN, json!({})) }
-
-// ── /select ─────────────────────────────────────────────────────────────────────────────────────
-
-pub fn select_plan(expected: &ExpectedInteraction, option: u64, panel_open: bool) -> Result<Value, Answer> {
-    if expected.target.kind == crate::interactions::InteractionKind::Question { return Err(interaction_failure(InteractionError::Changed)); }
-    let permission = expected.target.request_key.starts_with("plugin:perm:");
-    if permission && !matches!(option, 1 | 2) { return Err(failure("erro_opcao_nao_convergiu", MSG_PERM_OPTION, json!({}))); }
-    if !permission && panel_open { return Err(panel_open_refusal()); }
-    Ok(json!({"option": option, "interaction_id": expected.interaction_id}))
-}
-
-pub fn select_terminal_answer(sent: &Result<RuntimeReply, RuntimeError>) -> (Answer, Diary) {
-    if let Some(failed) = interaction_result(sent) { return (failed, None); }
-    let reply = match sent {
-        Ok(reply) => reply,
-        // Antes da entrega: nada chegou ao pane.
-        Err(error) => return ((StatusCode::SERVICE_UNAVAILABLE, detail_body("erro_opcao_nao_convergiu", MSG_NOT_SENT, json!({"detalhe": error.to_string()}))), None),
-    };
-    match reply.disposition {
-        Disposition::Accepted => (ok(), None),
-        Disposition::Deferred => (control_failed(MSG_CONTROL_DEFERRED), None),
-        Disposition::Unknown => (failure("erro_sem_confirmacao_resposta", MSG_UNCONFIRMED_ANSWER, json!({})), None),
-        Disposition::Rejected if payload_code(reply) == Some("plan_dialog_missing") => (failure("erro_plano_fora_da_tela", MSG_PLAN_GONE, json!({})), None),
-        Disposition::Rejected => {
-            let code = payload_code(reply).unwrap_or("rejected");
-            (failure("erro_opcao_nao_convergiu", MSG_NOT_MARKED, json!({"detalhe": code})), Some(("opcao.nao_convergiu", diary_code(code))))
-        }
-    }
-}
-
-/// Sem terminal a opção responde ao pedido de permissão em aberto (1 permite, 2 nega).
-pub fn select_headless_answer(sent: &Result<RuntimeReply, RuntimeError>) -> Answer {
-    if let Some(failed) = interaction_result(sent) { return failed; }
-    let not_answered = |msg: &str| (StatusCode::SERVICE_UNAVAILABLE, detail_body("erro_opcao_nao_convergiu", &format!("não consegui responder: {msg}"), json!({})));
-    match sent {
-        // O ator recusa a opção sem permissão em aberto com este código (não como resposta).
-        Err(error) if error.code == "no_pending_permission" => failure("erro_opcao_nao_convergiu", MSG_NO_PERMISSION, json!({})),
-        // Opção que o cartão do Codex não tem: erro de quem respondeu, não falha de envio.
-        Err(error) if error.code == crate::runtime::codex::INVALID_ANSWER => failure("erro_codex_resposta_invalida", &error.message, json!({})),
-        Err(error) => not_answered(&error.to_string()),
-        Ok(reply) => match reply.disposition {
-            Disposition::Accepted => ok(),
-            Disposition::Unknown => failure("erro_sem_confirmacao_resposta", MSG_UNCONFIRMED_ANSWER, json!({})),
-            Disposition::Rejected => not_answered(reply.payload["error"].as_str().filter(|e| !e.is_empty()).unwrap_or(MSG_STEER_REFUSED)),
-            Disposition::Deferred => not_answered(MSG_STEER_REFUSED),
-        },
-    }
-}
-
-/// Formas normalizáveis e inválidas seguem intactas ao FastAPI, inclusive o ID recebido.
-/// `text` vazio vale como ausente; com texto, só a terceira opção do plano (o retorno a Claude), numa linha.
-fn parse_option(bytes: &Bytes) -> Option<(u64, Option<String>, Option<String>)> {
-    let object = serde_json::from_slice::<Value>(bytes).ok()?;
-    let object = object.as_object()?;
-    if object.keys().any(|key| key != "option" && key != "interaction_id" && key != "text") { return None; }
-    let field = |name: &str| match object.get(name) {
-        None | Some(Value::Null) => Some(None),
-        Some(Value::String(s)) => Some(Some(s.clone())),
-        _ => None,
-    };
-    let (supplied, text) = (field("interaction_id")?, field("text")?.filter(|t| !t.trim().is_empty()));
-    let option = object.get("option")?.as_u64().filter(|n| (1..=50).contains(n))?;
-    if text.as_deref().is_some_and(|t| option != 3 || t.chars().any(char::is_control)) { return None; }
-    Some((option, supplied, text))
-}
-
-/// Diálogo do `ExitPlanMode`: o cartão vem do aviso do plugin, a resposta são as teclas do diálogo.
-pub fn plan_interaction(expected: &ExpectedInteraction) -> bool { expected.target.request_key.starts_with("plugin:plan:") }
-
-fn parse_submit(bytes: &Bytes) -> Option<Option<String>> {
-    let object = if bytes.is_empty() { json!({}) } else { serde_json::from_slice::<Value>(bytes).ok()? };
-    let object = object.as_object()?;
-    if object.keys().any(|key| key != "interaction_id") { return None; }
-    match object.get("interaction_id") {
-        None | Some(Value::Null) => Some(None),
-        Some(Value::String(id)) => Some(Some(id.clone())),
-        _ => None,
-    }
-}
-
-// ── /select/submit ──────────────────────────────────────────────────────────────────────────────
-
-const MSG_NO_TERMINAL: &str = "esta sessão não tem terminal; nada foi enviado";
-const MSG_NO_MULTI_PICKER: &str = "nao ha picker de multipla escolha na tela — nada enviado";
-
-/// Tecla ou texto de terminal numa sessão sem terminal: nada sai, com o 502 do Python.
-pub fn no_terminal() -> Answer {
-    (StatusCode::BAD_GATEWAY, detail_body("erro_envio_falhou", MSG_NO_TERMINAL, json!({"erro": MSG_NO_TERMINAL})))
-}
-
 /// Tecla fora da lista do terminal é a validação do Python (400), com ou sem pane para recebê-la.
 pub(crate) fn key_refused(key: Option<&str>, interactive: bool) -> Option<Answer> {
     key.filter(|key| !key.is_empty() && crate::terminal_input::allowed_key(key, interactive).is_none())
         .map(|_| (StatusCode::BAD_REQUEST, json!({"detail": "tecla não permitida"})))
 }
-
-/// A aba Submit só existe num pane: o Claude sem terminal recusa como o picker ausente do Python, o
-/// Codex sem terminal com o 502 dele.
-pub fn submit_headless(provider: &str) -> Answer {
-    if provider == "codex" { return no_terminal(); }
-    failure("erro_opcao_nao_convergiu", MSG_NOT_SUBMITTED, json!({"detalhe": MSG_NO_MULTI_PICKER}))
-}
-
-pub fn submit_answer(sent: &Result<RuntimeReply, RuntimeError>) -> (Answer, Diary) {
-    if let Some(failed) = interaction_result(sent) { return (failed, None); }
-    let reply = match sent {
-        Ok(reply) => reply,
-        Err(error) => return (runtime_failed(error), None),
-    };
-    match reply.disposition {
-        Disposition::Accepted => (ok(), None),
-        Disposition::Deferred => (control_failed(MSG_CONTROL_DEFERRED), None),
-        Disposition::Unknown => (failure("erro_sem_confirmacao_resposta", MSG_UNCONFIRMED_ANSWER, json!({})), None),
-        Disposition::Rejected => {
-            let code = payload_code(reply).unwrap_or("rejected");
-            (failure("erro_opcao_nao_convergiu", MSG_NOT_SUBMITTED, json!({"detalhe": code})), Some(("opcao.envio_falhou", diary_code(code))))
-        }
-    }
-}
-
-// ── /interrupt, /keys, /term-input ──────────────────────────────────────────────────────────────
 
 /// Um controle de terminal que só responde ok ou recusa; a tecla ou o texto que o ator recusa é a
 /// validação do Python (`ValueError` → 400 com texto puro).
@@ -462,19 +331,107 @@ pub async fn interrupt(State(st): State<Arc<AppState>>, ConnectInfo(peer): Conne
         Err(response) => return response,
     };
     let Some(clear) = parse_clear(query.as_deref()) else { return invalid_body(ctx.headers()) };
+    answer(&ctx, interrupt_target(&ctx.name, &ctx.target, clear).await)
+}
+
+/// Adormecida ou estacionada (Claude sem terminal sem ator, com o processo parado) não tem turno:
+/// acordá-la ou subir o processo só para o Esc seria trabalho à toa. A que o Rust perdeu com o
+/// processo de pé segue pela rota e responde o código dela.
+pub(super) async fn parked_no_turn(runtime: &RuntimeRegistry, name: &str) -> Option<Answer> {
+    let parked = runtime.writable(name).await.is_none()
+        && (runtime.asleep(name).await.is_some()
+            || (runtime.claude_headless_key(name).await.is_some() && runtime.runtime_lost(name).await.is_none()));
+    parked.then(|| sem_turno(MSG_NO_TURN))
+}
+
+/// A interrupção de uma entrada já admitida; a porta fica com quem chamou.
+async fn interrupt_target(name: &str, target: &WriteTarget, clear: bool) -> Answer {
     let operation_id = random_hex(16);
-    let result = match &ctx.target.handle {
+    match &target.handle {
         // O ator lê a pergunta do plugin antes do Esc e a fecha só se o Esc saiu.
         EntryHandle::Terminal { handle, .. } => interrupt_terminal_answer(&handle.control(operation_id, "interrupt".into(), json!({"clear": clear})).await),
         EntryHandle::OtherTerminal {handle,..}=>interrupt_terminal_answer(&handle.control(operation_id,"interrupt".into(),json!({"clear":clear})).await),
         headless => {
             let sent = headless.command(RuntimeCommand { operation_id, kind: OperationKind::Interrupt, payload: json!({}) }).await;
-            let codex = ctx.target.provider == "codex";
-            if codex { super::codex::log_outcome(&ctx.name, "interrupt", &sent, "interrupção do Codex não confirmada; a rota responde 409 erro_codex_controle"); }
+            let codex = target.provider == "codex";
+            if codex { super::codex::log_outcome(name, "interrupt", &sent, "interrupção do Codex não confirmada; a rota responde 409 erro_codex_controle"); }
             interrupt_headless_answer(codex, &sent)
         }
+    }
+}
+
+/// O `/interrupt` sem pedido HTTP, para a descendente que o fechamento do pai para: a mesma porta e a mesma entrada da rota.
+pub(crate) async fn interrupt_by_name(st: &AppState, name: &str) -> (StatusCode, Value) {
+    let Some(runtime) = st.state.runtime.get() else {
+        return (StatusCode::SERVICE_UNAVAILABLE, detail_body("runtime_unavailable", "o servidor está sem o registro de sessões", json!({})));
     };
-    answer(&ctx, result)
+    if let Some(no_turn) = parked_no_turn(runtime, name).await { return no_turn; }
+    match route_write(runtime, name, WriteRoute::Interrupt, st.write_gate_wait).await {
+        Write::Rust(held, target) => {
+            let result = interrupt_target(name, &target, false).await;
+            drop(held);
+            result
+        }
+        Write::Unowned => (StatusCode::NOT_FOUND, detail_body(CASCADE_UNOWNED, MSG_CASCADE_UNOWNED, json!({}))),
+        Write::Busy => (StatusCode::CONFLICT, busy_body()),
+        Write::Failed(error) => (failed_status(&error), detail_body(&error.code, &error.message, json!({}))),
+        // Só texto vai à fila de quem abre ou acorda; interromper não chega aqui.
+        Write::Opening(_) | Write::Asleep(_) => sem_turno(MSG_NO_TURN),
+    }
+}
+
+/// Espera por descendente: o fechamento do pai responde mesmo com uma filha travada, e a interrupção dela segue à parte.
+const CASCADE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+const CASCADE_UNOWNED: &str = "session_unowned";
+const MSG_CASCADE_UNOWNED: &str = "nenhum agente do Hangar nesta sessão para interromper";
+const CASCADE_UNCONFIRMED: &str = "interrupt_unconfirmed";
+pub(crate) const CASCADE_GROUPS_UNAVAILABLE: &str = "groups_unavailable";
+
+/// As descendentes ligadas de `root` pelos arquivos de grupo. `Err` = arquivos indisponíveis, já no diário. Sem
+/// serviço de grupos não há filha ligada.
+pub(crate) async fn cascade_targets(st: &AppState, root: &str) -> Result<Vec<CascadeTarget>, ()> {
+    let Some(groups) = st.groups.as_ref() else { return Ok(Vec::new()) };
+    let Some(all) = groups.sidecars().await.ok() else {
+        st.diag.report("rust.link_cascade_failed", root, CASCADE_GROUPS_UNAVAILABLE, "arquivos de grupo indisponíveis; as filhas não pararam junto");
+        return Err(());
+    };
+    Ok(hangar_delegation::cascade::plan(&crate::groups::link_orphans::linked_parents(&all), root))
+}
+
+/// Interrompe cada uma ao mesmo tempo e devolve (nome, código) das que não pararam. Cada falha vai ao diário.
+pub(crate) async fn interrupt_descendants(st: &Arc<AppState>, targets: Vec<CascadeTarget>) -> Vec<(String, String)> {
+    let runs = targets.into_iter().map(|target| {
+        let (st, name) = (st.clone(), target.name);
+        async move {
+            let task = tokio::spawn({ let (st, name) = (st.clone(), name.clone()); async move { interrupt_by_name(&st, &name).await } });
+            let outcome = match tokio::time::timeout(CASCADE_WAIT, task).await {
+                Ok(Ok(answer)) => cascade_outcome(&answer),
+                Ok(Err(_)) => Err("cascade_task_failed".to_owned()),
+                Err(_) => Err("cascade_timeout".to_owned()),
+            };
+            (name, outcome)
+        }
+    });
+    let mut failed = Vec::new();
+    for (name, outcome) in futures_util::future::join_all(runs).await {
+        if let Err(code) = outcome {
+            st.diag.report("rust.link_cascade_failed", &name, &code, "a descendente ligada não parou junto com o pai");
+            failed.push((name, code));
+        }
+    }
+    failed
+}
+
+/// Sem turno conta como parada: não havia o que interromper. Senão, o código da recusa.
+fn cascade_outcome((status, body): &Answer) -> Result<(), String> {
+    let detail = &body["detail"];
+    let no_turn = *status == StatusCode::CONFLICT
+        && ((detail["code"] == "erro_sem_turno" && detail["msg"] == MSG_NO_TURN)
+            || (detail["code"] == "erro_codex_controle" && detail["msg"] == MSG_CODEX_NO_TURN));
+    if status.is_success() || no_turn { return Ok(()); }
+    // O mesmo `erro_sem_turno` sai do ator que falhou, recusou ou ficou incerto: no diário não pode dizer "sem turno".
+    if detail["code"] == "erro_sem_turno" { return Err(CASCADE_UNCONFIRMED.to_owned()); }
+    Err(detail["code"].as_str().filter(|c| !c.is_empty()).map_or_else(|| status.as_u16().to_string(), str::to_owned))
 }
 
 /// `POST …/tasks/{task_id}/stop`: o pedido de parar sai; a prova é o `task_updated`/`task_notification`
@@ -677,6 +634,33 @@ pub async fn queue_remove(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
     answer(&ctx, queue_answer(&removed))
 }
 
+/// O X do painel com `only_waiting`, de dentro do servidor: tira a linha só se ainda espera, sem acordar a
+/// adormecida. `Ok(true)` = tirada; `Ok(false)` = já entregue ou fora da fila; `Err` = o código da falha.
+pub(crate) async fn cancel_waiting(st: &AppState, name: &str, entry_id: &str) -> Result<bool, String> {
+    let runtime = st.state.runtime.get().ok_or("runtime_watcher")?;
+    let cancel = || Action::Cancel { entry_id: entry_id.to_owned() };
+    let cancelled = |done: Result<Value, RuntimeError>| done.map(|v| v == json!("cancelled")).map_err(|e| e.code);
+    if runtime.waking_key(name).is_some() { return Err("asleep_waking".into()); }
+    {
+        // A porta aberta segura o acordar até a ação terminar, como no painel.
+        let Ok(_pass) = runtime.ingress().enter(name, st.write_gate_wait).await else { return Err("busy".into()) };
+        if runtime.waking_key(name).is_some() { return Err("asleep_waking".into()); }
+        if runtime.writable(name).await.is_none() && let Some(mark) = runtime.asleep(name).await {
+            return cancelled(runtime.asleep_queue_action(name, &mark.key, &random_hex(16), cancel()).await);
+        }
+    }
+    match route_write(runtime, name, WriteRoute::QueueRemove, st.write_gate_wait).await {
+        Write::Rust(held, target) => {
+            let done = target.handle.queue(random_hex(16), cancel()).await;
+            drop(held);
+            cancelled(done)
+        }
+        Write::Busy => Err("busy".into()),
+        Write::Failed(error) => Err(error.code),
+        _ => Err("unowned".into()),
+    }
+}
+
 pub async fn queue_edit(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (ctx, bytes) = match admit(&st, peer, req, WriteRoute::QueueEdit).await {
         Ok(admitted) => admitted,
@@ -803,6 +787,24 @@ pub fn steer_after_promote(moved: &Result<Value, RuntimeError>, returned: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Só o "sem turno" de fato conta como parada; o ator que falhou, recusou ou ficou incerto é falha da cascata.
+    #[test]
+    fn only_a_real_no_turn_counts_as_stopped_in_the_cascade() {
+        let reply = |disposition: Disposition, payload: Value| -> Result<RuntimeReply, RuntimeError> {
+            Ok(RuntimeReply { operation_id: "op".into(), disposition, payload })
+        };
+        for (codex, sent) in [(false, reply(Disposition::Accepted, json!({"interrupted": false}))), (false, reply(Disposition::Accepted, json!({}))),
+            (true, reply(Disposition::Accepted, json!({"interrupted": false}))), (true, reply(Disposition::Accepted, json!({})))] {
+            assert_eq!(cascade_outcome(&interrupt_headless_answer(codex, &sent)), Ok(()), "codex={codex} {sent:?}");
+        }
+        for sent in [reply(Disposition::Unknown, json!({})), reply(Disposition::Rejected, json!({})), reply(Disposition::Deferred, json!({})),
+            Err(RuntimeError::new("cano_closed", "o cano da sessão fechou"))] {
+            assert_eq!(cascade_outcome(&interrupt_headless_answer(false, &sent)), Err(CASCADE_UNCONFIRMED.to_owned()), "{sent:?}");
+        }
+        assert_eq!(cascade_outcome(&interrupt_headless_answer(true, &reply(Disposition::Unknown, json!({})))), Err("erro_codex_controle".to_owned()));
+        assert_eq!(cascade_outcome(&(StatusCode::NOT_FOUND, json!({}))), Err("404".to_owned()));
+    }
 
     #[test]
     fn clear_reads_like_a_fastapi_bool() {

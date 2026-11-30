@@ -11,8 +11,9 @@ pub(in crate::app) const PERMISSIONS: [&str; 6] = ["acceptEdits", "auto", "bypas
 pub(in crate::app) const CODEX_PERMISSIONS: [&str; 3] = ["Ask for approval", "Approve for me", "Full Access"];
 
 /// O nome do modo como o seletor da conversa mostra; o do Codex já vem escrito, e o vazio é o padrão da conta.
-fn permission_label(mode: &str) -> String {
+fn permission_label(mode: &str, provider: &str) -> String {
     if mode.is_empty() { tr("create_permission_default") }
+    else if provider == "kimi" { tr(&format!("kimi_mode_{mode}")) }
     else if PERMISSIONS.contains(&mode) { tr(&format!("mode_{mode}")) }
     else { mode.to_owned() }
 }
@@ -183,6 +184,13 @@ fn reloaded_choice(catalog: &[ModelOption], provider: &str, local_proxy: bool,
         _ => model,
     };
     (model, effort)
+}
+
+fn explicit_transfer_model(catalog:&[ModelOption],current:&str,preferred:Option<&str>) -> String {
+    let selectable=|model:&&ModelOption| model.id != "default" && !model.value().is_empty();
+    catalog.iter().filter(selectable).find(|model|model.value() == current)
+        .or_else(||preferred.and_then(|preferred|catalog.iter().filter(selectable).find(|model|model.value() == preferred)))
+        .or_else(||catalog.iter().find(selectable)).map(ModelOption::value).unwrap_or_default()
 }
 
 fn creation_tier(tier: Option<&str>, available: bool, ultrafast: bool, fresh: bool) -> Option<&str> {
@@ -422,6 +430,7 @@ impl NewSession {
         self.sync_customizations(window, cx);
         let seq = self.models.start();
         self.defaults_ready = false;
+        self.account_mode = Default::default();
         if self.proxy_accounts().is_none() { self.model.clear(); self.effort.clear(); }
         self.subagent.clear();
         self.service_tier = None;
@@ -446,7 +455,11 @@ impl NewSession {
         self.request(cx, move |api, send| Box::pin(async move {
             let legacy = tokio::task::spawn_blocking(move || crate::appearance::harness_default(&default_key)).await.unwrap_or_default();
             let scope: Vec<_> = scope.iter().map(|(k, v)| (*k, v.as_str())).collect();
-            let saved = api.read_session_default(&scope, legacy).await;
+            let (saved, account_mode) = match api.read_session_default_and_mode(&scope, legacy).await {
+                Ok((saved, mode)) => (Ok(saved), mode),
+                Err(error) => (Err(error), Default::default()),
+            };
+            send(CreateReply::AccountMode(seq, account_mode)).await;
             // Sem padrão marcado no servidor, o modelo fica no padrão dele: nada lembrado neste computador entra.
             let remembered = saved.as_ref().ok().and_then(|saved| saved.as_ref())
                 .map(|(m, e, _)| (m.clone(), e.clone())).unwrap_or_default();
@@ -599,6 +612,7 @@ impl NewSession {
         if let Err(error) = &saved { self.error = Some(tr("create_default_failed").replace("{erro}", &Hangar::fetch_failure(error))); }
         let result = saved.as_ref().map_err(Clone::clone).and(result);
         let saved = saved.ok().flatten();
+        let preferred_model=result.as_ref().ok().and_then(|value|value["default"].as_str()).map(str::to_owned);
         let catalog = result.map_err(|e| Hangar::fetch_failure(&e)).and_then(|v| {
             let mut models: Vec<ModelOption> = serde_json::from_value(v.get("models").cloned().unwrap_or_default()).map_err(|_| tr("invalid_response"))?;
             // O picker do Claude dá o mesmo id (`opus`) às versões antigas: escolher "Opus 4.6" abriria o Opus atual.
@@ -620,6 +634,12 @@ impl NewSession {
             (self.model, self.effort) = reloaded_choice(self.catalog(), self.provider, self.proxy_accounts().is_some(),
                 (self.model.clone(), self.effort.clone()), remembered);
         }
+        if self.is_transfer() && self.provider == "claude" && self.models.ok().is_some() {
+            let preferred=self.saved_default.as_ref().map(|saved|saved.0.as_str())
+                .filter(|model|self.catalog().iter().any(|row|row.value() == *model)).or(preferred_model.as_deref());
+            self.model=explicit_transfer_model(self.catalog(),&self.model,preferred);
+            if !self.levels().contains(&self.effort) {self.effort.clear();}
+        }
         if self.scheduled && self.models.ok().is_some() && !self.configs.loading && !self.codex.loading && (self.provider != "claude" || self.engine.is_empty() || !self.engines.loading) {
             if let Some(template) = self.scheduled_template.take().filter(|_| !self.model_choice_touched) {
                 if let Some(model) = template["model"].as_str().filter(|wanted| self.catalog().iter().any(|model| model.value() == *wanted)) { self.model = model.to_owned(); }
@@ -637,8 +657,9 @@ impl NewSession {
     pub(super) fn has_transfer_models(&self) -> bool { self.models.ok().is_some_and(|c| !c.models.is_empty()) }
 
     pub(super) fn transfer_quota_pct(&self) -> Option<f64> {
-        let credential = self.codex.ok()?.iter().find(|a| a.id == self.codex_account)?.credential_id.as_deref()?;
-        let quota = self.quota_of(credential)?;
+        let credential = if self.provider == "claude" { format!("claude:{}", self.config.as_deref()?) }
+            else { self.codex.ok()?.iter().find(|a| a.id == self.codex_account)?.credential_id.clone()? };
+        let quota = self.quota_of(&credential)?;
         if quota.state != "lida" { return None; }
         let now = chrono::Local::now().timestamp() as f64;
         quota.windows().filter(|(w, _)| matches!(w.label.as_str(), "5h" | "7d") && w.reset_ts.is_none_or(|r| r > now))
@@ -715,6 +736,7 @@ impl NewSession {
         if self.is_transfer() { return None; }
         match (self.provider, self.headless && !self.headless_inherited()) {
             ("claude", _) => Some(&PERMISSIONS),
+            ("kimi", _) => Some(&["yolo", "auto"]),
             ("codex", true) => Some(&CODEX_PERMISSIONS),
             ("antigravity", true) => Some(&AGY_HEADLESS_PERMISSIONS),
             // Sem o `manual`, que o `agy` com terminal não tem.
@@ -757,6 +779,15 @@ impl NewSession {
         self.effort_pick = Some(picker(choices, at, false, |this, id, _, _| { this.scheduled_touch(&["effort"]); this.model_choice_touched = true; this.effort = id; }, window, cx));
     }
 
+    /// O nome do modo no seletor. O "padrão" do Antigravity diz o modo que o servidor vai usar, quando é um modo dele.
+    pub(super) fn permission_shown(&self, mode: &str) -> String {
+        let account = if self.headless && !self.headless_inherited() { &self.account_mode.headless } else { &self.account_mode.terminal };
+        match account.as_deref().filter(|_| mode.is_empty() && self.provider == "antigravity") {
+            Some(account) => tr("create_permission_default_as").replace("{mode}", &permission_label(account, self.provider)),
+            None => permission_label(mode, self.provider),
+        }
+    }
+
     /// O `manual` salvo do Antigravity, descartado porque a lista chegou antes do modo do servidor, volta quando passa a caber.
     /// Só nele: o catálogo dele sempre é lido de fato, então, terminada a leitura, o padrão guardado é o dele, e não o do agente
     /// de antes (o Codex sem conta termina a leitura sem ler nada).
@@ -770,8 +801,8 @@ impl NewSession {
         let Some(modes) = self.permissions() else { self.permission_pick = None; return };
         // O `manual` escolhido sem terminal não vai para o agy com terminal, que recusaria a abertura.
         if self.provider == "antigravity" && !self.permission.is_empty() && !modes.contains(&self.permission.as_str()) { self.permission.clear(); }
-        let choices: Vec<ModelChoice> = std::iter::once(ModelChoice { id: String::new(), label: tr("create_permission_default"), hint: String::new() })
-            .chain(modes.iter().map(|m| ModelChoice { id: (*m).into(), label: (*m).into(), hint: String::new() })).collect();
+        let choices: Vec<ModelChoice> = std::iter::once(ModelChoice { id: String::new(), label: self.permission_shown(""), hint: String::new() })
+            .chain(modes.iter().map(|m| ModelChoice { id: (*m).into(), label: if self.provider == "kimi" { permission_label(m, self.provider) } else { (*m).into() }, hint: String::new() })).collect();
         let at = Self::pick_at(&choices, &self.permission);
         self.permission_pick = Some(picker(choices, at, false, |this, id, _, _| { this.scheduled_touch(&["permission_mode"]); (this.permission, this.permission_touched) = (id, true); }, window, cx));
     }
@@ -840,7 +871,7 @@ impl NewSession {
             let current = self.permission.clone();
             let rows = std::iter::once(String::new()).chain(self.permissions().unwrap_or_default().iter().map(|m| (*m).to_owned()))
                 .map(|mode| picker::row_view(SharedString::from(format!("new-chat-permission-{mode}")), "",
-                        name(&format!("permission-{mode}"), permission_label(&mode), String::new()), current == mode, false, None, None)
+                        name(&format!("permission-{mode}"), self.permission_shown(&mode), String::new()), current == mode, false, None, None)
                     .disabled(self.creating)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.scheduled_touch(&["permission_mode"]);
@@ -859,6 +890,7 @@ impl NewSession {
                 let provider = self.provider;
                 let rows = std::iter::once((String::new(), tr("create_default"), String::new()))
                     .chain(self.catalog().iter().filter(|m| m.id != "default").map(|m| (m.value(), m.label(), m.hint())))
+                    .filter(|(id, _, _)| !(self.is_transfer() && provider == "claude" && id.is_empty()))
                     .filter(|(_, label, hint)| wanted(&query, label, hint))
                     .map(|(id, label, hint)| {
                         let on = self.model == id || matched_model(self.catalog(), self.provider, self.proxy_accounts().is_some(), &self.model)
@@ -909,7 +941,7 @@ impl NewSession {
         let center = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).px(px(4.)).children(engine)
             .when(!access_open, |el| el.child(search)).child(list);
         let access = self.permissions().map(|_| {
-            let shown = permission_label(&self.permission);
+            let shown = self.permission_shown(&self.permission);
             Button::new("new-chat-access").ghost().small().selected(access_open).disabled(self.creating)
                 .accessibility_label(format!("{}: {shown}", tr("create_permission")))
                 .child(div().flex().items_center().gap(px(6.)).text_size(px(13.5)).text_color(theme::muted())
@@ -952,7 +984,7 @@ impl NewSession {
 
     /// A troca por cota vale para a conta Claude da tela sem sessão; motor, retomada e agendamento ficam de fora.
     fn quota_rule_applies(&self) -> bool {
-        self.provider == "claude" && self.engine.is_empty() && self.target().is_none() && !self.scheduled
+        self.provider == "claude" && self.engine.is_empty() && self.target().is_none() && !self.scheduled && !self.is_transfer()
     }
 
     /// A conta de mais folga para `path` a 95% ou mais (`quota_switch`); `None` = fica nela.
@@ -1052,7 +1084,7 @@ impl NewSession {
     /// A conversa fechada não passa por aqui: lá o envio fica bloqueado. `true` quando trocou.
     pub(super) fn leave_exhausted_account(&mut self) -> bool {
         // Com o menu de conta aberto, a lista não muda debaixo do clique: fechar ou a próxima cota reavalia.
-        if self.account_touched || self.menu.get() == Some(Menu::Account) || self.reopen_config.is_some() || self.creating || self.account_busy
+        if self.is_transfer() || self.account_touched || self.menu.get() == Some(Menu::Account) || self.reopen_config.is_some() || self.creating || self.account_busy
             || self.provider != "claude" || !self.engine.is_empty() || self.target().is_some() { return false; }
         let Some(path) = self.quota_target(self.config.as_deref()) else { return false };
         // A conta mostrada é a que vai no pedido; sem isso o servidor refaz a troca e avisa como se ninguém tivesse escolhido.
@@ -1507,6 +1539,15 @@ impl NewSession {
 #[cfg(test)]
 mod tests {
     use super::{ModelOption, QuotaLine, exhausted, quota_switch, until};
+
+    #[test]
+    fn transfer_models_resolve_a_concrete_default_without_replacing_an_explicit_choice() {
+        let models:Vec<ModelOption>=serde_json::from_value(serde_json::json!([{"id":"default"},{"id":"first"},{"id":"preferred"}])).unwrap();
+        assert_eq!(super::explicit_transfer_model(&models,"",Some("preferred")),"preferred");
+        assert_eq!(super::explicit_transfer_model(&models,"",None),"first");
+        assert_eq!(super::explicit_transfer_model(&models,"first",Some("preferred")),"first");
+        assert_eq!(super::explicit_transfer_model(&[],"",None),"");
+    }
 
     #[test]
     fn fast_creation_requires_an_advertised_priority_tier() {

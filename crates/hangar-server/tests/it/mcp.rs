@@ -135,16 +135,23 @@ fn write_json(path: &Path, value: Value) {
 }
 
 /// Cliente MCP mínimo do transporte HTTP streamable: `initialize`, avisos e pedidos com resposta.
-struct Mcp { addr: SocketAddr, headers: Vec<(String, String)>, session: Option<String>, next: u64 }
+struct Mcp { addr: SocketAddr, headers: Vec<(String, String)>, session: Option<String>, next: u64, instructions: String }
 
 impl Mcp {
     async fn open(addr: SocketAddr, headers: &[(&str, &str)]) -> Mcp {
-        let mut mcp = Mcp { addr, headers: headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(), session: None, next: 0 };
+        let mut mcp = Mcp {
+            addr,
+            headers: headers.iter().map(|(k, v)| ((*k).to_owned(), (*v).to_owned())).collect(),
+            session: None,
+            next: 0,
+            instructions: String::new(),
+        };
         let init = mcp.request("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {},
             "clientInfo": {"name": "teste", "version": "0"}})).await;
         // Tools que nasceram depois do Python entram no fim do texto dele.
-        let instructions = init["result"]["instructions"].as_str().unwrap_or_default();
+        let instructions = init["result"]["instructions"].as_str().unwrap_or_default().to_owned();
         assert!(instructions.starts_with(PYTHON_INSTRUCTIONS.trim_end_matches('.')), "{init}");
+        mcp.instructions = instructions;
         let accepted = mcp.post(json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).send().await.unwrap();
         assert_eq!(accepted.status(), 202);
         mcp
@@ -237,17 +244,19 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
     let names = |tools: &[Value]| tools.iter().map(|t| t["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
     let known = names(&python);
     let all = names(listed.as_array().unwrap());
-    for tool in ["request_secret", "vault_list", "vault_exec", "vault_file", "vault_fill", "mission",
-                 "whatsapp_chats", "whatsapp_read", "whatsapp_search", "whatsapp_request_media", "whatsapp_draft"] {
+    for tool in ["request_secret", "vault_list", "vault_exec", "vault_file", "vault_fill", "mission"] {
         assert!(all.iter().any(|n| n == tool), "falta {tool} no catálogo");
+    }
+    for tool in ["whatsapp_chats", "whatsapp_read", "whatsapp_search", "whatsapp_request_media", "whatsapp_draft"] {
+        assert!(!all.iter().any(|n| n == tool), "{tool} não deveria aparecer sem WhatsApp instalado");
     }
     let listed: Vec<Value> = listed.as_array().unwrap().iter()
         .filter(|t| t["name"].as_str().is_some_and(|n| known.iter().any(|k| k == n))).cloned().collect();
     assert_eq!(names(&listed), names(&python), "as 14 tools do Python, na mesma ordem");
     for (rust, python) in listed.iter().zip(&python) {
-        // O texto destas mudou depois do Python (grupo entre máquinas; alvos e esperas do navegador); os parâmetros
-        // continuam os do Python.
-        if matches!(python["name"].as_str(), Some("sessions" | "group" | "pair" | "browser" | "browser_open")) {
+        // O texto destas mudou depois do Python (grupo entre máquinas; alvos e esperas do navegador; filhas que
+        // ficam ao fechar o pai); os parâmetros continuam os do Python.
+        if matches!(python["name"].as_str(), Some("sessions" | "group" | "pair" | "close_session" | "browser" | "browser_open")) {
             assert_eq!((&rust["inputSchema"], &rust["outputSchema"]), (&python["inputSchema"], &python["outputSchema"]), "{}", python["name"]);
             continue;
         }
@@ -278,6 +287,35 @@ async fn catalog_is_the_python_one_with_the_whole_open_request() {
         for key in ["initial_prompt", "engine_account", "omp_profile", "claude_customizations", "inherit", "remember_provider"] {
             assert!(rust["inputSchema"]["properties"][key].is_object(), "o pedido de abertura inteiro: falta {key}");
         }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn whatsapp_tools_and_instructions_appear_only_when_installed() {
+    let s = scene().await;
+    let wa_tools = ["whatsapp_chats", "whatsapp_read", "whatsapp_search", "whatsapp_request_media", "whatsapp_draft"];
+
+    let mut off = Mcp::open(s.addr, &[]).await;
+    assert!(!off.instructions.contains("whatsapp_chats"), "instruções sem WhatsApp: {}", off.instructions);
+    assert!(!off.instructions.contains("WhatsApp do dono"), "instruções sem WhatsApp: {}", off.instructions);
+    let listed_off = off.request("tools/list", json!({})).await["result"]["tools"].clone();
+    let names_off: Vec<&str> = listed_off.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    for tool in wa_tools {
+        assert!(!names_off.contains(&tool), "{tool} deveria ficar fora sem install.json");
+    }
+
+    let bin = s.home.join(".hangar/whatsapp-service/bin/v1/hangar-whatsapp");
+    std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+    std::fs::write(&bin, b"ok").unwrap();
+    write_json(&s.home.join(".hangar/whatsapp-service/install.json"), json!({"tag": "v1", "binary": bin}));
+
+    let mut on = Mcp::open(s.addr, &[]).await;
+    assert!(on.instructions.contains("whatsapp_chats"), "instruções com WhatsApp: {}", on.instructions);
+    assert!(on.instructions.contains("WhatsApp do dono"), "instruções com WhatsApp: {}", on.instructions);
+    let listed_on = on.request("tools/list", json!({})).await["result"]["tools"].clone();
+    let names_on: Vec<&str> = listed_on.as_array().unwrap().iter().filter_map(|t| t["name"].as_str()).collect();
+    for tool in wa_tools {
+        assert!(names_on.contains(&tool), "falta {tool} com WhatsApp instalado");
     }
 }
 
@@ -332,7 +370,7 @@ async fn sessions_marks_the_caller() {
     let mine: Vec<_> = rows.iter().filter(|r| r["voce"] == true).map(|r| r["name"].clone()).collect();
     assert_eq!(mine, [json!("s0")]);
     assert!(rows.iter().all(|r| r.as_object().unwrap().keys().eq(["name", "state", "cwd", "provider", "headless", "voce", "grupo",
-        "membros", "dona"])), "membros com `servidor::sessao` e a máquina dona do grupo");
+        "membros", "dona", "linked_by", "question", "orphaned_from"])), "membros com `servidor::sessao`, a máquina dona do grupo, quem abriu a filha, a pergunta dela e o pai que ela perdeu");
     assert_eq!(result["content"].as_array().unwrap().len(), rows.len(), "um bloco de texto por sessão, como o SDK do Python");
     let mut nobody = Mcp::open(s.addr, &[]).await;
     let rows = nobody.call("sessions", json!({})).await["structuredContent"]["result"].clone();
@@ -355,6 +393,123 @@ async fn send_goes_through_the_input_route_as_the_caller() {
     let remote = mcp.call("send", json!({"alvo": "srv2::outra", "texto": "oi"})).await;
     assert!(failed(&remote) && first_text(&remote).contains("CP_SERVER_ID ausente"), "{remote}");
     assert_eq!(s.sink.count("s0"), 1);
+}
+
+/// A sessão de um convidado com login age pelo MCP como ele: alcança só as sessões que ele vê, abre na pasta
+/// dele e não usa o que é do dono.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_guest_session_acts_as_the_guest() {
+    let s = scene_tuned(true, None, true, "", Share::Absent, isolated_accounts).await;
+    let guests = s.state.login_guests.store.clone();
+    let root = s.home.join("ana");
+    std::fs::create_dir_all(&root).unwrap();
+    guests.create("Ana", &root.to_string_lossy(), false, true, "ana".into(), "token-ana".into()).unwrap();
+    guests.claim("beta", "ana", None).unwrap();
+    guests.claim("s1", "ana", None).unwrap();
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
+    let refused = |r: &Value| failed(r) && first_text(r).contains("convidado");
+
+    let rows = mcp.call("sessions", json!({})).await["structuredContent"]["result"].clone();
+    let names: Vec<&str> = rows.as_array().unwrap().iter().filter_map(|r| r["name"].as_str()).collect();
+    assert_eq!(names.iter().filter(|n| **n == "s0").count(), 0, "a sessão do dono não aparece: {rows}");
+    let mine = mcp.call("send", json!({"alvo": "s1", "texto": "oi"})).await;
+    assert!(!failed(&mine), "a sessão dela recebe: {mine}");
+    let sent = mcp.call("send", json!({"alvo": "s0", "texto": "oi"})).await;
+    assert!(refused(&sent), "{sent}");
+    assert_eq!(s.sink.count("s0"), 0, "nada chegou à sessão do dono");
+    let closed = mcp.call("close_session", json!({"alvo": "s0"})).await;
+    assert!(refused(&closed), "{closed}");
+    for (tool, args) in [("pair", json!({"alvo": "s1", "tarefa": "t"})), ("group", json!({"texto": "oi"})), ("unpair", json!({})),
+        ("contract", json!({})), ("send", json!({"alvo": "srv2::outra", "texto": "oi"})), ("close_session", json!({"alvo": "srv2::outra"})),
+        ("new_session", json!({"nome": "srv2::outra", "cwd": root}))] {
+        let result = mcp.call(tool, args).await;
+        assert!(refused(&result), "{tool}: {result}");
+    }
+    // O Arquivo é dela, preso à pasta: a conversa do dono, de fora da pasta dela, não abre.
+    let sid = "11111111-1111-4111-8111-111111111111";
+    let owner_conversation = s.home.join(".claude/projects/-tmp-do-dono").join(format!("{sid}.jsonl"));
+    std::fs::create_dir_all(owner_conversation.parent().unwrap()).unwrap();
+    std::fs::write(&owner_conversation, format!("{}\n", json!({"type": "user", "uuid": "u0", "cwd": "/tmp/do-dono", "sessionId": sid,
+        "message": {"role": "user", "content": "conversa do dono"}}))).unwrap();
+    let resumed = mcp.call("new_session", json!({"nome": "volta", "resume": sid})).await;
+    assert!(failed(&resumed) && first_text(&resumed).contains("transcript not found"), "{resumed}");
+    assert!(owner_conversation.is_file(), "a conversa do dono ficou onde estava");
+    let outside = mcp.call("new_session", json!({"nome": "fora", "cwd": "/tmp"})).await;
+    assert!(failed(&outside) && first_text(&outside).contains("dentro da pasta dele"), "{outside}");
+    let inside = mcp.call("new_session", json!({"nome": "dentro", "cwd": root.join("nao-existe")})).await;
+    assert!(failed(&inside) && first_text(&inside).contains("não existe"), "abre como ela, dentro da pasta: {inside}");
+    for tool in ["vault_list", "vault_exec", "vault_file", "vault_fill", "request_secret", "scheduled_tasks", "browser_open", "browser",
+        "browser_batch", "browser_goal", "browser_check", "integrations_list", "integration_tools", "integration_call", "whatsapp_chats",
+        "whatsapp_draft", "mission"] {
+        let result = mcp.call(tool, json!({})).await;
+        assert!(failed(&result) && first_text(&result).starts_with("erro_fora_do_convidado"), "{tool}: {result}");
+    }
+    // `beta` não tem transcript nesta cena: a recusa que importa é não ser a do convidado.
+    let page = mcp.call("html_render", json!({"title": "t", "html": "<p>oi</p>"})).await;
+    assert!(!first_text(&page).starts_with("erro_fora_do_convidado"), "a página da própria conversa continua: {page}");
+}
+
+/// `guests.json` ilegível com a sessão identificada: só o que não age por ela nem toca dado do dono continua.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unreadable_guests_file_keeps_an_identified_session_off_the_owner_tools() {
+    let s = scene_tuned(false, None, false, "", Share::Absent, |state| std::fs::write(&state.login_guests.store.path, "{torto").unwrap()).await;
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
+    let me = mcp.call("who_am_i", json!({})).await;
+    assert!(!failed(&me), "{me}");
+    let page = mcp.call("html_render", json!({"title": "Oi", "html": "<p>oi</p>"})).await;
+    assert!(!failed(&page), "{page}");
+    let sent = mcp.call("send", json!({"alvo": "s1", "texto": "oi"})).await;
+    assert!(failed(&sent) && first_text(&sent).contains("convidados"), "{sent}");
+    // Corromper o arquivo não leva a sessão identificada ao que é do dono.
+    for tool in ["scheduled_tasks", "vault_list", "request_secret", "browser_open", "mission", "whatsapp_chats", "integrations_list", "int__x__y"] {
+        let result = mcp.call(tool, json!({"action": "list"})).await;
+        assert!(failed(&result) && first_text(&result).starts_with("sessions_guests_unreadable"), "{tool}: {result}");
+    }
+}
+
+/// Cabeçalho de identidade que não resolve não vira o dono: só quem não manda cabeçalho nenhum age como ele.
+#[tokio::test(flavor = "multi_thread")]
+async fn identity_headers_that_do_not_resolve_are_refused() {
+    let s = scene().await;
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-session", "fantasma")]).await;
+    let rows = mcp.call("sessions", json!({})).await;
+    assert!(failed(&rows) && first_text(&rows).contains("sessao_desconhecida"), "{rows}");
+}
+
+/// A sessão que nasce para um convidado, antes do dono gravado, já age como ele.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_guest_session_still_being_registered_acts_as_the_guest() {
+    let s = scene_owned().await;
+    s.state.login_guests.store.create("Ana", &s.home.to_string_lossy(), false, true, "ana".into(), "token-ana".into()).unwrap();
+    s.state.login_guests.hold_opening("beta", "ana");
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
+    let sent = mcp.call("send", json!({"alvo": "s0", "texto": "oi"})).await;
+    assert!(failed(&sent) && first_text(&sent).contains("convidado"), "{sent}");
+    assert_eq!(s.sink.count("s0"), 0);
+}
+
+/// O convidado não descobre pelo erro se uma sessão do dono existe.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_guest_does_not_learn_which_owner_sessions_exist() {
+    let s = scene_owned().await;
+    s.state.login_guests.store.create("Ana", &s.home.to_string_lossy(), false, true, "ana".into(), "token-ana".into()).unwrap();
+    s.state.login_guests.store.claim("beta", "ana", None).unwrap();
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
+    for tool in ["close_session", "interrupt"] {
+        let result = mcp.call(tool, json!({"alvo": "sumiu"})).await;
+        assert!(failed(&result) && !first_text(&result).contains("não existe"), "{tool}: {result}");
+    }
+}
+
+/// Tool fora da lista do convidado é recusada, também a que ainda não existe.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_login_guest_only_calls_the_tools_listed_for_it() {
+    let s = scene_owned().await;
+    s.state.login_guests.store.create("Ana", &s.home.to_string_lossy(), false, true, "ana".into(), "token-ana".into()).unwrap();
+    s.state.login_guests.store.claim("beta", "ana", None).unwrap();
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
+    let result = mcp.call("tool_nova", json!({})).await;
+    assert!(failed(&result) && first_text(&result).starts_with("erro_fora_do_convidado"), "{result}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -496,6 +651,132 @@ async fn interrupt_only_reaches_a_linked_child() {
     assert!(!first_text(&done).starts_with("erro_interromper_nao_ligada"), "{done}");
 }
 
+/// `child_status` lê a resposta final da filha ligada em páginas de 8000 caracteres, pela rota do histórico; outra
+/// sessão é recusada com `erro_nao_ligada`, e o `interrupt` segue com o código dele.
+#[tokio::test(flavor = "multi_thread")]
+async fn child_status_pages_the_final_answer_of_a_linked_child_only() {
+    let s = scene_tuned(true, None, false, "", Share::Absent, |st| st.hangar_dir = st.origins_home.join(".hangar")).await;
+    let pages = ["á".repeat(8000), "b".repeat(8000), "ç".repeat(4000)];
+    let answer = pages.concat();
+    // A conversa de `s0` (pasta `w0`) vira a da filha: pedido do pai e resposta de 20 000 caracteres.
+    let cwd = s.home.parent().unwrap().join("w0");
+    let proj = s.home.join(".claude/projects").join(hangar_workspace::worktrees::sanitize_cwd(cwd.to_str().unwrap()));
+    let lines = [
+        json!({"type": "user", "uuid": "u1", "timestamp": "2026-10-02T10:00:00.000Z",
+            "message": {"role": "user", "content": "[de: beta] faz a busca"}}),
+        json!({"type": "assistant", "uuid": "a1", "timestamp": "2026-10-02T10:00:05.000Z",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": answer}]}}),
+    ];
+    std::fs::write(proj.join("00000000-0000-0000-0000-000000000000.jsonl"), lines.iter().map(|l| format!("{l}\n")).collect::<String>()).unwrap();
+    write_json(&s.home.join(".claude/.hangar-pair/s0.json"), json!({"peers": ["beta"], "task": "", "gid": "g1", "harness": {}, "linked_by": "beta"}));
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
+    for (offset, page, next) in [(0, &pages[0], json!(8000)), (8000, &pages[1], json!(16000)), (16000, &pages[2], Value::Null)] {
+        let status = mcp.call("child_status", json!({"alvo": "s0", "offset": offset})).await;
+        assert!(!failed(&status), "{status}");
+        let got = &status["structuredContent"];
+        assert_eq!(got["answer"]["text"].as_str(), Some(page.as_str()), "offset {offset}: {}", got["state"]);
+        assert_eq!((&got["answer"]["offset"], &got["answer"]["total_chars"], &got["answer"]["next_offset"]), (&json!(offset), &json!(20000), &next));
+        assert_eq!(got["returned"], false, "nada voltou sozinho ainda");
+    }
+    // A página seguinte pedida com a identidade da resposta passa; com a de outra resposta, o cursor expirou.
+    let first = mcp.call("child_status", json!({"alvo": "s0"})).await;
+    let key = first["structuredContent"]["answer"]["answer_key"].clone();
+    assert!(key.as_str().is_some_and(|k| !k.is_empty()), "{first}");
+    let same = mcp.call("child_status", json!({"alvo": "s0", "offset": 8000, "answer_key": key})).await;
+    assert_eq!(same["structuredContent"]["answer"]["text"].as_str(), Some(pages[1].as_str()), "{same}");
+    let moved = mcp.call("child_status", json!({"alvo": "s0", "offset": 8000, "answer_key": "outra"})).await;
+    assert!(failed(&moved) && first_text(&moved).starts_with("child_status_cursor_expired"), "{moved}");
+    let past = mcp.call("child_status", json!({"alvo": "s0", "offset": 30000})).await;
+    let past = &past["structuredContent"]["answer"];
+    assert_eq!((&past["text"], &past["next_offset"]), (&json!(""), &Value::Null), "além do fim: página vazia");
+    let other = mcp.call("child_status", json!({"alvo": "s1"})).await;
+    assert!(failed(&other) && first_text(&other).starts_with("erro_nao_ligada"), "{other}");
+    let interrupt = mcp.call("interrupt", json!({"alvo": "s1"})).await;
+    assert!(failed(&interrupt) && first_text(&interrupt).starts_with("erro_interromper_nao_ligada"), "{interrupt}");
+}
+
+/// O `/answer` falso atrás do MCP: anota cada `POST` (sessão e corpo) e responde o que o teste deixou em `reply`.
+struct AnswerScene { s: Scene, mcp: SocketAddr, seen: Arc<Mutex<Vec<(String, Value)>>>, reply: Arc<Mutex<(u16, Value)>>, ids: [String; 3] }
+
+/// `s0` é filha ligada de `beta` (pane `%7`), com pergunta, menu e permissão abertos ao mesmo tempo (IDs nessa
+/// ordem); o MCP fala com um roteador que só tem o `/answer` falso.
+async fn answer_scene() -> AnswerScene {
+    use hangar_server::interactions::{InteractionKind, native_target};
+    let s = scene_owned().await;
+    let seen: Arc<Mutex<Vec<(String, Value)>>> = Arc::default();
+    let reply = Arc::new(Mutex::new((200, json!({"ok": true, "fallback": false}))));
+    let (log, answer) = (seen.clone(), reply.clone());
+    let api = axum::Router::new().route("/api/sessions/{name}/answer", axum::routing::post(
+        move |axum::extract::Path(name): axum::extract::Path<String>, body: String| {
+            let (log, answer) = (log.clone(), answer.clone());
+            async move {
+                log.lock().unwrap().push((name, serde_json::from_str(&body).unwrap()));
+                let (status, value) = answer.lock().unwrap().clone();
+                (axum::http::StatusCode::from_u16(status).unwrap(), [("content-type", "application/json")], value.to_string())
+            }
+        }));
+    let app = hangar_server::mcp::router(s.state.clone(), api).into_make_service_with_connect_info::<SocketAddr>();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mcp = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    write_json(&s.home.join(".claude/.hangar-pair/s0.json"), json!({"peers": ["beta"], "task": "", "gid": "g1", "harness": {}, "linked_by": "beta"}));
+    let binding = s.state.state.runtime.get().unwrap().interaction_binding("s0").await.unwrap();
+    let store = &s.state.interactions;
+    store.bind(&binding).unwrap();
+    let shown = |kind: InteractionKind, request: &str| store
+        .observe(&binding, &native_target(kind, &binding.conversation, &json!(request)), Some(json!({"pedido": request}))).unwrap().unwrap();
+    let ids = [shown(InteractionKind::Question, "ask"), shown(InteractionKind::Menu, "menu"), shown(InteractionKind::Approval, "perm")];
+    AnswerScene { s, mcp, seen, reply, ids }
+}
+
+/// `child_answer` só responde a pergunta da filha ligada, pela rota `/answer`; menu e permissão são do dono e
+/// nem chegam à rota. ID trocado, voz e filha de outra sessão são recusados.
+#[tokio::test(flavor = "multi_thread")]
+async fn child_answer_answers_a_question_and_never_a_menu_or_permission() {
+    let scene = answer_scene().await;
+    let [question, menu, permission] = scene.ids.clone();
+    let answers = json!([{"kind": "option", "indices": [0], "multi": false, "labels": ["sim"]}]);
+    let mut mcp = Mcp::open(scene.mcp, &[("x-hangar-pane", "%7")]).await;
+    let answered = mcp.call("child_answer", json!({"alvo": "s0", "interaction_id": question, "answers": answers})).await;
+    assert!(!failed(&answered), "{answered}");
+    assert_eq!(answered["structuredContent"]["ok"], true, "{answered}");
+    assert_eq!(scene.seen.lock().unwrap().clone(), vec![("s0".to_owned(), json!({"answers": answers, "interaction_id": question}))]);
+    for (id, what) in [(&menu, "menu"), (&permission, "permissão")] {
+        let refused = mcp.call("child_answer", json!({"alvo": "s0", "interaction_id": id, "answers": answers})).await;
+        assert!(failed(&refused) && first_text(&refused).starts_with("erro_permissao_do_dono"), "{what}: {refused}");
+    }
+    assert_eq!(scene.seen.lock().unwrap().len(), 1, "menu e permissão não chamam a rota");
+    // ID que não está mais aberto (trocado, ou respondido pelo dono): a recusa é a da rota, repassada.
+    *scene.reply.lock().unwrap() = (409, json!({"detail": {"code": "erro_interacao_desatualizada", "msg": "Essa pergunta mudou ou já foi encerrada."}}));
+    let stale = mcp.call("child_answer", json!({"alvo": "s0", "interaction_id": "velho", "answers": answers})).await;
+    assert!(failed(&stale) && first_text(&stale).starts_with("erro_interacao_desatualizada"), "{stale}");
+    let other = mcp.call("child_answer", json!({"alvo": "s1", "interaction_id": question, "answers": answers})).await;
+    assert!(failed(&other) && first_text(&other).starts_with("erro_nao_ligada"), "{other}");
+    let voice = hangar_server::voice::machines::voice_signature(SECRET).unwrap();
+    let spoken = Mcp::open(scene.mcp, &[("x-hangar-voice", &voice)]).await
+        .call("child_answer", json!({"alvo": "s0", "interaction_id": question, "answers": answers})).await;
+    assert!(failed(&spoken) && first_text(&spoken).contains("voz"), "{spoken}");
+    assert_eq!(scene.seen.lock().unwrap().len(), 2, "só a pergunta e o ID velho chegaram à rota");
+    drop(scene.s);
+}
+
+/// Codex com terminal: a rota escreve a resposta e diz 409 `erro_sem_confirmacao_resposta`, porque o Codex não conta
+/// quem resolveu. A tool devolve "enviada, sem confirmação" como resultado, depois de um `POST` só.
+#[tokio::test(flavor = "multi_thread")]
+async fn child_answer_reports_an_unconfirmed_codex_answer_as_sent() {
+    let scene = answer_scene().await;
+    *scene.reply.lock().unwrap() = (409, json!({"detail": {"code": "erro_sem_confirmacao_resposta", "msg": "sem confirmação"}}));
+    let mut mcp = Mcp::open(scene.mcp, &[("x-hangar-pane", "%7")]).await;
+    let answers = json!([{"kind": "text", "value": "segue", "type_index": 2, "labels": ["segue"]}]);
+    let sent = mcp.call("child_answer", json!({"alvo": "s0", "interaction_id": scene.ids[0], "answers": answers})).await;
+    assert!(!failed(&sent), "{sent}");
+    let got = &sent["structuredContent"];
+    assert_eq!((&got["sent"], &got["confirmed"]), (&json!(true), &json!(false)), "{sent}");
+    assert!(got["message"].as_str().is_some_and(|m| m.starts_with("enviada, sem confirmação") && m.contains("não tente de novo")), "{sent}");
+    assert_eq!(scene.seen.lock().unwrap().len(), 1, "um POST só");
+    drop(scene.s);
+}
+
 /// O servidor do app desktop (`POST /cmd`): anota cada pedido e responde por verbo.
 async fn desktop(home: &Path, answer: fn(&str) -> String) -> Arc<Mutex<Vec<Value>>> {
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -534,7 +815,8 @@ async fn browser_verbs_go_to_the_desktop_app() {
     }).await;
     let layout = mcp.call("browser", json!({"verbo": "layout", "args": [1366, 768]})).await;
     assert_eq!((first_text(&layout), layout.get("structuredContent")), ("layout: 1366x768".to_owned(), None));
-    assert_eq!(seen.lock().unwrap()[0], json!({"chave": "casa::beta", "verbo": "layout", "args": ["1366", "768"]}));
+    // O prazo da chamada vai junto: o app desiste do verbo que passou dele na fila.
+    assert_eq!(seen.lock().unwrap()[0], json!({"chave": "casa::beta", "verbo": "layout", "args": ["1366", "768"], "deadline_ms": 45000}));
     assert!(!failed(&mcp.call("browser", json!({"verbo": "shot", "aba": 2})).await));
     let shot = seen.lock().unwrap()[1].clone();
     assert_eq!(shot["aba"], 2);
@@ -571,7 +853,8 @@ async fn shot_comes_back_as_an_image() {
 async fn browser_open_records_the_request_in_rust_and_waits_for_the_page() {
     let s = scene().await;
     let seen = desktop(&s.home, |verb| if verb == "url" { "ok: \"http://x/\"".into() } else { "ativo".into() }).await;
-    let later = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64 + 60_000;
+    // Fixo e depois de qualquer pedido: a página carregou depois dele.
+    let later: u64 = 4_102_444_800_000;
     write_json(&s.home.join(".hangar/nav/casa-beta.json"), json!({"chave": "casa::beta", "url": "http://x/", "ts": later}));
     let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
     let result = mcp.call("browser_open", json!({"url": "http://x"})).await;
@@ -643,11 +926,10 @@ async fn browser_open_with_a_dead_desktop_server_fails_at_once() {
     write_json(&s.home.join(".hangar/nav/_srv.json"), json!({"porta": port, "token": "t", "pid": dead}));
     write_json(&s.home.join(".hangar/nav/casa-beta.json"), json!({"chave": "casa::beta", "url": "http://antes/", "ts": 0}));
     let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
-    let started = std::time::Instant::now();
-    let result = mcp.call("browser_open", json!({"url": "http://x"})).await;
+    let result = tokio::time::timeout(Duration::from_secs(10), mcp.call("browser_open", json!({"url": "http://x"}))).await
+        .expect("a tool esperou o servidor morto em vez de falhar logo");
     let text = first_text(&result);
     assert!(failed(&result) && text.contains(&format!("pid {dead}")) && text.contains("precisa abrir o app"), "{text}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(10), "esperou {:?}", started.elapsed());
     let verb = mcp.call("browser", json!({"verbo": "snapshot"})).await;
     assert!(failed(&verb) && first_text(&verb).contains(&format!("pid {dead}")), "{verb}");
 }
@@ -788,10 +1070,8 @@ async fn mission_reads_and_reports_as_the_linked_caller() {
         .json(&json!({"key": "PM-7", "title": "Tela", "url": "https://help.invalid/pm/PM-7", "session": "beta"})).send().await.unwrap();
     assert_eq!(linked.status(), 200);
     // O aviso do vínculo entra pela rota de entrada da sessão, numa tarefa à parte.
-    let until=std::time::Instant::now()+Duration::from_secs(30);
-    while s.sink.count("beta")==0 && std::time::Instant::now()<until {
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-    }
+    tokio::time::timeout(Duration::from_secs(30), async { while s.sink.count("beta")==0 { tokio::task::yield_now().await } }).await
+        .expect("o aviso do vínculo não chegou em 30 s");
     assert_eq!(s.sink.count("beta"),1,"a vida associada recebe o aviso pela entrada real");
     let read = mcp.call("mission", json!({})).await;
     assert!(!failed(&read), "{read}");
@@ -1193,8 +1473,8 @@ async fn fake_c5(request: axum::extract::Request, drafts: &Mutex<Vec<Value>>, se
 }
 
 /// Expiração fixa, longe de hoje: a espera da tool decide igual em qualquer dia. A conversa `vencido` nasce com o prazo
-/// já passado, como um rascunho que o dono deixou expirar. A criação é agora: o de antes da subida seria recusado pela
-/// lista dos pendentes como sobra de outra vida.
+/// já passado, como um rascunho que o dono deixou expirar. A criação fica depois de qualquer subida, também fixa: a de
+/// antes da subida seria recusada pela lista dos pendentes como sobra de outra vida.
 fn c5_reply(method: &str, uri: &str, body: &[u8], drafts: &Mutex<Vec<Value>>, outcome: &Value) -> (u16, Value) {
     let error = |status: u16, code: &str| (status, json!({"detail": {"code": code, "msg": format!("recusado: {code}")}}));
     let mut drafts = drafts.lock().unwrap();
@@ -1205,7 +1485,7 @@ fn c5_reply(method: &str, uri: &str, body: &[u8], drafts: &Mutex<Vec<Value>>, ou
                 let asked: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
                 let expires = if asked["chat"] == "vencido" { "2000-01-01T00:10:00Z" } else { "2099-01-01T00:10:00Z" };
                 let draft = json!({"id": format!("d{}", drafts.len() + 1), "origin": asked["origin"], "chat": asked["chat"],
-                    "text": asked["text"], "state": "pending", "created_at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                    "text": asked["text"], "state": "pending", "created_at": "2099-01-01T00:00:00Z",
                     "expires_at": expires, "answered_at": null,
                     "message_id": "", "error": "", "asked": asked});
                 drafts.push(draft.clone());
@@ -1226,14 +1506,24 @@ fn c5_reply(method: &str, uri: &str, body: &[u8], drafts: &Mutex<Vec<Value>>, ou
             }
             (200, draft.clone())
         }
-        ("POST", "send" | "decline") if draft["state"] != "pending" => error(409, "answered"),
-        ("POST", "send" | "decline") if expired => {
+        ("POST", "send" | "send-edited" | "decline") if draft["state"] != "pending" => error(409, "answered"),
+        ("POST", "send" | "send-edited" | "decline") if expired => {
             draft["state"] = json!("expired");
             error(409, "expired")
         }
         ("POST", "send") => {
             draft["state"] = json!("sending");
             draft["answered_at"] = json!("2099-01-01T00:00:00Z");
+            (202, draft.clone())
+        }
+        // O C7: o texto que o dono editou sai no lugar do pedido pela sessão, que fica em `text`.
+        ("POST", "send-edited") => {
+            let text = serde_json::from_slice::<Value>(body).ok().and_then(|b| b["text"].as_str().map(str::to_owned)).unwrap_or_default();
+            draft["state"] = json!("sending");
+            draft["answered_at"] = json!("2099-01-01T00:00:00Z");
+            let edited = text != draft["text"].as_str().unwrap_or_default();
+            draft["edited"] = json!(edited);
+            draft["sent_text"] = json!(text);
             (202, draft.clone())
         }
         ("POST", "decline") => {
@@ -1297,6 +1587,25 @@ async fn whatsapp_draft_waits_for_the_owner_and_returns_the_sent_message() {
     let result = task.await.unwrap();
     assert!(!failed(&result), "{result}");
     assert_eq!(result["structuredContent"], json!({"status": "sent", "id": id, "message_id": "3EB0AA"}));
+}
+
+/// Binário `api` 3: o cartão oferece a edição, e o dono envia outro texto. A tool devolve o que saiu (`sent_text`) e a
+/// nota de que ele editou, para a sessão não dizer que saiu o texto dela.
+#[tokio::test(flavor = "multi_thread")]
+async fn whatsapp_draft_says_the_owner_edited_the_text() {
+    let s = scene_shared(false, None, false, "", true).await;
+    let fake = fake_whatsapp(&s.home, 3, json!({"state": "sent", "message_id": "3EB0AB"})).await;
+    let (task, id) = draft_in_flight(&s, &fake, "5564999").await;
+    on_card(&s, &id).await;
+    assert!(s.state.whatsapp.get().unwrap().outbox().feed().borrow().as_ref().is_some_and(|f| f.edit), "o cartão oferece Editar");
+    let status = client().post(format!("http://{}/api/whatsapp/outbox/{id}/send-edited", s.addr)).bearer_auth(OWNER)
+        .header("content-type", "application/json").body(json!({"via": "desktop", "text": "segue o zip"}).to_string())
+        .send().await.unwrap().status().as_u16();
+    assert_eq!(status, 202);
+    let result = task.await.unwrap();
+    assert!(!failed(&result), "{result}");
+    assert_eq!(result["structuredContent"], json!({"status": "sent", "id": id, "message_id": "3EB0AB", "edited": true,
+        "sent_text": "segue o zip", "note": "o dono editou o texto antes de enviar; o aprovado foi sent_text"}));
 }
 
 /// Recusado pelo dono, falho sem confirmação e expirado: estado final com o id e o aviso de não repetir.
@@ -1368,7 +1677,7 @@ async fn a_cancelled_whatsapp_draft_is_declined_unless_already_approved() {
         let s = scene_shared(false, None, false, "", true).await;
         let fake = fake_whatsapp(&s.home, 2, json!({"state": "sending"})).await;
         let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
-        let canceller = Mcp { addr: mcp.addr, headers: mcp.headers.clone(), session: mcp.session.clone(), next: 0 };
+        let canceller = Mcp { addr: mcp.addr, headers: mcp.headers.clone(), session: mcp.session.clone(), next: 0, instructions: String::new() };
         let request = mcp.next + 1;
         let task = tokio::spawn(async move { mcp.request("tools/call", json!({"name": "whatsapp_draft",
             "arguments": {"chat": "5564999", "text": "oi"}})).await });
@@ -1381,15 +1690,27 @@ async fn a_cancelled_whatsapp_draft_is_declined_unless_already_approved() {
             let before = reads(&fake);
             until(&fake, || (reads(&fake) > before + 1).then_some(())).await;
         }
-        let cancel = canceller.post(json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
-            "params": {"requestId": request, "reason": "teste"}})).send().await.unwrap();
-        assert_eq!(cancel.status(), 202);
         let decline = format!("POST /v1/outbox/{id}/decline");
         if approved {
-            tokio::time::sleep(Duration::from_millis(1500)).await; // estavel: ausência de pedido não tem sinal; a recusa, se existisse, sairia no cancelamento
+            // A ausência se prova por um rascunho de controle, pendente, na mesma sessão MCP e cancelado depois: o
+            // cancelamento dos dois passa em ordem pelo mesmo laço, e a recusa do controle chega pelo mesmo caminho.
+            let mut other = Mcp { addr: canceller.addr, headers: canceller.headers.clone(), session: canceller.session.clone(), next: 99, instructions: String::new() };
+            let control = tokio::spawn(async move { other.request("tools/call", json!({"name": "whatsapp_draft",
+                "arguments": {"chat": "5564998", "text": "controle"}})).await });
+            let control_id = until(&fake, || fake.drafts.lock().unwrap().get(1).and_then(|d| d["id"].as_str().map(str::to_owned))).await;
+            for target in [request, 100] {
+                let cancel = canceller.post(json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                    "params": {"requestId": target, "reason": "teste"}})).send().await.unwrap();
+                assert_eq!(cancel.status(), 202);
+            }
+            until(&fake, || declined(&fake, &control_id).then_some(())).await;
+            control.abort();
             assert!(!fake.seen.lock().unwrap().contains(&decline), "aprovado não é recusado");
             assert_eq!(fake.drafts.lock().unwrap()[0]["state"], json!("sending"));
         } else {
+            let cancel = canceller.post(json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                "params": {"requestId": request, "reason": "teste"}})).send().await.unwrap();
+            assert_eq!(cancel.status(), 202);
             until(&fake, || declined(&fake, &id).then_some(())).await;
             assert!(fake.seen.lock().unwrap().contains(&decline));
         }
@@ -1404,7 +1725,7 @@ async fn a_draft_born_after_the_call_was_cancelled_is_declined() {
     let s = scene_shared(false, None, false, "", true).await;
     let fake = fake_whatsapp(&s.home, 2, json!({})).await;
     let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%0")]).await;
-    let canceller = Mcp { addr: mcp.addr, headers: mcp.headers.clone(), session: mcp.session.clone(), next: 0 };
+    let canceller = Mcp { addr: mcp.addr, headers: mcp.headers.clone(), session: mcp.session.clone(), next: 0, instructions: String::new() };
     let request = mcp.next + 1;
     let task = tokio::spawn(async move { mcp.request("tools/call", json!({"name": "whatsapp_draft",
         "arguments": {"chat": "lento", "text": "oi"}})).await });
@@ -1421,4 +1742,139 @@ async fn a_draft_born_after_the_call_was_cancelled_is_declined() {
     until(&fake, || declined(&fake, &id).then_some(())).await;
     assert!(fake.seen.lock().unwrap().contains(&format!("POST /v1/outbox/{id}/decline")));
     task.abort();
+}
+
+/// `machine` abre naquela máquina: o pedido vai com o id dela fixado (lá não se escolhe de novo), sem a
+/// criadora, que lá não existe, e a resposta dá o `target` com a máquina.
+#[tokio::test(flavor = "multi_thread")]
+async fn placement_machine_opens_there_with_its_id_fixed_and_answers_the_target() {
+    use axum::http::header::CONTENT_TYPE;
+    use axum::routing::{get, post};
+    use hangar_server::groups::peers::{PeerBook, PeerClient};
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let sink = seen.clone();
+    // Lá o `CP_SERVER_ID` não é a chave do `peers.json` daqui: o pedido leva o id de lá, o `target`, a chave.
+    let facts = json!({"server_id": "lab-id", "version": "1", "capable": true, "mem_total": 0, "mem_available": 0, "working": 0,
+        "cpu_pct": null, "repos": [], "clone_dir": null}).to_string();
+    let app = axum::Router::new()
+        .route("/api/placement/facts", get(move || { let facts = facts.clone(); async move { ([(CONTENT_TYPE, "application/json")], facts) } }))
+        .route("/api/sessions", post(move |body: axum::body::Bytes| {
+            let sink = sink.clone();
+            async move {
+                sink.lock().unwrap().push(serde_json::from_slice(&body).unwrap());
+                ([(CONTENT_TYPE, "application/json")], json!({"name": "filha", "cwd": "/home/lab", "provider": "claude"}).to_string())
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("peers.json");
+    write_json(&file, json!({"lab": {"base_url": format!("http://{addr}"), "token": "tok-lab"}}));
+    let s = scene_tuned(false, Some(PeerClient::new(PeerBook::new(Some(file)))), false, "", Share::Absent, isolated_accounts).await;
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
+    // A pasta pessoal daqui vira a de lá.
+    let result = mcp.call("new_session", json!({"nome": "filha", "cwd": s.home, "machine": "lab", "provider": "claude", "inherit": false})).await;
+    assert!(!failed(&result), "{result}");
+    assert_eq!(result["structuredContent"]["target"], "lab::filha", "{result}");
+    let sent = seen.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!((&sent[0]["machine"], &sent[0]["cwd"], &sent[0]["provider"]), (&json!("lab-id"), &json!("~"), &json!("claude")), "{}", sent[0]);
+    assert!(sent[0].get("creator").is_none() && sent[0].get("inherit").is_none(), "lá a criadora não existe: {}", sent[0]);
+    // O id que ela informa (o que a sugestão e as mensagens citam) também abre lá, pela chave daqui.
+    let by_id = mcp.call("new_session", json!({"nome": "filha2", "cwd": s.home, "machine": "lab-id", "provider": "claude", "inherit": false})).await;
+    assert!(!failed(&by_id), "{by_id}");
+    assert_eq!(by_id["structuredContent"]["target"], "lab::filha", "{by_id}");
+    assert_eq!(seen.lock().unwrap().get(1).map(|b| b["machine"].clone()), Some(json!("lab-id")));
+    // Com a criadora (`beta`, a do pane), só ela é lida aqui: o nome em uso nesta máquina (o tmux falso diz que todo
+    // nome existe) é assunto de lá e não recusa a abertura.
+    let inherited = mcp.call("new_session", json!({"nome": "s0", "cwd": s.home, "machine": "lab", "provider": "claude"})).await;
+    assert!(!failed(&inherited), "{inherited}");
+    assert_eq!(seen.lock().unwrap().get(2).map(|b| b["name"].clone()), Some(json!("s0")));
+    let both = mcp.call("new_session", json!({"nome": "lab::x", "machine": "lab"})).await;
+    assert!(failed(&both) && first_text(&both).contains("não os dois"), "{both}");
+    // Nem chave do `peers.json` nem id informado: recusa clara, nada aberto.
+    let unknown = mcp.call("new_session", json!({"nome": "outra", "cwd": s.home, "machine": "nada", "provider": "claude", "inherit": false})).await;
+    assert!(failed(&unknown) && first_text(&unknown).starts_with("placement_machine_unknown:"), "{unknown}");
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
+/// A pasta fica reservada para a outra máquina só quando lá confirmou a abertura: a recusada não prende a próxima.
+#[tokio::test(flavor = "multi_thread")]
+async fn placement_reserves_the_folder_only_after_the_other_machine_opens() {
+    use axum::http::{StatusCode, header::CONTENT_TYPE};
+    use axum::routing::{get, post};
+    use hangar_server::groups::peers::{PeerBook, PeerClient};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let facts = json!({"server_id": "lab-id", "version": "1", "capable": true, "mem_total": 0, "mem_available": 0, "working": 0,
+        "cpu_pct": null, "repos": [{"project": "git:github.com/a/b", "root": "/lab/b"}], "clone_dir": null}).to_string();
+    let refuse = Arc::new(AtomicBool::new(true));
+    let gate = refuse.clone();
+    let app = axum::Router::new()
+        .route("/api/placement/facts", get(move || { let facts = facts.clone(); async move { ([(CONTENT_TYPE, "application/json")], facts) } }))
+        .route("/api/sessions", post(move || {
+            let refused = gate.swap(false, Ordering::SeqCst);
+            async move {
+                if refused { return (StatusCode::CONFLICT, [(CONTENT_TYPE, "application/json")], json!({"detail": {"code": "erro_x", "msg": "não"}}).to_string()) }
+                (StatusCode::OK, [(CONTENT_TYPE, "application/json")], json!({"name": "filha", "cwd": "/lab/b", "provider": "claude"}).to_string())
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("peers.json");
+    write_json(&file, json!({"lab": {"base_url": format!("http://{addr}"), "token": "tok-lab"}}));
+    let s = scene_tuned(false, Some(PeerClient::new(PeerBook::new(Some(file)))), false, "", Share::Absent, isolated_accounts).await;
+    let repo = s.home.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    for args in [&["init", "-q", "-b", "main"][..], &["remote", "add", "origin", "https://github.com/a/b"],
+                 &["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "um"]] {
+        let out = std::process::Command::new("git").arg("-C").arg(&repo).args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null").env("GIT_CONFIG_NOSYSTEM", "1").output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+    let root = repo.to_string_lossy().into_owned();
+    let mut mcp = Mcp::open(s.addr, &[("x-hangar-pane", "%7")]).await;
+    let open = json!({"nome": "filha", "cwd": root, "machine": "lab", "provider": "claude", "inherit": false});
+    let refused = mcp.call("new_session", open.clone()).await;
+    assert!(failed(&refused), "{refused}");
+    assert_eq!(s.state.placement_reservations.lookup(&root), None, "lá recusou: a pasta não fica presa a lá");
+    let opened = mcp.call("new_session", open).await;
+    assert!(!failed(&opened), "{opened}");
+    assert_eq!(s.state.placement_reservations.lookup(&root).as_deref(), Some("lab-id"));
+}
+
+/// As contas e as regras do balanceamento na pasta pessoal da cena, nunca na de quem roda o teste.
+fn isolated_accounts(state: &mut AppState) {
+    use hangar_server::accounts::{AccountService, environment::AccountEnvironment};
+    let home = state.origins_home.display().to_string();
+    state.accounts = AccountService::new(AccountEnvironment::from_map([("HOME".into(), home.clone()), ("USERPROFILE".into(), home)].into()));
+}
+
+/// A sugestão da tela escolhe sem abrir: a pasta pessoal fica nesta máquina pela carga, e a pasta sem git, por
+/// existir só aqui, com o motivo em texto.
+#[tokio::test(flavor = "multi_thread")]
+async fn placement_suggest_chooses_without_opening() {
+    let s = scene_tuned(false, None, false, "", Share::Absent, isolated_accounts).await;
+    // Limites folgados: a carga é a da máquina que roda o teste.
+    write_json(&s.home.join(".hangar/placement.json"), json!({"limits": {"mem_free_pct": 0, "working": 1000, "open": 1000, "cpu_pct": 100}}));
+    std::fs::create_dir_all(s.home.join("plain")).unwrap();
+    let url = format!("http://{}/api/placement/suggest", s.addr);
+    let suggest = |cwd: PathBuf| { let url = url.clone(); async move {
+        let resp = client().post(&url).bearer_auth(OWNER).json(&json!({"cwd": cwd})).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        resp.json::<Value>().await.unwrap()
+    } };
+    let body = suggest(s.home.clone()).await;
+    assert_eq!(body["server"], json!(s.state.current_server_id()), "{body}");
+    // Processador acima de 100% da carga média também tira a local; sem outra máquina, fica nela do mesmo jeito.
+    assert!(matches!(body["reason"]["code"].as_str(), Some("local_within_limits" | "no_candidate")), "{body}");
+    assert!(body["text"].as_str().is_some_and(|t| !t.is_empty()), "{body}");
+    let plain = suggest(s.home.join("plain")).await;
+    assert_eq!((&plain["server"], &plain["reason"]["code"]), (&json!(s.state.current_server_id()), &json!("plain_dir")), "{plain}");
+    let bad = client().post(&url).bearer_auth(OWNER).body("{}").send().await.unwrap();
+    assert_eq!(bad.status(), 422);
+    let anonymous = client().post(&url).json(&json!({"cwd": "/tmp"})).send().await.unwrap();
+    assert!(matches!(anonymous.status().as_u16(), 401 | 403), "só o dono: {}", anonymous.status());
 }

@@ -8,6 +8,8 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::LazyLock;
 
+use hangar_runtime_queue::image_receipt;
+
 /// Teto da API por imagem; acima disso fica só o path (o `Read` do agente abre).
 const IMAGE_CAP: u64 = 5 * 1024 * 1024;
 /// A API reduz a imagem a este lado de qualquer jeito; mandar maior só enche o cano do Claude.
@@ -86,8 +88,14 @@ fn prepare_with(payload: &Value, provider: &str, shrink: bool) -> Result<Value, 
             let name = trimmed.starts_with('/').then(|| trimmed.split(py_space).next().unwrap_or("")[1..].to_owned());
             Ok(json!({"input": [{"type": "text", "text": text}], "skill_name": name}))
         }
-        // Bloco de texto do ACP; imagem anexada ainda vai só como o caminho no texto.
-        "antigravity" => Ok(json!({"prompt": [{"type": "text", "text": text}]})),
+        // Imagem anexada vai como bloco de imagem do ACP (o agy anuncia `promptCapabilities.image`), além do caminho no texto.
+        "antigravity" => {
+            let (content, notices) = prompt_blocks(text, shrink);
+            let prompt: Vec<Value> = content.into_iter().map(|block| if block["type"] == "image" {
+                json!({"type": "image", "mimeType": block["source"]["media_type"], "data": block["source"]["data"]})
+            } else { block }).collect();
+            Ok(json!({"prompt": prompt, "notices": notices}))
+        }
         _ => Err(error("policy_provider")),
     }
 }
@@ -123,16 +131,6 @@ pub(super) fn batch_validator(provider:String,mut template:Value) -> super::queu
     })
 }
 
-/// O texto inteiro e os bytes de todas as imagens formam uma prova só, mesmo quando a TUI tira os paths.
-pub(super) fn image_receipt(text:&str,content:&Value) -> Option<String> {
-    let images:Vec<_>=content.as_array()?.iter().filter(|block|block["type"]=="image")
-        .map(|block|block["source"]["data"].as_str().map(|data|sha1_smol::Sha1::from(data).digest().to_string())).collect::<Option<_>>()?;
-    if images.is_empty() {return None;}
-    static PREFIX:LazyLock<regex::Regex>=LazyLock::new(||regex::Regex::new(r"\A(?:\[Image #\d+\])+\s*").unwrap());
-    let text=PREFIX.replace(text.trim(),"");
-    Some(format!("hangar-image-receipt:{}:{}",sha1_smol::Sha1::from(text.trim()).digest(),images.join(":")))
-}
-
 #[cfg(test)]
 mod batch_tests {
     use super::*;
@@ -156,6 +154,16 @@ mod batch_tests {
         let unset = stamp_in(home.path(), Some(&server), None).unwrap();
         std::fs::write(other.join(".claude.json"), r#"{"mcpServers":{"y":{}}}"#).unwrap();
         assert_ne!(stamp_in(home.path(), Some(&server), None).unwrap(), unset, "sem conta, a pasta do servidor");
+    }
+
+    #[test]
+    fn an_image_for_antigravity_goes_as_an_acp_image_block() {
+        use base64::Engine;
+        let dir=tempfile::tempdir().unwrap();let path=dir.path().join("tela.png");std::fs::write(&path,b"png").unwrap();
+        let text=format!("olha \u{1f4ce} imagem: {}",path.display());
+        let prepared=prepare_prompt(&json!({"text":text}),"antigravity").unwrap();
+        assert_eq!(prepared["prompt"][0],json!({"type":"text","text":text}));
+        assert_eq!(prepared["prompt"][1],json!({"type":"image","mimeType":"image/png","data":base64::engine::general_purpose::STANDARD.encode(b"png")}));
     }
 
     #[test]
@@ -567,12 +575,16 @@ fn codex_status(payload: &Value, now: f64) -> Value {
 
 // ---- skill_catalog ----
 
-/// Habilitadas com nome e caminho; homônimas ganham `:<sha256(path)[:8]>`; ordenadas por nome.
+/// Habilitadas com nome e caminho; homônimas e as com nome de controle ganham `:<sha256(path)[:8]>`; ordenadas por nome.
 fn skill_catalog(payload: &Value) -> Result<Value, RuntimeError> {
     let catalog = payload.get("catalog").filter(|catalog| catalog.is_object()).ok_or_else(|| error("policy_input"))?;
     let found = skills(catalog).into_iter().find(|skill| payload.get("name").is_some_and(|wanted| &skill["name"] == wanted));
     Ok(json!({"skill": found}))
 }
+
+/// Comandos que o compositor do Codex trata como controle. Skill com um desses nomes ganha o sufixo das
+/// homônimas para continuar alcançável.
+pub const CODEX_CONTROLS: &[&str] = &["clear", "compact", "goal", "plan", "pwd", "cwd"];
 
 /// O `skills_do_catalogo` do Python sobre a resposta do `skills/list`.
 pub fn skills(catalog: &Value) -> Vec<Value> {
@@ -586,7 +598,7 @@ pub fn skills(catalog: &Value) -> Vec<Value> {
     for skill in by_path.values() { *counts.entry(skill["name"].as_str().unwrap_or("")).or_default() += 1; }
     let mut skills: Vec<Value> = by_path.iter().map(|(path, skill)| {
         let native = skill["name"].as_str().unwrap_or("");
-        let name = if counts[native] > 1 {
+        let name = if counts[native] > 1 || CODEX_CONTROLS.contains(&native) {
             let hash = digest::digest(&digest::SHA256, path.as_bytes());
             format!("{native}:{}", hash.as_ref()[..4].iter().map(|byte| format!("{byte:02x}")).collect::<String>())
         } else { native.to_owned() };

@@ -52,7 +52,7 @@ jobs:
         run: &apt-linux |
           sudo apt-get update
           sudo apt-get install -y pkg-config libasound2-dev libfontconfig-dev libfreetype-dev libwayland-dev \
-            libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev rpm
+            libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev libvulkan-dev libzstd-dev rpm mold
       # O rustup do runner lê o rust-toolchain.toml no primeiro cargo. actions/cache e não rust-cache: a
       # política do repositório só libera actions do GitHub e de criadores verificados.
       # Só a main grava; as outras branches leem o dela. Cada branch gravando a própria cópia estourava o limite de
@@ -76,7 +76,12 @@ jobs:
       - name: Reaproveitar o vendor do cache
         if: steps.cache-rust.outputs.cache-hit == 'true'
         run: git ls-files -z vendor | xargs -0 touch -t 200001010000
-      - run: cargo build --locked --profile "$PERFIL"
+      - run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            mold -run cargo build --locked --profile "$PERFIL"
+          else
+            cargo build --locked --profile "$PERFIL"
+          fi
         env:
           # A branch embutida faz o app trocar de canal mesmo para uma versão de contagem menor (update.rs).
           HANGAR_NATIVE_CHANNEL: ${{ inputs.branch }}
@@ -180,7 +185,11 @@ jobs:
           restore-keys: *chave-native-parcial
       - if: *falta-native
         run: |
-          cargo build --locked --profile "$PERFIL"
+          if [ "$RUNNER_OS" = Linux ]; then
+            mold -run cargo build --locked --profile "$PERFIL"
+          else
+            cargo build --locked --profile "$PERFIL"
+          fi
           ../scripts/podar-target --cache target
       - if: *falta-native
         uses: actions/cache/save@v4

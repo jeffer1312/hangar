@@ -32,6 +32,12 @@ impl SearchableListItem for CodexAccount {
     fn value(&self) -> &String { &self.id }
 }
 
+/// O convidado com login não escolhe a conta da voz: a dele é a da voz do dono.
+fn voice_accounts(me: Option<&Value>, list: Option<&Value>) -> Option<Vec<CodexAccount>> {
+    if me.and_then(|me| me["role"].as_str()) == Some("guest") { return Some(Vec::new()); }
+    list.map(codex_accounts)
+}
+
 /// Primeiro item é sempre a conta padrão (rótulo da conta ativa quando a lista a traz), depois as outras contas Codex com
 /// pasta própria; o rótulo é o da tela de contas (apelido, senão e-mail, senão nome).
 fn codex_accounts(list: &Value) -> Vec<CodexAccount> {
@@ -637,6 +643,8 @@ fn failure_text(code: &str) -> Option<String> {
         "account_missing" => tr("voice_account_missing"),
         "connection_lost" => tr("voice_connection_lost"),
         "taken" => tr("voice_taken"),
+        "busy" => tr("voice_busy"),
+        "owner_took_call" => tr("voice_owner_took_call"),
         "refused" | "bad_hello" => tr("voice_refused"),
         _ => return None,
     })
@@ -677,7 +685,15 @@ impl Hangar {
                 gate = api.server_read(&["voice", "settings"], &[], 8).await;
             }
             if let Err(error) = &gate { crate::voice::log(format!("gate read failed status={:?} gave_up", error.status)); }
-            let accounts = api.server_read(&["credenciais"], &[], 15).await.ok().map(|v| codex_accounts(&v));
+            // Só o 404 (servidor anterior aos convidados com login) vale como dono; outra falha deixa a lista como estava.
+            let accounts = match api.server_read(&["me"], &[], 8).await {
+                Err(error) if error.status != Some(404) => {
+                    crate::voice::log(format!("me read failed status={:?}", error.status));
+                    None
+                }
+                Ok(me) if me["role"] == "guest" => voice_accounts(Some(&me), None),
+                me => voice_accounts(me.ok().as_ref(), api.server_read(&["credenciais"], &[], 15).await.ok().as_ref()),
+            };
             let _ = tx.send(Envelope { connection, selection: None, payload: Payload::VoiceGate(server, gate.ok(), accounts) }).await;
         });
     }
@@ -1895,7 +1911,7 @@ mod tests {
     #[test]
     fn every_call_failure_code_has_a_voice_text() {
         for code in ["microphone", "speaker", "app_server", "realtime", "network", "timeout", "organizer", "closed", "audio_stopped", "disabled",
-            "codex_missing", "account_missing", "connection_lost", "taken", "refused", "bad_hello", "failed"] {
+            "codex_missing", "account_missing", "connection_lost", "taken", "busy", "owner_took_call", "refused", "bad_hello", "failed"] {
             let text = failure_text(code).unwrap_or_default();
             assert!(!text.is_empty() && !text.starts_with("voice_") && !text.contains("terminal"), "{code}: {text}");
         }
@@ -1923,6 +1939,16 @@ mod tests {
         assert_eq!(sent["organizer"]["direct"], json!({"model": "gpt-x", "effort": "high", "tier": "priority"}), "o PUT leva o objeto inteiro");
         assert_eq!(sent["codex_account"], "b");
         assert_eq!(Pair::default().effort, "low");
+    }
+
+    #[test]
+    fn a_login_guest_gets_no_voice_account_to_choose() {
+        let list = json!([{"id": "codex:/h/.codex", "tipo": "codex", "codex_account": "default", "ativa": true, "nome": "d"},
+            {"id": "codex:/h/.codex-b", "tipo": "codex", "codex_account": "b", "nome": "b"}]);
+        assert_eq!(voice_accounts(Some(&json!({"role": "guest", "name": "Ana"})), Some(&list)).map(|a| a.len()), Some(0));
+        assert_eq!(voice_accounts(Some(&json!({"role": "owner", "name": null})), Some(&list)).map(|a| a.len()), Some(2));
+        assert_eq!(voice_accounts(None, Some(&list)).map(|a| a.len()), Some(2), "servidor sem /api/me é do dono");
+        assert!(voice_accounts(None, None).is_none(), "lista que não veio fica como estava");
     }
 
     #[test]

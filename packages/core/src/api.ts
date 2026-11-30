@@ -178,11 +178,11 @@ export async function errorDetail(res: Response): Promise<string> {
 
 // Mensagem traduzida + o CÓDIGO cru do backend (`erro_*`). O código é o que deixa quem chama
 // decidir por identidade e não por texto — a mensagem muda com o idioma.
-async function lerErro(res: Response): Promise<{ msg: string; code?: string; envelope?: Record<string, unknown> }> {
+async function lerErro(res: Response): Promise<{ msg: string; code?: string; envelope?: Record<string, unknown>; detail?: string }> {
   const text = await res.text().catch(() => '');
   try {
     const j = JSON.parse(text);
-    if (j && typeof j.detail === 'string') return { msg: j.detail };
+    if (j && typeof j.detail === 'string') return { msg: j.detail, detail: j.detail };
     const envelope = j?.detail ?? j;
     if (envelope && typeof envelope.code === 'string') {
       return { msg: formataErro(envelope)!, code: envelope.code, envelope };
@@ -192,6 +192,14 @@ async function lerErro(res: Response): Promise<{ msg: string; code?: string; env
   // nao popula statusText) — sem este ultimo fallback, quem le `.message` (TtsBar, ServerSettings)
   // trata string vazia como "sem erro" e desenha a UI de sucesso por cima de uma falha real.
   return { msg: text || res.statusText || `falha ${res.status} sem detalhe do servidor` };
+}
+
+/** Erro "status: detalhe" de uma resposta !ok, com o status e o código do servidor. O `server_starting` do
+ *  porteiro da subida vem como texto no `detail` e vira o código: é ele que o `isInputRefusal` lê. */
+export async function failureWithCode(res: Response): Promise<Error & { status: number; code?: string }> {
+  const { msg, code, detail } = await lerErro(res);
+  return Object.assign(new Error(`${res.status}: ${msg}`), {
+    status: res.status, code: code ?? (detail === 'server_starting' ? detail : undefined) });
 }
 
 // Rotas GET que estão falhando por rede AGORA. O diário ganha uma linha na primeira falha e uma
@@ -457,6 +465,11 @@ export function vaultFetchForServer<T>(s: Server, path: string, init?: RequestIn
 
 /** Rotas dos plugins do Claude (`plugins.ts`): o mesmo pedido de `apiFetchForServer`. */
 export function pluginsFetchForServer<T>(s: Server, path: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
+  return apiFetchForServer<T>(s, path, init, timeoutMs);
+}
+
+/** Rotas das integrações MCP (`integrations.ts`): o mesmo pedido de `apiFetchForServer`. */
+export function integrationsFetchForServer<T>(s: Server, path: string, init?: RequestInit, timeoutMs?: number): Promise<T> {
   return apiFetchForServer<T>(s, path, init, timeoutMs);
 }
 
@@ -1022,6 +1035,17 @@ export async function rejectsDeliveryField(res: Response): Promise<boolean> {
 /** Com `delivery`, devolve se o servidor a pôs "Na conversa"; `false` é a fila comum (servidor que não leva o modo a
  *  esta sessão ou anterior a ele). */
 export async function sendInputForServer(s: Server, name: string, text: string, delivery?: 'conversation'): Promise<boolean> {
+  const { response, accepted } = await postInputForServer(s, name, text, delivery);
+  return accepted && (await readInputReceipt(response))?.conversation !== false;
+}
+
+export async function sendInputReceiptForServer(s: Server, name: string, text: string, delivery?: 'conversation'): Promise<{ conversation: boolean; consumed: boolean }> {
+  const { response, accepted } = await postInputForServer(s, name, text, delivery);
+  const body = await readInputReceipt(response);
+  return { conversation: accepted && body?.conversation !== false, consumed: body?.consumed === true };
+}
+
+async function postInputForServer(s: Server, name: string, text: string, delivery?: 'conversation') {
   const post = (body: Record<string, string>) => apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/input`, {
     method: 'POST',
     body: JSON.stringify(body),
@@ -1031,11 +1055,13 @@ export async function sendInputForServer(s: Server, name: string, text: string, 
   // Só o servidor anterior ao "Na conversa" vai pela fila comum: ele recusa a chave nova antes de gravar.
   // Outro 422 é recusa de verdade e aparece, sem trocar o modo calado.
   if (delivery && res.status === 422 && await rejectsDeliveryField(res)) { res = await post({ text }); accepted = false; }
-  if (!res.ok) throw Object.assign(new Error(`${res.status}: ${await errorDetail(res)}`), { status: res.status });
-  if (!accepted) return false;
-  // Só o `false` dito pelo servidor é fila comum: corpo ilegível não prova nada, e a mensagem segue na conversa.
-  const body = await res.json().catch(() => null) as { conversation?: unknown } | null;
-  return body?.conversation !== false;
+  if (!res.ok) throw await failureWithCode(res);
+  return { response: res, accepted };
+}
+
+// Só o `false` dito pelo servidor é fila comum: corpo ilegível não prova nada, e a mensagem segue na conversa.
+async function readInputReceipt(response: Response) {
+  return await response.json().catch(() => null) as { conversation?: unknown; consumed?: unknown } | null;
 }
 
 // Responde uma opção do picker (awaiting_input) direto do card. Mesma convenção de índice do
@@ -1109,6 +1135,8 @@ export interface CreateSessionBody {
   base?: string | null;
   // Reserva pré-aquecida da tela de nova conversa (`PUT /api/sessions/prewarm`) que esta abertura adota.
   prewarm?: string | null;
+  // `auto` ou o id da máquina onde abrir (`placementElsewhereBody`); omitido, abre no servidor do pedido.
+  machine?: string | null;
 }
 
 export type SessionOpeningExtras = Pick<CreateSessionBody, 'engine_account' | 'service_tier' | 'claude_customizations'>;
@@ -1298,6 +1326,8 @@ export function autoHideDiverges(results: readonly AutoHideResult[]): string[] {
 // Abrir ou retomar sessão leva bem mais que o prazo padrão: estourar antes faz a tela acusar erro
 // com a sessão nascendo e o reenvio duplicá-la.
 const SESSION_BIRTH_MS = 120_000;
+// Com `machine` a criação pode clonar o repositório na outra máquina: o pior caso, o mesmo do `hangar-send`.
+const PLACED_BIRTH_MS = 900_000;
 
 // Criação e reabertura (modo, recarregar, conta, motor, bypass) podem trazer `avisos` no sucesso.
 function withSessionWarnings<T extends object>(result: T): T {
@@ -1336,16 +1366,30 @@ export function getNewChatCommandsForServer(s: Server, cwd?: string | null, conf
 export interface ClaudeDefaultsBody { model?: string | null; effort?: string | null; permission?: string | null }
 export interface SessionDefaults { model: string; effort: string; permission: string }
 
-export async function getSessionDefaultsForServer(server: Server, provider: Provider, engine?: string | null,
-  signal?: AbortSignal, engineAccount?: string | null): Promise<SessionDefaults | null> {
+export interface SessionDefaultsRead {
+  defaults: SessionDefaults | null;
+  accountPermission: string | null;
+  accountPermissionHeadless: string | null;
+}
+
+/** O padrão salvo e, no Antigravity, o modo que a abertura sem escolha usa com terminal e sem. */
+export async function readSessionDefaultsForServer(server: Server, provider: Provider, engine?: string | null,
+  signal?: AbortSignal, engineAccount?: string | null): Promise<SessionDefaultsRead> {
   const query = new URLSearchParams({ provider, ...(engine ? { engine } : {}), ...(engineAccount ? { engine_account: engineAccount } : {}) });
-  const result = await apiFetchForServer<{ defaults: SessionDefaults | null }>(server,
+  const result = await apiFetchForServer<{ defaults: SessionDefaults | null; account_permission?: string | null;
+    account_permission_headless?: string | null }>(server,
     `/api/session-defaults?${query}`, { signal: comTeto(signal, 8000) }).catch((e: { code?: string }) => {
     // Convidado não tem padrão salvo; a recusa não é falha de leitura, que travaria a criação.
-    if (e?.code === 'erro_fora_do_convidado' || e?.code === 'session_defaults_owner_only') return { defaults: null };
+    if (e?.code === 'erro_fora_do_convidado' || e?.code === 'session_defaults_owner_only') return { defaults: null, account_permission: null, account_permission_headless: null };
     throw e;
   });
-  return result.defaults;
+  return { defaults: result.defaults, accountPermission: result.account_permission ?? null,
+    accountPermissionHeadless: result.account_permission_headless ?? null };
+}
+
+export async function getSessionDefaultsForServer(server: Server, provider: Provider, engine?: string | null,
+  signal?: AbortSignal, engineAccount?: string | null): Promise<SessionDefaults | null> {
+  return (await readSessionDefaultsForServer(server, provider, engine, signal, engineAccount)).defaults;
 }
 
 /** O padrão de criação gravado no servidor para o escopo; `null` apaga. Devolve o que ficou gravado. */
@@ -1387,7 +1431,8 @@ export function setClaudeDefaultsForServer(s: Server, body: ClaudeDefaultsBody):
 }
 
 export function createSessionForServer(server: Server, body: CreateSessionBody): Promise<SessionInfo> {
-  return apiFetchForServer<SessionInfo>(server, '/api/sessions', { method: 'POST', body: JSON.stringify(buildCreateSessionBody(body)) }, SESSION_BIRTH_MS)
+  return apiFetchForServer<SessionInfo>(server, '/api/sessions', { method: 'POST', body: JSON.stringify(buildCreateSessionBody(body)) },
+    body.machine ? PLACED_BIRTH_MS : SESSION_BIRTH_MS)
     .then(withSessionWarnings);
 }
 
@@ -2174,6 +2219,14 @@ export async function deleteSession(name: string): Promise<{ ok: boolean; warnin
   });
 }
 
+// Fechar em sequência (o pai com as filhas) não pode seguir o servidor ativo: ele pode mudar no meio, e o
+// DELETE seguinte iria a outra máquina. O teto cobre o fechamento que espera o processo morrer.
+export function deleteSessionForServer(s: Server, name: string): Promise<{ ok: boolean; warning: unknown | null }> {
+  return apiFetchForServer<{ ok: boolean; warning: unknown | null }>(s, `/api/sessions/${encodeURIComponent(name)}`, {
+    method: 'DELETE',
+  }, 60_000);
+}
+
 // Renomeia a sessao do tmux. Devolve o nome final (sanitizado pelo backend).
 export async function renameSession(name: string, newName: string, server?: Server | null): Promise<{ ok: boolean; name: string }> {
   return sessionFetch<{ ok: boolean; name: string }>(server, `/api/sessions/${encodeURIComponent(name)}/rename`, {
@@ -2189,14 +2242,44 @@ export function isFallenSession(s: { state?: string | null; problema?: string | 
   return s.state === 'dead' && (FALLEN_PROBLEMS as readonly string[]).includes(s.problema ?? '');
 }
 
-// Reabre a sessão caída pelo spec dela, na mesma conversa.
-export async function reopenFallenSession(name: string, server?: Server | null): Promise<{ ok: boolean }> {
-  return sessionFetch<{ ok: boolean }>(server, `/api/sessions/${encodeURIComponent(name)}/reopen`, { method: 'POST' });
+// Reabre a sessão caída pelo spec dela, na mesma conversa. `continue`: o "Reabrir e continuar", que manda o
+// turno cortado seguir; `continued: false` com `code` diz por que o continue não saiu (a sessão reabriu).
+// `lifecycleId`: a vida que a linha mostrava (órfão do psmux); outra vida é recusada.
+export async function reopenFallenSession(
+  name: string,
+  server?: Server | null,
+  opts?: { continue?: boolean; lifecycleId?: string | null },
+): Promise<{ ok: boolean; continued?: boolean; code?: string }> {
+  return actOnFallenSession(name, 'reopen', server, opts?.lifecycleId, opts?.continue);
 }
 
-// Tira a caída da lista; recusa (404) se o nome já voltou vivo, em vez de fechar a sessão reaberta.
-export async function dismissFallenSession(name: string, server?: Server | null): Promise<{ ok: boolean }> {
-  return sessionFetch<{ ok: boolean }>(server, `/api/sessions/${encodeURIComponent(name)}/dismiss`, { method: 'POST' });
+const autoContinuePath = (name: string) => `/api/sessions/${encodeURIComponent(name)}/auto-continue`;
+
+// Interruptor do continuar sozinho da sessão; a linha muda quando a lista seguinte trouxer o `auto_continue_off` novo.
+export async function setSessionAutoContinue(name: string, enabled: boolean, server?: Server | null): Promise<void> {
+  await sessionFetch<unknown>(server, autoContinuePath(name), {
+    method: 'PUT', body: JSON.stringify({ enabled }), signal: AbortSignal.timeout(15_000),
+  });
+}
+
+// Cancelar da nota que espera a rede. `false`: nada esperava (o desfecho já saiu e a nota chega trocada).
+export async function cancelSessionAutoContinue(name: string, server?: Server | null): Promise<boolean> {
+  const reply = await sessionFetch<{ cancelled?: boolean }>(server, autoContinuePath(name), {
+    method: 'DELETE', signal: AbortSignal.timeout(15_000),
+  });
+  return reply?.cancelled === true;
+}
+
+export async function dismissFallenSession(name: string, server?: Server | null, lifecycleId?: string | null): Promise<{ ok: boolean }> {
+  return actOnFallenSession(name, 'dismiss', server, lifecycleId);
+}
+
+function actOnFallenSession(name: string, action: 'reopen' | 'dismiss', server?: Server | null, lifecycleId?: string | null, continueTurn?: boolean) {
+  const params = new URLSearchParams();
+  if (lifecycleId) params.set('lifecycle_id', lifecycleId);
+  if (continueTurn) params.set('continue', '1');
+  const query = params.size ? `?${params}` : '';
+  return sessionFetch<{ ok: boolean; continued?: boolean; code?: string }>(server, `/api/sessions/${encodeURIComponent(name)}/${action}${query}`, { method: 'POST' });
 }
 
 // Relança uma sessão "sem id" com `claude --resume <uuid>` -> passa a rastreá-la, continuando a
@@ -2243,6 +2326,22 @@ export function isAbortError(e: unknown): boolean {
 const _semResposta = new WeakSet<object>();
 export function isNoResponse(e: unknown): boolean {
   return typeof e === 'object' && e !== null && _semResposta.has(e);
+}
+
+// Os 503 do `/input` que o servidor só dá antes de gravar; a mesma lista do `INPUT_REFUSED_BEFORE_WRITE` do nativo.
+// Lista fechada: a fila da sessão que ainda abre grava e depois pode falhar com o código do ator, e reenviar duplicaria.
+const INPUT_REFUSED_BEFORE_WRITE = new Set(['server_starting', 'runtime_unhealthy', 'runtime_unavailable', 'runtime_watcher',
+  'orq_runs_unavailable', 'codex_terminal_unadopted', 'codex_sidecar_invalid', 'claude_sidecar_invalid',
+  'antigravity_sidecar_invalid', 'erro_lista_indisponivel', 'erro_mux_indisponivel']);
+
+/** O `/input` que com certeza não gravou: recusa 4xx (408 é prazo no meio, incerto) ou 503 de código anterior à
+ *  escrita. `runtime_reply_lost`, 5xx sem código e queda de rede ficam incertos. Regra igual à `settle_input_refusal`
+ *  do nativo: as duas mudam juntas. */
+export function isInputRefusal(error: unknown): boolean {
+  const { status, code } = (error ?? {}) as { status?: unknown; code?: unknown };
+  if (typeof status !== 'number') return false;
+  if (status === 503) return typeof code === 'string' && INPUT_REFUSED_BEFORE_WRITE.has(code);
+  return status >= 400 && status < 500 && status !== 408;
 }
 
 // Estourou o TETO de tempo (AbortSignal.timeout), que NÃO é o mesmo que cancelamento por quem
@@ -2587,8 +2686,8 @@ export async function reorderQueuedMessage(name: string, entryId: string, before
     { method: 'POST', body: JSON.stringify({ id: entryId, before_id: beforeId }) });
 }
 
-export async function sendInput(name: string, text: string, server?: Server | null): Promise<void> {
-  await sessionFetch<{ ok: boolean }>(server, `/api/sessions/${encodeURIComponent(name)}/input`, {
+export function sendInput(name: string, text: string, server?: Server | null): Promise<{ ok: boolean; consumed?: boolean }> {
+  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/input`, {
     method: 'POST',
     body: JSON.stringify({ text }),
   });
@@ -2600,7 +2699,7 @@ export async function sendInput(name: string, text: string, server?: Server | nu
 export async function steerSession(
   name: string,
   text?: string, server?: Server | null,
-): Promise<{ ok: boolean; promoted?: boolean; confirmed?: number; queued_ids?: string[] }> {
+): Promise<{ ok: boolean; promoted?: boolean; confirmed?: number; queued_ids?: string[]; consumed?: boolean }> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/steer`, {
     method: 'POST',
     body: text === undefined ? undefined : JSON.stringify({ text }),
@@ -2944,6 +3043,69 @@ export async function putAutoReportEm(s: Server, value: boolean, fetcher?: typeo
   const res = await apiFetchForServer<{ auto_report?: unknown }>(s, '/api/auto-report',
     { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ auto_report: value }) }, 8000, false, fetcher);
   return res?.auto_report === true;
+}
+
+/** Os avisos que este app sabe exibir: 3 (opção B e preferências), 2 (só preferências) e, sem escopo, o antigo. */
+export const TELEMETRY_CONSENT_SCOPE = 3;
+export const SETTINGS_CONSENT_SCOPE = 2;
+/** Telemetria anônima da máquina: `consent` `null` = não respondido; `disabled_by` = desligada pelo ambiente. */
+export interface TelemetrySetting {
+  consent: boolean | null;
+  disabled_by: 'env' | 'ci' | null;
+  consent_scope?: number;
+  enabled?: boolean;
+  snapshot_period?: string;
+}
+
+/** Sem `consent_scope` o servidor é anterior aos escopos e recebe o aviso antigo; escopo anunciado que o
+ *  app não conhece nunca recebe um "sim". */
+export function knowsTelemetryScope(scope: number | undefined): boolean {
+  return scope === undefined || scope === TELEMETRY_CONSENT_SCOPE || scope === SETTINGS_CONSENT_SCOPE;
+}
+
+type TelemetryReply = Partial<Record<keyof TelemetrySetting, unknown>>;
+
+// Corpo fora da forma é resposta inválida, nunca "sem telemetria": só 404/503 escondem a tela.
+function telemetryView(res: TelemetryReply | null | undefined): TelemetrySetting {
+  const consent = res?.consent;
+  if (typeof consent !== 'boolean' && consent !== null) throw new Error(m.atualizar_resposta_invalida());
+  const by = res?.disabled_by;
+  const scope = res?.consent_scope;
+  if (scope !== undefined && (typeof scope !== 'number' || !Number.isSafeInteger(scope) || scope < 1)) {
+    throw new Error(m.atualizar_resposta_invalida());
+  }
+  const period = res?.snapshot_period;
+  // O retrato do app só tem período com aceite ligado de um aviso que cobre preferências.
+  const snapshots = (scope === SETTINGS_CONSENT_SCOPE || scope === TELEMETRY_CONSENT_SCOPE) && res?.enabled === true && consent === true;
+  return { consent, disabled_by: by === 'env' || by === 'ci' ? by : null,
+    ...(scope === undefined ? {} : { consent_scope: scope, enabled: res?.enabled === true }),
+    ...(snapshots && typeof period === 'string' && /^[a-f0-9]{32}$/.test(period) ? { snapshot_period: period } : {}) };
+}
+
+// 404 = servidor sem telemetria; 503 `telemetry_unavailable` = esta vida dele sem ela. Nos dois, a tela some.
+const telemetryMissing = (error: unknown) => {
+  const e = error as { status?: unknown; code?: unknown } | null;
+  return e?.status === 404 || (e?.status === 503 && e?.code === 'telemetry_unavailable');
+};
+
+/** `undefined` = servidor sem telemetria. */
+export async function getTelemetry(s: Server, fetcher?: typeof fetch): Promise<TelemetrySetting | undefined> {
+  try {
+    return telemetryView(await apiFetchForServer<TelemetryReply>(s, '/api/telemetry', undefined, 8000, false, fetcher));
+  } catch (error) {
+    if (telemetryMissing(error)) return undefined;
+    throw error;
+  }
+}
+
+/** `scope` vem do aviso mostrado, não de releitura feita depois do clique. */
+export async function putTelemetry(s: Server, consent: boolean, scope: number | undefined, fetcher?: typeof fetch): Promise<TelemetrySetting> {
+  if (consent && !knowsTelemetryScope(scope)) throw new Error(m.telemetry_scope_unknown());
+  const body = { consent, ...(consent && scope !== undefined ? { consent_scope: scope } : {}) };
+  const saved = telemetryView(await apiFetchForServer<TelemetryReply>(s, '/api/telemetry',
+    { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }, 8000, false, fetcher));
+  if (saved.consent !== consent || (consent && saved.consent_scope !== scope)) throw new Error(m.atualizar_resposta_invalida());
+  return saved;
 }
 
 export function getIdentificadorEm(s: Server, fetcher?: typeof fetch, timeoutMs = 8000): Promise<{ identificador: string; lan_url?: string }> {
@@ -4954,6 +5116,22 @@ export async function checkInviteForServer(s: Server): Promise<boolean> {
 // ── Páginas de servidor do app (Configurações): variantes com o servidor explícito ────────────
 // O menu de Configurações escolhe a máquina; ler do servidor "ativo" global trocaria de máquina calado.
 
+export interface ResourceCatalogItem {
+  details?: string;
+  name: string;
+  description: string;
+  catalog: number;
+  load: number | null;
+  inactive_reason?: string;
+}
+export interface ResourceCatalog {
+  skills: ResourceCatalogItem[];
+  tools: ResourceCatalogItem[];
+}
+export function getResourceCatalog(server: Server, signal?: AbortSignal): Promise<ResourceCatalog> {
+  return apiFetchForServer(server, '/api/resource-catalog', { signal: comTeto(signal, 10_000) }, 10_000);
+}
+
 export function getOrqPoliticaForServer(s: Server, signal?: AbortSignal): Promise<import('./orquestracao').OrqPolitica> {
   return apiFetchForServer(s, '/api/orquestracao/politica', { signal: comTeto(signal, 10_000) }, 10_000);
 }
@@ -4965,6 +5143,10 @@ export function putOrqContaForServer(
 ): Promise<{ ok: boolean; mtime: number }> {
   return apiFetchForServer(s, `/api/orquestracao/politica/${encodeURIComponent(conta)}`,
     { method: 'PUT', body: JSON.stringify(body) }, 10_000);
+}
+
+export function putOrchestrationActiveForServer(s: Server, active: boolean): Promise<{ ok: boolean; active: boolean }> {
+  return apiFetchForServer(s, '/api/orquestracao/active', { method: 'PUT', body: JSON.stringify({ active }) }, 10_000);
 }
 
 export function getDiagSummaryForServer(s: Server, signal?: AbortSignal): Promise<ResumoDiag> {
@@ -5040,7 +5222,8 @@ export type WhatsAppLinkState = 'unpaired' | 'pairing' | 'connected' | 'logged_o
 
 /** `error` aceito como texto ou `{code}`: o servidor já mandou dos dois jeitos. */
 export interface WhatsAppJob {
-  kind: 'install' | 'update' | string;
+  /** `auto_update`: a passada de hora em hora do servidor, não um clique do dono. */
+  kind: 'install' | 'update' | 'auto_update' | string;
   /** Ausente ou `null` conta como a primeira etapa. */
   step?: string | null;
   done: boolean;
@@ -5084,6 +5267,22 @@ export interface WhatsAppState {
   qr_svg: string | null;
   /** De pé: por que o `status` não veio. Parado: `whatsapp_schema_newer` quando os dados são de um binário mais novo. */
   status_error?: string | null;
+  installed_tag?: string | null;
+  /** Hora (RFC 3339, UTC) da última procura de versão nova, achando ou não. */
+  update_checked_at?: string | null;
+  /** `null` quando não há versão mais nova que a instalada. */
+  update?: WhatsAppUpdate | null;
+}
+
+export interface WhatsAppUpdate {
+  latest: string;
+  /** Trocar muda o formato do arquivo de mensagens (ou não se sabe): só entra com a confirmação do dono. */
+  migration: boolean;
+  checked_at: string;
+  /** A última tentativa de chegar a `latest` que falhou depois de mexer no serviço; a passada automática não a repete. */
+  failed: { tag: string; code: string } | null;
+  /** Falha antes de mexer no serviço (download etc.): a passada seguinte tenta de novo sozinha. */
+  last_error?: { tag: string; code: string } | null;
 }
 
 export function getWhatsApp(s: Server): Promise<WhatsAppState> {
@@ -5105,8 +5304,10 @@ export function installWhatsApp(s: Server): Promise<{ job: WhatsAppJob }> {
   return postWhatsApp(s, 'install', { accept: true });
 }
 
-export function updateWhatsApp(s: Server): Promise<{ job: WhatsAppJob }> {
-  return postWhatsApp(s, 'update');
+/** Sem `confirmMigration`, versão que muda o formato dos dados para em `needs_confirm`. */
+/** `tag`: a release que a confirmação mostrou; o servidor volta a perguntar se a mais nova já for outra. */
+export function updateWhatsApp(s: Server, confirmMigration = false, tag?: string): Promise<{ job: WhatsAppJob }> {
+  return postWhatsApp(s, 'update', confirmMigration ? { confirm_migration: true, ...(tag ? { tag } : {}) } : undefined);
 }
 
 /** Com `phone` (só algarismos, com o código do país) o celular recebe um código; sem ele, o servidor gera o QR. */
@@ -5125,4 +5326,15 @@ export function wipeWhatsApp(s: Server): Promise<{ logout: 'done' | 'not_done' |
 
 export function uninstallWhatsApp(s: Server, logout: boolean): Promise<unknown> {
   return postWhatsApp(s, 'uninstall', { confirm: true, logout }, WHATSAPP_UNINSTALL_MS);
+}
+
+/** Troca entre agentes; as trocas de conta dentro do mesmo agente usam suas rotas próprias. */
+export function transferConversation(
+  name: string,
+  request: { credential_id: string; source_life: string; source_jsonl: string; model: string; effort?: string | null },
+  server: Server,
+): Promise<{ ok: boolean; provider: 'claude' | 'codex'; conta: string; model: string; effort: string | null; transfer_id: string }> {
+  return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/conta`, {
+    method: 'POST', body: JSON.stringify(request), signal: comTeto(undefined, 720_000),
+  });
 }

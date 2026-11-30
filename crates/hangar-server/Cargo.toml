@@ -34,16 +34,33 @@ name = "diag_client"
 path = "tests/diag_client.rs"
 
 [[test]]
-name = "other_terminal_drive"
-path = "tests/other_terminal_drive.rs"
-
-[[test]]
 name = "other_terminal_lifecycle"
 path = "tests/other_terminal_lifecycle.rs"
 
 [dependencies]
+hangar-peer-store.workspace = true
+hangar-account-catalog.workspace = true
+hangar-search-hits.workspace = true
+hangar-pane-list.workspace = true
+hangar-config-bundle.workspace = true
+hangar-harness-hooks.workspace = true
+hangar-codex-instructions.workspace = true
+hangar-guest-schema.workspace = true
+hangar-archive-resume.workspace = true
+hangar-terminal-monitor.workspace = true
+hangar-speech.workspace = true
+hangar-plugin-state.workspace = true
+hangar-vault-keys.workspace = true
+hangar-restart-intent.workspace = true
+hangar-group-store.workspace = true
+hangar-resource-catalog = { path = "../hangar-resource-catalog" }
+hangar-interactions.workspace = true
+hangar-interaction-policy.workspace = true
+hangar-terminal-drive.workspace = true
+hangar-terminal-pty.workspace = true
 hangar-scheduled-tasks.workspace = true
 hangar-dream.workspace = true
+hangar-placement.workspace = true
 chrono-tz.workspace = true
 iana-time-zone.workspace = true
 hangar-conversation-transfer.workspace = true
@@ -51,6 +68,7 @@ hangar-codex-transfer.workspace = true
 hangar-session-tools.workspace = true
 hangar-send.workspace = true
 hangar-registration.workspace = true
+hangar-optional-skills.workspace = true
 hangar-mcp-stdio.workspace = true
 hangar-open-cli.workspace = true
 hangar-install-setup.workspace = true
@@ -68,14 +86,27 @@ indexmap.workspace = true
 hangar-api.workspace = true
 hangar-codex.workspace = true
 hangar-core.workspace = true
+hangar-other-terminal-policy.workspace = true
+hangar-runtime-queue.workspace = true
+hangar-claude-engine.workspace = true
 hangar-session-open-fields.workspace = true
+hangar-session-open-policy.workspace = true
+hangar-terminal-launch.workspace = true
 hangar-codex-account-sync.workspace = true
 hangar-transcript.workspace = true
 hangar-antigravity.workspace = true
+hangar-agy-live.workspace = true
 hangar-omp-sync.workspace = true
 hangar-plugins.workspace = true
 hangar-connectors.workspace = true
+hangar-integrations.workspace = true
 hangar-mission.workspace = true
+# Filhas ligadas: quando delegar, as filhas que o fechamento do pai interrompe e filhas sem pai.
+hangar-delegation.workspace = true
+# Continuar sozinho depois de parada passageira (`auto_continue`).
+hangar-auto-continue.workspace = true
+# Telemetria anônima de uso (`telemetry_routes`).
+hangar-telemetry.workspace = true
 hangar-ticket-actions.workspace = true
 hangar-work-review.workspace = true
 hangar-workflows.workspace = true
@@ -95,7 +126,7 @@ hangar-port-tunnel.workspace = true
 hangar-session-ports.workspace = true
 hangar-port-stop.workspace = true
 hangar-connect.workspace = true
-toml = { version = "=1.1.7", default-features = false, features = ["parse", "std", "serde", "preserve_order"] }
+toml.workspace = true
 hangar-workspace = { path = "../hangar-workspace" }
 hangar-reviews.workspace = true
 hangar-computer-control-setup.workspace = true
@@ -116,7 +147,7 @@ fancy-regex = "=0.20.0"
 # A consulta estrita conserva as grafias e os aliases aceitos pela referência.
 unicode_names2 = "=1.3.0"
 # Largura em células para cortar o pane na coluna da conversa (`plugin_screen.cell_width`).
-unicode-width = "=0.2.2"
+unicode-width.workspace = true
 memchr.workspace = true
 md-5.workspace = true
 sha1_smol.workspace = true
@@ -125,11 +156,12 @@ ring.workspace = true
 qrcode = { version = "=0.14.1", default-features = false }
 serde = { workspace = true, features = ["alloc"] }
 serde-saphyr.workspace = true
-axum = { workspace = true }
+# `matched-path`: a contagem de recurso usado conta pelo modelo da rota, nunca pelo caminho com nome.
+axum = { workspace = true, features = ["matched-path"] }
 bytes = { workspace = true }
 flate2 = { workspace = true }
 # Tela web baixada da release (`ui::fetch`); a mesma versão do `hangar-package`, sem xattr.
-tar = { version = "=0.4.46", default-features = false }
+tar.workspace = true
 form_urlencoded = { workspace = true }
 futures-util = { workspace = true }
 hyper = { workspace = true }
@@ -154,8 +186,7 @@ rusqlite.workspace = true
 rayon.workspace = true
 reqwest = { workspace = true, features = ["rustls", "multipart"] }
 # Painel de terminal real (`term/`): PTY no Unix, ConPTY no Windows.
-portable-pty = "=0.9.0"
-unicode-normalization = "=0.1.25"
+unicode-normalization.workspace = true
 socket2 = "=0.6.5"
 # Perfil temporário e CDP do Chromium que mede e fotografa as páginas (`pages/chrome.rs`); mesma versão que o axum puxa.
 tempfile.workspace = true
@@ -187,8 +218,16 @@ windows-sys = { workspace = true, features = ["Wdk_System_SystemInformation", "W
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = { version = "=5.19.0", default-features = false, features = ["tokio"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+portable-pty.workspace = true
+
 [dev-dependencies]
+hangar-speech = { workspace = true, features = ["test-support"] }
+hangar-pane-list = { workspace = true, features = ["test-support"] }
+hangar-terminal-launch = { workspace = true, features = ["test-support"] }
 hangar-core = { workspace = true, features = ["test-support"] }
+# `Telemetry::for_test`: o motor dos testes, sem o ambiente da máquina.
+hangar-telemetry = { workspace = true, features = ["test-util"] }
 # Pacote .zip do frp que o teste do supervisor monta (`tests/it/connect_supervisor.rs`).
 zip = { version = "=8.6.0", default-features = false, features = ["deflate"] }
 rqrr = { version = "=0.11.0", default-features = false }

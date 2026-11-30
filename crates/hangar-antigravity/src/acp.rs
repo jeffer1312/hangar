@@ -42,15 +42,24 @@ const MODEL_FAILURE: &str = "⚠ agent executor error:";
 
 /// O texto que vai à tela: cota com o prazo de volta, rede com a causa final, o resto como veio.
 fn model_failure(text: &str) -> Option<String> {
-    let message = text.trim().strip_prefix(MODEL_FAILURE)?.trim();
+    Some(failure_text(text.trim().strip_prefix(MODEL_FAILURE)?.trim()))
+}
+
+/// A falha do modelo como a pessoa lê, sem e com terminal (o passo `ERROR_MESSAGE` do transcript).
+pub fn failure_text(message: &str) -> String {
+    let message = message.trim();
     if message.contains("RESOURCE_EXHAUSTED") || message.contains("HTTP 429") {
         let resets = message.split("Resets in ").nth(1).and_then(|rest| rest.split('.').next()).filter(|s| !s.is_empty());
-        return Some(resets.map_or_else(|| "Cota do Antigravity esgotada".to_owned(), |r| format!("Cota do Antigravity esgotada; volta em {r}")));
+        return resets.map_or_else(|| "Cota do Antigravity esgotada".to_owned(), |r| format!("Cota do Antigravity esgotada; volta em {r}"));
+    }
+    // A conversa salva traz um pensamento sem assinatura válida: toda mensagem seguinte falha igual.
+    if message.contains(".thinking.signature: Field required") || message.contains("Invalid `signature` in `thinking` block") {
+        return "A conversa salva do Antigravity não pode mais ir ao modelo (assinatura de pensamento inválida); abra uma conversa nova para continuar".to_owned();
     }
     if message.contains("request failed:") {
-        return Some(format!("O Antigravity não alcançou o Google: {}", message.rsplit(": ").next().unwrap_or(message)));
+        return format!("O Antigravity não alcançou o Google: {}", message.rsplit(": ").next().unwrap_or(message));
     }
-    Some(message.chars().take(300).collect())
+    message.chars().take(300).collect()
 }
 
 #[derive(Debug, PartialEq)]

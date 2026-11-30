@@ -286,6 +286,22 @@ impl Store {
         }
         Ok(None)
     }
+    /// Consulta o UUID nativo, que permanece estável ao renomear ou mover a conversa de conta.
+    ///
+    /// # Errors
+    /// Recusa índice ou registro ilegível; quem lê decide se a fase pode ser publicada.
+    pub fn for_conversation(&self, provider: &str, conversation: &str) -> Result<Option<TransferRecord>> {
+        let key = json!([provider, conversation]).to_string();
+        for id in self.index_ids("native", &key)?.into_iter().rev() {
+            let record = self.load(&id)?.ok_or_else(invalid)?;
+            if record.destination_meta.as_ref().and_then(|meta| meta["provider"].as_str()) == Some(provider)
+                && record.boundary.as_ref().is_some_and(|boundary| boundary.thread_id == conversation) {
+                return Ok(Some(record));
+            }
+        }
+        Ok(None)
+    }
+
     pub fn for_session(
         &self,
         name: &str,
@@ -443,6 +459,12 @@ impl Store {
         }
         if let Some((home, thread)) = record.destination() {
             self.append_index("thread", &thread_key(home, thread), &record.id)?;
+        }
+        if let (Some(provider), Some(boundary)) = (
+            record.destination_meta.as_ref().and_then(|meta| meta["provider"].as_str()),
+            record.boundary.as_ref(),
+        ) {
+            self.append_index("native", &json!([provider, boundary.thread_id]).to_string(), &record.id)?;
         }
         write_json(
             &self.base.join(format!("{}.json", record.id)),

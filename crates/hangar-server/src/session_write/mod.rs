@@ -87,6 +87,12 @@ pub(crate) async fn admit(st: &Arc<AppState>, peer: SocketAddr, req: Request, ro
         return Err(response);
     }
     let Some(runtime) = runtime else { return Err(no_runtime(req.headers())) };
+    // Sem turno não há o que parar: o Esc não acorda a adormecida nem sobe a estacionada.
+    if route == WriteRoute::Interrupt && let Some((status, body)) = control::parked_no_turn(&runtime, &name).await {
+        let mut response = json_response(status, body);
+        cors(req.headers(), response.headers_mut());
+        return Err(response);
+    }
     // A troca de agente à espera segurou a fila para o Codex: orientar ou "Enviar agora" entregaria ao Claude.
     if matches!(route, WriteRoute::Steer | WriteRoute::QueueSteer) && runtime.handoff_held(&name) {
         let mut response = json_response(StatusCode::CONFLICT, detail_body("session_transfer_busy", "a sessão está trocando de agente", json!({})));
@@ -253,7 +259,18 @@ async fn dead_headless_codex(target: &WriteTarget) -> bool {
 /// Recusa por sessão ocupada (trocando de agente ou nas frases do `_OCUPADA`); `None` = outra recusa.
 pub(crate) fn busy_refusal(error: &crate::runtime::protocol::RuntimeError) -> Option<(StatusCode, Value)> {
     if error.code == "session_transfer_busy" { return Some((StatusCode::CONFLICT, busy_body())); }
+    if let Some(refused) = guest_refusal(error) { return Some(refused); }
     crate::runtime::claude_reopen::busy_message(&error.code).map(|message| (StatusCode::CONFLICT, detail_body(&error.code, message, json!({}))))
+}
+
+/// Troca de vida recusada por não saber de quem é a sessão (503, tente de novo) ou que reabriu sem o convidado (500).
+pub(crate) fn guest_refusal(error: &crate::runtime::protocol::RuntimeError) -> Option<(StatusCode, Value)> {
+    let status = match error.code.as_str() {
+        crate::login_guests::gate::GUESTS_UNREADABLE => StatusCode::SERVICE_UNAVAILABLE,
+        "guest_life_unknown" | "guest_life_unsaved" | "guest_owner_missing" => StatusCode::INTERNAL_SERVER_ERROR,
+        _ => return None,
+    };
+    Some((status, detail_body(&error.code, &error.message, json!({}))))
 }
 
 /// Corpo que a rota do Rust não aceita: 422 com código, nunca o repasse ao Python.

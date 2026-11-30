@@ -2,6 +2,7 @@
 //! achar o binário. Port de `subir_cano_processo`, `_matar_grupo` e `matar_orfaos`
 //! (`backend/app/adapters/claude_headless/adapter.py`). Não grava o arquivo da sessão: quem grava é
 //! o Python, pela política que o ator pede.
+use hangar_terminal_launch::{SCOPE_RETRY, SCOPE_UNIT_MISSING, scope_unit_missing, scope_wait};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
@@ -166,10 +167,6 @@ fn probe_binary(bin: &Path) -> bool {
     }
 }
 
-/// Recusa do systemd ao criar um escopo logo depois de outro ("Failed to start transient scope unit:
-/// Unit run-….scope not found"). Só ela se repete, com estas esperas; qualquer outra falha responde na hora.
-pub(crate) const SCOPE_RETRY: [Duration; 3] = [Duration::from_millis(200), Duration::from_millis(400), Duration::from_millis(800)];
-pub(crate) const SCOPE_UNIT_MISSING: &str = "systemd_scope_unit_missing";
 const SCOPE_REFUSED: &str = "systemd_scope_refused";
 const SCOPE_ABSENT: &str = "systemd_scope_absent";
 
@@ -178,17 +175,16 @@ fn first_line(text: &[u8]) -> Option<String> {
     String::from_utf8_lossy(text).lines().map(str::trim).find(|line| !line.is_empty()).map(|line| line.chars().take(200).collect())
 }
 
-/// A recusa vem de escopos criados ao mesmo tempo: quem foi recusado junto não pode repetir junto.
-/// Espera entre a base e o dobro dela.
-pub(crate) fn scope_wait(base: Duration) -> Duration {
-    let spread = u64::from_str_radix(&crate::mods::state::random_hex(2), 16).unwrap_or(0);
-    base + base.mul_f64(spread as f64 / 65536.0)
-}
+#[cfg(unix)]
+static PREFIX: OnceLock<Vec<std::ffi::OsString>> = OnceLock::new();
 
-pub(crate) fn scope_unit_missing(stderr: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(stderr);
-    let line = text.lines().find(|line| line.contains("transient scope unit") && line.contains("not found"))?;
-    Some(line.chars().take(200).collect())
+/// Fixa o prefixo do escopo antes da primeira sondagem, pelo mesmo motivo do `use_cano_binary`: os testes
+/// de integração não sobem escopo no systemd da máquina. O mesmo prefixo de novo é aceito; outro devolve o que já valia.
+#[cfg(unix)]
+#[doc(hidden)]
+pub fn use_scope_prefix(prefix: Vec<std::ffi::OsString>) -> Result<(), Vec<std::ffi::OsString>> {
+    let current = PREFIX.get_or_init(|| prefix.clone());
+    if *current == prefix { Ok(()) } else { Err(current.clone()) }
 }
 
 /// Escopo transiente do systemd, fora do cgroup do serviço (senão o restart dele mata o cano).
@@ -201,7 +197,6 @@ pub(crate) fn scope_unit_missing(stderr: &[u8]) -> Option<String> {
 #[cfg(unix)]
 pub(crate) fn scope_prefix() -> &'static [std::ffi::OsString] {
     const ARGS: &[&str] = &["--user", "--scope", "--collect", "-q", "--"];
-    static PREFIX: OnceLock<Vec<std::ffi::OsString>> = OnceLock::new();
     // Uma sondagem por vez: duas em paralelo criariam a colisão de escopos que a repetição tenta evitar.
     static PROBING: std::sync::Mutex<()> = std::sync::Mutex::new(());
     if let Some(prefix) = PREFIX.get() { return prefix; }

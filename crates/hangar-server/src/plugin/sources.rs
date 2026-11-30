@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 use crate::interactions::InteractionBinding;
 use crate::routes::AppState;
 use crate::terminal_input::{CommandRequest, ProcessIo, TerminalBinding, TerminalIo};
-use super::routes::{Discovery, Identity, MeasuredContext, SourceFuture, Sources};
+use super::routes::{Discovery, Identity, MeasuredContext, SourceFuture, Sources, Unowned};
 use super::{PermissionGate, ServiceError};
 
 /// Medidas exatas de uma vida: as últimas chamadas (tokens, segundos, fim no relógio de parede) e a
@@ -211,6 +211,18 @@ impl Sources for NativeSources {
             Ok(adopted)
         })
     }
+    fn unowned<'a>(&'a self, key: &'a str) -> SourceFuture<'a, Unowned> {
+        Box::pin(async move {
+            let state = self.state()?;
+            if state.prewarm.holds(key) { return Ok(Unowned::Reserved); }
+            let registry = state.state.runtime.get().ok_or(ServiceError("plugin_runtime_absent"))?;
+            if registry.has_entry(Some(key), "").await { return Ok(Unowned::Unbound); }
+            let (home, key) = (state.accounts.env.home.clone(), key.to_owned());
+            let known = tokio::task::spawn_blocking(move || crate::session_open::record::path(&home, &key).is_ok_and(|path| path.is_file()))
+                .await.map_err(|_| ServiceError("plugin_source_unbound"))?;
+            Ok(if known { Unowned::Orphan } else { Unowned::Unknown })
+        })
+    }
     fn discovery(&self) -> SourceFuture<'_, Vec<Discovery>> {
         Box::pin(async move {
             let state = self.state()?;
@@ -226,6 +238,12 @@ impl Sources for NativeSources {
                     Err(ServiceError(code)) => {
                         if crate::warn_limit::allow(Some(&row.name), code) {
                             tracing::warn!(session = %row.name, code, "whoami: sessão sem identidade do plugin fica de fora da descoberta");
+                            // ponytail: a linha já tem alvo de terminal, então o vínculo que falha é o do alvo de outra vida;
+                            // separar sem entrada e duplicada pede o código do `interaction_binding_readonly`.
+                            if code == "plugin_identity_missing" {
+                                crate::telemetry_hooks::report_health(code, "terminal_target_stale", hangar_usage_diary::Severity::Warn,
+                                    Some(&row.name), Vec::new(), None);
+                            }
                         }
                         continue;
                     }

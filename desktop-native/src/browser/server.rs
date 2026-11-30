@@ -10,6 +10,9 @@ use super::{control::{Reply, Secret}, preview_fmt::sidecar_name};
 
 const HEAD_MAX: usize = 16 * 1024;
 const BODY_MAX: usize = 128 * 1024;
+/// Corpo acima do teto ainda é lido (e jogado fora) até aqui antes da recusa: respondida com o corpo chegando, a
+/// conexão fecha e quem pediu vê "o app não respondeu", em vez do motivo.
+const DRAIN_MAX: usize = 64 * 1024 * 1024;
 /// O verbo mais lento (wait, eval, shot) tem teto de 15 s; este cobre a fila de dois deles.
 const REPLY_SECS: u64 = 45;
 /// Abaixo dos 120 s em que o Bash do Claude Code mata um comando.
@@ -134,6 +137,38 @@ pub(crate) fn without_token(raw: &str) -> String {
     url.into()
 }
 
+/// Cópia dos arquivos que o `upload` mandou à página de uma sessão de outra máquina: o Chromium lê o arquivo do disco
+/// daqui. Uma pasta por processo do app, para a limpeza de outro app aberto ao lado não apagar a deste.
+pub fn upload_dir(key: &str) -> Option<PathBuf> {
+    nav_dir().map(|d| d.join("uploads").join(std::process::id().to_string()).join(sidecar_name(key)))
+}
+
+/// O navegador da sessão fechou: a página não lê mais as cópias.
+pub fn remove_uploads(key: &str) {
+    let Some(dir) = upload_dir(key) else { return };
+    match std::fs::remove_dir_all(&dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => crate::log_line(&format!("nav: copias do upload de {key} nao apagadas: {e}")),
+        _ => {}
+    }
+}
+
+/// Cópias de apps que já fecharam. Pid que não dá para conferir (fora do Linux) fica: pode ser outro app aberto.
+fn drop_stale_uploads() {
+    let Some(dir) = nav_dir().map(|d| d.join("uploads")) else { return };
+    let Ok(entries) = std::fs::read_dir(&dir) else { return };
+    for entry in entries {
+        let path = match entry {
+            Ok(entry) => entry.path(),
+            Err(e) => { crate::log_line(&format!("nav: copias antigas do upload em {} nao lidas: {e}", dir.display())); continue }
+        };
+        let pid = path.file_name().and_then(|n| n.to_str()).and_then(|n| n.parse::<u64>().ok());
+        if pid.is_some_and(|p| p != u64::from(std::process::id()) && pid_alive(p) == Some(false))
+            && let Err(e) = std::fs::remove_dir_all(&path) {
+            crate::log_line(&format!("nav: copias antigas do upload em {} nao apagadas: {e}", path.display()));
+        }
+    }
+}
+
 pub fn remove_sidecar(key: &str) {
     let Some(dir) = nav_dir() else { return };
     match std::fs::remove_file(dir.join(format!("{}.json", sidecar_name(key)))) {
@@ -196,7 +231,6 @@ fn parse_head(text: &str) -> Result<Head, (u16, String)> {
             _ => {}
         }
     }
-    if head.length > BODY_MAX { return Err((413, "erro: corpo grande demais".into())); }
     Ok(head)
 }
 
@@ -287,6 +321,7 @@ pub fn start(runtime: &Runtime, requests: async_channel::Sender<Request>) -> std
     // Converte antes de publicar a porta: servidor que não sobe nunca aparece no `_srv.json`.
     let listener = { let _guard = runtime.enter(); tokio::net::TcpListener::from_std(listener)? };
     drop_stale_sidecars();
+    drop_stale_uploads();
     let own = json!({"porta": port, "token": token, "pid": std::process::id(), "ts": now_ms()});
     write_json("_srv", &own)?;
     let _ = PORT.set(port);
@@ -316,12 +351,15 @@ pub fn start(runtime: &Runtime, requests: async_channel::Sender<Request>) -> std
 }
 
 async fn serve(mut stream: TcpStream, token: Arc<str>, requests: async_channel::Sender<Request>) {
-    let (status, text) = match tokio::time::timeout(Duration::from_secs(10), read_request(&mut stream)).await {
+    let (status, text) = match tokio::time::timeout(Duration::from_secs(10), read_request(&mut stream, &token)).await {
         Err(_) => return,
         Ok(Err(fail)) => fail,
         Ok(Ok((head, body))) => match check(&head, &token, stream.local_addr().map_or(0, |a| a.port())) {
             Err(fail) => fail,
-            Ok(Route::Cmd) => (200, answer(&body, &requests).await),
+            Ok(Route::Cmd) => {
+                let (code, text) = answer(&body, &requests).await;
+                return respond_with(&mut stream, 200, &text, code).await;
+            }
             Ok(Route::Cdp(key)) => {
                 let ws_key = head.ws_key.unwrap_or_default();
                 return super::relay::serve(stream, &ws_key, key, requests).await;
@@ -373,7 +411,10 @@ async fn open_local(name: String, requests: &async_channel::Sender<Request>) -> 
 }
 
 /// Resposta HTTP de texto, uma por conexão, como o servidor do Electron.
-pub(super) async fn respond(stream: &mut TcpStream, status: u16, text: &str) {
+pub(super) async fn respond(stream: &mut TcpStream, status: u16, text: &str) { respond_with(stream, status, text, None).await }
+
+/// `code`: a causa fechada do `erro:` do `/cmd`, em `x-hangar-browser-code`; o texto segue igual para quem o lê.
+async fn respond_with(stream: &mut TcpStream, status: u16, text: &str, code: Option<&str>) {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
@@ -386,11 +427,13 @@ pub(super) async fn respond(stream: &mut TcpStream, status: u16, text: &str) {
         431 => "Request Header Fields Too Large",
         _ => "Internal Server Error",
     };
-    let response = format!("HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+    let code = code.map(|c| format!("x-hangar-browser-code: {c}\r\n")).unwrap_or_default();
+    let response = format!("HTTP/1.1 {status} {reason}\r\nContent-Type: text/plain; charset=utf-8\r\n{code}Content-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
     let _ = stream.write_all(response.as_bytes()).await;
 }
 
-async fn read_request(stream: &mut TcpStream) -> Result<(Head, Vec<u8>), (u16, String)> {
+/// `token`: só quem o tem ganha a leitura do corpo acima do teto; os outros levam o 413 sem que o app leia nada.
+async fn read_request(stream: &mut TcpStream, token: &str) -> Result<(Head, Vec<u8>), (u16, String)> {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let end = loop {
@@ -402,39 +445,61 @@ async fn read_request(stream: &mut TcpStream) -> Result<(Head, Vec<u8>), (u16, S
     };
     let head = parse_head(&String::from_utf8_lossy(&buf[..end]))?;
     let mut body = buf.split_off(end + 4);
+    if head.length > BODY_MAX {
+        if !same(head.auth.as_deref().unwrap_or("").as_bytes(), format!("Bearer {token}").as_bytes()) {
+            return Err((413, too_big(head.length)));
+        }
+        let mut read = body.len();
+        while read < head.length.min(DRAIN_MAX) {
+            match stream.read(&mut chunk).await { Ok(0) | Err(_) => break, Ok(n) => read += n }
+        }
+        return Err((413, too_big(head.length)));
+    }
     while body.len() < head.length {
         let n = stream.read(&mut chunk).await.map_err(|e| (500, format!("erro: {e}")))?;
         if n == 0 { break; }
         body.extend_from_slice(&chunk[..n]);
-        if body.len() > BODY_MAX { return Err((413, "erro: corpo grande demais".into())); }
+        if body.len() > BODY_MAX { return Err((413, too_big(body.len()))); }
     }
     body.truncate(head.length);
     Ok((head, body))
 }
 
-async fn answer(bytes: &[u8], requests: &async_channel::Sender<Request>) -> String {
+fn too_big(bytes: usize) -> String {
+    format!("erro: comando de {} KB passa do limite de {} KB do canal do navegador. Arquivo para a página vai por \
+        upload <alvo> <caminho>, que manda só o caminho; script grande, divida em partes menores", bytes.div_ceil(1024), BODY_MAX / 1024)
+}
+
+async fn answer(bytes: &[u8], requests: &async_channel::Sender<Request>) -> (Option<&'static str>, String) {
     // O prazo de quem pediu corre desde aqui, não desde a vez do verbo no navegador.
-    let arrived = std::time::Instant::now();
-    let body = match parse_body(bytes) { Ok(b) => b, Err(e) => return e };
+    answer_at(bytes, requests, std::time::Instant::now()).await
+}
+
+async fn answer_at(bytes: &[u8], requests: &async_channel::Sender<Request>, arrived: std::time::Instant) -> (Option<&'static str>, String) {
+    let body = match parse_body(bytes) { Ok(b) => b, Err(e) => return (None, e) };
     let path = (body.verb == "shot").then(|| body.args.first().cloned()).flatten();
-    if body.verb == "shot" && path.is_none() { return "erro: shot precisa de um caminho de arquivo".into(); }
+    if body.verb == "shot" && path.is_none() { return (None, "erro: shot precisa de um caminho de arquivo".into()); }
     let verb_is_login = body.verb == "login";
     let rx = if let Some(cdp) = body.cdp {
-        if body.tab.is_some() { return "erro: --cdp nao tem abas: escolha a pagina com --alvo <trecho da url>".into(); }
-        match super::external::submit(&cdp, body.alvo, body.verb, body.args) { Ok(rx) => rx, Err(e) => return e }
+        if body.verb == "upload" { return (None, "erro: upload só no navegador da sessão: a página de fora (--cdp) não tem sessão que confira o arquivo".into()); }
+        if body.tab.is_some() { return (None, "erro: --cdp nao tem abas: escolha a pagina com --alvo <trecho da url>".into()); }
+        match super::external::submit(&cdp, body.alvo, body.verb, body.args) { Ok(rx) => rx, Err(e) => return (None, e) }
     } else {
         let (tx, rx) = oneshot::channel();
-        if requests.send(Request::Command { key: body.key, verb: body.verb, args: body.args, tab: body.tab, secret: body.secret, deadline: body.deadline.map(|ms| arrived + Duration::from_millis(ms)), reply: tx }).await.is_err() {
-            return "erro: o app nativo esta fechando".into();
+        // Sem prazo no pedido (o CLI), vale o que este servidor espera pelo app: o verbo nunca roda depois da resposta.
+        let wait_ms = body.deadline.unwrap_or(if verb_is_login { LOGIN_SECS } else { REPLY_SECS } * 1000);
+        if requests.send(Request::Command { key: body.key, verb: body.verb, args: body.args, tab: body.tab, secret: body.secret, deadline: Some(arrived + Duration::from_millis(wait_ms)), reply: tx }).await.is_err() {
+            return (Some("app_closing"), "erro: o app nativo esta fechando".into());
         }
         rx
     };
     // `login` espera a pessoa aprovar no painel e, às vezes, escolher o perfil.
     let secs = if verb_is_login { LOGIN_SECS } else { REPLY_SECS };
-    match tokio::time::timeout(Duration::from_secs(secs), rx).await {
+    let text = match tokio::time::timeout(Duration::from_secs(secs), rx).await {
         Err(_) if verb_is_login => format!("erro: o login nao terminou no painel em {secs}s (aprovacao ou escolha de perfil pendente)"),
-        Err(_) => format!("erro: o app nao respondeu em {secs}s"),
-        Ok(Err(_)) => "erro: o navegador fechou no meio do comando".into(),
+        Err(_) => return (Some("app_no_answer"), format!("erro: o app nao respondeu em {secs}s")),
+        Ok(Err(_)) => return (Some("cdp_closed"), "erro: o navegador fechou no meio do comando".into()),
+        Ok(Ok(Reply::Error(code, text))) => return (Some(code), text),
         Ok(Ok(Reply::Text(text))) => text,
         Ok(Ok(Reply::Png(png))) => {
             let path = path.unwrap_or_default();
@@ -445,7 +510,8 @@ async fn answer(bytes: &[u8], requests: &async_channel::Sender<Request>) -> Stri
                 Err(e) => format!("erro: shot {path}: {e}"),
             }
         }
-    }
+    };
+    (None, text)
 }
 
 #[cfg(test)]
@@ -537,10 +603,11 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    /// Relógio pausado do tokio: os 10 s passam sem esperar, e só quando nada mais está pronto.
+    #[tokio::test(start_paused = true)]
     async fn cdp_pending_watch_has_a_ten_second_deadline() {
         let request = "GET /cdp?chave=native HTTP/1.1\r\nAuthorization: Bearer component-proof\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n";
-        let since = std::time::Instant::now();
+        let since = tokio::time::Instant::now();
         let (mut client, ui, task) = component_request(request).await;
         let Request::Watch { reply, .. } = tokio::time::timeout(Duration::from_secs(2), ui.recv()).await.unwrap().unwrap()
             else { panic!("esperava registro do espectador") };
@@ -573,16 +640,19 @@ mod tests {
             .args(["--exact", "browser::server::tests::isolated_native_sidecar_proof", "--ignored", "--test-threads=1"])
             .env_clear().env("HOME", &root).env("HANGAR_NATIVE_SIDECAR_PROOF", &root)
             .stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
-        let deadline = std::time::Instant::now() + Duration::from_secs(15);
-        let status = loop {
-            if let Some(status) = child.try_wait().unwrap() { break status; }
-            if std::time::Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
+        // O fim do filho chega pelo canal; o prazo é só o teto, e estourado mata o filho, o que solta a thread.
+        let pid = child.id();
+        let (done, finished) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || { let _ = done.send(child.wait()); });
+        let status = match finished.recv_timeout(Duration::from_secs(15)) {
+            Ok(status) => status.unwrap(),
+            Err(_) => {
+                let _ = std::process::Command::new("kill").args(["-9", &pid.to_string()]).status();
+                let _ = waiter.join();
                 panic!("subprocesso de sidecars excedeu o prazo");
             }
-            std::thread::sleep(Duration::from_millis(10));
         };
+        waiter.join().unwrap();
         assert!(status.success(), "subprocesso de sidecars falhou");
         assert!(std::fs::read_to_string(root.join("completed")).ok().as_deref() == Some(owned.identity.as_str()), "o filtro precisa executar o caso filho");
         drop(owned);
@@ -714,7 +784,21 @@ mod tests {
         assert_eq!(check(&head, "zzz", 1), Err((401, "erro: token invalido".into())));
         let other = parse_head("GET /cmd HTTP/1.1").unwrap();
         assert_eq!(check(&other, "abc", 1), Err((404, "erro: rota desconhecida".into())));
-        assert_eq!(parse_head("POST /cmd HTTP/1.1\r\nContent-Length: 999999").err(), Some((413, "erro: corpo grande demais".into())));
+    }
+
+    /// Corpo acima do teto é lido até o fim antes da recusa: quem mandou recebe o 413 com o motivo, e não a conexão
+    /// cortada no meio do envio, que o cliente lia como "o app não respondeu".
+    #[tokio::test]
+    async fn an_oversized_command_gets_the_refusal_instead_of_a_cut_connection() {
+        let body = format!(r#"{{"chave":"s::a","verbo":"eval","args":["{}"]}}"#, "a".repeat(1024 * 1024));
+        let request = format!("POST /cmd HTTP/1.1\r\nAuthorization: Bearer component-proof\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        let (mut client, ui, task) = component_request(&request).await;
+        let mut response = String::new();
+        tokio::time::timeout(Duration::from_secs(5), client.read_to_string(&mut response)).await.expect("resposta").unwrap();
+        assert!(response.starts_with("HTTP/1.1 413 "), "{response}");
+        assert!(response.contains("upload <alvo> <caminho>"), "{response}");
+        assert!(ui.is_empty(), "nada vai ao navegador");
+        task.await.unwrap();
     }
 
     #[test]
@@ -833,27 +917,50 @@ mod tests {
         assert_eq!((external.key.as_str(), external.cdp.as_deref(), external.alvo.as_deref()), ("", Some("http://127.0.0.1:9222"), Some("/agenda")));
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_deadline_counts_from_when_the_request_arrived() {
         let (requests, ui) = async_channel::unbounded();
-        let before = std::time::Instant::now();
+        let arrived = tokio::time::Instant::now().into_std();
         let app = async {
             let Ok(Request::Command { deadline, reply, .. }) = ui.recv().await else { panic!("esperava comando") };
             reply.send(Reply::Text("ok: click @e1".into())).ok().unwrap();
             deadline
         };
-        let (said, deadline) = futures::join!(answer(br#"{"chave":"k","verbo":"click","deadline_ms":8000}"#, &requests), app);
-        assert_eq!(said, "ok: click @e1");
-        let deadline = deadline.expect("o prazo chega ao controlador");
-        assert!(deadline >= before + Duration::from_millis(8000) && deadline <= std::time::Instant::now() + Duration::from_millis(8000));
+        let ((code, said), deadline) = futures::join!(answer_at(br#"{"chave":"k","verbo":"click","deadline_ms":8000}"#, &requests, arrived), app);
+        assert_eq!((code, said.as_str()), (None, "ok: click @e1"));
+        assert_eq!(deadline, Some(arrived + Duration::from_millis(8000)), "o prazo conta da chegada do pedido");
     }
 
     #[tokio::test]
     async fn external_cdp_outside_loopback_is_refused_before_any_connection() {
         let (requests, ui) = async_channel::unbounded();
-        let text = answer(br#"{"cdp":"http://192.168.77.142:9222","verbo":"snapshot"}"#, &requests).await;
+        let (_, text) = answer(br#"{"cdp":"http://192.168.77.142:9222","verbo":"snapshot"}"#, &requests).await;
         assert!(text.starts_with("erro: --cdp so aceita"), "{text}");
         assert!(ui.is_empty(), "nada vai ao navegador da sessao");
+    }
+
+    /// A recusa do verbo sai com a causa no cabeçalho; o texto continua o mesmo.
+    #[tokio::test]
+    async fn cmd_refusal_carries_its_code_in_a_header() {
+        let body = r#"{"chave":"s::a","verbo":"click","args":["@e1"]}"#;
+        let request = format!("POST /cmd HTTP/1.1\r\nAuthorization: Bearer component-proof\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+        let (mut client, ui, task) = component_request(&request).await;
+        let Ok(Request::Command { reply, .. }) = ui.recv().await else { panic!("esperava comando") };
+        reply.send(Reply::Error("page_gone", "erro: a pagina caiu".into())).ok().unwrap();
+        let head = response_head(&mut client).await;
+        assert!(head.starts_with("HTTP/1.1 200 ") && head.contains("\r\nx-hangar-browser-code: page_gone\r\n"), "{head}");
+        task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn closing_app_and_lost_reply_have_their_codes() {
+        let (requests, ui) = async_channel::unbounded();
+        drop(ui);
+        assert_eq!(answer(br#"{"chave":"k","verbo":"url"}"#, &requests).await.0, Some("app_closing"));
+        let (requests, ui) = async_channel::unbounded();
+        let app = async { let Ok(Request::Command { reply, .. }) = ui.recv().await else { panic!("esperava comando") }; drop(reply); };
+        let ((code, _), ()) = futures::join!(answer(br#"{"chave":"k","verbo":"url"}"#, &requests), app);
+        assert_eq!(code, Some("cdp_closed"));
     }
 
     #[test]

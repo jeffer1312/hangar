@@ -782,6 +782,17 @@ describe('ActivitySheet real', () => {
     expect(route.back).not.toHaveBeenCalled();
   });
 
+  it('Android mantém a Atividade em um painel fixo com fechamento pelo fundo', async () => {
+    platform.OS = 'android';
+    const { el } = await mount();
+    const panel = sheetRoot(el).parentElement!;
+    expect(panel.style.height).toBe('92%');
+    const backdrop = panel.previousElementSibling as HTMLButtonElement;
+
+    await act(async () => backdrop.click());
+    expect(route.back).toHaveBeenCalledOnce();
+  });
+
   it.each(['android', 'ios'] as const)('aplica padding horizontal ao detalhe sem rolagem extra nem alterar teclado: %s', async (os) => {
     platform.OS = os;
     api.getSubagent.mockResolvedValue({ ...sub, state: 'running', canMessage: true, events: [

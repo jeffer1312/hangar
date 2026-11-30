@@ -11,8 +11,8 @@ type Rect = { x: number; y: number; width: number; height: number };
 
 type Props = {
   open: boolean;
-  // Gatilho: o painel abre acima dele, alinhado à borda direita.
   anchor: View | null;
+  placement?: 'above' | 'below';
   onClose: () => void;
   // Fim da saída animada: devolver o foco ao gatilho.
   onDismissed?: () => void;
@@ -21,7 +21,7 @@ type Props = {
   // Cartão do popover do PC (raio 12, recuo 4) em vez do menu nativo.
   radius?: number;
   padding?: number;
-  // Fração da tela que o painel pode ocupar; o espaço acima do gatilho continua sendo o teto.
+  // Fração da tela que o painel pode ocupar, limitada pelo espaço disponível.
   maxHeightRatio?: number;
   children: ReactNode;
 };
@@ -35,7 +35,8 @@ const MENU_RADIUS = Platform.OS === 'ios' ? 24 : 16;
 // Painel flutuante preso a um gatilho, como o popover do app de PC: brota dele sem escurecer o
 // fundo, fecha no toque fora, no voltar do Android e sobe acima do teclado.
 export function AnchoredPanel({
-  open, anchor, onClose, onDismissed, label, closeLabel, radius = MENU_RADIUS, padding = 12, maxHeightRatio = 0.45, children,
+  open, anchor, placement = 'above', onClose, onDismissed, label, closeLabel, radius = MENU_RADIUS,
+  padding = 12, maxHeightRatio = 0.45, children,
 }: Props) {
   const { rt, theme } = useUnistyles();
   const insets = useSafeAreaInsets();
@@ -79,20 +80,25 @@ export function AnchoredPanel({
   const width = Math.max(0, Math.min(W - 2 * GAP, MAX_WIDTH));
   const anchored = rect && rect.width ? rect : { x: W - GAP, y: H * 0.7, width: 0, height: 0 };
   const right = Math.max(GAP, Math.min(W - anchored.x - anchored.width, W - width - GAP));
+  const opensBelow = placement === 'below';
   const baseBottom = H - anchored.y + GAP;
-  // A escala nasce do centro da pílula, no pé do painel.
+  // A escala nasce na borda do painel mais próxima do gatilho.
   const originX = Math.max(0, Math.min(width, anchored.x + anchored.width / 2 - (W - right - width)));
-  const top = insets.top + GAP;
+  const topLimit = insets.top + GAP;
+  const belowTop = Math.max(topLimit, anchored.y + anchored.height + GAP);
+  const bottomLimit = insets.bottom + GAP;
   const dark = rt.themeName === 'dark';
 
   const motion = useAnimatedStyle(() => {
     // Teclado aberto empurra o pé do painel para cima dele; o teto cede para a busca não sumir.
     // Teto em vez de altura fixa: o painel encolhe ao conteúdo, como o menu nativo.
     const bottom = Math.max(baseBottom, -keyboard.value + GAP);
+    const availableBelow = H - belowTop - Math.max(bottomLimit, -keyboard.value + GAP);
     const p = progress.value;
     return {
-      bottom,
-      maxHeight: Math.max(160, Math.min(H * maxHeightRatio, H - bottom - top)),
+      ...(opensBelow
+        ? { top: belowTop, maxHeight: Math.max(0, Math.min(H * maxHeightRatio, availableBelow)) }
+        : { bottom, maxHeight: Math.max(160, Math.min(H * maxHeightRatio, H - bottom - topLimit)) }),
       opacity: Math.min(1, p),
       transform: [{ scale: 0.96 + 0.04 * p }],
     };
@@ -121,7 +127,7 @@ export function AnchoredPanel({
           <Animated.View
             style={[
               styles.shadow,
-              { right, width, borderRadius: radius, transformOrigin: [originX, '100%', 0] },
+              { right, width, borderRadius: radius, transformOrigin: [originX, opensBelow ? '0%' : '100%', 0] },
               { boxShadow: `0 8px 28px rgba(0,0,0,${dark ? 0.4 : 0.16})` },
               motion,
             ]}

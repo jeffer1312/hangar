@@ -1,6 +1,7 @@
-//! As 26 tools. Cada uma chama a rota pública que o `hangar-send`/`hangar-preview` chama, pelo
-//! roteador deste processo e como o dono; o `html_render` publica direto na loja de páginas e os
-//! verbos do navegador vão ao app desktop, como no CLI.
+//! As tools do MCP (29 fixas + integrações fixadas `int__*`). As nativas chamam a rota pública que
+//! o `hangar-send`/`hangar-preview` chama, pelo roteador deste processo e como o dono; o `html_render`
+//! publica direto na loja de páginas, os verbos do navegador vão ao app desktop e as integrações
+//! externas passam por guarda compartilhada, filtro de projeto e aprovação antes do cliente MCP.
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -19,14 +20,19 @@ use serde_json::{Map, Value, json};
 use tower_service::Service;
 
 use super::identity::{self, Local, Origin};
+use super::integrations as mcp_integrations;
 use super::nav;
 use super::whatsapp::{self, Trim};
 use crate::groups::exit::segment;
+use crate::groups::{link_return, link_state};
 use crate::groups::model::Sidecar;
 use crate::groups::peers::PeerClient;
+use crate::interactions::InteractionKind;
 use crate::routes::AppState;
 use crate::transcript::pyjson::dumps_unicode;
 use crate::vault::{VaultError, exec, files, remote::WaitStatus, wire::{AskReq, UseKind, UseReq}};
+use hangar_api::chat::ChatEvent;
+use hangar_api::session::SessionRow;
 use hangar_whatsapp::outbox;
 use zeroize::Zeroizing;
 
@@ -39,7 +45,7 @@ const JEV_OFF: &str = "o Jev não chegou ligado nesta chamada: ou a sessão nasc
 conta foi registrado antes do cabeçalho X-Hangar-Jev (rode hangar-server mcp-register e abra a sessão de novo). \
 Sem ele, use browser e browser_batch.";
 const JEV_UNCONFIGURED: &str = "o Jev não está configurado neste servidor: cadastre a chave em Configurações do servidor > Jev.";
-const NAV_VERBS: [&str; 26] = ["snapshot", "click", "fill", "type", "press", "hover", "wait", "eval", "tema", "layout", "console",
+const NAV_VERBS: [&str; 27] = ["snapshot", "click", "fill", "type", "press", "hover", "wait", "eval", "upload", "tema", "layout", "console",
     "network", "text", "url", "shot", "close", "goto", "back", "reload", "dialog", "login", "estado", "tab-list", "tab-new",
     "tab-switch", "tab-close"];
 /// O `login` espera o usuário aprovar no painel (até 110 s no app).
@@ -48,6 +54,49 @@ const ROUTE_BODY_LIMIT: usize = 16 << 20;
 
 type Outcome = Result<CallToolResult, String>;
 
+tokio::task_local! {
+    pub(super) static ARGUMENTS_REJECTED: std::cell::Cell<bool>;
+    /// Onde a tool parou, num código de `events::MCP_CAUSES`; o último a marcar vence.
+    pub(super) static FAILURE: std::cell::Cell<Option<&'static str>>;
+    /// O convidado com login dono da sessão que chamou: as rotas seguem pelo porteiro dele, não como o dono.
+    static GUEST: Option<crate::login_guests::store::Guest>;
+}
+
+fn acting_guest() -> Option<crate::login_guests::store::Guest> { GUEST.try_with(Clone::clone).ok().flatten() }
+
+/// Outra máquina só se alcança com a credencial do dono: a sessão de convidado fica nesta.
+fn guest_stays_here() -> Result<(), String> {
+    match acting_guest() {
+        Some(_) => Err("erro_fora_do_convidado: a sessão de convidado só alcança esta máquina".into()),
+        None => Ok(()),
+    }
+}
+
+/// As tools que agem pela sessão que chama: sem saber se ela é de convidado, não rodam.
+const SESSION_TOOLS: [&str; 10] = ["send", "new_session", "close_session", "interrupt", "child_status", "child_answer", "contract",
+    "group", "pair", "unpair"];
+
+/// O que a sessão de convidado com login usa; o resto do catálogo é só do dono.
+fn guest_tool(name: &str) -> bool { SESSION_TOOLS.contains(&name) || matches!(name, "who_am_i" | "sessions" | "html_render") }
+
+/// O que a chamada não deixou saber: quem chama, ou se a sessão dele é de convidado.
+enum Unknown { Caller(String), Guests(String) }
+
+/// Marca onde a tool parou; fora de uma chamada do MCP não faz nada.
+pub(super) fn fail(code: &'static str) { let _ = FAILURE.try_with(|failure| failure.set(Some(code))); }
+
+/// Apaga a marca de uma tentativa que o chamador tratou e deixou para trás.
+fn clear_failure() { let _ = FAILURE.try_with(|failure| failure.set(None)); }
+
+/// `call` com o argumento recusado e o lugar da falha à vista de quem grava a telemetria.
+pub(super) async fn observed<T>(call: impl std::future::Future<Output = T>) -> (T, bool, Option<&'static str>) {
+    use std::cell::Cell;
+    ARGUMENTS_REJECTED.scope(Cell::new(false), FAILURE.scope(Cell::new(None), async move {
+        let out = call.await;
+        (out, ARGUMENTS_REJECTED.with(Cell::get), FAILURE.with(Cell::get))
+    })).await
+}
+
 pub struct Tools {
     st: Arc<AppState>,
     api: Router,
@@ -55,6 +104,8 @@ pub struct Tools {
     server_id: String,
     /// Duas chamadas do mesmo turno não intercalam `click` e `snapshot` no navegador de uma sessão.
     nav_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Índice das tools fixadas (`int__<id>__<tool>`) descobertas no último `tools/list`.
+    pinned_tools: mcp_integrations::PinnedToolIndex,
 }
 
 /// Resultado de dicionário: o texto indentado e o mesmo valor estruturado, como o SDK do Python.
@@ -79,9 +130,12 @@ fn image(path: &Path) -> Option<ContentBlock> {
 }
 
 fn args<T: DeserializeOwned>(tool: &str, raw: JsonObject) -> Result<T, String> {
-    serde_json::from_value(Value::Object(raw)).map_err(|e| match super::expected_fields(tool) {
-        Some(fields) => format!("argumentos inválidos para {tool}: {e}. Campos: {fields}"),
-        None => format!("argumentos inválidos para {tool}: {e}"),
+    serde_json::from_value(Value::Object(raw)).map_err(|e| {
+        let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true));
+        match super::expected_fields(tool) {
+            Some(fields) => format!("argumentos inválidos para {tool}: {e}. Campos: {fields}"),
+            None => format!("argumentos inválidos para {tool}: {e}"),
+        }
     })
 }
 
@@ -118,6 +172,52 @@ struct Contract { conteudo: Option<String>, #[serde(default)] mtime: Option<Stri
 #[derive(Deserialize)]
 struct Close { alvo: String }
 
+/// Uma ação sobre `/api/scheduled-tasks`; `task` é o corpo da rota (na edição, só os campos que mudam).
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ScheduledTasks { action: String, #[serde(default)] id: Option<String>, #[serde(default)] revision: Option<u64>,
+    #[serde(default)] task: Option<Map<String, Value>>, #[serde(default)] request_id: Option<String> }
+
+/// A rota de cada ação, sem efeito: criar sem destino agenda na própria sessão de quem chama.
+fn scheduled_request(a: ScheduledTasks, me: &str, voice: bool) -> Result<(Method, String, Option<Value>), String> {
+    const ROOT: &str = "/api/scheduled-tasks";
+    let action = a.action.as_str();
+    let id = || a.id.as_deref().filter(|id| !id.is_empty()).map(segment)
+        .ok_or_else(|| format!("scheduled_tasks {action}: informe `id` (o `id` da tarefa no `list`)"));
+    let revision = || a.revision
+        .ok_or_else(|| format!("scheduled_tasks {action}: informe `revision` (a da tarefa no `list`)"));
+    Ok(match action {
+        "list" => (Method::GET, ROOT.to_owned(), None),
+        "create" => {
+            let mut task = a.task.clone().ok_or("scheduled_tasks create: informe `task` com name, prompt e schedule")?;
+            if !task.contains_key("target") {
+                if voice { return Err("scheduled_tasks create: a voz não é sessão; informe `task.target`".into()); }
+                task.insert("target".into(), json!({"kind": "session", "name": me}));
+            }
+            task.entry("enabled").or_insert(json!(true));
+            if let Some(request_id) = &a.request_id { task.insert("request_id".into(), json!(request_id)); }
+            (Method::POST, ROOT.to_owned(), Some(Value::Object(task)))
+        }
+        "update" => {
+            let mut task = a.task.clone().ok_or("scheduled_tasks update: informe em `task` os campos que mudam")?;
+            task.insert("revision".into(), json!(revision()?));
+            (Method::PUT, format!("{ROOT}/{}", id()?), Some(Value::Object(task)))
+        }
+        "enable" | "disable" => (Method::PATCH, format!("{ROOT}/{}/enabled", id()?),
+            Some(json!({"enabled": action == "enable", "revision": revision()?}))),
+        "delete" => (Method::DELETE, format!("{ROOT}/{}?revision={}", id()?, revision()?), None),
+        "run" => (Method::POST, format!("{ROOT}/{}/run", id()?), None),
+        other => return Err(format!("scheduled_tasks: ação desconhecida `{other}` (list, create, update, enable, disable, delete, run)")),
+    })
+}
+
+#[derive(Deserialize)]
+struct ChildStatus { alvo: String, #[serde(default)] offset: Option<usize>, #[serde(default)] answer_key: Option<String> }
+
+/// `answers` no formato do corpo do `/answer`, que confere cada item.
+#[derive(Deserialize)]
+struct ChildAnswer { alvo: String, interaction_id: String, answers: Vec<Value> }
+
 #[derive(Deserialize)]
 struct RequestSecret { label: String, reason: String, #[serde(default)] placeholder: Option<String> }
 
@@ -142,7 +242,7 @@ struct NewSession {
     service_tier: Option<String>, branch: Option<String>, #[serde(default)] new_branch: bool, base: Option<String>,
     codex_account: Option<String>, subagent_model: Option<String>, initial_prompt: Option<String>, engine_account: Option<String>,
     omp_profile: Option<String>, claude_customizations: Option<Value>, inherit: Option<bool>, #[serde(default)] remember_provider: bool,
-    resume: Option<String>, #[serde(default)] link: bool, #[serde(default)] forcar_conta: bool,
+    resume: Option<String>, #[serde(default)] link: bool, #[serde(default)] forcar_conta: bool, machine: Option<String>,
 }
 
 impl NewSession {
@@ -152,7 +252,8 @@ impl NewSession {
             ("jev", self.jev.is_some()), ("code_mode", self.code_mode.is_some()), ("service_tier", self.service_tier.is_some()), ("branch", self.branch.as_deref().is_some_and(|b| !b.is_empty())),
             ("new_branch", self.new_branch), ("subagent_model", self.subagent_model.is_some()), ("initial_prompt", self.initial_prompt.is_some()),
             ("omp_profile", self.omp_profile.is_some()), ("claude_customizations", self.claude_customizations.is_some()),
-            ("inherit", self.inherit.is_some()), ("remember_provider", self.remember_provider), ("link", self.link), ("forcar_conta", self.forcar_conta)];
+            ("inherit", self.inherit.is_some()), ("remember_provider", self.remember_provider), ("link", self.link), ("forcar_conta", self.forcar_conta),
+            ("machine", self.machine.is_some())];
         if let Some((key, _)) = unsupported.iter().find(|(_, set)| *set) { return Err(format!("{key} não combina com resume")); }
         let mut body = json!({"name": self.nome});
         for (key, value) in [("provider", &self.provider), ("engine", &self.engine), ("model", &self.model), ("config_dir", &self.conta),
@@ -175,7 +276,8 @@ impl NewSession {
             ("initial_prompt", self.initial_prompt.map(Value::from)), ("engine_account", self.engine_account.map(Value::from)),
             ("omp_profile", self.omp_profile.map(Value::from)), ("claude_customizations", self.claude_customizations),
             ("read_only", self.read_only.then_some(Value::Bool(true))), ("new_branch", self.new_branch.then_some(Value::Bool(true))),
-            ("remember_provider", self.remember_provider.then_some(Value::Bool(true))), ("force_account", self.forcar_conta.then_some(Value::Bool(true)))];
+            ("remember_provider", self.remember_provider.then_some(Value::Bool(true))), ("force_account", self.forcar_conta.then_some(Value::Bool(true))),
+            ("machine", self.machine.filter(|m| !m.is_empty()).map(Value::from))];
         for (key, value) in optional {
             if let Some(value) = value { body[key] = value; }
         }
@@ -187,6 +289,7 @@ impl NewSession {
 fn remote_target(nome: &str) -> Result<Option<(String, String)>, String> {
     let Some((server, name)) = nome.split_once("::") else { return Ok(None) };
     if server.is_empty() || name.is_empty() || name.contains("::") {
+        fail("invalid_target_name");
         return Err(format!("nome inválido '{nome}': use servidor::nome (um '::' só)"));
     }
     Ok(Some((server.to_owned(), name.to_owned())))
@@ -207,8 +310,17 @@ fn created(info: &Value, server: Option<&str>) -> Outcome {
         "config_dir": info["config_dir"], "account_source": info["account_source"]});
     if let Some(server) = server { out["server"] = json!(server); }
     if info["avisos"].as_array().is_some_and(|a| !a.is_empty()) { out["avisos"] = info["avisos"].clone(); }
+    if info["placement"].is_object() { out["placement"] = info["placement"].clone(); }
+    // O nome para `send`, `close_session` e `interrupt`: com a máquina quando a sessão abriu noutra.
+    let name = info["name"].as_str().unwrap_or_default();
+    out["target"] = match (info["target"].as_str(), server) {
+        (Some(target), _) => json!(target),
+        (None, Some(server)) => json!(format!("{server}::{name}")),
+        (None, None) => json!(name),
+    };
     // A sessão abriu: o erro diz isso e leva a resposta inteira, para nada se perder.
     if let Some(e) = info.get("link_error").filter(|e| !e.is_null()) {
+        fail("link_failed");
         return Err(format!("sessão '{}' abriu SEM a ligação: {}: {} — {out}",
             info["name"].as_str().unwrap_or_default(), e["code"].as_str().unwrap_or_default(), e["detail"].as_str().unwrap_or_default()));
     }
@@ -218,27 +330,31 @@ fn created(info: &Value, server: Option<&str>) -> Outcome {
 /// `new_session` com `servidor::nome`: abre lá, pela API de lá (`peers.json`), com as contas e os padrões de lá, como
 /// `hangar-send --new servidor::nome`. Vai só o que veio explícito: nada herda de quem chama noutra máquina.
 async fn remote_session(peers: &PeerClient, server: &str, mut a: NewSession) -> Outcome {
-    if a.link { return Err("erro_link_remoto: a ligação só vale entre sessões desta máquina".into()); }
-    if a.inherit == Some(true) { return Err("inherit não vale noutra máquina: lá nada herda de quem chama".into()); }
+    if a.inherit == Some(true) { fail("remote_inherit_refused"); return Err("inherit não vale noutra máquina: lá nada herda de quem chama".into()); }
     a.inherit = None;
     let resume = a.resume.clone().filter(|s| !s.is_empty());
     // Sem pasta, a home de lá: o servidor de lá expande o `~`.
     let cwd = a.cwd.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| "~".into());
     let call = move |method, path: String, body: Option<Value>| async move {
-        peers.call(server, method, &path, body.as_ref()).await.map(|v| v.unwrap_or(Value::Null)).map_err(|e| e.text(server))
+        peers.call(server, method, &path, body.as_ref()).await.map(|v| v.unwrap_or(Value::Null)).map_err(|e| peer_failed(&e, server))
     };
     if let Some(conta) = a.conta.clone().filter(|c| !c.is_empty()) {
         let configs = call(reqwest::Method::GET, "/api/claude-configs".into(), None).await?;
         let rows = configs.as_array().map(Vec::as_slice).unwrap_or_default();
         let labels: Vec<&str> = rows.iter().filter_map(|c| c["label"].as_str()).collect();
         a.conta = Some(remote_account(rows, &conta)
-            .ok_or_else(|| format!("conta '{conta}' não existe em '{server}' — lá há: {}", labels.join(", ")))?);
+            .ok_or_else(|| { fail("remote_account_unknown"); format!("conta '{conta}' não existe em '{server}' — lá há: {}", labels.join(", ")) })?);
     }
     if let Some(sid) = resume {
         let info = call(reqwest::Method::POST, format!("/api/archive/-/{}/resume", segment(&sid)), Some(a.clone_for_resume()?)).await?;
         return Ok(resumed(&info, Some(server)));
     }
-    let info = call(reqwest::Method::POST, "/api/sessions".into(), Some(a.create_body(cwd))).await?;
+    let info = crate::placement::forward::open(peers, server, &a.create_body(cwd), false).await
+        .map_err(|e| {
+            let text = crate::placement::forward::failure_text(server, &e);
+            fail(if crate::placement::forward::certain(&e) { e.code() } else { "placement_uncertain" });
+            text
+        })?;
     created(&info, Some(server))
 }
 
@@ -259,13 +375,14 @@ fn mcp_agent(caller: &str) -> String { format!("hangar-mcp (de {caller})") }
 /// `hangar-send --close servidor::sessao`. Par externo não está no `peers.json`: sessão de outra pessoa não fecha.
 async fn remote_close(peers: &PeerClient, server: &str, name: &str, caller: &str) -> Outcome {
     // O DELETE responde ok para nome que não existe: nome errado não pode virar "fechada".
-    let rows = peers.call(server, reqwest::Method::GET, "/api/sessions", None).await.map_err(|e| e.text(server))?;
+    let rows = peers.call(server, reqwest::Method::GET, "/api/sessions", None).await.map_err(|e| peer_failed(&e, server))?;
     if !rows.as_ref().and_then(Value::as_array).is_some_and(|rows| rows.iter().any(|s| s["name"] == name)) {
         return Err(format!("sessão '{name}' não existe em '{server}' (`hangar-send --list`)"));
     }
     let resp = peers.call_as(&mcp_agent(caller), server, reqwest::Method::DELETE, &format!("/api/sessions/{}", segment(name)), None).await.map_err(|e| {
         // Sem resposta legível o fechamento pode ter acontecido: quem repete ouviria "não existe" sem entender.
-        if e.is_transport() { format!("{} — a sessão pode ter fechado lá: confira com `hangar-send --list`", e.text(server)) } else { e.text(server) }
+        let text = peer_failed(&e, server);
+        if e.is_transport() { format!("{text} — a sessão pode ter fechado lá: confira com `hangar-send --list`") } else { text }
     })?;
     let mut out = Map::from_iter([("server".to_owned(), json!(server))]);
     if let Some(Value::Object(fields)) = resp { out.extend(fields); }
@@ -384,38 +501,141 @@ fn verb_args(raw: Option<&[Value]>) -> Result<Vec<String>, String> {
     raw.unwrap_or_default().iter().map(|a| match a {
         Value::String(s) => Ok(s.clone()),
         Value::Number(n) if n.is_i64() || n.is_u64() => Ok(n.to_string()),
-        other => Err(format!("argumento de verbo inválido: {other}")),
+        other => { fail("invalid_verb_args"); Err(format!("argumento de verbo inválido: {other}")) }
     }).collect()
 }
 
 /// O verbo que `browser`/`browser_batch` não mandam. `fill-secret` sai só do `vault_fill`, com o valor fora dos args.
 fn verb_refusal(verb: &str) -> Option<String> {
-    if verb == "fill-secret" { return Some("erro_cofre_so_vault_fill: fill-secret só pela tool vault_fill".into()); }
-    (!NAV_VERBS.contains(&verb)).then(|| format!("verbo desconhecido: {verb} (aceitos: {})", NAV_VERBS.join(", ")))
+    let refusal = if verb == "fill-secret" { Some("erro_cofre_so_vault_fill: fill-secret só pela tool vault_fill".into()) }
+        else { (!NAV_VERBS.contains(&verb)).then(|| format!("verbo desconhecido: {verb} (aceitos: {})", NAV_VERBS.join(", "))) };
+    if refusal.is_some() { fail("unknown_verb"); }
+    refusal
 }
 
-/// `interrupt`: a voz não abre filha ligada (nasce sem `creator`), e Esc na própria sessão mataria o turno de quem chama.
-fn interrupt_caller_refusal(me: &str, voice: bool, alvo: &str) -> Option<String> {
-    if voice { return Some("recusado: a voz não interrompe sessão; só quem abriu a filha com `link` interrompe".into()); }
-    if alvo.contains("::") { return Some("interrupt só alcança sessão desta máquina".into()); }
-    (alvo == me).then(|| format!("recusado: '{alvo}' é esta sessão"))
+/// `interrupt`, `child_status` e `child_answer`: a voz não abre filha ligada (nasce sem `creator`), e Esc na própria
+/// sessão mataria o turno de quem chama. `sid`: o id desta máquina, que no `alvo` também quer dizer esta.
+fn interrupt_caller_refusal(me: &str, voice: bool, alvo: &str, sid: &str) -> Option<String> {
+    if voice { fail("voice_has_no_child"); return Some("recusado: a voz não tem filha ligada; só quem abriu a filha com `link` a alcança".into()); }
+    (alvo == me || (!sid.is_empty() && alvo == format!("{sid}::{me}"))).then(|| { fail("self_target"); format!("recusado: '{alvo}' é esta sessão") })
 }
 
-/// O vínculo só vale com o pai ainda no grupo da filha: sair do grupo desfaz o poder de interromper.
-fn link_refusal(me: &str, alvo: &str, sidecar: Option<&Sidecar>) -> Option<String> {
-    (sidecar.and_then(Sidecar::linked_parent) != Some(me)).then(|| format!("erro_interromper_nao_ligada: '{alvo}' não é filha ligada a você (aberta por você com new_session `link`)"))
+/// `child_status` e `child_answer` leem a filha por rotas desta máquina: a de outra (`servidor::nome`) fica de fora.
+fn child_caller_refusal(me: &str, voice: bool, alvo: &str) -> Option<String> {
+    interrupt_caller_refusal(me, voice, alvo, "").or_else(|| alvo.contains("::").then(|| { fail("child_remote_unsupported"); "só alcança filha desta máquina".into() }))
+}
+
+/// O vínculo só vale com o pai ainda no grupo da filha: sair do grupo desfaz o poder sobre ela. `code` é o da tool.
+fn link_refusal(me: &str, alvo: &str, sidecar: Option<&Sidecar>, code: &str) -> Option<String> {
+    (sidecar.and_then(Sidecar::linked_parent) != Some(me)).then(|| {
+        fail("erro_nao_ligada");
+        format!("{code}: '{alvo}' não é filha ligada a você (aberta por você com new_session `link`)")
+    })
+}
+
+/// Só a pergunta (`AskUserQuestion`) é do pai; menu da TUI, aprovação de plano e permissão são do dono. Tipo
+/// desconhecido segue à rota, que confere a identidade e só responde pergunta.
+fn answer_refusal(kind: Option<&InteractionKind>, alvo: &str) -> Option<String> {
+    matches!(kind, Some(InteractionKind::Menu | InteractionKind::Approval)).then(|| { fail("erro_permissao_do_dono"); format!(
+        "erro_permissao_do_dono: o pedido aberto em '{alvo}' é menu ou permissão, e quem decide é o dono no app; child_answer só responde pergunta") })
+}
+
+/// O corpo da resposta escrita sem confirmação, igual na tool e na rota do `hangar-send --responder`.
+pub(super) fn answer_unconfirmed() -> Value {
+    json!({"sent": true, "confirmed": false, "message": "enviada, sem confirmação; não tente de novo"})
+}
+
+/// Sem confirmação a escrita já foi feita (o Codex com terminal não diz quem resolveu): é resultado, não erro,
+/// para o pai não repetir.
+pub(super) fn unconfirmed(status: u16, value: &Value) -> bool {
+    status == 409 && value["detail"]["code"] == "erro_sem_confirmacao_resposta"
+}
+
+fn answer_outcome(status: u16, value: Value) -> Outcome {
+    if (200..300).contains(&status) { return Ok(dict(value)); }
+    if unconfirmed(status, &value) { return Ok(dict(answer_unconfirmed())); }
+    Err(coded(status, &value))
+}
+
+/// Janelas do histórico lidas para trás até a última mensagem do usuário: a resposta final é a do turno que ela abriu.
+/// O histórico inteiro de uma conversa longa passaria do teto do corpo da rota.
+const CHILD_WINDOWS: [usize; 2] = [400, 4000];
+
+/// A rota junta a fila do Hangar e as notas dos avisos da CLI; o retorno lê sem elas. Mantidas, a nota viraria a
+/// resposta e o recado ainda na fila abriria um turno vazio, e `returned` não bateria com o `returned_key` gravado.
+/// `queued-agent:` e afins (com `:`) vêm do próprio transcript e ficam.
+fn transcript_only(e: &ChatEvent) -> bool {
+    let queued = e.id.starts_with("local-") || e.id.strip_prefix("queued-").is_some_and(|rest| !rest.contains(':'));
+    !queued && !crate::transcript::is_cli_note(&e.id)
+}
+
+/// O 404 da rota do histórico para sessão sem transcript.
+fn not_born_yet(status: u16, value: &Value) -> bool {
+    status == 404 && value["detail"]["code"] == "erro_sessao_inexistente"
+}
+
+/// Uma página da resposta final, contada em `char`; `offset` além do fim volta página vazia. `key` é a identidade da
+/// resposta: a página seguinte pedida com ela não junta o pedaço de outra.
+fn answer_page(text: &str, offset: usize, key: &str) -> Value {
+    let total = text.chars().count();
+    let page: String = text.chars().skip(offset).take(link_return::MAX_CHARS).collect();
+    let end = offset.saturating_add(link_return::MAX_CHARS);
+    json!({"text": page, "offset": offset, "total_chars": total, "next_offset": (end < total).then_some(end), "answer_key": key})
+}
+
+/// O texto da resposta `key` voltou ao pai: o aviso de que ela não voltou grava a mesma chave e não conta.
+fn returned_text(link: Option<&link_state::LinkReturn>, key: &str) -> bool {
+    link.is_some_and(|l| l.returned_key.as_deref() == Some(key) && !l.returned_notice)
+}
+
+/// No lugar da resposta `key` o pai recebeu um aviso: sem resposta, laço ou turno longo demais para conferir
+/// (`unchecked`: a chave desse aviso, quando o pedido do turno não foi achado).
+fn notified_instead(link: Option<&link_state::LinkReturn>, key: &str, unchecked: Option<&str>) -> bool {
+    link.is_some_and(|l| l.returned_notice && l.returned_key.as_deref().is_some_and(|k| k == key || Some(k) == unchecked))
 }
 
 impl Tools {
     pub fn new(st: Arc<AppState>, api: Router) -> Self {
         let http = crate::http_client().no_proxy().build().expect("cliente http do MCP");
         let server_id = st.current_server_id();
-        Self { st, api, http, server_id, nav_locks: Mutex::default() }
+        Self {
+            st,
+            api,
+            http,
+            server_id,
+            nav_locks: Mutex::default(),
+            pinned_tools: mcp_integrations::PinnedToolIndex::default(),
+        }
+    }
+
+    /// Lista as ferramentas de integrações fixadas visíveis para quem chama.
+    pub(super) async fn list_pinned_tools(&self, headers: &HeaderMap) -> Vec<rmcp::model::Tool> {
+        mcp_integrations::list_pinned_tools(&self.st, &self.api, &self.pinned_tools, headers).await
     }
 
     /// `draft`: o andamento do `whatsapp_draft`, lido pelo cancelamento em `mod.rs`.
-    pub async fn call(&self, name: &str, raw: JsonObject, headers: &HeaderMap, draft: Option<Arc<outbox::Progress>>) -> CallToolResult {
-        let outcome = match name {
+    /// `external_started`: sinaliza quando `clients.call_tool` já enviou a chamada ao MCP externo.
+    pub async fn call(
+        &self,
+        name: &str,
+        raw: JsonObject,
+        headers: &HeaderMap,
+        draft: Option<Arc<outbox::Progress>>,
+        external_started: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> CallToolResult {
+        let external_started = external_started.unwrap_or_default();
+        let guest = match self.calling_guest(headers).await {
+            Ok(guest) => guest,
+            Err(Unknown::Caller(msg)) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
+            // Sessão identificada sem saber de quem é: corromper o arquivo não a leva ao que é do dono.
+            Err(Unknown::Guests(_)) if matches!(name, "who_am_i" | "sessions" | "html_render") => None,
+            Err(Unknown::Guests(msg)) => return CallToolResult::error(vec![ContentBlock::text(msg)]),
+        };
+        if guest.is_some() && !guest_tool(name) {
+            return CallToolResult::error(vec![ContentBlock::text(format!(
+                "erro_fora_do_convidado: {name} é só do dono; a sessão de convidado não o usa"))]);
+        }
+        let outcome = GUEST.scope(guest, async move { match name {
             "who_am_i" => self.who_am_i(headers).await,
             "sessions" => self.sessions(headers).await,
             "send" => match args(name, raw) { Ok(a) => self.send(headers, a).await, Err(e) => Err(e) },
@@ -426,6 +646,8 @@ impl Tools {
             "new_session" => match args(name, raw) { Ok(a) => self.new_session(headers, a).await, Err(e) => Err(e) },
             "close_session" => match args::<Close>(name, raw) { Ok(a) => self.close_session(headers, &a.alvo).await, Err(e) => Err(e) },
             "interrupt" => match args::<Close>(name, raw) { Ok(a) => self.interrupt(headers, &a.alvo).await, Err(e) => Err(e) },
+            "child_status" => match args(name, raw) { Ok(a) => self.child_status(headers, a).await, Err(e) => Err(e) },
+            "child_answer" => match args(name, raw) { Ok(a) => self.child_answer(headers, a).await, Err(e) => Err(e) },
             "browser_open" => match args(name, raw) { Ok(a) => self.browser_open(headers, a).await, Err(e) => Err(e) },
             "html_render" => match args(name, raw) { Ok(a) => self.html_render(headers, a).await, Err(e) => Err(e) },
             "browser" => match args(name, raw) { Ok(a) => self.browser(headers, a).await, Err(e) => Err(e) },
@@ -434,6 +656,7 @@ impl Tools {
             "browser_check" => match args(name, raw) { Ok(a) => self.browser_check(headers, a).await, Err(e) => Err(e) },
             "request_secret" => match args(name, raw) { Ok(a) => self.request_secret(headers, a).await, Err(e) => Err(e) },
             "mission" => match args(name, raw) { Ok(a) => self.mission(headers, a).await, Err(e) => Err(e) },
+            "scheduled_tasks" => match args(name, raw) { Ok(a) => self.scheduled_tasks(headers, a).await, Err(e) => Err(e) },
             "vault_list" => self.vault_list(headers).await,
             "vault_exec" => match args(name, raw) { Ok(a) => self.vault_exec(headers, a).await, Err(e) => Err(e) },
             "vault_file" => match args(name, raw) { Ok(a) => self.vault_file(headers, a).await, Err(e) => Err(e) },
@@ -458,9 +681,101 @@ impl Tools {
                 Ok(a) => self.whatsapp_draft(headers, a, draft.unwrap_or_default()).await,
                 Err(e) => Err(e),
             },
+            "integrations_list" => match args::<mcp_integrations::IntegrationsListArgs>(name, raw) {
+                Ok(a) => mcp_integrations::integrations_list(&self.st, &self.api, headers, a).await.map(dict),
+                Err(e) => Err(e),
+            },
+            "integration_tools" => match args::<mcp_integrations::IntegrationToolsArgs>(name, raw) {
+                Ok(a) => mcp_integrations::integration_tools(&self.st, &self.api, headers, a).await.map(dict),
+                Err(e) => Err(e),
+            },
+            "integration_call" => match args::<mcp_integrations::IntegrationCallArgs>(name, raw) {
+                Ok(a) => mcp_integrations::integration_call(&self.st, &self.api, &self.server_id, headers, a, external_started).await,
+                Err(e) => Err(e),
+            },
+            other if other.starts_with("int__") => {
+                mcp_integrations::call_pinned_tool(
+                    &self.st,
+                    &self.api,
+                    &self.server_id,
+                    &self.pinned_tools,
+                    headers,
+                    other,
+                    raw,
+                    external_started,
+                ).await
+            }
             _ => Err(format!("Unknown tool: {name}")),
-        };
+        }}).await;
         outcome.unwrap_or_else(|msg| CallToolResult::error(vec![ContentBlock::text(msg)]))
+    }
+
+    /// O convidado com login dono da sessão que chama. A voz e o cliente sem cabeçalho de identidade agem como
+    /// o dono; cabeçalho que não resolve é recusa, nunca o dono.
+    async fn calling_guest(&self, headers: &HeaderMap) -> Result<Option<crate::login_guests::store::Guest>, Unknown> {
+        if !identity::presented(headers) { return Ok(None); }
+        let (name, origin) = self.resolve(headers).await.map_err(|reason| {
+            tracing::warn!(code = "mcp_caller_unknown", %reason, "MCP: cabeçalho de identidade sem sessão viva");
+            Unknown::Caller(reason)
+        })?;
+        if origin == Origin::Voice { return Ok(None); }
+        self.login_guest_of(&name).await.map_err(Unknown::Guests)
+    }
+
+    pub(super) fn telemetry(&self) -> Option<&hangar_telemetry::Telemetry> { self.st.counting() }
+
+    pub(super) fn whatsapp_enabled(&self) -> bool {
+        super::whatsapp_enabled(&self.st)
+    }
+
+    /// O bearer também serve a agentes de convidados; só a chave da vida, a propriedade e o
+    /// compartilhamento conferidos em conjunto permitem atribuir a ação ao dono.
+    pub(super) async fn owner_session(&self, headers: &HeaderMap) -> Option<(String, String)> {
+        let (name, Origin::Key) = self.resolve(headers).await.ok()? else { return None };
+        let key = header(headers, "x-hangar-key").filter(|key| !key.is_empty())?;
+        let life = crate::login_guests::gate::fresh_session_life(&self.st, &name).await?;
+        let binding = if let Some(life_key) = life.strip_prefix("k:") { life_key == key }
+            else if life.starts_with("t:") { self.st.list.env().mux.session_env(&name, "CP_SESSION_KEY").await.as_deref() == Some(key.as_str()) }
+            else { false };
+        if !binding { return None; }
+        let base = self.st.accounts.env.claude_base.clone();
+        let (checked_name, checked_life) = (name.clone(), life.clone());
+        let owner = tokio::task::spawn_blocking(move || counts_as_owner(
+            crate::session_open::server::read_guests(&base), &checked_name, Some(&checked_life)))
+            .await.ok()?;
+        if !owner { return None; }
+        super::shared_guard::ensure_unshared(&self.st, &self.api, &name, super::shared_guard::INTEGRATIONS).await.ok()?;
+        if crate::login_guests::gate::fresh_session_life(&self.st, &name).await.as_deref() != Some(life.as_str()) { return None; }
+        Some((name, life))
+    }
+
+    pub(super) async fn observe(&self, period: hangar_telemetry::Collection, epoch: u64, name: &str,
+                                stage: &'static str, code: Option<&str>, cause: Option<&'static str>, session: &str,
+                                took: std::time::Duration) {
+        use hangar_telemetry::events::{Code, Dims, Event};
+        let Some(telemetry) = self.telemetry() else { return };
+        let tool = Code::known(name, super::tool_names());
+        let dims = Dims::new().with("tool", tool).with("error", code.is_some());
+        telemetry.count_in(epoch, Event::McpTool, dims, 1);
+        crate::telemetry_hooks::record_action(&self.st, period, hangar_usage_diary::OwnerAction::Mcp, tool.as_str(), stage, code, cause,
+            Some(session), took).await;
+    }
+
+    /// O convidado com login dono da sessão `name`; `None` = sessão do dono. Convidados ilegíveis sem última leitura
+    /// boa é erro: a lista inteira não sai sem saber quem pergunta.
+    async fn login_guest_of(&self, name: &str) -> Result<Option<crate::login_guests::store::Guest>, String> {
+        // Nascendo para um convidado, antes do dono gravado: já é dele.
+        if let Some(id) = self.st.login_guests.opening_owner(name) {
+            let store = self.st.login_guests.store.clone();
+            return tokio::task::spawn_blocking(move || store.by_id(&id)).await.ok().and_then(|read| read.ok().flatten()).map(Some)
+                .ok_or_else(|| "sessions_guests_unreadable: o convidado da sessão que nasce não foi lido".to_owned());
+        }
+        let life = crate::login_guests::gate::session_life(&self.st, name).await;
+        let (store, name) = (self.st.login_guests.store.clone(), name.to_owned());
+        tokio::task::spawn_blocking(move || {
+            if store.snapshot(true).is_none() { return Err("sessions_guests_unreadable: arquivo de convidados ilegível".to_owned()); }
+            Ok(store.owner(&name, life.as_deref(), true))
+        }).await.map_err(|_| "sessions_guests_unreadable: a leitura dos convidados foi interrompida".to_owned())?
     }
 
     fn home(&self) -> PathBuf {
@@ -470,11 +785,11 @@ impl Tools {
     async fn resolve(&self, headers: &HeaderMap) -> Result<(String, Origin), String> {
         let home = self.home();
         let local = Local { home: &home, mux: &self.st.list.env().mux };
-        identity::resolve(headers, &local, &self.st.cfg.internal_secret).await.map_err(|e| format!("sessao_desconhecida: {e}"))
+        identity::resolve(headers, &local, &self.st.cfg.internal_secret).await.map_err(|e| { fail("caller_unknown"); format!("sessao_desconhecida: {e}") })
     }
 
     /// `(nome, é a voz)`.
-    async fn caller(&self, headers: &HeaderMap) -> Result<(String, bool), String> {
+    pub(super) async fn caller(&self, headers: &HeaderMap) -> Result<(String, bool), String> {
         self.resolve(headers).await.map(|(name, origin)| (name, origin == Origin::Voice))
     }
 
@@ -483,7 +798,7 @@ impl Tools {
         let (name, voice) = self.caller(headers).await?;
         if !voice { return Ok(name); }
         let sessao = sessao.trim();
-        if sessao.is_empty() { return Err(VOICE_NEEDS_SESSION.into()); }
+        if sessao.is_empty() { fail("voice_needs_session"); return Err(VOICE_NEEDS_SESSION.into()); }
         Ok(sessao.to_owned())
     }
 
@@ -493,7 +808,8 @@ impl Tools {
     /// `caller`: a sessão que chamou a tool. Vai no `user-agent`, que o diário grava como `cliente`:
     /// sem ele, fechar ou mandar pelo MCP fica igual a um clique do dono.
     async fn route_from(&self, caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
-        call_route(self.api.clone(), &self.st.cfg.auth_token, caller, method, path, body).await
+        let guest = acting_guest().map(|guest| (&self.st, guest));
+        call_route(self.api.clone(), &self.st.cfg.auth_token, guest, caller, method, path, body).await
     }
 
     /// Corpo de sucesso da rota, ou a frase do erro.
@@ -528,68 +844,9 @@ impl Tools {
         Ok(dict(whatsapp::third_party(value, trim, whatsapp::LIMIT)))
     }
 
-    /// Falha fechada: grupo (ou o `fed` dele), convites, pares externos, convidados ou registro da dona que não se lê
-    /// também recusa. As leituras independentes correm juntas; a recusa segue a ordem das conferências.
+    /// Falha fechada: delega à guarda compartilhada preservando os códigos de erro do WhatsApp.
     async fn whatsapp_unshared(&self, me: &str) -> Result<(), String> {
-        let link = async {
-            match &self.st.groups {
-                Some(groups) => groups.link_strict(me).await.map_err(|_| unshared_failed("grupo da sessão ilegível")),
-                None => Ok(None),
-            }
-        };
-        // A vida pela mesma fonte que o porteiro do convidado usa: sessão de outra vida com o mesmo nome não é dele.
-        let (link, life) = tokio::join!(link, crate::login_guests::gate::session_life(&self.st, me));
-        let link = link?;
-        // Vale com ou sem configuração de convites: o que a outra máquina compartilha não se confere daqui.
-        if whatsapp::has_remote_member(link.as_ref()) { return Err(whatsapp::SHARED_REFUSAL.into()); }
-        // Os membros do grupo nesta máquina passam pelas mesmas conferências: o grupo repassa o que a sessão lê.
-        let others: Vec<String> = whatsapp::local_members(me, link.as_ref()).into_iter().skip(1).map(str::to_owned).collect();
-        let other_lives = futures_util::future::join_all(others.iter().map(|m| crate::login_guests::gate::session_life(&self.st, m))).await;
-        let members: Vec<(String, Option<String>)> = std::iter::once((me.to_owned(), life)).chain(others.into_iter().zip(other_lives)).collect();
-        match &self.st.share {
-            // Configuração de convidados que não se carregou não prova que não há convite nem par: recusa.
-            None if self.st.share_unavailable => return Err(unshared_failed("estado de compartilhamento indisponível")),
-            // Sem configuração de convites não há convite nem par a conferir.
-            None => {}
-            Some(share) if share.pairs.unreadable() => return Err(unshared_failed("arquivo de pares externos ilegível")),
-            Some(share) if whatsapp::shared_here(&share.store, &share.pairs, me, link.as_ref()) => {
-                return Err(whatsapp::SHARED_REFUSAL.into());
-            }
-            Some(_) => {}
-        }
-        let (guests, record) = tokio::join!(self.guest_unseen(members), self.owner_record_unshared(link));
-        guests.and(record)
-    }
-
-    /// Nenhum convidado com login vê a sessão nem um membro do grupo dela nesta máquina (nome e vida de cada um).
-    async fn guest_unseen(&self, members: Vec<(String, Option<String>)>) -> Result<(), String> {
-        let guests = self.st.login_guests.store.clone();
-        let seen = tokio::task::spawn_blocking(move || -> crate::login_guests::store::Result<bool> {
-            for (name, life) in &members {
-                if guests.seen_by_any_guest(name, life.as_deref())? { return Ok(true); }
-            }
-            Ok(false)
-        }).await
-            .map_err(|_| unshared_failed("leitura dos convidados interrompida"))?
-            .map_err(|_| unshared_failed("arquivo de convidados ilegível"))?;
-        if seen { Err(whatsapp::SHARED_REFUSAL.into()) } else { Ok(()) }
-    }
-
-    /// Grupo entre máquinas: o par de fora feito noutra máquina só aparece no registro da dona.
-    async fn owner_record_unshared(&self, link: Option<Sidecar>) -> Result<(), String> {
-        let (Some(link), Some(groups)) = (link, &self.st.groups) else { return Ok(()) };
-        let Some(fed) = &link.fed else { return Ok(()) };
-        let path = format!("/api/groups/{}", segment(&link.gid));
-        let record = if fed.owner == groups.server_id() {
-            self.answer(None, Method::GET, &path, None, coded).await.map_err(|e| unshared_failed(&format!("registro do grupo: {e}")))?
-        } else {
-            self.st.peers.call_group(&fed.owner, reqwest::Method::GET, &path, None).await.map_err(|e| unshared_failed(&e.text(&fed.owner)))?
-        };
-        match whatsapp::record_is_shared(&record, &groups.server_id()) {
-            Some(false) => Ok(()),
-            Some(true) => Err(whatsapp::SHARED_REFUSAL.into()),
-            None => Err(unshared_failed(&format!("a dona '{}' não disse quem está no grupo", fed.owner))),
-        }
+        whatsapp::ensure_unshared(&self.st, &self.api, me).await
     }
 
     /// Rascunho de WhatsApp: cria pela rota do dono e espera a resposta dele no cartão, dentro do prazo da chamada. Só
@@ -635,11 +892,21 @@ impl Tools {
     async fn sessions(&self, headers: &HeaderMap) -> Outcome {
         let me = self.caller(headers).await.ok().filter(|(_, voice)| !voice).map(|(name, _)| name);
         let rows = self.ok(Method::GET, "/api/sessions", None).await?;
-        let rows: Vec<Value> = rows.as_array().into_iter().flatten().map(|s| json!({"name": s["name"], "state": s["state"],
+        let mut rows: Vec<Value> = rows.as_array().cloned().unwrap_or_default();
+        // A rota é lida com o token do dono: a sessão de um convidado com login só vê o que ele alcança.
+        if let Some(name) = &me && let Some(guest) = self.login_guest_of(name).await? {
+            let store = self.st.login_guests.store.clone();
+            rows = tokio::task::spawn_blocking(move || guest_view(rows, |name, life| store.visible(Some(&guest), name, life))).await
+                .map_err(|_| "sessions_guests_unreadable: a leitura dos convidados foi interrompida".to_owned())?;
+        }
+        let rows: Vec<Value> = rows.iter().map(|s| json!({"name": s["name"], "state": s["state"],
             "cwd": s["cwd"], "provider": s["provider"], "headless": s["headless"],
             "voce": s["name"].as_str().is_some_and(|n| Some(n) == me.as_deref()), "grupo": s["pair_gid"],
             // Membro de outra máquina vem como `servidor::sessao`; `dona` só em grupo entre máquinas.
-            "membros": s["pair_peers"], "dona": s["pair_owner"]})).collect();
+            "membros": s["pair_peers"], "dona": s["pair_owner"],
+            // A filha ligada diz quem a abriu (ou de quem ficou sem, se ele fechou), e a pergunta aberta dela
+            // aparece sem abrir a conversa.
+            "linked_by": s["linked_by"], "question": s["question"], "orphaned_from": s["orphaned_from"]})).collect();
         let content = rows.iter().map(|r| ContentBlock::text(serde_json::to_string_pretty(r).unwrap_or_default())).collect();
         let mut result = CallToolResult::success(content);
         result.structured_content = Some(json!({"result": rows}));
@@ -651,6 +918,7 @@ impl Tools {
         let sid = &self.server_id;
         // A voz não é sessão: recado dela para uma sessão chamada "voz" não volta para ela mesma.
         if !voice && (a.alvo == me || (!sid.is_empty() && a.alvo == format!("{sid}::{me}"))) {
+            fail("self_target");
             return Err(format!("recusado: '{}' é esta sessão — o recado voltaria pra você. Quem é quem: tool `sessions` (campo `voce`).", a.alvo));
         }
         // Modelo que escreve "[de: eu] …" por conta própria não ganha o prefixo em dobro.
@@ -666,6 +934,7 @@ impl Tools {
             let body = json!({"text": format!("[de: {me}] {texto}"), "steer": true});
             return self.ok_from(Some(&me), Method::POST, &format!("/api/sessions/{}/input", segment(&a.alvo)), Some(body)).await.map(with_target);
         };
+        guest_stays_here()?;
         // Par externo primeiro (só o Rust sabe chamar a máquina de outra pessoa); apelido que não é
         // par desta sessão segue como máquina própria.
         if self.st.share.is_some() {
@@ -678,11 +947,11 @@ impl Tools {
                 return Err(format!("'{}': {}", a.alvo, if msg.is_empty() { detail(status, &value) } else { msg.to_owned() }));
             }
         }
-        if sid.is_empty() { return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra envio cross-server".into()); }
+        if sid.is_empty() { fail("server_id_missing"); return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra envio cross-server".into()); }
         let body = json!({"text": format!("[de: {sid}::{me}] {texto}"), "steer": true});
         match self.st.peers.call(server_id, reqwest::Method::POST, &format!("/api/sessions/{session}/input"), Some(&body)).await {
             Ok(resp) => Ok(with_target(resp.unwrap_or_else(|| json!({})))),
-            Err(e) => Err(e.text(server_id)),
+            Err(e) => Err(peer_failed(&e, server_id)),
         }
     }
 
@@ -715,22 +984,36 @@ impl Tools {
         Err(coded(status, &value))
     }
 
+    async fn scheduled_tasks(&self, headers: &HeaderMap, a: ScheduledTasks) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        let (method, path, body) = scheduled_request(a, &me, voice)
+            .inspect_err(|_| { let _ = ARGUMENTS_REJECTED.try_with(|rejected| rejected.set(true)); })?;
+        self.answer(Some(&me), method, &path, body, coded).await.map(dict)
+    }
+
     async fn new_session(&self, headers: &HeaderMap, mut a: NewSession) -> Outcome {
         if a.headless == Some(true) && let Some(provider) = a.provider.as_deref().filter(|p| !matches!(*p, "claude" | "codex" | "antigravity")) {
+            fail("headless_provider_unsupported");
             return Err(format!("headless só vale com provider claude, codex ou antigravity (veio: {provider})"));
         }
         // Quem chama precisa ser resolvido também para abrir noutra máquina, mesmo sem herdar nada.
         let (me, voice) = self.caller(headers).await?;
         if let Some((server, name)) = remote_target(&a.nome)? {
+            guest_stays_here()?;
+            if a.machine.is_some() { fail("target_conflict"); return Err("use `servidor::nome` ou `machine`, não os dois".into()); }
             a.nome = name;
-            return remote_session(&self.st.peers, &server, a).await;
+            // A filha ligada abre pelo servidor daqui, onde a criadora existe: ele a abre lá e faz a ligação.
+            if a.link { a.machine = Some(server); } else { return remote_session(&self.st.peers, &server, a).await; }
         }
         if let Some(sid) = a.resume.as_deref().filter(|s| !s.is_empty()) { return self.resume_session(sid, a.clone_for_resume()).await; }
         let cwd = a.cwd.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| self.home().display().to_string());
         let mut body = a.create_body(cwd);
+        // Sem máquina pedida o servidor escolhe; o modo do agente gravado lá diz se balanceia.
+        if body.get("machine").is_none() { body["machine"] = json!(crate::placement::suggest::AUTO); }
         // A voz não tem conta nem modo para herdar: o omitido fica com o padrão do servidor.
         if !voice { body["creator"] = Value::from(me); }
-        let info = self.ok(Method::POST, "/api/sessions", Some(body)).await?;
+        // Com o código na frente: `placement_ask` é o sinal de perguntar à pessoa.
+        let info = self.answer(None, Method::POST, "/api/sessions", Some(body), coded).await?;
         created(&info, None)
     }
 
@@ -748,6 +1031,7 @@ impl Tools {
         let own = self.st.current_server_id();
         let (server, alvo) = close_target(alvo, &own)?;
         if let Some(server) = server {
+            guest_stays_here()?;
             let caller = if own.is_empty() { me } else { format!("{own}::{me}") };
             return remote_close(&self.st.peers, &server, &alvo, &caller).await;
         }
@@ -755,7 +1039,8 @@ impl Tools {
         if alvo == me { return Err(format!("recusado: '{alvo}' é esta sessão — peça pra outra fechar")); }
         // O DELETE responde ok para nome que não existe: nome errado não pode virar "fechada".
         let home = self.home();
-        if !identity::exists(&Local { home: &home, mux: &self.st.list.env().mux }, alvo).await {
+        // Para o convidado responde o porteiro: o erro não diz se a sessão do dono existe.
+        if acting_guest().is_none() && !identity::exists(&Local { home: &home, mux: &self.st.list.env().mux }, alvo).await {
             return Err(format!("sessão '{alvo}' não existe (tool `sessions`)"));
         }
         self.ok_from(Some(&me), Method::DELETE, &format!("/api/sessions/{}", segment(alvo)), None).await.map(dict)
@@ -763,15 +1048,157 @@ impl Tools {
 
     async fn interrupt(&self, headers: &HeaderMap, alvo: &str) -> Outcome {
         let (me, voice) = self.caller(headers).await?;
-        if let Some(refusal) = interrupt_caller_refusal(&me, voice, alvo) { return Err(refusal); }
+        let sid = self.server_id.as_str();
+        if let Some(refusal) = interrupt_caller_refusal(&me, voice, alvo, sid) { return Err(refusal); }
+        let alvo = match remote_target(alvo)? {
+            Some((server, name)) if server != sid => {
+                guest_stays_here()?;
+                if sid.is_empty() { fail("server_id_missing"); return Err("CP_SERVER_ID ausente no backend/.env — obrigatório pra interromper filha noutra máquina".into()); }
+                // Lá é que o vínculo da filha é conferido.
+                let body = json!({"parent": format!("{sid}::{me}")});
+                let path = format!("/api/sessions/{}/linked-interrupt", segment(&name));
+                return self.st.peers.call(&server, reqwest::Method::POST, &path, Some(&body)).await
+                    .map(|answer| dict(answer.unwrap_or_else(|| json!({})))).map_err(|e| peer_failed(&e, &server));
+            }
+            Some((_, name)) => name,
+            None => alvo.to_owned(),
+        };
+        let alvo = alvo.as_str();
         let home = self.home();
-        if !identity::exists(&Local { home: &home, mux: &self.st.list.env().mux }, alvo).await {
+        if acting_guest().is_none() && !identity::exists(&Local { home: &home, mux: &self.st.list.env().mux }, alvo).await {
             return Err(format!("sessão '{alvo}' não existe (tool `sessions`)"));
         }
-        let groups = self.st.groups.as_ref().ok_or("grupos indisponíveis neste servidor: o vínculo da filha não pode ser conferido")?;
-        let sidecar = groups.link(alvo).await.map_err(|e| format!("arquivo de grupo de '{alvo}' ilegível: {e}"))?;
-        if let Some(refusal) = link_refusal(&me, alvo, sidecar.as_ref()) { return Err(refusal); }
+        self.linked_child(&me, alvo, "erro_interromper_nao_ligada").await?;
         self.ok_from(Some(&me), Method::POST, &format!("/api/sessions/{}/interrupt", segment(alvo)), None).await.map(dict)
+    }
+
+    /// `alvo` é filha ligada a `me`, pelo arquivo de grupo dela; senão a recusa com o código da tool.
+    async fn linked_child(&self, me: &str, alvo: &str, code: &str) -> Result<(), String> {
+        let Some(groups) = self.st.groups.as_ref() else {
+            fail("groups_unavailable");
+            return Err("groups_unavailable: grupos indisponíveis neste servidor: o vínculo da filha não pode ser conferido".into());
+        };
+        let sidecar = groups.link(alvo).await.map_err(|e| { fail("group_file_unreadable"); format!("group_file_unreadable: arquivo de grupo de '{alvo}' ilegível: {e}") })?;
+        link_refusal(me, alvo, sidecar.as_ref(), code).map_or(Ok(()), Err)
+    }
+
+    /// Estado e resposta final da filha ligada, sem `sleep` nem recado: o histórico pela rota de sempre e os fatos da
+    /// linha da lista. A resposta só existe com o turno terminado; enquanto a filha trabalha ou pergunta, `answer` é nulo.
+    async fn child_status(&self, headers: &HeaderMap, a: ChildStatus) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        let alvo = a.alvo.as_str();
+        if let Some(refusal) = child_caller_refusal(&me, voice, alvo) { return Err(refusal); }
+        self.linked_child(&me, alvo, "erro_nao_ligada").await?;
+        let produced = self.st.list.snapshot().await.map_err(|_| "child_status_list_failed: a lista de sessões não respondeu")?;
+        let row = produced.rows.iter().find(|r| r.name == alvo);
+        // A mesma leitura do retorno (cauda e varredura): `returned` e `notified` batem com a chave gravada por ele.
+        let local = row.and_then(|r| Some((crate::transcript::Provider::parse(&r.provider).filter(|p| crate::transcript::history::scans(*p))?,
+            PathBuf::from(r.jsonl.as_deref().filter(|j| !j.is_empty())?), r.last_reply_at)));
+        let read = match local {
+            Some((provider, jsonl, reply_at)) => {
+                let child = alvo.to_owned();
+                link_state::blocking(move || link_return::child_turn(&child, provider, &jsonl, reply_at)).await
+                    .map_err(|e| format!("child_status_history_failed: histórico de '{alvo}' ilegível ({:?})", e.kind()))?
+            }
+            None => None,
+        };
+        let (events, checked) = match read {
+            Some((mut events, checked)) => { events.retain(transcript_only); (events, checked) }
+            None => (self.child_events(&me, alvo, row.is_some()).await?, true),
+        };
+        let busy = row.is_some_and(|r| matches!(r.state.as_str(), "working" | "awaiting_input"));
+        let answer = if busy { None } else { link_return::final_answer(&events).map(|(e, _)| e.text.clone().unwrap_or_default()) };
+        let key = link_return::reply_key(&events);
+        if let Some(asked) = a.answer_key.as_deref().filter(|k| !k.is_empty()) && (answer.is_none() || asked != key) {
+            return Err(format!("child_status_cursor_expired: a resposta de '{alvo}' mudou desde a página lida; recomece sem offset"));
+        }
+        let dir = self.st.hangar_dir.clone();
+        let links = link_state::blocking(move || link_state::read(&dir)).await
+            .map_err(|e| format!("child_status_returns_unreadable: link-returns.json ilegível ({:?})", e.kind()))?;
+        let returned = returned_text(links.get(alvo), &key);
+        let unchecked = (!checked).then(|| link_return::unchecked_key(&events));
+        let notified = notified_instead(links.get(alvo), &key, unchecked.as_deref());
+        Ok(dict(json!({
+            "state": row.map(|r| r.state.clone()), "question": row.and_then(|r| r.question.clone()),
+            "options": row.and_then(|r| r.options.clone()), "interaction_id": row.and_then(|r| link_return::open_interaction(r).or_else(|| r.interaction_id.clone())),
+            "last_reply_at": row.and_then(|r| r.last_reply_at), "returned": returned, "notified": notified,
+            "answer": answer.map(|text| answer_page(&text, a.offset.unwrap_or(0), &key)),
+        })))
+    }
+
+    /// Responde a pergunta aberta na filha ligada pela rota `/answer` de sempre, uma vez só: a rota confere o
+    /// `interaction_id` e recusa o que mudou (`erro_interacao_desatualizada`).
+    async fn child_answer(&self, headers: &HeaderMap, a: ChildAnswer) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        self.answerable_child(&me, voice, &a.alvo).await?;
+        let (status, value) = self.answer_child(&me, &a.alvo, &a.interaction_id, a.answers).await?;
+        answer_outcome(status, value)
+    }
+
+    /// Quem chama alcança a filha: as recusas do `child_answer` antes de ler a pergunta. A rota do
+    /// `hangar-send --responder` passa pelas mesmas.
+    pub(super) async fn answerable_child(&self, me: &str, voice: bool, alvo: &str) -> Result<(), String> {
+        if let Some(refusal) = child_caller_refusal(me, voice, alvo) { return Err(refusal); }
+        self.linked_child(me, alvo, "erro_nao_ligada").await
+    }
+
+    /// Manda `answers` à pergunta `interaction_id` da filha `alvo`, já conferida por `answerable_child`: o `(status,
+    /// corpo)` da `/answer`, ou a recusa de antes de qualquer envio.
+    pub(super) async fn answer_child(&self, me: &str, alvo: &str, interaction_id: &str, answers: Vec<Value>) -> Result<(u16, Value), String> {
+        if let Some(refusal) = self.kind_refusal(alvo, interaction_id).await { return Err(refusal); }
+        // Marcada antes da rota: a pergunta pode fechar já na resposta, e a que fecha sem a marca foi respondida na filha.
+        let Some(attempt) = link_return::parent_answering(&self.st, alvo, interaction_id).await else {
+            return Err(format!("link_returns_write_failed: não gravei que a resposta é sua; nada foi enviado a '{alvo}'. Tente de novo."));
+        };
+        let body = json!({"answers": answers, "interaction_id": interaction_id});
+        let (api, token, st, me, guest) = (self.api.clone(), self.st.cfg.auth_token.clone(), self.st.clone(), me.to_owned(), acting_guest());
+        let (path, target) = (format!("/api/sessions/{}/answer", segment(alvo)), alvo.to_owned());
+        // Rota e conclusão numa tarefa própria: quem corta a chamada (cliente MCP, `hangar-send`) não deixa a marca à espera.
+        let answered = tokio::spawn(async move {
+            let (status, value) = call_route(api, &token, guest.map(|guest| (&st, guest)), Some(&me), Method::POST, &path, Some(body)).await;
+            link_return::parent_answer_settled(&st, &target, &attempt, link_return::answer_maybe_sent(status, &value)).await;
+            (status, value)
+        });
+        let (status, value) = answered.await.map_err(|e| format!("child_answer_failed: a resposta não terminou ({e})"))?;
+        // A rota rodou noutra tarefa, fora do marcador desta chamada: a causa entra aqui.
+        let _ = FAILURE.try_with(|marked| marked.set(route_failure(status, None, &value)));
+        Ok((status, value))
+    }
+
+    /// Menu e permissão são do dono: recusados antes de montar ou mandar qualquer resposta.
+    pub(super) async fn kind_refusal(&self, alvo: &str, interaction_id: &str) -> Option<String> {
+        answer_refusal(self.interaction_kind(alvo, interaction_id).await.as_ref(), alvo)
+    }
+
+    /// A linha da filha na lista, com a pergunta aberta e o formulário dela.
+    pub(super) async fn child_row(&self, alvo: &str) -> Result<Option<SessionRow>, String> {
+        let produced = self.st.list.snapshot().await.map_err(|_| "child_answer_list_failed: a lista de sessões não respondeu")?;
+        Ok(produced.rows.iter().find(|r| r.name == alvo).cloned())
+    }
+
+    /// O tipo da interação pelo mesmo vínculo que a rota confere; vínculo ilegível ou ID fora da loja é `None`.
+    async fn interaction_kind(&self, alvo: &str, id: &str) -> Option<InteractionKind> {
+        let runtime = self.st.state.runtime.get()?;
+        let binding = runtime.interaction_binding(alvo).await.ok()?;
+        self.st.interactions.expected(&binding, Some(id)).ok().map(|expected| expected.target.kind)
+    }
+
+    /// O fim do histórico até o último pedido, pulando o continue sozinho como o retorno. Rota com erro ou corpo torto é erro, nunca página vazia.
+    /// `listed`: a filha está na lista; sem transcript ainda, ela acabou de nascer e não tem resposta.
+    async fn child_events(&self, me: &str, alvo: &str, listed: bool) -> Result<Vec<ChatEvent>, String> {
+        let mut events = Vec::new();
+        for limit in CHILD_WINDOWS {
+            let path = format!("/api/sessions/{}/history?limit={limit}", segment(alvo));
+            let (status, value) = self.route_from(Some(me), Method::GET, &path, None).await;
+            if listed && not_born_yet(status, &value) { return Ok(Vec::new()); }
+            if !(200..300).contains(&status) { return Err(format!("child_status_history_failed: {}", coded(status, &value))); }
+            events = serde_json::from_value::<Vec<ChatEvent>>(value)
+                .map_err(|e| format!("child_status_history_failed: histórico de '{alvo}' ilegível ({e})"))?;
+            let exhausted = events.len() < limit;
+            events.retain(transcript_only);
+            if exhausted || events.iter().any(link_return::user_request) { break; }
+        }
+        Ok(events)
     }
 
     /// O navegador fica no app que mostrou a sessão por último: o de outra máquina quando ele a mostrou depois do app
@@ -794,13 +1221,13 @@ impl Tools {
         let (since, home) = (now_ms(), self.home());
         if self.remote_browser(&me, &home)? {
             // O app de lá só responde com o navegador pronto: a resposta é a URL, como a do `url`.
-            let text = self.host_verb(&me, "open", std::slice::from_ref(&a.url), None, Duration::from_secs(20)).await.map_err(|e| e.0)?;
+            let text = self.host_verb(&me, "open", std::slice::from_ref(&a.url), None, Duration::from_secs(20)).await.map_err(nav::Unavailable::into_text)?;
             let Some(url) = nav::ok_value(&text) else { return Err(text) };
             return Ok(dict(json!({"ok": true, "url": url})));
         }
         let before = nav::url_before(&home, &me);
         self.ok(Method::POST, &format!("/api/sessions/{}/nav", segment(&me)), Some(json!({"url": a.url}))).await?;
-        let ready = nav::wait_ready(&self.http, &home, &me, since, before.as_deref(), &a.url).await.map_err(|e| e.0)?;
+        let ready = nav::wait_ready(&self.http, &home, &me, since, before.as_deref(), &a.url).await.map_err(nav::Unavailable::into_text)?;
         Ok(dict(json!({"ok": true, "url": ready})))
     }
 
@@ -924,19 +1351,19 @@ impl Tools {
 
     async fn nav_verb(&self, name: &str, verb: &str, mut args: Vec<String>, tab: Option<i64>) -> Result<String, String> {
         if let Some(refusal) = verb_refusal(verb) { return Err(refusal); }
-        if verb == "eval" && args.is_empty() { return Err("eval precisa de um trecho JS".into()); }
+        if verb == "eval" && args.is_empty() { fail("invalid_verb_args"); return Err("eval precisa de um trecho JS".into()); }
         let home = self.home();
         if verb == "shot" {
             // Caminho nosso e estável, que o app do celular consegue servir.
             let safe = regex::Regex::new(r"\W+").map_err(|e| e.to_string())?.replace_all(name, "-").into_owned();
             let dir = nav::nav_dir(&home).join("shots").join(safe);
-            std::fs::create_dir_all(&dir).map_err(|e| format!("pasta dos prints: {e}"))?;
+            std::fs::create_dir_all(&dir).map_err(|e| { fail("shot_dir_failed"); format!("pasta dos prints: {e}") })?;
             args = vec![dir.join(format!("{}.png", now_ms())).to_string_lossy().into_owned()];
         }
         let timeout = if verb == "login" { LOGIN_TIMEOUT } else { nav::VERB_TIMEOUT };
         let answer = if self.remote_browser(name, &home)? { self.host_verb(name, verb, &args, tab, timeout).await }
             else { nav::verb(&self.http, &home, name, verb, &args, tab, timeout).await };
-        let answer = answer.map_err(|e| e.0)?;
+        let answer = answer.map_err(nav::Unavailable::into_text)?;
         if answer.starts_with("erro:") { Err(answer) } else { Ok(answer) }
     }
 
@@ -980,7 +1407,7 @@ impl Tools {
     /// nasceu com o Jev (o `headersHelper` repassa o `HANGAR_JEV` dela); a voz usa a do servidor.
     async fn jev_cli(&self, headers: &HeaderMap, sessao: &str, args: Vec<String>, limit: Duration) -> Result<(i32, String), String> {
         let (_, voice) = self.caller(headers).await?;
-        if !voice && header(headers, "x-hangar-jev").as_deref() != Some("on") { return Err(JEV_OFF.into()); }
+        if !voice && header(headers, "x-hangar-jev").as_deref() != Some("on") { fail("jev_off"); return Err(JEV_OFF.into()); }
         let target = self.me(headers, sessao).await?;
         // `runtime-config.json` da conta do servidor (`settings.projects_dir.parent`, a pasta `claude` da lista).
         let base = self.st.list.env().dirs.as_ref().map(|d| d.claude.clone())
@@ -992,7 +1419,7 @@ impl Tools {
                 && !matches!(k.as_str(), "CP_AUTH_TOKEN" | "HANGAR_INTERNAL_SECRET" | "HANGAR_RUNTIME_INSTANCE" | "HANGAR_AUTH_CONTEXT"))
             .collect();
         env.extend(crate::session_open::claude::jev_pairs(true, &runtime));
-        if !env.iter().any(|(k, v)| k == "TYPESAFE_API_KEY" && !v.is_empty()) { return Err(JEV_UNCONFIGURED.into()); }
+        if !env.iter().any(|(k, v)| k == "TYPESAFE_API_KEY" && !v.is_empty()) { fail("jev_unconfigured"); return Err(JEV_UNCONFIGURED.into()); }
         let node = crate::runtime::process::resolve_program("node", env.iter().map(|(k, v)| (k, v)))
             .ok_or("node não encontrado no PATH do backend: o objetivo roda pelo hangar-preview")?;
         // A raiz da instalação; sem ela, a da cópia onde o servidor roda.
@@ -1020,7 +1447,8 @@ impl Tools {
         let mut args = a.cli_args();
         // O script roda no cwd do servidor: a pasta do roteiro sai do git onde a sessão trabalha.
         let target = self.me(headers, &a.sessao).await?;
-        let rows = self.ok(Method::GET, "/api/sessions", None).await.unwrap_or(Value::Null);
+        // Sem a lista, segue sem o cwd: a recusa dela não é a causa do que vier depois.
+        let rows = self.ok(Method::GET, "/api/sessions", None).await.unwrap_or_else(|_| { clear_failure(); Value::Null });
         let row = rows.as_array().into_iter().flatten().find(|r| r["name"] == target.as_str());
         let cwd = row.and_then(|r| r["git_cwd"].as_str().filter(|c| !c.is_empty()).or_else(|| r["cwd"].as_str().filter(|c| !c.is_empty())));
         let note = match cwd {
@@ -1059,7 +1487,7 @@ struct DraftRoute<'a> {
 /// guardado para o cartão.
 async fn create_draft(api: Router, token: String, me: String, body: Value, wa: Option<Arc<hangar_whatsapp::WhatsApp>>,
     deadline: chrono::DateTime<chrono::Utc>, progress: Arc<outbox::Progress>) -> Result<(Value, String, whatsapp::DeclineOnDrop), String> {
-    let (status, created) = call_route(api.clone(), &token, Some(&me), Method::POST, "/api/whatsapp/outbox", Some(body)).await;
+    let (status, created) = call_route(api.clone(), &token, None, Some(&me), Method::POST, "/api/whatsapp/outbox", Some(body)).await;
     if !(200..300).contains(&status) {
         let error = coded(status, &created);
         return Err(if whatsapp::reply_lost(&error) { format!("{error}; {}", outbox::DRAFT_MAYBE_CREATED) } else { error });
@@ -1210,10 +1638,10 @@ impl Tools {
     async fn fill_host(&self, home: &Path, name: &str) -> Result<(String, bool), String> {
         let remote = self.remote_browser(name, home)?;
         let url = if remote {
-            let text = self.host_verb(name, "url", &[], None, nav::VERB_TIMEOUT).await.map_err(|e| format!("erro_cofre_sem_navegador: {}", e.0))?;
+            let text = self.host_verb(name, "url", &[], None, nav::VERB_TIMEOUT).await.map_err(|e| format!("erro_cofre_sem_navegador: {}", e.into_text()))?;
             nav::ok_value(&text).ok_or_else(|| format!("erro_cofre_sem_navegador: {text}"))?
         } else {
-            nav::page_url(&self.http, home, name).await.map_err(|e| format!("erro_cofre_sem_navegador: {}", e.0))?
+            nav::page_url(&self.http, home, name).await.map_err(|e| format!("erro_cofre_sem_navegador: {}", e.into_text()))?
         };
         let host = exec::host_of(&url).filter(|_| url.starts_with("https://") || url.starts_with("http://"))
             .ok_or_else(|| format!("erro_cofre_dominio_diferente: a página ({url}) não tem domínio"))?;
@@ -1260,7 +1688,7 @@ impl Tools {
                 Err(refusal) => return Err(host_fill_refusal(refusal)),
             }
         } else {
-            nav::fill_secret(&self.http, &home, &name, &args, &value).await.map_err(|e| format!("erro_cofre_sem_navegador: {}", e.0))?
+            nav::fill_secret(&self.http, &home, &name, &args, &value).await.map_err(|e| format!("erro_cofre_sem_navegador: {}", e.into_text()))?
         };
         let answer = exec::mask(&answer, &value);
         if answer.starts_with("ok:") { return Ok(text("preenchido")); }
@@ -1278,7 +1706,7 @@ fn browser_is_remote(seen: Option<u64>, attached: bool, local_focus: impl FnOnce
         // App daqui caído: só um app de lá ligado serve. A hora de um que já desligou fica, mas não liga ninguém: a
         // recusa diz que o daqui reinicia.
         Err(_) if attached && local_dead() => Ok(true),
-        Err(e) => Err(e.0),
+        Err(e) => Err(e.into_text()),
     }
 }
 
@@ -1300,7 +1728,7 @@ fn fill_failure(answer: &str) -> String {
 /// e ele pode já estar na página.
 fn host_fill_answer(reply: hangar_browser_host::Reply) -> String {
     match reply {
-        hangar_browser_host::Reply::Text(text) => text,
+        hangar_browser_host::Reply::Text(text) | hangar_browser_host::Reply::Error(_, text) => text,
         hangar_browser_host::Reply::Png(_) => "erro: erro_cofre_incerto: o app desktop respondeu o fill-secret com uma imagem; o valor pode ter sido digitado".into(),
     }
 }
@@ -1320,11 +1748,99 @@ fn host_fill_refusal(refusal: hangar_browser_host::Refusal) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hangar_api::chat::ChatKind;
+
+    /// O futuro de `Tools::call` em debug passa da pilha padrão do teste.
+    fn on_big_stack(body: impl std::future::Future<Output = ()> + std::marker::Send + 'static) {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        std::thread::Builder::new().stack_size(256 << 20).spawn(move || rt.block_on(body)).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn mcp_failure_marks_where_the_tool_stopped() { on_big_stack(failed_tool_body()) }
+
+    async fn failed_tool_body() {
+        use axum::http::{StatusCode, header::CONTENT_TYPE};
+        use axum::response::IntoResponse;
+        use axum::routing::{get, post};
+        let refused = |status: StatusCode, code: &'static str| move || async move {
+            let mut response = (status, [(CONTENT_TYPE, "application/json")], json!({"detail": {"code": code, "msg": "x"}}).to_string()).into_response();
+            if code == "erro_sessao_inexistente" { response.extensions_mut().insert(crate::diag::FailureCode(code)); }
+            response
+        };
+        let api = Router::new()
+            .route("/api/sessions/{name}/group-message", post(refused(StatusCode::NOT_FOUND, "erro_sessao_inexistente")))
+            .route("/api/sessions/{name}/pair", post(refused(StatusCode::CONFLICT, "erro_par_encerrado")))
+            .route("/api/external-pairs/send", post(refused(StatusCode::NOT_FOUND, "erro_par_inexistente")))
+            .route("/api/sessions/{name}/pair/contract", get(|| async { StatusCode::BAD_GATEWAY }));
+        let home = tempfile::tempdir().unwrap();
+        let tools = Tools::new(crate::telemetry_hooks::test_state(home.path(), false), api);
+        let mut voice = HeaderMap::new();
+        voice.insert("x-hangar-voice", crate::voice::machines::voice_signature("s").unwrap().parse().unwrap());
+        let cases = [
+            ("send", json!({"alvo": "a", "texto": "oi"}), HeaderMap::new(), "caller_unknown"),
+            ("send", json!({"alvo": "lab::a", "texto": "oi"}), voice.clone(), "server_id_missing"),
+            ("browser", json!({"verbo": "click"}), voice.clone(), "voice_needs_session"),
+            ("browser", json!({"verbo": "voar", "sessao": "x"}), voice.clone(), "unknown_verb"),
+            ("browser", json!({"verbo": "click", "sessao": "x", "args": [true]}), voice.clone(), "invalid_verb_args"),
+            ("browser_batch", json!({"passos": [{"verbo": "eval"}], "sessao": "x"}), voice.clone(), "invalid_verb_args"),
+            ("child_answer", json!({"alvo": "filha", "interaction_id": "i", "answers": []}), voice.clone(), "voice_has_no_child"),
+            ("new_session", json!({"nome": "a::b::c"}), voice.clone(), "invalid_target_name"),
+            ("new_session", json!({"nome": "n", "headless": true, "provider": "pi"}), voice.clone(), "headless_provider_unsupported"),
+            ("group", json!({"texto": "oi", "sessao": "x"}), voice.clone(), "erro_sessao_inexistente"),
+            ("pair", json!({"alvo": "y", "sessao": "x"}), voice.clone(), "erro_par_encerrado"),
+            ("contract", json!({"sessao": "x"}), voice.clone(), "http_502"),
+        ];
+        for (name, args, headers, cause) in cases {
+            let call = tools.call(name, args.as_object().unwrap().clone(), &headers, None, None);
+            let (result, _, failure) = observed(Box::pin(call)).await;
+            assert_eq!(result.is_error, Some(true), "{name} {args}");
+            assert_eq!(failure, Some(cause), "{name} {args}");
+        }
+    }
+
+    #[test]
+    fn only_an_owner_session_counts_a_tool() {
+        let raw = json!({"sessions": {"dela": {"guest": "g1", "life": "k:1"}}});
+        let guests = || Ok::<_, ()>(Some(raw.clone()));
+        assert!(!counts_as_owner(guests(), "dela", Some("k:1")), "sessão de convidado não conta");
+        assert!(counts_as_owner(guests(), "dela", Some("k:2")), "o mesmo nome em outra vida é do dono");
+        assert!(counts_as_owner(guests(), "minha", None), "sessão do dono conta");
+        assert!(counts_as_owner(Ok::<_, ()>(None), "minha", None), "sem convidados, tudo é do dono");
+        assert!(!counts_as_owner(Err(()), "minha", None), "convidados ilegíveis não contam");
+    }
+
+    /// O `sessions` de um convidado com login só lista o que ele alcança, sem a pergunta nem o nome das outras.
+    #[test]
+    fn a_login_guest_lists_only_the_sessions_it_reaches() {
+        let rows = vec![
+            json!({"name": "dela", "lifecycle_id": "k:1", "question": "Qual base?", "pair_peers": ["dona", "irma"], "linked_by": "dona"}),
+            json!({"name": "irma", "lifecycle_id": "k:2", "orphaned_from": "dona"}),
+            json!({"name": "dona", "lifecycle_id": "k:3", "question": "segredo do dono"}),
+        ];
+        let visible = |name: &str, life: Option<&str>| matches!((name, life), ("dela", Some("k:1")) | ("irma", Some("k:2")));
+        let seen = guest_view(rows, visible);
+        assert_eq!(seen.iter().map(|r| r["name"].as_str().unwrap()).collect::<Vec<_>>(), ["dela", "irma"]);
+        assert_eq!(seen[0]["question"], "Qual base?", "a pergunta da sessão dele aparece");
+        assert_eq!((&seen[0]["pair_peers"], &seen[0]["linked_by"], &seen[1]["orphaned_from"]), (&json!(["irma"]), &Value::Null, &Value::Null));
+        assert!(!seen.iter().any(|r| r.to_string().contains("segredo")), "{seen:?}");
+    }
+
+    /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
+    #[test]
+    fn every_catalog_tool_is_classified_for_the_login_guest() {
+        const OWNER_ONLY: [&str; 20] = ["browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "request_secret",
+            "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "whatsapp_chats", "whatsapp_read",
+            "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call"];
+        for name in super::super::tool_names() {
+            assert!(guest_tool(name) != OWNER_ONLY.contains(name), "{name}: classifique para o convidado com login");
+        }
+    }
 
     #[tokio::test]
     async fn a_route_body_past_the_limit_is_an_error_not_an_empty_answer() {
         let api = Router::new().route("/big", axum::routing::get(|| async { vec![b'x'; ROUTE_BODY_LIMIT + 1] }));
-        let (status, value) = call_route(api, "t", None, Method::GET, "/big", None).await;
+        let (status, value) = call_route(api, "t", None, None, Method::GET, "/big", None).await;
         assert_eq!(status, 502, "{value}");
         assert!(value["detail"].as_str().is_some_and(|d| !d.is_empty()), "{value}");
     }
@@ -1350,6 +1866,29 @@ mod tests {
     }
 
     #[test]
+    fn scheduled_tasks_maps_each_action_to_its_route() {
+        let call = |raw: Value, voice: bool| scheduled_request(serde_json::from_value(raw).unwrap(), "pai", voice)
+            .map(|(method, path, body)| (method.to_string(), path, body));
+        assert_eq!(call(json!({"action": "list"}), false).unwrap(), ("GET".into(), "/api/scheduled-tasks".into(), None));
+        let (_, _, body) = call(json!({"action": "create", "task": {"name": "n", "prompt": "p", "schedule": {"kind": "interval", "minutes": 5}},
+            "request_id": "r1"}), false).unwrap();
+        let body = body.unwrap();
+        assert_eq!((&body["target"], &body["enabled"], &body["request_id"]), (&json!({"kind": "session", "name": "pai"}), &json!(true), &json!("r1")),
+            "sem destino a tarefa vem para quem chamou");
+        assert!(call(json!({"action": "create", "task": {"name": "n"}}), true).is_err(), "a voz não é sessão");
+        assert_eq!(call(json!({"action": "update", "id": "a/b", "revision": 4, "task": {"prompt": "q"}}), false).unwrap(),
+            ("PUT".into(), "/api/scheduled-tasks/a%2Fb".into(), Some(json!({"prompt": "q", "revision": 4}))));
+        assert_eq!(call(json!({"action": "disable", "id": "t", "revision": 2}), false).unwrap(),
+            ("PATCH".into(), "/api/scheduled-tasks/t/enabled".into(), Some(json!({"enabled": false, "revision": 2}))));
+        assert_eq!(call(json!({"action": "delete", "id": "t", "revision": 9}), false).unwrap().1, "/api/scheduled-tasks/t?revision=9");
+        assert_eq!(call(json!({"action": "run", "id": "t"}), false).unwrap().1, "/api/scheduled-tasks/t/run");
+        for missing in [json!({"action": "delete", "id": "t"}), json!({"action": "run"}), json!({"action": "update", "id": "t", "revision": 1}),
+            json!({"action": "apagar"})] {
+            assert!(call(missing.clone(), false).is_err(), "{missing}");
+        }
+    }
+
+    #[test]
     fn a_wrong_argument_lists_every_field_of_the_tool() {
         let raw = json!({"to": "s", "message": "oi"}).as_object().unwrap().clone();
         assert_eq!(args::<Send>("send", raw).err().as_deref(),
@@ -1362,12 +1901,87 @@ mod tests {
 
     #[test]
     fn only_the_linked_parent_still_in_the_group_interrupts() {
-        assert_eq!(link_refusal("pai", "filha", Some(&child(Some("pai"), &["pai", "outra"]))), None);
-        let refused = |s: Option<&Sidecar>| link_refusal("pai", "filha", s).is_some_and(|e| e.starts_with("erro_interromper_nao_ligada:"));
+        const CODE: &str = "erro_interromper_nao_ligada";
+        assert_eq!(link_refusal("pai", "filha", Some(&child(Some("pai"), &["pai", "outra"])), CODE), None);
+        let refused = |s: Option<&Sidecar>| link_refusal("pai", "filha", s, CODE).is_some_and(|e| e.starts_with("erro_interromper_nao_ligada:"));
         assert!(refused(Some(&child(Some("outra"), &["pai", "outra"]))), "filha de outra sessão");
         assert!(refused(Some(&child(None, &["pai"]))), "par comum, sem vínculo");
         assert!(refused(Some(&child(Some("pai"), &["outra"]))), "pai saiu do grupo");
         assert!(refused(None), "sem arquivo de grupo");
+        // As tools novas recusam com o código delas; o do `interrupt` não muda.
+        assert!(link_refusal("pai", "filha", None, "erro_nao_ligada").is_some_and(|e| e.starts_with("erro_nao_ligada: 'filha'")));
+    }
+
+    /// O `child_status` lê o mesmo turno que o retorno: sem a fila do Hangar e sem as notas da CLI.
+    #[test]
+    fn the_status_reads_the_transcript_without_queue_or_cli_notes() {
+        let ev = |kind: ChatKind, id: &str| ChatEvent { kind, id: id.into(), text: Some("x".into()), ..Default::default() };
+        let mut events = vec![
+            ev(ChatKind::UserMsg, "u1"), ev(ChatKind::AssistantMsg, "a1"), ev(ChatKind::AssistantMsg, "retry-ok:a1"),
+            ev(ChatKind::AssistantMsg, "local-9"), ev(ChatKind::UserMsg, "queued-q1"), ev(ChatKind::UserMsg, "queued-agent:h1"),
+        ];
+        events.retain(transcript_only);
+        let ids: Vec<&str> = events.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["u1", "a1", "queued-agent:h1"]);
+    }
+
+    /// Filha que recebeu o continue sozinho: o `child_status` segue no pedido do pai, e a linha de erro de antes do
+    /// continue não vira resposta enquanto a filha não termina.
+    #[test]
+    fn the_status_skips_the_automatic_continue_like_the_return() {
+        let ev = |kind: ChatKind, id: &str, text: &str| ChatEvent { kind, id: id.into(), text: Some(text.into()), ..Default::default() };
+        let again = ev(ChatKind::UserMsg, "c1", hangar_auto_continue::text::TRANSIENT);
+        // Janela só com o continue não para a leitura: ela cresce até o pedido do pai.
+        assert!(!link_return::user_request(&again));
+        let mut events = vec![
+            ev(ChatKind::UserMsg, "u1", "[de: pai] x"), ev(ChatKind::AssistantMsg, "e1", "API Error: Connection lost mid-response."), again,
+        ];
+        events.retain(transcript_only);
+        assert!(link_return::final_answer(&events).is_none(), "o erro antes do continue não é a resposta");
+        assert_eq!(link_return::reply_key(&events), "sem-resposta:u1");
+        events.push(ev(ChatKind::AssistantMsg, "a1", "feito"));
+        let (answer, asked) = link_return::final_answer(&events).unwrap();
+        assert_eq!((answer.text.as_deref(), asked.map(|e| e.id.as_str())), (Some("feito"), Some("u1")));
+        assert_eq!(link_return::reply_key(&events), "a1");
+    }
+
+    /// Só o 404 de sessão sem transcript é a filha recém-aberta; outro erro da rota segue erro.
+    #[test]
+    fn only_the_missing_transcript_is_a_child_not_born_yet() {
+        let missing = json!({"detail": {"code": "erro_sessao_inexistente", "msg": "session or transcript not found"}});
+        assert!(not_born_yet(404, &missing));
+        assert!(!not_born_yet(500, &missing));
+        assert!(!not_born_yet(404, &json!({"detail": "Not Found"})));
+        assert!(!not_born_yet(502, &json!({"detail": "resposta da rota ilegível"})));
+    }
+
+    #[test]
+    fn the_answer_is_paged_in_chars() {
+        let text = format!("{}{}{}", "á".repeat(8000), "b".repeat(8000), "ç".repeat(4000));
+        let first = answer_page(&text, 0, "k1");
+        assert_eq!((first["text"].as_str().unwrap(), &first["next_offset"]), ("á".repeat(8000).as_str(), &json!(8000)));
+        assert_eq!((&first["total_chars"], &first["answer_key"]), (&json!(20000), &json!("k1")));
+        assert_eq!(answer_page(&text, 8000, "k1")["text"], "b".repeat(8000));
+        let last = answer_page(&text, 16000, "k1");
+        assert_eq!((last["text"].as_str().unwrap(), &last["next_offset"]), ("ç".repeat(4000).as_str(), &Value::Null));
+        let past = answer_page(&text, 30000, "k1");
+        assert_eq!((past["text"].as_str().unwrap(), &past["next_offset"], &past["offset"]), ("", &Value::Null, &json!(30000)));
+    }
+
+    /// O aviso de que a resposta não voltou grava a chave dela para não se repetir, mas não conta como texto devolvido.
+    #[test]
+    fn a_notice_in_place_of_the_answer_is_not_returned() {
+        let link = |notice| link_state::LinkReturn { returned_key: Some("k1".into()), returned_notice: notice, ..Default::default() };
+        assert!(returned_text(Some(&link(false)), "k1"));
+        assert!(!returned_text(Some(&link(true)), "k1"));
+        assert!(!returned_text(Some(&link(false)), "k2"));
+        assert!(!returned_text(None, "k1"));
+        assert!(notified_instead(Some(&link(true)), "k1", None));
+        assert!(!notified_instead(Some(&link(false)), "k1", None), "a resposta voltou inteira");
+        let unchecked = link_state::LinkReturn { returned_key: Some("sem-conferir:a9".into()), returned_notice: true, ..Default::default() };
+        assert!(notified_instead(Some(&unchecked), "a9", Some("sem-conferir:a9")), "o aviso de turno não conferido é visto");
+        assert!(!returned_text(Some(&unchecked), "a9"));
+        assert!(!notified_instead(Some(&unchecked), "a9", Some("sem-conferir:b1")), "aviso de outro turno");
     }
 
     /// O erro da rota do WhatsApp chega à tool com o código na frente e a frase dela.
@@ -1413,7 +2027,7 @@ mod tests {
 
     #[test]
     fn a_dead_local_app_hands_the_browser_only_to_an_app_still_attached() {
-        let dead = || Err::<bool, _>(nav::Unavailable("reiniciando".into()));
+        let dead = || Err::<bool, _>(nav::Unavailable("reiniciando".into(), None));
         // O app de lá viu a sessão antes do foco daqui e desligou: a recusa segue dizendo que o daqui reinicia.
         assert_eq!(browser_is_remote(Some(5), false, || Some(10), dead, || true), Err("reiniciando".into()));
         assert_eq!(browser_is_remote(None, false, || None, dead, || true), Err("reiniciando".into()));
@@ -1448,14 +2062,18 @@ mod tests {
         assert!(verb_refusal("fill-secret").is_some_and(|e| e.starts_with("erro_cofre_so_vault_fill:")));
         assert!(verb_refusal("fill").is_none());
         assert!(verb_refusal("inventado").is_some_and(|e| e.starts_with("verbo desconhecido")));
+        assert_eq!(verb_refusal("upload"), None, "o arquivo vai à página pelo app, não por eval");
     }
 
     #[test]
     fn voice_self_and_remote_are_refused_before_the_link() {
-        assert!(interrupt_caller_refusal("voz", true, "filha").is_some());
-        assert!(interrupt_caller_refusal("pai", false, "pai").is_some());
-        assert!(interrupt_caller_refusal("pai", false, "srv::filha").is_some());
-        assert_eq!(interrupt_caller_refusal("pai", false, "filha"), None);
+        assert!(interrupt_caller_refusal("voz", true, "filha", "casa").is_some());
+        assert!(interrupt_caller_refusal("pai", false, "pai", "casa").is_some());
+        assert!(interrupt_caller_refusal("pai", false, "casa::pai", "casa").is_some(), "o próprio com o id daqui");
+        // A filha de outra máquina segue para lá, que confere o vínculo.
+        assert_eq!(interrupt_caller_refusal("pai", false, "lab::filha", "casa"), None);
+        assert_eq!(interrupt_caller_refusal("pai", false, "filha", "casa"), None);
+        assert!(child_caller_refusal("pai", false, "lab::filha").is_some(), "child_status e child_answer só leem filha daqui");
     }
 
     fn new_args(v: Value) -> NewSession { serde_json::from_value(v).unwrap() }
@@ -1579,10 +2197,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn link_and_inherit_are_refused_on_another_machine() {
+    async fn inherit_is_refused_on_another_machine() {
         let peers = PeerClient::new(crate::groups::peers::PeerBook::new(None));
-        let err = remote_session(&peers, "lab", new_args(json!({"nome": "filha", "cwd": "/tmp", "link": true}))).await.unwrap_err();
-        assert!(err.starts_with("erro_link_remoto:"), "{err}");
         let err = remote_session(&peers, "lab", new_args(json!({"nome": "filha", "cwd": "/tmp", "inherit": true}))).await.unwrap_err();
         assert!(err.contains("inherit"), "{err}");
     }
@@ -1609,29 +2225,83 @@ mod tests {
     }
 }
 
+/// O mesmo dono da abertura (`session_guest`): o nome em outra vida é do dono; convidados ilegíveis não contam.
+fn counts_as_owner<E>(guests: Result<Option<Value>, E>, name: &str, life: Option<&str>) -> bool {
+    matches!(guests, Ok(raw) if raw.as_ref().is_none_or(|raw| crate::session_open::server::session_guest(raw, name, life).is_none()))
+}
+
+/// A lista vista por um convidado com login: só as sessões que `visible` (nome, vida) deixa, e nelas nenhum nome de
+/// sessão que ele não alcança (companheiros, quem abriu a filha).
+fn guest_view(rows: Vec<Value>, visible: impl Fn(&str, Option<&str>) -> bool) -> Vec<Value> {
+    let seen: std::collections::HashSet<String> = rows.iter()
+        .filter_map(|r| r["name"].as_str().filter(|name| visible(name, r["lifecycle_id"].as_str())).map(str::to_owned)).collect();
+    rows.into_iter().filter(|r| r["name"].as_str().is_some_and(|name| seen.contains(name))).map(|mut r| {
+        if let Some(peers) = r["pair_peers"].as_array_mut() { peers.retain(|p| p.as_str().is_some_and(|p| seen.contains(p))); }
+        for field in ["linked_by", "orphaned_from"] {
+            if r[field].as_str().is_some_and(|p| !seen.contains(p)) { r[field] = Value::Null; }
+        }
+        r
+    }).collect()
+}
+
 /// A rota pública como o dono, fora de uma tool: a recusa do rascunho na chamada largada também passa por aqui.
-pub(super) async fn call_route(mut api: Router, token: &str, caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
+/// `guest`: o pedido vai pelo porteiro do convidado, sem o token do dono.
+pub(super) async fn call_route(mut api: Router, token: &str, guest: Option<(&Arc<AppState>, crate::login_guests::store::Guest)>,
+    caller: Option<&str>, method: Method, path: &str, body: Option<Value>) -> (u16, Value) {
     let agent = caller.map_or_else(|| "hangar-mcp".to_owned(), mcp_agent);
-    let mut request = Request::builder().method(method).uri(path).header("user-agent", agent)
-        .header("authorization", format!("Bearer {token}"));
+    let mut request = Request::builder().method(method).uri(path).header("user-agent", agent);
+    if guest.is_none() { request = request.header("authorization", format!("Bearer {token}")); }
     if body.is_some() { request = request.header("content-type", "application/json"); }
     let Ok(mut request) = request.body(body.map_or_else(Body::empty, |b| Body::from(b.to_string()))) else {
         return (500, json!({"detail": "caminho inválido"}));
     };
     request.extensions_mut().insert(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 0))));
-    let Ok(response) = api.call(request).await;
+    request.extensions_mut().insert(crate::telemetry_hooks::NoTelemetry);
+    let admitted = match guest {
+        Some((st, guest)) => crate::login_guests::gate::admit(st, guest, String::new(), request).await,
+        None => Ok(request),
+    };
+    let response = match admitted {
+        Ok(request) => { let Ok(response) = crate::telemetry_hooks::NO_TELEMETRY.scope((), api.call(request)).await; response }
+        Err(refused) => refused,
+    };
     let status = response.status().as_u16();
+    let failure = response.extensions().get::<crate::diag::FailureCode>().map(|code| code.0);
+    let browser_code = response.headers().get(crate::browser_host::BROWSER_CODE).and_then(|v| v.to_str().ok()).map(str::to_owned);
     let raw = match axum::body::to_bytes(response.into_body(), ROUTE_BODY_LIMIT).await {
         Ok(raw) => raw,
-        Err(error) => return (502, json!({"detail": format!("resposta da rota {path} ilegível ({status}): {error}")})),
+        Err(error) => {
+            fail("http_502");
+            return (502, json!({"detail": format!("resposta da rota {path} ilegível ({status}): {error}")}));
+        }
     };
-    (status, serde_json::from_slice(&raw).unwrap_or_else(|_| json!({"detail": String::from_utf8_lossy(&raw)})))
+    let mut value = serde_json::from_slice(&raw).unwrap_or_else(|_| json!({"detail": String::from_utf8_lossy(&raw)}));
+    // A `browser-cmd` responde texto: a causa da recusa do app vem no cabeçalho, e o `host_answer` a lê aqui.
+    if let (Some(code), Some(map)) = (browser_code, value.as_object_mut()) { map.insert("code".into(), json!(code)); }
+    let _ = FAILURE.try_with(|marked| marked.set(route_failure(status, failure, &value)));
+    (status, value)
+}
+
+/// O código da recusa da rota: o do servidor (`FailureCode` ou `detail.code`) quando é dos conhecidos, senão o
+/// status. Resposta boa apaga a marca de uma tentativa anterior.
+fn route_failure(status: u16, failure: Option<&'static str>, value: &Value) -> Option<&'static str> {
+    use hangar_telemetry::events::{Code, MCP_CAUSES};
+    if (200..300).contains(&status) { return None; }
+    let known = |code: &str| Some(Code::known(code, MCP_CAUSES)).filter(|code| *code != Code::OTHER);
+    let code = failure.and_then(known).or_else(|| value["detail"]["code"].as_str().and_then(known))
+        .unwrap_or_else(|| Code::known(&format!("http_{status}"), MCP_CAUSES));
+    Some(code.as_str())
+}
+
+/// A frase do erro da outra máquina, com o tipo dele marcado na chamada.
+fn peer_failed(error: &crate::groups::peers::PeerError, server: &str) -> String {
+    fail(error.code());
+    error.text(server)
 }
 
 fn unshared_failed(why: &str) -> String {
     format!("{}: {why}; a sessão não lê o WhatsApp sem saber se é compartilhada", whatsapp::CHECK_FAILED)
 }
-
 /// O código na frente, quando a rota deu um: o agente decide por ele (`erro_contrato_mudou`, `mission_gate_pending`).
 fn coded(status: u16, value: &Value) -> String {
     match value["detail"]["code"].as_str() {

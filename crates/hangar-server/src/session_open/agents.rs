@@ -25,7 +25,7 @@ pub struct AgentContext<'a> {
     pub windows: bool,
 }
 
-fn invalid_id() -> OpenError { OpenError::new(409, "erro_criacao_sessao", "session_id invalido") }
+fn invalid_id() -> OpenError { OpenError::new(409, "erro_criacao_sessao", "session_id invalido").because("session_id_invalid") }
 
 static UUID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z").unwrap());
 static KIMI_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\Asession_[0-9a-fA-F-]{36}\z").unwrap());
@@ -37,18 +37,7 @@ fn checked<'a>(provider: AgentProvider, id: &'a str) -> Result<&'a str, OpenErro
     ok.then_some(id).ok_or_else(invalid_id)
 }
 
-fn text<'a>(env: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> { env.get(key).map(String::as_str).filter(|v| !v.is_empty()) }
-
-/// `omp_dirs.agent_dir`: com perfil, `~/<PI_CONFIG_DIR ou .omp>/profiles/<perfil>/agent`; sem ele, o
-/// `PI_CODING_AGENT_DIR` do servidor ou `~/<…>/agent`. `default` é a ausência de perfil.
-// ponytail: o OMP_PROFILE/PI_PROFILE do ambiente do servidor não vale para a sessão: o pane só tem o perfil que o spec pôs.
-pub fn omp_agent_dir(home: &Path, env: &BTreeMap<String, String>, profile: Option<&str>) -> PathBuf {
-    let base = home.join(text(env, "PI_CONFIG_DIR").unwrap_or(".omp"));
-    match profile.map(str::trim).filter(|p| !p.is_empty() && *p != "default") {
-        Some(p) => base.join("profiles").join(p).join("agent"),
-        None => text(env, "PI_CODING_AGENT_DIR").map_or_else(|| base.join("agent"), PathBuf::from),
-    }
-}
+pub use hangar_archive_resume::{kimi_home, omp_agent_dir};
 
 fn mtime(path: &Path) -> std::time::SystemTime {
     path.metadata().and_then(|m| m.modified()).unwrap_or(std::time::SystemTime::UNIX_EPOCH)
@@ -98,7 +87,7 @@ pub fn pane(spec: &SessionSpec, conversation: Conversation, ctx: &AgentContext) 
         (AgentProvider::Omp, Conversation::Resume(_)) => {
             let sessions = omp_agent_dir(ctx.home, ctx.server_env, profile).join("sessions");
             let found = omp_transcript(&sessions, &spec.cwd, id)
-                .ok_or_else(|| OpenError::new(409, "erro_criacao_sessao", "transcript do omp nao encontrado para retomar"))?;
+                .ok_or_else(|| OpenError::new(409, "erro_criacao_sessao", "transcript do omp nao encontrado para retomar").because("resume_transcript_missing"))?;
             vec!["omp".into(), "-r".into(), found.to_string_lossy().into_owned()]
         }
         // O Kimi não aceita id escolhido: o da conversa nova nasce no 1º prompt e chega pelo bilhete do hook.
@@ -107,9 +96,17 @@ pub fn pane(spec: &SessionSpec, conversation: Conversation, ctx: &AgentContext) 
         // O `agy` também não aceita id escolhido: a conversa nova chega pelo bilhete do hook.
         (AgentProvider::Antigravity, Conversation::New(_)) => vec!["agy".into()],
         (AgentProvider::Antigravity, Conversation::Resume(_)) => vec!["agy".into(), "--conversation".into(), id.into()],
-        (other, _) => return Err(OpenError::new(500, "erro_criacao_sessao", format!("{} não abre por este plano", other.name()))),
+        (other, _) => return Err(OpenError::new(500, "erro_criacao_sessao", format!("{} não abre por este plano", other.name())).because("provider_not_here")),
     };
     command.extend(choice(spec));
+    if spec.provider == AgentProvider::Kimi && matches!(conversation, Conversation::New(_)) {
+        match spec.permission_mode {
+            Some(PermissionMode::Yolo) => command.push("--yolo".into()),
+            Some(PermissionMode::Auto) => command.push("--auto".into()),
+            None => {}
+            Some(_) => return Err(OpenError::new(409, "erro_permissao_invalida", "modo de abertura do Kimi inválido")),
+        }
+    }
     let agy_env = (spec.provider == AgentProvider::Antigravity)
         .then(|| hangar_antigravity::env::process_env(&agy_account(&spec.account), ctx.server_env.keys().cloned()));
     if let Some(agy) = &agy_env {
@@ -165,7 +162,7 @@ pub fn agy_mode_args(mode: Option<PermissionMode>) -> Vec<String> {
 /// Sem a pasta em `trustedWorkspaces` o `agy` nasce preso no "Do you trust the contents of this project?", e sem
 /// o hook de estado no `hooks.json` da conta a lista não acha a conversa do pane. As liberações do recado e
 /// as regras globais (`AGENTS.md`) vão junto. Falha só vai ao log.
-pub fn agy_pretrust(home: &Path, account: &Account, cwd: &str) {
+pub fn agy_pretrust(home: &Path, env: &BTreeMap<String, String>, account: &Account, cwd: &str) {
     let account = agy_account(account);
     let path = account.settings_path(home);
     if let Err(error) = hangar_antigravity::settings::trust_workspace(&path, Path::new(cwd)) {
@@ -178,12 +175,13 @@ pub fn agy_pretrust(home: &Path, account: &Account, cwd: &str) {
     if let Err(error) = crate::harness_setup::agy_hooks::install(home, &hooks) {
         tracing::warn!(file = %hooks.display(), %error, "hook do Antigravity não gravado; a sessão abre sem ligar a conversa");
     }
+    let mut accounts_env = crate::accounts::environment::AccountEnvironment::from_map(env.clone());
+    accounts_env.home = home.to_owned();
+    let version = crate::harness_setup::agy_hooks::installed_version(&accounts_env);
+    if account.is_default() && let Err(error) = crate::harness_setup::agy_hooks::status_line(home, &account, version) {
+        tracing::warn!(file = %path.display(), %error, "statusline do Antigravity não gravada; a cota da conta não atualiza");
+    }
     crate::harness_setup::persona::sync_agy(home);
-}
-
-/// `KIMI_CODE_HOME` do servidor ou `~/.kimi-code`.
-pub fn kimi_home(home: &Path, env: &BTreeMap<String, String>) -> PathBuf {
-    text(env, "KIMI_CODE_HOME").map_or_else(|| home.join(".kimi-code"), PathBuf::from)
 }
 
 /// `kimi_sessions.pretrust_cwd`: sem o `workspace-trust` a TUI nasce presa no "Trust this folder?".

@@ -1,4 +1,5 @@
-//! A resposta final da filha ligada volta sozinha ao pai como `[de: <filha>] …`. Só roda com filha
+//! A resposta final da filha ligada volta sozinha ao pai como `[de: <filha>] …`, e a pergunta que ela espera
+//! chega a ele uma vez (só a `Question` o convida a responder). Só roda com filha
 //! ligada: enquanto houver alguma, segura uma assinatura interna da lista que não conta como app
 //! aberto; sem nenhuma, dorme até o grupo mudar no disco.
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -14,13 +15,14 @@ use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use super::link_state::{self, LinkReturn, LinkReturns, blocking};
+use super::link_state::{self, LinkReturn, LinkReturns, ParentAnswer, blocking};
+use crate::interactions::InteractionKind;
 use super::local::is_remote;
 use super::service::{GroupError, GroupService};
 use super::store::{StoreError, file_stem};
 use crate::routes::AppState;
 use crate::state::monitor::wall_now;
-use crate::transcript::history::merged_history_capped;
+use crate::transcript::history::{self, merged_history_capped};
 use crate::transcript::{HistoryRequest, Provider, TAIL_WINDOW};
 
 const TICK: Duration = Duration::from_secs(2);
@@ -31,15 +33,31 @@ const MAX_AGE: f64 = 2.0 * 3600.0;
 /// Janelas de eventos lidas para trás até achar a última mensagem do usuário; a última só para no teto de bytes.
 const WINDOWS: [usize; 2] = [400, usize::MAX];
 const MAX_READ: u64 = 32 * 1024 * 1024;
-const MAX_CHARS: usize = 8000;
+/// Tamanho do recado ao pai e da página do `child_status`, em `char`.
+pub(crate) const MAX_CHARS: usize = 8000;
 /// Sem filha nas linhas, o arquivo de grupo confirma antes de soltar: a lista pode ser de antes da ligação.
 const RESCAN: Duration = Duration::from_secs(30);
-/// Pai e filha trocando turnos sozinhos: cada volta leva 20 s ou mais, então o limite é por filha e longo.
+/// Pai e filha trocando turnos sozinhos: o limite é por filha e longo, para não virar laço.
 const RATE_MAX: usize = 3;
 const RATE_WINDOW: Duration = Duration::from_secs(600);
 /// Falha passageira (histórico ilegível, pai ocupado ou reabrindo) tenta de novo depois disso.
 const BACKOFF: Duration = Duration::from_secs(30);
 const EVENT: &str = "rust.link_return_failed";
+/// Texto da pergunta da filha no recado ao pai, em `char`.
+const ASK_CHARS: usize = 300;
+/// Resposta dada na filha, no recado ao pai, em `char`.
+const ANSWER_CHARS: usize = 1000;
+/// Eventos do fim da conversa da filha onde a resposta da pergunta fechada é procurada.
+const ANSWER_WINDOW: usize = 200;
+/// Marca, no `metadata.source` do AskUserQuestion do pai, da pergunta que repassa a de uma filha.
+const RELAY_SOURCE: &str = "hangar-child:";
+/// Comando do `hangar-send` que responde a pergunta da filha, para o pai sem a tool `child_answer` no catálogo.
+pub(crate) const ANSWER_COMMAND: &str = "hangar-send --responder";
+/// Chave de aviso de menu e permissão; a de pergunta é o `interaction_id`.
+const NOTICE_KEY: &str = "notice:";
+/// Tipo da interação ainda ilegível (vínculo da conversa por ligar): espera isto além do `SETTLE` antes de
+/// avisar como pedido do dono, que não se refaz como pergunta depois.
+const KIND_GRACE: Duration = Duration::from_secs(60);
 
 static WAKE: LazyLock<Notify> = LazyLock::new(Notify::new);
 
@@ -104,8 +122,7 @@ async fn run(st: Arc<AppState>, groups: Arc<GroupService>) {
             tokio::time::sleep(TICK).await;
             // Lista em erro: não dá para provar que a filha ficou parada o tempo todo.
             let Some(rows) = sub.rows() else { watcher.idle.clear(); continue };
-            let children: Vec<&SessionRow> = rows.iter()
-                .filter(|r| r.linked_by.as_deref().is_some_and(|p| !is_remote(p)) && returnable(&r.provider)).collect();
+            let children: Vec<&SessionRow> = rows.iter().filter(|r| r.linked_by.is_some() && returnable(&r.provider)).collect();
             if !children.is_empty() {
                 watcher.round(&st, &groups.server_id(), &children, &|| sub.rows()).await;
             }
@@ -126,7 +143,7 @@ pub(crate) async fn renamed(st: &AppState, old: &str, new: &str) {
 }
 
 /// Pi, omp e Kimi não têm retorno automático: nem seguram a assinatura da lista.
-fn returnable(provider: &str) -> bool {
+pub(crate) fn returnable(provider: &str) -> bool {
     matches!(Provider::parse(provider), Some(Provider::Claude | Provider::ClaudeHeadless | Provider::Codex | Provider::Antigravity))
 }
 
@@ -215,6 +232,30 @@ struct Watcher {
     rate: RateLimit,
     /// Filhas com registro em `link-returns.json` já conferido nesta vigia.
     known: HashSet<String>,
+    /// Desde quando a filha espera nesta interação (`interaction_id`).
+    asking: HashMap<String, (Instant, String)>,
+    /// Avisos de pergunta ao pai: limite próprio, fora do das respostas.
+    question_rate: RateLimit,
+    question_retry_at: HashMap<String, Instant>,
+    /// Tirar da fila do pai o aviso que perdeu o sentido falhou passageiro: tenta de novo depois disso.
+    cancel_retry_at: HashMap<String, Instant>,
+    /// Filhas com aviso ainda na fila do pai, pela última leitura: a rodada relê o arquivo por elas.
+    open_asks: HashSet<String>,
+    /// O arquivo já foi lido uma vez nesta vigia: aviso pendente de antes do reinício entra em `open_asks`.
+    asks_seeded: bool,
+    /// Última interação avisada (ou já avisada antes do reinício) por filha, nesta vigia: dois menus com o
+    /// mesmo texto são avisos distintos, e falha ao gravar o registro não reavisa.
+    notified: HashMap<String, String>,
+    /// Aviso entregue que o registro não gravou: vale nesta vigia e a gravação se repete, sem reenviar o aviso.
+    unrecorded: HashMap<String, Unrecorded>,
+    /// Desde quando a filha está sem interação com a chave de um aviso ainda gravada.
+    closed: HashMap<String, Instant>,
+    /// Pergunta avisada do registro que fechou, até o pai ouvir como acabou.
+    closing: HashMap<String, Resolving>,
+    /// A avisada que saiu do registro para o aviso da seguinte, ainda à espera de ser contada.
+    parked: HashMap<String, Resolving>,
+    /// Pais Claude nesta rodada: só eles repassam por `AskUserQuestion` com a marca.
+    claude_parents: HashSet<String>,
 }
 
 impl Watcher {
@@ -230,14 +271,24 @@ impl Watcher {
         }
     }
 
-    async fn round(&mut self, st: &AppState, server: &str, children: &[&SessionRow], current: &Rows<'_>) {
+    async fn round(&mut self, st: &Arc<AppState>, server: &str, children: &[&SessionRow], current: &Rows<'_>) {
         let now = Instant::now();
         let present = |n: &String| children.iter().any(|r| &r.name == n);
         self.idle.retain(|n, _| present(n));
         self.handled.retain(|n, _| present(n));
         self.retry_at.retain(|n, _| present(n));
         self.known.retain(|n| present(n));
+        self.asking.retain(|n, _| present(n));
+        self.question_retry_at.retain(|n, _| present(n));
+        self.cancel_retry_at.retain(|n, _| present(n));
+        self.open_asks.retain(|n| present(n));
+        self.notified.retain(|n, _| present(n));
+        self.unrecorded.retain(|n, _| present(n));
+        self.closed.retain(|n, _| present(n));
+        self.closing.retain(|n, _| present(n));
+        self.parked.retain(|n, _| present(n));
         self.rate.forget_old(now);
+        self.question_rate.forget_old(now);
         // Já na primeira vista: o registro criado aqui só deixa voltar resposta posterior a ele.
         let unseen: Vec<String> = children.iter().map(|r| r.name.clone()).filter(|n| !self.known.contains(n)).collect();
         if !unseen.is_empty() {
@@ -245,7 +296,7 @@ impl Watcher {
             match blocking(move || link_state::ensure_linked(&dir, &names, at)).await {
                 Ok(created) => {
                     for child in created {
-                        report(st, &child, "link_returns_entry_missing", "filha ligada sem registro de ligação; só respostas de agora em diante voltam", "");
+                        report(st, &child, "link_returns_entry_missing", "filha ligada sem registro de ligação; só as respostas de agora em diante voltam", "");
                     }
                     self.known.extend(unseen);
                 }
@@ -253,6 +304,35 @@ impl Watcher {
             }
         }
         let mut links: Option<LinkReturns> = None;
+        // Interação já avisada nesta vigia não relê o arquivo; só a que fechou depois do aviso.
+        let asks = !self.asks_seeded || children.iter().any(|r| self.unrecorded.contains_key(&r.name) || match open_interaction(r) {
+            Some(id) => self.notified.get(&r.name) != Some(&id),
+            None => self.open_asks.contains(&r.name) || self.notified.contains_key(&r.name) || self.closed.contains_key(&r.name),
+        });
+        if asks {
+            let dir = st.hangar_dir.clone();
+            let read = match blocking(move || link_state::read(&dir)).await {
+                Ok(read) => read,
+                Err(e) => return unreadable(st, &e),
+            };
+            self.asks_seeded = true;
+            self.claude_parents = current().map(|rows| rows.iter()
+                .filter(|r| matches!(Provider::parse(&r.provider), Some(Provider::Claude | Provider::ClaudeHeadless)))
+                .map(|r| r.name.clone()).collect()).unwrap_or_default();
+            self.open_asks = children.iter().filter(|r| read.get(&r.name).is_some_and(|l| l.asked_queue_id.is_some())
+                || self.unrecorded.get(&r.name).is_some_and(|u| u.queue.is_some())).map(|r| r.name.clone()).collect();
+            for row in children {
+                let Some(link) = read.get(&row.name) else { continue };
+                let mut link = link.clone();
+                if let Some(pending) = self.unrecorded.get(&row.name).cloned() {
+                    let write = pending.clone();
+                    if record_ask(st, &row.name, move |entry| write.apply(entry)).await { self.unrecorded.remove(&row.name); }
+                    pending.apply(&mut link);
+                }
+                self.ask(st, row, &link, now, current).await;
+            }
+            links = Some(read);
+        }
         for row in children {
             if row.state != "idle" {
                 self.idle.remove(&row.name);
@@ -271,16 +351,618 @@ impl Watcher {
                     Err(e) => return unreadable(st, &e),
                 }
             }
-            let check = Check {
+            let mut check = Check {
                 last_reply_at: row.last_reply_at, link: links.as_ref().and_then(|l| l.get(&row.name)).cloned(), now: wall_now(),
-                parent: row.linked_by.as_deref().unwrap_or_default(), server,
+                parent: row.linked_by.as_deref().unwrap_or_default(), server, continues: false,
             };
             self.handled.insert(row.name.clone(), reply_at);
             if !settled(&check) { continue; }
+            check.continues = continues_alone(st, row).await;
             let outcome = give_back(st, row, &check, reply_at, &mut self.rate, current).await;
             self.finish(&row.name, outcome, now);
         }
     }
+}
+
+/// O que fazer nesta rodada com a interação aberta da filha.
+#[derive(Debug, PartialEq)]
+enum QuestionStep {
+    /// Avisar o pai com este texto.
+    Send(String),
+    /// A interação avisada sumiu: tirar da fila do pai a linha do aviso, se ainda espera.
+    Cancel(String),
+    /// Aberta há menos de `SETTLE`.
+    Wait,
+    Skip,
+    /// Avisos demais desta filha na janela de `RATE_WINDOW`.
+    Limited,
+    /// A interação avisada fechou sem linha na fila: a chave gravada sai, ou o próximo pedido de mesmo texto,
+    /// depois de um reinício, seria dado como já avisado.
+    Forget,
+    /// A pergunta avisada (`tool_use_id`) que chegou ao pai sumiu da linha, ou outra abriu no lugar dela: o
+    /// transcript da filha diz se acabou e como.
+    Closed(String),
+}
+
+impl Watcher {
+    /// Decisão pura sobre a linha e o registro da filha; só mexe no relógio da espera e consulta o limite.
+    fn question_step(&mut self, row: &SessionRow, link: &LinkReturn, kind: Option<&InteractionKind>, now: Instant) -> QuestionStep {
+        let child = &row.name;
+        let Some(id) = open_interaction(row) else {
+            self.asking.remove(child);
+            if let Some(queued) = &link.asked_queue_id { return QuestionStep::Cancel(queued.clone()); }
+            if link.asked_key.is_some() {
+                // Fechada depois de avisada nesta vigia, ou fechada há `SETTLE`: logo depois do reinício o pedido ainda
+                // aberto pode voltar com outro ID, e a chave é o que segura o aviso repetido.
+                let since = *self.closed.entry(child.clone()).or_insert(now);
+                if !self.notified.contains_key(child) && now - since < SETTLE { return QuestionStep::Wait; }
+                return match &link.asked_call { Some(call) => QuestionStep::Closed(call.clone()), None => QuestionStep::Forget };
+            }
+            // Nada gravado a limpar: a vigia esquece a interação fechada e para de reler o arquivo por ela.
+            self.closed.remove(child);
+            self.notified.remove(child);
+            return QuestionStep::Skip;
+        };
+        self.closed.remove(child);
+        let since = match self.asking.get(child) {
+            Some((since, seen)) if *seen == id => *since,
+            _ => { self.asking.insert(child.clone(), (now, id.clone())); now }
+        };
+        let relay = row.linked_by.as_ref().is_some_and(|parent| self.claude_parents.contains(parent));
+        let reask = reask(link, row);
+        let text = question_message(child, &id, row, kind, relay, reask);
+        let asked = match self.notified.get(child) {
+            Some(notified) => *notified == id,
+            // Vigia nova (reinício): o ID antigo morreu, vale a chave gravada, que o reinício não muda.
+            None => link.asked_key.as_deref() == Some(ask_key(&id, kind, &text).as_str()),
+        };
+        if asked {
+            self.notified.insert(child.clone(), id);
+            return QuestionStep::Skip;
+        }
+        if let Some(queued) = &link.asked_queue_id { return QuestionStep::Cancel(queued.clone()); }
+        // Outra pergunta no lugar da avisada (Q1 → Q2 sem passar pela linha vazia): a avisada se resolve antes do aviso
+        // novo. A mesma chamada com outro ID é a mesma pergunta depois de reabrir, e só ganha o ID novo.
+        // Dá à avisada `SETTLE` para ser contada antes; depois o aviso novo sai e ela segue sendo resolvida à parte. Sem a
+        // chamada da aberta não há como dizer que é outra pergunta.
+        if let Some(call) = &link.asked_call && question_call(row).is_some_and(|open| open != *call) && now - since < SETTLE {
+            return QuestionStep::Closed(call.clone());
+        }
+        if now - since < SETTLE { return QuestionStep::Wait; }
+        // A resposta do pai ainda à espera da rota pode fechar a pergunta: o aviso espera o desfecho dela.
+        if reask == Reask::Pending { return QuestionStep::Wait; }
+        if kind.is_none() && now - since < SETTLE + KIND_GRACE { return QuestionStep::Wait; }
+        if !self.question_rate.allow(child, now) { return QuestionStep::Limited; }
+        QuestionStep::Send(text)
+    }
+
+    /// Avisa o pai da interação aberta da filha, ou tira da fila dele o aviso que perdeu o sentido.
+    async fn ask(&mut self, st: &Arc<AppState>, row: &SessionRow, link: &LinkReturn, now: Instant, current: &Rows<'_>) {
+        let child = row.name.as_str();
+        let parent = row.linked_by.as_deref().unwrap_or_default();
+        let id = open_interaction(row);
+        // Na espera da nova tentativa só o cancelamento da linha que perdeu o sentido segue.
+        // Pai de outra máquina não recebe aviso de pergunta: o `child_answer` só alcança filha desta máquina.
+        if parent.is_empty() || is_remote(parent) { return; }
+        self.parked_question(st, row, link, now, current).await;
+        // A mesma chamada aberta de novo: o fechamento visto era a filha reabrindo.
+        if self.closing.get(child).is_some_and(|pending| question_call(row).as_deref() == Some(pending.call.as_str())) { self.closing.remove(child); }
+        if id.is_some() && self.question_retry_at.get(child).is_some_and(|t| now < *t) { return; }
+        let kind = match id.as_deref() {
+            Some(id) if self.notified.get(child).map(String::as_str) != Some(id) => interaction_kind(st, child, id).await,
+            _ => None,
+        };
+        match self.question_step(row, link, kind.as_ref(), now) {
+            QuestionStep::Wait | QuestionStep::Skip => {}
+            QuestionStep::Limited => {
+                report(st, child, "link_question_rate_limited", "perguntas demais da filha em 10 min; não avisa o pai", "");
+                self.question_retry_at.insert(child.to_owned(), now + BACKOFF);
+            }
+            QuestionStep::Forget => {
+                // Gravação que falha mantém `notified`: o próximo pedido de mesmo texto é outro aviso, e tenta de novo.
+                self.unrecorded.remove(child);
+                self.closing.remove(child);
+                if record_ask(st, child, |entry| if entry.asked_queue_id.is_none() { forget_asked(entry); }).await {
+                    self.notified.remove(child);
+                    self.closed.remove(child);
+                }
+            }
+            QuestionStep::Closed(call) => self.closed_question(st, row, link, &call, now, current).await,
+            QuestionStep::Cancel(queued) => {
+                if self.cancel_retry_at.get(child).is_some_and(|t| now < *t) { return; }
+                let cancelled = crate::session_write::control::cancel_waiting(st, parent, &queued).await;
+                let settled = cancel_settled(&cancelled);
+                // Com o pai ocupado só a primeira falha da série vai ao diário; as novas tentativas não.
+                if let Err(code) = &cancelled && (settled || !self.cancel_retry_at.contains_key(child)) {
+                    report(st, child, "link_question_cancel_failed", "pergunta já resolvida segue na fila do pai", code);
+                }
+                // Pai ocupado ou acordando: a linha segue registrada e a tentativa volta depois.
+                if !settled {
+                    self.cancel_retry_at.insert(child.to_owned(), now + BACKOFF);
+                    return;
+                }
+                self.cancel_retry_at.remove(child);
+                self.open_asks.remove(child);
+                // Tirado antes de entregar, o pai nunca leu o aviso: a chamada sai junto, e não há o que contar a ele. A
+                // interação fechada leva a chave; trocada por outra, a chave fica até a nova ser avisada. Já fora da
+                // fila, o pai leu: a chamada fica, e a pergunta se resolve pelo `Closed`.
+                let unseen = cancelled == Ok(true);
+                let forget = id.is_none() && unseen;
+                match self.unrecorded.get_mut(child) {
+                    Some(_) if forget => { self.unrecorded.remove(child); }
+                    Some(pending) => { pending.queue = None; if unseen { pending.call = None; } }
+                    None => {}
+                }
+                let cleared = record_ask(st, child, move |entry| if entry.asked_queue_id.as_deref() == Some(queued.as_str()) {
+                    entry.asked_queue_id = None;
+                    if unseen { entry.asked_call = None; }
+                    if forget { forget_asked(entry); }
+                }).await;
+                if forget && cleared { self.notified.remove(child); }
+                // Entregue e fechada: a filha segue relida até o `Closed` contar o fim, mesmo sem `notified` (reinício).
+                if id.is_none() && !unseen { self.closed.entry(child.to_owned()).or_insert(now); }
+            }
+            QuestionStep::Send(text) => {
+                let Some(id) = id else { return };
+                let key = ask_key(&id, kind.as_ref(), &text);
+                let call = (kind == Some(InteractionKind::Question)).then(|| question_call(row)).flatten();
+                // A avisada antes desta, ainda sem fim contado, sai do registro e é resolvida à parte.
+                if let Some(old) = link.asked_call.clone().filter(|old| call.as_ref() != Some(old)) {
+                    let pending = self.closing.remove(child).filter(|pending| pending.call == old)
+                        .unwrap_or_else(|| Resolving::new(&old, link.asked_key.as_deref().unwrap_or(&old), now));
+                    self.parked.insert(child.to_owned(), pending);
+                }
+                let ((status, answer), queued) = crate::session_write::input::deliver_reply_entry(st, parent, &text).await;
+                if !status.is_success() {
+                    let code = answer["detail"]["code"].as_str().unwrap_or("erro_envio_falhou_desconhecida");
+                    report(st, child, code, "pergunta da filha não chegou ao pai", &status.as_u16().to_string());
+                    if transient(status) { self.question_retry_at.insert(child.to_owned(), now + BACKOFF); return; }
+                    // Recusa de vez (pai sumiu, pedido recusado): esta pergunta não insiste, e o pai, que não a recebeu,
+                    // não ouve como ela acabou.
+                    self.notified.insert(child.to_owned(), id);
+                    let pending = Unrecorded { key, queue: None, call: None };
+                    let write = pending.clone();
+                    if record_ask(st, child, move |entry| write.apply(entry)).await { self.unrecorded.remove(child); } else { self.unrecorded.insert(child.to_owned(), pending); }
+                    return;
+                }
+                self.question_rate.record(child, now);
+                if queued.is_some() { self.open_asks.insert(child.to_owned()); }
+                self.notified.insert(child.to_owned(), id);
+                // Sem o registro gravado, o aviso fica na memória e a gravação se repete: a pergunta que fechar ainda tira a
+                // linha da fila do pai e conta o fim pela chamada.
+                let pending = Unrecorded { key, queue: queued, call };
+                let write = pending.clone();
+                if record_ask(st, child, move |entry| write.apply(entry)).await { self.unrecorded.remove(child); } else { self.unrecorded.insert(child.to_owned(), pending); }
+                st.diag.record_line(forwarded_line(child));
+            }
+        }
+    }
+
+    /// A pergunta avisada do registro não está mais aberta como estava: conta ao pai como ela acabou e solta o registro.
+    async fn closed_question(&mut self, st: &Arc<AppState>, row: &SessionRow, link: &LinkReturn, call: &str, now: Instant, current: &Rows<'_>) {
+        let child = row.name.as_str();
+        let mut pending = match self.closing.remove(child) {
+            Some(pending) if pending.call == call => pending,
+            _ => Resolving::new(call, link.asked_key.as_deref().unwrap_or(call), now),
+        };
+        if resolve(st, row, &link.parent_answers, &mut pending, now, current).await == Resolved::Wait {
+            self.closing.insert(child.to_owned(), pending);
+            return;
+        }
+        // Contado: a gravação que falha deixa a pendência marcada como contada, e a próxima rodada só solta.
+        pending.told = true;
+        if !self.release(st, child, call).await { self.closing.insert(child.to_owned(), pending); }
+    }
+
+    /// A pergunta tirada do registro para o aviso da seguinte segue sendo resolvida sozinha, sem segurar o aviso.
+    async fn parked_question(&mut self, st: &Arc<AppState>, row: &SessionRow, link: &LinkReturn, now: Instant, current: &Rows<'_>) {
+        let child = row.name.as_str();
+        let Some(mut pending) = self.parked.remove(child) else { return };
+        if resolve(st, row, &link.parent_answers, &mut pending, now, current).await == Resolved::Wait {
+            self.parked.insert(child.to_owned(), pending);
+            return;
+        }
+        let (call, notice) = (pending.call.clone(), pending.notice.clone());
+        record_ask(st, child, move |entry| entry.parent_answers.retain(|mark| mark.call.as_deref() != Some(call.as_str()) && mark.id != notice)).await;
+    }
+
+    /// Solta a pergunta resolvida do registro. `false` = a gravação falhou.
+    async fn release(&mut self, st: &AppState, child: &str, call: &str) -> bool {
+        self.unrecorded.remove(child);
+        let call = call.to_owned();
+        let written = record_ask(st, child, move |entry| if entry.asked_call.as_deref() == Some(call.as_str()) && entry.asked_queue_id.is_none() { forget_asked(entry); }).await;
+        if written {
+            self.notified.remove(child);
+            self.closed.remove(child);
+            self.closing.remove(child);
+        }
+        written
+    }
+}
+
+/// Pergunta avisada que fechou, até o pai ouvir como acabou. O fim lido fica guardado: a filha que segue
+/// trabalhando empurra o resultado para fora da janela lida antes de o pai ocupado receber o recado.
+#[derive(Clone, Debug)]
+struct Resolving {
+    call: String,
+    /// `interaction_id` citado no aviso ao pai.
+    notice: String,
+    since: Instant,
+    closure: Option<Closure>,
+    retry_at: Option<Instant>,
+    unread_reported: bool,
+    told: bool,
+}
+
+impl Resolving {
+    fn new(call: &str, notice: &str, now: Instant) -> Self {
+        Self { call: call.to_owned(), notice: notice.to_owned(), since: now, closure: None, retry_at: None, unread_reported: false, told: false }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Resolved { Wait, Done }
+
+/// Decide e conta ao pai o fim de uma pergunta avisada, se ninguém da parte dele a respondeu.
+async fn resolve(st: &Arc<AppState>, row: &SessionRow, marks: &[ParentAnswer], pending: &mut Resolving, now: Instant, current: &Rows<'_>) -> Resolved {
+    let child = row.name.as_str();
+    let parent = row.linked_by.as_deref().unwrap_or_default();
+    if pending.told { return Resolved::Done; }
+    if pending.retry_at.is_some_and(|t| now < t) { return Resolved::Wait; }
+    match parent_mark(marks, &pending.call, Some(&pending.notice), wall_now(), answering) {
+        // A rota do pai ainda não respondeu: se recusar, a resposta foi do dono.
+        Mark::Pending => return Resolved::Wait,
+        Mark::Confirmed => return Resolved::Done,
+        Mark::None => {}
+    }
+    if pending.closure.is_none() {
+        match read_closure(row, &pending.call).await {
+            Ok(found) => pending.closure = found,
+            Err(e) if !pending.unread_reported => {
+                report(st, child, "link_question_answer_unreadable", "resposta dada na filha ilegível", &io_kind(&e));
+                pending.unread_reported = true;
+            }
+            Err(_) => {}
+        }
+    }
+    let Some(closure) = pending.closure.clone() else {
+        // Sem resultado a pergunta não acabou: é a filha reabrindo, e o pai não ouve um fim que não houve.
+        if now - pending.since < CLOSE_GIVE_UP { return Resolved::Wait; }
+        report(st, child, "link_question_closed_without_result", "pergunta avisada sumiu sem resultado; o pai não é avisado", "");
+        return Resolved::Done;
+    };
+    if tell_parent(st, parent, child, &pending.call, &pending.notice, Some(&closure), current).await == Told::Retry {
+        pending.retry_at = Some(now + BACKOFF);
+        return Resolved::Wait;
+    }
+    Resolved::Done
+}
+
+/// Chave, chamada e marcas da resposta saem juntas: deixadas, valeriam para a próxima pergunta. Marca de outra
+/// pergunta, ainda à espera da rota, fica.
+fn forget_asked(entry: &mut LinkReturn) {
+    let (key, call) = (entry.asked_key.take(), entry.asked_call.take());
+    entry.parent_answers.retain(|mark| !(call.is_some() && mark.call == call || key.as_deref() == Some(mark.id.as_str())));
+}
+
+/// O aviso entregue como o registro o guarda.
+#[derive(Clone, Debug)]
+struct Unrecorded { key: String, queue: Option<String>, call: Option<String> }
+
+impl Unrecorded {
+    fn apply(&self, entry: &mut LinkReturn) {
+        entry.asked_key = Some(self.key.clone());
+        entry.asked_queue_id = self.queue.clone();
+        entry.asked_call = self.call.clone();
+    }
+}
+
+/// Chave gravada do aviso, que vale depois de reiniciar, quando o `interaction_id` nasce outro. A pergunta
+/// fica pelo ID: o antigo morreu e o pai precisa do novo para o `child_answer`, então ela vai de novo uma
+/// vez. Menu e permissão ficam pelo texto do aviso, que não cita o ID: não se repetem.
+fn ask_key(id: &str, kind: Option<&InteractionKind>, text: &str) -> String {
+    if kind == Some(&InteractionKind::Question) { return id.to_owned(); }
+    let digest = ring::digest::digest(&ring::digest::SHA256, text.as_bytes());
+    let hex: String = digest.as_ref()[..16].iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("{NOTICE_KEY}{hex}")
+}
+
+/// Grava a pergunta avisada no registro da filha; falha vai ao diário (`notified` segura o reaviso). `true` = gravado.
+async fn record_ask(st: &AppState, child: &str, change: impl FnOnce(&mut LinkReturn) + Send + 'static) -> bool {
+    let (dir, name) = (st.hangar_dir.clone(), child.to_owned());
+    let written = blocking(move || link_state::update(&dir, |all| { if let Some(entry) = all.get_mut(&name) { change(entry); } })).await;
+    if let Err(e) = &written { report(st, child, "link_returns_write_failed", "pergunta da filha avisada não gravada", &io_kind(e)); }
+    written.is_ok()
+}
+
+fn forwarded_line(child: &str) -> serde_json::Value {
+    serde_json::json!({"evento": "rust.link_question_forwarded", "nivel": "ok", "sessao": child, "codigo": "link_question_forwarded"})
+}
+
+/// A interação que a filha espera: o formulário da pergunta vence o menu, que é o mesmo pedido na tela. O
+/// `child_status` publica a mesma, que é a que o aviso cita e o `/answer` confere.
+pub(crate) fn open_interaction(row: &SessionRow) -> Option<String> {
+    if row.state != "awaiting_input" { return None; }
+    row.ask_form.as_ref().and_then(|form| form["interaction_id"].as_str()).or(row.interaction_id.as_deref())
+        .filter(|id| !id.is_empty()).map(str::to_owned)
+}
+
+/// O cancelamento do aviso acabou: tirado, já fora da fila, ou recusado de vez. Falha passageira não.
+fn cancel_settled(cancelled: &Result<bool, String>) -> bool {
+    let Err(code) = cancelled else { return true };
+    !(matches!(code.as_str(), "busy" | "asleep_waking" | "runtime_watcher" | "runtime_unhealthy" | "other_terminal_starting" | "session_transfer_busy")
+        || code == crate::runtime::gateway::ASLEEP_WAKING || code == crate::runtime::codex_relaunch::STARTING)
+}
+
+/// O tipo pela identidade publicada; vínculo ou ID ilegível é `None`: espera `KIND_GRACE`, depois vale como permissão.
+async fn interaction_kind(st: &AppState, child: &str, id: &str) -> Option<InteractionKind> {
+    let runtime = st.state.runtime.get()?;
+    let binding = runtime.interaction_binding_readonly(child).await.ok()?;
+    st.interactions.expected(&binding, Some(id)).ok().map(|expected| expected.target.kind)
+}
+
+fn cut(text: &str, max: usize) -> String {
+    let text = text.trim();
+    if text.chars().count() <= max { return text.to_owned(); }
+    let mut cut: String = text.chars().take(max).collect();
+    cut.push('…');
+    cut
+}
+
+/// Perguntas abertas como (texto, opções): o formulário inteiro quando há, senão a pergunta da linha.
+fn asked_items(row: &SessionRow) -> Vec<(String, Vec<String>)> {
+    let form = row.ask_form.clone().and_then(|form| serde_json::from_value::<hangar_api::ask::AskQuestion>(form).ok());
+    match form.filter(|form| !form.questions.is_empty()) {
+        Some(form) => form.questions.into_iter().map(|q| (q.question, q.options.into_iter().map(|o| o.label).collect())).collect(),
+        None => vec![(row.question.clone().unwrap_or_default(), row.options.clone().unwrap_or_default())],
+    }
+}
+
+/// A pergunta aberta diante do aviso gravado: outra chamada é nova; a mesma chamada com outro ID (reinício, filha
+/// reabrindo) segue aberta, e as marcas do pai dizem se a resposta dele ainda pode fechá-la.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Reask {
+    New,
+    /// A rota da resposta do pai ainda não respondeu.
+    Pending,
+    /// O pai respondeu e a pergunta não fechou.
+    NotClosed,
+    /// Nada do pai chegou à pergunta (recado não responde pergunta).
+    Unanswered,
+}
+
+fn reask(link: &LinkReturn, row: &SessionRow) -> Reask {
+    let Some(call) = link.asked_call.as_deref().filter(|call| question_call(row).as_deref() == Some(*call)) else { return Reask::New };
+    match parent_mark(&link.parent_answers, call, link.asked_key.as_deref(), wall_now(), answering) {
+        Mark::Pending => Reask::Pending,
+        Mark::Confirmed => Reask::NotClosed,
+        Mark::None => Reask::Unanswered,
+    }
+}
+
+/// Só a pergunta (`Question`) convida o pai a responder; menu, plano e permissão são do dono.
+fn question_message(child: &str, id: &str, row: &SessionRow, kind: Option<&InteractionKind>, relay: bool, reask: Reask) -> String {
+    if kind != Some(&InteractionKind::Question) {
+        let text = row.question.as_deref().or(row.label.as_deref()).filter(|t| !t.trim().is_empty()).unwrap_or("sem texto");
+        return format!("[de: {child}] pedido esperando o dono: {}. O dono decide no app.", cut(text, ASK_CHARS));
+    }
+    let items = asked_items(row);
+    let same = format!("[de: {child}] a mesma pergunta já avisada, ainda aberta, agora com interaction_id {id} (o anterior não vale mais).");
+    let mut text = match reask {
+        Reask::New | Reask::Pending => format!("[de: {child}] pergunta (interaction_id {id}):"),
+        Reask::NotClosed => format!("{same} Sua resposta anterior não a fechou: responda de novo com o ID novo:"),
+        Reask::Unanswered => format!("{same} Nenhuma resposta a fechou (recado não responde pergunta): responda com o ID novo:"),
+    };
+    for (n, (question, options)) in items.iter().enumerate() {
+        if items.len() > 1 { text.push_str(&format!("\n{}) {}", n + 1, cut(question, ASK_CHARS))); } else { text.push_str(&format!(" {}", cut(question, ASK_CHARS))); }
+        for (i, option) in options.iter().enumerate() { text.push_str(&format!("\n{}. {}", i + 1, cut(option, ASK_CHARS))); }
+    }
+    text.push_str(&format!("\nResponda com child_answer (alvo {child}, interaction_id {id})."));
+    text.push_str(&format!("\nSem a tool child_answer: {ANSWER_COMMAND} {child} {id} <n.º da opção | \"{}resposta livre\">.", hangar_delegation::answer::TEXT_PREFIX));
+    text.push_str("\nPergunta de senha ou token não se responde por child_answer nem pelo comando: fica com o dono, na filha.");
+    if let Some(call) = question_call(row).filter(|_| relay) {
+        text.push_str(&format!("\nSe for perguntar ao dono, use AskUserQuestion com metadata {{source: \"{RELAY_SOURCE}{call}\"}}."));
+    }
+    text
+}
+
+/// `tool_use_id` da pergunta aberta na linha: o mesmo depois de reiniciar, quando o `interaction_id` nasce outro.
+pub(crate) fn question_call(row: &SessionRow) -> Option<String> {
+    row.ask_form.as_ref().and_then(|form| form["tool_use_id"].as_str()).filter(|call| !call.is_empty()).map(str::to_owned)
+}
+
+/// Quanto a marca do `child_answer` ainda à espera da rota segura a decisão; passada, vale como não respondida.
+const PENDING_ANSWER: f64 = 120.0;
+/// Pergunta que sumiu sem resultado no transcript (filha reabrindo): espera isto antes de contar ao pai que acabou.
+const CLOSE_GIVE_UP: Duration = Duration::from_secs(600);
+
+/// Marcas guardadas por filha: tentativas antigas saem primeiro.
+const ANSWER_MARKS: usize = 8;
+
+/// O pai (ou o servidor, pela pergunta de repasse dele) vai responder com este ID. A chamada vai junto quando o
+/// aviso já está gravado; antes disso o ID basta, porque o `asked_key` gravado depois é esse mesmo ID.
+fn mark_answering(entry: &mut LinkReturn, id: &str, attempt: &str, now: f64) {
+    let call = (entry.asked_key.as_deref() == Some(id)).then(|| entry.asked_call.clone()).flatten();
+    entry.parent_answers.push(ParentAnswer { attempt: attempt.to_owned(), id: id.to_owned(), call, at: now, confirmed: false });
+    let excess = entry.parent_answers.len().saturating_sub(ANSWER_MARKS);
+    entry.parent_answers.drain(..excess);
+}
+
+/// A rota respondeu esta tentativa: saiu (ou pode ter saído) confirma a marca dela; recusada, só ela sai.
+fn settle_answer(entry: &mut LinkReturn, attempt: &str, sent: bool) {
+    if sent {
+        if let Some(mark) = entry.parent_answers.iter_mut().find(|mark| mark.attempt == attempt) { mark.confirmed = true; }
+    } else {
+        entry.parent_answers.retain(|mark| mark.attempt != attempt || mark.confirmed);
+    }
+}
+
+/// Grava a marca antes da rota, porque a pergunta pode fechar já na resposta. `None` = não gravou: não responda.
+pub(crate) async fn parent_answering(st: &AppState, child: &str, id: &str) -> Option<String> {
+    let (id, now, attempt) = (id.to_owned(), wall_now(), crate::mods::state::random_hex(16));
+    let mark = attempt.clone();
+    if !record_ask(st, child, move |entry| mark_answering(entry, &id, &mark, now)).await { return None; }
+    if let Ok(mut running) = ANSWERING.lock() { running.insert(attempt.clone()); }
+    Some(attempt)
+}
+
+pub(crate) async fn parent_answer_settled(st: &AppState, child: &str, attempt: &str, sent: bool) {
+    if let Ok(mut running) = ANSWERING.lock() { running.remove(attempt); }
+    let attempt = attempt.to_owned();
+    record_ask(st, child, move |entry| settle_answer(entry, &attempt, sent)).await;
+}
+
+/// Saiu ou pode ter saído: só o que prova que nada chegou à pergunta tira a marca do pai.
+pub(crate) fn answer_maybe_sent(status: u16, value: &serde_json::Value) -> bool {
+    const NOTHING_SENT: [&str; 11] = ["erro_interacao_desatualizada", "erro_interacao_sem_identidade", "erro_interacao_indisponivel",
+        "erro_sem_resposta", "erro_resposta_nao_entregue", "erro_terminal_aberto", "erro_codex_resposta_invalida",
+        "erro_corpo_invalido", "erro_permissao_do_dono", "runtime_unhealthy", "session_transfer_busy"];
+    if (200..300).contains(&status) { return true; }
+    !(matches!(status, 401 | 403 | 404 | 422) || value["detail"]["code"].as_str().is_some_and(|code| NOTHING_SENT.contains(&code)))
+}
+
+#[derive(Debug, PartialEq)]
+enum Mark { None, Pending, Confirmed }
+
+/// Quem respondeu a pergunta avisada `call`, pelas marcas: pela chamada, ou pelo ID do aviso. A marca da rota
+/// ainda rodando neste processo segura sem prazo; a de antes de um reinício, só por `PENDING_ANSWER`.
+fn parent_mark(marks: &[ParentAnswer], call: &str, notice: Option<&str>, now: f64, running: impl Fn(&str) -> bool) -> Mark {
+    let mine = || marks.iter().filter(|mark| mark.call.as_deref() == Some(call) || notice == Some(mark.id.as_str()));
+    if mine().any(|mark| mark.confirmed) { Mark::Confirmed }
+    else if mine().any(|mark| running(&mark.attempt) || now - mark.at < PENDING_ANSWER) { Mark::Pending }
+    else { Mark::None }
+}
+
+/// Tentativas de resposta cuja rota ainda não voltou, neste processo.
+static ANSWERING: LazyLock<std::sync::Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+fn answering(attempt: &str) -> bool { ANSWERING.lock().is_ok_and(|running| running.contains(attempt)) }
+
+/// Como a pergunta avisada acabou na filha, pelo resultado da chamada dela no transcript.
+#[derive(Clone, Debug, PartialEq)]
+enum Closure {
+    Answer(String),
+    /// Respondida, mas a pergunta tinha item secreto: o texto não sai da filha.
+    Secret,
+    /// Recusada, Esc ou interrompida: ninguém respondeu.
+    Declined,
+}
+
+/// O resultado da chamada `call`; `None` = ainda sem resultado (aberta, ou a filha reabrindo).
+fn closure_of(events: &[ChatEvent], call: &str) -> Option<Closure> {
+    let result = events.iter().rev().find(|e| e.kind == ChatKind::ToolResult && e.tool_use_id.as_deref() == Some(call))?;
+    let text = result.result.as_deref().map(str::trim).unwrap_or_default();
+    // Só o envelope que a CLI grava na recusa; a mesma frase dentro de uma resposta é resposta.
+    let refused = text.starts_with("[Request interrupted by user") || text.starts_with("The user doesn't want to proceed with this tool use");
+    if result.is_error == Some(true) || refused || text.is_empty() { return Some(Closure::Declined); }
+    let asked = events.iter().rev().find(|e| e.kind == ChatKind::ToolUse && e.tool_use_id.as_deref() == Some(call));
+    // A chamada fora da janela lida não prova que nada era secreto.
+    let secret = asked.and_then(|e| e.tool_input.as_ref()).is_none_or(|input| input.get("questions").and_then(|q| q.as_array())
+        .is_some_and(|items| items.iter().any(|item| item["isSecret"] == true)));
+    Some(if secret { Closure::Secret } else { Closure::Answer(cut(text, ANSWER_CHARS)) })
+}
+
+async fn read_closure(row: &SessionRow, call: &str) -> io::Result<Option<Closure>> {
+    let (Some(provider), Some(jsonl)) = (Provider::parse(&row.provider), row.jsonl.clone().filter(|j| !j.is_empty())) else { return Ok(None) };
+    let call = call.to_owned();
+    blocking(move || {
+        let events = merged_history_capped(&HistoryRequest {
+            provider, jsonl: PathBuf::from(jsonl), queue: None, limit: Some(ANSWER_WINDOW), tail_window: TAIL_WINDOW,
+        }, MAX_READ)?;
+        Ok(closure_of(&events, &call))
+    }).await
+}
+
+/// A pergunta aberta do pai que repassa a da filha, pela marca no `metadata.source`: (`interaction_id`, formulário).
+fn relay_question(parent: &SessionRow, source: &str) -> Option<(String, serde_json::Value)> {
+    let form = parent.ask_form.as_ref().filter(|form| form["source"].as_str() == Some(source))?;
+    Some((open_interaction(parent)?, form.clone()))
+}
+
+/// Resposta livre que o `/answer` do pai aceita: sem terminal e pelo plugin qualquer pergunta; pelas teclas, a
+/// múltipla escolha não tem prova de que "Type something" leva o texto, e vai o recado.
+fn relay_typable(form: &serde_json::Value, headless: bool, plugin: bool) -> bool {
+    headless || plugin || !form["questions"].as_array().into_iter().flatten().any(|q| q["multiSelect"] == true)
+}
+
+/// O mesmo texto livre em cada pergunta do formulário; o campo de texto vem depois das opções.
+fn free_text_body(form: &serde_json::Value, interaction_id: &str, text: &str) -> serde_json::Value {
+    let answers: Vec<serde_json::Value> = form["questions"].as_array().into_iter().flatten()
+        .map(|q| serde_json::json!({"kind": "text", "value": text, "type_index": q["options"].as_array().map_or(0, Vec::len)}))
+        .collect();
+    serde_json::json!({"answers": answers, "interaction_id": interaction_id})
+}
+
+/// Caractere de controle que o `/answer` recusa vira espaço; parágrafo e tabulação ficam.
+fn plain(text: &str) -> String {
+    text.chars().map(|c| if c.is_control() && !matches!(c, '\n' | '\t') { ' ' } else { c }).collect()
+}
+
+/// Vai em texto livre porque o `/answer` do pai o aceita sem escolher uma das opções que ele montou ao repassar.
+fn relay_answer_text(child: &str, closure: Option<&Closure>) -> String {
+    plain(&match closure {
+        Some(Closure::Answer(answer)) => format!("Respondida pelo dono na filha {child}: {}. Não repita nem mande à filha.", answer.trim_end_matches('.')),
+        Some(Closure::Secret) => format!("Respondida pelo dono na filha {child} (resposta omitida: pergunta secreta). Não repita nem mande à filha."),
+        Some(Closure::Declined) | None => format!("Encerrada na filha {child} sem resposta. Não repita nem mande à filha."),
+    })
+}
+
+/// Recado ao pai sem pergunta de repasse aberta (pai Codex, pai livre, ou sem a marca).
+fn answered_message(child: &str, id: &str, closure: Option<&Closure>) -> String {
+    let what = match closure {
+        Some(Closure::Answer(answer)) => format!("foi respondida pelo dono na filha: {}", answer.trim_end_matches('.')),
+        Some(Closure::Secret) => "foi respondida pelo dono na filha (resposta omitida: pergunta secreta)".to_owned(),
+        Some(Closure::Declined) | None => "foi encerrada na filha sem resposta".to_owned(),
+    };
+    format!("[de: {child}] a pergunta (interaction_id {id}) {what}. Não responda nem repita.")
+}
+
+#[derive(Debug, PartialEq)]
+enum Told { Done, Retry }
+
+/// A pergunta aberta do pai é do plugin: a resposta livre vai inteira, sem teclas.
+async fn plugin_question(st: &AppState, name: &str, id: &str) -> bool {
+    let Some(runtime) = st.state.runtime.get() else { return false };
+    let Ok(binding) = runtime.interaction_binding_readonly(name).await else { return false };
+    st.interactions.expected(&binding, Some(id)).is_ok_and(|expected| expected.target.request_key.starts_with("plugin:"))
+}
+
+/// Fecha a pergunta de repasse do pai pelo `/answer`, ou manda o recado pela fila quando não há uma que aceite o texto.
+async fn tell_parent(st: &Arc<AppState>, parent: &str, child: &str, call: &str, notice_id: &str, closure: Option<&Closure>,
+    current: &Rows<'_>) -> Told {
+    let source = format!("{RELAY_SOURCE}{call}");
+    let relay = current().and_then(|rows| rows.iter().find(|r| r.name == parent)
+        .and_then(|r| relay_question(r, &source).map(|(id, form)| (id, form, r.headless))));
+    if let Some((interaction_id, form, headless)) = relay
+        && relay_typable(&form, headless, headless || plugin_question(st, parent, &interaction_id).await) {
+        // O pai pode ser filha ligada também: a resposta que o servidor dá na pergunta dele não é do dono.
+        if let Some(attempt) = parent_answering(st, parent, &interaction_id).await {
+            let body = free_text_body(&form, &interaction_id, &relay_answer_text(child, closure));
+            let (status, value) = crate::session_write::answer::answer_as_owner(st, parent, &body).await;
+            let sent = answer_maybe_sent(status.as_u16(), &value);
+            parent_answer_settled(st, parent, &attempt, sent).await;
+            if sent {
+                st.diag.record_line(answered_line(child));
+                return Told::Done;
+            }
+            let code = value["detail"]["code"].as_str().unwrap_or("erro_resposta_desconhecida").to_owned();
+            report(st, child, &code, "resposta dada na filha não fechou a pergunta do pai", &status.as_u16().to_string());
+            // Pergunta do pai trocada ou fechada nesse meio: segue o recado. Pai ocupado tenta de novo.
+            if !matches!(code.as_str(), "erro_interacao_desatualizada" | "erro_interacao_sem_identidade") && transient(status) { return Told::Retry; }
+        }
+    }
+    let (status, value) = crate::session_write::input::deliver_reply(st, parent, &answered_message(child, notice_id, closure)).await;
+    if status.is_success() {
+        st.diag.record_line(answered_line(child));
+        return Told::Done;
+    }
+    let code = value["detail"]["code"].as_str().unwrap_or("erro_envio_falhou_desconhecida");
+    report(st, child, code, "resposta dada na filha não chegou ao pai", &status.as_u16().to_string());
+    if transient(status) { Told::Retry } else { Told::Done }
+}
+
+fn answered_line(child: &str) -> serde_json::Value {
+    serde_json::json!({"evento": "rust.link_question_answered_in_child", "nivel": "ok", "sessao": child, "codigo": "link_question_answered_in_child"})
 }
 
 /// O que a decisão precisa saber da filha, já lido.
@@ -292,42 +974,82 @@ pub(crate) struct Check<'a> {
     pub parent: &'a str,
     /// Id desta máquina; vazio quando não configurado.
     pub server: &'a str,
+    /// O continuar sozinho vai seguir o turno parado no erro (`continues_alone`).
+    pub continues: bool,
 }
 
 /// Critério 3 pela linha (parada há `SETTLE` e provedor devolvível já filtrados no `round`): resposta
-/// nova desde a ligação e o último retorno, com menos de `MAX_AGE`.
+/// nova desde o último retorno, com menos de `MAX_AGE`. Sem retorno ainda, a de antes da ligação também
+/// passa, e o `decide` só a aceita se for a do `initial_prompt`: a filha de outra máquina é ligada
+/// depois de abrir e pode responder antes. A entrada recuperada não sabe quando a ligação foi feita: só
+/// resposta posterior a ela.
 fn settled(c: &Check) -> bool {
     let (Some(at), Some(link)) = (c.last_reply_at, &c.link) else { return false };
-    let since = link.returned_at.map_or(link.linked_at, |r| r.max(link.linked_at));
-    at > since && c.now - at < MAX_AGE
+    let early = link.returned_at.is_none() && !link.recovered;
+    (early || at > link.returned_at.unwrap_or(f64::MIN).max(link.linked_at)) && c.now - at < MAX_AGE
+}
+
+/// A resposta lida é de antes da ligação.
+fn before_link(c: &Check) -> bool {
+    matches!((c.last_reply_at, &c.link), (Some(at), Some(link)) if at <= link.linked_at)
+}
+
+/// O turno é o primeiro da conversa (o do `initial_prompt`), lido desde o começo.
+fn first_turn(turn: &Turn) -> bool {
+    turn.whole && turn.events.iter().filter(|e| user_request(e)).count() == 1
 }
 
 /// Eventos do fim da conversa que chegam até a última mensagem do usuário; `whole` = desde o começo.
 struct Turn { events: Vec<ChatEvent>, whole: bool }
 
-/// Lê para trás crescendo a janela até achar a última mensagem do usuário. `None` = não achada no teto.
-fn read_turn(mut read: impl FnMut(usize) -> io::Result<Vec<ChatEvent>>, file_len: u64) -> io::Result<Option<Turn>> {
+/// Mensagem do usuário escrita por alguém. O "continue" que o Hangar manda sozinho depois de uma queda não
+/// é pedido de ninguém: o turno é o da mensagem antes dele. O `child_status` lê o turno por ela também.
+pub(crate) fn user_request(e: &ChatEvent) -> bool {
+    e.kind == ChatKind::UserMsg && !hangar_auto_continue::text::is_auto_continue(e.text.as_deref().unwrap_or_default())
+}
+
+/// Lê para trás crescendo a janela até achar a última mensagem do usuário. `Err` = não achada no teto de
+/// `max_read` bytes, com a cauda lida.
+fn read_turn(mut read: impl FnMut(usize) -> io::Result<Vec<ChatEvent>>, file_len: u64, max_read: u64) -> io::Result<Result<Turn, Vec<ChatEvent>>> {
+    let mut events = Vec::new();
     for limit in WINDOWS {
-        let events = read(limit)?;
-        let has_user = events.iter().any(|e| e.kind == ChatKind::UserMsg);
+        events = read(limit)?;
+        let has_user = events.iter().any(user_request);
         // Menos eventos que o pedido: a leitura parou no começo do arquivo ou no teto de bytes.
         let exhausted = events.len() < limit;
         if has_user || exhausted {
-            let whole = exhausted && file_len <= MAX_READ;
-            return Ok((has_user || whole).then_some(Turn { events, whole }));
+            let whole = exhausted && file_len <= max_read;
+            return Ok(if has_user || whole { Ok(Turn { events, whole }) } else { Err(events) });
         }
     }
-    Ok(None)
+    Ok(Err(events))
 }
+
+/// O que a leitura do fim da conversa da filha achou.
+enum TurnRead {
+    Found(Turn),
+    /// Nem a varredura achou o pedido do turno: só a cauda, para o aviso ao pai.
+    Unchecked(Vec<ChatEvent>),
+    /// Pedido fora do teto sem varredura possível (provedor, transcript sumido, cauda vazia): fica no diário, com o motivo.
+    Unknown(&'static str),
+}
+
+/// O que a varredura achou antes da cauda; guardado para a mesma resposta, a tentativa seguinte não varre de novo.
+type Scanned = Option<ChatEvent>;
+
+/// A varredura vai até esta vezes o teto antes da cauda; depois, o turno é dado como não conferido.
+const SCAN_REACH: u64 = 8;
 
 /// Critério 4: a última mensagem do usuário veio do pai, ou é a primeira da conversa (o
 /// `initial_prompt`). Turno dado à mão na filha não volta.
 fn asked_by_parent(turn: &Turn, parent: &str, server: &str) -> bool {
-    let mut users = turn.events.iter().filter(|e| e.kind == ChatKind::UserMsg);
+    let mut users = turn.events.iter().filter(|e| user_request(e));
     let Some(last) = users.next_back() else { return false };
     let text = last.text.as_deref().unwrap_or_default().trim_start();
     let from_parent = text.starts_with(&format!("[de: {parent}]"))
-        || (!server.is_empty() && text.starts_with(&format!("[de: {server}::{parent}]")));
+        || (!server.is_empty() && text.starts_with(&format!("[de: {server}::{parent}]")))
+        // A primeira mensagem da filha, mesmo quando a conversa é longa demais para ser lida inteira.
+        || text.starts_with(&hangar_delegation::guidance::child_prefix(parent));
     from_parent || (turn.whole && users.next().is_none())
 }
 
@@ -339,16 +1061,21 @@ enum Refusal {
     NoAnswer(String),
     AlreadyReturned,
     TooOld,
+    /// O começo do turno não foi achado: não dá para dizer se o pai pediu. Leva a identidade do aviso.
+    Unchecked(String),
+    /// O turno parou numa queda passageira que o continuar sozinho vai seguir: a resposta real volta depois.
+    ApiError,
 }
 
 /// Critérios 4 em diante, sobre o turno lido: devolve o texto e a identidade da resposta.
 fn decide<'a>(c: &Check, turn: &'a Turn) -> Result<(&'a str, String), Refusal> {
-    if !asked_by_parent(turn, c.parent, c.server) { return Err(Refusal::NotAsked); }
+    if !asked_by_parent(turn, c.parent, c.server) || (before_link(c) && !first_turn(turn)) { return Err(Refusal::NotAsked); }
     let returned = |key: &str| c.link.as_ref().and_then(|l| l.returned_key.as_deref()) == Some(key);
     let Some((answer, asked)) = final_answer(&turn.events) else {
         let key = unanswered_key(&turn.events);
         return Err(if returned(&key) { Refusal::AlreadyReturned } else { Refusal::NoAnswer(key) });
     };
+    if c.continues && api_error(answer) { return Err(Refusal::ApiError); }
     let key = answer_key(answer, asked);
     if returned(&key) { return Err(Refusal::AlreadyReturned); }
     // `last_reply_at` cai no mtime do transcript sem hora no evento; a do evento é a da resposta.
@@ -357,14 +1084,64 @@ fn decide<'a>(c: &Check, turn: &'a Turn) -> Result<(&'a str, String), Refusal> {
     Ok((answer.text.as_deref().unwrap_or_default(), key))
 }
 
+/// Turno cujo pedido não foi achado: o pai recebe um aviso, uma vez por resposta. Sem ler desde o começo, o
+/// turno de antes da ligação nunca é o prompt inicial, como no `decide`.
+fn unchecked(c: &Check, tail: &[ChatEvent]) -> Refusal {
+    if before_link(c) { return Refusal::NotAsked; }
+    let answer = final_answer(tail).map(|(answer, _)| answer);
+    if c.continues && answer.is_some_and(api_error) { return Refusal::ApiError; }
+    let at = answer.and_then(|a| a.ts).filter(|&t| t != 0.0).or(c.last_reply_at).unwrap_or(0.0);
+    if c.now - at >= MAX_AGE { return Refusal::TooOld; }
+    let key = unchecked_key(tail);
+    if c.link.as_ref().and_then(|l| l.returned_key.as_deref()) == Some(key.as_str()) { return Refusal::AlreadyReturned; }
+    Refusal::Unchecked(key)
+}
+
+/// A chave do aviso de turno não conferido: a do último evento da cauda, única por turno mesmo sem resposta final
+/// (a do turno sem resposta, sem o pedido lido, seria a mesma para todos). O `child_status` a recalcula pela cauda.
+pub(crate) fn unchecked_key(tail: &[ChatEvent]) -> String {
+    let mark = tail.iter().rev().find(|e| !e.id.is_empty()).map(|e| e.id.clone())
+        .or_else(|| tail.iter().rev().find_map(|e| e.ts.filter(|&t| t != 0.0)).map(|t| format!("ts:{t}")))
+        .unwrap_or_else(|| reply_key(tail));
+    format!("{UNCHECKED_KEY}{mark}")
+}
+
+/// A linha `isApiErrorMessage` do Claude chega como resposta do modelo, marcada pelo parser com
+/// `notice_meta.level = "error"`; o texto `API Error:` cobre quem não leva a marca.
+fn api_error(e: &ChatEvent) -> bool {
+    e.kind == ChatKind::AssistantMsg
+        && (e.notice_meta.as_ref().is_some_and(|meta| meta.get("level").and_then(|level| level.as_str()) == Some("error"))
+            || e.text.as_deref().is_some_and(|text| text.trim_start().starts_with("API Error")))
+}
+
+/// Só a queda passageira com o interruptor ligado e o registro esperando a rede (ou já tendo mandado o
+/// "continue" dela) segue sozinha. Limite, login recusado, prompt longo, teto ou Cancelar nunca continuam: o
+/// erro volta ao pai, senão ele espera para sempre.
+async fn continues_alone(st: &AppState, row: &SessionRow) -> bool {
+    if row.auto_continue_off || !matches!(Provider::parse(&row.provider), Some(Provider::Claude | Provider::ClaudeHeadless)) { return false; }
+    let (Some(auto), Some(jsonl)) = (st.auto_continue.get(), row.jsonl.clone().filter(|j| !j.is_empty())) else { return false };
+    let Ok(Some(key)) = blocking(move || Ok(transient_stop(Path::new(&jsonl)))).await else { return false };
+    auto.ledger.lock().unwrap_or_else(std::sync::PoisonError::into_inner).continuing(&row.name, &key, wall_now())
+}
+
+/// A chave (a do `StopHit`) da última linha da conversa, quando ela é uma queda passageira.
+fn transient_stop(jsonl: &Path) -> Option<String> {
+    use crate::session_write::limit_switch::{file_tail, last_main_line};
+    let line = last_main_line(&file_tail(jsonl)?)?;
+    if !hangar_auto_continue::classify_claude_line(&line).is_transient() { return None; }
+    line["uuid"].as_str().map(str::to_owned)
+}
+
 fn blank_answer(e: &ChatEvent) -> bool { e.kind == ChatKind::AssistantMsg && e.text.as_deref().is_none_or(|t| t.trim().is_empty()) }
 
 /// A resposta final só existe se o turno terminou nela: interrompido ou parado em ferramenta traz
-/// texto pela metade. Volta junto a mensagem do usuário que ela responde.
-fn final_answer(events: &[ChatEvent]) -> Option<(&ChatEvent, Option<&ChatEvent>)> {
-    let asked = events.iter().rposition(|e| e.kind == ChatKind::UserMsg);
+/// texto pela metade. Volta junto a mensagem do usuário que ela responde (o continue sozinho não é ela).
+pub(crate) fn final_answer(events: &[ChatEvent]) -> Option<(&ChatEvent, Option<&ChatEvent>)> {
+    let asked = events.iter().rposition(user_request);
     let turn = &events[asked.map_or(0, |i| i + 1)..];
-    if turn.iter().any(|e| e.kind == ChatKind::Notice && matches!(e.text.as_deref(), Some("interrupted" | "turn_aborted"))) {
+    // A interrupção antes de um continue sozinho ficou para trás: o turno seguiu depois dele.
+    let resumed = turn.iter().rposition(|e| e.kind == ChatKind::UserMsg).map_or(0, |i| i + 1);
+    if turn[resumed..].iter().any(|e| e.kind == ChatKind::Notice && matches!(e.text.as_deref(), Some("interrupted" | "turn_aborted"))) {
         return None;
     }
     let last = turn.iter().rev().find(|e| !matches!(e.kind, ChatKind::Notice | ChatKind::Other(_)) && !blank_answer(e))?;
@@ -378,9 +1155,18 @@ fn answer_key(answer: &ChatEvent, asked: Option<&ChatEvent>) -> String {
     sha1_smol::Sha1::from(format!("{asked}\n{}", answer.text.as_deref().unwrap_or_default())).digest().to_string()
 }
 
+/// A identidade que o retorno grava em `returned_key` para o fim desta conversa: a da resposta final, ou a do turno
+/// sem resposta. O `child_status` compara com ela para dizer se a resposta já voltou.
+pub(crate) fn reply_key(events: &[ChatEvent]) -> String {
+    match final_answer(events) {
+        Some((answer, asked)) => answer_key(answer, asked),
+        None => unanswered_key(events),
+    }
+}
+
 /// Turno sem resposta: a pergunta que ele responde, com prefixo próprio para não colidir com uma resposta.
 fn unanswered_key(events: &[ChatEvent]) -> String {
-    let asked = events.iter().rfind(|e| e.kind == ChatKind::UserMsg);
+    let asked = events.iter().rfind(|e| user_request(e));
     match asked {
         Some(e) if !e.id.is_empty() => format!("sem-resposta:{}", e.id),
         _ => format!("sem-resposta:{}", sha1_smol::Sha1::from(asked.and_then(|e| e.text.as_deref()).unwrap_or_default()).digest()),
@@ -392,10 +1178,11 @@ fn not_returned(child: &str, why: &str) -> String {
     format!("[de: {child}] (a resposta não voltou sozinha: {why}; abra a conversa de {child})")
 }
 
-fn message(child: &str, answer: &str) -> String {
+/// `key` vai no corte: a página seguinte pedida com ela não junta o pedaço de outra resposta.
+fn message(child: &str, answer: &str, key: &str) -> String {
     if answer.chars().count() <= MAX_CHARS { return format!("[de: {child}] {answer}"); }
     let cut: String = answer.chars().take(MAX_CHARS).collect();
-    format!("[de: {child}] {cut}\n(cortado; resposta completa na conversa de {child})")
+    format!("[de: {child}] {cut}\n(cortado; o resto pela tool child_status, offset {MAX_CHARS}, answer_key {key})")
 }
 
 /// Pai ocupado, reabrindo ou runtime doente passam; o resto (sessão sumida, pedido recusado) não.
@@ -412,6 +1199,11 @@ fn unreadable(st: &AppState, e: &io::Error) { report(st, "", "link_returns_unrea
 
 fn io_kind(e: &io::Error) -> String { format!("{:?}", e.kind()) }
 
+/// A filha ligada abriu com a linha de retorno e sem a ligação: a resposta dela não volta sozinha.
+pub(crate) fn line_unlinked(st: &AppState, child: &str, detail: &str) {
+    report(st, child, "link_line_unlinked", "filha recebeu a linha de retorno e abriu sem ligação", detail);
+}
+
 /// Falha que se repete a cada tique (arquivo ilegível, pai fora) sai uma vez por minuto. `detail` é o tipo
 /// do erro (E/S, status HTTP), nunca texto da conversa; vai ao código como `codigo:detalhe`.
 fn report(st: &AppState, child: &str, code: &str, reason: &'static str, detail: &str) {
@@ -421,11 +1213,80 @@ fn report(st: &AppState, child: &str, code: &str, reason: &'static str, detail: 
     st.diag.report(EVENT, child, &code, reason);
 }
 
-fn read_history(provider: Provider, jsonl: &Path) -> io::Result<Option<Turn>> {
-    let file_len = std::fs::metadata(jsonl).map_or(u64::MAX, |m| m.len());
-    read_turn(|limit| merged_history_capped(&HistoryRequest {
+/// `known`: a varredura já feita para esta mesma resposta. Volta a feita agora, para ser guardada.
+fn read_history(provider: Provider, jsonl: &Path, max_read: u64, known: Option<&Scanned>) -> io::Result<(TurnRead, Option<Scanned>)> {
+    let meta = std::fs::metadata(jsonl);
+    let file_len = meta.as_ref().map_or(u64::MAX, |m| m.len());
+    let tail = match read_turn(|limit| merged_history_capped(&HistoryRequest {
         provider, jsonl: jsonl.to_path_buf(), queue: None, limit: Some(limit), tail_window: TAIL_WINDOW,
-    }, MAX_READ), file_len)
+    }, max_read), file_len, max_read)? {
+        Ok(turn) => return Ok((TurnRead::Found(turn), None)),
+        Err(tail) => tail,
+    };
+    // Só a conversa que existe e passa do teto é varrida: transcript sumido ou ilegível não é turno longo.
+    let len = match meta {
+        Ok(meta) => meta.len(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((TurnRead::Unknown("transcript_gone"), None)),
+        Err(e) => return Err(e),
+    };
+    if !history::scans(provider) { return Ok((TurnRead::Unknown("no_scan"), None)); }
+    let before = history::tail_offset(jsonl, max_read);
+    if len <= max_read || before == 0 || tail.is_empty() { return Ok((TurnRead::Unknown("tail_unread"), None)); }
+    // Turno maior que o teto (horas de prints): só o pedido é procurado antes da cauda, sem ler o resto.
+    let scanned = match known {
+        Some(scanned) => scanned.clone(),
+        None => history::last_event_before(provider, jsonl, before.saturating_sub(max_read.saturating_mul(SCAN_REACH)), before, user_request)?,
+    };
+    let read = match scanned.clone() {
+        Some(asked) => TurnRead::Found(Turn { events: std::iter::once(asked).chain(tail).collect(), whole: false }),
+        None => TurnRead::Unchecked(tail),
+    };
+    Ok((read, Some(scanned)))
+}
+
+/// Pedido achado pela varredura, por filha, para a resposta (`last_reply_at`) e o transcript em que foi achado. O
+/// vigia e o `child_status` dividem: nenhum dos dois varre de novo a mesma resposta.
+static SCANS: LazyLock<std::sync::Mutex<HashMap<String, (f64, PathBuf, Scanned)>>> = LazyLock::new(Default::default);
+
+const SCANS_MAX: usize = 256;
+
+fn scans() -> std::sync::MutexGuard<'static, HashMap<String, (f64, PathBuf, Scanned)>> {
+    SCANS.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn known_scan(child: &str, reply_at: Option<f64>, jsonl: &Path) -> Option<Scanned> {
+    let reply_at = reply_at?;
+    scans().get(child).filter(|(at, path, _)| *at == reply_at && path == jsonl).map(|(_, _, scanned)| scanned.clone())
+}
+
+fn keep_scan(child: &str, reply_at: Option<f64>, jsonl: &Path, scanned: Option<Scanned>) {
+    match (reply_at, scanned) {
+        (Some(at), Some(scanned)) => {
+            let mut scans = scans();
+            // Uma entrada por filha; filha que some não é podada, então o teto segura o mapa.
+            if scans.len() >= SCANS_MAX && !scans.contains_key(child) { scans.clear(); }
+            scans.insert(child.to_owned(), (at, jsonl.to_path_buf(), scanned));
+        }
+        _ => { scans().remove(child); }
+    }
+}
+
+/// Lê o turno e guarda a varredura feita para a resposta `reply_at`.
+fn read_child(child: &str, provider: Provider, jsonl: &Path, reply_at: Option<f64>, max_read: u64) -> io::Result<TurnRead> {
+    let known = known_scan(child, reply_at, jsonl);
+    let (read, scanned) = read_history(provider, jsonl, max_read, known.as_ref())?;
+    keep_scan(child, reply_at, jsonl, scanned);
+    Ok(read)
+}
+
+/// O fim da conversa da filha pela mesma leitura do retorno, para o `child_status`: os eventos e se o pedido do
+/// turno foi achado. `None` = pedido fora do teto sem varredura possível (provedor, transcript, cauda).
+pub(crate) fn child_turn(child: &str, provider: Provider, jsonl: &Path, reply_at: Option<f64>) -> io::Result<Option<(Vec<ChatEvent>, bool)>> {
+    Ok(match read_child(child, provider, jsonl, reply_at, MAX_READ)? {
+        TurnRead::Found(turn) => Some((turn.events, true)),
+        TurnRead::Unchecked(tail) => Some((tail, false)),
+        TurnRead::Unknown(_) => None,
+    })
 }
 
 /// Lê o turno, decide e entrega; `returned_at` só depois da entrega: perder um retorno é pior que
@@ -438,42 +1299,99 @@ async fn give_back(st: &AppState, row: &SessionRow, check: &Check<'_>, reply_at:
         return Outcome::Done;
     };
     let jsonl = PathBuf::from(jsonl);
-    let turn = match blocking(move || read_history(provider, &jsonl)).await {
-        Ok(Some(turn)) => turn,
-        Ok(None) => {
-            report(st, child, "link_return_turn_unknown", "começo do turno da filha fora do teto de leitura; resposta não volta", "");
-            return Outcome::Done;
-        }
+    let name = child.to_owned();
+    let read = match blocking(move || read_child(&name, provider, &jsonl, Some(reply_at), MAX_READ)).await {
+        Ok(read) => read,
         Err(e) => { report(st, child, "link_return_history_failed", "histórico da filha ilegível", &io_kind(&e)); return Outcome::Retry }
     };
-    let found = decide(check, &turn);
+    let found = match &read {
+        TurnRead::Found(turn) => decide(check, turn),
+        TurnRead::Unchecked(tail) => Err(unchecked(check, tail)),
+        TurnRead::Unknown(why) => {
+            report(st, child, "link_return_turn_unknown", "começo do turno da filha fora do teto de leitura; resposta não volta", why);
+            return Outcome::Done;
+        }
+    };
     match &found {
         Err(Refusal::TooOld) => {
             report(st, child, "link_return_too_old", "resposta da filha com mais de 2 h; não volta", "");
             return Outcome::Done;
         }
         Err(Refusal::NotAsked | Refusal::AlreadyReturned) => return Outcome::Done,
-        Ok(_) | Err(Refusal::NoAnswer(_)) => {}
+        // Sem aviso ao pai: o continue sozinho dá a resposta real, que volta com outra chave. Relê depois: a espera
+        // que desiste (Cancelar, teto, envio recusado) devolve o erro ao pai.
+        Err(Refusal::ApiError) => {
+            report(st, child, "link_return_api_error", "turno da filha parou numa queda que continua sozinha; o erro não volta", "");
+            return Outcome::Retry;
+        }
+        Ok(_) | Err(Refusal::NoAnswer(_) | Refusal::Unchecked(_)) => {}
     }
     if !still_same(current().as_deref().map(Vec::as_slice), child, reply_at) { return Outcome::Moved; }
-    let Some(Reply { text, key, dropped }) = reply(child, found, || rate.allow(child, Instant::now())) else { return Outcome::Done };
+    let Some(Reply { text, key, dropped }) = reply(&signed(child, check), found, || rate.allow(child, Instant::now())) else { return Outcome::Done };
     if let Some((code, reason)) = dropped { report(st, child, code, reason, ""); }
     if dropped == Some(RATE_LIMITED) && !rate.notice_once(child, Instant::now()) { return Outcome::Done; }
-    let (status, answer) = crate::session_write::input::deliver_reply(st, check.parent, &text).await;
-    if !status.is_success() {
-        let code = answer["detail"]["code"].as_str().unwrap_or("erro_envio_falhou_desconhecida");
-        report(st, child, code, "entrega da resposta da filha ao pai falhou", &status.as_u16().to_string());
-        return if transient(status) { Outcome::Retry } else { Outcome::Done };
+    match deliver(st, check.parent, &text).await {
+        Sent::Yes => {}
+        Sent::Maybe => report(st, child, "link_return_maybe_delivered", "a resposta saiu para o pai e a confirmação não veio; talvez entregue, não repete", ""),
+        Sent::No(status, answer) => {
+            let code = answer["detail"]["code"].as_str().unwrap_or("erro_envio_falhou_desconhecida");
+            report(st, child, code, "entrega da resposta da filha ao pai falhou", &status.as_u16().to_string());
+            return if transient(status) { Outcome::Retry } else { Outcome::Done };
+        }
     }
-    if dropped.is_none() { rate.record(child, Instant::now()); }
-    let (dir, name) = (st.hangar_dir.clone(), child.to_owned());
+    if dropped.is_none() || dropped == Some(UNCHECKED) { rate.record(child, Instant::now()); }
+    let (dir, name, notice) = (st.hangar_dir.clone(), child.to_owned(), dropped.is_some());
     let written = blocking(move || link_state::update(&dir, |all| {
-        if let Some(entry) = all.get_mut(&name) { entry.returned_at = Some(reply_at); entry.returned_key = Some(key); }
+        if let Some(entry) = all.get_mut(&name) { entry.returned_at = Some(reply_at); entry.returned_key = Some(key); entry.returned_notice = notice; }
     })).await;
     if let Err(e) = written {
         report(st, child, "link_returns_write_failed", "returned_at da filha não gravado", &io_kind(&e));
     }
+    // O aviso de resposta descartada já tem código próprio no diário.
+    if dropped.is_none() { st.diag.record_line(delivered_line(child)); }
     Outcome::Done
+}
+
+/// Como o pai chama a filha: com a máquina daqui quando ele é de outra (`[de: srv::filha]`).
+fn signed(child: &str, check: &Check) -> String {
+    if is_remote(check.parent) && !check.server.is_empty() { format!("{}::{child}", check.server) } else { child.to_owned() }
+}
+
+/// Como terminou a entrega ao pai.
+#[derive(Debug, PartialEq)]
+enum Sent {
+    Yes,
+    /// Saiu daqui e a resposta não veio: pode ter chegado, e repetir daria o recado em dobro.
+    Maybe,
+    No(StatusCode, serde_json::Value),
+}
+
+/// O pai de outra máquina recebe pela API de lá, como o recado `servidor::sessao`. Lá fora do ar (a conexão
+/// nem abriu) é falha passageira: tenta de novo até a resposta passar de `MAX_AGE`.
+async fn deliver(st: &AppState, parent: &str, text: &str) -> Sent {
+    let Some((server, name)) = parent.split_once("::") else {
+        let (status, answer) = crate::session_write::input::deliver_reply(st, parent, text).await;
+        return if status.is_success() { Sent::Yes } else { Sent::No(status, answer) };
+    };
+    let path = format!("/api/sessions/{}/input", super::exit::segment(name));
+    remote_sent(st.peers.call_unsent(server, reqwest::Method::POST, &path, Some(&serde_json::json!({"text": text}))).await)
+}
+
+fn remote_sent(result: Result<Option<serde_json::Value>, (crate::groups::peers::PeerError, bool)>) -> Sent {
+    use crate::groups::peers::PeerError;
+    use serde_json::json;
+    match result {
+        Ok(_) => Sent::Yes,
+        Err((PeerError::Refused { status, detail }, _)) => Sent::No(StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY), json!({"detail": detail})),
+        Err((PeerError::Unknown, _)) => Sent::No(StatusCode::NOT_FOUND, json!({"detail": {"code": "link_return_parent_machine_unknown"}})),
+        Err((PeerError::Transport(_), false)) => Sent::Maybe,
+        Err(_) => Sent::No(StatusCode::SERVICE_UNAVAILABLE, json!({"detail": {"code": "link_return_parent_unreachable"}})),
+    }
+}
+
+/// Sucesso vai como `ok`: o `report` grava `erro`, e passado o teto do dia só `ok` é descartado.
+fn delivered_line(child: &str) -> serde_json::Value {
+    serde_json::json!({"evento": "rust.link_return_delivered", "nivel": "ok", "sessao": child, "codigo": "link_return_delivered"})
 }
 
 /// O que segue ao pai; `dropped` = a resposta não foi inteira, com o código e o motivo do diário.
@@ -482,18 +1400,23 @@ struct Reply { text: String, key: String, dropped: Option<(&'static str, &'stati
 
 const RATE_LIMITED: (&str, &str) = ("link_return_rate_limited", "retornos demais da filha em 10 min; parece laço com o pai");
 const NO_ANSWER: (&str, &str) = ("link_return_no_answer", "turno da filha sem resposta final em texto (interrompido ou parado em ferramenta)");
+const UNCHECKED: (&str, &str) = ("link_return_turn_unchecked", "começo do turno da filha não achado nem pela varredura; o pai recebeu aviso");
+/// Prefixo do `returned_key` do aviso de turno não conferido: não colide com a identidade de uma resposta.
+const UNCHECKED_KEY: &str = "sem-conferir:";
 
 /// Resposta pedida pelo pai e descartada vira aviso, com a mesma identidade: avisa uma vez e não relê.
-/// `allow` só é consultado com resposta inteira (conta no limite quando deixa passar).
+/// `allow` só é consultado com resposta inteira ou aviso de turno não conferido (conta no limite quando deixa passar).
 fn reply(child: &str, found: Result<(&str, String), Refusal>, allow: impl FnOnce() -> bool) -> Option<Reply> {
+    let limited = |key| Reply { text: not_returned(child, "respostas demais em 10 minutos, parece um laço entre vocês"), key, dropped: Some(RATE_LIMITED) };
     match found {
-        Ok((answer, key)) if allow() => Some(Reply { text: message(child, answer), key, dropped: None }),
-        Ok((_, key)) => Some(Reply {
-            text: not_returned(child, "respostas demais em 10 minutos, parece um laço entre vocês"), key, dropped: Some(RATE_LIMITED),
-        }),
+        Ok((answer, key)) => Some(if allow() { Reply { text: message(child, answer, &key), key, dropped: None } } else { limited(key) }),
         Err(Refusal::NoAnswer(key)) => Some(Reply {
             text: not_returned(child, "o turno terminou sem resposta em texto (interrompido ou parado em ferramenta)"), key, dropped: Some(NO_ANSWER),
         }),
+        // Conta no limite como uma resposta: sem saber quem pediu, dois turnos longos em laço também giram.
+        Err(Refusal::Unchecked(key)) => Some(if allow() {
+            Reply { text: format!("[de: {child}] a resposta de {child} não pôde ser conferida: turno longo demais; veja a conversa dela"), key, dropped: Some(UNCHECKED) }
+        } else { limited(key) }),
         Err(_) => None,
     }
 }
@@ -507,7 +1430,7 @@ mod tests {
     fn check() -> Check<'static> {
         Check {
             last_reply_at: Some(NOW - 60.0),
-            link: Some(LinkReturn { linked_at: NOW - 600.0, ..LinkReturn::default() }), now: NOW, parent: "pai", server: "casa",
+            link: Some(LinkReturn { linked_at: NOW - 600.0, ..LinkReturn::default() }), now: NOW, parent: "pai", server: "casa", continues: false,
         }
     }
 
@@ -528,6 +1451,57 @@ mod tests {
     #[test]
     fn all_criteria_pass() {
         assert_eq!(decide(&check(), &turn(asked("[de: pai] faz isso"), false)).map(|(a, _)| a), Ok("feito"));
+    }
+
+    #[test]
+    fn a_parent_on_another_machine_asks_and_reads_the_child_with_this_machine() {
+        let remote = Check { parent: "casa::pai", server: "lab", ..check() };
+        assert!(passes(&remote, asked("[de: casa::pai] faz isso")));
+        assert!(!passes(&remote, asked("[de: pai] faz isso")), "o homônimo daqui não é o pai");
+        assert_eq!(signed("f", &remote), "lab::f");
+        assert_eq!(signed("f", &check()), "f", "o pai daqui lê o nome cru");
+        let Reply { text, .. } = reply(&signed("f", &remote), Ok(("feito", "k".into())), || true).unwrap();
+        assert_eq!(text, "[de: lab::f] feito");
+    }
+
+    #[test]
+    fn the_initial_prompt_answered_before_the_link_returns() {
+        let early = Check { link: Some(LinkReturn { linked_at: NOW - 30.0, ..LinkReturn::default() }), ..check() };
+        assert!(settled(&early));
+        let first = vec![ev(ChatKind::UserMsg, "prompt inicial"), ev(ChatKind::AssistantMsg, "pronto")];
+        assert_eq!(decide(&early, &turn(first.clone(), true)).map(|(a, _)| a), Ok("pronto"));
+        assert_eq!(decide(&early, &turn(first, false)), Err(Refusal::NotAsked), "sem ler desde o começo, não é o prompt inicial");
+        assert_eq!(decide(&early, &turn(asked("[de: pai] x"), true)), Err(Refusal::NotAsked), "outro turno de antes da ligação não volta");
+        // A entrada recuperada (`ensure_linked`) não é a ligação: a resposta de antes dela não volta, nem a do prompt inicial.
+        let recovered = Check { link: Some(LinkReturn { linked_at: NOW - 30.0, recovered: true, ..LinkReturn::default() }), ..check() };
+        assert!(!settled(&recovered));
+        assert!(settled(&Check { last_reply_at: Some(NOW - 10.0), ..recovered }), "a de depois volta");
+    }
+
+    #[test]
+    fn only_a_request_that_never_left_is_sent_again() {
+        use crate::groups::peers::PeerError;
+        let no = |sent| match sent { Sent::No(status, _) => status, other => panic!("{other:?}") };
+        assert_eq!(remote_sent(Ok(None)), Sent::Yes);
+        assert_eq!(remote_sent(Err((PeerError::Transport("prazo de leitura".into()), false))), Sent::Maybe, "saiu: talvez entregue");
+        assert!(transient(no(remote_sent(Err((PeerError::Transport("recusada".into()), true))))), "nem conectou: repete");
+        let busy = PeerError::Refused { status: 409, detail: serde_json::json!({"code": "ocupado"}) };
+        assert!(transient(no(remote_sent(Err((busy, false))))));
+        assert!(!transient(no(remote_sent(Err((PeerError::Unknown, true))))));
+    }
+
+    #[test]
+    fn the_child_line_keeps_the_first_message_returnable() {
+        let first = format!("{} faz a busca", hangar_delegation::guidance::child_prefix("pai"));
+        let whole = turn(vec![ev(ChatKind::UserMsg, &first), ev(ChatKind::AssistantMsg, "achei")], true);
+        assert!(asked_by_parent(&whole, "pai", "casa"), "a primeira da conversa continua sendo do pai");
+        assert_eq!(decide(&check(), &whole).map(|(a, _)| a), Ok("achei"));
+        // Conversa lida só pelo fim: é a linha que diz que o pedido veio do pai.
+        let cut = turn(vec![ev(ChatKind::UserMsg, &first), ev(ChatKind::AssistantMsg, "achei")], false);
+        assert!(asked_by_parent(&cut, "pai", "casa"), "a linha marca o pedido do pai");
+        assert!(!asked_by_parent(&cut, "outro", "casa"), "a linha de outro pai não serve");
+        let plain = turn(vec![ev(ChatKind::UserMsg, "faz a busca"), ev(ChatKind::AssistantMsg, "achei")], false);
+        assert!(!asked_by_parent(&plain, "pai", "casa"), "sem a linha e sem ler o começo, o turno não é do pai");
     }
 
     #[test]
@@ -555,9 +1529,10 @@ mod tests {
     #[test]
     fn reply_newer_than_link_and_last_return_and_under_two_hours() {
         let at = NOW - 60.0;
-        let link = |linked_at, returned_at| Some(LinkReturn { linked_at, returned_at, returned_key: None });
+        let link = |linked_at, returned_at| Some(LinkReturn { linked_at, returned_at, ..LinkReturn::default() });
         assert!(!settled(&Check { link: None, ..check() }));
-        assert!(!settled(&Check { link: link(at + 1.0, None), ..check() }));
+        assert!(settled(&Check { link: link(at + 1.0, None), ..check() }), "antes da ligação, o decide confere");
+        assert!(!settled(&Check { link: link(at + 1.0, Some(0.0)), ..check() }), "depois de um retorno, só resposta posterior à ligação");
         assert!(!settled(&Check { link: link(0.0, Some(at)), ..check() }));
         assert!(settled(&Check { link: link(0.0, Some(at - 1.0)), ..check() }));
         assert!(!settled(&Check { last_reply_at: Some(NOW - MAX_AGE - 1.0), ..check() }));
@@ -573,7 +1548,7 @@ mod tests {
         events[3].id = "uuid-resposta".into();
         let (_, key) = decide(&check(), &turn(events.clone(), false)).unwrap();
         assert_eq!(key, "uuid-resposta");
-        let returned = Check { link: Some(LinkReturn { linked_at: 0.0, returned_at: Some(1.0), returned_key: Some(key) }), ..check() };
+        let returned = Check { link: Some(LinkReturn { linked_at: 0.0, returned_at: Some(1.0), returned_key: Some(key), ..LinkReturn::default() }), ..check() };
         // `last_reply_at` andou (mtime) mas a resposta é a mesma.
         assert_eq!(decide(&Check { last_reply_at: Some(NOW - 5.0), ..returned }, &turn(events, false)), Err(Refusal::AlreadyReturned));
         // Sem id: o texto com a pergunta.
@@ -596,6 +1571,90 @@ mod tests {
         assert_eq!(decide(&c, &turn(vec![ev(ChatKind::AssistantMsg, "só resposta")], true)), Err(Refusal::NotAsked));
     }
 
+    /// O turno parou numa queda que continua sozinha: a linha de erro não volta ao pai, com ou sem a marca do
+    /// parser. Sem continuar (limite, login, teto, interruptor desligado), o erro volta como antes.
+    #[test]
+    fn an_api_error_line_is_not_the_answer() {
+        let c = Check { continues: true, ..check() };
+        let marked = ChatEvent {
+            notice_meta: serde_json::json!({"level": "error"}).as_object().cloned(),
+            ..ev(ChatKind::AssistantMsg, "Can't reach the API server (EAI_AGAIN)")
+        };
+        for error in [marked, ev(ChatKind::AssistantMsg, "API Error: Connection lost mid-response.")] {
+            let mut events = asked("[de: pai] x");
+            events[3] = error.clone();
+            assert_eq!(decide(&c, &turn(events.clone(), false)), Err(Refusal::ApiError));
+            assert!(reply("f", Err(Refusal::ApiError), || true).is_none(), "nem aviso de sem resposta");
+            let back = decide(&check(), &turn(events, false)).map(|(a, _)| a.to_owned());
+            assert_eq!(back, Ok(error.text.unwrap()), "sem o continue, o pai recebe o erro");
+        }
+        let limit = ChatEvent {
+            notice_meta: serde_json::json!({"level": "error"}).as_object().cloned(),
+            ..ev(ChatKind::AssistantMsg, "You've hit your 5-hour limit")
+        };
+        let mut events = asked("[de: pai] x");
+        events[3] = limit;
+        assert_eq!(decide(&check(), &turn(events, false)).map(|(a, _)| a), Ok("You've hit your 5-hour limit"));
+        // O aviso da CLI no formato de resposta (só com `key`) não é a linha de erro.
+        let note = ChatEvent { notice_meta: serde_json::json!({"key": "x"}).as_object().cloned(), ..ev(ChatKind::AssistantMsg, "feito") };
+        assert!(!api_error(&note));
+    }
+
+    /// Só a queda passageira no fim da conversa tem chave de continuar; limite, login e resposta normal, não.
+    #[test]
+    fn only_a_transient_stop_at_the_end_continues() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("f.jsonl");
+        let line = |fields: serde_json::Value| {
+            let mut line = serde_json::json!({"type": "assistant", "isSidechain": false, "uuid": "e1", "isApiErrorMessage": true,
+                "message": {"model": "<synthetic>", "content": [{"type": "text", "text": "API Error"}]}});
+            for (key, value) in fields.as_object().unwrap() { line[key] = value.clone(); }
+            format!("{line}\n")
+        };
+        std::fs::write(&jsonl, line(serde_json::json!({"error": "server_error", "apiError": "connection_failed"}))).unwrap();
+        assert_eq!(transient_stop(&jsonl).as_deref(), Some("e1"));
+        for refused in [serde_json::json!({"error": "rate_limit", "apiError": "usage_limit_reached", "apiErrorStatus": 429}),
+            serde_json::json!({"error": "authentication_failed"}), serde_json::json!({"error": "invalid_request", "apiError": "prompt_too_long"}),
+            serde_json::json!({"isApiErrorMessage": false, "message": {"model": "claude-opus-5-5", "content": [{"type": "text", "text": "ok"}]}})] {
+            std::fs::write(&jsonl, line(refused.clone())).unwrap();
+            assert_eq!(transient_stop(&jsonl), None, "{refused}");
+        }
+        assert_eq!(transient_stop(&dir.path().join("ausente.jsonl")), None);
+    }
+
+    /// O pai pede, a rede cai, o Hangar manda o "continue" sozinho e a filha termina: a resposta volta ao pai.
+    #[test]
+    fn an_auto_continue_does_not_hide_the_parent_request() {
+        let c = check();
+        let error = || ev(ChatKind::AssistantMsg, "API Error: Unable to connect to API (EAI_AGAIN)");
+        let continued = |request: &str, again: &str| {
+            let mut events = asked(request);
+            events.truncate(3);
+            events.extend([error(), ev(ChatKind::UserMsg, again), ev(ChatKind::AssistantMsg, "feito")]);
+            events
+        };
+        for again in [hangar_auto_continue::text::TRANSIENT, hangar_auto_continue::text::LIMIT, hangar_auto_continue::text::REBOOT] {
+            assert_eq!(decide(&c, &turn(continued("[de: pai] x", again), false)).map(|(a, _)| a), Ok("feito"), "{again}");
+            // O "é a primeira da conversa" também pula o continue.
+            let first = vec![ev(ChatKind::UserMsg, "prompt inicial"), error(), ev(ChatKind::UserMsg, again), ev(ChatKind::AssistantMsg, "pronto")];
+            assert_eq!(decide(&c, &turn(first, true)).map(|(a, _)| a), Ok("pronto"), "{again}");
+            // O turno cortado antes do continue terminou depois dele.
+            let mut cut = continued("[de: pai] x", again);
+            cut[3] = ev(ChatKind::Notice, "interrupted");
+            assert_eq!(decide(&c, &turn(cut, false)).map(|(a, _)| a), Ok("feito"), "{again}");
+        }
+        // O "continua" que a pessoa escreve na filha é turno dado à mão.
+        assert_eq!(decide(&c, &turn(continued("[de: pai] x", "continua"), true)), Err(Refusal::NotAsked));
+        // A janela cresce até a mensagem do pai, mesmo com o continue dentro da primeira.
+        let mut long = asked("[de: pai] x");
+        long.truncate(3);
+        long.extend(std::iter::repeat_n(ev(ChatKind::ToolResult, ""), 500));
+        long.extend([error(), ev(ChatKind::UserMsg, hangar_auto_continue::text::TRANSIENT), ev(ChatKind::AssistantMsg, "feito")]);
+        let read = |limit: usize| Ok(long[long.len().saturating_sub(limit)..].to_vec());
+        let found = read_turn(read, 1024, MAX_READ).unwrap().unwrap();
+        assert_eq!(decide(&c, &found).map(|(a, _)| a), Ok("feito"));
+    }
+
     #[test]
     fn the_window_grows_until_the_last_user_message() {
         // Turno longo: 3000 eventos de ferramenta depois da pergunta do pai.
@@ -605,19 +1664,168 @@ mod tests {
         all.push(ev(ChatKind::AssistantMsg, "feito"));
         let mut asked_for = Vec::new();
         let read = |limit: usize| { asked_for.push(limit); Ok(all[all.len().saturating_sub(limit)..].to_vec()) };
-        let found = read_turn(read, 1024).unwrap().unwrap();
+        let found = read_turn(read, 1024, MAX_READ).unwrap().unwrap();
         assert_eq!(asked_for, WINDOWS);
         assert!(found.whole);
         assert_eq!(decide(&check(), &found).map(|(a, _)| a), Ok("feito"));
         // Arquivo maior que o teto e nenhuma pergunta na janela: turno desconhecido, nunca "não pedido" calado.
         let tools = vec![ev(ChatKind::ToolResult, ""); 5000];
         let capped = |limit: usize| Ok(tools[..limit.min(4000)].to_vec());
-        assert!(read_turn(capped, MAX_READ + 1).unwrap().is_none());
+        assert!(read_turn(capped, MAX_READ + 1, MAX_READ).unwrap().is_err());
         // Conversa curta lida inteira para na primeira janela.
         let mut calls = 0;
         let short = |_: usize| { calls += 1; Ok(asked("[de: pai] x")) };
-        assert!(read_turn(short, 10).unwrap().unwrap().whole);
+        assert!(read_turn(short, 10, MAX_READ).unwrap().unwrap().whole);
         assert_eq!(calls, 1);
+    }
+
+    /// Teto pequeno no lugar dos 32 MiB: o pedido fica antes da cauda lida, atrás de `tools` linhas de ~1 KiB.
+    const SMALL_CAP: u64 = 4096;
+
+    fn transcript(lines: Vec<serde_json::Value>) -> (tempfile::TempDir, PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        assert!(body.len() as u64 > SMALL_CAP * 2, "o pedido tem de ficar fora do teto");
+        std::fs::write(&path, body).unwrap();
+        (dir, path)
+    }
+
+    fn claude_turn(request: Option<&str>, tools: usize) -> Vec<serde_json::Value> {
+        use serde_json::json;
+        let at = |s: usize| format!("2026-11-28T10:{:02}:{:02}Z", s / 60, s % 60);
+        let user = |uuid: &str, s, text: &str| json!({"type": "user", "uuid": uuid, "timestamp": at(s), "message": {"role": "user", "content": text}});
+        let said = |uuid: &str, s, text: &str| json!({"type": "assistant", "uuid": uuid, "timestamp": at(s),
+            "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}});
+        let mut lines = vec![user("u0", 0, "tarefa inicial"), said("a0", 1, "ok")];
+        lines.extend(request.map(|text| user("u1", 2, text)));
+        lines.extend((0..tools).map(|i| json!({"type": "user", "uuid": format!("t{i}"), "timestamp": at(3 + i),
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": format!("x{i}"),
+                "content": [{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "A".repeat(1024)}}]}]}})));
+        // Depois da última ferramenta: o histórico ordena pela hora, e a resposta antes dela não seria a final.
+        lines.push(said("a9", 3 + tools, "pronto"));
+        lines
+    }
+
+    fn found(read: TurnRead) -> Turn {
+        match read { TurnRead::Found(turn) => turn, _ => panic!("pedido não achado") }
+    }
+
+    #[test]
+    fn a_claude_request_behind_the_cap_is_found_by_the_backward_scan() {
+        let (_dir, path) = transcript(claude_turn(Some("[de: pai] tira os prints"), 20));
+        let turn = found(read_history(Provider::Claude, &path, SMALL_CAP, None).unwrap().0);
+        assert!(!turn.whole);
+        assert!(turn.events.len() < 20, "só a cauda e o pedido, nunca o meio do turno");
+        assert_eq!(decide(&check(), &turn).map(|(a, _)| a), Ok("pronto"));
+        // A varredura para no último pedido: o dado à mão na filha não vira o do pai de antes dele.
+        let (_dir, path) = transcript(claude_turn(Some("tira os prints"), 20));
+        assert_eq!(decide(&check(), &found(read_history(Provider::Claude, &path, SMALL_CAP, None).unwrap().0)), Err(Refusal::NotAsked));
+    }
+
+    #[test]
+    fn a_codex_request_behind_the_cap_is_found_by_the_backward_scan() {
+        use serde_json::json;
+        let at = |s: usize| format!("2026-11-28T10:00:{s:02}.000Z");
+        let message = |s, role: &str, kind: &str, text: &str| json!({"timestamp": at(s), "type": "response_item",
+            "payload": {"type": "message", "role": role, "content": [{"type": kind, "text": text}]}});
+        let mut lines = vec![message(0, "user", "input_text", "[de: casa::pai] roda a suíte")];
+        lines.extend((0..20).map(|i| json!({"timestamp": at(1 + i), "type": "response_item",
+            "payload": {"type": "function_call_output", "call_id": format!("c{i}"), "output": "x".repeat(1024)}})));
+        lines.push(message(30, "assistant", "output_text", "pronto"));
+        let (_dir, path) = transcript(lines);
+        let turn = found(read_history(Provider::Codex, &path, SMALL_CAP, None).unwrap().0);
+        assert_eq!(decide(&check(), &turn).map(|(a, _)| a), Ok("pronto"));
+    }
+
+    /// O pedido atrás de uma linha maior que o bloco de leitura (1 MiB) é achado, e a primeira linha do arquivo também.
+    #[test]
+    fn the_scan_crosses_a_line_larger_than_its_block() {
+        use serde_json::json;
+        let user = |uuid: &str, text: &str| json!({"type": "user", "uuid": uuid, "timestamp": "2026-11-28T10:00:00Z",
+            "message": {"role": "user", "content": text}});
+        let image = json!({"type": "user", "uuid": "t1", "timestamp": "2026-11-28T10:00:02Z", "message": {"role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "x", "content": [{"type": "image",
+                "source": {"type": "base64", "media_type": "image/png", "data": "A".repeat(5 * 1024 * 1024 / 2)}}]}]}});
+        let (_dir, path) = transcript(vec![user("u1", "primeiro"), user("u2", "[de: pai] tira os prints"), image]);
+        let len = std::fs::metadata(&path).unwrap().len();
+        let last = history::last_event_before(Provider::Claude, &path, 0, len, user_request).unwrap().expect("pedido");
+        assert_eq!(last.text.as_deref(), Some("[de: pai] tira os prints"));
+        let first = history::last_event_before(Provider::Claude, &path, 0, last.offset.unwrap(), user_request).unwrap().expect("primeira linha");
+        assert_eq!(first.text.as_deref(), Some("primeiro"));
+        assert!(history::last_event_before(Provider::Claude, &path, 0, 0, user_request).unwrap().is_none());
+        assert!(history::last_event_before(Provider::Claude, &path, first.offset.unwrap() + 1, len, user_request).unwrap()
+            .is_some_and(|e| e.text.as_deref() == Some("[de: pai] tira os prints")), "a linha que começa antes do teto não conta");
+        assert!(history::last_event_before(Provider::Claude, &path, last.offset.unwrap() + 1, len, user_request).unwrap().is_none());
+        assert!(history::last_event_before(Provider::Claude, &path, last.offset.unwrap(), len, user_request).unwrap().is_some(),
+            "a linha que começa exatamente no teto conta");
+    }
+
+    #[test]
+    fn a_turn_whose_request_is_not_found_tells_the_parent_once() {
+        let (_dir, path) = transcript(claude_turn(None, 20).split_off(2));
+        let (TurnRead::Unchecked(tail), Some(None)) = read_history(Provider::Claude, &path, SMALL_CAP, None).unwrap() else { panic!("sem pedido no arquivo") };
+        let Refusal::Unchecked(key) = unchecked(&check(), &tail) else { panic!("aviso ao pai") };
+        assert!(key.starts_with(UNCHECKED_KEY), "{key}");
+        let notice = reply("f", Err(Refusal::Unchecked(key.clone())), || true).unwrap();
+        assert_eq!(notice.text, "[de: f] a resposta de f não pôde ser conferida: turno longo demais; veja a conversa dela");
+        assert_eq!((notice.key.as_str(), notice.dropped), (key.as_str(), Some(UNCHECKED)));
+        let limited = reply("f", Err(Refusal::Unchecked(key.clone())), || false).unwrap();
+        assert_eq!((limited.key.as_str(), limited.dropped), (key.as_str(), Some(RATE_LIMITED)), "o aviso também respeita o limite");
+        // Gravado o aviso, a mesma resposta relida não avisa de novo.
+        let told = Check { link: Some(LinkReturn { linked_at: NOW - 600.0, returned_key: Some(key), ..LinkReturn::default() }), ..check() };
+        assert_eq!(unchecked(&told, &tail), Refusal::AlreadyReturned);
+    }
+
+    /// Dois turnos longos seguidos, os dois sem resposta final: cada um tem a própria chave e os dois avisam.
+    #[test]
+    fn two_unchecked_turns_in_a_row_are_both_told() {
+        let tail = |id: &str| vec![ChatEvent { id: format!("r{id}"), ..ev(ChatKind::ToolResult, "") }, ChatEvent { id: id.into(), ..ev(ChatKind::ToolUse, "") }];
+        let Refusal::Unchecked(first) = unchecked(&check(), &tail("a")) else { panic!("primeiro aviso") };
+        let told = Check { link: Some(LinkReturn { linked_at: NOW - 600.0, returned_key: Some(first.clone()), ..LinkReturn::default() }), ..check() };
+        let Refusal::Unchecked(second) = unchecked(&told, &tail("b")) else { panic!("segundo aviso") };
+        assert_ne!(first, second);
+    }
+
+    /// Sem o pedido, nada avisa o que o turno lido não aceitaria: resposta de antes da ligação, velha ou de provedor sem varredura.
+    #[test]
+    fn an_unchecked_turn_keeps_the_age_link_and_provider_rules() {
+        let tail = vec![ev(ChatKind::AssistantMsg, "pronto")];
+        let early = Check { last_reply_at: Some(NOW - 700.0), ..check() };
+        assert_eq!(unchecked(&early, &tail), Refusal::NotAsked, "de antes da ligação");
+        let old = Check { last_reply_at: Some(NOW - MAX_AGE - 1.0),
+            link: Some(LinkReturn { linked_at: NOW - MAX_AGE - 100.0, ..LinkReturn::default() }), ..check() };
+        assert_eq!(unchecked(&old, &tail), Refusal::TooOld);
+        let (_dir, path) = transcript(claude_turn(Some("[de: pai] x"), 20));
+        assert!(matches!(read_history(Provider::Pi, &path, SMALL_CAP, None).unwrap(), (TurnRead::Unknown("no_scan"), None)), "Pi fica no diário");
+        // Transcript sumido não é turno longo: fica no diário, sem aviso ao pai.
+        let gone = path.with_file_name("sumiu.jsonl");
+        assert!(matches!(read_history(Provider::Claude, &gone, SMALL_CAP, None).unwrap(), (TurnRead::Unknown("transcript_gone"), None)));
+    }
+
+    /// Pedido além do alcance da varredura (`SCAN_REACH` tetos) não é procurado mais longe; o achado volta guardado.
+    #[test]
+    fn the_scan_stops_at_its_reach_and_a_known_scan_is_reused() {
+        let (_dir, path) = transcript(claude_turn(Some("[de: pai] tira os prints"), 40));
+        assert!(matches!(read_history(Provider::Claude, &path, SMALL_CAP, None).unwrap(), (TurnRead::Unchecked(_), Some(None))));
+        let asked = ev(ChatKind::UserMsg, "[de: pai] tira os prints");
+        let (read, scanned) = read_history(Provider::Claude, &path, SMALL_CAP, Some(&Some(asked.clone()))).unwrap();
+        assert_eq!(scanned, Some(Some(asked)), "a varredura guardada não se refaz");
+        assert_eq!(decide(&check(), &found(read)).map(|(a, _)| a), Ok("pronto"));
+    }
+
+    /// A leitura do vigia e do `child_status` usa a varredura guardada da mesma resposta, sem varrer de novo.
+    #[test]
+    fn the_child_read_reuses_the_scan_of_the_same_reply() {
+        let (_dir, path) = transcript(claude_turn(Some("[de: pai] tira os prints"), 20));
+        let first = |read: TurnRead| found(read).events[0].text.clone();
+        keep_scan("filha-cache-teste", Some(1.0), &path, Some(Some(ev(ChatKind::UserMsg, "[de: pai] guardado"))));
+        let cached = read_child("filha-cache-teste", Provider::Claude, &path, Some(1.0), SMALL_CAP).unwrap();
+        assert_eq!(first(cached).as_deref(), Some("[de: pai] guardado"), "veio da varredura guardada");
+        let fresh = read_child("filha-cache-teste", Provider::Claude, &path, Some(2.0), SMALL_CAP).unwrap();
+        assert_eq!(first(fresh).as_deref(), Some("[de: pai] tira os prints"), "outra resposta varre de novo");
+        assert!(known_scan("filha-cache-teste", Some(2.0), &path).is_some_and(|s| s.is_some()), "e guarda a nova");
+        keep_scan("filha-cache-teste", None, &path, None);
     }
 
     #[test]
@@ -650,7 +1858,7 @@ mod tests {
         assert!(notice.text.starts_with("[de: f] (a resposta não voltou sozinha: "), "{}", notice.text);
         assert!(notice.text.ends_with("; abra a conversa de f)"), "{}", notice.text);
         // Avisado (a chave gravada como `returned_key`): não avisa de novo.
-        let notified = Check { link: Some(LinkReturn { linked_at: 0.0, returned_at: Some(1.0), returned_key: Some(key) }), ..check() };
+        let notified = Check { link: Some(LinkReturn { linked_at: 0.0, returned_at: Some(1.0), returned_key: Some(key), ..LinkReturn::default() }), ..check() };
         assert_eq!(decide(&notified, &turn(tool.clone(), false)), Err(Refusal::AlreadyReturned));
         // A identidade do aviso não colide com a de uma resposta: a resposta que vier depois volta.
         let mut answered = tool;
@@ -743,12 +1951,514 @@ mod tests {
         assert!(!still_same(None, "f", 5.0));
     }
 
+    /// O `child_status` diz `returned` pela mesma identidade que o retorno grava, com e sem resposta final.
+    #[test]
+    fn the_reply_key_is_the_one_the_return_records() {
+        let mut events = asked("[de: pai] x");
+        events[3].id = "uuid-resposta".into();
+        let (_, key) = decide(&check(), &turn(events.clone(), false)).unwrap();
+        assert_eq!(reply_key(&events), key);
+        let mut tool = asked("[de: pai] x");
+        tool.push(ev(ChatKind::ToolUse, ""));
+        let Err(Refusal::NoAnswer(unanswered)) = decide(&check(), &turn(tool.clone(), false)) else { panic!("esperava NoAnswer") };
+        assert_eq!(reply_key(&tool), unanswered);
+    }
+
+    /// O retorno entregue é sucesso no diário, nunca uma linha de erro.
+    #[test]
+    fn a_delivered_return_is_an_ok_line() {
+        let line = delivered_line("filha");
+        assert_eq!((&line["evento"], &line["nivel"], &line["sessao"], &line["codigo"]),
+            (&serde_json::json!("rust.link_return_delivered"), &serde_json::json!("ok"), &serde_json::json!("filha"), &serde_json::json!("link_return_delivered")));
+    }
+
+    fn waiting(id: &str, question: &str, options: &[&str]) -> SessionRow {
+        serde_json::from_value(serde_json::json!({"name": "f", "provider": "claude", "state": "awaiting_input", "linked_by": "pai",
+            "interaction_id": id, "question": question, "options": options})).unwrap()
+    }
+
+    fn linked() -> LinkReturn { LinkReturn { linked_at: 1.0, ..LinkReturn::default() } }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_question_goes_once_per_interaction_after_settle() {
+        let (mut w, t0) = (Watcher::default(), Instant::now());
+        let row = waiting("q1", "Qual pasta?", &["src", "docs"]);
+        let question = Some(&InteractionKind::Question);
+        assert_eq!(w.question_step(&row, &linked(), question, t0), QuestionStep::Wait);
+        assert_eq!(w.question_step(&row, &linked(), question, t0 + SETTLE - Duration::from_secs(1)), QuestionStep::Wait);
+        let QuestionStep::Send(text) = w.question_step(&row, &linked(), question, t0 + SETTLE) else { panic!("esperava Send") };
+        assert_eq!(text, "[de: f] pergunta (interaction_id q1): Qual pasta?\n1. src\n2. docs\nResponda com child_answer (alvo f, interaction_id q1).\n\
+            Sem a tool child_answer: hangar-send --responder f q1 <n.º da opção | \"texto:resposta livre\">.\n\
+            Pergunta de senha ou token não se responde por child_answer nem pelo comando: fica com o dono, na filha.");
+        // Avisada (o mesmo ID gravado como `asked_key`): não vai de novo.
+        let asked = LinkReturn { asked_key: Some("q1".into()), ..linked() };
+        assert_eq!(w.question_step(&row, &asked, question, t0 + SETTLE * 2), QuestionStep::Skip);
+        assert_eq!(Watcher::default().question_step(&row, &asked, question, t0), QuestionStep::Skip);
+        // Outra interação recomeça a espera.
+        assert_eq!(w.question_step(&waiting("q2", "E agora?", &[]), &linked(), question, t0 + SETTLE * 2), QuestionStep::Wait);
+        // Parada ou sem `interaction_id`: nada a avisar.
+        let mut idle = waiting("q1", "x", &[]);
+        idle.state = "idle".into();
+        assert_eq!(w.question_step(&idle, &linked(), question, t0 + SETTLE * 3), QuestionStep::Skip);
+        assert_eq!(w.question_step(&waiting("", "x", &[]), &linked(), question, t0 + SETTLE * 3), QuestionStep::Skip);
+        // O formulário da pergunta vence o menu da tela e traz o texto e as opções dele.
+        let mut form = waiting("menu1", "Do you want to proceed?", &["Yes", "No"]);
+        form.ask_form = Some(serde_json::json!({"interaction_id": "form1", "questions": [{"header": "h", "question": "Qual base?",
+            "options": [{"label": "dev"}, {"label": "qa"}]}]}));
+        let mut w = Watcher::default();
+        w.question_step(&form, &linked(), question, t0);
+        let QuestionStep::Send(text) = w.question_step(&form, &linked(), question, t0 + SETTLE) else { panic!("esperava Send") };
+        assert!(text.starts_with("[de: f] pergunta (interaction_id form1): Qual base?\n1. dev\n2. qa\n"), "{text}");
+    }
+
+    #[test]
+    fn a_long_question_is_cut_at_300_chars() {
+        let long = "é".repeat(ASK_CHARS + 10);
+        let row = waiting("q1", &long, &[]);
+        let text = question_message("f", "q1", &row, Some(&InteractionKind::Question), true, Reask::New);
+        assert!(text.contains(&format!("{}…", "é".repeat(ASK_CHARS))), "{text}");
+        assert!(!text.contains(&"é".repeat(ASK_CHARS + 1)));
+    }
+
+    fn only_notifies(text: &str, asked: &str) {
+        assert_eq!(text, format!("[de: f] pedido esperando o dono: {asked}. O dono decide no app."));
+        assert!(!text.contains("child_answer"), "{text}");
+    }
+
+    fn settled_step(row: &SessionRow, kind: Option<&InteractionKind>, t0: Instant) -> QuestionStep {
+        let mut w = Watcher::default();
+        w.question_step(row, &linked(), kind, t0);
+        w.question_step(row, &linked(), kind, t0 + SETTLE)
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_permission_only_notifies() {
+        let row = waiting("p1", "Permitir Bash?", &["Sim", "Não"]);
+        let QuestionStep::Send(text) = settled_step(&row, Some(&InteractionKind::Approval), Instant::now()) else { panic!("esperava Send") };
+        only_notifies(&text, "Permitir Bash?");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_terminal_menu_only_notifies() {
+        // "Do you want to proceed?" e a aprovação de plano (`plan:<id>`) são `Menu` no Claude com terminal.
+        for id in ["m1", "plan:toolu_1"] {
+            let row = waiting(id, "Do you want to proceed?", &["Yes", "No"]);
+            let QuestionStep::Send(text) = settled_step(&row, Some(&InteractionKind::Menu), Instant::now()) else { panic!("esperava Send") };
+            only_notifies(&text, "Do you want to proceed?");
+        }
+    }
+
+    /// Tipo ilegível (vínculo ainda por ligar) espera: lido depois, a pergunta vai como pergunta; nunca lido,
+    /// vira o aviso ao dono passado `KIND_GRACE`.
+    #[tokio::test(start_paused = true)]
+    async fn an_unread_kind_waits_before_it_counts_as_a_permission() {
+        let (row, t0) = (waiting("x1", "Qual pasta?", &["src"]), Instant::now());
+        let mut w = Watcher::default();
+        assert_eq!(w.question_step(&row, &linked(), None, t0), QuestionStep::Wait);
+        assert_eq!(w.question_step(&row, &linked(), None, t0 + SETTLE), QuestionStep::Wait);
+        let QuestionStep::Send(text) = w.question_step(&row, &linked(), Some(&InteractionKind::Question), t0 + SETTLE + Duration::from_secs(2))
+            else { panic!("esperava Send") };
+        assert!(text.contains("child_answer"), "{text}");
+        let mut w = Watcher::default();
+        w.question_step(&row, &linked(), None, t0);
+        assert_eq!(w.question_step(&row, &linked(), None, t0 + SETTLE + KIND_GRACE - Duration::from_secs(1)), QuestionStep::Wait);
+        let QuestionStep::Send(text) = w.question_step(&row, &linked(), None, t0 + SETTLE + KIND_GRACE) else { panic!("esperava Send") };
+        only_notifies(&text, "Qual pasta?");
+    }
+
+    /// Só a falha passageira do cancelamento mantém a linha do aviso registrada para tentar de novo.
+    #[test]
+    fn a_transient_cancel_failure_keeps_the_line() {
+        assert!(cancel_settled(&Ok(true)) && cancel_settled(&Ok(false)));
+        for code in ["busy", "asleep_waking", "runtime_unhealthy", crate::runtime::codex_relaunch::STARTING] {
+            assert!(!cancel_settled(&Err(code.into())), "{code}");
+        }
+        for code in ["unowned", "queue_entry_not_found"] { assert!(cancel_settled(&Err(code.into())), "{code}"); }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn three_notices_per_child_in_ten_minutes() {
+        let (mut w, t0) = (Watcher::default(), Instant::now());
+        let question = Some(&InteractionKind::Question);
+        let send = |w: &mut Watcher, id: &str, at: Instant| {
+            let row = waiting(id, "x", &[]);
+            w.question_step(&row, &linked(), question, at);
+            w.question_step(&row, &linked(), question, at + SETTLE)
+        };
+        for i in 0..RATE_MAX {
+            let at = t0 + Duration::from_secs(60 * i as u64);
+            assert!(matches!(send(&mut w, format!("q{i}").as_str(), at), QuestionStep::Send(_)), "{i}");
+            w.question_rate.record("f", at + SETTLE);
+        }
+        assert_eq!(send(&mut w, "q9", t0 + Duration::from_secs(300)), QuestionStep::Limited);
+        // As respostas têm limite próprio: o das perguntas não o gasta.
+        assert!(w.rate.allow("f", t0 + Duration::from_secs(300)));
+        let later = t0 + SETTLE + RATE_WINDOW + Duration::from_secs(60 * RATE_MAX as u64);
+        assert!(matches!(send(&mut w, "q10", later), QuestionStep::Send(_)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn after_a_restart_a_notice_is_not_repeated_but_a_question_is() {
+        let t0 = Instant::now();
+        let approval = Some(&InteractionKind::Approval);
+        // Menu e permissão: o reinício troca o ID, o texto gravado segura o reaviso, com a linha na fila.
+        let QuestionStep::Send(text) = settled_step(&waiting("p1", "Permitir Bash?", &[]), approval, t0) else { panic!("esperava Send") };
+        let asked = LinkReturn { asked_key: Some(ask_key("p1", approval, &text)), asked_queue_id: Some("row1".into()), ..linked() };
+        let reborn = waiting("p2", "Permitir Bash?", &[]);
+        let mut w = Watcher::default();
+        assert_eq!(w.question_step(&reborn, &asked, approval, t0), QuestionStep::Skip);
+        assert_eq!(w.question_step(&reborn, &asked, approval, t0 + SETTLE), QuestionStep::Skip);
+        assert_eq!(w.question_step(&reborn, &asked, None, t0 + SETTLE), QuestionStep::Skip);
+        // Sem reinício, outro pedido de mesmo texto é outro aviso.
+        let mut w = Watcher::default();
+        w.notified.insert("f".into(), "p1".into());
+        let done = LinkReturn { asked_queue_id: None, ..asked.clone() };
+        assert_eq!(w.question_step(&reborn, &done, approval, t0), QuestionStep::Wait);
+        assert!(matches!(w.question_step(&reborn, &done, approval, t0 + SETTLE), QuestionStep::Send(_)));
+        // A pergunta vai de novo com o ID novo: a linha do aviso antigo sai antes.
+        let question = Some(&InteractionKind::Question);
+        let asked = LinkReturn { asked_key: Some("q1".into()), asked_queue_id: Some("row1".into()), ..linked() };
+        let reborn = waiting("q2", "Qual pasta?", &[]);
+        let mut w = Watcher::default();
+        assert_eq!(w.question_step(&reborn, &asked, question, t0), QuestionStep::Cancel("row1".into()));
+        let cleared = LinkReturn { asked_queue_id: None, ..asked };
+        let QuestionStep::Send(text) = w.question_step(&reborn, &cleared, question, t0 + SETTLE) else { panic!("esperava Send") };
+        assert!(text.contains("interaction_id q2"), "{text}");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_resolved_question_cancels_the_waiting_line() {
+        let (mut w, t0) = (Watcher::default(), Instant::now());
+        let question = Some(&InteractionKind::Question);
+        let queued = LinkReturn { asked_key: Some("q1".into()), asked_queue_id: Some("row1".into()), ..linked() };
+        // Ainda aberta: a linha fica.
+        assert_eq!(w.question_step(&waiting("q1", "x", &[]), &queued, question, t0), QuestionStep::Skip);
+        // Respondida (a filha voltou a trabalhar ou parou): tira a linha se ainda espera.
+        let mut working = waiting("q1", "x", &[]);
+        working.state = "working".into();
+        assert_eq!(w.question_step(&working, &queued, question, t0), QuestionStep::Cancel("row1".into()));
+        // Trocada por outra: a do aviso antigo sai antes de avisar a nova.
+        assert_eq!(w.question_step(&waiting("q2", "y", &[]), &queued, question, t0 + SETTLE), QuestionStep::Cancel("row1".into()));
+        // Linha já tirada (ou entregue sem id): a chave gravada sai com a interação fechada.
+        let done = LinkReturn { asked_queue_id: None, ..queued };
+        assert_eq!(w.question_step(&working, &done, question, t0), QuestionStep::Forget);
+        // Sem chave nem linha: nada, e a vigia esquece a interação.
+        w.notified.insert("f".into(), "q1".into());
+        assert_eq!(w.question_step(&working, &linked(), question, t0), QuestionStep::Skip);
+        assert!(!w.notified.contains_key("f"));
+    }
+
+    /// Permissão avisada que fechou: depois de um reinício, outra de mesmo texto é outro aviso.
+    #[tokio::test(start_paused = true)]
+    async fn a_closed_notice_does_not_hide_the_next_one_with_the_same_text() {
+        let (t0, approval) = (Instant::now(), Some(&InteractionKind::Approval));
+        let QuestionStep::Send(text) = settled_step(&waiting("p1", "Permitir Bash?", &[]), approval, t0) else { panic!("esperava Send") };
+        let asked = LinkReturn { asked_key: Some(ask_key("p1", approval, &text)), ..linked() };
+        let mut closed = waiting("p1", "Permitir Bash?", &[]);
+        closed.state = "working".into();
+        let mut w = Watcher::default();
+        w.notified.insert("f".into(), "p1".into());
+        assert_eq!(w.question_step(&closed, &asked, approval, t0), QuestionStep::Forget);
+        // Vigia nova com a chave ainda gravada: espera o pedido voltar com outro ID antes de soltar a chave.
+        let mut fresh = Watcher::default();
+        assert_eq!(fresh.question_step(&closed, &asked, approval, t0), QuestionStep::Wait);
+        assert_eq!(fresh.question_step(&closed, &asked, approval, t0 + SETTLE), QuestionStep::Forget);
+        // A chave saiu do registro: a vigia nova avisa o pedido seguinte de mesmo texto.
+        let mut reborn = Watcher::default();
+        let next = waiting("p2", "Permitir Bash?", &[]);
+        reborn.question_step(&next, &linked(), approval, t0);
+        assert!(matches!(reborn.question_step(&next, &linked(), approval, t0 + SETTLE), QuestionStep::Send(_)));
+    }
+
+    fn asking(id: &str, call: &str) -> SessionRow {
+        let mut row = waiting(id, "Qual pasta?", &["src", "docs"]);
+        row.ask_form = Some(serde_json::json!({"interaction_id": id, "tool_use_id": call, "questions": [
+            {"header": "h", "question": "Qual pasta?", "options": [{"label": "src"}, {"label": "docs"}]}]}));
+        row
+    }
+
+    fn notified(id: &str, call: Option<&str>) -> LinkReturn {
+        LinkReturn { asked_key: Some(id.into()), asked_call: call.map(str::to_owned), ..linked() }
+    }
+
+    /// A mesma chamada avisada com outro ID (reinício do servidor) segue aberta: o pai ouve que é a pergunta de antes, com
+    /// o ID novo, e que precisa responder, nunca que não responda. Resposta dele ainda à espera da rota segura o aviso.
+    /// Chamada diferente ou aviso gravado sem chamada é pergunta nova.
+    #[tokio::test(start_paused = true)]
+    async fn the_same_call_with_a_new_id_asks_again_by_the_parent_marks() {
+        let (question, t0) = (Some(&InteractionKind::Question), Instant::now());
+        let step = |link: &LinkReturn, row: &SessionRow| {
+            let mut w = Watcher::default();
+            w.question_step(row, link, question, t0);
+            w.question_step(row, link, question, t0 + SETTLE)
+        };
+        let sent = |link: &LinkReturn| match step(link, &asking("q2", "toolu_1")) { QuestionStep::Send(text) => text, other => panic!("esperava Send: {other:?}") };
+        let mark = |at: f64, confirmed: bool| ParentAnswer { attempt: "a1".into(), id: "q1".into(), call: Some("toolu_1".into()), at, confirmed };
+        let unanswered = sent(&notified("q1", Some("toolu_1")));
+        assert!(unanswered.starts_with("[de: f] a mesma pergunta já avisada, ainda aberta, agora com interaction_id q2"), "{unanswered}");
+        assert!(unanswered.contains("recado não responde pergunta"), "{unanswered}");
+        let not_closed = sent(&LinkReturn { parent_answers: vec![mark(0.0, true)], ..notified("q1", Some("toolu_1")) });
+        assert!(not_closed.contains("Sua resposta anterior não a fechou: responda de novo"), "{not_closed}");
+        for text in [&unanswered, &not_closed] {
+            assert!(!text.contains("não responda de novo"), "{text}");
+            assert!(text.contains("child_answer (alvo f, interaction_id q2)") && text.contains("hangar-send --responder f q2 "), "{text}");
+            assert!(!text.contains("q1"), "o ID velho não aparece: {text}");
+        }
+        let pending = LinkReturn { parent_answers: vec![mark(wall_now(), false)], ..notified("q1", Some("toolu_1")) };
+        assert_eq!(step(&pending, &asking("q2", "toolu_1")), QuestionStep::Wait, "a resposta ainda à espera da rota");
+        for link in [notified("q1", Some("toolu_0")), notified("q1", None)] {
+            let fresh = sent(&link);
+            assert!(fresh.starts_with("[de: f] pergunta (interaction_id q2): Qual pasta?"), "{fresh}");
+        }
+    }
+
+    #[test]
+    fn the_notice_names_the_relay_source_by_the_call() {
+        let text = question_message("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), true, Reask::New);
+        assert!(text.ends_with("\nSe for perguntar ao dono, use AskUserQuestion com metadata {source: \"hangar-child:toolu_1\"}."), "{text}");
+        // Sem a chamada não há como casar o repasse: a linha não sai.
+        assert!(!question_message("f", "q1", &waiting("q1", "x", &[]), Some(&InteractionKind::Question), true, Reask::New).contains("metadata"));
+        // Pai sem `AskUserQuestion` (Codex, Pi, omp, Kimi): a linha não sai.
+        assert!(!question_message("f", "q1", &asking("q1", "toolu_1"), Some(&InteractionKind::Question), false, Reask::New).contains("metadata"));
+        let mut w = Watcher::default();
+        let QuestionStep::Send(text) = settled_step(&asking("q1", "toolu_1"), Some(&InteractionKind::Question), Instant::now()) else { panic!("esperava Send") };
+        assert!(!text.contains("metadata"), "pai fora de `claude_parents`: {text}");
+        w.claude_parents.insert("pai".into());
+        w.question_step(&asking("q1", "toolu_1"), &linked(), Some(&InteractionKind::Question), Instant::now());
+        let QuestionStep::Send(text) = w.question_step(&asking("q1", "toolu_1"), &linked(), Some(&InteractionKind::Question), Instant::now() + SETTLE)
+            else { panic!("esperava Send") };
+        assert!(text.contains("hangar-child:toolu_1"), "{text}");
+    }
+
+    /// Q1 avisada e Q2 aberta no lugar, sem a linha passar por vazia: a Q1 se resolve antes do aviso da Q2.
+    #[tokio::test(start_paused = true)]
+    async fn a_question_replaced_by_another_is_resolved_before_the_new_notice() {
+        let (t0, question) = (Instant::now(), Some(&InteractionKind::Question));
+        let mut w = Watcher::default();
+        assert_eq!(w.question_step(&asking("q2", "toolu_2"), &notified("q1", Some("toolu_1")), question, t0), QuestionStep::Closed("toolu_1".into()));
+        // A Q1 sem fim lido não segura a Q2 além do `SETTLE`: o aviso dela sai, e a Q1 segue à parte.
+        assert!(matches!(w.question_step(&asking("q2", "toolu_2"), &notified("q1", Some("toolu_1")), question, t0 + SETTLE), QuestionStep::Send(_)));
+        // Aberta sem chamada conhecida (o plugin ainda não a projetou): não é prova de outra pergunta.
+        let mut unknown = asking("q2", "toolu_2");
+        unknown.ask_form.as_mut().unwrap().as_object_mut().unwrap().remove("tool_use_id");
+        let mut w = Watcher::default();
+        assert_eq!(w.question_step(&unknown, &notified("q1", Some("toolu_1")), question, t0), QuestionStep::Wait);
+        // A linha do aviso da Q1 ainda na fila sai antes: tirada sem entregar, a chamada some e a Q2 é avisada direto.
+        let queued = LinkReturn { asked_queue_id: Some("row1".into()), ..notified("q1", Some("toolu_1")) };
+        assert_eq!(w.question_step(&asking("q2", "toolu_2"), &queued, question, t0), QuestionStep::Cancel("row1".into()));
+        let unseen = notified("q1", None);
+        let mut w = Watcher::default();
+        assert_eq!(w.question_step(&asking("q2", "toolu_2"), &unseen, question, t0), QuestionStep::Wait);
+        assert!(matches!(w.question_step(&asking("q2", "toolu_2"), &unseen, question, t0 + SETTLE), QuestionStep::Send(_)));
+    }
+
+    /// Reabrir troca o `interaction_id`, não a chamada: é a mesma pergunta, avisada de novo com o ID novo e a mesma marca.
+    #[tokio::test(start_paused = true)]
+    async fn the_same_call_with_a_new_id_continues_the_question() {
+        let (t0, question) = (Instant::now(), Some(&InteractionKind::Question));
+        let link = notified("q1", Some("toolu_1"));
+        let reopened = asking("q2", "toolu_1");
+        let mut w = Watcher::default();
+        w.claude_parents.insert("pai".into());
+        assert_eq!(w.question_step(&reopened, &link, question, t0), QuestionStep::Wait);
+        let QuestionStep::Send(text) = w.question_step(&reopened, &link, question, t0 + SETTLE) else { panic!("esperava Send") };
+        assert!(text.contains("interaction_id q2") && text.contains("hangar-child:toolu_1"), "{text}");
+        // Sumida da linha no meio da reabertura: sem resultado no transcript, não houve fim.
+        let open = vec![call("AskUserQuestion", "toolu_1")];
+        assert_eq!(closure_of(&open, "toolu_1"), None);
+        let mut gone = reopened;
+        gone.state = "working".into();
+        let mut w = Watcher::default();
+        w.notified.insert("f".into(), "q1".into());
+        assert_eq!(w.question_step(&gone, &link, question, t0), QuestionStep::Closed("toolu_1".into()));
+    }
+
+    /// O aviso que o pai nunca recebeu (recusa de vez) e os de menu e permissão não viram fim contado ao pai.
+    #[tokio::test(start_paused = true)]
+    async fn a_notice_the_parent_never_got_closes_silently() {
+        let (t0, question) = (Instant::now(), Some(&InteractionKind::Question));
+        let mut gone = asking("q1", "toolu_1");
+        gone.state = "working".into();
+        let mut w = Watcher::default();
+        w.notified.insert("f".into(), "q1".into());
+        assert_eq!(w.question_step(&gone, &notified("q1", None), question, t0), QuestionStep::Forget);
+        assert_eq!(w.question_step(&gone, &notified(&format!("{NOTICE_KEY}abc"), None), Some(&InteractionKind::Approval), t0), QuestionStep::Forget);
+    }
+
+    fn call(name: &str, id: &str) -> ChatEvent {
+        ChatEvent { kind: ChatKind::ToolUse, tool_name: Some(name.into()), tool_use_id: Some(id.into()), tool_input: Some(Default::default()), ..Default::default() }
+    }
+
+    fn result(id: &str, text: &str) -> ChatEvent {
+        ChatEvent { kind: ChatKind::ToolResult, tool_use_id: Some(id.into()), result: Some(text.into()), is_error: Some(false), ..Default::default() }
+    }
+
+    #[test]
+    fn the_answer_is_the_result_of_the_notified_call_not_of_the_last_question() {
+        let first = "User has answered your questions: \"Qual pasta?\"=\"src\".";
+        let events = vec![call("AskUserQuestion", "t1"), result("t1", first), ev(ChatKind::UserMsg, "x"),
+            call("AskUserQuestion", "t2"), result("t2", "outra")];
+        assert_eq!(closure_of(&events, "t1"), Some(Closure::Answer(first.into())));
+        assert_eq!(closure_of(&events, "t2"), Some(Closure::Answer("outra".into())));
+        let long = "é".repeat(ANSWER_CHARS + 5);
+        let Some(Closure::Answer(cut)) = closure_of(&[call("AskUserQuestion", "t"), result("t", &long)], "t") else { panic!("resposta") };
+        assert_eq!(cut.chars().count(), ANSWER_CHARS + 1);
+        // Item secreto, ou a chamada fora da janela lida: o texto não sai da filha.
+        let mut secret = call("request_user_input", "s1");
+        secret.tool_input = serde_json::json!({"questions": [{"question": "Senha?", "isSecret": true}]}).as_object().cloned();
+        assert_eq!(closure_of(&[secret, result("s1", "hunter2")], "s1"), Some(Closure::Secret));
+        assert_eq!(closure_of(&[result("s2", "hunter2")], "s2"), Some(Closure::Secret));
+    }
+
+    #[test]
+    fn a_refused_escaped_or_interrupted_question_was_not_answered() {
+        let refused = |result: ChatEvent| closure_of(&[call("AskUserQuestion", "t1"), result], "t1");
+        let mut error = result("t1", "qualquer coisa");
+        error.is_error = Some(true);
+        assert_eq!(refused(error), Some(Closure::Declined));
+        assert_eq!(refused(result("t1", "[Request interrupted by user for tool use]")), Some(Closure::Declined));
+        assert_eq!(refused(result("t1", "The user doesn't want to proceed with this tool use.")), Some(Closure::Declined));
+        assert_eq!(refused(result("t1", "  ")), Some(Closure::Declined));
+        // A mesma frase dentro de uma resposta é resposta.
+        let typed = "User has answered your questions: \"Seguir?\"=\"The user doesn't want to proceed with this tool use\".";
+        assert_eq!(refused(result("t1", typed)), Some(Closure::Answer(typed.into())));
+        assert_eq!(relay_answer_text("f", Some(&Closure::Declined)), "Encerrada na filha f sem resposta. Não repita nem mande à filha.");
+        assert_eq!(answered_message("f", "q1", Some(&Closure::Declined)),
+            "[de: f] a pergunta (interaction_id q1) foi encerrada na filha sem resposta. Não responda nem repita.");
+        assert_eq!(answered_message("f", "q1", Some(&Closure::Secret)),
+            "[de: f] a pergunta (interaction_id q1) foi respondida pelo dono na filha (resposta omitida: pergunta secreta). Não responda nem repita.");
+    }
+
+    /// A marca do `child_answer` segura a decisão até a rota responder: confirmada, a resposta é do pai; recusada
+    /// (`erro_interacao_desatualizada`: o dono respondeu antes na filha), o fim volta a ser contado.
+    #[test]
+    fn the_parent_mark_holds_the_decision_until_the_route_answers() {
+        let mut entry = notified("q1", Some("toolu_1"));
+        mark_answering(&mut entry, "q1", "a1", 100.0);
+        assert_eq!(entry.parent_answers.iter().map(|m| (m.call.as_deref(), m.confirmed)).collect::<Vec<_>>(), [(Some("toolu_1"), false)]);
+        assert_eq!(parent_mark(&entry.parent_answers, "toolu_1", entry.asked_key.as_deref(), 110.0, |_| false), Mark::Pending);
+        assert_eq!(parent_mark(&entry.parent_answers, "toolu_1", entry.asked_key.as_deref(), 100.0 + PENDING_ANSWER, |_| false), Mark::None, "rota que nunca respondeu não segura para sempre");
+        let mut sent = entry.clone();
+        settle_answer(&mut sent, "a1", true);
+        assert_eq!(parent_mark(&sent.parent_answers, "toolu_1", sent.asked_key.as_deref(), 100.0 + PENDING_ANSWER * 10.0, |_| false), Mark::Confirmed);
+        settle_answer(&mut entry, "a1", false);
+        assert_eq!((entry.parent_answers.len(), parent_mark(&entry.parent_answers, "toolu_1", entry.asked_key.as_deref(), 110.0, |_| false)), (0, Mark::None));
+        // ID velho de antes da reabertura não marca a pergunta de agora.
+        let mut stale = notified("q2", Some("toolu_1"));
+        mark_answering(&mut stale, "q1", "a2", 100.0);
+        assert_eq!(parent_mark(&stale.parent_answers, "toolu_1", stale.asked_key.as_deref(), 110.0, |_| false), Mark::None);
+    }
+
+    /// Uma tentativa posterior recusada não apaga a resposta já confirmada, e cada tentativa só conclui a própria marca.
+    #[test]
+    fn a_later_refused_attempt_keeps_the_confirmed_answer() {
+        let mut entry = notified("q1", Some("toolu_1"));
+        mark_answering(&mut entry, "q1", "a1", 100.0);
+        settle_answer(&mut entry, "a1", true);
+        mark_answering(&mut entry, "q1", "a2", 101.0);
+        settle_answer(&mut entry, "a2", false);
+        assert_eq!(parent_mark(&entry.parent_answers, "toolu_1", entry.asked_key.as_deref(), 102.0, |_| false), Mark::Confirmed);
+        // Tentativa para outra pergunta guarda a própria autoria, sem mexer na anterior.
+        let mut other = notified("q1", Some("toolu_1"));
+        mark_answering(&mut other, "q1", "a1", 100.0);
+        mark_answering(&mut other, "q9", "a9", 100.0);
+        settle_answer(&mut other, "a9", true);
+        assert_eq!(parent_mark(&other.parent_answers, "toolu_1", other.asked_key.as_deref(), 101.0, |_| false), Mark::Pending, "a confirmação da outra não vale para esta");
+        forget_asked(&mut other);
+        assert_eq!(other.parent_answers.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), ["q9"], "só as marcas da resolvida saem");
+    }
+
+    /// O pai que responde antes de o aviso estar gravado marca pelo ID, e vale quando o aviso grava esse mesmo ID.
+    #[test]
+    fn a_mark_made_before_the_notice_is_recorded_still_counts() {
+        let mut entry = linked();
+        mark_answering(&mut entry, "q1", "a1", 100.0);
+        settle_answer(&mut entry, "a1", true);
+        assert_eq!(entry.parent_answers[0].call, None);
+        Unrecorded { key: "q1".into(), queue: None, call: Some("toolu_1".into()) }.apply(&mut entry);
+        assert_eq!(parent_mark(&entry.parent_answers, "toolu_1", entry.asked_key.as_deref(), 101.0, |_| false), Mark::Confirmed);
+    }
+
+    #[test]
+    fn a_maybe_delivered_answer_keeps_the_mark() {
+        let coded = |code: &str| serde_json::json!({"detail": {"code": code}});
+        assert!(answer_maybe_sent(200, &serde_json::json!({"ok": true})));
+        assert!(answer_maybe_sent(409, &coded("erro_sem_confirmacao_resposta")));
+        assert!(answer_maybe_sent(502, &coded("erro_envio_falhou")));
+        assert!(answer_maybe_sent(409, &coded("erro_drive_fallback_falhou")), "texto da reserva sem confirmação pode ter saído");
+        assert!(!answer_maybe_sent(409, &coded("erro_resposta_nao_entregue")));
+        assert!(!answer_maybe_sent(409, &coded("erro_interacao_desatualizada")));
+        assert!(!answer_maybe_sent(503, &coded("runtime_unhealthy")));
+        // Falha depois da escrita (ou sem código) pode ter respondido: a marca fica.
+        assert!(answer_maybe_sent(500, &serde_json::Value::Null));
+        assert!(answer_maybe_sent(503, &coded("erro_codex_resposta_envio")));
+        assert!(!answer_maybe_sent(422, &coded("qualquer")), "corpo recusado antes da escrita");
+    }
+
+    /// O pai que é filha ligada de outro: a resposta que o servidor dá na pergunta de repasse dele é marcada como
+    /// do pai, e o avô não a ouve como resposta do dono.
+    #[tokio::test(start_paused = true)]
+    async fn the_server_answer_to_a_relay_question_is_not_an_owner_answer_upstream() {
+        // O registro do pai como filha do avô: a pergunta de repasse dele foi avisada ao avô.
+        let mut as_child = notified("pq1", Some("toolu_p"));
+        mark_answering(&mut as_child, "pq1", "a1", 100.0);
+        settle_answer(&mut as_child, "a1", true);
+        let mut answered = asking("pq1", "toolu_p");
+        answered.state = "working".into();
+        let mut w = Watcher::default();
+        w.notified.insert("f".into(), "pq1".into());
+        assert_eq!(w.question_step(&answered, &as_child, Some(&InteractionKind::Question), Instant::now()), QuestionStep::Closed("toolu_p".into()));
+        assert_eq!(parent_mark(&as_child.parent_answers, "toolu_p", as_child.asked_key.as_deref(), 200.0, |_| false), Mark::Confirmed, "o fechamento solta o registro sem contar ao avô");
+    }
+
+    fn parent(form: serde_json::Value) -> SessionRow {
+        serde_json::from_value(serde_json::json!({"name": "pai", "provider": "claude", "state": "awaiting_input", "ask_form": form})).unwrap()
+    }
+
+    /// O pai parado na pergunta que repassa a da filha recebe a resposta nela, pelo ID publicado e em texto livre.
+    #[test]
+    fn the_relay_question_of_the_parent_is_found_by_its_source_and_answered_in_free_text() {
+        let form = serde_json::json!({"interaction_id": "pq1", "source": "hangar-child:toolu_1", "questions": [
+            {"header": "h", "question": "Qual pasta?", "options": [{"label": "src"}, {"label": "docs"}]}]});
+        let (id, found) = relay_question(&parent(form.clone()), "hangar-child:toolu_1").expect("pergunta de repasse");
+        assert_eq!(id, "pq1");
+        let text = relay_answer_text("f", Some(&Closure::Answer("\"Qual pasta?\"=\"src\".".into())));
+        assert_eq!(text, "Respondida pelo dono na filha f: \"Qual pasta?\"=\"src\". Não repita nem mande à filha.");
+        let body = free_text_body(&found, &id, &text);
+        assert_eq!(body, serde_json::json!({"interaction_id": "pq1", "answers": [{"kind": "text", "value": text, "type_index": 2}]}));
+        let parsed = crate::session_write::answer::parse_body(&axum::body::Bytes::from(body.to_string())).expect("corpo do /answer");
+        assert_eq!(parsed.answers_json()[0]["value"], serde_json::json!(text));
+        assert!(relay_question(&parent(form.clone()), "hangar-child:toolu_2").is_none());
+        let mut unmarked = form.clone();
+        unmarked.as_object_mut().unwrap().remove("source");
+        assert!(relay_question(&parent(unmarked), "hangar-child:toolu_1").is_none());
+        let mut idle = parent(form);
+        idle.state = "idle".into();
+        assert!(relay_question(&idle, "hangar-child:toolu_1").is_none(), "pergunta já fechada no pai");
+        assert_eq!(relay_answer_text("f", Some(&Closure::Secret)),
+            "Respondida pelo dono na filha f (resposta omitida: pergunta secreta). Não repita nem mande à filha.");
+        assert_eq!(plain("a\u{1b}b\nc\td\re"), "a b\nc\td e");
+        assert_eq!(answered_message("f", "q1", Some(&Closure::Answer("src.".into()))),
+            "[de: f] a pergunta (interaction_id q1) foi respondida pelo dono na filha: src. Não responda nem repita.");
+    }
+
+    /// Múltipla escolha pelas teclas do terminal não tem prova de que o texto livre entra: vai o recado.
+    #[test]
+    fn free_text_goes_to_the_relay_only_where_the_route_takes_it() {
+        let multi = serde_json::json!({"questions": [{"question": "Quais?", "multiSelect": true, "options": [{"label": "a"}]}]});
+        let single = serde_json::json!({"questions": [{"question": "Qual?", "multiSelect": false, "options": [{"label": "a"}]}]});
+        assert!(relay_typable(&multi, true, false), "sem terminal");
+        assert!(relay_typable(&multi, false, true), "pelo plugin");
+        assert!(!relay_typable(&multi, false, false), "pelas teclas");
+        assert!(relay_typable(&single, false, false));
+    }
+
     #[test]
     fn answer_is_cut() {
-        assert_eq!(message("f", "oi"), "[de: f] oi");
+        assert_eq!(message("f", "oi", "k1"), "[de: f] oi");
         let long = "é".repeat(MAX_CHARS + 5);
-        let cut = message("f", &long);
+        let cut = message("f", &long, "k1");
         assert!(cut.starts_with(&format!("[de: f] {}", "é".repeat(MAX_CHARS))));
-        assert!(cut.ends_with("(cortado; resposta completa na conversa de f)"));
+        assert!(cut.ends_with("(cortado; o resto pela tool child_status, offset 8000, answer_key k1)"), "{cut}");
     }
 }

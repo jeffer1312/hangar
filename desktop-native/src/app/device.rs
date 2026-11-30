@@ -2,12 +2,16 @@
 //! cotação, diário e atualização vêm do servidor conectado, em pedidos numerados: resposta de pedido anterior
 //! ao último é descartada. O que a tela mostra é preparado na chegada da resposta, nunca no desenho.
 use super::*;
-use super::settings::{Page, segments, settings_box};
+use super::settings::{Page, SettingsPage, segments, settings_alert_banner, settings_box};
 use crate::appearance::{self, Currency, DeliveryMode, Language};
 use gpui_kit::component::progress::Progress;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::checkbox::Checkbox;
 use crate::update::confirm::{Acceptance, Launch};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use chrono::{DateTime, Utc};
+use crate::api::route::{RouteKind, route_kind};
 
 /// Um pedido ao servidor e o último resultado: carregando, erro, vazio e com dados saem daqui.
 pub(super) struct Remote<T> { pub(super) value: Option<Result<T, String>>, pub(super) loading: bool, pub(super) seq: u64 }
@@ -376,9 +380,11 @@ impl Hangar {
                 if !self.machines.dev_switch_busy() { self.load_dev_mode(cx); }
             }
             Page::Accounts => self.accounts_opened(cx),
+            Page::ResourceCatalog => self.load_resource_catalog(cx),
             Page::Orchestration => self.orchestration_opened(cx),
             Page::Scheduled => self.scheduled_opened(cx),
             Page::Worktrees => self.worktree_settings_opened(cx),
+            Page::Placement => self.placement_opened(cx),
             Page::Sessions => self.auto_hide_opened(cx),
             Page::Updates => self.updates_opened(cx),
             Page::Manual => self.manual_opened(cx),
@@ -835,17 +841,16 @@ impl Hangar {
         cx.refresh_windows();
     }
 
-    pub(super) fn page_top(&self, title: &'static str, lead: String) -> Div {
-        div().flex().flex_col()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(tr(title)))
-            .child(div().mt(px(6.)).text_color(theme::muted()).child(lead))
+    /// O cabeçalho fixo das páginas cujo título é uma chave de tradução, com a linha que explica a página.
+    pub(super) fn page_top(&self, title: &'static str, lead: String) -> super::settings::PageHeader {
+        super::settings::PageHeader::new(tr(title)).lead(lead)
     }
 
     pub(super) fn heading(&self, key: &'static str) -> Div {
         self.mark(div().mt(px(28.)).mb(px(10.)).rounded(px(6.)).text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(tr(key)), key)
     }
 
-    pub(super) fn render_general(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_general(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         let a = appearance::get();
         const LANGUAGES: [Language; 3] = [Language::System, Language::Pt, Language::En];
         // Português e English com o próprio nome: quem caiu no idioma errado acha a saída sem ler o idioma da tela.
@@ -903,17 +908,16 @@ impl Hangar {
         });
         let delivery = self.render_delivery_mode(cx);
         let lead = tr(if crate::tray::SUPPORTED { "settings_general_lead_window" } else { "settings_general_lead" });
-        div().flex().flex_col()
-            .child(self.page_top("settings_page_general", lead))
-            .child(self.heading("settings_general_group"))
+        let body = div().flex().flex_col()
+            .child(self.heading("settings_general_group").mt_0())
             .child(settings_box()
                 .child(self.row(IconName::Languages, "settings_language", Some(tr("settings_language_desc")), true, language))
                 .child(self.row(IconName::Banknote, "settings_currency", Some(rate_note), true, currency)))
             .child(self.heading("settings_conversation_group"))
             .child(settings_box().child(delivery))
             .when_some(tray, |el, tray| el.child(self.heading("settings_window_group")).child(tray))
-            .when_some(autofill, |el, autofill| el.child(self.heading("settings_browser_group")).child(autofill))
-            .into_any_element()
+            .when_some(autofill, |el, autofill| el.child(self.heading("settings_browser_group")).child(autofill));
+        SettingsPage::new(self.page_top("settings_page_general", lead), body)
     }
 
     /// "Mensagem enviada com a sessão trabalhando": as quatro escolhas, com a explicação da que vale.
@@ -938,7 +942,7 @@ impl Hangar {
         self.row_with(IconName::MessageSquare, "settings_delivery_mode", below, true, div().into_any_element())
     }
 
-    pub(super) fn render_diary(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_diary(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         let diary = &self.device.diary;
         let keep = diary.ok().map(|d| d.keep).unwrap_or(7);
         let rule = |icon: IconName, text: String| div().mt(px(-1.)).border_t_1().border_color(theme::border()).px_4().py(px(12.))
@@ -964,9 +968,11 @@ impl Hangar {
         let button = Button::new("diary-download").primary().small().icon(IconName::Download).label(tr("settings_diary_download"))
             .disabled(!has_data || download.loading || self.api.is_none())
             .on_click(cx.listener(|this, _, _, cx| this.download_diary(cx)));
-        let file_box = settings_box().child(self.row_with(IconName::FileText, "settings_diary_download",
+        // O botão de baixar mora no cabeçalho; a linha fica com o que o arquivo tem e o desfecho do download.
+        // A busca por "Baixar" leva ao botão do cabeçalho; a linha só diz o que o arquivo tem.
+        let file_box = settings_box().child(setting_row(false, IconName::FileText, tr("settings_diary_download"),
             // A cor mora num filho: a linha pinta a própria descrição de cinza por cima.
-            div().child(div().when(failed, |el| el.text_color(theme::danger())).child(status)), true, button.into_any_element()));
+            div().child(div().when(failed, |el| el.text_color(theme::danger_text())).child(status)), true, div().into_any_element()));
 
         let reload = Button::new("diary-reload").outline().small().icon(IconName::RefreshCw)
             .label(tr(if diary.loading { "settings_diary_reloading" } else { "settings_diary_reload" }))
@@ -993,25 +999,34 @@ impl Hangar {
                     .px_3().py(px(5.)).flex().gap(px(10.)).items_start()
                     .child(div().flex_shrink_0().text_color(theme::muted()).child(line.when.clone()))
                     .child(div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD)
-                        .text_color(match line.level { Level::Warn => theme::warning(), Level::Error => theme::danger(), Level::Ok => theme::text() })
+                        .text_color(match line.level { Level::Warn => theme::warning_text(), Level::Error => theme::danger_text(), Level::Ok => theme::text() })
                         .child(line.event.clone()))
                     .child(div().flex_1().min_w_0().whitespace_normal().text_color(theme::muted()).child(line.context.clone()))))
                 .into_any_element(),
             (Some(Ok(d)), _) => note(tr(if d.missing { "diary_missing" } else { "settings_diary_empty" }), theme::muted()).into_any_element(),
-            (Some(Err(error)), false) => note(error.clone(), theme::danger()).into_any_element(),
+            (Some(Err(error)), false) => div().p_3().child(settings_alert_banner(theme::Alert::Danger, error.clone()).id("diary-lines-error").role(Role::Alert))
+                .into_any_element(),
             _ => note(tr("settings_diary_loading"), theme::muted()).into_any_element(),
         };
         let server = self.server_label(cx);
         // Convidado não manda relatório: a rota é só do dono.
         let report = (self.api.is_some() && !self.active_invite()).then(|| self.render_report(&server, cx));
-        div().flex().flex_col()
-            .child(self.page_top("settings_page_diary", tr("settings_diary_lead").replace("{server}", &server)))
-            .child(self.heading("settings_diary_rules")).child(rules)
+        // O relatório é um formulário no meio da página: o botão do cabeçalho só leva até ele.
+        let to_report = report.is_some().then(|| Button::new("diary-report-jump").outline().small().label(tr("settings_diary_report_title"))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.jump_to("settings_diary_report_title");
+                cx.notify();
+            })));
+        let header = self.page_top("settings_page_diary", tr("settings_diary_lead").replace("{server}", &server))
+            .when_some(to_report, |header, button| header.action(button))
+            .action(self.mark_fixed(div().rounded(px(8.)).child(button), "settings_diary_download"));
+        let body = div().flex().flex_col()
+            .child(self.heading("settings_diary_rules").mt_0()).child(rules)
             .child(self.heading("settings_diary_file")).child(file_box)
             .when_some(report, |el, report| el.child(self.heading("settings_diary_report_title")).child(report))
             .child(div().flex().items_end().child(div().flex_1().child(self.heading("settings_diary_recent"))).child(div().mb(px(6.)).child(reload)))
-            .child(settings_box().child(list))
-            .into_any_element()
+            .child(settings_box().child(list));
+        SettingsPage::new(header, body)
     }
 
     fn render_report(&self, server: &str, cx: &mut Context<Self>) -> Div {
@@ -1029,11 +1044,11 @@ impl Hangar {
         let button = |id: &'static str, label: &'static str| Button::new(id).primary().small().label(tr(label)).loading(sending)
             .disabled(sending || over || next == Next::Nothing).on_click(cx.listener(|this, _, _, cx| this.send_report(cx)));
         let missed_notes = |missed: &[Missed], total: usize| div().flex().flex_col().gap(px(4.))
-            .when(total > 1 && !missed.is_empty(), |el| el.child(note(tr("settings_diary_report_machines_failed"), theme::danger())))
+            .when(total > 1 && !missed.is_empty(), |el| el.child(settings_alert_banner(theme::Alert::Danger, tr("settings_diary_report_machines_failed"))))
             .children(missed.iter().filter_map(|(_, label, outcome)| match outcome {
                 Outcome::Failed { code, retry } => {
                     let reason = report_failure_text(code, *retry);
-                    Some(note(if total > 1 { tr("settings_diary_report_machine_failed").replace("{server}", label).replace("{reason}", &reason) } else { reason }, theme::danger()))
+                    Some(settings_alert_banner(theme::Alert::Danger, if total > 1 { tr("settings_diary_report_machine_failed").replace("{server}", label).replace("{reason}", &reason) } else { reason }))
                 }
                 Outcome::Sent { .. } => None,
             }));
@@ -1053,7 +1068,7 @@ impl Hangar {
                                 if let Some(Report::Done { copied, .. }) = &mut this.device.report { *copied = true; }
                                 cx.notify();
                             }))))
-                    .when(!diary_sent, |el| el.child(note(tr("settings_diary_report_diary_failed"), theme::warning())))
+                    .when(!diary_sent, |el| el.child(settings_alert_banner(theme::Alert::Warning, tr("settings_diary_report_diary_failed"))))
                     .child(missed_notes(missed, ids.len()))
                     // Envio expirado vira envio novo: repetir nele não adianta.
                     .when(next != Next::Nothing, |el| el.child(div().child(button("diary-report-retry", label))))
@@ -1089,20 +1104,20 @@ impl Hangar {
             .children(chooser)
             .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(tr("settings_diary_report_text_label")))
             .children(input.map(|input| Textarea::new(&input).aria_label(tr("settings_diary_report_text_label")).disabled(sending)))
-            .when(over, |el| el.child(note(format!("{length}/{REPORT_TEXT_MAX}"), theme::danger())))
+            .when(over, |el| el.child(note(format!("{length}/{REPORT_TEXT_MAX}"), theme::danger_text())))
             .child(note(tr("settings_diary_report_notice"), theme::muted()))
-            .when(no_target && !machines.is_empty(), |el| el.child(note(tr(if self.device.report_scope == ReportScope::Pick && machines.len() > 1
-                { "settings_diary_report_none_picked" } else { "settings_diary_report_no_target" }), theme::warning())))
+            .when(no_target && !machines.is_empty(), |el| el.child(settings_alert_banner(theme::Alert::Warning, tr(if self.device.report_scope == ReportScope::Pick && machines.len() > 1
+                { "settings_diary_report_none_picked" } else { "settings_diary_report_no_target" }))))
             .child(outcome))
     }
 
-    pub(super) fn render_about(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_about(&mut self, cx: &mut Context<Self>) -> SettingsPage {
         let (app_version, app_local) = legible(env!("HANGAR_NATIVE_VERSION"));
         let mono = |text: String| div().font_family(theme::MONO).text_size(px(12.5)).child(text);
         let with_local = |text: String, local: bool| div().flex().flex_col().gap(px(2.)).child(mono(text))
             .when(local, |el| el.child(div().child(tr("settings_about_local"))));
-        let channel = |text: String| div().flex().items_center().gap(px(6.)).text_color(theme::warning())
-            .child(chrome::small_icon(IconName::GitBranch, 13., theme::warning())).child(text);
+        let channel = |text: String| div().flex().items_center().gap(px(6.)).text_color(theme::warning_text())
+            .child(chrome::small_icon(IconName::GitBranch, 13., theme::warning_text())).child(text);
         let updater = cx.try_global::<crate::update::Handle>().map(|handle| handle.0.clone());
         let app_channel = updater.as_ref().map(|u| u.read(cx).channel_lines()).unwrap_or_default();
         let (check, updating) = updater.as_ref().map(|u| (u.read(cx).app_check(), u.read(cx).is_busy())).unwrap_or((crate::update::AppCheck::Never, false));
@@ -1111,9 +1126,9 @@ impl Hangar {
             crate::update::AppCheck::Checking => (Some(tr("settings_about_searching")), theme::muted()),
             crate::update::AppCheck::UpToDate => (Some(tr("settings_about_app_up_to_date")), theme::muted()),
             crate::update::AppCheck::Available(version) => (Some(tr("app_update_available").replace("{version}", version)), theme::text()),
-            crate::update::AppCheck::Failed(reason) => (Some(tr("settings_about_failed").replace("{reason}", reason)), theme::danger()),
+            crate::update::AppCheck::Failed(reason) => (Some(tr("settings_about_failed").replace("{reason}", reason)), theme::danger_text()),
             // A procura respondeu, só não há app da branch: não é falha de conexão, e o app atual continua.
-            crate::update::AppCheck::NoRelease(text) => (Some(text.clone()), theme::danger()),
+            crate::update::AppCheck::NoRelease(text) => (Some(text.clone()), theme::danger_text()),
         };
         let app_control = updater.map(|updater| match &check {
             crate::update::AppCheck::Available(_) => Button::new("app-update-start").primary().small().label(tr("app_update_now")).disabled(updating)
@@ -1134,7 +1149,7 @@ impl Hangar {
             (None, ..) => div().child(tr("settings_offline")),
             (_, Some(Ok(v)), _) => with_local(v.version.clone(), v.local).children(crate::update::test_channel(&v.channel).map(channel)),
             (_, _, true) => div().child(tr("settings_about_reading")),
-            (_, Some(Err(error)), _) => div().child(div().text_color(theme::danger()).child(tr("settings_about_failed").replace("{reason}", error))),
+            (_, Some(Err(error)), _) => div().child(div().text_color(theme::danger_text()).child(tr("settings_about_failed").replace("{reason}", error))),
             (_, None, false) => div(),
         };
         let server_row = self.row_with(IconName::Server, "settings_about_server", server_desc, self.api.is_some(), div().into_any_element());
@@ -1173,19 +1188,19 @@ impl Hangar {
                 .on_click(cx.listener(|this, _, _, cx| this.load_about(true, cx)))
         };
         let update_row = self.row_with(IconName::RefreshCw, "settings_about_update",
-            div().child(div().when(search_error, |el| el.text_color(theme::danger())).child(search_text)), self.api.is_some(), control.into_any_element());
+            div().child(div().when(search_error, |el| el.text_color(theme::danger_text())).child(search_text)), self.api.is_some(), control.into_any_element());
 
         // Progresso e desfecho logo abaixo da linha que disparou.
         let progress = run.map(|run| {
             let (text, value, color) = match &run {
                 Run::Starting => (tr("update_starting"), None, theme::muted()),
-                Run::Uncertain => (tr("update_uncertain"), None, theme::warning()),
+                Run::Uncertain => (tr("update_uncertain"), None, theme::warning_text()),
                 Run::Restarting => (tr("update_restarting"), None, theme::muted()),
                 Run::Running { step, total, text } if *total > 0 => (tr("update_step").replace("{step}", &step.to_string())
                     .replace("{total}", &total.to_string()).replace("{text}", text), Some(*step as f32 * 100. / *total as f32), theme::muted()),
                 Run::Running { .. } => (tr("update_running"), None, theme::muted()),
                 Run::Done { ok: true, text } => (text.clone(), Some(100.), theme::success()),
-                Run::Done { ok: false, text } => (text.clone(), None, theme::danger()),
+                Run::Done { ok: false, text } => (text.clone(), None, theme::danger_text()),
             };
             let done = matches!(run, Run::Done { .. });
             div().mt(px(-1.)).border_t_1().border_color(theme::border()).px_4().py(px(14.)).flex().flex_col().gap(px(10.))
@@ -1194,14 +1209,13 @@ impl Hangar {
                 .child(div().text_size(px(13.)).text_color(color).whitespace_normal().child(text))
         });
         let server = self.server_label(cx);
-        div().flex().flex_col()
-            .child(self.page_top("settings_page_about", tr("settings_about_lead").replace("{server}", &server)))
-            .child(self.heading("settings_about_app_group")).child(settings_box().child(app_row).child(tour_row).child(tips_row))
+        let body = div().flex().flex_col()
+            .child(self.heading("settings_about_app_group").mt_0()).child(settings_box().child(app_row).child(tour_row).child(tips_row))
             .child(self.heading("settings_about_server_group"))
             .child(settings_box().child(server_row).child(update_row).children(progress))
             .children(self.render_dev_mode(cx).map(|row| row.mt(px(12.))))
-            .when(!self.active_invite() && !self.device.channel.unsupported, |el| el.child(self.heading("settings_channel_title")).child(self.render_channel(cx)))
-            .into_any_element()
+            .when(!self.active_invite() && !self.device.channel.unsupported, |el| el.child(self.heading("settings_channel_title")).child(self.render_channel(cx)));
+        SettingsPage::new(self.page_top("settings_page_about", tr("settings_about_lead").replace("{server}", &server)), body)
     }
 
     fn render_channel(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1244,9 +1258,553 @@ impl Hangar {
                 .aria_label(tr("settings_channel_branch")).disabled(unavailable || busy || !channel.enabled)))
             .child(controls)
             .when(!status.is_empty(), |el| el.child(div().id("update-channel-status").role(Role::Status).text_sm().whitespace_normal()
-                .text_color(if failed { theme::danger() } else if channel.applied { theme::success() } else { theme::muted() }).child(status)));
+                .text_color(if failed { theme::danger_text() } else if channel.applied { theme::success_text() } else { theme::muted() }).child(status)));
         settings_box().child(self.row_with(IconName::GitBranch, "settings_channel_title", div(), !unavailable, toggle.into_any_element()))
             .child(content).into_any_element()
+    }
+}
+
+/// `app.visible_time` sai neste compasso, o mesmo teto que o servidor aplica a cada evento.
+const VISIBLE_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// Os eventos de telemetria do app, mandados ao servidor por `POST /api/diag`; quem decide contar é o servidor, pela
+/// escolha do dono. Fica fora do `Device`, que nasce de novo a cada conexão.
+pub(super) struct ClientTelemetry {
+    /// Tempo à vista ainda não mandado, e desde quando a janela está fora da bandeja (`shown` na abertura).
+    visible: VisibleTime,
+    visible_since: Option<(Instant, DateTime<Utc>)>,
+    /// A conversa aberta esperando aparecer: quando o clique veio e a máquina dela.
+    chat_open: Option<(Instant, Api)>,
+    /// `app.pronto` ainda pode sair: só a primeira lista da execução decide.
+    app_ready_pending: bool,
+    settings_probe: u64,
+    settings_day: HashMap<String, (String, String)>,
+    unsent: Arc<Unsent>,
+}
+
+#[derive(Default)]
+struct VisibleTime {
+    elapsed: Duration,
+    started_at: Option<DateTime<Utc>>,
+}
+
+impl VisibleTime {
+    fn add(&mut self, elapsed: Duration, started_at: DateTime<Utc>) {
+        if elapsed.is_zero() { return; }
+        self.started_at = Some(match self.started_at {
+            Some(previous) if previous.date_naive() > started_at.date_naive() => return,
+            Some(previous) if previous.date_naive() == started_at.date_naive() => previous.min(started_at),
+            _ => { self.elapsed = Duration::ZERO; started_at }
+        });
+        self.elapsed += elapsed;
+    }
+}
+
+/// O que ainda não chegou ao servidor, dividido com a tarefa do envio: o `POST` que falha devolve aqui
+/// o valor dele, e ele sai no próximo envio.
+#[derive(Default)]
+struct Unsent {
+    visible: Mutex<VisibleTime>,
+    /// A execução anterior caiu: sai um `app.crash` na primeira conexão.
+    crashed: AtomicBool,
+    /// Já houve falha desde o último envio bom: o `native.log` só leva a primeira da sequência.
+    failing: AtomicBool,
+    /// Lotes seguidos que o servidor respondeu sem gravar.
+    rejected: AtomicU8,
+}
+
+/// Repetir sem fim só reenviaria o mesmo lote a cada passada.
+const REJECTED_RETRIES: u8 = 3;
+
+impl Unsent {
+    /// Devolve o valor para o próximo envio e diz o que vai ao `native.log`: a primeira falha da sequência e o descarte.
+    /// `rejected`: o servidor respondeu sem gravar; passadas `REJECTED_RETRIES` seguidas, o valor sai.
+    fn failed(&self, rejected: bool, give_back: impl FnOnce(&Unsent)) -> Option<&'static str> {
+        if rejected {
+            let seen = self.rejected.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| Some(n.saturating_add(1))).unwrap_or_else(|n| n);
+            if seen >= REJECTED_RETRIES {
+                return (seen == REJECTED_RETRIES).then_some("descartado depois de 3 lotes não gravados seguidos");
+            }
+        }
+        give_back(self);
+        (!self.failing.swap(true, Ordering::SeqCst)).then_some("sai no próximo envio")
+    }
+    fn sent(&self) {
+        self.failing.store(false, Ordering::SeqCst);
+        self.rejected.store(0, Ordering::SeqCst);
+    }
+}
+
+impl ClientTelemetry {
+    /// Do pânico só fica o "houve": o texto leva caminho e mensagem.
+    pub(super) fn new(crash: Option<&str>) -> Self {
+        let unsent = Unsent { crashed: AtomicBool::new(crash.is_some()), ..Unsent::default() };
+        Self { visible: VisibleTime::default(), visible_since: None, chat_open: None, app_ready_pending: true, settings_probe: 0, settings_day: HashMap::new(), unsent: Arc::new(unsent) }
+    }
+    pub(super) fn hidden(&mut self, now: Instant) {
+        if let Some(since) = self.visible_since.take() { self.add_visible(since, now, Utc::now()); }
+    }
+    pub(super) fn shown(&mut self, now: Instant) {
+        if self.visible_since.is_none() { self.visible_since = Some((now, Utc::now())); }
+    }
+    fn add_visible(&mut self, (since, started_at): (Instant, DateTime<Utc>), now_mono: Instant, now_utc: DateTime<Utc>) {
+        // O servidor só aceita o dia UTC do envio, e o tempo na bandeja não pode entrar no corte.
+        let midnight = now_utc.date_naive().and_hms_opt(0, 0, 0).unwrap().and_utc();
+        let started_at = started_at.max(midnight);
+        let Ok(wall_elapsed) = (now_utc - started_at).to_std() else { return; };
+        self.visible.add(now_mono.saturating_duration_since(since).min(wall_elapsed), started_at);
+    }
+    fn take_visible_slice(&mut self, now_mono: Instant, now_utc: DateTime<Utc>) -> Option<(u64, DateTime<Utc>, DateTime<Utc>)> {
+        if let Some(since) = self.visible_since {
+            self.add_visible(since, now_mono, now_utc);
+            self.visible_since = Some((now_mono, now_utc));
+        }
+        let returned = std::mem::take(&mut *self.unsent.visible.lock().unwrap());
+        if let Some(start) = returned.started_at.filter(|start| start.date_naive() == now_utc.date_naive()) {
+            self.visible.add(returned.elapsed, start);
+        }
+        let started_at = self.visible.started_at?;
+        if started_at.date_naive() != now_utc.date_naive() {
+            self.visible = VisibleTime::default();
+            return None;
+        }
+        let Ok(wall_elapsed) = (now_utc - started_at).to_std() else {
+            self.visible = VisibleTime::default();
+            return None;
+        };
+        let ms = millis(self.visible.elapsed.min(VISIBLE_EVERY).min(wall_elapsed));
+        self.visible.elapsed -= Duration::from_millis(ms);
+        if self.visible.elapsed.is_zero() {
+            self.visible.started_at = None;
+        } else {
+            // A sobra não pode carregar para sempre um horário anterior ao aceite.
+            self.visible.started_at = Some(started_at + chrono::TimeDelta::milliseconds(ms as i64));
+        }
+        (ms > 0).then_some((ms, started_at, now_utc))
+    }
+    /// Captura só em período ativo; a marca fica para a confirmação do servidor.
+    fn capture_settings(&self, key: &str, now: chrono::DateTime<chrono::Utc>, consent: &Value,
+        read: impl FnOnce() -> Value, device: impl FnOnce() -> Option<String>) -> Option<((String, String), Value)> {
+        let period = super::machines::settings_snapshot_period(consent)?;
+        let mark = (now.format("%Y-%m-%d").to_string(), period.to_owned());
+        if self.settings_day.get(key) == Some(&mark) { return None; }
+        let mut body = serde_json::json!({"cliente": "native", "values": read(), "snapshot_period": period,
+            "ts": now.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)});
+        if let Some(device) = device() { body["device"] = Value::from(device); }
+        Some((mark, body))
+    }
+    fn settings_sent_today(&self, key: &str, now: chrono::DateTime<chrono::Utc>) -> bool {
+        self.settings_day.get(key).is_some_and(|(day, _)| *day == now.format("%Y-%m-%d").to_string())
+    }
+    fn confirm_settings(&mut self, key: String, mark: (String, String), reply: &Value) {
+        if reply["snapshot_period"].as_str() == Some(mark.1.as_str()) {
+            self.settings_day.insert(key, mark);
+        }
+    }
+    /// A primeira lista consome a vez, tenha vindo ou não: depois de uma falha a medida já não é do início do app.
+    pub(super) fn take_app_ready(&mut self, counts: bool) -> bool { std::mem::take(&mut self.app_ready_pending) && counts }
+    /// Uma vez por queda.
+    fn take_crash(&mut self) -> Option<Value> {
+        self.unsent.crashed.swap(false, Ordering::SeqCst).then(|| telemetry_batch(serde_json::json!({"evento": "app.crash", "codigo": "panic"})))
+    }
+}
+
+/// As preferências deste computador no `settings.snapshot`, nos nomes de `hangar_telemetry::events::SETTINGS`:
+/// nome de fonte, cor e número nunca saem.
+fn settings_values(a: &appearance::Appearance, seen: &crate::tour::state::Seen) -> Value {
+    use appearance::{Background, CodeFont, Font};
+    fn wire<T: serde::Serialize>(value: T) -> Value { serde_json::to_value(value).unwrap_or(Value::Null) }
+    let on = |on: bool| Value::from(if on { "on" } else { "off" });
+    let mut values = serde_json::json!({
+        "theme": wire(a.theme), "panels": wire(a.panels), "palette": wire(a.palette),
+        // `Light` é o fundo que o Expo chama `aurora` (o Electron já os juntava): um nome só no painel.
+        "background": if a.background == Background::Light { Value::from("aurora") } else { wire(a.background) },
+        "background_effect": wire(a.background_effect), "wallpaper": wire(a.wallpaper),
+        "surface_material": wire(a.surface_material), "reading": wire(a.reading),
+        "font": match a.font { Font::Named(_) => Value::from("custom"), font => wire(font) },
+        "code_font": match a.code_font { CodeFont::JetBrainsMono => "jetbrains_mono", CodeFont::System => "system", CodeFont::Named(_) => "custom" },
+        "text_size": match a.text_size.cmp(&appearance::Appearance::default().text_size) {
+            std::cmp::Ordering::Less => "small", std::cmp::Ordering::Equal => "normal", std::cmp::Ordering::Greater => "large" },
+        "tool_look": wire(a.tool_look), "thinking_tools": wire(a.thinking_tools), "thinking_collapsed": on(a.thinking_collapsed),
+        "task_list": on(a.task_list), "table_chart": on(a.table_chart), "ask_highlight": wire(a.ask_highlight),
+        "delivery": wire(a.delivery_mode()), "hands_free": on(a.hands_free), "compact_style": on(a.compact_style() == *a),
+        "navigation": wire(a.navigation), "sidebar_compact": on(a.sidebar_compact), "sidebar_height": wire(a.sidebar_height),
+        "sidebar_group": wire(a.sidebar_group), "tabs_full": on(a.tabs_full), "language": wire(a.language),
+        "tips": on(!seen.tips_off()), "tour": seen.tour.map_or(Value::from("none"), wire),
+    });
+    for (name, value) in crate::row_layout::get().telemetry(a.tabs_full) { values[name] = Value::from(value); }
+    values
+}
+
+/// Um evento no lote do diário, com o tipo do cliente.
+fn telemetry_batch(mut event: Value) -> Value {
+    event["cliente"] = Value::from("native");
+    // Sem `ts`, o servidor não marca a linha para a coleta do dono.
+    if event["ts"].is_null()
+        && matches!(event["evento"].as_str(), Some("settings.snapshot" | "chat.opened" | "app.crash" | "app.pronto")) {
+        event["ts"] = Value::from(chrono::Utc::now().to_rfc3339());
+    }
+    serde_json::json!({"eventos": [event]})
+}
+
+fn visible_time_batch(ms: u64, started_at: DateTime<Utc>, ts: DateTime<Utc>) -> Value {
+    telemetry_batch(serde_json::json!({"evento": "app.visible_time", "ms": ms,
+        "started_at": started_at.to_rfc3339(), "ts": ts.to_rfc3339()}))
+}
+
+/// `servers`: as entradas guardadas (a de par externo, que não é guardada, fica fora).
+fn app_ready_batch(took: Duration, route: Option<RouteKind>, servers: usize) -> Value {
+    let mut event = serde_json::json!({"evento": "app.pronto", "ms": millis(took), "servers": servers});
+    if let Some(route) = route { event["route"] = Value::from(route_name(route)); }
+    telemetry_batch(event)
+}
+
+/// Sem cache de conversa neste app (abrir começa de `Chat::default`), `cache` não sai. `history`: os eventos desenhados.
+fn chat_opened_batch(took: Duration, session: &SessionInfo, route: Option<RouteKind>, history: usize) -> Value {
+    let mut event = serde_json::json!({"evento": "chat.opened", "ms": millis(took), "history": history,
+        "surface": if session.headless { "headless" } else { "terminal" }});
+    if !session.provider.is_empty() { event["provider"] = Value::from(session.provider.as_str()); }
+    if let Some(route) = route { event["route"] = Value::from(route_name(route)); }
+    telemetry_batch(event)
+}
+
+/// Carga de 1 min por núcleo e memória livre em % desta máquina, lidas na hora da medida (o servidor põe nas faixas).
+/// O Windows não tem carga média: vai só a memória.
+/// Os núcleos são os do sistema inteiro, como no servidor: a carga média também é do sistema inteiro.
+fn with_machine_state(mut body: Value) -> Value {
+    use sysinfo::{CpuRefreshKind, MemoryRefreshKind, System};
+    let Some(event) = body["eventos"].get_mut(0) else { return body };
+    let mut system = System::new();
+    system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram());
+    system.refresh_cpu_list(CpuRefreshKind::nothing());
+    if system.total_memory() > 0 { event["mem_free"] = Value::from(system.available_memory().saturating_mul(100) / system.total_memory()); }
+    let cpus = system.cpus().len();
+    if !cfg!(windows) && cpus > 0 { event["load"] = Value::from(System::load_average().one / cpus as f64); }
+    body
+}
+
+/// Os nomes do `rota.escolhida` do Expo: aqui o Tailscale só existe como o endereço salvo, que lá é `principal`.
+fn route_name(kind: RouteKind) -> &'static str {
+    match kind {
+        RouteKind::Local => "rede_local",
+        RouteKind::Connect => "connect",
+        RouteKind::Here | RouteKind::Saved | RouteKind::Tailscale => "principal",
+    }
+}
+
+/// Inteiro: o servidor descarta `ms` fracionário.
+fn millis(took: Duration) -> u64 { u64::try_from(took.as_millis()).unwrap_or(u64::MAX) }
+
+/// Sem retorno na tela: a falha (servidor sem a rota, fora do ar, lote não gravado) devolve o valor por `give_back`
+/// e vai ao `native.log`.
+fn send_telemetry(runtime: &tokio::runtime::Runtime, api: Api, body: Value, unsent: Arc<Unsent>, give_back: impl FnOnce(&Unsent) + Send + 'static) {
+    let events = body["eventos"].as_array().map_or(0, Vec::len);
+    drop(runtime.spawn(async move {
+        let why = match api.server_send(reqwest::Method::POST, &["diag"], Some(body), 10).await {
+            Ok(reply) => (!written_all(&reply, events)).then(|| ("lote não gravado".to_owned(), true)),
+            Err(failure) => Some((failure.status.map_or_else(|| "sem resposta".to_owned(), |status| status.to_string()), false)),
+        };
+        match why {
+            None => unsent.sent(),
+            Some((why, rejected)) => if let Some(next) = unsent.failed(rejected, give_back) {
+                crate::log_line(&format!("telemetria: evento do app não chegou ao servidor ({why}); {next}"));
+            },
+        }
+    }));
+}
+
+/// O servidor responde 200 com `gravadas` menor quando o diário não gravou o lote.
+fn written_all(reply: &Value, events: usize) -> bool { reply["gravadas"].as_u64() == Some(events as u64) }
+
+impl Hangar {
+    pub(super) fn start_client_telemetry(&mut self, cx: &mut Context<Self>) {
+        self.client_telemetry.shown(Instant::now());
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(VISIBLE_EVERY).await;
+            if this.update(cx, |this, cx| { this.send_visible_time(); this.send_settings_snapshot(false, cx); }).is_err() { break; }
+        }).detach();
+    }
+
+    /// Só à máquina ativa: o tempo é do app, e mandado a todas contaria várias vezes.
+    fn send_visible_time(&mut self) {
+        let Some(api) = self.api.clone().filter(|_| !self.active_invite()) else { return };
+        if let Some((ms, started_at, ts)) = self.client_telemetry.take_visible_slice(Instant::now(), Utc::now()) {
+            let body = visible_time_batch(ms, started_at, ts);
+            send_telemetry(&self.runtime, api, body, self.client_telemetry.unsent.clone(), move |u| {
+                u.visible.lock().unwrap().add(Duration::from_millis(ms), started_at);
+            });
+        }
+    }
+
+    /// O retrato das preferências, uma vez por dia (UTC), à máquina ativa e nunca a convite, como o tempo à vista.
+    /// Dia já confirmado não relê o aceite; `consent_saved` (aceite gravado daqui) relê.
+    pub(super) fn send_settings_snapshot(&mut self, consent_saved: bool, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone().filter(|_| !self.active_invite()) else { return };
+        let key = self.active_key();
+        if !consent_saved && self.client_telemetry.settings_sent_today(&key, chrono::Utc::now()) { return; }
+        self.client_telemetry.settings_probe += 1;
+        let (probe, connection) = (self.client_telemetry.settings_probe, self.connection);
+        let runtime = self.runtime.clone();
+        let read = runtime.spawn({
+            let api = api.clone();
+            async move { api.server_read(&["telemetry"], &[], 8).await }
+        });
+        cx.spawn(async move |this, cx| {
+            let consent = match read.await {
+                Ok(Ok(consent)) => consent,
+                Ok(Err(error)) if error.status == Some(404) || error.code.as_deref() == Some("telemetry_unavailable") => return,
+                _ => { crate::log_line("telemetria: estado do aceite do retrato não lido"); return; }
+            };
+            let captured = this.update(cx, |this, _| {
+                if this.connection != connection || this.client_telemetry.settings_probe != probe { return None; }
+                this.client_telemetry.capture_settings(&key, chrono::Utc::now(), &consent,
+                    || settings_values(&appearance::get(), &this.tour.seen), crate::update::confirm::device_id)
+            });
+            let Ok(Some((mark, body))) = captured else { return };
+            let sent = runtime.spawn(async move { api.server_send(reqwest::Method::POST, &["telemetry"], Some(body), 10).await }).await;
+            let Ok(Ok(reply)) = sent else {
+                crate::log_line("telemetria: retrato não confirmado pelo servidor");
+                return;
+            };
+            let _ = this.update(cx, |this, _| {
+                if this.connection == connection && this.client_telemetry.settings_probe == probe {
+                    this.client_telemetry.confirm_settings(key, mark, &reply);
+                }
+            });
+        }).detach();
+    }
+
+    pub(super) fn send_crash_telemetry(&mut self) {
+        let Some(api) = self.api.clone().filter(|_| !self.active_invite()) else { return };
+        if let Some(body) = self.client_telemetry.take_crash() {
+            send_telemetry(&self.runtime, api, body, self.client_telemetry.unsent.clone(), |u| u.crashed.store(true, Ordering::SeqCst));
+        }
+    }
+
+    /// Do início do processo à primeira lista desenhada, à máquina ativa e nunca a convite.
+    pub(super) fn first_list_arrived(&mut self, ok: bool, window: &mut Window) {
+        let counts = ok && !self.active_invite();
+        if !self.client_telemetry.take_app_ready(counts) { return; }
+        let Some(api) = self.api.clone() else { return };
+        let (runtime, unsent) = (self.runtime.clone(), self.client_telemetry.unsent.clone());
+        let (route, servers) = (route_kind(&api.identity()), self.servers.iter().filter(|s| !s.ephemeral).count());
+        window.on_next_frame(move |_, _| {
+            let batch = with_machine_state(app_ready_batch(crate::STARTED.elapsed(), route, servers));
+            send_telemetry(&runtime, api, batch, unsent, |_| {});
+        });
+    }
+
+    /// Começa a medir a abertura da conversa, na máquina dela; convite fica de fora.
+    pub(super) fn chat_open_started(&mut self, opens_chat: bool) {
+        let invite = self.server_entry(&self.open_server()).is_some_and(|s| s.invite);
+        self.client_telemetry.chat_open = self.session_api().filter(|_| opens_chat && !invite).map(|api| (Instant::now(), api));
+    }
+
+    /// Histórico na tela: o tempo sai no quadro seguinte, o primeiro com a conversa desenhada. Abertura que deu erro não conta.
+    pub(super) fn chat_open_rendered(&mut self, window: &mut Window) {
+        if self.loading { return; }
+        let Some((started, api)) = self.client_telemetry.chat_open.take() else { return };
+        if self.error.is_some() { return; }
+        let Some(session) = self.selected.clone() else { return };
+        let (route, history) = (route_kind(&api.identity()), self.chat.events.len());
+        let (runtime, unsent) = (self.runtime.clone(), self.client_telemetry.unsent.clone());
+        window.on_next_frame(move |_, _| {
+            // A medida vale para aquela abertura: perdida, não volta.
+            send_telemetry(&runtime, api, with_machine_state(chat_opened_batch(started.elapsed(), &session, route, history)), unsent, |_| {});
+        });
+    }
+}
+
+#[cfg(test)]
+mod telemetry_tests {
+    use super::{ClientTelemetry, app_ready_batch, chat_opened_batch, millis, settings_values, visible_time_batch, with_machine_state};
+    use chrono::{DateTime, Utc};
+    use crate::api::route::RouteKind;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    #[test]
+    fn telemetry_settings_snapshot_uses_the_list_names_and_never_a_font_name() {
+        use crate::appearance::{Appearance, Background, Font, FontName};
+        let mut a = Appearance { background: Background::Light, font: Font::Named(FontName::intern("Fira Code")), text_size: 120, ..Appearance::default() };
+        let seen = crate::tour::state::Seen { tour: Some(crate::tour::state::Outcome::Skipped), ..Default::default() };
+        let values = settings_values(&a, &seen);
+        let get = |key: &str| values[key].as_str().unwrap_or_default().to_owned();
+        assert_eq!((get("theme"), get("background"), get("font"), get("code_font"), get("text_size")),
+            ("dark".into(), "aurora".into(), "custom".into(), "jetbrains_mono".into(), "large".into()));
+        assert_eq!((get("navigation"), get("delivery"), get("tool_look"), get("tips"), get("tour"), get("compact_style")),
+            ("sidebar".into(), "queue".into(), "classic".into(), "on".into(), "skipped".into(), "off".into()));
+        assert!(!values.to_string().contains("Fira"), "{values}");
+        assert_eq!((get("row_layout"), get("row_sidebar_summary"), get("row_tabs_machine"), get("row_sidebar_cost")),
+            ("default".into(), "line2".into(), "plate".into(), "hidden".into()));
+        a = a.compact_style();
+        assert_eq!(settings_values(&a, &crate::tour::state::Seen::default())["compact_style"], "on");
+        assert_eq!(settings_values(&a, &crate::tour::state::Seen::default())["tour"], "none");
+    }
+
+    #[test]
+    fn telemetry_settings_snapshot_checks_consent_before_capture_or_marking_the_day() {
+        use serde_json::json;
+        let mut telemetry = ClientTelemetry::new(None);
+        let stamp = chrono::DateTime::parse_from_rfc3339("2026-11-28T01:59:59.125+02:00").unwrap().to_utc();
+        for state in [json!({"consent": true}), json!({"consent": null, "consent_scope": 2, "enabled": false}),
+            json!({"consent": true, "consent_scope": 2, "enabled": true}), json!({"consent": true, "consent_scope": 3, "enabled": true}),
+            json!({"consent": true, "consent_scope": 4, "enabled": true, "snapshot_period": "a".repeat(32)})] {
+            assert!(telemetry.capture_settings("a", stamp, &state, || panic!("leu antes do aceite"), || panic!("leu o id")).is_none());
+        }
+        let period = "a".repeat(32);
+        let state = json!({"consent": true, "consent_scope": 2, "enabled": true, "disabled_by": null, "snapshot_period": period});
+        let capture = |telemetry: &ClientTelemetry, key: &str, now| telemetry.capture_settings(key, now, &state,
+            || json!({"theme": "dark"}), || Some("fixture-device".into()));
+        let (mark, body) = capture(&telemetry, "a", stamp).unwrap();
+        assert_eq!(mark.0, "2026-11-27");
+        assert_eq!(body, json!({"snapshot_period": period, "values": {"theme": "dark"},
+            "ts": "2026-11-27T23:59:59.125Z", "device": "fixture-device", "cliente": "native"}));
+        telemetry.confirm_settings("a".into(), mark.clone(), &json!({"snapshot_period": "b".repeat(32)}));
+        assert!(capture(&telemetry, "a", stamp).is_some(), "confirmação de outro período não marca o dia");
+        assert!(!telemetry.settings_sent_today("a", stamp), "sem confirmação o próximo ciclo relê");
+        telemetry.confirm_settings("a".into(), mark, &json!({"snapshot_period": period}));
+        assert!(telemetry.settings_sent_today("a", stamp) && !telemetry.settings_sent_today("b", stamp));
+        assert!(!telemetry.settings_sent_today("a", stamp + chrono::TimeDelta::seconds(1)), "o dia novo relê");
+        assert!(capture(&telemetry, "b", stamp).is_some());
+        assert!(capture(&telemetry, "a", stamp).is_none(), "voltar à máquina A não envia de novo");
+        assert!(capture(&telemetry, "a", stamp + chrono::TimeDelta::seconds(1)).is_some());
+        let scope_3 = json!({"consent": true, "consent_scope": 3, "enabled": true, "disabled_by": null, "snapshot_period": period});
+        assert!(telemetry.capture_settings("c", stamp, &scope_3, || json!({}), || None).is_some(), "o aceite da opção B cobre o retrato do app");
+    }
+
+    #[test]
+    fn telemetry_app_ready_leaves_once_and_only_when_the_first_list_came() {
+        let mut telemetry = ClientTelemetry::new(None);
+        assert!(telemetry.take_app_ready(true));
+        assert!(!telemetry.take_app_ready(true), "uma vez por execução");
+        let mut failed = ClientTelemetry::new(None);
+        assert!(!failed.take_app_ready(false));
+        assert!(!failed.take_app_ready(true), "primeira carga que falhou não espera a segunda");
+        let mut batch = app_ready_batch(Duration::from_micros(1_234_567), Some(RouteKind::Local), 3);
+        let ts = batch["eventos"][0].as_object_mut().unwrap().remove("ts").expect("sem ts a linha não conta");
+        assert!(chrono::DateTime::parse_from_rfc3339(ts.as_str().unwrap()).is_ok());
+        assert_eq!(batch, serde_json::json!({"eventos": [{"evento": "app.pronto", "ms": 1234, "route": "rede_local", "servers": 3, "cliente": "native"}]}));
+        let unknown = app_ready_batch(Duration::ZERO, None, 1);
+        assert!(unknown["eventos"][0].get("route").is_none(), "rota não decidida fica de fora");
+    }
+
+    #[test]
+    fn telemetry_chat_opened_carries_the_session_route_and_history_but_no_cache() {
+        let session = crate::api::dto::SessionInfo { name: "nome-privado".into(), provider: "codex".into(), headless: true, ..Default::default() };
+        let mut batch = chat_opened_batch(Duration::from_millis(850), &session, Some(RouteKind::Tailscale), 42);
+        assert!(batch["eventos"][0].as_object_mut().unwrap().remove("ts").is_some());
+        assert_eq!(batch, serde_json::json!({"eventos": [{"evento": "chat.opened", "ms": 850, "provider": "codex", "surface": "headless",
+            "route": "principal", "history": 42, "cliente": "native"}]}));
+        let terminal = crate::api::dto::SessionInfo { name: "x".into(), ..Default::default() };
+        let event = &chat_opened_batch(Duration::ZERO, &terminal, Some(RouteKind::Connect), 0)["eventos"][0];
+        assert_eq!((event["surface"].as_str(), event["route"].as_str(), event.get("provider")), (Some("terminal"), Some("connect"), None));
+    }
+
+    #[test]
+    fn telemetry_timings_carry_this_machine_load_and_free_memory_as_numbers() {
+        let event = &with_machine_state(app_ready_batch(Duration::ZERO, None, 1))["eventos"][0];
+        assert!(event["mem_free"].as_u64().is_some_and(|pct| pct <= 100), "{event}");
+        assert_eq!(event["load"].as_f64().is_some(), !cfg!(windows), "{event}");
+        assert_eq!(event["evento"], "app.pronto");
+    }
+
+    #[test]
+    fn telemetry_crash_event_never_carries_the_panic_text() {
+        let panic = "[2026-11-26 10:00:00] pânico na thread main (v1.2.3): called `Option::unwrap()` on a `None` value at src/app.rs:42";
+        let mut telemetry = ClientTelemetry::new(Some(panic));
+        let mut crash = telemetry.take_crash().unwrap();
+        let ts = crash["eventos"][0].as_object_mut().unwrap().remove("ts").expect("o servidor só marca a linha com horário");
+        assert!(chrono::DateTime::parse_from_rfc3339(ts.as_str().unwrap()).is_ok());
+        assert_eq!(crash, serde_json::json!({"eventos": [{"evento": "app.crash", "codigo": "panic", "cliente": "native"}]}));
+        assert_eq!(telemetry.take_crash(), None, "um por queda");
+        assert_eq!(ClientTelemetry::new(None).take_crash(), None);
+    }
+
+    #[test]
+    fn telemetry_failed_send_comes_back_in_the_next_one() {
+        let mut telemetry = ClientTelemetry::new(Some("pânico"));
+        assert!(telemetry.take_crash().is_some());
+        assert!(telemetry.unsent.failed(false, |u| u.crashed.store(true, Ordering::SeqCst)).is_some(), "a primeira falha vai ao log");
+        assert!(telemetry.unsent.failed(false, |u| u.crashed.store(true, Ordering::SeqCst)).is_none(), "as seguintes, não");
+        assert!(telemetry.take_crash().is_some(), "a queda sai de novo");
+        assert!(telemetry.take_crash().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn telemetry_visible_time_leaves_in_slices_of_five_minutes() {
+        let mut telemetry = ClientTelemetry::new(None);
+        let want_start: DateTime<Utc> = "2026-11-29T12:00:00Z".parse().unwrap();
+        let now = "2026-11-29T12:09:00Z".parse().unwrap();
+        let mono = tokio::time::Instant::now().into_std();
+        let now_mono = mono + Duration::from_secs(240);
+        telemetry.unsent.visible.lock().unwrap().add(Duration::from_secs(300), want_start);
+        telemetry.visible_since = Some((mono, "2026-11-29T12:05:00Z".parse().unwrap()));
+        let (ms, start, end) = telemetry.take_visible_slice(now_mono, now).unwrap();
+        assert_eq!(ms, 300_000);
+        let event = &visible_time_batch(ms, start, end)["eventos"][0];
+        let date = |key: &str| DateTime::parse_from_rfc3339(event[key].as_str().unwrap()).unwrap().to_utc();
+        assert_eq!(event["cliente"], "native");
+        assert_eq!((date("started_at"), date("ts")), (want_start, now));
+        assert_eq!(telemetry.take_visible_slice(now_mono, now), Some((240_000, "2026-11-29T12:05:00Z".parse().unwrap(), now)));
+        assert!(telemetry.take_visible_slice(now_mono, now).is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn telemetry_visible_time_advances_the_start_of_leftover_time() {
+        let mut telemetry = ClientTelemetry::new(None);
+        let mono = tokio::time::Instant::now().into_std();
+        telemetry.visible_since = Some((mono, "2026-11-29T12:00:00Z".parse().unwrap()));
+        let first = mono + Duration::from_micros(300_000_500);
+        let now = "2026-11-29T12:05:00.000500Z".parse().unwrap();
+        assert_eq!(telemetry.take_visible_slice(first, now).unwrap().0, 300_000);
+        let next = "2026-11-29T12:06:00.001Z".parse().unwrap();
+        assert_eq!(telemetry.take_visible_slice(first + Duration::from_micros(60_000_500), next),
+            Some((60_001, "2026-11-29T12:05:00Z".parse().unwrap(), next)));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn telemetry_visible_time_trims_the_slice_at_utc_midnight() {
+        let mut telemetry = ClientTelemetry::new(None);
+        let mono = tokio::time::Instant::now().into_std();
+        let previous = "2026-11-29T23:59:00Z".parse().unwrap();
+        let now = "2026-11-30T00:02:00Z".parse().unwrap();
+        telemetry.unsent.visible.lock().unwrap().add(Duration::from_secs(60), previous);
+        telemetry.visible_since = Some((mono, previous));
+        let slice = telemetry.take_visible_slice(mono + Duration::from_secs(180), now);
+        assert_eq!(slice, Some((120_000, "2026-11-30T00:00:00Z".parse().unwrap(), now)));
+    }
+
+    #[test]
+    fn telemetry_batch_the_server_keeps_refusing_comes_back_three_times_then_is_dropped() {
+        let telemetry = ClientTelemetry::new(None);
+        let started = "2026-11-29T12:00:00Z".parse().unwrap();
+        let give_back = |u: &super::Unsent| u.visible.lock().unwrap().add(Duration::from_secs(1), started);
+        let returned = || std::mem::take(&mut *telemetry.unsent.visible.lock().unwrap()).elapsed;
+        assert!(telemetry.unsent.failed(true, give_back).is_some(), "a primeira falha vai ao log");
+        assert!(telemetry.unsent.failed(true, give_back).is_none());
+        assert!(telemetry.unsent.failed(true, give_back).is_none());
+        assert_eq!(returned(), Duration::from_secs(3), "voltou três vezes");
+        assert!(telemetry.unsent.failed(true, give_back).is_some_and(|line| line.contains("descartado")), "o descarte vai ao log uma vez");
+        assert!(telemetry.unsent.failed(true, give_back).is_none());
+        assert_eq!(returned(), Duration::ZERO, "descartado, não volta");
+        assert!(telemetry.unsent.failed(false, give_back).is_none(), "sem resposta ainda volta");
+        assert_eq!(returned(), Duration::from_secs(1));
+        telemetry.unsent.sent();
+        assert!(telemetry.unsent.failed(true, give_back).is_some(), "o envio bom recomeça a conta");
+        assert_eq!(returned(), Duration::from_secs(1));
+    }
+
+    #[test]
+    fn telemetry_partial_ack_is_a_failure() {
+        assert!(super::written_all(&serde_json::json!({"gravadas": 2}), 2));
+        assert!(!super::written_all(&serde_json::json!({"gravadas": 0}), 2));
+        assert!(!super::written_all(&serde_json::json!({}), 1));
+    }
+
+    #[test]
+    fn telemetry_ms_is_a_whole_number() {
+        assert_eq!(millis(Duration::from_micros(1_500_700)), 1_500);
     }
 }
 
@@ -1367,28 +1925,25 @@ mod tests {
 
     #[test]
     fn update_channel_404_is_recorded_for_get_and_put() {
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let dir = std::env::temp_dir().join(format!("hangar-channel-log-{}-{stamp}", std::process::id()));
-        let path = dir.join("native.log");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("native.log");
         super::record_channel_404(&path, false).unwrap();
         super::record_channel_404(&path, true).unwrap();
         let log = std::fs::read_to_string(&path).unwrap();
         assert!(log.contains("method=GET status=404"));
         assert!(log.contains("method=PUT status=404"));
         assert_eq!(log.lines().count(), 2);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn update_channel_log_failure_reaches_feedback_channel() {
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let blocker = std::env::temp_dir().join(format!("hangar-log-blocker-{}-{stamp}", std::process::id()));
+        let dir = tempfile::tempdir().unwrap();
+        let blocker = dir.path().join("blocker");
         std::fs::write(&blocker, "blocked").unwrap();
         let mut failures = 0;
         super::record_channel_404_or_report(&blocker.join("native.log"), false, |_| failures += 1);
         super::record_channel_404_or_report(&blocker.join("native.log"), true, |_| failures += 1);
         assert_eq!(failures, 2);
-        std::fs::remove_file(blocker).unwrap();
     }
 
     #[test]

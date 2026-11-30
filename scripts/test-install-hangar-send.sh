@@ -156,5 +156,43 @@ expect_eq "conta pulada pelo registro, no passo de atualização: sai 0" "$rc" 0
 grep -q '^erro: ' "$ROOT/out" && pass "conta pulada: a linha erro: fica na saída do passo" \
     || flunk "conta pulada: a linha erro: fica na saída do passo" "$ROOT/out"
 
+# Skills opcionais: whatsapp só entra com install.json + binário; orquestração sai com enabled=false;
+# symlink órfão de skill removida do repo sai sem tocar em skill pessoal.
+mkdir -p "$V/skills/whatsapp" "$V/skills/orquestrar" "$ROOT/pessoal/minha"
+printf -- '---\nname: whatsapp\ndescription: x\n---\nwa\n' > "$V/skills/whatsapp/SKILL.md"
+printf -- '---\nname: orquestrar\ndescription: x\n---\norq\n' > "$V/skills/orquestrar/SKILL.md"
+ln -s "$C/skills/migrar-python-rust" "$H/.claude/skills/migrar-python-rust"
+ln -s "$ROOT/pessoal/minha" "$H/.claude/skills/minha"
+cat > "$SERVER" <<STUB
+#!/bin/sh
+printf '%s\n' "\$*" >> "$ROOT/calls"
+if [ "\$1" = claude-md-block ]; then cat > "$ROOT/block"; fi
+exit 0
+STUB
+chmod +x "$SERVER"
+
+run_install "$H/.hangar/current/scripts/install-hangar-send.sh"; rc=$?
+expect_eq "opcionais padrão: sai 0" "$rc" 0 "$ROOT/out"
+[ ! -e "$H/.claude/skills/whatsapp" ] && [ ! -L "$H/.claude/skills/whatsapp" ] \
+    && pass "whatsapp omitida sem install.json" || flunk "whatsapp omitida sem install.json" "$ROOT/out"
+expect_eq "orquestrar ligada por padrão" "$(readlink "$H/.claude/skills/orquestrar")" "$C/skills/orquestrar" "$ROOT/out"
+[ ! -L "$H/.claude/skills/migrar-python-rust" ] && pass "symlink órfão do repo removido" || flunk "symlink órfão do repo removido"
+expect_eq "skill pessoal preservada" "$(readlink "$H/.claude/skills/minha")" "$ROOT/pessoal/minha"
+
+mkdir -p "$H/.hangar/whatsapp-service/bin/v1"
+printf '#!/bin/sh\n' > "$H/.hangar/whatsapp-service/bin/v1/hangar-whatsapp"
+printf '{"tag":"v1","binary":"%s"}\n' "$H/.hangar/whatsapp-service/bin/v1/hangar-whatsapp" > "$H/.hangar/whatsapp-service/install.json"
+printf '{"enabled":false}\n' > "$H/.hangar/orchestration-active.json"
+run_install "$H/.hangar/current/scripts/install-hangar-send.sh"; rc=$?
+expect_eq "opcionais invertidos: sai 0" "$rc" 0 "$ROOT/out"
+expect_eq "whatsapp instalada aparece" "$(readlink "$H/.claude/skills/whatsapp")" "$C/skills/whatsapp" "$ROOT/out"
+[ ! -L "$H/.claude/skills/orquestrar" ] && pass "orquestrar removida quando desligada" || flunk "orquestrar removida quando desligada"
+
+rm -f "$H/.hangar/whatsapp-service/install.json" "$H/.hangar/orchestration-active.json"
+run_install "$H/.hangar/current/scripts/install-hangar-send.sh"; rc=$?
+expect_eq "opcionais restaurados: sai 0" "$rc" 0 "$ROOT/out"
+[ ! -L "$H/.claude/skills/whatsapp" ] && pass "whatsapp removida ao desinstalar" || flunk "whatsapp removida ao desinstalar"
+expect_eq "orquestrar volta ao religar" "$(readlink "$H/.claude/skills/orquestrar")" "$C/skills/orquestrar" "$ROOT/out"
+
 if [ "$fail" = 0 ]; then echo "tudo ok"; else echo "houve falha"; fi
 exit "$fail"

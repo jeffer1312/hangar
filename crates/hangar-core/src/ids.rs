@@ -1,4 +1,4 @@
-//! Identificadores aleatórios.
+//! Identificadores e impressões digitais.
 
 pub fn random_hex(bytes: usize) -> String {
     use ring::rand::SecureRandom;
@@ -17,4 +17,30 @@ pub fn valid_slug(value: &str, max: usize) -> bool {
     let mut bytes = value.bytes();
     value.len() <= max && bytes.next().is_some_and(|byte| byte.is_ascii_lowercase())
         && bytes.all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+/// Identificador de conta ou servidor: até 32 bytes, com letra minúscula ou número inicial.
+pub fn valid_config_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && (name.as_bytes()[0].is_ascii_lowercase() || name.as_bytes()[0].is_ascii_digit())
+        && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+}
+
+/// Impressão digital em hexadecimal minúsculo.
+pub fn sha256_hex(raw: &[u8]) -> String {
+    ring::digest::digest(&ring::digest::SHA256, raw)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// `share_life.session_life` sem a parte de transferência (vem dos fatos): a chave do sidecar
+/// vence; sem ela, o nascimento do terminal.
+pub fn session_life(key: Option<&str>, birth: Option<u64>) -> Option<String> {
+    if let Some(key) = key.filter(|k| !k.is_empty()) {
+        return Some(format!("k:{key}"));
+    }
+    birth.filter(|b| *b > 0).map(|b| format!("t:{b}"))
 }

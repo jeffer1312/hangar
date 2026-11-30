@@ -14,7 +14,7 @@ gpui-kit = { version = "=0.9.1", features = [
     "tree-sitter-tsx", "tree-sitter-typescript", "tree-sitter-yaml", "tree-sitter-zig",
 ] }
 tokio = { version = "=1.53.1", features = ["rt-multi-thread", "sync", "time", "macros", "net", "io-util", "process"] }
-reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "json", "stream"] }
+reqwest = { version = "=0.13.4", default-features = false, features = ["rustls", "json", "stream", "gzip"] }
 # Formatos da conversa compartilhados com o hangar-server: um tipo só dos dois lados.
 hangar-api = { path = "../crates/hangar-api" }
 hangar-workspace = { path = "../crates/hangar-workspace" }
@@ -24,6 +24,8 @@ hangar-local-server = { path = "../crates/hangar-local-server" }
 hangar-connect-client = { path = "../crates/hangar-connect-client" }
 # Vídeo tocado no app pela libmpv, carregada na hora: sem o mpv, só o vídeo avisa.
 hangar-video = { path = "../crates/hangar-video" }
+# Os campos de abertura que a tarefa agendada guarda: a mesma lista que o servidor confere.
+hangar-session-open-fields = { path = "../crates/hangar-session-open-fields" }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.151"
 futures = "=0.3.34"
@@ -84,9 +86,13 @@ ksni = { version = "=0.3.6", default-features = false, features = ["async-io", "
 zbus = { version = "=5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 
 [dev-dependencies]
+# `start_paused` nos testes que precisam de um instante de origem.
+tokio = { version = "=1.53.1", features = ["test-util"] }
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
 # A mesma versão que o lockfile já tem por dependência do kit.
 proptest = "=1.11.0"
+# Pastas temporárias dos testes; a mesma versão que o lockfile já tem.
+tempfile = "=3.27.0"
 
 [build-dependencies]
 embed-resource = "=3.0.11"

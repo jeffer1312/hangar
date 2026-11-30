@@ -63,7 +63,7 @@ const liveState = (): LiveVoiceState => ({
 });
 const initialView = (): LiveVoiceView => ({
   phase: 'idle', serverLabel: 'server-fixture', state: null, error: null, muted: false, levels: { input: 0, output: 0 }, liveSince: null,
-  settings: { loading: false, reply: settingsReply(), error: null, saving: false, saveError: null,
+  settings: { loading: false, reply: settingsReply(), error: null, saving: false, saveError: null, guest: false,
     accounts: [account('account-a'), account('account-b')],
     models: [{ id: 'model-a', efforts: ['low', 'medium'], default_effort: 'medium' }, { id: 'model-b', efforts: ['medium', 'high'] }], modelsError: null },
   memory: { loading: false, entries: [], error: null, forgetError: null },
@@ -302,6 +302,8 @@ describe('LiveVoiceSheet', () => {
   it.each([
     { code: 'audio_restore', message: () => m.native_live_voice_error_audio_restore() },
     { code: 'opening_timeout', message: () => m.native_live_voice_error_opening_timeout() },
+    { code: 'busy', message: () => m.live_voice_busy() },
+    { code: 'owner_took_call', message: () => m.live_voice_owner_took_call() },
   ])('apresenta a mensagem traduzida de $code sem mostrar o código cru', async ({ code, message }) => {
     view.phase = 'closed';
     view.error = { code };
@@ -673,6 +675,16 @@ describe('LiveVoiceSheet', () => {
     expect(callbacks.onSaveSettings).toHaveBeenCalledWith({ ...saved, organizer: { ...saved.organizer,
       plan: { ...saved.organizer.plan, model: 'model-new', effort: expected } } });
     expect(button(`${m.live_voice_mode_plan()}: ${m.live_voice_model()}: model-b`)).toBeDefined();
+  });
+
+  it.each([[true], [undefined]])('convidado com login (ou papel não lido: %s) não vê o seletor de conta', async (guest) => {
+    view.settings.guest = guest;
+    view.settings.accounts = [];
+    await render();
+    await click(m.native_live_voice_settings_memory());
+    expect(button(`${m.live_voice_account()}: account-a`)).toBeUndefined();
+    expect(container.textContent).not.toContain(m.native_live_voice_accounts_empty());
+    expect(button(`${m.live_voice_voice()}: voice-a`)).toBeDefined();
   });
 
   it('catálogo vazio ou com erro conserva conta, modelo, esforço, velocidade e voz atuais', async () => {

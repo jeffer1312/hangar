@@ -7,20 +7,20 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::path::Path;
 use std::sync::LazyLock;
 
-use memchr::memmem;
 use rayon::prelude::*;
-use serde::Serialize;
+
+use hangar_search_hits::{Needles, by_mtime, rank, snippet, whole_in_folded};
 
 use super::{Account, Index, Row, fold, ingest};
 use crate::session_open::AgentProvider;
-use crate::transcript::py;
 
-pub(crate) const MAX_HITS: usize = 50;
+pub use hangar_search_hits::Hit;
+pub(crate) use hangar_search_hits::{MAX_HITS, terms, whole};
+
 const PER_FILE: usize = 3;
-const MAX_QUERY_CHARS: usize = 200;
-const SNIPPET_CHARS: usize = 240;
 // Contexto injetado e saída de ferramenta casam muito mais que a conversa: a varredura de um arquivo
 // para depois de tantas linhas com o termo, como o `rg -m` fazia.
 const MAX_MATCHED_LINES: usize = 200;
@@ -42,235 +42,106 @@ pub(super) fn scan_pool<'a>(built: &'a Result<rayon::ThreadPool, String>, index:
     }
 }
 
-// Trechos que o parser apaga ou monta (lembrete, colado, imagem, recado com o nome da sessão, colega,
-// ANSI do Pi): o texto da mensagem tem o que a linha crua não tem contínuo, e só o parser da linha diz.
-const REWRITTEN: [&[u8]; 7] = [b"<system-reminder", b"<pasted_content", b"[image #", b"<teammate-message",
-    b"<cross-session-message", b"\"peer\"", b"\x1b"];
-
-/// Um trecho achado: os 10 campos do Python mais agente e conta (N1).
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct Hit {
-    pub project: String,
-    pub session_id: String,
-    pub session_name: Option<String>,
-    pub cwd: Option<String>,
-    pub line: String,
-    pub mtime: f64,
-    pub live: bool,
-    pub role: Option<String>,
-    pub event_id: Option<String>,
-    pub ts: Option<f64>,
-    pub provider: String,
-    pub conta: String,
-    pub config_dir: Option<String>,
-    pub codex_account: Option<String>,
-    /// Todos os termos aparecem como palavra inteira na mensagem (D28).
-    pub whole: bool,
-    /// Nome da sessão ao ser fechada (D29).
-    pub name: Option<String>,
-    /// 1ª mensagem do usuário da conversa (D29).
-    pub preview: Option<String>,
-}
-
-/// Palavras da busca: minúsculas, cortadas em 200 caracteres, sem repetir, na ordem.
-pub(crate) fn terms(q: &str) -> Vec<String> {
-    let lower: String = q.to_lowercase().chars().take(MAX_QUERY_CHARS).collect();
-    let mut out: Vec<String> = Vec::new();
-    for word in lower.split(py::is_space).filter(|w| !w.is_empty()) {
-        if !out.iter().any(|o| o == word) { out.push(word.to_owned()); }
-    }
-    out
-}
-
-/// Janela legível em volta do 1º termo: sem quebras, sem cortar palavra, `…` no lado cortado.
-pub(crate) fn snippet(text: &str, terms: &[String]) -> String {
-    let joined = text.split(py::is_space).filter(|w| !w.is_empty()).collect::<Vec<_>>().join(" ");
-    let chars: Vec<char> = joined.chars().collect();
-    if chars.len() <= SNIPPET_CHARS { return joined; }
-    // Posição achada no texto em minúsculas, levada ao caractere do original: minúscula que alarga
-    // (`İ` vira dois) deixaria o índice além do fim.
-    let origin: Vec<usize> = chars.iter().enumerate().flat_map(|(k, c)| std::iter::repeat_n(k, c.to_lowercase().count())).collect();
-    let i = terms.first().and_then(|t| find(&joined.to_lowercase().chars().collect::<Vec<_>>(), t))
-        .and_then(|at| origin.get(at).copied()).unwrap_or(0);
-    let mut start = i.saturating_sub(60);
-    if start > 0 {
-        if let Some(space) = (start..chars.len()).find(|&k| chars[k] == ' ').filter(|&s| s < i) { start = space + 1; }
-    }
-    let mut end = start + SNIPPET_CHARS;
-    if end < chars.len() {
-        if let Some(space) = (start..end).rev().find(|&k| chars[k] == ' ').filter(|&s| s > i) { end = space; }
-    }
-    let body: String = chars[start..end.min(chars.len())].iter().collect();
-    format!("{}{body}{}", if start > 0 { "…" } else { "" }, if end < chars.len() { "…" } else { "" })
-}
-
-fn find(hay: &[char], needle: &str) -> Option<usize> {
-    let needle: Vec<char> = needle.chars().collect();
-    if needle.is_empty() { return Some(0); }
-    hay.windows(needle.len()).position(|w| w == needle.as_slice())
-}
-
-/// Todos os termos dobrados aparecem em `text` como palavra inteira: com a dobra de `fold`, e
-/// fronteira no começo, no fim ou em caractere que não é letra nem dígito.
-pub(crate) fn whole(text: &str, folded: &[String]) -> bool { whole_in_folded(&fold(text), folded) }
-
-fn whole_in_folded(text: &str, folded: &[String]) -> bool {
-    let edge = |c: Option<char>| !c.is_some_and(char::is_alphanumeric);
-    folded.iter().all(|t| {
-        if t.is_empty() { return true; }
-        let mut from = 0;
-        while let Some(at) = text[from..].find(t.as_str()).map(|k| from + k) {
-            if edge(text[..at].chars().next_back()) && edge(text[at + t.len()..].chars().next()) { return true; }
-            from = at + text[at..].chars().next().map_or(1, char::len_utf8);
-        }
-        false
-    })
-}
-
-/// D28: conversas com algum trecho de palavra inteira primeiro, cada grupo da mais nova para a mais
-/// velha; dentro da conversa os inteiros antes, na ordem em que vieram. Corta em `limit`.
-fn order(mut hits: Vec<Hit>, limit: usize) -> Vec<Hit> {
-    fn conv(h: &Hit) -> (&str, &str, u64) { (&h.project, &h.session_id, h.mtime.to_bits()) }
-    let led: HashSet<(String, String, u64)> = hits.iter().filter(|h| h.whole)
-        .map(|h| { let (p, s, m) = conv(h); (p.to_owned(), s.to_owned(), m) }).collect();
-    let is_led = |h: &Hit| led.contains(&(h.project.clone(), h.session_id.clone(), h.mtime.to_bits()));
-    hits.sort_by(|a, b| is_led(b).cmp(&is_led(a))
-        .then(b.mtime.partial_cmp(&a.mtime).unwrap_or(std::cmp::Ordering::Equal))
-        .then_with(|| conv(a).cmp(&conv(b)))
-        .then(b.whole.cmp(&a.whole)));
-    hits.truncate(limit);
-    hits
-}
-
-/// Os termos dobrados, prontos para o `memmem`.
-pub(crate) struct Needles(Vec<memmem::Finder<'static>>);
-
-impl Needles {
-    pub(crate) fn new(folded: &[String]) -> Self {
-        Self(folded.iter().map(|t| memmem::Finder::new(t.as_bytes()).into_owned()).collect())
-    }
-}
-
 /// Pré-filtro da linha crua: `false` só quando nenhuma mensagem dela pode ter todos os termos. A linha
 /// comum não passa pelo parser; a que ele reescreve passa, sozinha. `buf` é reaproveitado entre as linhas.
 pub(crate) fn may_match(raw: &[u8], agent: Option<AgentProvider>, needles: &Needles, buf: &mut Vec<u8>) -> bool {
     // Linha acima do teto não vira mensagem (`absorb_events`).
     if raw.len() > ingest::MAX_LINE_BYTES { return false; }
-    if fold_json(raw, buf) {
-        if needles.0.iter().all(|n| n.find(buf).is_some()) { return true; }
-        let rewritten = REWRITTEN.iter().any(|m| memmem::find(buf, m).is_some())
-            // O Codex junta os blocos de texto sem separador.
-            || memmem::find_iter(buf, b"_text\"").nth(1).is_some();
-        if !rewritten { return false; }
-    }
+    if let Some(matches) = needles.prefilter(raw, buf) { return matches; }
     // Estado novo: o filtro de reescrita só tira mensagens e o cabeçalho não muda o texto delas.
     let mut st = ingest::FileState::default();
     let msgs = match agent {
         Some(provider) => ingest::absorb_agent_line(&mut st, raw, provider, &[]),
         None => ingest::absorb_line(&mut st, raw, &[]),
     };
-    msgs.iter().any(|m| { let text = fold(&m.3); needles.0.iter().all(|n| n.find(text.as_bytes()).is_some()) })
-}
-
-/// `fold` da linha inteira com os escapes do JSON resolvidos: o texto de cada string aparece nela
-/// contínuo, como o parser o entrega. `false`: surrogate solto, que o parser troca por outro caractere.
-fn fold_json(raw: &[u8], out: &mut Vec<u8>) -> bool {
-    out.clear();
-    let text = String::from_utf8_lossy(raw);
-    let b = text.as_bytes();
-    let hex = |at: usize| b.get(at..at + 4).filter(|h| h.iter().all(u8::is_ascii_hexdigit))
-        .and_then(|h| u32::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok());
-    let mut i = 0;
-    while i < b.len() {
-        // ASCII sem escape, a maior parte da linha: copiado em bloco.
-        let plain = b[i..].iter().position(|&c| c == b'\\' || !c.is_ascii()).unwrap_or(b.len() - i);
-        out.extend(b[i..i + plain].iter().map(u8::to_ascii_lowercase));
-        i += plain;
-        if i == b.len() { break; }
-        let c = match (b[i], b.get(i + 1)) {
-            (b'\\', Some(b'u')) => match hex(i + 2) {
-                Some(hi @ 0xD800..=0xDBFF) => match (b.get(i + 6..i + 8), hex(i + 8)) {
-                    (Some(br"\u"), Some(lo @ 0xDC00..=0xDFFF)) => {
-                        let c = char::from_u32(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00));
-                        i += 12;
-                        c
-                    }
-                    _ => return false,
-                },
-                Some(0xDC00..=0xDFFF) => return false,
-                Some(code) => { i += 6; char::from_u32(code) }
-                None => { i += 1; Some('\\') }
-            },
-            (b'\\', Some(&e)) if e.is_ascii() => {
-                i += 2;
-                Some(match e { b'n' => '\n', b't' => '\t', b'r' => '\r', b'b' => '\u{8}', b'f' => '\u{c}', _ => e as char })
-            }
-            (b'\\', _) => { i += 1; Some('\\') }
-            _ => {
-                let c = text[i..].chars().next();
-                i += c.map_or(1, char::len_utf8);
-                c
-            }
-        };
-        match c {
-            Some(c) if c.is_ascii() => out.push(c.to_ascii_lowercase() as u8),
-            Some(c) => unicode_normalization::char::decompose_canonical(c, |d| {
-                if !unicode_normalization::char::is_combining_mark(d) {
-                    for l in d.to_lowercase() { out.extend_from_slice(l.encode_utf8(&mut [0; 4]).as_bytes()); }
-                }
-            }),
-            None => {}
-        }
-    }
-    true
+    msgs.iter().any(|m| { let text = fold(&m.3); needles.matches(text.as_bytes()) })
 }
 
 /// Trechos de `q` em todas as contas Claude e nos outros agentes, na ordem de `order`, até `limit`. `live`:
 /// realpath do transcript → nome da sessão viva. Erro: o catálogo de contas não pôde ser lido.
+#[cfg(test)]
 pub(crate) fn search(index: &Index, q: &str, live: &HashMap<String, String>, limit: usize) -> Result<Vec<Hit>, String> {
-    found(index, q, live, limit, false).map(|(hits, _)| hits)
+    search_in(index, q, live, limit, None)
+}
+
+/// O convidado com login: a pasta dele e os nomes de sessão que ele vê.
+pub(crate) struct Viewer<'a> { pub(crate) root: &'a Path, pub(crate) sees: &'a dyn Fn(&str) -> bool }
+
+/// Roda `run` como o convidado com login `guest` (pasta real e nomes que ele vê); `None` = o dono.
+pub(crate) fn as_viewer<T>(store: &crate::login_guests::store::Store, guest: Option<&crate::login_guests::store::Guest>,
+    run: impl FnOnce(Option<&Viewer>) -> T) -> T {
+    let Some(guest) = guest else { return run(None) };
+    let root = hangar_workspace::real(&guest.root);
+    let sees = |name: &str| store.visible(Some(guest), name, None);
+    run(Some(&Viewer { root: &root, sees: &sees }))
+}
+
+impl Viewer<'_> {
+    fn names(&self, names: &HashMap<String, String>) -> HashMap<String, String> {
+        names.iter().filter(|(_, name)| (self.sees)(name)).map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+}
+
+/// `search` só com as conversas de pasta dentro da do convidado, sem as contas do dono.
+pub(crate) fn search_in(index: &Index, q: &str, live: &HashMap<String, String>, limit: usize, viewer: Option<&Viewer>) -> Result<Vec<Hit>, String> {
+    found(index, q, live, limit, false, viewer).map(|(hits, _)| hits)
 }
 
 /// `search` e quantas conversas foram consideradas: os transcripts não internos, do índice ou, antes
 /// dele, os achados pela varredura (lidos ou não). Casa também o nome da sessão.
+#[cfg(test)]
 pub(crate) fn search_counted(index: &Index, q: &str, live: &HashMap<String, String>, limit: usize)
     -> Result<(Vec<Hit>, usize), String> {
-    found(index, q, live, limit, true)
+    search_counted_in(index, q, live, limit, None)
+}
+
+/// `search_counted` do convidado; a contagem segue sendo a de todas as conversas.
+pub(crate) fn search_counted_in(index: &Index, q: &str, live: &HashMap<String, String>, limit: usize, viewer: Option<&Viewer>)
+    -> Result<(Vec<Hit>, usize), String> {
+    found(index, q, live, limit, true, viewer)
 }
 
 /// `screen`: a busca da tela conta as conversas consideradas e casa o nome; o Perguntar não paga a
 /// contagem por termo nem leva ao modelo a mensagem de uma conversa que só o nome trouxe.
-fn found(index: &Index, q: &str, live: &HashMap<String, String>, limit: usize, screen: bool)
+fn found(index: &Index, q: &str, live: &HashMap<String, String>, limit: usize, screen: bool, viewer: Option<&Viewer>)
     -> Result<(Vec<Hit>, usize), String> {
     let terms = terms(q);
     if terms.is_empty() {
         return Ok((Vec::new(), 0));
     }
-    let indexed = index.search(&terms, limit)
+    let seen_live = viewer.map(|v| v.names(live));
+    let live = seen_live.as_ref().unwrap_or(live);
+    let root = viewer.map(|v| v.root);
+    let indexed = index.search_in(&terms, limit, root)
         .and_then(|rows| rows.map(|rows| Ok((rows, if screen { index.conversations()? } else { 0 }))).transpose());
     if indexed.is_ok() { index.recovered("busca.indice_falhou", ""); }
     let mut first = HashSet::new();
     let (hits, considered) = match indexed {
         Ok(Some((mut rows, considered))) => {
-            let closed = closed_names(index);
+            let closed = closed_names(index, viewer);
             if screen {
                 let folded: Vec<String> = terms.iter().map(|t| fold(t)).collect();
                 first = by_name(index, &mut rows, &folded, live, &closed);
+                if let Some(root) = root { rows.retain(|r| inside(root, r.cwd.as_deref())); }
             }
             (from_rows(rows, &terms, live, &closed), considered)
         }
         // shortcut: antes do índice pronto a varredura casa só o texto; o nome entra quando ele fica pronto.
-        Ok(None) => scan(index, &index.accounts()?, &terms, live, limit),
+        Ok(None) => scan(index, &index.accounts()?, &terms, live, limit, viewer),
         Err(e) => {
             index.report_once("busca.indice_falhou", "", || e.to_string());
-            scan(index, &index.accounts()?, &terms, live, limit)
+            scan(index, &index.accounts()?, &terms, live, limit, viewer)
         }
     };
-    let mut hits = order(without_repeats(hits), usize::MAX);
-    hits.sort_by_key(|h| !first.contains(&h.session_id));
-    hits.truncate(limit);
+    let mut hits = rank(hits, &first, limit);
+    // A conta e os caminhos das contas são do dono.
+    if viewer.is_some() {
+        for hit in &mut hits { hit.conta.clear(); hit.config_dir = None; hit.codex_account = None; }
+    }
     Ok((hits, considered))
 }
+
+pub(super) fn inside(root: &Path, cwd: Option<&str>) -> bool { cwd.is_some_and(|cwd| crate::archive_list::inside_root(root, cwd)) }
 
 /// Quantas conversas o nome põe à frente: termo comum a muitos nomes ("hangar") não tira os trechos de texto.
 const NAMED_FIRST: usize = 10;
@@ -303,14 +174,9 @@ fn by_name(index: &Index, rows: &mut Vec<Row>, folded: &[String], live: &HashMap
 }
 
 /// Nomes das sessões fechadas, pelo mesmo leitor do Arquivo; índice sem ambiente não tem nenhum.
-fn closed_names(index: &Index) -> HashMap<String, String> {
-    index.agents().map(|env| crate::archive_list::closed_names(&env.claude_base)).unwrap_or_default()
-}
-
-/// O mesmo trecho em duas pastas de projeto (sessão que mudou de pasta) fica uma vez, o mais novo.
-fn without_repeats(hits: Vec<Hit>) -> Vec<Hit> {
-    let mut seen = HashSet::new();
-    hits.into_iter().filter(|h| seen.insert((h.session_id.clone(), h.event_id.clone()))).collect()
+fn closed_names(index: &Index, viewer: Option<&Viewer>) -> HashMap<String, String> {
+    let closed = index.agents().map(|env| crate::archive_list::closed_names(&env.claude_base)).unwrap_or_default();
+    match viewer { Some(viewer) => viewer.names(&closed), None => closed }
 }
 
 /// `os.path.getmtime`; `None` = o arquivo sumiu desde que foi visto.
@@ -320,10 +186,6 @@ fn mtime_of(path: &str) -> Option<f64> {
         Ok(d) => d.as_secs() as f64 + f64::from(d.subsec_nanos()) * 1e-9,
         Err(e) => -(e.duration().as_secs() as f64 + f64::from(e.duration().subsec_nanos()) * 1e-9),
     })
-}
-
-fn by_mtime(hits: &mut [Hit]) {
-    hits.sort_by(|a, b| b.mtime.partial_cmp(&a.mtime).unwrap_or(std::cmp::Ordering::Equal));
 }
 
 struct Source<'a> { path: &'a str, project: &'a str, session_id: &'a str, cwd: Option<String>, mtime: f64,
@@ -363,15 +225,15 @@ fn from_rows(rows: Vec<Row>, terms: &[String], live: &HashMap<String, String>, c
 
 /// A varredura de antes do índice pronto: arquivo mais novo primeiro, até 3 por arquivo; para quando
 /// as conversas com palavra inteira já enchem `limit`. Devolve também quantas conversas não internas achou.
-fn scan(index: &Index, accounts: &[Account], terms: &[String], live: &HashMap<String, String>, limit: usize) -> (Vec<Hit>, usize) {
-    scan_with(index, accounts, terms, live, limit, true)
+fn scan(index: &Index, accounts: &[Account], terms: &[String], live: &HashMap<String, String>, limit: usize, viewer: Option<&Viewer>) -> (Vec<Hit>, usize) {
+    scan_with(index, accounts, terms, live, limit, true, viewer)
 }
 
 /// `fast`: pré-filtro da linha crua e lotes de arquivos em paralelo; sem ele, um arquivo por vez com o
 /// parser em toda linha (a referência dos testes de equivalência).
-pub(super) fn scan_with(index: &Index, accounts: &[Account], terms: &[String], live: &HashMap<String, String>, limit: usize, fast: bool)
-    -> (Vec<Hit>, usize) {
-    let closed = closed_names(index);
+pub(super) fn scan_with(index: &Index, accounts: &[Account], terms: &[String], live: &HashMap<String, String>, limit: usize, fast: bool,
+    viewer: Option<&Viewer>) -> (Vec<Hit>, usize) {
+    let closed = closed_names(index, viewer);
     let names = Names { live, closed: &closed };
     let agents = index.agents();
     let (files, _, _) = ingest::discover(accounts, agents, index, &|_| None);
@@ -415,6 +277,8 @@ pub(super) fn scan_with(index: &Index, accounts: &[Account], terms: &[String], l
                 Ok((_, None)) => continue,
                 Err(e) => { index.report_once("busca.transcript_ilegivel", path, || format!("{path}: {e}")); continue }
             };
+            // Conversa fora da pasta do convidado não ocupa vaga do teto dele.
+            if viewer.is_some_and(|v| !inside(v.root, scanned.cwd.as_deref())) { continue; }
             let Some(mtime) = mtime_of(path) else { continue };
             // Pi e omp: a credencial do modelo lido até aqui, como a passada do índice faz.
             let account = match (agent, &scanned.model, agents) {
@@ -509,74 +373,6 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
-    fn capture(name: &str) -> serde_json::Map<String, Value> {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/search/contract/search/{name}.json"));
-        let value: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        value["data"].as_object().unwrap().clone()
-    }
-
-    #[test]
-    fn search_terms_like_the_python() {
-        // SRCH-01 e SRCH-02: `termos()` da captura.
-        for (q, want) in capture("termos") {
-            let want: Vec<String> = serde_json::from_value(want).unwrap();
-            assert_eq!(terms(&q), want, "q={q:?}");
-        }
-    }
-
-    #[test]
-    fn search_snippet_like_the_python() {
-        // SRCH-14, 15 e 16: `_snippet(texto, ["meio"])` da captura.
-        for (text, want) in capture("snippet") {
-            assert_eq!(snippet(&text, &["meio".to_owned()]), want.as_str().unwrap(), "texto={text:?}");
-        }
-        assert_eq!(snippet(&"x ".repeat(200), &["ausente".to_owned()]).chars().next(), Some('x'), "termo não achado começa em 0");
-    }
-
-    #[test]
-    fn snippet_of_text_that_grows_in_lowercase_keeps_the_term() {
-        // `İ` vira dois caracteres em minúsculas: a posição achada passa do fim do texto original.
-        let text = format!("{} meio {}", "İ".repeat(300), "x".repeat(10));
-        assert_eq!(snippet(&text, &["meio".to_owned()]), "…meio xxxxxxxxxx");
-    }
-
-    fn w(text: &str, q: &str) -> bool { whole(text, &terms(q).iter().map(|t| fold(t)).collect::<Vec<_>>()) }
-
-    #[test]
-    fn whole_word_rule() {
-        // D28: dobra de `fold`; fronteira = começo, fim ou caractere que não é letra nem dígito.
-        assert!(!w("estoura", "tour"));
-        assert!(w("o tour", "tour"));
-        assert!(w("Tour.", "tour"));
-        assert!(w("Ação feita", "acao"));
-        assert!(w("acao", "AÇÃO"));
-        assert!(!w("reação", "ação"));
-        assert!(w("o tour estoura", "tour estoura"));
-        assert!(!w("o tour estourado", "tour estoura"), "só um termo inteiro");
-        assert!(w("meu-tour_ok", "tour"), "hífen e sublinhado são fronteira");
-        assert!(!w("tour2", "tour"), "dígito não é fronteira");
-        assert!(!w("2tour", "tour"));
-        assert!(w("estoura e tour", "tour"), "a ocorrência inteira depois de um pedaço");
-        assert!(w("aaa a", "a"));
-        assert!(!w("ação", "çã"), "dentro da palavra");
-    }
-
-    fn h(sid: &str, mtime: f64, whole: bool, id: &str) -> Hit {
-        Hit { project: "-p".into(), session_id: sid.into(), session_name: None, cwd: None, line: String::new(), mtime, live: false,
-            role: None, event_id: Some(id.into()), ts: None, provider: "claude".into(), conta: String::new(), config_dir: None,
-            codex_account: None, whole, name: None, preview: None }
-    }
-
-    #[test]
-    fn order_puts_whole_conversations_first_then_recency_and_caps() {
-        // D28: conversas com trecho inteiro por recência, depois as de pedaço; dentro, os inteiros antes.
-        let hits = vec![h("nova", 3.0, false, "n0"), h("meio", 2.0, false, "m0"), h("meio", 2.0, true, "m1"), h("velha", 1.0, true, "v0"),
-            h("velha", 1.0, false, "v1")];
-        let ids = |hits: Vec<Hit>| hits.into_iter().map(|h| h.event_id.unwrap()).collect::<Vec<_>>();
-        assert_eq!(ids(order(hits.clone(), 50)), ["m1", "m0", "v0", "v1", "n0"]);
-        assert_eq!(ids(order(hits, 3)), ["m1", "m0", "v0"]);
-    }
-
     /// As linhas que cada parser lê, com os dois textos nos campos de mensagem.
     fn shapes(t1: &str, t2: &str) -> Vec<(Option<AgentProvider>, Value)> {
         use serde_json::json;
@@ -659,12 +455,6 @@ mod tests {
                     proptest::prop_assert!(may_match(&raw, agent, &Needles::new(&folded), &mut Vec::new()), "linha {text} q={q:?}");
                 }
             }
-        }
-
-        #[test]
-        fn snippet_never_panics(text in "\\PC{0,400}", grown in 0usize..300, term in "\\PC{1,8}") {
-            let text = format!("{}{text}", "İ".repeat(grown));
-            let _ = snippet(&text, &[term.to_lowercase()]);
         }
     }
 }

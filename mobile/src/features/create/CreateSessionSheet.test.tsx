@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { act, createElement, forwardRef, StrictMode, useEffect, useImperativeHandle, useRef, useState, type ReactNode } from 'react';
 import { createRoot as createReactRoot, type Root } from 'react-dom/client';
+import { Keyboard } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -37,6 +38,9 @@ const calls = vi.hoisted(() => ({
   branches: vi.fn(),
   commands: vi.fn(),
   agy: vi.fn(),
+  agyMode: null as string | null,
+  placement: vi.fn(),
+  ruleOffer: vi.fn(),
   // O que o aparelho "guardou" na chave pedida; undefined cai no localStorage do teste.
   saved: (_key: string): string | undefined => undefined,
 }));
@@ -168,6 +172,8 @@ vi.mock('@hangar/core', async (original) => ({
   // Sonda de providers da folha nova: sem ela o teste fazia fetch de verdade para b.local.
   getProvidersForServer: calls.providers,
   getSessionDefaultsForServer: calls.defaults,
+  readSessionDefaultsForServer: async (...args: unknown[]) => ({ defaults: await calls.defaults(...args), accountPermission: calls.agyMode,
+    accountPermissionHeadless: calls.agyMode }),
   saveSessionDefaultsForServer: calls.saveDefaults,
   setClaudeDefaultsForServer: calls.claudeDefaults,
   applySessionDefault: calls.applyDefault,
@@ -193,6 +199,8 @@ vi.mock('@hangar/core', async (original) => ({
   getHistory: calls.history,
   getArchivePorCwd: calls.archives,
   resumeArchivedConversation: calls.resume,
+  placementSuggestionFor: calls.placement,
+  placementRuleOfferFor: calls.ruleOffer,
 }));
 vi.mock('../../paraglide/messages', () => ({
   codex_ui_account: () => 'codex_ui_account', codex_ui_login_error: () => 'codex_ui_login_error',
@@ -211,7 +219,7 @@ vi.mock('../../paraglide/messages', () => ({
   criar_conta_aria: () => 'criar_conta_aria', criar_criando: () => 'criar_criando', criar_ja_existe: () => 'criar_ja_existe',
   criar_lista_reduzida: () => 'criar_lista_reduzida', criar_modelos_erro: () => 'criar_modelos_erro',
   criar_nome_placeholder: () => 'criar_nome_placeholder', criar_outra_pasta: () => 'criar_outra_pasta',
-  criar_padrao: () => 'criar_padrao', criar_permissao: () => 'criar_permissao', criar_permissao_padrao: () => 'criar_permissao_padrao',
+  criar_padrao: () => 'criar_padrao', criar_padrao_modo: ({ modo }: { modo: string }) => `criar_padrao_modo:${modo}`, criar_permissao: () => 'criar_permissao', criar_permissao_padrao: () => 'criar_permissao_padrao',
   criar_raciocinio: () => 'criar_raciocinio', criar_retomar: () => 'criar_retomar', criar_retomar_acao: () => 'criar_retomar_acao',
   criar_retomar_escolha: () => 'criar_retomar_escolha', criar_sessao_erro: () => 'criar_sessao_erro', criar_usar: () => 'criar_usar',
   criar_verificando: () => 'criar_verificando', criar_sessao: () => 'criar_sessao', sessao_nova: () => 'sessao_nova',
@@ -287,6 +295,7 @@ vi.mock('../../paraglide/messages', () => ({
     'native_new_chat_recents native_new_chat_hero native_new_chat_hero_in native_new_chat_no_project_line native_new_chat_choose_folder native_new_chat_start_without_project native_new_chat_on_machine ' +
     'native_new_chat_place_new native_new_chat_place_here ' +
     'native_new_chat_machine_menu_title native_new_chat_machine_demo native_new_chat_machine_demo_hint native_new_chat_machine_offline native_new_chat_machine_more ' +
+    'native_new_chat_machine_suggested native_placement_rule_offer native_placement_rule_open ' +
     'native_create_copies_1 native_create_copies native_create_use_named native_where_new native_where_existing ' +
     'composer_session_settings composer_session_settings_hint native_ctl_model_title native_ctl_search native_ctl_no_results ' +
     'comum_nenhum_modelo native_new_chat_reasoning modelo_sem_niveis native_ctl_loading native_ctl_retry native_ctl_failed ' +
@@ -294,8 +303,8 @@ vi.mock('../../paraglide/messages', () => ({
     'native_ctl_speed native_ctl_speed_normal native_ctl_speed_ultrafast native_ctl_speed_normal_hint native_ctl_speed_fast_hint ' +
     'native_ctl_speed_ultrafast_hint native_ctl_speed_ultrafast_unavailable cliproxy_bound_account cliproxy_no_bound_account ' +
     'cliproxy_choose_connected_account conta_cota_sem_leitura ' +
-    'reasoning_level_low reasoning_level_medium reasoning_level_high reasoning_level_xhigh reasoning_level_max reasoning_level_ultra ' +
-    'native_mode_plan native_mode_manual native_mode_auto native_mode_acceptEdits native_mode_bypassPermissions native_mode_dontAsk chat_mode_plan config_motores_modelo_padrao ' +
+    'reasoning_level_none reasoning_level_minimal reasoning_level_low reasoning_level_medium reasoning_level_high reasoning_level_xhigh reasoning_level_max reasoning_level_ultra ' +
+    'native_kimi_mode_manual native_kimi_mode_yolo native_kimi_mode_auto native_mode_plan native_mode_manual native_mode_auto native_mode_acceptEdits native_mode_bypassPermissions native_mode_dontAsk chat_mode_plan config_motores_modelo_padrao ' +
     'codex_contexto_titulo codex_contexto_padrao codex_contexto_salvando comum_falha_aplicar config_server_tentar_de_novo home_new_conversation ' +
     'tags_apply_all tags_apply_ok tags_apply_offline tags_apply_old tags_apply_absent tags_apply_failed tags_apply_retry tags_saving tags_apply_needs_default ' +
     'native_create_provider_aria native_create_default_for_harness ' +
@@ -310,6 +319,7 @@ import { CreateSessionSheet } from './CreateSessionSheet';
 import { _resetNewConversationForTests } from '../../stores/newConversation';
 import { _resetCarriedForTests } from './NewConversation';
 import { useSessions } from '../../stores/sessions';
+import { announceAntigravitySignedIn } from '../accounts/antigravitySignal';
 
 const connected = { id: 'work', credential_id: 'codex:/work', name: 'Trabalho', home: '/work', is_default: false, auth: { method: 'oauth', status: 'connected', email: 'work@example.com', plan: 'Plus' }, sync: { status: 'ready', trust_pending: false, issues: [] } };
 const defaultAccount = { id: 'default', credential_id: 'codex:/default', name: 'Padrão', home: '/default', is_default: true, auth: { method: 'oauth', status: 'connected', email: 'default@example.com', plan: 'Plus' }, sync: { status: 'ready', trust_pending: false, issues: [] } };
@@ -358,6 +368,7 @@ describe('CreateSessionSheet Codex', () => {
     calls.dismiss = null;
     calls.appState = 'active';
     calls.appListeners.clear();
+    calls.agyMode = null;
     calls.focused = true;
     calls.pickerActive = 0;
     calls.pickerPeak = 0;
@@ -377,6 +388,9 @@ describe('CreateSessionSheet Codex', () => {
     calls.engines.mockReset().mockResolvedValue({ motores: {} });
     calls.accounts.mockReset().mockResolvedValue([connected]);
     calls.agy.mockReset().mockResolvedValue({ instalado: true, contas: [] });
+    // Sem sugestão por padrão: a pílula fica na máquina de sempre.
+    calls.placement.mockReset().mockResolvedValue(null);
+    calls.ruleOffer.mockReset().mockResolvedValue(null);
     calls.mutate.mockReset();
     calls.providers.mockReset().mockResolvedValue({});
     calls.defaults.mockReset().mockResolvedValue(null);
@@ -484,6 +498,50 @@ describe('CreateSessionSheet Codex', () => {
     await act(async () => Promise.resolve());
     return { container, root };
   }
+
+  it('a pílula vem na máquina sugerida pelo balanceamento, com o motivo no menu, sem virar escolha lembrada', async () => {
+    calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
+    calls.placement.mockResolvedValue({ serverId: 'server-c', text: 'motivo-fixture' });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      expect(calls.placement).toHaveBeenCalledTimes(1);
+      expect(calls.placement.mock.calls[0]?.[0]).toMatchObject({ id: 'server-b' });
+      expect(button(container, 'native_new_chat_machine: Servidor C')).toBeTruthy();
+      await act(async () => button(container, 'native_new_chat_machine: Servidor C')!.click());
+      expect(container.textContent).toContain('native_new_chat_machine_suggested');
+      expect(calls.save).not.toHaveBeenCalledWith('create.machine.v1', 'server-c');
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('máquina trocada à mão antes de a sugestão chegar continua a escolhida', async () => {
+    calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
+    const pending = deferred<{ serverId: string; text: string } | null>();
+    calls.placement.mockReturnValue(pending.promise);
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await act(async () => button(container, 'native_new_chat_machine: Servidor B')!.click());
+      await act(async () => button(container, 'Servidor C')!.click());
+      await act(async () => pending.resolve({ serverId: 'server-b', text: 'motivo-fixture' }));
+      expect(button(container, 'native_new_chat_machine: Servidor C')).toBeTruthy();
+      expect(calls.placement).toHaveBeenCalledTimes(1);
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it('sugestão que chega depois de a pessoa mexer na tela só mostra o motivo, sem trocar a máquina', async () => {
+    calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
+    const pending = deferred<{ serverId: string; text: string } | null>();
+    calls.placement.mockReturnValue(pending.promise);
+    const { container, root } = await renderSheet(false, false);
+    try {
+      await openSettings(container);
+      await act(async () => button(container, 'Codex')!.click());
+      await closePanel(container, 'composer_session_settings');
+      await act(async () => pending.resolve({ serverId: 'server-c', text: 'motivo-fixture' }));
+      expect(button(container, 'native_new_chat_machine: Servidor B')).toBeTruthy();
+      await act(async () => button(container, 'native_new_chat_machine: Servidor B')!.click());
+      expect(container.textContent).toContain('native_new_chat_machine_suggested');
+    } finally { await act(async () => root.unmount()); }
+  });
 
   it('aberta pelo assistente com um motor, só cria depois de o motor chegar', async () => {
     let deliver: (value: { motores: Record<string, { label: string; model: string }> }) => void = () => {};
@@ -2007,6 +2065,51 @@ describe('CreateSessionSheet Codex', () => {
     } finally { act(() => root.unmount()); }
   });
 
+  it('Antigravity sem escolha mostra o modo que o servidor vai usar', async () => {
+    calls.providers.mockResolvedValue({ antigravity: { disponivel: true, default: true } });
+    calls.defaults.mockResolvedValue(null);
+    calls.agyMode = 'bypassPermissions';
+    calls.agy.mockResolvedValue({ instalado: true, contas: [
+      { id: 'default', padrao: true, pasta: '/h/.gemini', credencial: 'antigravity:/h/.gemini', logado: true, termos_aceitos: true, em_uso: false },
+    ] });
+    calls.models.mockResolvedValue({ kind: 'antigravity', reduced: false, models: [{ id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' }] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+      await openSettings(container);
+      await act(async () => button(container, 'criar_mais_opcoes')!.click());
+      expect(container.textContent).toContain('criar_padrao_modo:native_mode_bypassPermissions');
+      await send(container);
+      expect(calls.create.mock.calls[0][1]).toEqual(expect.objectContaining({ provider: 'antigravity', permission_mode: null }));
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('Antigravity sem login relê a conta ao voltar ao app e ao entrar pela tela de Contas', async () => {
+    calls.providers.mockResolvedValue({ antigravity: { disponivel: true, default: true } });
+    const signedOut = { id: 'default', padrao: true, pasta: '/h/.gemini', credencial: 'antigravity:/h/.gemini', logado: false, termos_aceitos: true, em_uso: false };
+    calls.agy.mockResolvedValue({ instalado: true, contas: [signedOut] });
+    calls.models.mockResolvedValue({ kind: 'antigravity', reduced: false, models: [{ id: 'gemini-4-neon-high', name: 'Gemini 4 Neon (High)' }] });
+    const { container, root } = await renderSheet(false, false);
+    try {
+      for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+      expect(container.textContent).toContain('mobile_antigravity_sign_in_first');
+      const before = calls.agy.mock.calls.length;
+      await act(async () => { for (const listener of calls.appListeners) listener('background'); });
+      await act(async () => { for (const listener of calls.appListeners) listener('active'); });
+      for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+      expect(calls.agy.mock.calls.length).toBe(before + 1);
+      calls.agy.mockResolvedValue({ instalado: true, contas: [{ ...signedOut, logado: true }] });
+      await act(async () => announceAntigravitySignedIn('outra-maquina'));
+      expect(calls.agy.mock.calls.length).toBe(before + 1);
+      await act(async () => announceAntigravitySignedIn(server.id));
+      for (let i = 0; i < 4; i++) await act(async () => Promise.resolve());
+      expect(calls.agy.mock.calls.length).toBe(before + 2);
+      expect(container.textContent).not.toContain('mobile_antigravity_sign_in_first');
+      await send(container);
+      expect(calls.create).toHaveBeenCalledWith(server, expect.objectContaining({ provider: 'antigravity' }));
+    } finally { act(() => root.unmount()); }
+  });
+
   it('Antigravity sem a lista de contas abre na padrão e diz por quê', async () => {
     calls.providers.mockResolvedValue({ antigravity: { disponivel: true, default: true } });
     calls.agy.mockRejectedValue(new Error('agy-list-failed'));
@@ -2226,6 +2329,76 @@ describe('CreateSessionSheet Codex', () => {
     await openOptions(reopened.container);
     expect(reopened.container.textContent).toContain('/repo/child');
     reopened.root.unmount();
+  });
+
+  it('conversa nova: pasta com regra para outra máquina oferece "Abrir na"; com o clique, cria pelo servidor daqui e envia e abre lá', async () => {
+    calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
+    const late = deferred<{ serverId: string; text: string } | null>();
+    calls.placement.mockReturnValue(late.promise);
+    calls.ruleOffer.mockImplementation(async (_s: unknown, _m: unknown, cwd: string) => ({ server: 'vm', serverId: 'server-c', project: 'github.com/a/hangar', cwd }));
+    const { container, root } = await renderSheet(false, false);
+    try {
+      calls.scan.mockResolvedValue({ entries: [{ name: 'Child', path: '/repo/child', is_git: true, has_claude_md: false }] });
+      await openFolder(container);
+      await act(async () => [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Child'))!.click());
+      await flushDismiss();
+      await settle();
+      expect(calls.ruleOffer).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'server-b' }), expect.anything(), '/repo/child');
+      expect(container.textContent).toContain('native_placement_rule_offer');
+      await act(async () => button(container, 'native_placement_rule_open')!.click());
+      expect(button(container, 'native_placement_rule_open')).toBeUndefined();
+      // A sugestão que chega depois do clique não troca a máquina.
+      await act(async () => late.resolve({ serverId: 'server-c', text: 'motivo-fixture' }));
+      await send(container);
+      expect(calls.create).toHaveBeenCalledTimes(1);
+      const [asked, body] = calls.create.mock.calls[0];
+      expect(asked).toMatchObject({ id: 'server-b' });
+      expect(body).toMatchObject({ cwd: '/repo/child', machine: 'vm' });
+      expect(body).not.toHaveProperty('config_dir');
+      expect(body).not.toHaveProperty('prewarm');
+      expect(calls.send).toHaveBeenCalledWith(calls.target, 'nova', 'oi');
+      expect(calls.replace).toHaveBeenCalledWith('/s/server-c/nova');
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('conversa nova: sem o clique na oferta, cria, envia e abre na máquina desta tela', async () => {
+    calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
+    calls.ruleOffer.mockImplementation(async (_s: unknown, _m: unknown, cwd: string) => ({ server: 'vm', serverId: 'server-c', project: 'github.com/a/hangar', cwd }));
+    const { container, root } = await renderSheet(false, false);
+    try {
+      calls.scan.mockResolvedValue({ entries: [{ name: 'Child', path: '/repo/child', is_git: true, has_claude_md: false }] });
+      await openFolder(container);
+      await act(async () => [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Child'))!.click());
+      await flushDismiss();
+      await settle();
+      expect(container.textContent).toContain('native_placement_rule_offer');
+      await send(container);
+      expect(calls.create.mock.calls[0]?.[0]).toMatchObject({ id: 'server-b' });
+      expect(calls.create.mock.calls[0]?.[1]).not.toHaveProperty('machine');
+      expect(calls.send).toHaveBeenCalledWith(server, 'nova', 'oi');
+      expect(calls.replace).toHaveBeenCalledWith('/s/server-b/nova');
+    } finally { act(() => root.unmount()); }
+  });
+
+  it('conversa nova: a carga da pasta já marca a outra máquina, sem clique, e cria lá pelo servidor daqui', async () => {
+    calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
+    calls.ruleOffer.mockImplementation(async (_s: unknown, _m: unknown, cwd: string) =>
+      ({ server: 'vm', serverId: 'server-c', project: null, text: 'motivo-carga', cwd, mark: true }));
+    const { container, root } = await renderSheet(false, false);
+    try {
+      calls.scan.mockResolvedValue({ entries: [{ name: 'Child', path: '/repo/child', is_git: true, has_claude_md: false }] });
+      await openFolder(container);
+      await act(async () => [...container.querySelectorAll('button')].find((b) => b.textContent?.includes('Child'))!.click());
+      await flushDismiss();
+      await settle();
+      expect(container.textContent).toContain('native_new_chat_machine_suggested');
+      expect(button(container, 'native_placement_rule_open')).toBeUndefined();
+      await send(container);
+      const [asked, body] = calls.create.mock.calls[0];
+      expect(asked).toMatchObject({ id: 'server-b' });
+      expect(body).toMatchObject({ cwd: '/repo/child', machine: 'vm' });
+      expect(calls.replace).toHaveBeenCalledWith('/s/server-c/nova');
+    } finally { act(() => root.unmount()); }
   });
 
   it('cria Claude no destino explícito do projeto', async () => {
@@ -2687,6 +2860,19 @@ describe('CreateSessionSheet Codex', () => {
       await act(async () => Promise.resolve());
     }
 
+    it('recolhe o teclado ao abrir o menu Máquina', async () => {
+      const { container, root } = await renderForm();
+      const dismissKeyboard = vi.spyOn(Keyboard, 'dismiss');
+      try {
+        await act(async () => button(container, 'native_new_chat_machine: Servidor B')!.click());
+        expect(dismissKeyboard).toHaveBeenCalledOnce();
+        expect(button(container, 'Servidor B')).toBeDefined();
+      } finally {
+        dismissKeyboard.mockRestore();
+        act(() => root.unmount());
+      }
+    });
+
     it('mostra as escolhas como linhas e Criar abre a sessão nova com o que foi escolhido', async () => {
       calls.scan.mockResolvedValue({ entries: [folder] });
       const { container, root } = await renderForm();
@@ -2702,6 +2888,44 @@ describe('CreateSessionSheet Codex', () => {
         expect(body).toMatchObject({ cwd: '/repo/hangar', provider: 'claude' });
         expect(body.name).toBe('hangar');
         expect(calls.send).not.toHaveBeenCalled();
+        expect(calls.replace).toHaveBeenCalledWith('/s/server-b/nova');
+      } finally { act(() => root.unmount()); }
+    });
+
+    it('pasta com regra para outra máquina: sem clique fica aqui; com "Abrir na", o servidor daqui encaminha para lá', async () => {
+      calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
+      calls.scan.mockResolvedValue({ entries: [folder] });
+      calls.ruleOffer.mockResolvedValue({ server: 'vm', serverId: 'server-c', project: 'github.com/a/hangar', cwd: '/repo/hangar' });
+      const { container, root } = await renderForm();
+      try {
+        await pickFolder(container);
+        expect(calls.ruleOffer).toHaveBeenCalledWith(expect.objectContaining({ id: 'server-b' }), expect.anything(), '/repo/hangar');
+        expect(container.textContent).toContain('native_placement_rule_offer');
+        expect(button(container, 'native_new_chat_machine: Servidor B')).toBeTruthy();
+        await act(async () => button(container, 'native_placement_rule_open')!.click());
+        expect(button(container, 'native_new_chat_machine: Servidor C')).toBeTruthy();
+        await act(async () => button(container, 'criar_criar')!.click());
+        await settle();
+        expect(calls.create).toHaveBeenCalledTimes(1);
+        const [asked, body] = calls.create.mock.calls[0];
+        // O pedido vai ao servidor desta tela, com a máquina da regra e sem a conta daqui.
+        expect(asked).toMatchObject({ id: 'server-b' });
+        expect(body).toMatchObject({ cwd: '/repo/hangar', machine: 'vm' });
+        expect(body).not.toHaveProperty('config_dir');
+        expect(calls.replace).toHaveBeenCalledWith('/s/server-c/nova');
+      } finally { act(() => root.unmount()); }
+    });
+
+    it('sem o clique na oferta, a sessão nasce na máquina desta tela', async () => {
+      calls.target = { id: 'server-c', label: 'Servidor C', baseUrl: 'https://c.local', token: 'token-c' };
+      calls.scan.mockResolvedValue({ entries: [folder] });
+      calls.ruleOffer.mockResolvedValue({ server: 'vm', serverId: 'server-c', project: 'github.com/a/hangar', cwd: '/repo/hangar' });
+      const { container, root } = await renderForm();
+      try {
+        await pickFolder(container);
+        await act(async () => button(container, 'criar_criar')!.click());
+        await settle();
+        expect(calls.create.mock.calls[0]?.[1]).not.toHaveProperty('machine');
         expect(calls.replace).toHaveBeenCalledWith('/s/server-b/nova');
       } finally { act(() => root.unmount()); }
     });

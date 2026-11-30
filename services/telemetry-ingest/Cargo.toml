@@ -1,0 +1,32 @@
+[package]
+name = "telemetry-ingest"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Workspace próprio, fora de `crates/`: o driver do Postgres não entra no Cargo.lock nem no portão do PR.
+[workspace]
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "query", "json"] }
+# Só `wire`: sem a feature `runtime`, o hangar-core não vem junto.
+hangar-telemetry = { path = "../../crates/hangar-telemetry", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# Senha das contas do painel.
+argon2 = "0.5"
+# O sha2 guarda o hash dos tokens de sessão e convite.
+sha2 = "0.10"
+# O app do painel (panel/dist, montado pelo Vite) vai dentro do executável.
+rust-embed = "8"
+futures-util = { version = "0.3", default-features = false }
+# A mesma rand_core que o argon2 usa, com o gerador do sistema ligado (sal e tokens).
+rand_core = { version = "0.6", features = ["getrandom"] }
+# `macros` só para o `migrate!`, que embute os arquivos; nenhuma consulta é conferida contra banco na compilação.
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "json", "macros", "migrate"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time", "signal", "sync"] }
+# Lê as versões publicadas na API do GitHub; TLS com as raízes embutidas, a imagem não traz certificados.
+ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

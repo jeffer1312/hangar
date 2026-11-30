@@ -27,6 +27,7 @@ import { RecarregarPill } from './RecarregarPill';
 import { MoreSheet } from './MoreSheet';
 import { PluginUi } from './PluginUi';
 import { SessionVaultRequests } from '../features/vault/VaultRequests';
+import { SessionIntegrationRequests } from '../features/integrations/IntegrationRequests';
 import { SessionOutboxRequests } from '../features/whatsapp/OutboxRequests';
 import { OptionButtons } from './OptionButtons';
 import { PendingPlan } from './PendingPlan';
@@ -581,15 +582,15 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         onTogglePanel={onTogglePanel}
         panelOpen={panelOpen}
       />
-      <RenameSuggestion serverId={serverId} name={name} userMessages={userMessages} />
-      <HandoffBand serverId={serverId} name={name} />
       <MoreSheet open={moreOpen} onClose={() => setMoreOpen(false)} serverId={serverId} name={name} orq={orq}
                  provider={provider} semTerminal={semTerminal} temPergunta={!!askPayload}
                  recarregar={recarregavel ? { bloqueado: recarregarBloqueado, onPress: recarregar } : undefined}
                  trocarModo={modoTrocavel && !soLeitura && !codexPreThread ? { bloqueado: modoBloqueado, trocando: trocandoModo, onPress: trocarModo } : undefined} />
       <SessionPickerSheet open={pickerOpen} onClose={() => setPickerOpen(false)} atual={name} serverId={serverId} />
-      {/* Lista e Composer dentro do mesmo KAV: ambos sobem com o teclado e a lista termina acima do composer */}
+      {/* Faixas, lista e Composer no mesmo KAV: a lista termina acima do composer e as faixas não deslocam a origem dele. */}
       <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.body}>
+        <RenameSuggestion serverId={serverId} name={name} userMessages={userMessages} />
+        <HandoffBand serverId={serverId} name={name} />
         <ComposerViewport>
         {stateEvent?.codex_buffering ? (
           <Text style={styles.notice} accessibilityLiveRegion="polite">{m.chat_codex_buffering()}</Text>
@@ -703,6 +704,7 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         {!servidorSumiu ? <TuiPill serverId={serverId} name={name} overlay={!!stateEvent?.overlay} login={!!stateEvent?.login} /> : null}
         {!servidorSumiu && recarregavel && semTerminal ? <RecarregarPill motivo={stateEvent?.recarregar_motivo} bloqueado={recarregarBloqueado} onPress={recarregar} /> : null}
         {!servidorSumiu ? <SessionVaultRequests serverId={serverId} name={name} /> : null}
+        {!servidorSumiu ? <SessionIntegrationRequests serverId={serverId} name={name} /> : null}
         {!servidorSumiu ? <SessionOutboxRequests serverId={serverId} name={name} /> : null}
         <View testID="mods-dock" onLayout={(e) => setModsH(e.nativeEvent.layout.height)}>
           {!servidorSumiu && !codexPreThread && !dead && fetchedSession !== null

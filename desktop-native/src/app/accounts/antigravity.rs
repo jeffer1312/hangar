@@ -340,6 +340,7 @@ impl Hangar {
                         self.accounts.terms_after_login = default;
                         self.accounts.outcome = Some((tr("accounts_agy_connected").replace("{name}", &name), false));
                         self.load_accounts(true, cx);
+                        self.recheck_new_chat_agy(true, cx);
                         self.root_focus.focus(window, cx);
                     }
                     "falhou" => {
@@ -380,19 +381,19 @@ impl Hangar {
         let head = agy_panel_head(tr("accounts_add_antigravity"), &self.server_label(cx));
         let line = |text: String, color: Hsla| div().text_size(px(13.)).whitespace_normal().child(div().text_color(color).child(text));
         let footer = || div().mt(px(4.)).flex().justify_end().gap(px(8.));
-        let terms = div().text_size(px(12.5)).whitespace_normal().child(div().text_color(theme::warning()).child(tr("accounts_agy_terms_note")));
+        let terms = div().text_size(px(12.5)).whitespace_normal().child(div().text_color(theme::warning_text()).child(tr("accounts_agy_terms_note")));
         let cancel = Button::new("accounts-agy-cancel").outline().small()
             .label(tr(if f.cancelling { "accounts_agy_cancelling" } else { "cancel" })).disabled(f.busy || f.cancelling)
             .on_click(cx.listener(|this, _, window, cx| this.agy_cancel(window, cx)));
-        let mut panel = settings_box().mt(px(24.)).p(px(20.)).gap(px(16.)).child(head);
+        let mut panel = settings_box().p(px(20.)).gap(px(16.)).child(head);
 
         // Acabou sem login: o fim da saída do agy diz por quê.
         if let Some(tail) = &f.failed {
             let account = f.account.clone();
-            return Some(panel.child(line(tr("accounts_agy_failed"), theme::danger()))
+            return Some(panel.child(line(tr("accounts_agy_failed"), theme::danger_text()))
                 .when(!tail.trim().is_empty(), |el| el.child(div().p(px(10.)).rounded(px(8.)).border_1().border_color(theme::border())
                     .bg(theme::inset()).font_family(theme::MONO).text_size(px(11.5)).text_color(theme::muted()).whitespace_normal().child(tail.clone())))
-                .children(f.error.clone().map(|e| line(e, theme::danger())))
+                .children(f.error.clone().map(|e| line(e, theme::danger_text())))
                 .child(footer()
                     .child(Button::new("accounts-agy-back").outline().small().label(tr("settings_back"))
                         .on_click(cx.listener(|this, _, window, cx| this.agy_close(window, cx))))
@@ -409,7 +410,7 @@ impl Hangar {
                 return Some(panel.child(div().flex().items_center().gap(px(8.)).text_size(px(13.)).text_color(theme::muted())
                         .child(chrome::Spinner::new("accounts-agy-starting", IconName::LoaderCircle, px(14.), theme::accent()))
                         .child(tr("accounts_agy_starting")))
-                    .children(f.error.clone().map(|e| line(e, theme::danger())))
+                    .children(f.error.clone().map(|e| line(e, theme::danger_text())))
                     .child(footer().child(cancel)));
             }
             let number = |n: &'static str| div().size(px(22.)).flex_shrink_0().rounded_full().border_1().border_color(theme::border_strong())
@@ -438,7 +439,7 @@ impl Hangar {
                 .disabled(locked || !f.has_code).on_click(cx.listener(|this, _, _, cx| this.agy_submit(cx)));
             return Some(panel.child(step("1", "accounts_agy_step_open", link.into_any_element()))
                 .child(step("2", "accounts_agy_step_code", code.into_any_element()))
-                .children(f.error.clone().map(|e| line(e, theme::danger())))
+                .children(f.error.clone().map(|e| line(e, theme::danger_text())))
                 .child(footer().when(f.read_failed, |el| el.child(Button::new("accounts-agy-reread").outline().small()
                         .label(tr("accounts_retry")).on_click(cx.listener(|this, _, _, cx| this.agy_poll(cx)))))
                     .child(cancel).child(send))
@@ -461,8 +462,8 @@ impl Hangar {
             .child(div().flex().flex_col().gap(px(8.))
                 .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(tr("accounts_agy_which")))
                 .child(default_row))
-            .when(missing, |el| el.child(line(tr("accounts_agy_missing"), theme::warning())))
-            .children(f.error.clone().map(|e| line(e, theme::danger())))
+            .when(missing, |el| el.child(line(tr("accounts_agy_missing"), theme::warning_text())))
+            .children(f.error.clone().map(|e| line(e, theme::danger_text())))
             .child(footer().child(cancel))
             .child(terms))
     }

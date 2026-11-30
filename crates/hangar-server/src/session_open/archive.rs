@@ -1,113 +1,45 @@
-//! Retomar uma conversa do Arquivo (`POST /api/archive/{project}/{session_id}/resume`): acha a conversa
-//! (a conta dona, a pasta gravada no cabeçalho, a worktree apagada que volta para a principal) e a abre
-//! pela mesma resolução da criação, retomando a conversa em vez de abrir outra. Port do
-//! `resume_archived` com `archive.py` e `archive_providers.py`.
+//! Liga a localização e o plano do Arquivo ao catálogo, aos registros e ao lançador do servidor.
 use std::collections::BTreeMap;
-use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
 
-use regex::Regex;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use hangar_archive_resume::{ArchiveRecords, CodexAccounts};
+use hangar_core::account_env::AccountEnvironment;
+use serde_json::Value;
 
-use super::{AgentProvider, OpenError, OpenFacts, SessionOpenRequest};
+use super::{AgentProvider, OpenError, OpenFacts, SessionSpec};
+use crate::accounts::{AccountService, Provider};
 
-/// O corpo do Python (`ResumeArchivedBody`): estrito e todo opcional.
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ArchiveBody {
-    #[serde(default)]
-    pub engine: Option<String>,
-    #[serde(default)]
-    pub engine_account: Option<String>,
-    #[serde(default)]
-    pub model: Option<String>,
-    #[serde(default)]
-    pub config_dir: Option<String>,
-    #[serde(default = "claude")]
-    pub provider: String,
-    #[serde(default)]
-    pub codex_account: Option<String>,
-    #[serde(default)]
-    pub name: Option<String>,
-    /// Com ou sem terminal acima do padrão do servidor (`None`: o padrão).
-    #[serde(default)]
-    pub headless: Option<bool>,
-    /// A pasta que a pessoa escolheu quando a da conversa sumiu; vence a gravada.
-    #[serde(default)]
-    pub cwd: Option<String>,
-}
+pub use hangar_archive_resume::{ArchiveBody, Found, Plan, Where, move_conversation};
+pub(crate) use hangar_archive_resume::{PROJECT, UUID, agent_root, agy_found, codex_owner, kimi_jsonl, redirect};
+#[cfg(not(test))]
+pub(crate) use hangar_archive_resume::header;
 
-fn claude() -> String { "claude".into() }
+struct ServerRecords;
 
-impl ArchiveBody {
-    /// Corpo ausente vale o padrão.
-    pub fn parse(bytes: &[u8]) -> Result<Self, OpenError> {
-        if bytes.iter().all(u8::is_ascii_whitespace) { return Ok(Self { provider: claude(), ..Default::default() }); }
-        serde_json::from_slice(bytes).map_err(|e| OpenError::invalid_body(&e.to_string()))
+impl ArchiveRecords for ServerRecords {
+    fn codex_accounts(&self, env: &BTreeMap<String, String>, requested: Option<&str>) -> Result<CodexAccounts, OpenError> {
+        let service = AccountService::new(AccountEnvironment::from_map(env.clone()));
+        let candidates = match requested {
+            Some(id) => service.resolve(Provider::Codex, id).map(|account| vec![account]),
+            None => service.snapshot(Provider::Codex),
+        }.map_err(|error| OpenError::new(error.status, error.code, error.message).with_params(error.params))?;
+        let all = service.snapshot(Provider::Codex)
+            .map_err(|error| OpenError::new(error.status, error.code, error.message))?;
+        Ok(CodexAccounts { candidates, all })
+    }
+
+    fn archived_claude(&self, home: &Path, sid: &str) -> Option<SessionSpec> {
+        super::record::archived_claude(home, sid)
     }
 }
 
-pub(crate) static PROJECT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[A-Za-z0-9-]+\z").unwrap());
-pub(crate) static UUID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z").unwrap());
-static KIMI_ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\Asession_[0-9a-fA-F-]{36}\z").unwrap());
-
-/// Como os `ValueError`/`FileNotFoundError` do Python viram resposta na rota.
-#[derive(Debug)]
-pub(crate) enum Miss { Invalid, Absent, Coded(OpenError) }
-
-impl From<Miss> for OpenError {
-    fn from(miss: Miss) -> Self {
-        match miss {
-            Miss::Invalid => OpenError::new(400, "erro_path_invalido", "invalid path"),
-            Miss::Absent => OpenError::new(404, "erro_transcript_nao_encontrado", "transcript not found"),
-            Miss::Coded(error) => error,
-        }
-    }
+pub(crate) fn locate(w: &Where, project: &str, sid: &str, config_dir: Option<&str>, provider: AgentProvider, codex_account: Option<&str>)
+    -> Result<(PathBuf, Option<PathBuf>), OpenError> {
+    hangar_archive_resume::locate(w, &ServerRecords, project, sid, config_dir, provider, codex_account)
 }
 
-/// O que a abertura precisa saber da máquina para achar a conversa.
-pub struct Where<'a> {
-    pub home: &'a Path,
-    pub env: &'a BTreeMap<String, String>,
-    /// `projects` da conta do servidor (a do processo, `None` no `_contas`).
-    pub server_projects: &'a Path,
-    /// As contas Claude do catálogo, pela ordem dele.
-    pub config_dirs: &'a [String],
-    /// As sessões vivas e o transcript de cada uma.
-    pub live: &'a [(String, String)],
-}
-
-/// `_contas`: (conta, `projects`) das contas Claude a varrer; a do servidor por último, se ainda não veio.
-fn claude_accounts(w: &Where, only: Option<&str>) -> Vec<(Option<String>, PathBuf)> {
-    if let Some(dir) = only { return vec![(Some(dir.to_owned()), Path::new(dir).join("projects"))]; }
-    let real = |p: &Path| p.canonicalize().ok();
-    let mut out: Vec<(Option<String>, PathBuf)> = Vec::new();
-    let mut seen = Vec::new();
-    for dir in w.config_dirs {
-        let projects = Path::new(dir).join("projects");
-        let Some(r) = real(&projects) else { continue };
-        if seen.contains(&r) { continue; }
-        seen.push(r);
-        out.push((Some(dir.clone()), projects));
-    }
-    if real(w.server_projects).is_some_and(|r| !seen.contains(&r)) { out.push((None, w.server_projects.to_owned())); }
-    out
-}
-
-/// `conta_de`: a conta que guarda a conversa (`None` = a do servidor).
-fn claude_owner(w: &Where, project: &str, sid: &str) -> Result<Option<String>, Miss> {
-    if !PROJECT.is_match(project) || !UUID.is_match(sid) { return Err(Miss::Invalid); }
-    claude_accounts(w, None).into_iter().find(|(_, base)| base.join(project).join(format!("{sid}.jsonl")).is_file())
-        .map(|(cfg, _)| cfg).ok_or(Miss::Absent)
-}
-
-/// `archive_jsonl` do Claude: sem conta, a primeira que tiver o arquivo.
-pub(crate) fn claude_jsonl(w: &Where, project: &str, sid: &str, config_dir: Option<&str>) -> Result<PathBuf, Miss> {
-    if !PROJECT.is_match(project) || !UUID.is_match(sid) { return Err(Miss::Invalid); }
-    claude_accounts(w, config_dir).into_iter().map(|(_, base)| base.join(project).join(format!("{sid}.jsonl")))
-        .find(|p| p.is_file()).ok_or(Miss::Absent)
+pub fn plan(w: &Where, facts: &dyn OpenFacts, project: &str, sid: &str, body: ArchiveBody) -> Result<Plan, OpenError> {
+    hangar_archive_resume::plan(w, &ServerRecords, |name| facts.name_in_use(name), project, sid, body)
 }
 
 #[cfg(test)]
@@ -116,386 +48,47 @@ thread_local! {
     pub(crate) static HEADER_OPENS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// O primeiro valor que `field` acha nas `lines` primeiras linhas JSON do arquivo.
+#[cfg(test)]
 pub(crate) fn header(path: &Path, lines: usize, field: impl Fn(&Value) -> Option<String>) -> Option<String> {
-    #[cfg(test)]
     HEADER_OPENS.with(|n| n.set(n.get() + 1));
-    let file = std::fs::File::open(path).ok()?;
-    std::io::BufReader::new(file).split(b'\n').take(lines).flatten()
-        .filter_map(|line| serde_json::from_slice::<Value>(&line).ok()).find_map(|obj| field(&obj))
-}
-
-fn mtime(path: &Path) -> std::time::SystemTime { path.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH) }
-
-fn text(value: &Value) -> Option<String> { value.as_str().filter(|s| !s.is_empty()).map(str::to_owned) }
-
-/// `_pi_jsonl`: o mais novo `*/*_<id>.jsonl` da raiz do agente.
-fn pi_jsonl(root: &Path, sid: &str) -> Result<PathBuf, Miss> {
-    if !UUID.is_match(sid) { return Err(Miss::Invalid); }
-    let suffix = format!("_{sid}.jsonl");
-    std::fs::read_dir(root).into_iter().flatten().flatten().map(|d| d.path()).filter(|d| d.is_dir())
-        .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten().map(|f| f.path()).collect::<Vec<_>>())
-        .filter(|f| f.is_file() && f.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&suffix)))
-        .max_by_key(|f| mtime(f)).ok_or(Miss::Absent)
-}
-
-/// O transcript de uma conversa do Antigravity e a conta Google que o guarda, procurado em todas as contas: o id é
-/// UUID e não se repete entre elas; se repetir, vale o mais novo.
-pub(crate) fn agy_found(home: &Path, sid: &str) -> Result<(PathBuf, hangar_antigravity::Account), Miss> {
-    if !hangar_antigravity::paths::valid_conversation_id(sid) { return Err(Miss::Invalid); }
-    hangar_antigravity::paths::known_accounts(home).into_iter()
-        .filter_map(|account| account.transcript_path(home, sid).filter(|p| p.is_file()).map(|p| (p, account)))
-        .max_by_key(|(p, _)| mtime(p)).ok_or(Miss::Absent)
-}
-
-/// `_kimi_conversas`: a entrada mais recente do índice com o wire gravado (o wire e a pasta da sessão).
-pub(crate) fn kimi_jsonl(kimi_home: &Path, sid: &str) -> Result<(PathBuf, Option<String>), Miss> {
-    if !KIMI_ID.is_match(sid) { return Err(Miss::Invalid); }
-    let index = std::fs::read(kimi_home.join("session_index.jsonl")).map_err(|_| Miss::Absent)?;
-    index.split(|b| *b == b'\n').rev().filter_map(|line| serde_json::from_slice::<Value>(line).ok())
-        .find(|o| o["sessionId"] == sid && o["sessionDir"].as_str().is_some_and(|d| !d.is_empty()))
-        .and_then(|o| {
-            let wire = Path::new(o["sessionDir"].as_str()?).join("agents").join("main").join("wire.jsonl");
-            wire.is_file().then(|| (wire, text(&o["workDir"])))
-        }).ok_or(Miss::Absent)
-}
-
-/// `_under` do `codex_contas`: o caminho real dentro da raiz.
-fn under(path: &Path, root: &Path) -> bool {
-    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| std::path::absolute(p).unwrap_or_else(|_| p.to_owned()));
-    real(path).starts_with(real(root))
-}
-
-/// `account_for_rollout`: a conta Codex cuja `sessions`/`archived_sessions` guarda o rollout.
-pub(crate) fn codex_owner<'a>(accounts: &'a [crate::accounts::catalog::Account], rollout: &Path) -> Result<Option<&'a crate::accounts::catalog::Account>, Miss> {
-    let found: Vec<&crate::accounts::catalog::Account> = accounts.iter()
-        .filter(|a| under(rollout, &a.home.join("sessions")) || under(rollout, &a.home.join("archived_sessions"))).collect();
-    if found.len() > 1 {
-        return Err(Miss::Coded(OpenError::new(409, "codex_account_ambiguous_rollout", "o rollout está em mais de uma conta Codex")
-            .with_params(json!({"path": rollout, "accounts": found.iter().map(|a| a.id.clone()).collect::<Vec<_>>()}))));
-    }
-    Ok(found.into_iter().next())
-}
-
-/// Os rollouts `rollout-*-<id>.jsonl` da conta, nas duas raízes.
-fn codex_rollouts(home: &Path, sid: &str) -> Vec<PathBuf> {
-    fn walk(dir: &Path, suffix: &str, out: &mut Vec<PathBuf>) {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() { walk(&path, suffix, out); }
-            else if path.file_name().is_some_and(|n| { let n = n.to_string_lossy(); n.starts_with("rollout-") && n.ends_with(suffix) }) { out.push(path); }
-        }
-    }
-    let mut out = Vec::new();
-    let suffix = format!("-{sid}.jsonl");
-    for root in [home.join("sessions"), home.join("archived_sessions")] { walk(&root, &suffix, &mut out); }
-    out
-}
-
-/// `_codex_jsonl`: o rollout da conversa e a conta dona; conta pedida que não é a dona é conflito.
-fn codex_jsonl(accounts: &[crate::accounts::catalog::Account], sid: &str, asked: Option<&str>) -> Result<(PathBuf, String), Miss> {
-    let mismatch = |origin: &str| Miss::Coded(OpenError::new(409, "codex_account_archive_mismatch", "a conversa é de outra conta Codex")
-        .with_params(json!({"account_id": asked, "origin_account": origin})));
-    let mut found: Vec<(PathBuf, String)> = Vec::new();
-    for account in accounts.iter().filter(|a| asked.is_none_or(|id| a.id == id)) {
-        for path in codex_rollouts(&account.home, sid) {
-            if let Some(owner) = codex_owner(accounts, &path)? && owner.id == account.id { found.push((path, owner.id.clone())); }
-        }
-    }
-    if let Some(asked) = asked && found.is_empty() {
-        for account in accounts.iter().filter(|a| a.id != asked) {
-            for path in codex_rollouts(&account.home, sid) {
-                if let Some(owner) = codex_owner(accounts, &path)? && owner.id != asked { return Err(mismatch(&owner.id)); }
-            }
-        }
-    }
-    let mut ids: Vec<&String> = found.iter().map(|(_, id)| id).collect();
-    ids.sort();
-    ids.dedup();
-    if asked.is_none() && ids.len() > 1 {
-        return Err(Miss::Coded(OpenError::new(409, "codex_account_ambiguous_rollout", "a conversa está em mais de uma conta Codex")
-            .with_params(json!({"session_id": sid, "accounts": ids}))));
-    }
-    found.into_iter().max_by_key(|(p, _)| mtime(p)).ok_or(Miss::Absent)
-}
-
-/// O rollout que veio de uma transferência Claude→Codex: retomá-lo exige conferir a fronteira dela, que
-/// é da transferência (no Python). Índice ilegível também recusa: não se sabe se é dela.
-fn from_transfer(home: &Path, codex_home: &Path, thread: &str) -> bool {
-    let home_text = codex_home.canonicalize().unwrap_or_else(|_| codex_home.to_owned()).to_string_lossy().into_owned();
-    let key = format!("[{}, {}]", serde_json::to_string(&home_text).unwrap_or_default(), serde_json::to_string(thread).unwrap_or_default());
-    let digest: String = ring::digest::digest(&ring::digest::SHA256, key.as_bytes()).as_ref().iter().map(|b| format!("{b:02x}")).collect();
-    match std::fs::read(home.join(".hangar").join("conversation-transfers").join("indexes").join(format!("thread-{digest}.json"))) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(_) => true,
-        Ok(raw) => serde_json::from_slice::<Value>(&raw).ok().and_then(|v| v.as_array().map(|a| !a.is_empty())).unwrap_or(true),
-    }
-}
-
-/// A raiz das conversas do Pi ou do omp.
-pub(crate) fn agent_root(w: &Where, provider: AgentProvider) -> PathBuf {
-    match provider {
-        AgentProvider::Pi => w.env.get("PI_CODING_AGENT_SESSION_DIR").filter(|v| !v.is_empty()).map(PathBuf::from)
-            .unwrap_or_else(|| w.home.join(".pi").join("agent").join("sessions")),
-        _ => super::agents::omp_agent_dir(w.home, w.env, None).join("sessions"),
-    }
-}
-
-/// O rollout Codex da conversa, a conta dona e a casa dela; conta pedida desconhecida é o erro dela.
-fn codex_found(w: &Where, sid: &str, asked: Option<&str>) -> Result<(PathBuf, String, PathBuf), OpenError> {
-    let service = crate::accounts::AccountService::new(crate::accounts::environment::AccountEnvironment::from_map(w.env.clone()));
-    let accounts = match asked {
-        Some(id) => service.resolve(crate::accounts::Provider::Codex, id).map(|a| vec![a]),
-        None => service.snapshot(crate::accounts::Provider::Codex),
-    }.map_err(|e| OpenError::new(e.status, e.code, e.message.clone()).with_params(e.params.clone()))?;
-    let all = service.snapshot(crate::accounts::Provider::Codex).map_err(|e| OpenError::new(e.status, e.code, e.message))?;
-    let (transcript, owner) = match codex_jsonl(&all, sid, asked) {
-        Ok(found) if accounts.iter().any(|a| a.id == found.1) => found,
-        Ok(_) => return Err(Miss::Absent.into()),
-        Err(miss) => return Err(miss.into()),
-    };
-    let home = all.iter().find(|a| a.id == owner).map(|a| a.home.clone()).unwrap_or_default();
-    Ok((transcript, owner, home))
-}
-
-/// `archive_jsonl` das leituras do Arquivo: o transcript e, no Codex, a casa da conta dona. Sem a
-/// conta, o Claude vale a primeira conta que tiver o arquivo.
-pub(crate) fn locate(w: &Where, project: &str, sid: &str, config_dir: Option<&str>, provider: AgentProvider, codex_account: Option<&str>)
-    -> Result<(PathBuf, Option<PathBuf>), OpenError> {
-    Ok(match provider {
-        AgentProvider::Claude => (claude_jsonl(w, project, sid, config_dir)?, None),
-        AgentProvider::Pi | AgentProvider::Omp => (pi_jsonl(&agent_root(w, provider), sid)?, None),
-        AgentProvider::Kimi => (kimi_jsonl(&super::agents::kimi_home(w.home, w.env), sid)?.0, None),
-        AgentProvider::Antigravity => (agy_found(w.home, sid)?.0, None),
-        AgentProvider::Codex => {
-            if !UUID.is_match(sid) { return Err(Miss::Invalid.into()); }
-            let (transcript, _, home) = codex_found(w, sid, codex_account)?;
-            (transcript, Some(home))
-        }
-    })
-}
-
-/// `worktrees.redirect`: a worktree apagada pelo Hangar retoma na pasta principal.
-pub(crate) fn redirect(home: &Path, cwd: String) -> String {
-    if Path::new(&cwd).is_dir() { return cwd; }
-    let removed = hangar_workspace::worktrees::removed_at(&home.join(".hangar").join("worktrees-removidas.json"));
-    removed.into_iter().find(|(path, _)| Path::new(&cwd).starts_with(path)).map_or(cwd, |(_, main)| main)
-}
-
-/// O cabeçalho do transcript segue com a pasta antiga: sem este registro, a próxima retomada voltaria a ela.
-fn chosen_folders(home: &Path) -> PathBuf { home.join(".hangar").join("resume-folders.json") }
-
-fn chosen_folder(file: &Path, sid: &str) -> Option<String> {
-    let folders: Value = serde_json::from_slice(&std::fs::read(file).ok()?).ok()?;
-    folders[sid].as_str().map(str::to_owned)
-}
-
-fn remember_folder(file: &Path, sid: &str, cwd: &str) {
-    // Duas retomadas ao mesmo tempo: sem a fila, a segunda gravação apagaria a primeira.
-    static WRITE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _turn = WRITE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let mut folders = match std::fs::read(file) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => json!({}),
-        read => match read.ok().and_then(|raw| serde_json::from_slice::<Value>(&raw).ok()).filter(Value::is_object) {
-            Some(folders) => folders,
-            // Regravar por cima apagaria as pastas das outras conversas.
-            None => return tracing::warn!(file = %file.display(), "registro de pastas ilegivel; a pasta escolhida nao foi guardada"),
-        },
-    };
-    folders[sid] = json!(cwd);
-    // A sessão já abriu: sem o registro, a próxima retomada só pergunta a pasta de novo.
-    if hangar_workspace::worktree_settings::write_json(file, &folders).is_err() {
-        tracing::warn!(file = %file.display(), "nao consegui guardar a pasta escolhida");
-    }
-}
-
-/// A conversa achada: o transcript, a pasta dela e, no Claude, a conta dona (no Antigravity, a pasta da conta Google
-/// adicional); no Codex, a conta.
-pub struct Found { pub transcript: PathBuf, pub cwd: String, pub owner: Option<String>, pub codex_account: Option<String> }
-
-/// O pedido de abertura da retomada e o que a rota faz em volta dele.
-pub struct Plan { pub request: SessionOpenRequest, pub found: Found, pub provider: AgentProvider, pub project: String, pub relocated: bool, pub remember: Option<PathBuf> }
-
-/// `-` no lugar do projeto: a pasta que guarda a conversa Claude, em qualquer conta (o id é único).
-fn claude_project(w: &Where, project: &str, sid: &str) -> Result<String, Miss> {
-    if project != "-" { return Ok(project.to_owned()); }
-    if !UUID.is_match(sid) { return Err(Miss::Invalid); }
-    let file = format!("{sid}.jsonl");
-    claude_accounts(w, None).into_iter().find_map(|(_, base)| std::fs::read_dir(base).ok()?.flatten()
-        .find(|e| e.path().join(&file).is_file())?.file_name().into_string().ok()).ok_or(Miss::Absent)
-}
-
-/// As validações e a busca do `resume_archived`, na ordem dele; o nome livre vem por último.
-pub fn plan(w: &Where, facts: &dyn OpenFacts, project: &str, sid: &str, body: ArchiveBody) -> Result<Plan, OpenError> {
-    if body.config_dir.as_ref().is_some_and(|dir| !w.config_dirs.contains(dir)) {
-        return Err(OpenError::new(400, "erro_config_dir_invalido", "config_dir invalido"));
-    }
-    let provider = AgentProvider::parse(&body.provider).ok_or_else(|| OpenError::new(400, "erro_provider_invalido", "provider invalido"))?;
-    if body.codex_account.is_some() && provider != AgentProvider::Codex {
-        return Err(OpenError::new(400, "codex_account_so_codex", "codex_account só vale para provider codex"));
-    }
-    if provider == AgentProvider::Codex && !UUID.is_match(sid) {
-        return Err(OpenError::new(400, "erro_rollout_sem_id", "nome de rollout sem id de conversa"));
-    }
-    let project = if provider == AgentProvider::Claude { claude_project(w, project, sid)? } else { project.to_owned() };
-    let project = project.as_str();
-    let found = match provider {
-        AgentProvider::Claude => {
-            // A conta pedida vence; sem ela, a dona (a conversa noutra conta morre com "No conversation found").
-            // Pedida outra conta, a conversa é procurada onde está e muda de conta depois da resolução.
-            let lookup = match claude_owner(w, project, sid) {
-                Ok(owner) => owner,
-                Err(_) => body.config_dir.clone(),
-            };
-            let transcript = claude_jsonl(w, project, sid, lookup.as_deref())?;
-            let cwd = header(&transcript, 60, |o| text(&o["cwd"]));
-            Found { transcript, cwd: cwd.unwrap_or_default(), owner: lookup, codex_account: None }
-        }
-        AgentProvider::Pi | AgentProvider::Omp => {
-            let transcript = pi_jsonl(&agent_root(w, provider), sid)?;
-            let cwd = header(&transcript, 5, |o| (o["type"] == "session").then(|| text(&o["cwd"])).flatten());
-            Found { transcript, cwd: cwd.unwrap_or_default(), owner: None, codex_account: None }
-        }
-        AgentProvider::Kimi => {
-            let (transcript, cwd) = kimi_jsonl(&super::agents::kimi_home(w.home, w.env), sid)?;
-            Found { transcript, cwd: cwd.unwrap_or_default(), owner: None, codex_account: None }
-        }
-        AgentProvider::Antigravity => {
-            // A conversa só existe na pasta da conta que a criou: a retomada abre nessa conta.
-            let (transcript, account) = agy_found(w.home, sid)?;
-            let cwd = hangar_antigravity::paths::workspace_of(&account, w.home, sid);
-            let owner = account.gemini_home.map(|dir| dir.to_string_lossy().into_owned());
-            Found { transcript, cwd: cwd.unwrap_or_default(), owner, codex_account: None }
-        }
-        AgentProvider::Codex => {
-            let (transcript, owner, home) = codex_found(w, sid, body.codex_account.as_deref())?;
-            if from_transfer(w.home, &home, sid) {
-                return Err(OpenError::new(409, "session_transfer_resume_unsupported",
-                    "esta conversa veio de uma transferência do Claude para o Codex; retomá-la pelo Arquivo ainda não é possível"));
-            }
-            let cwd = header(&transcript, 5, |o| (o["type"] == "session_meta").then(|| text(&o["payload"]["cwd"])).flatten());
-            Found { transcript, cwd: cwd.unwrap_or_default(), owner: None, codex_account: Some(owner) }
-        }
-    };
-    if found.cwd.is_empty() { return Err(OpenError::new(422, "erro_cwd_ausente", "cwd not found in transcript")); }
-    let chosen = body.cwd.clone().filter(|cwd| !cwd.is_empty());
-    // O Pi cria uma sessão vazia quando não acha o id na pasta nova; omp e Kimi também guardam a conversa pela pasta.
-    if chosen.is_some() && !matches!(provider, AgentProvider::Claude | AgentProvider::Codex) {
-        return Err(OpenError::new(422, "erro_outra_pasta_sem_suporte", "este agente nao retoma em outra pasta"));
-    }
-    let folders = chosen_folders(w.home);
-    let remember = chosen.is_some().then(|| folders.clone());
-    let cwd = chosen.or_else(|| chosen_folder(&folders, sid)).unwrap_or_else(|| redirect(w.home, found.cwd.clone()));
-    // Pasta escolhida igual ao cabeçalho: a conversa pode estar noutro projeto, de uma retomada anterior.
-    let relocated = remember.is_some() || cwd != found.cwd;
-    let found = Found { cwd, ..found };
-    // Um segundo processo no mesmo arquivo corromperia a conversa.
-    let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| PathBuf::from(p));
-    let target = real(&found.transcript.to_string_lossy());
-    if let Some((name, _)) = w.live.iter().find(|(_, jsonl)| real(jsonl) == target) {
-        return Err(OpenError::new(409, "erro_conversa_viva", "conversa já está aberta").with_params(json!({"sessao": name})));
-    }
-    let base = crate::list::discover_other::sanitize_session_name(body.name.as_deref()
-        .unwrap_or_else(|| Path::new(&found.cwd).file_name().and_then(|n| n.to_str()).unwrap_or("")));
-    let base = if base.is_empty() { "sessao".to_owned() } else { base };
-    let mut name = base.clone();
-    for i in 2.. {
-        if !facts.name_in_use(&name)? { break; }
-        name = format!("{base}-{i}");
-    }
-    let config_dir = body.config_dir.clone().or_else(|| found.owner.clone());
-    let mut request = SessionOpenRequest { name: Some(name), cwd: found.cwd.clone(), config_dir, provider: Some(provider.name().into()),
-        codex_account: found.codex_account.clone(), account_bound: provider == AgentProvider::Codex,
-        engine: body.engine, engine_account: body.engine_account, model: body.model,
-        headless: body.headless, resume_existing: true, ..Default::default() };
-    if provider == AgentProvider::Claude
-        && let Some(previous) = super::record::archived_claude(w.home, sid)
-        && let super::Account::Engine { name, account: Some(account), binding: Some(binding), .. } = previous.account {
-        if request.engine.as_deref().is_some_and(|value| value != name) {
-            return Err(OpenError::new(409, "erro_cliproxy_conta", "A conversa arquivada usa outra conta ChatGPT. Retome com o motor original."));
-        }
-        request.engine = Some(name);
-        request.engine_account = request.engine_account.filter(|requested| requested != &account);
-        request.resume_engine_binding = Some(binding);
-        request.model = request.model.or(previous.model);
-    }
-    Ok(Plan { request, found, provider, project: project.to_owned(), relocated, remember })
-}
-
-/// O que já existe no destino fica: é da retomada que o criou. O resto chega à pasta que a sessão lê.
-fn move_missing(rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>, from: &Path, to: &Path) -> std::io::Result<()> {
-    for entry in std::fs::read_dir(from)? {
-        let path = entry?.path();
-        let Some(name) = path.file_name() else { continue };
-        let dst = to.join(name);
-        if !dst.exists() { rename(&path, &dst)?; } else if path.is_dir() && dst.is_dir() { move_missing(rename, &path, &dst)?; }
-    }
-    Ok(())
-}
-
-/// `move_conversation`: a conversa vai inteira para a conta `to` e a pasta de projeto `target` (o
-/// `<id>.jsonl` e a pasta irmã), sem cópia na origem. Já estava lá: `false`.
-pub fn move_conversation(server_projects: &Path, project: &str, target: &str, sid: &str, from: Option<&str>, to: Option<&str>) -> Result<bool, OpenError> {
-    move_with(&|a, b| std::fs::rename(a, b), server_projects, project, target, sid, from, to)
-}
-
-fn move_with(rename: &dyn Fn(&Path, &Path) -> std::io::Result<()>, server_projects: &Path, project: &str, target: &str, sid: &str, from: Option<&str>, to: Option<&str>)
-    -> Result<bool, OpenError> {
-    let projects = |dir: Option<&str>| dir.map_or_else(|| server_projects.to_owned(), |d| Path::new(d).join("projects"));
-    let (src, dst) = (projects(from).join(project), projects(to).join(target));
-    // A conta padrão pode vir pelo nome da pasta e pela ausência: a mesma pasta não é mudança.
-    let real = |p: &Path| p.parent().and_then(|p| p.canonicalize().ok());
-    let same_account = from == to || real(&src).is_some_and(|s| real(&dst) == Some(s));
-    if same_account && project == target { return Ok(false); }
-    let file = format!("{sid}.jsonl");
-    // Link deixado no destino: o arquivo já é o mesmo.
-    if dst.join(&file).canonicalize().is_ok_and(|d| src.join(&file).canonicalize().is_ok_and(|s| s == d)) { return Ok(false); }
-    if dst.join(&file).exists() || (project == target && dst.join(sid).exists()) {
-        return Err(OpenError::new(409, "erro_conversa_ja_na_conta", "a conta destino ja tem esta conversa"));
-    }
-    let failed = |e: std::io::Error| OpenError::new(500, "erro_mover_conversa", format!("nao consegui mover a conversa de conta: {e}"))
-        .with_params(json!({"erro": e.to_string()}));
-    std::fs::create_dir_all(&dst).map_err(failed)?;
-    rename(&src.join(&file), &dst.join(&file)).map_err(failed)?;
-    if src.join(sid).is_dir() && !dst.join(sid).exists() && let Err(error) = rename(&src.join(sid), &dst.join(sid)) {
-        // Sem a pasta irmã a conversa perde tool-results e subagentes: melhor inteira na origem.
-        if let Err(back) = rename(&dst.join(&file), &src.join(&file)) {
-            let message = format!("nao consegui mover a conversa de conta: {error}; a conversa ficou partida entre as contas: {} e {}",
-                dst.join(&file).display(), src.join(sid).display());
-            tracing::error!(back = %back, "{message}");
-            let line = json!({"evento": "sessao.conversa_partida", "nivel": "erro", "codigo": "erro_mover_conversa", "detalhe": message});
-            // O teste deste caminho não suja o diário da máquina (as linhas com `/tmp/.tmp…` iam aos relatórios).
-            let diary = if cfg!(test) { None } else { crate::diag::diary_dir() };
-            crate::diag::record_blocking(diary.as_deref(), &[line], "conversa partida");
-            return Err(OpenError::new(500, "erro_mover_conversa", message).with_params(json!({"erro": error.to_string()})));
-        }
-        return Err(failed(error));
-    }
-    // Retomada anterior em outra pasta já criou a irmã no destino. O que não passar fica na origem, sem barrar a abertura.
-    if src.join(sid).is_dir() && let Err(error) = move_missing(rename, &src.join(sid), &dst.join(sid)) {
-        tracing::warn!(error = %error, "parte da pasta irma ficou na origem");
-    }
-    Ok(true)
+    hangar_archive_resume::header(path, lines, field)
 }
 
 /// Abre a retomada resolvida: a conversa muda para a conta em que a sessão vai nascer (a pedida, ou a de
 /// mais folga pela regra dos 95%) e para a pasta de projeto dela quando a pasta mudou, senão o Hangar não
 /// a acha; volta para onde estava se a abertura falhar.
-pub async fn open(host: &dyn super::open::OpenHost, plan: Plan, mut resolved: super::Resolved, project: &str, sid: &str)
+pub async fn open(host: &dyn super::open::OpenHost, plan: Plan, resolved: super::Resolved, project: &str, sid: &str)
     -> Result<Value, OpenError> {
+    open_as(host, plan, resolved, project, sid, &super::OpenCaller::Owner).await.map(|opened| opened.body)
+}
+
+/// `open` com quem pede: o convidado abre preso à pasta dele.
+pub async fn open_as(host: &dyn super::open::OpenHost, plan: Plan, mut resolved: super::Resolved, project: &str, sid: &str,
+    caller: &super::OpenCaller) -> Result<super::open::Opened, OpenError> {
     resolved.resume = Some(sid.to_owned());
     let server_projects = host.server_projects();
     let to = resolved.spec.account.config_dir().map(str::to_owned);
     let from = plan.found.owner.clone();
     let target = if plan.relocated { hangar_workspace::worktrees::sanitize_cwd(&resolved.spec.cwd) } else { project.to_owned() };
+    // A conversa é do dono: o convidado retoma onde ela está, sem levá-la a outra conta ou pasta.
+    if matches!(caller, super::OpenCaller::Guest { .. }) && plan.provider == AgentProvider::Claude {
+        let dir = |d: Option<&str>| hangar_workspace::real(&d.map_or_else(|| server_projects.clone(), |d| Path::new(d).join("projects")));
+        if dir(from.as_deref()).join(project) != dir(to.as_deref()).join(&target) {
+            return Err(OpenError::new(409, "erro_retomada_convidado_mover", "a conversa teria de mudar de conta ou de pasta; o convidado só retoma onde ela está"));
+        }
+    }
     let moved = plan.provider == AgentProvider::Claude && move_conversation(&server_projects, project, &target, sid, from.as_deref(), to.as_deref())?;
-    match super::open::open_session(host, resolved, &super::OpenCaller::Owner).await {
-        Ok(opened) => {
-            let mut body = opened.body;
+    match super::open::open_session(host, resolved, caller).await {
+        Ok(mut opened) => {
             // A resposta é a `SessionInfo` do Python; o aviso de conta trocada vai em `avisos`.
-            if let Some(map) = body.as_object_mut() { map.remove("config_dir"); map.remove("account_source"); }
-            if let Some(file) = &plan.remember { remember_folder(file, sid, &plan.found.cwd); }
-            Ok(body)
+            if let Some(map) = opened.body.as_object_mut() {
+                map.remove("config_dir");
+                map.remove("account_source");
+                // Pasta e conta Codex são do dono: o convidado não as vê.
+                if matches!(caller, super::OpenCaller::Guest { .. }) { map.remove("codex_home"); map.remove("conta"); }
+            }
+            plan.remember_folder(sid);
+            Ok(opened)
         }
         Err(error) => {
             // Incerta, a sessão pode estar de pé na conta nova: devolver partiria o transcript em dois.
@@ -504,87 +97,5 @@ pub async fn open(host: &dyn super::open::OpenHost, plan: Plan, mut resolved: su
             }
             Err(error)
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    /// SF8: a pasta irmã que não muda e o arquivo que não volta deixam a conversa partida entre as
-    /// contas, e o erro diz isso.
-    #[test]
-    fn a_move_that_cannot_be_undone_says_the_conversation_is_split() {
-        let root = tempfile::tempdir().unwrap();
-        let (a, b) = (root.path().join("a"), root.path().join("b"));
-        std::fs::create_dir_all(a.join("projects/p/s1")).unwrap();
-        std::fs::write(a.join("projects/p/s1.jsonl"), "{}").unwrap();
-        let calls = std::cell::Cell::new(0);
-        let rename = |_: &std::path::Path, _: &std::path::Path| {
-            calls.set(calls.get() + 1);
-            if calls.get() == 1 { Ok(()) } else { Err(std::io::Error::other("ocupado")) }
-        };
-        let error = super::move_with(&rename, root.path(), "p", "p", "s1", a.to_str(), b.to_str()).unwrap_err();
-        assert_eq!(calls.get(), 3, "a volta foi tentada");
-        assert!(error.msg.contains("partida"), "{}", error.msg);
-    }
-
-    #[test]
-    fn a_conversation_follows_its_new_folder_in_the_same_account() {
-        let root = tempfile::tempdir().unwrap();
-        let projects = root.path().join("projects");
-        std::fs::create_dir_all(projects.join("velha/s1/subagents")).unwrap();
-        std::fs::write(projects.join("velha/s1.jsonl"), "{}").unwrap();
-        assert!(super::move_conversation(&projects, "velha", "nova", "s1", None, None).unwrap());
-        assert!(projects.join("nova/s1.jsonl").is_file() && projects.join("nova/s1/subagents").is_dir());
-        assert!(!projects.join("velha/s1.jsonl").exists());
-    }
-
-    #[test]
-    fn a_sibling_left_by_an_earlier_resume_does_not_block_the_move() {
-        let root = tempfile::tempdir().unwrap();
-        let projects = root.path().join("projects");
-        std::fs::create_dir_all(projects.join("velha/s1/subagents")).unwrap();
-        std::fs::create_dir_all(projects.join("velha/s1/tool-results")).unwrap();
-        std::fs::create_dir_all(projects.join("nova/s1/tool-results")).unwrap();
-        std::fs::write(projects.join("velha/s1/tool-results/igual.txt"), "antigo").unwrap();
-        std::fs::write(projects.join("nova/s1/tool-results/igual.txt"), "novo").unwrap();
-        std::fs::write(projects.join("velha/s1/tool-results/so-antigo.txt"), "antigo").unwrap();
-        std::fs::write(projects.join("velha/s1.jsonl"), "{}").unwrap();
-        assert!(super::move_conversation(&projects, "velha", "nova", "s1", None, None).unwrap());
-        assert!(projects.join("nova/s1.jsonl").is_file());
-        assert!(projects.join("nova/s1/subagents").is_dir(), "a sessão só lê a irmã do destino");
-        assert!(projects.join("nova/s1/tool-results/so-antigo.txt").is_file());
-        assert_eq!(std::fs::read_to_string(projects.join("nova/s1/tool-results/igual.txt")).unwrap(), "novo");
-    }
-
-    #[test]
-    fn an_antigravity_conversation_is_found_in_the_account_that_holds_it() {
-        let home = tempfile::tempdir().unwrap();
-        let extra = home.path().join(".antigravity-trabalho");
-        std::fs::create_dir_all(&extra).unwrap();
-        std::fs::write(extra.join(hangar_antigravity::paths::MARKER), "{}").unwrap();
-        let (own, other) = ("11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222");
-        for (account, sid) in [(hangar_antigravity::Account::default(), own), (hangar_antigravity::Account::extra(extra.clone()), other)] {
-            let path = account.transcript_path(home.path(), sid).unwrap();
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(&path, "{}\n").unwrap();
-        }
-        let (path, account) = super::agy_found(home.path(), other).unwrap();
-        assert_eq!(account.gemini_home.as_deref(), Some(extra.as_path()));
-        assert!(path.starts_with(&extra));
-        assert!(super::agy_found(home.path(), own).unwrap().1.is_default());
-        assert!(matches!(super::agy_found(home.path(), "33333333-3333-3333-3333-333333333333"), Err(super::Miss::Absent)));
-        assert!(matches!(super::agy_found(home.path(), "../../etc"), Err(super::Miss::Invalid)));
-    }
-
-    #[test]
-    fn the_chosen_folder_stays_for_the_next_resume() {
-        let root = tempfile::tempdir().unwrap();
-        let file = super::chosen_folders(root.path());
-        assert_eq!(super::chosen_folder(&file, "s1"), None);
-        super::remember_folder(&file, "s1", "/primeira");
-        super::remember_folder(&file, "s2", "/segunda");
-        super::remember_folder(&file, "s1", "/outra");
-        assert_eq!(super::chosen_folder(&file, "s1").as_deref(), Some("/outra"));
-        assert_eq!(super::chosen_folder(&file, "s2").as_deref(), Some("/segunda"));
     }
 }

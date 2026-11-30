@@ -138,6 +138,45 @@ test('token novo apaga o cofre do servidor; evento igual ao antigo volta a valer
   release();
 });
 
+test('integrations_approvals: guarda aprovações por servidor, ignora repetido/torto e limpa em token novo ou release', async () => {
+  const card = {
+    id: 'ap1',
+    interaction_id: 'ii1',
+    origin: 'srv1::chat',
+    integration_id: 'github',
+    integration_name: 'GitHub',
+    tool: 'create_issue',
+    arguments_preview: '{"title":"Teste"}',
+    reason: 'Criar issue',
+    expires_at: 9999999,
+  };
+  const event = JSON.stringify({ requests: [card] });
+  const release = useSessions.getState().retain();
+  await settle();
+  created[0].trigger('integrations_approvals', event);
+  const firstRef = useSessions.getState().integrationApprovals.srv1;
+  expect(firstRef?.requests).toEqual([card]);
+
+  // Evento repetido ou torto preserva a mesma referência.
+  created[0].trigger('integrations_approvals', event);
+  expect(useSessions.getState().integrationApprovals.srv1).toBe(firstRef);
+  created[0].trigger('integrations_approvals', '{invalid');
+  expect(useSessions.getState().integrationApprovals.srv1).toBe(firstRef);
+
+  // Token novo apaga aprovações antigas; evento da conexão antiga é ignorado e da nova volta a valer.
+  useServers.setState({ servers: [{ ...useServers.getState().servers[0], token: 'new-token' }] });
+  useSessions.getState().refreshServers();
+  expect(useSessions.getState().integrationApprovals.srv1).toBeUndefined();
+  await settle();
+  created[0].trigger('integrations_approvals', event);
+  expect(useSessions.getState().integrationApprovals.srv1).toBeUndefined();
+  created.at(-1)!.trigger('integrations_approvals', event);
+  expect(useSessions.getState().integrationApprovals.srv1?.requests[0]?.id).toBe('ap1');
+
+  release();
+  expect(useSessions.getState().integrationApprovals).toEqual({});
+});
+
 test('rascunhos de WhatsApp: evento guarda os pendentes, torto mantém o anterior e servidor removido apaga', async () => {
   const draft = { id: 'd1', origin: 'srv1::web', chat_number: '5511999990000', text: 'oi', expires_at: '2026-11-24T14:10:00Z', state: 'pending' };
   const release = useSessions.getState().retain();
@@ -357,6 +396,43 @@ test('linha que não mudou mantém o mesmo objeto quando outra sessão do servid
   expect(pick(after, 'alpha')).not.toBe(pick(before, 'alpha'));
   expect(pick(after, 'alpha')?.state).toBe('working');
   expect(useSessions.getState().byServer[0].sessions).toContain(pick(before, 'beta'));
+});
+
+test('app.pronto sai uma vez, com a primeira lista do servidor ativo', async () => {
+  const registrar = vi.fn();
+  configureDiag({ registrar, novoReq: () => 'pronto' });
+  useSessions.getState().retain();
+  await settle();
+  (created[0] as unknown as { trigger: (t: string, d: string) => void }).trigger('sessions', '[]');
+  const ready = registrar.mock.calls.filter(([e]) => e.evento === 'app.pronto');
+  expect(ready).toEqual([[{ evento: 'app.pronto', ms: expect.any(Number), route: 'principal', servers: 1 }, 'http://localhost:8765']]);
+  expect(Number.isInteger(ready[0][0].ms)).toBe(true);
+});
+
+test('app aberto sem servidor salvo não conta o pareamento como abertura', async () => {
+  const registrar = vi.fn();
+  configureDiag({ registrar, novoReq: () => 'pronto' });
+  const saved = useServers.getState().servers[0];
+  useServers.setState({ servers: [], activeId: null, ready: true });
+  useSessions.getState().retain();
+  await settle();
+  useServers.setState({ servers: [saved], activeId: saved.id });
+  await settle();
+  (created.at(-1) as unknown as { trigger: (t: string, d: string) => void }).trigger('sessions', '[]');
+  expect(registrar.mock.calls.filter(([e]) => e.evento === 'app.pronto')).toEqual([]);
+});
+
+test('primeira lista que falhou não manda app.pronto naquela execução', async () => {
+  const registrar = vi.fn();
+  configureDiag({ registrar, novoReq: () => 'pronto' });
+  fetchMock.mockResolvedValue(response({}, 503));
+  useSessions.getState().retain();
+  await settle();
+  fetchMock.mockResolvedValue(response([]));
+  useSessions.getState().reconnect();
+  await settle();
+  expect(useSessions.getState().byServer[0].loaded).toBe(true);
+  expect(registrar.mock.calls.filter(([e]) => e.evento === 'app.pronto')).toEqual([]);
 });
 
 test('mensagem malformada mantém última lista e mostra erro de dados, não queda de rede', async () => {
