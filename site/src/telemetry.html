@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="«lang»">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>«tm_title»</title>
+<meta name="description" content="«tm_desc»">
+<link rel="canonical" href="«canonical»">
+<link rel="alternate" hreflang="pt-BR" href="https://hangar.dev.br/telemetria">
+<link rel="alternate" hreflang="en" href="https://hangar.dev.br/en/telemetry">
+<link rel="alternate" hreflang="x-default" href="https://hangar.dev.br/telemetria">
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>body{margin:0;background:#0A0B0C;color:#ECEBE6;font:16px/1.65 Geist,ui-sans-serif,system-ui,sans-serif}
+header{max-width:960px;margin:0 auto;padding:16px;display:flex;align-items:center;gap:16px}
+header .home{font-weight:600;margin-right:auto;text-decoration:none}
+header .lang{display:flex;gap:4px;font-size:14px}
+header .lang>*{padding:2px 8px;border-radius:6px;color:#9A9A94;text-decoration:none}
+header .lang>[aria-current]{background:rgba(255,255,255,.08);color:#ECEBE6}
+main{max-width:960px;margin:0 auto;padding:24px 16px 72px}
+h1{font-size:32px;line-height:1.2;margin:0 0 12px}
+h2{font-size:22px;margin:48px 0 8px;scroll-margin-top:16px}
+h3{font-size:18px;margin:32px 0 6px;scroll-margin-top:16px}
+p,ul{margin:0 0 12px}
+li{margin:0 0 4px}
+a{color:inherit}
+code{font:13.5px/1.5 'Geist Mono',ui-monospace,monospace;background:rgba(255,255,255,.07);border-radius:4px;padding:1px 4px;overflow-wrap:anywhere}
+.lead{color:#C9C8C2;font-size:18px}
+nav.toc{border:1px solid rgba(255,255,255,.1);border-radius:10px;padding:12px 16px;margin:24px 0;font-size:15px}
+nav.toc strong{display:block;margin-bottom:4px}
+nav.toc ul{margin:0;padding-left:18px}
+nav.toc ul ul{margin:2px 0 6px}
+.tw{overflow-x:auto;margin:0 0 16px}
+table{border-collapse:collapse;width:100%;font-size:14px;line-height:1.5}
+th,td{text-align:left;vertical-align:top;padding:8px 10px;border-bottom:1px solid rgba(255,255,255,.1)}
+th{color:#9A9A94;font-weight:500;white-space:nowrap}
+td:first-child{white-space:nowrap}
+footer{max-width:960px;margin:0 auto;padding:0 16px 48px;color:#9A9A94;font-size:14px}</style>
+</head>
+<body>
+<header>
+<a class="home" href="«home»">Hangar</a>
+<div class="lang">«lang_switch»</div>
+</header>
+<main>
+<h1>«tm_title»</h1>
+<p class="lead">«tm_desc»</p>
+«tm_note»
+<nav class="toc" aria-label="«tm_toc»"><strong>«tm_toc»</strong>«TOC»</nav>
+<article lang="pt-BR">
+«CONTENT»
+</article>
+</main>
+<footer><a href="«home»">«tm_home»</a> · <a href="«privacy»">«tm_privacy»</a></footer>
+</body>
+</html>
