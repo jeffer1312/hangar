@@ -74,7 +74,7 @@ function PieceChip({ slot, index, item, dragging, finger, onOpen, onBegin, onMov
 }) {
   const c = useSettingsColors();
   const label = pieceName(item.piece);
-  const look = item.look && item.look !== 'icon_and_name' && item.look !== 'dot_and_name' && item.look !== 'short' && item.look !== 'one_line'
+  const look = item.look && item.look !== 'auto' && item.look !== 'icon_and_name' && item.look !== 'dot_and_name' && item.look !== 'short' && item.look !== 'one_line'
     ? lookName(item.look) : null;
   // Segurar e arrastar; o toque simples abre a folha da peça, que faz o mesmo sem arrastar. As funções do editor são
   // estáveis: a lista de sessões mudando no meio do arrasto não recria o gesto nem o cancela.

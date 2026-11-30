@@ -1,4 +1,6 @@
-import { Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
+import { View, type StyleProp, type ViewStyle } from 'react-native';
+// O do gesture-handler, como os outros botões do cabeçalho: no Android a gaveta (RNGH) disputa o toque do Pressable comum.
+import { Pressable } from 'react-native-gesture-handler';
 import { useRouter } from 'expo-router';
 import { useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../ui/Icon';

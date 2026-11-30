@@ -87,7 +87,8 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const tiny = (value: string, color = muted): Part => ({ node: <Text numberOfLines={1} style={[styles.metaText, { color }]}>{value}</Text>, join: 'gap' });
   const labeled = (icon: IconName, value: string, look: RowLook | undefined): Part => ({
     node: look === 'icon_only' ? <View accessible accessibilityLabel={value}><Icon name={icon} size={11} /></View>
-      : <View style={styles.metaItem}>{look === 'name_only' ? null : <Icon name={icon} size={11} />}<Text numberOfLines={1} style={styles.metaText}>{value}</Text></View>,
+      // O ícone não encolhe: encolhido, ele passava por cima do vizinho.
+      : <View style={styles.metaItem}>{look === 'name_only' ? null : <View style={styles.iconKeep}><Icon name={icon} size={11} /></View>}<Text numberOfLines={1} style={styles.metaText}>{value}</Text></View>,
     join: 'gap',
   });
   // O que cada peça desenha na aba; a que não tem dado nesta sessão não entra.
@@ -110,7 +111,8 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   }
   if (pendingQuestions > 0) parts.questions = { node: <Text style={styles.pending}>{`? ${pendingQuestions}`}</Text>, join: 'gap' };
   if (folder && folder !== session.name) parts.folder = labeled('Folder', folder, lookOf(view, 'folder'));
-  if (branch) parts.branch = labeled('GitBranch', branch, lookOf(view, 'branch'));
+  const branchLook = lookOf(view, 'branch');
+  if (branch) parts.branch = labeled('GitBranch', branch, branchLook === 'auto' ? (session.worktree ? 'icon_and_name' : 'name_only') : branchLook);
   if (ahead > 0 || behind > 0) {
     parts.sync = {
       node: <View style={styles.metaItem}>
@@ -188,7 +190,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
             <View style={styles.text}>
               <View style={styles.title}>{titleNodes}</View>
               {full ? <View style={styles.below}>
-                <RowLines view={belowView} parts={parts} flash={flash} dotStyle={styles.metaText} emptyHeight={12} base={theme.base.space[1]} />
+                <RowLines view={belowView} parts={parts} flash={flash} dotStyle={styles.metaText} emptyHeight={12} base={theme.base.space[1]} fitLast />
               </View> : null}
             </View>
             {trailingNodes}
@@ -254,6 +256,7 @@ const styles = StyleSheet.create((theme) => ({
   below: { overflow: 'hidden' },
   metaItem: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0, gap: theme.base.space[0.5] },
   metaText: { fontSize: theme.base.text.xxxs, color: theme.tokens.text.muted, flexShrink: 1 },
+  iconKeep: { flexShrink: 0 },
   sync: { flexShrink: 0 },
   counter: { minWidth: 44, minHeight: 44, maxWidth: 96, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[0.5] },
   agents: { flexDirection: 'row', flexWrap: 'wrap', flexShrink: 1 },

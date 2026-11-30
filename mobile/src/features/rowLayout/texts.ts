@@ -35,6 +35,7 @@ const PIECES: Record<RowPiece, () => string> = {
 };
 
 const LOOKS: Record<RowLook, () => string> = {
+  auto: m.mobile_row_layout_look_auto,
   icon_and_name: m.native_row_layout_look_icon_and_name,
   name_only: m.native_row_layout_look_name_only,
   icon_only: m.native_row_layout_look_icon_only,

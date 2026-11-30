@@ -8,7 +8,7 @@ export function sampleRowSession(color: string): AggSession {
     serverId: 'row-layout-sample', serverLabel: m.news_rows_sample_machine(), serverColor: color,
     name: m.news_rows_sample_session(), state: 'working', provider: 'claude', tracked: true,
     label: m.news_rows_sample_summary(), cwd: `/${m.news_rows_sample_folder()}`, branch: m.news_rows_sample_branch(),
-    last_activity: now - 30, model: 'claude-opus-5-5', git_ahead: 1, git_added: 12, git_removed: 3, plan_total: 6, plan_done: 2,
+    last_activity: now - 30, model: 'claude-opus-5-5', status_line: '🤖 Opus 5.5 (high)', git_ahead: 1, git_added: 12, git_removed: 3, plan_total: 6, plan_done: 2,
   };
 }
 

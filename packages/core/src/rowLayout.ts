@@ -15,7 +15,8 @@ export type RowPiece =
   | 'model' | 'plan' | 'loop' | 'limit' | 'dirty' | 'working_time' | 'children' | 'ports' | 'cost' | 'waiting' | 'queue'
   | 'account' | 'time' | 'summary' | 'machine' | 'folder' | 'branch';
 /** O jeito da peça; o nome é o da chave `native_row_layout_look_<jeito>`. */
-export type RowLook = 'icon_and_name' | 'name_only' | 'icon_only' | 'dot_and_name' | 'dot_only' | 'short' | 'clock' | 'one_line' | 'two_lines';
+/** `auto` (só da branch): ícone de ramo só na branch da worktree, como a lista do celular sempre desenhou. */
+export type RowLook = 'auto' | 'icon_and_name' | 'name_only' | 'icon_only' | 'dot_and_name' | 'dot_only' | 'short' | 'clock' | 'one_line' | 'two_lines';
 export interface RowItem { piece: RowPiece; look?: RowLook }
 export type RowMark = 'large' | 'small' | 'none';
 /** `auto` é o de sempre de cada vista. */
@@ -63,7 +64,7 @@ const LOOKS: Partial<Record<RowPiece, readonly RowLook[]>> = {
   summary: ['one_line', 'two_lines'],
   machine: LABEL_LOOKS,
   folder: LABEL_LOOKS,
-  branch: LABEL_LOOKS,
+  branch: ['auto', ...LABEL_LOOKS],
 };
 
 /** Os jeitos da peça, na ordem do menu; peça de um jeito só devolve lista vazia. */
@@ -126,8 +127,8 @@ function listDefault(): RowViewLayout {
     slots: [
       ['line1', [item('name'), item('no_terminal'), item('questions'), item('badges'), item('review'), item('spacer'), item('time', 'short')]],
       ['line2', [item('summary', 'one_line')]],
-      // A pasta é texto puro, e o ícone de ramo marca a branch da worktree: os dois começam em "Só nome".
-      ['line3', [item('engine'), item('folder', 'name_only'), item('branch', 'name_only'), item('group'), item('sync'), item('diff'),
+      // A pasta é texto puro, e o ícone de ramo só marca a branch da worktree, como sempre foi.
+      ['line3', [item('engine'), item('folder', 'name_only'), item('branch', 'auto'), item('group'), item('sync'), item('diff'),
         item('machine', 'icon_and_name'), item('account', 'dot_and_name')]],
       // A linha das marcas de sem pai, limite e continuar sozinho já existia no celular: entra como a 4ª.
       ['line4', [item('orphan'), item('limit'), item('loop')]],

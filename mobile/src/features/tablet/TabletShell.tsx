@@ -42,7 +42,9 @@ export function TabletShell({ selected, children, active = true }: Props) {
     const onChat = s.serverId === selected?.serverId && s.name === selected?.name && /^\/s\/[^/]+\/[^/]+\/?$/.test(pathname);
     if (!onChat) pickSession(s);
   };
-  const bar = (position: typeof placement) => active && placement === position && (position === 'left' || !collapsed) ? (
+  // Com o editor das linhas aberto, a barra de abas sai: ela ficava por cima da folha e escondia o fim dela.
+  const editingRows = pathname.startsWith('/row-layout');
+  const bar = (position: typeof placement) => active && placement === position && (position === 'left' || (!collapsed && !editingRows)) ? (
     <SessionsBar placement={placement} selected={selected}
       onPick={pickSession} onWorkReview={openReview}
       onNew={() => router.push('/create')} />

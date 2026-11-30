@@ -80,6 +80,9 @@ function Elapsed({ at, color, prefix, style }: { at: number; color: string; pref
 
 type Theme = ReturnType<typeof useUnistyles>['theme'];
 
+/** Modelo e esforço no mesmo texto da prévia e da lista: "Opus 5.5 · high". */
+export const modelText = (model: string, effort?: string | null) => (effort ? `${model} · ${effort}` : model);
+
 /**
  * As peças que só existem no layout escolhido: contexto, modelo, plano, git sujo, tempos, filhas, portas, custo e
  * fila. Só monta o que está à vista: com tudo oculto (o padrão), a linha não paga nada.
@@ -94,9 +97,10 @@ export function moreParts(s: AggSession, view: RowViewLayout, theme: Theme, chil
     if (pct !== null) parts.context = small(`${Math.round(pct)}%`);
   }
   const status = shown('model') || shown('cost') ? parseStatusLine(s.status_line, s) : null;
+  // O id da lista vira o rótulo de sempre ("Opus 5.5"); sem ele, o da barra de status ganha o espaço que ela não tem.
+  const model = s.model?.trim() ? rotuloModelo(s.model.trim()) : status?.model?.replace(/^([A-Za-z]+)(\d)/, '$1 $2') ?? null;
   if (shown('model')) {
-    const model = status?.model ?? (s.model ? rotuloModelo(s.model) : null);
-    if (model) parts.model = small(status?.effort ? `${model} · ${status.effort}` : model, theme.tokens.text.secondary, 'dot');
+    if (model) parts.model = small(modelText(model, status?.effort), theme.tokens.text.secondary, 'dot');
   }
   if (shown('plan') && (s.plan_total ?? 0) > 0) {
     parts.plan = {
@@ -151,7 +155,7 @@ export const nodeOf = (part: Part, lead: ViewStyle | null): ReactNode => (typeof
  * `plate` desenha máquina e conta juntas quando estão lado a lado; `extras` entra antes da 4ª linha, onde o celular
  * sempre pôs a worktree apagada e o par pendente.
  */
-export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyle, dotStyle, emptyHeight, base }: {
+export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyle, dotStyle, emptyHeight, base, fitLast }: {
   view: RowViewLayout;
   parts: Parts;
   flash?: RowFlash | null;
@@ -164,6 +168,8 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
   emptyHeight: number;
   /** Vão comum entre as peças da linha. */
   base: number;
+  /** Faixa sob o nome da aba: cada peça fica inteira (ícone e texto juntos) e só a última encolhe, como no PC. */
+  fitLast?: boolean;
 }) {
   const { theme } = useUnistyles();
   const lines = visibleLines(view, (p) => !!parts[p]);
@@ -182,9 +188,13 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
     const meta = items.some((i) => { const j = parts[i.piece]?.join; return j && j !== 'gap'; });
     const nodes: ReactNode[] = [];
     if (!meta) {
+      const last = items.reduce((at, it, i) => (it.piece === 'spacer' ? at : i), -1);
       for (const [i, it] of items.entries()) {
         if (it.piece === 'spacer') { nodes.push(<View key={`spacer-${i}`} style={styles.spacer} />); continue; }
-        nodes.push(<Fragment key={it.piece}>{flashing([it.piece], it.piece, nodeOf(parts[it.piece]!, null))}</Fragment>);
+        const node = flashing([it.piece], it.piece, nodeOf(parts[it.piece]!, null));
+        nodes.push(fitLast
+          ? <View key={it.piece} style={i === last ? styles.fitLast : styles.fitKeep}>{node}</View>
+          : <Fragment key={it.piece}>{node}</Fragment>);
       }
       if (end) nodes.push(<Fragment key="end">{end}</Fragment>);
       // A fileira de selos (sem pai, limite, loop) quebra linha como sempre; as outras ficam numa linha só, cortadas.
@@ -192,6 +202,12 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
       return;
     }
     let previous: Join | null = null;
+    // Textos de metadados seguidos (pasta, branch): os do começo ficam inteiros e só o último encolhe, como o texto
+    // único da pasta · branch sempre fez; ninguém some de todo.
+    const runStyle = (from: number): TextStyle => {
+      const next = items.slice(from + 1).find((x) => x.piece !== 'spacer');
+      return next && parts[next.piece]?.join === 'dot' ? styles.runKeep : styles.runLast;
+    };
     for (let i = 0; i < items.length; i++) {
       const it = items[i];
       if (it.piece === 'spacer') { nodes.push(<View key={`spacer-${i}`} style={[styles.spacer, previous !== null && { marginLeft: base }]} />); previous = null; continue; }
@@ -207,7 +223,7 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
           group.push(items[i].piece);
           words.push(parts[items[i].piece]!.text!);
         }
-        const text = <Text key={group.join('-')} style={[textStyle, !first && !dotted && { marginLeft: base }]} numberOfLines={1}>
+        const text = <Text key={group.join('-')} style={[textStyle, runStyle(i), !first && !dotted && { marginLeft: base }]} numberOfLines={1}>
           {dotted ? ' · ' : ''}{words.join(' · ')}
         </Text>;
         nodes.push(flashing(group, group.join('-'), text));
@@ -230,7 +246,8 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
           : part.join === 'git' ? (previous === 'git' ? { marginLeft: base } : { paddingLeft: theme.base.space[2] })
             : { marginLeft: base };
       // Peça que recebe o recuo no próprio estilo vai direto; as outras ganham uma caixa com a margem.
-      const node = typeof part.node === 'function' || !lead ? nodeOf(part, lead)
+      const own: ViewStyle | null = part.join === 'dot' && typeof part.node === 'function' ? { ...lead, ...runStyle(i) } : lead;
+      const node = typeof part.node === 'function' || !lead ? nodeOf(part, own)
         : <View style={[styles.part, lead]}>{nodeOf(part, null)}</View>;
       nodes.push(<Fragment key={it.piece}>{flashing([it.piece], it.piece, node)}</Fragment>);
       previous = part.join;
@@ -245,6 +262,10 @@ export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyl
 const styles = StyleSheet.create((theme) => ({
   line: { flexDirection: 'row', alignItems: 'center', minWidth: 0 },
   wrap: { flexWrap: 'wrap' },
+  fitKeep: { flexShrink: 0, maxWidth: '45%' },
+  fitLast: { flexShrink: 1, minWidth: 40 },
+  runKeep: { flexShrink: 0, maxWidth: '50%' },
+  runLast: { flexShrink: 1, minWidth: 48 },
   part: { flexDirection: 'row', alignItems: 'center', flexShrink: 0 },
   spacer: { flex: 1, minWidth: 0 },
   inline: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[0.5] },

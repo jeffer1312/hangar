@@ -275,11 +275,12 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const folder = s.cwd && cwd.base !== s.name && cwd.base !== wtNome ? cwd.base : null;
   const folderLook = lookOf(view, 'folder');
   if (folder) parts.folder = folderLook === 'name_only' ? { text: folder, join: 'dot' } : { node: labeled('Folder', folder, folderLook), join: 'dot' };
-  // Na worktree a branch ganha o ícone de ramo mesmo em "Só nome": é ele que diz que ela é da worktree.
+  // "Automático": o ícone de ramo só na branch da worktree, que é o que ele diz; fora dela, texto junto da pasta.
   const branchText = branchWt ?? s.branch ?? null;
   const branchLook = lookOf(view, 'branch');
   if (branchText) {
-    parts.branch = branchLook === 'name_only' && !branchWt ? { text: branchText, join: 'dot' } : { node: labeled('GitBranch', branchText, branchLook), join: 'dot' };
+    const plain = branchLook === 'name_only' || (branchLook === 'auto' && !branchWt);
+    parts.branch = plain ? { text: branchText, join: 'dot' } : { node: labeled('GitBranch', branchText, branchLook), join: 'dot' };
   }
   if (badgeText) {
     parts.group = {
@@ -287,7 +288,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         onPress={groupTitle ? () => onPair?.(s, { kind: 'group' }) : undefined}
         disabled={!groupTitle}
         hitSlop={{ top: 8, bottom: 13, left: 6, right: 6 }}
-        style={[styles.badge, lead, { borderColor: theme.tokens.border.subtle }]}
+        // O selo do grupo guarda o tamanho dele: quem cede é o texto da pasta e da branch.
+        style={[styles.badge, lead, styles.keep, { borderColor: theme.tokens.border.subtle }]}
         accessibilityElementsHidden
         importantForAccessibility="no-hide-descendants"
       >
@@ -470,6 +472,7 @@ const styles = StyleSheet.create((theme) => ({
   sub: { fontSize: theme.base.text.sm, lineHeight: 20 },
   // Na coluna ele já cabe; posto numa linha com outras peças, é o resumo que encolhe.
   subShrink: { flexShrink: 1 },
+  keep: { flexShrink: 0 },
   metaRow: { flexDirection: 'row', alignItems: 'center', minWidth: 0 },
   engine: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], minWidth: 0, flexShrink: 0 },
   engineText: { fontWeight: theme.base.weight.semibold, flexShrink: 0 },

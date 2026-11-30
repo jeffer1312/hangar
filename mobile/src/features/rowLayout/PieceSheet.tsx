@@ -48,8 +48,9 @@ export function PieceSheet({ view, layout, at, onClose, onMove, onLook, onRemove
     </Pressable>
   );
   const dry = (to: RowSlot): RowEdit | null => (at ? moveItem(layout, at, [to, slotItems(layout, to).length]) : null);
+  // Meia tela só: a prévia no alto do editor continua à vista enquanto a peça muda.
   return (
-    <Sheet open={open} onDismiss={onClose} sizes={['medium', 'large']} scrollable>
+    <Sheet open={open} onDismiss={onClose} sizes={['medium']} scrollable>
       {open && at && item ? <ScrollView contentContainerStyle={styles.body}>
         <Text accessibilityRole="header" style={[styles.title, { color: c.text }]}>{pieceName(item.piece)}</Text>
         {looks.length > 1 ? <>

@@ -7314,6 +7314,7 @@
   "mobile_row_layout_later": "Closer to the end",
   "mobile_row_layout_left_list": "“{piece}” left the list.",
   "mobile_row_layout_look": "Look",
+  "mobile_row_layout_look_auto": "Icon only on worktrees",
   "mobile_row_layout_moved": "{piece} on {slot}",
   "mobile_row_layout_move_to": "Move to",
   "mobile_row_layout_order": "Order in the line",

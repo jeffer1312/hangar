@@ -16,6 +16,7 @@ describe('padrão igual ao desenho de hoje', () => {
     expect(slotItems(l, 'line2')).toEqual([{ piece: 'summary', look: 'one_line' }]);
     expect(pieces(slotItems(l, 'line3'))).toEqual(['engine', 'folder', 'branch', 'group', 'sync', 'diff', 'machine', 'account']);
     expect(slotItems(l, 'line3')[1]).toEqual({ piece: 'folder', look: 'name_only' });
+    expect(slotItems(l, 'line3')[2]).toEqual({ piece: 'branch', look: 'auto' });
     expect(pieces(slotItems(l, 'line4'))).toEqual(['orphan', 'limit', 'loop']);
     expect(pieces(slotItems(l, 'hidden'))).toEqual(['context', 'model', 'plan', 'dirty', 'working_time', 'children', 'ports', 'cost', 'waiting', 'queue']);
     expect([l.mark, l.state, l.ring, l.height]).toEqual(['large', 'auto', true, 'fit']);

@@ -7314,6 +7314,7 @@
   "mobile_row_layout_later": "Mais para o fim",
   "mobile_row_layout_left_list": "“{piece}” saiu da lista.",
   "mobile_row_layout_look": "Jeito",
+  "mobile_row_layout_look_auto": "Ícone só na worktree",
   "mobile_row_layout_moved": "{piece} em {slot}",
   "mobile_row_layout_move_to": "Mover para",
   "mobile_row_layout_order": "Ordem na linha",
