@@ -17,8 +17,8 @@ const CONVERSATIONS: &str = "x-hangar-conversations";
 
 pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (forward, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    let root = if owner { None } else { crate::archive_list::guest_root(&req) };
-    if (!owner && root.is_none()) || req.method() != Method::GET {
+    let guest = if owner { None } else { req.extensions().get::<crate::login_guests::gate::Login>().map(|login| login.guest.clone()) };
+    if (!owner && guest.is_none()) || req.method() != Method::GET {
         return pass(&st, req, &forward).await;
     }
     // Parâmetro repetido: vale o último, como no FastAPI.
@@ -29,12 +29,14 @@ pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
             detail_body("erro_lista_indisponivel", "a lista de sessões está indisponível", json!({"detalhe": code}))),
         Ok(live) => {
             let index = st.search.clone();
-            let guest = root.is_some();
-            match tokio::task::spawn_blocking(move || super::hits::search_counted_in(&index, &q, &live, super::hits::MAX_HITS, root.as_deref())).await {
+            let store = st.login_guests.store.clone();
+            let shown = guest.is_none();
+            match tokio::task::spawn_blocking(move || super::hits::as_viewer(&store, guest.as_ref(),
+                |viewer| super::hits::search_counted_in(&index, &q, &live, super::hits::MAX_HITS, viewer))).await {
                 Ok(Ok((hits, considered))) => {
                     let mut resp = json_response(StatusCode::OK, json!(hits));
                     // A contagem é de todas as conversas da máquina: o convidado não a recebe.
-                    if !guest { resp.headers_mut().insert(CONVERSATIONS, HeaderValue::from(considered)); }
+                    if shown { resp.headers_mut().insert(CONVERSATIONS, HeaderValue::from(considered)); }
                     resp
                 }
                 Ok(Err(code)) => json_response(StatusCode::SERVICE_UNAVAILABLE,

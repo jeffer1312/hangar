@@ -54,11 +54,11 @@ pub(crate) fn extract_terms(question: &str) -> Vec<String> {
 }
 
 /// Busca OU: uma busca por termo, sem repetir (sessão, trecho), conversa mais nova primeiro, até 30.
-pub(super) fn search_terms(index: &Index, terms: &[String], live: &HashMap<String, String>, root: Option<&std::path::Path>) -> Result<Vec<Hit>, String> {
+pub(super) fn search_terms(index: &Index, terms: &[String], live: &HashMap<String, String>, viewer: Option<&super::hits::Viewer>) -> Result<Vec<Hit>, String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for term in terms {
-        for hit in search_in(index, term, live, CAP, root)? {
+        for hit in search_in(index, term, live, CAP, viewer)? {
             if seen.insert((hit.session_id.clone(), hit.line.clone())) { out.push(hit); }
         }
     }
@@ -129,19 +129,19 @@ fn question(bytes: &[u8]) -> Result<String, Vec<Value>> {
 
 pub async fn route(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let (forward, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    let root = if owner { None } else { crate::archive_list::guest_root(&req) };
-    if (!owner && root.is_none()) || req.method() != Method::POST {
+    let guest = if owner { None } else { req.extensions().get::<crate::login_guests::gate::Login>().map(|login| login.guest.clone()) };
+    if (!owner && guest.is_none()) || req.method() != Method::POST {
         return pass(&st, req, &forward).await;
     }
     let headers = req.headers().clone();
     let Ok(bytes) = to_bytes(req.into_body(), BODY_LIMIT).await else { return crate::plans::routes::unprocessable_body("corpo grande demais") };
-    let mut resp = answer(&st, &headers, &bytes, root).await;
+    let mut resp = answer(&st, &headers, &bytes, guest).await;
     cors(&headers, resp.headers_mut());
     resp
 }
 
-/// `root`: o convidado com login; o Perguntar só leva ao modelo trechos de pasta dentro da dele.
-async fn answer(st: &Arc<AppState>, headers: &HeaderMap, bytes: &[u8], root: Option<std::path::PathBuf>) -> Response {
+/// `guest`: o convidado com login; o Perguntar só leva ao modelo trechos de pasta dentro da dele.
+async fn answer(st: &Arc<AppState>, headers: &HeaderMap, bytes: &[u8], guest: Option<crate::login_guests::store::Guest>) -> Response {
     let question = match question(bytes) {
         Ok(q) => q,
         Err(detail) => return json_response(StatusCode::UNPROCESSABLE_ENTITY, json!({"detail": detail})),
@@ -157,7 +157,8 @@ async fn answer(st: &Arc<AppState>, headers: &HeaderMap, bytes: &[u8], root: Opt
             detail_body("erro_lista_indisponivel", "a lista de sessões está indisponível", json!({"detalhe": code}))),
     };
     let (index, terms) = (st.search.clone(), extract_terms(&question));
-    let hits = match tokio::task::spawn_blocking(move || search_terms(&index, &terms, &live, root.as_deref())).await {
+    let store = st.login_guests.store.clone();
+    let hits = match tokio::task::spawn_blocking(move || super::hits::as_viewer(&store, guest.as_ref(), |viewer| search_terms(&index, &terms, &live, viewer))).await {
         Ok(Ok(hits)) => hits,
         Ok(Err(code)) => return json_response(StatusCode::SERVICE_UNAVAILABLE,
             detail_body("erro_busca_contas", "as contas Claude não puderam ser lidas", json!({"detalhe": code}))),

@@ -81,14 +81,28 @@ struct Ctx<'a> {
     now: f64,
     /// A pasta do convidado com login: só entram conversas com cwd dentro dela.
     root: Option<PathBuf>,
+    /// O convidado que pediu, para saber que nome de sessão ele vê.
+    viewer: Option<crate::login_guests::store::Guest>,
 }
 
 impl<'a> Ctx<'a> {
-    fn new(st: &'a AppState, live: HashSet<PathBuf>, root: Option<PathBuf>) -> Result<Self, OpenError> {
+    fn new(st: &'a AppState, live: HashSet<PathBuf>, root: Option<PathBuf>, viewer: Option<crate::login_guests::store::Guest>) -> Result<Self, OpenError> {
         let catalog = st.accounts.claude_catalog().map_err(account_error)?.as_array().into_iter().flatten()
             .filter_map(|row| Some((row["path"].as_str()?.to_owned(), row["label"].as_str().unwrap_or("").to_owned()))).collect();
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
-        Ok(Self { st, catalog, index: st.search.archive_rows(), live, closed: closed_names(&st.accounts.env.claude_base), now, root })
+        Ok(Self { st, catalog, index: st.search.archive_rows(), live, closed: closed_names(&st.accounts.env.claude_base), now, root, viewer })
+    }
+
+    /// As do convidado: o cwd de cada uma só é lido depois de quem chama filtrar o resto.
+    fn mine(&self, mut files: Vec<Claude>) -> Vec<Claude> {
+        if self.root.is_some() { files.retain(|f| self.inside(self.cwd(f).as_deref())); }
+        files
+    }
+
+    fn others_mine(&self) -> Vec<Other> {
+        let mut out = self.others();
+        out.retain(|c| self.inside(c.cwd.as_deref()));
+        out
     }
 
     /// Sem convidado tudo entra; com ele, só cwd conhecido dentro da pasta dele.
@@ -149,7 +163,6 @@ impl<'a> Ctx<'a> {
                 }
             }
         }
-        if self.root.is_some() { out.retain(|f| self.inside(self.cwd(f).as_deref())); }
         out
     }
 
@@ -215,20 +228,36 @@ impl<'a> Ctx<'a> {
         Facts { listed, preview: head.preview, cwd: head.cwd, last: None }
     }
 
-    fn name(&self, path: &Path) -> Value { self.closed.get(&*real(path).to_string_lossy()).map_or(Value::Null, |n| json!(n)) }
+    /// O nome da sessão fechada; ao convidado, só o de sessão que ele vê.
+    fn name(&self, path: &Path) -> Value {
+        match self.closed.get(&*real(path).to_string_lossy()) {
+            Some(name) if self.root.is_none() || self.viewer.as_ref().is_some_and(|g| self.st.login_guests.store.visible(Some(g), name, None)) => json!(name),
+            _ => Value::Null,
+        }
+    }
+
+    /// A conta e os caminhos das contas são do dono: o convidado não os recebe.
+    fn for_viewer(&self, mut entry: Value) -> Value {
+        if self.root.is_some() {
+            for (key, empty) in [("config_dir", Value::Null), ("conta", json!("")), ("codex_home", Value::Null), ("codex_account", Value::Null)] {
+                entry[key] = empty;
+            }
+        }
+        entry
+    }
 
     fn claude_entry(&self, f: &Claude, facts: Facts) -> Value {
         let ultima = facts.last.unwrap_or_else(|| tail_text(&f.path, AgentProvider::Claude));
-        json!({"project": f.project, "cwd": facts.cwd, "session_id": f.path.file_stem().map(|s| s.to_string_lossy()), "mtime": f.mtime,
+        self.for_viewer(json!({"project": f.project, "cwd": facts.cwd, "session_id": f.path.file_stem().map(|s| s.to_string_lossy()), "mtime": f.mtime,
             "preview": facts.preview, "ultima": ultima, "live": self.live.contains(&real(&f.path)), "config_dir": f.config_dir,
-            "conta": f.label, "provider": "claude", "codex_home": null, "codex_account": null, "name": self.name(&f.path)})
+            "conta": f.label, "provider": "claude", "codex_home": null, "codex_account": null, "name": self.name(&f.path)}))
     }
 
     fn other_entry(&self, c: &Other, project: &str) -> Value {
-        json!({"project": project, "cwd": c.cwd, "session_id": c.sid, "mtime": c.mtime, "preview": "",
+        self.for_viewer(json!({"project": project, "cwd": c.cwd, "session_id": c.sid, "mtime": c.mtime, "preview": "",
             "ultima": self.other_tail(c), "live": self.live.contains(&real(&c.path)), "config_dir": null, "conta": "",
             "provider": c.provider, "codex_home": c.codex.as_ref().map(|a| a.home.to_string_lossy().into_owned()),
-            "codex_account": c.codex.as_ref().map(|a| a.id.clone()), "name": self.name(&c.path)})
+            "codex_account": c.codex.as_ref().map(|a| a.id.clone()), "name": self.name(&c.path)}))
     }
 
     /// `_tail_info` de outro agente; o Codex transferido sai do histórico composto (ARQ-21).
@@ -265,7 +294,6 @@ impl<'a> Ctx<'a> {
             Err(e) => unread.push(Unread::new("codex", None, e)),
         }
         self.st.search.failing("arquivo.conversa_ilegivel", unread.into_iter().map(|u| (u.key(), u.error)).collect());
-        out.retain(|c| self.inside(c.cwd.as_deref()));
         out
     }
 
@@ -273,7 +301,7 @@ impl<'a> Ctx<'a> {
     /// pasta do Claude do cwd deles.
     fn folders(&self) -> Vec<Value> {
         struct Folder { project: String, cwd: Option<String>, count: usize, mtime: f64 }
-        let mut files = self.claude_files(None);
+        let mut files = self.mine(self.claude_files(None));
         files.sort_by(|a, b| b.mtime.total_cmp(&a.mtime));
         // Por (conta, pasta): quantas entram e o cwd da mais nova; depois somadas na ordem das contas.
         let mut groups: Vec<(usize, String, usize, f64, Option<String>)> = Vec::new();
@@ -300,7 +328,7 @@ impl<'a> Ctx<'a> {
             }
         };
         for (_, project, count, mtime, cwd) in groups { merge(project, cwd, count, mtime); }
-        for c in self.others() {
+        for c in self.others_mine() {
             if let Some(project) = project_of(c.cwd.as_deref()) { merge(project, c.cwd, 1, c.mtime); }
         }
         agg.sort_by(|a, b| b.mtime.total_cmp(&a.mtime));
@@ -317,17 +345,19 @@ impl<'a> Ctx<'a> {
         }
         let mut others: Vec<Other> = if config_dir.is_some() || provider == Some("claude") { Vec::new() } else {
             self.others().into_iter().filter(|c| project_of(c.cwd.as_deref()).as_deref() == Some(project)
-                && provider.is_none_or(|p| c.provider == p) && session_id.is_none_or(|s| c.sid == s)).collect()
+                && provider.is_none_or(|p| c.provider == p) && session_id.is_none_or(|s| c.sid == s) && self.inside(c.cwd.as_deref())).collect()
         };
         others.sort_by(|a, b| b.mtime.total_cmp(&a.mtime));
+        let missing = || OpenError::new(404, "erro_projeto_nao_encontrado", "project not found");
+        if self.root.is_none() && others.is_empty() && !self.accounts(config_dir).iter().any(|(_, _, base)| base.join(project).is_dir()) {
+            return Err(missing());
+        }
         let mut files: Vec<Claude> = if provider.is_some_and(|p| p != "claude") { Vec::new() } else {
-            self.claude_files(config_dir).into_iter().filter(|f| f.project == project
-                && session_id.is_none_or(|s| f.path.file_stem().is_some_and(|stem| stem == s))).collect()
+            self.mine(self.claude_files(config_dir).into_iter().filter(|f| f.project == project
+                && session_id.is_none_or(|s| f.path.file_stem().is_some_and(|stem| stem == s))).collect())
         };
         // O convidado não fica sabendo se uma pasta só com conversas de fora existe.
-        let found = if self.root.is_some() { !files.is_empty() }
-            else { self.accounts(config_dir).iter().any(|(_, _, base)| base.join(project).is_dir()) };
-        if !found && others.is_empty() { return Err(OpenError::new(404, "erro_projeto_nao_encontrado", "project not found")); }
+        if self.root.is_some() && files.is_empty() && others.is_empty() { return Err(missing()); }
         files.sort_by(|a, b| b.mtime.total_cmp(&a.mtime));
         let mut out: Vec<(f64, Value)> = Vec::new();
         for f in &files {
@@ -346,8 +376,8 @@ impl<'a> Ctx<'a> {
     /// vaga (F7, F8): o filtro vem antes do teto.
     fn recent(&self, cap: usize) -> Vec<Value> {
         enum Item { Claude(Claude), Other(Other, String) }
-        let mut items: Vec<(f64, Item)> = self.claude_files(None).into_iter().map(|f| (f.mtime, Item::Claude(f))).collect();
-        items.extend(self.others().into_iter().filter_map(|c| { let p = project_of(c.cwd.as_deref())?; Some((c.mtime, Item::Other(c, p))) }));
+        let mut items: Vec<(f64, Item)> = self.mine(self.claude_files(None)).into_iter().map(|f| (f.mtime, Item::Claude(f))).collect();
+        items.extend(self.others_mine().into_iter().filter_map(|c| { let p = project_of(c.cwd.as_deref())?; Some((c.mtime, Item::Other(c, p))) }));
         items.sort_by(|a, b| b.0.total_cmp(&a.0));
         let mut out = Vec::new();
         for (_, item) in &items {
@@ -385,7 +415,7 @@ pub(crate) fn without_accounts(query: Option<&str>) -> String {
 
 /// A conversa aparece no Arquivo do convidado preso a `root`.
 pub(crate) fn guest_reaches(st: &AppState, root: &Path, project: &str, sid: &str, provider: AgentProvider) -> Result<bool, OpenError> {
-    let ctx = Ctx::new(st, HashSet::new(), Some(root.to_owned()))?;
+    let ctx = Ctx::new(st, HashSet::new(), Some(root.to_owned()), None)?;
     match ctx.conversations(project, usize::MAX, None, None, Some(provider.name()), Some(sid)) {
         Ok(list) => Ok(!list.is_empty()),
         Err(e) if matches!(e.code, Some("erro_path_invalido" | "erro_projeto_nao_encontrado")) => Ok(false),
@@ -767,7 +797,8 @@ type Work = Box<dyn FnOnce(&Ctx) -> Result<Value, OpenError> + Send>;
 /// dele), as sessões vivas da lista, o trabalho fora do laço e o erro com o código.
 async fn serve(st: Arc<AppState>, peer: SocketAddr, req: Request, work: impl FnOnce(Option<&str>) -> Result<Work, Response>) -> Response {
     let (forward, owner) = match gate(&st, peer, &req).await { Ok(value) => value, Err(e) => return crate::auth::unavailable(e) };
-    let root = if owner { None } else { guest_root(&req) };
+    let viewer = if owner { None } else { req.extensions().get::<crate::login_guests::gate::Login>().map(|login| login.guest.clone()) };
+    let root = viewer.as_ref().map(|guest| hangar_workspace::real(&guest.root));
     if (!owner && root.is_none()) || req.method() != Method::GET { return pass(&st, req, &forward).await; }
     let query = match root { Some(_) => Some(without_accounts(req.uri().query())), None => req.uri().query().map(str::to_owned) };
     let work = match work(query.as_deref()) { Ok(work) => work, Err(response) => return response };
@@ -777,7 +808,7 @@ async fn serve(st: Arc<AppState>, peer: SocketAddr, req: Request, work: impl FnO
             .with_params(json!({"detalhe": e.code}))),
     };
     let worker = st.clone();
-    let done = tokio::task::spawn_blocking(move || Ctx::new(&worker, live, root).and_then(|ctx| work(&ctx))).await;
+    let done = tokio::task::spawn_blocking(move || Ctx::new(&worker, live, root, viewer).and_then(|ctx| work(&ctx))).await;
     let mut response = match done {
         Ok(Ok(body)) => json_response(StatusCode::OK, body),
         Ok(Err(error)) => crate::archive_history::reply(error),

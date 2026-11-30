@@ -229,7 +229,8 @@ async fn guest_ask_sends_only_its_own_excerpts() {
     let status = response.status();
     let body: Value = response.json().await.unwrap();
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(body["hits"].as_array().unwrap().iter().all(|h| h["cwd"] == super::search_route::NORMAL_CWD), "{body}");
+    assert!(body["hits"].as_array().unwrap().iter().all(|h| h["cwd"] == super::search_route::NORMAL_CWD && h["conta"] == ""
+        && h["config_dir"].is_null() && h["codex_account"].is_null() && h["session_name"].is_null()), "{body}");
     let (prompt, _) = cli.calls().remove(0);
     assert!(!prompt.contains("mobile-deliveries") && !body["hits"].as_array().unwrap().is_empty(), "{prompt}");
 }

@@ -86,7 +86,9 @@ fn refused(status: u16, code: &str, msg: &str, params: Value) -> Response {
 /// O convidado com login só lê trecho de conversa que o Arquivo dele mostra.
 fn guest_excerpt(st: &AppState, p: &Params, root: Option<&std::path::Path>) -> Response {
     let Some(root) = root else { return excerpt(st, p) };
-    let provider = AgentProvider::parse(p.provider.as_deref().unwrap_or("claude")).unwrap_or(AgentProvider::Claude);
+    let Some(provider) = AgentProvider::parse(p.provider.as_deref().unwrap_or("claude")) else {
+        return refused(400, "erro_provider_invalido", "provider invalido", json!({}));
+    };
     match crate::archive_list::guest_reaches(st, root, &p.project, &p.session_id, provider) {
         Ok(true) => excerpt(st, p),
         Ok(false) => refused(404, "erro_transcript_nao_encontrado", "transcript not found", json!({})),

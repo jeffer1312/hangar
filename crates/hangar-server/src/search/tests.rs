@@ -1521,14 +1521,14 @@ fn fast_scan_returns_exactly_what_the_sequential_scan_did() {
     for q in queries {
         let terms = super::hits::terms(q);
         for limit in [50, 7, 2] {
-            let fast = super::hits::scan_with(&env.index, &accounts, &terms, &live, limit, true);
-            let slow = super::hits::scan_with(&env.index, &accounts, &terms, &live, limit, false);
+            let fast = super::hits::scan_with(&env.index, &accounts, &terms, &live, limit, true, None);
+            let slow = super::hits::scan_with(&env.index, &accounts, &terms, &live, limit, false, None);
             assert_eq!(fast, slow, "q={q:?} limit={limit}");
             found += slow.0.len();
         }
     }
     assert!(found > 100, "as consultas acham trechos: {found}");
-    let ids = |q: &str| super::hits::scan_with(&env.index, &accounts, &super::hits::terms(q), &live, 50, true).0
+    let ids = |q: &str| super::hits::scan_with(&env.index, &accounts, &super::hits::terms(q), &live, 50, true, None).0
         .into_iter().filter_map(|h| h.event_id).filter(|id| id.starts_with('e') && id.len() == 2).collect::<Vec<_>>();
     assert_eq!((ids("configuracao"), ids("login"), ids("ação")), (vec!["e1".to_owned()], vec!["e2".to_owned(), "e3".to_owned()], vec!["e2".to_owned(), "e1".to_owned()]),
         "o `\\u` do JSON, a junção do `<system-reminder>` e o acento (D28: \"AÇÃO\" inteira antes de \"Configuração\")");

@@ -416,6 +416,10 @@ impl Index {
         let matches = |text: &str| short.is_empty() || { let f = fold(text); short.iter().all(|t| f.contains(t.as_str())) };
         let folded: Vec<String> = terms.iter().map(|t| fold(t)).collect();
         let conn = self.reader()?;
+        // O cwd de cada candidato é conferido uma vez por pasta.
+        let known = std::cell::RefCell::new(HashMap::<String, bool>::new());
+        let keep = |c: &Candidate| root.is_none_or(|root| c.row.cwd.as_deref().is_some_and(|cwd|
+            *known.borrow_mut().entry(cwd.to_owned()).or_insert_with(|| crate::archive_list::inside_root(root, cwd))));
         let mut batch: Vec<Candidate> = Vec::new();
         if long.is_empty() {
             // Só termos curtos: o FTS não forma trigrama; percorre do mais novo, dobrando aqui.
@@ -428,20 +432,30 @@ impl Index {
                 examined += 1;
                 if examined > SHORT_SCAN_ROWS { break; }
                 let c = Candidate::from_row(row)?;
-                if matches(&c.row.text) {
+                if matches(&c.row.text) && keep(&c) {
                     batch.push(c);
                     if batch.len() >= CANDIDATES { break; }
                 }
             }
         } else {
             let query = long.iter().map(|t| format!("\"{}\"", t.replace('"', "\"\""))).collect::<Vec<_>>().join(" AND ");
-            // Cada lote sai do FTS em rowid decrescente e para no LIMIT, como no Python.
+            // Cada lote sai do FTS em rowid decrescente e para no LIMIT, como no Python. O convidado pagina
+            // pelo rowid até juntar o lote inteiro dentro da pasta dele, como se as outras não existissem.
             let lot = |table: &str| -> Result<Vec<Candidate>, IndexError> {
                 let mut stmt = conn.prepare(&format!(
                     "SELECT {CANDIDATE_COLUMNS} FROM {table} JOIN msg m ON m.id = {table}.rowid JOIN files f ON f.id = m.file_id \
-                     WHERE {table} MATCH ?1 AND COALESCE(f.internal, 0) = 0 ORDER BY {table}.rowid DESC LIMIT ?2"))?;
-                let rows = stmt.query_map(rusqlite::params![query, CANDIDATES as i64], Candidate::from_row)?;
-                Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+                     WHERE {table} MATCH ?1 AND COALESCE(f.internal, 0) = 0 AND {table}.rowid < ?3 ORDER BY {table}.rowid DESC LIMIT ?2"))?;
+                let (mut out, mut before) = (Vec::new(), i64::MAX);
+                loop {
+                    let page = stmt.query_map(rusqlite::params![query, CANDIDATES as i64, before], Candidate::from_row)?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    let full = page.len() == CANDIDATES;
+                    if let Some(last) = page.last() { before = last.id; }
+                    out.extend(page.into_iter().filter(|c| keep(c)));
+                    if root.is_none() || !full || out.len() >= CANDIDATES { break; }
+                }
+                out.truncate(CANDIDATES);
+                Ok(out)
             };
             // Palavra inteira com lote próprio (D28): pedaço comum ("estoura") não tira do lote a
             // conversa velha com "tour" inteiro. Termo só de pontuação não forma palavra: fica na trigram.
@@ -451,8 +465,6 @@ impl Index {
             let seen: HashSet<i64> = batch.iter().map(|c| c.id).collect();
             batch.extend(lot("msg_fts")?.into_iter().filter(|c| !seen.contains(&c.id) && matches(&c.row.text)));
         }
-        // ponytail: os lotes do FTS já vieram com o teto de candidatos; raiz pequena pode achar menos.
-        if let Some(root) = root { batch.retain(|c| hits::inside(root, c.row.cwd.as_deref())); }
         Ok(Some(cap(batch, limit, &folded)))
     }
 

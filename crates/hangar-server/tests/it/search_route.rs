@@ -603,7 +603,10 @@ async fn guest_search_stays_inside_its_root() {
         let hits: Value = response.json().await.unwrap();
         let cwds: HashSet<&str> = hits.as_array().unwrap().iter().map(|h| h["cwd"].as_str().unwrap()).collect();
         assert_eq!(cwds, HashSet::from([NORMAL_CWD]), "{hits}");
+        assert!(hits.as_array().unwrap().iter().all(|h| h["conta"] == "" && h["config_dir"].is_null() && h["codex_account"].is_null()
+            && h["session_name"].is_null()), "conta e nome de sessão do dono ficam com o dono: {hits}");
         let owner = scene.search("rodada").await;
+        assert!(owner.as_array().unwrap().iter().any(|h| h["cwd"] == NORMAL_CWD && h["session_name"] == LIVE_NAME && h["conta"] != ""), "{owner}");
         let outside = owner.as_array().unwrap().iter().find(|h| h["cwd"] != NORMAL_CWD).expect("o dono acha fora da pasta").clone();
         let inside = &hits[0];
         let context = |hit: &Value| format!("http://{}/api/search/context?project={}&session_id={}&event_id={}", scene.address,
@@ -614,5 +617,43 @@ async fn guest_search_stays_inside_its_root() {
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
         let body: Value = response.json().await.unwrap();
         assert_eq!(body["detail"]["code"], "erro_transcript_nao_encontrado");
+        let response = client().get(format!("{}&provider=bogus", context(&outside))).bearer_auth(token).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["detail"]["code"], "erro_provider_invalido");
+    }
+}
+
+/// O dono enche o teto de candidatos com conversas mais novas fora da pasta do convidado; o convidado
+/// ainda acha a dele, com o índice (lote do FTS) e sem ele (varredura).
+#[tokio::test]
+async fn guest_search_finds_its_own_when_the_owner_fills_the_cap() {
+    for ready in [true, false] {
+        let scene = Scene::new(Opts { ready: false, live: None, fixtures: false, ..Opts::default() }).await;
+        let root = scene.home.join("ana");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(scene.home.join(".claude-a")).unwrap();
+        std::fs::write(scene.home.join(".claude-a/.credentials.json"), "{}").unwrap();
+        let write = |project: &str, sid: usize, cwd: &str, per: usize, mtime: u64| {
+            let dir = scene.home.join(".claude-a/projects").join(project);
+            std::fs::create_dir_all(&dir).unwrap();
+            let path = dir.join(format!("00000000-0000-4000-8000-{sid:012}.jsonl"));
+            let lines: String = (0..per).map(|k| format!("{}\n", json!({"type": "user", "uuid": format!("u{sid}-{k}"), "cwd": cwd,
+                "timestamp": "2026-10-01T10:00:00Z", "message": {"role": "user", "content": format!("quokka {k}")}}))).collect();
+            std::fs::write(&path, lines).unwrap();
+            set_mtime(&path, mtime);
+        };
+        write("-ana", 999, &root.to_string_lossy(), 1, T0);
+        if ready { scene.index.update().unwrap(); }
+        for i in 0..60 { write("-p", i, "/p", 40, T0 + 100 + i as u64); }
+        if ready { scene.index.update().unwrap(); }
+        let token = scene.guest(&root.to_string_lossy());
+        let response = client().get(format!("http://{}/api/search?q=quokka", scene.address)).bearer_auth(token).send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let hits: Value = response.json().await.unwrap();
+        let ids: Vec<&str> = hits.as_array().unwrap().iter().map(|h| h["event_id"].as_str().unwrap()).collect();
+        assert_eq!(ids, ["u999-0"], "índice pronto: {ready}");
+        let owner = scene.search("quokka").await;
+        assert!(owner.as_array().unwrap().iter().all(|h| h["event_id"] != "u999-0"), "o dono enche o teto: {owner}");
     }
 }

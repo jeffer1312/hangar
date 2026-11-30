@@ -3285,6 +3285,30 @@ fn a_chosen_folder_replaces_the_recorded_one() {
     assert_eq!((&raw["steps"][0]["status"], &raw["steps"][0]["body"]["detail"]["code"]), (&json!(400), &json!("erro_cwd_inexistente")));
 }
 
+/// O convidado retoma a conversa onde ela está; pedir outra pasta, que a levaria junto, é recusado
+/// sem mexer no transcript do dono.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_guest_resumes_in_place_and_never_moves_the_conversation() {
+    let as_guest = |s: &mut Value| s["steps"][0]["guest_root"] = json!("<ROOT>");
+    let (_, raw, _dir, _root) = run_resume_patched("archive_resume_claude", as_guest, |_| {});
+    assert_eq!(raw["steps"][0]["status"], 200, "{}", raw["steps"][0]["body"]);
+    let elsewhere = |s: &mut Value| {
+        s["steps"][0]["guest_root"] = json!("<ROOT>");
+        s["steps"][0]["json"] = json!({"cwd": "<ROOT>/escolhida"});
+    };
+    let (_, raw, _dir, root) = run_resume_patched("archive_resume_claude", elsewhere, |root| std::fs::create_dir(root.join("escolhida")).unwrap());
+    assert_eq!((&raw["steps"][0]["status"], &raw["steps"][0]["body"]["detail"]["code"]), (&json!(409), &json!("erro_retomada_convidado_mover")),
+        "{}", raw["steps"][0]["body"]);
+    let moved = hangar_workspace::worktrees::sanitize_cwd(&root.join("escolhida").to_string_lossy());
+    assert!(!walk_has(&root.join("home"), &moved), "a conversa ficou onde estava");
+}
+
+#[cfg(target_os = "linux")]
+fn walk_has(dir: &std::path::Path, name: &str) -> bool {
+    std::fs::read_dir(dir).into_iter().flatten().flatten().any(|e| e.file_name() == name || (e.path().is_dir() && !e.path().is_symlink() && walk_has(&e.path(), name)))
+}
+
 /// Com o padrão do servidor sem terminal, a conversa do Arquivo volta sem terminal (matriz, item 21): o
 /// sidecar leva a conversa retomada, nenhum pane nasce e a sessão é acordada.
 #[cfg(target_os = "linux")]

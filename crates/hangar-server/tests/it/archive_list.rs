@@ -183,6 +183,12 @@ async fn guest_archive_stays_inside_its_root() {
     for mode in [Mode::Index, Mode::NoIndex] {
         let h = Harness::new(mode).await;
         let token = h.guest(NORMAL_CWD);
+        let closed = |rel: &str| h.home.join(rel).canonicalize().unwrap().to_string_lossy().into_owned();
+        std::fs::write(h.home.join(".claude-a/closed-sessions.json"), json!({closed(MTIMES[8]): {"name": "nome-fechado", "closed_at": T0},
+            closed(MTIMES[13]): {"name": "sessao-do-dono", "closed_at": T0}}).to_string()).unwrap();
+        // Conta, caminhos das contas e nome de sessão do dono não chegam ao convidado.
+        let scrubbed = |v: &Value| v.as_array().unwrap().iter().all(|e| e["config_dir"].is_null() && e["conta"] == ""
+            && e["codex_home"].is_null() && e["codex_account"].is_null() && e["name"].is_null());
         let inside = |v: &Value| !v.as_array().unwrap().is_empty()
             && v.as_array().unwrap().iter().all(|e| e["cwd"].as_str().is_some_and(|c| Path::new(c).starts_with(NORMAL_CWD)));
         let (status, folders) = h.get_as(token, "/api/archive").await;
@@ -191,9 +197,13 @@ async fn guest_archive_stays_inside_its_root() {
         let (status, recent) = h.get_as(token, "/api/archive/recent").await;
         assert_eq!(status, 200, "{recent}");
         assert!(inside(&recent), "{recent}");
+        assert!(scrubbed(&recent), "{recent}");
         let (status, list) = h.get_as(token, &format!("/api/archive/{NORMAL_PROJECT}?config_dir=/conta/do/dono")).await;
         assert_eq!(status, 200, "a conta pedida não vale para o convidado: {list}");
         assert!(inside(&list), "{list}");
+        assert!(scrubbed(&list), "{list}");
+        let (_, owner_list) = h.get(&format!("/api/archive/{NORMAL_PROJECT}")).await;
+        assert!(owner_list.as_array().unwrap().iter().any(|e| e["name"] == "sessao-do-dono" && !e["config_dir"].is_null()), "{owner_list}");
         assert_eq!(h.get_as(token, &format!("/api/archive/{HANGAR}")).await.0, 404, "pasta de fora é inexistente");
         let (status, by_cwd) = h.get_as(token, &format!("/api/archive-por-cwd?cwd={}", enc("/home/jefferson/Projetos/hangar"))).await;
         assert_eq!((status, by_cwd), (200, json!([])));
@@ -205,6 +215,11 @@ async fn guest_archive_stays_inside_its_root() {
         let status = response.status().as_u16();
         let body: Value = response.json().await.unwrap();
         assert_eq!((status, body["detail"]["code"].as_str()), (404, Some("erro_transcript_nao_encontrado")), "retomar só do Arquivo dele: {body}");
+        let response = h.client.post(h.url(&format!("/api/archive/{HANGAR}/{HANGAR_SID}/resume"))).bearer_auth(token)
+            .json(&json!({"provider": "bogus"})).send().await.unwrap();
+        let status = response.status().as_u16();
+        let body: Value = response.json().await.unwrap();
+        assert_eq!((status, body["detail"]["code"].as_str()), (400, Some("erro_provider_invalido")), "{body}");
         let (_, owner) = h.get("/api/archive").await;
         assert!(owner.as_array().unwrap().iter().any(|f| f["project"] == HANGAR), "o dono continua vendo tudo: {owner}");
     }
@@ -1111,4 +1126,19 @@ async fn transferred_claude_without_a_snapshot_remains_listed_without_injected_p
     assert_eq!(folders.as_array().unwrap().iter().find(|folder|folder["project"] == project).unwrap()["count"],1);
     let (status,items)=h.get(&format!("/api/archive/{project}")).await;assert_eq!(status,200);assert_eq!(items.as_array().unwrap().len(),1);
     assert_eq!(items[0]["preview"],"");assert_eq!(items[0]["ultima"],"");
+}
+
+/// A conversa pedida pelo convidado é conferida sozinha: fora do índice, nenhum outro transcript abre.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn guest_history_opens_only_the_conversation_asked() {
+    let h = Harness::new(Mode::NoIndex).await;
+    let token = h.guest(NORMAL_CWD);
+    let roots = [h.home.join(".claude-a/projects"), h.home.join(".claude-b/projects")];
+    let opened = opened_during(&roots, async {
+        let (status, body) = h.get_as(token, &format!("/api/archive/{NORMAL_PROJECT}/{NORMAL_SID}/history")).await;
+        assert_eq!(status, 200, "{body}");
+    }).await;
+    let opened: std::collections::HashSet<PathBuf> = opened.into_iter().collect();
+    assert_eq!(opened, std::collections::HashSet::from([h.home.join(MTIMES[13])]));
 }

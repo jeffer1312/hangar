@@ -769,7 +769,8 @@ async fn resume_archived_as(st: &Arc<AppState>, project: &str, sid: &str, mut bo
     let caller = guest.as_ref().map_or(OpenCaller::Owner, |g| OpenCaller::Guest { root: g.root.clone() });
     if let OpenCaller::Guest { root } = &caller {
         let (worker, root, p, s) = (st.clone(), hangar_workspace::real(root), project.to_owned(), sid.to_owned());
-        let provider = super::AgentProvider::parse(&body.provider).unwrap_or(super::AgentProvider::Claude);
+        let provider = super::AgentProvider::parse(&body.provider)
+            .ok_or_else(|| OpenError::new(400, "erro_provider_invalido", "provider invalido"))?;
         let reaches = tokio::task::spawn_blocking(move || crate::archive_list::guest_reaches(&worker, &root, &p, &s, provider)).await
             .unwrap_or_else(|_| Err(OpenError::unfinished("a conferência da conversa não terminou")))?;
         if !reaches { return Err(OpenError::new(404, "erro_transcript_nao_encontrado", "transcript not found")); }

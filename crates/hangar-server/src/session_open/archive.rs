@@ -70,6 +70,13 @@ pub async fn open_as(host: &dyn super::open::OpenHost, plan: Plan, mut resolved:
     let to = resolved.spec.account.config_dir().map(str::to_owned);
     let from = plan.found.owner.clone();
     let target = if plan.relocated { hangar_workspace::worktrees::sanitize_cwd(&resolved.spec.cwd) } else { project.to_owned() };
+    // A conversa é do dono: o convidado retoma onde ela está, sem levá-la a outra conta ou pasta.
+    if matches!(caller, super::OpenCaller::Guest { .. }) && plan.provider == AgentProvider::Claude {
+        let dir = |d: Option<&str>| hangar_workspace::real(&d.map_or_else(|| server_projects.clone(), |d| Path::new(d).join("projects")));
+        if dir(from.as_deref()).join(project) != dir(to.as_deref()).join(&target) {
+            return Err(OpenError::new(409, "erro_retomada_convidado_mover", "a conversa teria de mudar de conta ou de pasta; o convidado só retoma onde ela está"));
+        }
+    }
     let moved = plan.provider == AgentProvider::Claude && move_conversation(&server_projects, project, &target, sid, from.as_deref(), to.as_deref())?;
     match super::open::open_session(host, resolved, caller).await {
         Ok(mut opened) => {
