@@ -1218,7 +1218,8 @@ pub fn guest_inside_repo(path: &str, root: &str) -> Result<()> {
 pub fn guest_inside_worktree(path: &str, root: &str) -> Result<()> {
     if worktree_residual::missing_git(Path::new(path)) {
         guest_inside(path, root)?;
-        return residual_main(path, &[root.to_owned()]).map_or(Ok(()), |main| guest_inside_repo(&main, root));
+        let main = residual_main(path, &[root.to_owned()]).ok_or_else(|| error(403, "root not allowed"))?;
+        return guest_inside_repo(&main, root);
     }
     guest_inside_repo(path, root)
 }
