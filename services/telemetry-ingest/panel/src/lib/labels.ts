@@ -447,6 +447,20 @@ export const CAUSES: Record<string, string> = {
   login_needed_expired: "o token de renovação da conta venceu",
   quick_backoff: "a renovação rápida ainda esperava passar a falha anterior",
   quick_cli: "a renovação rápida pelo CLI não trocou o token",
+  tls: "a conexão segura (TLS) falhou",
+  unreachable: "o endereço do servidor não estava ao alcance",
+  dns: "o nome do servidor não foi encontrado (DNS)",
+  refused: "o servidor recusou a conexão",
+  reset: "a conexão foi cortada no meio",
+  cancelled: "o pedido foi cancelado",
+  route_unproven: "o caminho até o servidor não foi confirmado",
+  server_starting: "o servidor ainda estava subindo",
+  json_invalid: "a resposta veio estragada (JSON inválido)",
+  http_401: "o servidor não reconheceu a credencial (401)",
+  http_405: "o servidor não aceita esse tipo de pedido nesse caminho (405)",
+  http_408: "o servidor desistiu de esperar o pedido (408)",
+  http_413: "o pedido era grande demais (413)",
+  http_501: "o servidor não tem esse recurso (501)",
 };
 
 // Códigos que os apps mandam nas falhas de rede e de lista (events::CLIENT_CODES).
