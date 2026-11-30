@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { _resetRotasForTests, configureApi, configureDiag, definirArmazem, type ConnectMachine, type Server } from '@hangar/core';
+import { _resetRotasForTests, configureApi, configureDiag, definirArmazem, intlLocale, type AccountDevice, type ConnectMachine, type Server } from '@hangar/core';
 
 const vault = vi.hoisted(() => new Map<string, string>());
 // Chave aqui: o cofre falha ao ler ou gravar só ela.
@@ -20,7 +20,8 @@ vi.mock('expo-secure-store', () => ({
 vi.mock('expo-constants', () => ({ default: { deviceName: 'fixture-phone' } }));
 
 import { useServers } from '../../stores/servers';
-import { CONNECT_SERVICE_URL, useConnect } from './connectStore';
+import { accessRequests, accountPhones, CONNECT_SERVICE_URL, deviceLegend, legendText, machineLegend, requestLegend, since, testGroup,
+  useConnect } from './connectStore';
 import * as m from '../../paraglide/messages';
 import codes from '../../../../packages/core/src/installCode.fixtures.json';
 
@@ -874,5 +875,61 @@ describe('religar o Connect', () => {
 
     expect(servers()[0].token).toBe('owner-password');
     expect(servers()[0].connectOff).toBeUndefined();
+  });
+});
+
+describe('listas e legendas da tela', () => {
+  // Meio do dia local: "hoje" não vira em nenhum fuso.
+  const NOW = new Date(2026, 10, 7, 12).getTime() / 1000;
+  const device = (id: string, extra: Partial<AccountDevice> = {}): AccountDevice =>
+    ({ device_id: id, name: id, status: 'approved', created_at: NOW - 86_400, approved_at: NOW - 3_600, revoked_at: null, ...extra });
+  beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date(NOW * 1000)); });
+
+  it('tempo desde: agora há pouco, minutos, horas, ontem e dias', () => {
+    expect([30, 300, 7_200, 90_000, 6 * 86_400].map((ago) => since(NOW - ago))).toEqual([m.connect_ago_now(), m.connect_ago_min({ n: 5 }),
+      m.connect_ago_hours({ n: 2 }), m.connect_ago_yesterday(), m.connect_ago_days({ n: 6 })]);
+  });
+
+  it('computador da conta fica fora de Celulares e o pedido dele entra em Pedidos; este aparelho e os de teste à parte', () => {
+    const rows = [device('self'), device('moto'), device('pixel', { last_used: NOW - 60 }), device('pc', { kind: 'machine' }), device('pc-new', { kind: 'machine', status: 'pending' }),
+      device('emu1', { test: true }), device('emu2', { test: true }), device('old', { status: 'revoked' }), device('self-pending', { status: 'pending' })];
+    const phones = accountPhones(rows, 'self');
+    expect(phones.self?.device_id).toBe('self');
+    // O usado por último primeiro; sem uso, no fim.
+    expect(phones.phones.map((row) => row.device_id)).toEqual(['pixel', 'moto']);
+    expect(phones.tests.map((row) => row.device_id)).toEqual(['emu1', 'emu2']);
+    expect(phones.total).toBe(5);
+    expect(accessRequests(rows, 'self-pending').map((row) => row.device_id)).toEqual(['pc-new']);
+    expect(accountPhones(null).total).toBe(0);
+  });
+
+  it('a legenda leva cidade, uso e liberação, e campo ausente some sem deixar separador', () => {
+    expect(deviceLegend(device('a', { city: 'Uberlândia, MG', last_used: NOW - 300 }))).toEqual([{ city: 'Uberlândia, MG' },
+      { text: m.connect_used({ when: m.connect_ago_min({ n: 5 }) }) }, { text: m.connect_released_today() }]);
+    // Serviço antigo: sem cidade nem uso.
+    expect(legendText(deviceLegend(device('b')))).toBe(m.connect_released_today());
+    expect(deviceLegend(device('c', { approved_at: null, city: null, last_used: null }))).toEqual([]);
+    expect(legendText(requestLegend(device('d', { created_at: NOW - 10, install_code: 'AB12-CD34', city: 'São Paulo, SP' }))))
+      .toBe(`São Paulo, SP · ${m.connect_ago_now()} · ${m.connect_request_code({ code: 'AB12-CD34' })}`);
+    expect(legendText(requestLegend(device('e', { created_at: NOW - 10 })))).toBe(m.connect_ago_now());
+  });
+
+  it('os de teste numa linha: nome, cidade e uso do mais recente, liberados na data do último', () => {
+    const group = testGroup([device('emu1', { last_used: NOW - 600, city: 'Recife, PE', approved_at: NOW - 3 * 86_400 }),
+      device('emu2', { last_used: NOW - 60, city: 'Uberlândia, MG', approved_at: NOW - 2 * 86_400 })]);
+    expect(group.name).toBe('emu2');
+    const date = new Date((NOW - 2 * 86_400) * 1000).toLocaleDateString(intlLocale(), { day: '2-digit', month: '2-digit' });
+    expect(legendText(group.legend)).toBe(`Uberlândia, MG · ${m.connect_used({ when: m.connect_ago_min({ n: 1 }) })} · ${m.connect_released_many_on({ date })}`);
+  });
+
+  it('computador: no ar com a cidade, desligado com quando e onde foi visto, e no seu app', () => {
+    const pc: ConnectMachine = { machine_id: 'pc', name: 'pc', host: 'pc.acme.hangar.dev.br', online: true, city: 'Uberlândia, MG' };
+    expect(machineLegend(pc, true)).toEqual([{ dot: 'on', text: m.connect_computer_online() }, { city: 'Uberlândia, MG' },
+      { text: m.connect_computer_in_your_app() }]);
+    expect(machineLegend({ ...pc, online: false, last_seen: NOW - 6 * 86_400, city: 'São Paulo, SP' }, false)).toEqual([
+      { dot: 'off', text: m.connect_computer_off() }, { text: m.connect_seen_in({ when: m.connect_ago_days({ n: 6 }) }), city: 'São Paulo, SP' }]);
+    expect(machineLegend({ ...pc, online: false, last_seen: NOW - 86_400, city: null }, false)[1]).toEqual({ text: m.connect_seen({ when: m.connect_ago_yesterday() }) });
+    // Serviço antigo: só o estado.
+    expect(machineLegend({ machine_id: 'x', name: 'x', host: 'x.acme.hangar.dev.br', online: false }, false)).toEqual([{ dot: 'off', text: m.connect_computer_off() }]);
   });
 });

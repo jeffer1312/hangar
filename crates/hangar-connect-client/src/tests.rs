@@ -572,3 +572,10 @@ async fn password_reset_by_code_signs_in() {
     let partial = self::client(|_| json(200, json!({"token": "new-token"})));
     assert_eq!(code(partial.confirm_password_reset(SERVICE, "acme", "123456", "senha-nova").await), Code::ConnectResponseInvalid);
 }
+
+#[test]
+fn a_null_test_flag_is_read_as_false() {
+    let row = json!({"device_id": "d1", "name": "iPhone", "status": "approved", "created_at": 1.0, "test": null});
+    let device: crate::AccountDevice = serde_json::from_value(row).unwrap();
+    assert!(!device.test);
+}

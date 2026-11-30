@@ -14,6 +14,7 @@ mod code_comments;
 mod compact_idle;
 mod composer_history;
 mod connect_approval;
+mod connect_devices;
 mod connect_email;
 mod connect_remove_computer;
 mod connect_sign_in;
@@ -132,6 +133,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "entrar-pelo-connect" => Some(connect_sign_in::render),
         "email-do-connect" => Some(connect_email::render),
         "connect-remover-computador" => Some(connect_remove_computer::render),
+        "aparelhos-do-connect" => Some(connect_devices::render),
         "portas-da-sessao" => Some(session_ports::render),
         "antigravity" => Some(antigravity::render),
         "termos-antigravity" => Some(agy_terms::render),

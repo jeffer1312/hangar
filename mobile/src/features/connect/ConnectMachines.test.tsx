@@ -160,7 +160,7 @@ it('liberado, as ligadas vêm marcadas, a desligada não marca, e Entrar pede s�
   // Desligada não é marcável: a linha abre o detalhe dela.
   expect(el.querySelector('[role="checkbox"][aria-label="pc5"]')).toBeNull();
   expect(button('pc5')).toBeTruthy();
-  expect(el.textContent).toContain(m.connect_machine_off_now());
+  expect(el.textContent).toContain(m.connect_computer_off());
   // Nada é pedido antes do toque.
   expect(serviceCalls().some((call) => /^\/v1\/machines\/\w+\/devices$/.test(call.url.pathname))).toBe(false);
 
@@ -183,12 +183,13 @@ it('o pedido esperando aparece no topo, com o mesmo código do celular que pediu
   const text = el.textContent ?? '';
   expect(text).toContain(m.connect_request_help());
   expect(text).toContain(m.connect_request_code({ code }));
-  expect(text).toContain(m.connect_account_device_asked({ when: m.tempo_min_atras({ n: 2 }) }));
-  // Pedido antes dos computadores, e os computadores antes dos celulares.
-  const request = text.indexOf(m.connect_request_title({ name: 'Pixel' }));
+  expect(text).toContain(m.connect_ago_min({ n: 2 }));
+  // Pedidos, depois celulares, depois computadores.
+  const request = text.indexOf(m.connect_requests_title());
   expect(request).toBeGreaterThanOrEqual(0);
-  expect(request).toBeLessThan(text.indexOf(m.connect_computers_title()));
-  expect(text.indexOf(m.connect_computers_title())).toBeLessThan(text.indexOf(m.connect_devices_all()));
+  expect(request).toBeLessThan(text.indexOf(m.connect_request_title({ name: 'Pixel' })));
+  expect(request).toBeLessThan(text.indexOf(m.connect_devices_all()));
+  expect(text.indexOf(m.connect_devices_all())).toBeLessThan(text.indexOf(m.connect_account_computers_title()));
   // O pendente não se repete como linha da lista de celulares.
   expect(button('Pixel')).toBeUndefined();
 });
@@ -205,7 +206,7 @@ it('Liberar no pedido confirma e libera com a credencial deste aparelho; os libe
   await render();
   await vi.waitFor(() => expect(button(m.connect_request_release_label({ name: 'Pixel' }))).toBeTruthy());
   expect(button('Moto')).toBeTruthy();
-  expect(el.textContent).toContain(m.connect_phone_released({ when: m.tempo_min_atras({ n: 2 }) }));
+  expect(el.textContent).toContain(m.connect_released_today());
   expect(el.textContent).toContain('fixture-phone');
   expect(el.textContent).not.toContain('fixture-gone');
 
@@ -216,6 +217,67 @@ it('Liberar no pedido confirma e libera com a credencial deste aparelho; os libe
   await vi.waitFor(() => expect(serviceCalls().filter((call) => call.url.pathname === '/v1/devices/ad2/approve')
     .map((call) => `${call.method} ${call.device}`)).toEqual(['POST ad1']));
   alert.mockRestore();
+});
+
+it('computador da conta sai de Celulares; o pedido de um computador fica em Pedidos de acesso', async () => {
+  deviceStatus = 'approved';
+  accountRows = [row('ad1', 'iPhone', 'approved'), { ...row('ad3', 'Moto', 'approved'), approved_at: CREATED_AT },
+    { ...row('m1', 'notebook', 'approved'), kind: 'machine' }, { ...row('m2', 'casa', 'pending'), kind: 'machine' }];
+  await render();
+  await vi.waitFor(() => expect(button('Moto')).toBeTruthy());
+  expect(button('notebook')).toBeUndefined();
+  expect(el.textContent).not.toContain('notebook');
+  expect(button(m.connect_request_release_label({ name: 'casa' }))).toBeTruthy();
+  // Este aparelho e o Moto: o computador não conta.
+  expect(el.textContent).toContain(`${m.connect_devices_all()}  2`);
+  expect(el.textContent).toContain(`${m.connect_requests_title()}  1`);
+  // A dica do tour aponta a lista de celulares.
+  expect(useAnchors.getState().onScreen).toContain('connect-phones');
+});
+
+it('aparelhos de teste viram uma linha só, e Tirar os N tira o acesso de cada um', async () => {
+  deviceStatus = 'approved';
+  const test = (id: string, name: string, used: number) => ({ ...row(id, name, 'approved'), approved_at: CREATED_AT, test: true, last_used: used, city: 'Uberlândia, MG' });
+  accountRows = [row('ad1', 'iPhone', 'approved'), test('t1', 'Emulador A', CREATED_AT - 600), test('t2', 'Emulador B', CREATED_AT - 60), test('t3', 'Emulador C', CREATED_AT - 3600)];
+  let confirmRevoke: (() => void) | undefined;
+  const { Alert } = await import('react-native');
+  const alert = vi.spyOn(Alert, 'alert').mockImplementation((_t, _b, buttons) => {
+    confirmRevoke = (buttons as { text: string; onPress?: () => void }[] | undefined)?.find((b) => b.text === m.connect_phones_test_revoke({ n: 3 }))?.onPress;
+  });
+  await render();
+  const label = `Emulador B, ${m.connect_phones_test({ n: 3 })}`;
+  await vi.waitFor(() => expect(button(label)).toBeTruthy());
+  for (const name of ['Emulador A', 'Emulador C']) expect(el.textContent).not.toContain(name);
+  const text = el.textContent ?? '';
+  expect(text).toContain(m.connect_phones_test_revoke({ n: 3 }));
+  // Cidade e uso do mais recente (o B), liberados hoje.
+  expect(text).toContain('Uberlândia, MG');
+  expect(text).toContain(m.connect_used({ when: m.connect_ago_min({ n: 3 }) }));
+  expect(text).toContain(m.connect_released_many_today());
+
+  await act(async () => button(label)!.click());
+  expect(alert.mock.calls.at(-1)![0]).toBe(m.connect_phones_test_revoke_title({ n: 3 }));
+  await act(async () => confirmRevoke!());
+  await vi.waitFor(() => expect(serviceCalls().filter((call) => call.method === 'DELETE').map((call) => `${call.url.pathname} ${call.device}`).sort())
+    .toEqual(['/v1/devices/t1 ad1', '/v1/devices/t2 ad1', '/v1/devices/t3 ad1']));
+  alert.mockRestore();
+});
+
+it('computador mostra no ar ou desligado com a cidade, quando foi visto e se já está no app, e a contagem no título', async () => {
+  deviceStatus = 'approved';
+  machinesFail = false;
+  const pc1: ConnectMachine = { machine_id: 'pc1', name: 'pc1', host: 'pc1.acme.hangar.dev.br', online: true, city: 'Uberlândia, MG' };
+  const mac: ConnectMachine = { machine_id: 'mac', name: 'mac', host: 'mac.acme.hangar.dev.br', online: false, city: 'São Paulo, SP',
+    last_seen: CREATED_AT - 6 * 86_400 };
+  machineList = [pc1, mac];
+  await render();
+  await vi.waitFor(() => expect(button('pc1')).toBeTruthy());
+  const text = el.textContent ?? '';
+  expect(text).toContain(`${m.connect_account_computers_title()}  ${m.connect_computers_count({ n: 2, online: 1 })}`);
+  expect(text).toContain(m.connect_computer_online());
+  expect(text).toContain(m.connect_computer_in_your_app());
+  expect(text).toContain(m.connect_seen_in({ when: m.connect_ago_days({ n: 6 }) }));
+  expect(text).toContain('São Paulo, SP');
 });
 
 async function type(label: string, value: string) {

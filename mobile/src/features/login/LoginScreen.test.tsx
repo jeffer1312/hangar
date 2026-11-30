@@ -176,8 +176,8 @@ describe('entrar no Hangar', () => {
       expect(el.textContent).toContain('fixture-pc');
       expect(el.textContent).not.toContain(m.connect_release_title());
     });
-    expect(el.textContent).toContain(m.connect_computers_title());
-    expect(el.textContent).toContain(m.connect_machine_off_now());
+    expect(el.textContent).toContain(m.connect_account_computers_title());
+    expect(el.textContent).toContain(m.connect_computer_off());
   });
 
   it('convidada vê as máquinas liberadas, marca e entra nelas', async () => {

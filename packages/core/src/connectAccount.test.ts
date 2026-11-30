@@ -87,6 +87,14 @@ describe('conta do Connect', () => {
     expect(calls[0].auth).toBe('Bearer account-token');
   });
 
+  it('a lista de máquinas leva a credencial do aparelho e aceita quando e onde cada uma foi vista', async () => {
+    const seen = { ...machine, last_seen: 1796000000.5, city: 'Uberlândia, MG' };
+    const calls = network(() => json([seen, { ...machine, machine_id: 'm2', last_seen: null, city: null }]));
+    const device = { id: 'ad1', secret: 'ad-secret' };
+    expect((await listMachines({ ...session, device }))[0]).toEqual(seen);
+    expect([calls[0].auth, calls[0].headers.get('x-hangar-device')]).toEqual(['Bearer account-token', 'ad1']);
+  });
+
   it.each([
     { machine_id: 7, name: 'pc1', host: 'pc1.acme.hangar.dev.br', online: true },
     { name: 'pc1', host: 'pc1.acme.hangar.dev.br', online: true },
@@ -382,8 +390,14 @@ describe('aparelho da conta', () => {
     expect(without.install_code).toBeNull();
   });
 
+  it('aceita o uso, a cidade e a marca de teste de cada aparelho', async () => {
+    const used = { ...row, last_used: 1796000000.5, city: 'Uberlândia, MG', test: true };
+    network(() => json([used, { ...row, device_id: 'ad3', last_used: null, city: null, test: false }]));
+    expect((await listAccountDevices(released))[0]).toEqual(used);
+  });
+
   it.each([{ ...row, status: 'denied' }, { ...row, created_at: 'ontem' }, { ...row, name: 7 }, { ...row, approved_at: 'x' },
-    { ...row, install_code: 7 }])(
+    { ...row, install_code: 7 }, { ...row, last_used: 'ontem' }, { ...row, city: 7 }, { ...row, test: 'sim' }])(
     'recusa linha da lista fora do contrato: %j', async (item) => {
       network(() => json([row, item]));
       await expect(listAccountDevices(released)).rejects.toMatchObject({ code: 'connect_response_invalid' });

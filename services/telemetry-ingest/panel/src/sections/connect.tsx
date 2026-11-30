@@ -87,7 +87,7 @@ function Account({ a }: { a: ConnectAccount }) {
                   <span className={cn("size-2 shrink-0 rounded-full", m.online ? "bg-ok" : "bg-faint")} />
                   <Mono>{m.name}</Mono>
                   {m.status === "pending" ? <span className="rounded-full bg-warn/15 px-2 py-0.5 text-[11.5px] text-warn">esperando liberação</span> : null}
-                  <span className="ml-auto text-[12px] text-muted-foreground">{m.online ? "online" : m.last_seen ? "visto " + since(m.last_seen) : "nunca conectou"}</span>
+                  <span className="ml-auto text-[12px] text-muted-foreground">{[m.city, m.online ? "online" : m.last_seen ? "visto " + since(m.last_seen) : "nunca conectou"].filter(Boolean).join(" · ")}</span>
                 </li>
               ))}
             </ul>
@@ -101,8 +101,10 @@ function Account({ a }: { a: ConnectAccount }) {
                 <li key={i} className="flex min-h-8 items-center gap-2 text-[13px]">
                   <Smartphone className="size-3.5 shrink-0 text-faint" strokeWidth={1.75} />
                   <span className="min-w-0 truncate">{d.name}</span>
+                  {d.test ? <span className="shrink-0 rounded-full bg-warn/15 px-2 py-0.5 text-[11.5px] text-warn">teste</span> : null}
                   <span className={cn("ml-auto shrink-0 text-[12px]", d.status === "approved" ? "text-muted-foreground" : "text-warn")}>
-                    {d.status === "approved" ? "liberado " + (d.approved_at ? date(d.approved_at) : "") : "esperando liberação"}
+                    {[d.city, d.last_used ? "usado " + since(d.last_used) : null,
+                      d.status === "approved" ? "liberado " + (d.approved_at ? date(d.approved_at) : "") : "esperando liberação"].filter(Boolean).join(" · ")}
                   </span>
                 </li>
               ))}
@@ -116,7 +118,7 @@ function Account({ a }: { a: ConnectAccount }) {
 
 function Accounts({ accounts }: { accounts: ConnectAccount[] }) {
   return (
-    <Block title="Contas" explain="Máquina online é a que falou com o Connect no último minuto e meio. Aparelho revogado não aparece."
+    <Block title="Contas" explain="Máquina online é a que falou com o Connect no último minuto e meio. Aparelho revogado não aparece. Cidade aproximada pelo endereço de rede, com dados da DB-IP."
       items={accounts} text={a => [a.name, ...a.machines.map(m => m.name), ...a.devices.map(d => d.name)].join(" ")}>
       {shown => shown.length ? <ul className="divide-y">{shown.map(a => <Account key={a.name} a={a} />)}</ul> : <Empty>Nenhuma conta criada ainda.</Empty>}
     </Block>

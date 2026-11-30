@@ -22,13 +22,18 @@ const APPROVAL_WINDOW_MS = 10 * 60_000;
 /** Credencial deste aparelho na conta (`POST /v1/devices`); vai ao serviço, nunca à máquina. */
 export interface AccountDeviceKey { id: string; secret: string }
 export interface AccountSession { serviceUrl: string; token: string; device?: AccountDeviceKey }
-export interface ConnectMachine { machine_id: string; name: string; host: string; online: boolean }
+/** `last_seen` (segundos) e `city`: serviço antigo não manda. */
+export interface ConnectMachine { machine_id: string; name: string; host: string; online: boolean; last_seen?: number | null; city?: string | null }
 export type AccountDeviceStatus = 'pending' | 'approved' | 'revoked';
 /** Linha de `GET /v1/devices`; tempos em segundos. `install_code`: o mesmo código que o celular mostra (`installCode`),
  *  pronto do serviço, que nunca manda o `install_id`; ausente em serviço antigo ou aparelho sem identificador. */
 export interface AccountDevice {
   device_id: string; name: string; status: AccountDeviceStatus; created_at: number; approved_at: number | null; revoked_at: number | null;
   install_code?: string | null;
+  /** `machine` (PC da conta) ou `device`; serviço antigo não manda e todo mundo é aparelho. */
+  kind?: string;
+  /** Último pedido do aparelho ao serviço, cidade aproximada do endereço dele e emulador pelo nome; serviço antigo não manda. */
+  last_used?: number | null; city?: string | null; test?: boolean | null;
 }
 
 const fail = (code: string, status?: number, fromService = false) => Object.assign(new Error(code), { code, status }, fromService ? { fromService } : {});
@@ -84,6 +89,7 @@ export async function deviceStatus(session: AccountSession & { device: AccountDe
 }
 
 const when = (value: unknown) => typeof value === 'number' && Number.isFinite(value);
+const optional = (value: unknown, type: 'string' | 'number') => value === undefined || value === null || typeof value === type;
 
 /** Aparelhos da conta; só responde a aparelho liberado. */
 export async function listAccountDevices(session: AccountSession): Promise<AccountDevice[]> {
@@ -92,7 +98,8 @@ export async function listAccountDevices(session: AccountSession): Promise<Accou
     const row = record(item);
     return filled(row.device_id) && typeof row.name === 'string' && STATUSES.includes(row.status) && when(row.created_at)
       && (row.approved_at === null || when(row.approved_at)) && (row.revoked_at === null || when(row.revoked_at))
-      && (row.install_code === undefined || row.install_code === null || typeof row.install_code === 'string');
+      && optional(row.install_code, 'string') && optional(row.city, 'string') && (optional(row.last_used, 'number') && (row.last_used == null || when(row.last_used)))
+      && (row.test == null || typeof row.test === 'boolean');
   };
   if (!Array.isArray(rows) || !rows.every(valid)) throw fail('connect_response_invalid');
   return rows;
@@ -257,10 +264,12 @@ export async function signInAnywhere(name: string, password: string, deps: SignI
 }
 
 export async function listMachines(session: AccountSession): Promise<ConnectMachine[]> {
-  const machines = await request(session.serviceUrl, '/v1/machines', { headers: { Authorization: `Bearer ${session.token}` } });
+  // A credencial do aparelho vai junto: o serviço marca o uso e a cidade dele.
+  const machines = await request(session.serviceUrl, '/v1/machines', { headers: auth(session) });
   const valid = (item: unknown): item is ConnectMachine => {
-    const { machine_id: id, name, host, online } = record(item);
-    return filled(id) && filled(name) && filled(host) && typeof online === 'boolean';
+    const { machine_id: id, name, host, online, last_seen: seen, city } = record(item);
+    return filled(id) && filled(name) && filled(host) && typeof online === 'boolean'
+      && optional(seen, 'number') && (seen == null || when(seen)) && optional(city, 'string');
   };
   if (!Array.isArray(machines) || !machines.every(valid)) throw fail('connect_response_invalid');
   return machines;
