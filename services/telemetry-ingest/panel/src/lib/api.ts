@@ -1,6 +1,6 @@
 import { keepPreviousData, QueryCache, QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import type { Summary, Trail } from "./types";
+import type { ConnectOverview, Summary, Trail } from "./types";
 
 export class HttpError extends Error {
   readonly status: number;
@@ -53,6 +53,18 @@ export function useTrail(machine: string | undefined, day: string | undefined) {
     queryFn: ({ signal }) => api<Trail>("/panel/trail?" + new URLSearchParams({ machine: machine!, day: day! }), { signal }),
     enabled: !!machine && !!day,
     placeholderData: keepPreviousData,
+  });
+}
+
+// O Connect não avisa por canal ao vivo: relê a cada minuto com a página visível.
+export function useConnect() {
+  // Sem configuração ou conta que não é do dono: a resposta não muda até o próximo deploy, não relê.
+  const off = (e: unknown) => e instanceof HttpError && (e.code === "connect_off" || e.code === "connect_forbidden");
+  return useQuery({
+    queryKey: ["connect"],
+    queryFn: ({ signal }) => api<ConnectOverview>("/panel/connect", { signal }),
+    refetchInterval: q => (off(q.state.error) ? false : REFRESH_MS),
+    retry: (n, e) => !off(e) && !isUnauthorized(e) && n < 3,
   });
 }
 
