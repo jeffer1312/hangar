@@ -177,7 +177,7 @@ async fn log_lines(st: Arc<AppState>, telemetry: Arc<Telemetry>, mut lines: toki
 }
 
 /// O último retrato pronto da lista entra a cada lote, sem pedir outro; specs, contas e máquinas são
-/// relidos a cada 30 s. Sem retrato pronto, um pedido à lista na mesma cadência.
+/// relidos a cada lote (`REFRESH`). Sem retrato pronto, um pedido à lista na mesma cadência.
 async fn refresh_names(st: &AppState, book: &mut NameBook, now: Duration) {
     let due = book.due(now);
     let sessions: Option<Vec<String>> = match st.list.last_rows() {

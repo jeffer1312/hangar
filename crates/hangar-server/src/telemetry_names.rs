@@ -1,7 +1,7 @@
 //! Os nomes que a limpeza tira das linhas de log: toda sessão vista hoje e ontem (não só as abertas,
 //! senão a linha de uma sessão que não abriu ou fechou levaria o nome), os specs, as contas, o
-//! usuário do sistema, esta máquina e as do `peers.json`. Releitura a cada 30 s no máximo; leitura que
-//! falha mantém o último conjunto bom.
+//! usuário do sistema, esta máquina e as do `peers.json`. Releitura a cada lote; leitura que falha
+//! mantém o último conjunto bom.
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use crate::telemetry_scrub::{Names, Words};
 
-pub(crate) const REFRESH: Duration = Duration::from_secs(30);
+/// O lote sai no máximo uma vez por segundo: cada um relê os specs, e o nome da sessão que acabou de
+/// nascer e já falhou entra antes da limpeza.
+pub(crate) const REFRESH: Duration = Duration::from_secs(1);
 
 /// O que não vem da lista de sessões: specs, contas e máquinas.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -154,13 +156,13 @@ mod tests {
     }
 
     #[test]
-    fn a_failed_read_keeps_the_last_good_set_and_waits_30s() {
+    fn a_failed_read_keeps_the_last_good_set_and_waits_for_the_next_batch() {
         let mut book = NameBook::default();
         assert!(book.due(Duration::ZERO));
         book.see("2026-11-27", Vec::new());
         book.read(Duration::ZERO, None);
         assert!(book.words().is_none(), "sem conjunto bom, a linha não sai");
-        assert!(!book.due(Duration::from_secs(29)));
+        assert!(!book.due(REFRESH - Duration::from_millis(1)));
         assert!(book.due(REFRESH));
         book.read(REFRESH, Some(local(&["estudio-02"])));
         book.read(REFRESH * 2, None);
