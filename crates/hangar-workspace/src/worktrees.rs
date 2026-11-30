@@ -1206,8 +1206,8 @@ pub fn guest_inside(path: &str, root: &str) -> Result<()> {
 /// `guest_inside` do repositório e do principal dele: o git de uma worktree também grava no principal.
 pub fn guest_inside_repo(path: &str, root: &str) -> Result<()> {
     guest_inside(path, root)?;
-    let main = repo_root_of(path).map(|top| main_repo_of(&top));
-    main.map_or(Ok(()), |main| guest_inside(&main, root))
+    let top = repo_root_of(path).ok_or_else(|| error(404, "repositório não encontrado"))?;
+    guest_inside(&main_repo_of(&top), root)
 }
 
 pub fn allowed_fetch_repo(path: &str, roots: &[String]) -> Result<String> {

@@ -608,7 +608,10 @@ pub fn confined_target(cwd: &Path, root: &Path, location: &Path, name: &str) -> 
     let parent = PathBuf::from(worktree_parent(cwd, root, location).ok_or_else(|| error(409, "pasta sem repositório Git"))?);
     let target = parent.join(name);
     let linked = [location, parent.as_path(), target.as_path()].into_iter()
-        .any(|step| std::fs::symlink_metadata(step).is_ok_and(|m| m.file_type().is_symlink()));
+        .any(|step| match std::fs::symlink_metadata(step) {
+            Ok(meta) => meta.file_type().is_symlink(),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        });
     if linked || !real(&target).starts_with(real(root)) {
         return Err(error(403, "a pasta da worktree sai da pasta autorizada"));
     }

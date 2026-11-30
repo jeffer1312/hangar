@@ -104,7 +104,7 @@ fn reach_repo(guest: Option<&Guest>, path: &str) -> hangar_workspace::Result<()>
 /// A lista do convidado sem as worktrees de fora da pasta dele, nem o repositório que ficou sem nenhuma.
 fn keep_inside(repos: &mut Value, guest: &Guest) {
     let root = guest_root(guest);
-    let Some(list) = repos.as_array_mut() else { return };
+    let Some(list) = repos.as_array_mut() else { *repos = json!([]); return };
     for repo in list.iter_mut() {
         if let Some(found) = repo["worktrees"].as_array_mut() {
             found.retain(|w| w["path"].as_str().is_some_and(|p| worktrees::guest_inside(p, &root).is_ok()));
