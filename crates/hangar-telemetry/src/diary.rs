@@ -531,7 +531,7 @@ mod tests {
         let crash = |site: &str| detail_of(&[line("2026-11-27T10:00:00Z", "owner_screen", "app.crash", "erro",
             json!({"cliente": "native", "codigo": "panic", "panic_at": site}))]).records[0].ctx_first["panic_at"].clone();
         assert_eq!(crash("desktop-native.src.interaction:171"), "desktop-native.src.interaction:171");
-        assert_eq!(crash("C:/Users/mayron/x.rs:1"), "other", "caminho fora do código do Hangar não sai");
+        assert_eq!(crash("C:/Users/u/x.rs:1"), "other", "caminho fora do código do Hangar não sai");
     }
 
     #[test]

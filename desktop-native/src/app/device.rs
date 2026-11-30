@@ -1338,7 +1338,7 @@ impl Unsent {
 }
 
 impl ClientTelemetry {
-    /// Do pânico só fica o "houve": o texto leva caminho e mensagem.
+    /// Do pânico ficam o "houve" e o lugar (`panic_at`); o texto, que leva caminho e mensagem, nunca sai.
     pub(super) fn new(crash: Option<&crate::Crash>) -> Self {
         let unsent = Unsent { crashed: AtomicBool::new(crash.is_some()), ..Unsent::default() };
         Self { visible: VisibleTime::default(), visible_since: None, chat_open: None, app_ready_pending: true, settings_probe: 0, settings_day: HashMap::new(),
