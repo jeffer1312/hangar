@@ -70,6 +70,9 @@ pub struct Entry {
     /// No Claude, a última linha da conversa principal vista com o turno aberto.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_line: Option<String>,
+    /// O convidado com login dono da sessão nesta vida: ela volta com ele, nunca com o dono.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest: Option<String>,
 }
 
 /// O spec com que a sessão volta: o gravado, com o modo da hora em que caiu. No Codex o modo
@@ -392,7 +395,7 @@ async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String,
     // que voltou viva sai pelo `forget_live` do próximo tique.
     let name = entry.name.clone();
     if super::fallen::insert_unless_forgotten(&home, &name, started, super::fallen::Fallen { key, provider: entry.provider,
-        conversation: entry.conversation, permission_mode: entry.permission_mode, cwd, died_at: now(), cause: cause.clone(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: None }) {
+        conversation: entry.conversation, permission_mode: entry.permission_mode, cwd, died_at: now(), cause: cause.clone(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: None, guest: entry.guest }) {
         tracing::warn!(session = %name, %cause, %unit, "o systemd derrubou a sessão; ela fica na lista para reabrir");
     }
 }
@@ -473,7 +476,9 @@ async fn alive(st: &crate::routes::AppState, home: &Path, program: &std::ffi::Os
         };
         let transcript = row.jsonl.clone().filter(|_| row.tracked
             && hangar_api::session::runtime_key(row.lifecycle_id.as_deref()).is_none_or(|observed| observed == key));
-        out.insert(key, Entry { name: row.name.clone(), provider, conversation, transcript, permission_mode, missing_since: None, unit, turn_open, last_line });
+        // Sem saber de quem é a sessão, a fotografia não muda: a velha ainda sabe.
+        let guest = crate::login_guests::gate::current_guest(st, &row.name).await.ok()?;
+        out.insert(key, Entry { name: row.name.clone(), provider, conversation, transcript, permission_mode, missing_since: None, unit, turn_open, last_line, guest });
     }
     Some(out)
 }
@@ -620,7 +625,7 @@ fn last_claude_mode(transcript: &Path) -> std::io::Result<Option<String>> {
 }
 
 /// Reabre uma sessão pelo spec gravado, na conversa dela; devolve o código da falha.
-async fn reopen(host: &super::server::ServerHost, key: &str, entry: &Entry, orphan: Option<&super::fallen::Fallen>) -> Result<(), String> {
+async fn reopen(host: &super::server::ServerHost, st: &crate::routes::AppState, key: &str, entry: &Entry, orphan: Option<&super::fallen::Fallen>) -> Result<(), String> {
     let (home, projects) = (super::open::OpenHost::home(host), super::open::OpenHost::server_projects(host));
     let mut resolved = if orphan.is_some() { resolve_orphan(home, &projects, key, entry) }
         else { resolved_for(home, &projects, key, entry) }?;
@@ -631,10 +636,14 @@ async fn reopen(host: &super::server::ServerHost, key: &str, entry: &Entry, orph
         spec.refresh_engine_window(&super::facts::LocalFacts::new(env, runtime));
         spec
     }).await.map_err(|_| "restore_spec_job".to_owned())?;
-    match orphan {
-        Some(fallen) => super::open::reopen_orphan(host, resolved, fallen).await,
-        None => super::open::open_session(host, resolved, &OpenCaller::Owner).await,
-    }.map(|_| ()).map_err(|e| e.code.unwrap_or("restore_open_failed").to_owned())
+    let cwd = resolved.spec.cwd.clone();
+    crate::login_guests::gate::reborn(st, &entry.name, entry.guest.as_deref(), Some(&cwd), |guest| async move {
+        let caller = guest.map_or(OpenCaller::Owner, |guest| OpenCaller::Guest { root: guest.root });
+        match orphan {
+            Some(fallen) => super::open::reopen_orphan(host, resolved, &caller, fallen).await,
+            None => super::open::open_session(host, resolved, &caller).await,
+        }.map(|_| ()).map_err(|e| e.code.unwrap_or("restore_open_failed").to_owned())
+    }).await
 }
 
 /// Até `wait`, o pane da sessão deixa o shell: o agente subiu. `None`: o multiplexador não respondeu.
@@ -663,7 +672,7 @@ const TRIES: u32 = 3;
 /// mais a tentar, e o servidor novo pode virar o da fotografia.
 fn settle(results: &[(String, Result<(), String>)], attempts: &mut std::collections::HashMap<String, u32>, done: &mut HashSet<String>) -> bool {
     let passing = |code: &str| matches!(code, "account_busy" | "erro_mux_indisponivel" | "erro_lista_indisponivel" | "restore_spec_job"
-        | "erro_grupo_limpeza_falhou" | "restore_procs_unreadable" | "restore_conversation_running");
+        | "erro_grupo_limpeza_falhou" | "restore_procs_unreadable" | "restore_conversation_running" | "restore_guests_unreadable");
     let mut left = false;
     for (key, result) in results {
         match result {
@@ -1037,7 +1046,7 @@ pub(crate) const ALREADY_OPEN: &str = "restore_already_open";
 pub(crate) async fn restore_one(host: &super::server::ServerHost, st: &crate::routes::AppState, program: &std::ffi::OsStr, key: &str, entry: &Entry,
                                 orphan: Option<&super::fallen::Fallen>) -> Result<(), String> {
     let mut result = match release_conversation(st, program, entry).await {
-        Ok(()) => reopen(host, key, entry, orphan).await,
+        Ok(()) => reopen(host, st, key, entry, orphan).await,
         Err(code) => Err(code),
     };
     // Restaurada é o agente de pé: o `new-session` volta antes de o shell soltar o comando.
@@ -1283,7 +1292,7 @@ mod tests {
 
     fn entry(name: &str, conversation: Option<&str>) -> Entry {
         Entry { name: name.into(), provider: AgentProvider::Claude, conversation: conversation.map(str::to_owned), transcript: None, permission_mode: None,
-            missing_since: None, unit: None, turn_open: false, last_line: None }
+            missing_since: None, unit: None, turn_open: false, last_line: None, guest: None }
     }
 
     fn recorded(home: &Path, key: &str, provider: AgentProvider, mode: super::super::PermissionMode) {

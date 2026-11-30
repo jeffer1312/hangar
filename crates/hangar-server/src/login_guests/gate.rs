@@ -169,6 +169,58 @@ pub(crate) async fn keep_guest_owner(st: &AppState, guest: &Guest, name: &str) -
     Err(code)
 }
 
+/// A sessão que nasce para o convidado: o MCP dela age como ele até o dono ser gravado. Solta ao sair,
+/// também em pânico ou cancelamento.
+pub(crate) struct Opening(Arc<super::Service>, String);
+
+impl Opening {
+    pub(crate) fn hold(service: Arc<super::Service>, name: &str, guest: &str) -> Self {
+        service.hold_opening(name, guest);
+        Self(service, name.to_owned())
+    }
+}
+
+impl Drop for Opening {
+    fn drop(&mut self) { self.0.release_opening(&self.1); }
+}
+
+/// O convidado que fica com a vida nova de uma sessão que já existia (restauração, reabertura da caída):
+/// o de `id`, ainda cadastrado e com a pasta dentro da raiz dele. Removido ou pasta fora, a sessão não abre:
+/// abrir como dono entregaria a conversa dele ao dono sem ninguém decidir.
+pub(crate) async fn heir(st: &AppState, id: Option<&str>, cwd: Option<&str>) -> Result<Option<Guest>, &'static str> {
+    let Some(id) = id else { return Ok(None) };
+    let (service, owned) = (st.login_guests.clone(), id.to_owned());
+    match tokio::task::spawn_blocking(move || service.store.by_id(&owned)).await {
+        Ok(Ok(Some(guest))) if inside_root(cwd, &guest.root) => Ok(Some(guest)),
+        Ok(Ok(Some(_))) => Err("restore_guest_outside_root"),
+        Ok(Ok(None)) => Err("restore_guest_removed"),
+        _ => Err("restore_guests_unreadable"),
+    }
+}
+
+/// Abre a vida nova da sessão `name` que era do convidado `id` (do dono, sem `id`): `open` recebe o convidado,
+/// a sessão age como ele enquanto nasce e a vida nova fica gravada nele.
+pub(crate) async fn reborn<T, Fut>(st: &AppState, name: &str, id: Option<&str>, cwd: Option<&str>,
+    open: impl FnOnce(Option<Guest>) -> Fut) -> Result<T, String>
+where Fut: std::future::Future<Output = Result<T, String>> {
+    let guest = heir(st, id, cwd).await.map_err(str::to_owned)?;
+    let _opening = guest.as_ref().map(|guest| Opening::hold(st.login_guests.clone(), name, &guest.id));
+    let opened = open(guest.clone()).await?;
+    if let Some(guest) = &guest { keep_guest_owner(st, guest, name).await.map_err(str::to_owned)?; }
+    Ok(opened)
+}
+
+/// O convidado dono da sessão viva `name` agora, para a fotografia do restore; o multiplexador só é
+/// consultado para nome que algum convidado registrou. `Err`: cadastro ilegível sem leitura boa.
+pub(crate) async fn current_guest(st: &AppState, name: &str) -> Result<Option<String>, ()> {
+    let service = st.login_guests.clone();
+    let doc = tokio::task::spawn_blocking(move || service.store.snapshot(true)).await.map_err(|_| ())?.ok_or(())?;
+    if doc["sessions"].get(name).is_none() { return Ok(None); }
+    let life = session_life(st, name).await;
+    let (service, owned) = (st.login_guests.clone(), name.to_owned());
+    tokio::task::spawn_blocking(move || service.store.owner(&owned, life.as_deref(), true).map(|guest| guest.id)).await.map_err(|_| ())
+}
+
 /// A pasta fica dentro da raiz do convidado; sem pasta conhecida, não.
 pub(crate) fn inside_root(cwd: Option<&str>, root: &std::path::Path) -> bool {
     let real = |path: &std::path::Path| std::fs::canonicalize(path).ok();
@@ -479,6 +531,64 @@ mod tests {
         let st = guest_state(home.path(), None);
         let guest = st.login_guests.store.lookup(b"guest").unwrap();
         assert!(keep_guest_owner(&st, &guest, "dela").await.is_err(), "sem vida conhecida");
+    }
+
+    /// A sessão do convidado restaurada depois do reboot continua dele na vida nova, e age como ele enquanto nasce.
+    #[tokio::test]
+    async fn a_restored_guest_session_stays_with_the_guest() {
+        let home = tempfile::tempdir().unwrap();
+        let st = guest_state(home.path(), Some("nova"));
+        let cwd = home.path().to_str();
+        let opened = reborn(&st, "dela", Some("ana"), cwd, |guest| {
+            let during = st.login_guests.opening_owner("dela");
+            async move { Ok((guest.map(|g| g.id), during)) }
+        }).await;
+        assert_eq!(opened, Ok((Some("ana".to_owned()), Some("ana".to_owned()))), "abre como o convidado, marcada como dele");
+        assert_eq!(st.login_guests.opening_owner("dela"), None, "a marca sai depois");
+        let life = fresh_session_life(&st, "dela").await;
+        let ana = st.login_guests.store.lookup(b"guest").unwrap();
+        assert!(st.login_guests.store.visible(Some(&ana), "dela", life.as_deref()), "o convidado vê a sessão na vida nova");
+        assert_eq!(st.login_guests.store.owner("dela", life.as_deref(), false).map(|g| g.id).as_deref(), Some("ana"));
+    }
+
+    /// Convidado removido ou pasta fora da raiz: a sessão não abre, nem como dono.
+    #[tokio::test]
+    async fn a_guest_session_without_its_guest_is_not_restored() {
+        let home = tempfile::tempdir().unwrap();
+        let st = guest_state(home.path(), Some("nova"));
+        let opened: Result<(), String> = reborn(&st, "dela", Some("removida"), home.path().to_str(), |_| async { panic!("não abre") }).await;
+        assert_eq!(opened, Err("restore_guest_removed".to_owned()));
+        let elsewhere = tempfile::tempdir().unwrap();
+        let opened: Result<(), String> = reborn(&st, "dela", Some("ana"), elsewhere.path().to_str(), |_| async { panic!("não abre") }).await;
+        assert_eq!(opened, Err("restore_guest_outside_root".to_owned()));
+        assert_eq!(st.login_guests.opening_owner("dela"), None);
+    }
+
+    /// A sessão do dono volta como antes: sem convidado, sem marca e sem registro.
+    #[tokio::test]
+    async fn an_owner_session_restores_as_before() {
+        let home = tempfile::tempdir().unwrap();
+        let st = guest_state(home.path(), Some("nova"));
+        let opened = reborn(&st, "do-dono", None, Some("/fora/da/raiz"), |guest| {
+            let during = st.login_guests.opening_owner("do-dono");
+            async move { Ok((guest.is_none(), during)) }
+        }).await;
+        assert_eq!(opened, Ok((true, None)));
+        assert!(st.login_guests.store.owner("do-dono", Some("nova"), false).is_none());
+    }
+
+    /// A fotografia guarda o convidado só da sessão que é dele na vida de agora.
+    #[tokio::test]
+    async fn the_snapshot_names_the_guest_of_the_current_life() {
+        let home = tempfile::tempdir().unwrap();
+        let st = guest_state(home.path(), Some("velha"));
+        let life = fresh_session_life(&st, "dela").await;
+        st.login_guests.store.claim("dela", "ana", life.as_deref()).unwrap();
+        assert_eq!(current_guest(&st, "dela").await, Ok(Some("ana".to_owned())));
+        assert_eq!(current_guest(&st, "do-dono").await, Ok(None));
+        let home = tempfile::tempdir().unwrap();
+        let st = guest_state(home.path(), Some("outra"));
+        assert_eq!(current_guest(&st, "dela").await, Ok(None), "o registro é de outra vida");
     }
 
     /// Login que já não existe quando o vigia nasce fecha na hora, sem esperar os 5 s.

@@ -2236,6 +2236,27 @@ Provas: `a_login_guest_session_acts_as_the_guest` (`tests/it/mcp.rs`),
 `login_guest_closes_only_its_own_sessions` e `login_guest_owner_session_routes_are_the_gate_403`
 (`tests/it/login_guests.rs`).
 
+## Convidado com login: a sessão dele volta dele depois do reboot (30/11/2026)
+
+O dono de cada sessão do convidado fica no `guests.json` preso ao nome e à vida (chave do sidecar ou
+nascimento do terminal). A restauração depois do reboot ou da queda do tmux abria como dono, e a vida
+nova deixava a sessão do convidado com o dono. Agora a fotografia (`session-restore.json`) guarda em
+cada entrada o convidado dono na vida de agora (`guest`, só para nome que algum convidado registrou;
+cadastro ilegível sem leitura boa não muda a fotografia), e o registro de caída (`fallen-sessions.json`)
+herda o campo. A restauração e o Reabrir da caída passam por `login_guests::gate::reborn`: abre como
+`OpenCaller::Guest{root}`, com a marca `hold_opening` até a vida nova ser gravada por `keep_guest_owner`.
+Convidado removido (`restore_guest_removed`), pasta fora da raiz (`restore_guest_outside_root`) ou
+cadastro ilegível (`restore_guests_unreadable`, tentado de novo) não reabrem a sessão, nem como dono; o
+código vai ao diário em `sessao.restauro_falhou`.
+
+Os outros caminhos que dão vida nova já acompanham o convidado: troca de modo, recarga, bypass, conta,
+limite, motor, retomada e troca para o Codex passam por `during_life_change`; o religar no mesmo pane,
+o cano do sem terminal e o Codex (vida = chave do sidecar) não mudam a vida; sessão de convidado não
+adormece (`session_sleep::candidates` pula linha com `owner`). Provas: `a_restored_guest_session_stays_with_the_guest`,
+`a_guest_session_without_its_guest_is_not_restored`, `an_owner_session_restores_as_before` e
+`the_snapshot_names_the_guest_of_the_current_life` (`login_guests::gate`). O `restore_one` com tmux
+e agente reais não tem prova automática.
+
 ## Configuração compartilhada: leva o conteúdo, o destino resolve caminho e programa
 
 **Preferências de worktrees (17/11/2026):** a cópia de preferências inclui a configuração de

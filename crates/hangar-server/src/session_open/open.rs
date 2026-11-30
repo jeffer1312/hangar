@@ -431,10 +431,10 @@ pub async fn open_adopting(host: &dyn OpenHost, resolved: Resolved, caller: &Ope
     opened
 }
 
-pub(super) async fn reopen_orphan(host: &dyn OpenHost, resolved: Resolved, fallen: &super::fallen::Fallen) -> Result<Opened, OpenError> {
+pub(super) async fn reopen_orphan(host: &dyn OpenHost, resolved: Resolved, caller: &OpenCaller, fallen: &super::fallen::Fallen) -> Result<Opened, OpenError> {
     let (provider, name, ctx) = (resolved.spec.provider.name(), resolved.spec.name.clone(), failure_ctx(&resolved.spec));
-    let opened = open_resolved(host, resolved, &OpenCaller::Owner, None, Some(fallen)).await;
-    if let Err(error) = &opened { count_open_failed(host.telemetry(), &OpenCaller::Owner, provider, error, &name, ctx); }
+    let opened = open_resolved(host, resolved, caller, None, Some(fallen)).await;
+    if let Err(error) = &opened { count_open_failed(host.telemetry(), caller, provider, error, &name, ctx); }
     opened
 }
 

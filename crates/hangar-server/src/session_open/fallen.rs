@@ -51,6 +51,9 @@ pub struct Fallen {
     pub orphan_descendants: Vec<(u32, u64)>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orphan_transcript: Option<String>,
+    /// O convidado com login dono da sessão quando ela caiu (`restore::Entry::guest`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest: Option<String>,
 }
 
 impl Fallen {
@@ -61,7 +64,7 @@ impl Fallen {
     pub fn entry(&self, name: &str) -> Entry {
         Entry { name: name.to_owned(), provider: self.provider, conversation: self.conversation.clone(),
             transcript: self.orphan_transcript.clone(), permission_mode: self.permission_mode.clone(), missing_since: None, unit: None,
-            turn_open: false, last_line: None }
+            turn_open: false, last_line: None, guest: self.guest.clone() }
     }
 }
 
@@ -218,15 +221,16 @@ pub async fn reopen_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
     }
     // Cliente que cai no meio não interrompe a abertura. O mesmo caminho do restore: agente de pé, diário, e o
     // registro só sai no sucesso.
-    let entry = fallen.entry(&name);
+    let mut entry = fallen.entry(&name);
+    // Registro de antes da marca do convidado: quem reabre é ele, que o `owns` já conferiu.
+    if entry.guest.is_none() { entry.guest = guest.map(|guest| guest.id); }
     let program = st.list.env().capture_program.clone();
     let task = tokio::spawn(async move {
         let _reopening = reopening;
         let host = super::server::ServerHost::new(st.clone()).await;
         let orphan = (fallen.cause == super::orphans::CAUSE).then_some(&fallen);
+        // A vida nova continua do convidado dono (`entry.guest`): sem isso a sessão reaberta passaria ao dono.
         if let Err(code) = super::restore::restore_one(&host, &st, &program, &fallen.key, &entry, orphan).await { return Err(code); }
-        // A vida nova continua do convidado: sem isso a sessão reaberta passaria ao dono.
-        if let Some(guest) = &guest { crate::login_guests::gate::keep_guest_owner(&st, guest, &entry.name).await.map_err(str::to_owned)?; }
         if !continue_turn { return Ok(None); }
         let continued = match st.auto_continue.get() {
             Some(auto) => continue_after_reopen(&LiveResume(st.as_ref()), &auto.ledger, &entry.name, &fallen).await,
@@ -450,7 +454,7 @@ mod tests {
 
     fn oom(key: &str) -> Fallen {
         Fallen { key: key.into(), provider: AgentProvider::Claude, conversation: Some("c1".into()), permission_mode: None,
-            cwd: Some("/home/x".into()), died_at: 10.0, cause: "oom-kill".into(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: None }
+            cwd: Some("/home/x".into()), died_at: 10.0, cause: "oom-kill".into(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: None, guest: None }
     }
 
     fn row(name: &str) -> SessionRow { serde_json::from_value(json!({"name": name, "provider": "claude", "state": "idle"})).unwrap() }
@@ -553,7 +557,7 @@ mod tests {
     #[test]
     fn the_problem_tells_memory_from_any_other_failure() {
         let fallen = |cause: &str| Fallen { key: "k".into(), provider: AgentProvider::Claude, conversation: None,
-            permission_mode: None, cwd: None, died_at: 0.0, cause: cause.into(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: None };
+            permission_mode: None, cwd: None, died_at: 0.0, cause: cause.into(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: None, guest: None };
         assert_eq!(fallen("oom-kill").problem(), OOM);
         assert_eq!(fallen("signal").problem(), OTHER);
     }
