@@ -70,6 +70,9 @@ pub struct Entry {
     /// No Claude, a última linha da conversa principal vista com o turno aberto.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_line: Option<String>,
+    /// O convidado com login dono da sessão nesta vida: ela volta com ele, nunca com o dono.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guest: Option<String>,
 }
 
 /// O spec com que a sessão volta: o gravado, com o modo da hora em que caiu. No Codex o modo
@@ -392,7 +395,7 @@ async fn confirm_fallen(home: PathBuf, program: std::ffi::OsString, key: String,
     // que voltou viva sai pelo `forget_live` do próximo tique.
     let name = entry.name.clone();
     if super::fallen::insert_unless_forgotten(&home, &name, started, super::fallen::Fallen { key, provider: entry.provider,
-        conversation: entry.conversation, permission_mode: entry.permission_mode, cwd, died_at: now(), cause: cause.clone(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: None }) {
+        conversation: entry.conversation, permission_mode: entry.permission_mode, cwd, died_at: now(), cause: cause.clone(), orphan_pid: None, orphan_birth: None, orphan_descendants: Vec::new(), orphan_transcript: None, guest: entry.guest }) {
         tracing::warn!(session = %name, %cause, %unit, "o systemd derrubou a sessão; ela fica na lista para reabrir");
     }
 }
@@ -449,7 +452,7 @@ static UNREADABLE: std::sync::Mutex<std::collections::BTreeSet<String>> = std::s
 /// consulta ao multiplexador e a leitura do spec.
 // ponytail: o mesmo nome recriado com outra chave dentro de um tique segue com a chave antiga até sumir da lista.
 async fn alive(st: &crate::routes::AppState, home: &Path, program: &std::ffi::OsStr,
-               known: &mut HashMap<String, (String, AgentProvider)>) -> Option<BTreeMap<String, Entry>> {
+               known: &mut HashMap<String, (String, AgentProvider)>, previous: &Snapshot) -> Option<BTreeMap<String, Entry>> {
     let rows = st.list.discover(None).await.ok()?;
     known.retain(|name, _| rows.iter().any(|r| !r.headless && r.name == *name));
     let mut units = super::fallen::pane_units(program).await;
@@ -473,9 +476,19 @@ async fn alive(st: &crate::routes::AppState, home: &Path, program: &std::ffi::Os
         };
         let transcript = row.jsonl.clone().filter(|_| row.tracked
             && hangar_api::session::runtime_key(row.lifecycle_id.as_deref()).is_none_or(|observed| observed == key));
-        out.insert(key, Entry { name: row.name.clone(), provider, conversation, transcript, permission_mode, missing_since: None, unit, turn_open, last_line });
+        let guest = snapshot_guest(st, &row.name, previous.sessions.get(&key)).await;
+        out.insert(key, Entry { name: row.name.clone(), provider, conversation, transcript, permission_mode, missing_since: None, unit, turn_open, last_line, guest });
     }
     Some(out)
+}
+
+/// O convidado dono da sessão para a fotografia. Sem saber agora, fica o que a entrada anterior dela dizia.
+async fn snapshot_guest(st: &crate::routes::AppState, name: &str, previous: Option<&Entry>) -> Option<String> {
+    match crate::login_guests::gate::current_guest(st, name).await {
+        Ok(guest) => guest.map(|guest| guest.id),
+        // O `current_guest` já registrou a causa.
+        Err(_) => previous.and_then(|entry| entry.guest.clone()),
+    }
 }
 
 /// As sessões que a fotografia pulou e o motivo já anotado: uma linha no diário por sessão e motivo.
@@ -620,7 +633,7 @@ fn last_claude_mode(transcript: &Path) -> std::io::Result<Option<String>> {
 }
 
 /// Reabre uma sessão pelo spec gravado, na conversa dela; devolve o código da falha.
-async fn reopen(host: &super::server::ServerHost, key: &str, entry: &Entry, orphan: Option<&super::fallen::Fallen>) -> Result<(), String> {
+async fn reopen(host: &super::server::ServerHost, st: &crate::routes::AppState, key: &str, entry: &Entry, orphan: Option<&super::fallen::Fallen>) -> Result<(), String> {
     let (home, projects) = (super::open::OpenHost::home(host), super::open::OpenHost::server_projects(host));
     let mut resolved = if orphan.is_some() { resolve_orphan(home, &projects, key, entry) }
         else { resolved_for(home, &projects, key, entry) }?;
@@ -631,10 +644,17 @@ async fn reopen(host: &super::server::ServerHost, key: &str, entry: &Entry, orph
         spec.refresh_engine_window(&super::facts::LocalFacts::new(env, runtime));
         spec
     }).await.map_err(|_| "restore_spec_job".to_owned())?;
-    match orphan {
-        Some(fallen) => super::open::reopen_orphan(host, resolved, fallen).await,
-        None => super::open::open_session(host, resolved, &OpenCaller::Owner).await,
-    }.map(|_| ()).map_err(|e| e.code.unwrap_or("restore_open_failed").to_owned())
+    let cwd = resolved.spec.cwd.clone();
+    let program = st.list.env().capture_program.clone();
+    crate::login_guests::gate::reborn(st, &entry.name, entry.guest.as_deref(), Some(&cwd), |guest| async move {
+        let caller = guest.map_or(OpenCaller::Owner, |guest| OpenCaller::Guest { root: guest.root });
+        match orphan {
+            Some(fallen) => super::open::reopen_orphan(host, resolved, &caller, fallen).await,
+            None => super::open::open_session(host, resolved, &caller).await,
+        }.map(|_| ()).map_err(|e| e.code.unwrap_or("restore_open_failed").to_owned())
+    }, || async move {
+        crate::state::capture::MuxProcess::new(&program, Duration::from_secs(5)).kill_session(&entry.name).await == Some(true)
+    }).await
 }
 
 /// Até `wait`, o pane da sessão deixa o shell: o agente subiu. `None`: o multiplexador não respondeu.
@@ -663,7 +683,7 @@ const TRIES: u32 = 3;
 /// mais a tentar, e o servidor novo pode virar o da fotografia.
 fn settle(results: &[(String, Result<(), String>)], attempts: &mut std::collections::HashMap<String, u32>, done: &mut HashSet<String>) -> bool {
     let passing = |code: &str| matches!(code, "account_busy" | "erro_mux_indisponivel" | "erro_lista_indisponivel" | "restore_spec_job"
-        | "erro_grupo_limpeza_falhou" | "restore_procs_unreadable" | "restore_conversation_running");
+        | "erro_grupo_limpeza_falhou" | "restore_procs_unreadable" | "restore_conversation_running" | "restore_guests_unreadable");
     let mut left = false;
     for (key, result) in results {
         match result {
@@ -1037,7 +1057,7 @@ pub(crate) const ALREADY_OPEN: &str = "restore_already_open";
 pub(crate) async fn restore_one(host: &super::server::ServerHost, st: &crate::routes::AppState, program: &std::ffi::OsStr, key: &str, entry: &Entry,
                                 orphan: Option<&super::fallen::Fallen>) -> Result<(), String> {
     let mut result = match release_conversation(st, program, entry).await {
-        Ok(()) => reopen(host, key, entry, orphan).await,
+        Ok(()) => reopen(host, st, key, entry, orphan).await,
         Err(code) => Err(code),
     };
     // Restaurada é o agente de pé: o `new-session` volta antes de o shell soltar o comando.
@@ -1144,7 +1164,7 @@ pub async fn run(st: Arc<crate::routes::AppState>, home: PathBuf, program: std::
             (true, _) => {
                 if discovered && waiting.is_empty() {finish(&readiness, restored);}
                 last_count = count;
-                if let Some(alive) = alive(&st, &home, &program, &mut known).await {
+                if let Some(alive) = alive(&st, &home, &program, &mut known, &snap).await {
                     // O psmux não decide o restore pela hora do servidor; ela fica para dizer depois se a máquina reiniciou.
                     let started = match current { MuxStart::Started(at) if cfg!(windows) => Some(at), _ => snap.mux_started };
                     let mut next = observe(&snap, &alive, now(), started);
@@ -1281,9 +1301,25 @@ mod tests {
 
     use super::*;
 
+    /// Cadastro ilegível não tira a sessão da fotografia: a do convidado fica com o convidado que a entrada tinha.
+    #[tokio::test]
+    async fn an_unreadable_guest_file_keeps_the_guest_the_entry_had() {
+        let home = tempfile::tempdir().unwrap();
+        let guests = home.path().join("guests.json");
+        std::fs::write(&guests, "{ilegível").unwrap();
+        let mut st = crate::routes::AppState::new(crate::config::Config { listen: "127.0.0.1:0".parse().unwrap(), internal_secret: "s".into(),
+            auth_token: "dono".into(), log_path: None, trusted: crate::auth::TrustedHosts::parse("127.0.0.1") });
+        st.login_guests = Arc::new(crate::login_guests::Service::new(crate::login_guests::Settings { guests, vault: home.path().join("vault.json"),
+            runtime_config: home.path().join("config.json"), sync_enabled: false, bootstrap: String::new(), secret: b"fixture".to_vec(),
+            secure: false, rate_max: 10.into(), rate_window: 300.into() }));
+        let before = Entry { guest: Some("ana".into()), ..entry("dela", None) };
+        assert_eq!(snapshot_guest(&st, "dela", Some(&before)).await.as_deref(), Some("ana"));
+        assert_eq!(snapshot_guest(&st, "do-dono", None).await, None, "a do dono entra sem convidado");
+    }
+
     fn entry(name: &str, conversation: Option<&str>) -> Entry {
         Entry { name: name.into(), provider: AgentProvider::Claude, conversation: conversation.map(str::to_owned), transcript: None, permission_mode: None,
-            missing_since: None, unit: None, turn_open: false, last_line: None }
+            missing_since: None, unit: None, turn_open: false, last_line: None, guest: None }
     }
 
     fn recorded(home: &Path, key: &str, provider: AgentProvider, mode: super::super::PermissionMode) {

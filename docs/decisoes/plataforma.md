@@ -2236,6 +2236,36 @@ Provas: `a_login_guest_session_acts_as_the_guest` (`tests/it/mcp.rs`),
 `login_guest_closes_only_its_own_sessions` e `login_guest_owner_session_routes_are_the_gate_403`
 (`tests/it/login_guests.rs`).
 
+## Convidado com login: a sessão dele volta dele depois do reboot (30/11/2026)
+
+O dono de cada sessão do convidado fica no `guests.json` preso ao nome e à vida (chave do sidecar ou
+nascimento do terminal). A restauração depois do reboot ou da queda do tmux abria como dono, e a vida
+nova deixava a sessão do convidado com o dono. Agora a fotografia (`session-restore.json`) guarda em
+cada entrada o convidado dono na vida de agora (`guest`, só para nome que algum convidado registrou;
+cadastro ilegível sem leitura boa não muda a fotografia), e o registro de caída (`fallen-sessions.json`)
+herda o campo. A restauração e o Reabrir da caída passam por `login_guests::gate::reborn`: abre como
+`OpenCaller::Guest{root}`, com a marca `hold_opening` até a vida nova ser gravada por `keep_guest_owner`.
+Convidado removido (`restore_guest_removed`), pasta fora da raiz (`restore_guest_outside_root`) ou
+cadastro ilegível (`restore_guests_unreadable`, tentado de novo) não reabrem a sessão, nem como dono; o
+código vai ao diário em `sessao.restauro_falhou`. O dono é gravado com `claim`, que refaz o registro sumido;
+sem ele a sessão recém-aberta é fechada (`rust.restore_guest_unkept`), nunca fica viva com o dono. Sem saber
+de quem é a sessão agora (cadastro ilegível ou vida que não respondeu), a fotografia mantém o convidado da
+entrada anterior e as trocas de vida recusam com 503 `guest_owner_unreadable`; a vida nova que não fica
+com o convidado é erro da operação (500 `guest_life_*`).
+
+Os outros caminhos que dão vida nova já acompanham o convidado: troca de modo, recarga, bypass, conta,
+limite, motor, retomada e troca para o Codex passam por `during_life_change`; o religar no mesmo pane,
+o cano do sem terminal e o Codex (vida = chave do sidecar) não mudam a vida; sessão de convidado não
+adormece (`session_sleep::candidates` pula linha com `owner`). O `during_life_change` só leva a vida nova ao
+convidado que era dono da sessão na vida de antes: o dono que reusa o nome de uma sessão antiga do convidado
+não a entrega a ele. A troca de provedor interrompida guarda o convidado na marca (`.provider-switch`), e a
+caída que a subida registra volta com ele. Provas: `a_restored_guest_session_stays_with_the_guest`,
+`a_guest_session_without_its_guest_is_not_restored`, `an_owner_session_restores_as_before` e
+`the_snapshot_names_the_guest_of_the_current_life` (`login_guests::gate`),
+`a_life_change_keeps_only_the_guest_that_owned_the_session` (`session_write::relaunch`) e
+`an_interrupted_provider_switch_of_a_guest_session_falls_with_its_guest` (`tests/it/runtime_claude_reopen.rs`). O `restore_one` com tmux
+e agente reais não tem prova automática.
+
 ## Configuração compartilhada: leva o conteúdo, o destino resolve caminho e programa
 
 **Preferências de worktrees (17/11/2026):** a cópia de preferências inclui a configuração de

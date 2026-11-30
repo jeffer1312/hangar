@@ -77,13 +77,6 @@ pub fn claim_guest(claude_base: &Path, session: &str, guest: &str, life: Option<
         .map_err(|_| std::io::Error::other("registro de convidados indisponível"))
 }
 
-/// Atualiza a vida da sessão sob a mesma trava do cadastro.
-/// Sem dono gravado não há o que mudar; ilegível não é sobrescrito.
-pub fn guest_set_life(claude_base: &Path, session: &str, life: &str) -> std::io::Result<()> {
-    crate::login_guests::store::Store::shared(claude_base.join("guests.json")).set_life(session, Some(life))
-        .map_err(|_| std::io::Error::other("registro de convidados indisponível"))
-}
-
 fn guest_in(raw: &Value, id: &str) -> Option<LoginGuest> {
     let guest = raw["guests"].as_array()?.iter().find(|g| g["id"] == id)?;
     Some(LoginGuest { id: id.into(), name: guest["name"].as_str()?.into(), root: guest["root"].as_str()?.into() })
@@ -821,27 +814,13 @@ async fn resume_archived_as(st: &Arc<AppState>, project: &str, sid: &str, mut bo
         let project = plan.project.clone();
         // Antes de o agente nascer: o MCP dele já age como o convidado até o dono ser gravado; a marca sai
         // ao fim do bloco, também em pânico ou cancelamento.
-        let _opening = guest.as_ref().map(|guest| Opening::hold(st.login_guests.clone(), &resolved.spec.name, &guest.id));
+        let _opening = guest.as_ref().map(|guest| crate::login_guests::gate::Opening::hold(st.login_guests.clone(), &resolved.spec.name, &guest.id));
         let opened = super::archive::open_as(&host, plan, resolved, &project, &sid, &caller).await?;
         match &guest {
             Some(guest) => host.claim(opened, guest).await.map(|opened| opened.body),
             None => Ok(opened.body),
         }
     }).await.unwrap_or_else(|_| Err(OpenError::unfinished("a retomada não terminou")))
-}
-
-/// A sessão que nasce para o convidado: o MCP dela age como ele até o dono ser gravado.
-struct Opening(Arc<crate::login_guests::Service>, String);
-
-impl Opening {
-    fn hold(service: Arc<crate::login_guests::Service>, name: &str, guest: &str) -> Self {
-        service.hold_opening(name, guest);
-        Self(service, name.to_owned())
-    }
-}
-
-impl Drop for Opening {
-    fn drop(&mut self) { self.0.release_opening(&self.1); }
 }
 
 /// A rota pública do Arquivo: o dono e o convidado com login; o resto recebe a recusa do `pass`.

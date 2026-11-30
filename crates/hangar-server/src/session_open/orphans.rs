@@ -153,7 +153,8 @@ fn register(home: &Path, found: &[(Orphan, Option<Binding>)], snapshot: &super::
             conversation: entry.and_then(|entry| entry.conversation.clone()),
             permission_mode: entry.and_then(|entry| entry.permission_mode.clone()), cwd: Some(spec.cwd),
             died_at: now(), cause: CAUSE.into(), orphan_pid: Some(orphan.pid), orphan_birth: Some(binding.birth),
-            orphan_descendants: binding.descendants.clone(), orphan_transcript: entry.and_then(|entry| entry.transcript.clone()) };
+            orphan_descendants: binding.descendants.clone(), orphan_transcript: entry.and_then(|entry| entry.transcript.clone()),
+            guest: entry.and_then(|entry| entry.guest.clone()) };
         if super::fallen::insert_unless_forgotten(home, &orphan.name, since, fallen) {
             tracing::warn!(code = "psmux_orphan_found", session = %orphan.name, pid = orphan.pid, "servidor do psmux sem a ficha; a sessão fica na lista para reabrir");
         }
@@ -255,7 +256,7 @@ mod tests {
         let snapshot = super::super::restore::Snapshot { mux_started: None, mux_pid: None, stranded: Vec::new(), sessions: [(key.into(), super::super::restore::Entry {
             name: "hangar".into(), provider: AgentProvider::Claude, conversation: Some(conversation.into()),
             transcript: Some(transcript.to_string_lossy().into_owned()), permission_mode: Some("acceptEdits".into()), missing_since: None, unit: None,
-            turn_open: false, last_line: None,
+            turn_open: false, last_line: None, guest: None,
         })].into() };
         let orphan = Orphan { name: "hangar".into(), pid: 9032 };
         let diary = home.path().join("diary");
