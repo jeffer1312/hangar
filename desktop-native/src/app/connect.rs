@@ -5,6 +5,8 @@ use super::*;
 use super::device::Remote;
 use super::server_config::chip;
 use super::settings::{settings_box, Page};
+use super::sign_in::{email_code, looks_like_email};
+use hangar_connect_client::AccountEmail;
 
 /// O serviço é um só: ninguém digita o endereço dele.
 const SERVICE_URL: &str = "https://connect.hangar.dev.br";
@@ -115,6 +117,8 @@ fn failure_text(error: &Failure) -> String {
         Some("connect_machine_limit") => tr("connect_error_machine_limit"),
         Some("connect_account_taken") => tr_shared("connect_error_name_taken", &[]),
         Some("connect_account_created_link_failed") => tr("connect_error_account_created"),
+        Some("connect_email_invalid") => tr_shared("connect_email_invalid", &[]),
+        Some("connect_email_unavailable") => tr_shared("connect_email_unavailable", &[]),
         Some("connect_preview_port_refused") => tr("connect_preview_port_refused"),
         Some("connect_not_running") => tr("ports_link_connect_off"),
         Some("port_not_http") => tr("ports_not_page"),
@@ -123,6 +127,30 @@ fn failure_text(error: &Failure) -> String {
         Some("connect_account_device_unknown" | "connect_account_device_revoked") => tr("connect_account_device_gone"),
         _ => Hangar::fetch_failure(error),
     }
+}
+
+fn parse_email(value: Value) -> Result<AccountEmail, String> {
+    serde_json::from_value(value).map_err(|_| tr("invalid_response"))
+}
+
+/// O aviso de e-mail adiado volta depois disto.
+const REMINDER_AGAIN: u64 = 7 * 24 * 60 * 60;
+
+fn reminders_path() -> Option<PathBuf> { Some(appearance::dir()?.join("connect-email-reminder.json")) }
+
+/// Quando cada conta adiou o aviso (segundos Unix). Arquivo que falta ou não lê: o aviso aparece.
+fn read_reminders() -> HashMap<String, u64> {
+    reminders_path().and_then(|path| std::fs::read(path).ok()).and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+fn write_reminders(reminders: &HashMap<String, u64>) -> std::io::Result<()> {
+    let path = reminders_path().ok_or_else(|| std::io::Error::other("sem pasta de configuração"))?;
+    if let Some(dir) = path.parent() { std::fs::create_dir_all(dir)?; }
+    std::fs::write(path, serde_json::to_vec(reminders).map_err(std::io::Error::other)?)
+}
+
+fn reminder_due(postponed: Option<u64>, now: u64) -> bool {
+    postponed.is_none_or(|at| now.saturating_sub(at) >= REMINDER_AGAIN)
 }
 
 /// O serviço dá a cada máquina `<máquina>.<conta>.<domínio>`.
@@ -218,7 +246,34 @@ fn redraw_on_change(input: &Entity<InputState>, cx: &mut Context<Hangar>) -> Sub
     cx.subscribe(input, |_: &mut Hangar, _, event: &InputEvent, cx| if matches!(event, InputEvent::Change) { cx.notify(); })
 }
 
-struct LinkForm { account: Entity<InputState>, password: Entity<InputState>, machine: Entity<InputState>, _subscriptions: [Subscription; 4] }
+struct LinkForm { account: Entity<InputState>, password: Entity<InputState>, machine: Entity<InputState>, email: Entity<InputState>,
+    _subscriptions: [Subscription; 6] }
+
+/// Cadastrar ou trocar o e-mail da conta e confirmar pelo código. `sent`: o e-mail para o qual o código saiu e a senha
+/// que o pedido usou, guardada só para o Reenviar.
+struct EmailStep {
+    account: String,
+    email: Entity<InputState>, password: Entity<InputState>, code: Entity<InputState>,
+    sent: Option<(String, String)>,
+    busy: bool,
+    error: Option<String>,
+    _subscriptions: [Subscription; 3],
+}
+
+impl EmailStep {
+    fn new(account: String, sent: Option<(String, String)>, window: &mut Window, cx: &mut Context<Hangar>) -> Self {
+        let email = cx.new(|cx| InputState::new(window, cx));
+        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let code = cx.new(|cx| InputState::new(window, cx));
+        let _subscriptions = [&email, &password, &code].map(|input| cx.subscribe_in(input, window,
+            |this: &mut Hangar, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { .. } => this.email_step_enter(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }));
+        Self { account, email, password, code, sent, busy: false, error: None, _subscriptions }
+    }
+}
 
 /// Servidor guardado que é esta máquina do Connect: salvo pelo endereço dela ou com ela como terceiro caminho.
 fn saved_with_connect(servers: &[super::servers::ServerEntry], host: &str) -> bool {
@@ -243,9 +298,10 @@ impl LinkForm {
         let account = cx.new(|cx| InputState::new(window, cx));
         let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let machine = cx.new(|cx| InputState::new(window, cx).default_value(machine_name));
-        let _subscriptions = [submit_on_enter(&password, window, cx), submit_on_enter(&machine, window, cx),
-            redraw_on_change(&account, cx), redraw_on_change(&machine, cx)];
-        Self { account, password, machine, _subscriptions }
+        let email = cx.new(|cx| InputState::new(window, cx));
+        let _subscriptions = [submit_on_enter(&password, window, cx), submit_on_enter(&machine, window, cx), submit_on_enter(&email, window, cx),
+            redraw_on_change(&account, cx), redraw_on_change(&machine, cx), redraw_on_change(&email, cx)];
+        Self { account, password, machine, email, _subscriptions }
     }
 }
 
@@ -278,6 +334,13 @@ pub(in crate::app) struct Connect {
     machines_error: Option<String>,
     linking: Option<String>,
     link_error: Option<String>,
+    /// E-mail da conta, lido pela chave desta máquina.
+    email: Remote<AccountEmail>,
+    email_step: Option<EmailStep>,
+    /// Criar conta em voo: conta, e-mail e senha, que a etapa do código leva para o Reenviar.
+    signup: Option<(String, String, String)>,
+    /// Quando cada conta adiou o aviso de e-mail; lido do disco ao abrir a página.
+    reminders: Option<HashMap<String, u64>>,
 }
 
 impl Connect {
@@ -285,6 +348,8 @@ impl Connect {
     /// anterior não chegam mais (o filtro descarta), então nada fica esperando por elas.
     pub(super) fn carry_over(mut self) -> Self {
         (self.saving, self.preview_busy, self.linking, self.answering, self.local_answering) = (false, false, None, None, None);
+        if let Some(step) = &mut self.email_step { step.busy = false; }
+        self.signup = None;
         self
     }
 
@@ -301,6 +366,7 @@ impl Connect {
                 // Desligado: as máquinas e os pedidos eram da ligação que acabou.
                 if now == Phase::Unlinked {
                     (self.machines, self.machines_error, self.links, self.links_failing) = (Remote::default(), None, Vec::new(), false);
+                    self.email.reset();
                 }
                 self.entry = None;
                 self.status.set(Ok(status));
@@ -370,6 +436,10 @@ pub(super) enum ConnectReply {
     PortLink(String, u16, Result<Value, Failure>),
     PreviewClosed(Result<Value, Failure>),
     PreviewState(Result<Value, Failure>),
+    Email(u64, Result<Value, Failure>),
+    /// O código saiu para o e-mail: devolve o e-mail e a senha do pedido, para o Reenviar.
+    EmailSent(Result<(String, String), String>),
+    EmailConfirmed(Result<(), String>),
 }
 
 /// A prévia do Connect para `port` da máquina de `api`; abrir outra fecha a anterior.
@@ -395,7 +465,7 @@ impl Hangar {
     }
 
     // Senha digitada e não enviada não fica no campo fora da página.
-    pub(super) fn connect_page_left(&mut self) { self.connect.form = None; }
+    pub(super) fn connect_page_left(&mut self) { (self.connect.form, self.connect.email_step) = (None, None); }
 
     /// Conexão nova: um "Ligar" em voo da anterior deixaria a página travada, e o formulário dela montado.
     pub(super) fn connect_reset(&mut self) { self.connect = Connect::default(); }
@@ -408,6 +478,90 @@ impl Hangar {
         self.load_connect_preview();
         self.load_account_machines(cx);
         self.load_peer_links();
+        self.load_connect_email(cx);
+        self.connect.reminders.get_or_insert_with(read_reminders);
+    }
+
+    /// Pergunta ao serviço: só ao abrir a página e depois de mudar o e-mail, nunca na rodada.
+    fn load_connect_email(&mut self, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        let seq = self.connect.email.start();
+        let done = self.connect_send_later();
+        self.runtime.spawn(async move { done(ConnectReply::Email(seq, api.server_read(&["connect", "email"], &[], 15).await)).await });
+        cx.notify();
+    }
+
+    fn email_step_open(&mut self, account: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.connect.email_step = Some(EmailStep::new(account, None, window, cx));
+        cx.notify();
+    }
+
+    fn email_step_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.connect.email_step.as_ref().map(|step| step.sent.is_some()) {
+            Some(false) => self.email_step_send(window, cx),
+            Some(true) => self.email_step_confirm(cx),
+            None => {}
+        }
+    }
+
+    /// Enviar e reenviar o código. A senha autentica a troca: token roubado não troca o e-mail da conta.
+    fn email_step_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let done = self.connect_send_later();
+        let Some(step) = &mut self.connect.email_step else { return };
+        if step.busy { return; }
+        let (email, password) = match step.sent.clone() {
+            Some(sent) => sent,
+            None => {
+                let email = step.email.read(cx).value().trim().to_owned();
+                if !looks_like_email(&email) {
+                    step.error = Some(tr_shared("connect_email_invalid", &[]));
+                    cx.notify();
+                    return;
+                }
+                let password = take_password(&step.password, window, cx);
+                if password.is_empty() { return; }
+                (email, password)
+            }
+        };
+        let account = step.account.clone();
+        (step.busy, step.error) = (true, None);
+        self.runtime.spawn(async move {
+            let result = match super::sign_in::new_client() {
+                Err(error) => Err(error),
+                Ok(client) => client.change_email(SERVICE_URL, &account, &password, &email).await.map(|()| (email, password))
+                    .map_err(|error| super::sign_in::failure_text(&error, false)),
+            };
+            done(ConnectReply::EmailSent(result)).await
+        });
+        cx.notify();
+    }
+
+    fn email_step_confirm(&mut self, cx: &mut Context<Self>) {
+        let done = self.connect_send_later();
+        let Some(step) = &mut self.connect.email_step else { return };
+        if step.busy || step.sent.is_none() { return; }
+        let Some(code) = email_code(&step.code.read(cx).value()) else { return };
+        let account = step.account.clone();
+        (step.busy, step.error) = (true, None);
+        self.runtime.spawn(async move {
+            let result = match super::sign_in::new_client() {
+                Err(error) => Err(error),
+                Ok(client) => client.confirm_email(SERVICE_URL, &account, &code).await.map_err(|error| super::sign_in::failure_text(&error, false)),
+            };
+            done(ConnectReply::EmailConfirmed(result)).await
+        });
+        cx.notify();
+    }
+
+    /// "Depois" no aviso: some por uma semana, nesta conta e neste computador.
+    fn postpone_email_reminder(&mut self, account: String, cx: &mut Context<Self>) {
+        let reminders = self.connect.reminders.get_or_insert_with(read_reminders);
+        reminders.insert(account, super::side::now_seconds() as u64);
+        let copy = reminders.clone();
+        self.runtime.spawn_blocking(move || if let Err(error) = write_reminders(&copy) {
+            crate::log_line(&format!("connect: o adiamento do aviso de e-mail não foi guardado codigo={:?}", error.kind()));
+        });
+        cx.notify();
     }
 
     fn load_account_machines(&mut self, cx: &mut Context<Self>) {
@@ -509,18 +663,26 @@ impl Hangar {
         let password = take_password(&form.password, window, cx);
         let account = service_name(&form.account.read(cx).value());
         let machine_name = service_name(&form.machine.read(cx).value());
+        let email = form.email.read(cx).value().trim().to_owned();
         if account.is_empty() || password.is_empty() || machine_name.is_empty() {
             self.connect.error = Some(tr("connect_fields_required"));
             cx.notify();
             return;
         }
+        let create_account = self.connect.shown_entry() == Entry::Create;
+        if create_account && !looks_like_email(&email) {
+            self.connect.error = Some(tr_shared("connect_email_invalid", &[]));
+            cx.notify();
+            return;
+        }
         let Some(api) = self.api.clone() else { return };
         (self.connect.saving, self.connect.error) = (true, None);
-        let create_account = self.connect.shown_entry() == Entry::Create;
+        self.connect.signup = create_account.then(|| (account.clone(), email.clone(), password.clone()));
         let done = self.connect_send_later();
         self.runtime.spawn(async move {
-            let body = json!({"service_url": SERVICE_URL, "account": account, "password": password, "machine_name": machine_name,
+            let mut body = json!({"service_url": SERVICE_URL, "account": account, "password": password, "machine_name": machine_name,
                 "create_account": create_account});
+            if create_account { body["email"] = json!(email); }
             // Ligar pode baixar o frpc e o Caddy na primeira vez: prazo longo.
             done(ConnectReply::Saved(api.server_send(reqwest::Method::POST, &["connect", "link"], Some(body), 180).await)).await
         });
@@ -596,12 +758,18 @@ impl Hangar {
                 if !self.connect.status.finish(seq, result) { return; }
             }
             ConnectReply::Saved(result) => {
+                // A conta nasceu (mesmo que a ligação tenha falhado depois): o código já foi ao e-mail.
+                let created = result.as_ref().map_or_else(|error| error.code.as_deref() == Some("connect_account_created_link_failed"), |_| true);
+                if let Some((account, email, password)) = self.connect.signup.take().filter(|_| created) {
+                    self.connect.email_step = Some(EmailStep::new(account, Some((email, password)), window, cx));
+                }
                 match self.connect.saved(result) {
                     Some(Phase::Unlinked) => {}
                     Some(_) => self.load_account_machines(cx),
                     // O envio pode ter estourado o prazo com o servidor já ligado: relê em vez de supor.
                     None => { self.load_connect(cx); self.load_account_machines(cx); }
                 }
+                self.load_connect_email(cx);
                 self.load_connect_devices(cx);
                 self.load_local_devices(cx);
             }
@@ -648,6 +816,33 @@ impl Hangar {
             // Acompanhamento: falha de leitura só deixa de mostrar a linha.
             ConnectReply::PreviewState(result) => self.connect.preview_open = result.ok().as_ref()
                 .and_then(|value| Some((open_preview_port(value)?, value["preview"]["expires_at"].as_u64()))),
+            ConnectReply::Email(seq, result) => {
+                let result = result.map_err(|error| failure_text(&error)).and_then(parse_email);
+                if !self.connect.email.finish(seq, result) { return; }
+            }
+            ConnectReply::EmailSent(result) => {
+                if let Some(step) = &mut self.connect.email_step {
+                    step.busy = false;
+                    match result {
+                        Ok(sent) => {
+                            (step.sent, step.error) = (Some(sent), None);
+                            step.code.update(cx, |input, cx| input.set_value("", window, cx));
+                        }
+                        Err(error) => step.error = Some(error),
+                    }
+                }
+                self.load_connect_email(cx);
+            }
+            ConnectReply::EmailConfirmed(result) => {
+                match result {
+                    Ok(()) => {
+                        self.connect.email_step = None;
+                        window.push_notification(Notification::success(tr_shared("connect_email_confirmed", &[])), cx);
+                    }
+                    Err(error) => if let Some(step) = &mut self.connect.email_step { (step.busy, step.error) = (false, Some(error)); },
+                }
+                self.load_connect_email(cx);
+            }
         }
         if self.connect.form.is_none() && self.settings == Some(Page::Connect) {
             let name = machine_label(&self.vault_machine_label(&self.active_key(), cx));
@@ -813,6 +1008,7 @@ impl Hangar {
         let preview = address_preview(&form.machine.read(cx).value().to_string(), &form.account.read(cx).value().to_string());
         let label = if saving { tr("connect_turning_on") } else if relink { tr("connect_turn_on_again") }
             else if create { tr("connect_create_and_link") } else { tr("connect_login_and_link") };
+        let email_ok = !create || looks_like_email(&form.email.read(cx).value());
         Some(settings_box().p_5().gap_3()
             .child(div().flex().items_center().gap_2()
                 .child(connect_mark("connect-form-mark", 24., false, true))
@@ -820,15 +1016,94 @@ impl Hangar {
             .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(help))
             .child(div().flex().flex_col().gap_1().child(super::sync::sync_field(tr_shared("connect_account_name", &[]), &form.account, saving))
                 .child(hint(tr("connect_address_preview").replace("{address}", &preview))))
+            .when(create, |el| el.child(super::sync::sync_field(tr_shared("connect_email", &[]), &form.email, saving)))
             .child(div().flex().flex_col().gap_1().child(super::sync::sync_field(tr("connect_password"), &form.password, saving))
                 .when(create, |el| el.child(hint(tr("connect_password_hint")))))
             .child(div().flex().flex_col().gap_1().child(super::sync::sync_field(tr("connect_machine_name"), &form.machine, saving))
                 .child(hint(tr("connect_machine_hint"))))
             .child(div().flex().items_center().gap_2().pt_1()
-                .child(Button::new("connect-on").primary().label(label).loading(saving).disabled(saving)
+                .child(Button::new("connect-on").primary().label(label).loading(saving).disabled(saving || !email_ok)
                     .on_click(cx.listener(|this, _, window, cx| this.submit_link(window, cx))))
                 .when(!relink, |el| el.child(Button::new("connect-back").ghost().label(tr_shared("comum_voltar", &[])).disabled(saving)
                     .on_click(cx.listener(|this, _, _, cx| { (this.connect.entry, this.connect.error) = (None, None); cx.notify(); }))))))
+    }
+
+    /// Cadastrar ou trocar o e-mail (e-mail e senha atual) e, depois, o código que chegou nele.
+    fn render_email_step(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let step = self.connect.email_step.as_ref()?;
+        let busy = step.busy;
+        let error = step.error.clone().map(|error| div().id("connect-email-error").role(Role::Alert).text_sm().text_color(theme::danger())
+            .whitespace_normal().child(error));
+        let ghost = |id: &'static str, key: &str| Button::new(id).ghost().small().disabled(busy).label(tr_shared(key, &[]));
+        let box_ = settings_box().p_5().gap_3();
+        Some(match &step.sent {
+            None => {
+                let has_email = self.connect.email.ok().is_some_and(|email| email.email.is_some());
+                let ready = looks_like_email(&step.email.read(cx).value()) && !step.password.read(cx).value().is_empty();
+                box_.child(div().text_base().font_weight(FontWeight::SEMIBOLD)
+                        .child(tr_shared(if has_email { "connect_email_change" } else { "connect_email_add" }, &[])))
+                    .child(super::sync::sync_field(tr_shared("connect_email", &[]), &step.email, busy))
+                    .child(super::sync::sync_field(tr_shared("connect_email_current_password", &[]), &step.password, busy))
+                    .children(error)
+                    .child(div().flex().items_center().gap_2()
+                        .child(Button::new("connect-email-send").primary().label(tr_shared("connect_reset_send", &[])).loading(busy).disabled(busy || !ready)
+                            .on_click(cx.listener(|this, _, window, cx| this.email_step_send(window, cx))))
+                        .child(ghost("connect-email-cancel", "comum_cancelar")
+                            .on_click(cx.listener(|this, _, _, cx| { this.connect.email_step = None; cx.notify(); }))))
+            }
+            Some((email, _)) => {
+                let ready = email_code(&step.code.read(cx).value()).is_some();
+                box_.child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr_shared("connect_email_code_title", &[])))
+                    .child(div().text_sm().text_color(theme::muted()).whitespace_normal().child(tr_shared("connect_email_code_hint", &[("email", email)])))
+                    .child(super::sync::sync_field(tr_shared("connect_email_code", &[]), &step.code, busy))
+                    .children(error)
+                    .child(div().flex().items_center().gap_2()
+                        .child(Button::new("connect-email-confirm").primary().label(tr_shared("comum_confirmar", &[])).loading(busy).disabled(busy || !ready)
+                            .on_click(cx.listener(|this, _, _, cx| this.email_step_confirm(cx))))
+                        .child(ghost("connect-email-resend", "connect_email_resend")
+                            .on_click(cx.listener(|this, _, window, cx| this.email_step_send(window, cx))))
+                        .child(ghost("connect-email-later", "connect_email_later")
+                            .on_click(cx.listener(|this, _, _, cx| { this.connect.email_step = None; cx.notify(); }))))
+            }
+        })
+    }
+
+    /// O e-mail da conta na página pronta: o confirmado, o que espera o código e o botão de cadastrar ou trocar. Sem
+    /// e-mail confirmado, o aviso adiável vem antes e leva o mesmo botão.
+    fn render_connect_email(&self, account: &str, cx: &mut Context<Self>) -> (Option<AnyElement>, Div) {
+        let line = |text: String| div().text_sm().text_color(theme::muted()).whitespace_normal().child(text);
+        let section = div().flex().flex_col().gap_2().child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(tr_shared("connect_email", &[])));
+        let email = match &self.connect.email.value {
+            None => return (None, section.child(line(tr("loading")))),
+            Some(Err(error)) => return (None, section
+                .child(div().id("connect-email-load-error").role(Role::Alert).text_sm().text_color(theme::danger()).whitespace_normal().child(error.clone()))
+                .child(div().child(Button::new("connect-email-retry").outline().small().label(tr("server_retry"))
+                    .on_click(cx.listener(|this, _, _, cx| this.load_connect_email(cx)))))),
+            Some(Ok(email)) => email,
+        };
+        let open = self.connect.email_step.is_some();
+        let postponed = self.connect.reminders.as_ref().and_then(|all| all.get(account).copied());
+        let banner = (email.email.is_none() && !open && reminder_due(postponed, super::side::now_seconds() as u64)).then(|| {
+            let (add, later) = (account.to_owned(), account.to_owned());
+            div().id("connect-email-banner").role(Role::Status).flex().items_center().gap_3().p_3().rounded(px(10.)).border_1()
+                .border_color(theme::warning()).bg(theme::warning().alpha(0.1))
+                .child(div().flex_1().min_w_0().text_sm().whitespace_normal().child(tr_shared("connect_email_banner", &[])))
+                .child(Button::new("connect-email-banner-later").ghost().small().flex_shrink_0().label(tr_shared("connect_email_later", &[]))
+                    .on_click(cx.listener(move |this, _, _, cx| this.postpone_email_reminder(later.clone(), cx))))
+                .child(Button::new("connect-email-banner-add").primary().small().flex_shrink_0().label(tr_shared("connect_email_add", &[]))
+                    .on_click(cx.listener(move |this, _, window, cx| this.email_step_open(add.clone(), window, cx))))
+                .into_any_element()
+        });
+        let account = account.to_owned();
+        let section = section
+            .children(email.email.clone().map(|address| div().text_sm().font_family(theme::MONO).truncate().child(address)))
+            .children(email.pending.as_ref().map(|pending| div().text_xs().text_color(theme::warning()).whitespace_normal()
+                .child(tr_shared("connect_email_pending", &[("email", pending)]))))
+            // O aviso já leva o botão; adiado ou com e-mail, ele fica aqui.
+            .when(!open && banner.is_none(), |el| el.child(div().child(Button::new("connect-email-edit").outline().small()
+                .label(tr_shared(if email.email.is_some() { "connect_email_change" } else { "connect_email_add" }, &[]))
+                .on_click(cx.listener(move |this, _, window, cx| this.email_step_open(account.clone(), window, cx))))));
+        (banner, section)
     }
 
     /// O mesmo nome de máquina num servidor desta lista: pelo endereço do Connect.
@@ -967,7 +1242,8 @@ impl Hangar {
             Phase::Ready => {
                 let (machine, account) = identity_of(&host).unwrap_or(("", ""));
                 let address = format!("https://{host}");
-                page = page.child(settings_box().p_4().gap_2()
+                let (banner, email) = self.render_connect_email(account, cx);
+                page = page.children(banner).child(settings_box().p_4().gap_2()
                     .child(div().flex().items_center().gap_2()
                         .child(div().size(px(10.)).rounded_full().flex_shrink_0().bg(theme::success()))
                         .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child(tr("connect_on"))))
@@ -977,9 +1253,12 @@ impl Hangar {
                     .child(div().flex().items_center().gap_2().pt_1()
                         .child(Button::new("connect-copy").outline().small().label(tr("connect_copy_address"))
                             .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(address.clone()))))
-                        .child(off(cx))));
+                        .child(off(cx)))
+                    .child(div().pt_2().border_t_1().border_color(theme::border()).child(email)));
             }
         }
+        // A etapa do e-mail segue aberta em qualquer fase: a conta nova chega nela ainda ligando.
+        page = page.children(self.render_email_step(cx));
         // A lista é da conta, lida com a chave desta máquina: sem ligação não há conta para perguntar.
         if state != Phase::Unlinked {
             page = page.child(self.render_connect_devices(&this_machine_id, cx)).child(self.render_local_devices(cx));
@@ -993,12 +1272,33 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{address_preview, device_view, identity_of, machine_label, open_preview_port, parse_account, parse_devices, parse_links, parse_local_devices, parse_port, parse_preview, parse_status, phase, row_actions, take_password, Device, DeviceKind, DeviceStatus, DeviceView, InputState, LocalStatus, Phase, Remote, RowActions};
+    use super::{address_preview, device_view, failure_text, identity_of, machine_label, open_preview_port, parse_account, parse_devices, parse_email, parse_links, parse_local_devices, parse_port, parse_preview, parse_status, phase, reminder_due, row_actions, take_password, Device, DeviceKind, DeviceStatus, DeviceView, Failure, InputState, LocalStatus, Phase, Remote, RowActions, REMINDER_AGAIN};
     use crate::i18n::tr_shared;
     // O nome explícito vence qualquer `test` trazido por glob.
     use core::prelude::v1::test;
     use gpui::{Context, Entity, IntoElement, Render, TestAppContext, Window, div, prelude::*};
     use serde_json::json;
+
+    /// "Depois" no aviso de e-mail vale uma semana; quem nunca adiou vê o aviso.
+    #[test]
+    fn postponed_email_reminder_comes_back_after_a_week() {
+        let at = 1_000_000;
+        assert!(reminder_due(None, at));
+        assert!(!reminder_due(Some(at), at + REMINDER_AGAIN - 1));
+        assert!(reminder_due(Some(at), at + REMINDER_AGAIN));
+        // Relógio que voltou não esconde o aviso para sempre, só até a data passar de novo.
+        assert!(!reminder_due(Some(at), at - 10));
+    }
+
+    #[test]
+    fn account_email_reads_confirmed_and_pending() {
+        let email = parse_email(json!({"email": null, "pending": "a@b.co"})).unwrap();
+        assert_eq!((email.email, email.pending.as_deref()), (None, Some("a@b.co")));
+        assert!(parse_email(json!({"email": 3})).is_err());
+        let refused = |code: &str| failure_text(&Failure { status: Some(400), code: Some(code.into()), ..Failure::local("x") });
+        assert_eq!(refused("connect_email_invalid"), tr_shared("connect_email_invalid", &[]));
+        assert_eq!(refused("connect_email_unavailable"), tr_shared("connect_email_unavailable", &[]));
+    }
 
     /// O que entrou pela conta fica em "Aparelhos da conta"; aqui, só o desta máquina, com o pedido esperando primeiro.
     #[test]

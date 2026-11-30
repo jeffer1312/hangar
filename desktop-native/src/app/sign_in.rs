@@ -3,7 +3,7 @@
 use super::*;
 use super::servers::ServerEntry;
 use hangar_connect_client::{AccountSession, CONNECT_SERVICE_URL, Code, ConnectClient, ConnectMachine, DeviceKey, DeviceStatus, MachineEntry,
-    ReqwestTransport, SignInResult, VaultServer, install_code, normalize_name};
+    NameLookup, ReqwestTransport, SignInResult, Transport, VaultServer, install_code, normalize_name};
 use serde::{Deserialize, Serialize};
 use std::sync::Mutex;
 
@@ -117,16 +117,20 @@ fn device_name() -> String { format!("Hangar desktop {}", super::invite::device_
 
 type Client = Arc<ConnectClient<ReqwestTransport>>;
 
-fn new_client() -> Result<Client, String> {
+pub(super) fn new_client() -> Result<Client, String> {
     ReqwestTransport::new(reqwest::Client::builder()).map(|transport| Arc::new(ConnectClient::new(transport).on_warning(crate::log_line)))
         .map_err(|error| failure_text(&error, false))
 }
 
 /// A frase de cada falha pelo código do cliente. Nome desconhecido e senha recusada têm uma frase só, e rede tem a dela:
 /// máquina fora do ar nunca aparece como senha errada.
-fn failure_text(error: &hangar_connect_client::Error, creating: bool) -> String {
+pub(super) fn failure_text(error: &hangar_connect_client::Error, creating: bool) -> String {
     let key = match error.code() {
         Code::CredentialsMismatch => "login_credentials_mismatch",
+        Code::ConnectCodeMismatch => "connect_email_code_wrong",
+        Code::ConnectEmailInvalid => "connect_email_invalid",
+        Code::ConnectEmailTaken => "connect_email_taken",
+        Code::ConnectEmailUnavailable => "connect_email_unavailable",
         Code::NetworkFailed => "connect_error_network",
         Code::ConnectTooManyAttempts | Code::SyncTooManyAttempts => "connect_error_limit",
         Code::SyncInsecure | Code::SyncUnavailable | Code::SyncRequestFailed | Code::SyncVaultUnreadable => "login_guest_unavailable",
@@ -141,6 +145,8 @@ fn failure_text(error: &hangar_connect_client::Error, creating: bool) -> String 
             Some(401) if !creating => "login_credentials_mismatch",
             Some(409) if creating => "connect_error_name_taken",
             Some(400) if creating => "connect_account_rules",
+            // A nova senha da recuperação fora da regra.
+            Some(422) => "connect_account_rules",
             Some(403) => "connect_error_inactive",
             Some(status) if status < 500 => "connect_error_refused",
             _ => "connect_error_unavailable",
@@ -156,6 +162,31 @@ fn guest_owner(base_url: &str) -> String {
         Some((_, account)) if !account.is_empty() && !account.contains('.') => tr_shared("login_guest_owner", &[("owner", account)]),
         _ => host,
     }
+}
+
+/// O botão de criar só acende com algo que parece e-mail; quem confere de verdade é o código.
+pub(crate) fn looks_like_email(text: &str) -> bool {
+    let text = text.trim();
+    match text.split_once('@') {
+        Some((local, domain)) => !local.is_empty() && !domain.contains('@') && !text.chars().any(char::is_whitespace)
+            && domain.split('.').count() >= 2 && domain.split('.').all(|part| !part.is_empty()),
+        None => false,
+    }
+}
+
+/// O código do e-mail: 6 dígitos, aceitando espaço no meio (como vem colado do e-mail).
+pub(crate) fn email_code(text: &str) -> Option<String> {
+    let code: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    (code.len() == 6 && code.bytes().all(|b| b.is_ascii_digit())).then_some(code)
+}
+
+/// "Esqueci a senha": convidado (`Ok(false)`) não pede nada ao serviço, porque a senha dele mora na máquina do dono. Nome
+/// desconhecido pede igual: a tela nunca diz se a conta existe.
+async fn reset_request<T: Transport>(client: &ConnectClient<T>, login: &str) -> Result<bool, String> {
+    if let NameLookup::Guest { .. } = client.lookup_name(CONNECT_SERVICE_URL, login).await.map_err(|error| failure_text(&error, false))? {
+        return Ok(false);
+    }
+    client.request_password_reset(CONNECT_SERVICE_URL, login).await.map(|()| true).map_err(|error| failure_text(&error, false))
 }
 
 fn enter_label(n: usize) -> String {
@@ -202,9 +233,15 @@ enum Stage {
     Release { name: String, session: AccountSession, revoked: bool },
     Machines { name: String, session: AccountSession, list: Option<Result<Vec<ConnectMachine>, String>>, picked: Vec<String>, rows: HashMap<String, Row> },
     Guest { user: String, servers: Vec<VaultServer>, picked: Vec<String> },
+    /// A conta acabou de nascer: o código que foi ao e-mail. A senha fica só aqui, para o Reenviar.
+    ConfirmEmail { name: String, session: AccountSession, email: String, password: String },
+    /// "Esqueci a senha". `sent`: o login para o qual o código saiu; `guest`: o nome é de convidado.
+    Reset { sent: Option<String>, guest: bool },
 }
 
-struct Form { user: Entity<InputState>, password: Entity<InputState>, _subscriptions: Vec<Subscription> }
+/// `code` serve à confirmação do e-mail e à recuperação; a recuperação usa `user` e `password` (a nova).
+struct Form { user: Entity<InputState>, password: Entity<InputState>, email: Entity<InputState>, code: Entity<InputState>,
+    _subscriptions: Vec<Subscription> }
 
 #[derive(Default)]
 pub(in crate::app) struct SignIn {
@@ -223,6 +260,8 @@ pub(in crate::app) struct SignIn {
     client: Option<Client>,
     /// A gravação falhou e a tela já disse: as releituras da espera regravam a cada volta e não repetem o aviso.
     save_warned: bool,
+    /// Criar conta em voo: o e-mail e a senha, que a etapa do código leva para o Reenviar.
+    signup: Option<(String, String)>,
 }
 
 impl SignIn {
@@ -239,6 +278,12 @@ enum Reply {
     Pending(String),
     Entered(String, Result<MachineEntry, String>),
     Done,
+    /// Etapa do código do e-mail: confirmado ou, com `resent`, o código pedido de novo.
+    EmailCode { resent: bool, result: Result<(), String> },
+    /// O código da recuperação saiu para o login; `Ok(false)`: é convidado.
+    ResetSent(String, Result<bool, String>),
+    /// Senha trocada: a sessão e o nome de verdade da conta (o login pode ter sido o e-mail).
+    ResetDone(Result<(AccountSession, String), String>),
 }
 
 /// `install_id`: só o pedido novo o leva; sem ele esse pedido não sai e a falha volta à tela.
@@ -343,11 +388,16 @@ impl Hangar {
         if self.sign_in.form.is_none() {
             let user = cx.new(|cx| InputState::new(window, cx).placeholder(tr_shared("login_account_or_user_hint", &[])));
             let password = cx.new(|cx| InputState::new(window, cx).masked(true));
-            let subscriptions = [&user, &password].map(|input| cx.subscribe_in(input, window,
-                |this: &mut Hangar, _, event: &InputEvent, window, cx| {
-                    if matches!(event, InputEvent::PressEnter { .. }) { this.sign_in_submit(window, cx); }
+            let email = cx.new(|cx| InputState::new(window, cx));
+            let code = cx.new(|cx| InputState::new(window, cx));
+            let subscriptions = [&user, &password, &email, &code].map(|input| cx.subscribe_in(input, window,
+                |this: &mut Hangar, _, event: &InputEvent, window, cx| match event {
+                    InputEvent::PressEnter { .. } => this.sign_in_press_enter(window, cx),
+                    // Os botões acendem quando o e-mail e o código ficam válidos.
+                    InputEvent::Change => cx.notify(),
+                    _ => {}
                 }));
-            self.sign_in.form = Some(Form { user, password, _subscriptions: subscriptions.into() });
+            self.sign_in.form = Some(Form { user, password, email, code, _subscriptions: subscriptions.into() });
         }
         if self.sign_in.saved.is_some() { return; }
         let (mut saved, unread) = starting_point(load_saved());
@@ -378,25 +428,156 @@ impl Hangar {
         if self.sign_in.busy || !matches!(self.sign_in.stage, Stage::Form) { return; }
         let Some(form) = self.sign_in.form.as_ref() else { return };
         let (name, password) = (form.user.read(cx).value().trim().to_string(), form.password.read(cx).value().to_string());
+        let email = form.email.read(cx).value().trim().to_string();
+        let creating = self.sign_in.creating;
         if name.is_empty() || password.is_empty() {
             self.sign_in.error = Some(tr_shared("login_fields_required", &[]));
             cx.notify();
             return;
         }
+        if creating && !looks_like_email(&email) {
+            self.sign_in.error = Some(tr_shared("connect_email_invalid", &[]));
+            cx.notify();
+            return;
+        }
         // A senha sai do campo assim que o pedido parte.
         form.password.update(cx, |state, cx| state.set_value("", window, cx));
-        let creating = self.sign_in.creating;
         (self.sign_in.busy, self.sign_in.error) = (true, None);
+        self.sign_in.signup = creating.then(|| (email.clone(), password.clone()));
         let client = self.sign_in_client();
         self.sign_in_spawn(window, cx, move |tx| async move {
             let user = normalize_name(&name);
             let result = match client {
                 Err(error) => Err(error),
-                Ok(client) if creating => client.sign_up(CONNECT_SERVICE_URL, &user, &password, None).await.map(SignInResult::Account)
+                Ok(client) if creating => client.sign_up(CONNECT_SERVICE_URL, &user, &password, Some(&email)).await.map(SignInResult::Account)
                     .map_err(|error| failure_text(&error, true)),
                 Ok(client) => client.sign_in_anywhere(CONNECT_SERVICE_URL, &user, &password).await.map_err(|error| failure_text(&error, false)),
             };
             let _ = tx.send(Reply::Signed(result, user)).await;
+        });
+        cx.notify();
+    }
+
+    fn sign_in_press_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.sign_in.stage {
+            Stage::Form => self.sign_in_submit(window, cx),
+            Stage::ConfirmEmail { .. } => self.sign_in_confirm_email(window, cx),
+            Stage::Reset { sent: None, .. } => self.sign_in_reset_send(window, cx),
+            Stage::Reset { sent: Some(_), .. } => self.sign_in_reset_confirm(window, cx),
+            _ => {}
+        }
+    }
+
+    /// O código e a senha não passam de uma etapa para a outra.
+    fn sign_in_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = self.sign_in.form.as_ref() else { return };
+        for input in [&form.code, &form.password] { input.update(cx, |state, cx| state.set_value("", window, cx)); }
+    }
+
+    /// Entrou na conta (login, conta nova ou senha recuperada): guarda e confere este computador. A conta nova passa
+    /// antes pela etapa do código do e-mail.
+    fn sign_in_account(&mut self, session: AccountSession, name: String, window: &mut Window, cx: &mut Context<Self>) {
+        // A credencial deste computador na mesma conta é reaproveitada: registrar outra pediria a liberação de novo.
+        let device = self.sign_in.saved.as_ref().and_then(|s| s.device_for(&name, &session.service_url));
+        let session = AccountSession { device, ..session };
+        self.sign_in_store(Some(SavedAccount { name: name.clone(), session: session.clone() }), window, cx);
+        match self.sign_in.signup.take() {
+            Some((email, password)) => {
+                self.sign_in_clear(window, cx);
+                self.sign_in.busy = false;
+                self.sign_in.stage = Stage::ConfirmEmail { name, session, email, password };
+            }
+            None => self.sign_in_check_device(session, window, cx),
+        }
+    }
+
+    fn sign_in_confirm_email(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sign_in.busy { return; }
+        let (Stage::ConfirmEmail { name, .. }, Some(form)) = (&self.sign_in.stage, self.sign_in.form.as_ref()) else { return };
+        let Some(code) = email_code(&form.code.read(cx).value()) else { return };
+        let name = name.clone();
+        (self.sign_in.busy, self.sign_in.error) = (true, None);
+        let client = self.sign_in_client();
+        self.sign_in_spawn(window, cx, move |tx| async move {
+            let result = match client {
+                Err(error) => Err(error),
+                Ok(client) => client.confirm_email(CONNECT_SERVICE_URL, &name, &code).await.map_err(|error| failure_text(&error, false)),
+            };
+            let _ = tx.send(Reply::EmailCode { resent: false, result }).await;
+        });
+        cx.notify();
+    }
+
+    /// Reenviar é pedir o mesmo e-mail de novo, e isso pede a senha: a digitada na criação, guardada só nesta etapa.
+    fn sign_in_resend_email(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sign_in.busy { return; }
+        let Stage::ConfirmEmail { name, email, password, .. } = &self.sign_in.stage else { return };
+        let (name, email, password) = (name.clone(), email.clone(), password.clone());
+        (self.sign_in.busy, self.sign_in.error) = (true, None);
+        let client = self.sign_in_client();
+        self.sign_in_spawn(window, cx, move |tx| async move {
+            let result = match client {
+                Err(error) => Err(error),
+                Ok(client) => client.change_email(CONNECT_SERVICE_URL, &name, &password, &email).await.map_err(|error| failure_text(&error, false)),
+            };
+            let _ = tx.send(Reply::EmailCode { resent: true, result }).await;
+        });
+        cx.notify();
+    }
+
+    /// Confirmado ou "Depois": a conta funciona sem e-mail confirmado, e a entrada segue como seguiria.
+    fn sign_in_email_done(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match std::mem::take(&mut self.sign_in.stage) {
+            Stage::ConfirmEmail { session, .. } => {
+                (self.sign_in.busy, self.sign_in.error) = (true, None);
+                self.sign_in_clear(window, cx);
+                self.sign_in_check_device(session, window, cx);
+            }
+            other => self.sign_in.stage = other,
+        }
+        cx.notify();
+    }
+
+    /// `open`: "Esqueci a senha" abre a recuperação; sem ele, volta ao formulário.
+    fn sign_in_reset_open(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.sign_in.seq += 1;
+        self.sign_in.stage = if open { Stage::Reset { sent: None, guest: false } } else { Stage::Form };
+        (self.sign_in.busy, self.sign_in.error) = (false, None);
+        self.sign_in_clear(window, cx);
+        cx.notify();
+    }
+
+    /// Enviar e reenviar o código. O nome é procurado antes: convidado ouve "peça ao dono" e nada sai.
+    fn sign_in_reset_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sign_in.busy { return; }
+        let (Stage::Reset { sent, .. }, Some(form)) = (&self.sign_in.stage, self.sign_in.form.as_ref()) else { return };
+        let login = sent.clone().unwrap_or_else(|| form.user.read(cx).value().trim().to_string());
+        if login.is_empty() { return; }
+        (self.sign_in.busy, self.sign_in.error) = (true, None);
+        let client = self.sign_in_client();
+        self.sign_in_spawn(window, cx, move |tx| async move {
+            let result = match client { Err(error) => Err(error), Ok(client) => reset_request(&client, &login).await };
+            let _ = tx.send(Reply::ResetSent(login, result)).await;
+        });
+        cx.notify();
+    }
+
+    fn sign_in_reset_confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sign_in.busy { return; }
+        let (Stage::Reset { sent: Some(login), .. }, Some(form)) = (&self.sign_in.stage, self.sign_in.form.as_ref()) else { return };
+        let (Some(code), password) = (email_code(&form.code.read(cx).value()), form.password.read(cx).value().to_string()) else { return };
+        if password.is_empty() { return; }
+        let login = login.clone();
+        form.password.update(cx, |state, cx| state.set_value("", window, cx));
+        (self.sign_in.busy, self.sign_in.error) = (true, None);
+        let client = self.sign_in_client();
+        self.sign_in_spawn(window, cx, move |tx| async move {
+            let result = match client {
+                Err(error) => Err(error),
+                Ok(client) => client.confirm_password_reset(CONNECT_SERVICE_URL, &login, &code, &password).await
+                    .map_err(|error| failure_text(&error, false)),
+            };
+            let _ = tx.send(Reply::ResetDone(result)).await;
         });
         cx.notify();
     }
@@ -407,7 +588,7 @@ impl Hangar {
         if !matches!(self.sign_in.stage, Stage::Guest { .. }) { self.sign_in_store(None, window, cx); }
         self.sign_in.seq += 1;
         (self.sign_in.stage, self.sign_in.busy, self.sign_in.error) = (Stage::Form, false, notice);
-        self.sign_in.added = Vec::new();
+        (self.sign_in.added, self.sign_in.signup) = (Vec::new(), None);
         cx.notify();
     }
 
@@ -504,17 +685,38 @@ impl Hangar {
     fn sign_in_reply(&mut self, seq: u64, reply: Reply, window: &mut Window, cx: &mut Context<Self>) {
         if seq != self.sign_in.seq { return; }
         match reply {
-            Reply::Signed(Err(error), _) => (self.sign_in.busy, self.sign_in.error) = (false, Some(error)),
+            Reply::Signed(Err(error), _) => (self.sign_in.busy, self.sign_in.error, self.sign_in.signup) = (false, Some(error), None),
             Reply::Signed(Ok(SignInResult::Guest { servers, .. }), user) => {
                 let picked = servers.iter().map(|s| s.id.clone()).collect();
                 (self.sign_in.busy, self.sign_in.stage) = (false, Stage::Guest { user, servers, picked });
             }
-            Reply::Signed(Ok(SignInResult::Account(session)), name) => {
-                // A credencial deste computador na mesma conta é reaproveitada: registrar outra pediria a liberação de novo.
-                let device = self.sign_in.saved.as_ref().and_then(|s| s.device_for(&name, &session.service_url));
-                let session = AccountSession { device, ..session };
-                self.sign_in_store(Some(SavedAccount { name, session: session.clone() }), window, cx);
-                self.sign_in_check_device(session, window, cx);
+            Reply::Signed(Ok(SignInResult::Account(session)), name) => self.sign_in_account(session, name, window, cx),
+            Reply::EmailCode { resent, result } => {
+                self.sign_in.busy = false;
+                match result {
+                    Err(error) => self.sign_in.error = Some(error),
+                    Ok(()) if resent => if let Stage::ConfirmEmail { email, .. } = &self.sign_in.stage {
+                        window.push_notification(Notification::info(tr_shared("connect_email_code_hint", &[("email", email)])), cx);
+                    },
+                    Ok(()) => {
+                        window.push_notification(Notification::success(tr_shared("connect_email_confirmed", &[])), cx);
+                        self.sign_in_email_done(window, cx);
+                    }
+                }
+            }
+            Reply::ResetSent(login, result) => {
+                self.sign_in.busy = false;
+                match result {
+                    Err(error) => self.sign_in.error = Some(error),
+                    Ok(sent) => if let Stage::Reset { sent: at, guest } = &mut self.sign_in.stage { (*at, *guest) = (sent.then_some(login), !sent); },
+                }
+            }
+            Reply::ResetDone(Err(error)) => (self.sign_in.busy, self.sign_in.error) = (false, Some(error)),
+            Reply::ResetDone(Ok((session, name))) => {
+                window.push_notification(Notification::success(tr_shared("connect_reset_done", &[])), cx);
+                self.sign_in.stage = Stage::Form;
+                self.sign_in_clear(window, cx);
+                self.sign_in_account(session, name, window, cx);
             }
             Reply::Device(Err(error)) => {
                 self.sign_in.busy = false;
@@ -622,23 +824,77 @@ impl Hangar {
         let alert = |text: String| div().id("sign-in-error").role(Role::Alert).px_3().py(px(10.)).rounded(px(8.)).bg(theme::danger().alpha(0.12))
             .text_sm().text_color(theme::danger()).whitespace_normal().child(text);
         let card = sign_in_card();
+        let field = |label: String, input: &Entity<InputState>| form_field(label.clone(), Input::new(input).disabled(busy).aria_label(label));
         match &self.sign_in.stage {
             Stage::Form => {
                 let Some(form) = self.sign_in.form.as_ref() else { return card };
-                let field = |label: String, input: &Entity<InputState>| form_field(label.clone(), Input::new(input).disabled(busy).aria_label(label));
                 let creating = self.sign_in.creating;
+                let email_ok = looks_like_email(&form.email.read(cx).value());
                 card.child(form_heading("sign-in-mark", busy, cx.reduce_motion()))
                     .child(field(tr_shared("login_account_or_user", &[]), &form.user))
+                    .when(creating, |el| el.child(field(tr_shared("connect_email", &[]), &form.email)))
                     .child(field(tr("login_senha"), &form.password))
                     .when(creating, |el| el.child(muted(tr_shared("connect_account_rules", &[]))))
                     .when_some(self.sign_in.error.clone(), |el, error| el.child(alert(error)))
-                    .child(submit_button("sign-in-go", creating, busy).on_click(cx.listener(|this, _, window, cx| this.sign_in_submit(window, cx))))
-                    .child(div().flex().justify_center().child(Button::new("sign-in-mode").ghost().small().disabled(busy)
-                        .label(tr_shared(if creating { "connect_have_account" } else { "connect_create_free" }, &[]))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            (this.sign_in.creating, this.sign_in.error) = (!this.sign_in.creating, None);
-                            cx.notify();
-                        }))))
+                    .child(submit_button("sign-in-go", creating, busy).disabled(busy || creating && !email_ok)
+                        .on_click(cx.listener(|this, _, window, cx| this.sign_in_submit(window, cx))))
+                    .child(div().flex().justify_center().gap_2()
+                        .when(!creating, |el| el.child(Button::new("sign-in-forgot").ghost().small().disabled(busy)
+                            .label(tr_shared("connect_forgot_password", &[]))
+                            .on_click(cx.listener(|this, _, window, cx| this.sign_in_reset_open(true, window, cx)))))
+                        .child(Button::new("sign-in-mode").ghost().small().disabled(busy)
+                            .label(tr_shared(if creating { "connect_have_account" } else { "connect_create_free" }, &[]))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                (this.sign_in.creating, this.sign_in.error) = (!this.sign_in.creating, None);
+                                cx.notify();
+                            }))))
+            }
+            Stage::ConfirmEmail { name, email, .. } => {
+                let Some(form) = self.sign_in.form.as_ref() else { return card };
+                let code_ok = email_code(&form.code.read(cx).value()).is_some();
+                card.child(Self::render_account_top(None, tr_shared("connect_signed_in_as", &[("name", name)]), cx))
+                    .child(section_heading(tr_shared("connect_email_code_title", &[])))
+                    .child(muted(tr_shared("connect_email_code_hint", &[("email", email)])))
+                    .child(field(tr_shared("connect_email_code", &[]), &form.code))
+                    .when_some(self.sign_in.error.clone(), |el, error| el.child(alert(error)))
+                    .child(Button::new("sign-in-email-confirm").primary().w_full().loading(busy).disabled(busy || !code_ok)
+                        .label(tr_shared("comum_confirmar", &[]))
+                        .on_click(cx.listener(|this, _, window, cx| this.sign_in_confirm_email(window, cx))))
+                    .child(div().flex().justify_center().gap_2()
+                        .child(Button::new("sign-in-email-resend").ghost().small().disabled(busy).label(tr_shared("connect_email_resend", &[]))
+                            .on_click(cx.listener(|this, _, window, cx| this.sign_in_resend_email(window, cx))))
+                        .child(Button::new("sign-in-email-later").ghost().small().disabled(busy).label(tr_shared("connect_email_later", &[]))
+                            .on_click(cx.listener(|this, _, window, cx| this.sign_in_email_done(window, cx)))))
+            }
+            Stage::Reset { sent, guest } => {
+                let Some(form) = self.sign_in.form.as_ref() else { return card };
+                let login = tr_shared("connect_reset_login", &[]);
+                let card = card.child(section_heading(tr_shared("connect_reset_title", &[])))
+                    .child(form_field(login.clone(), Input::new(&form.user).disabled(busy || sent.is_some()).aria_label(login)))
+                    .when(*guest, |el| el.child(div().id("sign-in-reset-guest").role(Role::Status).child(muted(tr_shared("connect_reset_guest", &[])))));
+                let card = match sent {
+                    None => card.when_some(self.sign_in.error.clone(), |el, error| el.child(alert(error)))
+                        .child(Button::new("sign-in-reset-send").primary().w_full().loading(busy)
+                            .disabled(busy || form.user.read(cx).value().trim().is_empty()).label(tr_shared("connect_reset_send", &[]))
+                            .on_click(cx.listener(|this, _, window, cx| this.sign_in_reset_send(window, cx)))),
+                    Some(_) => {
+                        let ready = email_code(&form.code.read(cx).value()).is_some() && !form.password.read(cx).value().is_empty();
+                        card.child(div().id("sign-in-reset-sent").role(Role::Status).child(muted(tr_shared("connect_reset_sent", &[]))))
+                            .child(field(tr_shared("connect_email_code", &[]), &form.code))
+                            .child(field(tr_shared("connect_reset_new_password", &[]), &form.password))
+                            .child(muted(tr_shared("connect_account_rules", &[])))
+                            .when_some(self.sign_in.error.clone(), |el, error| el.child(alert(error)))
+                            .child(Button::new("sign-in-reset-confirm").primary().w_full().loading(busy).disabled(busy || !ready)
+                                .label(tr_shared("login_entrar", &[]))
+                                .on_click(cx.listener(|this, _, window, cx| this.sign_in_reset_confirm(window, cx))))
+                            .child(div().flex().justify_center().child(Button::new("sign-in-reset-resend").ghost().small().disabled(busy)
+                                .label(tr_shared("connect_email_resend", &[]))
+                                .on_click(cx.listener(|this, _, window, cx| this.sign_in_reset_send(window, cx)))))
+                    }
+                };
+                card.child(div().flex().justify_center().child(Button::new("sign-in-reset-back").ghost().small().disabled(busy)
+                    .label(tr_shared("comum_voltar", &[]))
+                    .on_click(cx.listener(|this, _, window, cx| this.sign_in_reset_open(false, window, cx)))))
             }
             Stage::Release { name, revoked, .. } => {
                 let code = self.sign_in.saved.as_ref().map(|s| s.install_id.as_str()).filter(|id| !id.is_empty()).map(install_code);
@@ -781,11 +1037,62 @@ pub(crate) fn enter_button(id: &'static str, count: usize, busy: bool) -> Button
 
 #[cfg(test)]
 mod tests {
-    use super::{Loaded, Reply, Row, Saved, SavedAccount, check_device, default_picks, failure_text, failures, guest_owner, in_app, install_code,
-        install_id_from, new_client, parse_saved, server_entry, starting_point, to_enter};
+    use super::{Loaded, Reply, Row, Saved, SavedAccount, check_device, default_picks, email_code, failure_text, failures, guest_owner, in_app,
+        install_code, install_id_from, looks_like_email, new_client, parse_saved, reset_request, server_entry, starting_point, to_enter};
     use std::collections::HashMap;
     use crate::i18n::tr_shared;
-    use hangar_connect_client::{AccountSession, Code, ConnectMachine, DeviceKey, DeviceStatus, Error, MachineEntry};
+    use hangar_connect_client::{AccountSession, Code, ConnectClient, ConnectMachine, DeviceKey, DeviceStatus, Error, MachineEntry, Request,
+        Response, Transport};
+
+    /// Responde pelo caminho e guarda os caminhos pedidos.
+    struct Service { lookup: &'static str, asked: std::sync::Arc<std::sync::Mutex<Vec<String>>> }
+
+    impl Transport for Service {
+        fn send(&self, request: Request) -> impl std::future::Future<Output = Result<Response, Error>> + Send {
+            let path = request.url.trim_start_matches(hangar_connect_client::CONNECT_SERVICE_URL).to_owned();
+            let (status, body) = if path == "/v1/lookup" { (200, self.lookup) } else { (202, "{}") };
+            self.asked.lock().unwrap().push(path);
+            std::future::ready(Ok(Response { status, body: body.as_bytes().to_vec(), ..Response::default() }))
+        }
+        fn sleep(&self, _: std::time::Duration) -> impl std::future::Future<Output = ()> + Send { std::future::ready(()) }
+        fn now(&self) -> std::time::Instant { unreachable!("a recuperação não espera") }
+    }
+
+    /// O resultado da recuperação e os caminhos que ela pediu ao serviço.
+    async fn reset(lookup: &'static str, login: &str) -> (Result<bool, String>, Vec<String>) {
+        let asked = std::sync::Arc::default();
+        let client = ConnectClient::new(Service { lookup, asked: std::sync::Arc::clone(&asked) });
+        let result = reset_request(&client, login).await;
+        (result, asked.lock().unwrap().clone())
+    }
+
+    #[tokio::test]
+    async fn forgot_password_asks_nothing_for_a_guest_and_never_tells_if_the_account_exists() {
+        let sent = vec!["/v1/lookup".to_string(), "/v1/accounts/password-reset".to_string()];
+        assert_eq!(reset(r#"{"kind":"guest","hosts":["casa.ana.hangar.dev.br"]}"#, "lhais@casa").await, (Ok(false), vec!["/v1/lookup".to_string()]));
+        assert_eq!(reset(r#"{"kind":"account"}"#, "jeff").await, (Ok(true), sent.clone()));
+        // E-mail ou nome que não existe pede igual: a tela não diz se a conta existe.
+        assert_eq!(reset(r#"{"kind":"none"}"#, "x@y.com").await, (Ok(true), sent));
+    }
+
+    #[test]
+    fn email_and_code_are_checked_before_leaving() {
+        for good in ["a@b.co", " jeff@hangar.dev.br "] { assert!(looks_like_email(good), "{good}"); }
+        for bad in ["", "jeff", "@b.co", "a@b", "a@.co", "a@b.", "a b@c.co", "a@b@c.co"] { assert!(!looks_like_email(bad), "{bad}"); }
+        assert_eq!(email_code("123 456").as_deref(), Some("123456"));
+        for bad in ["12345", "1234567", "12a456", ""] { assert_eq!(email_code(bad), None, "{bad}"); }
+    }
+
+    #[test]
+    fn email_and_reset_failures_have_their_own_text() {
+        let text = |code: Code, status: Option<u16>| failure_text(&Error::new(code, status), false);
+        assert_eq!(text(Code::ConnectCodeMismatch, Some(401)), tr_shared("connect_email_code_wrong", &[]), "código errado não é senha errada");
+        assert_eq!(text(Code::ConnectEmailTaken, Some(409)), tr_shared("connect_email_taken", &[]));
+        assert_eq!(text(Code::ConnectEmailInvalid, Some(422)), tr_shared("connect_email_invalid", &[]));
+        assert_eq!(text(Code::ConnectEmailUnavailable, Some(503)), tr_shared("connect_email_unavailable", &[]));
+        assert_eq!(text(Code::ConnectRequestFailed, Some(422)), tr_shared("connect_account_rules", &[]), "nova senha fora da regra");
+        assert_eq!(text(Code::ConnectTooManyAttempts, Some(429)), tr_shared("connect_error_limit", &[]));
+    }
 
     #[test]
     fn install_code_matches_the_shared_cases() {
