@@ -13,8 +13,9 @@ import { MachineGroup, MachineHelp, MachineRow } from '../machines/MachineRows';
 import { Field, MachineSheet, Notice, styles as machineStyles, useMachineAction } from '../machines/parts';
 import { ownServers, useServers } from '../../stores/servers';
 import { prefs } from '../../stores/prefs';
-import { accessRequests, accountPhones, deviceLegend, legendText, looksLikeEmail, machineLegend, missingMachines, needsEntry, readInstallCode, requestLegend,
-  sameMachine, testGroup, useConnect, type LegendPart } from './connectStore';
+import { accessRequests, accountPhones, deviceLegend, looksLikeEmail, machineLegend, missingMachines, needsEntry, readInstallCode, requestLegend,
+  sameMachine, testGroup, useConnect } from './connectStore';
+import { legendProps } from './ConnectLegend';
 import { EmailCodeStep } from './EmailCodeStep';
 import { ConnectMark } from './ConnectHero';
 import { ComputerDetail } from './ComputerDetail';
@@ -325,26 +326,6 @@ function useAnswerDevice() {
   return { action, answer, release, revokeAll };
 }
 
-/** Cidade com o pino, ponto de ligado/desligado e tempos, separados por "·". */
-function Legend({ parts }: { parts: LegendPart[] }) {
-  const c = useSettingsColors();
-  const { theme } = useUnistyles();
-  return <View style={styles.legend}>
-    {parts.map((part, i) => {
-      const color = part.dot === 'on' ? theme.tokens.status.success : c.muted;
-      return <View key={i} style={styles.legendPart}>
-        {part.dot ? <View style={[styles.dot, { backgroundColor: part.dot === 'on' ? color : c.faint }]} /> : null}
-        {part.text ? <Text style={[styles.legendText, { color }]}>{part.text}</Text> : null}
-        {part.city ? <><Icon name="MapPin" size={12} color={c.muted} /><Text style={[styles.legendText, { color: c.text }]}>{part.city}</Text></> : null}
-        {/* O separador fica no fim do pedaço: quebrando a linha, ele não abre a seguinte. */}
-        {i < parts.length - 1 ? <Text style={[styles.legendText, { color: c.muted }]}>·</Text> : null}
-      </View>;
-    })}
-  </View>;
-}
-
-const legendProps = (parts: LegendPart[]) => ({ meta: parts.length ? <Legend parts={parts} /> : undefined, metaLabel: legendText(parts) });
-
 /** Os pedidos esperando liberação, no topo da tela: quem pediu está com o aparelho na mão agora. */
 function AccessRequests() {
   const c = useSettingsColors();
@@ -384,16 +365,19 @@ function AccountPhones() {
       () => revokeAll(tests), true)
     : revoke(tests[0]));
   return <>
-    <SectionCard icon="Smartphone" title={m.connect_devices_all()} count={rows ? String(total) : undefined} subtitle={m.connect_phones_hint()}>
-      {rows === null && !error ? <MachineRow title={m.comum_carregando()} /> : null}
-      {rows && !total ? <MachineRow title={m.connect_phones_empty()} /> : null}
-      {self ? <MachineRow title={Constants.deviceName || self.name} value={m.connect_device_this()} {...legendProps(deviceLegend(self))} /> : null}
-      {phones.map((row) => <MachineRow key={row.device_id} title={row.name} {...legendProps(deviceLegend(row))}
-        value={m.connect_device_revoke()} disabled={action.busy} onPress={() => revoke(row)} />)}
-      {group ? <MachineRow title={group.name} badge={m.connect_phones_test({ n: tests.length })} {...legendProps(group.legend)}
-        accessibilityLabel={`${group.name}, ${m.connect_phones_test({ n: tests.length })}`}
-        value={many ? m.connect_phones_test_revoke({ n: tests.length }) : m.connect_device_revoke()} disabled={action.busy} onPress={revokeTests} /> : null}
-    </SectionCard>
+    {/* A dica do tour aponta a lista: cidade, uso e liberação dizem quem entrou. */}
+    <TourAnchor id="connect-phones">
+      <SectionCard icon="Smartphone" title={m.connect_devices_all()} count={rows ? String(total) : undefined} subtitle={m.connect_phones_hint()}>
+        {rows === null && !error ? <MachineRow title={m.comum_carregando()} /> : null}
+        {rows && !total ? <MachineRow title={m.connect_phones_empty()} /> : null}
+        {self ? <MachineRow title={Constants.deviceName || self.name} value={m.connect_device_this()} {...legendProps(deviceLegend(self))} /> : null}
+        {phones.map((row) => <MachineRow key={row.device_id} title={row.name} {...legendProps(deviceLegend(row))}
+          value={m.connect_device_revoke()} disabled={action.busy} onPress={() => revoke(row)} />)}
+        {group ? <MachineRow title={group.name} badge={m.connect_phones_test({ n: tests.length })} {...legendProps(group.legend)}
+          accessibilityLabel={`${group.name}, ${m.connect_phones_test({ n: tests.length })}`}
+          value={many ? m.connect_phones_test_revoke({ n: tests.length }) : m.connect_device_revoke()} disabled={action.busy} onPress={revokeTests} /> : null}
+      </SectionCard>
+    </TourAnchor>
     {/* Com a lista antiga na tela, o erro avisa que ela pode estar velha. */}
     <Notice text={error} error />
     {error ? <MachineGroup>
@@ -510,9 +494,5 @@ const styles = StyleSheet.create((theme) => ({
   releaseStrong: { ...theme.type.control },
   releaseText: { ...theme.type.meta },
   releaseHint: { ...theme.type.meta, textAlign: 'center' },
-  legend: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', columnGap: theme.base.space[1], rowGap: theme.base.space[0.5] },
-  legendPart: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
-  legendText: { fontSize: theme.base.text.xs, lineHeight: 19 },
-  dot: { width: 7, height: 7, borderRadius: theme.base.radius.full },
   code: { ...theme.type.title, fontFamily: theme.type.mono.fontFamily, letterSpacing: 4, textAlign: 'center' },
 }));

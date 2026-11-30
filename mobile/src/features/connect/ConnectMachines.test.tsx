@@ -231,6 +231,8 @@ it('computador da conta sai de Celulares; o pedido de um computador fica em Pedi
   // Este aparelho e o Moto: o computador não conta.
   expect(el.textContent).toContain(`${m.connect_devices_all()}  2`);
   expect(el.textContent).toContain(`${m.connect_requests_title()}  1`);
+  // A dica do tour aponta a lista de celulares.
+  expect(useAnchors.getState().onScreen).toContain('connect-phones');
 });
 
 it('aparelhos de teste viram uma linha só, e Tirar os N tira o acesso de cada um', async () => {
