@@ -9,6 +9,7 @@ import { Screen } from '../../ui/Screen';
 import { HangarMark } from '../../ui/HangarMark';
 import { Icon } from '../../ui/Icon';
 import { LiveVoiceChatButton } from '../voice/LiveVoiceChatButton';
+import { RowLayoutButton } from '../rowLayout/RowLayoutButton';
 import { SessionsBar } from './SessionsBar';
 import { ContextPanel } from './ContextPanel';
 import { usePanelTabRequest } from './panelTab';
@@ -71,6 +72,7 @@ export function TabletShell({ selected, children, active = true }: Props) {
         <Pressable onPress={() => router.push('/reviews' as never)} accessibilityRole="button" accessibilityLabel={m.native_review_title()} style={styles.button}>
           <Icon name="GitPullRequest" size={20} color={theme.tokens.text.secondary} />
         </Pressable>
+        <RowLayoutButton style={styles.button} />
         <Pressable onPress={() => router.push('/config')} accessibilityRole="button" accessibilityLabel={m.config_modal_titulo()} style={styles.button}>
           <Icon name="Settings" size={20} color={theme.tokens.text.secondary} />
         </Pressable>

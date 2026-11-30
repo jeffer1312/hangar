@@ -1,0 +1,254 @@
+import { Fragment, useContext, useEffect, type ReactNode } from 'react';
+import { Text, View, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import Animated, { cancelAnimation, Easing, useAnimatedStyle, useReducedMotion, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import {
+  formatElapsed, parseStatusLine, pieceShown, rotuloModelo, sessionContextPct, visibleLines,
+  type AggSession, type RowLook, type RowPiece, type RowSlot, type RowViewLayout,
+} from '@hangar/core';
+import { Icon } from '../../ui/Icon';
+import { useNow } from '../../ui/useNow';
+import { WorkingMarkPaused } from '../../ui/WorkingMark';
+import { withAlpha } from '../config/colors';
+import type { RowFlash } from '../../stores/rowLayout';
+import * as m from '../../paraglide/messages';
+
+/** Quanto dura o brilho da peça que acabou de mudar no editor (o mesmo do nativo). */
+export const FLASH_MS = 1600;
+
+/**
+ * Como a peça encosta na anterior: `gap` é o vão comum; `dot` junta textos com " · ", como a pasta e a branch
+ * sempre foram; `group` é o selo do grupo; `git` recua o bloco das setas e linhas; `plate` junta máquina e conta.
+ */
+export type Join = 'gap' | 'dot' | 'group' | 'git' | 'plate';
+/**
+ * Uma peça pronta. `node` em função recebe o recuo no próprio estilo (sem caixa a mais); `text` é texto puro que se
+ * junta ao vizinho; `chip` é selo; `block` ocupa a faixa sozinha (o resumo).
+ */
+export interface Part {
+  node?: ReactNode | ((lead: ViewStyle | null) => ReactNode);
+  text?: string;
+  join: Join;
+  chip?: boolean;
+  block?: boolean;
+}
+export type Parts = Partial<Record<RowPiece, Part>>;
+
+export const lookOf = (view: RowViewLayout, piece: RowPiece): RowLook | undefined => {
+  for (const [, items] of view.slots) {
+    const found = items.find((i) => i.piece === piece);
+    if (found) return found.look;
+  }
+  return undefined;
+};
+
+// Desde quando a sessão está no estado de agora, guardado na primeira vez que a linha o desenha.
+const since = new Map<string, { state: string; at: number }>();
+
+/** O estado que os tempos contam: trabalhando (sem limite) ou esperando você; o resto não conta. */
+export function timedState(s: Pick<AggSession, 'state' | 'limited' | 'pending_questions'>): 'working' | 'waiting' | null {
+  if (s.state === 'working' && s.limited !== true) return 'working';
+  return s.state === 'awaiting_input' || (s.pending_questions ?? 0) > 0 ? 'waiting' : null;
+}
+
+/**
+ * A cada lista nova: sai do mapa a sessão que sumiu ou trocou de estado, mesmo com a linha fora da tela, para o
+ * "trabalhando há" nunca contar do começo do turno anterior.
+ */
+export function pruneStateSince(rows: readonly AggSession[]) {
+  if (!since.size) return;
+  const now = new Map(rows.map((r) => [`${r.serverId}::${r.name}`, timedState(r)]));
+  for (const [key, entry] of since) if (now.get(key) !== entry.state) since.delete(key);
+}
+
+/** Parada, ou sem os tempos à vista, sai do mapa: o próximo turno conta do zero, não do anterior. */
+export function stateSince(key: string, state: string | null): number | null {
+  if (!state) { since.delete(key); return null; }
+  const current = since.get(key);
+  if (current && current.state === state) return current.at;
+  const at = Date.now();
+  since.set(key, { state, at });
+  return at;
+}
+
+function Elapsed({ at, color, prefix, style }: { at: number; color: string; prefix?: string; style: StyleProp<TextStyle> }) {
+  // Tela coberta (a lista por baixo da conversa) para o relógio, como as outras marcas.
+  const paused = useContext(WorkingMarkPaused);
+  const now = useNow(!paused);
+  return <Text style={[style, { color }]} numberOfLines={1}>{prefix}{formatElapsed((now - at) / 1000)}</Text>;
+}
+
+type Theme = ReturnType<typeof useUnistyles>['theme'];
+
+/**
+ * As peças que só existem no layout escolhido: contexto, modelo, plano, git sujo, tempos, filhas, portas, custo e
+ * fila. Só monta o que está à vista: com tudo oculto (o padrão), a linha não paga nada.
+ */
+export function moreParts(s: AggSession, view: RowViewLayout, theme: Theme, children: number, text: StyleProp<TextStyle>): Parts {
+  const shown = (p: RowPiece) => pieceShown(view, p);
+  const parts: Parts = {};
+  const muted = theme.tokens.text.muted;
+  const small = (value: string, color = muted, join: Join = 'gap'): Part => ({ node: <Text style={[text, { color }]} numberOfLines={1}>{value}</Text>, join });
+  if (shown('context')) {
+    const pct = sessionContextPct(s);
+    if (pct !== null) parts.context = small(`${Math.round(pct)}%`);
+  }
+  const status = shown('model') || shown('cost') ? parseStatusLine(s.status_line, s) : null;
+  if (shown('model')) {
+    const model = status?.model ?? (s.model ? rotuloModelo(s.model) : null);
+    if (model) parts.model = small(status?.effort ? `${model} · ${status.effort}` : model, theme.tokens.text.secondary, 'dot');
+  }
+  if (shown('plan') && (s.plan_total ?? 0) > 0) {
+    parts.plan = {
+      node: <View style={styles.inline}>
+        <Icon name="ListChecks" size={11} color={muted} />
+        <Text style={[text, { color: muted }]} numberOfLines={1}>{`${s.plan_done ?? 0}/${s.plan_total}`}</Text>
+      </View>,
+      join: 'gap',
+    };
+  }
+  if (shown('dirty') && (s.git_dirty ?? 0) > 0) parts.dirty = small(`● ${s.git_dirty}`, theme.tokens.status.warning);
+  const timedNow = timedState(s);
+  const working = timedNow === 'working';
+  const waiting = timedNow === 'waiting';
+  const at = stateSince(`${s.serverId}::${s.name}`, shown('working_time') || shown('waiting') ? timedNow : null);
+  if (at !== null && working && shown('working_time')) parts.working_time = { node: <Elapsed at={at} color={muted} style={text} />, join: 'gap' };
+  if (at !== null && waiting && !working && shown('waiting')) {
+    parts.waiting = { node: <Elapsed at={at} color={theme.tokens.status.warning} prefix="? " style={text} />, join: 'gap' };
+  }
+  if (shown('children') && children > 0) parts.children = small(m.native_row_layout_children_n({ n: children }));
+  if (shown('ports') && s.ports?.length) parts.ports = small(s.ports.slice(0, 2).map((p) => `:${p.port}`).join(' '), theme.tokens.accent.base);
+  if (shown('cost') && (status?.costUsd ?? 0) > 0) parts.cost = small(`$${status!.costUsd!.toFixed(2)}`);
+  if (shown('queue') && (s.queue_waiting ?? 0) > 0) parts.queue = small(`⏳ ${s.queue_waiting}`);
+  return parts;
+}
+
+/** O brilho da peça que acabou de mudar, de forte a nada; na prévia do editor e na animação da novidade. */
+export function Flash({ children }: { children: ReactNode }) {
+  const { theme } = useUnistyles();
+  const reduced = useReducedMotion();
+  const fade = useSharedValue(1);
+  useEffect(() => {
+    // Movimento reduzido: o realce aparece e some de uma vez, no mesmo tempo.
+    fade.value = reduced ? withDelay(FLASH_MS, withTiming(0, { duration: 0 })) : withTiming(0, { duration: FLASH_MS, easing: Easing.out(Easing.quad) });
+    return () => cancelAnimation(fade);
+  }, [fade, reduced]);
+  const style = useAnimatedStyle(() => ({ opacity: fade.value }));
+  const ink = theme.tokens.text.primary;
+  return <View style={styles.flash}>
+    <Animated.View pointerEvents="none" style={[styles.glow, { borderColor: withAlpha(ink, 0.7), backgroundColor: withAlpha(ink, 0.22) }, style]} />
+    {children}
+  </View>;
+}
+
+const EXTRA: readonly RowSlot[] = ['line4', 'line5'];
+
+export const nodeOf = (part: Part, lead: ViewStyle | null): ReactNode => (typeof part.node === 'function' ? part.node(lead) : part.node ?? null);
+
+/**
+ * As faixas à vista, na ordem da pessoa. Faixa só de peças comuns usa o vão da linha; faixa com metadados (pasta,
+ * branch, git, placa) encosta cada peça como sempre: textos seguidos viram um texto só com " · ", e a placa fecha.
+ * `plate` desenha máquina e conta juntas quando estão lado a lado; `extras` entra antes da 4ª linha, onde o celular
+ * sempre pôs a worktree apagada e o par pendente.
+ */
+export function RowLines({ view, parts, flash, extras, firstEnd, plate, textStyle, dotStyle, emptyHeight, base }: {
+  view: RowViewLayout;
+  parts: Parts;
+  flash?: RowFlash | null;
+  extras?: ReactNode;
+  firstEnd?: ReactNode;
+  plate?: (machine: boolean, account: boolean) => ReactNode;
+  /** Estilo do texto juntado dos metadados (pasta · branch). */
+  textStyle?: StyleProp<TextStyle>;
+  dotStyle: StyleProp<TextStyle>;
+  emptyHeight: number;
+  /** Vão comum entre as peças da linha. */
+  base: number;
+}) {
+  const { theme } = useUnistyles();
+  const lines = visibleLines(view, (p) => !!parts[p]);
+  const out: ReactNode[] = [];
+  let extrasPut = !extras;
+  const flashing = (pieces: RowPiece[], key: string, node: ReactNode) =>
+    flash && pieces.includes(flash.piece) ? <Flash key={`${key}-flash-${flash.generation}`}>{node}</Flash> : node;
+  lines.forEach(([slot, items], index) => {
+    if (!extrasPut && EXTRA.includes(slot)) { out.push(<Fragment key="extras">{extras}</Fragment>); extrasPut = true; }
+    if (!items.length) { out.push(<View key={slot} style={{ height: emptyHeight }} />); return; }
+    const end = index === 0 && firstEnd ? firstEnd : null;
+    const only = items.length === 1 && !end ? parts[items[0].piece] : undefined;
+    // Peça que ocupa a faixa toda (o resumo) fica direto na coluna, como sempre ficou.
+    if (only?.block) { out.push(<Fragment key={slot}>{flashing([items[0].piece], slot, nodeOf(only, null))}</Fragment>); return; }
+    const chips = items.every((i) => i.piece === 'spacer' || parts[i.piece]?.chip);
+    const meta = items.some((i) => { const j = parts[i.piece]?.join; return j && j !== 'gap'; });
+    const nodes: ReactNode[] = [];
+    if (!meta) {
+      for (const [i, it] of items.entries()) {
+        if (it.piece === 'spacer') { nodes.push(<View key={`spacer-${i}`} style={styles.spacer} />); continue; }
+        nodes.push(<Fragment key={it.piece}>{flashing([it.piece], it.piece, nodeOf(parts[it.piece]!, null))}</Fragment>);
+      }
+      if (end) nodes.push(<Fragment key="end">{end}</Fragment>);
+      // A fileira de selos (sem pai, limite, loop) quebra linha como sempre; as outras ficam numa linha só, cortadas.
+      out.push(<View key={slot} style={[styles.line, { gap: chips ? theme.base.space[1] : base }, chips && styles.wrap, chips && index > 0 && { marginTop: theme.base.space[1] }]}>{nodes}</View>);
+      return;
+    }
+    let previous: Join | null = null;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.piece === 'spacer') { nodes.push(<View key={`spacer-${i}`} style={[styles.spacer, previous !== null && { marginLeft: base }]} />); previous = null; continue; }
+      const part = parts[it.piece]!;
+      const dotted = part.join === 'dot' && (previous === 'dot' || previous === 'group');
+      const first = previous === null;
+      // Textos seguidos de pasta e branch: um texto só, que encolhe inteiro antes do resto.
+      if (part.text !== undefined) {
+        const group: RowPiece[] = [it.piece];
+        const words = [part.text];
+        while (i + 1 < items.length && parts[items[i + 1].piece]?.text !== undefined) {
+          i += 1;
+          group.push(items[i].piece);
+          words.push(parts[items[i].piece]!.text!);
+        }
+        const text = <Text key={group.join('-')} style={[textStyle, !first && !dotted && { marginLeft: base }]} numberOfLines={1}>
+          {dotted ? ' · ' : ''}{words.join(' · ')}
+        </Text>;
+        nodes.push(flashing(group, group.join('-'), text));
+        previous = 'dot';
+        continue;
+      }
+      if (part.join === 'plate' && plate) {
+        const next = items[i + 1];
+        const pair = next && parts[next.piece]?.join === 'plate' ? next.piece : null;
+        const pieces = pair ? [it.piece, pair] : [it.piece];
+        if (pair) i += 1;
+        const node = plate(pieces.includes('machine'), pieces.includes('account'));
+        nodes.push(<Fragment key={pieces.join('-')}>{flashing(pieces, pieces.join('-'), node)}</Fragment>);
+        previous = 'plate';
+        continue;
+      }
+      if (dotted) nodes.push(<Text key={`dot-${it.piece}`} style={dotStyle}>{' · '}</Text>);
+      const lead: ViewStyle | null = first || dotted ? (part.join === 'git' ? { paddingLeft: theme.base.space[2] } : null)
+        : part.join === 'group' ? { marginLeft: theme.base.space[1] }
+          : part.join === 'git' ? (previous === 'git' ? { marginLeft: base } : { paddingLeft: theme.base.space[2] })
+            : { marginLeft: base };
+      // Peça que recebe o recuo no próprio estilo vai direto; as outras ganham uma caixa com a margem.
+      const node = typeof part.node === 'function' || !lead ? nodeOf(part, lead)
+        : <View style={[styles.part, lead]}>{nodeOf(part, null)}</View>;
+      nodes.push(<Fragment key={it.piece}>{flashing([it.piece], it.piece, node)}</Fragment>);
+      previous = part.join;
+    }
+    if (end) nodes.push(<View key="end" style={[styles.part, { marginLeft: base }]}>{end}</View>);
+    out.push(<View key={slot} style={[styles.line, chips && index > 0 && { marginTop: theme.base.space[1] }]}>{nodes}</View>);
+  });
+  if (!extrasPut) out.push(<Fragment key="extras">{extras}</Fragment>);
+  return <>{out}</>;
+}
+
+const styles = StyleSheet.create((theme) => ({
+  line: { flexDirection: 'row', alignItems: 'center', minWidth: 0 },
+  wrap: { flexWrap: 'wrap' },
+  part: { flexDirection: 'row', alignItems: 'center', flexShrink: 0 },
+  spacer: { flex: 1, minWidth: 0 },
+  inline: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[0.5] },
+  // A peça não encolhe enquanto brilha: encolhida, passaria por cima da vizinha.
+  flash: { flexShrink: 0, borderRadius: theme.base.radius.xs, paddingHorizontal: theme.base.space[0.5] },
+  glow: { position: 'absolute', top: 0, right: 0, bottom: 0, left: 0, borderRadius: theme.base.radius.xs, borderWidth: 1 },
+}));

@@ -1,4 +1,4 @@
-import type { GroupBy, PensamentoTools } from '@hangar/core';
+import { rowLayoutTelemetry, type GroupBy, type PensamentoTools, type RowLayout } from '@hangar/core';
 import type { Ferramentas, Fundo, HomeScreen, Idioma, Leitura, Organizar, Tema, DestaquePergunta } from '../stores/aparencia';
 import type { SessionsBarPlacement } from '../stores/tabletPrefs';
 import type { DeliveryMode } from '../chat/queueDelivery';
@@ -25,6 +25,8 @@ export interface SettingsInput {
   delivery: DeliveryMode;
   handsFree: boolean;
   language: Idioma;
+  /** Linhas das sessões; as abas só contam no tablet, onde a barra existe. */
+  rows?: { layout: RowLayout; tabsFull: boolean; tablet: boolean };
 }
 
 const THINKING = { nada: 'none', busca: 'search', tudo: 'all' } as const;
@@ -52,5 +54,6 @@ export function settingsValues(s: SettingsInput): Record<string, string> {
     language: s.language,
   };
   if (s.tabletBar) values.tablet_bar = s.tabletBar;
+  if (s.rows) Object.assign(values, rowLayoutTelemetry(s.rows.layout, s.rows.tabsFull, s.rows.tablet));
   return values;
 }

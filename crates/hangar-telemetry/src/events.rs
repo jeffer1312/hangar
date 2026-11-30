@@ -278,7 +278,8 @@ pub fn model(provider: Provider, value: &str, engine: bool) -> Code {
 
 const ON_OFF: &[&str] = &["on", "off"];
 
-/// Onde cada peça da linha da sessão está, no editor das linhas do PC (`row_layout` do app nativo).
+/// Onde cada peça da linha da sessão está, no editor das linhas do PC (`row_layout` do app nativo) e do celular
+/// (`row_list_*`: a lista de sessões, com as mesmas linhas).
 const ROW_SIDEBAR_SLOTS: &[&str] = &["line1", "line2", "line3", "line4", "line5", "hidden"];
 const ROW_TAB_SLOTS: &[&str] = &["main", "below", "plate", "hidden"];
 const ROW_MARK: &[&str] = &["large", "small", "none"];
@@ -398,6 +399,38 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("row_tabs_machine", ROW_TAB_SLOTS),
     ("row_tabs_folder", ROW_TAB_SLOTS),
     ("row_tabs_branch", ROW_TAB_SLOTS),
+    ("row_list_lines", &["three", "four", "five"]),
+    ("row_list_mark", ROW_MARK),
+    ("row_list_state", ROW_STATE),
+    ("row_list_ring", ON_OFF),
+    ("row_list_height", ROW_HEIGHT),
+    ("row_list_no_terminal", ROW_SIDEBAR_SLOTS),
+    ("row_list_badges", ROW_SIDEBAR_SLOTS),
+    ("row_list_group", ROW_SIDEBAR_SLOTS),
+    ("row_list_review", ROW_SIDEBAR_SLOTS),
+    ("row_list_questions", ROW_SIDEBAR_SLOTS),
+    ("row_list_orphan", ROW_SIDEBAR_SLOTS),
+    ("row_list_engine", ROW_SIDEBAR_SLOTS),
+    ("row_list_sync", ROW_SIDEBAR_SLOTS),
+    ("row_list_diff", ROW_SIDEBAR_SLOTS),
+    ("row_list_context", ROW_SIDEBAR_SLOTS),
+    ("row_list_model", ROW_SIDEBAR_SLOTS),
+    ("row_list_plan", ROW_SIDEBAR_SLOTS),
+    ("row_list_loop", ROW_SIDEBAR_SLOTS),
+    ("row_list_limit", ROW_SIDEBAR_SLOTS),
+    ("row_list_dirty", ROW_SIDEBAR_SLOTS),
+    ("row_list_working_time", ROW_SIDEBAR_SLOTS),
+    ("row_list_children", ROW_SIDEBAR_SLOTS),
+    ("row_list_ports", ROW_SIDEBAR_SLOTS),
+    ("row_list_cost", ROW_SIDEBAR_SLOTS),
+    ("row_list_waiting", ROW_SIDEBAR_SLOTS),
+    ("row_list_queue", ROW_SIDEBAR_SLOTS),
+    ("row_list_account", ROW_SIDEBAR_SLOTS),
+    ("row_list_time", ROW_SIDEBAR_SLOTS),
+    ("row_list_summary", ROW_SIDEBAR_SLOTS),
+    ("row_list_machine", ROW_SIDEBAR_SLOTS),
+    ("row_list_folder", ROW_SIDEBAR_SLOTS),
+    ("row_list_branch", ROW_SIDEBAR_SLOTS),
 ];
 
 /// A preferência e o valor dela pela lista `SETTINGS`: preferência fora da lista é `None`, valor fora sai `other`.
@@ -849,6 +882,8 @@ mod tests {
         assert_eq!(pair("modelo", "opus"), None);
         assert_eq!(pair("row_sidebar_model", "line4"), Some(("row_sidebar_model", "line4")));
         assert_eq!(pair("row_tabs_cost", "line1"), Some(("row_tabs_cost", "other")), "faixa da barra lateral não vale na aba");
+        assert_eq!(pair("row_list_cost", "line5"), Some(("row_list_cost", "line5")));
+        assert_eq!(pair("row_list_lines", "plus_one"), Some(("row_list_lines", "other")), "a lista do celular conta as linhas que tem");
         let unique: std::collections::BTreeSet<&str> = SETTINGS.iter().map(|(s, _)| *s).collect();
         assert_eq!(unique.len(), SETTINGS.len());
     }

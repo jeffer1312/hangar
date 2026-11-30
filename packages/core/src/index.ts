@@ -75,6 +75,7 @@ export * from './accountsList';
 export * from './pairDrop';
 export * from './pairGroups';
 export * from './linkedChildren';
+export * from './rowLayout';
 export * from './externalPairs';
 export * from './configSync';
 export * from './sessionOptions';

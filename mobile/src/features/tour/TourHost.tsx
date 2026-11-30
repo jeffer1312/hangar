@@ -3,6 +3,7 @@ import { AccessibilityInfo, AppState, Keyboard, View, useWindowDimensions } from
 import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { router } from 'expo-router';
 import { runStep, stepStalled, tourListsReady, tourTarget, type TourTarget } from '@hangar/core';
 import { useServers } from '../../stores/servers';
 import { useSessions } from '../../stores/sessions';
@@ -121,10 +122,16 @@ function TourLayer({ target }: { target: TourTarget }) {
       { label: m.native_tour_skip_all(), onPress: () => tourChoice('skipTour') },
       { label: m.native_tour_later(), onPress: () => tourChoice('later') },
     ]
-    : [
-      { label: m.native_tour_tip_ok(), primary: true, onPress: () => tipSeen(target.step.id) },
-      { label: m.native_tour_tips_off(), onPress: () => { tipSeen(target.step.id); setTipsOff(true); } },
-    ];
+    : target.step.route
+      // Dica de uma tela que se abre pela peça: abrir já leva até ela; a dica não volta nos dois casos.
+      ? [
+        { label: m.mobile_tour_tip_open(), primary: true, onPress: () => { tipSeen(target.step.id); router.push(target.step.route as never); } },
+        { label: m.native_tour_later(), onPress: () => tipSeen(target.step.id) },
+      ]
+      : [
+        { label: m.native_tour_tip_ok(), primary: true, onPress: () => tipSeen(target.step.id) },
+        { label: m.native_tour_tips_off(), onPress: () => { tipSeen(target.step.id); setTipsOff(true); } },
+      ];
   const shade = (style: object) => <View pointerEvents="none" style={[styles.shade, style]} />;
 
   // Escurece em volta da peça sem cobri-la: o toque nela é a ação que faz o tour andar.

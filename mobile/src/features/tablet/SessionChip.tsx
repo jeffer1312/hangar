@@ -1,10 +1,18 @@
-import { memo, useState } from 'react';
+import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { cwdParts, providerName, rotuloEstado, type AggSession } from '@hangar/core';
+import {
+  alignTabs, cwdParts, intlLocale, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, slotItems, tagHex,
+  type AggSession, type RowLook, type RowPiece, type RowSlots, type RowViewLayout,
+} from '@hangar/core';
 import { SessionAvatar } from '../sessions/SessionAvatar';
 import { HeadlessSignal } from '../sessions/HeadlessSignal';
-import { Icon } from '../../ui/Icon';
+import { Icon, type IconName } from '../../ui/Icon';
+import { StateDot } from '../../ui/StateDot';
+import { accountChip } from '../sessions/accountChip';
+import { AccountGlyph } from '../sessions/SessionPlate';
+import { Flash, lookOf, moreParts, nodeOf, RowLines, type Part, type Parts } from '../sessions/rowParts';
+import { useRowLayoutNow, type RowFlash } from '../../stores/rowLayout';
 import { Sheet } from '../../ui/Sheet';
 import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
 import { superficie } from '../../theme/superficie';
@@ -20,6 +28,11 @@ type Props = {
   selected?: { serverId: string; name: string };
   onPick(session: AggSession): void;
   onWorkReview?(session: AggSession): void;
+  /** Filhas ligadas contadas pela barra (a peça "Filhas" do editor das linhas). */
+  childrenCount?: number;
+  /** Prévia do editor: o layout desenhado no lugar do escolhido, e a peça que pisca. */
+  layout?: RowViewLayout;
+  flash?: RowFlash | null;
 };
 
 // O texto mede uns 16 pt: a folga completa os 44 do toque dentro dos 74 da barra.
@@ -42,7 +55,7 @@ function shortName(name: string, names: string[]): string {
   return rest.length > 12 ? `${rest.slice(0, 11).join('')}…` : rest.join('');
 }
 
-export const SessionChip = memo(function SessionChip({ session, members = [], label, full = false, selected, onPick, onWorkReview }: Props) {
+export const SessionChip = memo(function SessionChip({ session, members = [], label, full = false, selected, onPick, onWorkReview, childrenCount = 0, layout, flash }: Props) {
   const { theme } = useUnistyles();
   const [open, setOpen] = useState(false);
   const children = [...members].sort((a, b) => Number(waits(b)) - Number(waits(a)));
@@ -60,12 +73,104 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const counts = [...agents].map(([provider, count]) => `${providerName(provider)}: ${count}`).join(', ');
   const groupTitle = label?.trim() || session.name;
   const folder = cwdParts(session.git_cwd || session.cwd).base;
-  const showFolder = full && folder && folder !== session.name;
-  const branch = full && session.branch && !['main', 'master'].includes(session.branch) ? session.branch : null;
-  const ahead = full ? session.git_ahead ?? 0 : 0;
-  const behind = full ? session.git_behind ?? 0 : 0;
-  const meta = [showFolder ? folder : null, branch, ahead > 0 || behind > 0 ? m.git_sync_titulo({ ahead, behind }) : null].filter(Boolean).join(', ');
+  const branch = session.branch && !['main', 'master'].includes(session.branch) ? session.branch : null;
+  const ahead = session.git_ahead ?? 0;
+  const behind = session.git_behind ?? 0;
+  const meta = full ? [folder && folder !== session.name ? folder : null, branch, ahead > 0 || behind > 0 ? m.git_sync_titulo({ ahead, behind }) : null].filter(Boolean).join(', ') : '';
   const aria = `${session.name}, ${description(session)}${label ? `, ${label.trim()}` : ''}${meta ? `, ${meta}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${review?.badge ? `, ${review.badge.text}` : ''}${full && session.headless ? `, ${m.criar_modo_exec_headless()}` : ''}`;
+  const chosen = useRowLayoutNow();
+  // O Completo/Compacto da barra manda na faixa sob o nome, como sempre mandou.
+  const view = useMemo(() => layout ?? alignTabs(chosen, full).tabs, [layout, chosen, full]);
+  const stateApart = view.state === 'end' || view.state === 'text';
+  const quiet = useMemo(() => ({ ...session, state: null }), [session]);
+  const muted = theme.tokens.text.muted;
+  const tiny = (value: string, color = muted): Part => ({ node: <Text numberOfLines={1} style={[styles.metaText, { color }]}>{value}</Text>, join: 'gap' });
+  const labeled = (icon: IconName, value: string, look: RowLook | undefined): Part => ({
+    node: look === 'icon_only' ? <View accessible accessibilityLabel={value}><Icon name={icon} size={11} /></View>
+      : <View style={styles.metaItem}>{look === 'name_only' ? null : <Icon name={icon} size={11} />}<Text numberOfLines={1} style={styles.metaText}>{value}</Text></View>,
+    join: 'gap',
+  });
+  // O que cada peça desenha na aba; a que não tem dado nesta sessão não entra.
+  const parts: Parts = {
+    ...moreParts(session, view, theme, childrenCount, styles.metaText),
+    name: { node: <Text numberOfLines={1} style={[styles.name, styles.titleName]}>{session.name}</Text>, join: 'gap' },
+  };
+  if (session.headless) parts.no_terminal = { node: <HeadlessSignal />, join: 'gap' };
+  if (review?.badge) {
+    parts.review = {
+      node: onWorkReview ? (
+        // Toque no texto abre a sessão já na aba Revisão; no resto da aba, a sessão como sempre.
+        <Pressable testID="review-chip" onPress={() => { setOpen(false); onWorkReview(session); }} hitSlop={REVIEW_HIT_SLOP}
+          accessibilityRole="button" accessibilityLabel={review.badge.text} style={styles.reviewTarget}>
+          <Text numberOfLines={1} style={[styles.review, { color: badgeColor(theme, review.badge.tone) }]}>{review.badge.text}</Text>
+        </Pressable>
+      ) : <Text numberOfLines={1} style={[styles.review, { color: badgeColor(theme, review.badge.tone) }]}>{review.badge.text}</Text>,
+      join: 'gap',
+    };
+  }
+  if (pendingQuestions > 0) parts.questions = { node: <Text style={styles.pending}>{`? ${pendingQuestions}`}</Text>, join: 'gap' };
+  if (folder && folder !== session.name) parts.folder = labeled('Folder', folder, lookOf(view, 'folder'));
+  if (branch) parts.branch = labeled('GitBranch', branch, lookOf(view, 'branch'));
+  if (ahead > 0 || behind > 0) {
+    parts.sync = {
+      node: <View style={styles.metaItem}>
+        {ahead > 0 ? <Text style={[styles.metaText, styles.sync, { color: theme.tokens.accent.base }]}>{`↑${ahead}`}</Text> : null}
+        {behind > 0 ? <Text style={[styles.metaText, styles.sync, { color: theme.tokens.status.warning }]}>{`↓${behind}`}</Text> : null}
+      </View>,
+      join: 'gap',
+    };
+  }
+  // As outras peças que a pessoa pode trazer para a aba, em texto miúdo como o resto dela.
+  const badges = [isOrq(session) ? m.orq_row_badge() : null, session.asleep ? m.session_asleep_badge() : null,
+    session.hidden_from_list ? m.session_hidden_badge() : null, session.tracked === false ? m.sessao_sem_id() : null].filter(Boolean).join(' · ');
+  if (badges) parts.badges = tiny(badges);
+  if (session.pair_gid) parts.group = tiny(session.pair_task?.trim() || m.par_grupo_titulo({ n: (session.pair_peers?.length ?? 0) + 1 }));
+  if (session.last_activity) {
+    parts.time = tiny(lookOf(view, 'time') === 'clock'
+      ? new Date(session.last_activity * 1000).toLocaleTimeString(intlLocale(), { hour: '2-digit', minute: '2-digit' })
+      : relativeTime(session.last_activity));
+  }
+  const summary = session.question ?? (session.state === 'working' ? session.label : session.last_reply) ?? null;
+  if (summary) parts.summary = { node: <Text numberOfLines={lookOf(view, 'summary') === 'two_lines' ? 2 : 1} style={styles.metaText}>{summary}</Text>, join: 'gap' };
+  if (session.orphaned_from) parts.orphan = tiny(m.session_orphaned_from({ name: session.orphaned_from }));
+  if (session.provider === 'claude' && session.engine && !isOrq(session)) parts.engine = tiny(session.engine, theme.tokens.accent.base);
+  const added = session.git_added ?? 0;
+  const removed = session.git_removed ?? 0;
+  if (added > 0 || removed > 0) parts.diff = tiny([added > 0 ? `+${added}` : '', removed > 0 ? `−${removed}` : ''].filter(Boolean).join(' '));
+  if (session.limited) parts.limit = tiny(session.limit_reset ? m.sessao_limite_volta({ n: session.limit_reset }) : m.sessao_limite(), theme.tokens.status.warning);
+  const loop = loopBadge(session.loop_status, session.loop_iter, session.loop_max);
+  if (loop) parts.loop = tiny(loop.label, theme.tokens.accent.base);
+  // Plaquinha em cima da aba: a máquina e, se a pessoa puser, a conta.
+  const legacy = pieceShown(view, 'account') ? accountChip(session.conta) : null;
+  const tag = session.accountTag;
+  const account = tag ? { label: tag.name, color: tagHex(tag.color) ?? legacy?.color ?? muted, icon: tag.icon }
+    : legacy ? { label: legacy.label, color: legacy.color, icon: null } : null;
+  const machineLook = lookOf(view, 'machine');
+  const plateNodes = slotItems(view, 'plate').flatMap((it) => {
+    if (it.piece === 'machine') {
+      return [<View key="machine" style={styles.metaItem}>
+        {/* Nome e cor já vêm da etiqueta da máquina pelo core; o ícone também. */}
+        {machineLook === 'name_only' ? null : <Icon name={session.machineTag ? MACHINE_ICON_NAME[session.machineTag.icon] : 'Monitor'} size={11} color={session.serverColor} />}
+        {machineLook === 'icon_only' ? null : <Text numberOfLines={1} style={styles.metaText}>{session.serverLabel}</Text>}
+      </View>];
+    }
+    if (it.piece === 'account' && account) {
+      return [<View key="account" style={styles.metaItem}>
+        <AccountGlyph icon={account.icon} color={account.color} provider={legacy?.harness ?? session.provider ?? ''} size={11} />
+        {lookOf(view, 'account') === 'dot_only' ? null : <Text numberOfLines={1} style={styles.metaText}>{account.label}</Text>}
+      </View>];
+    }
+    return [];
+  });
+  // A linha principal: o que vem antes do nome e logo depois dele fica no título; depois do espaço, no fim da aba.
+  const main = slotItems(view, 'main').filter((it) => it.piece === 'spacer' || parts[it.piece]);
+  const spacerAt = main.findIndex((it, i) => it.piece === 'spacer' && i > main.findIndex((x) => x.piece === 'name'));
+  const wrap = (piece: RowPiece, node: ReactNode) => flash?.piece === piece ? <Flash key={`${piece}-${flash.generation}`}>{node}</Flash> : <Fragment key={piece}>{node}</Fragment>;
+  const titleNodes = (spacerAt < 0 ? main : main.slice(0, spacerAt)).filter((it) => it.piece !== 'spacer').map((it) => wrap(it.piece, nodeOf(parts[it.piece]!, null)));
+  const trailingNodes = spacerAt < 0 ? [] : main.slice(spacerAt + 1).filter((it) => it.piece !== 'spacer').map((it) => wrap(it.piece, nodeOf(parts[it.piece]!, null)));
+  if (view.state === 'end') trailingNodes.push(<StateDot key="state" state={session.state} size={6} />);
+  if (view.state === 'text') trailingNodes.push(<Text key="state" numberOfLines={1} style={styles.metaText}>{session.limited ? m.sessao_limite() : rotuloEstado(session.state)}</Text>);
+  const belowView = { ...view, slots: [['below', slotItems(view, 'below')]] as RowSlots };
   const pick = (s: AggSession) => { setOpen(false); onPick(s); };
   const showName = (s: AggSession) => Alert.alert(s.name, description(s));
   return (
@@ -78,27 +183,15 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
           <Pressable onPress={() => pick(session)} onLongPress={() => showName(session)} accessibilityRole="button"
             accessibilityState={{ selected: on }} accessibilityLabel={aria}
             style={({ pressed }) => [styles.main, { backgroundColor: pressed ? superficie(theme, 0.8) : 'transparent' }]}>
-            <SessionAvatar session={session} size={22} />
+            {view.mark === 'none' ? null
+              : <SessionAvatar session={stateApart ? quiet : session} size={view.mark === 'small' ? 16 : 22} ctxPct={view.ring ? undefined : null} />}
             <View style={styles.text}>
-              <View style={styles.title}>
-                <Text numberOfLines={1} style={[styles.name, styles.titleName]}>{session.name}</Text>
-                {full && session.headless ? <HeadlessSignal /> : null}
-              </View>
-              {full ? <View style={styles.meta}>
-                {showFolder ? <View style={styles.metaItem}><Icon name="Folder" size={11} /><Text numberOfLines={1} style={styles.metaText}>{folder}</Text></View> : null}
-                {branch ? <View style={styles.metaItem}><Icon name="GitBranch" size={11} /><Text numberOfLines={1} style={styles.metaText}>{branch}</Text></View> : null}
-                {ahead > 0 ? <Text style={[styles.metaText, styles.sync, { color: theme.tokens.accent.base }]}>{`↑${ahead}`}</Text> : null}
-                {behind > 0 ? <Text style={[styles.metaText, styles.sync, { color: theme.tokens.status.warning }]}>{`↓${behind}`}</Text> : null}
+              <View style={styles.title}>{titleNodes}</View>
+              {full ? <View style={styles.below}>
+                <RowLines view={belowView} parts={parts} flash={flash} dotStyle={styles.metaText} emptyHeight={12} base={theme.base.space[1]} />
               </View> : null}
             </View>
-            {review?.badge ? onWorkReview ? (
-              // Toque no texto abre a sessão já na aba Revisão; no resto da aba, a sessão como sempre.
-              <Pressable testID="review-chip" onPress={() => { setOpen(false); onWorkReview(session); }} hitSlop={REVIEW_HIT_SLOP}
-                accessibilityRole="button" accessibilityLabel={review.badge.text} style={styles.reviewTarget}>
-                <Text numberOfLines={1} style={[styles.review, { color: badgeColor(theme, review.badge.tone) }]}>{review.badge.text}</Text>
-              </Pressable>
-            ) : <Text numberOfLines={1} style={[styles.review, { color: badgeColor(theme, review.badge.tone) }]}>{review.badge.text}</Text> : null}
-            {pendingQuestions > 0 ? <Text style={styles.pending}>{`? ${pendingQuestions}`}</Text> : null}
+            {trailingNodes}
           </Pressable>
           {grouped ? <Pressable testID="agent-count" onPress={() => setOpen(true)} accessibilityRole="button"
             accessibilityLabel={`${m.tab_group_children({ n: members.length })}, ${counts}`} accessibilityState={{ expanded: open }} style={styles.counter}>
@@ -109,11 +202,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
             <Icon name="ChevronDown" size={12} />
           </Pressable> : null}
         </View>
-        <View testID="machine-legend" pointerEvents="none" style={styles.machine}>
-          {/* Nome e cor já vêm da etiqueta da máquina pelo core; o ícone também. */}
-          <Icon name={session.machineTag ? MACHINE_ICON_NAME[session.machineTag.icon] : 'Monitor'} size={11} color={session.serverColor} />
-          <Text numberOfLines={1} style={styles.metaText}>{session.serverLabel}</Text>
-        </View>
+        {plateNodes.length ? <View testID="machine-legend" pointerEvents="none" style={styles.machine}>{plateNodes}</View> : null}
       </View>
       {grouped ? <View style={styles.children}>
           {children.slice(0, 3).map(child => <Pressable key={keyOf(child)} testID="child-chip" accessibilityRole="button"
@@ -162,7 +251,7 @@ const styles = StyleSheet.create((theme) => ({
   reviewTarget: { flexShrink: 1, maxWidth: 96 },
   name: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
   machine: { position: 'absolute', top: -8, right: 8, maxWidth: 160, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], paddingHorizontal: theme.base.space[1], borderRadius: theme.base.radius.sm, backgroundColor: theme.tokens.bg.base },
-  meta: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], overflow: 'hidden' },
+  below: { overflow: 'hidden' },
   metaItem: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0, gap: theme.base.space[0.5] },
   metaText: { fontSize: theme.base.text.xxxs, color: theme.tokens.text.muted, flexShrink: 1 },
   sync: { flexShrink: 0 },

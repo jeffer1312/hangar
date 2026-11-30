@@ -3,7 +3,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { Platform } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { rotuloEstado, type AggSession } from '@hangar/core';
+import { defaultRowLayout, findPiece, moveItem, rotuloEstado, type AggSession, type RowViewLayout } from '@hangar/core';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -635,6 +635,24 @@ describe('SessionRow', () => {
     } finally {
       clearWorkReviewSummaries();
     }
+  });
+
+  it('desenha pelo layout escolhido: peça trazida de Ocultos aparece e a ocultada some', async () => {
+    const session = { ...base, name: 'api', provider: 'claude' as const, last_reply: 'Resposta anterior', queue_waiting: 3 };
+    const plain = await render(session);
+    expect(plain.container.textContent).toContain('Resposta anterior');
+    expect(plain.container.textContent).not.toContain('⏳');
+    act(() => plain.root.unmount());
+    const edit = (view: RowViewLayout, piece: 'summary' | 'queue', to: [ 'hidden' | 'line2', number ]) => {
+      const r = moveItem(view, findPiece(view, piece)!, to);
+      if (!r.ok) throw new Error(r.refusal.kind);
+      return r.view;
+    };
+    const layout = edit(edit(defaultRowLayout(true).list, 'summary', ['hidden', 0]), 'queue', ['line2', 0]);
+    const custom = await render(session, { layout });
+    expect(custom.container.textContent).not.toContain('Resposta anterior');
+    expect(custom.container.textContent).toContain('⏳ 3');
+    act(() => custom.root.unmount());
   });
 
   it('worktree apagada aparece como texto', async () => {

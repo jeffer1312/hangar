@@ -61,7 +61,8 @@ export const tipsSwitch = (on: boolean, now: Date = new Date()): TourProgress =>
 export type TourNeed = 'emptyList' | 'sessions' | 'none';
 /** A tela onde a peça mora: a inicial (lista) ou a conversa. */
 export type TourScreen = 'home' | 'chat' | 'settings';
-export interface TourStep { id: string; anchor: string; need: TourNeed; screen: TourScreen }
+/** `route`: a dica oferece abrir a tela da peça, além de dispensar. */
+export interface TourStep { id: string; anchor: string; need: TourNeed; screen: TourScreen; route?: string }
 
 /** Os passos do tour do celular, na ordem; `anchor` é a peça que o balão aponta. */
 export const MOBILE_TOUR: readonly TourStep[] = [
@@ -77,6 +78,7 @@ export const MOBILE_TOUR: readonly TourStep[] = [
 export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'resource-catalog', anchor: 'settings-resource-catalog', need: 'none', screen: 'settings' },
   { id: 'media', anchor: 'chat-more', need: 'none', screen: 'chat' },
+  { id: 'row-layout', anchor: 'row-layout', need: 'none', screen: 'home', route: '/row-layout' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */
