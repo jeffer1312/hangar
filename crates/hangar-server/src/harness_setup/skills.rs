@@ -193,6 +193,8 @@ fn link(path: &Path, source: &Path, roots: &[PathBuf]) -> std::io::Result<()> {
     std::os::unix::fs::symlink(source, &temporary)?;
     #[cfg(windows)]
     std::os::windows::fs::symlink_dir(source, &temporary)?;
+    #[cfg(windows)]
+    let mut previous = None;
     if fs::symlink_metadata(path).is_ok() {
         if !managed(path, roots) {
             let _ = fs::remove_file(&temporary);
@@ -203,11 +205,19 @@ fn link(path: &Path, source: &Path, roots: &[PathBuf]) -> std::io::Result<()> {
         }
         // O rename do Windows não substitui atalho de pasta existente (os error 5).
         #[cfg(windows)]
-        remove_link(path)?;
+        {
+            previous = fs::read_link(path).ok();
+            remove_link(path)?;
+        }
     }
     let result = fs::rename(&temporary, path);
     if result.is_err() {
         let _ = fs::remove_file(temporary);
+        // A troca que falha depois de remover devolve o atalho antigo, para a skill não sumir até a próxima passada.
+        #[cfg(windows)]
+        if let Some(previous) = previous {
+            let _ = std::os::windows::fs::symlink_dir(previous, path);
+        }
     }
     result
 }
