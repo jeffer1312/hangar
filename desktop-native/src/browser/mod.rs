@@ -60,15 +60,12 @@ pub enum Event {
     /// Popup de verdade aberto pela página (janela com `window.opener`, o login OAuth): o painel o adota pelo alvo.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Popup(String),
-    /// O alvo deste motor fechou sozinho (popup que chamou `window.close()`).
-    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    /// A página deste motor fechou sozinha (popup que chamou `window.close()`).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
     Closed,
     /// Página nova pedida pela página (link `_blank`, `window.open` sem janela de popup): o painel a abre como aba.
     #[allow(dead_code)]
     NewTab(NewTab),
-    /// Andamento de um download pedido por esta página.
-    #[allow(dead_code)]
-    Download(model::Download),
     /// Atalho de aba (Ctrl+T, Ctrl+W, Ctrl+Tab) dentro da página nativa (Windows): a GPUI não o vê.
     #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
     TabKey(TabKey),
@@ -87,6 +84,59 @@ pub struct NewTab { pub target: String }
 #[cfg(not(target_os = "linux"))]
 #[allow(dead_code)]
 pub struct NewTab { pub url: String }
+
+/// Para onde vai o andamento dos downloads de uma aba: o canal do painel, com o número dela. Um canal por painel, não
+/// por motor: o download segue depois que a aba fecha ou troca de motor, e o fim ainda precisa chegar à lista. O número
+/// mora numa célula porque a aba que a página abriu só o recebe ao entrar na faixa.
+#[derive(Clone)]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub struct DownloadSink {
+    tab: std::rc::Rc<std::cell::Cell<tabs::TabId>>,
+    panel: async_channel::Sender<(tabs::TabId, model::Download)>,
+}
+
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+impl DownloadSink {
+    pub fn new(tab: std::rc::Rc<std::cell::Cell<tabs::TabId>>, panel: async_channel::Sender<(tabs::TabId, model::Download)>) -> Self {
+        Self { tab, panel }
+    }
+
+    /// O mesmo canal do painel, para a aba cujo número está em `tab`.
+    pub fn for_tab(&self, tab: std::rc::Rc<std::cell::Cell<tabs::TabId>>) -> Self { Self { tab, panel: self.panel.clone() } }
+
+    pub fn send(&self, download: model::Download) { let _ = self.panel.try_send((self.tab.get(), download)); }
+}
+
+/// Vagas da faixa vistas de fora do painel: as abas abertas (o painel informa a cada mudança) e as reservadas para
+/// páginas que ainda nascem. A reserva sai antes do motor nascer: duas janelas pedidas em seguida não passam as duas
+/// pela mesma vaga, e a aba da pessoa não toma a vaga de uma que já está a caminho.
+#[derive(Clone, Default)]
+pub struct TabRoom {
+    open: std::rc::Rc<std::cell::Cell<usize>>,
+    reserved: std::rc::Rc<std::cell::Cell<usize>>,
+}
+
+impl TabRoom {
+    pub fn set_open(&self, open: usize) { self.open.set(open); }
+
+    pub fn full(&self) -> bool { self.open.get() + self.reserved.get() >= tabs::MAX_TABS }
+
+    /// Uma vaga para a aba que vai nascer, até a reserva cair (a aba entrou na faixa, ou não nasceu).
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn reserve(&self) -> Option<Reservation> {
+        if self.full() { return None; }
+        self.reserved.set(self.reserved.get() + 1);
+        Some(Reservation(self.reserved.clone()))
+    }
+}
+
+#[must_use]
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub struct Reservation(std::rc::Rc<std::cell::Cell<usize>>);
+
+impl Drop for Reservation {
+    fn drop(&mut self) { self.0.set(self.0.get().saturating_sub(1)); }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pointer {
@@ -119,7 +169,59 @@ pub fn frame_rect(bounds: gpui_kit::Bounds<gpui_kit::Pixels>, (w, h): (f32, f32)
 
 #[cfg(test)]
 mod tests {
-    use super::{frame_rect, unzoom, valid_zoom};
+    use super::{DownloadSink, TabRoom, frame_rect, model, tabs::MAX_TABS, unzoom, valid_zoom};
+    use std::{cell::Cell, rc::Rc};
+
+    fn download(guid: &str, state: model::DownloadState) -> model::Download {
+        model::Download { guid: guid.into(), file: "a.zip".into(), url: "https://site.test/a.zip".into(), received: 0, total: None, state }
+    }
+
+    #[test]
+    fn every_tab_of_a_panel_reports_on_the_one_panel_channel() {
+        let (panel, received) = async_channel::unbounded();
+        let first = DownloadSink::new(Rc::new(Cell::new(1)), panel);
+        // A aba que a página abriu ainda não tem número quando o motor dela nasce.
+        let slot = Rc::new(Cell::new(0));
+        let second = first.for_tab(slot.clone());
+        first.send(download("g1", model::DownloadState::InProgress));
+        second.send(download("g2", model::DownloadState::InProgress));
+        slot.set(4);
+        second.send(download("g2", model::DownloadState::Canceled));
+        let got: Vec<(u32, String, model::DownloadState)> = std::iter::from_fn(|| received.try_recv().ok()).map(|(tab, d)| (tab, d.guid, d.state)).collect();
+        assert_eq!(got, [
+            (1, "g1".into(), model::DownloadState::InProgress),
+            (0, "g2".into(), model::DownloadState::InProgress),
+            (4, "g2".into(), model::DownloadState::Canceled),
+        ]);
+    }
+
+    #[test]
+    fn a_sink_outlives_the_engine_that_used_it() {
+        let (panel, received) = async_channel::unbounded();
+        let sink = DownloadSink::new(Rc::new(Cell::new(2)), panel);
+        // O motor da aba guardava uma cópia; ele sai, e o download ainda termina na lista.
+        let engine_copy = sink.clone();
+        drop(engine_copy);
+        sink.send(download("g", model::DownloadState::Completed { path: "/d/a.zip".into() }));
+        assert_eq!(received.try_recv().ok().map(|(tab, d)| (tab, d.state)), Some((2, model::DownloadState::Completed { path: "/d/a.zip".into() })));
+    }
+
+    #[test]
+    fn a_reserved_slot_counts_until_the_tab_takes_it() {
+        let room = TabRoom::default();
+        room.set_open(MAX_TABS - 2);
+        let first = room.reserve().expect("cabe a sétima");
+        let second = room.reserve().expect("cabe a oitava");
+        assert!(room.full() && room.reserve().is_none(), "duas janelas a caminho ocupam as duas vagas");
+        // A primeira entrou na faixa: o painel conta a aba, e a reserva cai.
+        room.set_open(MAX_TABS - 1);
+        drop(first);
+        assert!(room.full(), "a segunda ainda está a caminho");
+        // A segunda não nasceu: a vaga volta.
+        drop(second);
+        assert!(!room.full());
+        assert!(room.reserve().is_some());
+    }
     use gpui_kit::{Bounds, point, px, size};
 
     #[test]

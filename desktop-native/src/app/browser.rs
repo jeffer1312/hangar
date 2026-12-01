@@ -4,7 +4,7 @@ use std::{cell::{Cell, RefCell}, rc::Rc};
 
 use super::*;
 use crate::appearance::SideTab;
-use crate::browser::{Engine, Pointer, model, tabs::{MAX_TABS, TabId, TabSet}};
+use crate::browser::{DownloadSink, Engine, Pointer, TabRoom, model, tabs::{MAX_TABS, TabId, TabSet}};
 
 mod nav_route;
 #[cfg(not(target_os = "macos"))]
@@ -452,7 +452,13 @@ pub(super) struct BrowserPanel {
     window: gpui::AnyWindowHandle,
     /// Um só por painel: todas as abas nascem por ele, e é por ele que a página sabe se ainda cabe uma janela nova.
     #[cfg(not(target_os = "linux"))]
-    starter: Option<Rc<dyn Fn(async_channel::Sender<crate::browser::Event>) -> Result<Engine, String>>>,
+    starter: Option<Rc<dyn Fn(async_channel::Sender<crate::browser::Event>, DownloadSink) -> Result<Engine, String>>>,
+    /// Vagas da faixa, contando as abas que a página pediu e que ainda nascem; acompanha cada mudança da faixa.
+    room: TabRoom,
+    /// Canal dos downloads de todas as abas, com o número de cada uma: não morre com o motor da aba que baixa.
+    download_tx: async_channel::Sender<(TabId, model::Download)>,
+    #[cfg(not(target_os = "macos"))]
+    _downloads: Task<()>,
     /// A aba cuja página a tela remota mostra: os ouvintes do repasse das outras ficam quietos.
     #[cfg(not(target_os = "macos"))]
     relayed: Rc<Cell<TabId>>,
@@ -627,6 +633,16 @@ impl BrowserPanel {
         // A primeira aba existe desde já, ainda sem página: o painel nunca fica sem aba ativa enquanto vive.
         let mut tabs = TabSet::default();
         let _ = tabs.open(Rc::new(RefCell::new(PageTab::blank())));
+        let room = TabRoom::default();
+        room.set_open(tabs.list().count());
+        #[cfg_attr(target_os = "macos", allow(unused_variables))]
+        let (download_tx, downloads) = async_channel::unbounded::<(TabId, model::Download)>();
+        #[cfg(not(target_os = "macos"))]
+        let downloads = cx.spawn_in(window, async move |this, cx| {
+            while let Ok((tab, item)) = downloads.recv().await {
+                if this.update_in(cx, |this, _, cx| this.download_event(tab, item, cx)).is_err() { break; }
+            }
+        });
         let address_focus = address.focus_handle(cx);
         let subscriptions = [
             cx.subscribe_in(&address, window, |this, _, event: &InputEvent, window, cx| {
@@ -640,7 +656,8 @@ impl BrowserPanel {
             cx.on_focus(&focus, window, |this, _, _| if let Some(engine) = this.engine() { engine.focus(true) }),
             cx.on_blur(&focus, window, |this, _, _| if let Some(engine) = this.engine() { engine.focus(false) }),
         ];
-        Self { key, tabs, agent_mark: None, window: window.window_handle(), #[cfg(not(target_os = "linux"))] starter: None,
+        Self { key, tabs, agent_mark: None, window: window.window_handle(), #[cfg(not(target_os = "linux"))] starter: None, room, download_tx,
+            #[cfg(not(target_os = "macos"))] _downloads: downloads,
             #[cfg(not(target_os = "macos"))] relayed: Rc::new(Cell::new(1)), #[cfg(not(target_os = "macos"))] screencast: RefCell::default(),
             downloads: Vec::new(), download_line: None, downloads_open: false, downloads_unseen: false,
             #[cfg(not(target_os = "macos"))] controller: None, #[cfg(not(target_os = "macos"))] cdp: None,
@@ -651,6 +668,12 @@ impl BrowserPanel {
 
     /// A aba na tela; 0 só depois de a última fechar.
     fn active_id(&self) -> TabId { self.tabs.active().unwrap_or(0) }
+
+    /// A faixa ganhou ou perdeu aba: as vagas que a página consulta acompanham.
+    fn tabs_changed(&self) { self.room.set_open(self.tabs.list().count()); }
+
+    /// Para onde vão os downloads da aba cujo número está em `tab`.
+    fn download_sink(&self, tab: Rc<Cell<TabId>>) -> DownloadSink { DownloadSink::new(tab, self.download_tx.clone()) }
 
     /// Troca os campos de página do painel pelos guardados em `t`: a mesma troca leva e traz.
     fn swap(&mut self, t: &mut PageTab) {
@@ -782,10 +805,12 @@ impl BrowserPanel {
 
     /// Aba nova no fim da faixa, já ativa; com `url`, a página abre nela. Cheia: `Err`, e nada muda.
     pub(super) fn open_tab(&mut self, url: Option<String>, by: By, window: &mut Window, cx: &mut Context<Self>) -> Result<TabId, ()> {
-        if self.tabs.list().count() >= MAX_TABS { return Err(()); }
+        // Conta as abas que a página pediu e que ainda nascem: a vaga delas já está tomada.
+        if self.room.full() || self.tabs.list().count() >= MAX_TABS { return Err(()); }
         self.stow_active(cx);
         // O painel já está com o vazio que a troca devolveu: é a aba nova.
         let id = self.tabs.open(Rc::new(RefCell::new(PageTab::blank()))).map_err(|_| ())?;
+        self.tabs_changed();
         self.show_active(id, window, cx);
         if let Some(url) = url { self.go(url, by, window, cx); }
         Ok(id)
@@ -811,6 +836,7 @@ impl BrowserPanel {
             if let Some(engine) = self.engine() { engine.hide(); }
         }
         let Ok(closed) = self.tabs.close(id) else { return false };
+        self.tabs_changed();
         // A ativa leva embora os campos do painel; o vazio dela fica no painel até a próxima entrar.
         if was_active { self.swap(&mut closed.tab.borrow_mut()); }
         // Motor solto: o alvo (Linux) ou a WebView (Windows) da aba fecha. Verbo em voo segura só o controlador.
@@ -866,57 +892,77 @@ impl BrowserPanel {
     }
 
     /// Página nova pedida pela página da aba `from` (link `_blank`, `window.open` sem janela de popup): entra no fim
-    /// da faixa e vira a ativa. Sem lugar, o endereço abre na aba que pediu.
+    /// da faixa e vira a ativa. Sem lugar, o endereço abre na aba que pediu. A vaga é reservada antes de a página nascer
+    /// (no Windows, pelo `Starter`, que decide antes do motor existir).
     #[cfg(not(target_os = "macos"))]
     fn page_opened_tab(&mut self, from: TabId, new: crate::browser::NewTab, window: &mut Window, cx: &mut Context<Self>) {
         let Some(opener) = self.tab_engine(from) else { return };
         #[cfg(target_os = "linux")]
         {
-            if self.tabs.list().count() >= MAX_TABS {
+            let Some(reservation) = self.room.reserve() else {
                 opener.open_here(&new.target);
                 self.local_notice = Some(tr("browser_tabs_full_here"));
                 return cx.notify();
-            }
+            };
             let agent = if self.tabs.active() == Some(from) { self.engine_agent } else { self.tabs.get(from).is_some_and(|t| t.borrow().engine_agent) };
             let (events, received) = async_channel::unbounded();
-            let adopting = opener.adopt_tab(new.target, events);
+            // O número da aba nova só existe quando ela entra na faixa; os downloads dela já usam a célula.
+            let slot = Rc::new(Cell::new(0));
+            let adopting = opener.adopt_tab(new.target.clone(), events, self.download_sink(slot.clone()));
+            let (target, opener) = (new.target, Rc::downgrade(&opener));
             cx.spawn_in(window, async move |this, cx| {
                 let adopted = adopting.await;
-                let _ = this.update_in(cx, |this, window, cx| match adopted {
-                    Ok(engine) => this.adopt_tab(Rc::new(engine), received, agent, None, window, cx),
-                    // A página fechou antes de ser adotada (o link era um download): não é falha.
-                    Err(e) if e.starts_with(crate::browser::POPUP_GONE) => {}
-                    Err(e) => {
-                        eprintln!("[nav] aba nova da pagina nao abriu: {e}");
-                        this.local_notice = Some(tr("browser_tab_failed").replace("{e}", &e));
-                        cx.notify();
+                let _ = this.update_in(cx, |this, window, cx| {
+                    match adopted {
+                        Ok(engine) => if let Err(engine) = this.adopt_tab(Rc::new(engine), received, slot, agent, None, window, cx) {
+                            // Antes de o motor adotado sair, que fecha o alvo: o `open_here` ainda lê o endereço dele.
+                            if let Some(opener) = opener.upgrade() { opener.open_here(&target); }
+                            drop(engine);
+                            this.local_notice = Some(tr("browser_tabs_full_here"));
+                            cx.notify();
+                        },
+                        // A página fechou antes de ser adotada (o link era um download): não é falha.
+                        Err(e) if e.starts_with(crate::browser::POPUP_GONE) => {}
+                        Err(e) => {
+                            eprintln!("[nav] aba nova da pagina nao abriu: {e}");
+                            this.local_notice = Some(tr("browser_tab_failed").replace("{e}", &e));
+                            cx.notify();
+                        }
                     }
+                    // A aba já entrou na faixa (ou não nasceu): a vaga reservada sai.
+                    drop(reservation);
                 });
             }).detach();
         }
         #[cfg(target_os = "windows")]
         match opener.take_tab_request() {
-            Some(crate::browser::TabRequest::Opened { engine, events }) => self.adopt_tab(Rc::new(engine), events, false, Some(new.url), window, cx),
+            Some(crate::browser::TabRequest::Opened { engine, events, tab, reservation }) => {
+                if let Err(engine) = self.adopt_tab(Rc::new(engine), events, tab, false, Some(new.url.clone()), window, cx) {
+                    drop(engine);
+                    if !matches!(new.url.as_str(), "" | "about:blank") { opener.load(&new.url); }
+                    self.local_notice = Some(tr("browser_tabs_full_here"));
+                    cx.notify();
+                }
+                drop(reservation);
+            }
             Some(crate::browser::TabRequest::Full) => { self.local_notice = Some(tr("browser_tabs_full_here")); cx.notify(); }
             Some(crate::browser::TabRequest::Failed(e)) => { self.local_notice = Some(tr("browser_tab_failed").replace("{e}", &e)); cx.notify(); }
             None => {}
         }
     }
 
-    /// A aba que a página abriu, com motor e canal já prontos, entra no fim da faixa como a ativa. `agent` (Linux): o
-    /// motor é do contexto do agente remoto, como o da aba que a abriu. `url` (Windows): o endereço pedido, até a
-    /// página mandar o dela.
+    /// A aba que a página abriu, com motor e canal já prontos, entra no fim da faixa como a ativa; `slot` recebe o
+    /// número dela. `agent` (Linux): o motor é do contexto do agente remoto, como o da aba que a abriu. `url` (Windows):
+    /// o endereço pedido, até a página mandar o dela. Sem vaga (só se a conta da faixa e a reserva divergirem), devolve
+    /// o motor sem mexer na faixa: quem chamou abre o endereço na aba que pediu.
     #[cfg(not(target_os = "macos"))]
-    fn adopt_tab(&mut self, engine: Rc<Engine>, received: async_channel::Receiver<crate::browser::Event>, agent: bool, url: Option<String>,
-        window: &mut Window, cx: &mut Context<Self>) {
-        // Encheu enquanto a página nascia: ela fecha junto com o motor.
-        if self.tabs.list().count() >= MAX_TABS {
-            self.local_notice = Some(tr("browser_tabs_full"));
-            return cx.notify();
-        }
+    #[allow(clippy::too_many_arguments)]
+    fn adopt_tab(&mut self, engine: Rc<Engine>, received: async_channel::Receiver<crate::browser::Event>, slot: Rc<Cell<TabId>>, agent: bool,
+        url: Option<String>, window: &mut Window, cx: &mut Context<Self>) -> Result<(), Rc<Engine>> {
+        if self.tabs.list().count() >= MAX_TABS { return Err(engine); }
         self.stow_active(cx);
-        let slot = Rc::new(Cell::new(0));
-        let Ok(id) = self.tabs.open(Rc::new(RefCell::new(PageTab::blank()))) else { return };
+        let Ok(id) = self.tabs.open(Rc::new(RefCell::new(PageTab::blank()))) else { return Err(engine) };
+        self.tabs_changed();
         slot.set(id);
         self._drain = Some(Self::drain(slot, received, window, cx));
         self.engine = Some(Ok(engine.clone()));
@@ -929,6 +975,7 @@ impl BrowserPanel {
         { self.page = engine.page(); }
         if url.is_some() { self.page.url = url; }
         self.show_active(id, window, cx);
+        Ok(())
     }
 
     /// Andamento de um download da aba `tab`. O primeiro aviso abre a linha abaixo da barra; o fim vai à console do
@@ -940,6 +987,8 @@ impl BrowserPanel {
             Some(entry) => {
                 let was = matches!(entry.item.state, DownloadState::Completed { .. });
                 entry.item = item.clone();
+                // Começou na aba que a página abriu antes de ela entrar na faixa (número 0).
+                if entry.tab == 0 { entry.tab = tab; }
                 !was && matches!(item.state, DownloadState::Completed { .. })
             }
             None => {
@@ -964,14 +1013,13 @@ impl BrowserPanel {
         cx.notify();
     }
 
-    /// O Cancelar da linha: pelo motor da aba que baixa (no Linux qualquer um serve, o download é do Chromium).
+    /// O Cancelar da linha. Qualquer motor do painel serve: o download guarda fora da aba o contexto (Linux) e a operação
+    /// (Windows), e a aba que baixava pode já ter fechado.
     #[cfg(not(target_os = "macos"))]
     fn cancel_download(&mut self, guid: &str, cx: &mut Context<Self>) {
         let Some(tab) = self.downloads.iter().find(|d| d.item.guid == guid).map(|d| d.tab) else { return };
-        #[cfg(target_os = "linux")]
-        let engine = self.tab_engine(tab).or_else(|| self.engine().cloned());
-        #[cfg(not(target_os = "linux"))]
-        let engine = self.tab_engine(tab);
+        let engine = self.tab_engine(tab).or_else(|| self.engine().cloned())
+            .or_else(|| self.tabs.list().find_map(|(_, t)| t.borrow().engine()));
         let Some(engine) = engine else { return };
         #[cfg(target_os = "linux")]
         engine.cancel_download(guid);
@@ -1020,17 +1068,17 @@ impl BrowserPanel {
         let event = match event {
             #[cfg(not(target_os = "macos"))]
             Event::NewTab(new) => return self.page_opened_tab(tab, new, window, cx),
-            #[cfg(not(target_os = "macos"))]
-            Event::Download(item) => return self.download_event(tab, item, cx),
             Event::TabKey(key) => return self.tab_key(key, window, cx),
             event => event,
         };
         if self.tabs.active() != Some(tab) { return self.receive_hidden(tab, event, window, cx); }
-        #[cfg(target_os = "linux")]
         match event {
+            #[cfg(target_os = "linux")]
             Event::Popup(target) => return self.adopt_popup(tab, target, window, cx),
-            // A página vazia que um link `_blank` abriu só para baixar fecha sozinha: a aba dela sai junto.
+            // A página fechou a si mesma (a vazia que um link `_blank` abriu só para baixar, a de login que terminou): a
+            // aba dela sai junto.
             Event::Closed => { if self.tabs.list().count() > 1 { self.close_tab(tab, window, cx); } return; }
+            #[cfg(target_os = "linux")]
             _ if self.popup.is_some() => return,
             _ => {}
         }
@@ -1057,7 +1105,6 @@ impl BrowserPanel {
                 self.save_sidecar(cx);
                 cx.notify();
             }
-            #[cfg(target_os = "linux")]
             Event::Closed => { if self.tabs.list().count() > 1 { self.close_tab(tab, window, cx); } }
             // Popup de aba escondida não toma a tela; ele fecha junto com a página que o abriu.
             #[cfg(target_os = "linux")]
@@ -1069,8 +1116,6 @@ impl BrowserPanel {
 
     #[cfg(target_os = "linux")]
     fn receive_popup(&mut self, tab: TabId, event: crate::browser::Event, window: &mut Window, cx: &mut Context<Self>) {
-        // Download pedido pelo popup é da aba dele.
-        let event = match event { crate::browser::Event::Download(item) => return self.download_event(tab, item, cx), event => event };
         if self.tabs.active() != Some(tab) {
             match event {
                 crate::browser::Event::Closed => {
@@ -1384,10 +1429,14 @@ impl BrowserPanel {
 
     /// No Windows e no macOS todas as abas nascem pelo mesmo `Starter`, guardado na primeira.
     #[cfg(not(target_os = "linux"))]
-    fn starter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Result<Rc<dyn Fn(async_channel::Sender<crate::browser::Event>) -> Result<Engine, String>>, String> {
+    fn starter(&mut self, window: &mut Window, cx: &mut Context<Self>)
+        -> Result<Rc<dyn Fn(async_channel::Sender<crate::browser::Event>, DownloadSink) -> Result<Engine, String>>, String> {
         if let Some(starter) = &self.starter { return Ok(starter.clone()); }
         let starter = Engine::prepare(window, cx)?;
-        let start: Rc<dyn Fn(async_channel::Sender<crate::browser::Event>) -> Result<Engine, String>> = Rc::new(move |events| starter.start(events));
+        #[cfg(target_os = "windows")]
+        let starter = starter.with_room(self.room.clone());
+        let start: Rc<dyn Fn(async_channel::Sender<crate::browser::Event>, DownloadSink) -> Result<Engine, String>> =
+            Rc::new(move |events, downloads| starter.start(events, downloads));
         self.starter = Some(start.clone());
         Ok(start)
     }
@@ -1408,7 +1457,9 @@ impl BrowserPanel {
         #[cfg(not(target_os = "linux"))]
         let starter = self.starter(window, cx);
         let (events, received) = async_channel::unbounded();
-        self._drain = Some(Self::drain(Rc::new(Cell::new(tab)), received, window, cx));
+        let slot = Rc::new(Cell::new(tab));
+        let downloads = self.download_sink(slot.clone());
+        self._drain = Some(Self::drain(slot, received, window, cx));
         #[cfg(target_os = "linux")]
         let proxy = match agent {
             true => self.agent_proxy.clone().map(|p| p.map(|port| (port, crate::socks::AGENT_BYPASS))),
@@ -1420,11 +1471,11 @@ impl BrowserPanel {
             // No Linux o motor nasce sem travar a interface; o WebView2 nasce numa chamada síncrona.
             #[cfg(target_os = "linux")]
             let engine = match starter.and_then(|starter| proxy.map(|proxy| (starter, proxy))) {
-                Ok((starter, proxy)) => starter.start_in(proxy, events).await,
+                Ok((starter, proxy)) => starter.start_in(proxy, events, downloads).await,
                 Err(e) => Err(e),
             }.map(Rc::new);
             #[cfg(not(target_os = "linux"))]
-            let engine = starter.and_then(|start| start(events)).map(Rc::new);
+            let engine = starter.and_then(|start| start(events, downloads)).map(Rc::new);
             if let Err(e) = &engine { eprintln!("[nav] motor do navegador falhou: {e}"); }
             // Painel ou aba fechados no meio: o motor cai junto com o resultado.
             let _ = this.update_in(cx, |this, window, cx| {
@@ -2972,10 +3023,24 @@ fn viewport_of(v: &serde_json::Value) -> Option<(f32, f32, f32)> {
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn size_text(bytes: u64) -> String { crate::api::download::size_label(bytes, crate::i18n::english()) }
 
-/// Programa ou script: abrir pede confirmação. Pelo nome, e no Linux também pelo bit de execução.
+/// Programa, script, atalho ou instalador, que o sistema executa ao abrir: abrir pede confirmação. Pelo nome (a base é
+/// a lista de tipos perigosos do Chromium), e no Linux também pelo bit de execução.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn risky_file(path: &std::path::Path) -> bool {
-    const RISKY: [&str; 13] = ["exe", "msi", "bat", "cmd", "ps1", "vbs", "js", "jar", "sh", "appimage", "run", "deb", "rpm"];
+    const RISKY: &[&str] = &[
+        // Windows: executáveis, instaladores e pacotes.
+        "exe", "com", "scr", "pif", "cpl", "msi", "msp", "mst", "msix", "msixbundle", "appx", "appxbundle", "application",
+        "appref-ms", "gadget", "msc", "dll", "ocx", "sys", "inf", "reg", "diagcab",
+        // Windows: scripts e o que os hospeda.
+        "bat", "cmd", "ps1", "psm1", "psd1", "ps1xml", "psc1", "vb", "vbs", "vbe", "js", "jse", "ws", "wsf", "wsc", "wsh", "hta",
+        "sct", "chm", "hlp",
+        // Windows: atalhos que apontam para um programa.
+        "lnk", "url", "scf", "xnk",
+        // Java e multiplataforma.
+        "jar", "jnlp",
+        // Linux: scripts, pacotes e lançadores.
+        "sh", "bash", "csh", "ksh", "zsh", "run", "appimage", "deb", "rpm", "desktop",
+    ];
     let by_name = path.extension().and_then(|e| e.to_str()).is_some_and(|e| RISKY.contains(&e.to_ascii_lowercase().as_str()));
     #[cfg(unix)]
     {
@@ -3637,6 +3702,16 @@ mod tab_tests {
         for name in ["setup.exe", "instalar.MSI", "rodar.sh", "app.AppImage", "pacote.deb", "macro.vbs"] {
             assert!(risky_file(&dir.path().join(name)), "{name}");
         }
+        // O que o Windows e o Linux também executam direto ao abrir.
+        for name in ["tela.scr", "velho.COM", "relatorio.hta", "atalho.lnk", "nota.pif", "painel.cpl", "rodar.wsf", "macro.vbe",
+            "script.jse", "chaves.reg", "patch.msp", "app.msix", "app.appx", "modulo.psm1", "abrir.desktop"] {
+            assert!(risky_file(&dir.path().join(name)), "{name}");
+        }
+        for name in ["planilha.xlsx", "foto.jpg", "nota.xml", "dados.csv"] {
+            let plain = dir.path().join(name);
+            std::fs::write(&plain, "x").unwrap();
+            assert!(!risky_file(&plain), "{name}");
+        }
         let pdf = dir.path().join("nota.pdf");
         std::fs::write(&pdf, "pdf").unwrap();
         assert!(!risky_file(&pdf));
@@ -3681,6 +3756,46 @@ mod tab_tests {
         });
         assert!(panel.update_in(cx, |panel, window, cx| panel.switch_tab(1, window, cx)));
         panel.read_with(cx, |panel, _| assert!(panel.controller().is_some_and(|ctl| Rc::ptr_eq(&ctl, &first)), "a aba 1 volta com o controlador dela"));
+    }
+
+    /// O download de uma aba que fechou ainda chega à lista pelo canal do painel, com o número dela.
+    #[::gpui::test]
+    fn a_download_reaches_the_list_after_its_tab_closed(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.skip_drawing();
+        let (panel, cx) = cx.add_window_view(|window, cx| BrowserPanel::new("proof::native".into(), window, cx));
+        assert_eq!(panel.update_in(cx, |panel, window, cx| panel.open_tab(None, By::User, window, cx)), Ok(2));
+        let sink = panel.read_with(cx, |panel, _| panel.download_sink(Rc::new(Cell::new(2))));
+        let item = |state| model::Download { guid: "g1".into(), file: "nota.pdf".into(), url: "https://nfse.test/nota.pdf".into(),
+            received: 4, total: Some(4), state };
+        sink.send(item(model::DownloadState::InProgress));
+        cx.run_until_parked();
+        assert!(panel.update_in(cx, |panel, window, cx| panel.close_tab(2, window, cx)));
+        let done = std::path::PathBuf::from("/tmp/nota.pdf");
+        sink.send(item(model::DownloadState::Completed { path: done.clone() }));
+        cx.run_until_parked();
+        panel.read_with(cx, |panel, _| {
+            let got: Vec<(TabId, model::DownloadState)> = panel.downloads.iter().map(|d| (d.tab, d.item.state.clone())).collect();
+            assert_eq!(got, [(2, model::DownloadState::Completed { path: done.clone() })]);
+            assert!(panel.downloads_unseen, "o fim marca o botão");
+        });
+    }
+
+    /// A aba que a página pediu e que ainda nasce guarda a vaga: a pessoa não a toma, e ela volta se a aba não nascer.
+    #[::gpui::test]
+    fn a_tab_the_page_is_still_opening_keeps_its_slot(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.skip_drawing();
+        let (panel, cx) = cx.add_window_view(|window, cx| BrowserPanel::new("proof::native".into(), window, cx));
+        for _ in 1..MAX_TABS - 1 { assert!(panel.update_in(cx, |panel, window, cx| panel.open_tab(None, By::User, window, cx)).is_ok()); }
+        let reservation = panel.read_with(cx, |panel, _| panel.room.reserve()).expect("a última vaga");
+        assert!(panel.read_with(cx, |panel, _| panel.room.reserve()).is_none(), "uma vaga só");
+        assert_eq!(panel.update_in(cx, |panel, window, cx| panel.open_tab(None, By::User, window, cx)), Err(()));
+        drop(reservation);
+        assert!(panel.update_in(cx, |panel, window, cx| panel.open_tab(None, By::User, window, cx)).is_ok());
+        assert!(panel.read_with(cx, |panel, _| panel.room.full()));
+        assert!(panel.update_in(cx, |panel, window, cx| panel.close_tab(1, window, cx)));
+        assert!(!panel.read_with(cx, |panel, _| panel.room.full()), "fechar devolve a vaga");
     }
 
     /// O espectador do celular fica registrado na troca de aba e recebe o endereço da aba que entrou.

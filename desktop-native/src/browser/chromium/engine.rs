@@ -23,7 +23,7 @@ use super::{
     launch,
     pipe::{Acker, Browser, CLOSED, Kind, Session},
 };
-use crate::browser::{Event, NewTab, Pointer, keys::{key_event, modifier_bits}, model};
+use crate::browser::{DownloadSink, Event, NewTab, Pointer, keys::{key_event, modifier_bits}, model};
 
 /// Último quadro do screencast, já na GPU, com o tamanho em px CSS da página que ele mostra.
 struct Shown {
@@ -292,6 +292,8 @@ pub struct Engine {
     context: Context,
     /// Exceções que a página da conversa lançou; o cartão manda a contagem ao diário.
     exceptions: Rc<Cell<u32>>,
+    /// Canal dos downloads da aba (painel); o popup desta página baixa para a mesma aba. `None` na conversa.
+    downloads: Option<DownloadSink>,
 }
 
 impl Engine {
@@ -314,12 +316,16 @@ impl Engine {
 
 impl Starter {
     /// O navegador do painel: sobe o Chromium (se ainda não há um) e abre o alvo desta sessão sem travar a interface.
+    /// Os downloads caem num canal que ninguém lê.
     #[cfg(test)]
-    pub fn start(self, events: async_channel::Sender<Event>) -> impl Future<Output = Result<Engine, String>> + use<> { self.start_in(None, events) }
+    pub fn start(self, events: async_channel::Sender<Event>) -> impl Future<Output = Result<Engine, String>> + use<> {
+        self.start_in(None, events, DownloadSink::new(Rc::default(), async_channel::unbounded().0))
+    }
 
     /// Com `proxy` (a porta do SOCKS de um servidor remoto e o bypass dela), o alvo nasce no contexto desse servidor:
-    /// `localhost` é o de lá, pelo túnel; o resto vai direto (pessoa) ou também ao SOCKS (agente).
-    pub fn start_in(self, proxy: Option<(u16, &'static str)>, events: async_channel::Sender<Event>)
+    /// `localhost` é o de lá, pelo túnel; o resto vai direto (pessoa) ou também ao SOCKS (agente). Os downloads da
+    /// página vão a `downloads`.
+    pub fn start_in(self, proxy: Option<(u16, &'static str)>, events: async_channel::Sender<Event>, downloads: DownloadSink)
         -> impl Future<Output = Result<Engine, String>> + use<> {
         async move {
             self.fresh(Kind::Panel, async |browser| {
@@ -328,7 +334,7 @@ impl Starter {
                     Some((port, bypass)) => Context::Proxied(answer(&self.background, "Target.createBrowserContext",
                         browser.proxied_context(port, bypass)).await?),
                 };
-                self.open(browser, context, None, events.clone(), true).await
+                self.open(browser, context, None, events.clone(), Some(downloads.clone())).await
             }).await
         }
     }
@@ -337,7 +343,7 @@ impl Starter {
     /// no próprio alvo, como o painel. Nasce sem travar a interface.
     pub fn start_url(self, url: String, events: async_channel::Sender<Event>) -> impl Future<Output = Result<Engine, String>> + use<> {
         async move {
-            let engine = self.fresh(Kind::Panel, async |browser| self.open(browser, Context::Profile, None, events.clone(), false).await).await?;
+            let engine = self.fresh(Kind::Panel, async |browser| self.open(browser, Context::Profile, None, events.clone(), None).await).await?;
             engine.load(&url);
             Ok(engine)
         }
@@ -353,7 +359,7 @@ impl Starter {
                 let context = created["browserContextId"].as_str().ok_or("createBrowserContext sem id")?.to_owned();
                 // O contexto próprio não herda a recusa do processo.
                 drop(browser.call(None, "Browser.setDownloadBehavior", json!({"behavior": "deny", "browserContextId": context})));
-                let opened = self.open(browser, Context::Own(context.clone()), Some((html.clone(), width, background)), events.clone(), false).await;
+                let opened = self.open(browser, Context::Own(context.clone()), Some((html.clone(), width, background)), events.clone(), None).await;
                 // Falhou no meio: fechar o contexto fecha junto o alvo que já tenha nascido nele.
                 if opened.is_err() { drop(browser.call(None, "Target.disposeBrowserContext", json!({"browserContextId": context}))); }
                 opened
@@ -389,17 +395,18 @@ impl Starter {
         answer(&self.background, method, session.call(method, params)).await
     }
 
-    /// Alvo do painel (`panel`: JPEG na escala da tela) ou da conversa (PNG no dobro). Falhou depois de nascer: o alvo
-    /// fecha aqui, que ninguém mais o conhece.
+    /// Alvo do painel (com `downloads`: JPEG na escala da tela) ou da conversa (PNG no dobro). Falhou depois de nascer:
+    /// o alvo fecha aqui, que ninguém mais o conhece.
     async fn open(&self, browser: &Rc<Browser>, context: Context, document: Option<Document>, events: async_channel::Sender<Event>,
-        panel: bool) -> Result<Engine, String> {
+        downloads: Option<DownloadSink>) -> Result<Engine, String> {
+        let panel = downloads.is_some();
         let mut create = json!({"url": "about:blank", "newWindow": true});
         if let Some(id) = context.id() { create["browserContextId"] = id.into(); }
         let created = self.browser_call(browser, "Target.createTarget", create).await?;
         let target = created["targetId"].as_str().ok_or("createTarget sem targetId")?.to_owned();
         browser.own(&target, true);
         browser.close_initial();
-        let opened = self.open_target(browser, &target, context, document, events, panel, panel).await;
+        let opened = self.open_target(browser, &target, context, document, events, panel, panel, downloads).await;
         if opened.is_err() {
             browser.own(&target, false);
             drop(browser.call(None, "Target.closeTarget", json!({"targetId": target})));
@@ -407,11 +414,12 @@ impl Starter {
         opened
     }
 
-    /// `popups`: popup de verdade que a página abrir vira `Event::Popup`, em vez de abrir nela mesma.
+    /// `popups`: popup de verdade que a página abrir vira `Event::Popup`, em vez de abrir nela mesma. `downloads`: para
+    /// onde vão os downloads desta página, só no painel.
     #[allow(clippy::too_many_arguments)]
     async fn open_target(
         &self, browser: &Rc<Browser>, target: &str, context: Context, document: Option<Document>, events: async_channel::Sender<Event>,
-        panel: bool, popups: bool,
+        panel: bool, popups: bool, downloads: Option<DownloadSink>,
     ) -> Result<Engine, String> {
         let proxied = matches!(context, Context::Proxied(_));
         let session = Rc::new(answer(&self.background, "Target.attachToTarget", Session::attach_async(browser, target)).await?);
@@ -441,14 +449,13 @@ impl Starter {
             Err(e) if dead.get() => { surface.close(); Err(format!("{BORN_DEAD}: a pagina caiu ao nascer ({e})")) }
             _ if dead.get() => { surface.close(); Err(format!("{BORN_DEAD}: a pagina caiu ao nascer")) }
             Ok((window, decoration)) => Ok({
-                if panel {
-                    let sink = events.clone();
-                    browser.take_downloads(target, context.id(), move |download| { let _ = sink.try_send(Event::Download(download)); });
+                if panel && let Some(sink) = downloads.clone() {
+                    browser.take_downloads(target, context.id(), move |download| sink.send(download));
                 }
                 Engine {
                 session, publish, state, announced, target: target.to_owned(), window, decoration, executor: self.executor.clone(), background: self.background.clone(),
                 surface, dead, page_scale: (!panel).then(|| browser.scale() as f32), context, placed: Cell::new(None), resizes: Rc::default(), visible: Rc::default(),
-                pressed: Cell::new(false), zoom: Cell::new(1.), exceptions,
+                pressed: Cell::new(false), zoom: Cell::new(1.), exceptions, downloads,
             }}),
             Err(e) => { surface.close(); Err(e) }
         }
@@ -696,16 +703,17 @@ impl Engine {
     pub fn page(&self) -> model::PageState { self.state.borrow().clone() }
 
     /// Motor próprio no popup anunciado por `Event::Popup`, com o `window.opener` dele intacto. Popup aberto por ele
-    /// abre nele mesmo; falhou, o alvo fecha aqui.
+    /// abre nele mesmo; falhou, o alvo fecha aqui. O download do popup é da aba desta página.
     pub fn adopt(&self, target: String, events: async_channel::Sender<Event>) -> impl Future<Output = Result<Engine, String>> + use<> {
-        self.adopt_as(target, events, false)
+        self.adopt_as(target, events, self.downloads.clone(), false)
     }
 
     /// Motor próprio na aba anunciada por `Event::NewTab`: o contexto desta (perfil ou servidor remoto), o mesmo preparo
-    /// de uma aba aberta pelo painel, abas e popups próprios. O controlador desta não muda. Fechada antes de ser adotada:
-    /// `POPUP_GONE`, como o popup.
-    pub fn adopt_tab(&self, target: String, events: async_channel::Sender<Event>) -> impl Future<Output = Result<Engine, String>> + use<> {
-        self.adopt_as(target, events, true)
+    /// de uma aba aberta pelo painel, abas e popups próprios, e os downloads indo a `downloads`. O controlador desta não
+    /// muda. Fechada antes de ser adotada: `POPUP_GONE`, como o popup.
+    pub fn adopt_tab(&self, target: String, events: async_channel::Sender<Event>, downloads: DownloadSink)
+        -> impl Future<Output = Result<Engine, String>> + use<> {
+        self.adopt_as(target, events, Some(downloads), true)
     }
 
     /// A página que viraria aba não cabe (o painel já tem o máximo): o endereço dela abre nesta, e ela fecha.
@@ -721,16 +729,17 @@ impl Engine {
         }).detach();
     }
 
-    /// O Cancelar do painel; o fim chega como `Event::Download` com `Canceled`.
+    /// O Cancelar do painel; o fim chega ao canal de downloads com `Canceled`.
     pub fn cancel_download(&self, guid: &str) { self.session.browser().cancel_download(guid); }
 
-    fn adopt_as(&self, target: String, events: async_channel::Sender<Event>, tab: bool) -> impl Future<Output = Result<Engine, String>> + use<> {
+    fn adopt_as(&self, target: String, events: async_channel::Sender<Event>, downloads: Option<DownloadSink>, tab: bool)
+        -> impl Future<Output = Result<Engine, String>> + use<> {
         let starter = Starter { executor: self.executor.clone(), background: self.background.clone() };
         let browser = self.session.browser().clone();
         // O popup nasce no contexto de quem o abriu: o do servidor remoto continua com a troca do `0.0.0.0`.
         let context = match &self.context { Context::Proxied(id) => Context::Proxied(id.clone()), _ => Context::Profile };
         async move {
-            let opened = starter.open_target(&browser, &target, context, None, events, true, tab).await;
+            let opened = starter.open_target(&browser, &target, context, None, events, true, tab, downloads).await;
             if let Ok(engine) = &opened { shown_before(&starter, engine, &browser, &target).await; }
             let info = browser.call(None, "Target.getTargetInfo", json!({"targetId": target})).await;
             match (opened, info) {
@@ -1354,7 +1363,7 @@ mod tests {
                 eval(&origin, open).await?;
                 let target = tab_of(&received).await.ok_or_else(|| format!("{open} nao virou aba"))?;
                 let (tab_events, _tab_received) = async_channel::unbounded();
-                let tab = origin.adopt_tab(target, tab_events).await?;
+                let tab = origin.adopt_tab(target, tab_events, crate::browser::DownloadSink::new(Rc::default(), async_channel::unbounded().0)).await?;
                 until(&tab, "location.pathname", json!(path)).await?;
                 drop(tab);
             }

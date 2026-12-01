@@ -168,13 +168,15 @@ struct Downloads {
     shown: HashSet<String>,
     /// Sessão → alvo: o `Page.downloadWillBegin` só traz a sessão.
     sessions: HashMap<String, String>,
-    /// guid → aba dona (alvo) e o estado. Sem dona ainda: o aviso da página não chegou.
-    active: HashMap<String, (Option<String>, model::Download)>,
+    /// guid → dona e o estado. A dona é copiada no início: a aba pode fechar no meio, e o andamento e o Cancelar (que
+    /// pede o contexto) ainda são dela. Sem dona ainda: o aviso da página não chegou.
+    active: HashMap<String, (Option<Owner>, model::Download)>,
     /// Cancelados por não ter aba dona: o resto do andamento deles não é cancelado de novo.
     refused: HashSet<String>,
     diary: fn(&str),
 }
 
+#[derive(Clone)]
 struct Owner {
     sink: Rc<dyn Fn(model::Download)>,
     context: Option<String>,
@@ -203,22 +205,15 @@ fn download_behavior(staging: Option<&str>, context: Option<&str>) -> Value {
     params
 }
 
-/// A pasta Downloads e a de preparo dentro dela, na mesma partição (concluir é um `rename`) e vazia: o que sobrou de
-/// uma execução anterior é download que não terminou. Sem ela, o download é negado.
+/// A pasta Downloads e a de preparo dentro dela (`downloads::staging_dirs`). Sem ela, o download é negado.
 fn staging_dirs() -> Option<(PathBuf, PathBuf)> {
-    let dest = downloads::downloads_dir();
-    let staging = dest.join(STAGING);
-    let _ = std::fs::remove_dir_all(&staging);
-    match std::fs::create_dir_all(&staging) {
+    match downloads::staging_dirs() {
         // O caminho vai ao Chromium em JSON: fora de UTF-8 não dá para dizer.
-        Ok(()) if staging.to_str().is_some() => Some((dest, staging)),
-        Ok(()) => { diary_line("[nav] pasta de downloads fora de UTF-8: download negado"); None }
+        Ok((dest, staging)) if staging.to_str().is_some() => Some((dest, staging)),
+        Ok(_) => { diary_line("[nav] pasta de downloads fora de UTF-8: download negado"); None }
         Err(e) => { diary_line(&format!("[nav] sem pasta de preparo dos downloads ({e}): download negado")); None }
     }
 }
-
-/// Pasta oculta dentro da Downloads onde o Chromium grava o arquivo enquanto baixa.
-const STAGING: &str = ".hangar-baixando";
 
 /// O guid vira nome de arquivo na pasta de preparo: só o formato que o Chromium usa.
 fn valid_guid(guid: &str) -> bool { !guid.is_empty() && guid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') }
@@ -234,18 +229,15 @@ impl Downloads {
         }
         owned.then(|| (frame.to_owned(), None))
     }
-
-    fn sink(&self, owner: &str) -> Option<Rc<dyn Fn(model::Download)>> { self.owners.get(owner).map(|o| o.sink.clone()) }
 }
 
 /// Arquivo concluído na pasta de preparo → Downloads, com nome único.
-fn settle(dest: &Path, name: &str, from: &Path) -> model::DownloadState {
-    let moved = downloads::reserve(dest, name).and_then(|(path, file)| {
-        drop(file);
-        downloads::move_into(from, &path).map(|()| path.clone()).inspect_err(|_| { let _ = std::fs::remove_file(&path); })
-    });
-    match moved {
-        Ok(path) => model::DownloadState::Completed { path },
+fn settle(dest: &Path, name: &str, from: &Path, diary: fn(&str)) -> model::DownloadState {
+    match downloads::settle(dest, name, from) {
+        Ok((path, left)) => {
+            if let Some(e) = left { diary(&format!("[nav] download copiado para {}, mas o arquivo de preparo ficou: {e}", path.display())); }
+            model::DownloadState::Completed { path }
+        }
         Err(e) => model::DownloadState::Failed { reason: e.to_string() },
     }
 }
@@ -421,19 +413,16 @@ impl Browser {
         self.downloads.borrow_mut().owners.insert(target.to_owned(), Owner { sink: Rc::new(sink), context: context.map(str::to_owned) });
     }
 
-    /// A aba saiu: o que ela ainda baixa termina na pasta Downloads, sem ninguém para avisar.
+    /// A aba saiu: download novo nela não tem mais dona. O que ela já baixava segue com a dona copiada no início.
     pub fn drop_downloads(&self, target: &str) { self.downloads.borrow_mut().owners.remove(target); }
 
     /// O alvo já mostrava um documento quando foi adotado: download nele é dele, não de quem o abriu.
     pub fn mark_shown(&self, target: &str) { self.downloads.borrow_mut().shown.insert(target.to_owned()); }
 
-    /// O botão Cancelar do painel; o `Browser.downloadProgress` `canceled` avisa a aba.
+    /// O botão Cancelar do painel; o `Browser.downloadProgress` `canceled` avisa a aba. O contexto vem do início do
+    /// download: a aba que o pediu pode já ter fechado.
     pub fn cancel_download(&self, guid: &str) {
-        let context = {
-            let downloads = self.downloads.borrow();
-            let owner = downloads.active.get(guid).and_then(|(owner, _)| owner.as_deref());
-            owner.and_then(|o| downloads.owners.get(o)).and_then(|o| o.context.clone())
-        };
+        let context = self.downloads.borrow().active.get(guid).and_then(|(owner, _)| owner.as_ref()?.context.clone());
         let mut params = json!({"guid": guid});
         if let Some(context) = context { params["browserContextId"] = context.into(); }
         drop(self.call(None, "Browser.cancelDownload", params));
@@ -445,7 +434,7 @@ impl Browser {
         let Some(guid) = params["guid"].as_str().filter(|g| valid_guid(g)) else { return };
         let mut downloads = self.downloads.borrow_mut();
         if downloads.dirs.is_none() || downloads.refused.contains(guid) { return; }
-        let found = frame.and_then(|f| downloads.owner_of(f));
+        let found = frame.and_then(|f| downloads.owner_of(f)).and_then(|(o, empty)| Some((downloads.owners.get(&o)?.clone(), empty)));
         let entry = downloads.active.entry(guid.to_owned()).or_insert_with(|| (None, model::Download {
             guid: guid.to_owned(), file: downloads::clean_name(params["suggestedFilename"].as_str().unwrap_or("")),
             url: params["url"].as_str().unwrap_or("").to_owned(), received: 0, total: None, state: model::DownloadState::InProgress,
@@ -453,10 +442,10 @@ impl Browser {
         if entry.0.is_some() { return; }
         let Some((owner, empty)) = found else { return };
         entry.0 = Some(owner.clone());
-        let (download, sink) = (entry.1.clone(), downloads.sink(&owner));
+        let download = entry.1.clone();
         drop(downloads);
         if let Some(empty) = empty { drop(self.call(None, "Target.closeTarget", json!({"targetId": empty}))); }
-        if let Some(sink) = sink { sink(download); }
+        (owner.sink)(download);
     }
 
     fn download_progress(&self, params: &Value) {
@@ -481,21 +470,21 @@ impl Browser {
             drop(self.call(None, "Browser.cancelDownload", json!({"guid": guid})));
             return;
         };
+        let diary = downloads.diary;
         let Some((_, download)) = downloads.active.get_mut(guid) else { return };
         download.received = params["receivedBytes"].as_f64().map_or(download.received, |b| b as u64);
         download.total = params["totalBytes"].as_f64().filter(|b| *b > 0.).map(|b| b as u64);
         download.state = match state {
             // Concluir é um `rename` na mesma partição; a cópia de reserva, rara, roda aqui mesmo.
-            "completed" => settle(&dest, &download.file, &partial),
+            "completed" => settle(&dest, &download.file, &partial, diary),
             "canceled" => { let _ = std::fs::remove_file(&partial); model::DownloadState::Canceled }
             _ => model::DownloadState::InProgress,
         };
         let download = download.clone();
         if finished { downloads.active.remove(guid); }
-        if let model::DownloadState::Failed { reason } = &download.state { (downloads.diary)(&format!("[nav] download {guid} nao foi para Downloads: {reason}")); }
-        let sink = downloads.sink(&owner);
+        if let model::DownloadState::Failed { reason } = &download.state { diary(&format!("[nav] download {guid} nao foi para Downloads: {reason}")); }
         drop(downloads);
-        if let Some(sink) = sink { sink(download); }
+        (owner.sink)(download);
     }
 
     /// Fecha as abas que nasceram com o processo, depois que já existe outra (sem nenhuma o Chromium sairia).
@@ -1179,6 +1168,34 @@ mod tests {
         t.b.browser().cancel_download("g7");
         let sent = t.sent();
         assert!(sent.iter().any(|m| m["method"] == "Browser.cancelDownload" && m["params"] == json!({"guid": "g7", "browserContextId": "CTX"})), "{sent:?}");
+    }
+
+    #[test]
+    fn a_tab_that_closes_mid_download_still_gets_the_end() {
+        let t = tabs();
+        std::fs::write(t.staging.join("g8"), "inteiro").unwrap();
+        t.begin(&t.a, "TA", "g8", "e.zip");
+        // A aba fechou (o motor solta a dona): o andamento e o fim seguem para o canal guardado no início.
+        t.a.browser().drop_downloads("TA");
+        t.progress("g8", 3, 7, "inProgress");
+        assert_eq!(t.last_a().map(|d| (d.received, d.state)), Some((3, model::DownloadState::InProgress)));
+        t.progress("g8", 7, 7, "completed");
+        let target = t.dest.join("e.zip");
+        assert_eq!(t.last_a().map(|d| d.state), Some(model::DownloadState::Completed { path: target.clone() }));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "inteiro");
+        // Download novo de uma aba que já saiu não tem dona.
+        t.begin(&t.a, "TA", "g9", "f.zip");
+        assert_ne!(t.last_a().map(|d| d.guid), Some("g9".into()));
+    }
+
+    #[test]
+    fn cancel_after_the_tab_closed_keeps_its_context() {
+        let t = tabs();
+        t.begin(&t.b, "TB", "g10", "d.bin");
+        t.b.browser().drop_downloads("TB");
+        t.b.browser().cancel_download("g10");
+        let sent = t.sent();
+        assert!(sent.iter().any(|m| m["method"] == "Browser.cancelDownload" && m["params"] == json!({"guid": "g10", "browserContextId": "CTX"})), "{sent:?}");
     }
 
     #[test]

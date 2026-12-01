@@ -43,7 +43,7 @@ impl Starter {
     pub fn start_page(self, html: Rc<str>, width: f32, background: Option<(u8, u8, u8)>, events: async_channel::Sender<Event>)
         -> impl Future<Output = Result<Engine, String>> + use<> {
         // O WebView2 nasce aqui, fora de qualquer empréstimo da App (ver `start`).
-        let background = self.background.clone();
+        let timers = self.background.clone();
         let opened = self.open(None, width, events);
         async move {
             let engine = opened?;
@@ -57,14 +57,14 @@ impl Starter {
             let tree = cdp.call("Page.getFrameTree", json!({})).await?;
             let frame = tree["frameTree"]["frame"]["id"].as_str().unwrap_or_default().to_owned();
             let mut content = pin!(cdp.call("Page.setDocumentContent", json!({"frameId": frame, "html": &*html})));
-            if let Either::Left((done, _)) = select(content.as_mut(), pin!(background.timer(DOCUMENT_TIMEOUT))).await {
+            if let Either::Left((done, _)) = select(content.as_mut(), pin!(timers.timer(DOCUMENT_TIMEOUT))).await {
                 done?;
                 return Ok(engine);
             }
             // `alert` na carga segura o documento até alguém responder, e o cartão que mostraria a caixa ainda não existe.
             if engine.state.borrow().dialog.is_none() { return Err("Page.setDocumentContent: a pagina nao respondeu".into()); }
             cdp.fire("Page.handleJavaScriptDialog", json!({"accept": true}));
-            match select(content, pin!(background.timer(DOCUMENT_TIMEOUT))).await {
+            match select(content, pin!(timers.timer(DOCUMENT_TIMEOUT))).await {
                 Either::Left((done, _)) => done.map(|_| engine),
                 Either::Right(_) => Err("Page.setDocumentContent: a pagina nao respondeu depois do dialogo".into()),
             }
@@ -162,7 +162,7 @@ impl Starter {
             zoomed: Cell::new(false), zoom_turn: Rc::default(), executor: self.executor.clone(), background: self.background.clone(), _acks: acks };
         Ok(Engine {
             view, _context: context, state, events, placed: Cell::new(None), asleep: Cell::new(false), dead,
-            _watch: None, page: Some(page), requests: Rc::default(), _tab: None, downloads: Rc::default(),
+            _watch: None, page: Some(page), requests: Rc::default(), downloads: Rc::default(),
         })
     }
 }

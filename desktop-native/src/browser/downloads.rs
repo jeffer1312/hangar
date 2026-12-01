@@ -1,6 +1,6 @@
 //! Pasta Downloads e o nome com que um arquivo baixado pelo navegador da sessão entra nela. Os dois motores usam:
-//! `downloads_dir` diz onde, `clean_name` limpa o nome vindo da página, `reserve` pega um nome livre sem corrida e
-//! `move_into` leva o arquivo pronto até ele.
+//! `downloads_dir` diz onde, `staging_dirs` dá a pasta de preparo, `clean_name` limpa o nome vindo da página e
+//! `settle` leva o arquivo pronto a um nome livre (`reserve` + `move_into`).
 use std::{
     fs::{File, OpenOptions},
     io,
@@ -19,6 +19,27 @@ pub fn downloads_dir() -> PathBuf {
         .or_else(|| dirs::download_dir().filter(|p| p.is_dir()))
         .or_else(|| std::env::home_dir().map(|home| home.join("Downloads")).filter(|p| p.is_dir()))
         .or_else(std::env::home_dir).unwrap_or_else(std::env::temp_dir)
+}
+
+/// Pasta oculta dentro da Downloads onde o arquivo fica enquanto baixa: mesma partição, concluir é um `rename`.
+pub const STAGING: &str = ".hangar-baixando";
+
+/// A pasta Downloads e a de preparo dentro dela. Na primeira chamada do processo a de preparo é esvaziada: o que sobrou
+/// de uma execução anterior é download que não terminou (o app caiu no meio). Depois disso nunca, porque pode haver
+/// download desta execução nela.
+pub fn staging_dirs() -> io::Result<(PathBuf, PathBuf)> {
+    static CLEANED: std::sync::Once = std::sync::Once::new();
+    let dest = downloads_dir();
+    let mut clean = false;
+    CLEANED.call_once(|| clean = true);
+    staging_in(dest, clean)
+}
+
+fn staging_in(dest: PathBuf, clean: bool) -> io::Result<(PathBuf, PathBuf)> {
+    let staging = dest.join(STAGING);
+    if clean { let _ = std::fs::remove_dir_all(&staging); }
+    std::fs::create_dir_all(&staging)?;
+    Ok((dest, staging))
 }
 
 /// Nome vindo da página pronto para ser gravado em qualquer sistema: só o último pedaço do caminho, sem caractere que o
@@ -73,13 +94,34 @@ pub fn reserve(dir: &Path, name: &str) -> io::Result<(PathBuf, File)> {
 }
 
 /// Leva o arquivo pronto para o nome reservado. A pasta de preparo fica na mesma partição e isto é um `rename`; se
-/// ainda assim ele falhar (outra partição, montagem no meio), copia e apaga.
-pub fn move_into(from: &Path, to: &Path) -> io::Result<()> { move_with(from, to, |a, b| std::fs::rename(a, b)) }
+/// ainda assim ele falhar (outra partição, antivírus segurando o arquivo), copia e apaga. Copiado sem conseguir apagar
+/// o de preparo, a cópia vale: devolve o erro de apagar, para o diário, e não uma falha.
+pub fn move_into(from: &Path, to: &Path) -> io::Result<Option<io::Error>> {
+    move_with(from, to, |a, b| std::fs::rename(a, b), |p| std::fs::remove_file(p))
+}
 
-fn move_with(from: &Path, to: &Path, rename: impl Fn(&Path, &Path) -> io::Result<()>) -> io::Result<()> {
-    if rename(from, to).is_ok() { return Ok(()); }
+fn move_with(from: &Path, to: &Path, rename: impl Fn(&Path, &Path) -> io::Result<()>, remove: impl Fn(&Path) -> io::Result<()>)
+    -> io::Result<Option<io::Error>> {
+    if rename(from, to).is_ok() { return Ok(None); }
     std::fs::copy(from, to)?;
-    std::fs::remove_file(from)
+    Ok(remove(from).err())
+}
+
+/// Arquivo concluído em `from` (a pasta de preparo) levado a `dest` com o nome `name` (já limpo), ou `nome (1).ext`
+/// se ele já existe. O nome só é reservado agora: o app que cai no meio do download não deixa um arquivo vazio com o
+/// nome real, só o de preparo, que a próxima execução apaga. Devolve o caminho final e, se houver, o erro de apagar o
+/// de preparo (ver `move_into`). Na falha nada fica: nem a reserva (vazia ou com cópia pela metade), nem o de preparo.
+pub fn settle(dest: &Path, name: &str, from: &Path) -> io::Result<(PathBuf, Option<io::Error>)> {
+    let (path, file) = reserve(dest, name)?;
+    drop(file);
+    match move_into(from, &path) {
+        Ok(left) => Ok((path, left)),
+        Err(e) => {
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(from);
+            Err(e)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -152,7 +194,7 @@ mod tests {
         std::fs::write(&from, "conteudo").unwrap();
         let (to, file) = reserve(dir.path(), "x.bin").unwrap();
         drop(file);
-        move_into(&from, &to).unwrap();
+        assert!(move_into(&from, &to).unwrap().is_none());
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "conteudo");
         assert!(!from.exists());
     }
@@ -164,8 +206,51 @@ mod tests {
         std::fs::write(&from, "conteudo").unwrap();
         let to = dir.path().join("final.bin");
         std::fs::write(&to, "").unwrap();
-        move_with(&from, &to, |_, _| Err(io::Error::from(io::ErrorKind::CrossesDevices))).unwrap();
+        let left = move_with(&from, &to, |_, _| Err(io::Error::from(io::ErrorKind::CrossesDevices)), |p| std::fs::remove_file(p)).unwrap();
+        assert!(left.is_none());
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "conteudo");
         assert!(!from.exists(), "a cópia não deixa o original na pasta de preparo");
+    }
+
+    #[test]
+    fn a_copy_whose_staging_file_cannot_be_removed_still_counts() {
+        let dir = tempfile::tempdir().unwrap();
+        let from = dir.path().join("guid");
+        std::fs::write(&from, "conteudo").unwrap();
+        let to = dir.path().join("final.bin");
+        std::fs::write(&to, "").unwrap();
+        // Antivírus segurando o recém-baixado: o rename e a remoção falham, a cópia não.
+        let left = move_with(&from, &to, |_, _| Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+            |_| Err(io::Error::from(io::ErrorKind::PermissionDenied))).unwrap();
+        assert_eq!(left.map(|e| e.kind()), Some(io::ErrorKind::PermissionDenied), "o erro vai ao diário");
+        assert_eq!(std::fs::read_to_string(&to).unwrap(), "conteudo", "a cópia completa fica");
+    }
+
+    #[test]
+    fn settle_reserves_the_name_only_at_the_end_and_cleans_up_on_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dest, staging) = staging_in(dir.path().to_path_buf(), false).unwrap();
+        std::fs::write(dest.join("nota.pdf"), "antigo").unwrap();
+        let from = staging.join("g1");
+        std::fs::write(&from, "novo").unwrap();
+        let (path, left) = settle(&dest, "nota.pdf", &from).unwrap();
+        assert!(left.is_none());
+        assert_eq!(path, dest.join("nota (1).pdf"));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "novo");
+        assert!(!from.exists());
+        // Sem o arquivo de preparo (o download sumiu): falha, e a reserva não fica para trás.
+        assert!(settle(&dest, "nota.pdf", &staging.join("sumiu")).is_err());
+        assert!(!dest.join("nota (2).pdf").exists(), "nenhum arquivo vazio com o nome real");
+    }
+
+    #[test]
+    fn staging_is_emptied_only_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, staging) = staging_in(dir.path().to_path_buf(), false).unwrap();
+        std::fs::write(staging.join("sobra"), "meio").unwrap();
+        staging_in(dir.path().to_path_buf(), false).unwrap();
+        assert!(staging.join("sobra").exists(), "download desta execução fica");
+        staging_in(dir.path().to_path_buf(), true).unwrap();
+        assert!(staging.is_dir() && !staging.join("sobra").exists(), "a subida apaga o que sobrou da anterior");
     }
 }
