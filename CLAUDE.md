@@ -506,7 +506,8 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `provider_models/` decide catálogo, troca e confirmação no agente, incluindo o inbox Pi;
   `omp_sync/` reconcilia plugins e contexto e conduz o sincronizador em background;
   `orchestration/` lê execuções, watchdog, política, time, plano, timeline e painel e lança pelo
-  lançador único. O motor externo da skill usa esses leitores pelo CLI Rust; o Python não tem essas
+  lançador único; os leitores de execução, plano, papéis, triagem e armazenamento moram no crate
+  `hangar-orq`. O motor externo da skill usa esses leitores pelo CLI Rust; o Python não tem essas
   rotas. Os fatos
   internos `orq/*` foram removidos. [Contrato](docs/decisoes/plataforma.md#provedores-e-orquestração-no-rust).
 - **Worktrees mescladas usam a origem e a base publicada.** Base explícita vence; sem ela,
