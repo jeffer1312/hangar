@@ -2,7 +2,7 @@
 
 Read when `orq batch take` prints a batch; read only your role's section and named siblings.
 
-`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq --dir <durable dir>`.
 
 ## Arbiter
 

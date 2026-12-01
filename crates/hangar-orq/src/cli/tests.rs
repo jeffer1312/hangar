@@ -1,0 +1,97 @@
+use super::*;
+
+fn strings(args: &[&str]) -> Vec<String> {
+    args.iter().map(|s| (*s).to_owned()).collect()
+}
+
+fn report(args: &[&str]) -> Report {
+    match dispatch(&strings(args)) {
+        Ok(Command::Done(report)) => report,
+        Ok(Command::Storage(storage)) => panic!("esperava saída própria, veio armazenamento {storage:?}"),
+        Err(failure) => failed(failure),
+    }
+}
+
+#[test]
+fn router_routes_every_ported_subcommand() {
+    let router = std::fs::read_to_string(
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills/orquestrar/scripts/orq"),
+    )
+    .expect("o roteador mora em skills/orquestrar/scripts/orq");
+    let line = router
+        .lines()
+        .find(|l| l.trim_start().starts_with("readiness|"))
+        .expect("a linha do case com os subcomandos portados");
+    let routed: Vec<&str> = line.trim().trim_end_matches(')').split('|').collect();
+    assert_eq!(routed, PORTED);
+}
+
+#[test]
+fn usage_errors_exit_2_with_the_orq_prefix() {
+    let missing = report(&[]);
+    assert_eq!(missing.code, 2);
+    assert!(missing.err.ends_with("orq: error: the following arguments are required: command\n"), "{}", missing.err);
+    let unknown = report(&["--dir", "/x", "nada"]);
+    assert_eq!(unknown.code, 2);
+    assert!(unknown.err.contains("orq: error: argument command: invalid choice: 'nada'"));
+    let not_yet = report(&["event", "entrega"]);
+    assert_eq!((not_yet.code, not_yet.err.starts_with("orq: event ainda roda no orq.py")), (2, true));
+    assert_eq!(report(&["read", "tudo"]).code, 2);
+    assert_eq!(report(&["ball", "-h"]).code, 0);
+}
+
+#[test]
+fn a_missing_directory_is_an_orq_error() {
+    let gone = report(&["--dir", "/nao/existe/orq-t9", "log", "x"]);
+    assert_eq!((gone.code, gone.err.as_str()), (2, "orq: directory does not exist: /nao/existe/orq-t9\n"));
+}
+
+#[test]
+fn storage_commands_keep_the_storage_cli_arguments() {
+    let call = |args: &[&str]| match dispatch(&strings(args)) {
+        Ok(Command::Storage(storage)) => storage,
+        _ => panic!("esperava armazenamento"),
+    };
+    assert_eq!(call(&["--dir", "/r", "podar", "--check"]), ["podar", "/r", "--check"]);
+    assert_eq!(call(&["--dir", "/r", "prune-archive", "--apply", "--receipt"]), ["prune-archive", "/r", "--apply", "--receipt"]);
+    assert_eq!(call(&["--dir=/r", "proof", "--", "cargo", "--dir", "x"]), ["proof", "/r", "--", "cargo", "--dir", "x"]);
+    assert_eq!(report(&["--dir", "/r", "podar", "--apply", "--check"]).code, 2);
+}
+
+#[test]
+fn log_read_journal_and_contract_through_the_dispatcher() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().to_str().unwrap();
+    let contract = dir.path().join("regras.md");
+    std::fs::write(&contract, "# Contrato\ncomum\n\n## Task 1\nparte 1\n\n## Task 2\nparte 2\n").unwrap();
+    std::fs::write(
+        dir.path().join("orq.json"),
+        crate::cli::run::normalize(&contract).to_str().map(|c| format!(r#"{{"arbiter": "arb", "contract": "{c}"}}"#)).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(report(&["--dir", d, "log", "--task", "3", "decidi"]).out, "ok\n");
+    for n in 0..20 {
+        report(&["--dir", d, "log", format!("linha {n}").as_str()]);
+    }
+    let tail = report(&["--dir", d, "read", "journal", "--last", "2", "--task", "3"]).out;
+    let lines: Vec<&str> = tail.lines().collect();
+    assert_eq!(lines.len(), 3, "{tail}");
+    assert!(lines[0].ends_with(" · T3 decidi") && lines[2].ends_with(" · linha 19"));
+    let own = report(&["--dir", d, "read", "contract", "--task", "2"]);
+    assert_eq!((own.out.as_str(), own.code), ("# Contrato\ncomum\n\n## Task 2\nparte 2\n", 0));
+    let none = report(&["--dir", d, "read", "contract", "--task", "9"]);
+    assert_eq!(none.out, "# Contrato\ncomum\n\n(no '## Task 9' section in the contract)\n");
+    std::fs::write(&contract, format!("{}\n## Task 1\nx\n", "c".repeat(8_001))).unwrap();
+    let big = report(&["--dir", d, "read", "contract", "--task", "1"]);
+    assert_eq!(big.code, 3);
+    assert!(big.out.starts_with("WARNING: the contract's common part has 8002 characters (cap 8000)"));
+}
+
+#[test]
+fn readiness_prints_the_plan_finder_as_python_json() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = report(&["readiness", "--repo", dir.path().to_str().unwrap()]);
+    assert_eq!(out.code, 0);
+    let value: serde_json::Value = serde_json::from_str(&out.out).unwrap();
+    assert!(value.is_object());
+}

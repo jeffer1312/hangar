@@ -29,7 +29,7 @@ class OrqStorageCliTests(unittest.TestCase):
         self.env.pop("ORQ_DIR", None)
 
     def run_cli(self, *args):
-        return subprocess.run([sys.executable, str(ORQ), *map(str, args)], env=self.env,
+        return subprocess.run([str(ORQ.with_name("orq")), *map(str, args)], env=self.env,
                               capture_output=True, text=True, encoding="utf-8", timeout=30)
 
     def make_run(self, name="finished", ended=True):
@@ -96,7 +96,7 @@ class OrqStorageCliTests(unittest.TestCase):
             "print(json.dumps([os.getpid(), os.environ['ORQ_PROOF_ROOT']]), flush=True); "
             "time.sleep(60)"
         )
-        proc = subprocess.Popen([sys.executable, str(ORQ), "--dir", str(path), "proof", "--",
+        proc = subprocess.Popen([str(ORQ.with_name("orq")), "--dir", str(path), "proof", "--",
                                  sys.executable, "-c", code],
                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 text=True, encoding="utf-8")

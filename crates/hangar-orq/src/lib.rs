@@ -3,6 +3,8 @@
 use hangar_core::orq_codec::codec;
 
 mod common;
+
+pub mod cli;
 pub mod identity;
 pub mod markdown;
 pub mod plan;

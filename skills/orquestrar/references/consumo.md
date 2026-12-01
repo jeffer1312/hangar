@@ -2,7 +2,7 @@
 
 Whoever opens a session measures its interval (reviewer measures verifier; arbiter measures own period). Read at opening, closing, and phase 5. No periodic polling, price lookups, or sweeping unrelated conversations.
 
-`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq --dir <durable dir>`.
 
 ## Capture start and end
 

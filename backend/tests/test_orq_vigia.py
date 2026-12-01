@@ -4,7 +4,6 @@ import importlib.util
 import json
 import os
 import subprocess
-import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -70,7 +69,7 @@ class Run:
                  "--plan", str(plan))
 
     def orq(self, *args, check=True):
-        r = subprocess.run([sys.executable, str(ORQ), "--dir", str(self.d), *args], env=self.env,
+        r = subprocess.run([str(ORQ.with_name("orq")), "--dir", str(self.d), *args], env=self.env,
                            capture_output=True, text=True)
         if check:
             assert r.returncode == 0, r.stdout + r.stderr
@@ -131,7 +130,7 @@ def test_new_arbiter_gets_its_own_channel_proof(run):
     run.orq("event", "task_inicio", "--task", "1", "--titulo", "x", "--executor", "exec1", "--par", "rev1")
     run.orq("event", "entrega", "--task", "1", "--rodada", "1")
     run.t.joinpath("on-sessions").write_text(
-        f"{sys.executable} {ORQ} --dir {run.d} event sessao_trocada --de arb --para arb2 >/dev/null\n")
+        f"{ORQ.with_name('orq')} --dir {run.d} event sessao_trocada --de arb --para arb2 >/dev/null\n")
     run.vigia(cycles=3, minutes=99)
     armed = [m for m in run.sent() if "[vigia] ARMED" in m]
     assert [m.split()[2] for m in armed] == ["arb", "arb2"], armed

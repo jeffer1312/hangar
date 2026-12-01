@@ -101,11 +101,11 @@ ARB=${SESSOES[$((${#SESSOES[@]}-1))]}      # the last one is the arbiter
 export ARB
 # With -e the list is `orq ball` + the arbiter, re-read every cycle: nobody re-arms at a handoff,
 # and a session waiting as it was told is never on the list.
-ORQ="$(dirname "$(realpath "$0")")/orq.py"
+ORQ="$(dirname "$(realpath "$0")")/orq"
 [ -n "$ORQD" ] && DIARIO=${DIARIO:-$ORQD/registro.md}
 avisar_arb() {
   if [ -n "$ORQD" ]; then
-    ORQ_DIR="$ORQD" python3 "$ORQ" notify --alarm "$1" >/dev/null 2>>"${CP_VIGIA_LOG:-/dev/stderr}"
+    ORQ_DIR="$ORQD" "$ORQ" notify --alarm "$1" >/dev/null 2>>"${CP_VIGIA_LOG:-/dev/stderr}"
   else
     hangar-send --tmux "$ARB" "$1" >/dev/null 2>>"${CP_VIGIA_LOG:-/dev/stderr}"
   fi
@@ -154,7 +154,7 @@ diario_avisado=0
 # Under -e every alarm goes through orq: without `orq init` each one would fail into the log only.
 # The arbiter comes from orq as well, so a succession before launch arms the one in charge now.
 if [ -n "$ORQD" ]; then
-  bola=$(ORQ_DIR="$ORQD" python3 "$ORQ" ball --with-arbiter 2>&1) || {
+  bola=$(ORQ_DIR="$ORQD" "$ORQ" ball --with-arbiter 2>&1) || {
     echo "[vigia] orq ball failed in $ORQD: $bola. I am NOT armed." >&2
     exit 1
   }
@@ -350,7 +350,7 @@ deliver_alarm() {  # $1 = key (one per alarm), $2 = message, $3 = label for the 
   local drop="[aviso] [vigia] alarm dropped after 3 failed deliveries: $2"
   if [ -n "$ORQD" ]; then
     # notify with a leading [aviso] only journals it (as `aviso:`, the prefix the panel feed reads).
-    ORQ_DIR="$ORQD" python3 "$ORQ" notify "$drop" >/dev/null 2>>"$CP_VIGIA_LOG" || echo "$drop" >&2
+    ORQ_DIR="$ORQD" "$ORQ" notify "$drop" >/dev/null 2>>"$CP_VIGIA_LOG" || echo "$drop" >&2
   else
     echo "$drop" >>"$CP_VIGIA_LOG"
   fi
@@ -470,7 +470,7 @@ for n in team:
         body = {"peer": n, "task": a.get("pair_task") or "", "orq": True}
         print(f"join\t{n}\t{json.dumps(body, ensure_ascii=False)}")
 PY
-orq_log() { ORQ_DIR="$ORQD" python3 "$ORQ" log "$1" >/dev/null 2>>"$CP_VIGIA_LOG"; }
+orq_log() { ORQ_DIR="$ORQD" "$ORQ" log "$1" >/dev/null 2>>"$CP_VIGIA_LOG"; }
 # The orchestrator mid-pass (merge + Integração: outlast a cycle) holds advance.lock. Read from
 # /proc/locks, never by taking the lock: a probe holding it makes a starting pass give up.
 # The pass touches the lock before each merge and check, each bounded by orq.py's 900 s: a lock
@@ -485,7 +485,7 @@ advance_running() {
   grep -q "^[0-9]*: FLOCK .*:${ino} " /proc/locks 2>/dev/null
 }
 # A leading [aviso] makes notify only journal it, as `aviso:` (the panel feed's prefix).
-orq_warn() { ORQ_DIR="$ORQD" python3 "$ORQ" notify "[aviso] $1" >/dev/null 2>>"$CP_VIGIA_LOG" || echo "[aviso] $1" >&2; }
+orq_warn() { ORQ_DIR="$ORQD" "$ORQ" notify "[aviso] $1" >/dev/null 2>>"$CP_VIGIA_LOG" || echo "[aviso] $1" >&2; }
 attempt_failed() {  # $1 = close:<name> | join:<name>, $2 = what failed (starts with the journal prefix)
   FAILS[$1]=$(( ${FAILS[$1]:-0} + 1 ))
   echo "[vigia] $2 (${FAILS[$1]}/3)" >&2
@@ -497,7 +497,7 @@ attempt_failed() {  # $1 = close:<name> | join:<name>, $2 = what failed (starts 
 }
 close_finished() {
   local out name reason k err live names=() reasons=() states=()
-  out=$(ORQ_DIR="$ORQD" python3 "$ORQ" done 2>>"$CP_VIGIA_LOG") || { echo "[vigia] orq done failed" >&2; return 0; }
+  out=$(ORQ_DIR="$ORQD" "$ORQ" done 2>>"$CP_VIGIA_LOG") || { echo "[vigia] orq done failed" >&2; return 0; }
   [ -n "$out" ] || return 0
   while read -r name reason; do names+=("$name"); reasons+=("$reason"); done <<< "$out"
   IFS='|' read -r -a states <<< "$(printf '%s' "$lista" | python3 "$LEITOR" "${names[@]}" 2>>"$CP_VIGIA_LOG")"
@@ -545,7 +545,7 @@ close_finished() {
 }
 join_team() {
   local out kind name rest err members=()
-  out=$(ORQ_DIR="$ORQD" python3 "$ORQ" team 2>>"$CP_VIGIA_LOG") || { echo "[vigia] orq team failed" >&2; return 0; }
+  out=$(ORQ_DIR="$ORQD" "$ORQ" team 2>>"$CP_VIGIA_LOG") || { echo "[vigia] orq team failed" >&2; return 0; }
   read -r -a members <<< "$out"
   out=$(printf '%s' "$lista" | python3 "$GROUP" "$ARB" "${members[@]}" 2>>"$CP_VIGIA_LOG")
   while IFS=$'\t' read -r kind name rest; do
@@ -573,7 +573,7 @@ join_team() {
 
 # Com -e: all | owners | none indicam quem está coberto por espera registrada.
 coverage() {
-  [ -n "$ORQD" ] && ORQ_DIR="$ORQD" python3 "$ORQ" ball --coverage 2>>"$CP_VIGIA_LOG"
+  [ -n "$ORQD" ] && ORQ_DIR="$ORQD" "$ORQ" ball --coverage 2>>"$CP_VIGIA_LOG"
 }
 
 # Interval between readings. It exists as a variable only so the smoke test can run the whole
@@ -586,7 +586,7 @@ for i in $(seq 1 "$CICLOS"); do
   sleep "$INTERVALO"
   if [ -n "$ORQD" ]; then
     # The arbiter is the last name: a succession moves every alarm and the /orq lookup with it.
-    if bola=$(ORQ_DIR="$ORQD" python3 "$ORQ" ball --with-arbiter 2>>"${CP_VIGIA_LOG:-/dev/stderr}") && [ -n "$bola" ]; then
+    if bola=$(ORQ_DIR="$ORQD" "$ORQ" ball --with-arbiter 2>>"${CP_VIGIA_LOG:-/dev/stderr}") && [ -n "$bola" ]; then
       read -r -a nova <<< "$bola"
       export ARB=${nova[-1]}
       if [ "${nova[*]}" != "${SESSOES[*]}" ]; then
@@ -617,7 +617,7 @@ for i in $(seq 1 "$CICLOS"); do
   # Auto runs: the orchestrator's pass, detached (a merge and its checks outlast a cycle) and single
   # by its own lock; a no-op in any other run. Only with the API answering: a backend down would
   # turn every step into a failure the arbiter clears by hand.
-  [ -n "$ORQD" ] && ORQ_DIR="$ORQD" python3 "$ORQ" advance --detach >/dev/null 2>>"${CP_VIGIA_LOG:-/dev/stderr}"
+  [ -n "$ORQD" ] && ORQ_DIR="$ORQD" "$ORQ" advance --detach >/dev/null 2>>"${CP_VIGIA_LOG:-/dev/stderr}"
   if [ -n "$ORQD" ] && [ "$HOUSEKEEPING" -eq 1 ]; then
     close_finished
     join_team

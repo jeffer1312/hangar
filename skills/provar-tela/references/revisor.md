@@ -2,7 +2,7 @@
 
 Applies only when diff draws pixels (otherwise follow normal flow).
 
-`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir from kick-off>`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq --dir <durable dir from kick-off>`.
 
 ## Proof of seeing (missing = BLOCKER)
 

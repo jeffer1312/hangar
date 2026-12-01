@@ -62,7 +62,7 @@ Aditivos: `messages/*.json`
 
 
 def run(e, *args, check=True):
-    r = subprocess.run([sys.executable, str(ORQ), *args], env=e, capture_output=True, text=True)
+    r = subprocess.run([str(ORQ.with_name("orq")), *args], env=e, capture_output=True, text=True)
     if check:
         assert r.returncode == 0, r.stdout + r.stderr
     return r

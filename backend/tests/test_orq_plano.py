@@ -2,7 +2,6 @@
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -29,7 +28,7 @@ TASKS = """## Tasks
 
 
 def run(*args, env=None, check=True):
-    r = subprocess.run([sys.executable, str(ORQ), *args], capture_output=True, text=True,
+    r = subprocess.run([str(ORQ.with_name("orq")), *args], capture_output=True, text=True,
                        env=env or {**os.environ, "ORQ_JEV": "off"})
     if check:
         assert r.returncode == 0, r.stdout + r.stderr
