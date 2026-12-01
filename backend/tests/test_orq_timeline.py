@@ -325,7 +325,7 @@ def test_modo_sem_chave_jev_e_sombra(real):
     cfg = json.loads((real / "orq.json").read_text())
     cfg.pop("jev")
     (real / "orq.json").write_text(json.dumps(cfg))
-    assert ot.panel(real)["automation"]["mode"]["jev"] == "shadow"   # o mesmo padrão do orq.py
+    assert ot.panel(real)["automation"]["mode"]["jev"] == "shadow"   # o mesmo padrão do orq
 
 
 def test_automacao_sintetica(synth):

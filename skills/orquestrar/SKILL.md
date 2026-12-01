@@ -53,7 +53,7 @@ Only planner and arbiter invoke this skill. Other roles read only their role pag
 
 ## Phase 3 in short
 
-Commit happens AFTER review; arbiter stays out of transport. Executor freezes the round (dirty tree + stash object) and sends it directly to the reviewer; `APROVA` authorizes the commit (1 Task = 1 commit), and commit check notifies the arbiter. Arbiter receives decisions only: `DEVOLVIDO`, recipe disagreement, skipped skill step, session replacement, or 2nd rejection of a Task. `scripts/orq.py` owns events, journal, checks, commit check, locks, proof queue, ball, and arbiter triage. `preparar-plano` writes `## Projeto` (checks, integration, proof mode, parallelism, review mode — required by `orq init`).
+Commit happens AFTER review; arbiter stays out of transport. Executor freezes the round (dirty tree + stash object) and sends it directly to the reviewer; `APROVA` authorizes the commit (1 Task = 1 commit), and commit check notifies the arbiter. Arbiter receives decisions only: `DEVOLVIDO`, recipe disagreement, skipped skill step, session replacement, or 2nd rejection of a Task. `scripts/orq` owns events, journal, checks, commit check, locks, proof queue, ball, and arbiter triage. `preparar-plano` writes `## Projeto` (checks, integration, proof mode, parallelism, review mode — required by `orq init`).
 
 ## Locks (planner & arbiter)
 

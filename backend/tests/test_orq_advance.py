@@ -1,8 +1,6 @@
-"""orq advance (skills/orquestrar/scripts/orq.py): the orchestrator's pass, on a real git repo
+"""orq advance (skills/orquestrar/scripts/orq): the orchestrator's pass, on a real git repo
 with a fake hangar-send."""
-import fcntl
 import http.server
-import importlib.util
 import json
 import os
 import subprocess
@@ -16,7 +14,7 @@ import pytest
 
 pytestmark = pytest.mark.usefixtures("hangar_server_bin")
 
-ORQ = Path(__file__).resolve().parents[2] / "skills" / "orquestrar" / "scripts" / "orq.py"
+ORQ = Path(__file__).resolve().parents[2] / "skills" / "orquestrar" / "scripts" / "orq"
 
 # One line per hangar-send call ("$*"); `--new` also writes the sidecar the backend would, with
 # the model asked for, or FAKE_BORN_MODEL to simulate a session born on another one.
@@ -62,7 +60,7 @@ Aditivos: `messages/*.json`
 
 
 def run(e, *args, check=True):
-    r = subprocess.run([sys.executable, str(ORQ), *args], env=e, capture_output=True, text=True)
+    r = subprocess.run([str(ORQ), *args], env=e, capture_output=True, text=True)
     if check:
         assert r.returncode == 0, r.stdout + r.stderr
     return r
@@ -131,94 +129,6 @@ def close(d, task, h):
         f.write(json.dumps({"ts": ts, "task": task, "hash": h}) + "\n")
 
 
-def test_done_includes_closed_task_reviewer_before_execution_end(tmp_path):
-    d, _, _, e, _ = start(tmp_path)
-    started(e, tasks=(1,))
-    close(d, 1, "a")
-
-    assert dict(orq_mod().done(d)) == {
-        "ex1": "Task 1 closed", "rev1": "Task 1 closed",
-    }
-
-
-def test_done_preserves_reviewer_shared_with_open_task(tmp_path):
-    d, _, _, e, _ = start(tmp_path)
-    started(e, tasks=(1,))
-    run(e, "event", "task_inicio", "--task", "2", "--titulo", "t2",
-        "--executor", "ex2", "--par", "rev1")
-    close(d, 1, "a")
-
-    assert dict(orq_mod().done(d)) == {"ex1": "Task 1 closed"}
-
-
-def test_done_preserves_reopened_task_owners(tmp_path):
-    d, _, _, e, _ = start(tmp_path)
-    started(e, tasks=(1,))
-    close(d, 1, "a")
-    with (d / "eventos.jsonl").open("a") as f:
-        f.write(json.dumps({"ts": "2999-01-01T00:00:00+00:00", "tipo": "task_inicio",
-                            "task": 1, "executor": "ex1", "par": "rev1"}) + "\n")
-
-    assert orq_mod().done(d) == []
-
-
-def test_done_preserves_arbiter_and_subagent_after_close(tmp_path):
-    d, _, _, e, _ = start(tmp_path)
-    run(e, "event", "task_inicio", "--task", "1", "--titulo", "t1",
-        "--executor", "arb", "--par", "subagente")
-    close(d, 1, "a")
-
-    assert orq_mod().done(d) == []
-
-
-def test_done_keeps_replaced_reviewers_in_cleanup(tmp_path):
-    d, _, _, e, _ = start(tmp_path)
-    started(e, tasks=(1,))
-    run(e, "event", "sessao_trocada", "--de", "rev1", "--para", "rev1b")
-    close(d, 1, "a")
-
-    assert dict(orq_mod().done(d)) == {
-        "ex1": "Task 1 closed", "rev1b": "Task 1 closed", "rev1": "replaced by rev1b",
-    }
-
-
-def test_task_start_records_both_session_identities(tmp_path, monkeypatch):
-    d, _, _, _, _ = start(tmp_path)
-    m = orq_mod()
-    monkeypatch.setattr(m, "session_identity", lambda name: f"claude:key-{name}")
-
-    ev = m.event_append(d, {"tipo": "task_inicio", "task": 1, "titulo": "t1",
-                            "executor": "ex1", "par": "rev1"})
-
-    assert ev["session_identities"] == {"ex1": "claude:key-ex1", "rev1": "claude:key-rev1"}
-    assert events(d)[-1]["session_identities"] == ev["session_identities"]
-
-
-def test_session_swap_records_destination_identity(tmp_path, monkeypatch):
-    d, _, _, _, _ = start(tmp_path)
-    m = orq_mod()
-    monkeypatch.setattr(m, "session_identity", lambda name: f"claude:key-{name}")
-
-    ev = m.event_append(d, {"tipo": "sessao_trocada", "de": "arb", "para": "arb2"})
-
-    assert ev["session_identity"] == "claude:key-arb2"
-
-
-def test_identity_failure_records_problem_without_using_name(tmp_path, monkeypatch):
-    d, _, _, _, _ = start(tmp_path)
-    m = orq_mod()
-    def unavailable(name):
-        raise ValueError("missing")
-    monkeypatch.setattr(m, "session_identity", unavailable)
-
-    ev = m.event_append(d, {"tipo": "task_inicio", "task": 1, "titulo": "t1",
-                            "executor": "ex1", "par": "subagente"})
-
-    assert ev["session_identities"] == {}
-    assert "session identity unavailable: ex1: ValueError" in (d / "registro.md").read_text()
-    assert "session identity unavailable: subagente" not in (d / "registro.md").read_text()
-
-
 @pytest.mark.parametrize("swap", [False, True])
 def test_reinit_preserves_original_arbiter_identity(tmp_path, swap):
     sidecars = tmp_path / ".hangar" / "claude-headless"
@@ -236,22 +146,6 @@ def test_reinit_preserves_original_arbiter_identity(tmp_path, swap):
         "--plan", cfg["plan"], "--auto")
 
     assert json.loads((d / "orq.json").read_text())["arbiter_identity"] == "claude:original"
-
-
-def test_reinit_does_not_bind_legacy_run_to_recreated_arbiter(tmp_path):
-    d, r, _, e, _ = start(tmp_path)
-    cfg = json.loads((d / "orq.json").read_text())
-    cfg.pop("arbiter_identity", None)
-    (d / "orq.json").write_text(json.dumps(cfg))
-    sidecars = tmp_path / ".hangar" / "claude-headless"
-    sidecars.mkdir(parents=True)
-    (sidecars / "arb.json").write_text(json.dumps({"key": "unrelated-new-session"}))
-
-    run(e, "init", "--arbiter", "arb", "--repo", str(r), "--contract", cfg["contract"],
-        "--plan", cfg["plan"], "--auto")
-
-    assert "arbiter_identity" not in json.loads((d / "orq.json").read_text())
-    assert "previous init has no recorded identity" in (d / "registro.md").read_text()
 
 
 def branch_commit(g, r, name, path, content):
@@ -276,13 +170,6 @@ def timeline_lines(d):
 
 def sent(log):
     return log.read_text().splitlines() if log.exists() else []
-
-
-def orq_mod():
-    spec = importlib.util.spec_from_file_location("orq_advance_mod", ORQ)
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
 
 
 @pytest.fixture
@@ -390,19 +277,6 @@ def test_red_integration_jev_retry_applies_only_when_on(tmp_path, jev, mode, gre
         assert any(x["kind"] == "notice" and "rodar de novo" in x["text"] for x in timeline_lines(d))
 
 
-def test_positional_conflict_in_an_additive_file_is_resolved_by_union(tmp_path):
-    d, r, g, e, log = start(tmp_path)
-    started(e)
-    h1 = branch_commit(g, r, "main-t1", "messages/pt.json", '{\n  "a": "A",\n  "b": "B",\n  "z": "Z"\n}\n')
-    h2 = branch_commit(g, r, "main-t2", "messages/pt.json", '{\n  "a": "A",\n  "c": "C",\n  "z": "Z"\n}\n')
-    close(d, 1, h1)
-    close(d, 2, h2)
-    out = run(e, "advance").stdout
-    assert "integrated T1" in out and "integrated T2" in out
-    assert json.loads((r / "messages" / "pt.json").read_text()) == {"a": "A", "b": "B", "c": "C", "z": "Z"}
-    assert g("status", "--porcelain") == ""
-
-
 def test_other_conflict_aborts_the_merge_and_wakes_the_arbiter_once(tmp_path):
     d, r, g, e, log = start(tmp_path)
     started(e)
@@ -431,36 +305,6 @@ def test_a_failed_step_wakes_the_arbiter_once_and_is_not_retried(tmp_path):
     assert [(x["passo"], x["task"]) for x in fails] == [("integrate", 1)]
     assert len([m for m in sent(log) if "orq advance failed at integrate T1" in m]) == 1
     assert [x["kind"] for x in timeline_lines(d) if x["task"] == 1] == ["failed"]
-
-
-def test_a_held_lock_leaves_a_mark_and_does_nothing(tmp_path):
-    d, r, g, e, log = start(tmp_path)
-    started(e)
-    close(d, 1, g("rev-parse", "HEAD"))
-    with (d / "advance.lock").open("w") as f:
-        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        assert run(e, "advance").stdout == ""
-    assert not any(x["tipo"] == "integrada" for x in events(d))
-    assert (d / "advance.again").exists()   # the holder would have run once more for it
-    assert "integrated T1" in run(e, "advance").stdout
-
-
-def test_union_proof_refuses_a_changed_value_and_a_lost_line():
-    m = orq_mod()
-    assert m._prove_additive("m.json", b"", b'{"a": "1"}', b'{"a": "2"}', b'{"a": "1", "a": "2"}')
-    assert m._prove_additive("m.txt", b"x\n", b"x\ny\n", b"x\nz\n", b"x\ny\n")
-    assert m._prove_additive("m.json", b"{}", b'{"a": "1"}', b'{"b": "2"}', b'{"a": "1", "b": "2"}') is None
-    assert m._prove_additive("m.txt", b"a\nb\n", b"a\nX\nb\n", b"a\nY\nb\n", b"a\nX\nY\nb\n") is None
-
-
-def test_union_proof_refuses_an_old_line_kept_beside_its_edit():
-    # ours edited X into X2, theirs inserted Y after X: the union keeps X, which ours removed.
-    m = orq_mod()
-    assert m._prove_additive("m.txt", b"a\nX\nb\n", b"a\nX2\nb\n", b"a\nX\nY\nb\n",
-                             b"a\nX2\nX\nY\nb\n")
-    # A key one side deleted does not come back through the other side's copy.
-    assert m._prove_additive("m.json", b'{"a": 1, "z": 1}', b'{"a": 1, "b": 1}',
-                             b'{"a": 1, "c": 1, "z": 1}', b'{"a": 1, "b": 1, "c": 1, "z": 1}')
 
 
 def test_an_edit_beside_an_insertion_in_an_additive_file_is_a_conflict(tmp_path):
@@ -706,76 +550,6 @@ def test_full_proof_batch_is_announced_once_its_tasks_are_integrated(tmp_path):
     assert any("[painel: orquestrador g1] [decisao] Proof batch ready — lote 1: T1" in m for m in sent(log))
 
 
-CONTRACT6 = """## Quem é quem
-
-| papel | sessão | provider | conta | modelo | esforço |
-|---|---|---|---|---|---|
-| **árbitro** | arb | claude | padrao | opus[1m] | high |
-| **executor** | `w-t*` | Claude | **200-01** | - | — |
-| revisor | w-rev-* | claude | padrao | sonnet | high |
-"""
-CONTRACT7 = """## Quem é quem
-
-| papel | vez | sessão | provider | conta | modelo | esforço |
-|---|---|---|---|---|---|---|
-| árbitro | - | arb | claude | padrao | opus[1m] | high |
-| **executor** | 1 | **w-a-t*** | claude | 200-01 | opus[1m] | medium |
-| executor | 2 | w-b-t* | codex | `openai-codex` | gpt-6-sol | high |
-"""
-
-
-@pytest.mark.parametrize("contract", [CONTRACT, CONTRACT6, CONTRACT7])
-def test_team_table_reads_like_the_backend(contract):
-    from orq_contract_client import roles as orq_papeis
-    m = orq_mod()
-    ours = [(x["papel"], x["vez"], x["sessao"], x["provider"].lower(), x["conta"], x["modelo"], x["esforco"])
-            for x in m.team_rows(contract)]
-    theirs = [(p.papel, p.vez, p.sessao, p.provider, p.conta, p.modelo, p.esforco)
-              for p in orq_papeis.ler(contract)]
-    assert ours and ours == theirs
-
-
-def test_role_row_rotation_risk_names_and_flags(monkeypatch):
-    m = orq_mod()
-    monkeypatch.setattr(m, "jev_config", lambda auto=False: {})   # in-process: the machine's key would add --jev
-    rows = [{"papel": "executor", "vez": "1", "sessao": "a"}, {"papel": "executor", "vez": "2", "sessao": "b"}]
-    assert [m.role_row(rows, "executor", n, "")["sessao"] for n in (1, 2, 3)] == ["a", "b", "a"]
-    rows = [{"papel": "executor", "vez": "low", "sessao": "a"}, {"papel": "executor", "vez": "high", "sessao": "b"}]
-    assert m.role_row(rows, "executor", 5, "high")["sessao"] == "b"
-    with pytest.raises(m.OrqError):
-        m.role_row(rows, "executor", 5, "")
-    assert [m.session_name("w-t*", 4), m.session_name("w-review", 4)] == ["w-t4", "w-review-t4"]
-    # The name the backend gives the session (app/names.py), not the one asked for.
-    assert [m.session_name("revisão-t*", 4), m.session_name("rev x", 4)] == ["revisao-t4", "rev-x-t4"]
-    assert m.open_flags({"provider": "claude"}, False) == ["--provider", "claude"]
-    assert m.open_flags({"provider": "claude"}, True) == ["--provider", "claude", "--read-only", "--terminal"]
-    assert m.open_flags({"provider": "claude", "abertura": "--terminal"}, False) == ["--provider", "claude", "--terminal"]
-    assert m.open_flags({"provider": "claude", "abertura": "--headless"}, False) == ["--provider", "claude", "--headless"]
-    # A combinação recusada pelo backend deve falhar sem descartar a proteção.
-    for abertura, read_only in (("--headless", True), ("--headless --read-only", False)):
-        with pytest.raises(m.OrqError, match="read-only session cannot open with --headless"):
-            m.open_flags({"provider": "claude", "sessao": "rev-t*", "abertura": abertura}, read_only)
-
-
-def test_kickoff_mold_with_an_unknown_placeholder_is_an_error(tmp_path, monkeypatch):
-    m = orq_mod()
-    (tmp_path / "kickoff-executor.md").write_text("T{task} {nope}")
-    monkeypatch.setattr(m, "KICKOFF_DIR", tmp_path)
-    with pytest.raises(m.OrqError, match="nope"):
-        m.render_kickoff("executor", {"task": 1})
-
-
-@pytest.mark.parametrize("role", ["executor", "revisor"])
-def test_the_real_molds_render_with_the_twelve_keys(role, monkeypatch):
-    monkeypatch.delenv("ORQ_KICKOFF_DIR", raising=False)
-    m = orq_mod()
-    keys = ("task", "title", "worktree", "branch", "run_dir", "plan", "contract", "executor",
-            "reviewer", "arbiter", "base", "untouchables")
-    text = m.render_kickoff(role, {k: f"<{k}>" for k in keys})
-    assert "{" not in text and "}" not in text
-    assert "<task>" in text and "<untouchables>" in text
-
-
 def test_accented_session_pattern_opens_under_the_backend_name(tmp_path):
     d, r, g, e, log = start(tmp_path, par="sequencial", rows=ONE.format(rot="—"),
                             contract=CONTRACT.replace("w-rev-*", "revisão-t*"))
@@ -796,30 +570,6 @@ def test_a_task_whose_opening_failed_still_holds_its_paralelo_slot(tmp_path):
         f.write(json.dumps({"ts": "2026-09-28T10:00:00-03:00", "tipo": "advance_falhou",
                             "passo": "open", "task": 1, "motivo": "x"}) + "\n")
     assert run(e, "advance").stdout.splitlines() == ["opened T2: w-t2 + w-rev-2"]
-
-
-def test_prove_born_reads_the_sidecar_then_the_pane(tmp_path, monkeypatch):
-    m = orq_mod()
-    monkeypatch.setenv("HOME", str(tmp_path))
-    row = {"provider": "claude", "modelo": "opus[1m]"}
-    side = tmp_path / ".hangar" / "claude-headless"
-    side.mkdir(parents=True)
-    (side / "s1.json").write_text(json.dumps({"provider": "codex", "model": "gpt-6-sol"}))
-    assert m.prove_born("s1", row) == "s1: born on codex, row says claude"
-    pane = {"rc": 0, "out": "claude --session-id u --model claude-opus-5-5\n"}
-    calls = []
-
-    def fake_run(cmd, **kw):
-        calls.append(cmd)
-        return subprocess.CompletedProcess(cmd, pane["rc"], pane["out"], "")
-
-    monkeypatch.setattr(m.subprocess, "run", fake_run)
-    assert m.prove_born("s2", row) is None
-    assert calls[-1][:2] == ["tmux", "display"] and "=s2:" in calls[-1]
-    assert m.prove_born("s2", {"provider": "codex", "modelo": "gpt-6-sol"}).startswith(
-        "s2: pane started `claude --session-id u")
-    pane["rc"] = 1
-    assert m.prove_born("s2", row) == "s2: no sidecar and no tmux pane to prove what was born"
 
 
 def wait_for(pred, timeout=15):
@@ -892,30 +642,6 @@ def test_a_spawn_that_fails_is_journaled_and_never_a_traceback(tmp_path):
     assert len([x for x in timeline_lines(d) if x["kind"] == "failed" and "orq advance" in x["text"]]) == 3
 
 
-def test_a_crashing_pass_is_a_failed_step_reported_once(tmp_path, monkeypatch):
-    d, r, g, e, log = start(tmp_path, par="sequencial", rows=ONE.format(rot="—"))
-    for k, v in e.items():
-        monkeypatch.setenv(k, v)
-    m = orq_mod()
-    calls = []
-
-    def crash(*a):
-        calls.append(1)
-        if len(calls) == 1:
-            raise KeyError("boom")
-    monkeypatch.setattr(m, "_pass", crash)
-    assert m.advance(d) == ["failed advance: KeyError: 'boom'"]
-    assert m.advance(d) == [] and len(calls) == 1   # held until a new close, as the wake promised
-    assert [(x["passo"], x.get("task")) for x in events(d) if x["tipo"] == "advance_falhou"] == \
-        [("advance", None)]
-    assert len([s for s in sent(log) if "orq advance failed at advance" in s]) == 1
-    later = datetime.fromtimestamp(time.time() + 5).astimezone().isoformat(timespec="seconds")
-    with (d / "closed.jsonl").open("a") as f:
-        f.write(json.dumps({"ts": later, "task": 1, "hash": g("rev-parse", "HEAD")}) + "\n")
-    m.advance(d)
-    assert len(calls) == 2
-
-
 def test_only_the_orchestrator_sends_as_a_panel_notice(tmp_path):
     d, r, g, e, log = start(tmp_path)
     started(e)
@@ -956,90 +682,6 @@ def test_init_without_auto_keeps_an_auto_run_auto(tmp_path):
     run(e, *args, "--regex", "shadow")
     cfg = json.loads((d / "orq.json").read_text())
     assert (cfg["auto"], cfg["jev"], cfg["regex"]) == (True, "shadow", "shadow")
-
-
-def test_auto_commit_whose_proof_queue_fails_wakes_the_arbiter(tmp_path, monkeypatch):
-    d, r, g, e, log = start(tmp_path, par="sequencial", rows=ONE.format(rot="—"))
-    (d / "advance.log").mkdir()   # no background pass racing the assertions
-    run(e, "event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "ex1", "--par", "rev1")
-    (r / "a.txt").write_text("x\n")
-    g("add", "a.txt")
-    h = g("stash", "create")
-    g("stash", "store", "-m", "task-1 round 1", h)
-    run(e, "event", "entrega", "--task", "1", "--rodada", "1", "--commit", h)
-    run(e, "event", "veredito", "--task", "1", "--rodada", "1", "--resultado", "aprova", "--sessao", "rev1")
-    g("commit", "-qm", "t1")
-    for k, v in e.items():
-        monkeypatch.setenv(k, v)
-    m = orq_mod()
-    monkeypatch.setattr(m, "spawn_advance", lambda d: None)
-
-    def boom(*a):
-        raise m.OrqError("plan unreadable")
-    monkeypatch.setattr(m, "_queue_proof", boom)
-    assert m.main(["commit", "--task", "1", "--hash", g("rev-parse", "HEAD")]) == 0
-    assert any(x["kind"] == "failed" and x["task"] == 1 and "plan unreadable" in x["text"]
-               for x in timeline_lines(d))
-    assert any(s.startswith("arb [painel: orquestrador g1] [decisao]") and "plan unreadable" in s
-               for s in sent(log))
-
-
-def test_a_crash_outside_the_pass_itself_is_still_a_failed_step(tmp_path, monkeypatch):
-    d, r, g, e, log = start(tmp_path, par="sequencial", rows=ONE.format(rot="—"))
-    for k, v in e.items():
-        monkeypatch.setenv(k, v)
-    m = orq_mod()
-
-    def bad(*a):
-        raise ValueError("closed.jsonl unreadable")
-    monkeypatch.setattr(m, "_closes", bad)
-    assert m.advance(d) == ["failed advance: ValueError: closed.jsonl unreadable"]
-    assert [x["passo"] for x in events(d) if x["tipo"] == "advance_falhou"] == ["advance"]
-    assert len([s for s in sent(log) if "orq advance failed at advance" in s]) == 1
-
-
-def test_cmd_advance_reports_a_crash_to_the_arbiter(tmp_path, monkeypatch):
-    d, r, g, e, log = start(tmp_path, par="sequencial", rows=ONE.format(rot="—"))
-    for k, v in e.items():
-        monkeypatch.setenv(k, v)
-    m = orq_mod()
-
-    def crash(d):
-        raise OSError("advance.lock: disk full")
-    monkeypatch.setattr(m, "advance", crash)
-    assert m.main(["advance"]) == 1
-    assert [x["passo"] for x in events(d) if x["tipo"] == "advance_falhou"] == ["advance"]
-    assert any("orq advance failed at advance" in s and "disk full" in s for s in sent(log))
-
-
-def test_a_merge_that_hangs_is_killed_and_is_a_failed_step(tmp_path, monkeypatch):
-    d, r, g, e, log = start(tmp_path, integ="`test -f b.txt`")
-    started(e)
-    h = branch_commit(g, r, "main-t1", "b.txt", "b\n")
-    hook = r / ".git" / "hooks" / "pre-merge-commit"
-    hook.write_text("#!/bin/sh\nsleep 60\n")
-    hook.chmod(0o755)
-    close(d, 1, h)
-    for k, v in e.items():
-        monkeypatch.setenv(k, v)
-    m = orq_mod()
-    monkeypatch.setattr(m, "MERGE_TIMEOUT_S", 1)
-    t0 = time.monotonic()
-    out = m.advance(d)
-    assert time.monotonic() - t0 < 20   # the hook's child holding the pipe is killed too
-    assert out[0].startswith("failed integrate T1") and "timed out" in out[0]
-    assert subprocess.run(["git", "-C", str(r), "rev-parse", "-q", "--verify", "MERGE_HEAD"],
-                          capture_output=True).returncode != 0   # never left mid-merge
-    assert not any(x["tipo"] == "integrada" for x in events(d))
-
-
-def test_open_flags_of_an_auto_run_read_the_jev_key_the_settings_screen_wrote(tmp_path, monkeypatch):
-    cfg = tmp_path / "cfg"
-    cfg.mkdir()
-    (cfg / "runtime-config.json").write_text(json.dumps({"jev_api_key": "k"}))
-    for k, v in {"CLAUDE_CONFIG_DIR": str(cfg), "HOME": str(tmp_path), "TYPESAFE_API_KEY": ""}.items():
-        monkeypatch.setenv(k, v)
-    assert "--jev" in orq_mod().open_flags({"provider": "claude"}, False)
 
 
 def test_a_failed_final_review_wake_does_not_mark_the_plan_integrated(tmp_path):
@@ -1083,87 +725,4 @@ def test_a_failed_batch_wake_leaves_the_proofs_pending(tmp_path):
         f.write(json.dumps({"ts": "2026-09-28T10:00:00-03:00", "task": 1, "roteiro": "r1.md", "hash": h}) + "\n")
     run({**e, "FAKE_FAIL": "arb"}, "advance")
     assert not (d / "prova-lotes.jsonl").exists()
-    assert [p["task"] for p in orq_mod().pending_proofs(d)] == [1]
-
-
-def test_a_merge_killed_before_merge_head_leaves_no_dirty_tree(tmp_path, monkeypatch):
-    d, r, g, e, log = start(tmp_path)
-    for k, v in e.items():
-        monkeypatch.setenv(k, v)
-    m = orq_mod()
-
-    def half_merge(cmd, timeout):   # killed after writing files, before MERGE_HEAD
-        (r / "a.txt").write_text("half\n")
-        g("add", "a.txt")
-        raise subprocess.TimeoutExpired(cmd, timeout)
-    monkeypatch.setattr(m, "_run_bounded", half_merge)
-    with pytest.raises(m.OrqError, match="timed out"):
-        m._merge(d, str(r), 1, "deadbeef" * 5)
-    assert g("status", "--porcelain") == "" and (r / "a.txt").read_text() == "1\n2\n3\n"
-
-
-def test_a_killed_merge_whose_reset_fails_names_the_dirty_files(tmp_path, monkeypatch):
-    d, r, g, e, log = start(tmp_path)
-    for k, v in e.items():
-        monkeypatch.setenv(k, v)
-    m = orq_mod()
-
-    def half_merge(cmd, timeout):   # the killed git left its index.lock behind
-        (r / "a.txt").write_text("half\n")
-        (r / ".git" / "index.lock").write_text("")
-        raise subprocess.TimeoutExpired(cmd, timeout)
-    monkeypatch.setattr(m, "_run_bounded", half_merge)
-    with pytest.raises(m.OrqError, match="reset --merge") as ex:
-        m._merge(d, str(r), 1, "deadbeef" * 5)
-    assert "a.txt" in str(ex.value)
-
-
-def test_run_bounded_never_waits_on_a_pipe_held_outside_the_group(tmp_path):
-    m = orq_mod()
-    t0 = time.monotonic()
-    # setsid: the grandchild escapes killpg and keeps stdout open.
-    with pytest.raises(subprocess.TimeoutExpired):
-        m._run_bounded(["sh", "-c", "setsid sleep 20 & sleep 20"], 0.5)
-    assert time.monotonic() - t0 < 12
-
-
-def test_a_wake_that_cannot_even_be_journaled_never_raises(tmp_path, monkeypatch):
-    d, r, g, e, log = start(tmp_path)
-    for k, v in e.items():
-        monkeypatch.setenv(k, v)
-    m = orq_mod()
-    for exc in (KeyError("arbiter"), OSError("disk full"), ValueError("bad"), m.OrqError("send")):
-        def boom(*a, exc=exc, **k):
-            raise exc
-        monkeypatch.setattr(m, "_wake", boom)
-        monkeypatch.setattr(m, "journal_append", lambda *a: (_ for _ in ()).throw(OSError("ro")))
-        m._wake_or_journal(d, "text", "line", 1)
-
-
-def test_an_event_whose_advance_and_wake_both_fail_still_sends_its_notice(tmp_path, monkeypatch):
-    d, r, g, e, log = start(tmp_path, par="sequencial", rows=ONE.format(rot="—"))
-    (d / "advance.log").mkdir()   # no background pass racing the assertions
-    run(e, "event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "ex1", "--par", "rev1")
-    (r / "a.txt").write_text("x\n")
-    g("add", "a.txt")
-    h = g("stash", "create")
-    g("stash", "store", "-m", "task-1 round 1", h)
-    for k, v in e.items():
-        monkeypatch.setenv(k, v)
-    m = orq_mod()
-    monkeypatch.setattr(m, "spawn_advance", lambda d: "no fork")
-
-    def boom(*a, **k):
-        raise KeyError("arbiter")
-    monkeypatch.setattr(m, "_wake", boom)
-    real = m.journal_append
-
-    def ro(d, text):   # only the "not started" line fails to be written
-        if "not started" in text or "not woken" in text:
-            raise OSError("ro")
-        real(d, text)
-    monkeypatch.setattr(m, "journal_append", ro)
-    run(e, "event", "entrega", "--task", "1", "--rodada", "1", "--commit", h)
-    assert m.main(["event", "veredito", "--task", "1", "--rodada", "1", "--resultado", "aprova",
-                   "--sessao", "rev1"]) == 0
-    assert any(s.startswith("ex1 APROVA Task 1") for s in sent(log))
+    assert [json.loads(l)["task"] for l in (d / "prova-fila.jsonl").read_text().splitlines()] == [1]

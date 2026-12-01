@@ -40,7 +40,7 @@ pub fn validate(value: &str) -> Result<String, String> {
     }
 }
 fn lines(text: &str) -> Vec<String> {
-    crate::transcript::py::splitlines(text)
+    hangar_core::pycompat::py::splitlines(text)
         .into_iter()
         .map(str::to_owned)
         .collect()

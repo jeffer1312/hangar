@@ -44,7 +44,7 @@ Inputs: draft (`<user plan dir>/<user plan stem>.orq.md`), user's plan path, rep
    ```
 
    Derive `Checagens:` from existing repo checks (tests, lint, typecheck, build — read `package.json`, `pyproject.toml`, `Makefile`, CI); none → `—` (note in report). `Risk`: `low | high` if draft selects executor by risk, else `—`. Roteiros go in `<user plan dir>/roteiros/`.
-5. Run `python3 ~/.claude/skills/orquestrar/scripts/orq.py plan-check <orchestration plan> --repo <repo> --stamp`. Fix all errors until `plan-check ok` writes `Preparado:`.
+5. Run `~/.claude/skills/orquestrar/scripts/orq plan-check <orchestration plan> --repo <repo> --stamp`. Fix all errors until `plan-check ok` writes `Preparado:`.
 6. Reply only with:
    - `Corrigi:` one line per change/decision;
    - `Não decidi:` one line per user decision with options;

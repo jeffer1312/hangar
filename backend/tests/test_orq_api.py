@@ -119,7 +119,7 @@ def test_prontidao_nao_confunde_git_quebrado_com_sem_plano(tmp_path, monkeypatch
 
 def test_comecar_parte_do_passo_que_falta(cli, tmp_path):
     """O botão "Começar" nunca recusa por falta de plano: sem plano a PRÓPRIA sessão vira
-    planejadora; com o plano carimbado e grupo, árbitra. A régua é o `find_plan` do orq.py."""
+    planejadora; com o plano carimbado e grupo, árbitra. A régua é o `plan::find` do hangar-orq."""
     import subprocess
     mt0 = cli.get("/api/orquestracao/politica", headers=H).json()["mtime"]
     cli.put("/api/orquestracao/politica/200-01", headers=H, json={"provider": "claude", "mtime": mt0})

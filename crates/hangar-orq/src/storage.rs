@@ -223,7 +223,7 @@ pub fn prune_archive(root: &Path, apply: bool) -> io::Result<Value> {
 
 /// Executa uma prova com etapa própria e conserva no arquivo apenas o que o comando publicar.
 pub async fn proof(dir: &Path, command: &[String]) -> io::Result<i32> {
-    use crate::terminal_process::{CommandTree, finish, leader_exited};
+    use hangar_core::terminal_process::{CommandTree, finish, leader_exited};
     use std::process::Stdio;
     if command.is_empty() {
         return Err(invalid("Informe o comando da prova depois de --."));

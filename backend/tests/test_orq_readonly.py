@@ -1,5 +1,6 @@
 """Proteção real do código, preservando relatórios e o lançador no pane."""
 import asyncio
+import json
 import os
 from pathlib import Path
 import shlex
@@ -10,12 +11,15 @@ from unittest.mock import Mock
 
 import pytest
 
-import providers_bridge
-
 
 def _prepare(cwd, *, home=None, env=None):
-    return providers_bridge.local("provider-info", op="read-only", cwd=str(cwd),
-                                  home=str(home or Path.home()), env=dict(os.environ) if env is None else env)
+    arguments = {"op": "read-only", "cwd": str(cwd), "home": str(home or Path.home()),
+                 "env": dict(os.environ) if env is None else env}
+    response = json.loads(subprocess.run([os.environ["CP_RUST_SERVER_BIN"], "provider-info"], input=json.dumps(arguments),
+                                         capture_output=True, text=True, timeout=30).stdout)
+    if not response["ok"]:
+        raise ValueError(response["error"])
+    return response["result"]
 
 
 @pytest.mark.skipif(sys.platform != "linux" or not shutil.which("bwrap"),

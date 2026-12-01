@@ -677,7 +677,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   ali. Sem um `thread/settings/update` depois, o nível escolhido some no `model_reasoning_effort`
   do `config.toml`.
 - **Claude sem terminal: o `claude` é filho do CANO, nunca do backend.** O cano é o binário
-  `hangar-cano` quando o `rust_bins.find_bin` o acha (`CP_RUST_CANO_BIN`, `crates/target/release`,
+  `hangar-cano` quando o `runtime/process.rs` o acha (`CP_RUST_CANO_BIN`, a pasta do `hangar-server`,
   `~/.hangar/bin`), com o `cano.py` (stdlib) de reserva; os dois falam o mesmo protocolo. Um por
   sessão, escuta em socket local, nasce no escopo transiente do systemd e sintetiza um
   snapshot do que está em aberto; o backend só reconecta. O adapter (que muda sempre) fica no
@@ -5192,7 +5192,8 @@ Descartados: ferramentas de leitura restritas à pasta e desligar a pesquisa com
   conta. Troca por clique continua calada. Pedido do Jefferson: trocar pode ser só para ir até lá.
 
 **Destino do Jev: uma regra para todos os usos.**
-- A regra está em cinco cópias que mudam juntas: `runtime_config.destino_jev` (Python),
+- A regra está nas cópias listadas no CLAUDE.md ("Uma configuração do Jev…"); quando esta nota foi escrita
+  eram cinco: `runtime_config.destino_jev` (Python, já apagado),
   `crates/hangar-server/src/voice/jev.rs` `destination` (voz no servidor),
   `desktop-native/src/app/server_config.rs` `jev::destination` (tela do nativo),
   `destinoDoJev` do `shell/jev_objetivo.cjs` (CLI fora de sessão) e

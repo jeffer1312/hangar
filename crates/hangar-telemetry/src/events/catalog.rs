@@ -361,7 +361,7 @@ pub const WARN_MODULES: &[&str] = &[
     "http_file", "install_root", "install_setup", "integrations", "interaction_policy", "interactions", "jev_aux",
     "keyring", "list", "local_server", "locate", "login_guests", "loops", "machine_peers", "managed_binary", "mcp",
     "mcp_stdio", "mermaid", "mission", "mission_notify", "model_picker", "mods", "nav_requests", "notice_actions",
-    "notice_ignores", "omp_sync", "open_cli", "opencode_cookie", "optional_skills", "orchestration", "orq_conductor",
+    "notice_ignores", "omp_sync", "open_cli", "opencode_cookie", "optional_skills", "orchestration", "orq", "orq_conductor",
     "orq_storage", "other_terminal_policy", "owned_routes", "package", "pages", "pane_list", "peer_store",
     "permission_control", "placement", "plans", "plugin", "plugin_listener", "plugin_state", "plugins",
     "port_preview", "port_stop", "port_tunnel", "presence", "prewarm", "problem_gate", "projects", "projects_routes",
