@@ -146,7 +146,8 @@ pub fn parse(raw: Option<&str>, session: Option<&SessionInfo>) -> Option<StatusF
     let context = session.and_then(|s| s.context.as_ref()).filter(|c| c.window > 0.0);
     let model = session.and_then(|s| s.model.as_deref()).map(str::trim).filter(|m| !m.is_empty());
     let listed_effort = session.and_then(|s| s.effort.as_deref()).map(str::trim).filter(|e| !e.is_empty());
-    if raw.is_empty() && git.is_none() && context.is_none() && model.is_none() && listed_effort.is_none() { return None; }
+    let listed_cost = session.and_then(|s| s.cost_usd).filter(|c| c.is_finite());
+    if raw.is_empty() && git.is_none() && context.is_none() && model.is_none() && listed_effort.is_none() && listed_cost.is_none() { return None; }
     let mut out = StatusFields::default();
 
     if let Some(i) = raw.find('🤖') {
@@ -201,6 +202,7 @@ pub fn parse(raw: Option<&str>, session: Option<&SessionInfo>) -> Option<StatusF
         let end = number_run(rest, 0);
         if end > 0 { out.cost_usd = to_number(&rest[..end], None); }
     }
+    if let Some(cost) = listed_cost { out.cost_usd = Some(cost); }
 
     if let Some((value, reset)) = window(raw, '⚡', &['⚡', '📅', '🕐']) { out.five_hour_pct = Some(value); out.five_hour_reset = reset; }
     if let Some((value, reset)) = window(raw, '📅', &['🕐', '🗓', '⚡']) { out.weekly_pct = Some(value); out.weekly_reset = reset; }
@@ -268,6 +270,10 @@ mod tests {
         let listed = SessionInfo { effort: Some("xhigh".into()), ..session.clone() };
         assert_eq!(parse(Some("🤖 Fable5 (high✦) │ 📁 repo"), Some(&listed)).unwrap().effort.as_deref(), Some("xhigh"), "o esforço da lista vence o da linha");
         assert_eq!(parse(None, Some(&listed)).unwrap().effort.as_deref(), Some("xhigh"), "sem a barra do Hangar, o da lista");
+        let priced = SessionInfo { cost_usd: Some(2.5), ..session.clone() };
+        assert_eq!(parse(Some("🤖 Fable5 │ 💵 $1.00"), Some(&priced)).unwrap().cost_usd, Some(2.5), "o custo do servidor vence o da linha");
+        assert_eq!(parse(None, Some(&priced)).unwrap().cost_usd, Some(2.5), "sem a barra do Hangar, o do servidor");
+        assert_eq!(parse(Some("🤖 Fable5 │ 💵 $1.00"), Some(&session)).unwrap().cost_usd, Some(1.0), "sem o campo, o da linha");
         // Barra própria da pessoa: o app não lê o nome dela.
         let f = parse(Some(".../hangar | [main] | Fable 5.1 | 7d:12%"), Some(&session)).unwrap();
         assert_eq!(f.model.as_deref(), Some("Fable 5.1 1M"));

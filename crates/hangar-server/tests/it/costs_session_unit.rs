@@ -1,7 +1,7 @@
 use hangar_server::costs::{pricing::Pricing, py::LocalTs, rows::UsageRow};
 use serde_json::json;
-use hangar_server::costs::session_cost::estimate;
-use hangar_server::costs::{areas::AreaMap, codex, index::{Index, IndexError, Progress, FILE_NAME}};
+use hangar_server::costs::session_cost::{estimate, estimate_rows};
+use hangar_server::costs::{areas::AreaMap, claude, codex, index::{Index, IndexError, Progress, FILE_NAME}};
 use std::io::Write;
 use std::path::Path;
 
@@ -268,4 +268,44 @@ fn checked_single_rollout_preserves_index_read_error() {
     let result = codex::try_session_rows(&index, &path, &areas);
     assert!(matches!(result, Err(IndexError::Sqlite(rusqlite::Error::InvalidQuery))), "{result:?}");
     assert!(codex::session_rows(&index, &path, &areas).is_none());
+}
+
+fn claude_response(id: &str, usage: serde_json::Value) -> String {
+    format!("{}\n", json!({"type": "assistant", "timestamp": "2026-10-01T12:00:00Z", "cwd": "/repo", "requestId": id,
+        "message": {"id": id, "model": "claude-opus-5", "usage": usage}}))
+}
+
+#[test]
+fn claude_session_counts_subagents_and_one_hour_cache_per_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("projects/-repo/s1.jsonl");
+    std::fs::create_dir_all(dir.path().join("projects/-repo/s1/subagents")).unwrap();
+    std::fs::write(&transcript, claude_response("a", json!({"input_tokens": 1_000_000}))).unwrap();
+    std::fs::write(dir.path().join("projects/-repo/s1/subagents/agent-x.jsonl"), claude_response("b", json!({
+        "output_tokens": 1_000_000, "cache_creation_input_tokens": 1_000_000,
+        "cache_creation": {"ephemeral_1h_input_tokens": 1_000_000}}))).unwrap();
+    let areas = AreaMap::load(&dir.path().join("missing-areas.json"));
+    let index = Index::open(&dir.path().join("index")).unwrap();
+    let rows = claude::try_session_rows(&index, &transcript, &areas).unwrap();
+    assert_eq!(rows.iter().map(|r| (r.input, r.output, r.cache_write, r.cache_write_1h, r.subagente)).collect::<Vec<_>>(),
+        [(1_000_000, 0, 0, 0, false), (0, 1_000_000, 1_000_000, 1_000_000, true)]);
+    let (_pricing_dir, pricing) = pricing();
+    // 5 do transcript; no subagente 25 de saída, 6,25 de escrita e 3,75 a mais pela hora de cache.
+    assert_eq!(estimate_rows(rows.clone(), &pricing).cost_usd, Some(40.0));
+    assert_eq!(estimate(rows, &pricing).cost_usd, Some(36.25), "o agrupamento do Codex perde o cache de 1 h");
+    assert!(index.read_costs(Some("claude:avulso"), None, None).unwrap().len() == 2);
+}
+
+#[test]
+fn claude_session_without_rate_has_no_cost() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("projects/-repo/s1.jsonl");
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, format!("{}\n", json!({"type": "assistant", "timestamp": "2026-10-01T12:00:00Z", "requestId": "a",
+        "message": {"id": "a", "model": "modelo-sem-tarifa", "usage": {"input_tokens": 10}}}))).unwrap();
+    let areas = AreaMap::load(&dir.path().join("missing-areas.json"));
+    let index = Index::open(&dir.path().join("index")).unwrap();
+    let (_pricing_dir, pricing) = pricing();
+    let cost = estimate_rows(claude::try_session_rows(&index, &transcript, &areas).unwrap(), &pricing);
+    assert_eq!((cost.cost_usd, cost.has_usage, cost.missing_models.len()), (None, true, 1));
 }

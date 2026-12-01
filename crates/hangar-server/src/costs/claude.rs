@@ -1,7 +1,8 @@
 //! Custo e uso do Claude, na mesma passada retomável pelo transcript.
 
 use super::accumulator::{Accumulator, ResponseKey, identity, ordered_pairs, text};
-use super::index::Fold;
+use super::areas::AreaMap;
+use super::index::{Fold, Index, IndexError};
 use super::pricing::IGNORADOS;
 use super::py::{LocalTs, parse_obj, py_int};
 use super::rows::{FoldOutput, UsageRow};
@@ -9,7 +10,7 @@ use super::uso_rules::python_space;
 use indexmap::{IndexMap, IndexSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 pub const VERSION: &str = "claude:12";
@@ -124,6 +125,30 @@ pub fn new_fold(root: &Path) -> impl Fn(&Path) -> ClaudeFold + Sync {
         let id = relative.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
         ClaudeFold::new(id, path.components().any(|c| c.as_os_str() == "subagents"), relative.components().any(|c| c.as_os_str() == "subagents"))
     }
+}
+
+/// Linhas de custo de uma conversa (transcript e subagentes), pelo mesmo índice da varredura.
+pub fn try_session_rows(ix: &Index, transcript: &Path, areas: &AreaMap) -> Result<Vec<UsageRow>, IndexError> {
+    let transcript = std::fs::canonicalize(transcript).map_err(|e| super::index::disk_error("canonicalizar", &e))?;
+    // A raiz da varredura é `projects/`: o id da sessão nas linhas sai relativo a ela, como lá.
+    let root = transcript.parent().and_then(Path::parent).ok_or(IndexError::NoDisk)?.to_path_buf();
+    let fold = new_fold(&root);
+    let mut rows = Vec::new();
+    for path in session_files(&transcript) {
+        let id = ix.try_sync_file(&path, &fold, VERSION, "claude:avulso", areas.signature(), &|entries| areas.area_lines(entries))?;
+        rows.extend(ix.read_costs(None, None, Some(id))?);
+    }
+    // Mesmo tratamento das linhas Claude do relatório (`claude_rows`).
+    rows.retain(|row| !IGNORADOS.contains(&crate::transcript::py::strip(&row.model)));
+    for row in &mut rows { row.model = crate::transcript::py::strip(&row.model).to_owned(); }
+    Ok(rows)
+}
+
+/// O transcript e os dos subagentes dele (`<id>/subagents/*.jsonl`).
+pub fn session_files(transcript: &Path) -> Vec<PathBuf> {
+    let mut files = vec![transcript.to_path_buf()];
+    files.extend(super::collect::list_files(&transcript.with_extension("").join("subagents"), |n| n.ends_with(".jsonl")));
+    files
 }
 
 #[derive(Deserialize)]

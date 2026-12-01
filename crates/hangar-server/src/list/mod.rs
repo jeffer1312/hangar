@@ -25,4 +25,5 @@ pub mod ports;
 pub mod procs;
 pub mod queue_count;
 pub mod reply;
+pub mod session_cost;
 pub mod sig;

@@ -89,9 +89,10 @@ export function parseStatusLine(raw: string | null | undefined, session?: Sessio
     : null;
   const listed = session?.model?.trim() || null;
   const listedEffort = session?.effort?.trim() || null;
+  const listedCost = typeof session?.cost_usd === 'number' && isFinite(session.cost_usd) ? session.cost_usd : null;
   // `window` entre aspas: a trava de fronteira lê a palavra solta como o global do DOM.
   const listedCtx = session?.context && session.context['window'] > 0 ? session.context : null;
-  if (!raw && !git && !listed && !listedCtx && !listedEffort) return null;
+  if (!raw && !git && !listed && !listedCtx && !listedEffort && listedCost === null) return null;
   raw ??= '';
   const out: StatusFields = { raw };
 
@@ -159,6 +160,7 @@ export function parseStatusLine(raw: string | null | undefined, session?: Sessio
     const c = parseFloat(cost[1].replace(/,/g, ''));
     if (isFinite(c)) out.costUsd = c;
   }
+  if (listedCost !== null) out.costUsd = listedCost;
 
   // ⚡5h:46% ↺34m — a seta vem em DUAS formas: ↺ (statusline do Claude) e ↻ (a do Pi/Kimi, medido
   // 2026-07-30: "⚡5h:51% ↻54m 📅7d:10% ↻6d19h"). Aceitar so uma deixava toda sessao Pi sem o

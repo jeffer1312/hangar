@@ -266,6 +266,7 @@ impl AppState {
         let plugin = Arc::new(crate::plugin::Store::new(interactions.clone()));
         let facts = crate::list::facts::FactsClient::new();
         let list = Arc::new(crate::list::bridge::ListBridge::new(list_env, facts));
+        list.set_costs(costs.clone());
         let mut side = SideCtx {
             watchers: Watchers::default(),
             hubs: Hubs::default(),

@@ -201,6 +201,8 @@ struct Caches {
     stops: Mutex<Vec<hangar_auto_continue::StopHit>>,
     /// Contagem da fila de cada sessão, relida só quando o arquivo dela muda.
     queue: super::queue_count::QueueCounts,
+    /// Custo das sessões Claude pelo servidor, calculado fora da rodada.
+    costs: super::session_cost::SessionCosts,
 }
 
 struct GitGate { at: Instant, activity: u64, fingerprint: Option<Vec<u128>> }
@@ -331,6 +333,11 @@ impl ListBridge {
             let config_dirs = caches.config_dirs(&dirs);
             for sid in &sids { facts_files::demote_marker(&config_dirs, sid); }
         });
+    }
+
+    /// Uma vez, na montagem do estado: o custo das sessões Claude sai do índice dos custos.
+    pub fn set_costs(&self, collector: Arc<crate::costs::collect::Collector>) {
+        self.caches.costs.bind(collector);
     }
 
     /// Uma vez, na montagem do estado com `HANGAR_SHARES_FILE`.
@@ -1312,6 +1319,7 @@ fn decorate(env: &ListEnv, caches: &Caches, dirs: &Dirs, config_dirs: &[PathBuf]
         }
         d.tools.fill(rows, inp.headless.as_ref(), whole);
     });
+    caches.costs.fill(rows, whole);
     caches.plans.with(|plans| rows.iter_mut().for_each(|row| plans.decorate(row, wall, mono)));
     for row in rows.iter_mut() {
         if let Some(p) = super::links::fill_loop(row, dirs) {
