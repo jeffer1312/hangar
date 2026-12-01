@@ -98,7 +98,7 @@ impl Home {
         RuntimeConfig::from_snapshot(env, Arc::new(settings)).expect("runtime-config")
     }
     fn start(&self) {
-        self.config().startup_jev_migration();
+        self.config().startup_jev_migration(true);
     }
     /// Etapas registradas no diário com o código da migração.
     fn failures(&self) -> Vec<String> {

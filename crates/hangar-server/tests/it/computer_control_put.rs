@@ -594,7 +594,7 @@ async fn jev_publish_and_startup_go_through_the_single_writer() {
     // R5: com a marca, a subida só repassa o Jev, pelo mesmo escritor.
     s.write(".claude.json", main("velha"));
     s.write(".hangar/jev-migrated", "");
-    config.startup_jev_migration();
+    config.startup_jev_migration(true);
     let text = s.read(".claude.json").unwrap();
     assert!(text.contains(r#""a": "x\ud800y""#), "{text}");
     let data = loads_lossless(&text).unwrap();

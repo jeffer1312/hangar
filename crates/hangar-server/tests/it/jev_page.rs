@@ -102,7 +102,7 @@ impl Home {
         self.config().apply(&changes, &remove)
     }
     fn start(&self) {
-        self.config().startup_jev_migration();
+        self.config().startup_jev_migration(true);
     }
     fn active_env(&self, rel: &str) -> Value {
         self.json(rel)["mcpServers"]["hangar-computer-control"]["env"].clone()
