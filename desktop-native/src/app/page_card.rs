@@ -175,13 +175,18 @@ pub(super) struct PageDialog { dialog: crate::browser::model::Dialog, input: Opt
 pub(super) fn dialog_box(id: &str, d: &PageDialog, answer: impl Fn(&bool, &mut Window, &mut App) + 'static) -> AnyElement {
     let answer = Rc::new(answer);
     let reply = |accept: bool| { let answer = answer.clone(); move |_: &ClickEvent, window: &mut Window, cx: &mut App| answer(&accept, window, cx) };
-    let escape = answer.clone();
+    let (keys, field) = (answer.clone(), d.input.clone());
     let title = tr(if d.dialog.kind == "alert" { "browser_dialog_says" } else { "browser_dialog_asks" });
     let card = v_flex().id(SharedString::from(format!("page-dialog-{id}"))).w_full().max_w(px(420.)).max_h_full().overflow_y_scroll()
         .gap_2().px_3().py(px(8.)).rounded(px(8.)).role(Role::AlertDialog).track_focus(&d.focus)
-        .on_key_down(move |event: &KeyDownEvent, window, cx| if event.keystroke.key == "escape" {
-            cx.stop_propagation();
-            escape(&false, window, cx);
+        .on_key_down(move |event: &KeyDownEvent, window, cx| match event.keystroke.key.as_str() {
+            "escape" => { cx.stop_propagation(); keys(&false, window, cx); }
+            // Enter no campo do `prompt` confirma com o texto, como o OK; nos botões, cada um responde por si.
+            "enter" if field.as_ref().is_some_and(|f| f.read(cx).focus_handle(cx).is_focused(window)) => {
+                cx.stop_propagation();
+                keys(&true, window, cx);
+            }
+            _ => {}
         })
         .bg(theme::surface()).border_1().border_color(theme::warning().opacity(0.4))
         .child(div().text_size(px(11.)).text_color(theme::muted()).child(title))

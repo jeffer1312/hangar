@@ -168,6 +168,9 @@ struct Downloads {
     shown: HashSet<String>,
     /// Sessão → alvo: o `Page.downloadWillBegin` só traz a sessão.
     sessions: HashMap<String, String>,
+    /// Quadro filho (iframe) → alvo da aba onde ele está, pelo `Page.frameAttached` da aba. O
+    /// `Browser.downloadWillBegin` de um iframe de outro site traz só o quadro: sem isto ele não teria dona.
+    frames: HashMap<String, String>,
     /// guid → dona e o estado. A dona é copiada no início: a aba pode fechar no meio, e o andamento e o Cancelar (que
     /// pede o contexto) ainda são dela. Sem dona ainda: o aviso da página não chegou.
     active: HashMap<String, (Option<Owner>, model::Download)>,
@@ -187,7 +190,7 @@ struct Owner {
 impl Downloads {
     fn new() -> Self {
         Downloads { dirs: None, owners: HashMap::new(), openers: HashMap::new(), shown: HashSet::new(), sessions: HashMap::new(),
-            active: HashMap::new(), refused: HashSet::new(), find_dirs: staging_dirs, diary: diary_line }
+            frames: HashMap::new(), active: HashMap::new(), refused: HashSet::new(), find_dirs: staging_dirs, diary: diary_line }
     }
 }
 
@@ -230,7 +233,9 @@ fn valid_guid(guid: &str) -> bool { !guid.is_empty() && guid.chars().all(|c| c.i
 impl Downloads {
     /// Dona de um download que nasceu no alvo `frame`, e o alvo vazio a fechar. Alvo que já mostrou um documento é o
     /// dono; página que uma aba abriu e que não mostrou nada (link `_blank` que virou download) devolve à aba e fecha.
+    /// Iframe conhecido conta como a aba onde está.
     fn owner_of(&self, frame: &str) -> Option<(String, Option<String>)> {
+        let frame = self.frames.get(frame).map_or(frame, String::as_str);
         let owned = self.owners.contains_key(frame);
         if owned && self.shown.contains(frame) { return Some((frame.to_owned(), None)); }
         if let Some(opener) = self.openers.get(frame).filter(|o| o.as_str() != frame && self.owners.contains_key(o.as_str())) {
@@ -544,15 +549,43 @@ impl Browser {
         for target in self.initial.take() { drop(self.call(None, "Target.closeTarget", json!({"targetId": target}))); }
     }
 
-    fn closed(&self) { self.notify(CLOSED, Value::Null); }
+    /// O pipe fechou: o Chromium saiu e levou os downloads em curso. Cada um vira falha na aba dona (sem isso a linha
+    /// ficaria em "baixando" para sempre), e o arquivo de preparo dele sai.
+    fn closed(&self) {
+        let (ended, staging, diary) = {
+            let mut downloads = self.downloads.borrow_mut();
+            downloads.refused.clear();
+            let staging = downloads.dirs.as_ref().map(|(_, staging)| staging.clone());
+            (downloads.active.drain().collect::<Vec<_>>(), staging, downloads.diary)
+        };
+        for (guid, (owner, mut download)) in ended {
+            if let Some(staging) = &staging { let _ = std::fs::remove_file(staging.join(&guid)); }
+            diary(&format!("[nav] download {guid} interrompido: o Chromium fechou"));
+            let Some(owner) = owner else { continue };
+            download.state = model::DownloadState::Failed { reason: "o navegador fechou".into() };
+            (owner.sink)(download);
+        }
+        self.notify(CLOSED, Value::Null);
+    }
 
-    /// A aba da sessão começou um download, ou mostrou um documento (download depois disso é dela).
+    /// A aba da sessão começou um download, mostrou um documento (download depois disso é dela) ou ganhou/perdeu um
+    /// iframe (download nele é dela).
     fn page_event(&self, session: &str, method: &str, params: &Value) {
         let Some(target) = self.downloads.borrow().sessions.get(session).cloned() else { return };
         if method == "Page.downloadWillBegin" { return self.download_begins(params, Some(&target)); }
-        let frame = &params["frame"];
-        if frame["parentId"].is_null() && !matches!(frame["url"].as_str(), None | Some("" | "about:blank")) {
-            self.downloads.borrow_mut().shown.insert(target);
+        let mut downloads = self.downloads.borrow_mut();
+        match method {
+            "Page.frameAttached" => if let Some(id) = params["frameId"].as_str() { downloads.frames.insert(id.to_owned(), target); },
+            // `swap`: o quadro só mudou de processo (virou iframe de outro site) e continua na aba.
+            "Page.frameDetached" => if params["reason"] != "swap" && let Some(id) = params["frameId"].as_str() { downloads.frames.remove(id); },
+            _ => {
+                let frame = &params["frame"];
+                if !frame["parentId"].is_null() {
+                    if let Some(id) = frame["id"].as_str() { downloads.frames.insert(id.to_owned(), target); }
+                } else if !matches!(frame["url"].as_str(), None | Some("" | "about:blank")) {
+                    downloads.shown.insert(target);
+                }
+            }
         }
     }
 
@@ -573,6 +606,7 @@ impl Browser {
             let mut downloads = self.downloads.borrow_mut();
             downloads.openers.remove(id);
             downloads.shown.remove(id);
+            downloads.frames.retain(|_, tab| tab != id);
         }
         if matches!(method, "Target.targetCreated" | "Target.targetInfoChanged")
             && let (Some(id), Some(opener)) = (params["targetInfo"]["targetId"].as_str(), params["targetInfo"]["openerId"].as_str().filter(|o| !o.is_empty())) {
@@ -586,7 +620,9 @@ impl Browser {
             }
             return self.notify(method, params);
         };
-        if matches!(method, "Page.downloadWillBegin" | "Page.frameNavigated") { self.page_event(session, method, &params); }
+        if matches!(method, "Page.downloadWillBegin" | "Page.frameNavigated" | "Page.frameAttached" | "Page.frameDetached") {
+            self.page_event(session, method, &params);
+        }
         let handlers = self.handlers.borrow().get(&(session.to_owned(), method.to_owned())).cloned().unwrap_or_default();
         for handler in handlers { (handler.borrow_mut())(params.clone()); }
     }
@@ -1219,6 +1255,43 @@ mod tests {
         let cancels: Vec<&Value> = sent.iter().filter(|m| m["method"] == "Browser.cancelDownload").collect();
         assert_eq!(cancels.len(), 1, "cancelado uma vez: {sent:?}");
         assert_eq!(cancels[0]["params"]["guid"], "g6");
+    }
+
+    /// Iframe (até de outro site, que o `Browser.downloadWillBegin` só traz pelo quadro) baixa para a aba onde está; a
+    /// troca de processo do quadro (`swap`) não o tira da aba.
+    #[test]
+    fn a_download_in_an_iframe_goes_to_the_tab_that_holds_it() {
+        let t = tabs();
+        t.b.contract_event("Page.frameAttached", json!({"frameId": "IF1", "parentFrameId": "TB"}));
+        t.b.contract_event("Page.frameDetached", json!({"frameId": "IF1", "reason": "swap"}));
+        t.b.contract_browser_event("Browser.downloadWillBegin", json!({"frameId": "IF1", "guid": "g14", "url": "https://outro.test/x.pdf", "suggestedFilename": "x.pdf"}));
+        t.progress("g14", 1, 9, "inProgress");
+        let got: Vec<(String, model::DownloadState)> = t.got_b.borrow().iter().map(|d| (d.guid.clone(), d.state.clone())).collect();
+        assert_eq!(got, [("g14".to_owned(), model::DownloadState::InProgress), ("g14".to_owned(), model::DownloadState::InProgress)]);
+        assert!(t.got_a.borrow().is_empty());
+        // Quadro que saiu de vez, ou que a aba mostrou ao navegar, segue a mesma regra.
+        t.b.contract_event("Page.frameDetached", json!({"frameId": "IF1", "reason": "remove"}));
+        t.a.contract_event("Page.frameNavigated", json!({"frame": {"id": "IF2", "parentId": "TA", "url": "https://outro.test/"}}));
+        t.a.contract_browser_event("Browser.downloadWillBegin", json!({"frameId": "IF2", "guid": "g15", "url": "https://outro.test/y.pdf", "suggestedFilename": "y.pdf"}));
+        assert_eq!(t.last_a().map(|d| d.guid), Some("g15".into()));
+        t.b.contract_browser_event("Browser.downloadWillBegin", json!({"frameId": "IF1", "guid": "g16", "url": "https://outro.test/z.pdf", "suggestedFilename": "z.pdf"}));
+        assert!(t.got_b.borrow().iter().all(|d| d.guid != "g16"), "o quadro removido não tem mais dona");
+        // A mesma página continua sem ser "mostrada" por causa do iframe: o quadro filho não marca a aba.
+        assert!(!t.a.browser().downloads.borrow().shown.contains("IF2"));
+    }
+
+    /// O Chromium fechou no meio: o download em curso vira falha na aba, e o arquivo de preparo sai.
+    #[test]
+    fn a_download_in_progress_fails_when_the_chromium_closes() {
+        let t = tabs();
+        std::fs::write(t.staging.join("g17"), "meio").unwrap();
+        t.begin(&t.a, "TA", "g17", "grande.iso");
+        t.progress("g17", 3, 9, "inProgress");
+        t.a.browser().closed();
+        assert_eq!(t.last_a().map(|d| (d.received, d.state)), Some((3, model::DownloadState::Failed { reason: "o navegador fechou".into() })));
+        assert!(!t.staging.join("g17").exists());
+        assert!(t.a.browser().downloads.borrow().active.is_empty());
+        assert!(DIARY.with(|d| d.borrow().iter().any(|l| l.contains("g17"))), "vai ao diário");
     }
 
     #[test]

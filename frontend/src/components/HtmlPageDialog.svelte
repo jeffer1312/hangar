@@ -2,9 +2,9 @@
   import { onMount, untrack } from 'svelte';
   import * as m from '../paraglide/messages';
   import ModalDialog from './ModalDialog.svelte';
-  import { PAGE_ZOOM_MAX, PAGE_ZOOM_MIN, pageFileName, pageZoomKey, pageZoomLabel, parseHostMessage, stepPageZoom, wheelZoom,
+  import { PAGE_ZOOM_MAX, PAGE_ZOOM_MIN, pageFileName, pageSandbox, pageZoomKey, pageZoomLabel, parseHostMessage, stepPageZoom, wheelZoom,
     themedPageDocument, type PageZoomAction } from '@hangar/core';
-  import { openPageLink, pageVariables, postTheme, readFullscreenMessage, withZoomBridge, type Scheme } from '../lib/pageHost';
+  import { openPageLink, pageGesture, pageVariables, postTheme, readFullscreenMessage, withZoomBridge, type Scheme } from '../lib/pageHost';
   import ReadView from './ReadView.svelte';
   import { copyText } from '../lib/clipboard';
   import { saveFile } from '../lib/saveFile';
@@ -98,8 +98,8 @@
     else {
       const msg = parseHostMessage(e.data);
       if (msg?.kind === 'link') openPageLink(msg.url);
-      // Só com gesto do leitor ainda valendo: sozinha a página não troca a área de transferência.
-      else if (msg?.kind === 'copy' && navigator.userActivation?.isActive) void copyText(msg.text);
+      // Só com gesto do leitor na própria página: sozinha ela não troca a área de transferência.
+      else if (msg?.kind === 'copy' && pageGesture(frame)) void copyText(msg.text);
     }
   }
 
@@ -165,7 +165,7 @@
     <div class="stage" bind:this={stage} hidden={showingSource}>
       <div class="zoomed" style:zoom={zoom}>
         <!-- Mesmo isolamento do cartão: sem allow-same-origin e sem allow-popups. -->
-        <iframe bind:this={frame} {title} srcdoc={src} sandbox="allow-scripts allow-forms allow-modals" referrerpolicy="no-referrer"
+        <iframe bind:this={frame} {title} srcdoc={src} sandbox={pageSandbox(src)} referrerpolicy="no-referrer"
           onload={onFrameLoad} style:color-scheme={ownTheme ? 'normal' : scheme}></iframe>
       </div>
     </div>

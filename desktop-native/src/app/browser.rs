@@ -439,13 +439,14 @@ struct DownloadEntry {
     at: f64,
 }
 
-/// Passou do teto: sai o mais antigo já terminado. Nunca um em andamento (o fim dele ficaria sem linha), nem o que
-/// acabou de entrar.
+/// Passou do teto: saem os mais antigos já terminados até voltar a ele. Nunca um em andamento (o fim dele ficaria sem
+/// linha), nem `keep`, o que acabou de entrar ou de mudar. Com todos baixando a lista passa do teto, e cada fim poda.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
-fn trim_downloads(list: &mut Vec<DownloadEntry>) {
-    if list.len() <= DOWNLOADS_KEPT { return; }
-    let newest = list.len() - 1;
-    if let Some(at) = list[..newest].iter().position(|d| d.item.state != model::DownloadState::InProgress) { list.remove(at); }
+fn trim_downloads(list: &mut Vec<DownloadEntry>, keep: &str) {
+    while list.len() > DOWNLOADS_KEPT {
+        let Some(at) = list.iter().position(|d| d.item.guid != keep && d.item.state != model::DownloadState::InProgress) else { return };
+        list.remove(at);
+    }
 }
 
 /// Nível e texto da linha que a console do agente recebe quando o download acaba agora; `before` é o estado anterior,
@@ -492,8 +493,8 @@ pub(super) struct BrowserPanel {
     /// Downloads desta sessão, do mais antigo ao mais novo.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     downloads: Vec<DownloadEntry>,
-    /// Download mostrado na linha abaixo da barra e o endereço da página quando ela apareceu.
-    download_line: Option<(String, Option<String>)>,
+    /// Download mostrado na linha abaixo da barra, a aba que o baixou e o endereço dela quando a linha apareceu.
+    download_line: Option<(String, TabId, Option<String>)>,
     /// A lista "Downloads desta sessão" aberta abaixo da barra.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
     downloads_open: bool,
@@ -814,6 +815,10 @@ impl BrowserPanel {
         let url = self.page.url.clone().unwrap_or_default();
         self.address.update(cx, |input, cx| input.set_value(url, window, cx));
         self.address_stale = false;
+        // O campo do `prompt` é um só no painel: a aba que entra traz o texto sugerido do diálogo dela, nunca o que foi
+        // digitado na outra.
+        let prompt = self.page.dialog.as_ref().filter(|d| d.kind == "prompt").map(|d| d.default.clone()).unwrap_or_default();
+        self.dialog_input.update(cx, |input, cx| input.set_value(prompt, window, cx));
         #[cfg(not(target_os = "macos"))]
         if let Some(ctl) = self.controller.clone() {
             let hidden = !self.shown;
@@ -1027,16 +1032,21 @@ impl BrowserPanel {
             Some(entry) => {
                 let before = std::mem::replace(&mut entry.item, item.clone()).state;
                 // Começou na aba que a página abriu antes de ela entrar na faixa (número 0).
-                if entry.tab == 0 { entry.tab = tab; }
+                let adopted = entry.tab == 0 && tab != 0;
+                if adopted { entry.tab = tab; }
+                if adopted && self.download_line.as_ref().is_some_and(|(guid, t, _)| *guid == item.guid && *t == 0) {
+                    self.download_line = Some((item.guid.clone(), tab, self.tab_url(tab)));
+                }
                 Some(before)
             }
             None => {
-                self.download_line = Some((item.guid.clone(), self.page.url.clone()));
+                // A linha é da aba que baixou, com o endereço dela agora: só outro documento nela a tira.
+                self.download_line = Some((item.guid.clone(), tab, self.tab_url(tab)));
                 self.downloads.push(DownloadEntry { item: item.clone(), tab, at: super::side::now_seconds() });
-                trim_downloads(&mut self.downloads);
                 None
             }
         };
+        trim_downloads(&mut self.downloads, &item.guid);
         if let Some((level, text)) = download_console_line(before.as_ref(), &item) {
             if matches!(item.state, DownloadState::Completed { .. }) { self.downloads_unseen = !self.downloads_open; }
             if let Some(ctl) = self.tab_controller(tab) {
@@ -1044,10 +1054,17 @@ impl BrowserPanel {
             }
         }
         // Cancelado some da linha; o da lista fica, para o agente ver.
-        if item.state == DownloadState::Canceled && self.download_line.as_ref().is_some_and(|(guid, _)| *guid == item.guid) {
+        if item.state == DownloadState::Canceled && self.download_line.as_ref().is_some_and(|(guid, _, _)| *guid == item.guid) {
             self.download_line = None;
         }
         cx.notify();
+    }
+
+    /// Endereço da aba `id` agora: a ativa pelos campos do painel.
+    #[cfg(not(target_os = "macos"))]
+    fn tab_url(&self, id: TabId) -> Option<String> {
+        if self.tabs.active() == Some(id) { return self.page.url.clone(); }
+        self.tabs.get(id)?.borrow().page.url.clone()
     }
 
     /// O Cancelar da linha. Qualquer motor do painel serve: o download guarda fora da aba o contexto (Linux) e a operação
@@ -1135,6 +1152,7 @@ impl BrowserPanel {
         let Some(slot) = self.tabs.get(tab).cloned() else { return };
         match event {
             Event::State(page) => {
+                let moved_on = !page.loading && self.download_line.as_ref().is_some_and(|(_, t, at)| *t == tab && *at != page.url);
                 {
                     let mut t = slot.borrow_mut();
                     #[cfg(target_os = "linux")]
@@ -1145,6 +1163,7 @@ impl BrowserPanel {
                     }
                     t.page = page;
                 }
+                if moved_on { self.download_line = None; }
                 #[cfg(not(target_os = "macos"))]
                 self.save_sidecar(cx);
                 cx.notify();
@@ -1166,11 +1185,17 @@ impl BrowserPanel {
                     self.in_tab(tab, window, cx, |this, active, window, cx| this.close_popup(active, window, cx));
                     self.save_sidecar(cx);
                 }
-                crate::browser::Event::State(page) => if let Some(slot) = self.tabs.get(tab) {
-                    slot.borrow_mut().page = page;
+                crate::browser::Event::State(page) => {
+                    // Popup que caiu sem o `targetDestroyed`: a página de origem volta já, como na aba da tela.
+                    let dead = self.tabs.get(tab).is_some_and(|slot| slot.borrow().popup.as_ref().is_some_and(|p| !p.engine.alive()));
+                    if dead {
+                        self.in_tab(tab, window, cx, |this, active, window, cx| this.close_popup(active, window, cx));
+                    } else if let Some(slot) = self.tabs.get(tab) {
+                        slot.borrow_mut().page = page;
+                    }
                     self.save_sidecar(cx);
                     cx.notify();
-                },
+                }
                 _ => {}
             }
             return;
@@ -1286,7 +1311,8 @@ impl BrowserPanel {
             }
             // A linha do download some quando outro documento carrega de fato; o início de navegação que o próprio
             // download dispara não muda o endereço.
-            if !page.loading && self.download_line.as_ref().is_some_and(|(_, at)| *at != page.url) { self.download_line = None; }
+            let shown = self.tabs.active();
+            if !page.loading && self.download_line.as_ref().is_some_and(|(_, t, at)| Some(*t) == shown && *at != page.url) { self.download_line = None; }
             if page.url != self.page.url {
                 self.local_notice = None;
                 // O elemento escolhido é da página em que o modo foi ligado.
@@ -1561,8 +1587,11 @@ impl BrowserPanel {
             }
         }
         // Com a tela remota aberta, a página que acabou de nascer na aba da tela passa a ser a dela.
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(target_os = "linux")]
         if active && self.viewer.borrow().is_some() && self.relay.borrow().is_none() { self.move_viewer(tab, cx); }
+        // No Windows o `attach` já pôs o CDP novo no repasse; falta repetir nele o screencast que o celular pediu.
+        #[cfg(target_os = "windows")]
+        if active && self.viewer.borrow().is_some() { self.move_viewer(tab, cx); }
         #[cfg(target_os = "macos")]
         let _ = (tab, window);
         cx.notify();
@@ -1744,7 +1773,8 @@ impl BrowserPanel {
         #[cfg(target_os = "windows")]
         {
             let old = self.relay.borrow_mut().take();
-            if watching && let Some(old) = old { drop(old.call("Page.stopScreencast", serde_json::json!({}))); }
+            let same = matches!((&old, &self.cdp), (Some(old), Some(now)) if Rc::ptr_eq(old, now));
+            if watching && !same && let Some(old) = old { drop(old.call("Page.stopScreencast", serde_json::json!({}))); }
             *self.relay.borrow_mut() = self.cdp.clone();
             if watching && let (Some(cdp), Some(params)) = (self.cdp.clone(), start) { drop(cdp.call("Page.startScreencast", params)); }
             let _ = cx;
@@ -2121,10 +2151,12 @@ impl BrowserPanel {
         }).collect::<Vec<_>>();
         let full = tabs.len() >= MAX_TABS;
         popup::anchor(div().flex_shrink_0(), crate::tour::anchors::BROWSER_TABS)
-            .child(div().id("browser-tabs").flex().items_end().gap(px(2.)).px_2().pt(px(4.)).border_b_1().border_color(theme::border())
+            // Com o painel estreito as abas param na largura mínima e a faixa rola na horizontal, como a do terminal.
+            .child(div().id("browser-tabs").w_full().min_w_0().flex().items_end().gap(px(2.)).px_2().pt(px(4.)).overflow_x_scroll()
+                .border_b_1().border_color(theme::border())
                 .role(Role::TabList).aria_label(tr("browser_tabs"))
                 .children(tabs)
-                .child(chrome::icon_button("browser-tab-new", IconName::Plus, tr("browser_tab_new"), cx).disabled(full).mb(px(1.))
+                .child(chrome::icon_button("browser-tab-new", IconName::Plus, tr("browser_tab_new"), cx).disabled(full).mb(px(1.)).flex_shrink_0()
                     .on_click(cx.listener(|this, _, window, cx| this.new_tab_by_person(window, cx)))))
             .into_any_element()
     }
@@ -2162,6 +2194,7 @@ impl BrowserPanel {
                 DownloadState::Completed { .. } => (IconName::File, theme::muted(), format!("{size} · {} · {}", download_host(&item.url), super::side::ago(now - d.at))),
             };
             let failed = matches!(item.state, DownloadState::Failed { .. });
+            let busy = (item.state == DownloadState::InProgress).then(|| item.guid.clone());
             let done = match &item.state { DownloadState::Completed { path } => Some(path.clone()), _ => None };
             div().id(("browser-download", i)).flex().items_center().gap_2().px_3().py(px(5.)).rounded(px(6.))
                 .when(done.is_some(), |el| el.cursor_pointer().hover(|s| s.bg(theme::hover())))
@@ -2172,6 +2205,9 @@ impl BrowserPanel {
                 .when_some(done.clone(), |el, path| el.child(chrome::icon_button(("browser-download-reveal", i), IconName::FolderOpen, tr("file_card_show_in_folder"), cx)
                     .on_click(move |_, _, cx| { cx.stop_propagation(); cx.reveal_path(&path); })))
                 .when_some(done, |el, path| el.on_click(cx.listener(move |this, _, window, cx| this.open_download(path.clone(), window, cx))))
+                // Cada um em andamento tem o seu Cancelar: a linha de baixo da barra só mostra o mais recente.
+                .when_some(busy, |el, guid| el.child(chrome::icon_button(("browser-download-cancel-row", i), IconName::Close, tr("browser_downloads_cancel"), cx)
+                    .on_click(cx.listener(move |this, _, _, cx| { cx.stop_propagation(); this.cancel_download(&guid, cx); }))))
         }).collect::<Vec<_>>();
         let empty = rows.is_empty();
         Some(div().id("browser-downloads-list").flex_shrink_0().flex().flex_col().border_b_1().border_color(theme::border())
@@ -2190,7 +2226,7 @@ impl BrowserPanel {
     #[cfg(not(target_os = "macos"))]
     fn render_download_line(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use model::DownloadState;
-        let (guid, _) = self.download_line.as_ref()?;
+        let (guid, _, _) = self.download_line.as_ref()?;
         let item = &self.downloads.iter().find(|d| &d.item.guid == guid)?.item;
         let row = div().id("browser-download-line").flex_shrink_0().flex().items_center().gap_2().px_3().py(px(5.))
             .border_b_1().border_color(theme::border()).role(Role::Status).text_size(px(12.));
@@ -3631,6 +3667,10 @@ impl BrowserPanel {
         let wrong_number = || Reply::Error("bad_request", "erro: tab precisa do numero da aba (veja: hangar-preview tab list)".into());
         let missing = |id: TabId| Reply::Error("tab_missing", format!("erro: a sessao {key} nao tem a aba {id}"));
         let number = |arg: &String| arg.trim().parse::<TabId>().ok();
+        // Pausado pela pessoa, o agente não abre, troca nem fecha aba: a faixa é a da tela dela. Só a lista responde.
+        if verb != "tab-list" && self.paused.is_some() {
+            return Reply::Error("browser_paused", crate::browser::control::PAUSED.into());
+        }
         match verb {
             "tab-list" => Reply::Text(tab_list(&self.tab_rows(), self.tabs.active())),
             "tab-new" => {
@@ -3760,14 +3800,22 @@ mod tab_tests {
         list[3].item.state = model::DownloadState::Canceled;
         list[7].item.state = model::DownloadState::Failed { reason: "x".into() };
         list.push(entry("novo", model::DownloadState::Canceled, 0, None));
-        trim_downloads(&mut list);
+        trim_downloads(&mut list, "novo");
         assert_eq!(list.len(), DOWNLOADS_KEPT);
         assert!(list.iter().all(|d| d.item.guid != "g3"), "sai o terminado mais antigo");
         assert!(["g0", "g7", "novo"].iter().all(|g| list.iter().any(|d| d.item.guid == *g)), "o mais antigo baixando e o recém-chegado ficam");
         // Todos baixando: ninguém sai, e a lista passa do teto até um acabar.
         let mut busy: Vec<DownloadEntry> = (0..=DOWNLOADS_KEPT).map(|i| entry(&format!("b{i}"), model::DownloadState::InProgress, 0, None)).collect();
-        trim_downloads(&mut busy);
+        trim_downloads(&mut busy, &format!("b{DOWNLOADS_KEPT}"));
         assert_eq!(busy.len(), DOWNLOADS_KEPT + 1);
+        // Cada fim poda até o teto, sem tirar o que acabou de terminar: depois do último, a lista volta a 50.
+        for i in 0..=DOWNLOADS_KEPT {
+            let guid = format!("b{i}");
+            busy.iter_mut().find(|d| d.item.guid == guid).expect("ainda na lista").item.state = model::DownloadState::Canceled;
+            trim_downloads(&mut busy, &guid);
+            assert!(busy.iter().any(|d| d.item.guid == guid), "{guid} acabou agora e fica");
+        }
+        assert_eq!(busy.len(), DOWNLOADS_KEPT);
     }
 
     #[test]
@@ -3868,6 +3916,67 @@ mod tab_tests {
             assert_eq!(got, [(2, model::DownloadState::Completed { path: done.clone() })]);
             assert!(panel.downloads_unseen, "o fim marca o botão");
         });
+    }
+
+    /// A linha do download é da aba que baixou: outra aba carregando não a tira; outro documento na própria aba, sim.
+    #[::gpui::test]
+    fn the_download_line_follows_the_tab_that_downloaded(cx: &mut TestAppContext) {
+        use crate::browser::Event;
+        cx.update(gpui_kit::init);
+        cx.skip_drawing();
+        let (panel, cx) = cx.add_window_view(|window, cx| BrowserPanel::new("proof::native".into(), window, cx));
+        panel.update(cx, |panel, _| panel.page.url = Some("https://one.test/".into()));
+        assert_eq!(panel.update_in(cx, |panel, window, cx| panel.open_tab(None, By::User, window, cx)), Ok(2));
+        let sink = panel.read_with(cx, |panel, _| panel.download_sink(Rc::new(Cell::new(1))));
+        sink.send(model::Download { guid: "g1".into(), file: "nota.pdf".into(), url: "https://one.test/nota.pdf".into(),
+            received: 1, total: Some(4), state: model::DownloadState::InProgress });
+        cx.run_until_parked();
+        let page = |url: &str| model::PageState { url: Some(url.into()), loading: false, ..Default::default() };
+        panel.read_with(cx, |panel, _| assert_eq!(panel.download_line, Some(("g1".into(), 1, Some("https://one.test/".into())))));
+        panel.update_in(cx, |panel, window, cx| panel.receive(2, Event::State(page("https://two.test/")), window, cx));
+        panel.read_with(cx, |panel, _| assert!(panel.download_line.is_some(), "a ativa carregou outra página, a linha fica"));
+        panel.update_in(cx, |panel, window, cx| panel.receive(1, Event::State(page("https://one.test/")), window, cx));
+        panel.read_with(cx, |panel, _| assert!(panel.download_line.is_some(), "a aba que baixou continua no mesmo endereço"));
+        panel.update_in(cx, |panel, window, cx| panel.receive(1, Event::State(page("https://one.test/outra")), window, cx));
+        panel.read_with(cx, |panel, _| assert_eq!(panel.download_line, None, "outro documento na aba que baixou"));
+    }
+
+    /// O campo do `prompt` é um só: a aba que entra traz o texto sugerido dela, nunca o digitado na outra.
+    #[::gpui::test]
+    fn the_prompt_answer_does_not_cross_tabs(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.skip_drawing();
+        let (panel, cx) = cx.add_window_view(|window, cx| BrowserPanel::new("proof::native".into(), window, cx));
+        panel.update_in(cx, |panel, window, cx| {
+            panel.page.dialog = Some(model::Dialog { kind: "prompt".into(), message: "nome?".into(), default: "sugerido".into() });
+            panel.dialog_input.update(cx, |input, cx| input.set_value("digitado na 1", window, cx));
+        });
+        assert_eq!(panel.update_in(cx, |panel, window, cx| panel.open_tab(None, By::User, window, cx)), Ok(2));
+        panel.read_with(cx, |panel, cx| assert_eq!(panel.dialog_input.read(cx).value().to_string(), "", "a aba nova não tem diálogo"));
+        assert!(panel.update_in(cx, |panel, window, cx| panel.switch_tab(1, window, cx)));
+        panel.read_with(cx, |panel, cx| assert_eq!(panel.dialog_input.read(cx).value().to_string(), "sugerido"));
+    }
+
+    /// Pausado pela pessoa, o agente não mexe na faixa; a lista ainda responde e, retomado, ele volta a mexer.
+    #[::gpui::test]
+    fn paused_the_agent_does_not_open_switch_or_close_tabs(cx: &mut TestAppContext) {
+        use crate::browser::control::{PAUSED, Reply};
+        cx.update(gpui_kit::init);
+        cx.skip_drawing();
+        let (panel, cx) = cx.add_window_view(|window, cx| BrowserPanel::new("proof::native".into(), window, cx));
+        assert_eq!(panel.update_in(cx, |panel, window, cx| panel.open_tab(None, By::User, window, cx)), Ok(2));
+        panel.update(cx, |panel, cx| panel.pause(Pause::Asked, cx));
+        for (verb, args) in [("tab-new", vec!["https://site.test/".to_owned()]), ("tab-switch", vec!["1".to_owned()]), ("tab-close", vec![])] {
+            let reply = panel.update_in(cx, |panel, window, cx| panel.tab_verb(verb, &args, window, cx));
+            assert!(matches!(reply, Reply::Error("browser_paused", ref text) if text == PAUSED), "{verb}");
+        }
+        panel.read_with(cx, |panel, _| {
+            assert_eq!(panel.tabs.list().count(), 2, "nenhuma aba nova nem fechada");
+            assert_eq!(panel.tabs.active(), Some(2), "a ativa não trocou");
+        });
+        assert!(matches!(panel.update_in(cx, |panel, window, cx| panel.tab_verb("tab-list", &[], window, cx)), Reply::Text(_)));
+        panel.update(cx, |panel, cx| panel.resume(cx));
+        assert!(matches!(panel.update_in(cx, |panel, window, cx| panel.tab_verb("tab-switch", &["1".to_owned()], window, cx)), Reply::Text(_)));
     }
 
     /// A aba que a página pediu e que ainda nasce guarda a vaga: a pessoa não a toma, e ela volta se a aba não nascer.

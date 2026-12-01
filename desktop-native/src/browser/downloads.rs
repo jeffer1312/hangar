@@ -99,9 +99,10 @@ fn process_exists(pid: u32) -> bool {
 pub fn clean_name(raw: &str) -> String {
     let last = raw.rsplit(['/', '\\']).next().unwrap_or("");
     let replaced: String = last.chars().map(|c| if c.is_control() || "<>:\"|?*".contains(c) { '_' } else { c }).collect();
-    let mut name = trim(&replaced).to_owned();
-    if reserved(&name) { name.insert(0, '_'); }
-    let name = fit(name);
+    // O corte do `fit` pode deixar um nome reservado ("CON" seguido de espaços e mais nada): a conferência vem depois
+    // dele, e o `_` na frente passa de novo pelo teto.
+    let name = fit(trim(&replaced).to_owned());
+    let name = if reserved(&name) { fit(format!("_{name}")) } else { name };
     if name.is_empty() { "download".into() } else { name }
 }
 
@@ -202,6 +203,15 @@ mod tests {
         assert_eq!(clean_name("com1.txt"), "_com1.txt");
         assert_eq!(clean_name("lpt9 .log"), "_lpt9 .log");
         assert_eq!(clean_name("console.txt"), "console.txt");
+        // Reservado só depois do corte nos 200 bytes: o `x` sai, os espaços também, e sobrava `CON`.
+        assert_eq!(clean_name(&format!("CON{}x", " ".repeat(197))), "_CON");
+        let long = clean_name(&format!("NUL{}.txt", " ".repeat(300)));
+        assert_eq!(long, "_NUL.txt");
+        assert!(long.len() <= MAX_NAME);
+        // Com 200 bytes exatos, o `_` passaria do teto: o nome passa de novo pelo corte.
+        let edge = format!("AUX{}.a.pdf", " ".repeat(191));
+        assert_eq!(edge.len(), MAX_NAME);
+        assert_eq!(clean_name(&edge), "_AUX.pdf");
     }
 
     #[test]

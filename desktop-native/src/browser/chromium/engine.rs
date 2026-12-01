@@ -357,10 +357,12 @@ impl Starter {
             self.fresh(Kind::Pages, async |browser| {
                 let created = self.browser_call(browser, "Target.createBrowserContext", json!({"disposeOnDetach": true})).await?;
                 let context = created["browserContextId"].as_str().ok_or("createBrowserContext sem id")?.to_owned();
-                // O contexto próprio não herda a recusa do processo. Esperada: sem ela o download da página cairia na pasta
-                // do usuário sem ninguém acompanhar.
+                // O contexto próprio não herda a recusa do processo. Sem ela o download da página cairia na pasta do
+                // usuário sem ninguém acompanhar: a página não abre, e o contexto sai.
                 if let Err(e) = self.browser_call(browser, "Browser.setDownloadBehavior", json!({"behavior": "deny", "browserContextId": context})).await {
                     crate::log_line(&format!("[nav] recusa de download no contexto da pagina da conversa falhou: {e}"));
+                    drop(browser.call(None, "Target.disposeBrowserContext", json!({"browserContextId": context})));
+                    return Err(format!("recusa de download no contexto da pagina: {e}"));
                 }
                 let opened = self.open(browser, Context::Own(context.clone()), Some((html.clone(), width, background)), events.clone(), None).await;
                 // Falhou no meio: fechar o contexto fecha junto o alvo que já tenha nascido nele.
@@ -522,14 +524,21 @@ fn watch_new_pages(session: &Rc<Session>, main: &str, events: &async_channel::Se
     // Popup de verdade: o `window.open` pediu janela e a página guarda a referência (`canAccessOpener`). É o login OAuth,
     // que só termina com o `postMessage` ao `window.opener`. O `Page.windowOpen` chega antes do alvo nascer.
     let popup_asked = Rc::new(Cell::new(false));
+    // `window.open()` sem endereço: a página escreve no documento vazio e ele nunca navega. Link `_blank` que vira
+    // download traz o endereço do arquivo, e esse continua esperando.
+    let blank_asked = Rc::new(Cell::new(false));
     if popups.is_some() {
-        let asked = popup_asked.clone();
-        let _ = session.on("Page.windowOpen", move |params| asked.set(is_popup_window(&params["windowFeatures"])));
+        let (asked, blank) = (popup_asked.clone(), blank_asked.clone());
+        let _ = session.on("Page.windowOpen", move |params| {
+            asked.set(is_popup_window(&params["windowFeatures"]));
+            blank.set(matches!(params["url"].as_str(), Some("" | "about:blank")));
+        });
     }
     let tabs = popups.is_some();
     let (weak, m, closing) = (Rc::downgrade(session), main.to_owned(), Rc::new(RefCell::new(HashSet::<String>::new())));
     for event in ["Target.targetCreated", "Target.targetInfoChanged"] {
         let (weak, m, closing, asked, events, announced) = (weak.clone(), m.clone(), closing.clone(), popup_asked.clone(), events.clone(), popups.cloned());
+        let blank_asked = blank_asked.clone();
         session.watch(event, move |params| {
             let info = &params["targetInfo"];
             let Some(id) = info["targetId"].as_str() else { return };
@@ -541,14 +550,17 @@ fn watch_new_pages(session: &Rc<Session>, main: &str, events: &async_channel::Se
             if info["type"] != "page" || opener.is_empty() || browser.owns(id) { return; }
             let mine = opener == m;
             // Só o nascimento conta: o pedido é do último `window.open`, e um alvo antigo ainda sem endereço não o leva.
-            if mine && event == "Target.targetCreated" && asked.take() && info["canAccessOpener"] == true {
+            let (popup, blank) = if mine && event == "Target.targetCreated" { (asked.take(), blank_asked.take()) } else { (false, false) };
+            if popup && info["canAccessOpener"] == true {
                 browser.own(id, true);
                 if let Some(announced) = &announced { announced.borrow_mut().push(id.to_owned()); }
                 let _ = events.try_send(Event::Popup(id.to_owned()));
                 return;
             }
-            // Aberta por esta página: espera o endereço chegar. Por outra do app: o navegador dela cuida.
-            if (mine && (url.is_empty() || url == "about:blank")) || (!mine && browser.owns(opener)) { return; }
+            let empty = url.is_empty() || url == "about:blank";
+            // Aberta por esta página: espera o endereço chegar, menos a vazia pedida assim, que não vai navegar. Por outra
+            // do app: o navegador dela cuida.
+            if (mine && empty && !(blank && tabs)) || (!mine && browser.owns(opener)) { return; }
             // Aba nova: fica com o app desde já, e o painel a adota pelo alvo (ou, sem lugar, a abre aqui: `open_here`).
             if mine && tabs {
                 browser.own(id, true);
@@ -1173,6 +1185,28 @@ mod tests {
         drop(session);
         let sent = super::super::pipe::written(reader);
         assert!(!sent.iter().any(|m| m["method"] == "Page.navigate" || m["method"] == "Target.closeTarget"), "{sent:?}");
+    }
+
+    /// `window.open()` sem endereço (a página escreve no documento vazio, que nunca navega): vira aba já no nascimento.
+    /// Link `_blank` com o endereço de um arquivo continua esperando: se virar download, ele volta à aba que o abriu.
+    #[test]
+    fn an_empty_window_open_becomes_a_tab_at_once() {
+        use crate::browser::Event;
+        let (session, _reader) = super::Session::contract_peer("S");
+        let (events, received) = async_channel::unbounded();
+        let popups = super::Popups::default();
+        super::watch_new_pages(&session, "MAIN", &events, Some(&popups));
+        let tab = json!(["menubar", "toolbar", "status", "scrollbars", "resizable"]);
+        for (id, asked) in [("VAZIA", "about:blank"), ("SEM_URL", "")] {
+            session.contract_event("Page.windowOpen", json!({"url": asked, "windowFeatures": tab}));
+            session.contract_browser_event("Target.targetCreated", opened(id, "about:blank"));
+            assert!(matches!(received.try_recv(), Ok(Event::NewTab(t)) if t.target == id), "{id}");
+            assert!(session.browser().owns(id));
+        }
+        session.contract_event("Page.windowOpen", json!({"url": "https://site.test/nota.pdf", "windowFeatures": tab}));
+        session.contract_browser_event("Target.targetCreated", opened("ARQUIVO", "about:blank"));
+        assert!(received.try_recv().is_err(), "o link do arquivo espera o endereço");
+        assert!(!session.browser().owns("ARQUIVO"));
     }
 
     /// Sem abas (popup adotado, página da conversa por endereço): o endereço da página nova abre nesta, e ela fecha.

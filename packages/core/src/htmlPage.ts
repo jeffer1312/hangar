@@ -161,6 +161,16 @@ export function pageExpandable(ref: HtmlPageRef, state: PageFetchState): boolean
 
 export type HostMessage = { kind: 'height'; height: number } | { kind: 'link'; url: string } | { kind: 'copy'; text: string };
 
+// A ponte que o servidor injeta segura o envio de formulário na página (`form.submit()` vira nada); a de servidor
+// anterior não, e o envio trocaria a página da moldura por outra. O trecho é o mesmo que o teste do servidor confere
+// (`form_submit_stays_in_the_page_except_method_dialog`, em `pages/theme.rs`).
+const FORM_GUARD = 'HTMLFormElement.prototype.submit=function(){';
+
+// Sandbox da moldura da página na PWA: formulário só liberado com a ponte que o segura.
+export function pageSandbox(html: string): string {
+  return html.includes(FORM_GUARD) ? 'allow-scripts allow-forms allow-modals' : 'allow-scripts allow-modals';
+}
+
 // Mensagem da página do agente, não confiável: só altura finita positiva, link http(s) e texto a copiar. Chega como texto
 // do WebView do app ou como objeto do postMessage do PWA.
 export function parseHostMessage(data: unknown): HostMessage | null {

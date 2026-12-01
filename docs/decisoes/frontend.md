@@ -513,7 +513,10 @@ nativo (Linux e Windows) passa a baixar arquivos e ganha as abas que só o Elect
   ativa, e a faixa marca a aba onde o agente mexeu por último.
 - **`target=_blank` e `window.open` sem features viram aba nova no fim**; antes navegavam na mesma
   página. Com 8 abertas, o link navega na ativa e a linha de aviso diz que a faixa está cheia. O
-  popup de login (`window.open` com features) não muda.
+  popup de login (`window.open` com features) não muda. No Linux a aba espera o endereço chegar,
+  menos a pedida em branco (`Page.windowOpen` com `url` vazia ou `about:blank`): a página escreve
+  nela sem navegar, e ela vira aba já no nascimento. O pausado pela pessoa vale para `tab-new`,
+  `tab-switch` e `tab-close` do agente; `tab-list` responde.
 - **Linux:** cada aba é um alvo no mesmo contexto da sessão, no Chromium compartilhado.
 - **Linux: a aba que a página abriu (`_blank`, `window.open`) nasce na janela do Chromium de quem a
   abriu, e a aba de trás não compõe quadro** (sem screencast no painel, `Page.captureScreenshot` sem
@@ -543,13 +546,16 @@ nativo (Linux e Windows) passa a baixar arquivos e ganha as abas que só o Elect
   `rename` falhar mesmo assim, copia e apaga. Cópia que falha não apaga o de preparo, única cópia, e a
   falha diz onde ele ficou. Sem pasta de preparo o download é negado com aviso (`deny` com
   `eventsEnabled`): a aba mostra a falha e a pasta é procurada de novo a cada download. O dono é a aba cuja sessão recebeu o
-  `Page.downloadWillBegin`, ou, pelo `Browser.downloadWillBegin`, o alvo do app ou o alvo cujo
-  `openerId` é aba conhecida (link `_blank` que vira download). Download sem dono é cancelado e vai
-  ao diário.
+  `Page.downloadWillBegin`, ou, pelo `Browser.downloadWillBegin`, o alvo do app, o iframe que a aba
+  anunciou (`Page.frameAttached` ou `frameNavigated` com pai; o `frameDetached` de `swap` não o
+  tira) ou o alvo cujo `openerId` é aba conhecida (link `_blank` que vira download). Download sem
+  dono (iframe dentro de iframe de outro site, que a aba não vê) é cancelado e vai ao diário. O
+  Chromium fechando no meio vira falha (`o navegador fechou`) em cada download em curso.
 - **Windows:** um ouvinte cru `ICoreWebView2_4::add_DownloadStarting` por WebView dá caminho,
   `SetHandled`, andamento e `Cancel`; os handlers de download do wry ficam desligados. O WebView2
-  recusando o caminho de preparo cancela o download e mostra a falha; ouvinte que não registra avisa
-  na aba (`browser_downloads_unwatched`).
+  recusando o caminho de preparo cancela o download e mostra a falha; ouvinte que não registra é falha
+  de acompanhamento: vai só ao log (`download_unwatched`), sem aviso na tela, e o download segue o caminho
+  padrão do WebView2, fora da lista.
 - **Quando a pasta de preparo nasce:** no Windows, no primeiro `DownloadStarting`. No Linux, no
   aperto de mão do Chromium do painel: com `allowAndName` o Chromium grava `<pasta>/<guid>` sem
   criar a pasta (`DevToolsDownloadManagerDelegate::DetermineDownloadTarget`), e criá-la só no
@@ -565,8 +571,10 @@ nativo (Linux e Windows) passa a baixar arquivos e ganha as abas que só o Elect
 - **O agente acha o arquivo** pela linha do `console` a cada fim (`download concluido`,
   `download falhou`, `download cancelado`) e pelo verbo `downloads`:
   uma linha por download, `{estado} {caminho ou nome}  {tamanho}  {url}`; sem nenhum,
-  `nenhum download nesta sessao`. A lista guarda 50; passou disso, sai o mais antigo já terminado,
-  nunca um em andamento.
+  `nenhum download nesta sessao`. A lista guarda 50; passou disso, saem os mais antigos já
+  terminados (também quando um termina), nunca um em andamento nem o que acabou de mudar. Cada um em
+  andamento tem Cancelar na lista; a linha abaixo da barra é da aba que baixou e só sai quando ela
+  carrega outro documento.
 - **Fora:** download iniciado pela tela remota do celular cai no PC sem aviso no celular; lista de
   abas na tela remota; `createTarget`/`getTargets` do `/cdp/browser` mapeando para abas.
 
@@ -589,14 +597,17 @@ injeta valem para todos os clientes.
   que some ao recarregar. Cota cheia não troca. O de memória tem a forma de um `Storage` (Proxy sobre
   um `Map`): `getItem`/`setItem`, propriedade, `delete`, `Object.keys` e `for…in`.
 - **Formulário:** sandbox da casca `allow-scripts allow-forms allow-modals allow-popups` e do PWA
-  `allow-scripts allow-forms allow-modals`. O `HOST` ouve o `submit` em captura na janela e cancela
+  `allow-scripts allow-forms allow-modals`; no PWA o `allow-forms` só entra com a ponte que segura o
+  envio (`pageSandbox`, em `packages/core`): com a de servidor anterior o envio trocaria a página da
+  moldura. O `HOST` ouve o `submit` em captura na janela e cancela
   o envio no fim da propagação, ou já quando a página a para (a página fica e o `onsubmit` roda sem
   ver `defaultPrevented`, que faria biblioteca de formulário desistir), menos
   `<form method="dialog">`, que fecha o `<dialog>`. `form.submit()`, que não dispara o evento,
   vira nada fora de `method="dialog"`.
 - **Copiar:** `navigator.clipboard.writeText` tenta o original; só se faltar ou recusar manda
   `ui/copy`, que nativo, casca, PWA e Expo gravam na área de transferência só dentro do prazo do
-  gesto do leitor.
+  gesto do leitor. No PWA o gesto vale para a janela inteira: a cópia ainda exige o foco na moldura
+  da página que pediu (`pageGesture`), que o clique no campo da mensagem tira.
 - **Exceções:** o nativo conta as exceções da página (`Runtime.exceptionThrown`) e manda ao diário só
   código e contagem, nunca o texto; o `html_render` publicado devolve também o `console` da medição.
 - **Nitidez no Linux: medir antes de mudar**, pelo método de "Quadro em fator inteiro, e sem guardar

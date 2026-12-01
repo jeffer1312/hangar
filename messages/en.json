@@ -5697,7 +5697,6 @@
   "native_browser_downloads_open_folder": "Open folder",
   "native_browser_downloads_cancel": "Cancel",
   "native_browser_downloads_cancel_failed": "The download was not canceled: {e}",
-  "native_browser_downloads_unwatched": "Hangar cannot follow the downloads in this tab: they will not show up in the list.",
   "native_browser_downloads_empty": "No downloads in this session.",
   "native_browser_downloads_run_title": "Open {file}?",
   "native_browser_downloads_run_body": "This file is a program or script and can change your computer. Open it only if you trust the site it came from.",

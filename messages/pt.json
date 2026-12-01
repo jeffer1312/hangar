@@ -5697,7 +5697,6 @@
   "native_browser_downloads_open_folder": "Abrir pasta",
   "native_browser_downloads_cancel": "Cancelar",
   "native_browser_downloads_cancel_failed": "O download não foi cancelado: {e}",
-  "native_browser_downloads_unwatched": "O Hangar não consegue acompanhar os downloads desta aba: eles não vão aparecer na lista.",
   "native_browser_downloads_empty": "Nenhum download nesta sessão.",
   "native_browser_downloads_run_title": "Abrir {file}?",
   "native_browser_downloads_run_body": "Este arquivo é um programa ou script e pode mudar o seu computador. Abra só se você confia no site de onde ele veio.",

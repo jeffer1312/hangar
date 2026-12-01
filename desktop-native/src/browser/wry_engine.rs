@@ -263,7 +263,7 @@ impl Starter {
             }
             watch_native(&view, &on_native.0, &on_native.1);
             watch_close(&view, &on_native.1);
-            watch_downloads(&view, &downloads, &self.downloads, &on_native.0, &on_native.1);
+            watch_downloads(&view, &downloads, &self.downloads);
             if let Err(e) = listened { eprintln!("[nav] queda da pagina sem ouvinte: {e}"); }
             cdp.fire("Page.enable", serde_json::json!({}));
             cdp.fire("Inspector.enable", serde_json::json!({}));
@@ -385,22 +385,16 @@ fn read_text(read: impl FnOnce(*mut windows::core::PWSTR) -> windows::core::Resu
 /// Download pelo ouvinte cru do WebView2. O do wry vem ligado por padrão e roda antes, só confirmando o caminho que o
 /// WebView2 sugeriu; este roda depois e o troca pelo da pasta de preparo (`downloads::staging_dirs`, a mesma do Linux).
 /// O nome final, limpo e único, só é reservado no fim (`downloads::settle`), e o andamento vai ao canal do painel
-/// (`sink`), que sobrevive à aba. Sem o ouvinte, a aba avisa: o download não apareceria na lista.
+/// (`sink`), que sobrevive à aba. Sem o ouvinte, o download segue o caminho padrão do WebView2, fora da lista: é falha
+/// de acompanhamento, que vai só ao log, sem aviso na tela.
 #[cfg(target_os = "windows")]
-fn watch_downloads(view: &WebView, sink: &DownloadSink, downloads: &Downloads, state: &Rc<RefCell<model::PageState>>,
-    events: &async_channel::Sender<Event>) {
+fn watch_downloads(view: &WebView, sink: &DownloadSink, downloads: &Downloads) {
     use std::sync::atomic::{AtomicU64, Ordering};
     use webview2_com::{DownloadStartingEventHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2_4};
     use windows::core::Interface;
     use wry::WebViewExtWindows;
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    let unwatched = |e: &windows::core::Error| {
-        crate::log_line(&format!("[nav] download sem ouvinte: {}", e.message()));
-        let mut page = state.borrow_mut();
-        page.notice = Some(crate::i18n::tr("browser_downloads_unwatched"));
-        page.notice_seq += 1;
-        send(events, &page);
-    };
+    let unwatched = |e: &windows::core::Error| crate::log_line(&format!("[nav] download_unwatched: download sem ouvinte: {}", e.message()));
     let core = match view.webview().cast::<ICoreWebView2_4>() {
         Ok(core) => core,
         Err(e) => return unwatched(&e),
@@ -477,7 +471,7 @@ fn follow_download(operation: &webview2_com::Microsoft::Web::WebView2::Win32::IC
         }
         Ok(())
     }));
-    let (shared, sender) = (current, sink.clone());
+    let (shared, sender) = (current.clone(), sink.clone());
     let state = StateChangedEventHandler::create(Box::new(move |operation, _| {
         let Some(operation) = operation else { return Ok(()) };
         let mut download = shared.borrow().0.clone();
@@ -530,11 +524,13 @@ fn follow_download(operation: &webview2_com::Microsoft::Web::WebView2::Win32::IC
         // Sem o fim, o arquivo nunca sairia do preparo e a linha ficaria em "baixando": para já e mostra a falha.
         if let Err(e) = operation.add_StateChanged(&state, &mut token) {
             crate::log_line(&format!("[nav] fim do download {guid} sem ouvinte: {}", e.message()));
+            // O fim fica gravado antes do Cancel e do envio: bytes que ainda cheguem não voltam a linha para "baixando".
+            let mut failed = unfollowed;
+            failed.state = model::DownloadState::Failed { reason: format!("webview2_state_handler: {}", e.message()) };
+            current.borrow_mut().0 = failed.clone();
             if let Err(c) = operation.Cancel() { crate::log_line(&format!("[nav] download {guid} nao cancelado: {}", c.message())); }
             // Fora do mapa, nada mais apagaria o parcial: ele sai aqui.
             let _ = std::fs::remove_file(&leftover);
-            let mut failed = unfollowed;
-            failed.state = model::DownloadState::Failed { reason: format!("webview2_state_handler: {}", e.message()) };
             sink.send(failed);
             return false;
         }

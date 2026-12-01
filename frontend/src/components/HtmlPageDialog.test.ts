@@ -4,7 +4,9 @@ import { mount, tick, unmount } from 'svelte';
 import HtmlPageDialog from './HtmlPageDialog.svelte';
 import * as m from '../paraglide/messages';
 
-const DOC = '<html><head><script id="hangar-host"></script></head><body>p</body></html>';
+// A ponte do servidor atual segura o envio de formulário: com ela o sandbox libera o formulário.
+const GUARD = 'HTMLFormElement.prototype.submit=function(){if(this.method==="dialog")return submit.call(this)};';
+const DOC = `<html><head><script id="hangar-host">${GUARD}</script></head><body>p</body></html>`;
 
 async function open(onClose = vi.fn(), loadSource = vi.fn(async () => '<p>oi</p>\n<b>x</b>')) {
   const target = document.createElement('div');
@@ -90,19 +92,38 @@ describe('HtmlPageDialog', () => {
     unmount(comp); target.remove();
   });
 
-  it('cópia pedida pela página só sai com gesto do leitor', async () => {
+  it('página de servidor anterior, sem a ponte que segura o envio, continua sem formulário', async () => {
+    const target = document.createElement('div');
+    document.body.appendChild(target);
+    const comp = mount(HtmlPageDialog, { target, props: { title: 'T', doc: '<html><head><script id="hangar-host"></script></head><body>p</body></html>',
+      ownTheme: false, scheme: 'dark', onClose: vi.fn(), loadSource: vi.fn(async () => '') } });
+    await tick();
+    const frame = document.body.querySelector('iframe') as HTMLIFrameElement;
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-modals');
+    unmount(comp); target.remove();
+  });
+
+  it('cópia pedida pela página só sai com gesto do leitor dentro dela', async () => {
     const writeText = vi.fn(async () => {});
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     const { comp, target } = await open();
     const frame = document.body.querySelector('iframe') as HTMLIFrameElement;
     const ask = () => window.dispatchEvent(new MessageEvent('message',
       { data: { jsonrpc: '2.0', method: 'ui/copy', params: { text: 'oi' } }, source: frame.contentWindow }));
+    const focused = (el: Element | null) => Object.defineProperty(document, 'activeElement', { configurable: true, get: () => el });
+    focused(frame);
     Object.defineProperty(navigator, 'userActivation', { configurable: true, value: { isActive: false } });
     ask(); await tick();
     expect(writeText).not.toHaveBeenCalled();
     Object.defineProperty(navigator, 'userActivation', { configurable: true, value: { isActive: true } });
+    // Gesto no app, fora da página (o campo da mensagem): o foco não está na moldura.
+    focused(document.body);
+    ask(); await tick();
+    expect(writeText).not.toHaveBeenCalled();
+    focused(frame);
     ask(); await tick();
     expect(writeText).toHaveBeenCalledWith('oi');
+    delete (document as { activeElement?: unknown }).activeElement;
     unmount(comp); target.remove();
   });
 

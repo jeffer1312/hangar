@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   frameHeight, htmlPageFromResult, isHtmlRenderTool, pageExpandable, pageFetchState, pageZoomKey, pageZoomLabel,
-  pageFileName, pageUrls, parseHostMessage, reservedHeight, stepPageZoom, themedPageDocument, wheelZoom, PAGE_ZOOM_MAX,
+  pageFileName, pageSandbox, pageUrls, parseHostMessage, reservedHeight, stepPageZoom, themedPageDocument, wheelZoom, PAGE_ZOOM_MAX,
   PAGE_ZOOM_MIN,
 } from './htmlPage';
 
@@ -183,5 +183,14 @@ describe('tela cheia da página', () => {
     expect(parseHostMessage(JSON.stringify(copy('')))).toEqual({ kind: 'copy', text: '' });
     expect(parseHostMessage(copy(42))).toBeNull();
     expect(parseHostMessage({ method: 'ui/copy' })).toBeNull();
+  });
+
+  it('formulário só com a ponte do servidor que segura o envio na página', () => {
+    const bridge = '<script id="hangar-host">const submit=HTMLFormElement.prototype.submit;'
+      + 'HTMLFormElement.prototype.submit=function(){if(this.method==="dialog")return submit.call(this)};</script>';
+    expect(pageSandbox(`<html><head>${bridge}</head><body><form></form></body></html>`)).toBe('allow-scripts allow-forms allow-modals');
+    // Servidor anterior: a ponte não segura o envio, e o sandbox continua barrando o formulário.
+    expect(pageSandbox('<html><head><script id="hangar-host"></script></head><body><form></form></body></html>'))
+      .toBe('allow-scripts allow-modals');
   });
 });
