@@ -70,7 +70,7 @@ impl AssetCache {
             };
             disk.bytes = Some(if now > cache.limit { cache.evict(&keep, &mut disk.rounds) } else { now });
         }).await;
-        if let Err(error) = done { tracing::warn!(code = "work_review_asset_cache_join", %error, "work_review: gravação no cache interrompida"); }
+        if let Err(error) = done { tracing::warn!(code = "work_review_asset_cache_join", error = &error as &dyn std::error::Error, "work_review: gravação no cache interrompida"); }
     }
 
     /// Rodada nova do ticket: as imagens das outras rodadas não voltam mais.
@@ -89,7 +89,7 @@ impl AssetCache {
                 if let Some(known) = disk.bytes.as_mut() { *known = known.saturating_sub(gone); }
             }
         }).await;
-        if let Err(error) = done { tracing::warn!(code = "work_review_asset_cache_join", %error, "work_review: limpeza das rodadas antigas interrompida"); }
+        if let Err(error) = done { tracing::warn!(code = "work_review_asset_cache_join", error = &error as &dyn std::error::Error, "work_review: limpeza das rodadas antigas interrompida"); }
     }
 
     /// Pastas de ticket com o arquivo mais novo e o tamanho de cada uma.
