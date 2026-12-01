@@ -259,7 +259,7 @@ pub fn rebuild_report(env: &AccountEnvironment, repo: &Path, dry: bool) -> Rebui
     let sources = match sources(env, repo) {
         Ok(sources) => sources,
         Err(error) => {
-            tracing::warn!(%error,"Varredura de fontes incompleta; espelhos preservados");
+            tracing::warn!(code = "skills_sources_unreadable", error = &error as &dyn std::error::Error, "Varredura de fontes incompleta; espelhos preservados");
             return RebuildReport {
                 stats: json!({"fontes":{"erro":1}}),
                 errors: BTreeMap::from([("fontes".into(),format!("{}: {error}",env.home.display()))]),
@@ -280,7 +280,7 @@ pub fn rebuild_report(env: &AccountEnvironment, repo: &Path, dry: bool) -> Rebui
         }
         result[target] = rebuild_one(&parent.join("skills-bridge"), &sources, &roots, dry)
             .unwrap_or_else(|error| {
-                tracing::warn!(target,%error,"Falha ao atualizar skills");
+                tracing::warn!(code = "skills_bridge_failed", target, error = &error as &dyn std::error::Error, "Falha ao atualizar skills");
                 errors.insert(target.into(),format!("{}: {error}",parent.join("skills-bridge").display()));
                 json!({"erro":1})
             });
@@ -305,7 +305,7 @@ pub fn rebuild_report(env: &AccountEnvironment, repo: &Path, dry: bool) -> Rebui
     let (target, bridge) = ("antigravity", agy_bridge(&env.home));
     if bridge.is_dir() {
         result[target] = rebuild_one(&bridge, &sources, &roots, dry).unwrap_or_else(|error| {
-            tracing::warn!(target,%error,"Falha ao atualizar skills");
+            tracing::warn!(code = "skills_bridge_failed", target, error = &error as &dyn std::error::Error, "Falha ao atualizar skills");
             errors.insert(target.into(),format!("{}: {error}",bridge.display()));
             json!({"erro":1})
         });

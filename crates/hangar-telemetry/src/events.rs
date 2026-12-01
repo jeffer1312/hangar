@@ -888,6 +888,64 @@ pub const TARGETS: &[&str] = &["self", "peer"];
 /// Desfecho da checagem de versão nova (`update_check`).
 pub const UPDATE_CHECK_RESULTS: &[&str] = &["up_to_date", "available", "failed", "skipped"];
 
+/// Motivo do `server_warn`, tirado do erro tipado do aviso: o `io::ErrorKind`, a trava do `.claude.json`
+/// (`lock_busy`, `lock_abandoned`) ou o status HTTP. Aviso que só traz texto sai `other`.
+pub const WARN_CAUSES: &[&str] = &[
+    "not_found", "permission_denied", "connection_refused", "connection_reset", "host_unreachable",
+    "network_unreachable", "connection_aborted", "not_connected", "addr_in_use", "addr_not_available", "network_down",
+    "broken_pipe", "already_exists", "would_block", "not_a_directory", "is_a_directory", "directory_not_empty",
+    "read_only_filesystem", "stale_network_file_handle", "invalid_input", "invalid_data", "timed_out", "write_zero",
+    "storage_full", "not_seekable", "quota_exceeded", "file_too_large", "resource_busy", "executable_file_busy",
+    "deadlock", "crosses_devices", "too_many_links", "invalid_filename", "argument_list_too_long", "interrupted",
+    "unsupported", "unexpected_eof", "out_of_memory",
+    "lock_busy", "lock_abandoned",
+    "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410", "http_413",
+    "http_422", "http_429", "http_4xx", "http_500", "http_501", "http_502", "http_503", "http_504", "http_5xx",
+    "other",
+];
+
+const IO_CAUSES: &[(std::io::ErrorKind, &str)] = {
+    use std::io::ErrorKind as K;
+    &[
+        (K::NotFound, "not_found"), (K::PermissionDenied, "permission_denied"),
+        (K::ConnectionRefused, "connection_refused"), (K::ConnectionReset, "connection_reset"),
+        (K::HostUnreachable, "host_unreachable"), (K::NetworkUnreachable, "network_unreachable"),
+        (K::ConnectionAborted, "connection_aborted"), (K::NotConnected, "not_connected"), (K::AddrInUse, "addr_in_use"),
+        (K::AddrNotAvailable, "addr_not_available"), (K::NetworkDown, "network_down"), (K::BrokenPipe, "broken_pipe"),
+        (K::AlreadyExists, "already_exists"), (K::WouldBlock, "would_block"), (K::NotADirectory, "not_a_directory"),
+        (K::IsADirectory, "is_a_directory"), (K::DirectoryNotEmpty, "directory_not_empty"),
+        (K::ReadOnlyFilesystem, "read_only_filesystem"), (K::StaleNetworkFileHandle, "stale_network_file_handle"),
+        (K::InvalidInput, "invalid_input"), (K::InvalidData, "invalid_data"), (K::TimedOut, "timed_out"),
+        (K::WriteZero, "write_zero"), (K::StorageFull, "storage_full"), (K::NotSeekable, "not_seekable"),
+        (K::QuotaExceeded, "quota_exceeded"), (K::FileTooLarge, "file_too_large"), (K::ResourceBusy, "resource_busy"),
+        (K::ExecutableFileBusy, "executable_file_busy"), (K::Deadlock, "deadlock"), (K::CrossesDevices, "crosses_devices"),
+        (K::TooManyLinks, "too_many_links"), (K::InvalidFilename, "invalid_filename"),
+        (K::ArgumentListTooLong, "argument_list_too_long"), (K::Interrupted, "interrupted"), (K::Unsupported, "unsupported"),
+        (K::UnexpectedEof, "unexpected_eof"), (K::OutOfMemory, "out_of_memory"),
+    ]
+};
+
+/// O motivo de um `io::ErrorKind`; `Other` e o tipo sem nome na lista saem `other`.
+pub fn io_cause(kind: std::io::ErrorKind) -> Code {
+    IO_CAUSES.iter().find(|(known, _)| *known == kind).map_or(Code::OTHER, |(_, cause)| Code(cause))
+}
+
+/// O motivo pelo nome da variante (`NotFound`), que é como o `kind = ?error.kind()` de um aviso chega ao log.
+pub fn io_cause_named(name: &str) -> Option<Code> {
+    IO_CAUSES.iter().find(|(kind, _)| format!("{kind:?}") == name).map(|(_, cause)| Code(cause))
+}
+
+/// O status HTTP de erro: os mais comuns pelo número, os outros pela centena; o que não é erro não tem motivo.
+pub fn http_cause(status: u64) -> Option<Code> {
+    let family = match status {
+        400..=499 => "http_4xx",
+        500..=599 => "http_5xx",
+        _ => return None,
+    };
+    let exact = Code::known(&format!("http_{status}"), WARN_CAUSES);
+    Some(if exact == Code::OTHER { Code::known(family, WARN_CAUSES) } else { exact })
+}
+
 /// O código de recurso de um pedido; `None` quando ele não conta.
 pub fn feature(method: &str, route: &str) -> Option<Code> {
     FEATURE_ROUTES.iter().find(|(m, template, _)| *m == method && *template == route).map(|(_, _, code)| Code(*code))
@@ -896,6 +954,23 @@ pub fn feature(method: &str, route: &str) -> Option<Code> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warn_cause_is_a_closed_name_from_the_kind_or_the_status() {
+        use std::io::ErrorKind;
+        assert_eq!(io_cause(ErrorKind::PermissionDenied).as_str(), "permission_denied");
+        assert_eq!(io_cause(ErrorKind::Other).as_str(), "other");
+        assert_eq!(io_cause_named("NotFound").map(Code::as_str), Some("not_found"));
+        assert_eq!(io_cause_named("Access is denied. (os error 5)"), None);
+        assert_eq!(http_cause(404).map(Code::as_str), Some("http_404"));
+        assert_eq!(http_cause(418).map(Code::as_str), Some("http_4xx"));
+        assert_eq!(http_cause(599).map(Code::as_str), Some("http_5xx"));
+        assert_eq!(http_cause(200), None);
+        for (kind, cause) in IO_CAUSES {
+            assert!(WARN_CAUSES.contains(cause), "{cause}");
+            assert_eq!(io_cause_named(&format!("{kind:?}")).map(Code::as_str), Some(*cause));
+        }
+    }
 
     #[test]
     fn context_values_pass_only_through_their_table() {
@@ -1057,7 +1132,7 @@ mod tests {
         names.extend(OpenStep::ALL.iter().map(|v| v.as_str()));
         names.extend(StartupStep::ALL.iter().map(|v| v.as_str()));
         names.extend([CLIENT_ROUTES, EFFORTS, CACHE, DICTATION_PROVIDERS, CLIENT_CODES, FAMILIES, ERROR_CLASSES, TARGETS,
-            UPDATE_CHECK_RESULTS, SERVER_CODES, WARN_CODES, WARN_MODULES].concat());
+            UPDATE_CHECK_RESULTS, SERVER_CODES, WARN_CODES, WARN_MODULES, WARN_CAUSES].concat());
         names.extend(API_ROUTES.iter().map(|(_, code)| *code));
         names.extend(PlacementOutcome::ALL.iter().map(|v| v.as_str()));
         names.extend(PLACEMENT_REASONS);

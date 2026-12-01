@@ -28,6 +28,7 @@ export const EVENTS: Record<string, [title: string, group: string, explain: stri
   update_step: ["Etapas da atualização", "saude", "Cada etapa da atualização: baixar, trocar a versão, rodar os passos e reiniciar."],
   update_failed_code: ["Falhas de atualização", "saude", "O código do erro de cada atualização que falhou."],
   server_startup: ["Subida do servidor", "saude", "Do início do servidor até ele aceitar pedidos, depois de ligar, reiniciar ou atualizar."],
+  server_warn: ["Avisos do log do servidor", "saude", "Avisos e erros do log do servidor que têm código fixo, por módulo e pelo motivo tirado do tipo do erro."],
   log_dropped: ["Linhas de log que sobraram", "saude", "Linhas novas de aviso ou erro que não couberam no teto de 100 por dia."],
   diary_dropped: ["Itens do diário que não couberam", "saude", "Registros de falha e passos do caminho cortados na máquina antes do envio do pacote."],
 };
@@ -100,7 +101,11 @@ export const VALUES: Record<string, Record<string, string>> = {
   client: { ios: "iPhone/iPad", android: "Android", pwa: "navegador", native: "app do PC", server: "servidor", other: "outro app" },
   kind: { lan: "rede local", tailscale: "Tailscale", connect: "Hangar Connect", public: "endereço público", disabled: "desligada",
     crash: "queda", update: "atualização", requested: "parada pedida" },
-  cause: { package: "troca de versão", terminal_out_of_memory: "sem memória", terminal_died: "terminal fechou" },
+  cause: { package: "troca de versão", terminal_out_of_memory: "sem memória", terminal_died: "terminal fechou",
+    permission_denied: "sem permissão", not_found: "não encontrado", already_exists: "já existe", timed_out: "tempo esgotado",
+    lock_busy: "trava do .claude.json ocupada", lock_abandoned: "trava do .claude.json largada", connection_refused: "conexão recusada",
+    connection_reset: "conexão caiu", storage_full: "disco cheio", resource_busy: "arquivo em uso", invalid_data: "dado ilegível",
+    unexpected_eof: "arquivo cortado", read_only_filesystem: "disco só leitura", other: "motivo sem tipo" },
   result: { updated: "atualizou", updated_manual: "atualizou (à mão)", up_to_date: "já estava em dia", failed: "falhou" },
   step: { download: "baixar", swap: "trocar a versão", steps: "rodar os passos", restart: "reiniciar", other: "outra" },
   route: { principal: "endereço principal", rede_local: "rede local", tailscale: "Tailscale", connect: "Hangar Connect",
@@ -133,7 +138,7 @@ export const VALUES: Record<string, Record<string, string>> = {
     "plugins.disable": "desligar plugin", "plugins.uninstall": "remover plugin", "plugins.marketplace_add": "adicionar loja de plugins",
     "integrations.add": "adicionar integração", resource_catalog: "abrir o catálogo de recursos" },
 };
-export const KEYS: Record<string, string> = { from: "de", to: "para", tool: "ferramenta", code: "código", model: "modelo", effort: "esforço", permission: "permissão", status: "resultado" };
+export const KEYS: Record<string, string> = { from: "de", to: "para", tool: "ferramenta", code: "código", model: "modelo", effort: "esforço", permission: "permissão", status: "resultado", cause: "motivo", module: "módulo" };
 // Sim/não que só vale dizer quando é "sim" (ou quando "não" é a notícia).
 export const FLAGS: Record<string, [yes: string | null, no: string | null]> = { steer: ["corrigindo o rumo", null], restore: ["restaurada", null], jev: ["com Jev", null], prewarm: ["pré-aquecida", null],
   worktree: ["em worktree", null], failed: ["falhou", null], error: ["com erro", "sem erro"], ok: ["deu certo", "falhou"] };

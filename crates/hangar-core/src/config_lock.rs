@@ -12,6 +12,37 @@ const STALE: Duration = Duration::from_secs(10);
 
 pub struct ConfigLock(Held);
 
+/// Por que a trava não veio. O texto é o de sempre; o tipo é o que a telemetria lê.
+#[derive(Debug)]
+pub enum LockError {
+    Busy,
+    Abandoned,
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for LockError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LockError::Busy => f.write_str("trava ocupada"),
+            LockError::Abandoned => f.write_str("trava largada"),
+            LockError::Io(error) => error.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for LockError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            LockError::Io(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<LockError> for String {
+    fn from(error: LockError) -> String { error.to_string() }
+}
+
 enum Held {
     Dir(PathBuf, Option<SystemTime>),
     // Fechar o arquivo solta a trava.
@@ -41,7 +72,7 @@ fn suffixed(file: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(lock)
 }
 
-pub fn lock_config(file: &Path) -> Result<ConfigLock, String> {
+pub fn lock_config(file: &Path) -> Result<ConfigLock, LockError> {
     let lock = lock_path(file);
     let deadline = Instant::now() + WAIT;
     loop {
@@ -55,27 +86,27 @@ pub fn lock_config(file: &Path) -> Result<ConfigLock, String> {
                 // data e apagar, outro processo pode trocá-la pela dele. O Claude Code a recupera sozinho.
                 let stale = std::fs::metadata(&lock).and_then(|m| m.modified()).ok()
                     .and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STALE);
-                if stale { return Err("trava largada".into()); }
-                if Instant::now() >= deadline { return Err("trava ocupada".into()); }
+                if stale { return Err(LockError::Abandoned); }
+                if Instant::now() >= deadline { return Err(LockError::Busy); }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(LockError::Io(e)),
         }
     }
 }
 
 /// Arquivo do Hangar que o Claude Code nunca trava: flock em `<arquivo real>.flock`. Um `kill -9` no
 /// meio não deixa trava para trás, ao contrário da pasta de `lock_config`.
-pub fn lock_owned(file: &Path) -> Result<ConfigLock, String> {
+pub fn lock_owned(file: &Path) -> Result<ConfigLock, LockError> {
     let lock = suffixed(file, ".flock");
-    let handle = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock).map_err(|e| e.to_string())?;
+    let handle = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock).map_err(LockError::Io)?;
     let deadline = Instant::now() + WAIT;
     loop {
         match handle.try_lock() {
             Ok(()) => return Ok(ConfigLock(Held::File { _handle: handle })),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            Err(TryLockError::WouldBlock) => return Err("trava ocupada".into()),
-            Err(TryLockError::Error(e)) => return Err(e.to_string()),
+            Err(TryLockError::WouldBlock) => return Err(LockError::Busy),
+            Err(TryLockError::Error(e)) => return Err(LockError::Io(e)),
         }
     }
 }
@@ -91,7 +122,7 @@ mod tests {
         let file = dir.path().join("computer-control.json");
         std::fs::create_dir(lock_path(&file)).unwrap();
         let held = lock_owned(&file).unwrap();
-        assert_eq!(lock_owned(&file).err().as_deref(), Some("trava ocupada"));
+        assert!(matches!(lock_owned(&file), Err(LockError::Busy)));
         drop(held);
         lock_owned(&file).unwrap();
     }
