@@ -29,14 +29,28 @@ pub fn register(
     jev: impl FnOnce() -> Result<Map<String, Value>, Error>,
     diary: Option<&Path>,
 ) -> Result<Registered, Error> {
-    let outcome = register_on(paths, crate::supported(), cfg!(windows), hyprland, jev);
+    let outcome = try_register(paths, hyprland, jev);
     if let Err(error) = &outcome {
-        tracing::warn!(code = FAILED, erro = error.code, msg = %error.msg, "Computer Use: registro do MCP falhou");
-        let line = json!({"evento": "computer_control.registrar", "nivel": "erro", "codigo": FAILED,
-            "erro": error.code, "detalhe": error.msg});
-        hangar_core::diag::record_blocking(diary, &[line], "computer control");
+        register_failed(error, diary);
     }
     outcome
+}
+
+/// `register` sem o diário: quem tenta de novo decide quando a falha vai a ele.
+pub fn try_register(
+    paths: &Paths,
+    hyprland: impl FnOnce() -> bool,
+    jev: impl FnOnce() -> Result<Map<String, Value>, Error>,
+) -> Result<Registered, Error> {
+    register_on(paths, crate::supported(), cfg!(windows), hyprland, jev)
+}
+
+/// A falha do registro no log e no diário, com código.
+pub fn register_failed(error: &Error, diary: Option<&Path>) {
+    tracing::warn!(code = FAILED, erro = error.code, msg = %error.msg, "Computer Use: registro do MCP falhou");
+    let line = json!({"evento": "computer_control.registrar", "nivel": "erro", "codigo": FAILED,
+        "erro": error.code, "detalhe": error.msg});
+    hangar_core::diag::record_blocking(diary, &[line], "computer control");
 }
 
 fn register_on(

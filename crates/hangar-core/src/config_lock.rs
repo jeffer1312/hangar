@@ -9,6 +9,16 @@ use std::time::{Duration, Instant, SystemTime};
 const WAIT: Duration = Duration::from_secs(1);
 /// Trava mais velha que isto foi largada por um processo morto (o `stale` padrão do `proper-lockfile`).
 const STALE: Duration = Duration::from_secs(10);
+/// Outro processo segura a trava.
+pub const BUSY: &str = "trava ocupada";
+/// Trava vencida: o Claude Code da conta a recupera sozinho.
+pub const LEFTOVER: &str = "trava largada";
+
+/// O erro, com o caminho na frente como os escritores o repassam, é de trava de outro processo: passa
+/// sozinho, e quem pode esperar tenta de novo.
+pub fn contended(error: &str) -> bool {
+    error.ends_with(BUSY) || error.ends_with(LEFTOVER)
+}
 
 pub struct ConfigLock(Held);
 
@@ -55,8 +65,8 @@ pub fn lock_config(file: &Path) -> Result<ConfigLock, String> {
                 // data e apagar, outro processo pode trocá-la pela dele. O Claude Code a recupera sozinho.
                 let stale = std::fs::metadata(&lock).and_then(|m| m.modified()).ok()
                     .and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STALE);
-                if stale { return Err("trava largada".into()); }
-                if Instant::now() >= deadline { return Err("trava ocupada".into()); }
+                if stale { return Err(LEFTOVER.into()); }
+                if Instant::now() >= deadline { return Err(BUSY.into()); }
                 std::thread::sleep(Duration::from_millis(20));
             }
             Err(e) => return Err(e.to_string()),
@@ -74,7 +84,7 @@ pub fn lock_owned(file: &Path) -> Result<ConfigLock, String> {
         match handle.try_lock() {
             Ok(()) => return Ok(ConfigLock(Held::File { _handle: handle })),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            Err(TryLockError::WouldBlock) => return Err("trava ocupada".into()),
+            Err(TryLockError::WouldBlock) => return Err(BUSY.into()),
             Err(TryLockError::Error(e)) => return Err(e.to_string()),
         }
     }

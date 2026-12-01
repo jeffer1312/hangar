@@ -11,6 +11,7 @@ use super::{
 use crate::accounts::environment::AccountEnvironment;
 use crate::orchestration::truthy;
 use hangar_computer_control_setup as setup;
+use hangar_core::config_lock::contended;
 
 /// Código da falha no diário e no log; a subida segue.
 pub const FAILURE: &str = "jev_startup_migration_failed";
@@ -19,15 +20,24 @@ const OLD_KEYS: &str = ".hangar/jev-chave-antiga-computer-use.json";
 const KEY: &str = "TYPESAFE_API_KEY";
 
 impl RuntimeConfig {
-    /// Uma vez por subida. Cada etapa que falha vai ao diário e ao log, e a seguinte roda mesmo assim.
-    pub fn startup_jev_migration(&self) {
+    /// Na subida. Cada etapa que falha vai ao diário e ao log, e a seguinte roda mesmo assim; a que parou
+    /// na trava de outro processo só vai ao diário na última tentativa (`last`). Diz se alguma parou nela.
+    pub fn startup_jev_migration(&self, last: bool) -> bool {
         // O auxiliar antigo antes do repasse: o repasse reescreve o `LLM_*` de onde ele é lido.
-        if let Err(error) = self.migrate_old_aux() {
-            report(&self.env, "auxiliar", &error);
+        let steps: [(&'static str, fn(&Self) -> Result<(), String>); 2] =
+            [("auxiliar", Self::migrate_old_aux), ("chave", Self::migrate_old_key)];
+        let mut busy = false;
+        for (step, run) in steps {
+            let Err(error) = run(self) else { continue };
+            if contended(&error) {
+                busy = true;
+                if !last {
+                    continue;
+                }
+            }
+            report(&self.env, step, &error);
         }
-        if let Err(error) = self.migrate_old_key() {
-            report(&self.env, "chave", &error);
-        }
+        busy
     }
 
     /// O auxiliar de antes da configuração única vira `jev_aux_*`, para quem lê o arquivo cru.

@@ -1,9 +1,12 @@
 //! O hcu (`hangar-computer-control-setup`) sem pedido: instala na subida se faltar e, de hora em hora,
 //! instala de novo se falhou ou atualiza sob os portões do Hangar. Relógio próprio: o `tick_inner` da
 //! atualização do Hangar sai cedo quando ele está em dia. Toda passada termina no registro do MCP.
+use std::future::Future;
 use std::sync::Arc;
+use std::time::Duration;
 
 use hangar_computer_control_setup as setup;
+use hangar_core::config_lock::contended;
 use serde_json::json;
 
 use crate::config_sync::runtime::RuntimeConfig;
@@ -17,6 +20,18 @@ const GATE: Gate = Gate {
     panicked: "computer_control_task_panicked",
     what: "computer control",
 };
+
+/// Esperas da subida quando um `.claude.json` está travado: as sessões restauradas o seguram em
+/// seguida, e sem isto a próxima tentativa seria a do relógio, 1 h depois.
+const BUSY_RETRY: [Duration; 7] = [
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+    Duration::from_secs(300),
+];
 
 /// Só a subida liga; nunca segura a subida. Falha já foi ao diário pelo crate.
 pub(crate) fn spawn(state: Arc<AppState>) {
@@ -33,15 +48,7 @@ async fn pass(state: Arc<AppState>, startup: bool) {
     let diary = crate::diag::diary_dir_in(&state.accounts.env);
     if startup {
         // A migração do Jev antes do registro: a entrada nasce com o Jev já migrado.
-        let migration = state.clone();
-        let migrated = tokio::task::spawn_blocking(move || match RuntimeConfig::from_state(&migration) {
-            Ok(runtime) => runtime.startup_jev_migration(),
-            Err(error) => crate::config_sync::jev_startup::report(&migration.accounts.env, "configuracao", &error),
-        })
-        .await;
-        if let Err(error) = migrated {
-            crate::update::auto_gate::panicked(diary.as_deref(), &GATE, "computer_control.migracao_jev", &error);
-        }
+        while_busy(|last| migrate_jev(state.clone(), last), tokio::time::sleep).await;
     }
     let paths = setup::Paths::new(state.accounts.env.home.clone(), Vec::new());
     let outcome = match crate::http_client().build() {
@@ -60,37 +67,88 @@ async fn pass(state: Arc<AppState>, startup: bool) {
             Ok(setup::Swapped::No)
         }
     };
-    swapped(&state, outcome).await;
+    swapped(&state, outcome, startup).await;
+}
+
+/// Repete `attempt` enquanto ele diz que parou na trava de outro processo, com as esperas de
+/// `BUSY_RETRY`; só a última tentativa recebe `true` e leva essa falha ao diário.
+async fn while_busy<A, F, S, W>(mut attempt: A, mut sleep: S)
+where
+    A: FnMut(bool) -> F,
+    F: Future<Output = bool>,
+    S: FnMut(Duration) -> W,
+    W: Future<Output = ()>,
+{
+    for delay in BUSY_RETRY {
+        if !attempt(false).await {
+            return;
+        }
+        sleep(delay).await;
+    }
+    attempt(true).await;
+}
+
+/// Uma tentativa da migração do Jev; diz se parou na trava.
+async fn migrate_jev(state: Arc<AppState>, last: bool) -> bool {
+    let diary = crate::diag::diary_dir_in(&state.accounts.env);
+    let migrated = tokio::task::spawn_blocking(move || match RuntimeConfig::from_state(&state) {
+        Ok(runtime) => runtime.startup_jev_migration(last),
+        Err(error) => {
+            crate::config_sync::jev_startup::report(&state.accounts.env, "configuracao", &error);
+            false
+        }
+    })
+    .await;
+    migrated.unwrap_or_else(|error| {
+        crate::update::auto_gate::panicked(diary.as_deref(), &GATE, "computer_control.migracao_jev", &error);
+        false
+    })
 }
 
 /// Toda passada da subida e do relógio passa aqui, com binário novo ou não: o registro roda em todas
-/// (o servidor pode subir antes do login gráfico) e refaz a entrada depois de cada troca.
-async fn swapped(state: &Arc<AppState>, outcome: Result<setup::Swapped, setup::Error>) {
+/// (o servidor pode subir antes do login gráfico) e refaz a entrada depois de cada troca. Na subida ele
+/// tenta de novo enquanto um `.claude.json` está travado.
+async fn swapped(state: &Arc<AppState>, outcome: Result<setup::Swapped, setup::Error>, startup: bool) {
     if let Ok(setup::Swapped::Yes { tag }) = outcome {
         tracing::info!(tag = %tag, "Computer Use: binário do pacote em {tag}");
     }
-    let diary = crate::diag::diary_dir_in(&state.accounts.env);
-    let state = state.clone();
-    if let Err(error) = tokio::task::spawn_blocking(move || register(&state)).await {
-        crate::update::auto_gate::panicked(diary.as_deref(), &GATE, "computer_control.registrar", &error);
+    if startup {
+        while_busy(|last| register_task(state.clone(), last), tokio::time::sleep).await;
+    } else {
+        register_task(state.clone(), true).await;
     }
 }
 
+/// Uma tentativa do registro fora das threads do runtime; diz se parou na trava.
+async fn register_task(state: Arc<AppState>, last: bool) -> bool {
+    let diary = crate::diag::diary_dir_in(&state.accounts.env);
+    tokio::task::spawn_blocking(move || register(&state, last)).await.unwrap_or_else(|error| {
+        crate::update::auto_gate::panicked(diary.as_deref(), &GATE, "computer_control.registrar", &error);
+        false
+    })
+}
+
 /// O registro sozinho com as contas do catálogo. Falha vai ao diário, nunca à tela.
-fn register(state: &AppState) {
+fn register(state: &AppState, last: bool) -> bool {
     match crate::computer_control::paths(state) {
-        Ok(paths) => register_in(state, &paths),
+        Ok(paths) => register_with(state, &paths, last),
         Err(error) => {
             tracing::warn!(code = "computer_control_register_failed", msg = %error.msg, "Computer Use: sem a lista de contas");
             let line = json!({"evento": "computer_control.registrar", "nivel": "erro",
                 "codigo": "computer_control_register_failed", "erro": error.code, "detalhe": error.msg});
             crate::diag::record_blocking(crate::diag::diary_dir_in(&state.accounts.env).as_deref(), &[line], "computer control");
+            false
         }
     }
 }
 
-/// Com os caminhos já resolvidos (a rota de alvos os tem); a falha o crate já mandou ao diário.
+/// Com os caminhos já resolvidos (a rota de alvos os tem); a falha vai ao diário.
 pub(crate) fn register_in(state: &AppState, paths: &setup::Paths) {
+    register_with(state, paths, true);
+}
+
+/// Fora da última tentativa (`last`), a falha na trava de outro processo não vai ao diário e volta `true`.
+fn register_with(state: &AppState, paths: &setup::Paths, last: bool) -> bool {
     let diary = crate::diag::diary_dir_in(&state.accounts.env);
     // O env do Jev relido sob a trava, como no PUT; só é pedido quando alguma entrada vai ser reescrita.
     let jev = || -> Result<_, setup::Error> {
@@ -98,15 +156,26 @@ pub(crate) fn register_in(state: &AppState, paths: &setup::Paths) {
         runtime.keep_keys_before_register().map_err(setup::Error::io)?;
         Ok(runtime.jev_env())
     };
-    if let Ok(setup::Registered::Written) = setup::register(paths, setup::hyprland_found, jev, diary.as_deref()) {
-        tracing::info!("Computer Use: MCP registrado");
+    match setup::try_register(paths, setup::hyprland_found, jev) {
+        Ok(setup::Registered::Written) => {
+            tracing::info!("Computer Use: MCP registrado");
+            false
+        }
+        Ok(_) => false,
+        Err(error) if !last && contended(&error.msg) => true,
+        Err(error) => {
+            setup::register_failed(&error, diary.as_deref());
+            false
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+    use std::sync::Mutex;
 
+    use hangar_core::config_lock::{ConfigLock, lock_config};
     use serde_json::Value;
 
     use super::*;
@@ -134,11 +203,88 @@ mod tests {
         std::fs::write(paths.install_json(), br#"{"tag": "v2.0.0"}"#).unwrap();
         let target = paths.targets_dir().join("vm-agent.json");
         std::fs::write(&target, br#"{"transport": "ssh", "host": "vm"}"#).unwrap();
-        swapped(&state(home.path()), Ok(setup::Swapped::Yes { tag: "v2.0.0".into() })).await;
+        swapped(&state(home.path()), Ok(setup::Swapped::Yes { tag: "v2.0.0".into() }), false).await;
         let data: Value = serde_json::from_str(&std::fs::read_to_string(paths.main_file()).unwrap()).unwrap();
         let entry = &data["mcpServers"][setup::NAME];
         assert_eq!(entry["command"], json!(paths.binary().to_string_lossy()));
         assert_eq!(entry["env"]["HCC_AGENT_CONFIG"], json!(target.to_string_lossy()));
+    }
+
+    /// Pacote instalado com um alvo cadastrado: o registro grava a entrada no `~/.claude.json`.
+    fn installed(home: &std::path::Path) -> setup::Paths {
+        let paths = setup::Paths::new(home.to_owned(), Vec::new());
+        std::fs::create_dir_all(paths.targets_dir()).unwrap();
+        std::fs::write(paths.binary(), b"\x7fELF").unwrap();
+        std::fs::write(paths.install_json(), br#"{"tag": "v2.0.0"}"#).unwrap();
+        std::fs::write(paths.targets_dir().join("vm-agent.json"), br#"{"transport": "ssh", "host": "vm"}"#).unwrap();
+        std::fs::write(paths.main_file(), b"{}").unwrap();
+        paths
+    }
+
+    /// Relógio falso: anota cada espera e, se `release`, solta na primeira a trava que outro processo segurava.
+    fn fake_sleep(lock: ConfigLock, release: bool, slept: Arc<Mutex<Vec<Duration>>>) -> impl FnMut(Duration) -> std::future::Ready<()> {
+        let mut lock = Some(lock);
+        move |delay| {
+            slept.lock().unwrap().push(delay);
+            if release {
+                lock.take();
+            }
+            std::future::ready(())
+        }
+    }
+
+    fn diary_count(state: &AppState, code: &str) -> usize {
+        let Some(dir) = crate::diag::diary_dir_in(&state.accounts.env) else { return 0 };
+        let Ok(files) = std::fs::read_dir(dir) else { return 0 };
+        files.map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap().matches(code).count()).sum()
+    }
+
+    fn entry(paths: &setup::Paths) -> Option<Value> {
+        let data: Value = serde_json::from_str(&std::fs::read_to_string(paths.main_file()).unwrap()).unwrap();
+        data["mcpServers"].get(setup::NAME).cloned()
+    }
+
+    /// Subida com o `.claude.json` travado por uma sessão: o registro tenta de novo em 2 s, não 1 h
+    /// depois, e a tentativa que parou na trava não vai ao diário.
+    #[tokio::test]
+    async fn a_busy_claude_json_at_startup_registers_after_a_short_wait() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = installed(home.path());
+        let state = state(home.path());
+        let slept = Arc::new(Mutex::new(Vec::new()));
+        let lock = lock_config(&paths.main_file()).unwrap();
+        while_busy(|last| register_task(state.clone(), last), fake_sleep(lock, true, slept.clone())).await;
+        assert_eq!(*slept.lock().unwrap(), [Duration::from_secs(2)]);
+        assert_eq!(entry(&paths).unwrap()["command"], json!(paths.binary().to_string_lossy()));
+        assert_eq!(diary_count(&state, "computer_control_register_failed"), 0);
+    }
+
+    /// A trava que nunca sai: as esperas sobem até 5 min, e só a última tentativa vai ao diário.
+    #[tokio::test]
+    async fn a_claude_json_that_stays_busy_gives_up_with_one_diary_line() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = installed(home.path());
+        let state = state(home.path());
+        let slept = Arc::new(Mutex::new(Vec::new()));
+        let lock = lock_config(&paths.main_file()).unwrap();
+        while_busy(|last| register_task(state.clone(), last), fake_sleep(lock, false, slept.clone())).await;
+        let seconds: Vec<u64> = slept.lock().unwrap().iter().map(Duration::as_secs).collect();
+        assert_eq!(seconds, [2, 5, 10, 30, 60, 120, 300]);
+        assert_eq!(entry(&paths), None);
+        assert_eq!(diary_count(&state, "computer_control_register_failed"), 1);
+    }
+
+    /// A migração do Jev da subida com o `.claude.json` travado também tenta de novo em 2 s, sem diário.
+    #[tokio::test]
+    async fn a_busy_claude_json_at_startup_migrates_the_jev_after_a_short_wait() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = installed(home.path());
+        let state = state(home.path());
+        let slept = Arc::new(Mutex::new(Vec::new()));
+        let lock = lock_config(&paths.main_file()).unwrap();
+        while_busy(|last| migrate_jev(state.clone(), last), fake_sleep(lock, true, slept.clone())).await;
+        assert_eq!(*slept.lock().unwrap(), [Duration::from_secs(2)]);
+        assert_eq!(diary_count(&state, crate::config_sync::jev_startup::FAILURE), 0);
     }
 
     /// Sem binário a passada não grava nada.
@@ -148,7 +294,7 @@ mod tests {
         let paths = setup::Paths::new(home.path().to_owned(), Vec::new());
         std::fs::create_dir_all(paths.targets_dir()).unwrap();
         std::fs::write(paths.targets_dir().join("vm-agent.json"), b"{}").unwrap();
-        swapped(&state(home.path()), Ok(setup::Swapped::No)).await;
+        swapped(&state(home.path()), Ok(setup::Swapped::No), false).await;
         assert!(!paths.main_file().exists());
     }
 }

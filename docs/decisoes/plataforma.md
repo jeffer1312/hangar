@@ -808,6 +808,15 @@ Decisões do usuário:
   e o MCP nunca ligava sem a pessoa cadastrar "este computador". Agora, sem alvo e sem o Hangar ter
   registrado nem a pessoa ter desligado, o registro cria `targets/windows-agent.json` (local, o
   mesmo da tela) e liga com ele. Linux fora do Hyprland segue sem alvo: o agente local só roda lá.
+- **Trava do `.claude.json` na subida (30/11/2026).** A telemetria de 01/12 mostrou o registro
+  (`computer_control_register_failed`, 10 máquinas, 47 vezes) e a migração do Jev
+  (`jev_startup_migration_failed`, 9 máquinas, 20 vezes) falhando com "trava ocupada"/"trava
+  largada", no Linux e no Windows: as sessões restauradas na subida seguram a trava em seguida, a
+  espera de 1 s de `lock_config` não basta, e a próxima tentativa era a do relógio, 1 h depois.
+  Agora, só na passada da subida, falha por trava de outro processo (`config_lock::contended`) tenta
+  de novo após 2 s, 5 s, 10 s, 30 s, 1 min, 2 min e 5 min, numa tarefa à parte (a subida do servidor
+  não espera), e só a última tentativa vai ao diário. A espera de 1 s de quem segura a trava no
+  caminho quente não mudou.
 - **P4.** `POST /api/computer-control/install` responde 410 `erro_computer_control_update_app`
   ("Atualize o app: o Computer Use agora é instalado sozinho"); `PUT` com `mode: "local"`, 400 com
   o mesmo código. Nativo e web perderam o botão Instalar.
