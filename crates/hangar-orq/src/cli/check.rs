@@ -20,11 +20,24 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(900);
 
 /// Cada comando no repositório, saída no `log`; para na primeira falha e devolve a frase dela.
 pub(crate) fn run_checks(repo: &Path, commands: &[String], log: &Path) -> io::Result<(bool, String)> {
+    run_checks_beating(repo, commands, log, None)
+}
+
+/// `run_checks` que toca `beat` antes de cada comando: a idade dele separa a passada lenta da presa.
+pub(crate) fn run_checks_beating(
+    repo: &Path,
+    commands: &[String],
+    log: &Path,
+    beat: Option<&Path>,
+) -> io::Result<(bool, String)> {
     if let Some(parent) = log.parent() {
         fs::create_dir_all(parent)?;
     }
     let mut file = fs::File::create(log)?;
     for line in commands {
+        if let Some(beat) = beat {
+            touch(beat);
+        }
         file.write_all(format!("$ {line}\n").as_bytes())?;
         file.flush()?;
         let mut command = process::shell(line, repo);
@@ -39,6 +52,14 @@ pub(crate) fn run_checks(repo: &Path, commands: &[String], log: &Path) -> io::Re
         }
     }
     Ok((true, String::new()))
+}
+
+/// Batimento, não passo: arquivo que não se toca faz o vigia, no pior caso, alarmar tarde.
+pub(crate) fn touch(path: &Path) {
+    let _ = fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_modified(std::time::SystemTime::now()));
 }
 
 pub(crate) fn record_check(d: &Path, task: &Integer, commit: &str, ok: bool, log: &str) -> io::Result<()> {

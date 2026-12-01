@@ -12,16 +12,20 @@ use super::{Failure, Report, run};
 pub(crate) fn take(dir: Option<&str>, parsed: &super::args::Parsed) -> Result<Report, Failure> {
     parsed.choice(0, "action", &["take"])?;
     let d = run::base_dir(dir)?;
-    match take_batch(&d)? {
+    match take_batch(&d, false, None)? {
         Some(line) => Ok(Report::line(line)),
         None => Ok(Report::line("no pending proof")),
     }
 }
 
-/// A linha do lote, ou `None` sem prova pendente.
-fn take_batch(d: &Path) -> Result<Option<String>, Failure> {
+/// As provas pendentes (ou `given`) viram o próximo lote; a linha dele, ou `None` sem prova
+/// pendente. `dry`: só a linha, nada gravado.
+pub(crate) fn take_batch(d: &Path, dry: bool, given: Option<&[Value]>) -> Result<Option<String>, Failure> {
     let batches = run::jsonl(&d.join("prova-lotes.jsonl"))?;
-    let pending = pending_proofs(d, &batches)?;
+    let pending = match given {
+        Some(given) => given.to_vec(),
+        None => pending_proofs(d, &batches)?,
+    };
     if pending.is_empty() {
         return Ok(None);
     }
@@ -32,14 +36,16 @@ fn take_batch(d: &Path) -> Result<Option<String>, Failure> {
     let base = plan.parent().unwrap_or(&plan).to_owned();
     let n = batches.len() + 1;
     let tasks: Vec<Value> = pending.iter().map(|p| task_of(p).clone()).collect();
-    let record = json!({"ts": run::now(), "lote": n, "tasks": tasks});
-    fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(d.join("prova-lotes.jsonl"))?
-        .write_all(format!("{}\n", pyjson::dumps(&record, false)).as_bytes())?;
-    let names: Vec<String> = pending.iter().map(|p| format!("T{}", py::py_str(task_of(p)))).collect();
-    run::journal_append(d, &format!("proof batch {n} taken: {}", names.join(" ")))?;
+    if !dry {
+        let record = json!({"ts": run::now(), "lote": n, "tasks": tasks});
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(d.join("prova-lotes.jsonl"))?
+            .write_all(format!("{}\n", pyjson::dumps(&record, false)).as_bytes())?;
+        let names: Vec<String> = pending.iter().map(|p| format!("T{}", py::py_str(task_of(p)))).collect();
+        run::journal_append(d, &format!("proof batch {n} taken: {}", names.join(" ")))?;
+    }
     let items: Vec<String> = pending
         .iter()
         .map(|p| {
@@ -79,13 +85,15 @@ mod tests {
             "{\"task\": 1, \"roteiro\": \"r/1.md\", \"hash\": \"aaaaaaaaaaaaaaaa\"}\n{\"task\": 2, \"roteiro\": \"./r/2.md\", \"hash\": \"0123456789abcdef\"}\n",
         )
         .unwrap();
-        let line = take_batch(d).unwrap().unwrap();
+        assert!(take_batch(d, true, None).unwrap().unwrap().starts_with("lote 2: T2 "));
+        assert!(!fs::read_to_string(d.join("prova-lotes.jsonl")).unwrap().contains("\"lote\": 2"), "dry grava nada");
+        let line = take_batch(d, false, None).unwrap().unwrap();
         let base = hangar_core::fs::without_verbatim(fs::canonicalize(d.join("plano")).unwrap());
         let roteiro = run::normalize(&base.join("r").join("2.md"));
         assert_eq!(line, format!("lote 2: T2 {} 0123456789ab", roteiro.display()));
         let lotes = fs::read_to_string(d.join("prova-lotes.jsonl")).unwrap();
         let last = lotes.lines().last().unwrap();
         assert!(last.starts_with("{\"ts\": \"") && last.ends_with("\", \"lote\": 2, \"tasks\": [2]}"), "{last}");
-        assert!(take_batch(d).unwrap().is_none());
+        assert!(take_batch(d, false, None).unwrap().is_none());
     }
 }

@@ -473,7 +473,7 @@ PY
 orq_log() { ORQ_DIR="$ORQD" "$ORQ" log "$1" >/dev/null 2>>"$CP_VIGIA_LOG"; }
 # The orchestrator mid-pass (merge + Integração: outlast a cycle) holds advance.lock. Read from
 # /proc/locks, never by taking the lock: a probe holding it makes a starting pass give up.
-# The pass touches the lock before each merge and check, each bounded by orq.py's 900 s: a lock
+# The pass touches the lock before each merge and check, each bounded by the orq's 900 s: a lock
 # untouched for twice that is a stuck pass, and "nobody has the ball" must fire again.
 # ponytail: matched by inode only; add the device if two filesystems ever collide.
 ADVANCE_STUCK_S=${CP_VIGIA_ADVANCE_STUCK_S:-1800}

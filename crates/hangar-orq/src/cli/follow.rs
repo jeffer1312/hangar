@@ -132,7 +132,7 @@ fn session_ids(home: &Path, name: &str) -> Result<Map<String, Value>, String> {
 }
 
 /// O texto do aviso do painel: ninguém responde a ele como se fosse uma sessão.
-fn orchestrator_tag(d: &Path) -> Result<String, Failure> {
+pub(crate) fn orchestrator_tag(d: &Path) -> Result<String, Failure> {
     let events = run::events(d)?;
     let start = events.iter().rev().find(|e| crate::kind(e) == "execucao_inicio");
     let gid = start
@@ -178,10 +178,10 @@ pub(crate) fn advance_not_started(d: &Path, after: &str, task: &Value, error: &s
 pub(crate) fn spawn_advance(d: &Path) -> Option<String> {
     let started = (|| -> io::Result<()> {
         let log = fs::OpenOptions::new().create(true).append(true).open(d.join("advance.log"))?;
-        let router = router()?;
-        let mut command = Command::new("sh");
+        // O próprio `hangar-server`: o `ORQ_ROUTER` herdado leva a passada até os moldes de kick-off.
+        let mut command = Command::new(std::env::current_exe()?);
         command
-            .arg(router)
+            .arg("orq")
             .arg("--dir")
             .arg(run::resolve(d))
             .arg("advance")
@@ -203,8 +203,8 @@ pub(crate) fn spawn_advance(d: &Path) -> Option<String> {
     }
 }
 
-/// O roteador que chamou este processo (ele exporta `ORQ_ROUTER`): o `advance` ainda roda no
-/// `orq.py` e só o roteador sabe chegar lá, e o pacote de revisão o cita no comando do veredito.
+/// O roteador que chamou este processo (ele exporta `ORQ_ROUTER`): o pacote de revisão o cita no
+/// comando do veredito, e a passada do `advance` acha os moldes de kick-off ao lado dele.
 pub(crate) fn router() -> io::Result<PathBuf> {
     let installed = crate::common::home().join(".claude").join("skills").join("orquestrar").join("scripts").join("orq");
     std::env::var_os("ORQ_ROUTER")
@@ -224,7 +224,14 @@ fn detach(command: &mut Command) {
             command.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW: o Ctrl+C do console de quem chamou não a
+        // alcança, e nenhuma janela abre.
+        command.creation_flags(0x0000_0200 | 0x0800_0000);
+    }
+    #[cfg(not(any(unix, windows)))]
     let _ = command;
 }
 

@@ -1,6 +1,7 @@
 //! `hangar-server orq`: o condutor da orquestração, subcomando a subcomando, no lugar do `orq.py`.
 //! Flags, saídas, códigos de saída e o prefixo `orq: ` no stderr são os do `orq.py`: o roteador
 //! `skills/orquestrar/scripts/orq` manda para cá só o que está em [`PORTED`].
+mod advance;
 mod args;
 mod batch;
 mod check;
@@ -49,10 +50,11 @@ pub const PORTED: &[&str] = &[
     "apply-patch",
     "review-package",
     "notify",
+    "advance",
 ];
 
 /// Os que ainda rodam no `orq.py`: nome conhecido, mas recusado aqui com o caminho certo.
-const NOT_PORTED: &[&str] = &["advance"];
+const NOT_PORTED: &[&str] = &[];
 
 const USAGE: &str = "usage: orq [-h] [--dir DIR] <command> ...";
 
@@ -177,6 +179,7 @@ fn dispatch(args: &[String]) -> Result<Command, Failure> {
         "apply-patch" => patch::apply_patch(dir, &parsed)?,
         "review-package" => review::review_package(dir, &parsed)?,
         "notify" => notify::notify(dir, &parsed)?,
+        "advance" => advance::advance(dir, &parsed)?,
         _ => unreachable!("todo subcomando de PORTED tem ramo"),
     };
     Ok(Command::Done(report))
@@ -222,6 +225,7 @@ fn options(sub: &str) -> &'static [Opt] {
         "lock" | "screen" => &[Value("owner"), Value("wait-min")],
         "log" => &[Value("task")],
         "notify" => &[Flag("alarm")],
+        "advance" => &[Flag("detach")],
         "podar" => &[Flag("apply"), Flag("check")],
         "init" => &[
             Value("arbiter"),

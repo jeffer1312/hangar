@@ -111,10 +111,31 @@ pub(crate) fn ask(config: &Config, text: &str) -> Result<Answer, String> {
     if config.key.is_empty() {
         return Err("no key".into());
     }
-    let chars: Vec<char> = text.chars().collect();
-    let state: String = chars[chars.len().saturating_sub(STATE_CHARS)..].iter().collect();
-    let body = json!({"model": config.model, "state": state, "questions": QUESTIONS.clone()});
+    let body = json!({"model": config.model, "state": state(text), "questions": QUESTIONS.clone()});
     read(&post(config, pyjson::dumps(&body, false).into_bytes())?)
+}
+
+/// A vencedora da pergunta `choice` `name` quando o Jev tem certeza (`min_p`); `None` na dúvida,
+/// em `none`, sem chave ou em qualquer falha: aí decide a regra de quem chamou.
+pub(crate) fn pick(config: &Config, text: &str, name: &str, question: &Value, min_p: f64) -> Option<String> {
+    if config.key.is_empty() {
+        return None;
+    }
+    let mut questions = serde_json::Map::new();
+    questions.insert(name.to_owned(), question.clone());
+    let body = json!({"model": config.model, "state": state(text), "questions": Value::Object(questions)});
+    let reply = post(config, pyjson::dumps(&body, false).into_bytes()).ok()?;
+    let answer = reply.get("answers")?.get(name)?;
+    let choice = answer.get("choice")?.as_str()?;
+    let p = answer.get("probabilities").and_then(|ps| ps.get(choice)).map_or(Some(0.0), |p| float(p).ok())?;
+    let known = question["criteria"].get(choice).is_some();
+    (known && choice != "none" && p >= min_p).then(|| choice.to_owned())
+}
+
+/// O Jev lê só o fim de um texto longo.
+fn state(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    chars[chars.len().saturating_sub(STATE_CHARS)..].iter().collect()
 }
 
 fn post(config: &Config, body: Vec<u8>) -> Result<Value, String> {
@@ -388,5 +409,44 @@ mod tests {
     fn no_key_asks_nothing() {
         let config = Config { key: String::new(), url: "http://127.0.0.1:1/".into(), model: "m".into() };
         assert_eq!(ask(&config, "x").unwrap_err(), "no key");
+        assert_eq!(pick(&config, "x", "red", &json!({"criteria": {"back": "b"}}), 0.85), None);
+    }
+
+    #[test]
+    fn pick_takes_a_sure_known_choice_and_nothing_else() {
+        use std::io::{Read, Write};
+        let question = json!({"type": "choice", "criteria": {"back": "b", "retry": "r", "none": "n"}});
+        let cases = [
+            (json!({"choice": "retry", "probabilities": {"retry": 0.95}}), Some("retry")),
+            (json!({"choice": "retry", "probabilities": {"retry": 0.5}}), None),
+            (json!({"choice": "none", "probabilities": {"none": 0.99}}), None),
+            (json!({"choice": "outra", "probabilities": {"outra": 0.99}}), None),
+        ];
+        for (reply, want) in cases {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/v1/systemone", listener.local_addr().unwrap());
+            let body = json!({"answers": {"red": reply}}).to_string();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut seen = Vec::new();
+                let mut buf = [0u8; 4096];
+                // O corpo do pedido termina no fecho do JSON: basta ler até ele.
+                while !String::from_utf8_lossy(&seen).ends_with('}') {
+                    let n = stream.read(&mut buf).unwrap();
+                    if n == 0 {
+                        break;
+                    }
+                    seen.extend_from_slice(&buf[..n]);
+                }
+                let head = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len());
+                stream.write_all(head.as_bytes()).unwrap();
+                stream.write_all(body.as_bytes()).unwrap();
+                String::from_utf8_lossy(&seen).into_owned()
+            });
+            let config = Config { key: "k".into(), url, model: "m".into() };
+            assert_eq!(pick(&config, "integração vermelha", "red", &question, 0.85).as_deref(), want);
+            let request = server.join().unwrap();
+            assert!(request.contains("\"criteria\": {\"back\""), "{request}");
+        }
     }
 }
