@@ -5,10 +5,10 @@
 for ((i=2; i<=$#; i++)); do
     j=$((i-1))
     if [[ "${!j}" == --crate-name && "${!i}" == hangar_server ]] && command -v flock >/dev/null; then
-        trava="${HANGAR_BUILD_LOCK:-/tmp/hangar-build.lock}.server"
+        lock="${HANGAR_BUILD_LOCK:-/tmp/hangar-build.lock}.server"
         # Sem a trava, o cargo-pinned já deu todos os núcleos: compilar seria rodar as duas cópias juntas.
-        { exec {fd}>"$trava" && flock "$fd"; } ||
-            { echo "cargo-worktree-rustc: sem a trava $trava do hangar_server" >&2; exit 1; }
+        { exec {fd}>"$lock" && flock "$fd"; } ||
+            { echo "cargo-worktree-rustc: sem a trava $lock do hangar_server" >&2; exit 1; }
         break
     fi
 done
