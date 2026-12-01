@@ -71,7 +71,7 @@ async fn read(dir: &Path, name: &str) -> Result<Value,()> {
         let text = match tokio::fs::read_to_string(&path).await {
             Ok(text) => text,
             Err(error) => {
-                tracing::warn!(code="browser_sidecar_unreadable",path=%path.display(),%error,"sidecar de navegador ilegivel");
+                tracing::warn!(code="browser_sidecar_unreadable",path=%path.display(),error = &error as &dyn std::error::Error,"sidecar de navegador ilegivel");
                 continue;
             },
         };
