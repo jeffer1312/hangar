@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { parseStatusLine, getPiModels, getKimiModels, getCodexModels, setModelEffort, setPiModel, setKimiModel, setCodexModel } from '@hangar/core';
 import { chatStore } from '../../stores/chat';
 import { useServers } from '../../stores/servers';
+import { useSessions } from '../../stores/sessions';
 import * as m from '../../paraglide/messages';
 import type { PillMenuItem } from './PillMenu';
 import { claudeEfforts, pillLabels, semEsforco, type Chosen } from './pills';
@@ -21,7 +22,9 @@ export function useEffortControl({ serverId, name, provider, model, chosen, onCh
   const chat = chatStore(serverId, name);
   const server = useServers((s) => s.servers.find((x) => x.id === serverId) ?? null);
   const statusLine = chat.use((s) => s.statusLine);
-  const statusFields = useMemo(() => parseStatusLine(statusLine), [statusLine]);
+  const session = useSessions((s) => s.rows.find((row) => row.serverId === serverId && row.name === name) ?? null);
+  // A sessão leva o esforço que a lista resolveu, que vale também sem a barra do Hangar.
+  const statusFields = useMemo(() => parseStatusLine(statusLine, session), [statusLine, session]);
 
   const isCodex = provider === 'codex';
   const isPi = provider === 'pi' || provider === 'omp';

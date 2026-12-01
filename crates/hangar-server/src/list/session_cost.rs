@@ -22,6 +22,8 @@ struct Entry {
     cost: Option<f64>,
     /// Conta pedida e ainda não feita: no máximo uma por transcript na fila.
     busy: bool,
+    /// A versão da pasta dos subagentes e os arquivos listados nela.
+    listed: Option<(Option<FileKey>, Vec<PathBuf>)>,
 }
 
 #[derive(Default)]
@@ -32,11 +34,23 @@ pub(crate) struct SessionCosts {
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
-fn version(transcript: &Path) -> Version {
-    crate::costs::claude::session_files(transcript).into_iter().map(|path| {
-        let key = std::fs::metadata(&path).ok().and_then(|m| super::facts_files::file_key(&m));
-        (path, key)
+fn version(files: &[PathBuf]) -> Version {
+    files.iter().map(|path| {
+        let key = std::fs::metadata(path).ok().and_then(|m| super::facts_files::file_key(&m));
+        (path.clone(), key)
     }).collect()
+}
+
+/// Os arquivos da sessão, relistados só quando a pasta dos subagentes muda (ou mudou há pouco: o mtime não
+/// separa duas escritas no mesmo instante).
+fn files<'a>(listed: &'a mut Option<(Option<FileKey>, Vec<PathBuf>)>, transcript: &Path) -> &'a [PathBuf] {
+    let dir = std::fs::metadata(transcript.with_extension("").join("subagents")).ok();
+    let key = dir.as_ref().and_then(super::facts_files::file_key);
+    let racy = key.is_some_and(|(modified, _)| modified.elapsed().is_ok_and(|age| age < super::facts_files::RACY_WINDOW));
+    if racy || listed.as_ref().is_none_or(|(seen, _)| *seen != key) {
+        *listed = Some((key, crate::costs::claude::session_files(transcript)));
+    }
+    listed.as_ref().map_or(&[], |(_, files)| files.as_slice())
 }
 
 impl SessionCosts {
@@ -82,8 +96,8 @@ impl SessionCosts {
             // Motor: a tarifa da Anthropic não vale para o modelo do provedor; a statusline também esconde o 💵.
             if row.engine.as_deref().is_some_and(|engine| !engine.is_empty()) { continue; }
             let Some(transcript) = row.jsonl.clone().filter(|jsonl| !jsonl.is_empty()) else { continue };
-            let version = version(Path::new(&transcript));
             let entry = entries.entry(transcript.clone()).or_default();
+            let version = version(files(&mut entry.listed, Path::new(&transcript)));
             if entry.done.as_ref() != Some(&version) && !entry.busy && jobs.send((transcript.clone(), version)).is_ok() {
                 entry.busy = true;
             }

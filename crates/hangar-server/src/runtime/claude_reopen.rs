@@ -682,7 +682,7 @@ impl RuntimeRegistry {
     pub async fn claude_model_in_use(&self,name:&str) -> Option<String> {
         if let Some((_,view))=self.claude_headless_view(name).await {return view["model"].as_str().filter(|m|!m.is_empty()).map(str::to_owned);}
         let (target,_)=self.claude_terminal_entry(name).await?;
-        super::lifecycle::terminal_choices(&target,None).ok()?.model.filter(|m|!m.is_empty())
+        super::lifecycle::terminal_model(&target)
     }
 
     /// A sessão Claude `name` está sem terminal (tem sidecar)? `None` com o sidecar ilegível.

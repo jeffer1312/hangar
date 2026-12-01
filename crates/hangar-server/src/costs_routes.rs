@@ -317,6 +317,10 @@ pub async fn session_cost(
         Ok(info) => {
             let info = info.filter(|info| matches!(info.provider.as_str(), "codex" | "claude" | "claude-headless"));
             let codex = info.as_ref().is_none_or(|info| info.provider == "codex");
+            // Motor: a tarifa da Anthropic não vale para o modelo do provedor; a lista e a statusline também o escondem.
+            let engine = !codex && info.as_ref().is_some_and(|info| !info.session_key.is_empty()
+                && crate::session_open::record::read(&state.accounts.env.home, &info.session_key).ok().flatten()
+                    .is_some_and(|spec| matches!(spec.account, hangar_session_open_policy::Account::Engine { .. })));
             match info.and_then(|info| info.jsonl).filter(|path| !path.as_os_str().is_empty()) {
                 None => Ok(Prepared::Missing(if codex { "Codex session not found" } else { "Claude session not found" })),
                 Some(transcript) => {
@@ -329,7 +333,9 @@ pub async fn session_cost(
                             }
                             Err(_) => return Err(FailureReason::Io),
                         };
-                        let cost = if codex {
+                        let cost = if engine {
+                            session_cost::SessionCost { cost_usd: None, missing_models: Vec::new(), has_usage: false }
+                        } else if codex {
                             let index = worker.costs.index().map_err(|error| error_reason(&error))?;
                             let rows = codex::try_session_rows(index, &path, worker.costs.areas())
                                 .map_err(|error| error_reason(&CollectError::Index(error)))?;

@@ -192,6 +192,14 @@ pub fn terminal_choices(target:&super::terminal::TerminalTarget,opened_effort:Op
     Ok(choices)
 }
 
+/// Só o modelo da statusline desta vida, sem ler o transcript.
+pub fn terminal_model(target:&super::terminal::TerminalTarget)->Option<String> {
+    let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64();
+    let dirs=[target.metadata.config_dir.clone()];
+    crate::list::choices::sidecar(&crate::list::choices::Inputs {conversation:Some(&target.binding.conversation),config_dirs:&dirs,now,
+        life_start:Some(target.metadata.cut(target.created)),..Default::default()})?.model.filter(|m|!m.is_empty())
+}
+
 pub fn target_value(target:&super::terminal::TerminalTarget)->serde_json::Value {
     serde_json::json!({"key":target.key,"generation":target.generation,"name":target.name,"binding":target.binding,
         "lease_path":target.lease_path,"state_path":target.state_path,"projection_dir":target.projection_dir,"transcript":target.transcript,"created":target.created,
