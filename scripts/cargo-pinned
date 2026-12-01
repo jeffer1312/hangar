@@ -106,6 +106,20 @@ if [[ "$alvo" == "$proprio" ]]; then
         export CARGO_TARGET_DIR="$alvo"
     fi
 fi
+# O `cargo test` não gera a biblioteca dinâmica do hangar-auth, que o par publicado no fim exige: ela
+# sai antes, de um build com o mesmo perfil e o mesmo target, na mesma trava.
+auth=()
+if [[ "${1:-}" == test && " $* " != *" --workspace "* && " $* " == *" hangar-server "* ]]; then
+    auth=(build -p hangar-auth --lib)
+    for ((i=1; i<${#args[@]}; i++)); do
+        case "${args[i]}" in
+            --) break ;;
+            --release|-r|--locked|--offline|--frozen|--profile=*|--target=*|--target-dir=*|--manifest-path=*)
+                auth+=("${args[i]}") ;;
+            --profile|--target|--target-dir|--manifest-path) auth+=("${args[i]}" "${args[i+1]}"); i=$((i+1)) ;;
+        esac
+    done
+fi
 if [[ -n "$cache_mode" ]]; then
     export RUSTC_WORKSPACE_WRAPPER="$raiz/scripts/cargo-worktree-rustc"
 else
@@ -177,13 +191,22 @@ compila() {   # $@ = prefixo antes do nice: vazio ou o escopo com teto
     statuses=("${PIPESTATUS[@]}")
     set -e
 }
-compila "${teto[@]}"
-# A sonda passou mas o escopo não abriu (o cargo nem começou): compila de novo sem teto. Saída por
-# sinal (Ctrl-C, término) é interrupção, não escopo.
-if (( ${#teto[@]} && statuses[0] != 0 && statuses[0] <= 128 )) && [[ ! -e "$marca" ]]; then
-    echo "cargo-pinned: o escopo de memória não abriu; compilando sem teto" >&2
-    compila
+run_cargo() {
+    compila "${teto[@]}"
+    # A sonda passou mas o escopo não abriu (o cargo nem começou): compila de novo sem teto. Saída por
+    # sinal (Ctrl-C, término) é interrupção, não escopo.
+    if (( ${#teto[@]} && statuses[0] != 0 && statuses[0] <= 128 )) && [[ ! -e "$marca" ]]; then
+        echo "cargo-pinned: o escopo de memória não abriu; compilando sem teto" >&2
+        compila
+    fi
+    (( statuses[0] == 0 )) || exit "${statuses[0]}"
+    for status in "${statuses[@]:1}"; do (( status == 0 )) || exit "$status"; done
+}
+if (( ${#auth[@]} )); then
+    requested=("${args[@]}")
+    args=("${auth[@]}")
+    run_cargo
+    args=("${requested[@]}")
 fi
-(( statuses[0] == 0 )) || exit "${statuses[0]}"
-for status in "${statuses[@]:1}"; do (( status == 0 )) || exit "$status"; done
+run_cargo
 python3 "$raiz/scripts/pin-auth-pair.py" --artifacts "$artifacts" --source-target "$alvo" --target-dir "$proprio" --workspace "$raiz/crates"
