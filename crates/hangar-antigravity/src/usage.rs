@@ -2,6 +2,7 @@
 //! sem turno do modelo e sem cota gasta. Roda só a pedido (tela de contas, Atualizar, fim de turno do `agy acp`),
 //! nunca por relógio: os Termos permitem o `agy` sem modificação em modo headless chamado por outro programa, e o
 //! que o fórum desaconselha é consulta periódica sem ninguém usando. Grava no arquivo da statusline (`quota::record`).
+use std::ops::Not;
 use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -28,10 +29,15 @@ pub enum Outcome {
     Failed(&'static str, String),
 }
 
+/// O Atualizar que pede as duas rotas (cotas e credenciais) num toque vira uma chamada só.
+const FORCED_REUSE_S: f64 = 5.0;
+
 /// A cota guardada pede leitura nova: sem arquivo, ilegível ou mais velha que `REUSE_S`.
-pub fn stale(path: &Path, now: f64) -> bool {
-    !matches!(crate::quota::read(path), Ok(Some(saved))
-        if saved["seen"].as_f64().is_some_and(|seen| seen <= now && now - seen < REUSE_S))
+pub fn stale(path: &Path, now: f64) -> bool { younger_than(path, now, REUSE_S).not() }
+
+fn younger_than(path: &Path, now: f64, limit: f64) -> bool {
+    matches!(crate::quota::read(path), Ok(Some(saved))
+        if saved["seen"].as_f64().is_some_and(|seen| seen <= now && now - seen < limit))
 }
 
 /// Roda o `/usage` numa pasta neutra e grava a cota de `account`. `force` (o Atualizar) ignora a leitura recente e
@@ -45,7 +51,8 @@ pub fn refresh(program: &Path, account: &Account, home: &Path, env: &ProcessEnv,
     };
     let path = account.quota_path(home);
     let at = now();
-    if !force && (!stale(&path, at) || at - *failed_at < REUSE_S) { return Outcome::Fresh; }
+    let reused = if force { younger_than(&path, at, FORCED_REUSE_S) } else { !stale(&path, at) || at - *failed_at < REUSE_S };
+    if reused { return Outcome::Fresh; }
     let outcome = attempt(program, &path, env, &now);
     *failed_at = if outcome == Outcome::Recorded { f64::NEG_INFINITY } else { now() };
     outcome

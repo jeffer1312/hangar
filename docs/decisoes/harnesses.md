@@ -104,8 +104,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   cada mudança de estado e o comando grava `hangar-quota.json` na pasta da conta sem imprimir nada; a lista
   de cotas lê esse arquivo a cada pedido, e janela com `reset_time` vencido volta zerada. Statusline da
   pessoa fica, e a conta fica sem cota. O `agy -p /usage --output-format json` (`hangar-antigravity/src/usage.rs`)
-  grava no mesmo arquivo, só a pedido: lista de cotas ou credenciais com a leitura guardada mais velha que 1 min,
-  o Atualizar (`forcar`, sempre) e o fim de turno do `agy acp` da conta padrão. Uma chamada por vez no servidor (trava
+  grava no mesmo arquivo, só a pedido: as rotas `/api/cotas` e `/api/credenciais` com a leitura guardada mais velha
+  que 1 min (esperam até 3 s antes de responder), o Atualizar (`forcar`; de novo só depois de 5 s) e o fim de turno do
+  `agy acp` da conta padrão. A leitura interna de cotas (sonho, abertura, troca de conta) só lê o arquivo. Uma chamada por vez no servidor (trava
   em memória do processo; sem ser o Atualizar, quem pede com outra em curso não espera); falha também espera 1 min,
   contado do fim dela; `agy` abaixo de `version::MIN` ou sem versão lida não recebe o `/usage`; nunca por relógio próprio. O grupo do Gemini
   vira `5h`/`7d` gerais e os outros grupos janelas por modelo (sem ele, todos ficam por modelo); sair da conta pelo
@@ -1572,7 +1573,8 @@ Medido no `agy` 1.5.16, Linux, em sessões abertas pelo Hangar desta máquina.
   high`), a mesma que o `agy_footer` lê.
 - **Desenho:** o comando regrava o arquivo só quando a cota muda ou depois de 60 s (o "visto há" da tela anda),
   porque a statusline roda a cada poucos segundos. A cota só atualiza com o `agy` aberto com terminal; o
-  `agy acp` sem terminal e as contas adicionais não foram medidos e não entram na lista de cotas.
+  `agy acp` sem terminal e as contas adicionais não foram medidos e não entram na lista de cotas. O sem terminal ganhou
+  o `/usage` a pedido em 01/12 ([entrada](#cota-do-antigravity-pelo-usage-a-pedido-01122026)).
 
 ## Cota do Antigravity pelo `/usage` a pedido (01/12/2026)
 
