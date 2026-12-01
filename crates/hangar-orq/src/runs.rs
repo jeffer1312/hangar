@@ -61,7 +61,7 @@ pub fn lines(path: &Path, strict: bool) -> io::Result<Vec<Value>> {
         Err(e) => return Err(e),
     };
     Ok(
-        crate::transcript::py::splitlines(&String::from_utf8_lossy(&raw))
+        hangar_core::pycompat::py::splitlines(&String::from_utf8_lossy(&raw))
             .iter()
             .filter_map(|l| super::codec::loads(l.trim()))
             .filter(Value::is_object)
@@ -103,7 +103,7 @@ pub fn when(value: &Value) -> Option<DateTime<Local>> {
         .as_str()
         .map(str::to_owned)
         .unwrap_or_else(|| value.to_string());
-    let (micros, offset) = crate::transcript::py::fromisoformat(&s)?;
+    let (micros, offset) = hangar_core::pycompat::py::fromisoformat(&s)?;
     Local
         .timestamp_micros(
             micros

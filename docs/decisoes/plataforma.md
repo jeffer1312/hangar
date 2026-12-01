@@ -4501,7 +4501,9 @@ Python do commit `d2a42410f9fe6df4ea491b296c7fea7b98d8b844`; as fixtures em
 - `orchestration/` mantém política, papéis, contexto, plano, execuções, consumo, watchdog,
   timeline e painéis. A conversa sintética `-orq` usa o parser e o hub compartilhado do Rust;
   a vida da sessão limita o produtor de estado. O condutor lê os mesmos fatos em processo.
-  Grupos consultam fase e promoção em processo, sem `POST /internal/orq/*`.
+  Grupos consultam fase e promoção em processo, sem `POST /internal/orq/*`. Os leitores puros
+  (estado, plano, execuções e watchdog, papéis, markdown, triagem, identidade da sessão) e o espaço
+  das provas (`orq-storage`) moram no crate `crates/hangar-orq`, que o servidor reexporta.
 - O motor externo da skill continua sendo uma ferramenta Python. Seus leitores compartilhados
   chamam `hangar-server orq-info`; a preparação read-only usa o mesmo envelope do lançador Rust.
   Esses consumidores não mantêm uma segunda implementação dos leitores.
