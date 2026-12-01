@@ -46,6 +46,8 @@ pub struct Paths {
     pub accounts: Vec<PathBuf>,
     /// A pasta de `accounts` cujo `.claude.json` a conta padrão lê: entra mesmo antes de o CLI criá-lo.
     pub default_account: Option<PathBuf>,
+    /// Quanto o escritor espera cada trava: a do Claude Code (`config_lock::WAIT`), salvo quem pede outra.
+    pub lock_wait: std::time::Duration,
 }
 
 impl Error {
@@ -81,7 +83,7 @@ impl Error {
 
 impl Paths {
     pub fn new(home: PathBuf, accounts: Vec<PathBuf>) -> Self {
-        Self { home, accounts, default_account: None }
+        Self { home, accounts, default_account: None, lock_wait: hangar_core::config_lock::WAIT }
     }
     pub fn main_file(&self) -> PathBuf {
         self.home.join(".claude.json")

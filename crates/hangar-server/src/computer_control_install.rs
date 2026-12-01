@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hangar_computer_control_setup as setup;
-use hangar_core::config_lock::contended;
+use hangar_core::config_lock::{WAIT, contended};
 use serde_json::json;
 
+use crate::config_sync::jev_startup::NOT_MIGRATED;
 use crate::config_sync::runtime::RuntimeConfig;
 use crate::routes::AppState;
 use crate::update::auto_gate::{Gate, clock, guarded, policy};
@@ -47,8 +48,11 @@ pub(crate) fn spawn(state: Arc<AppState>) {
 async fn pass(state: Arc<AppState>, startup: bool) {
     let diary = crate::diag::diary_dir_in(&state.accounts.env);
     if startup {
-        // A migração do Jev antes do registro: a entrada nasce com o Jev já migrado.
-        while_busy(|last| migrate_jev(state.clone(), last), tokio::time::sleep).await;
+        // Tarefa à parte: a trava ocupada que a faz esperar não atrasa a instalação nem o registro, que
+        // espera por ela só quando acha a chave antiga ainda por migrar.
+        let migration = state.clone();
+        let work = async move { while_busy(|last| migrate_jev(migration.clone(), last), tokio::time::sleep).await };
+        tokio::spawn(guarded(diary.clone(), &GATE, "computer_control.migracao_jev", work));
     }
     let paths = setup::Paths::new(state.accounts.env.home.clone(), Vec::new());
     let outcome = match crate::http_client().build() {
@@ -113,25 +117,26 @@ async fn swapped(state: &Arc<AppState>, outcome: Result<setup::Swapped, setup::E
         tracing::info!(tag = %tag, "Computer Use: binário do pacote em {tag}");
     }
     if startup {
-        while_busy(|last| register_task(state.clone(), last), tokio::time::sleep).await;
+        while_busy(|last| register_task(state.clone(), last, WAIT), tokio::time::sleep).await;
     } else {
-        register_task(state.clone(), true).await;
+        register_task(state.clone(), true, WAIT).await;
     }
 }
 
-/// Uma tentativa do registro fora das threads do runtime; diz se parou na trava.
-async fn register_task(state: Arc<AppState>, last: bool) -> bool {
+/// Uma tentativa do registro fora das threads do runtime, esperando cada trava até `lock_wait`; diz se
+/// parou na trava ou na migração do Jev ainda em curso.
+async fn register_task(state: Arc<AppState>, last: bool, lock_wait: Duration) -> bool {
     let diary = crate::diag::diary_dir_in(&state.accounts.env);
-    tokio::task::spawn_blocking(move || register(&state, last)).await.unwrap_or_else(|error| {
+    tokio::task::spawn_blocking(move || register(&state, last, lock_wait)).await.unwrap_or_else(|error| {
         crate::update::auto_gate::panicked(diary.as_deref(), &GATE, "computer_control.registrar", &error);
         false
     })
 }
 
 /// O registro sozinho com as contas do catálogo. Falha vai ao diário, nunca à tela.
-fn register(state: &AppState, last: bool) -> bool {
+fn register(state: &AppState, last: bool, lock_wait: Duration) -> bool {
     match crate::computer_control::paths(state) {
-        Ok(paths) => register_with(state, &paths, last),
+        Ok(paths) => register_with(state, &setup::Paths { lock_wait, ..paths }, last),
         Err(error) => {
             tracing::warn!(code = "computer_control_register_failed", msg = %error.msg, "Computer Use: sem a lista de contas");
             let line = json!({"evento": "computer_control.registrar", "nivel": "erro",
@@ -147,7 +152,8 @@ pub(crate) fn register_in(state: &AppState, paths: &setup::Paths) {
     register_with(state, paths, true);
 }
 
-/// Fora da última tentativa (`last`), a falha na trava de outro processo não vai ao diário e volta `true`.
+/// Fora da última tentativa (`last`), a falha na trava de outro processo ou pela migração do Jev ainda em
+/// curso não vai ao diário e volta `true`.
 fn register_with(state: &AppState, paths: &setup::Paths, last: bool) -> bool {
     let diary = crate::diag::diary_dir_in(&state.accounts.env);
     // O env do Jev relido sob a trava, como no PUT; só é pedido quando alguma entrada vai ser reescrita.
@@ -162,7 +168,7 @@ fn register_with(state: &AppState, paths: &setup::Paths, last: bool) -> bool {
             false
         }
         Ok(_) => false,
-        Err(error) if !last && contended(&error.msg) => true,
+        Err(error) if !last && (contended(&error.msg) || error.msg == NOT_MIGRATED) => true,
         Err(error) => {
             setup::register_failed(&error, diary.as_deref());
             false
@@ -221,16 +227,19 @@ mod tests {
         paths
     }
 
-    /// Relógio falso: anota cada espera e, se `release`, solta na primeira a trava que outro processo segurava.
-    fn fake_sleep(lock: ConfigLock, release: bool, slept: Arc<Mutex<Vec<Duration>>>) -> impl FnMut(Duration) -> std::future::Ready<()> {
-        let mut lock = Some(lock);
+    /// Relógio falso: anota cada espera e roda `meanwhile`, o que acontece no mundo durante ela.
+    fn fake_sleep(slept: Arc<Mutex<Vec<Duration>>>, mut meanwhile: impl FnMut()) -> impl FnMut(Duration) -> std::future::Ready<()> {
         move |delay| {
             slept.lock().unwrap().push(delay);
-            if release {
-                lock.take();
-            }
+            meanwhile();
             std::future::ready(())
         }
+    }
+
+    /// Outra sessão que segura a trava e a solta na primeira espera.
+    fn released(lock: ConfigLock) -> impl FnMut() {
+        let mut lock = Some(lock);
+        move || drop(lock.take())
     }
 
     fn diary_count(state: &AppState, code: &str) -> usize {
@@ -253,7 +262,8 @@ mod tests {
         let state = state(home.path());
         let slept = Arc::new(Mutex::new(Vec::new()));
         let lock = lock_config(&paths.main_file()).unwrap();
-        while_busy(|last| register_task(state.clone(), last), fake_sleep(lock, true, slept.clone())).await;
+        let sleep = fake_sleep(slept.clone(), released(lock));
+        while_busy(|last| register_task(state.clone(), last, Duration::ZERO), sleep).await;
         assert_eq!(*slept.lock().unwrap(), [Duration::from_secs(2)]);
         assert_eq!(entry(&paths).unwrap()["command"], json!(paths.binary().to_string_lossy()));
         assert_eq!(diary_count(&state, "computer_control_register_failed"), 0);
@@ -267,7 +277,8 @@ mod tests {
         let state = state(home.path());
         let slept = Arc::new(Mutex::new(Vec::new()));
         let lock = lock_config(&paths.main_file()).unwrap();
-        while_busy(|last| register_task(state.clone(), last), fake_sleep(lock, false, slept.clone())).await;
+        while_busy(|last| register_task(state.clone(), last, Duration::ZERO), fake_sleep(slept.clone(), || ())).await;
+        drop(lock);
         let seconds: Vec<u64> = slept.lock().unwrap().iter().map(Duration::as_secs).collect();
         assert_eq!(seconds, [2, 5, 10, 30, 60, 120, 300]);
         assert_eq!(entry(&paths), None);
@@ -282,9 +293,34 @@ mod tests {
         let state = state(home.path());
         let slept = Arc::new(Mutex::new(Vec::new()));
         let lock = lock_config(&paths.main_file()).unwrap();
-        while_busy(|last| migrate_jev(state.clone(), last), fake_sleep(lock, true, slept.clone())).await;
+        while_busy(|last| migrate_jev(state.clone(), last), fake_sleep(slept.clone(), released(lock))).await;
         assert_eq!(*slept.lock().unwrap(), [Duration::from_secs(2)]);
         assert_eq!(diary_count(&state, crate::config_sync::jev_startup::FAILURE), 0);
+    }
+
+    /// O registro corre sem esperar a migração do Jev: achando a chave antiga ainda no MCP, tenta de novo
+    /// depois que ela termina, sem ir ao diário, e a entrada sai com a chave já migrada.
+    #[tokio::test]
+    async fn the_startup_register_waits_for_the_jev_key_still_migrating() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = installed(home.path());
+        let old = json!({"mcpServers": {(setup::NAME): {"command": "uvx", "args": [],
+            "env": {"TYPESAFE_API_KEY": "chave-antiga"}}}});
+        std::fs::write(paths.main_file(), old.to_string()).unwrap();
+        let state = state(home.path());
+        let slept = Arc::new(Mutex::new(Vec::new()));
+        let mut migration = Some(state.clone());
+        let migrate = move || {
+            if let Some(state) = migration.take() {
+                RuntimeConfig::from_state(&state).unwrap().startup_jev_migration(true);
+            }
+        };
+        while_busy(|last| register_task(state.clone(), last, Duration::ZERO), fake_sleep(slept.clone(), migrate)).await;
+        assert_eq!(*slept.lock().unwrap(), [Duration::from_secs(2)]);
+        let entry = entry(&paths).unwrap();
+        assert_eq!(entry["command"], json!(paths.binary().to_string_lossy()));
+        assert_eq!(entry["env"]["TYPESAFE_API_KEY"], json!("chave-antiga"));
+        assert_eq!(diary_count(&state, "computer_control_register_failed"), 0);
     }
 
     /// Sem binário a passada não grava nada.

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Quanto se espera a trava antes de desistir (como o próprio Claude Code faz).
-const WAIT: Duration = Duration::from_secs(1);
+pub const WAIT: Duration = Duration::from_secs(1);
 /// Trava mais velha que isto foi largada por um processo morto (o `stale` padrão do `proper-lockfile`).
 const STALE: Duration = Duration::from_secs(10);
 /// Outro processo segura a trava.
@@ -52,8 +52,13 @@ fn suffixed(file: &Path, suffix: &str) -> PathBuf {
 }
 
 pub fn lock_config(file: &Path) -> Result<ConfigLock, String> {
+    lock_config_within(file, WAIT)
+}
+
+/// `lock_config` com a espera de quem chama.
+pub fn lock_config_within(file: &Path, wait: Duration) -> Result<ConfigLock, String> {
     let lock = lock_path(file);
-    let deadline = Instant::now() + WAIT;
+    let deadline = Instant::now() + wait;
     loop {
         match std::fs::create_dir(&lock) {
             Ok(()) => {
@@ -77,9 +82,14 @@ pub fn lock_config(file: &Path) -> Result<ConfigLock, String> {
 /// Arquivo do Hangar que o Claude Code nunca trava: flock em `<arquivo real>.flock`. Um `kill -9` no
 /// meio não deixa trava para trás, ao contrário da pasta de `lock_config`.
 pub fn lock_owned(file: &Path) -> Result<ConfigLock, String> {
+    lock_owned_within(file, WAIT)
+}
+
+/// `lock_owned` com a espera de quem chama.
+pub fn lock_owned_within(file: &Path, wait: Duration) -> Result<ConfigLock, String> {
     let lock = suffixed(file, ".flock");
     let handle = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock).map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + WAIT;
+    let deadline = Instant::now() + wait;
     loop {
         match handle.try_lock() {
             Ok(()) => return Ok(ConfigLock(Held::File { _handle: handle })),

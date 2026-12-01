@@ -18,6 +18,8 @@ pub const FAILURE: &str = "jev_startup_migration_failed";
 const MARKER: &str = ".hangar/jev-migrated";
 const OLD_KEYS: &str = ".hangar/jev-chave-antiga-computer-use.json";
 const KEY: &str = "TYPESAFE_API_KEY";
+/// O registro recusado porque a migração da chave ainda não terminou: passa quando ela termina.
+pub const NOT_MIGRATED: &str = "a chave do Jev do Computer Use ainda não migrou para a página Jev";
 
 impl RuntimeConfig {
     /// Na subida. Cada etapa que falha vai ao diário e ao log, e a seguinte roda mesmo assim; a que parou
@@ -109,7 +111,7 @@ impl RuntimeConfig {
     /// página não sai do MCP, e toda chave trocada fica guardada, como no repasse.
     pub(crate) fn keep_keys_before_register(&self) -> Result<(), String> {
         if self.unmigrated_mcp_key()?.is_some() {
-            return Err("a chave do Jev do Computer Use ainda não migrou para a página Jev".into());
+            return Err(NOT_MIGRATED.into());
         }
         self.keep_replaced_keys(&self.jev_key())
     }

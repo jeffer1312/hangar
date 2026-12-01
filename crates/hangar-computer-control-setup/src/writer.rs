@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
-use hangar_core::config_lock::{ConfigLock, lock_config, lock_owned};
+use hangar_core::config_lock::{ConfigLock, lock_config_within, lock_owned_within};
 use hangar_core::orq_codec::codec::python_string;
 use hangar_core::pycompat::{pyjson, truthy};
 
@@ -373,7 +373,7 @@ fn lock_all(paths: &Paths) -> Result<Vec<ConfigLock>, Error> {
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).map_err(|e| Error::at(parent, &e))?;
             }
-            let lock = if hangar { lock_owned(path) } else { lock_config(path) };
+            let lock = if hangar { lock_owned_within(path, paths.lock_wait) } else { lock_config_within(path, paths.lock_wait) };
             lock.map_err(|e| Error::io(format!("{}: {e}", path.display())))
         })
         .collect()

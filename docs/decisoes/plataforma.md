@@ -814,9 +814,11 @@ Decisões do usuário:
   largada", no Linux e no Windows: as sessões restauradas na subida seguram a trava em seguida, a
   espera de 1 s de `lock_config` não basta, e a próxima tentativa era a do relógio, 1 h depois.
   Agora, só na passada da subida, falha por trava de outro processo (`config_lock::contended`) tenta
-  de novo após 2 s, 5 s, 10 s, 30 s, 1 min, 2 min e 5 min, numa tarefa à parte (a subida do servidor
-  não espera), e só a última tentativa vai ao diário. A espera de 1 s de quem segura a trava no
-  caminho quente não mudou.
+  de novo após 2 s, 5 s, 10 s, 30 s, 1 min, 2 min e 5 min, e só a última tentativa vai ao diário. A
+  migração do Jev repete numa tarefa própria: a instalação e o registro não esperam por ela, e o
+  registro só tenta de novo quando acha a chave antiga do MCP ainda por migrar (`NOT_MIGRATED`). A
+  espera de 1 s de quem segura a trava no caminho quente não mudou; o escritor do Computer Use a
+  recebe em `Paths::lock_wait`, para o teste rodar sem relógio real.
 - **P4.** `POST /api/computer-control/install` responde 410 `erro_computer_control_update_app`
   ("Atualize o app: o Computer Use agora é instalado sozinho"); `PUT` com `mode: "local"`, 400 com
   o mesmo código. Nativo e web perderam o botão Instalar.
