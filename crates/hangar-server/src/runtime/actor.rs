@@ -1243,6 +1243,15 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                     });
                 }
                 Effect::Policy { kind,request_id,payload } => {
+                    // Fim de turno do `agy acp`: relê a cota da conta, fora do turno e sem resposta ao motor.
+                    if kind == "agy_quota" {
+                        // Só a conta padrão: é a única que a lista de cotas lê.
+                        if let Ok(account) = super::antigravity_launch::account(&target.metadata) && account == hangar_antigravity::Account::default() {
+                            let env = engine.policy.as_ref().map_or_else(crate::accounts::environment::AccountEnvironment::capture,PolicyClient::codex_environment);
+                            tokio::spawn(async move { crate::accounts::quotas::refresh_agy_quota(&env,account,false).await; });
+                        }
+                        continue;
+                    }
                     if kind == "local_output" {
                         let queue = queue.clone(); let generation = target.generation; let sample = clock(start);
                         let text = payload["text"].as_str().unwrap_or("").to_owned();

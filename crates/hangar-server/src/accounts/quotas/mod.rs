@@ -127,6 +127,25 @@ pub fn window(
         "reset_ts":timestamp(&value[reset]),"por_modelo":scoped}))
 }
 
+/// Roda o `/usage` do `agy` da conta e grava a cota no arquivo que a lista lê; `None` sem o `agy` instalado.
+pub(crate) async fn refresh_agy_quota(
+    env: &crate::accounts::environment::AccountEnvironment,
+    account: hangar_antigravity::Account,
+    force: bool,
+) -> Option<hangar_antigravity::usage::Outcome> {
+    use hangar_antigravity::usage::Outcome;
+    let program = crate::cli_probe::resolve_program("agy", env)?;
+    let process = hangar_antigravity::env::process_env(&account, env.base.keys().cloned());
+    let home = env.home.clone();
+    let outcome = tokio::task::spawn_blocking(move || hangar_antigravity::usage::refresh(&program, &account, &home, &process, force, now()))
+        .await
+        .unwrap_or_else(|error| Outcome::Failed("agy_usage_task_failed", error.to_string()));
+    if let Outcome::Failed(code, detail) = &outcome {
+        tracing::warn!(code, %detail, "cota do Antigravity não lida pelo /usage");
+    }
+    Some(outcome)
+}
+
 pub fn reading(state: &str, windows: Vec<Value>, reason: Option<&str>) -> Value {
     json!({"estado":state,"janelas":windows,"motivo":reason,"ts":if state == "lida" {Some(now())} else {None},
         "idade_s":null,"reset_credits":null,"refresh_expires_at":null})
@@ -313,6 +332,16 @@ impl AccountService {
         Some(value)
     }
 
+    /// O `/usage` da conta padrão, pela tela de contas ou pelo Atualizar; falha vai ao log e ao diário.
+    async fn refresh_agy(&self, force: bool) {
+        if let Some(hangar_antigravity::usage::Outcome::Failed(code, _)) =
+            refresh_agy_quota(&self.env, hangar_antigravity::Account::default(), force).await
+            && let Some(diag) = self.quotas.diag.get()
+        {
+            diag.report("rust.quota_sources_partial", "cotas:antigravity", code, "cota do Antigravity não lida pelo /usage");
+        }
+    }
+
     async fn read_cliproxy_quota(&self, binding: &str) -> Value {
         const MANAGEMENT: &str = "cliproxy-management";
         const LIMITED: &str = "cliproxy-gerenciamento-http-429";
@@ -434,14 +463,15 @@ impl AccountService {
                 cache.set_endpoint(id, endpoint);
             }
             let at = now();
+            let agy = hangar_antigravity::Account::default().quota_path(&self.env.home);
             sources
                 .iter()
                 .filter(|(row, origin)| {
                     !cached_only
-                        && !matches!(origin, Origin::Antigravity)
-                        && row["id"]
-                            .as_str()
-                            .is_some_and(|id| cache.needs_refresh(id, at, force))
+                        && match origin {
+                            Origin::Antigravity => force || hangar_antigravity::usage::stale(&agy, at),
+                            _ => row["id"].as_str().is_some_and(|id| cache.needs_refresh(id, at, force)),
+                        }
                 })
                 .cloned()
                 .collect()
@@ -470,8 +500,11 @@ impl AccountService {
                                 (value, signature, None)
                             }
                             Origin::CliProxy(binding) => (service.read_cliproxy_quota(&binding).await, None, None),
-                            // Fica fora da leitura de rede (filtro acima): a cota sai do arquivo, na saída.
-                            Origin::Antigravity => (reading("indisponivel", vec![], None), None, None),
+                            // Grava o arquivo que a saída lê; a linha não entra no cache.
+                            Origin::Antigravity => {
+                                service.refresh_agy(force).await;
+                                (reading("indisponivel", vec![], None), None, None)
+                            }
                             Origin::Other(reader) => {
                                 let (outcome, endpoint) = other::read_source(
                                     &other_client,
@@ -501,7 +534,7 @@ impl AccountService {
         let mut held = self.quotas.cache.lock().await;
         let cache = held.get_or_insert_with(|| cache::QuotaCache::load(&self.quota_path()));
         for ((id, value, signature, contact), at) in readings {
-            if value["motivo"] == "cliproxy-gerenciamento-espera" { continue; }
+            if value["motivo"] == "cliproxy-gerenciamento-espera" || value["provedor"] == "antigravity" { continue; }
             if value["motivo"] == "credencial-alterada" {
                 cache.remove(&id);
             }

@@ -1,6 +1,6 @@
 //! A cota da conta pela statusline do `agy`: a cada mudança de estado o binário oficial passa o campo `quota` ao
-//! comando do `statusLine`, e o Hangar guarda a última leitura num arquivo da conta. Nada roda o `agy` só para ler
-//! a cota: o Google não suporta `agy -p` embutido em app de terceiro nos planos de consumidor.
+//! comando do `statusLine`, e o Hangar guarda a última leitura num arquivo da conta. O `/usage` do sem terminal
+//! (`usage.rs`) grava no mesmo arquivo.
 use std::io;
 use std::path::Path;
 

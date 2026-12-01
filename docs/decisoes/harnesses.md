@@ -103,7 +103,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `stack_with_default` (a barra padrão, de onde o pane lê modo e modelo, continua), o `agy` passa a `quota` a
   cada mudança de estado e o comando grava `hangar-quota.json` na pasta da conta sem imprimir nada; a lista
   de cotas lê esse arquivo a cada pedido, e janela com `reset_time` vencido volta zerada. Statusline da
-  pessoa fica, e a conta fica sem cota. Nunca `agy -p` para ler a cota, nem a pedido. O grupo do Gemini
+  pessoa fica, e a conta fica sem cota. O `agy -p /usage --output-format json` (`hangar-antigravity/src/usage.rs`)
+  grava no mesmo arquivo, só a pedido: lista de cotas ou credenciais com a leitura guardada mais velha que 1 min,
+  o Atualizar (`forcar`, sempre) e o fim de turno do `agy acp` da conta padrão. Uma chamada por vez na máquina, falha
+  também espera 1 min, nunca por relógio próprio. O grupo do Gemini
   vira `5h`/`7d` gerais e os outros grupos janelas por modelo (sem ele, todos ficam por modelo); sair da conta pelo
   Hangar apaga a cota guardada. Só com `agy` 1.5.19 ou mais novo (`version::STATUS_LINE_MIN`, a versão medida) e só na
   conta padrão: o comando grava sempre nela, porque o `agy` com terminal ignora `GEMINI_HOME`. O mesmo comando grava o retrato da conversa
@@ -114,7 +117,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `headless_turno_erro` do sem terminal, com o texto dele (`acp::failure_text`); a tentativa que o `agy` recupera não
   conta. O leitor do transcript não converte o passo: o `agy acp` grava o mesmo arquivo, e o sem terminal já avisa
   pelo ACP. Ver
-  [Cota do Antigravity pela statusline](#cota-do-antigravity-pela-statusline-28112026) e
+  [Cota do Antigravity pela statusline](#cota-do-antigravity-pela-statusline-28112026),
+  [Cota pelo `/usage` a pedido](#cota-do-antigravity-pelo-usage-a-pedido-01122026) e
   [Antigravity com terminal: contexto, orientar e erros](#antigravity-com-terminal-contexto-orientar-e-erros-28112026). A tela dos Termos e a das cores do
   primeiro uso viram cartão (`agy_terms`, `agy_onboarding_list`), e a tecla só sai da opção que a pessoa
   tocou; o Hangar nunca aceita os Termos sozinho. Na página de contas o aceite é pelo painel (desktop e
@@ -1568,6 +1572,25 @@ Medido no `agy` 1.5.16, Linux, em sessões abertas pelo Hangar desta máquina.
 - **Desenho:** o comando regrava o arquivo só quando a cota muda ou depois de 60 s (o "visto há" da tela anda),
   porque a statusline roda a cada poucos segundos. A cota só atualiza com o `agy` aberto com terminal; o
   `agy acp` sem terminal e as contas adicionais não foram medidos e não entram na lista de cotas.
+
+## Cota do Antigravity pelo `/usage` a pedido (01/12/2026)
+
+- **Termos novos:** na noite de 30/11 para 1º/12/2026 (Wayback: texto antigo às 07:40 UTC de 30/11, novo às 05:05
+  UTC de 1º/12) a cláusula 6 de antigravity.google/terms passou a permitir "running the unmodified Antigravity
+  harness through its supported interfaces—such as wrapping it with a third-party UI (e.g., via agent client
+  protocol), calling it as a tool or subagent from another harness, using the Antigravity CLI in headless mode". O
+  FAQ responde "Yes" a `agy -p` chamado de outro harness. Proibido segue: credencial do `agy` fora do runtime
+  oficial, proxy de modelo e conta dividida. Varun Mohan (time do Antigravity) anunciou no X em 1º/12. Violação
+  suspende só o acesso ao Antigravity, com recurso.
+- **Cota não tem palavra oficial:** nenhuma página fala de consulta de cota. As respostas do fórum contra o
+  `/usage` (tópicos 203283 e 203779, 23/11) são de antes da mudança e de conta sem selo de funcionário; a mesma
+  conta disse em 12/11 (tópico 199703) que `/usage` a pedido, ao abrir a tela, é permitido e por relógio não. O
+  único funcionário com selo (chunduriv, tópico 185992, 30/09) excluiu só "unattended high-frequency polling loop".
+- **Desenho:** o `/usage` roda só por ação de alguém (tela que lê cotas ou credenciais, Atualizar, fim de turno do
+  `agy acp`), com a leitura de menos de 1 min reaproveitada e uma chamada por vez. A changelog do CLI 1.1.11 diz
+  que o `-p "/usage"` responde sem turno, sem gastar cota e sem deixar conversa. O `agy acp` não traz a cota da
+  conta (o `usage_update` é só a janela de contexto). Ler o token do `agy` e chamar a API de cota do Google
+  continua proibido (cláusula 6(a)).
 
 ## Antigravity com terminal: contexto, orientar e erros (28/11/2026)
 
