@@ -810,7 +810,8 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   `desktop-native/src/app/server_config.rs`, `destinoDoJev` em `shell/jev_objetivo.cjs` (só o CLI
   fora de sessão), `jev_destination` de `runtime/codex_launch.rs` (ambiente do Codex que o Rust
   lança), `destination` em `crates/hangar-orq/src/cli/jev.rs` (triagem do `orq notify`) e o
-  `jev_config` do `orq.py` (o `advance`, enquanto ele roda no Python). Precedência única: runtime-config acima do ambiente. O modelo auxiliar (texto e
+  `jev_config` do `orq.py` (o `advance`, enquanto ele roda no Python; precedência ainda invertida lá,
+  ambiente acima do runtime-config, até o `advance` passar ao Rust). Precedência única: runtime-config acima do ambiente. O modelo auxiliar (texto e
   imagem) também é um só, `jev_aux_*`, lido pelo navegador e pelo Computer Use; com
   `jev_aux_mode=session` nenhum dos dois o chama e a dúvida volta à sessão que chamou o Jev. O hangar-preview
   manda o print ao Jev só quando a decisão sem ele sai fraca (o `confere`, só na faixa de dúvida); o
