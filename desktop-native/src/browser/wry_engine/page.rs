@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use wry::{NewWindowResponse, Rect, WebContext, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows, dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize}};
 
 use super::{BROWSER_ARGS, Engine, SAME_TAB, Starter};
+
+const DOCUMENT_LIMIT: Duration = Duration::from_secs(60);
 use crate::browser::{Event, Pointer, cdp::Cdp, frames::Frames, keys::modifier_bits, model};
 
 /// Fora da área do pai, que recorta a janela filha; longe demais estoura os 16 bits do WM_MOVE em DPI alto.
@@ -40,6 +42,7 @@ impl Starter {
     pub fn start_page(self, html: Rc<str>, width: f32, background: Option<(u8, u8, u8)>, events: async_channel::Sender<Event>)
         -> impl Future<Output = Result<Engine, String>> + use<> {
         // O WebView2 nasce aqui, fora de qualquer empréstimo da App (ver `start`).
+        let timers = self.background.clone();
         let opened = self.open(None, width, events);
         async move {
             let engine = opened?;
@@ -52,7 +55,12 @@ impl Starter {
             cdp.call("Emulation.setDefaultBackgroundColorOverride", json!({"color": {"r": r, "g": g, "b": b, "a": a}})).await?;
             let tree = cdp.call("Page.getFrameTree", json!({})).await?;
             let frame = tree["frameTree"]["frame"]["id"].as_str().unwrap_or_default().to_owned();
-            cdp.call("Page.setDocumentContent", json!({"frameId": frame, "html": &*html})).await?;
+            // Diálogo na carga já é respondido (`settling`); o teto largo é para a WebView2 que trava por outro motivo.
+            let content = cdp.call("Page.setDocumentContent", json!({"frameId": frame, "html": &*html}));
+            match futures::future::select(std::pin::pin!(content), std::pin::pin!(timers.timer(DOCUMENT_LIMIT))).await {
+                futures::future::Either::Left((done, _)) => { done?; }
+                futures::future::Either::Right(_) => return Err("Page.setDocumentContent: a pagina nao respondeu".into()),
+            }
             settling.set(false);
             Ok(engine)
         }

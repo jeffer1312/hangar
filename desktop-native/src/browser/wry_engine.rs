@@ -123,6 +123,8 @@ impl Engine {
     #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
     pub fn prepare(window: &Window, cx: &App) -> Result<Starter, String> {
         // Caminho completo: a `Window` tem um `window_handle()` próprio, que devolve o identificador da GPUI.
+        #[cfg(target_os = "windows")]
+        super::downloads::sweep_staging();
         Ok(Starter {
             parent: HasWindowHandle::window_handle(window).map_err(|e| e.to_string())?.as_raw(),
             #[cfg(target_os = "windows")]
@@ -457,7 +459,7 @@ fn follow_download(operation: &webview2_com::Microsoft::Web::WebView2::Win32::IC
     use webview2_com::{BytesReceivedChangedEventHandler, StateChangedEventHandler, Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON, COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED, COREWEBVIEW2_DOWNLOAD_STATE,
         COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED}};
-    let (guid, unfollowed) = (download.guid.clone(), download.clone());
+    let (guid, unfollowed, leftover) = (download.guid.clone(), download.clone(), partial.clone());
     let current = Rc::new(RefCell::new((download, std::time::Instant::now())));
     let (shared, sender) = (current.clone(), sink.clone());
     let bytes = BytesReceivedChangedEventHandler::create(Box::new(move |operation, _| {
@@ -528,7 +530,9 @@ fn follow_download(operation: &webview2_com::Microsoft::Web::WebView2::Win32::IC
         // Sem o fim, o arquivo nunca sairia do preparo e a linha ficaria em "baixando": para já e mostra a falha.
         if let Err(e) = operation.add_StateChanged(&state, &mut token) {
             crate::log_line(&format!("[nav] fim do download {guid} sem ouvinte: {}", e.message()));
-            let _ = operation.Cancel();
+            if let Err(c) = operation.Cancel() { crate::log_line(&format!("[nav] download {guid} nao cancelado: {}", c.message())); }
+            // Fora do mapa, nada mais apagaria o parcial: ele sai aqui.
+            let _ = std::fs::remove_file(&leftover);
             let mut failed = unfollowed;
             failed.state = model::DownloadState::Failed { reason: format!("webview2_state_handler: {}", e.message()) };
             sink.send(failed);

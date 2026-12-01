@@ -30,11 +30,15 @@ pub const STAGING: &str = ".hangar-baixando";
 /// que não existe mais é de download que não terminou (o app caiu no meio), e a deste pid é de um processo antigo que
 /// teve o mesmo número. A de um processo vivo nunca.
 pub fn staging_dirs() -> io::Result<(PathBuf, PathBuf)> {
+    sweep_staging();
+    staging_in(downloads_dir(), std::process::id(), None)
+}
+
+/// As sobras saem uma vez por processo, sem criar a pasta deste: quem nunca baixa não ganha pasta, e as de quem caiu
+/// não ficam esperando o primeiro download.
+pub fn sweep_staging() {
     static SWEPT: std::sync::Once = std::sync::Once::new();
-    let dest = downloads_dir();
-    let mut sweep = false;
-    SWEPT.call_once(|| sweep = true);
-    staging_in(dest, std::process::id(), sweep.then_some(process_exists as fn(u32) -> bool))
+    SWEPT.call_once(|| sweep_leftovers(&downloads_dir().join(STAGING), std::process::id(), process_exists));
 }
 
 fn staging_in(dest: PathBuf, pid: u32, sweep: Option<fn(u32) -> bool>) -> io::Result<(PathBuf, PathBuf)> {
