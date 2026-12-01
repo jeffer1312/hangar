@@ -23,7 +23,8 @@ pub const NOT_MIGRATED: &str = "a chave do Jev do Computer Use ainda não migrou
 
 impl RuntimeConfig {
     /// Na subida. Cada etapa que falha vai ao diário e ao log, e a seguinte roda mesmo assim; a que parou
-    /// na trava de outro processo só vai ao diário na última tentativa (`last`). Diz se alguma parou nela.
+    /// na trava de outro processo só vai ao diário na última tentativa (`last`) e, antes dela, deixa as
+    /// seguintes para a nova tentativa, que mantém a ordem. Diz se alguma parou nela.
     pub fn startup_jev_migration(&self, last: bool) -> bool {
         // O auxiliar antigo antes do repasse: o repasse reescreve o `LLM_*` de onde ele é lido.
         let steps: [(&'static str, fn(&Self) -> Result<(), String>); 2] =
@@ -34,7 +35,7 @@ impl RuntimeConfig {
             if contended(&error) {
                 busy = true;
                 if !last {
-                    continue;
+                    return true;
                 }
             }
             report(&self.env, step, &error);

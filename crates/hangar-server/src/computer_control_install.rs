@@ -300,6 +300,26 @@ mod tests {
         assert_eq!(diary_count(&state, crate::config_sync::jev_startup::FAILURE), 0);
     }
 
+    /// O auxiliar antigo preso na trava segura também a etapa da chave: o repasse dela reescreveria o
+    /// `LLM_*` que a nova tentativa do auxiliar ainda vai ler.
+    #[test]
+    fn a_busy_aux_step_holds_the_key_step_until_the_retry() {
+        let home = tempfile::tempdir().unwrap();
+        let paths = installed(home.path());
+        let old = json!({"mcpServers": {(setup::NAME): {"command": "uvx", "args": [], "env": {
+            "TYPESAFE_API_KEY": "chave-antiga", "LLM_PROXY_URL": "http://127.0.0.1:9/v1", "LLM_MODEL": "modelo-antigo"}}}});
+        std::fs::write(paths.main_file(), old.to_string()).unwrap();
+        let state = state(home.path());
+        let marker = home.path().join(".hangar/jev-migrated");
+        let lock = lock_config(&paths.main_file()).unwrap();
+        assert!(RuntimeConfig::from_state(&state).unwrap().startup_jev_migration(false), "o auxiliar parou na trava");
+        assert!(!marker.exists(), "a etapa da chave não rodou antes do auxiliar");
+        drop(lock);
+        assert!(!RuntimeConfig::from_state(&state).unwrap().startup_jev_migration(true));
+        assert!(marker.exists());
+        assert_eq!(diary_count(&state, crate::config_sync::jev_startup::FAILURE), 0);
+    }
+
     /// O registro corre sem esperar a migração do Jev: achando a chave antiga ainda no MCP, tenta de novo
     /// depois que ela termina, sem ir ao diário, e a entrada sai com a chave já migrada.
     #[tokio::test]
