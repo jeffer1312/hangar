@@ -47,7 +47,7 @@ impl GroupTag {
         match serde_json::from_value::<GroupTag>(value.clone()) {
             Ok(tag) => tag.normalized(),
             Err(error) => {
-                tracing::warn!(code = "groups_tag_unreadable", %error, "groups: etiqueta do grupo ilegível no sidecar, tratada como sem etiqueta");
+                tracing::warn!(code = "groups_tag_unreadable", error = &error as &dyn std::error::Error, "groups: etiqueta do grupo ilegível no sidecar, tratada como sem etiqueta");
                 None
             }
         }
