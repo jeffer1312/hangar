@@ -13,6 +13,7 @@ pub mod quota;
 pub mod settings;
 pub mod status;
 pub mod terms;
+pub mod usage;
 pub mod version;
 
 pub use paths::Account;

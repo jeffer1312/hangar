@@ -398,6 +398,12 @@ impl Engine {
         effects.push(Effect::Policy { kind:kind.into(),request_id,payload });
     }
 
+    /// Pede a cota da conta ao fim do turno; sem entrar em `policies`, porque o ator não responde.
+    fn agy_quota(&mut self,effects:&mut Vec<Effect>) {
+        self.counter += 1;
+        effects.push(Effect::Policy { kind:"agy_quota".into(),request_id:RequestId::String(format!("policy:{}:{}",self.generation,self.counter)),payload:json!({}) });
+    }
+
     fn note(&mut self,text:String,effects:&mut Vec<Effect>) { self.policy("local_output",json!({"text":text}),effects); }
 
     fn publish(&self,channel:&str,text:String,effects:&mut Vec<Effect>) {
@@ -902,6 +908,7 @@ impl Engine {
                 _ => {}
             }
         }
+        self.agy_quota(effects);
         effects.push(Effect::WakeQueue);
         effects.push(Effect::StateChanged);
     }
@@ -1238,6 +1245,7 @@ mod tests {
         assert!(!published.trim().is_empty(),"a prévia saiu");
         let end = feed(&mut engine,json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}),10.0);
         assert!(end.iter().any(|e|matches!(e,Effect::Publish { channel,data } if channel == "preview" && data["text"] == "")),"a prévia some no fim");
+        assert!(end.iter().any(|e|matches!(e,Effect::Policy { kind,.. } if kind == "agy_quota")),"o fim do turno relê a cota");
     }
 
     #[test]

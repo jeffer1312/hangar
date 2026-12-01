@@ -227,7 +227,10 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
     let codex = listed.iter().filter_map(|l| match &l.origin { Origin::Codex(account) => Some(account), _ => None });
     let snapshots = futures_util::future::join_all(codex.map(|account| codex_snapshot(&state, account, force, bridge.as_ref())));
     let quotas = async {
-        let (result, late) = service.quotas_within(bridge.clone(), force, super::quotas::CLIENT_DEADLINE, Some(config.clone())).await;
+        let start = std::time::Instant::now();
+        service.refresh_agy_on_request(force).await;
+        let deadline = super::quotas::CLIENT_DEADLINE.saturating_sub(start.elapsed());
+        let (result, late) = service.quotas_within(bridge.clone(), force, deadline, Some(config.clone())).await;
         if late {
             state.diag.report_with("rust.credentials_partial", "credenciais", "quota_deadline",
                 "cotas passaram do prazo; a lista sai com o cache e a leitura segue", service.quotas_late_fields(super::quotas::CLIENT_DEADLINE));

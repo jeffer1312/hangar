@@ -9,7 +9,7 @@ use std::time::Duration;
 use crate::env::ProcessEnv;
 use crate::Account;
 
-const SIGNED_OUT: &str = "sign in";
+pub(crate) const SIGNED_OUT: &str = "sign in";
 
 fn command(program: &Path, cwd: &Path, env: &ProcessEnv) -> Command {
     let mut cmd = Command::new(program);
@@ -20,7 +20,7 @@ fn command(program: &Path, cwd: &Path, env: &ProcessEnv) -> Command {
 }
 
 /// Roda o agy com os argumentos e devolve (saiu com sucesso, stdout+stderr); None se passou do prazo.
-fn run(program: &Path, cwd: &Path, env: &ProcessEnv, args: &[&str], limit: Duration) -> std::io::Result<Option<(bool, String)>> {
+pub(crate) fn run(program: &Path, cwd: &Path, env: &ProcessEnv, args: &[&str], limit: Duration) -> std::io::Result<Option<(bool, String)>> {
     let mut child = command(program, cwd, env).args(args).spawn()?;
     let (tx, rx) = mpsc::channel();
     let stdout = child.stdout.take();
