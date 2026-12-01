@@ -7,8 +7,10 @@
 # Uso:  scripts/cargo-pinned build -p hangar-server [--release]
 #       scripts/cargo-pinned test -p hangar-server --test it <filtro>
 # Pega a trava da máquina (HANGAR_BUILD_LOCK, padrão /tmp/hangar-build.lock) sozinho: não envolva
-# com outro flock nela, ou espera para sempre. Prioridade baixa; jobs e teto de memória saem da memória
-# livre ao pegar a vez (CARGO_BUILD_JOBS explícito vence; HANGAR_BUILD_GB_POR_JOB, padrão 9).
+# com outro flock nela, ou espera para sempre. Um build por vez na máquina, com prioridade baixa e teto
+# de memória pela memória livre ao pegar a vez. Com o wrapper das worktrees, que põe o rustc do
+# hangar_server em fila, usa todos os núcleos; sem ele, um job por HANGAR_BUILD_GB_POR_JOB (padrão 9)
+# livres. CARGO_BUILD_JOBS explícito vence.
 # Argumentos do executável de teste (depois de `--`) não passam: o script acrescenta flags no fim.
 set -euo pipefail
 
@@ -120,6 +122,14 @@ fi
 livre="$(awk '/^MemAvailable:/ {print $2}' "${HANGAR_MEMINFO:-/proc/meminfo}" 2>/dev/null || true)"
 if [[ -n "${CARGO_BUILD_JOBS:-}" ]]; then
     jobs="$CARGO_BUILD_JOBS"
+elif [[ -n "$cache_mode" ]] && command -v flock >/dev/null; then
+    # Com o rustc do hangar_server em fila no wrapper, cada outro crate cabe em ~1 GB.
+    jobs="$(nproc 2>/dev/null || echo 2)"
+    if [[ -n "$livre" ]]; then
+        by_memory=$(( (livre - folga) / gib ))
+        (( by_memory < jobs )) && jobs=$by_memory
+        (( jobs < 1 )) && jobs=1
+    fi
 elif [[ -n "$livre" ]]; then
     jobs=$(( (livre - folga) / (por_job * gib) ))
     nucleos="$(nproc 2>/dev/null || echo 2)"
