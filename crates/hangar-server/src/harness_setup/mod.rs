@@ -22,7 +22,7 @@ static OPTIONAL_SKILLS_ASYNC: tokio::sync::Mutex<()> = tokio::sync::Mutex::const
 pub fn sync_optional_skills_for_env(env: &AccountEnvironment, repo: &Path) {
     let _guard = OPTIONAL_SKILLS_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     if let Err(error) = hangar_optional_skills::sync_claude_skills(&env.home, repo) {
-        tracing::warn!(code = "optional_skills_claude_failed", %error, "skills do Claude não sincronizadas");
+        tracing::warn!(code = "optional_skills_claude_failed", error = &error as &dyn std::error::Error, "skills do Claude não sincronizadas");
     }
     let invocation = hangar_registration::Invocation {
         home: env.home.clone(),

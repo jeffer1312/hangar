@@ -344,6 +344,7 @@ pub const WARN_CODES: &[&str] = &[
     "guest_life_unknown", "guest_life_unsaved", "guest_owner_missing", "guest_unclaimed_session_alive",
     "guest_unclaimed_worktree_left", "mcp_caller_unknown",
     "list_failed",
+    "claude_mcp_mirror_lock_unavailable", "claude_trust_lock_unavailable", "skills_bridge_failed", "skills_sources_unreadable",
 ];
 
 /// Módulo do aviso: o de topo do `hangar-server` ou o crate sem o prefixo `hangar_`.

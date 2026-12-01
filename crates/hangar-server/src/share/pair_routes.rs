@@ -255,7 +255,7 @@ async fn join_external(app: &AppState, name: &str, peer: &str) -> Result<(), Ref
         }
         Err(GroupError::Refused(r)) => Err(link_refused(&r)),
         Err(e) => {
-            tracing::warn!(code = "external_pair_group_failed", session = name, error = %e, "par externo: o grupo não foi gravado");
+            tracing::warn!(code = "external_pair_group_failed", session = name, error = &e as &dyn std::error::Error, "par externo: o grupo não foi gravado");
             // A escrita pode ter chegado ao disco: o `unlink` só age se o endereço estiver lá.
             unlink_guarded(app, name, peer).await;
             Err(groups_unavailable("groups_store_failed"))
@@ -657,7 +657,7 @@ async fn teardown(app: &AppState, share: &ShareState, rec: &ExternalPair, notify
     let Some(groups) = &app.groups else { return Err(groups_unavailable("groups_unavailable")) };
     let side = groups.link(&rec.local_session).await.ok().flatten();
     if let Err(e) = groups.external_unlink(&rec.local_session, &rec.address()).await {
-        tracing::warn!(code = "external_pair_unlink_failed", session = %rec.local_session, error = %e, "par externo: o grupo não foi desfeito");
+        tracing::warn!(code = "external_pair_unlink_failed", session = %rec.local_session, error = &e as &dyn std::error::Error, "par externo: o grupo não foi desfeito");
         return Err(groups_unavailable("groups_store_failed"));
     }
     if let Some(side) = side { crate::groups::federation::outside_changed(app, &side, &rec.address(), false).await; }
@@ -743,7 +743,7 @@ async fn pair_redeem(State(st): St, bytes: Bytes) -> Response {
     let added = share.pairs.add(ExternalPair { share_id: redeemed.id.clone(), local_session: name.clone(), alias, peer_owner: owner.clone(),
         peer_session: session.clone(), peer_address: address, peer_token: token.clone(), created_at: share.store.now() });
     if let Err(e) = added {
-        tracing::warn!(code = "external_pair_record_failed", session = %name, error = %e, "par externo: resgate desfeito");
+        tracing::warn!(code = "external_pair_record_failed", session = %name, error = &e as &dyn std::error::Error, "par externo: resgate desfeito");
         undo_local(app, share, &name, &peer, &redeemed.id).await;
         return respond(undone());
     }

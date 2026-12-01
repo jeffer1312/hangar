@@ -117,7 +117,7 @@ async fn record_screen_events(base: Option<PathBuf>, req: Request, telemetry: Op
             hangar_core::http_cors::internal_error()
         }
         Err(error) => {
-            tracing::warn!(code = "diag_task_failed", %error, "tarefa que grava o lote da tela falhou");
+            tracing::warn!(code = "diag_task_failed", error = &error as &dyn std::error::Error, "tarefa que grava o lote da tela falhou");
             hangar_core::http_cors::internal_error()
         }
     }
@@ -140,7 +140,7 @@ async fn summary(base: Option<PathBuf>, query: Option<&str>, headers: &HeaderMap
     let value = match value {
         Ok(value) => value,
         Err(error) => {
-            tracing::warn!(code = "diag_task_failed", %error, "tarefa do resumo do diário falhou");
+            tracing::warn!(code = "diag_task_failed", error = &error as &dyn std::error::Error, "tarefa do resumo do diário falhou");
             return hangar_core::http_cors::internal_error();
         }
     };
@@ -277,7 +277,7 @@ async fn header_line(st: &AppState) -> String {
     let backend = match crate::boot_version::ensure(root, st.accounts.env.base.clone()).await {
         Ok(version) => version.describe,
         Err(error) => {
-            tracing::warn!(code = "boot_version_failed", %error, "versão em execução indisponível no cabeçalho do diário");
+            tracing::warn!(code = "boot_version_failed", error = &error as &dyn std::error::Error, "versão em execução indisponível no cabeçalho do diário");
             "indisponivel".to_owned()
         }
     };

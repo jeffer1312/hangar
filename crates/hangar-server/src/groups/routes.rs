@@ -139,7 +139,7 @@ impl Asked {
     /// levantava): responder "desfeito" seria mentira.
     pub(super) async fn restore(&self, before: Snapshot) -> Result<(), Response> {
         let Err(error) = self.groups.restore(before).await else { return Ok(()) };
-        tracing::error!(code = "groups_restore_failed", session = %self.name, %error, "groups: o pareamento não foi desfeito por inteiro");
+        tracing::error!(code = "groups_restore_failed", session = %self.name, error = &error as &dyn std::error::Error, "groups: o pareamento não foi desfeito por inteiro");
         self.st.diag.report("rust.groups_restore_failed", &self.name, "groups_restore_failed", "o pareamento não voltou ao estado anterior");
         Err(self.internal_error())
     }
@@ -337,7 +337,7 @@ pub(super) async fn record_linked(st: &AppState, children: Vec<String>) {
     let first = children.first().cloned().unwrap_or_default();
     let written = super::link_state::blocking(move || super::link_state::record_linked(&dir, &children, now)).await;
     if let Err(error) = written {
-        tracing::warn!(code = "erro_link_registro", %error, "groups: linked_at da filha não gravado");
+        tracing::warn!(code = "erro_link_registro", error = &error as &dyn std::error::Error, "groups: linked_at da filha não gravado");
         // Sem `linked_at` o retorno da filha não acha o começo: a falha vai ao diário, visível.
         st.diag.report("rust.groups_link_record_failed", &first, "erro_link_registro", "linked_at da filha não gravado; a ligação vale");
     }

@@ -102,7 +102,7 @@ async fn deliver_here(st: &AppState, groups: &GroupService, gid: &str, n: &Notic
     use crate::share::pair_routes::{Direct, notice_claim, notice_key, notify_outside};
     use futures_util::FutureExt as _;
     let me = groups.server_id();
-    let all = groups.sidecars().await.map_err(|e| { tracing::error!(code = "groups_store_failed", error = %e, "groups: sidecars ilegíveis no aviso"); unavailable("groups_store_failed") })?;
+    let all = groups.sidecars().await.map_err(|e| { tracing::error!(code = "groups_store_failed", error = &e as &dyn std::error::Error, "groups: sidecars ilegíveis no aviso"); unavailable("groups_store_failed") })?;
     let mine: Vec<(String, Sidecar)> = all.into_iter().filter(|(_, s)| s.gid == gid && s.fed.is_some()).collect();
     let line = n.line(&me);
     let mut sends: Vec<(String, futures_util::future::BoxFuture<'_, Result<(), Value>>)> = Vec::new();
@@ -226,7 +226,7 @@ pub fn relay_outside(st: Arc<AppState>, anchor: String, sender: String, text: St
             Ok(Some(link)) => link,
             Ok(None) => return,
             Err(error) => {
-                tracing::warn!(code = "groups_outside_notice_not_relayed", session = %anchor, %error, "groups: grupo da sessão ilegível, o aviso de fora não subiu à dona");
+                tracing::warn!(code = "groups_outside_notice_not_relayed", session = %anchor, error = &error as &dyn std::error::Error, "groups: grupo da sessão ilegível, o aviso de fora não subiu à dona");
                 return st.diag.report("rust.groups_store_failed", &anchor, "groups_store_failed", "grupo da sessão ilegível; o aviso de fora não subiu à dona");
             }
         };

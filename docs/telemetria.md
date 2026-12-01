@@ -284,10 +284,14 @@ vínculo ainda chegando, não sai).
 | `claude_refresh_failed` | a renovação do login de uma conta Claude falhou, uma vez por minuto por etapa | a etapa (`window_refresh`, `window_close`, `timeout`, `validate`…), `login_needed_missing`/`login_needed_expired` (sem token de renovação ou com ele vencido) ou `quick_cli` (a renovação rápida pelo CLI não trocou o token; a espera depois dela não conta) |
 | `erro_criacao_sessao` | a sessão pedida não abriu | pasta fora do permitido, tmux recusou, terminal fechou ao nascer, conta inválida… |
 
-Além delas, o contador `server_warn` (`module`, `code`) soma cada aviso e erro do log do servidor que traz um código fixo
-da lista `WARN_CODES` (os `code = "…"` do próprio código, como `open_quota_no_room` ou `update_queue_unreadable`).
-`module` é o módulo de topo do servidor (`plugin`, `update`…) ou o crate. Só o código sai: a mensagem, os outros campos
-e o nome da sessão nunca são lidos.
+Além delas, o contador `server_warn` (`module`, `code`, `cause`) soma cada aviso e erro do log do servidor que traz um
+código fixo da lista `WARN_CODES` (os `code = "…"` do próprio código, como `open_quota_no_room` ou `update_queue_unreadable`).
+`module` é o módulo de topo do servidor (`plugin`, `update`…) ou o crate. `cause` é o motivo, da lista fechada
+`WARN_CAUSES`, tirado só do tipo do erro que o aviso carrega: o tipo do erro de arquivo ou de rede (`permission_denied`,
+`not_found`, `already_exists`, `timed_out`…), a trava do `.claude.json` ocupada (`lock_busy`) ou largada por um
+processo que morreu (`lock_abandoned`) e o status HTTP de erro (`http_404`, `http_503`; os outros como `http_4xx` e
+`http_5xx`). Aviso que traz o erro só como texto sai `other`. Só esses nomes saem: a mensagem, o texto do erro, os
+outros campos e o nome da sessão nunca são lidos.
 
 ### Falhas e trilha
 

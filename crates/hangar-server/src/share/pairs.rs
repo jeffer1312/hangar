@@ -144,7 +144,7 @@ fn load(path: &Path) -> Option<Vec<ExternalPair>> {
     let mut bad = path.as_os_str().to_owned();
     bad.push(format!(".bad-{epoch}"));
     if let Err(e) = std::fs::rename(path, &bad) {
-        tracing::warn!(code = "external_pairs_quarantine_failed", error = %e, "par externo: não consegui pôr o arquivo ilegível de lado");
+        tracing::warn!(code = "external_pairs_quarantine_failed", error = &e as &dyn std::error::Error, "par externo: não consegui pôr o arquivo ilegível de lado");
     }
     None
 }

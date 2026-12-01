@@ -227,7 +227,7 @@ async fn execute(
             tokio::task::spawn_blocking(move || f(&service, &cwd))
                 .await
                 .unwrap_or_else(|e| {
-                    tracing::error!(error = %e, code = "runner_read_failed", "leitura dos comandos da sessão falhou");
+                    tracing::error!(error = &e as &dyn std::error::Error, code = "runner_read_failed", "leitura dos comandos da sessão falhou");
                     Err(hangar_projects::Error::coded(500, "runner_read_failed", "leitura dos comandos falhou"))
                 })
         }

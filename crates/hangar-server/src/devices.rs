@@ -107,7 +107,7 @@ impl Registry {
                 changed
             }
             Err(error) => {
-                tracing::warn!(code = "devices_unreadable", %error, "devices.json ilegível");
+                tracing::warn!(code = "devices_unreadable", error = &error as &dyn std::error::Error, "devices.json ilegível");
                 diag.report("rust.devices", "", "devices_unreadable", "devices.json ilegível; não é gravado e vale o último retrato");
                 false
             }
@@ -155,7 +155,7 @@ impl Registry {
                     changed = true;
                 }
                 Err(error) => {
-                    tracing::warn!(code = "devices_write_failed", %error, "devices.json sem gravar");
+                    tracing::warn!(code = "devices_write_failed", error = &error as &dyn std::error::Error, "devices.json sem gravar");
                     diag.report("rust.devices", "", "devices_write_failed", "aparelho novo sem gravar em devices.json; vale o último retrato");
                 }
             }

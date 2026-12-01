@@ -9,6 +9,10 @@ use std::{
 };
 static LOCK: Mutex<()> = Mutex::new(());
 
+#[cfg(test)]
+#[path = "skills_tests.rs"]
+mod tests;
+
 pub struct RebuildReport {
     pub stats: Value,
     pub errors: BTreeMap<String, String>,
@@ -169,6 +173,17 @@ pub(crate) fn managed_links(bridge: &Path, roots: &[PathBuf]) -> std::io::Result
 pub fn agy_bridge(home: &Path) -> PathBuf {
     hangar_antigravity::Account::default().data_dir(home).join("skills")
 }
+/// Tira o atalho sem tocar no destino; no Windows o de pasta (symlink ou junção) só sai por `remove_dir`.
+fn remove_link(path: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::FileTypeExt;
+        if fs::symlink_metadata(path)?.file_type().is_symlink_dir() {
+            return fs::remove_dir(path);
+        }
+    }
+    fs::remove_file(path)
+}
 fn link(path: &Path, source: &Path, roots: &[PathBuf]) -> std::io::Result<()> {
     let directory = tempfile::Builder::new()
         .prefix(".hangar-skill-")
@@ -178,26 +193,43 @@ fn link(path: &Path, source: &Path, roots: &[PathBuf]) -> std::io::Result<()> {
     std::os::unix::fs::symlink(source, &temporary)?;
     #[cfg(windows)]
     std::os::windows::fs::symlink_dir(source, &temporary)?;
-    if fs::symlink_metadata(path).is_ok() && !managed(path, roots) {
-        let _ = fs::remove_file(&temporary);
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::AlreadyExists,
-            "entrada pessoal preservada",
-        ));
+    #[cfg(windows)]
+    let mut previous = None;
+    if fs::symlink_metadata(path).is_ok() {
+        if !managed(path, roots) {
+            let _ = fs::remove_file(&temporary);
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::AlreadyExists,
+                "entrada pessoal preservada",
+            ));
+        }
+        // O rename do Windows não substitui atalho de pasta existente (os error 5).
+        #[cfg(windows)]
+        {
+            previous = fs::read_link(path).ok();
+            remove_link(path)?;
+        }
     }
     let result = fs::rename(&temporary, path);
     if result.is_err() {
         let _ = fs::remove_file(temporary);
+        // A troca que falha depois de remover devolve o atalho antigo, para a skill não sumir até a próxima passada.
+        #[cfg(windows)]
+        if let Some(previous) = previous {
+            let _ = std::os::windows::fs::symlink_dir(previous, path);
+        }
     }
     result
 }
+/// Erro na pasta da ponte aborta; o de uma skill volta na lista, conta em `erro` e não para as outras.
 fn rebuild_one(
     bridge: &Path,
     sources: &BTreeMap<String, PathBuf>,
     roots: &[PathBuf],
     dry: bool,
-) -> std::io::Result<Value> {
+) -> std::io::Result<(Value, Vec<(String, std::io::Error)>)> {
     let mut result = json!({"criados":0,"trocados":0,"removidos":0,"mantidos":0,"pulados_reais":0});
+    let mut failures = Vec::new();
     let mut existing: BTreeMap<String, PathBuf> = children(bridge)?
         .into_iter()
         .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), p))
@@ -210,13 +242,9 @@ fn rebuild_one(
             continue;
         }
         if !sources.contains_key(&name) || !path.exists() {
-            result["removidos"] = json!(result["removidos"].as_u64().unwrap() + 1);
-            if !dry {
-                match fs::remove_file(&path) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => return Err(e),
-                }
+            match if dry { Ok(()) } else { remove_link(&path) } {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => failures.push((name.clone(), e)),
+                _ => result["removidos"] = json!(result["removidos"].as_u64().unwrap() + 1),
             }
             existing.remove(&name);
         }
@@ -226,7 +254,8 @@ fn rebuild_one(
     }
     for (name, source) in sources {
         let path = bridge.join(name);
-        if existing.get(name).is_some_and(|p| !managed(p, roots)) {
+        // O atalho que já falhou ao sair falharia de novo na troca: conta uma vez só.
+        if existing.get(name).is_some_and(|p| !managed(p, roots)) || failures.iter().any(|(failed, _)| failed == name) {
             continue;
         }
         let same = path.is_symlink()
@@ -243,12 +272,55 @@ fn rebuild_one(
         } else {
             "pulados_reais"
         };
-        result[field] = json!(result[field].as_u64().unwrap() + 1);
         if !dry && ["criados", "trocados"].contains(&field) {
-            link(&path, source, roots)?;
+            if let Err(error) = link(&path, source, roots) {
+                failures.push((name.clone(), error));
+                continue;
+            }
+        }
+        result[field] = json!(result[field].as_u64().unwrap() + 1);
+    }
+    if !failures.is_empty() {
+        result["erro"] = json!(failures.len());
+    }
+    Ok((result, failures))
+}
+fn failure_summary(bridge: &Path, failures: &[(String, std::io::Error)]) -> String {
+    let shown: Vec<_> = failures
+        .iter()
+        .take(3)
+        .map(|(name, error)| format!("{name}: {error}"))
+        .collect();
+    format!(
+        "{}: {} skills sem atualizar ({})",
+        bridge.display(),
+        failures.len(),
+        shown.join("; ")
+    )
+}
+/// Estatística da ponte; a falha, inteira ou de algumas skills, vai ao log e a `errors`.
+fn record(
+    target: &str,
+    bridge: &Path,
+    outcome: std::io::Result<(Value, Vec<(String, std::io::Error)>)>,
+    errors: &mut BTreeMap<String, String>,
+) -> Value {
+    match outcome {
+        Ok((stats, failures)) => {
+            if let Some((_, first)) = failures.first() {
+                let summary = failure_summary(bridge, &failures);
+                tracing::warn!(code = "skills_bridge_failed", target, error = first as &dyn std::error::Error, summary = %summary,
+                    "Falha ao atualizar skills");
+                errors.insert(target.into(), summary);
+            }
+            stats
+        }
+        Err(error) => {
+            tracing::warn!(code = "skills_bridge_failed", target, error = &error as &dyn std::error::Error, "Falha ao atualizar skills");
+            errors.insert(target.into(), format!("{}: {error}", bridge.display()));
+            json!({"erro":1})
         }
     }
-    Ok(result)
 }
 pub fn rebuild(env: &AccountEnvironment, repo: &Path, dry: bool) -> Value {
     rebuild_report(env, repo, dry).stats
@@ -259,7 +331,7 @@ pub fn rebuild_report(env: &AccountEnvironment, repo: &Path, dry: bool) -> Rebui
     let sources = match sources(env, repo) {
         Ok(sources) => sources,
         Err(error) => {
-            tracing::warn!(%error,"Varredura de fontes incompleta; espelhos preservados");
+            tracing::warn!(code = "skills_sources_unreadable", error = &error as &dyn std::error::Error, "Varredura de fontes incompleta; espelhos preservados");
             return RebuildReport {
                 stats: json!({"fontes":{"erro":1}}),
                 errors: BTreeMap::from([("fontes".into(),format!("{}: {error}",env.home.display()))]),
@@ -278,13 +350,11 @@ pub fn rebuild_report(env: &AccountEnvironment, repo: &Path, dry: bool) -> Rebui
         if !parent.is_dir() {
             continue;
         }
-        result[target] = rebuild_one(&parent.join("skills-bridge"), &sources, &roots, dry)
-            .unwrap_or_else(|error| {
-                tracing::warn!(target,%error,"Falha ao atualizar skills");
-                errors.insert(target.into(),format!("{}: {error}",parent.join("skills-bridge").display()));
-                json!({"erro":1})
-            });
-        if result[target].get("erro").is_none() {
+        let bridge = parent.join("skills-bridge");
+        let outcome = rebuild_one(&bridge, &sources, &roots, dry);
+        let ran = outcome.is_ok();
+        result[target] = record(target, &bridge, outcome, &mut errors);
+        if ran {
             match bridge_configured(env, target) {
                 Ok(Some(false)) => {
                     let verb = if dry { "seria montada" } else { "foi montada" };
@@ -304,11 +374,8 @@ pub fn rebuild_report(env: &AccountEnvironment, repo: &Path, dry: bool) -> Rebui
     // Só a pasta que já existe: ligar é o conserto, a subida nunca a cria.
     let (target, bridge) = ("antigravity", agy_bridge(&env.home));
     if bridge.is_dir() {
-        result[target] = rebuild_one(&bridge, &sources, &roots, dry).unwrap_or_else(|error| {
-            tracing::warn!(target,%error,"Falha ao atualizar skills");
-            errors.insert(target.into(),format!("{}: {error}",bridge.display()));
-            json!({"erro":1})
-        });
+        let outcome = rebuild_one(&bridge, &sources, &roots, dry);
+        result[target] = record(target, &bridge, outcome, &mut errors);
         tracing::info!(target,stats=%result[target],"Skills conferidas");
     }
     RebuildReport { stats: result, errors }
@@ -323,8 +390,13 @@ pub fn rebuild_agy(env: &AccountEnvironment, repo: &Path) -> Result<Value, Strin
     }
     let bridge = agy_bridge(&env.home);
     fs::create_dir_all(&bridge).map_err(|error| format!("{}: {error}", bridge.display()))?;
-    rebuild_one(&bridge, &sources, &roots(env, repo), false)
-        .map_err(|error| format!("{}: {error}", bridge.display()))
+    let (stats, failures) = rebuild_one(&bridge, &sources, &roots(env, repo), false)
+        .map_err(|error| format!("{}: {error}", bridge.display()))?;
+    if failures.is_empty() {
+        Ok(stats)
+    } else {
+        Err(failure_summary(&bridge, &failures))
+    }
 }
 
 pub fn bridge_configured(env: &AccountEnvironment, target: &str) -> Result<Option<bool>, String> {

@@ -757,7 +757,7 @@ pub(crate) fn external_client(timeout: Duration) -> Result<reqwest::Client, Acco
         .timeout(timeout)
         .build()
         .map_err(|error| {
-            tracing::warn!(code = "quota_client_build_failed", %error, "cliente HTTP das cotas não montou");
+            tracing::warn!(code = "quota_client_build_failed", error = &error as &dyn std::error::Error, "cliente HTTP das cotas não montou");
             AccountError::io()
         })
 }

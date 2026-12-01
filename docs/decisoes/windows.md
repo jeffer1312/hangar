@@ -270,6 +270,10 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **O Supervisor confere se o filho Rust vive por `proc.poll()`, nunca por `psutil` `status()` ou
   `num_threads()`**: no Windows cada uma lista todos os processos da máquina, e a conferência roda a
   toda volta do Supervisor. Medição em [Supervisor confere o filho Rust por `poll()`](#supervisor-confere-o-filho-rust-por-poll-14112026).
+- **Atalho de pasta se remove antes de ser recriado: o `rename` do Windows não substitui symlink
+  de diretório nem junção existente** (os error 5). A ponte de skills tira o antigo por `remove_dir`
+  (o destino fica) e a falha de uma skill conta e vai ao aviso sem parar as outras. Medição em
+  [Ponte de skills: troca de atalho negada](#ponte-de-skills-troca-de-atalho-negada-01122026).
 
 ## Programa em `127.0.0.1` por cima da porta pública (25/11/2026)
 
@@ -1386,3 +1390,19 @@ com motivo novo ou nova tentativa, e pelo `warn_limit`. O diário da telemetria 
 `psmux_direct_off` (evento `health.psmux`) uma vez por motivo, com a causa `psmux_direct_*` e
 `psmux_version` (`below_min`, `min_or_newer`, `unreadable`), nunca o texto do
 `-V`. Depois de 27/11 nenhuma máquina mandou log do servidor: não se sabe se o laço continuava.
+
+## Ponte de skills: troca de atalho negada (01/12/2026)
+
+Depois do #648 (0.1.0.12754+), 12 de 13 Windows da telemetria mandavam
+`optional_skills_bridge_failed` a cada subida; na DELPHI-02 o log dizia
+`target=pi/kimi/antigravity error=Access is denied (os error 5)`. As pontes existiam (467 atalhos
+cada): falhava a troca de um atalho cujo destino mudou, porque o `fs::rename` do Windows não
+substitui pasta, symlink de diretório ou junção, e a poda de atalho velho usava `remove_file`, que
+no Windows também é negado para atalho de pasta. O `?` da primeira falha abortava a ponte inteira, e
+as demais skills ficavam velhas.
+
+Agora `harness_setup/skills.rs` remove o atalho gerenciado com `remove_dir` antes do `rename` (só
+no Windows) e na poda, e cada skill que falha entra numa lista: `erro` na estatística da ponte passa
+a ser o número de skills que falharam, e o aviso (`errors`, `optional_skills_bridge_failed`, o
+conserto `skills`/`skills-agy` e o pós-aplicar da configuração compartilhada) traz a contagem e as
+três primeiras. Erro na pasta da ponte continua abortando aquela ponte.

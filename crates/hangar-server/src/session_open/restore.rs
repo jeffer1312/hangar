@@ -327,7 +327,7 @@ fn path(home: &Path) -> PathBuf { home.join(".hangar").join(FILE) }
 pub fn read(home: &Path) -> Snapshot {
     match std::fs::read(path(home)) {
         Ok(raw) => serde_json::from_slice(&raw).unwrap_or_else(|error| {
-            tracing::warn!(code = "session_restore_unreadable", %error, "fotografia das sessões ilegível; o restore desta subida não tem o que reabrir");
+            tracing::warn!(code = "session_restore_unreadable", error = &error as &dyn std::error::Error, "fotografia das sessões ilegível; o restore desta subida não tem o que reabrir");
             Snapshot::default()
         }),
         Err(error) => {

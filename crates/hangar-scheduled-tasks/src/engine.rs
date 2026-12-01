@@ -50,7 +50,7 @@ impl Engine {
     ) -> Result<R, Error> {
         let store = self.store.clone();
         tokio::task::spawn_blocking(move || work(&store)).await.map_err(|error| {
-            tracing::error!(code = "scheduled_store_task_failed", %error, "chamada ao armazenamento das tarefas parou");
+            tracing::error!(code = "scheduled_store_task_failed", error = &error as &dyn std::error::Error, "chamada ao armazenamento das tarefas parou");
             Error::unavailable()
         })?
     }

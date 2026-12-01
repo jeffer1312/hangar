@@ -97,7 +97,7 @@ impl Service {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             engine.execute_inner(port, source, platform)
         }));
-        if let Err(error)=self.release_turn(){tracing::warn!(code="update_lock_unavailable",%error,"trava da atualização não removida");}
+        if let Err(error)=self.release_turn(){tracing::warn!(code="update_lock_unavailable",error = &error as &dyn std::error::Error,"trava da atualização não removida");}
         match outcome {
             Ok(value) => value,
             Err(payload) => engine.failed(
@@ -288,7 +288,7 @@ impl Service {
 impl Service {
     pub fn execute_restart(&self,port:u16,request:&str,source:&dyn Source)->super::super::StateSnapshot {
         let outcome=self.execute_restart_inner(port,request,source);
-        if let Err(error)=self.release_turn(){tracing::warn!(code="update_lock_unavailable",%error,"trava da atualização não removida");}
+        if let Err(error)=self.release_turn(){tracing::warn!(code="update_lock_unavailable",error = &error as &dyn std::error::Error,"trava da atualização não removida");}
         outcome
     }
     fn execute_restart_inner(

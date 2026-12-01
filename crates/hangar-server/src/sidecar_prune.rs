@@ -44,7 +44,7 @@ async fn round(state: Arc<AppState>) -> bool {
     let recorded = match tokio::task::spawn_blocking(move || recorded(&home)).await {
         Ok(recorded) => recorded,
         Err(error) => {
-            tracing::error!(code = "sidecar_prune_record_interrupted", panic = error.is_panic(), %error, "leitura do registro da poda interrompida");
+            tracing::error!(code = "sidecar_prune_record_interrupted", panic = error.is_panic(), error = &error as &dyn std::error::Error, "leitura do registro da poda interrompida");
             Err(io::Error::other("leitura do registro interrompida"))
         }
     };
@@ -64,7 +64,7 @@ async fn round(state: Arc<AppState>) -> bool {
     }).await;
     let (line, ran) = match done {
         Err(error) => {
-            tracing::error!(code = "sidecar_prune_interrupted", panic = error.is_panic(), %error, "rodada da poda interrompida");
+            tracing::error!(code = "sidecar_prune_interrupted", panic = error.is_panic(), error = &error as &dyn std::error::Error, "rodada da poda interrompida");
             (json!({"nivel": "erro", "codigo": "sidecar_prune_interrupted", "panico": error.is_panic()}), false)
         }
         Ok((swept, catalog)) => verdict(swept, catalog),

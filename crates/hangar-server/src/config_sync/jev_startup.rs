@@ -11,23 +11,40 @@ use super::{
 use crate::accounts::environment::AccountEnvironment;
 use crate::orchestration::truthy;
 use hangar_computer_control_setup as setup;
+use hangar_core::config_lock::contended;
 
 /// Código da falha no diário e no log; a subida segue.
 pub const FAILURE: &str = "jev_startup_migration_failed";
 const MARKER: &str = ".hangar/jev-migrated";
 const OLD_KEYS: &str = ".hangar/jev-chave-antiga-computer-use.json";
 const KEY: &str = "TYPESAFE_API_KEY";
+/// O registro recusado porque a migração da chave ainda não terminou: passa quando ela termina.
+pub const NOT_MIGRATED: &str = "a chave do Jev do Computer Use ainda não migrou para a página Jev";
 
 impl RuntimeConfig {
-    /// Uma vez por subida. Cada etapa que falha vai ao diário e ao log, e a seguinte roda mesmo assim.
-    pub fn startup_jev_migration(&self) {
+    /// Na subida. Cada etapa que falha vai ao diário e ao log, e a seguinte roda mesmo assim. A que parou
+    /// na trava de outro processo, antes da última tentativa (`last`), deixa as seguintes e o diário para a
+    /// nova tentativa, que refaz tudo em ordem: nenhuma falha vai ao diário duas vezes. Diz se alguma parou nela.
+    pub fn startup_jev_migration(&self, last: bool) -> bool {
         // O auxiliar antigo antes do repasse: o repasse reescreve o `LLM_*` de onde ele é lido.
-        if let Err(error) = self.migrate_old_aux() {
-            report(&self.env, "auxiliar", &error);
+        let steps: [(&'static str, fn(&Self) -> Result<(), String>); 2] =
+            [("auxiliar", Self::migrate_old_aux), ("chave", Self::migrate_old_key)];
+        let mut busy = false;
+        let mut failed = Vec::new();
+        for (step, run) in steps {
+            let Err(error) = run(self) else { continue };
+            if contended(&error) {
+                busy = true;
+                if !last {
+                    return true;
+                }
+            }
+            failed.push((step, error));
         }
-        if let Err(error) = self.migrate_old_key() {
-            report(&self.env, "chave", &error);
+        for (step, error) in failed {
+            report(&self.env, step, &error);
         }
+        busy
     }
 
     /// O auxiliar de antes da configuração única vira `jev_aux_*`, para quem lê o arquivo cru.
@@ -99,7 +116,7 @@ impl RuntimeConfig {
     /// página não sai do MCP, e toda chave trocada fica guardada, como no repasse.
     pub(crate) fn keep_keys_before_register(&self) -> Result<(), String> {
         if self.unmigrated_mcp_key()?.is_some() {
-            return Err("a chave do Jev do Computer Use ainda não migrou para a página Jev".into());
+            return Err(NOT_MIGRATED.into());
         }
         self.keep_replaced_keys(&self.jev_key())
     }

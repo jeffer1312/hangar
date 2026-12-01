@@ -645,7 +645,7 @@ pub fn client() -> Result<reqwest::Client, crate::accounts::catalog::AccountErro
         .connect_timeout(std::time::Duration::from_secs(3))
         .build()
         .map_err(|error| {
-            tracing::warn!(code = "quota_client_build_failed", %error, "cliente HTTP das fontes de cota não montou");
+            tracing::warn!(code = "quota_client_build_failed", error = &error as &dyn std::error::Error, "cliente HTTP das fontes de cota não montou");
             crate::accounts::catalog::AccountError::io()
         })
 }

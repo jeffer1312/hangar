@@ -458,7 +458,7 @@ async fn read_settings(path: &Path) -> Option<Value> {
         Ok(raw) => raw,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Some(json!({})),
         Err(error) => {
-            tracing::warn!(code = "plugins_settings_unreadable", %error, "plugins: settings.json não pôde ser lido");
+            tracing::warn!(code = "plugins_settings_unreadable", error = &error as &dyn std::error::Error, "plugins: settings.json não pôde ser lido");
             return None;
         }
     };

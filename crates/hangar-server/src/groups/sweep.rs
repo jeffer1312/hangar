@@ -127,7 +127,7 @@ impl Sweeper {
             if !referenced.contains(&name) { continue; }
             match self.env.leave(&name).await {
                 Ok(ex) => tracing::info!(code = "groups_dead_member_left", session = %name, peers = ?ex, "groups: sessão morta fora do app saiu do grupo"),
-                Err(error) => tracing::warn!(code = "groups_dead_member_leave_failed", session = %name, %error, "groups: sessão morta fora do app não saiu do grupo"),
+                Err(error) => tracing::warn!(code = "groups_dead_member_leave_failed", session = %name, error = &error as &dyn std::error::Error, "groups: sessão morta fora do app não saiu do grupo"),
             }
         }
         if !gone.is_empty() { self.env.forget_orphans(&gone).await; }

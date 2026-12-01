@@ -227,7 +227,7 @@ async fn produce(hub: Arc<ListHub>, list: Arc<ListBridge>, devices: Arc<Registry
         match tokio::task::spawn_blocking(move || r.snapshot(&rg)).await {
             Ok(_) => d.changed.notify_one(),
             Err(error) => {
-                tracing::warn!(code = "devices_task_failed", %error, "leitura de devices.json caiu");
+                tracing::warn!(code = "devices_task_failed", error = &error as &dyn std::error::Error, "leitura de devices.json caiu");
                 g.report("rust.devices", "", "devices_task_failed", "leitura de devices.json caiu");
             }
         }
@@ -930,7 +930,7 @@ pub async fn events(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
                 let (devices, diag) = (st.devices.clone(), st.diag.clone());
                 // Antes de assinar: a primeira lista desta conexão já traz o aparelho.
                 if let Err(error) = tokio::task::spawn_blocking({ let diag = diag.clone(); move || devices.record(kind, &id, &diag) }).await {
-                    tracing::warn!(code = "devices_task_failed", %error, "registro do aparelho caiu");
+                    tracing::warn!(code = "devices_task_failed", error = &error as &dyn std::error::Error, "registro do aparelho caiu");
                     diag.report("rust.devices", "", "devices_task_failed", "registro do aparelho caiu");
                 }
             }

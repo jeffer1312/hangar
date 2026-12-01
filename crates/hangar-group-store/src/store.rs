@@ -115,7 +115,7 @@ impl PairDir {
                 Ok(None) => {}
                 Err(error) => {
                     if hangar_core::warn_limit::allow(Some(stem), "groups_sidecar_unreadable") {
-                        tracing::warn!(code = "groups_sidecar_unreadable", stem, %error, "groups: sidecar de grupo ilegível ou torto, tratado como sem grupo");
+                        tracing::warn!(code = "groups_sidecar_unreadable", stem, error = &error as &dyn std::error::Error, "groups: sidecar de grupo ilegível ou torto, tratado como sem grupo");
                     }
                 }
             }
@@ -151,7 +151,7 @@ impl PairDir {
                 std::fs::remove_file(&from)
             })();
             if let Err(error) = merged {
-                tracing::warn!(code = "groups_contract_merge_failed", prefix, loser, survivor, %error, "groups: a fusão não herdou o contrato");
+                tracing::warn!(code = "groups_contract_merge_failed", prefix, loser, survivor, error = &error as &dyn std::error::Error, "groups: a fusão não herdou o contrato");
                 ok = false;
             }
         }
@@ -174,7 +174,7 @@ impl PairDir {
                 std::fs::rename(&from, &to).or_else(|_| std::fs::copy(&from, &to).and_then(|_| std::fs::remove_file(&from)))
             })();
             if let Err(error) = moved {
-                tracing::warn!(code = "groups_contract_archive_failed", prefix, gid, %error, "groups: o contrato não foi arquivado");
+                tracing::warn!(code = "groups_contract_archive_failed", prefix, gid, error = &error as &dyn std::error::Error, "groups: o contrato não foi arquivado");
             }
         }
     }
@@ -206,7 +206,7 @@ impl PairDir {
         let version = match self.record(gid) {
             Ok(Some(record)) => { self.raise_issued(gid, record.version)?; record.version }
             Ok(None) => 0,
-            Err(error) => { tracing::warn!(code = "groups_record_unreadable", %gid, %error, "groups: registro torto apagado sem guardar a versão"); 0 }
+            Err(error) => { tracing::warn!(code = "groups_record_unreadable", %gid, error = &error as &dyn std::error::Error, "groups: registro torto apagado sem guardar a versão"); 0 }
         };
         // A etiqueta é do grupo que sai: o gid que voltar a ser entre máquinas traz a dos sidecars dele.
         self.write_group_tag(gid, None)?;
@@ -289,7 +289,7 @@ impl PairDir {
                 Ok(record) => found.push(record),
                 Err(error) => {
                     if hangar_core::warn_limit::allow(Some(stem), "groups_record_unreadable") {
-                        tracing::warn!(code = "groups_record_unreadable", stem, %error, "groups: registro de grupo ilegível ou torto, ignorado");
+                        tracing::warn!(code = "groups_record_unreadable", stem, error = &error as &dyn std::error::Error, "groups: registro de grupo ilegível ou torto, ignorado");
                     }
                 }
             }

@@ -231,7 +231,7 @@ fn dissolve_here(dir: &PairDir, outbox: &Outbox, me: &str, gid: &str, outside: &
     if done.is_err() {
         restore_logged(dir, &before);
         if let Err(error) = dir.write_record(&record) {
-            tracing::error!(code = "groups_restore_failed", %gid, %error, "groups: o registro do grupo não voltou depois da dissolução que falhou");
+            tracing::error!(code = "groups_restore_failed", %gid, error = &error as &dyn std::error::Error, "groups: o registro do grupo não voltou depois da dissolução que falhou");
         }
         if let Some(tag) = tag_before { restore_tags(dir, &[(gid.to_owned(), tag)]); }
     }

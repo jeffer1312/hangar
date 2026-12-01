@@ -340,7 +340,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
             // trava e leva o SIGKILL do `TimeoutStopSec` tem de contar como queda.
             #[cfg(windows)]
             if let Err(error) = tokio::task::spawn_blocking(move || record_stop_once(&recorded, &dir, cause, false)).await {
-                tracing::warn!(code = "server_stop_record_failed", %error, "tarefa que grava a parada limpa falhou");
+                tracing::warn!(code = "server_stop_record_failed", error = &error as &dyn std::error::Error, "tarefa que grava a parada limpa falhou");
             }
         }
     };
@@ -403,7 +403,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
         let marked = match marked {
             Ok(marked) => marked,
             Err(error) => {
-                tracing::error!(code = "server_ready_failed", %error, "tarefa da marca de pé falhou: sem READY=1 nem watchdog, o systemd encerra pelo prazo de subida");
+                tracing::error!(code = "server_ready_failed", error = &error as &dyn std::error::Error, "tarefa da marca de pé falhou: sem READY=1 nem watchdog, o systemd encerra pelo prazo de subida");
                 false
             }
         };
@@ -426,7 +426,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
                     }
                     if let Some(message) = outcome.message() { eprintln!("{message}"); }
                 }
-                Err(error) => tracing::warn!(code="startup_steps_failed", %error, "preparação inicial interrompida"),
+                Err(error) => tracing::warn!(code="startup_steps_failed", error = &error as &dyn std::error::Error, "preparação inicial interrompida"),
             },
             Err(error) => tracing::warn!(code="startup_config_failed", %error, "preparação inicial sem configuração"),
         }
@@ -435,7 +435,7 @@ async fn run(notifier: hangar_boot::notify::Notifier) {
         // O servidor de ensaio não grava hooks da máquina, como na varredura dos canos.
         if std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1")
             && let Err(error) = tokio::task::spawn_blocking(move || hangar_server::harness_setup::sync_startup(&startup_accounts)).await {
-            tracing::warn!(code = "harness_startup_failed", %error, "tarefa dos hooks e skills da subida falhou");
+            tracing::warn!(code = "harness_startup_failed", error = &error as &dyn std::error::Error, "tarefa dos hooks e skills da subida falhou");
         }
         step_done(StartupStep::Harness);
         startup_prewarm.clean_receipts().await;

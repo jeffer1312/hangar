@@ -842,7 +842,7 @@ impl LoginBrowser {
                 })
                 .await
                 .unwrap_or_else(|error| {
-                    tracing::warn!(code = "login_link_task_failed", %error, "a tentativa de digitar o link do login caiu");
+                    tracing::warn!(code = "login_link_task_failed", error = &error as &dyn std::error::Error, "a tentativa de digitar o link do login caiu");
                     false
                 });
                 if settled {

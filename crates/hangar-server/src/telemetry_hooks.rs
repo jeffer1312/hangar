@@ -370,8 +370,8 @@ fn report_psmux_off(off: crate::list::mux::DirectOff) -> bool {
         vec![("psmux_version", off.version.as_str().to_owned())], None).is_some_and(|write| write())
 }
 
-/// Conta os avisos e erros do log que trazem um `code` da lista `WARN_CODES`, pelo módulo que escreveu; a mensagem
-/// e os outros campos nunca são lidos.
+/// Conta os avisos e erros do log que trazem um `code` da lista `WARN_CODES`, pelo módulo que escreveu e pelo
+/// motivo (`WARN_CAUSES`), que sai só do tipo do erro; a mensagem e o texto dos campos nunca são lidos.
 pub(crate) struct WarnCounter;
 
 impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for WarnCounter {
@@ -380,25 +380,82 @@ impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for WarnCounter {
         thread_local! { static COUNTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
         // Um aviso escrito de dentro da contagem não conta de novo nem trava no mesmo lock.
         if COUNTING.with(|counting| counting.replace(true)) { return; }
-        let mut field = CodeField(None);
-        event.record(&mut field);
-        if let (Some(code), Some(telemetry)) = (field.0, installed()) {
-            let dims = Dims::new().with("module", warn_module(event.metadata().target())).with("code", Code::fixed(code));
+        let mut fields = WarnFields::default();
+        event.record(&mut fields);
+        if let (Some(code), Some(telemetry)) = (fields.code, installed()) {
+            let dims = Dims::new().with("module", warn_module(event.metadata().target())).with("code", Code::fixed(code))
+                .with("cause", fields.cause.unwrap_or(Code::OTHER));
             telemetry.count(Event::ServerWarn, dims, 1);
         }
         COUNTING.with(|counting| counting.set(false));
     }
 }
 
-struct CodeField(Option<&'static str>);
+#[derive(Default)]
+struct WarnFields {
+    code: Option<&'static str>,
+    cause: Option<Code>,
+}
 
-impl tracing::field::Visit for CodeField {
+impl WarnFields {
+    /// O primeiro motivo com nome vale; `other` ainda deixa outro campo do mesmo aviso dizer.
+    fn note(&mut self, cause: Option<Code>) {
+        if self.cause.is_none_or(|known| known == Code::OTHER) && cause.is_some() { self.cause = cause; }
+    }
+}
+
+impl tracing::field::Visit for WarnFields {
     fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-        if field.name() == "code" { self.0 = known_warn(value); }
+        if field.name() == "code" { self.code = known_warn(value); }
     }
     fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
-        if field.name() == "code" && self.0.is_none() { self.0 = known_warn(format!("{value:?}").trim_matches('"')); }
+        match field.name() {
+            "code" if self.code.is_none() => self.code = known_warn(format!("{value:?}").trim_matches('"')),
+            // `kind = ?error.kind()`: o nome da variante do `io::ErrorKind`, só aceito se estiver na lista.
+            "kind" | "io_kind" => {
+                let name = format!("{value:?}");
+                let name = name.strip_prefix("Some(").and_then(|n| n.strip_suffix(')')).unwrap_or(&name);
+                self.note(hangar_telemetry::events::io_cause_named(name));
+            }
+            _ => {}
+        }
     }
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        if field.name() == "status" { self.note(hangar_telemetry::events::http_cause(value)); }
+    }
+    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+        if field.name() == "status" && let Ok(value) = u64::try_from(value) { self.note(hangar_telemetry::events::http_cause(value)); }
+    }
+    fn record_error(&mut self, _: &tracing::field::Field, value: &(dyn std::error::Error + 'static)) {
+        self.note(Some(warn_cause(value)));
+    }
+}
+
+/// O motivo pelo tipo do erro e das causas dele: a trava do `.claude.json`, o status ou o prazo de um pedido
+/// HTTP, o `io::ErrorKind`. Erro que só carrega texto (`String`, `anyhow!`) sai `other`.
+fn warn_cause(error: &(dyn std::error::Error + 'static)) -> Code {
+    use hangar_core::config_lock::LockError;
+    use hangar_telemetry::events::{WARN_CAUSES, http_cause, io_cause};
+    let mut next = Some(error);
+    while let Some(error) = next {
+        next = error.source();
+        if let Some(lock) = error.downcast_ref::<LockError>() {
+            match lock {
+                LockError::Busy => return Code::known("lock_busy", WARN_CAUSES),
+                LockError::Abandoned => return Code::known("lock_abandoned", WARN_CAUSES),
+                LockError::Io(io) => return io_cause(io.kind()),
+            }
+        } else if let Some(io) = error.downcast_ref::<std::io::Error>() {
+            let cause = io_cause(io.kind());
+            if cause != Code::OTHER { return cause; }
+            // `io::Error::other(erro)` guarda o erro tipado dentro, e o `source()` dele pula esse erro.
+            if let Some(inner) = io.get_ref() { next = Some(inner as &(dyn std::error::Error + 'static)); }
+        } else if let Some(http) = error.downcast_ref::<reqwest::Error>() {
+            if let Some(cause) = http.status().and_then(|status| http_cause(status.as_u16().into())) { return cause; }
+            if http.is_timeout() { return io_cause(std::io::ErrorKind::TimedOut); }
+        }
+    }
+    Code::OTHER
 }
 
 fn known_warn(code: &str) -> Option<&'static str> { hangar_telemetry::events::WARN_CODES.iter().copied().find(|known| *known == code) }
@@ -523,6 +580,43 @@ mod tests {
         assert_eq!(warn_module("tokio::runtime").as_str(), "other");
         assert_eq!(known_warn("open_quota_no_room"), Some("open_quota_no_room"));
         assert_eq!(known_warn("texto livre de um erro"), None);
+    }
+
+    /// O motivo vem só do tipo: texto num campo, mesmo igual ao de um erro do sistema ou ao nome de um motivo,
+    /// sai `other`, e todo motivo contado está na lista fechada.
+    #[test]
+    fn telemetry_warn_cause_comes_from_the_typed_error_never_from_text() {
+        use hangar_core::config_lock::LockError;
+        use std::io::{Error, ErrorKind};
+        use tracing_subscriber::layer::SubscriberExt;
+        let telemetry = installed_for_test();
+        // Com um assinante só, o interesse que outro teste em paralelo gravou desligaria estes pontos.
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let denied = Error::from(ErrorKind::PermissionDenied);
+        let busy = Error::other(LockError::Busy);
+        let abandoned = LockError::Abandoned;
+        let text = "Access is denied. (os error 5) C:\\Users\\Fulano\\.claude\\skills";
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(WarnCounter), || {
+            tracing::warn!(code = "skills_bridge_failed", error = &denied as &dyn std::error::Error, "permission_denied");
+            tracing::warn!(code = "skills_bridge_failed", error = &busy as &dyn std::error::Error, "lock_busy");
+            tracing::warn!(code = "skills_bridge_failed", error = &abandoned as &dyn std::error::Error, "lock_abandoned");
+            tracing::warn!(code = "skills_bridge_failed", kind = ?Some(ErrorKind::NotFound), "not_found");
+            tracing::warn!(code = "skills_bridge_failed", status = 503u16, "http_503");
+            tracing::warn!(code = "skills_bridge_failed", status = 418u16, "http_4xx");
+            tracing::warn!(code = "skills_bridge_failed", error = text, kind = text, status = 200u16, "other");
+            tracing::warn!(code = "skills_bridge_failed", %denied, kind = ?text, "other");
+            tracing::warn!(code = "skills_bridge_failed", cause = "permission_denied", error = "lock_busy", "other");
+        });
+        let mut causes: Vec<(String, u64)> = telemetry.counters().into_iter()
+            .filter(|c| c.event == Event::ServerWarn.as_str() && c.dims.get("module").map(String::as_str) == Some("telemetry_hooks"))
+            .map(|c| (c.dims.get("cause").cloned().unwrap_or_default(), c.count)).collect();
+        causes.sort();
+        let expected = [("http_4xx", 1), ("http_503", 1), ("lock_abandoned", 1), ("lock_busy", 1), ("not_found", 1), ("other", 3),
+            ("permission_denied", 1)];
+        assert_eq!(causes, expected.map(|(cause, n)| (cause.to_owned(), n)));
+        for (cause, _) in &causes {
+            assert!(hangar_telemetry::events::WARN_CAUSES.contains(&cause.as_str()), "{cause}");
+        }
     }
     use super::*;
     use axum::body::Body;

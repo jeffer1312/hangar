@@ -254,7 +254,7 @@ impl Drop for Turn {
     fn drop(&mut self) {
         if self.cleanup {
             if let Err(error)=std::fs::remove_file(&self.path) {
-                if error.kind()!=std::io::ErrorKind::NotFound {tracing::warn!(code="update_lock_unavailable",%error,"trava da atualização não removida");}
+                if error.kind()!=std::io::ErrorKind::NotFound {tracing::warn!(code="update_lock_unavailable",error = &error as &dyn std::error::Error,"trava da atualização não removida");}
             }
         }
     }

@@ -924,7 +924,8 @@ fn mirror_claude_json(home: &Path, principal: Option<&Path>, dir: &Path) -> Resu
     // Regrava sob a trava do Claude Code, relendo dentro dela: uma sessão viva da conta grava o mesmo arquivo.
     // Sem a trava grava assim mesmo, como o Python e o próprio Claude Code.
     let _lock = crate::session_open::claude::lock_config(&destination).inspect_err(|error| {
-        tracing::warn!(file = %destination.display(), error, "trava do .claude.json indisponível; o espelho dos MCP grava sem ela");
+        tracing::warn!(code = "claude_mcp_mirror_lock_unavailable", file = %destination.display(), error = error as &dyn std::error::Error,
+            "trava do .claude.json indisponível; o espelho dos MCP grava sem ela");
     }).ok();
     let mut copy = match read_claude_json(&destination).map_err(failed)? {
         None => return Ok(None),

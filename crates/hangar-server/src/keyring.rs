@@ -346,7 +346,7 @@ impl Backend for System {
             match proxies.await {
                 Ok((bus, login, default)) => locked_state(&bus, &login, &default).await,
                 Err(error) => {
-                    tracing::warn!(code = "keyring_read_failed", %error, "proxies do chaveiro não montaram");
+                    tracing::warn!(code = "keyring_read_failed", error = &error as &dyn std::error::Error, "proxies do chaveiro não montaram");
                     self.forget();
                     None
                 }
@@ -372,7 +372,7 @@ impl Backend for System {
                 return false;
             }
             Err(error) => {
-                tracing::warn!(code = "keyring_restart_failed", %error, "reinício do gnome-keyring-daemon não terminou");
+                tracing::warn!(code = "keyring_restart_failed", error = &error as &dyn std::error::Error, "reinício do gnome-keyring-daemon não terminou");
                 return false;
             }
         }
@@ -395,7 +395,7 @@ impl Backend for System {
         match rt.block_on(async { tokio::time::timeout(ASK_LIMIT, prompt_default(&conn)).await.unwrap_or(Ok(DefaultOpen::NoAnswer)) }) {
             Ok(outcome) => outcome,
             Err(error) => {
-                tracing::warn!(code = "keyring_default_bus_failed", %error, "pedido do chaveiro padrão falhou no barramento");
+                tracing::warn!(code = "keyring_default_bus_failed", error = &error as &dyn std::error::Error, "pedido do chaveiro padrão falhou no barramento");
                 self.forget();
                 DefaultOpen::Failed
             }
@@ -560,7 +560,7 @@ async fn open_default_when_ready(keyring: std::sync::Arc<Keyring>) {
             Ok(Unattended::Later) => tokio::time::sleep(Duration::from_secs(5)).await,
             Ok(_) => return,
             Err(error) => {
-                tracing::warn!(code = "keyring_default_task_failed", %error, "tentativa do chaveiro padrão caiu");
+                tracing::warn!(code = "keyring_default_task_failed", error = &error as &dyn std::error::Error, "tentativa do chaveiro padrão caiu");
                 return;
             }
         }

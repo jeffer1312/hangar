@@ -43,7 +43,7 @@ pub fn from_env(dirs: Option<&Dirs>, server_id: String, orq: Arc<dyn OrqFacts>, 
         Ok(None) => {}
         Ok(Some(changed)) => tracing::error!(code = "erro_grupo_identificador_trocado", saved = %changed.saved, current = %changed.current,
             "groups: CP_SERVER_ID trocado com grupo entre máquinas vivo"),
-        Err(error) => tracing::warn!(code = "groups_identity_unreadable", %error, "groups: a identidade gravada não foi lida"),
+        Err(error) => tracing::warn!(code = "groups_identity_unreadable", error = &error as &dyn std::error::Error, "groups: a identidade gravada não foi lida"),
     }
     // Mudou o grupo: a lista relê o disco na hora, em vez de servir a descoberta de até 1 s atrás, e
     // o retorno da filha ligada confere se passou a ter filha para vigiar.
@@ -74,7 +74,7 @@ pub fn peers_from_env() -> peers::PeerClient {
     let backend = crate::session_open::cli::backend_dir();
     let path = match crate::user_data::path(&home, backend.as_deref(), "peers.json") {
         Ok(path) => path,
-        Err(error) => { tracing::warn!(code="peers_unreadable", %error, "não consegui resolver o livro das máquinas"); None }
+        Err(error) => { tracing::warn!(code="peers_unreadable", error = &error as &dyn std::error::Error, "não consegui resolver o livro das máquinas"); None }
     };
     peers::PeerClient::new(peers::PeerBook::new(path))
 }

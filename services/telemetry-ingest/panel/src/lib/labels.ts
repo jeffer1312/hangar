@@ -28,6 +28,7 @@ export const EVENTS: Record<string, [title: string, group: string, explain: stri
   update_step: ["Etapas da atualização", "saude", "Cada etapa da atualização: baixar, trocar a versão, rodar os passos e reiniciar."],
   update_failed_code: ["Falhas de atualização", "saude", "O código do erro de cada atualização que falhou."],
   server_startup: ["Subida do servidor", "saude", "Do início do servidor até ele aceitar pedidos, depois de ligar, reiniciar ou atualizar."],
+  server_warn: ["Avisos do log do servidor", "saude", "Avisos e erros do log do servidor que têm código fixo, por módulo e pelo motivo tirado do tipo do erro."],
   log_dropped: ["Linhas de log que sobraram", "saude", "Linhas novas de aviso ou erro que não couberam no teto de 100 por dia."],
   diary_dropped: ["Itens do diário que não couberam", "saude", "Registros de falha e passos do caminho cortados na máquina antes do envio do pacote."],
 };
@@ -100,7 +101,14 @@ export const VALUES: Record<string, Record<string, string>> = {
   client: { ios: "iPhone/iPad", android: "Android", pwa: "navegador", native: "app do PC", server: "servidor", other: "outro app" },
   kind: { lan: "rede local", tailscale: "Tailscale", connect: "Hangar Connect", public: "endereço público", disabled: "desligada",
     crash: "queda", update: "atualização", requested: "parada pedida" },
-  cause: { package: "troca de versão", terminal_out_of_memory: "sem memória", terminal_died: "terminal fechou" },
+  cause: { package: "troca de versão", terminal_out_of_memory: "sem memória", terminal_died: "terminal fechou",
+    permission_denied: "sem permissão", not_found: "não encontrado", already_exists: "já existe", timed_out: "tempo esgotado",
+    lock_busy: "trava do .claude.json ocupada", lock_abandoned: "trava do .claude.json largada", connection_refused: "conexão recusada",
+    connection_reset: "conexão caiu", storage_full: "disco cheio", resource_busy: "arquivo em uso", invalid_data: "dado ilegível",
+    unexpected_eof: "arquivo cortado", read_only_filesystem: "disco só leitura", out_of_memory: "sem memória",
+    interrupted: "interrompido", broken_pipe: "conexão fechada do outro lado", invalid_input: "entrada inválida",
+    quota_exceeded: "cota do disco esgotada", unsupported: "não suportado", host_unreachable: "máquina inalcançável",
+    network_unreachable: "rede inalcançável", http_4xx: "recusa HTTP (4xx)", http_5xx: "erro HTTP do servidor (5xx)" },
   result: { updated: "atualizou", updated_manual: "atualizou (à mão)", up_to_date: "já estava em dia", failed: "falhou" },
   step: { download: "baixar", swap: "trocar a versão", steps: "rodar os passos", restart: "reiniciar", other: "outra" },
   route: { principal: "endereço principal", rede_local: "rede local", tailscale: "Tailscale", connect: "Hangar Connect",
@@ -133,7 +141,7 @@ export const VALUES: Record<string, Record<string, string>> = {
     "plugins.disable": "desligar plugin", "plugins.uninstall": "remover plugin", "plugins.marketplace_add": "adicionar loja de plugins",
     "integrations.add": "adicionar integração", resource_catalog: "abrir o catálogo de recursos" },
 };
-export const KEYS: Record<string, string> = { from: "de", to: "para", tool: "ferramenta", code: "código", model: "modelo", effort: "esforço", permission: "permissão", status: "resultado" };
+export const KEYS: Record<string, string> = { from: "de", to: "para", tool: "ferramenta", code: "código", model: "modelo", effort: "esforço", permission: "permissão", status: "resultado", module: "módulo" };
 // Sim/não que só vale dizer quando é "sim" (ou quando "não" é a notícia).
 export const FLAGS: Record<string, [yes: string | null, no: string | null]> = { steer: ["corrigindo o rumo", null], restore: ["restaurada", null], jev: ["com Jev", null], prewarm: ["pré-aquecida", null],
   worktree: ["em worktree", null], failed: ["falhou", null], error: ["com erro", "sem erro"], ok: ["deu certo", "falhou"] };
@@ -517,6 +525,9 @@ export const CLIENT_CODE_LABEL: Record<string, string> = {
   update_arrived_absent: "o servidor não tem a rota das novidades",
   video_thumb_failed: "a miniatura do vídeo não foi gerada",
   subagents_read_failed: "os subagentes da sessão não puderam ser lidos",
+  row_layout_bad_json: "a arrumação das linhas das sessões estava fora do formato",
+  row_layout_save_failed: "a arrumação das linhas das sessões não foi gravada",
+  row_layout_unreadable: "a arrumação das linhas das sessões não pôde ser lida",
   ceiling_refresh_failed: "o limite do ditado não pôde ser relido",
   ceiling_refresh_timeout: "reler o limite do ditado demorou demais",
   connect_install_id_invalid: "a identificação desta instalação estava inválida",
@@ -605,7 +616,7 @@ export const SCREEN_FAMILY_TITLE: Record<string, string> = {
   gallery: "A galeria teve um problema", guests: "Os convidados tiveram um problema no app",
   integrations: "As integrações tiveram um problema no app", js: "O app teve um erro interno",
   lista: "A lista de sessões teve um problema", login: "A entrada no app teve um problema",
-  machines: "A tela de máquinas teve um problema", rede: "A rede do aparelho teve um problema",
+  machines: "A tela de máquinas teve um problema", row_layout: "O editor das linhas das sessões teve um problema", rede: "A rede do aparelho teve um problema",
   rota: "O caminho até o servidor teve um problema", servidor: "O servidor teve um problema visto pelo app",
   servidores: "A lista de servidores teve um problema", sse: "A atualização ao vivo teve um problema",
   status: "A tela de status teve um problema", sync: "A sincronização teve um problema", tela: "Uma tela do app teve um problema",

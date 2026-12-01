@@ -6,11 +6,46 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Quanto se espera a trava antes de desistir (como o próprio Claude Code faz).
-const WAIT: Duration = Duration::from_secs(1);
+pub const WAIT: Duration = Duration::from_secs(1);
 /// Trava mais velha que isto foi largada por um processo morto (o `stale` padrão do `proper-lockfile`).
 const STALE: Duration = Duration::from_secs(10);
+/// Outro processo segura a trava.
+pub const BUSY: &str = "trava ocupada";
+/// Trava vencida: o Claude Code da conta a recupera sozinho.
+pub const LEFTOVER: &str = "trava largada";
+
+/// O erro, com o caminho na frente como os escritores o repassam, é de trava de outro processo: passa
+/// sozinho, e quem pode esperar tenta de novo.
+pub fn contended(error: &str) -> bool {
+    error.ends_with(BUSY) || error.ends_with(LEFTOVER)
+}
 
 pub struct ConfigLock(Held);
+
+/// Por que a trava não veio. O texto é o de sempre; o tipo é o que a telemetria lê.
+#[derive(Debug)]
+pub enum LockError {
+    Busy,
+    Abandoned,
+    Io(std::io::Error),
+}
+
+impl std::fmt::Display for LockError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            LockError::Busy => f.write_str(BUSY),
+            LockError::Abandoned => f.write_str(LEFTOVER),
+            LockError::Io(error) => error.fmt(f),
+        }
+    }
+}
+
+// Sem `source()`: o texto do `Io` já é o do erro de dentro, e o log o mostraria duas vezes.
+impl std::error::Error for LockError {}
+
+impl From<LockError> for String {
+    fn from(error: LockError) -> String { error.to_string() }
+}
 
 enum Held {
     Dir(PathBuf, Option<SystemTime>),
@@ -41,9 +76,14 @@ fn suffixed(file: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(lock)
 }
 
-pub fn lock_config(file: &Path) -> Result<ConfigLock, String> {
+pub fn lock_config(file: &Path) -> Result<ConfigLock, LockError> {
+    lock_config_within(file, WAIT)
+}
+
+/// `lock_config` com a espera de quem chama.
+pub fn lock_config_within(file: &Path, wait: Duration) -> Result<ConfigLock, LockError> {
     let lock = lock_path(file);
-    let deadline = Instant::now() + WAIT;
+    let deadline = Instant::now() + wait;
     loop {
         match std::fs::create_dir(&lock) {
             Ok(()) => {
@@ -55,27 +95,32 @@ pub fn lock_config(file: &Path) -> Result<ConfigLock, String> {
                 // data e apagar, outro processo pode trocá-la pela dele. O Claude Code a recupera sozinho.
                 let stale = std::fs::metadata(&lock).and_then(|m| m.modified()).ok()
                     .and_then(|t| t.elapsed().ok()).is_some_and(|age| age > STALE);
-                if stale { return Err("trava largada".into()); }
-                if Instant::now() >= deadline { return Err("trava ocupada".into()); }
+                if stale { return Err(LockError::Abandoned); }
+                if Instant::now() >= deadline { return Err(LockError::Busy); }
                 std::thread::sleep(Duration::from_millis(20));
             }
-            Err(e) => return Err(e.to_string()),
+            Err(e) => return Err(LockError::Io(e)),
         }
     }
 }
 
 /// Arquivo do Hangar que o Claude Code nunca trava: flock em `<arquivo real>.flock`. Um `kill -9` no
 /// meio não deixa trava para trás, ao contrário da pasta de `lock_config`.
-pub fn lock_owned(file: &Path) -> Result<ConfigLock, String> {
+pub fn lock_owned(file: &Path) -> Result<ConfigLock, LockError> {
+    lock_owned_within(file, WAIT)
+}
+
+/// `lock_owned` com a espera de quem chama.
+pub fn lock_owned_within(file: &Path, wait: Duration) -> Result<ConfigLock, LockError> {
     let lock = suffixed(file, ".flock");
-    let handle = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock).map_err(|e| e.to_string())?;
-    let deadline = Instant::now() + WAIT;
+    let handle = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(&lock).map_err(LockError::Io)?;
+    let deadline = Instant::now() + wait;
     loop {
         match handle.try_lock() {
             Ok(()) => return Ok(ConfigLock(Held::File { _handle: handle })),
             Err(TryLockError::WouldBlock) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
-            Err(TryLockError::WouldBlock) => return Err("trava ocupada".into()),
-            Err(TryLockError::Error(e)) => return Err(e.to_string()),
+            Err(TryLockError::WouldBlock) => return Err(LockError::Busy),
+            Err(TryLockError::Error(e)) => return Err(LockError::Io(e)),
         }
     }
 }
@@ -91,7 +136,7 @@ mod tests {
         let file = dir.path().join("computer-control.json");
         std::fs::create_dir(lock_path(&file)).unwrap();
         let held = lock_owned(&file).unwrap();
-        assert_eq!(lock_owned(&file).err().as_deref(), Some("trava ocupada"));
+        assert!(matches!(lock_owned(&file), Err(LockError::Busy)));
         drop(held);
         lock_owned(&file).unwrap();
     }

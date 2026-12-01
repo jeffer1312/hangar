@@ -306,7 +306,8 @@ pub fn pretrust(file: &Path, cwd: &str, windows: bool) -> Result<(), String> {
         // pegar o arquivo no meio da gravação de outra sessão: ilegível aqui segue para a leitura travada.
         if read().is_ok_and(|data| trusted(&data)) { return Ok(()); }
         let _lock = lock_config(file).inspect_err(|error| {
-            tracing::warn!(file = %file.display(), error, "trava do .claude.json indisponível; a confiança grava sem ela");
+            tracing::warn!(code = "claude_trust_lock_unavailable", file = %file.display(), error = error as &dyn std::error::Error,
+                "trava do .claude.json indisponível; a confiança grava sem ela");
         }).ok();
         let mut data = read()?;
         let projects = data.as_object_mut().ok_or("não é objeto")?.entry("projects").or_insert_with(|| json!({}));
