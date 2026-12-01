@@ -27,11 +27,18 @@ pub(crate) static QUESTIONS: LazyLock<Value> = LazyLock::new(|| {
 });
 
 /// Chave, endereço e modelo de um pedido.
-#[derive(Debug, PartialEq)]
+#[derive(PartialEq)]
 pub(crate) struct Config {
     pub(crate) key: String,
     pub(crate) url: String,
     pub(crate) model: String,
+}
+
+// A chave nunca sai num `{:?}` nem num `assert_eq!` que falha.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config").field("key", &"***").field("url", &self.url).field("model", &self.model).finish()
+    }
 }
 
 /// O que o Jev respondeu sobre o recado.
@@ -143,7 +150,7 @@ fn post(config: &Config, body: Vec<u8>) -> Result<Value, String> {
         .enable_all()
         .build()
         .map_err(|error| format!("OSError: {error}"))?;
-    runtime.block_on(async {
+    let result = runtime.block_on(async {
         let client = hangar_core::net::http_client()
             .timeout(TIMEOUT)
             .build()
@@ -168,7 +175,10 @@ fn post(config: &Config, body: Vec<u8>) -> Result<Value, String> {
             .map_err(|error| failure(error.is_timeout(), "IncompleteRead", &error))?;
         let reply = serde_json::from_slice::<Value>(&bytes).map_err(|error| failure(false, "JSONDecodeError", &error))?;
         Ok::<Value, String>(reply)
-    })
+    });
+    // Sem isto o drop do runtime espera o DNS travado e o prazo de 5 s deixa de ser total.
+    runtime.shutdown_background();
+    result
 }
 
 /// `f"{type(e).__name__}: {str(e)[:120]}"`.

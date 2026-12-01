@@ -5159,7 +5159,8 @@ Descartados: ferramentas de leitura restritas à pasta e desligar a pesquisa com
   conta. Troca por clique continua calada. Pedido do Jefferson: trocar pode ser só para ir até lá.
 
 **Destino do Jev: uma regra para todos os usos.**
-- A regra está em cinco cópias que mudam juntas: `runtime_config.destino_jev` (Python),
+- A regra está nas cópias listadas no CLAUDE.md ("Uma configuração do Jev…"); quando esta nota foi escrita
+  eram cinco: `runtime_config.destino_jev` (Python, já apagado),
   `crates/hangar-server/src/voice/jev.rs` `destination` (voz no servidor),
   `desktop-native/src/app/server_config.rs` `jev::destination` (tela do nativo),
   `destinoDoJev` do `shell/jev_objetivo.cjs` (CLI fora de sessão) e
