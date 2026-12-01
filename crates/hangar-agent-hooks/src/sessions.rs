@@ -70,12 +70,23 @@ fn sidecars(context: &Context) -> (BTreeMap<String, String>, BTreeMap<String, St
     (live, keys)
 }
 
+/// O nome em `~/.hangar/session-specs/<chave>.json`; chave com outro caractere nunca vira caminho.
+fn spec_name(context: &Context, key: &str) -> Option<String> {
+    if !key.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_') {
+        return None;
+    }
+    let path = context.home.as_ref()?.join(".hangar").join("session-specs").join(format!("{key}.json"));
+    let Value::Object(spec) = input::parse(std::str::from_utf8(&std::fs::read(path).ok()?).ok()?)? else { return None };
+    Some(py::strip(&field(&spec, "name")).to_owned()).filter(|name| !name.is_empty())
+}
+
 fn field(meta: &Map<String, Value>, name: &str) -> String {
     meta.get(name).filter(|value| truthy(value)).map(py::py_str).unwrap_or_default()
 }
 
 /// O nome ATUAL desta sessão: a chave não muda no rename, o `CP_SESSION_NAME` do nascimento sim. Chave
-/// num sidecar; senão o pane único, conferido pela chave quando há uma. Nada resolvido: ninguém é "você".
+/// num sidecar; senão o pane único, conferido pela chave quando há uma (pelo spec da abertura e, sem
+/// ele bater, pelo ambiente da sessão). Nada resolvido: ninguém é "você".
 fn me(context: &Context, keys: &BTreeMap<String, String>, listing: Option<&str>) -> Option<String> {
     let key = context.var("CP_SESSION_KEY").or_else(|| context.var("HANGAR_CANO_KEY"));
     if let Some(name) = key.and_then(|key| keys.get(key)) {
@@ -83,6 +94,10 @@ fn me(context: &Context, keys: &BTreeMap<String, String>, listing: Option<&str>)
     }
     let name = py::strip(&nav::pane_owner(listing?, context.var("TMUX_PANE")?)?).to_owned();
     let Some(key) = key else { return Some(name) };
+    // O spec da abertura acompanha o rename; confirmando o nome, poupa a segunda chamada ao `tmux`.
+    if spec_name(context, key).as_deref() == Some(name.as_str()) {
+        return Some(name);
+    }
     let expected = format!("CP_SESSION_KEY={key}");
     let shown = nav::tmux(context, &["show-environment", "-t", &format!("={name}"), "CP_SESSION_KEY"])?;
     // Só a linha conta: o psmux ignora o alvo e lista o ambiente de todas as sessões.

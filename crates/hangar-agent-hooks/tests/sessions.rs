@@ -158,6 +158,28 @@ mod multiplexer {
         assert_eq!(calls(root.path()), vec![LIST_PANES.to_owned(), "show-environment|-t|=beta|CP_SESSION_KEY|".to_owned()]);
     }
 
+    /// O spec da abertura com o nome do pane confirma a chave sem outra chamada ao `tmux`; com outro
+    /// nome (gravado antes de um rename que não chegou nele), vale o ambiente da sessão.
+    #[test]
+    fn the_opening_spec_confirms_the_key_before_the_environment() {
+        let root = tempfile::tempdir().unwrap();
+        let specs = root.path().join("home/.hangar/session-specs");
+        fs::create_dir_all(&specs).unwrap();
+        fs::write(specs.join("k-beta.json"), r#"{"key": "k-beta", "name": "beta"}"#).unwrap();
+        let mut ctx = context(root.path());
+        stub(root.path(), &mut ctx, "%1\tbeta\n", None);
+        ctx.vars.insert("TMUX_PANE".into(), "%1".into());
+        ctx.vars.insert("CP_SESSION_KEY".into(), "k-beta".into());
+        assert_eq!(context_text(&prompt("oi"), &ctx).unwrap(), listed(&["- beta (você)"]));
+        assert_eq!(calls(root.path()), vec![LIST_PANES.to_owned()]);
+
+        fs::write(specs.join("k-beta.json"), r#"{"key": "k-beta", "name": "antigo"}"#).unwrap();
+        fs::remove_file(root.path().join("stubs/tmux.argv")).unwrap();
+        fs::write(root.path().join("stubs/env.out"), "CP_SESSION_KEY=k-beta\n").unwrap();
+        assert_eq!(context_text(&prompt("oi"), &ctx).unwrap(), listed(&["- beta (você)"]));
+        assert_eq!(calls(root.path()), vec![LIST_PANES.to_owned(), "show-environment|-t|=beta|CP_SESSION_KEY|".to_owned()]);
+    }
+
     /// O psmux ignora o alvo do `show-environment` e lista todas, com `\r\n`: vale a linha igual.
     #[test]
     fn the_environment_is_read_line_by_line() {
