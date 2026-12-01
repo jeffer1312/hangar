@@ -79,6 +79,8 @@ pub fn list_sig<'a>(rows: impl IntoIterator<Item = &'a SessionRow>) -> String {
             if let (Value::Array(items), Some(parent)) = (&mut sig, i.orphaned_from.as_ref()) { items.push(json!({"orphaned_from": parent})); }
             if let (Value::Array(items), Some(owner)) = (&mut sig, i.pair_owner.as_ref()) { items.push(json!({"pair_owner": owner})); }
             if let (Value::Array(items), Some(lead)) = (&mut sig, i.pair_lead.as_ref()) { items.push(json!({"pair_lead": lead})); }
+            if let (Value::Array(items), Some(tag)) = (&mut sig, i.pair_tag.as_ref()) { items.push(json!({"pair_tag": tag})); }
+            if let (Value::Array(items), Some(tool)) = (&mut sig, i.current_tool.as_ref()) { items.push(json!({"current_tool": tool})); }
             if let (Value::Array(items), Some(name)) = (&mut sig, i.rename_suggestion.as_ref()) { items.push(json!({"rename_suggestion": name, "weak": i.rename_weak})); }
             if let (Value::Array(items), true) = (&mut sig, i.hidden_from_list) { items.push(json!({"hidden_from_list": true})); }
             if let (Value::Array(items), true) = (&mut sig, i.asleep) { items.push(json!({"asleep": true, "wake": i.wake_surface})); }
@@ -248,6 +250,33 @@ mod tests {
         let one = list_sig([&row]);
         assert_ne!(none, one);
         row.ports[0].port = 8124;
+        assert_ne!(one, list_sig([&row]));
+    }
+
+    /// Trocar só a etiqueta do grupo republica a lista; sem etiqueta, a cauda do Python fica igual.
+    #[test]
+    fn pair_tag_changes_the_sig() {
+        let mut row: SessionRow = serde_json::from_value(json!({"name": "s", "pair_peers": ["a"], "pair_gid": "g", "pair_task": "T"})).unwrap();
+        let none = list_sig([&row]);
+        assert!(none.ends_with(r#"["a"], "g", "T", null]]"#));
+        row.pair_tag = Some(hangar_api::session::PairTag { label: Some("x".into()), color: None });
+        let one = list_sig([&row]);
+        assert_ne!(none, one);
+        row.pair_tag = Some(hangar_api::session::PairTag { label: Some("x".into()), color: Some("blue".into()) });
+        assert_ne!(one, list_sig([&row]));
+    }
+
+    /// A ferramenta em uso entra na assinatura só quando existe; ausente, a cauda do Python fica igual.
+    #[test]
+    fn current_tool_changes_the_sig_only_when_present() {
+        use hangar_api::session::{CurrentTool, ToolFamily};
+        let mut row: SessionRow = serde_json::from_value(json!({"name": "s", "state": "working", "pair_peers": ["a"], "pair_gid": "g", "pair_task": "T"})).unwrap();
+        let none = list_sig([&row]);
+        assert!(none.ends_with(r#"["a"], "g", "T", null]]"#));
+        row.current_tool = Some(CurrentTool { family: ToolFamily::Read, name: "Read".into(), target: Some("a.rs".into()) });
+        let one = list_sig([&row]);
+        assert_ne!(none, one);
+        row.current_tool.as_mut().unwrap().target = Some("b.rs".into());
         assert_ne!(one, list_sig([&row]));
     }
 

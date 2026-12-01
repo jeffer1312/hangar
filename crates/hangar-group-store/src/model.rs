@@ -22,6 +22,38 @@ fn truthy(v: &Value) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct Fed { pub owner: String, pub local: bool, pub version: u64 }
 
+/// Etiqueta do grupo: texto curto e chave de cor (`tags::Color`), nunca valor de cor. Fica fora do
+/// `GroupRecord`, que a versão antiga lê com `deny_unknown_fields`: mora nos sidecars e, na dona de um
+/// grupo entre máquinas, em `groups/<gid>.tag`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupTag {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+impl GroupTag {
+    /// Texto vazio vale como ausente; sem texto nem cor, não há etiqueta.
+    pub fn normalized(self) -> Option<GroupTag> {
+        let keep = |v: Option<String>| v.filter(|s| !s.is_empty());
+        let tag = GroupTag { label: keep(self.label), color: keep(self.color) };
+        (tag.label.is_some() || tag.color.is_some()).then_some(tag)
+    }
+
+    /// Leitura tolerante: formato torto vale como sem etiqueta, e vai ao log.
+    pub fn from_value(value: &Value) -> Option<GroupTag> {
+        if value.is_null() { return None; }
+        match serde_json::from_value::<GroupTag>(value.clone()) {
+            Ok(tag) => tag.normalized(),
+            Err(error) => {
+                tracing::warn!(code = "groups_tag_unreadable", %error, "groups: etiqueta do grupo ilegível no sidecar, tratada como sem etiqueta");
+                None
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Sidecar {
     pub peers: Vec<String>,
@@ -39,6 +71,8 @@ pub struct Sidecar {
     /// Filhas ligadas a esta sessão, vistas daqui, num grupo entre máquinas: a de outra máquina não está
     /// nas linhas daqui, e o pai com ela não adormece. Só vale o que estiver em `peers`.
     pub linked_children: Vec<String>,
+    /// Etiqueta do grupo, igual em todos os membros daqui com o mesmo `gid`.
+    pub tag: Option<GroupTag>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -108,7 +142,8 @@ impl Sidecar {
         let lead = data.get("lead").and_then(Value::as_str).filter(|p| !p.is_empty()).map(str::to_owned);
         let linked_children = data.get("linked_children").and_then(Value::as_array)
             .map(|a| a.iter().filter_map(Value::as_str).filter(|c| !c.is_empty()).map(str::to_owned).collect()).unwrap_or_default();
-        Some(Sidecar { peers, task, gid, harness, orq, fed, linked_by, lead, linked_children })
+        let tag = data.get("tag").and_then(GroupTag::from_value);
+        Some(Sidecar { peers, task, gid, harness, orq, fed, linked_by, lead, linked_children, tag })
     }
 
     /// Mesmo corpo que o `PairLink.set` grava (pair.py:96-108).
@@ -123,6 +158,7 @@ impl Sidecar {
         if let Some(parent) = &self.linked_by { body["linked_by"] = json!(parent); }
         if let Some(lead) = &self.lead { body["lead"] = json!(lead); }
         if !self.linked_children.is_empty() { body["linked_children"] = json!(self.linked_children); }
+        if let Some(tag) = &self.tag { body["tag"] = json!(tag); }
         body
     }
 

@@ -15,7 +15,7 @@ import {
 } from './share';
 import type { ExternalPair } from './externalPairs';
 import type { TagsChange, TagsDoc } from './tags';
-import type { PairLevel } from './types';
+import type { GroupTag, PairLevel } from './types';
 import type { CotaContaResumo } from './cotaResumo';
 import type { Shortcut, ProjectShortcut, ProjectShortcuts } from './shortcuts';
 import type { UsoFiltros, UsoReport } from './uso';
@@ -1401,19 +1401,37 @@ export async function saveSessionDefaultsForServer(server: Server, provider: Pro
   return result.defaults;
 }
 
-// 404 = servidor antigo, sem a rota: `null`, sem erro na tela.
-async function nullOn404<T>(request: Promise<T>): Promise<T | null> {
+const is404 = (e: unknown) => (e as { status?: number }).status === 404;
+
+// Servidor antigo, sem a rota (por padrão o 404): `null`, sem erro na tela.
+async function nullOn404<T>(request: Promise<T>, missing: (e: unknown) => boolean = is404): Promise<T | null> {
   try {
     return await request;
   } catch (e) {
-    if ((e as { status?: number }).status === 404) return null;
+    if (missing(e)) return null;
     throw e;
   }
 }
 
+// 404 com código é recusa da rota que existe (sessão inexistente, sem grupo), não rota ausente.
+const groupRouteMissing = (e: unknown) => isMissingRoute(e) && !(is404(e) && (e as { code?: string | null }).code);
+
 /** Etiquetas da máquina e das contas; `null` = servidor antigo. */
 export function getTagsForServer(server: Server): Promise<TagsDoc | null> {
   return nullOn404(apiFetchForServer<TagsDoc>(server, '/api/tags'));
+}
+
+/** Grava a etiqueta do grupo da sessão (label e cor vazios = sem etiqueta); `null` = servidor sem a rota, que
+ * precisa atualizar. A dona pode ser outra máquina: o prazo cobre a ida até ela. */
+export function setGroupTag(name: string, tag: GroupTag, server: Server): Promise<{ tag: GroupTag | null; version: number } | null> {
+  return nullOn404(apiFetchForServer<{ tag: GroupTag | null; version: number }>(server, `/api/sessions/${encodeURIComponent(name)}/pair/tag`,
+    { method: 'PUT', body: JSON.stringify({ label: tag.label, color: tag.color }) }, 30_000), groupRouteMissing);
+}
+
+/** Etiqueta que o grupo da sessão tem agora; `undefined` = servidor que ainda não manda o campo. */
+export async function getGroupTag(name: string, server: Server): Promise<GroupTag | null | undefined> {
+  const group = await apiFetchForServer<{ tag?: GroupTag | null } | null>(server, `/api/sessions/${encodeURIComponent(name)}/group`);
+  return group && 'tag' in group ? group.tag ?? null : undefined;
 }
 
 /** Devolve o documento inteiro já gravado; `null` = servidor antigo. */

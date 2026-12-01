@@ -853,18 +853,20 @@ impl Observer {
                     error: None,
                     ..prior.as_deref().cloned().unwrap_or_default()
                 };
-                // Só com o chat aberto, como a prévia: ninguém lê a faixa sem ele.
-                if target.provider == hangar_transcript::Provider::Antigravity {
-                    next.tool = if interested {
-                        // Lê arquivos: fora do executor, como a leitura da rodada; o cache segue entre as rodadas.
-                        let (band, transcript, working) = (self.agy_tool.clone(), target.transcript.clone(), observed.state.state == "working");
-                        tokio::task::spawn_blocking(move || band.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).tool(&transcript, working)
-                            .map(|(name, input)| crate::runtime::antigravity::live_tool(&name, input)).unwrap_or_default())
-                            .await.unwrap_or_else(|_| {
-                                tracing::warn!(code = "agy_live_task_failed", "faixa ao vivo do Antigravity não lida nesta rodada");
-                                String::new()
-                            })
-                    } else { String::new() };
+                // A faixa só com o chat aberto, como a prévia: ninguém lê a faixa sem ele. A ferramenta em uso da linha
+                // da lista também com o turno rodando.
+                let mut current_tool = None;
+                let working = observed.state.state == "working";
+                if target.provider == hangar_transcript::Provider::Antigravity && (interested || working) {
+                    // Lê arquivos: fora do executor, como a leitura da rodada; o cache segue entre as rodadas.
+                    let (band, transcript) = (self.agy_tool.clone(), target.transcript.clone());
+                    let found = tokio::task::spawn_blocking(move || band.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).tool(&transcript, working))
+                        .await.unwrap_or_else(|_| {
+                            tracing::warn!(code = "agy_live_task_failed", "faixa ao vivo do Antigravity não lida nesta rodada");
+                            None
+                        });
+                    current_tool = found.as_ref().map(|(name, input)| hangar_transcript::current_tool::current_tool(name, &Value::Object(input.clone())));
+                    next.tool = if interested { found.map(|(name, input)| crate::runtime::antigravity::live_tool(&name, input)).unwrap_or_default() } else { String::new() };
                 }
                 if interested
                     && let Some(preview) = &options.preview
@@ -891,6 +893,7 @@ impl Observer {
                         changed = true;
                     }
                     changed |= replace(&mut view["view"]["in_progress"], json!(progress));
+                    changed |= replace(&mut view["view"]["current_tool"], json!(current_tool));
                     changed | replace(&mut view["view"]["working_revision"], json!(self.working_revision))
                 });
                 frames.send_replace(Some(Arc::new(frame)));

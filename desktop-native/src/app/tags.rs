@@ -3,7 +3,7 @@
 use super::*;
 use super::device::Remote;
 
-pub(super) const COLORS: [&str; 8] = ["slate", "blue", "green", "lime", "amber", "orange", "pink", "violet"];
+pub(super) const COLORS: [&str; 8] = theme::TAG_COLORS;
 pub(super) const MACHINE_ICONS: [&str; 6] = ["laptop", "monitor", "server", "house", "briefcase", "cloud"];
 pub(super) const ACCOUNT_ICONS: [&str; 11] = ["credit-card", "provider", "key-round", "wallet", "user-round", "circle-user", "contact",
     "badge-check", "at-sign", "ticket", "id-card"];
@@ -226,19 +226,9 @@ impl Render for TagEditor {
                 .border_1().border_color(swatch_ring(on)).tooltip(label.clone()).accessibility_label(label).child(mark)
                 .on_click(cx.listener(move |this, _, _, cx| this.pick_icon(key, cx)))
         });
-        let auto = tr_shared("tags_color_auto", &[]);
-        let color_cells = std::iter::once((None, auto)).chain(COLORS.iter().map(|key| (Some(*key), tr_shared(&format!("tags_color_{key}"), &[]))))
-            .map(|(key, label)| {
-                let on = self.color.as_deref() == key;
-                let dot = match key.and_then(theme::tag_color) {
-                    Some(color) => div().size(px(14.)).rounded_full().bg(color),
-                    // "Automática": anel vazado, a cor sai do hash da máquina ou da conta.
-                    None => div().size(px(14.)).rounded_full().border_2().border_color(theme::muted()),
-                };
-                Button::new(SharedString::from(format!("tag-color-{}", key.unwrap_or("auto")))).ghost().small().selected(on).disabled(self.saving)
-                    .border_1().border_color(swatch_ring(on)).tooltip(label.clone()).accessibility_label(label).child(dot)
-                    .on_click(cx.listener(move |this, _, _, cx| this.pick_color(key, cx)))
-            });
+        // "Automática": anel vazado, a cor sai do hash da máquina ou da conta.
+        let color_cells = color_swatches("tag-color", self.color.as_deref(), tr_shared("tags_color_auto", &[]), theme::muted(), self.saving,
+            Self::pick_color, cx);
         let status = if self.saving { Some((tr_shared("tags_saving", &[]), theme::muted())) }
             else if self.saved { Some((tr_shared("tags_saved", &[]), theme::success())) } else { None };
         body
@@ -256,6 +246,22 @@ impl Render for TagEditor {
                 .child(Button::new("tag-editor-save").primary().small().label(tr_shared(if self.saving { "tags_saving" } else { "tags_save" }, &[]))
                     .loading(self.saving).disabled(self.saving).on_click(cx.listener(|this, _, window, cx| this.save(window, cx)))))
     }
+}
+
+/// As bolinhas de cor das etiquetas, com a "Automática" (anel vazado em `auto_ring`) primeiro; clicar chama `pick` com a chave.
+pub(super) fn color_swatches<T: 'static>(id: &str, chosen: Option<&str>, auto_label: String, auto_ring: Hsla, disabled: bool,
+    pick: fn(&mut T, Option<&str>, &mut Context<T>), cx: &Context<T>) -> Vec<Button> {
+    std::iter::once((None, auto_label)).chain(COLORS.iter().map(|key| (Some(*key), tr_shared(&format!("tags_color_{key}"), &[]))))
+        .map(|(key, label)| {
+            let on = chosen == key;
+            let dot = match key.and_then(theme::tag_color) {
+                Some(color) => div().size(px(14.)).rounded_full().bg(color),
+                None => div().size(px(14.)).rounded_full().border_2().border_color(auto_ring),
+            };
+            Button::new(SharedString::from(format!("{id}-{}", key.unwrap_or("auto")))).ghost().small().selected(on).disabled(disabled)
+                .border_1().border_color(if on { theme::accent() } else { theme::border() }).tooltip(label.clone()).accessibility_label(label).child(dot)
+                .on_click(cx.listener(move |this, _, _, cx| pick(this, key, cx)))
+        }).collect()
 }
 
 impl Hangar {

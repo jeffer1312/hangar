@@ -3,6 +3,48 @@
 Decisões medidas, com data e número. O `CLAUDE.md` carrega a regra;
 a medição que a sustenta mora aqui. Conteúdo movido sem alteração.
 
+## Etiqueta do grupo (30/11/2026)
+
+- **Regra.** A etiqueta do grupo (`GroupTag { label, color }`: texto de até 12 caracteres Unicode, sem controle, e
+  uma das 8 chaves de `tags::COLORS` ou automática) é do grupo, não de um aparelho. Mora nos sidecars dos membros
+  e, no grupo entre máquinas, em `groups/<gid>.tag` da máquina dona — **nunca no `GroupRecord`**.
+- **Por quê fora do registro.** `GroupRecord` e os corpos de federação recusam campo desconhecido
+  (`deny_unknown_fields`): com a etiqueta dentro, uma volta de versão deixaria ilegível todo grupo etiquetado e o
+  dono perderia o grupo. O arquivo `.tag` segue o mesmo truque do `applied.versions`.
+- **Rotas.** O app chama `PUT /api/sessions/{name}/pair/tag` (só o dono; convidado barrado no porteiro). A máquina
+  que não é dona chama `PUT /api/groups/{gid}/tag` na dona, que grava, faz `version += 1` e só responde depois de
+  enfileirar o envio. Dona antiga responde 404 sem código e vira 409 `erro_grupo_dono_antigo`; dona fora do ar,
+  502 `erro_grupo_dono_indisponivel`. Sem variante nova em `OpsBody` nem em `OutboxItem`.
+- **Máquina antiga no grupo.** O envio leva `tag` só quando há etiqueta; num 422 `erro_corpo_invalido` o
+  `Sender::push` reenvia uma vez sem ela (a fila trata 422 como recusa definitiva, então o reenvio não pode morar
+  nela). A participante nova pede `GET /api/groups/{gid}?with=tag`; a antiga recebe o registro de sempre. Sem o
+  `with`, uma participante que voltasse depois da troca gravaria a versão nova sem etiqueta e ignoraria o envio
+  que a trazia. Efeito: a máquina antiga fica sem a etiqueta, nunca sem o grupo.
+- **Fusão e montagem.** Na fusão fica a etiqueta do grupo que sobrevive; quem entra nunca troca a dele. Toda
+  montagem de sidecar (`owner_join`, `apply_push`, `local.rs`, `convert.rs`) preserva a etiqueta; a conversão
+  do par antigo grava o `.tag` da dona e o manda à outra ponta.
+- **Na lista.** `pair_tag` na linha (ausente sem etiqueta), na assinatura e zerado para o convidado de convite,
+  como `pair_task`. O cabeçalho mostra a da linha da máquina dona; sem ela, a primeira preenchida.
+
+## Ferramenta em uso na linha da lista: duas voltas iguais (30/11/2026)
+
+- **Regra.** `current_tool` (família, nome e alvo curto da ferramenta em uso) só existe na linha da lista, nunca no
+  `state` do chat, e só com `working`. Entra na linha depois de a mesma ferramenta aparecer em duas rodadas
+  inteiras seguidas da lista (`list/current_tool.rs`, `ToolSource::fill`); a rodada parcial acordada por
+  arquivo só repete o que já entrou, sem contar como volta. A assinatura da lista (`list_sig`) só ganha o
+  campo quando ele existe.
+- **Por quê.** A assinatura muda com a ferramenta, e cada mudança reenvia a lista inteira a todo cliente.
+  Ferramenta rápida (uma leitura, um `grep`) dura menos que o tique de 1,5 s: publicada na primeira volta,
+  cada uma reemitiria a lista sem a pessoa conseguir ler o rótulo. Com duas voltas, só o que dura mais de um
+  tique chega à tela; o resto fica com o rótulo de sempre.
+- **Fontes.** Sem terminal (Claude, Antigravity) e Codex: a vista do ator (`view.current_tool`; Codex, o
+  comando mais novo do turno). Antigravity com terminal: a faixa do `agy` lida pelo ator do terminal. Claude
+  com terminal, Pi, omp e Kimi: a última chamada sem resultado do mesmo id na cauda de 256 KiB do transcript,
+  com cache por (transcript, tamanho e mtime, agente); chamada anterior à cauda fica de fora. Nada lê a tela.
+- **Saneamento.** Uma função só (`hangar_transcript::current_tool`): arquivo vira só o nome, comando vira o
+  programa sem caminho e o subcomando simples (atribuições, `export` e `cd` à frente saem), URL vira só o
+  host, subagente vira o tipo, MCP vira `servidor · ferramenta`; nunca argumento, valor com `=` ou conteúdo.
+
 ## Balanceamento de sessões entre máquinas (27/11/2026)
 
 - **Caso que motivou.** O dono tem três máquinas sempre ligadas (PC e notebook em Linux, VM em

@@ -1,4 +1,4 @@
-use hangar_group_store::{Fed, GroupRecord, Member, OutsideRef, Sidecar};
+use hangar_group_store::{Fed, GroupRecord, GroupTag, Member, OutsideRef, Sidecar};
 use hangar_group_store::{IdentityChanged, PairDir, file_stem};
 use serde_json::Value;
 
@@ -69,7 +69,7 @@ fn fed_round_trip_and_python_shape() {
         peers: vec!["b".into(), "lab::c".into()], task: Some("t".into()), gid: "ab12cd34".into(),
         harness: [("a".into(), "claude".into()), ("fora".into(), "pi".into())].into(),
         orq: false, fed: Some(Fed { owner: "casa".into(), local: true, version: 7 }), linked_by: Some("b".into()), lead: Some("a".into()),
-        linked_children: vec!["lab::c".into()],
+        linked_children: vec!["lab::c".into()], tag: None,
     };
     dir.write_sidecar("a", &s).unwrap();
     let raw: Value = serde_json::from_str(&std::fs::read_to_string(tmp.path().join("a.json")).unwrap()).unwrap();
@@ -368,4 +368,80 @@ mod disk_proptest {
             let _ = dir.identity_check("x");
         }
     }
+}
+
+fn tag(label: Option<&str>, color: Option<&str>) -> GroupTag {
+    GroupTag { label: label.map(str::to_owned), color: color.map(str::to_owned) }
+}
+
+/// Sidecar de antes da etiqueta: lê sem etiqueta e, gravado de volta, continua sem o campo.
+#[test]
+fn tag_absent_in_older_sidecar_reads_none_and_is_not_written() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("a.json"), SIDECAR_A).unwrap();
+    let dir = fresh_dir(&tmp);
+    let s = dir.sidecar("a").unwrap().unwrap();
+    assert_eq!(s.tag, None);
+    dir.write_sidecar("a", &s).unwrap();
+    let raw: Value = serde_json::from_str(&std::fs::read_to_string(tmp.path().join("a.json")).unwrap()).unwrap();
+    assert!(raw.get("tag").is_none(), "{raw}");
+}
+
+#[test]
+fn tag_round_trips_through_the_sidecar() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = fresh_dir(&tmp);
+    for want in [tag(Some("front"), Some("blue")), tag(None, Some("pink")), tag(Some("só texto"), None)] {
+        let s = Sidecar { peers: vec!["b".into()], task: Some(String::new()), gid: "ab12cd34".into(), tag: Some(want.clone()), ..Default::default() };
+        dir.write_sidecar("a", &s).unwrap();
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(tmp.path().join("a.json")).unwrap()).unwrap();
+        assert_eq!(raw["tag"], serde_json::json!({"label": want.label, "color": want.color}));
+        assert_eq!(dir.sidecar("a").unwrap().unwrap().tag, Some(want));
+    }
+}
+
+/// Etiqueta torta ou vazia vale como ausente: o grupo continua legível.
+#[test]
+fn tag_malformed_or_empty_reads_none() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = fresh_dir(&tmp);
+    for raw in [r#""azul""#, "{}", r#"{"label": "", "color": ""}"#, r#"{"label": 3}"#] {
+        std::fs::write(tmp.path().join("a.json"), format!(r#"{{"peers": ["b"], "gid": "g1", "tag": {raw}}}"#)).unwrap();
+        let s = dir.sidecar("a").unwrap().expect(raw);
+        assert_eq!((s.peers.as_slice(), s.tag), (["b".to_owned()].as_slice(), None), "{raw}");
+    }
+}
+
+/// O registro não ganha campo: a máquina antiga o lê com `deny_unknown_fields`.
+#[test]
+fn tag_never_enters_the_group_record() {
+    let record = GroupRecord { protocol: 1, gid: "g1".into(), owner: "casa".into(), version: 2, task: "t".into(),
+        members: vec![Member::new("casa", "a", "claude")], outside: Vec::new(), links: Default::default() };
+    assert_eq!(serde_json::to_string(&record).unwrap(),
+        r#"{"protocol":1,"gid":"g1","owner":"casa","version":2,"task":"t","members":[{"server":"casa","name":"a","provider":"claude"}],"outside":[]}"#);
+}
+
+/// A etiqueta da dona fica em `groups/<gid>.tag`: ida e volta, apagar, e sai junto com o registro.
+#[test]
+fn tag_file_of_the_owner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = fresh_dir(&tmp);
+    assert_eq!(dir.group_tag("g1").unwrap(), None);
+    let want = tag(Some("front"), Some("violet"));
+    dir.write_group_tag("g1", Some(&want)).unwrap();
+    assert!(tmp.path().join("groups/g1.tag").is_file());
+    assert_eq!(dir.group_tag("g1").unwrap(), Some(want.clone()));
+    assert!(dir.records().unwrap().is_empty(), "a etiqueta não é registro");
+    dir.write_group_tag("g1", None).unwrap();
+    assert_eq!(dir.group_tag("g1").unwrap(), None);
+    dir.write_group_tag("g1", None).unwrap();
+    // O registro que sai leva a etiqueta: o gid pode voltar a ser entre máquinas com outra.
+    let record = GroupRecord { protocol: 1, gid: "g1".into(), owner: "casa".into(), version: 1, task: String::new(),
+        members: Vec::new(), outside: Vec::new(), links: Default::default() };
+    dir.write_record(&record).unwrap();
+    dir.write_group_tag("g1", Some(&want)).unwrap();
+    dir.remove_record("g1", "test").unwrap();
+    assert_eq!(dir.group_tag("g1").unwrap(), None);
+    std::fs::write(tmp.path().join("groups/g2.tag"), "[").unwrap();
+    assert!(dir.group_tag("g2").is_err(), "torta é erro para quem manda nela");
 }

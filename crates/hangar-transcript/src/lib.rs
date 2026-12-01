@@ -10,6 +10,7 @@ mod antigravity;
 pub use agents::{parse_pi_object, parse_kimi_object, PiStream};
 pub use antigravity::{AgyStream, MAIN_SENDER as AGY_MAIN_SENDER, failed_subagent as agy_failed_subagent, live_tool as agy_live_tool, pending_tool as agy_pending_tool, turn_failure as agy_turn_failure};
 pub mod history;
+pub mod current_tool;
 mod peer;
 pub mod interactions;
 pub use hangar_core::pycompat::py;

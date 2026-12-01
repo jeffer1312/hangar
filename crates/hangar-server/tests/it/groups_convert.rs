@@ -120,6 +120,22 @@ async fn both_sides_convert_to_the_same_group() {
     assert_converted(&n);
 }
 
+/// A etiqueta do par antigo fica com o grupo convertido: no `.tag` da dona e no sidecar da outra ponta.
+#[tokio::test(flavor = "multi_thread")]
+async fn conversion_keeps_the_owner_tag_on_both_sides() {
+    let n = net().await;
+    let tag = json!({"label": "front", "color": "blue"});
+    std::fs::create_dir_all(&n.casa.pair).unwrap();
+    std::fs::write(n.casa.pair.join("s0.json"),
+        json!({"peers": ["lab::s1"], "task": "t", "gid": LEGACY_GID, "harness": {}, "tag": tag}).to_string()).unwrap();
+    legacy(&n.lab, "s1", "casa::s0");
+    tokio::join!(start(&n.casa), start(&n.lab));
+    assert_converted(&n);
+    let owner = PairDir::new(n.casa.pair.clone(), PathBuf::new()).group_tag(GID).unwrap();
+    assert_eq!(serde_json::to_value(owner).unwrap(), tag, "o .tag da dona");
+    assert_eq!(sidecar(&n.lab, "s1").unwrap()["tag"], tag, "a outra ponta recebeu a etiqueta");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn conversion_is_idempotent() {
     let n = net().await;

@@ -9,8 +9,9 @@ export function accountChip(account: string | null | undefined) {
   if (!account || !harness) return null;
   const base = account.slice(harness.length + 1).replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '';
   const name = base === `.${harness}` ? '' : base.replace(new RegExp(`^\\.${harness}-`), '');
-  const label = name.replace(new RegExp(`^${harness}-(?=.)`), '') || m.conta_padrao();
+  const own = name.replace(new RegExp(`^${harness}-(?=.)`), '');
   let hash = 0;
   for (const char of base) hash = (hash * 31 + char.charCodeAt(0)) >>> 0;
-  return { label, name: name || m.conta_padrao(), color: ACCOUNT_COLORS[hash % ACCOUNT_COLORS.length], harness };
+  // `isDefault`: sem nome próprio é a conta padrão do agente (`default_account` do nativo).
+  return { label: own || m.conta_padrao(), name: name || m.conta_padrao(), color: ACCOUNT_COLORS[hash % ACCOUNT_COLORS.length], harness, isDefault: !own };
 }

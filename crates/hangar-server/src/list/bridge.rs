@@ -175,7 +175,7 @@ impl<T> Guarded<T> {
 
 /// O que a decoração das linhas Claude e de todas guarda entre rodadas.
 #[derive(Default)]
-struct Decor { context: ContextCache, agy: super::agy_context::AgyContextCache, replies: ReplyCache, limits: super::limit::LimitWatch, refusals: super::limit::LimitWatch, stops: super::limit::LimitWatch }
+struct Decor { context: ContextCache, agy: super::agy_context::AgyContextCache, replies: ReplyCache, limits: super::limit::LimitWatch, refusals: super::limit::LimitWatch, stops: super::limit::LimitWatch, tools: super::current_tool::ToolSource }
 
 /// Marcadores junto da classificação: duas produções seguidas não releem tudo do zero.
 #[derive(Default)]
@@ -680,6 +680,7 @@ impl ListBridge {
         crate::auto_continue::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
         let plugins = self.plugin_facts(&changed).await;
         self.project_plugins(&mut changed, &plugins);
+        super::current_tool::only_working(&mut changed);
         public_problems(&mut changed);
         list_facts::mark_stale(&mut changed, &snap.facts, snap.facts_ok);
         crate::session_visibility::fill::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
@@ -740,6 +741,10 @@ impl ListBridge {
                 if snapshot["view"]["conversation"].as_str() != Some(conversation.as_str()) { return None; }
                 let mut state: list_facts::RowState = serde_json::from_value(snapshot["view"]["public_state"].clone()).ok()?;
                 state.last_activity = row.last_activity;
+                // Antigravity com terminal: a ferramenta em uso que o ator leu; a decoração decide se entra na linha.
+                if row.provider == "antigravity" {
+                    row.current_tool = serde_json::from_value(snapshot["view"]["current_tool"].clone()).ok();
+                }
                 Some((state, super::agy_context::footer_model(&snapshot["view"]["public_state"]["footer_model"])))
             })();
             match read {
@@ -859,6 +864,7 @@ impl ListBridge {
         crate::dictation::rename_suggestion::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows).await;
         crate::auto_continue::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
         self.project_plugins(&mut rows, &plugins);
+        super::current_tool::only_working(&mut rows);
         public_problems(&mut rows);
         rows.extend(aside);
         list_facts::mark_stale(&mut rows, &facts, facts_ok);
@@ -1304,6 +1310,7 @@ fn decorate(env: &ListEnv, caches: &Caches, dirs: &Dirs, config_dirs: &[PathBuf]
             }
             list_facts::note("rust.list_reply_unreadable", &name, format!("{:?}", error.kind()), "última resposta ilegível");
         }
+        d.tools.fill(rows, inp.headless.as_ref(), whole);
     });
     caches.plans.with(|plans| rows.iter_mut().for_each(|row| plans.decorate(row, wall, mono)));
     for row in rows.iter_mut() {

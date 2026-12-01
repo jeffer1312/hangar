@@ -320,6 +320,17 @@ válido (Let's Encrypt) → escaneie o QR / preencha o token → **Adicionar à 
 - **Renomear:** **toque longo** no nome (sidebar/desktop) → edita inline → Enter salva.
   Não quebra o histórico (resolve por `/proc`, não pelo nome).
 - **Apagar:** × na linha (encerra o pane ou o processo sem terminal).
+- **Etiqueta do grupo:** no app nativo, clique com o botão direito no cabeçalho do grupo (ou no ⋯ dele,
+  com **Cor por grupo** ligada); no celular, toque longo no cabeçalho. Escreva até 12 caracteres e
+  escolha a cor, ou deixe **Automática**. A etiqueta fica guardada no grupo, pela máquina dona, e aparece
+  em todas as máquinas e nos dois apps; **Remover etiqueta** apaga. Máquina dona numa versão antiga
+  recusa com o aviso para atualizá-la.
+- **Melhorias da lista:** todas nascem desligadas. No app nativo, em **Configurações → Aparência →
+  Linhas das sessões** (ou no ícone de ajustes ao lado de "Todas as sessões"), separadas para a barra
+  lateral e para as abas; no celular, em **Configurações → Aparência → Melhorias da lista**. **Ligar
+  tudo** liga todas. São elas: cor por grupo, máquina só quando é de fora, enxugar linhas do grupo,
+  destacar quem aguarda resposta, resumo no grupo recolhido, chips de filtro, lista compacta, botão
+  recolher todos e o que a sessão está fazendo agora.
 
 ### Enviar
 - **Texto:** digite e envie. **Multi-linha** funciona (Shift+Enter / colar — vai por bracketed paste).

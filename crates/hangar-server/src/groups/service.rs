@@ -1,7 +1,7 @@
 //! Aplica os planos de `local.rs` sob um lock por processo, restaurando o estado anterior quando
 //! a escrita falha no meio. Só disco: nada aqui fala com outra máquina nem entrega recado.
 use super::local::{self, JoinInput, JoinRefusal, Snapshot};
-use super::model::Sidecar;
+use super::model::{GroupTag, Sidecar};
 use super::store::{PairDir, StoreError};
 use std::collections::{BTreeMap, HashSet, hash_map::RandomState};
 use std::future::Future;
@@ -287,6 +287,23 @@ impl GroupService {
         }).await?;
         self.changed();
         done
+    }
+
+    /// Etiqueta do grupo de `name` em todos os membros daqui, sem acordar ninguém. Grupo de uma máquina:
+    /// o entre máquinas passa pela dona (`federation::owner_tag`). `false` = o grupo virou entre máquinas
+    /// depois de o chamador olhar: nada gravado, ele vai pela dona.
+    pub async fn set_tag(&self, name: &str, tag: Option<GroupTag>) -> Result<bool, GroupError> {
+        let _guard = self.lock.lock().await;
+        let (dir, name) = (self.dir.clone(), name.to_owned());
+        let wrote = blocking(move || -> Result<Option<bool>, GroupError> {
+            let read = reader(&dir);
+            let Some(writes) = local::plan_tag(&read, &name, tag.as_ref()) else { return Ok(None) };
+            let before: Snapshot = writes.iter().map(|(n, _)| (n.clone(), read(n))).collect();
+            apply(&dir, &[], &writes, "tag").map_err(|e| { restore_logged(&dir, &before); GroupError::from(e) })?;
+            Ok(Some(!writes.is_empty()))
+        }).await??;
+        if wrote == Some(true) { self.changed(); }
+        Ok(wrote.is_some())
     }
 
     /// Volta cada sidecar ao estado do snapshot (um join que não pôde ser concluído).

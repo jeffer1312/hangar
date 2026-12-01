@@ -2,9 +2,13 @@ import { Fragment, memo, useMemo, useState, type ReactNode } from 'react';
 import { Alert, Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  alignTabs, cwdParts, intlLocale, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, slotItems, tagHex,
+  alignTabs, currentActivity, cwdParts, intlLocale, isOrq, loopBadge, pieceShown, providerName, relativeTime, rotuloEstado, slotItems, tagHex, trimGroupPrefix,
   type AggSession, type RowLook, type RowPiece, type RowSlots, type RowViewLayout,
 } from '@hangar/core';
+import { useRowOptions } from '../../stores/rowOptions';
+import { AskFill } from '../../ui/AskFill';
+import { groupHex } from '../sessions/SessionSection';
+import type { GroupLook } from './barRows';
 import { SessionAvatar } from '../sessions/SessionAvatar';
 import { HeadlessSignal } from '../sessions/HeadlessSignal';
 import { Icon, type IconName } from '../../ui/Icon';
@@ -24,6 +28,8 @@ type Props = {
   session: AggSession;
   members?: AggSession[];
   label?: string | null;
+  // Aparência do grupo da aba (cor, etiqueta, código do ticket).
+  look?: GroupLook;
   full?: boolean;
   selected?: { serverId: string; name: string };
   onPick(session: AggSession): void;
@@ -55,8 +61,13 @@ function shortName(name: string, names: string[]): string {
   return rest.length > 12 ? `${rest.slice(0, 11).join('')}…` : rest.join('');
 }
 
-export const SessionChip = memo(function SessionChip({ session, members = [], label, full = false, selected, onPick, onWorkReview, childrenCount = 0, layout, flash }: Props) {
+export const SessionChip = memo(function SessionChip({ session, members = [], label, look, full = false, selected, onPick, onWorkReview, childrenCount = 0, layout, flash }: Props) {
   const { theme } = useUnistyles();
+  const options = useRowOptions((o) => o.options);
+  const tint = look && options.group_colors ? groupHex(look) : null;
+  const tagLabel = look?.tag?.label ?? null;
+  const shownName = look && options.group_rows_trim ? trimGroupPrefix(session.name, look.code) : session.name;
+  const doing = currentActivity(session, options);
   const [open, setOpen] = useState(false);
   const children = [...members].sort((a, b) => Number(waits(b)) - Number(waits(a)));
   const selectedKey = selected && keyOf(selected);
@@ -76,7 +87,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const branch = session.branch && !['main', 'master'].includes(session.branch) ? session.branch : null;
   const ahead = session.git_ahead ?? 0;
   const behind = session.git_behind ?? 0;
-  const meta = full ? [folder && folder !== session.name ? folder : null, branch, ahead > 0 || behind > 0 ? m.git_sync_titulo({ ahead, behind }) : null].filter(Boolean).join(', ') : '';
+  const meta = doing ?? (full ? [folder && folder !== session.name ? folder : null, branch, ahead > 0 || behind > 0 ? m.git_sync_titulo({ ahead, behind }) : null].filter(Boolean).join(', ') : '');
   const aria = `${session.name}, ${description(session)}${label ? `, ${label.trim()}` : ''}${meta ? `, ${meta}` : ''}${pendingQuestions > 0 ? `, ${m.ask_perguntas()}: ${pendingQuestions}` : ''}${review?.badge ? `, ${review.badge.text}` : ''}${full && session.headless ? `, ${m.criar_modo_exec_headless()}` : ''}`;
   const chosen = useRowLayoutNow();
   // O Completo/Compacto da barra manda na faixa sob o nome, como sempre mandou.
@@ -94,7 +105,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   // O que cada peça desenha na aba; a que não tem dado nesta sessão não entra.
   const parts: Parts = {
     ...moreParts(session, view, theme, childrenCount, styles.metaText),
-    name: { node: <Text numberOfLines={1} style={[styles.name, styles.titleName]}>{session.name}</Text>, join: 'gap' },
+    name: { node: <Text numberOfLines={1} style={[styles.name, styles.titleName]}>{shownName}</Text>, join: 'gap' },
   };
   if (session.headless) parts.no_terminal = { node: <HeadlessSignal />, join: 'gap' };
   if (review?.badge) {
@@ -132,7 +143,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
       ? new Date(session.last_activity * 1000).toLocaleTimeString(intlLocale(), { hour: '2-digit', minute: '2-digit' })
       : relativeTime(session.last_activity));
   }
-  const summary = session.question ?? (session.state === 'working' ? session.label : session.last_reply) ?? null;
+  const summary = session.question ?? (session.state === 'working' ? doing ?? session.label : session.last_reply) ?? null;
   if (summary) parts.summary = { node: <Text numberOfLines={lookOf(view, 'summary') === 'two_lines' ? 2 : 1} style={styles.metaText}>{summary}</Text>, join: 'gap' };
   if (session.orphaned_from) parts.orphan = tiny(m.session_orphaned_from({ name: session.orphaned_from }));
   if (session.provider === 'claude' && session.engine && !isOrq(session)) parts.engine = tiny(session.engine, theme.tokens.accent.base);
@@ -186,10 +197,11 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
   const showName = (s: AggSession) => Alert.alert(s.name, description(s));
   return (
     <View testID="session-tab" style={styles.slot}>
-      <View style={[styles.tab, full && styles.fullTab, {
+      <View testID={tint ? 'group-color' : undefined} style={[styles.tab, full && styles.fullTab, {
         backgroundColor: on || grouped ? superficie(theme, 0.8) : 'transparent',
-        borderColor: on ? theme.tokens.accent.base : children.some(waits) ? theme.tokens.status.warning : theme.tokens.border.default,
+        borderColor: on ? theme.tokens.accent.base : children.some(waits) ? theme.tokens.status.warning : tint ?? theme.tokens.border.default,
       }]}>
+        <AskFill on={options.row_ask_fill && session.state === 'awaiting_input' && !on} />
         <View style={styles.body}>
           <Pressable onPress={() => pick(session)} onLongPress={() => showName(session)} accessibilityRole="button"
             accessibilityState={{ selected: on }} accessibilityLabel={tabLabel}
@@ -198,7 +210,7 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
               : <SessionAvatar session={stateApart ? quiet : session} size={view.mark === 'small' ? 16 : 22} ctxPct={view.ring ? undefined : null} />}
             <View style={styles.text}>
               <View style={styles.title}>{titleNodes}</View>
-              {full ? <View style={styles.below}>
+              {full && doing && !pieceShown(view, 'summary') ? <Text numberOfLines={1} style={[styles.metaText, { fontStyle: 'italic' }]}>{doing}</Text> : full ? <View style={styles.below}>
                 <RowLines view={belowView} parts={parts} flash={flash} dotStyle={styles.metaText} emptyHeight={12} base={theme.base.space[1]} fair />
               </View> : null}
             </View>
@@ -213,6 +225,9 @@ export const SessionChip = memo(function SessionChip({ session, members = [], la
             <Icon name="ChevronDown" size={12} />
           </Pressable> : null}
         </View>
+        {tagLabel && look ? <View pointerEvents="none" style={[styles.tagLegend, { borderColor: groupHex(look) }]}>
+          <Text numberOfLines={1} style={[styles.metaText, { color: groupHex(look) }]}>{tagLabel}</Text>
+        </View> : null}
         {plateNodes.length ? <View testID="machine-legend" pointerEvents="none" style={styles.machine}>{plateNodes}</View> : null}
       </View>
       {grouped ? <View style={styles.children}>
@@ -261,6 +276,7 @@ const styles = StyleSheet.create((theme) => ({
   review: { flexShrink: 1, maxWidth: 96, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold },
   reviewTarget: { flexShrink: 1, maxWidth: 96 },
   name: { fontSize: theme.base.text.sm, fontWeight: theme.base.weight.semibold, color: theme.tokens.text.primary },
+  tagLegend: { position: 'absolute', top: -8, left: 8, maxWidth: 96, paddingHorizontal: theme.base.space[1], borderWidth: 1, borderRadius: theme.base.radius.full, backgroundColor: theme.tokens.bg.base },
   machine: { position: 'absolute', top: -8, right: 8, maxWidth: 160, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], paddingHorizontal: theme.base.space[1], borderRadius: theme.base.radius.sm, backgroundColor: theme.tokens.bg.base },
   below: { overflow: 'hidden', minWidth: 0 },
   metaItem: { flexDirection: 'row', alignItems: 'center', flexShrink: 1, minWidth: 0, gap: theme.base.space[0.5] },

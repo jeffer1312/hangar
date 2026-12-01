@@ -7,8 +7,10 @@ use super::activity::web;
 use super::sidebar::{SidebarReply, Target};
 use gpui_kit::base::AccordionTrigger;
 use gpui_kit::component::{WindowExt, menu::PopupMenu};
-use crate::api::dto::PairExternalEntry;
-use std::{cell::RefCell, rc::Rc};
+use crate::api::dto::{GroupTag, PairExternalEntry};
+use crate::appearance::Navigation;
+use crate::row_layout::{RowLayout, RowOptions, View, ViewLayout};
+use std::{borrow::Cow, cell::{Cell, RefCell}, rc::Rc};
 
 /// Por que soltar a origem sobre o alvo não agrupa (`DropReason` do web).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -324,17 +326,128 @@ pub(super) fn cluster<'a>(sections: &[Vec<Row<'a>>], ids: &HashMap<String, Strin
     }).collect()
 }
 
+/// Onde termina a chave do ticket no começo do rótulo (`^([A-Za-z][\w.]*-\d+)\b` do web); `None` sem chave.
+pub(super) fn code_end(label: &str) -> Option<usize> {
+    if !label.starts_with(|c: char| c.is_ascii_alphabetic()) { return None; }
+    let dash = label.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))?;
+    if !label[dash..].starts_with('-') { return None; }
+    let end = label[dash + 1..].find(|c: char| !c.is_ascii_digit()).map_or(label.len(), |n| dash + 1 + n);
+    let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    (end > dash + 1 && !label[end..].starts_with(word)).then_some(end)
+}
+
 /// `pairCodigo`/`pairResto` do web (`^([A-Za-z][\w.]*-\d+)\b\s*(.*)$`): a chave do ticket em destaque e o assunto em cinza.
 pub(super) fn split_code(label: &str) -> (&str, &str) {
-    let code = || -> Option<usize> {
-        if !label.starts_with(|c: char| c.is_ascii_alphabetic()) { return None; }
-        let dash = label.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))?;
-        if !label[dash..].starts_with('-') { return None; }
-        let end = label[dash + 1..].find(|c: char| !c.is_ascii_digit()).map_or(label.len(), |n| dash + 1 + n);
-        let word = |c: char| c.is_ascii_alphanumeric() || c == '_';
-        (end > dash + 1 && !label[end..].starts_with(word)).then_some(end)
-    };
-    match code() { Some(end) => (&label[..end], label[end..].trim_start()), None => (label, "") }
+    match code_end(label) { Some(end) => (&label[..end], label[end..].trim_start()), None => (label, "") }
+}
+
+/// Etiqueta que vale: texto aparado e cor conhecida; sem nenhum dos dois não é etiqueta.
+pub(super) fn filled_tag(tag: Option<&GroupTag>) -> Option<GroupTag> {
+    let tag = tag?;
+    let label = tag.label.as_deref().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned);
+    let color = tag.color.clone().filter(|c| super::tags::COLORS.contains(&c.as_str()));
+    (label.is_some() || color.is_some()).then_some(GroupTag { label, color })
+}
+
+/// `headerTag` do core: a etiqueta da linha da máquina dona, mesmo vazia (é ela quem grava); sem essa linha, a primeira
+/// preenchida. Casos em `packages/core/src/groupLook.fixtures.json`.
+pub(super) fn header_tag(rows: &[Row], ids: &HashMap<String, String>) -> Option<GroupTag> {
+    if let Some(owner) = rows.iter().find(|r| owned(r.session).is_some_and(|o| identity_of(r.server, ids) == Some(o))) {
+        return filled_tag(owner.session.pair_tag.as_ref());
+    }
+    rows.iter().find_map(|r| filled_tag(r.session.pair_tag.as_ref()))
+}
+
+/// O estado de um membro na bolinha do grupo recolhido.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MemberState { Working, Waiting, Idle }
+
+pub(super) fn member_states(members: &[Row]) -> Vec<MemberState> {
+    members.iter().map(|m| if m.session.state == "awaiting_input" { MemberState::Waiting }
+        else if super::sidebar::working(m.session) { MemberState::Working } else { MemberState::Idle }).collect()
+}
+
+/// Cor (chave de `tags::COLORS`) e etiqueta de um grupo, as mesmas no cabeçalho, nas linhas e nas abas; `code` é a chave
+/// de ticket da tarefa da linha, que o "Enxugar linhas do grupo" tira.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct GroupLook { pub color: &'static str, pub tag: Option<GroupTag>, pub code: Option<String> }
+
+impl GroupLook {
+    pub(super) fn new(gid: &str, tag: Option<GroupTag>) -> Self {
+        let color = theme::group_color_key(gid, tag.as_ref().and_then(|t| t.color.as_deref()));
+        Self { color, tag, code: None }
+    }
+
+    /// O visual pelos dados da própria linha, para a que está fora do modelo global (máquina de convite).
+    pub(super) fn own(session: &SessionInfo) -> Self {
+        Self { code: task_code(session), ..Self::new(session.pair_gid.as_deref().unwrap_or(""), filled_tag(session.pair_tag.as_ref())) }
+    }
+
+    pub(super) fn hsla(&self) -> Hsla { theme::tag_color(self.color).unwrap_or_else(theme::accent) }
+
+    /// O texto da etiqueta gravada; só cor não é texto.
+    pub(super) fn label(&self) -> Option<&str> { self.tag.as_ref()?.label.as_deref() }
+}
+
+fn task_code(session: &SessionInfo) -> Option<String> {
+    session.pair_task.as_deref().and_then(super::row_pieces::ticket_code).map(str::to_owned)
+}
+
+#[derive(Default)]
+pub(super) struct Looks {
+    pub by: HashMap<Target, GroupLook>,
+    /// As chips de etiqueta (`sidebar::tag_chips`), montadas junto com o resto.
+    pub tag_chips: Vec<(String, String, &'static str)>,
+}
+
+/// A vista e as opções da lista na navegação `navigation`: as abas (e a bandeja delas) usam as das abas; o modo Conversas,
+/// só a cor do grupo e a máquina da barra lateral; a barra lateral, as dela.
+pub(super) fn list_options(navigation: Navigation, layout: &RowLayout) -> (View, RowOptions) {
+    match navigation {
+        Navigation::Tabs | Navigation::BottomTabs => (View::Tabs, layout.tabs.options),
+        Navigation::Conversations => (View::Sidebar, layout.sidebar.options.conversations()),
+        Navigation::Sidebar => (View::Sidebar, layout.sidebar.options),
+    }
+}
+
+/// O que um desenho de lista (barra lateral, bandeja, abas) calcula uma vez e os cabeçalhos e as linhas leem.
+pub(super) struct ListFrame {
+    pub looks: Rc<Looks>,
+    /// O layout das linhas lido neste desenho.
+    pub layout: Arc<RowLayout>,
+    /// As opções que valem nesta lista (`list_options`).
+    pub options: RowOptions,
+    /// Na barra lateral a faixa do grupo emenda de uma linha a outra; nas abas e na bandeja delas é curta e redonda.
+    pub view: View,
+    /// Quem é esta máquina, lido só com "Máquina só quando é de fora".
+    pub here: Option<super::row_pieces::Here>,
+    tag_anchor: Cell<bool>,
+}
+
+impl ListFrame {
+    pub(super) fn new(looks: Rc<Looks>, layout: Arc<RowLayout>, options: RowOptions, view: View, here: Option<super::row_pieces::Here>) -> Self {
+        Self { looks, layout, options, view, here, tag_anchor: Cell::new(true) }
+    }
+
+    /// O layout da vista desta lista.
+    pub(super) fn view_layout(&self) -> &ViewLayout { if self.view == View::Tabs { &self.layout.tabs } else { &self.layout.sidebar } }
+
+    /// A âncora da dica da etiqueta vai no primeiro cabeçalho editável desenhado neste quadro: duas com o mesmo id brigariam
+    /// pela posição, e a do primeiro grupo do modelo podia estar recolhida ou fora da lista.
+    pub(super) fn take_tag_anchor(&self) -> bool { self.tag_anchor.replace(false) }
+
+    /// O visual do grupo de `target`; linha fora do modelo (máquina de convite) usa o próprio gid e a própria etiqueta.
+    pub(super) fn look(&self, target: &Target, session: &SessionInfo) -> Cow<'_, GroupLook> {
+        self.looks.by.get(target).map_or_else(|| Cow::Owned(GroupLook::own(session)), Cow::Borrowed)
+    }
+
+    /// O visual guardado no modelo global, sem o da própria linha.
+    pub(super) fn get(&self, target: &Target) -> Option<&GroupLook> { self.looks.by.get(target) }
+
+    /// `look` só para linha com grupo.
+    pub(super) fn member_look(&self, target: &Target, session: &SessionInfo) -> Option<Cow<'_, GroupLook>> {
+        session.pair_gid.is_some().then(|| self.look(target, session))
+    }
 }
 
 /// O que anda com o arrasto: a sessão (máquina + nome).
@@ -396,6 +509,10 @@ pub(super) struct Grouping {
     seals: RefCell<Option<(u64, Rc<Seals>)>>,
     /// Faixas das abas, pelo mesmo motivo dos selos.
     pub(super) tabs: RefCell<Option<(u64, Rc<Vec<super::session_tabs::TabGroup>>)>>,
+    /// Cor e etiqueta de cada membro de grupo, pelo mesmo motivo dos selos.
+    looks: RefCell<Option<(u64, Rc<Looks>)>>,
+    /// A chave dos selos e dos visuais, calculada uma vez por quadro (`group_key`): o desenho a zera no começo.
+    pub(super) key: Cell<Option<u64>>,
     /// O que soltar no ponto atual faria; refeito só quando o ponto muda, não por linha a cada quadro.
     verdict: Option<Result<DropAction, Refusal>>,
 }
@@ -463,6 +580,9 @@ impl Hangar {
         self.sidebar.grouping.ids.iter().filter_map(|(k, slot)| match slot { IdSlot::Known(id) => Some((k.clone(), id.clone())), _ => None }).collect()
     }
 
+    /// Quem lê selos ou visuais fora do desenho recalcula a chave: a lista pode ter mudado desde o último quadro.
+    pub(super) fn group_key_stale(&self) { self.sidebar.grouping.key.set(None); }
+
     /// Os identificadores lidos na chave de um `memo`, sem copiar o mapa.
     pub(super) fn hash_identities(&self, hasher: &mut impl std::hash::Hasher) {
         use std::hash::Hash;
@@ -515,23 +635,67 @@ impl Hangar {
         cx.notify();
     }
 
-    /// Selo de cada membro de grupo que atravessa máquinas: o texto (`seal_text`) e a dica com a tarefa e os membros.
-    /// Recalculado só quando muda o que ele lê (campos de grupo das linhas, identificadores, nomes das máquinas, idioma).
-    pub(super) fn group_seals(&self, cx: &App) -> Rc<Seals> {
+    /// O que os selos e os visuais leem das listas (campos de grupo das linhas, identificadores, nomes das máquinas,
+    /// idioma), numa chave só e uma vez por quadro: o desenho zera `grouping.key` no começo, e quem lê fora do desenho
+    /// também.
+    fn group_key(&self, machines: &[String], cx: &App) -> u64 {
         use std::hash::{DefaultHasher, Hash, Hasher};
-        let machines = self.group_machines();
-        if machines.len() < 2 && self.sessions.iter().all(|s| s.pair_owner.is_none()) { return Rc::default(); }
+        if let Some(key) = self.sidebar.grouping.key.get() { return key; }
         let mut hasher = DefaultHasher::new();
         crate::i18n::english().hash(&mut hasher);
         self.hash_identities(&mut hasher);
-        for key in &machines {
+        for key in machines {
             (key, self.machine_label(key, cx)).hash(&mut hasher);
             for s in self.sessions_of(key) {
-                (&s.name, &s.pair_gid, &s.pair_owner, s.peers(), &s.pair_task).hash(&mut hasher);
+                (&s.name, &s.pair_gid, &s.pair_owner, s.peers(), &s.pair_task, &s.pair_tag).hash(&mut hasher);
                 for p in s.outside_pairs().iter() { (&p.alias, &p.session).hash(&mut hasher); }
             }
         }
-        memo(&self.sidebar.grouping.seals, hasher.finish(), || self.compute_seals(&machines, &self.identities(), cx))
+        let key = hasher.finish();
+        self.sidebar.grouping.key.set(Some(key));
+        key
+    }
+
+    /// Selo de cada membro de grupo que atravessa máquinas: o texto (`seal_text`) e a dica com a tarefa e os membros.
+    /// Recalculado só quando muda o que ele lê (`group_key`).
+    pub(super) fn group_seals(&self, cx: &App) -> Rc<Seals> {
+        let machines = self.group_machines();
+        if machines.len() < 2 && self.sessions.iter().all(|s| s.pair_owner.is_none()) { return Rc::default(); }
+        memo(&self.sidebar.grouping.seals, self.group_key(&machines, cx), || self.compute_seals(&machines, &self.identities(), cx))
+    }
+
+    /// Cor e etiqueta de cada membro de grupo de todas as máquinas do dono, pelo modelo global: o gid é o do primeiro
+    /// membro que o tem (como o `cluster`), e a etiqueta, a do `header_tag` sobre todos os membros. As chips de etiqueta
+    /// saem daqui também, uma vez por mudança.
+    pub(super) fn group_looks(&self, cx: &App) -> Rc<Looks> {
+        let machines = self.group_machines();
+        memo(&self.sidebar.grouping.looks, self.group_key(&machines, cx), || {
+            let ids = self.identities();
+            let rows: Vec<Row> = machines.iter().flat_map(|key| self.sessions_of(key).iter().map(move |s| Row { server: key, session: s, invite: false })).collect();
+            let mut out = Looks::default();
+            for g in global_groups(&rows, &ids) {
+                let members: Vec<Row> = rows.iter().copied().filter(|r| g.members.iter()
+                    .any(|m| matches!(m, Member::Here { server, name } if server == r.server && *name == r.session.name))).collect();
+                let gid = members.iter().find_map(|m| m.session.pair_gid.clone().filter(|g| !g.is_empty())).unwrap_or_else(|| g.key.clone());
+                let look = GroupLook::new(&gid, header_tag(&members, &ids));
+                for m in &members { out.by.insert(Target::new(m.server, &m.session.name), GroupLook { code: task_code(m.session), ..look.clone() }); }
+            }
+            out.tag_chips = super::sidebar::tag_chips(out.by.values());
+            out
+        })
+    }
+
+    /// O que um desenho de lista lê uma vez: o visual dos grupos, o layout, as opções de `view` e, com a máquina só quando
+    /// é de fora, quem é esta máquina.
+    pub(super) fn list_frame(&self, view: View, layout: Arc<RowLayout>, options: RowOptions, cx: &App) -> ListFrame {
+        ListFrame::new(self.group_looks(cx), layout, options, view, options.machine_remote_only.then(|| self.here()))
+    }
+
+    /// A lista da navegação ativa (`list_options`).
+    pub(super) fn nav_list_frame(&self, cx: &App) -> ListFrame {
+        let layout = crate::row_layout::shared();
+        let (view, options) = list_options(crate::appearance::get().navigation, &layout);
+        self.list_frame(view, layout, options, cx)
     }
 
     fn compute_seals(&self, machines: &[String], ids: &HashMap<String, String>, cx: &App) -> Seals {
@@ -693,15 +857,32 @@ impl Hangar {
 
     /// Linha da lista, de qualquer máquina: arrastável, alvo de soltar e, no bloco, recuada com a faixa do grupo (âmbar
     /// quando espera resposta, como o web). `remote` é a chave da máquina quando ela não é a ativa; `outside_block`, a linha
-    /// desenhada fora do bloco do par (o grupo "Ocultas"), que não leva a faixa.
+    /// desenhada fora do bloco do par (o grupo "Ocultas"), que não leva a faixa. Segue as opções de `frame`: com "Cor por
+    /// grupo" a faixa leva a cor do grupo e, na barra lateral, emenda com a do vizinho (o vão da lista é de 2 px) até o
+    /// cabeçalho; quem espera resposta ganha um ponto âmbar sobre ela em vez de pintá-la, para a faixa não se partir.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn group_row(&self, el: Stateful<Div>, session: &SessionInfo, remote: Option<&str>, radius: f32, outside_block: bool,
-        cx: &mut Context<Self>) -> Stateful<Div> {
+        frame: &ListFrame, cx: &mut Context<Self>) -> Stateful<Div> {
         let target = Target::new(&remote.map(str::to_owned).unwrap_or_else(|| self.active_key()), &session.name);
         let member = session.pair_gid.is_some() && !outside_block;
         let lifted = self.dragging(cx) == Some(&target);
-        let bar = if session.state == "awaiting_input" { theme::warning() } else { theme::accent() };
-        let el = el.when(member, |el| el.ml(px(8.)).child(div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(2.)).rounded_full().bg(bar)))
-            .when(lifted, |el| el.opacity(0.45));
+        let waiting = session.state == "awaiting_input";
+        let view = frame.view;
+        let look = (member && frame.options.group_colors).then(|| frame.look(&target, session));
+        let el = match look {
+            None => {
+                let bar = if waiting { theme::warning() } else { theme::accent() };
+                el.when(member, |el| el.ml(px(8.)).child(div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(2.)).rounded_full().bg(bar)))
+            }
+            Some(look) => {
+                let strip = div().absolute().left_0().w(px(2.)).bg(look.hsla());
+                let strip = if view == View::Sidebar { strip.top(px(-1.)).bottom(px(-1.)) } else { strip.top(px(6.)).bottom(px(6.)).rounded_full() };
+                el.ml(px(8.)).child(strip)
+                    .when(waiting, |el| el.child(div().absolute().left(px(-2.)).top_0().bottom_0().flex().items_center()
+                        .child(div().size(px(6.)).rounded_full().bg(theme::warning()))))
+            }
+        };
+        let el = el.when(lifted, |el| el.opacity(0.45));
         let weak = cx.entity().downgrade();
         let el = el.on_drag(SessionDrag { target: target.clone() }, move |dragged, _, _, cx| {
             let _ = weak.update(cx, |this, cx| this.start_session_drag(dragged.target.clone(), cx));
@@ -712,7 +893,8 @@ impl Hangar {
 
     /// Cabeçalho do bloco (`.pair-head` do web): ▾, glifo, chave da tarefa em destaque e o resto em cinza, quantas esperam e o
     /// total. Clicar recolhe; soltar sobre ele agrupa com o bloco.
-    pub(super) fn render_pair_header(&self, key: &str, gid: &str, label: &str, members: &[Row], window: &mut Window,
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn render_pair_header(&self, key: &str, gid: &str, label: &str, members: &[Row], frame: &ListFrame, window: &mut Window,
         cx: &mut Context<Self>) -> AnyElement {
         let key = key.to_owned();
         let open = !self.sidebar.is_collapsed(&key);
@@ -721,23 +903,73 @@ impl Hangar {
         let id = SharedString::from(format!("pair-head-{key}"));
         let focus = window.use_keyed_state(SharedString::from(format!("{id}-focus")), cx, |_, cx| cx.focus_handle().tab_stop(true)).read(cx).clone();
         let title = web_with("sessao_grupo_pareado", "label", label);
-        let tip = title.clone();
+        // A etiqueta gravada aparece sempre, na cor dela, e o clique direito a edita (como no Expo). Com "Cor por grupo",
+        // o grupo ganha a cor no glifo, no código e na faixa, e o ⋯ visível que também edita. Grupo `orq` não tem etiqueta.
+        let options = frame.options;
+        // Fora do modelo global (máquina de convite), a etiqueta sai de todos os membros, como no modelo.
+        let group_look = members.first().and_then(|m| frame.get(&Target::new(m.server, &m.session.name))).map_or_else(
+            || Cow::Owned(GroupLook::new(gid, header_tag(members, &self.identities()))), Cow::Borrowed);
+        let tag_color = group_look.hsla();
+        let tag_label = group_look.label().map(str::to_owned);
+        let orq = members.iter().any(|m| m.session.orq());
+        let editable = (!orq).then(|| members.iter().find(|m| !m.invite && !m.session.read_only())).flatten()
+            .map(|m| Target::new(m.server, &m.session.name));
+        // A âncora da dica vai no ⋯ do primeiro cabeçalho editável que este quadro desenha.
+        let anchor = options.group_colors && editable.is_some() && self.tour.tip_pending("group-tag") && frame.take_tag_anchor();
+        let look = options.group_colors.then(|| (group_look, anchor));
+        // Recolhido, uma bolinha por membro com o estado dele.
+        let summary = (!open && options.collapsed_summary).then(|| member_states(members));
+        let summary_text = summary.as_ref().map(|states| {
+            let count = |state: MemberState| states.iter().filter(|s| **s == state).count().to_string();
+            tr_shared("group_collapsed_summary", &[("working", &count(MemberState::Working)), ("waiting", &count(MemberState::Waiting)),
+                ("idle", &count(MemberState::Idle))])
+        });
+        let mut tip = match &tag_label { Some(tag) => format!("{title} · {tag}"), None => title.clone() };
+        if let Some(text) = &summary_text { tip = format!("{tip} · {text}"); }
+        let spoken = tip.clone();
         // Sem membro o cabeçalho não é alvo de soltar: um `Target` de nome vazio não é sessão nenhuma.
         let spot = members.first().map(|rep| DropSpot::Pair { gid: gid.to_owned(), rep: Target::new(rep.server, &rep.session.name) });
         let pill = |text: String, color: Hsla, bg: Hsla| div().flex_shrink_0().min_w(px(18.)).px(px(6.)).rounded_full().bg(bg)
             .flex().justify_center().font_family(theme::MONO).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(color).child(text);
+        let (tint, code_color) = look.as_ref().map_or((theme::accent(), theme::accent_text()), |(l, _)| (l.hsla(), l.hsla()));
+        // O ⋯ e o clique direito abrem o mesmo editor.
+        let open_editor = editable.clone().map(|target| {
+            let weak = cx.entity().downgrade();
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                let _ = weak.update(cx, |this, cx| this.open_group_tag_editor(target.clone(), window, cx));
+            })
+        });
+        let edit = look.as_ref().zip(open_editor.clone()).map(|((_, anchor), open)| {
+            let more = Button::new(SharedString::from(format!("{id}-tag"))).ghost().xsmall()
+                .icon(chrome::small_icon(IconName::Ellipsis, 13., theme::muted())).h(px(18.)).px(px(4.)).rounded(px(5.))
+                .accessibility_label(tr_shared("group_tag_menu", &[])).tooltip(tr_shared("group_tag_menu", &[]))
+                .on_click(move |_, window, cx| open(window, cx));
+            let more = div().flex_shrink_0().child(more);
+            if *anchor { popup::anchor(more, crate::tour::anchors::GROUP_TAG).into_any_element() }
+            else { more.into_any_element() }
+        });
         let weak = cx.entity().downgrade();
-        let header = AccordionTrigger::new(id).open(open).track_focus(&focus).aria_label(format!("{title} · {}", members.len()))
+        let header = AccordionTrigger::new(id).open(open).track_focus(&focus).aria_label(format!("{spoken} · {}", members.len()))
             .relative().flex_shrink_0().mt(px(4.)).min_h(px(26.)).px(px(8.)).rounded(px(8.)).border_1().border_color(transparent_black())
             .flex().items_center().gap(px(6.)).cursor_pointer().hover(|el| el.bg(theme::hover())).focus_visible(|el| el.border_color(theme::accent_focus()))
             .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             .child(chrome::small_icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 14., theme::faint()))
-            .child(glyph(13., theme::accent()))
+            .child(glyph(13., tint))
             .child(div().flex_1().min_w_0().flex().items_center().gap(px(4.)).text_xs()
-                .child(div().flex_shrink_0().max_w_full().truncate().font_weight(FontWeight::SEMIBOLD).text_color(theme::accent_text()).child(code.to_owned()))
-                .when(!rest.is_empty(), |el| el.child(div().min_w_0().truncate().text_color(theme::muted()).child(rest.to_owned()))))
+                .child(div().flex_shrink_0().max_w_full().truncate().font_weight(FontWeight::SEMIBOLD).text_color(code_color).child(code.to_owned()))
+                .when(!rest.is_empty(), |el| el.child(div().min_w_0().truncate().text_color(theme::muted()).child(rest.to_owned())))
+                .when_some(tag_label, |el, tag| el.child(super::row_pieces::tag_pill(tag, tag_color, 96.))))
+            .when_some(summary, |el, states| el.child(div().flex_shrink_0().flex().items_center().gap(px(3.))
+                .children(states.into_iter().map(|state| div().size(px(6.)).flex_shrink_0().rounded_full().bg(match state {
+                    MemberState::Working => theme::accent(), MemberState::Waiting => theme::warning(), MemberState::Idle => theme::faint(),
+                })))))
             .when(awaiting > 0, |el| el.child(pill(awaiting.to_string(), theme::warning(), theme::warning().opacity(0.14))))
             .child(pill(members.len().to_string(), theme::muted(), theme::inset()))
+            .children(edit)
+            // A faixa do grupo começa embaixo da seta e emenda com a da primeira linha (`group_row`), só na barra lateral.
+            .when(look.is_some() && open && frame.view == View::Sidebar, |el| el.child(div().absolute().left(px(8.)).top(px(20.)).bottom(px(-3.)).w(px(2.)).bg(tint)))
+            .when_some(open_editor, |el, open| el.on_mouse_down(MouseButton::Right, move |_, window, cx| open(window, cx)))
             .on_change(move |_, _, _, cx| { let _ = weak.update(cx, |this, cx| this.toggle_group(key.clone(), cx)); });
         match spot { Some(spot) => self.drop_target(header, spot, 8., cx).into_any_element(), None => header.into_any_element() }
     }
@@ -1014,7 +1246,7 @@ pub(super) fn fill_group(menu: PopupMenu, hangar: &WeakEntity<Hangar>, origin: &
 mod tests {
     // Sem glob: o `test` do gpui_kit, que o `super::*` traz, esconderia o `#[test]` da linguagem.
     use super::{GlobalGroup, Grant, IdSlot, ListRow, Member, Refusal, Row, SessionInfo, can_leave, can_pair, candidates, cluster, existing_group, full_grants,
-        global_groups, group_hide_targets, group_show_targets, id_slot, identity_settled, memo, pair_header_label, qualified, seal_text, split_code};
+        global_groups, group_hide_targets, group_show_targets, header_tag, id_slot, identity_settled, memo, pair_header_label, qualified, seal_text, split_code};
     use crate::api::dto::{OutsideMark, PairExternal, PairExternalEntry, PairResult};
     use serde_json::Value;
     use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Instant};
@@ -1282,6 +1514,25 @@ mod tests {
         assert_eq!(super::rebased("a", "a", "x", &ids), "x");
     }
 
+    /// Os casos de `headerTag` do core, em `groupLook.fixtures.json`.
+    #[test]
+    fn header_tag_follows_the_shared_fixture() {
+        use crate::api::dto::GroupTag;
+        let all: Value = serde_json::from_str(include_str!("../../../packages/core/src/groupLook.fixtures.json")).unwrap();
+        let defaults: HashMap<String, String> = serde_json::from_value(all["defaultIdentities"].clone()).unwrap();
+        for case in all["headerTag"].as_array().unwrap() {
+            let ids: HashMap<String, String> = case.get("identities").map_or_else(|| defaults.clone(), |v| serde_json::from_value(v.clone()).unwrap());
+            let rows = case["rows"].as_array().unwrap();
+            let sessions: Vec<SessionInfo> = rows.iter().enumerate().map(|(i, r)| SessionInfo {
+                pair_owner: r["pair_owner"].as_str().map(str::to_owned),
+                pair_tag: serde_json::from_value(r.get("pair_tag").cloned().unwrap_or(Value::Null)).unwrap(),
+                ..s(&format!("s{i}"), Some("g"), &[]) }).collect();
+            let list: Vec<Row> = rows.iter().zip(&sessions).map(|(r, session)| Row { server: r["server"].as_str().unwrap(), session, invite: false }).collect();
+            let expected: Option<GroupTag> = serde_json::from_value(case["expected"].clone()).unwrap();
+            assert_eq!(header_tag(&list, &ids), expected, "{}", case["name"]);
+        }
+    }
+
     #[test]
     fn task_code_splits_like_the_web_regex() {
         assert_eq!(split_code("ABC-1234 Assunto comprido"), ("ABC-1234", "Assunto comprido"));
@@ -1342,4 +1593,40 @@ mod tests {
             Some("aviso falhou em: b"));
         assert_eq!(PairResult::from_value(&serde_json::json!({"warning": "cru"})).warning.as_deref(), Some("cru"));
     }
+
+    #[test]
+    fn list_options_follow_the_active_navigation() {
+        use crate::appearance::Navigation;
+        use crate::row_layout::{RowLayout, RowOptions, View};
+        let mut layout = RowLayout::default_for(false);
+        let every = RowOptions { group_colors: true, machine_remote_only: true, group_rows_trim: true, row_ask_fill: true, collapsed_summary: true,
+            filter_chips: true, row_compact: true, collapse_all: true, current_tool: true };
+        layout.sidebar.options = every;
+        layout.tabs.options = RowOptions { row_ask_fill: true, ..RowOptions::default() };
+        assert_eq!(super::list_options(Navigation::Sidebar, &layout), (View::Sidebar, every));
+        for tabs in [Navigation::Tabs, Navigation::BottomTabs] {
+            assert_eq!(super::list_options(tabs, &layout), (View::Tabs, layout.tabs.options), "a bandeja das abas segue as abas");
+        }
+        assert_eq!(super::list_options(Navigation::Conversations, &layout),
+            (View::Sidebar, RowOptions { group_colors: true, machine_remote_only: true, ..RowOptions::default() }),
+            "Conversas: sem chips, recolher todos nem resumo do recolhido");
+    }
+
+    #[test]
+    fn only_the_first_header_drawn_in_a_frame_takes_the_tag_anchor() {
+        let frame = super::ListFrame::new(Rc::default(), std::sync::Arc::new(crate::row_layout::RowLayout::default_for(false)),
+            crate::row_layout::RowOptions::default(), crate::row_layout::View::Sidebar, None);
+        assert!(frame.take_tag_anchor());
+        assert!(!frame.take_tag_anchor() && !frame.take_tag_anchor(), "os seguintes do mesmo quadro ficam sem a âncora");
+    }
+
+    #[test]
+    fn collapsed_summary_has_one_dot_per_member_with_its_state() {
+        use super::MemberState::{Idle, Waiting, Working};
+        let st = |name: &str, state: &str| SessionInfo { state: state.into(), ..s(name, Some("g"), &[]) };
+        let limited = SessionInfo { limited: Some(true), ..st("d", "working") };
+        let all = [st("a", "working"), st("b", "awaiting_input"), st("c", "idle"), limited];
+        assert_eq!(super::member_states(&on("h", &all)), vec![Working, Waiting, Idle, Idle], "no limite de uso não está trabalhando");
+    }
+
 }

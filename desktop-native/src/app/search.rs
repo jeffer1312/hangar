@@ -1221,7 +1221,8 @@ impl Hangar {
                 let entry = Entry::Session(target.clone());
                 let on = active.as_ref() == Some(&entry);
                 // Com várias máquinas, de qual é: o mesmo nome pode estar em duas.
-                let place = match (self.multi_server().then(|| self.machine_label(&target.server, cx)), s.cwd.as_deref().map(home_short)) {
+                let place = match (self.multi_server().then(|| self.machine_tag_of(&target.server).name),
+                    s.cwd.as_deref().map(home_short)) {
                     (Some(label), Some(cwd)) => Some(format!("{label} · {cwd}")),
                     (label, cwd) => label.or(cwd),
                 };

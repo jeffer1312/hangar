@@ -28,8 +28,12 @@ export interface Server {
 }
 export const ownServers = <T extends Pick<Server, 'invite'>>(list: readonly T[]): T[] => list.filter((s) => !s.invite);
 export const SERVER_COLORS = ['#7c6af7', '#3ba55d', '#e0a23b', '#e0563b', '#3b9fe0', '#c43be0'];
-export function serverColor(id: string): string {
+/** Hash estável do id; o nativo repete a conta para a mesma cor da máquina e do grupo. */
+export function hashId(id: string): number {
   let h = 0;
   for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) >>> 0;
-  return SERVER_COLORS[h % SERVER_COLORS.length];
+  return h;
+}
+export function serverColor(id: string): string {
+  return SERVER_COLORS[hashId(id) % SERVER_COLORS.length];
 }

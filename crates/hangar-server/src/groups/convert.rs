@@ -178,9 +178,11 @@ async fn convert(st: &Arc<AppState>, groups: &Arc<GroupService>, me: &str, l: Le
     let record = GroupRecord { protocol: PROTOCOL, gid: gid.clone(), owner: me.into(), version: 1, task: task.clone(),
         members: vec![Member { server: me.into(), name: l.name.clone(), provider: provider(&l.name) }, Member { server: server.into(), name: l.remote.clone(), provider: theirs }],
         outside: Vec::new(), links: Default::default() };
-    let body = json!({"protocol": PROTOCOL, "owner": me, "version": 1, "task": task, "members": record.members, "outside": [], "joining": [],
+    let mut body = json!({"protocol": PROTOCOL, "owner": me, "version": 1, "task": task, "members": record.members, "outside": [], "joining": [],
         "convert_from_legacy": a});
-    match st.peers.call_group(server, reqwest::Method::PUT, &format!("/api/groups/{}", segment(&gid)), Some(&body)).await {
+    // A etiqueta da dona vale para o grupo convertido; a outra ponta fica com ela.
+    if let Some(tag) = &l.sidecar.tag { body["tag"] = json!(tag); }
+    match super::federation::put_tagged(&st.peers, server, &format!("/api/groups/{}", segment(&gid)), body).await {
         Ok(_) => {}
         Err(PeerError::OldVersion) => return old(server),
         Err(error) => {
@@ -234,6 +236,13 @@ fn write_owner(dir: &PairDir, me: &str, name: &str, peer: &str, record: GroupRec
     if s.gid == record.gid && s.fed.as_ref().is_some_and(|f| f.owner == me) { return Ok(Written::Already); }
     if s.fed.is_some() || s.orq || s.peers != [peer] { return Ok(Written::Gone); }
     dir.write_record(&record)?;
+    // Sem o `.tag`, o próximo envio da dona apagaria a etiqueta que o par já tinha.
+    if let Err(error) = dir.write_group_tag(&record.gid, s.tag.as_ref()) {
+        if let Err(undo) = dir.remove_record(&record.gid, "convert_undo") {
+            tracing::error!(code = "groups_record_restore_failed", gid = %record.gid, error = %undo, "groups: o registro da conversão não foi desfeito");
+        }
+        return Err(error);
+    }
     let converted = Sidecar { task: Some(record.task.clone()), gid: record.gid.clone(), fed: Some(Fed { owner: me.into(), local: true, version: record.version }), ..s };
     if let Err(error) = dir.write_sidecar(name, &converted) {
         if let Err(undo) = dir.remove_record(&record.gid, "convert_undo") {
@@ -275,7 +284,7 @@ pub(super) async fn accept(groups: &Arc<GroupService>, gid: &str, body: PushBody
             if s.fed.is_some() || s.orq || s.peers != [from.clone()] { return Err(differs(&name)); }
             let mut harness = s.harness.clone();
             if !provider.is_empty() { harness.entry(from).or_insert(provider); }
-            let converted = Sidecar { task: Some(body.task), gid: gid_owned, harness, fed: Some(Fed { owner: body.owner, local: false, version: body.version }), ..s };
+            let converted = Sidecar { task: Some(body.task), gid: gid_owned, harness, fed: Some(Fed { owner: body.owner, local: false, version: body.version }), tag: body.tag, ..s };
             dir.write_sidecar(&name, &converted).map_err(store)?;
             remember(&dir, &me);
             Ok((body.version, true))

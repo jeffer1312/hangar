@@ -37,9 +37,12 @@ import { Icon } from '../../ui/Icon';
 import { toast } from '../../ui/Toast';
 import { SessionRow, type PairAction } from './SessionRow';
 import { autoContinueCappedLabel } from '../../chat/SessionProblem';
-import { buildSessionSections, HIDDEN_SECTION_ID, sessionGroupKey, type SessionSection } from './sessionSections';
+import { buildSessionSections, groupLooks, groupTagEditor, HIDDEN_SECTION_ID, sessionGroupKey, type SessionSection } from './sessionSections';
 import { setHiddenSectionOpen, useHiddenSectionOpen } from './hiddenSectionPref';
-import { GroupBlockHeader, SessionSectionCard, SessionSectionHeader } from './SessionSection';
+import { FilterChips, GroupBlockHeader, groupHex, SessionSectionCard, SessionSectionHeader } from './SessionSection';
+import { collapseAllKeys, filterByChip, listChips } from './listChips';
+import { useRowOptions } from '../../stores/rowOptions';
+import { GroupTagSheet, type GroupTagTarget } from '../pair/GroupTagSheet';
 import { PairInviteSheet, type PairTarget } from '../pair/PairInviteSheet';
 import { PairAcceptSheet, type PairAcceptTarget } from '../pair/PairAcceptSheet';
 import { leaveExternal } from '../pair/leaveExternal';
@@ -128,6 +131,9 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   const [wt, setWt] = useState<{ server: Server; path: string } | null>(null);
   const [convite, setConvite] = useState<PairTarget | null>(null);
   const [aceite, setAceite] = useState<PairAcceptTarget | null>(null);
+  const [tagTarget, setTagTarget] = useState<GroupTagTarget | null>(null);
+  const [chip, setChip] = useState<string | null>(null);
+  const rowOptions = useRowOptions((s) => s.options);
   const deleting = useRef(new Map<string, { confirmed: boolean }>());
 
   // 1 stream por servidor via refcount compartilhado
@@ -411,8 +417,26 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   // Filtrar + ordenar + agrupar a lista inteira a cada render é caro, e arrastar um slider de
   // material re-renderiza todo mundo que lê o tema — inclusive esta tela.
   const hiddenOpen = useHiddenSectionOpen();
-  const sections = useMemo(() => buildSessionSections(rows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups),
-    [rows, hiddenOpen, busca, modo, recolhidos, pairGroups]);
+  // Aparência de cada grupo, uma vez por lista: chips, filtro, blocos e o modo Conversas leem daqui.
+  const looks = useMemo(() => groupLooks(rows, pairGroups, identities), [rows, pairGroups, identities]);
+  const chips = useMemo(() => (rowOptions.filter_chips && !conversas ? listChips(rows, looks) : []), [rowOptions.filter_chips, conversas, rows, looks]);
+  // Chip que sumiu (etiqueta removida, máquina fora da lista) deixa de filtrar.
+  const activeChip = chip && chips.some((c) => c.id === chip) ? chip : null;
+  const shownRows = useMemo(() => filterByChip(rows, activeChip, looks), [rows, activeChip, looks]);
+  const sections = useMemo(() => buildSessionSections(shownRows, hiddenOpen ? 'expanded' : 'collapsed', modo, busca, recolhidos, undefined, pairGroups, undefined, identities, looks),
+    [shownRows, hiddenOpen, busca, modo, recolhidos, pairGroups, identities, looks]);
+  const groupKeys = useMemo(() => (rowOptions.collapse_all && !conversas ? collapseAllKeys(sections, modo) : new Set<string>()), [rowOptions.collapse_all, conversas, sections, modo]);
+  const allCollapsed = groupKeys.size > 0 && [...groupKeys].every((k) => recolhidos.has(k));
+  // O balão da etiqueta aponta só o primeiro cabeçalho desenhado que abre a etiqueta (grupo `orq` ou só de leitura não abre).
+  const firstHead = useMemo(() => {
+    if (conversas) return null;
+    for (const s of sections) for (const r of s.data) {
+      const k = pickKey(r.serverId, r.name);
+      const h = s.heads.get(k);
+      if (h && groupTagEditor(h.members, proprios)) return k;
+    }
+    return null;
+  }, [conversas, sections, proprios]);
   // O tour conta as linhas que esta lista desenha: as seções já trazem só o que aparece (grupo recolhido é a cabeça dele).
   const drawnRows = useMemo(() => sections.reduce((n, section) => n + section.data.length, 0), [sections]);
   useEffect(() => {
@@ -447,10 +471,27 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
     [modo, home, hiddenOpen],
   );
 
-  // "Todas as sessões" desfaz tudo que esconde linha: filtro e grupos recolhidos.
+  // "Todas as sessões" desfaz tudo que esconde linha: filtro, chip e grupos recolhidos.
   const mostrarTodas = useCallback(() => {
     setFiltro('');
+    setChip(null);
     setRecolhidos(new Set());
+  }, []);
+
+  const toggleAllGroups = useCallback(() => {
+    setRecolhidos((atual) => {
+      const novo = new Set(atual);
+      for (const k of groupKeys) if (allCollapsed) novo.delete(k); else novo.add(k);
+      if (home) homeView.collapsedGroups = novo;
+      return novo;
+    });
+  }, [groupKeys, allCollapsed, home]);
+
+  // A etiqueta é gravada pelo servidor do membro escolhido por `groupTagEditor`; convite e sessão de fora não gravam.
+  const openGroupTag = useCallback((s: AggSession, head: { gid: string; tag: GroupTagTarget['tag'] }) => {
+    const server = useServers.getState().servers.find((x) => x.id === s.serverId && !x.invite);
+    if (!server || s.outside) return;
+    setTagTarget({ server, name: s.name, gid: head.gid, tag: head.tag });
   }, []);
 
   const openCosts = useCallback(() => {
@@ -533,6 +574,12 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
       </View>
     </MenuView>
   ) : null;
+  const collapseAllControl = !conversas && groupKeys.size ? (
+    <Pressable onPress={toggleAllGroups} style={styles.icone} accessibilityRole="button"
+      accessibilityLabel={allCollapsed ? m.groups_expand_all() : m.groups_collapse_all()}>
+      <Icon name={allCollapsed ? 'ChevronsUpDown' : 'ChevronsDownUp'} size={20} color={theme.tokens.text.secondary} />
+    </Pressable>
+  ) : null;
 
   const termo = filtro.trim();
   const buscarDentro = termo ? (
@@ -609,7 +656,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
   if (!ready) corpo = vazio(null, m.comum_carregando(), false, true);
   else if ((home ? todos.length : servers.length) === 0) corpo = vazio(m.lista_nenhum_servidor(), m.lista_pareie_qr());
   else if (conversas) {
-    corpo = <ConversationList header={itemNav('SquarePen', m.native_new_chat_title(), onNewConversation, undefined, true)} onClose={onClose} />;
+    corpo = <ConversationList header={itemNav('SquarePen', m.native_new_chat_title(), onNewConversation, undefined, true)} onClose={onClose} looks={looks} />;
   } else if (loading && (home ? sections.length === 0 : rows.length === 0)) corpo = vazio(null, m.lista_carregando(), false, true);
   else {
     corpo = (
@@ -644,10 +691,15 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
         )}
         renderSectionHeader={({ section }) => <SessionSectionHeader section={section} onToggle={alternarGrupo} />}
         renderItem={({ item, section, index }) => {
-          const head = section.heads.get(pickKey(item.serverId, item.name));
+          const key = pickKey(item.serverId, item.name);
+          const head = section.heads.get(key);
+          const inGroup = section.rowGroups.get(key)?.head;
+          const tagEditor = head ? groupTagEditor(head.members, proprios) : null;
           return (
-          <SessionSectionCard index={index} total={section.data.length}>
-            {head ? <GroupBlockHeader head={head} onToggle={alternarGrupo} /> : null}
+          <SessionSectionCard index={index} total={section.data.length} stripe={rowOptions.group_colors && inGroup ? groupHex(inGroup) : null}>
+            {head ? <GroupBlockHeader head={head} onToggle={alternarGrupo} colored={rowOptions.group_colors}
+              summary={rowOptions.collapsed_summary} anchorId={home && key === firstHead ? 'group-header' : null}
+              onLongPress={tagEditor ? () => openGroupTag(tagEditor, head) : undefined} /> : null}
             {head?.collapsed ? null : <TourAnchor id={home && section === sections[0] && index === 0 ? 'session-row' : null}><SessionRow
               session={item}
               compact={home}
@@ -667,12 +719,16 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
               onAutoContinue={proprios.has(item.serverId) && !item.outside ? toggleAutoContinue : undefined}
               crossBadgeText={crossBadges.get(pickKey(item.serverId, item.name))?.text}
               crossBadgeMachines={crossBadges.get(pickKey(item.serverId, item.name))?.machines}
+              inGroup={!!inGroup}
+              groupCode={inGroup?.code ?? null}
+              hereServerId={activeId ?? undefined}
               childrenCount={childCounts.get(pickKey(item.serverId, item.name)) ?? 0}
             /></TourAnchor>}
           </SessionSectionCard>
           );
         }}
         ListEmptyComponent={home && (machineErrors.length || byServer.some((b) => !b.server.inviteEnded && !b.error && !b.loaded)) ? null
+          : activeChip ? vazio(m.chips_empty(), null, true)
           : busca ? vazio(m.lista_vazia_filtro(), null, true)
           : machinesAllDown(byServer) ? vazio(null, m.home_machines_offline()) : vazio(m.lista_nenhuma_ativa(), null)}
         contentContainerStyle={styles.listContent}
@@ -688,7 +744,8 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
       {/* A gaveta passa por baixo da barra de status e do indicador de início: a margem segura é daqui. */}
       <View style={[styles.painel, !home && { paddingTop: insets.top + 8, paddingBottom: Math.max(insets.bottom, 8) }]}>
         {home ? null : topo}
-        {conversas ? null : <View style={styles.buscaLinha}>{campoBusca}{groupControl}</View>}
+        {conversas ? null : <View style={styles.buscaLinha}>{campoBusca}{collapseAllControl}{groupControl}</View>}
+        {conversas ? null : <FilterChips chips={chips} active={activeChip} onPick={setChip} anchorId={home ? 'filter-chips' : null} />}
         {conversas ? null : buscarDentro}
         {machineStatus}
         {keyringNotices}
@@ -702,6 +759,7 @@ export function SessionList({ onClose, onOpenServers, onNewConversation = onClos
       <WorktreeSheet server={wt?.server ?? null} path={wt?.path ?? null} onClose={() => setWt(null)} />
       <PairInviteSheet target={convite} onClose={() => setConvite(null)} />
       <PairAcceptSheet target={aceite} onClose={() => setAceite(null)} />
+      <GroupTagSheet target={tagTarget} onClose={() => setTagTarget(null)} />
     </>
   );
 }

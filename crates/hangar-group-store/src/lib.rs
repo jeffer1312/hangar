@@ -6,7 +6,7 @@
 mod model;
 mod store;
 
-pub use model::{Fed, GroupRecord, Member, OutsideRef, PROTOCOL, Sidecar, is_remote, legacy_gid};
+pub use model::{Fed, GroupRecord, GroupTag, Member, OutsideRef, PROTOCOL, Sidecar, is_remote, legacy_gid};
 pub use store::{
     IdentityChanged, OUTBOX_STEM, PairDir, StoreError, file_stem, replace_atomic, replace_durable,
 };
