@@ -243,9 +243,8 @@ fn rebuild_one(
         }
         if !sources.contains_key(&name) || !path.exists() {
             match if dry { Ok(()) } else { remove_link(&path) } {
-                Ok(()) => result["removidos"] = json!(result["removidos"].as_u64().unwrap() + 1),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => failures.push((name.clone(), e)),
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => failures.push((name.clone(), e)),
+                _ => result["removidos"] = json!(result["removidos"].as_u64().unwrap() + 1),
             }
             existing.remove(&name);
         }
@@ -255,7 +254,8 @@ fn rebuild_one(
     }
     for (name, source) in sources {
         let path = bridge.join(name);
-        if existing.get(name).is_some_and(|p| !managed(p, roots)) {
+        // O atalho que já falhou ao sair falharia de novo na troca: conta uma vez só.
+        if existing.get(name).is_some_and(|p| !managed(p, roots)) || failures.iter().any(|(failed, _)| failed == name) {
             continue;
         }
         let same = path.is_symlink()
