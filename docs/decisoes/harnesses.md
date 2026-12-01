@@ -105,8 +105,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   de cotas lê esse arquivo a cada pedido, e janela com `reset_time` vencido volta zerada. Statusline da
   pessoa fica, e a conta fica sem cota. O `agy -p /usage --output-format json` (`hangar-antigravity/src/usage.rs`)
   grava no mesmo arquivo, só a pedido: lista de cotas ou credenciais com a leitura guardada mais velha que 1 min,
-  o Atualizar (`forcar`, sempre) e o fim de turno do `agy acp` da conta padrão. Uma chamada por vez na máquina, falha
-  também espera 1 min, nunca por relógio próprio. O grupo do Gemini
+  o Atualizar (`forcar`, sempre) e o fim de turno do `agy acp` da conta padrão. Uma chamada por vez no servidor (trava
+  em memória do processo; sem ser o Atualizar, quem pede com outra em curso não espera); falha também espera 1 min,
+  contado do fim dela; `agy` abaixo de `version::MIN` ou sem versão lida não recebe o `/usage`; nunca por relógio próprio. O grupo do Gemini
   vira `5h`/`7d` gerais e os outros grupos janelas por modelo (sem ele, todos ficam por modelo); sair da conta pelo
   Hangar apaga a cota guardada. Só com `agy` 1.5.19 ou mais novo (`version::STATUS_LINE_MIN`, a versão medida) e só na
   conta padrão: o comando grava sempre nela, porque o `agy` com terminal ignora `GEMINI_HOME`. O mesmo comando grava o retrato da conversa
@@ -1587,7 +1588,8 @@ Medido no `agy` 1.5.16, Linux, em sessões abertas pelo Hangar desta máquina.
   conta disse em 12/11 (tópico 199703) que `/usage` a pedido, ao abrir a tela, é permitido e por relógio não. O
   único funcionário com selo (chunduriv, tópico 185992, 30/09) excluiu só "unattended high-frequency polling loop".
 - **Desenho:** o `/usage` roda só por ação de alguém (tela que lê cotas ou credenciais, Atualizar, fim de turno do
-  `agy acp`), com a leitura de menos de 1 min reaproveitada e uma chamada por vez. A changelog do CLI 1.1.11 diz
+  `agy acp`), com a leitura de menos de 1 min reaproveitada e uma chamada por vez, e só com o `agy` na versão mínima do
+  Hangar: antes da 1.1.11 o `-p "/usage"` iria ao modelo como pedido. A changelog do CLI 1.1.11 diz
   que o `-p "/usage"` responde sem turno, sem gastar cota e sem deixar conversa. O `agy acp` não traz a cota da
   conta (o `usage_update` é só a janela de contexto). Ler o token do `agy` e chamar a API de cota do Google
   continua proibido (cláusula 6(a)).

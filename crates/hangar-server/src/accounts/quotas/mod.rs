@@ -137,7 +137,7 @@ pub(crate) async fn refresh_agy_quota(
     let program = crate::cli_probe::resolve_program("agy", env)?;
     let process = hangar_antigravity::env::process_env(&account, env.base.keys().cloned());
     let home = env.home.clone();
-    let outcome = tokio::task::spawn_blocking(move || hangar_antigravity::usage::refresh(&program, &account, &home, &process, force, now()))
+    let outcome = tokio::task::spawn_blocking(move || hangar_antigravity::usage::refresh(&program, &account, &home, &process, force, now))
         .await
         .unwrap_or_else(|error| Outcome::Failed("agy_usage_task_failed", error.to_string()));
     if let Outcome::Failed(code, detail) = &outcome {

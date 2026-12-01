@@ -15,7 +15,7 @@ const ARGS: [&str; 4] = ["-p", "/usage", "--output-format", "json"];
 const LIMIT: Duration = Duration::from_secs(20);
 /// Leitura mais nova que isto serve a quem pede de novo: telas e sessões que pedem juntas viram uma chamada.
 pub const REUSE_S: f64 = 60.0;
-/// Uma chamada por vez na máquina; guarda quando a última falhou, para a falha também valer por `REUSE_S`: sem
+/// Uma chamada por vez no processo; guarda quando a última falhou, para a falha também valer por `REUSE_S`: sem
 /// login ou sem resposta, cada tela e cada turno chamariam o `agy` de novo.
 static RUNNING: Mutex<f64> = Mutex::new(f64::NEG_INFINITY);
 
@@ -34,17 +34,31 @@ pub fn stale(path: &Path, now: f64) -> bool {
         if saved["seen"].as_f64().is_some_and(|seen| seen <= now && now - seen < REUSE_S))
 }
 
-/// Roda o `/usage` numa pasta neutra e grava a cota de `account`; `force` (o Atualizar) ignora a leitura recente.
-pub fn refresh(program: &Path, account: &Account, home: &Path, env: &ProcessEnv, force: bool, now: f64) -> Outcome {
-    let mut failed_at = RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+/// Roda o `/usage` numa pasta neutra e grava a cota de `account`. `force` (o Atualizar) ignora a leitura recente e
+/// espera a vez; sem ele, uma leitura já em curso basta e quem pede volta na hora.
+pub fn refresh(program: &Path, account: &Account, home: &Path, env: &ProcessEnv, force: bool, now: impl Fn() -> f64) -> Outcome {
+    let mut failed_at = match RUNNING.try_lock() {
+        Ok(guard) => guard,
+        Err(std::sync::TryLockError::WouldBlock) if !force => return Outcome::Fresh,
+        Err(std::sync::TryLockError::WouldBlock) => RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner()),
+        Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+    };
     let path = account.quota_path(home);
-    if !force && (!stale(&path, now) || now - *failed_at < REUSE_S) { return Outcome::Fresh; }
-    let outcome = attempt(program, &path, env, now);
-    *failed_at = if outcome == Outcome::Recorded { f64::NEG_INFINITY } else { now };
+    let at = now();
+    if !force && (!stale(&path, at) || at - *failed_at < REUSE_S) { return Outcome::Fresh; }
+    let outcome = attempt(program, &path, env, &now);
+    *failed_at = if outcome == Outcome::Recorded { f64::NEG_INFINITY } else { now() };
     outcome
 }
 
-fn attempt(program: &Path, path: &Path, env: &ProcessEnv, now: f64) -> Outcome {
+fn attempt(program: &Path, path: &Path, env: &ProcessEnv, now: &impl Fn() -> f64) -> Outcome {
+    // Antes do mínimo do Hangar o `-p "/usage"` não é garantido como resposta local: viraria pedido ao modelo.
+    match crate::probe::version(program, &std::env::temp_dir(), env, LIMIT) {
+        Ok(Some(version)) if version >= crate::version::MIN => {}
+        Ok(Some(_)) => return Outcome::Failed("agy_usage_old_version", String::new()),
+        Ok(None) => return Outcome::Failed("agy_usage_version_unknown", String::new()),
+        Err(error) => return Outcome::Failed("agy_usage_spawn_failed", error.to_string()),
+    }
     let (ok, text) = match crate::probe::run(program, &std::env::temp_dir(), env, &ARGS, LIMIT) {
         Ok(Some(done)) => done,
         Ok(None) => return Outcome::Failed("agy_usage_timeout", String::new()),
@@ -53,9 +67,10 @@ fn attempt(program: &Path, path: &Path, env: &ProcessEnv, now: f64) -> Outcome {
     let quota = match if ok { parse(&text) } else { Err("o agy saiu com erro") } {
         Ok(quota) => quota,
         Err(_) if text.to_lowercase().contains(crate::probe::SIGNED_OUT) => return Outcome::SignedOut,
-        Err(reason) => return Outcome::Failed("agy_usage_unreadable", format!("{reason}: {}", text.chars().take(200).collect::<String>())),
+        // A saída crua pode trazer o e-mail da conta: ao log vai só o tamanho.
+        Err(reason) => return Outcome::Failed("agy_usage_unreadable", format!("{reason} ({} caracteres)", text.chars().count())),
     };
-    match crate::quota::record(&json!({"quota": quota}), path, now) {
+    match crate::quota::record(&json!({"quota": quota}), path, now()) {
         Ok(_) => Outcome::Recorded,
         Err(error) => Outcome::Failed("agy_usage_write_failed", error.to_string()),
     }
@@ -79,7 +94,7 @@ mod tests {
     use super::*;
 
     const FIXTURE: &str = include_str!("../tests/fixtures/agy-usage.json");
-    /// 2026-11-24T12:00:00Z, antes de toda renovação da fixture.
+    /// Instante fixo, antes de toda renovação das janelas da fixture.
     const NOW: f64 = 1_795_521_600.0;
 
     #[test]
@@ -132,19 +147,26 @@ mod tests {
         let output = home.path().join("usage.json");
         std::fs::write(&output, FIXTURE).unwrap();
         let program = home.path().join("agy");
-        std::fs::write(&program, format!("#!/bin/sh\necho x >> '{}'\ncat '{}'\n", calls.display(), output.display())).unwrap();
+        let version = home.path().join("version");
+        std::fs::write(&version, "1.5.19").unwrap();
+        std::fs::write(&program, format!("#!/bin/sh\nif [ \"$1\" = --version ]; then cat '{}'; exit 0; fi\necho x >> '{}'\ncat '{}'\n",
+            version.display(), calls.display(), output.display())).unwrap();
         std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
         let env = ProcessEnv::default();
         let count = || std::fs::read_to_string(&calls).map_or(0, |text| text.lines().count());
-        assert_eq!(refresh(&program, &account, home.path(), &env, false, NOW), Outcome::Recorded);
-        assert_eq!(refresh(&program, &account, home.path(), &env, false, NOW + 30.0), Outcome::Fresh);
+        let at = |t: f64| move || NOW + t;
+        assert_eq!(refresh(&program, &account, home.path(), &env, false, at(0.0)), Outcome::Recorded);
+        assert_eq!(refresh(&program, &account, home.path(), &env, false, at(30.0)), Outcome::Fresh);
         assert_eq!(count(), 1);
-        assert_eq!(refresh(&program, &account, home.path(), &env, true, NOW + 31.0), Outcome::Recorded);
+        assert_eq!(refresh(&program, &account, home.path(), &env, true, at(31.0)), Outcome::Recorded);
         assert_eq!(count(), 2);
         std::fs::write(&output, "Error: Please sign in to continue").unwrap();
-        assert_eq!(refresh(&program, &account, home.path(), &env, true, NOW + 32.0), Outcome::SignedOut);
+        assert_eq!(refresh(&program, &account, home.path(), &env, true, at(32.0)), Outcome::SignedOut);
         std::fs::remove_file(account.quota_path(home.path())).unwrap();
-        assert_eq!(refresh(&program, &account, home.path(), &env, false, NOW + 40.0), Outcome::Fresh, "a falha também vale um minuto");
+        assert_eq!(refresh(&program, &account, home.path(), &env, false, at(40.0)), Outcome::Fresh, "a falha também vale um minuto");
         assert_eq!(count(), 3);
+        std::fs::write(&version, "1.4.0").unwrap();
+        assert_eq!(refresh(&program, &account, home.path(), &env, true, at(41.0)), Outcome::Failed("agy_usage_old_version", String::new()));
+        assert_eq!(count(), 3, "agy antigo não recebe o /usage");
     }
 }
