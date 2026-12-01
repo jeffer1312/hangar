@@ -85,6 +85,8 @@ impl SessionEfforts {
                 continue;
             }
             let pid = pids.get(&row.name).map(|pid| i64::from(*pid));
+            // Vivo mesmo quando outra fonte responde antes: senão o cache do processo seria esquecido e refeito.
+            if let Some(pid) = pid { live_pids.insert(pid); }
             let birth = pid.and_then(|pid| procs.start_time(pid));
             let stem = row.jsonl.as_deref().and_then(|j| Path::new(j).file_stem()).and_then(|s| s.to_str()).map(str::to_owned);
             let inputs = Inputs { conversation: stem.as_deref(), config_dirs, now, life_start: birth, ..Default::default() };
@@ -102,7 +104,6 @@ impl SessionEfforts {
             };
             let process = || {
                 let pid = pid?;
-                live_pids.insert(pid);
                 let mut cache = lock(&self.process);
                 match cache.get(&pid) {
                     Some((seen, effort)) if *seen == birth => effort.clone(),

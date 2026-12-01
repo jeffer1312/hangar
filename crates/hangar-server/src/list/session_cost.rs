@@ -22,6 +22,8 @@ struct Entry {
     cost: Option<f64>,
     /// Conta pedida e ainda não feita: no máximo uma por transcript na fila.
     busy: bool,
+    /// Depois de uma falha (índice ainda não pronto, SQLite ocupado), a próxima tentativa só a partir daqui.
+    retry_at: Option<std::time::Instant>,
     /// A versão da pasta dos subagentes e os arquivos listados nela.
     listed: Option<(Option<FileKey>, Vec<PathBuf>)>,
 }
@@ -31,6 +33,8 @@ pub(crate) struct SessionCosts {
     entries: Arc<Mutex<HashMap<String, Entry>>>,
     jobs: OnceLock<Mutex<mpsc::Sender<(String, Version)>>>,
 }
+
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
@@ -66,17 +70,17 @@ impl SessionCosts {
         let entries = self.entries.clone();
         let spawned = std::thread::Builder::new().name("lista-custo".into()).spawn(move || {
             for (transcript, version) in receiver {
-                let cost = match crate::costs::session_cost::claude(&collector, Path::new(&transcript)) {
-                    Ok(cost) => cost.cost_usd.filter(|value| value.is_finite()),
-                    Err(error) => {
-                        if crate::warn_limit::allow(None, "list_session_cost_failed") {
-                            tracing::warn!(code = "list_session_cost_failed", %error, "lista: custo da sessão Claude indisponível; o app lê a statusline");
-                        }
-                        None
-                    }
-                };
+                let result = crate::costs::session_cost::claude(&collector, Path::new(&transcript));
+                if let Err(error) = &result && crate::warn_limit::allow(None, "list_session_cost_failed") {
+                    tracing::warn!(code = "list_session_cost_failed", %error, "lista: custo da sessão Claude indisponível; a linha fica com o último valor");
+                }
                 if let Some(entry) = lock(&entries).get_mut(&transcript) {
-                    (entry.done, entry.cost, entry.busy) = (Some(version), cost, false);
+                    entry.busy = false;
+                    match result {
+                        Ok(cost) => (entry.done, entry.cost, entry.retry_at) = (Some(version), cost.cost_usd.filter(|value| value.is_finite()), None),
+                        // Falha passageira não apaga o custo nem marca a versão como feita: a conta volta depois.
+                        Err(_) => entry.retry_at = Some(std::time::Instant::now() + RETRY_AFTER),
+                    }
                 }
                 if let Some(computed) = &computed { let _ = computed.send(()); }
             }
@@ -98,7 +102,8 @@ impl SessionCosts {
             let Some(transcript) = row.jsonl.clone().filter(|jsonl| !jsonl.is_empty()) else { continue };
             let entry = entries.entry(transcript.clone()).or_default();
             let version = version(files(&mut entry.listed, Path::new(&transcript)));
-            if entry.done.as_ref() != Some(&version) && !entry.busy && jobs.send((transcript.clone(), version)).is_ok() {
+            let waiting = entry.retry_at.is_some_and(|at| std::time::Instant::now() < at);
+            if entry.done.as_ref() != Some(&version) && !entry.busy && !waiting && jobs.send((transcript.clone(), version)).is_ok() {
                 entry.busy = true;
             }
             row.cost_usd = entry.cost;
