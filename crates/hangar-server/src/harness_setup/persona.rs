@@ -75,13 +75,13 @@ fn sync_agy_rule(dir: &Path, source: &Path) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         // Ilegível (fora de UTF-8, sem permissão) pode ser da pessoa: regravar apagaria o conteúdo dela.
         Err(error) => {
-            tracing::warn!(code = "agy_rule_unreadable", file = %path.display(), %error, "rules/hangar.md do agy ilegível; protocolo do Hangar não gravado");
+            tracing::warn!(code = "agy_rule_unreadable", file = %path.display(), error = &error as &dyn std::error::Error, "rules/hangar.md do agy ilegível; protocolo do Hangar não gravado");
             return;
         }
     }
     let written = fs::create_dir_all(dir.join("rules")).and_then(|()| hangar_core::fs::atomic_write(&path, rule.as_bytes()));
     if let Err(error) = written {
-        tracing::warn!(code = "agy_rule_failed", %error, "protocolo do Hangar não gravado nas regras do agy");
+        tracing::warn!(code = "agy_rule_failed", error = &error as &dyn std::error::Error, "protocolo do Hangar não gravado nas regras do agy");
     }
 }
 
@@ -96,7 +96,7 @@ pub fn sync_agy(home: &Path) {
     match fs::create_dir_all(&dir).and_then(|()| link(&dir.join("AGENTS.md"), &source, false)) {
         Ok(true) => {}
         Ok(false) => tracing::info!(file = %dir.join("AGENTS.md").display(), "AGENTS.md do agy é um arquivo da pessoa; não ligado ao CLAUDE.md"),
-        Err(error) => tracing::warn!(code = "agy_persona_failed", %error, "AGENTS.md do agy não ligado ao CLAUDE.md"),
+        Err(error) => tracing::warn!(code = "agy_persona_failed", error = &error as &dyn std::error::Error, "AGENTS.md do agy não ligado ao CLAUDE.md"),
     }
     if fs::metadata(&source).is_ok_and(|meta| meta.len() > AGY_RULES_LIMIT) {
         tracing::warn!(code = "agy_persona_truncated", bytes = fs::metadata(&source).map_or(0, |m| m.len()),
@@ -123,7 +123,7 @@ pub(crate) fn sync_kimi(home: &Path, kimi: &Path) {
         Err(error) => Err(error),
     };
     if let Err(error) = result {
-        tracing::warn!(code = "kimi_persona_failed", %error, "instruções globais do Kimi não ligadas");
+        tracing::warn!(code = "kimi_persona_failed", error = &error as &dyn std::error::Error, "instruções globais do Kimi não ligadas");
     }
 }
 
