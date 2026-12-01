@@ -29,6 +29,8 @@ interface Props {
   provider?: string | null;
   semTerminal?: boolean;
   temPergunta?: boolean;
+  /** Sessão sem descrição própria, do dono: sem linha sob o nome, o caminho para escrever é este. */
+  onAddDescription?: () => void;
 }
 
 type Item = {
@@ -40,7 +42,7 @@ type Item = {
   disabled?: boolean;
 };
 
-export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarModo, orq, provider, semTerminal, temPergunta }: Props) {
+export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarModo, orq, provider, semTerminal, temPergunta, onAddDescription }: Props) {
   const { theme } = useUnistyles();
   const router = useRouter();
   const afterDismiss = useRef<(() => void) | null>(null);
@@ -58,6 +60,7 @@ export function MoreSheet({ open, onClose, serverId, name, recarregar, trocarMod
 
   const items: Item[] = [
     { icon: 'Search', label: m.switcher_buscar_conversas(), route: 'search', onPress: () => router.push('/search' as never) },
+    ...(onAddDescription ? [{ icon: 'Pencil' as IconName, label: m.session_description_add(), route: 'description', onPress: onAddDescription }] : []),
     ...(hasMods ? [{ icon: 'PanelsTopLeft' as IconName, label: modsLabel, sub: m.mods_celular_sub(), route: 'mods',
       onPress: () => useMods.getState().setVisible(!visible) }] : []),
     ...(recarregar ? [{

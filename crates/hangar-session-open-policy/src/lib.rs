@@ -1,6 +1,7 @@
 //! Regras que transformam um pedido de abertura em uma configuração de sessão.
 #![forbid(unsafe_code)]
 
+mod description;
 mod model;
 mod names;
 mod quota;
@@ -11,6 +12,7 @@ pub use model::{
     PermissionMode, SPEC_VERSION, ServiceTier, SessionChange, SessionOpenRequest, SessionOptions,
     SessionSpec, Surface, WorktreeSpec,
 };
+pub use description::{DESCRIPTION_MAX_CHARS, DescriptionTooLong, fit_description_suggestion, normalize_description};
 pub use names::sanitize_session_name;
 pub use quota::{FULL_PCT, LOGIN_SPENT_S, SpentAccounts, SpentMark};
 pub use resolve::{

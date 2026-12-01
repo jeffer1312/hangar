@@ -10,6 +10,7 @@ pub mod log;
 mod marker;
 pub mod nav;
 pub mod preview;
+mod sessions;
 pub mod state;
 pub mod tree;
 
@@ -36,8 +37,8 @@ pub struct Context {
 
 /// As variáveis que algum hook lê. `PATH` vai junto para o `tmux` do `nav-hook` ser achado pelo mesmo.
 const VARS: &[&str] = &[
-    "CLAUDE_CONFIG_DIR", "CP_SESSION_KEY", "TMUX_PANE", "HANGAR_JEV", "TYPESAFE_API_KEY", "JEV_ENDPOINT",
-    "JEV_MODEL", "LOCALAPPDATA", "PATH",
+    "CLAUDE_CONFIG_DIR", "CP_SESSION_KEY", "HANGAR_CANO_KEY", "TMUX", "TMUX_PANE", "HANGAR_JEV", "TYPESAFE_API_KEY",
+    "JEV_ENDPOINT", "JEV_MODEL", "LOCALAPPDATA", "PATH",
 ];
 
 impl Context {
@@ -72,10 +73,23 @@ pub fn handle(mode: &str, stdin: &[u8], context: &Context) -> Option<Outcome> {
     Some(match mode {
         "state-hook" => state::handle(stdin, context, &tree::System, tree::parent_pid()),
         "preview-hook" => preview::handle(stdin, context),
-        "nav-hook" => nav::handle(stdin, context),
+        "nav-hook" => nav_hook(stdin, context),
         "askq-capture" => askq::handle(stdin, context),
         _ => return None,
     })
+}
+
+/// O `nav-hook` registrado: a dica do navegador e a lista de sessões vivas numa saída só, porque o
+/// agente lê um JSON por hook. A lista não depende do app desktop no ar; a dica, sim.
+fn nav_hook(stdin: &[u8], context: &Context) -> Outcome {
+    let panes = nav::Panes::new(context);
+    let hint = nav::hint_or_log(stdin, context, &panes);
+    let roster = sessions::text(stdin, context, &panes);
+    let text = match (hint, roster) {
+        (Some(hint), Some(roster)) => Some(format!("{hint}\n\n{roster}")),
+        (hint, roster) => hint.or(roster),
+    };
+    nav::output(text.as_deref())
 }
 
 /// O subcomando inteiro: stdin do agente, ambiente do processo, saídas e código.

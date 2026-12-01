@@ -1218,6 +1218,28 @@ export async function dismissRenameSuggestion(server: Server, name: string): Pro
   await ensureOk(res, server);
 }
 
+/** Grava a descrição da sessão; o servidor normaliza os espaços e devolve o que ficou (`null` =
+ *  apagada, o que o texto vazio faz). Acima de 160 caracteres recusa com `description_too_long`. */
+export async function setSessionDescription(server: Server, name: string, text: string): Promise<string | null> {
+  const res = await apiFetchRes(`/api/sessions/${encodeURIComponent(name)}/description`, {
+    method: 'PUT',
+    body: JSON.stringify({ text }),
+    signal: AbortSignal.timeout(8000),
+  }, server);
+  try {
+    await ensureOk(res, server);
+  } catch (e) {
+    // Servidor sem a rota responde 404 sem código; a sessão sumida vem com o código dela.
+    const { status, code } = e as { status?: number; code?: string };
+    if (status === 404 && !code) {
+      throw Object.assign(new Error(m.session_description_unsupported()), { status: 404, code: 'session_description_unsupported' });
+    }
+    throw e;
+  }
+  const body = await res.json() as { description?: unknown };
+  return typeof body.description === 'string' && body.description ? body.description : null;
+}
+
 const hiddenPath = (name: string) => `/api/sessions/${encodeURIComponent(name)}/hidden`;
 
 // Servidor sem as rotas de ocultar responde 404 sem código (mesma regra do nativo); 404 com código

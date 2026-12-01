@@ -78,7 +78,8 @@ impl Render for ResumeFolder {
         let retry = |id: &'static str| Button::new(id).outline().small().label(tr_shared("lista_tentar_novamente", &[]));
         let title = tr_shared("retomar_escolher_pasta", &[]);
         let frame = div().id("resume-folder").track_focus(&self.focus).role(Role::Group).aria_label(title.clone()).w_full().flex().flex_col().gap_2().p_3().rounded(px(12.))
-            .border_1().border_color(theme::border()).bg(theme::popup_fill(theme::raised())).shadow(theme::popover_shadow())
+            // Fundo sólido: o seletor cobre a busca, e o vidro deixava ler os resultados por trás.
+            .border_1().border_color(theme::border()).bg(theme::elevated()).shadow(theme::popover_shadow())
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(title))
             .child(alert("resume-folder-gone", self.message.clone()));
         let close = Button::new("resume-folder-close").ghost().small().label(tr_shared("comum_cancelar", &[]))

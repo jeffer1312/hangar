@@ -313,6 +313,55 @@ async fn not_now_is_kept_and_hides_the_suggestion() {
     assert_eq!(srv.suggestion(reqwest::Method::POST, "hangar", OWNER).await.0, 204, "recusada não volta");
 }
 
+impl Srv {
+    async fn describe(&self, name: &str, body: Value, token: &str) -> (u16, Value) {
+        let resp = client().put(format!("http://{}/api/sessions/{name}/description", self.addr)).bearer_auth(token)
+            .json(&body).send().await.unwrap();
+        let status = resp.status().as_u16();
+        (status, serde_json::from_str(&resp.text().await.unwrap()).unwrap_or(Value::Null))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_description_is_normalized_into_the_spec() {
+    let srv = server().await;
+    let key = "d".repeat(32);
+    let cwd = srv.root.join("hangar").display().to_string();
+    srv.headless("feat-x", &key, naming_spec(&key, "feat-x", &cwd, json!({"name_auto": false})));
+    let spec_path = srv.home.join(format!(".hangar/session-specs/{key}.json"));
+    assert_eq!(srv.describe("feat-x", json!({"text": "  Tela de\n\n login  "}), OWNER).await, (200, json!({"description": "Tela de login"})));
+    assert_eq!(srv.read(spec_path.clone()).unwrap()["description"], json!("Tela de login"));
+    let (status, body) = srv.describe("feat-x", json!({"text": "a".repeat(161)}), OWNER).await;
+    assert_eq!((status, body["detail"]["code"].clone()), (422, json!("description_too_long")));
+    let (status, body) = srv.describe("feat-x", json!({"text": "x", "outro": 1}), OWNER).await;
+    assert_eq!((status, body["detail"]["code"].clone()), (422, json!("erro_corpo_invalido")));
+    assert_eq!(srv.read(spec_path.clone()).unwrap()["description"], json!("Tela de login"), "a recusa não muda nada");
+    assert_eq!(srv.describe("feat-x", json!({"text": "x"}), "outro").await.0, 403, "só o dono");
+    let (status, body) = srv.describe("sumiu", json!({"text": "x"}), OWNER).await;
+    assert_eq!((status, body["detail"]["code"].clone()), (404, json!("erro_sessao_inexistente")));
+    assert_eq!(srv.describe("feat-x", json!({"text": " \n "}), OWNER).await, (200, json!({"description": null})), "vazio apaga");
+    assert!(srv.read(spec_path).unwrap().get("description").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rename_keeps_the_description_and_drops_the_suggested_one() {
+    let srv = server().await;
+    let key = "e".repeat(32);
+    let cwd = srv.root.join("hangar").display().to_string();
+    srv.headless("hangar-3", &key, naming_spec(&key, "hangar-3", &cwd, json!({"name_auto": true, "rename_suggestion": "etiquetas",
+        "description_suggestion": "Etiquetas na lista"})));
+    assert_eq!(srv.suggestion(reqwest::Method::POST, "hangar-3", OWNER).await,
+        (200, json!({"suggestion": "etiquetas", "weak": false, "description_suggestion": "Etiquetas na lista"})));
+    assert_eq!(srv.rename("hangar-3", json!({"new": "etiquetas"})).await.0, 200);
+    assert_eq!(srv.describe("etiquetas", json!({"text": "Etiquetas na lista"}), OWNER).await.0, 200);
+    let spec = srv.read(srv.home.join(format!(".hangar/session-specs/{key}.json"))).unwrap();
+    assert_eq!((spec.get("rename_suggestion"), spec.get("description_suggestion")), (None, None));
+    assert_eq!(spec["description"], json!("Etiquetas na lista"));
+    assert_eq!(srv.rename("etiquetas", json!({"new": "etiquetas-2"})).await.0, 200);
+    let spec = srv.read(srv.home.join(format!(".hangar/session-specs/{key}.json"))).unwrap();
+    assert_eq!(spec["description"], json!("Etiquetas na lista"), "renomear não apaga a descrição");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn rename_clears_the_generic_mark_and_the_suggestion() {
     let srv = server().await;

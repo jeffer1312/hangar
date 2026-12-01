@@ -275,3 +275,17 @@ test('servidor inexistente não oferece compartilhar', async () => {
   expect(container.querySelector(`[aria-label="${m.par_titulo()}"]`)).not.toBeNull();
   expect(shareButton(container)).toBeNull();
 });
+
+test('Adicionar descrição só aparece com a ação e a chama depois do fechamento', async () => {
+  const without = await render(own.id);
+  expect(without.container.querySelector(`[aria-label="${m.session_description_add()}"]`)).toBeNull();
+  const onAddDescription = vi.fn();
+  const { container, finishDismiss } = await render(own.id, false, 'conversation', null, { onAddDescription });
+  const add = container.querySelector<HTMLButtonElement>(`[aria-label="${m.session_description_add()}"]`);
+  expect(add).not.toBeNull();
+  await act(async () => { add!.click(); });
+  expect(onAddDescription).not.toHaveBeenCalled();
+  await finishDismiss();
+  expect(onAddDescription).toHaveBeenCalledOnce();
+  expect(boundary.push).not.toHaveBeenCalled();
+});

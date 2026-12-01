@@ -677,6 +677,7 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   erro_codex_reiniciando: () => m.erro_codex_reiniciando(),
   erro_conta_criadora: () => m.erro_conta_criadora(),
   erro_corpo_invalido: () => m.erro_corpo_invalido(),
+  description_too_long: () => m.description_too_long(),
   erro_criadora_ilegivel: () => m.erro_criadora_ilegivel(),
   erro_modo_desconhecido: () => m.erro_modo_desconhecido(),
   erro_modo_padrao_ilegivel: () => m.erro_modo_padrao_ilegivel(),

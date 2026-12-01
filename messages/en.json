@@ -13401,5 +13401,17 @@
   "mobile_tour_tip_group_tag_title": "Group tag",
   "mobile_tour_tip_group_tag_body": "Touch and hold the group header to give it a short tag and a color.",
   "mobile_tour_tip_filter_chips_title": "Filter by tag",
-  "mobile_tour_tip_filter_chips_body": "Tap a chip to see only that group’s or that machine’s sessions. Tap again to clear."
+  "mobile_tour_tip_filter_chips_body": "Tap a chip to see only that group’s or that machine’s sessions. Tap again to clear.",
+  "session_description_add": "Add description",
+  "session_description_aria": "Session description",
+  "session_description_hint": "Enter saves, Esc cancels; empty clears.",
+  "session_description_save_failed": "Couldn't save the description: {error}",
+  "description_too_long": "The description is longer than 160 characters.",
+  "session_description_unsupported": "This machine does not have session descriptions yet. Update its Hangar.",
+  "news_session_description_demo": "Fix the zoom in the exam viewer",
+  "rename_suggest_description": "Description:",
+  "native_tour_tip_session_description_title": "Say what the session is about",
+  "native_tour_tip_session_description_body": "Click below the name to write a description. The name suggestion and ppc can fill it in too.",
+  "mobile_tour_tip_session_description_title": "Say what the session is about",
+  "mobile_tour_tip_session_description_body": "Tap below the name to write a description. The name suggestion and ppc can fill it in too."
 }

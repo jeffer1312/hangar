@@ -239,6 +239,10 @@ pub struct SessionInfo {
     #[serde(default)] pub rename_suggestion: Option<String>,
     /// A sugestão saiu com pouco contexto: o servidor a refaz no próximo pedido.
     #[serde(default)] pub rename_weak: bool,
+    /// Descrição da sessão, escrita no cabeçalho, por um agente ou pelo `ppc`; sem ela o cabeçalho mostra a tarefa do grupo.
+    #[serde(default)] pub description: Option<String>,
+    /// Descrição que acompanha a sugestão de nome; só é gravada quando a pessoa aceita o nome.
+    #[serde(default)] pub description_suggestion: Option<String>,
     /// Só no app: a linha é a sessão de outra pessoa posta dentro do grupo local; nunca vem do servidor.
     #[serde(skip)] pub outside: Option<OutsideMark>,
 }

@@ -148,6 +148,13 @@ hangar-send --tasks [list|create|update|enable|disable|delete|run] ...
                                  que mudam>'; enable|disable|delete <id> <revision>; run <id>
                                  (executa agora; o resultado sai depois no list). A resposta da
                                  rota sai crua no stdout.
+hangar-send --descricao "<texto>" [<sessao>]
+                                 grava a descrição da sessão: a frase curta sob o nome no
+                                 cabeçalho da conversa no app (o que ela está fazendo). Sem
+                                 sessão, a DESTA; a mesma da tool session_description e do campo
+                                 que o dono edita no cabeçalho. Vira uma linha só, até 160
+                                 caracteres (mais que isso: erro description_too_long, nada
+                                 muda); texto vazio ("") apaga. Só sessão desta máquina.
 
 OUTRA CONTA: cada conta é um config dir próprio (~/.claude-<nome>), com skills/hooks symlinkados
 do ~/.claude e credenciais + transcritos separados. `hangar-conta --list` mostra as configuradas,
