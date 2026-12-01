@@ -59,7 +59,7 @@ fn contract(d: &std::path::Path, task: Option<Integer>) -> Result<Report, Failur
 }
 
 /// A parte comum e cada seção `## Task N`; outra seção `## ` volta à parte comum.
-fn contract_parts(text: &str) -> (String, Vec<(Integer, String)>) {
+pub(crate) fn contract_parts(text: &str) -> (String, Vec<(Integer, String)>) {
     let mut common = String::new();
     let mut sections: Vec<(Integer, String)> = Vec::new();
     let mut current: Option<usize> = None;
@@ -83,7 +83,7 @@ fn contract_parts(text: &str) -> (String, Vec<(Integer, String)>) {
     (common, sections)
 }
 
-fn over_cap(common: &str) -> Option<String> {
+pub(crate) fn over_cap(common: &str) -> Option<String> {
     let size = common.chars().count();
     (size > COMMON_CAP).then(|| {
         format!(
@@ -93,7 +93,7 @@ fn over_cap(common: &str) -> Option<String> {
 }
 
 /// `str.splitlines(keepends=True)`.
-fn lines_with_ends(text: &str) -> Vec<&str> {
+pub(crate) fn lines_with_ends(text: &str) -> Vec<&str> {
     let mut out = Vec::new();
     let mut start = 0;
     let mut chars = text.char_indices().peekable();

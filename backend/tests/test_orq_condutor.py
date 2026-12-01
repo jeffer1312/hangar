@@ -5,7 +5,6 @@ import importlib.util
 import json
 import os
 import subprocess
-import sys
 import threading
 import time
 from datetime import datetime
@@ -55,7 +54,7 @@ def plano(tmp_path) -> str:
     p = tmp_path / "orq-plano.md"
     if not p.exists():
         p.write_text(PLANO)
-        subprocess.run([sys.executable, str(ORQ), "plan-check", str(p), "--repo", str(tmp_path),
+        subprocess.run([str(ORQ.with_name("orq")), "plan-check", str(p), "--repo", str(tmp_path),
                         "--stamp"], check=True, capture_output=True)
     return str(p)
 

@@ -3,10 +3,18 @@
 //! `skills/orquestrar/scripts/orq` manda para cá só o que está em [`PORTED`].
 mod args;
 mod batch;
+mod check;
+mod commit;
+mod event;
 mod events;
+mod follow;
+mod init;
 mod lock;
+mod process;
+mod project;
 mod read;
 mod roster;
+mod rounds;
 mod run;
 
 use std::io::Write;
@@ -29,20 +37,15 @@ pub const PORTED: &[&str] = &[
     "prune-archive",
     "proof",
     "validate-events",
-];
-
-/// Os que ainda rodam no `orq.py`: nome conhecido, mas recusado aqui com o caminho certo.
-const NOT_PORTED: &[&str] = &[
     "init",
     "plan-check",
     "event",
     "check",
-    "apply-patch",
-    "review-package",
     "commit",
-    "notify",
-    "advance",
 ];
+
+/// Os que ainda rodam no `orq.py`: nome conhecido, mas recusado aqui com o caminho certo.
+const NOT_PORTED: &[&str] = &["apply-patch", "review-package", "notify", "advance"];
 
 const USAGE: &str = "usage: orq [-h] [--dir DIR] <command> ...";
 
@@ -72,6 +75,15 @@ impl Report {
     pub(crate) fn with_code(mut self, code: u8) -> Self {
         self.code = code;
         self
+    }
+}
+
+impl Failure {
+    /// O texto que o `str(e)` do Python daria.
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Self::Orq(message) | Self::Usage(message) | Self::Unexpected(message) => message,
+        }
     }
 }
 
@@ -150,6 +162,11 @@ fn dispatch(args: &[String]) -> Result<Command, Failure> {
         "batch" => batch::take(dir, &parsed)?,
         "lock" | "screen" => lock::lock(dir, &parsed)?,
         "validate-events" => events::validate_files(parsed.positionals()),
+        "init" => init::init(dir, &parsed)?,
+        "plan-check" => project::plan_check(&parsed)?,
+        "event" => event::event(dir, &parsed)?,
+        "check" => check::check(dir, &parsed)?,
+        "commit" => commit::commit(dir, &parsed)?,
         _ => unreachable!("todo subcomando de PORTED tem ramo"),
     };
     Ok(Command::Done(report))
@@ -187,7 +204,7 @@ fn split_global(args: &[String]) -> Result<(Option<String>, Option<String>, &[St
 }
 
 fn options(sub: &str) -> &'static [Opt] {
-    use args::Opt::{Flag, Value};
+    use args::Opt::{Flag, Many, Value};
     match sub {
         "readiness" => &[Value("repo")],
         "read" => &[Value("task"), Value("last")],
@@ -195,6 +212,20 @@ fn options(sub: &str) -> &'static [Opt] {
         "lock" | "screen" => &[Value("owner"), Value("wait-min")],
         "log" => &[Value("task")],
         "podar" => &[Flag("apply"), Flag("check")],
+        "init" => &[
+            Value("arbiter"),
+            Value("repo"),
+            Value("contract"),
+            Many("untouchable"),
+            Value("plan"),
+            Flag("auto"),
+            Value("jev"),
+            Value("regex"),
+        ],
+        "plan-check" => &[Value("repo"), Flag("stamp")],
+        "event" => event::OPTIONS,
+        "check" => &[Value("task"), Value("commit"), Value("repo")],
+        "commit" => &[Value("task"), Value("hash"), Value("repo")],
         "prune-archive" => &[Flag("apply"), Flag("check"), Flag("receipt")],
         _ => &[],
     }
@@ -207,6 +238,8 @@ fn positionals(sub: &str) -> Option<&'static [&'static str]> {
         "lock" => Some(&["action", "resource"]),
         "screen" | "batch" => Some(&["action"]),
         "log" => Some(&["text"]),
+        "plan-check" => Some(&["plan"]),
+        "event" => Some(&["tipo"]),
         "validate-events" => None,
         _ => Some(&[]),
     }
@@ -217,7 +250,9 @@ fn help(sub: &str) -> String {
     for option in options(sub) {
         match option {
             Opt::Flag(name) => usage.push_str(&format!(" [--{name}]")),
-            Opt::Value(name) => usage.push_str(&format!(" [--{name} {}]", name.to_uppercase())),
+            Opt::Value(name) | Opt::Many(name) => {
+                usage.push_str(&format!(" [--{name} {}]", name.to_uppercase().replace('-', "_")));
+            }
         }
     }
     match positionals(sub) {

@@ -10,11 +10,14 @@ use super::Failure;
 pub(crate) enum Opt {
     Flag(&'static str),
     Value(&'static str),
+    /// `action="append"`: cada ocorrência acrescenta um valor.
+    Many(&'static str),
 }
 
 #[derive(Debug, Default)]
 pub(crate) struct Parsed {
     values: HashMap<&'static str, String>,
+    many: HashMap<&'static str, Vec<String>>,
     flags: Vec<&'static str>,
     positionals: Vec<String>,
 }
@@ -22,7 +25,7 @@ pub(crate) struct Parsed {
 impl Opt {
     fn name(self) -> &'static str {
         match self {
-            Self::Flag(name) | Self::Value(name) => name,
+            Self::Flag(name) | Self::Value(name) | Self::Many(name) => name,
         }
     }
 }
@@ -34,6 +37,36 @@ impl Parsed {
 
     pub(crate) fn value(&self, name: &str) -> Option<&str> {
         self.values.get(name).map(String::as_str)
+    }
+
+    /// Os valores de uma opção `Many`, na ordem da linha.
+    pub(crate) fn all(&self, name: &str) -> &[String] {
+        self.many.get(name).map_or(&[], Vec::as_slice)
+    }
+
+    /// As obrigatórias que faltam, todas numa mensagem, como o argparse.
+    pub(crate) fn require(&self, names: &[&str]) -> Result<(), Failure> {
+        let missing: Vec<String> =
+            names.iter().filter(|n| self.value(n).is_none()).map(|n| format!("--{n}")).collect();
+        if missing.is_empty() {
+            Ok(())
+        } else {
+            Err(Failure::Usage(format!("the following arguments are required: {}", missing.join(", "))))
+        }
+    }
+
+    /// Opção com `choices`.
+    pub(crate) fn value_choice(&self, name: &str, choices: &[&str]) -> Result<Option<&str>, Failure> {
+        match self.value(name) {
+            Some(value) if !choices.contains(&value) => {
+                let listed: Vec<String> = choices.iter().map(|c| format!("'{c}'")).collect();
+                Err(Failure::Usage(format!(
+                    "argument --{name}: invalid choice: '{value}' (choose from {})",
+                    listed.join(", ")
+                )))
+            }
+            value => Ok(value),
+        }
     }
 
     pub(crate) fn required(&self, name: &str) -> Result<&str, Failure> {
@@ -137,12 +170,17 @@ pub(crate) fn parse(
             (Opt::Value(key), Some(value)) => {
                 parsed.values.insert(key, value.to_owned());
             }
-            (Opt::Value(key), None) => {
+            (Opt::Many(key), Some(value)) => parsed.many.entry(key).or_default().push(value.to_owned()),
+            (Opt::Value(key) | Opt::Many(key), None) => {
                 let value = args
                     .get(i)
                     .filter(|next| !looks_like_option(next))
                     .ok_or_else(|| Failure::Usage(format!("argument --{key}: expected one argument")))?;
-                parsed.values.insert(key, value.clone());
+                if matches!(option, Opt::Many(_)) {
+                    parsed.many.entry(key).or_default().push(value.clone());
+                } else {
+                    parsed.values.insert(key, value.clone());
+                }
                 i += 1;
             }
         }
@@ -269,6 +307,19 @@ mod tests {
         assert!(parse(&strings(&["-h"]), LOCK, Some(&[])).unwrap().is_none());
         let parsed = parse(&strings(&["--", "--owner"]), LOCK, Some(&["text"])).unwrap().unwrap();
         assert_eq!(parsed.positional(0), "--owner");
+    }
+
+    #[test]
+    fn append_options_keep_every_value_and_required_lists_all_missing() {
+        let options = &[Opt::Many("untouchable"), Opt::Value("arbiter"), Opt::Value("repo"), Opt::Value("jev")];
+        let parsed = parse(&strings(&["--untouchable", "a/*", "--untouchable=b", "--jev", "x"]), options, Some(&[]))
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.all("untouchable"), ["a/*", "b"]);
+        assert!(matches!(parsed.require(&["arbiter", "repo"]),
+            Err(Failure::Usage(m)) if m == "the following arguments are required: --arbiter, --repo"));
+        assert!(matches!(parsed.value_choice("jev", &["on", "shadow"]),
+            Err(Failure::Usage(m)) if m == "argument --jev: invalid choice: 'x' (choose from 'on', 'shadow')"));
     }
 
     #[test]

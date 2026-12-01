@@ -51,7 +51,7 @@ fn take_batch(d: &Path) -> Result<Option<String>, Failure> {
     Ok(Some(format!("lote {n}: {}", items.join(" "))))
 }
 
-fn pending_proofs(d: &Path, batches: &[Value]) -> Result<Vec<Value>, Failure> {
+pub(crate) fn pending_proofs(d: &Path, batches: &[Value]) -> Result<Vec<Value>, Failure> {
     let taken: Vec<&Value> = batches.iter().flat_map(|b| crate::array(&b["tasks"])).collect();
     Ok(run::jsonl(&d.join("prova-fila.jsonl"))?
         .into_iter()

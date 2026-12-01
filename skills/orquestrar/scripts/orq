@@ -22,7 +22,7 @@ for arg do
     esac
 done
 case $sub in
-    readiness|read|ball|done|team|log|batch|lock|screen|podar|prune-archive|proof|validate-events)
+    readiness|read|ball|done|team|log|batch|lock|screen|podar|prune-archive|proof|validate-events|init|plan-check|event|check|commit)
         root=$(CDPATH= cd -P -- "$here/../../.." && pwd -P)
         # No Git Bash do Windows a skill é cópia em ~/.claude/skills: a raiz vira a versão em uso.
         [ -f "$root/scripts/hangar-server-lookup" ] || root=$HOME/.hangar/current
@@ -39,6 +39,9 @@ case $sub in
             fi
             exit 2
         fi
+        # O Rust volta aqui para o que ainda é do orq.py (o `advance` que `event` e `commit` disparam).
+        ORQ_ROUTER=$here/$(basename -- "$self")
+        export ORQ_ROUTER
         exec "$HANGAR_SERVER_BIN" orq "$@"
         ;;
 esac

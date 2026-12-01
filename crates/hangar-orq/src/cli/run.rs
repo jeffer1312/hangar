@@ -8,6 +8,7 @@ use serde_json::Value;
 use hangar_core::pycompat::py;
 
 use super::Failure;
+use super::args::Parsed;
 
 /// Acima disso o registro vira `registro-arquivo-N.md` e recomeça.
 const JOURNAL_CAP: u64 = 40_000;
@@ -106,6 +107,59 @@ pub(crate) fn journal_append(dir: &Path, text: &str) -> io::Result<()> {
         .append(true)
         .open(&journal)?
         .write_all(line.as_bytes())
+}
+
+/// Uma linha no fim de um `.jsonl`, numa escrita só.
+pub(crate) fn append_line(path: &Path, line: &str) -> io::Result<()> {
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?
+        .write_all(format!("{line}\n").as_bytes())
+}
+
+/// `--repo` da Task, ou o do `orq.json`.
+pub(crate) fn repo(parsed: &Parsed, config: &Value) -> Result<String, Failure> {
+    match parsed.value("repo").filter(|repo| !repo.is_empty()) {
+        Some(repo) => Ok(repo.to_owned()),
+        None => config
+            .get("repo")
+            .map(py::py_str)
+            .ok_or_else(|| Failure::Unexpected("orq.json sem repo".into())),
+    }
+}
+
+/// O `eventos.jsonl` inteiro, como o leitor do servidor.
+pub(crate) fn events(dir: &Path) -> Result<Vec<Value>, Failure> {
+    crate::runs::lines(&dir.join("eventos.jsonl"), true).map_err(|e| Failure::Orq(e.to_string()))
+}
+
+/// O estado da execução que `ball` e o vigia leem.
+pub(crate) fn state(dir: &Path) -> Result<Value, Failure> {
+    crate::state::read(dir).map_err(Failure::Orq)
+}
+
+/// Guarda a cópia do plano no fluxo de escrita; consultar o histórico não grava nada. `path` ausente
+/// é o plano do `orq.json`. Falha vai ao registro e nunca custa o passo.
+pub(crate) fn snapshot_plan(dir: &Path, path: Option<&str>) {
+    let saved = (|| -> Result<(), String> {
+        let plan = match path {
+            Some(plan) => plan.to_owned(),
+            None => match crate::runs::optional_json(&dir.join("orq.json")).map_err(|e| e.to_string())? {
+                None => return Ok(()),
+                Some(Value::Object(config)) => config.get("plan").filter(|p| crate::truthy(p)).map(py::py_str).unwrap_or_default(),
+                Some(_) => return Err("orq.json não é um objeto".into()),
+            },
+        };
+        if plan.is_empty() {
+            return Ok(());
+        }
+        let text = super::project::plan_text(&plan).map_err(|f| f.message().to_owned())?;
+        hangar_core::fs::atomic_write(&dir.join("plan.snapshot.md"), text.as_bytes()).map_err(|e| e.to_string())
+    })();
+    if let Err(error) = saved {
+        super::follow::journal_or_warn(dir, &format!("falha ao preservar plano: {error}"));
+    }
 }
 
 /// `str.rstrip()` do Python.

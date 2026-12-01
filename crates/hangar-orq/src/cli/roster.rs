@@ -8,7 +8,7 @@ use super::{Failure, Report, run};
 use crate::{state, truthy};
 
 /// `--par` de Task revisada por subagente: um nome, nunca uma sessão.
-const SUBAGENT: &str = "subagente";
+pub(crate) const SUBAGENT: &str = "subagente";
 
 pub(crate) fn ball(dir: Option<&str>, parsed: &Parsed) -> Result<Report, Failure> {
     let st = read_state(dir)?;
@@ -114,7 +114,7 @@ fn read_state(dir: Option<&str>) -> Result<Value, Failure> {
 }
 
 /// `st["roles"].get(task, {}).get(k)`; as chaves do mapa são o número da Task em texto.
-fn role<'a>(st: &'a Value, task: &Value, k: &str) -> &'a Value {
+pub(crate) fn role<'a>(st: &'a Value, task: &Value, k: &str) -> &'a Value {
     st["roles"]
         .get(task.to_string())
         .and_then(|row| row.get(k))
