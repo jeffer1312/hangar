@@ -40,14 +40,8 @@ impl std::fmt::Display for LockError {
     }
 }
 
-impl std::error::Error for LockError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            LockError::Io(error) => Some(error),
-            _ => None,
-        }
-    }
-}
+// Sem `source()`: o texto do `Io` já é o do erro de dentro, e o log o mostraria duas vezes.
+impl std::error::Error for LockError {}
 
 impl From<LockError> for String {
     fn from(error: LockError) -> String { error.to_string() }

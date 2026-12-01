@@ -443,7 +443,7 @@ fn warn_cause(error: &(dyn std::error::Error + 'static)) -> Code {
             match lock {
                 LockError::Busy => return Code::known("lock_busy", WARN_CAUSES),
                 LockError::Abandoned => return Code::known("lock_abandoned", WARN_CAUSES),
-                LockError::Io(_) => {}
+                LockError::Io(io) => return io_cause(io.kind()),
             }
         } else if let Some(io) = error.downcast_ref::<std::io::Error>() {
             let cause = io_cause(io.kind());

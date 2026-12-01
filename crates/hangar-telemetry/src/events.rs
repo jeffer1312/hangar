@@ -645,25 +645,19 @@ const OS_NAMES: &[&str] = &[
 ];
 const MUXES: &[&str] = &["tmux", "psmux", "none"];
 const PRESENCE: &[&str] = &["present", "missing"];
-/// Tipos de `io::ErrorKind` que distinguem a causa sem texto.
+/// Tipos de `io::ErrorKind` que distinguem a causa sem texto: os nomes de `IO_CAUSES` e `other`.
 pub const IO_KINDS: &[&str] = &[
-    "not_found", "permission_denied", "connection_refused", "connection_reset", "broken_pipe", "already_exists",
-    "would_block", "invalid_input", "invalid_data", "timed_out", "write_zero", "interrupted", "unexpected_eof",
-    "out_of_memory", "storage_full", "other",
+    "not_found", "permission_denied", "connection_refused", "connection_reset", "host_unreachable",
+    "network_unreachable", "connection_aborted", "not_connected", "addr_in_use", "addr_not_available", "network_down",
+    "broken_pipe", "already_exists", "would_block", "not_a_directory", "is_a_directory", "directory_not_empty",
+    "read_only_filesystem", "stale_network_file_handle", "invalid_input", "invalid_data", "timed_out", "write_zero",
+    "storage_full", "not_seekable", "quota_exceeded", "file_too_large", "resource_busy", "executable_file_busy",
+    "deadlock", "crosses_devices", "too_many_links", "invalid_filename", "argument_list_too_long", "interrupted",
+    "unsupported", "unexpected_eof", "out_of_memory", "other",
 ];
 
 /// `io::ErrorKind` no nome fechado.
-pub fn io_kind(kind: std::io::ErrorKind) -> Code {
-    use std::io::ErrorKind as K;
-    Code::fixed(match kind {
-        K::NotFound => "not_found", K::PermissionDenied => "permission_denied", K::ConnectionRefused => "connection_refused",
-        K::ConnectionReset => "connection_reset", K::BrokenPipe => "broken_pipe", K::AlreadyExists => "already_exists",
-        K::WouldBlock => "would_block", K::InvalidInput => "invalid_input", K::InvalidData => "invalid_data",
-        K::TimedOut => "timed_out", K::WriteZero => "write_zero", K::Interrupted => "interrupted",
-        K::UnexpectedEof => "unexpected_eof", K::OutOfMemory => "out_of_memory", K::StorageFull => "storage_full",
-        _ => "other",
-    })
-}
+pub fn io_kind(kind: std::io::ErrorKind) -> Code { io_cause(kind) }
 
 /// Como o valor de uma chave do ambiente ou do retrato é conferido.
 #[derive(Clone, Copy, Debug)]
@@ -989,6 +983,8 @@ mod tests {
         assert_eq!(http_cause(418).map(Code::as_str), Some("http_4xx"));
         assert_eq!(http_cause(599).map(Code::as_str), Some("http_5xx"));
         assert_eq!(http_cause(200), None);
+        let names: Vec<&str> = IO_CAUSES.iter().map(|(_, cause)| *cause).chain(["other"]).collect();
+        assert_eq!(names, IO_KINDS, "a dimensão `io` e o motivo do aviso usam a mesma tabela");
         for (kind, cause) in IO_CAUSES {
             assert!(WARN_CAUSES.contains(cause), "{cause}");
             assert_eq!(io_cause_named(&format!("{kind:?}")).map(Code::as_str), Some(*cause));
