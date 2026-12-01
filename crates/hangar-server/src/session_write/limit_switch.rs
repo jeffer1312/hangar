@@ -48,7 +48,7 @@ pub fn read_spent(file:&std::path::Path) -> SpentAccounts {
     let at = file.metadata().ok().and_then(|m|m.modified().ok())
         .and_then(|at|at.duration_since(std::time::UNIX_EPOCH).ok()).map(|at|at.as_secs_f64());
     let mut spent:SpentAccounts = serde_json::from_reader(file).unwrap_or_else(|error| {
-        tracing::warn!(code="limit_spent_read_failed",error=%error,"contas gastas ilegíveis; começam vazias");
+        tracing::warn!(code="limit_spent_read_failed",error = &error as &dyn std::error::Error,"contas gastas ilegíveis; começam vazias");
         Default::default()
     });
     for mark in spent.values_mut() {
