@@ -21,8 +21,13 @@ printf '#!/usr/bin/env bash\n' > "$repo/scripts/cargo-freshness.sh"
 cat > "$tmp/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
 alvo="${CARGO_TARGET_DIR:-$FAKE_TARGET}"
-if [[ "$1" == metadata ]]; then printf '{"target_directory":"%s"}\n' "$alvo"; exit 0; fi
-[[ -n "${FAKE_ARGS:-}" ]] && echo "$*" > "$FAKE_ARGS"
+if [[ "$1" == --version ]]; then echo "cargo 1.100.0 (falso)"; exit 0; fi
+if [[ "$1" == metadata ]]; then
+    printf '{"target_directory":"%s","workspace_root":"%s","workspace_members":[],"packages":[]}\n' "$alvo" "$PWD"
+    exit 0
+fi
+[[ -n "${FAKE_LOG:-}" ]] && echo "$*" >> "$FAKE_LOG"
+[[ -n "${FAKE_ARGS:-}" ]] && { echo "$*"; echo "wrapper=${RUSTC_WORKSPACE_WRAPPER:-}"; } > "$FAKE_ARGS"
 [[ -n "${FAKE_RUNS:-}" ]] && echo run >> "$FAKE_RUNS"
 [[ -n "${FAKE_FALHA:-}" ]] && { echo "error: falhou" >&2; exit 101; }
 mkdir -p "$alvo/debug"
@@ -69,6 +74,38 @@ mkdir -p "$repo/crates/target/debug"
     { echo "FALHOU build com target próprio saiu com erro"; falhou=1; }
 [[ "$(cat "$repo/crates/target/debug/hangar-server")" == v4 ]] || { echo "FALHOU target próprio perdeu o executável"; falhou=1; }
 
+# O cargo test não gera a biblioteca dinâmica do hangar-auth: ela sai antes, de um build com o mesmo perfil.
+(cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_CONTEUDO=v6 FAKE_LOG="$tmp/log" CARGO_BUILD_JOBS=2 \
+    "$P" test -p hangar-server --release --config x=1 -Zy --test it -- filtro) >/dev/null 2>&1 || { echo "FALHOU test saiu com erro"; falhou=1; }
+[[ "$(sed -n 1p "$tmp/log" 2>/dev/null)" == "build -p hangar-auth --lib --release --config x=1 -Zy -j 2 "* &&
+   "$(sed -n 2p "$tmp/log" 2>/dev/null)" == "test -p hangar-server --release --config x=1 -Zy --test it -- filtro "* ]] || \
+    { echo "FALHOU test não compilou a biblioteca do hangar-auth antes, com o mesmo perfil"; falhou=1; }
+rm -f "$tmp/log"
+(cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_CONTEUDO=v7 FAKE_LOG="$tmp/log" CARGO_BUILD_JOBS=2 \
+    "$P" test -p hangar-server --no-run) >/dev/null 2>&1
+[[ "$(sed -n 1p "$tmp/log" 2>/dev/null)" == "build -p hangar-auth --lib --profile test -j 2 "* ]] || \
+    { echo "FALHOU test sem perfil não compilou a biblioteca no perfil test"; falhou=1; }
+rm -f "$tmp/log"
+(cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_LOG="$tmp/log" "$P" test -p hangar-server --help) >/dev/null 2>&1
+[[ "$(grep -c '^build ' "$tmp/log" 2>/dev/null)" == 0 ]] || { echo "FALHOU test --help compilou a biblioteca"; falhou=1; }
+rm -f "$tmp/log"
+(cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_LOG="$tmp/log" CARGO_BUILD_JOBS=2 "$P" test -p hangar-server --lib x) >/dev/null 2>&1
+[[ "$(grep -c '^build ' "$tmp/log" 2>/dev/null)" == 0 ]] || { echo "FALHOU test --lib compilou a biblioteca sem gerar o servidor"; falhou=1; }
+for forma in --package=hangar-server -phangar-server; do
+    rm -f "$tmp/log"
+    (cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_LOG="$tmp/log" CARGO_BUILD_JOBS=2 "$P" test "$forma" --no-run) >/dev/null 2>&1
+    [[ "$(sed -n 1p "$tmp/log" 2>/dev/null)" == "build -p hangar-auth --lib --profile test "* ]] || \
+        { echo "FALHOU test $forma não compilou a biblioteca antes"; falhou=1; }
+done
+rm -f "$tmp/log"
+(cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_LOG="$tmp/log" CARGO_BUILD_JOBS=2 "$P" build --package=hangar-server) >/dev/null 2>&1
+[[ "$(sed -n 1p "$tmp/log" 2>/dev/null)" == "build --package=hangar-server -p hangar-auth "* ]] || \
+    { echo "FALHOU build --package=hangar-server não levou o hangar-auth"; falhou=1; }
+rm -f "$tmp/log"
+(cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_LOG="$tmp/log" CARGO_BUILD_JOBS=2 "$P" build --bin hangar-server) >/dev/null 2>&1
+[[ "$(sed -n 1p "$tmp/log" 2>/dev/null)" == "build --bin hangar-server -p hangar-auth "* ]] || \
+    { echo "FALHOU build --bin hangar-server não levou o hangar-auth"; falhou=1; }
+
 # Jobs e teto saem da memória livre: um job por 9 GB além de 2 GB de folga, entre 1 e o número de
 # núcleos; teto = livre - folga, no mínimo 4 GB.
 roda_com() {   # $1 = MemAvailable em GiB; o resto vai como ambiente. Deixa args, escopo e erro em $tmp.
@@ -98,6 +135,30 @@ roda_com 40 FAKE_ESCOPO=so-sonda && [[ "$(wc -l < "$tmp/runs")" == 1 ]] && grep 
     { echo "FALHOU escopo que não abriu não recompilou sem teto"; falhou=1; }
 FAKE_FALHA=1 roda_com 40 && { echo "FALHOU erro do cargo no escopo saiu 0"; falhou=1; }
 grep -q "não abriu" "$tmp/err" && { echo "FALHOU erro do cargo no escopo foi tratado como escopo que não abriu"; falhou=1; }
+
+# Com o wrapper das worktrees, que põe o rustc do hangar_server em fila, o build usa todos os núcleos.
+cp "$(dirname "$P")/cargo-worktree-rustc" "$(dirname "$P")/cargo-worktree-cache.py" "$repo/scripts/"
+touch "$repo/crates/Cargo.toml"
+mkdir -p "$tmp/cargo-home"
+roda_com 40 CARGO_HOME="$tmp/cargo-home"
+[[ "$(jobs_de)" == "$(( nucleos < 38 ? nucleos : 38 ))" ]] && grep -q "^wrapper=.*/scripts/cargo-worktree-rustc$" "$tmp/args" 2>/dev/null || \
+    { echo "FALHOU com o wrapper das worktrees o build não usou os $nucleos núcleos"; falhou=1; }
+roda_com 3 CARGO_HOME="$tmp/cargo-home"; [[ "$(jobs_de)" == 1 ]] || \
+    { echo "FALHOU com o wrapper e 3 GB livres o build não ficou em -j 1"; falhou=1; }
+roda_com 3 CARGO_HOME="$tmp/cargo-home" CARGO_BUILD_JOBS=5; [[ "$(jobs_de)" == 5 ]] || \
+    { echo "FALHOU CARGO_BUILD_JOBS explícito não venceu com o wrapper"; falhou=1; }
+
+# O wrapper segura a trava do hangar_server enquanto o rustc dele roda; os outros crates não esperam.
+printf '#!/usr/bin/env bash\nflock -n "$HANGAR_BUILD_LOCK.server" true && echo livre || echo presa\n' > "$tmp/bin/rustc-fake"
+chmod +x "$tmp/bin/rustc-fake"
+w="$(dirname "$P")/cargo-worktree-rustc"
+[[ "$("$w" "$tmp/bin/rustc-fake" --crate-name hangar_server --edition 2024)" == presa ]] || \
+    { echo "FALHOU o rustc do hangar_server rodou sem a trava"; falhou=1; }
+[[ "$("$w" "$tmp/bin/rustc-fake" --crate-name hangar_core --edition 2024)" == livre ]] || \
+    { echo "FALHOU outro crate esperou a trava do hangar_server"; falhou=1; }
+HANGAR_BUILD_LOCK="$tmp/sem-pasta/lock" "$w" "$tmp/bin/rustc-fake" --crate-name hangar_server >/dev/null 2>"$tmp/err" &&
+    { echo "FALHOU o rustc do hangar_server rodou sem conseguir a trava"; falhou=1; }
+grep -q "sem a trava" "$tmp/err" || { echo "FALHOU a falha da trava do hangar_server não foi dita"; falhou=1; }
 
 (( falhou )) && exit 1
 echo "ok: cargo-pinned"
