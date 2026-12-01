@@ -1,5 +1,17 @@
 #!/usr/bin/env bash
 # O Cargo usa o caminho absoluto deste wrapper na identidade dos crates do checkout.
+# O rustc do hangar_server é o maior do workspace e duas cópias dele juntas (biblioteca normal e de
+# teste) esgotam a memória: ele compila uma cópia por vez, e o cargo-pinned dá todos os núcleos ao resto.
+for ((i=2; i<=$#; i++)); do
+    j=$((i-1))
+    if [[ "${!j}" == --crate-name && "${!i}" == hangar_server ]] && command -v flock >/dev/null; then
+        lock="${HANGAR_BUILD_LOCK:-/tmp/hangar-build.lock}.server"
+        # Sem a trava, o cargo-pinned já deu todos os núcleos: compilar seria rodar as duas cópias juntas.
+        { exec {fd}>"$lock" && flock "$fd"; } ||
+            { echo "cargo-worktree-rustc: sem a trava $lock do hangar_server" >&2; exit 1; }
+        break
+    fi
+done
 if [[ -n ${HANGAR_CARGO_CACHE_WORKTREE:-} && -n ${CARGO_BUILD_BUILD_DIR:-} ]]; then
     args=("$@")
     out=
