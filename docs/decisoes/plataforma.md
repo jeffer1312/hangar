@@ -6654,3 +6654,29 @@ O convidado com login usa a voz ao vivo na mesma conta Codex da voz do dono, mas
   `~/.hangar/voz/convidados/<id>`; os do dono continuam em `~/.hangar/voz`. A conta Codex que o
   convidado mandar é trocada pela da voz do dono antes de qualquer leitura, e a do dono não volta
   nas respostas a ele.
+
+## Descrição da sessão no cabeçalho (01/12/2026)
+
+- **Regra.** A descrição é uma frase curta sob o nome, só no cabeçalho do chat (as linhas da lista não mudam).
+  Mora no spec (`SessionSpec::description`, `~/.hangar/session-specs/<chave>.json`) e chega aos clientes na
+  linha da lista (`description`, ausente quando vazia). Sem ela, o cliente mostra `pair_task`.
+- **Uma rota, um escritor.** `PUT /api/sessions/{name}/description` com `{"text": "…"}` (campo desconhecido é 422
+  `erro_corpo_invalido`), só do dono e nunca repassada. O servidor tira as pontas e junta todo espaço (quebra
+  de linha incluída) num só; vazio apaga; acima de 160 caracteres é 422 `description_too_long`, sem corte calado.
+  Responde `{"description": <texto|null>}`. Sessão sem registro (pane antigo) é 409 `description_no_spec`.
+  `record::write` conserva a descrição do disco, como o interruptor do continuar sozinho: reabertura, troca de
+  conta ou de agente que regrava um spec lido antes não a apagam; renomear também não (a chave não muda).
+- **Quem escreve.** O dono pelo cabeçalho, o agente pela tool MCP `session_description` (sem `alvo`, a própria
+  sessão) ou por `hangar-send --descricao "<texto>" [<sessao>]`, e a CLI externa `ppc` pela mesma rota com o
+  token do dono. Todos gravam o mesmo campo.
+- **Sem conector.** O servidor não procura título de ticket em conector para preencher a descrição: a fonte é só
+  quem escreve; o `ppc`, que já conhece o ticket, preenche pela rota.
+- **Sugestão.** O executor da sugestão de nome (só nome genérico) devolve na terceira linha uma frase, guardada em
+  `description_suggestion` só para a sessão ainda sem descrição e mostrada na mesma faixa. Resposta antiga, só
+  com nome e veredito, fica sem descrição. Aceitar renomeia e depois grava a descrição; "Agora não" e renomear
+  apagam as duas sugestões, nunca a descrição. O convidado nunca recebe a sugestão; a descrição, só o par, como
+  `pair_task`.
+- **Vazia fica à vista.** Quem pode escrever vê "✎ Adicionar descrição" apagado sob o nome; escondida até o
+  ponteiro passar, ninguém descobria a linha (relato do dono no primeiro uso). Servidor sem a rota responde 404
+  sem código, e os clientes mostram `session_description_unsupported`, nunca o "Not Found" cru.
+- **`CLIENT_API` 31.** O app passa a chamar a rota nova: com servidor abaixo de 31 ele avisa a atualização.

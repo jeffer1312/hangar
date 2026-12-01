@@ -16,6 +16,13 @@ describe('texto das dicas do celular', () => {
     expect(tourText('filter-chips')).toEqual({ title: m.mobile_tour_tip_filter_chips_title(), body: m.mobile_tour_tip_filter_chips_body() });
   });
 
+  it('a da descrição aponta a linha sob o nome na conversa e fala da descrição', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'session-description', anchor: 'session-description', need: 'none', screen: 'chat' });
+    expect(tourText('session-description')).toEqual({
+      title: m.mobile_tour_tip_session_description_title(), body: m.mobile_tour_tip_session_description_body(),
+    });
+  });
+
   it('nenhuma dica cai no texto de outra', () => {
     const bodies = MOBILE_TIPS.map((tip) => tourText(tip.id).body);
     expect(new Set(bodies).size).toBe(bodies.length);

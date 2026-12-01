@@ -82,6 +82,8 @@ pub fn list_sig<'a>(rows: impl IntoIterator<Item = &'a SessionRow>) -> String {
             if let (Value::Array(items), Some(tag)) = (&mut sig, i.pair_tag.as_ref()) { items.push(json!({"pair_tag": tag})); }
             if let (Value::Array(items), Some(tool)) = (&mut sig, i.current_tool.as_ref()) { items.push(json!({"current_tool": tool})); }
             if let (Value::Array(items), Some(name)) = (&mut sig, i.rename_suggestion.as_ref()) { items.push(json!({"rename_suggestion": name, "weak": i.rename_weak})); }
+            if let (Value::Array(items), Some(text)) = (&mut sig, i.description.as_ref()) { items.push(json!({"description": text})); }
+            if let (Value::Array(items), Some(text)) = (&mut sig, i.description_suggestion.as_ref()) { items.push(json!({"description_suggestion": text})); }
             if let (Value::Array(items), true) = (&mut sig, i.hidden_from_list) { items.push(json!({"hidden_from_list": true})); }
             if let (Value::Array(items), true) = (&mut sig, i.asleep) { items.push(json!({"asleep": true, "wake": i.wake_surface})); }
             if let (Value::Array(items), Some(handoff)) = (&mut sig, i.handoff.as_ref()) { items.push(json!({"handoff": handoff})); }
@@ -190,6 +192,24 @@ mod tests {
         row.auto_continue_off = false;
         assert_eq!(on, list_sig(&[row.clone()]), "religado, a assinatura volta à de antes");
         assert!(serde_json::to_value(&row).unwrap().get("auto_continue_off").is_none(), "ligado, o campo não vai ao JSON");
+    }
+
+    #[test]
+    fn the_signature_changes_when_the_description_or_its_suggestion_changes() {
+        let mut row: SessionRow = serde_json::from_value(json!({"name": "s"})).unwrap();
+        let bare = list_sig(&[row.clone()]);
+        row.description = Some("Tela de login".into());
+        let described = list_sig(&[row.clone()]);
+        assert_ne!(bare, described);
+        row.description = Some("Tela de cadastro".into());
+        assert_ne!(described, list_sig(&[row.clone()]), "texto novo republica a lista");
+        row.description_suggestion = Some("Corrige o login".into());
+        assert_ne!(list_sig(&[row.clone()]), list_sig(&[SessionRow { description_suggestion: None, ..row.clone() }]));
+        assert_eq!(serde_json::to_value(&row).unwrap()["description"], json!("Tela de cadastro"));
+        (row.description, row.description_suggestion) = (None, None);
+        assert_eq!(bare, list_sig(&[row.clone()]), "sem descrição, a assinatura volta à de antes");
+        let json = serde_json::to_value(&row).unwrap();
+        assert!(json.get("description").is_none() && json.get("description_suggestion").is_none(), "sem texto, os campos não vão ao JSON");
     }
 
     #[test]

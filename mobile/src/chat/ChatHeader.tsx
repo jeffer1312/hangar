@@ -1,7 +1,7 @@
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useLocalSearchParams } from 'expo-router';
-import { cwdParts, rotuloEstado, type State, type ThemeTokens } from '@hangar/core';
+import { cwdParts, rotuloEstado, sessionHeaderDescription, type State, type ThemeTokens } from '@hangar/core';
 import * as m from '../paraglide/messages';
 import { TourAnchor } from '../features/tour/TourAnchor';
 import { Icon } from '../ui/Icon';
@@ -32,6 +32,7 @@ export function ChatHeader({
   header = 'phone',
   onTogglePanel,
   panelOpen,
+  onEditDescription,
 }: {
   name: string;
   state: State | null;
@@ -44,6 +45,8 @@ export function ChatHeader({
   header?: 'phone' | 'tablet';
   onTogglePanel?: () => void;
   panelOpen?: boolean;
+  // Só do dono com escrita: sem ela a descrição aparece, mas não se edita.
+  onEditDescription?: () => void;
 }) {
   const { theme } = useUnistyles();
   // Destino lido da rota e da lista: quem monta o cabeçalho não precisa repassar máquina e pasta.
@@ -55,6 +58,10 @@ export function ChatHeader({
   const provider = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.provider);
   const engine = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.engine);
   const limited = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.limited);
+  const description = useSessions((s) => {
+    const row = s.rows.find((r) => r.serverId === serverId && r.name === name);
+    return row ? sessionHeaderDescription(row) : null;
+  });
   const serverLabel = useServers((s) => s.servers.find((x) => x.id === serverId)?.label) ?? rowServerLabel ?? '';
   const pasta = cwd ? cwdParts(cwd).base : '';
   const destino = pasta && serverLabel ? `${pasta} @ ${serverLabel}` : pasta || serverLabel;
@@ -128,8 +135,42 @@ export function ChatHeader({
           </Pressable>
         </TourAnchor>
       </View>
+      {description || onEditDescription ? (
+        <TourAnchor id={onEditDescription ? 'session-description' : null}
+                    style={[styles.descriptionRow, header === 'tablet' && styles.chipsTablet, header === 'phone' && onHome && styles.chipsHome]}>
+          <SessionDescriptionLine text={description} onEdit={onEditDescription} />
+        </TourAnchor>
+      ) : null}
       {chipLoop ? <View style={[styles.chips, header === 'tablet' && styles.chipsTablet, header === 'phone' && onHome && styles.chipsHome]}>{chipLoop}</View> : null}
     </View>
+  );
+}
+
+/** Linha da descrição sob o nome; com `onEdit`, ela é o botão de editar e, vazia, convida a escrever (escondida,
+ * ninguém descobria que dava). A animação da novidade usa a mesma. */
+export function SessionDescriptionLine({ text, onEdit }: { text: string | null; onEdit?: () => void }) {
+  const { theme } = useUnistyles();
+  if (!text) {
+    if (!onEdit) return null;
+    return (
+      <Pressable onPress={onEdit} hitSlop={{ top: 10, bottom: 10 }}
+                 style={({ pressed }) => [styles.description, styles.descriptionAdd, pressed && styles.tocado]}
+                 accessibilityRole="button" accessibilityLabel={m.session_description_add()}>
+        <Icon name="Pencil" size={12} color={theme.tokens.text.muted} />
+        <Text style={[styles.descriptionText, { color: theme.tokens.text.muted }]} numberOfLines={1}>{m.session_description_add()}</Text>
+      </Pressable>
+    );
+  }
+  const label = `${m.session_description_aria()}, ${text}`;
+  return onEdit ? (
+    <Pressable onPress={onEdit} hitSlop={{ top: 10, bottom: 10 }}
+               style={({ pressed }) => [styles.description, pressed && styles.tocado]}
+               accessibilityRole="button" accessibilityLabel={label}>
+      <Text style={[styles.descriptionText, { color: theme.tokens.text.muted }]} numberOfLines={1}>{text}</Text>
+    </Pressable>
+  ) : (
+    <Text style={[styles.descriptionText, { color: theme.tokens.text.muted }]} numberOfLines={1}
+          accessibilityLabel={label}>{text}</Text>
   );
 }
 
@@ -155,6 +196,16 @@ const styles = StyleSheet.create((theme) => ({
     paddingRight: theme.base.space[2],
     paddingBottom: theme.base.space[1],
   },
+  // Linha da descrição na coluna do nome, como a do loop.
+  descriptionRow: {
+    paddingLeft: theme.base.space[10] * 2 + theme.base.space[2] + theme.base.space[0.5],
+    paddingRight: theme.base.space[2],
+    paddingBottom: theme.base.space[1],
+  },
+  description: { minHeight: 24, justifyContent: 'center', borderRadius: theme.base.radius.sm },
+  // Vazia: o convite fica mais apagado que uma descrição de verdade.
+  descriptionAdd: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], opacity: 0.7 },
+  descriptionText: { fontSize: theme.base.text.xs },
   chipsTablet: { paddingLeft: theme.base.space[10] + theme.base.space[1] + theme.base.space[0.5] },
   chipsHome: { paddingLeft: theme.base.space[10] * 3 + theme.base.space[2] + theme.base.space[0.5] },
   marca: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },

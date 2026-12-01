@@ -25,6 +25,7 @@ import { OrqFooter } from './OrqFooter';
 import { TuiPill } from './TuiPill';
 import { RecarregarPill } from './RecarregarPill';
 import { MoreSheet } from './MoreSheet';
+import { DescriptionSheet } from './DescriptionSheet';
 import { PluginUi } from './PluginUi';
 import { SessionVaultRequests } from '../features/vault/VaultRequests';
 import { SessionIntegrationRequests } from '../features/integrations/IntegrationRequests';
@@ -35,7 +36,7 @@ import { SessionProblem, showsSessionProblem } from './SessionProblem';
 import { SessionPickerSheet } from './SessionPickerSheet';
 import { useLiveVoice } from '../features/voice/liveVoiceStore';
 import { PlanActions } from './PlanActions';
-import { askPayloadFromToolUse, canChooseSurface, codexSubagentState, fetchSessionsForServer, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded } from '@hangar/core';
+import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded } from '@hangar/core';
 import { agentIdentities } from '../features/activity/agentModel';
 import { createEventProjection } from './eventProjection';
 import type { Provider, SessionInfo } from '@hangar/core';
@@ -94,6 +95,12 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   const [servidorSumiu, setServidorSumiu] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [pickerOpen, setPickerOpen] = useState(false);
+  // `null` até o primeiro toque: a folha da descrição só monta quando é aberta.
+  const [descriptionOpen, setDescriptionOpen] = useState<boolean | null>(null);
+  const [descriptionBusy, setDescriptionBusy] = useState(false);
+  const ownDescription = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.description?.trim() ?? '');
+  // A rota da descrição é só do dono.
+  const owner = useServers((s) => s.servers.some((x) => x.id === serverId && !x.invite && !x.removed));
   // Sem mods, a conversa passa sob o vidro; com eles, a lista precisa parar antes da faixa.
   const [dockH, setDockH] = useState(0);
   const [modsH, setModsH] = useState(0);
@@ -557,6 +564,17 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
     else setMoreOpen(true);
   }, [onOpenMore]);
   const onTitlePress = useCallback(() => setPickerOpen(true), []);
+  const descriptionEditable = owner && !soLeitura && !orq;
+  const openDescription = useCallback(() => setDescriptionOpen(true), []);
+  const saveDescription = useCallback((text: string) => {
+    const server = useServers.getState().servers.find((x) => x.id === serverId);
+    if (!server) return;
+    setDescriptionBusy(true);
+    setSessionDescription(server, name, text)
+      .then(() => { haptic.success(); setDescriptionOpen(false); })
+      .catch((e: unknown) => toast.erro(m.session_description_save_failed({ error: e instanceof Error ? e.message : String(e) })))
+      .finally(() => setDescriptionBusy(false));
+  }, [serverId, name]);
   const onAbrirAgentes = useCallback(() => router.push(`/s/${serverId}/${name}/activity` as never), [router, serverId, name]);
   const loopStatus = stateEvent?.loop_status;
   const loopIter = stateEvent?.loop_iter;
@@ -581,11 +599,17 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
         header={header}
         onTogglePanel={onTogglePanel}
         panelOpen={panelOpen}
+        onEditDescription={descriptionEditable ? openDescription : undefined}
       />
       <MoreSheet open={moreOpen} onClose={() => setMoreOpen(false)} serverId={serverId} name={name} orq={orq}
                  provider={provider} semTerminal={semTerminal} temPergunta={!!askPayload}
+                 onAddDescription={descriptionEditable && !ownDescription ? openDescription : undefined}
                  recarregar={recarregavel ? { bloqueado: recarregarBloqueado, onPress: recarregar } : undefined}
                  trocarModo={modoTrocavel && !soLeitura && !codexPreThread ? { bloqueado: modoBloqueado, trocando: trocandoModo, onPress: trocarModo } : undefined} />
+      {descriptionOpen !== null ? (
+        <DescriptionSheet open={descriptionOpen} current={ownDescription} busy={descriptionBusy}
+                          onSave={saveDescription} onClose={() => setDescriptionOpen(false)} />
+      ) : null}
       <SessionPickerSheet open={pickerOpen} onClose={() => setPickerOpen(false)} atual={name} serverId={serverId} />
       {/* Faixas, lista e Composer no mesmo KAV: a lista termina acima do composer e as faixas não deslocam a origem dele. */}
       <KeyboardAvoidingView behavior="padding" automaticOffset style={styles.body}>

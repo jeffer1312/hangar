@@ -93,11 +93,13 @@ pub fn run(invocation: &Invocation, host: &dyn Host, out: &mut dyn Write, err: &
         Some("--group") => group::group(&cx, &args[1..], out, err),
         Some("--responder") => answer::run(&cx, &args[1..], out, err),
         Some("--tasks") => tasks::run(&cx, &args[1..], out, err),
+        Some("--descricao") => description::run(&cx, &args[1..], out, err),
         _ => message::run(&cx, args, out, err),
     }
 }
 
 mod answer;
+mod description;
 mod env;
 mod group;
 mod http;

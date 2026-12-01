@@ -50,6 +50,7 @@ mod vault;
 mod vault_requests;
 mod whatsapp_outbox;
 mod rename_suggest;
+mod session_description;
 mod tags;
 mod notice_line;
 mod viewer;
@@ -104,6 +105,7 @@ pub(crate) use notice_line::{api_error_box, auto_continue_row, fix_open_button, 
     notice_fixed, notice_fixing, notice_head, notice_head_marked, notice_reinstalled, notice_rule_line, notice_spin, undo_button};
 pub(crate) use voice_ui::{call_actions, call_footer, call_header, call_status, equalizer as voice_equalizer, mute_button, speech_pause_button, stop_button};
 pub(crate) use rename_suggest::{Strip as RenameStrip, beta_rename_strip, rename_strip};
+pub(crate) use session_description::{LINE_HEIGHT as DESCRIPTION_LINE_HEIGHT, description_button, description_edit_line, description_line};
 pub(crate) use controls::{SPEED_TIERS, speed_label, speed_texts};
 pub(crate) use settings::segments_preview;
 pub(crate) use whatsapp::{ConnectedFacts as WhatsAppConnected, connected_summary as whatsapp_connected_summary, pair_card as whatsapp_pair_card,
@@ -234,8 +236,8 @@ fn landing_column(el: impl IntoElement) -> Div {
 }
 
 thread_local! {
-    /// Largura da janela e painel direito aberto no quadro atual: os degraus da coluna do web são media queries da janela.
-    static COLUMN_FRAME: std::cell::Cell<(f32, bool)> = const { std::cell::Cell::new((1280., false)) };
+    /// Largura da janela no quadro atual: os degraus da coluna do web são media queries da janela.
+    static COLUMN_FRAME: std::cell::Cell<f32> = const { std::cell::Cell::new(1280.) };
 }
 
 /// Caixa da coluna da conversa, como o `max-width` da `.messages-inner` e do `.composer-card` do web (MessageList.svelte,
@@ -380,23 +382,16 @@ pub(crate) fn composer_control_row(left: impl IntoIterator<Item = AnyElement>, r
             .child(div().ml(px(6.)).child(action)))
 }
 
-fn column_box(composer: bool) -> Div {
-    let (window, side) = COLUMN_FRAME.get();
-    let a = crate::appearance::get();
-    let scale = a.column as f32 / 100.;
-    let step = |wide: f32, mid: f32, base: f32| if window >= 1900. { wide } else if window >= 1600. { mid } else { base };
-    let (ceiling, scale) = if side { (step(1440., 1320., 1200.) * scale, scale) }
-        // Sem o painel, o compositor não segue a escala: é o `.composer-dock` do web.
-        else if composer { (1400f32.min(window * 0.94), 1.) }
-        else {
-            let read = if a.palette == crate::appearance::Palette::Neutral { 920. } else { step(1200., 1080., 920.) };
-            ((read * scale).min(window * step(0.76, 0.82, 0.94)), scale)
-        };
-    div().w(relative(scale.min(1.))).max_w(px(ceiling))
+/// Texto e compositor com a mesma largura, com ou sem painel: um teto só deixa as bordas dos dois alinhadas.
+fn column_box() -> Div {
+    let window = COLUMN_FRAME.get();
+    let scale = crate::appearance::get().column as f32 / 100.;
+    let ceiling = if window >= 1900. { 1440. } else if window >= 1600. { 1320. } else { 1200. };
+    div().w(relative(scale.min(1.))).max_w(px(ceiling * scale))
 }
 
 /// Recuo do texto dentro da coluna (`padding-inline` da `.messages-inner`); a margem de fora é o `padding` da lista.
-fn column_padding() -> f32 { if COLUMN_FRAME.get().0 >= 1280. { 32. } else { 24. } }
+fn column_padding() -> f32 { if COLUMN_FRAME.get() >= 1280. { 32. } else { 24. } }
 
 /// Põe uma faixa na coluna da conversa: mesma margem e mesma largura das mensagens.
 fn in_column(el: impl IntoElement) -> Div { in_column_with(el, false) }
@@ -405,7 +400,7 @@ fn in_column(el: impl IntoElement) -> Div { in_column_with(el, false) }
 fn in_column_with(el: impl IntoElement, shrink: bool) -> Div {
     div().w_full().when(shrink, |row| row.flex_shrink(1.).min_h_0()).when(!shrink, |row| row.flex_shrink_0())
         .px(px(16.)).flex().justify_center()
-        .child(column_box(false).px(px(column_padding())).when(shrink, |column| column.flex().flex_col().min_h_0()).child(el))
+        .child(column_box().px(px(column_padding())).when(shrink, |column| column.flex().flex_col().min_h_0()).child(el))
 }
 
 /// Faixa de problema da sessão: a frase do web pelo código, como no web; código sem frase mostra o detalhe cru.
@@ -878,6 +873,8 @@ pub struct Hangar {
     /// Atualizações e Manual das Configurações: o que foi lido e onde a pessoa está nas duas páginas.
     guide: settings::Guide,
     rename_suggest: rename_suggest::RenameSuggest,
+    /// A descrição sob o nome no cabeçalho: o campo aberto e o texto recém-gravado.
+    session_description: session_description::SessionDescription,
     /// Último evento `tags` da lista de cada máquina (chave `servers::norm`); máquina sem ele é servidor antigo.
     /// Fica na queda do stream: a etiqueta não muda por a máquina estar fora.
     tags: HashMap<String, tags::Event>,
@@ -1430,7 +1427,7 @@ impl Hangar {
             history_limit: 400, has_older: false, etag: None, error: None, list_error: None, list_down_since: None,
             delivery: DeliveryTracker::default(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
-            note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), whatsapp_outbox: HashMap::new(), vault_page: None, integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
+            note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), whatsapp_outbox: HashMap::new(), vault_page: None, integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
             hangar_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), kept_expanded: HashMap::new(), orq_days: HashSet::new(),
@@ -6401,7 +6398,7 @@ impl Hangar {
             .child(control_row);
         // Na conversa, a caixa e o recuo de 12 px do `.composer` do web; a tela sem sessão fica na largura dela.
         let landing = self.new_chat_screen();
-        let frame = if landing { div().w_full().max_w(px(column_width())) } else { column_box(true) };
+        let frame = if landing { div().w_full().max_w(px(column_width())) } else { column_box() };
         div().id("composer").relative().flex_shrink_0().w_full().px(px(if landing { 36. } else { 12. })).pb(px(10.)).flex().justify_center()
             .when(attachable, |el| el.drag_over::<ExternalPaths>(|style, _, _, _| style.bg(theme::accent_dim()))
                 .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.read_paths(paths.paths().to_vec(), cx))))
@@ -6851,7 +6848,7 @@ fn row_frame(inner: AnyElement, message: bool, rail: Option<Rail>) -> Div {
     }).unwrap_or_default();
     div().w_full().px(px(16.)).py(px(pad))
         .flex().justify_center()
-        .child(column_box(false).relative().px(px(column_padding())).children(rail).child(inner))
+        .child(column_box().relative().px(px(column_padding())).children(rail).child(inner))
 }
 
 /// A conversa ainda sem histórico: turnos fantasmas no formato das linhas (pergunta em bolha à direita, resposta em
@@ -8676,7 +8673,7 @@ impl Hangar {
                     // Leitura Folha: uma folha da largura da coluna atrás das mensagens, com o fundo nas margens.
                     let sheet = (appearance::get().effective_reading() == appearance::Reading::Sheet).then(|| div().absolute().inset_0()
                         .px(px(16.)).pt(px(4.)).pb(px(8.)).flex().justify_center()
-                        .child(column_box(false).h_full().rounded(px(14.)).border_1().border_color(theme::border())
+                        .child(column_box().h_full().rounded(px(14.)).border_1().border_color(theme::border())
                             .bg(theme::sheet()).shadow(theme::sheet_shadow())));
                     self.paint_quote_flash(cx);
                     self.paint_media_flash(cx);
@@ -9537,6 +9534,7 @@ impl Render for Hangar {
         let root_integration_float = (!self.connection_dialog && page_open)
             .then(|| self.render_integration_float_from(topbar::height() + 12., 0., window, cx))
             .flatten();
+        let header_description = self.render_header_description(cx);
         let content = div().relative().flex_1().min_w_0().h_full().flex().flex_col()
             .when(!beside_sidebar, |el| chat_fill(el, self, window))
             .child(self.cap_measure(&self.panes.column_height))
@@ -9544,6 +9542,8 @@ impl Render for Hangar {
                 .relative().opacity(shown).top(px(rise))
                 .when_some(header_avatar, |el, avatar| el.child(avatar))
                 .when_some(opening.as_ref(), |el, o| el.child(chrome::session_avatar(&chrome::AvatarLook::new(&o.provider, None, "", false), 26., None)))
+                // Nome, pasta e máquina numa linha; a descrição embaixo, na mesma altura de cabeçalho.
+                .child(div().flex_1().min_w_0().flex().flex_col().justify_center().child(div().min_w_0().flex().items_center().gap(px(10.))
                 // Sem sessão o nome do app já está na barra da janela; repetido aqui só disputava com a tela inicial.
                 .children(selected_name.clone().or_else(|| opening.as_ref().map(|o| o.name.clone()))
                     .map(|name| div().flex_shrink_0().font_weight(FontWeight::SEMIBOLD).when(beta_header, |el| el.text_size(px(17.))).child(name)))
@@ -9560,8 +9560,8 @@ impl Render for Hangar {
                         .child(chrome::small_icon(IconName::Folder, 12., theme::faint()))
                         .child(div().min_w_0().truncate().child(folder)).child("@"))
                     .child(chrome::small_icon(IconName::Monitor, 12., theme::faint()))
-                    .child(div().min_w_0().truncate().child(self.session_label(cx)))))
-                .child(div().flex_1())
+                    .child(div().min_w_0().truncate().child(self.session_label(cx))))))
+                    .children(header_description))
                 // Sem sessão, o estado da ligação só aparece quando ela não está normal: "Conectado" não diz nada.
                 .when(session_chip || header_state != "connected", |el| el.child(if session_chip && appearance::conversation_beta() {
                         // Rodando, o tempo do turno vem junto; o próprio selo redesenha a raiz quando o texto vira.
@@ -9636,7 +9636,7 @@ impl Render for Hangar {
                 .when(chat_background, |el| el.bg(theme::background().alpha(1.))).child(self.render_opening_side(width)).into_any_element()));
         let side = side.filter(|_| !files_expanded);
         // Antes das áreas guardadas desenharem: elas leem a coluna daqui.
-        COLUMN_FRAME.set((f32::from(window.viewport_size().width), side.is_some()));
+        COLUMN_FRAME.set(f32::from(window.viewport_size().width));
         let dialog_top = window.viewport_size().height / 10.;
         let dialog_width = (window.viewport_size().width - px(32.)).min(px(480.));
         let entry = self.render_entry(cx);

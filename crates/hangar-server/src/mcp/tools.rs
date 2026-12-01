@@ -172,6 +172,13 @@ struct Contract { conteudo: Option<String>, #[serde(default)] mtime: Option<Stri
 #[derive(Deserialize)]
 struct Close { alvo: String }
 
+/// `texto` vazio apaga; sem `alvo`, a descrição é da sessão que chama.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SessionDescription { texto: String, #[serde(default)] alvo: Option<String> }
+
+const VOICE_NEEDS_TARGET: &str = "a assistente de voz não é uma sessão: passe `alvo` com o nome da sessão (tool `sessions`)";
+
 /// Uma ação sobre `/api/scheduled-tasks`; `task` é o corpo da rota (na edição, só os campos que mudam).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -657,6 +664,7 @@ impl Tools {
             "request_secret" => match args(name, raw) { Ok(a) => self.request_secret(headers, a).await, Err(e) => Err(e) },
             "mission" => match args(name, raw) { Ok(a) => self.mission(headers, a).await, Err(e) => Err(e) },
             "scheduled_tasks" => match args(name, raw) { Ok(a) => self.scheduled_tasks(headers, a).await, Err(e) => Err(e) },
+            "session_description" => match args(name, raw) { Ok(a) => self.session_description(headers, a).await, Err(e) => Err(e) },
             "vault_list" => self.vault_list(headers).await,
             "vault_exec" => match args(name, raw) { Ok(a) => self.vault_exec(headers, a).await, Err(e) => Err(e) },
             "vault_file" => match args(name, raw) { Ok(a) => self.vault_file(headers, a).await, Err(e) => Err(e) },
@@ -1070,6 +1078,22 @@ impl Tools {
         }
         self.linked_child(&me, alvo, "erro_interromper_nao_ligada").await?;
         self.ok_from(Some(&me), Method::POST, &format!("/api/sessions/{}/interrupt", segment(alvo)), None).await.map(dict)
+    }
+
+    /// A descrição do cabeçalho pela rota do dono (`PUT /description`), que normaliza e recusa o texto longo.
+    async fn session_description(&self, headers: &HeaderMap, a: SessionDescription) -> Outcome {
+        let (me, voice) = self.caller(headers).await?;
+        let alvo = match a.alvo.as_deref().map(str::trim).filter(|alvo| !alvo.is_empty()) {
+            Some(alvo) => match remote_target(alvo)? {
+                Some((server, name)) if server == self.server_id => name,
+                Some(_) => return Err("session_description só alcança sessão desta máquina".into()),
+                None => alvo.to_owned(),
+            },
+            None if voice => { fail("voice_needs_session"); return Err(VOICE_NEEDS_TARGET.into()); }
+            None => me.clone(),
+        };
+        let path = format!("/api/sessions/{}/description", segment(&alvo));
+        self.ok_from(Some(&me), Method::PUT, &path, Some(json!({"text": a.texto}))).await.map(dict)
     }
 
     /// `alvo` é filha ligada a `me`, pelo arquivo de grupo dela; senão a recusa com o código da tool.
@@ -1829,8 +1853,8 @@ mod tests {
     /// Tool nova no catálogo precisa ser classificada: liberada ao convidado (`guest_tool`) ou só do dono aqui.
     #[test]
     fn every_catalog_tool_is_classified_for_the_login_guest() {
-        const OWNER_ONLY: [&str; 20] = ["browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "request_secret",
-            "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "whatsapp_chats", "whatsapp_read",
+        const OWNER_ONLY: [&str; 21] = ["browser_open", "browser", "browser_batch", "browser_goal", "browser_check", "request_secret",
+            "vault_list", "vault_exec", "vault_file", "vault_fill", "mission", "scheduled_tasks", "session_description", "whatsapp_chats", "whatsapp_read",
             "whatsapp_search", "whatsapp_request_media", "whatsapp_draft", "integrations_list", "integration_tools", "integration_call"];
         for name in super::super::tool_names() {
             assert!(guest_tool(name) != OWNER_ONLY.contains(name), "{name}: classifique para o convidado com login");
@@ -1863,6 +1887,19 @@ mod tests {
             let body = a.create_body("/p".into());
             assert!(body.get(field.body).is_some_and(|v| !v.is_null()), "`{}` do new_session não chega ao corpo como `{}`: {body}", field.mcp, field.body);
         }
+    }
+
+    #[test]
+    fn session_description_takes_the_text_and_an_optional_target() {
+        let parse = |raw: Value| args::<SessionDescription>("session_description", raw.as_object().unwrap().clone());
+        let own = parse(json!({"texto": "Tela de login"})).unwrap();
+        assert_eq!((own.texto.as_str(), own.alvo), ("Tela de login", None));
+        assert_eq!(parse(json!({"texto": "", "alvo": "s1"})).unwrap().alvo.as_deref(), Some("s1"));
+        assert!(parse(json!({"alvo": "s1"})).is_err(), "sem texto");
+        assert!(parse(json!({"texto": "x", "sessao": "s1"})).is_err(), "campo desconhecido");
+        let catalog: Value = serde_json::from_str(include_str!("catalog.json")).unwrap();
+        let tool = catalog.as_array().unwrap().iter().find(|t| t["name"] == "session_description").unwrap();
+        assert_eq!(tool["inputSchema"]["required"], json!(["texto"]));
     }
 
     #[test]

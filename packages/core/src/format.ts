@@ -301,6 +301,11 @@ export function railLabel(name: string, grupo?: string | null): [string, string]
   return [parts[0].slice(0, RAIL_MAX), parts.slice(1).join('-').slice(0, RAIL_MAX)];
 }
 
+/** Linha sob o nome no cabeçalho da conversa: a descrição da sessão, senão a tarefa do grupo; `null` = nada a mostrar. */
+export function sessionHeaderDescription(s: { description?: string | null; pair_task?: string | null }): string | null {
+  return s.description?.trim() || s.pair_task?.trim() || null;
+}
+
 // `keyOf` junta gids diferentes num cluster só (o par antigo entre máquinas tem um gid de cada lado).
 export function clusterByPair<T extends PairFields>(sessions: T[], keyOf: (s: T) => string | null = (s) => s.pair_gid ?? null): PairRow<T>[] {
   // Pré-agrupa por gid numa passada (O(n)) — evita o filter-dentro-do-loop O(n²), já que roda
