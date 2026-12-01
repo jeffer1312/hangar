@@ -86,8 +86,7 @@ pub fn argv(meta:&Value) -> Result<Vec<String>,RuntimeError> {
     Ok(argv)
 }
 
-/// Regra do destino do Jev; muda junto com as outras cópias: `destino_jev` (`backend/app/runtime_config.py`),
-/// `voice::jev::destination` (`desktop-native/src/voice/jev.rs`) e `jev_config` (`skills/orquestrar/scripts/orq.py`).
+/// Regra do destino do Jev; muda junto com as outras cópias, listadas no CLAUDE.md ("Uma configuração do Jev…").
 fn jev_destination(key:&str,endpoint:&str,model:&str) -> (String,String) {
     let (endpoint,model) = (endpoint.trim(),model.trim());
     let or = |value:&str,fallback:&str|if value.is_empty() { fallback.to_owned() } else { value.to_owned() };

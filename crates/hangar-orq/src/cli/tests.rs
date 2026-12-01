@@ -34,8 +34,10 @@ fn usage_errors_exit_2_with_the_orq_prefix() {
     let unknown = report(&["--dir", "/x", "nada"]);
     assert_eq!(unknown.code, 2);
     assert!(unknown.err.contains("orq: error: argument command: invalid choice: 'nada'"));
-    let not_yet = report(&["notify", "x"]);
-    assert_eq!((not_yet.code, not_yet.err.starts_with("orq: notify ainda roda no orq.py")), (2, true));
+    for sub in NOT_PORTED {
+        let not_yet = report(&[*sub, "x"]);
+        assert_eq!((not_yet.code, not_yet.err.starts_with(&format!("orq: {sub} ainda roda no orq.py"))), (2, true));
+    }
     assert_eq!(report(&["read", "tudo"]).code, 2);
     assert_eq!(report(&["ball", "-h"]).code, 0);
 }
@@ -84,6 +86,19 @@ fn log_read_journal_and_contract_through_the_dispatcher() {
     let big = report(&["--dir", d, "read", "contract", "--task", "1"]);
     assert_eq!(big.code, 3);
     assert!(big.out.starts_with("WARNING: the contract's common part has 8002 characters (cap 8000)"));
+}
+
+#[test]
+fn notify_warning_goes_only_to_the_journal() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = dir.path().to_str().unwrap();
+    std::fs::write(dir.path().join("orq.json"), serde_json::json!({"arbiter": "arb"}).to_string()).unwrap();
+    // Sem envio: `[aviso]` nunca chama o hangar-send, nem com --alarm.
+    let warned = report(&["--dir", d, "notify", "--alarm", "[aviso] binário congelado abc"]);
+    assert_eq!((warned.out.as_str(), warned.code), ("journal\n", 0), "{}", warned.err);
+    let journal = std::fs::read_to_string(dir.path().join("registro.md")).unwrap();
+    assert!(journal.ends_with(" · aviso: [aviso] binário congelado abc\n"), "{journal}");
+    assert_eq!(report(&["--dir", d, "notify"]).code, 2);
 }
 
 #[test]

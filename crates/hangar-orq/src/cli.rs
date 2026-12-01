@@ -9,7 +9,9 @@ mod event;
 mod events;
 mod follow;
 mod init;
+mod jev;
 mod lock;
+mod notify;
 mod patch;
 mod process;
 mod project;
@@ -46,10 +48,11 @@ pub const PORTED: &[&str] = &[
     "commit",
     "apply-patch",
     "review-package",
+    "notify",
 ];
 
 /// Os que ainda rodam no `orq.py`: nome conhecido, mas recusado aqui com o caminho certo.
-const NOT_PORTED: &[&str] = &["notify", "advance"];
+const NOT_PORTED: &[&str] = &["advance"];
 
 const USAGE: &str = "usage: orq [-h] [--dir DIR] <command> ...";
 
@@ -173,6 +176,7 @@ fn dispatch(args: &[String]) -> Result<Command, Failure> {
         "commit" => commit::commit(dir, &parsed)?,
         "apply-patch" => patch::apply_patch(dir, &parsed)?,
         "review-package" => review::review_package(dir, &parsed)?,
+        "notify" => notify::notify(dir, &parsed)?,
         _ => unreachable!("todo subcomando de PORTED tem ramo"),
     };
     Ok(Command::Done(report))
@@ -217,6 +221,7 @@ fn options(sub: &str) -> &'static [Opt] {
         "ball" => &[Flag("with-arbiter"), Flag("coverage")],
         "lock" | "screen" => &[Value("owner"), Value("wait-min")],
         "log" => &[Value("task")],
+        "notify" => &[Flag("alarm")],
         "podar" => &[Flag("apply"), Flag("check")],
         "init" => &[
             Value("arbiter"),
@@ -245,7 +250,7 @@ fn positionals(sub: &str) -> Option<&'static [&'static str]> {
         "read" => Some(&["what"]),
         "lock" => Some(&["action", "resource"]),
         "screen" | "batch" => Some(&["action"]),
-        "log" => Some(&["text"]),
+        "log" | "notify" => Some(&["text"]),
         "plan-check" => Some(&["plan"]),
         "event" => Some(&["tipo"]),
         "validate-events" => None,
