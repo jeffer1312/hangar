@@ -26,6 +26,7 @@ if [[ "$1" == metadata ]]; then
     printf '{"target_directory":"%s","workspace_root":"%s","workspace_members":[],"packages":[]}\n' "$alvo" "$PWD"
     exit 0
 fi
+[[ -n "${FAKE_LOG:-}" ]] && echo "$*" >> "$FAKE_LOG"
 [[ -n "${FAKE_ARGS:-}" ]] && { echo "$*"; echo "wrapper=${RUSTC_WORKSPACE_WRAPPER:-}"; } > "$FAKE_ARGS"
 [[ -n "${FAKE_RUNS:-}" ]] && echo run >> "$FAKE_RUNS"
 [[ -n "${FAKE_FALHA:-}" ]] && { echo "error: falhou" >&2; exit 101; }
@@ -121,6 +122,9 @@ w="$(dirname "$P")/cargo-worktree-rustc"
     { echo "FALHOU o rustc do hangar_server rodou sem a trava"; falhou=1; }
 [[ "$("$w" "$tmp/bin/rustc-falso" --crate-name hangar_core --edition 2024)" == livre ]] || \
     { echo "FALHOU outro crate esperou a trava do hangar_server"; falhou=1; }
+HANGAR_BUILD_LOCK="$tmp/sem-pasta/lock" "$w" "$tmp/bin/rustc-falso" --crate-name hangar_server >/dev/null 2>"$tmp/err" &&
+    { echo "FALHOU o rustc do hangar_server rodou sem conseguir a trava"; falhou=1; }
+grep -q "sem a trava" "$tmp/err" || { echo "FALHOU a falha da trava do hangar_server não foi dita"; falhou=1; }
 
 (( falhou )) && exit 1
 echo "ok: cargo-pinned"
