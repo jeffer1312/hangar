@@ -17,8 +17,7 @@ use serde_json::{Value, json};
 use crate::routes::{AppState, cors, owner_gate};
 use crate::share::gate::Watcher;
 
-/// O cabeçalho em que o app nativo diz por que o verbo respondeu `erro:`; esta rota repassa o do app de lá.
-pub(crate) const BROWSER_CODE: &str = "x-hangar-browser-code";
+pub(crate) use hangar_nav_client::BROWSER_CODE;
 const BODY_MAX: usize = 1024 * 1024;
 const PNG_MAX: usize = 32 * 1024 * 1024;
 const PING_EVERY: std::time::Duration = std::time::Duration::from_secs(25);

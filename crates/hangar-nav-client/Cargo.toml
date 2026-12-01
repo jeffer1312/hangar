@@ -1,0 +1,20 @@
+[package]
+name = "hangar-nav-client"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Mesmas features do hangar-server: sem elas o target guarda outra cópia de cada dependência.
+[dependencies]
+hangar-core.workspace = true
+# Só a lista de causas (`events::MCP_CAUSES`) que o código da recusa respeita.
+hangar-telemetry.workspace = true
+reqwest = { workspace = true, features = ["rustls", "multipart"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
+# O corpo com o valor do `fill-secret` zerado ao sair; mesma versão do servidor.
+zeroize = { version = "=1.9.0", features = ["serde"] }
+
+[dev-dependencies]
+axum = { workspace = true, features = ["matched-path"] }
+tempfile.workspace = true

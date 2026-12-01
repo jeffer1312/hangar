@@ -2195,6 +2195,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-nav-client"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "hangar-core",
+ "hangar-telemetry",
+ "reqwest",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zeroize",
+]
+
+[[package]]
 name = "hangar-notice-actions"
 version = "0.1.0"
 dependencies = [
@@ -2576,6 +2590,7 @@ dependencies = [
  "hangar-local-server",
  "hangar-mcp-stdio",
  "hangar-mission",
+ "hangar-nav-client",
  "hangar-notice-actions",
  "hangar-notice-ignores",
  "hangar-omp-sync",

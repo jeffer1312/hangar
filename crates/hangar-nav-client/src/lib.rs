@@ -1,11 +1,22 @@
 //! Cliente do servidor do app desktop (`POST /cmd`), os mesmos verbos que o `hangar-preview` manda.
 //! Endereço e token saem de `~/.hangar/nav/_srv.json`, que o app reescreve a cada subida: nada aqui
-//! é guardado entre chamadas.
+//! é guardado entre chamadas. A causa de cada recusa volta junto da resposta; quem chama decide onde
+//! marcá-la (a tool do MCP, a telemetria do CLI).
+#![forbid(unsafe_code)]
+
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use hangar_telemetry::events::{Code, MCP_CAUSES};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
+
+/// Os verbos que o `/cmd` do app atende pelo MCP e pelo CLI; `fill-secret` fica de fora, só com o valor no corpo.
+pub const VERBS: [&str; 27] = ["snapshot", "click", "fill", "type", "press", "hover", "wait", "eval", "upload", "tema", "layout", "console",
+    "network", "text", "url", "shot", "close", "goto", "back", "reload", "dialog", "login", "estado", "tab-list", "tab-new",
+    "tab-switch", "tab-close"];
+/// O cabeçalho em que o app nativo diz por que o verbo respondeu `erro:`; a rota `browser-cmd` repassa o do app de lá.
+pub const BROWSER_CODE: &str = "x-hangar-browser-code";
 
 /// O app espera até 45 s pela resposta do navegador.
 pub const VERB_TIMEOUT: Duration = Duration::from_secs(45);
@@ -20,22 +31,28 @@ const NO_HOST: &str = "o app desktop não está aberto nesta máquina e nenhum a
 const STALE_HOST: &str = "a sessão foi usada por último no app desktop de outra máquina, e ele não está mais ligado: \
     abra a sessão no app desktop que você está usando e repita";
 
-/// O app não atende: a frase volta como erro da tool, e o código (`events::MCP_CAUSES`) diz onde parou.
-/// `None`: a frase é a recusa do próprio app, cujo código `verb_on` já marcou.
+/// O app não atende: a frase volta como erro, e o código (`events::MCP_CAUSES`) diz onde parou.
+/// `None`: a frase é uma resposta do app sem causa conhecida.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Unavailable(pub String, pub Option<&'static str>);
 
 impl Unavailable {
     fn new(code: &'static str, text: impl Into<String>) -> Self { Unavailable(text.into(), Some(code)) }
-
-    /// A frase para a tool, com o código marcado na chamada.
-    pub fn into_text(self) -> String {
-        if let Some(code) = self.1 { super::tools::fail(code); }
-        self.0
-    }
 }
 
-use crate::browser_host::BROWSER_CODE;
+/// O texto do app; `refusal` é a causa quando ele começa por `erro:`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Answer {
+    pub text: String,
+    pub refusal: Option<&'static str>,
+}
+
+impl Answer {
+    fn of(text: String, code: &'static str) -> Self {
+        let refusal = text.starts_with("erro:").then_some(code);
+        Answer { text, refusal }
+    }
+}
 const APP_CODES: &[&str] = &["page_gone", "browser_starting", "browser_start_failed", "app_closing", "app_no_answer", "cdp_closed",
     "dialog_open", "queue_deadline", "verb_unconfirmed", "target_missing", "target_ambiguous", "ref_invalid", "wait_timeout",
     "browser_not_open"];
@@ -51,7 +68,7 @@ fn unreachable(error: &reqwest::Error) -> Unavailable {
         format!("o app desktop não respondeu: {error}"))
 }
 
-pub(super) fn nav_dir(home: &Path) -> std::path::PathBuf { home.join(".hangar").join("nav") }
+pub fn nav_dir(home: &Path) -> std::path::PathBuf { home.join(".hangar").join("nav") }
 
 /// O sidecar do navegador da sessão (chave `<servidor>::<sessão>` ou só o nome). O do app nativo não
 /// tem alvo CDP; aqui só a chave, a URL e o `ts` importam.
@@ -69,14 +86,14 @@ pub fn url_before(home: &Path, name: &str) -> Option<String> {
 }
 
 pub async fn verb(http: &reqwest::Client, home: &Path, name: &str, verb: &str, args: &[String], tab: Option<i64>, timeout: Duration)
-    -> Result<String, Unavailable> {
+    -> Result<Answer, Unavailable> {
     verb_on(http, home, sidecar(home, name).as_ref(), verb, args, tab, timeout, None).await
 }
 
 /// A URL da página do navegador da sessão. `erro:` do app (sessão sem navegador, página caída) também é `Unavailable`.
 pub async fn page_url(http: &reqwest::Client, home: &Path, name: &str) -> Result<String, Unavailable> {
-    let text = verb(http, home, name, "url", &[], None, VERB_TIMEOUT).await?;
-    ok_value(&text).ok_or(Unavailable(text, None))
+    let answer = verb(http, home, name, "url", &[], None, VERB_TIMEOUT).await?;
+    ok_value(&answer.text).ok_or(Unavailable(answer.text, answer.refusal))
 }
 
 /// O texto depois de `ok:`, sem as aspas quando o app o manda como string JSON.
@@ -86,7 +103,7 @@ pub fn ok_value(text: &str) -> Option<String> {
 }
 
 /// `fill-secret [ref, campo]` com o valor no campo `valor` do corpo, nunca nos `args`.
-pub async fn fill_secret(http: &reqwest::Client, home: &Path, name: &str, args: &[String], value: &str) -> Result<String, Unavailable> {
+pub async fn fill_secret(http: &reqwest::Client, home: &Path, name: &str, args: &[String], value: &str) -> Result<Answer, Unavailable> {
     verb_on(http, home, sidecar(home, name).as_ref(), "fill-secret", args, None, VERB_TIMEOUT, Some(value)).await
 }
 
@@ -104,7 +121,7 @@ fn registration(home: &Path) -> Result<Option<Value>, Unavailable> {
 /// O pid do registro sabidamente sem processo. Sem pid, ou sem resposta do sistema, não decide.
 fn dead_pid(srv: &Value) -> bool {
     let pid = srv["pid"].as_u64().or_else(|| srv["pid"].as_str().and_then(|p| p.trim().parse().ok()));
-    pid.and_then(|p| u32::try_from(p).ok()).is_some_and(|pid| matches!(crate::terminal_process::pid_alive(pid), Ok(false)))
+    pid.and_then(|p| u32::try_from(p).ok()).is_some_and(|pid| matches!(hangar_core::terminal_process::pid_alive(pid), Ok(false)))
 }
 
 /// Porta e token do app; `None` = sem arquivo ou incompleto. Pid morto no arquivo é recusa na hora: outra execução do
@@ -150,13 +167,12 @@ pub fn host_body(verb: &str, args: &[String], tab: Option<i64>, deadline: Durati
 
 /// A resposta da `browser-cmd` como a rota interna a devolve: texto do app (`{"detail": texto}`) ou a recusa.
 /// `local_app`: esta máquina tem app desktop, e o verbo saiu dela porque a sessão foi usada por último em outra.
-pub fn host_answer(status: u16, body: &Value, local_app: bool) -> Result<String, Unavailable> {
+pub fn host_answer(status: u16, body: &Value, local_app: bool) -> Result<Answer, Unavailable> {
     // ponytail: texto que por acaso é JSON volta reserializado; só muda espaçamento, nunca o conteúdo.
     if (200..300).contains(&status) {
         let text = body["detail"].as_str().map_or_else(|| body.to_string(), str::to_owned);
         // O app de lá responde a recusa em texto, com a causa no `code` que a rota repassa.
-        if text.starts_with("erro:") { super::tools::fail(app_code(body["code"].as_str())); }
-        return Ok(text);
+        return Ok(Answer::of(text, app_code(body["code"].as_str())));
     }
     let detail = &body["detail"];
     let code = detail["code"].as_str().filter(|code| code.starts_with("browser_host_"))
@@ -165,13 +181,13 @@ pub fn host_answer(status: u16, body: &Value, local_app: bool) -> Result<String,
         (409, Some("browser_host_none")) => if local_app { STALE_HOST } else { NO_HOST }.into(),
         (403, Some("browser_host_not_allowed")) => "o app desktop recusou usar o navegador dele".into(),
         _ => detail["msg"].as_str().or_else(|| detail.as_str()).map_or_else(|| format!("HTTP {status}"), str::to_owned),
-    }, Some(hangar_telemetry::events::Code::known(&code, hangar_telemetry::events::MCP_CAUSES).as_str())))
+    }, Some(Code::known(&code, MCP_CAUSES).as_str())))
 }
 
 /// `verb` com o sidecar já lido.
 #[allow(clippy::too_many_arguments)]
 async fn verb_on(http: &reqwest::Client, home: &Path, sc: Option<&Value>, verb: &str, args: &[String], tab: Option<i64>, timeout: Duration,
-    secret: Option<&str>) -> Result<String, Unavailable> {
+    secret: Option<&str>) -> Result<Answer, Unavailable> {
     let (port, token) = server(home)?.ok_or_else(|| Unavailable::new("desktop_app_closed", NOT_OPEN))?;
     let Some(key) = sc.and_then(|sc| sc["chave"].as_str()) else {
         return Err(Unavailable::new("browser_not_open", "esta sessão não tem navegador aberto: abra com browser_open <url> (hangar-preview open <url>) antes"));
@@ -194,8 +210,22 @@ async fn verb_on(http: &reqwest::Client, home: &Path, sc: Option<&Value>, verb: 
     let code = app_code(answer.headers().get(BROWSER_CODE).and_then(|v| v.to_str().ok()));
     // Resposta fora de 2xx também é a frase do app (`erro: …`), como no `hangar-preview`.
     let text = answer.text().await.map_err(|e| unreachable(&e))?;
-    if text.starts_with("erro:") { super::tools::fail(code); }
-    Ok(text)
+    Ok(Answer::of(text, code))
+}
+
+/// O navegador fica no app que mostrou a sessão por último: o de outra máquina quando ele a mostrou depois do app
+/// desta (ou este não existe). `seen` é a hora do uso num app de outra máquina, `attached` diz se há um app de lá
+/// ligado com a sessão em foco.
+pub fn browser_is_remote(seen: Option<u64>, attached: bool, local_focus: impl FnOnce() -> Option<u64>,
+                         local_app: impl FnOnce() -> Result<bool, Unavailable>, local_dead: impl FnOnce() -> bool) -> Result<bool, Unavailable> {
+    if let Some(remote) = seen && local_focus().is_none_or(|local| remote > local) { return Ok(true); }
+    match local_app() {
+        Ok(local) => Ok(!local),
+        // App daqui caído: só um app de lá ligado serve. A hora de um que já desligou fica, mas não liga ninguém: a
+        // recusa diz que o daqui reinicia.
+        Err(_) if attached && local_dead() => Ok(true),
+        Err(e) => Err(e),
+    }
 }
 
 /// O sidecar já é da página pedida: não havia navegador, o endereço mudou, ou a pedida é a de antes.
@@ -228,12 +258,12 @@ pub async fn wait_ready(http: &reqwest::Client, home: &Path, name: &str, since_m
         // Pausado pelo usuário o app não navega: dizer na hora em vez de esgotar o prazo.
         if sc.is_some() && !pause_checked {
             pause_checked = true;
-            if verb_on(http, home, sc.as_ref(), "estado", &[], None, left(), None).await.is_ok_and(|t| t.trim() == "pausado") {
+            if verb_on(http, home, sc.as_ref(), "estado", &[], None, left(), None).await.is_ok_and(|a| a.text.trim() == "pausado") {
                 return Err(Unavailable::new("browser_paused", PAUSED));
             }
         }
         if let Some(sc) = &sc && sc["ts"].as_f64().unwrap_or(0.0) as u64 >= since_ms && navigated(sc["url"].as_str().unwrap_or_default(), before, asked) {
-            let text = verb_on(http, home, Some(sc), "url", &[], None, left(), None).await.unwrap_or_else(|e| e.0);
+            let text = verb_on(http, home, Some(sc), "url", &[], None, left(), None).await.map_or_else(|e| e.0, |a| a.text);
             if let Some(value) = text.strip_prefix("ok:") {
                 let value = value.trim();
                 return Ok(match serde_json::from_str::<Value>(value) {
@@ -290,8 +320,9 @@ mod tests {
 
     #[test]
     fn host_answer_reads_the_app_text_and_says_why_it_did_not_run() {
-        assert_eq!(host_answer(200, &json!({"detail": "ok: click @e1"}), false), Ok("ok: click @e1".into()));
-        assert_eq!(host_answer(200, &json!(42), false), Ok("42".into()));
+        let text = |status, body: &serde_json::Value, local| host_answer(status, body, local).map(|a| a.text);
+        assert_eq!(text(200, &json!({"detail": "ok: click @e1"}), false), Ok("ok: click @e1".into()));
+        assert_eq!(text(200, &json!(42), false), Ok("42".into()));
         let none = json!({"detail": {"code": "browser_host_none", "msg": "x"}});
         assert!(host_answer(409, &none, false).unwrap_err().0.starts_with("o app desktop não está aberto nesta máquina e nenhum app de outra"));
         // Com app aqui, o verbo só saiu porque a sessão foi usada por último noutra máquina, que desligou.
@@ -303,18 +334,18 @@ mod tests {
     }
 
     /// Só o prefixo `erro:` é recusa; a causa do app de lá vem no `code` que a rota repassa, conferida na lista.
-    #[tokio::test]
-    async fn host_answer_marks_only_the_refusal_with_the_app_cause() {
-        let marked = |body: serde_json::Value| async move { super::super::tools::observed(async { host_answer(200, &body, false) }).await.2 };
-        assert_eq!(marked(json!({"detail": "error handling: a página fala disso"})).await, None, "leitura que começa com error");
-        assert_eq!(marked(json!({"detail": "erro: a pagina caiu", "code": "page_gone"})).await, Some("page_gone"));
-        assert_eq!(marked(json!({"detail": "erro: x", "code": "inventado"})).await, Some("browser_verb_refused"));
-        assert_eq!(marked(json!({"detail": "erro: x"})).await, Some("browser_verb_refused"), "app antigo, sem código");
+    #[test]
+    fn host_answer_marks_only_the_refusal_with_the_app_cause() {
+        let marked = |body: serde_json::Value| host_answer(200, &body, false).unwrap().refusal;
+        assert_eq!(marked(json!({"detail": "error handling: a página fala disso"})), None, "leitura que começa com error");
+        assert_eq!(marked(json!({"detail": "erro: a pagina caiu", "code": "page_gone"})), Some("page_gone"));
+        assert_eq!(marked(json!({"detail": "erro: x", "code": "inventado"})), Some("browser_verb_refused"));
+        assert_eq!(marked(json!({"detail": "erro: x"})), Some("browser_verb_refused"), "app antigo, sem código");
     }
 
     /// O app nativo diz no cabeçalho por que o verbo deu `erro:`; sem ele, a recusa genérica.
     #[tokio::test]
-    async fn mcp_failure_marks_the_app_refusal_code() {
+    async fn a_refusal_carries_the_app_code() {
         use axum::routing::post;
         let app = axum::Router::new()
             .route("/cmd", post(|body: String| async move {
@@ -333,19 +364,16 @@ mod tests {
         std::fs::write(nav.join("s.json"), json!({"chave": "s", "url": "http://a/"}).to_string()).unwrap();
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
         for (verb, cause) in [("click", "page_gone"), ("text", "browser_verb_refused")] {
-            let call = super::verb(&http, home.path(), "s", verb, &[], None, super::VERB_TIMEOUT);
-            let (text, _, failure) = super::super::tools::observed(call).await;
-            assert!(text.unwrap().starts_with("erro:"));
-            assert_eq!(failure, Some(cause), "{verb}");
+            let answer = super::verb(&http, home.path(), "s", verb, &[], None, super::VERB_TIMEOUT).await.unwrap();
+            assert!(answer.text.starts_with("erro:"));
+            assert_eq!(answer.refusal, Some(cause), "{verb}");
         }
-        let call = super::verb(&http, home.path(), "s", "url", &[], None, super::VERB_TIMEOUT);
-        let (text, _, failure) = super::super::tools::observed(call).await;
-        assert_eq!((text.unwrap().as_str(), failure), ("error handling: a página fala disso", None), "leitura não é recusa");
+        let answer = super::verb(&http, home.path(), "s", "url", &[], None, super::VERB_TIMEOUT).await.unwrap();
+        assert_eq!((answer.text.as_str(), answer.refusal), ("error handling: a página fala disso", None), "leitura não é recusa");
         std::fs::remove_file(nav.join("s.json")).unwrap();
-        let call = async { super::verb(&http, home.path(), "s", "click", &[], None, super::VERB_TIMEOUT).await.map_err(Unavailable::into_text) };
-        let (text, _, failure) = super::super::tools::observed(call).await;
-        assert!(text.unwrap_err().contains("não tem navegador aberto"));
-        assert_eq!(failure, Some("browser_not_open"));
+        let refused = super::verb(&http, home.path(), "s", "click", &[], None, super::VERB_TIMEOUT).await.unwrap_err();
+        assert!(refused.0.contains("não tem navegador aberto"));
+        assert_eq!(refused.1, Some("browser_not_open"));
     }
 
     #[test]
@@ -355,5 +383,26 @@ mod tests {
         assert!(navigated("http://a/x", Some("http://a/x"), "a/x/"), "a pedida é a mesma de antes");
         assert!(!navigated("http://a/", Some("http://a/"), "http://b"));
         assert!(!navigated("http://a/", Some("http://a/"), "  "));
+    }
+
+    #[test]
+    fn a_dead_local_app_hands_the_browser_only_to_an_app_still_attached() {
+        let dead = || Err::<bool, _>(Unavailable("reiniciando".into(), None));
+        // A frase da recusa, como a tool a devolve.
+        fn browser_is_remote(seen: Option<u64>, attached: bool, local_focus: impl FnOnce() -> Option<u64>,
+                             local_app: impl FnOnce() -> Result<bool, Unavailable>, local_dead: impl FnOnce() -> bool) -> Result<bool, String> {
+            super::browser_is_remote(seen, attached, local_focus, local_app, local_dead).map_err(|e| e.0)
+        }
+        // O app de lá viu a sessão antes do foco daqui e desligou: a recusa segue dizendo que o daqui reinicia.
+        assert_eq!(browser_is_remote(Some(5), false, || Some(10), dead, || true), Err("reiniciando".into()));
+        assert_eq!(browser_is_remote(None, false, || None, dead, || true), Err("reiniciando".into()));
+        // Ligado, com ou sem uso registrado, ele serve.
+        assert_eq!(browser_is_remote(Some(5), true, || Some(10), dead, || true), Ok(true));
+        assert_eq!(browser_is_remote(None, true, || None, dead, || true), Ok(true));
+        // Registro ilegível (sem pid morto) nunca vai a outra máquina.
+        assert_eq!(browser_is_remote(None, true, || None, dead, || false), Err("reiniciando".into()));
+        // Mostrou depois do daqui: o navegador segue o de lá mesmo desligado, e a `browser-cmd` recusa.
+        assert_eq!(browser_is_remote(Some(20), false, || Some(10), || Ok(true), || false), Ok(true));
+        assert_eq!(browser_is_remote(Some(5), true, || Some(10), || Ok(true), || false), Ok(false));
     }
 }

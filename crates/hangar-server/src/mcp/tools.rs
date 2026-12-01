@@ -13,6 +13,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Method, Request};
 use base64::Engine;
+use hangar_nav_client as nav;
 use rmcp::model::{CallToolResult, ContentBlock, JsonObject};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
@@ -21,7 +22,6 @@ use tower_service::Service;
 
 use super::identity::{self, Local, Origin};
 use super::integrations as mcp_integrations;
-use super::nav;
 use super::whatsapp::{self, Trim};
 use crate::groups::exit::segment;
 use crate::groups::{link_return, link_state};
@@ -45,9 +45,6 @@ const JEV_OFF: &str = "o Jev não chegou ligado nesta chamada: ou a sessão nasc
 conta foi registrado antes do cabeçalho X-Hangar-Jev (rode hangar-server mcp-register e abra a sessão de novo). \
 Sem ele, use browser e browser_batch.";
 const JEV_UNCONFIGURED: &str = "o Jev não está configurado neste servidor: cadastre a chave em Configurações do servidor > Jev.";
-const NAV_VERBS: [&str; 27] = ["snapshot", "click", "fill", "type", "press", "hover", "wait", "eval", "upload", "tema", "layout", "console",
-    "network", "text", "url", "shot", "close", "goto", "back", "reload", "dialog", "login", "estado", "tab-list", "tab-new",
-    "tab-switch", "tab-close"];
 /// O `login` espera o usuário aprovar no painel (até 110 s no app).
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
 const ROUTE_BODY_LIMIT: usize = 16 << 20;
@@ -84,6 +81,18 @@ enum Unknown { Caller(String), Guests(String) }
 
 /// Marca onde a tool parou; fora de uma chamada do MCP não faz nada.
 pub(super) fn fail(code: &'static str) { let _ = FAILURE.try_with(|failure| failure.set(Some(code))); }
+
+/// A frase de quando o app não atende, com o código dela marcado na chamada.
+fn unavailable(refusal: nav::Unavailable) -> String {
+    if let Some(code) = refusal.1 { fail(code); }
+    refusal.0
+}
+
+/// O texto do app, com a causa marcada quando ele recusou (`erro:`).
+fn answered(answer: nav::Answer) -> String {
+    if let Some(code) = answer.refusal { fail(code); }
+    answer.text
+}
 
 /// Apaga a marca de uma tentativa que o chamador tratou e deixou para trás.
 fn clear_failure() { let _ = FAILURE.try_with(|failure| failure.set(None)); }
@@ -508,7 +517,7 @@ fn verb_args(raw: Option<&[Value]>) -> Result<Vec<String>, String> {
 /// O verbo que `browser`/`browser_batch` não mandam. `fill-secret` sai só do `vault_fill`, com o valor fora dos args.
 fn verb_refusal(verb: &str) -> Option<String> {
     let refusal = if verb == "fill-secret" { Some("erro_cofre_so_vault_fill: fill-secret só pela tool vault_fill".into()) }
-        else { (!NAV_VERBS.contains(&verb)).then(|| format!("verbo desconhecido: {verb} (aceitos: {})", NAV_VERBS.join(", "))) };
+        else { (!nav::VERBS.contains(&verb)).then(|| format!("verbo desconhecido: {verb} (aceitos: {})", nav::VERBS.join(", "))) };
     if refusal.is_some() { fail("unknown_verb"); }
     refusal
 }
@@ -1205,15 +1214,15 @@ impl Tools {
     /// desta (ou este não existe). Se o de lá desligou, a `browser-cmd` recusa em vez de cair num navegador daqui.
     fn remote_browser(&self, name: &str, home: &std::path::Path) -> Result<bool, String> {
         let host = &self.st.browser_host;
-        browser_is_remote(host.last_seen(name), host.has_host(name), || nav::local_focus(home, name), || nav::local_app(home),
-            || nav::local_app_dead(home))
+        nav::browser_is_remote(host.last_seen(name), host.has_host(name), || nav::local_focus(home, name), || nav::local_app(home),
+            || nav::local_app_dead(home)).map_err(unavailable)
     }
 
     /// O verbo vai pela `browser-cmd` ao app de quem usa a sessão em outra máquina.
     async fn host_verb(&self, name: &str, verb: &str, args: &[String], tab: Option<i64>, deadline: Duration) -> Result<String, nav::Unavailable> {
         let body = nav::host_body(verb, args, tab, deadline);
         let (status, value) = self.route(Method::POST, &format!("/api/sessions/{}/browser-cmd", segment(name)), Some(body)).await;
-        nav::host_answer(status, &value, nav::local_app(&self.home()).unwrap_or(false))
+        nav::host_answer(status, &value, nav::local_app(&self.home()).unwrap_or(false)).map(answered)
     }
 
     async fn browser_open(&self, headers: &HeaderMap, a: BrowserOpen) -> Outcome {
@@ -1221,13 +1230,13 @@ impl Tools {
         let (since, home) = (now_ms(), self.home());
         if self.remote_browser(&me, &home)? {
             // O app de lá só responde com o navegador pronto: a resposta é a URL, como a do `url`.
-            let text = self.host_verb(&me, "open", std::slice::from_ref(&a.url), None, Duration::from_secs(20)).await.map_err(nav::Unavailable::into_text)?;
+            let text = self.host_verb(&me, "open", std::slice::from_ref(&a.url), None, Duration::from_secs(20)).await.map_err(unavailable)?;
             let Some(url) = nav::ok_value(&text) else { return Err(text) };
             return Ok(dict(json!({"ok": true, "url": url})));
         }
         let before = nav::url_before(&home, &me);
         self.ok(Method::POST, &format!("/api/sessions/{}/nav", segment(&me)), Some(json!({"url": a.url}))).await?;
-        let ready = nav::wait_ready(&self.http, &home, &me, since, before.as_deref(), &a.url).await.map_err(nav::Unavailable::into_text)?;
+        let ready = nav::wait_ready(&self.http, &home, &me, since, before.as_deref(), &a.url).await.map_err(unavailable)?;
         Ok(dict(json!({"ok": true, "url": ready})))
     }
 
@@ -1362,8 +1371,8 @@ impl Tools {
         }
         let timeout = if verb == "login" { LOGIN_TIMEOUT } else { nav::VERB_TIMEOUT };
         let answer = if self.remote_browser(name, &home)? { self.host_verb(name, verb, &args, tab, timeout).await }
-            else { nav::verb(&self.http, &home, name, verb, &args, tab, timeout).await };
-        let answer = answer.map_err(nav::Unavailable::into_text)?;
+            else { nav::verb(&self.http, &home, name, verb, &args, tab, timeout).await.map(answered) };
+        let answer = answer.map_err(unavailable)?;
         if answer.starts_with("erro:") { Err(answer) } else { Ok(answer) }
     }
 
@@ -1638,10 +1647,10 @@ impl Tools {
     async fn fill_host(&self, home: &Path, name: &str) -> Result<(String, bool), String> {
         let remote = self.remote_browser(name, home)?;
         let url = if remote {
-            let text = self.host_verb(name, "url", &[], None, nav::VERB_TIMEOUT).await.map_err(|e| format!("erro_cofre_sem_navegador: {}", e.into_text()))?;
+            let text = self.host_verb(name, "url", &[], None, nav::VERB_TIMEOUT).await.map_err(|e| format!("erro_cofre_sem_navegador: {}", unavailable(e)))?;
             nav::ok_value(&text).ok_or_else(|| format!("erro_cofre_sem_navegador: {text}"))?
         } else {
-            nav::page_url(&self.http, home, name).await.map_err(|e| format!("erro_cofre_sem_navegador: {}", e.into_text()))?
+            nav::page_url(&self.http, home, name).await.map_err(|e| format!("erro_cofre_sem_navegador: {}", unavailable(e)))?
         };
         let host = exec::host_of(&url).filter(|_| url.starts_with("https://") || url.starts_with("http://"))
             .ok_or_else(|| format!("erro_cofre_dominio_diferente: a página ({url}) não tem domínio"))?;
@@ -1688,25 +1697,11 @@ impl Tools {
                 Err(refusal) => return Err(host_fill_refusal(refusal)),
             }
         } else {
-            nav::fill_secret(&self.http, &home, &name, &args, &value).await.map_err(|e| format!("erro_cofre_sem_navegador: {}", e.into_text()))?
+            nav::fill_secret(&self.http, &home, &name, &args, &value).await.map(answered).map_err(|e| format!("erro_cofre_sem_navegador: {}", unavailable(e)))?
         };
         let answer = exec::mask(&answer, &value);
         if answer.starts_with("ok:") { return Ok(text("preenchido")); }
         Err(fill_failure(&answer))
-    }
-}
-
-/// `remote_browser` sem o disco: `seen` é a hora do uso num app de outra máquina, `attached` diz se há um app de lá
-/// ligado com a sessão em foco.
-fn browser_is_remote(seen: Option<u64>, attached: bool, local_focus: impl FnOnce() -> Option<u64>,
-                     local_app: impl FnOnce() -> Result<bool, nav::Unavailable>, local_dead: impl FnOnce() -> bool) -> Result<bool, String> {
-    if let Some(remote) = seen && local_focus().is_none_or(|local| remote > local) { return Ok(true); }
-    match local_app() {
-        Ok(local) => Ok(!local),
-        // App daqui caído: só um app de lá ligado serve. A hora de um que já desligou fica, mas não liga ninguém: a
-        // recusa diz que o daqui reinicia.
-        Err(_) if attached && local_dead() => Ok(true),
-        Err(e) => Err(e.into_text()),
     }
 }
 
@@ -2025,20 +2020,16 @@ mod tests {
         assert_eq!(fill_failure(&host_fill_answer(hangar_browser_host::Reply::Text("erro: caiu".into()))), "erro_cofre_preenchimento: caiu");
     }
 
-    #[test]
-    fn a_dead_local_app_hands_the_browser_only_to_an_app_still_attached() {
-        let dead = || Err::<bool, _>(nav::Unavailable("reiniciando".into(), None));
-        // O app de lá viu a sessão antes do foco daqui e desligou: a recusa segue dizendo que o daqui reinicia.
-        assert_eq!(browser_is_remote(Some(5), false, || Some(10), dead, || true), Err("reiniciando".into()));
-        assert_eq!(browser_is_remote(None, false, || None, dead, || true), Err("reiniciando".into()));
-        // Ligado, com ou sem uso registrado, ele serve.
-        assert_eq!(browser_is_remote(Some(5), true, || Some(10), dead, || true), Ok(true));
-        assert_eq!(browser_is_remote(None, true, || None, dead, || true), Ok(true));
-        // Registro ilegível (sem pid morto) nunca vai a outra máquina.
-        assert_eq!(browser_is_remote(None, true, || None, dead, || false), Err("reiniciando".into()));
-        // Mostrou depois do daqui: o navegador segue o de lá mesmo desligado, e a `browser-cmd` recusa.
-        assert_eq!(browser_is_remote(Some(20), false, || Some(10), || Ok(true), || false), Ok(true));
-        assert_eq!(browser_is_remote(Some(5), true, || Some(10), || Ok(true), || false), Ok(false));
+    /// A causa que o cliente do app devolve vira a marca da tool; resposta que não é recusa não marca.
+    #[tokio::test]
+    async fn the_app_refusal_code_marks_the_tool() {
+        let refused = nav::Answer { text: "erro: a página fechou".into(), refusal: Some("page_gone") };
+        let (text, _, failure) = observed(async { answered(refused) }).await;
+        assert_eq!((text.as_str(), failure), ("erro: a página fechou", Some("page_gone")));
+        let (_, _, failure) = observed(async { answered(nav::Answer { text: "ok: x".into(), refusal: None }) }).await;
+        assert_eq!(failure, None);
+        let (text, _, failure) = observed(async { unavailable(nav::Unavailable("sem navegador".into(), Some("browser_not_open"))) }).await;
+        assert_eq!((text.as_str(), failure), ("sem navegador", Some("browser_not_open")));
     }
 
     #[tokio::test]

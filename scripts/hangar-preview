@@ -328,7 +328,7 @@ function pidVivo(pid) {
   try { process.kill(pid, 0); return true; } catch (err) { return err && err.code === 'EPERM'; }
 }
 
-// O pid do `_srv.json` sabidamente sem processo, a mesma regra do MCP (`dead_pid` em mcp/nav.rs): sem pid, ou sem
+// O pid do `_srv.json` sabidamente sem processo, a mesma regra do MCP (`dead_pid` em crates/hangar-nav-client): sem pid, ou sem
 // resposta clara do sistema, não decide. Decidir "morto" sem pid mandaria o verbo ao app de outra máquina.
 function deadPid(raw) {
   const pid = typeof raw === 'string' ? Number(raw.trim()) : raw;
