@@ -7,6 +7,7 @@ use crate::{Context, Outcome};
 use hangar_core::pycompat::{py, pyjson};
 use regex::Regex;
 use serde_json::{Value, json};
+use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
@@ -23,21 +24,25 @@ pub const JEV_PAUSE: Duration = Duration::from_secs(300);
 const JEV_QUESTION: &str = "Will handling this message require opening, looking at, clicking or testing a web page or an app screen in a browser?";
 
 pub fn handle(stdin: &[u8], context: &Context) -> Outcome {
-    match hint(stdin, context) {
-        Ok(Some(text)) => {
-            let line = pyjson::dumps(
-                &json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}),
-                false,
-            );
-            Outcome { code: 0, stdout: format!("{line}\n").into_bytes(), stderr: Vec::new() }
-        }
-        Ok(None) => Outcome::default(),
-        // Falha aberta, mas não calada: sem dica e com a linha no log.
-        Err(reason) => {
-            crate::log::record(context, LOG, &format!("main falhou ({reason})"));
-            Outcome::default()
-        }
-    }
+    output(hint_or_log(stdin, context, &Panes::new(context)).as_deref())
+}
+
+/// A saída do `UserPromptSubmit`: uma linha JSON com o contexto, ou nada.
+pub(crate) fn output(text: Option<&str>) -> Outcome {
+    let Some(text) = text else { return Outcome::default() };
+    let line = pyjson::dumps(
+        &json!({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": text}}),
+        false,
+    );
+    Outcome { code: 0, stdout: format!("{line}\n").into_bytes(), stderr: Vec::new() }
+}
+
+/// A dica; falha aberta, mas não calada: sem dica e com a linha no log.
+pub(crate) fn hint_or_log(stdin: &[u8], context: &Context, panes: &Panes<'_>) -> Option<String> {
+    hint(stdin, context, panes).unwrap_or_else(|reason| {
+        crate::log::record(context, LOG, &format!("main falhou ({reason})"));
+        None
+    })
 }
 
 fn nav_dir(context: &Context) -> Option<PathBuf> {
@@ -47,18 +52,18 @@ fn nav_dir(context: &Context) -> Option<PathBuf> {
 /// A dica para o texto que a pessoa mandou, para agente que avisa o prompt por outro gancho (o `PreInvocation`
 /// do `agy`). Falha vai ao log e sai sem dica, como no hook.
 pub fn hint_for(prompt: &str, context: &Context) -> Option<String> {
-    hint_prompt(prompt, context).unwrap_or_else(|reason| {
+    hint_prompt(prompt, context, &Panes::new(context)).unwrap_or_else(|reason| {
         crate::log::record(context, LOG, &format!("main falhou ({reason})"));
         None
     })
 }
 
 /// `Ok(None)` = sem dica (caso normal); `Err` = falha que o `main` do Python registrava.
-fn hint(stdin: &[u8], context: &Context) -> Result<Option<String>, String> {
-    hint_prompt(&prompt(stdin), context)
+fn hint(stdin: &[u8], context: &Context, panes: &Panes<'_>) -> Result<Option<String>, String> {
+    hint_prompt(&prompt(stdin), context, panes)
 }
 
-fn hint_prompt(prompt: &str, context: &Context) -> Result<Option<String>, String> {
+fn hint_prompt(prompt: &str, context: &Context, panes: &Panes<'_>) -> Result<Option<String>, String> {
     let Some(nav) = nav_dir(context) else { return Ok(None) };
     // O arquivo sobrevive a um crash do app: só o pid vivo diz que ele está no ar.
     let Some(server) = std::fs::read(nav.join("_srv.json")).ok()
@@ -70,7 +75,7 @@ fn hint_prompt(prompt: &str, context: &Context) -> Result<Option<String>, String
     if notification(prompt) {
         return Ok(None);
     }
-    let url = match session_name(context) {
+    let url = match session_name(context, panes) {
         Some(name) => browser_url(&nav, &name)?,
         None => None,
     };
@@ -97,13 +102,13 @@ fn pid_alive(pid: &Value) -> bool {
         .is_some_and(|pid| hangar_core::terminal_process::pid_alive(pid).unwrap_or(false))
 }
 
-fn prompt(stdin: &[u8]) -> String {
+pub(crate) fn prompt(stdin: &[u8]) -> String {
     input::parse(&input::decode(stdin))
         .and_then(|event| event.as_object()?.get("prompt")?.as_str().map(str::to_owned))
         .unwrap_or_default()
 }
 
-fn notification(prompt: &str) -> bool {
+pub(crate) fn notification(prompt: &str) -> bool {
     let head: String = py::lstrip(prompt).chars().take(400).collect();
     NOT_A_REQUEST.iter().any(|marker| head.contains(marker))
 }
@@ -130,29 +135,57 @@ fn headless_name(context: &Context) -> Option<String> {
     None
 }
 
-fn session_name(context: &Context) -> Option<String> {
+fn session_name(context: &Context, panes: &Panes<'_>) -> Option<String> {
     if let Some(name) = headless_name(context) {
         return Some(name);
     }
+    // Sem pane não há quem procurar: o hook do Antigravity chama sem terminal e não paga o `tmux`.
     let pane = context.var("TMUX_PANE")?;
-    let listing = tmux_panes(context)?;
-    let found: Vec<&str> = listing.lines()
-        .filter_map(|line| line.split_once('\t'))
-        .filter(|(id, _)| *id == pane)
-        .map(|(_, name)| name)
-        .collect();
+    pane_owner(panes.listing()?, pane)
+}
+
+/// A sessão dona do pane, só quando ele aparece uma vez: o psmux repete `%N` entre sessões.
+pub(crate) fn pane_owner(listing: &str, pane: &str) -> Option<String> {
+    let found: Vec<&str> = rows(listing).filter(|(id, ..)| *id == pane).map(|(_, name, _)| name).collect();
     match found.as_slice() {
         [name] => Some((*name).to_owned()),
         _ => None,
     }
 }
 
-/// `tmux list-panes -a -F "#{pane_id}\t#{session_name}"` com prazo de 1 s.
-fn tmux_panes(context: &Context) -> Option<String> {
+/// `(pane, sessão, escondida)` de cada linha; o psmux devolve `#{@cp_hidden}` cru quando a opção falta.
+pub(crate) fn rows(listing: &str) -> impl Iterator<Item = (&str, &str, bool)> {
+    listing.lines().filter_map(|line| {
+        let (pane, rest) = line.split_once('\t')?;
+        let (name, hidden) = rest.split_once('\t').unwrap_or((rest, ""));
+        Some((pane, name, py::strip(hidden) == "1"))
+    })
+}
+
+/// `tmux list-panes -a -F "#{pane_id}\t#{session_name}\t#{@cp_hidden}"`, pedido no máximo uma vez por hook: a mesma
+/// listagem acha o pane da sessão e as sessões com terminal.
+pub(crate) struct Panes<'a> {
+    context: &'a Context,
+    listing: OnceCell<Option<String>>,
+}
+
+impl<'a> Panes<'a> {
+    pub(crate) fn new(context: &'a Context) -> Self {
+        Self { context, listing: OnceCell::new() }
+    }
+
+    /// `None` sem `tmux` ou no prazo estourado; saída de `tmux` que falhou vale como veio.
+    pub(crate) fn listing(&self) -> Option<&str> {
+        self.listing.get_or_init(|| tmux(self.context, &["list-panes", "-a", "-F", "#{pane_id}\t#{session_name}\t#{@cp_hidden}"])).as_deref()
+    }
+}
+
+/// Um comando do `tmux` com prazo de 1 s, achado pelo `PATH` do contexto.
+pub(crate) fn tmux(context: &Context, args: &[&str]) -> Option<String> {
     use std::io::Read;
     use std::process::{Command, Stdio};
     let mut command = Command::new("tmux");
-    command.args(["list-panes", "-a", "-F", "#{pane_id}\t#{session_name}"])
+    command.args(args)
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     if let Some(path) = context.vars.get("PATH") {
         command.env("PATH", path);

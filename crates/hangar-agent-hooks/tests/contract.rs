@@ -402,7 +402,7 @@ fn replay(name: &str) {
     }
     if name.starts_with("nav__tmux-pane-") && name != "nav__tmux-pane-no-tmux-on-path" {
         let argv = fs::read_to_string(root.join("stubs/tmux.argv")).unwrap();
-        assert_eq!(argv, "list-panes\n-a\n-F\n#{pane_id}\t#{session_name}\n", "{name}: R1-S15");
+        assert_eq!(argv, "list-panes\n-a\n-F\n#{pane_id}\t#{session_name}\t#{@cp_hidden}\n", "{name}: R1-S15");
     }
     release(root);
 }
