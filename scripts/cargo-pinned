@@ -36,7 +36,22 @@ intermediarios="$(realpath -m "$(jq -r '.build_directory // .target_directory' "
 proprio="$(realpath -m "$raiz/crates/target")"
 
 args=("$@")
-if [[ "${1:-}" == build && " $* " != *" --workspace "* && " $* " == *" hangar-server "* && " $* " != *" hangar-auth "* ]]; then
+# Pacotes e alvos pedidos, em todas as formas do cargo; o que vem depois de `--` é do executável de teste.
+server=0; auth_pkg=0; whole=0; lib_only=0; with_bin=0
+for ((i=1; i<${#args[@]}; i++)); do
+    package=
+    case "${args[i]}" in
+        --) break ;;
+        -p|--package) package="${args[i+1]-}"; i=$((i+1)) ;;
+        --package=*) package="${args[i]#*=}" ;;
+        -p?*) package="${args[i]#-p}" ;;
+        --workspace|--all) whole=1 ;;
+        --lib|--doc) lib_only=1 ;;
+        --bins|--bin|--bin=*|--test|--test=*|--tests|--all-targets|--benches|--bench|--bench=*|--examples|--example|--example=*) with_bin=1 ;;
+    esac
+    case "${package%@*}" in hangar-server) server=1 ;; hangar-auth) auth_pkg=1 ;; esac
+done
+if [[ "${1:-}" == build ]] && (( server && ! whole && ! auth_pkg )); then
     args+=(-p hangar-auth)
 fi
 target_arg=-1
@@ -109,14 +124,14 @@ fi
 # O `cargo test` não gera a biblioteca dinâmica do hangar-auth, que o par publicado no fim exige: ela
 # sai antes, de um build com o mesmo perfil e o mesmo target, na mesma trava.
 auth=()
-if [[ "${1:-}" == test && " $* " != *" --workspace "* && " $* " == *" hangar-server "* ]]; then
+if [[ "${1:-}" == test ]] && (( server && ! whole )) && ! (( lib_only && ! with_bin )); then
     auth=(build -p hangar-auth --lib)
     profile=0
     for ((i=1; i<${#args[@]}; i++)); do
+        case "${args[i]}" in --release|-r|--profile|--profile=*) profile=1 ;; esac
         case "${args[i]}" in
             --) break ;;
             --help|-h) auth=(); break ;;
-            --release|-r|--profile|--profile=*) profile=1 ;;&
             --release|-r|--locked|--offline|--frozen|--profile=*|--target=*|--target-dir=*|--manifest-path=*|--config=*|-Z?*)
                 auth+=("${args[i]}") ;;
             --profile|--target|--target-dir|--manifest-path|--config|-Z)

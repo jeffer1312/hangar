@@ -88,6 +88,19 @@ rm -f "$tmp/log"
 rm -f "$tmp/log"
 (cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_LOG="$tmp/log" "$P" test -p hangar-server --help) >/dev/null 2>&1
 [[ "$(grep -c '^build ' "$tmp/log" 2>/dev/null)" == 0 ]] || { echo "FALHOU test --help compilou a biblioteca"; falhou=1; }
+rm -f "$tmp/log"
+(cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_LOG="$tmp/log" CARGO_BUILD_JOBS=2 "$P" test -p hangar-server --lib x) >/dev/null 2>&1
+[[ "$(grep -c '^build ' "$tmp/log" 2>/dev/null)" == 0 ]] || { echo "FALHOU test --lib compilou a biblioteca sem gerar o servidor"; falhou=1; }
+for forma in --package=hangar-server -phangar-server; do
+    rm -f "$tmp/log"
+    (cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_LOG="$tmp/log" CARGO_BUILD_JOBS=2 "$P" test "$forma" --no-run) >/dev/null 2>&1
+    [[ "$(sed -n 1p "$tmp/log" 2>/dev/null)" == "build -p hangar-auth --lib --profile test "* ]] || \
+        { echo "FALHOU test $forma não compilou a biblioteca antes"; falhou=1; }
+done
+rm -f "$tmp/log"
+(cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_LOG="$tmp/log" CARGO_BUILD_JOBS=2 "$P" build --package=hangar-server) >/dev/null 2>&1
+[[ "$(sed -n 1p "$tmp/log" 2>/dev/null)" == "build --package=hangar-server -p hangar-auth "* ]] || \
+    { echo "FALHOU build --package=hangar-server não levou o hangar-auth"; falhou=1; }
 
 # Jobs e teto saem da memória livre: um job por 9 GB além de 2 GB de folga, entre 1 e o número de
 # núcleos; teto = livre - folga, no mínimo 4 GB.
