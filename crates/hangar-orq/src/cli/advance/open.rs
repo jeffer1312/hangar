@@ -19,7 +19,7 @@ use crate::cli::process::{self, Ended};
 use crate::cli::project::{self, Project};
 use crate::cli::roster::SUBAGENT;
 use crate::cli::rounds::{field, same};
-use crate::cli::{Failure, event, follow, jev, run};
+use crate::cli::{Failure, check, event, follow, jev, run};
 
 /// Backend que não responde não pendura a passada.
 const OPEN_TIMEOUT: Duration = Duration::from_secs(150);
@@ -147,6 +147,8 @@ fn open_task(d: &Path, cfg: &Value, pj: &Project, t: &Value) -> Result<String, S
         }
         for (name, row, role) in &sessions {
             let Some(row) = row else { continue };
+            // Cada abertura pode levar o prazo inteiro: o batimento impede o vigia de ver a passada como presa.
+            check::touch(&d.join("advance.lock"));
             hangar_new(name, &cwd, &open_flags(row, *role == "revisor", with_jev)?)?;
             made.push(format!("session {name} in {cwd}"));
             if let Some(why) = prove_born(name, row)? {

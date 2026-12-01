@@ -191,8 +191,7 @@ pub(crate) fn spawn_advance(d: &Path) -> Option<String> {
             // A pasta da execução, nunca a de quem chamou: a worktree da Task apagada no fim da
             // execução não pode ser a pasta de uma passada ainda rodando.
             .current_dir(d);
-        detach(&mut command);
-        command.spawn().map(drop)
+        spawn_detached(&mut command)
     })();
     match started {
         Ok(()) => None,
@@ -215,24 +214,43 @@ pub(crate) fn router() -> io::Result<PathBuf> {
 }
 
 /// `start_new_session`: a passada sobrevive ao fim do terminal de quem a pediu.
-fn detach(command: &mut Command) {
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        // SAFETY: entre o fork e o exec só roda setsid, que é async-signal-safe e não aloca.
-        unsafe {
-            command.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
+#[cfg(unix)]
+fn spawn_detached(command: &mut Command) -> io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: entre o fork e o exec só roda setsid, que é async-signal-safe e não aloca.
+    unsafe {
+        command.pre_exec(|| if libc::setsid() < 0 { Err(io::Error::last_os_error()) } else { Ok(()) });
+    }
+    command.spawn().map(drop)
+}
+
+/// Fora do Job de quem chamou: Job que mata os filhos ao fechar levaria a passada junto com o
+/// `orq commit`/`orq event` que a disparou.
+#[cfg(windows)]
+fn spawn_detached(command: &mut Command) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW: o Ctrl+C do console de quem chamou não a
+    // alcança, e nenhuma janela abre.
+    const DETACHED: u32 = 0x0000_0200 | 0x0800_0000;
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    command.creation_flags(DETACHED | CREATE_BREAKAWAY_FROM_JOB);
+    match command.spawn() {
+        Ok(child) => {
+            drop(child);
+            Ok(())
         }
+        // Job sem permissão de saída recusa com acesso negado: a passada nasce dentro dele.
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+            command.creation_flags(DETACHED);
+            command.spawn().map(drop)
+        }
+        Err(error) => Err(error),
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW: o Ctrl+C do console de quem chamou não a
-        // alcança, e nenhuma janela abre.
-        command.creation_flags(0x0000_0200 | 0x0800_0000);
-    }
-    #[cfg(not(any(unix, windows)))]
-    let _ = command;
+}
+
+#[cfg(not(any(unix, windows)))]
+fn spawn_detached(command: &mut Command) -> io::Result<()> {
+    command.spawn().map(drop)
 }
 
 #[cfg(test)]
