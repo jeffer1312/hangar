@@ -30,19 +30,30 @@ const DERIVED: &str = ":where(:root){--muted:var(--surface);--card:var(--surface
 --warning-surface:color-mix(in srgb,var(--warning) 14%,transparent);--code-foreground:var(--foreground)}";
 
 /// Ponte com o app: tamanho, link, cópia e troca de tema, no formato JSON-RPC do MCP Apps. Em origem opaca o
-/// armazenamento lança no acesso e a página travaria no primeiro uso: ele cai para a memória. O envio de formulário
-/// navegaria a moldura para fora da página; `method="dialog"` só fecha o próprio `<dialog>`. No app nativo a cópia vai
-/// direto ao app: o Chromium sem janela tem área de transferência própria e o original "daria certo" lá dentro.
+/// armazenamento lança `SecurityError` no acesso e a página travaria no primeiro uso: ele cai para a memória, com a forma
+/// de um `Storage` (propriedade, `delete`, `Object.keys`). Cota cheia não troca nada: a página vê o erro dela. O envio de
+/// formulário navegaria a moldura para fora da página; `method="dialog"` só fecha o próprio `<dialog>`. A janela o ouve
+/// primeiro, mas só cancela no fim (ou quando a página para a propagação): cancelado antes, `defaultPrevented` faria a
+/// biblioteca de formulário da página desistir do envio dela. `form.submit()` não dispara o evento e vira nada. No app
+/// nativo a cópia vai direto ao app: o Chromium sem janela tem área de transferência própria e o original "daria certo" lá.
 const HOST: &str = r#"(()=>{const send=m=>{const s=JSON.stringify(m);if(window.hangarHost)window.hangarHost(s);
 else if(window.ReactNativeWebView)window.ReactNativeWebView.postMessage(s);else if(window.parent!==window)window.parent.postMessage(m,"*")};
-const mem=()=>{const m=new Map();return{get length(){return m.size},key:i=>{const k=[...m.keys()][i];return k===undefined?null:k},
-getItem:k=>m.has(String(k))?m.get(String(k)):null,setItem:(k,v)=>{m.set(String(k),String(v))},removeItem:k=>{m.delete(String(k))},clear:()=>{m.clear()}}};
-for(const n of["localStorage","sessionStorage"]){try{const s=window[n];s.setItem("hangar-probe","1");s.removeItem("hangar-probe")}
-catch(_){try{Object.defineProperty(window,n,{configurable:true,value:mem()})}catch(_){}}}
+const mem=()=>{const m=new Map(),api={get length(){return m.size},key:i=>{const k=[...m.keys()][i];return k===undefined?null:k},
+getItem:k=>m.has(String(k))?m.get(String(k)):null,setItem:(k,v)=>{m.set(String(k),String(v))},removeItem:k=>{m.delete(String(k))},clear:()=>{m.clear()}};
+for(const k of Object.keys(api))Object.defineProperty(api,k,{enumerable:false});
+return new Proxy(Object.create(api),{get:(o,k)=>typeof k==="symbol"||k in api?api[k]:m.has(k)?m.get(k):undefined,
+set:(o,k,v)=>{if(typeof k==="symbol")return Reflect.set(o,k,v);m.set(k,String(v));return true},has:(o,k)=>k in api||m.has(k),
+deleteProperty:(o,k)=>{m.delete(k);return true},ownKeys:()=>[...m.keys()],
+getOwnPropertyDescriptor:(o,k)=>m.has(k)?{value:m.get(k),writable:true,enumerable:true,configurable:true}:undefined})};
+for(const n of["localStorage","sessionStorage"]){let bad;try{const s=window[n];bad=s==null;if(!bad)s.getItem("hangar-probe")}catch(e){bad=!!e&&e.name==="SecurityError"}
+if(bad)try{Object.defineProperty(window,n,{configurable:true,value:mem()})}catch(_){}}
 try{document.cookie}catch(_){const jar=new Map();try{Object.defineProperty(document,"cookie",{configurable:true,
 get:()=>[...jar].map(([k,v])=>k+"="+v).join("; "),set:v=>{v=String(v);const p=v.split(";")[0],i=p.indexOf("="),k=i<0?"":p.slice(0,i).trim(),
 e=/;\s*expires=([^;]*)/i.exec(v);if(/;\s*max-age=\s*(0|-)/i.test(v)||(e&&Date.parse(e[1])<Date.now()))jar.delete(k);else jar.set(k,i<0?p.trim():p.slice(i+1).trim())}})}catch(_){}}
-addEventListener("submit",e=>{const f=e.target,s=e.submitter;if((f&&f.method==="dialog")||(s&&s.formMethod==="dialog"))return;e.preventDefault()});
+addEventListener("submit",e=>{const f=e.target,s=e.submitter;if((f&&f.method==="dialog")||(s&&s.formMethod==="dialog"))return;
+const stop=()=>e.preventDefault();for(const k of["stopPropagation","stopImmediatePropagation"]){const o=e[k];e[k]=function(){stop();return o.call(this)}}
+addEventListener("submit",x=>{if(x===e)stop()},{once:true})},true);
+const submit=HTMLFormElement.prototype.submit;HTMLFormElement.prototype.submit=function(){if(this.method==="dialog")return submit.call(this)};
 const cb=navigator.clipboard,direct=t=>{ask(t);return Promise.resolve()};
 if(cb&&cb.writeText){const w=cb.writeText.bind(cb);try{Object.defineProperty(cb,"writeText",{configurable:true,value:window.hangarHost?direct:t=>w(t).catch(()=>ask(t))})}catch(_){}}
 else try{Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:direct}})}catch(_){}
@@ -179,10 +190,27 @@ mod tests {
     }
 
     #[test]
+    fn storage_falls_back_only_when_access_is_refused_and_keeps_the_storage_shape() {
+        // Só `SecurityError` (ou nulo) troca; cota cheia é erro da página, e a sondagem não grava nada.
+        assert!(HOST.contains("e.name===\"SecurityError\"") && HOST.contains("bad=s==null"));
+        assert!(!HOST.contains("setItem(\"hangar-probe\"") && !HOST.contains("QuotaExceededError"));
+        // `localStorage.x = 1`, `delete localStorage.x`, `Object.keys(localStorage)` e `for…in` como num `Storage`.
+        for trap in ["new Proxy(", "set:(o,k,v)=>", "deleteProperty:", "ownKeys:", "getOwnPropertyDescriptor:", "has:(o,k)=>"] {
+            assert!(HOST.contains(trap), "sem {trap}");
+        }
+        assert!(HOST.contains("Object.defineProperty(api,k,{enumerable:false})"), "os métodos não aparecem no for…in");
+    }
+
+    #[test]
     fn form_submit_stays_in_the_page_except_method_dialog() {
         // O envio navegaria a moldura para fora da página; `<form method="dialog">` fecha o próprio diálogo.
-        assert!(HOST.contains("addEventListener(\"submit\","), "na janela, depois dos ouvintes da página");
-        assert!(HOST.contains("preventDefault()") && HOST.contains("===\"dialog\""));
+        let listener = &HOST[HOST.find("addEventListener(\"submit\",").expect("ouvinte do envio")..];
+        let listener = &listener[..listener.find("},true);").expect("em captura, antes dos ouvintes da página") + 8];
+        assert!(listener.contains("===\"dialog\""));
+        // Parar a propagação não deixa o envio escapar; sem isso, o cancelamento vem no fim, na própria janela.
+        assert!(listener.contains("\"stopPropagation\",\"stopImmediatePropagation\"") && listener.contains("{once:true}"));
+        assert!(HOST.contains("HTMLFormElement.prototype.submit=function(){if(this.method===\"dialog\")return submit.call(this)}"),
+            "form.submit() não dispara o evento");
     }
 
     #[test]

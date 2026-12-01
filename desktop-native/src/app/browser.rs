@@ -439,6 +439,30 @@ struct DownloadEntry {
     at: f64,
 }
 
+/// Passou do teto: sai o mais antigo já terminado. Nunca um em andamento (o fim dele ficaria sem linha), nem o que
+/// acabou de entrar.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn trim_downloads(list: &mut Vec<DownloadEntry>) {
+    if list.len() <= DOWNLOADS_KEPT { return; }
+    let newest = list.len() - 1;
+    if let Some(at) = list[..newest].iter().position(|d| d.item.state != model::DownloadState::InProgress) { list.remove(at); }
+}
+
+/// Nível e texto da linha que a console do agente recebe quando o download acaba agora; `before` é o estado anterior,
+/// `None` se ele chegou já assim. O concluído leva o caminho, que só o app conhece.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn download_console_line(before: Option<&model::DownloadState>, item: &model::Download) -> Option<(&'static str, String)> {
+    use model::DownloadState;
+    if before.is_some_and(|s| *s != DownloadState::InProgress) { return None; }
+    match &item.state {
+        DownloadState::InProgress => None,
+        DownloadState::Completed { path } =>
+            Some(("download concluido", format!("{} ({})", path.display(), size_text(item.received.max(item.total.unwrap_or(0)))))),
+        DownloadState::Failed { reason } => Some(("download falhou", format!("{}: {reason}", item.file))),
+        DownloadState::Canceled => Some(("download cancelado", item.file.clone())),
+    }
+}
+
 pub(super) struct BrowserPanel {
     /// `servidor::sessão` dona deste navegador: nome do sidecar que o hangar-preview lê.
     #[cfg_attr(target_os = "macos", allow(dead_code))]
@@ -905,7 +929,14 @@ impl BrowserPanel {
     /// (no Windows, pelo `Starter`, que decide antes do motor existir).
     #[cfg(not(target_os = "macos"))]
     fn page_opened_tab(&mut self, from: TabId, new: crate::browser::NewTab, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(opener) = self.tab_engine(from) else { return };
+        let Some(opener) = self.tab_engine(from) else {
+            // A aba que pediu já fechou: ninguém vai adotar a página nova. No Linux o alvo fecha aqui; no Windows a WebView
+            // dela mora na fila do motor que fechou e sai com ele.
+            crate::log_line(&format!("[nav] aba {from} fechou antes da pagina que ela abriu: descartada"));
+            #[cfg(target_os = "linux")]
+            Engine::close_orphan(&new.target);
+            return;
+        };
         #[cfg(target_os = "linux")]
         {
             let Some(reservation) = self.room.reserve() else {
@@ -992,32 +1023,29 @@ impl BrowserPanel {
     #[cfg(not(target_os = "macos"))]
     fn download_event(&mut self, tab: TabId, item: model::Download, cx: &mut Context<Self>) {
         use model::DownloadState;
-        let finished_now = match self.downloads.iter_mut().find(|d| d.item.guid == item.guid) {
+        let before = match self.downloads.iter_mut().find(|d| d.item.guid == item.guid) {
             Some(entry) => {
-                let was = matches!(entry.item.state, DownloadState::Completed { .. });
-                entry.item = item.clone();
+                let before = std::mem::replace(&mut entry.item, item.clone()).state;
                 // Começou na aba que a página abriu antes de ela entrar na faixa (número 0).
                 if entry.tab == 0 { entry.tab = tab; }
-                !was && matches!(item.state, DownloadState::Completed { .. })
+                Some(before)
             }
             None => {
                 self.download_line = Some((item.guid.clone(), self.page.url.clone()));
                 self.downloads.push(DownloadEntry { item: item.clone(), tab, at: super::side::now_seconds() });
-                if self.downloads.len() > DOWNLOADS_KEPT { self.downloads.remove(0); }
-                matches!(item.state, DownloadState::Completed { .. })
+                trim_downloads(&mut self.downloads);
+                None
             }
         };
-        match &item.state {
-            DownloadState::Completed { path } if finished_now => {
-                self.downloads_unseen = !self.downloads_open;
-                if let Some(ctl) = self.tab_controller(tab) {
-                    let line = format!("{} ({})", path.display(), size_text(item.received.max(item.total.unwrap_or(0))));
-                    ctl.on_event("Log.entryAdded", &serde_json::json!({"entry": {"level": "download concluido", "text": line}}));
-                }
+        if let Some((level, text)) = download_console_line(before.as_ref(), &item) {
+            if matches!(item.state, DownloadState::Completed { .. }) { self.downloads_unseen = !self.downloads_open; }
+            if let Some(ctl) = self.tab_controller(tab) {
+                ctl.on_event("Log.entryAdded", &serde_json::json!({"entry": {"level": level, "text": text}}));
             }
-            // Cancelado some da linha; o da lista fica, para o agente ver.
-            DownloadState::Canceled if self.download_line.as_ref().is_some_and(|(guid, _)| *guid == item.guid) => self.download_line = None,
-            _ => {}
+        }
+        // Cancelado some da linha; o da lista fica, para o agente ver.
+        if item.state == DownloadState::Canceled && self.download_line.as_ref().is_some_and(|(guid, _)| *guid == item.guid) {
+            self.download_line = None;
         }
         cx.notify();
     }
@@ -1031,14 +1059,21 @@ impl BrowserPanel {
             .or_else(|| self.tabs.list().find_map(|(_, t)| t.borrow().engine()));
         let Some(engine) = engine else { return };
         #[cfg(target_os = "linux")]
-        engine.cancel_download(guid);
+        {
+            let (cancel, guid) = (engine.cancel_download(guid), guid.to_owned());
+            cx.spawn(async move |this, cx| {
+                if let Err(e) = cancel.await {
+                    crate::log_line(&format!("[nav] download {guid} nao cancelou: {e}"));
+                    let _ = this.update(cx, |this, cx| { this.local_notice = Some(tr("browser_downloads_cancel_failed").replace("{e}", &e)); cx.notify(); });
+                }
+            }).detach();
+        }
         #[cfg(target_os = "windows")]
         if let Err(e) = engine.cancel_download(guid) {
-            eprintln!("[nav] download {guid} nao cancelou: {e}");
+            crate::log_line(&format!("[nav] download {guid} nao cancelou: {e}"));
             self.local_notice = Some(tr("browser_downloads_cancel_failed").replace("{e}", &e));
             cx.notify();
         }
-        let _ = cx;
     }
 
     /// Abrir o arquivo baixado: programa ou script pede confirmação antes; o resto abre direto.
@@ -3708,6 +3743,37 @@ mod tab_tests {
             "baixando nota.pdf  1,0 KB de 4,0 KB  https://nfse.test/nota.pdf",
             "falhou (conexao caiu) nota.pdf  0 B  https://nfse.test/nota.pdf",
         ]);
+    }
+
+    #[test]
+    fn the_download_list_drops_the_oldest_finished_one_never_one_in_progress() {
+        let mut list: Vec<DownloadEntry> = (0..DOWNLOADS_KEPT).map(|i| entry(&format!("g{i}"), model::DownloadState::InProgress, 0, None)).collect();
+        list[3].item.state = model::DownloadState::Canceled;
+        list[7].item.state = model::DownloadState::Failed { reason: "x".into() };
+        list.push(entry("novo", model::DownloadState::Canceled, 0, None));
+        trim_downloads(&mut list);
+        assert_eq!(list.len(), DOWNLOADS_KEPT);
+        assert!(list.iter().all(|d| d.item.guid != "g3"), "sai o terminado mais antigo");
+        assert!(["g0", "g7", "novo"].iter().all(|g| list.iter().any(|d| d.item.guid == *g)), "o mais antigo baixando e o recém-chegado ficam");
+        // Todos baixando: ninguém sai, e a lista passa do teto até um acabar.
+        let mut busy: Vec<DownloadEntry> = (0..=DOWNLOADS_KEPT).map(|i| entry(&format!("b{i}"), model::DownloadState::InProgress, 0, None)).collect();
+        trim_downloads(&mut busy);
+        assert_eq!(busy.len(), DOWNLOADS_KEPT + 1);
+    }
+
+    #[test]
+    fn the_agent_console_hears_the_end_of_every_download_once() {
+        use model::DownloadState::{Canceled, Completed, Failed, InProgress};
+        let item = |state| entry("g", state, 2048, Some(2048)).item;
+        assert_eq!(download_console_line(Some(&InProgress), &item(Failed { reason: "conexao caiu".into() })),
+            Some(("download falhou", "nota.pdf: conexao caiu".to_owned())));
+        assert_eq!(download_console_line(Some(&InProgress), &item(Canceled)), Some(("download cancelado", "nota.pdf".to_owned())));
+        assert_eq!(download_console_line(None, &item(Failed { reason: "sem pasta".into() })),
+            Some(("download falhou", "nota.pdf: sem pasta".to_owned())), "negado já no início");
+        let done = item(Completed { path: "/d/nota.pdf".into() });
+        assert_eq!(download_console_line(Some(&InProgress), &done).map(|(level, _)| level), Some("download concluido"));
+        assert_eq!(download_console_line(Some(&done.state), &done), None, "aviso repetido não repete a linha");
+        assert_eq!(download_console_line(Some(&InProgress), &item(InProgress)), None);
     }
 
     #[test]

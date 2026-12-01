@@ -357,8 +357,11 @@ impl Starter {
             self.fresh(Kind::Pages, async |browser| {
                 let created = self.browser_call(browser, "Target.createBrowserContext", json!({"disposeOnDetach": true})).await?;
                 let context = created["browserContextId"].as_str().ok_or("createBrowserContext sem id")?.to_owned();
-                // O contexto próprio não herda a recusa do processo.
-                drop(browser.call(None, "Browser.setDownloadBehavior", json!({"behavior": "deny", "browserContextId": context})));
+                // O contexto próprio não herda a recusa do processo. Esperada: sem ela o download da página cairia na pasta
+                // do usuário sem ninguém acompanhar.
+                if let Err(e) = self.browser_call(browser, "Browser.setDownloadBehavior", json!({"behavior": "deny", "browserContextId": context})).await {
+                    crate::log_line(&format!("[nav] recusa de download no contexto da pagina da conversa falhou: {e}"));
+                }
                 let opened = self.open(browser, Context::Own(context.clone()), Some((html.clone(), width, background)), events.clone(), None).await;
                 // Falhou no meio: fechar o contexto fecha junto o alvo que já tenha nascido nele.
                 if opened.is_err() { drop(browser.call(None, "Target.disposeBrowserContext", json!({"browserContextId": context}))); }
@@ -753,8 +756,11 @@ impl Engine {
         }).detach();
     }
 
-    /// O Cancelar do painel; o fim chega ao canal de downloads com `Canceled`.
-    pub fn cancel_download(&self, guid: &str) { self.session.browser().cancel_download(guid); }
+    /// O Cancelar do painel; o fim chega ao canal de downloads com `Canceled`. O futuro diz se o Chromium recusou.
+    pub fn cancel_download(&self, guid: &str) -> impl Future<Output = Result<(), String>> + use<> { self.session.browser().cancel_download(guid) }
+
+    /// Fecha a página que a página de uma aba abriu, quando essa aba já fechou e ninguém vai adotá-la.
+    pub fn close_orphan(target: &str) { Browser::close_orphan(target); }
 
     fn adopt_as(&self, target: String, events: async_channel::Sender<Event>, downloads: Option<DownloadSink>, tab: bool)
         -> impl Future<Output = Result<Engine, String>> + use<> {

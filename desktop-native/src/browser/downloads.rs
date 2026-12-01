@@ -21,25 +21,56 @@ pub fn downloads_dir() -> PathBuf {
         .or_else(std::env::home_dir).unwrap_or_else(std::env::temp_dir)
 }
 
-/// Pasta oculta dentro da Downloads onde o arquivo fica enquanto baixa: mesma partição, concluir é um `rename`.
+/// Pasta oculta dentro da Downloads onde o arquivo fica enquanto baixa: mesma partição, concluir é um `rename`. Cada
+/// processo do app tem a sua, `<pid>`, dentro dela: uma execução de prova ao lado da principal não apaga o que a outra
+/// ainda baixa.
 pub const STAGING: &str = ".hangar-baixando";
 
-/// A pasta Downloads e a de preparo dentro dela. Na primeira chamada do processo a de preparo é esvaziada: o que sobrou
-/// de uma execução anterior é download que não terminou (o app caiu no meio). Depois disso nunca, porque pode haver
-/// download desta execução nela.
+/// A pasta Downloads e a de preparo deste processo. Na primeira chamada do processo as sobras saem: a pasta de um pid
+/// que não existe mais é de download que não terminou (o app caiu no meio), e a deste pid é de um processo antigo que
+/// teve o mesmo número. A de um processo vivo nunca.
 pub fn staging_dirs() -> io::Result<(PathBuf, PathBuf)> {
-    static CLEANED: std::sync::Once = std::sync::Once::new();
+    static SWEPT: std::sync::Once = std::sync::Once::new();
     let dest = downloads_dir();
-    let mut clean = false;
-    CLEANED.call_once(|| clean = true);
-    staging_in(dest, clean)
+    let mut sweep = false;
+    SWEPT.call_once(|| sweep = true);
+    staging_in(dest, std::process::id(), sweep.then_some(process_exists as fn(u32) -> bool))
 }
 
-fn staging_in(dest: PathBuf, clean: bool) -> io::Result<(PathBuf, PathBuf)> {
-    let staging = dest.join(STAGING);
-    if clean { let _ = std::fs::remove_dir_all(&staging); }
-    std::fs::create_dir_all(&staging)?;
-    Ok((dest, staging))
+fn staging_in(dest: PathBuf, pid: u32, sweep: Option<fn(u32) -> bool>) -> io::Result<(PathBuf, PathBuf)> {
+    let root = dest.join(STAGING);
+    if let Some(alive) = sweep { sweep_leftovers(&root, pid, alive); }
+    let own = root.join(pid.to_string());
+    std::fs::create_dir_all(&own)?;
+    Ok((dest, own))
+}
+
+/// Apaga em `root` a pasta de cada pid sem processo, a deste pid e o que não é pasta de pid (arquivo solto do formato
+/// anterior, sem pasta por processo).
+fn sweep_leftovers(root: &Path, pid: u32, alive: fn(u32) -> bool) {
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let owner = entry.file_name().to_str().and_then(|n| n.parse::<u32>().ok());
+        if owner.is_some_and(|other| other != pid && alive(other)) { continue; }
+        let dir = entry.file_type().is_ok_and(|t| t.is_dir());
+        let removed = if dir { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+        if let Err(e) = removed { crate::log_line(&format!("[nav] sobra da pasta de preparo {} nao apagada: {e}", path.display())); }
+    }
+}
+
+/// O processo `pid` existe. Sem `/proc` para ler (Linux), conta como existente: a pasta dele fica.
+fn process_exists(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    { !Path::new("/proc/self").exists() || Path::new(&format!("/proc/{pid}")).exists() }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+        let pid = Pid::from_u32(pid);
+        let mut system = System::new();
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing());
+        system.process(pid).is_some()
+    }
 }
 
 /// Nome vindo da página pronto para ser gravado em qualquer sistema: só o último pedaço do caminho, sem caractere que o
@@ -110,18 +141,23 @@ fn move_with(from: &Path, to: &Path, rename: impl Fn(&Path, &Path) -> io::Result
 /// Arquivo concluído em `from` (a pasta de preparo) levado a `dest` com o nome `name` (já limpo), ou `nome (1).ext`
 /// se ele já existe. O nome só é reservado agora: o app que cai no meio do download não deixa um arquivo vazio com o
 /// nome real, só o de preparo, que a próxima execução apaga. Devolve o caminho final e, se houver, o erro de apagar o
-/// de preparo (ver `move_into`). Na falha nada fica: nem a reserva (vazia ou com cópia pela metade), nem o de preparo.
+/// de preparo (ver `move_into`). Na falha a reserva sai e o de preparo fica, que é a única cópia do que se baixou: o
+/// erro diz onde ele está.
 pub fn settle(dest: &Path, name: &str, from: &Path) -> io::Result<(PathBuf, Option<io::Error>)> {
-    let (path, file) = reserve(dest, name)?;
+    settle_with(dest, name, from, move_into)
+}
+
+fn settle_with(dest: &Path, name: &str, from: &Path, mover: impl Fn(&Path, &Path) -> io::Result<Option<io::Error>>)
+    -> io::Result<(PathBuf, Option<io::Error>)> {
+    let kept = |e: io::Error| if from.exists() {
+        io::Error::new(e.kind(), format!("{e}; o arquivo baixado ficou em {} (sai quando o app abrir de novo)", from.display()))
+    } else { e };
+    let (path, file) = reserve(dest, name).map_err(&kept)?;
     drop(file);
-    match move_into(from, &path) {
-        Ok(left) => Ok((path, left)),
-        Err(e) => {
-            let _ = std::fs::remove_file(&path);
-            let _ = std::fs::remove_file(from);
-            Err(e)
-        }
-    }
+    mover(from, &path).map(|left| (path.clone(), left)).map_err(|e| {
+        let _ = std::fs::remove_file(&path);
+        kept(e)
+    })
 }
 
 #[cfg(test)]
@@ -229,7 +265,7 @@ mod tests {
     #[test]
     fn settle_reserves_the_name_only_at_the_end_and_cleans_up_on_failure() {
         let dir = tempfile::tempdir().unwrap();
-        let (dest, staging) = staging_in(dir.path().to_path_buf(), false).unwrap();
+        let (dest, staging) = staging_in(dir.path().to_path_buf(), 7, None).unwrap();
         std::fs::write(dest.join("nota.pdf"), "antigo").unwrap();
         let from = staging.join("g1");
         std::fs::write(&from, "novo").unwrap();
@@ -244,13 +280,43 @@ mod tests {
     }
 
     #[test]
-    fn staging_is_emptied_only_when_asked() {
+    fn a_failed_copy_keeps_the_downloaded_file_and_says_where() {
         let dir = tempfile::tempdir().unwrap();
-        let (_, staging) = staging_in(dir.path().to_path_buf(), false).unwrap();
-        std::fs::write(staging.join("sobra"), "meio").unwrap();
-        staging_in(dir.path().to_path_buf(), false).unwrap();
-        assert!(staging.join("sobra").exists(), "download desta execução fica");
-        staging_in(dir.path().to_path_buf(), true).unwrap();
-        assert!(staging.is_dir() && !staging.join("sobra").exists(), "a subida apaga o que sobrou da anterior");
+        let (dest, staging) = staging_in(dir.path().to_path_buf(), 7, None).unwrap();
+        let from = staging.join("g1");
+        std::fs::write(&from, "inteiro").unwrap();
+        // Disco cheio na pasta Downloads: o rename e a cópia falham.
+        let e = settle_with(&dest, "nota.pdf", &from, |_, _| Err(io::Error::from(io::ErrorKind::StorageFull))).unwrap_err();
+        assert_eq!(std::fs::read_to_string(&from).unwrap(), "inteiro", "a única cópia fica");
+        assert!(e.to_string().contains(&from.display().to_string()), "{e}");
+        assert!(!dest.join("nota.pdf").exists(), "a reserva sai");
+    }
+
+    fn odd(pid: u32) -> bool { pid % 2 == 1 }
+
+    #[test]
+    fn each_process_has_its_own_staging_folder_and_only_dead_ones_are_swept() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(STAGING);
+        // 11 vivo, 12 morto, 8 é este pid (sobra de um processo antigo com o mesmo número), e um solto do formato anterior.
+        for pid in ["11", "12", "8"] {
+            std::fs::create_dir_all(root.join(pid)).unwrap();
+            std::fs::write(root.join(pid).join("guid"), "meio").unwrap();
+        }
+        std::fs::write(root.join("guid-antigo"), "meio").unwrap();
+        let (_, own) = staging_in(dir.path().to_path_buf(), 8, Some(odd)).unwrap();
+        assert_eq!(own, root.join("8"));
+        assert!(root.join("11").join("guid").exists(), "a de um processo vivo nunca sai");
+        assert!(!root.join("12").exists() && !root.join("guid-antigo").exists());
+        assert!(own.is_dir() && !own.join("guid").exists());
+        // Depois da subida, nada é varrido: o download desta execução fica.
+        std::fs::write(own.join("agora"), "meio").unwrap();
+        staging_in(dir.path().to_path_buf(), 8, None).unwrap();
+        assert!(own.join("agora").exists());
+    }
+
+    #[test]
+    fn this_process_exists() {
+        assert!(process_exists(std::process::id()));
     }
 }

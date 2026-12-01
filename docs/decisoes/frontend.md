@@ -536,14 +536,20 @@ nativo (Linux e Windows) passa a baixar arquivos e ganha as abas que só o Elect
 
 - **Só o painel baixa.** A página da conversa (`html_render`, também a aberta por `url` no Chromium
   do painel) e o Chromium das páginas seguem recusando, com `browser_download_denied`.
-- **Linux:** `allowAndName` com pasta de preparo oculta dentro da própria pasta Downloads
-  (`.hangar-baixando/`, mesma partição; sobras apagadas na subida). No fim o arquivo é movido para
-  Downloads; se o `rename` falhar mesmo assim, copia e apaga. O dono é a aba cuja sessão recebeu o
+- **Linux:** `allowAndName` com pasta de preparo oculta dentro da própria pasta Downloads, uma por
+  processo (`.hangar-baixando/<pid>/`, mesma partição). Na subida saem só as pastas de pid sem
+  processo vivo (e a do próprio pid, de um processo antigo com o mesmo número): uma execução de prova
+  ao lado da principal não apaga o download da outra. No fim o arquivo é movido para Downloads; se o
+  `rename` falhar mesmo assim, copia e apaga. Cópia que falha não apaga o de preparo, única cópia, e a
+  falha diz onde ele ficou. Sem pasta de preparo o download é negado com aviso (`deny` com
+  `eventsEnabled`): a aba mostra a falha e a pasta é procurada de novo a cada download. O dono é a aba cuja sessão recebeu o
   `Page.downloadWillBegin`, ou, pelo `Browser.downloadWillBegin`, o alvo do app ou o alvo cujo
   `openerId` é aba conhecida (link `_blank` que vira download). Download sem dono é cancelado e vai
   ao diário.
 - **Windows:** um ouvinte cru `ICoreWebView2_4::add_DownloadStarting` por WebView dá caminho,
-  `SetHandled`, andamento e `Cancel`; os handlers de download do wry ficam desligados.
+  `SetHandled`, andamento e `Cancel`; os handlers de download do wry ficam desligados. O WebView2
+  recusando o caminho de preparo cancela o download e mostra a falha; ouvinte que não registra avisa
+  na aba (`browser_downloads_unwatched`).
 - **Nome limpo e único:** sem separador, sem `..`, sem nome reservado do Windows, até 200 bytes
   mantendo a extensão, vazio vira `download`. Nome repetido ganha ` (1)`, reservado por criação
   exclusiva, para dois downloads nunca ficarem com o mesmo nome. Pasta: a de downloads do sistema
@@ -551,9 +557,11 @@ nativo (Linux e Windows) passa a baixar arquivos e ganha as abas que só o Elect
 - **Abrir pede confirmação para executável ou script** (`.exe .msi .bat .cmd .ps1 .vbs .js .jar .sh
   .AppImage .run .deb .rpm`, ou arquivo com bit de execução no Linux); o resto abre direto. Mostrar na
   pasta nunca pergunta.
-- **O agente acha o arquivo** pela linha do `console` a cada conclusão e pelo verbo `downloads`:
+- **O agente acha o arquivo** pela linha do `console` a cada fim (`download concluido`,
+  `download falhou`, `download cancelado`) e pelo verbo `downloads`:
   uma linha por download, `{estado} {caminho ou nome}  {tamanho}  {url}`; sem nenhum,
-  `nenhum download nesta sessao`.
+  `nenhum download nesta sessao`. A lista guarda 50; passou disso, sai o mais antigo já terminado,
+  nunca um em andamento.
 - **Fora:** download iniciado pela tela remota do celular cai no PC sem aviso no celular; lista de
   abas na tela remota; `createTarget`/`getTargets` do `/cdp/browser` mapeando para abas.
 
@@ -568,11 +576,16 @@ injeta valem para todos os clientes.
 - **Diálogos:** `alert`, `confirm` e `prompt` aparecem como caixa dentro do cartão e da tela cheia
   do nativo, que respondem pelo `answer_dialog` do motor; no Windows, a página ganha o ouvinte de
   diálogo. Antes o leitor não via a pergunta, e o script da página ficava esperando a resposta.
-- **Armazenamento:** o `HOST` testa `localStorage`, `sessionStorage` e `document.cookie`; se algum
-  lança (documento sem origem), troca por um armazenamento em memória, que some ao recarregar.
+- **Armazenamento:** o `HOST` lê `localStorage`, `sessionStorage` e `document.cookie`; se a leitura
+  lança `SecurityError` ou volta nula (documento sem origem), troca por um armazenamento em memória,
+  que some ao recarregar. Cota cheia não troca. O de memória tem a forma de um `Storage` (Proxy sobre
+  um `Map`): `getItem`/`setItem`, propriedade, `delete`, `Object.keys` e `for…in`.
 - **Formulário:** sandbox da casca `allow-scripts allow-forms allow-modals allow-popups` e do PWA
-  `allow-scripts allow-forms allow-modals`. O `HOST` cancela o envio do `submit` na bolha (a página
-  fica e o `onsubmit` roda), menos `<form method="dialog">`, que fecha o `<dialog>`.
+  `allow-scripts allow-forms allow-modals`. O `HOST` ouve o `submit` em captura na janela e cancela
+  o envio no fim da propagação, ou já quando a página a para (a página fica e o `onsubmit` roda sem
+  ver `defaultPrevented`, que faria biblioteca de formulário desistir), menos
+  `<form method="dialog">`, que fecha o `<dialog>`. `form.submit()`, que não dispara o evento,
+  vira nada fora de `method="dialog"`.
 - **Copiar:** `navigator.clipboard.writeText` tenta o original; só se faltar ou recusar manda
   `ui/copy`, que nativo, casca, PWA e Expo gravam na área de transferência só dentro do prazo do
   gesto do leitor.

@@ -124,7 +124,7 @@ impl Engine {
     pub fn prepare(window: &Window, cx: &App) -> Result<Starter, String> {
         // O que sobrou na pasta de preparo de uma execução que caiu sai na primeira vez (ver `staging_dirs`).
         #[cfg(target_os = "windows")]
-        if let Err(e) = super::downloads::staging_dirs() { eprintln!("[nav] pasta de preparo dos downloads: {e}"); }
+        if let Err(e) = super::downloads::staging_dirs() { crate::log_line(&format!("[nav] pasta de preparo dos downloads: {e}")); }
         // Caminho completo: a `Window` tem um `window_handle()` próprio, que devolve o identificador da GPUI.
         Ok(Starter {
             parent: HasWindowHandle::window_handle(window).map_err(|e| e.to_string())?.as_raw(),
@@ -264,7 +264,7 @@ impl Starter {
             }
             watch_native(&view, &on_native.0, &on_native.1);
             watch_close(&view, &on_native.1);
-            watch_downloads(&view, &downloads, &self.downloads);
+            watch_downloads(&view, &downloads, &self.downloads, &on_native.0, &on_native.1);
             if let Err(e) = listened { eprintln!("[nav] queda da pagina sem ouvinte: {e}"); }
             cdp.fire("Page.enable", serde_json::json!({}));
             cdp.fire("Inspector.enable", serde_json::json!({}));
@@ -386,17 +386,25 @@ fn read_text(read: impl FnOnce(*mut windows::core::PWSTR) -> windows::core::Resu
 /// Download pelo ouvinte cru do WebView2. O do wry vem ligado por padrão e roda antes, só confirmando o caminho que o
 /// WebView2 sugeriu; este roda depois e o troca pelo da pasta de preparo (`downloads::staging_dirs`, a mesma do Linux).
 /// O nome final, limpo e único, só é reservado no fim (`downloads::settle`), e o andamento vai ao canal do painel
-/// (`sink`), que sobrevive à aba.
+/// (`sink`), que sobrevive à aba. Sem o ouvinte, a aba avisa: o download não apareceria na lista.
 #[cfg(target_os = "windows")]
-fn watch_downloads(view: &WebView, sink: &DownloadSink, downloads: &Downloads) {
+fn watch_downloads(view: &WebView, sink: &DownloadSink, downloads: &Downloads, state: &Rc<RefCell<model::PageState>>,
+    events: &async_channel::Sender<Event>) {
     use std::sync::atomic::{AtomicU64, Ordering};
     use webview2_com::{DownloadStartingEventHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2_4};
     use windows::core::Interface;
     use wry::WebViewExtWindows;
     static NEXT: AtomicU64 = AtomicU64::new(1);
+    let unwatched = |e: &windows::core::Error| {
+        crate::log_line(&format!("[nav] download sem ouvinte: {}", e.message()));
+        let mut page = state.borrow_mut();
+        page.notice = Some(crate::i18n::tr("browser_downloads_unwatched"));
+        page.notice_seq += 1;
+        send(events, &page);
+    };
     let core = match view.webview().cast::<ICoreWebView2_4>() {
         Ok(core) => core,
-        Err(e) => return eprintln!("[nav] download sem ouvinte: {}", e.message()),
+        Err(e) => return unwatched(&e),
     };
     let (sink, downloads) = (sink.clone(), downloads.clone());
     let starting = DownloadStartingEventHandler::create(Box::new(move |_, args| {
@@ -410,23 +418,27 @@ fn watch_downloads(view: &WebView, sink: &DownloadSink, downloads: &Downloads) {
         let total = unsafe { operation.TotalBytesToReceive(&mut total) }.ok().and_then(|()| u64::try_from(total).ok());
         let guid = format!("w{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let name = super::downloads::clean_name(std::path::Path::new(&suggested).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()).as_str());
-        let mut download = model::Download { guid: guid.clone(), file: name, url, received: 0, total, state: model::DownloadState::InProgress };
+        let download = model::Download { guid: guid.clone(), file: name, url, received: 0, total, state: model::DownloadState::InProgress };
+        // Sem a pasta de preparo, ou sem o WebView2 aceitar o caminho dela, o download seguiria para fora dela sem
+        // ninguém acompanhar: cancela, e a aba mostra a falha.
+        let refuse = |mut download: model::Download, reason: String, partial: Option<&std::path::Path>| {
+            // SAFETY: idem.
+            let _ = unsafe { args.SetCancel(true).and_then(|()| args.SetHandled(true)) };
+            if let Some(partial) = partial { let _ = std::fs::remove_file(partial); }
+            crate::log_line(&format!("[nav] download {} negado: {reason}", download.guid));
+            download.state = model::DownloadState::Failed { reason };
+            sink.send(download);
+        };
         let (dest, staging) = match super::downloads::staging_dirs() {
             Ok(dirs) => dirs,
-            Err(e) => {
-                // SAFETY: idem.
-                unsafe { args.SetCancel(true)?; args.SetHandled(true)?; }
-                download.state = model::DownloadState::Failed { reason: e.to_string() };
-                sink.send(download);
-                return Ok(());
-            }
+            Err(e) => { refuse(download, e.to_string(), None); return Ok(()); }
         };
         let partial = staging.join(&guid);
         // SAFETY: idem.
-        unsafe {
-            args.SetResultFilePath(&windows::core::HSTRING::from(partial.as_path()))?;
-            args.SetHandled(true)?;
-        }
+        let taken = unsafe {
+            args.SetResultFilePath(&windows::core::HSTRING::from(partial.as_path())).and_then(|()| args.SetHandled(true))
+        };
+        if let Err(e) = taken { refuse(download, e.message().to_string(), Some(partial.as_path())); return Ok(()); }
         sink.send(download.clone());
         follow_download(&operation, download, partial, dest, &sink, Rc::downgrade(&downloads));
         downloads.borrow_mut().insert(guid, operation);
@@ -434,7 +446,7 @@ fn watch_downloads(view: &WebView, sink: &DownloadSink, downloads: &Downloads) {
     }));
     let mut token = 0i64;
     // SAFETY: thread da interface; o handler vive enquanto o WebView2 o segurar.
-    if let Err(e) = unsafe { core.add_DownloadStarting(&starting, &mut token) } { eprintln!("[nav] download sem ouvinte: {}", e.message()); }
+    if let Err(e) = unsafe { core.add_DownloadStarting(&starting, &mut token) } { unwatched(&e); }
 }
 
 /// Bytes e fim de um download. No fim o arquivo sai do preparo para um nome livre em `dest`; cancelado ou falho, o de
@@ -445,6 +457,7 @@ fn follow_download(operation: &webview2_com::Microsoft::Web::WebView2::Win32::IC
     use webview2_com::{BytesReceivedChangedEventHandler, StateChangedEventHandler, Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON, COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED, COREWEBVIEW2_DOWNLOAD_STATE,
         COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED}};
+    let (guid, unfollowed) = (download.guid.clone(), download.clone());
     let current = Rc::new(RefCell::new((download, std::time::Instant::now())));
     let (shared, sender) = (current.clone(), sink.clone());
     let bytes = BytesReceivedChangedEventHandler::create(Box::new(move |operation, _| {
@@ -465,15 +478,20 @@ fn follow_download(operation: &webview2_com::Microsoft::Web::WebView2::Win32::IC
     let (shared, sender) = (current, sink.clone());
     let state = StateChangedEventHandler::create(Box::new(move |operation, _| {
         let Some(operation) = operation else { return Ok(()) };
-        let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
-        let mut received = 0i64;
-        // SAFETY: idem.
-        unsafe { operation.State(&mut state)?; operation.BytesReceived(&mut received)?; }
         let mut download = shared.borrow().0.clone();
         if download.state != model::DownloadState::InProgress { return Ok(()); }
-        download.received = u64::try_from(received).unwrap_or(download.received);
-        download.state = if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
-            match super::downloads::settle(&dest, &download.file, &partial) {
+        let (mut state, mut received) = (COREWEBVIEW2_DOWNLOAD_STATE::default(), 0i64);
+        // SAFETY: idem.
+        let read = unsafe { operation.State(&mut state).and_then(|()| operation.BytesReceived(&mut received)) };
+        if read.is_ok() { download.received = u64::try_from(received).unwrap_or(download.received); }
+        download.state = match read {
+            // Sem o estado a linha ficaria em "baixando" para sempre: falha, e a operação para.
+            Err(e) => {
+                // SAFETY: idem.
+                let _ = unsafe { operation.Cancel() };
+                model::DownloadState::Failed { reason: format!("webview2_state: {}", e.message()) }
+            }
+            Ok(()) if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED => match super::downloads::settle(&dest, &download.file, &partial) {
                 Ok((path, left)) => {
                     if let Some(e) = left {
                         crate::log_line(&format!("[nav] download copiado para {}, mas o arquivo de preparo ficou: {e}", path.display()));
@@ -481,17 +499,21 @@ fn follow_download(operation: &webview2_com::Microsoft::Web::WebView2::Win32::IC
                     model::DownloadState::Completed { path }
                 }
                 Err(e) => model::DownloadState::Failed { reason: e.to_string() },
+            },
+            Ok(()) if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED => {
+                let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+                // SAFETY: idem.
+                let read = unsafe { operation.InterruptReason(&mut reason) };
+                let _ = std::fs::remove_file(&partial);
+                match read {
+                    Ok(()) if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED => model::DownloadState::Canceled,
+                    Ok(()) => model::DownloadState::Failed { reason: format!("webview2_interrupt_{}", reason.0) },
+                    Err(e) => model::DownloadState::Failed { reason: format!("webview2_interrupt: {}", e.message()) },
+                }
             }
-        } else if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
-            let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
-            // SAFETY: idem.
-            unsafe { operation.InterruptReason(&mut reason)?; }
-            let _ = std::fs::remove_file(&partial);
-            if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED { model::DownloadState::Canceled }
-            else { model::DownloadState::Failed { reason: format!("webview2_interrupt_{}", reason.0) } }
-        } else {
-            return Ok(());
+            Ok(()) => return Ok(()),
         };
+        if let model::DownloadState::Failed { reason } = &download.state { crate::log_line(&format!("[nav] download {} falhou: {reason}", download.guid)); }
         shared.borrow_mut().0 = download.clone();
         if let Some(downloads) = downloads.upgrade() { downloads.borrow_mut().remove(&download.guid); }
         sender.send(download);
@@ -500,8 +522,17 @@ fn follow_download(operation: &webview2_com::Microsoft::Web::WebView2::Win32::IC
     let mut token = 0i64;
     // SAFETY: thread da interface; os handlers vivem enquanto a operação os segurar.
     unsafe {
-        if let Err(e) = operation.add_BytesReceivedChanged(&bytes, &mut token) { eprintln!("[nav] andamento do download sem ouvinte: {}", e.message()); }
-        if let Err(e) = operation.add_StateChanged(&state, &mut token) { eprintln!("[nav] fim do download sem ouvinte: {}", e.message()); }
+        if let Err(e) = operation.add_BytesReceivedChanged(&bytes, &mut token) {
+            crate::log_line(&format!("[nav] andamento do download {guid} sem ouvinte: {}", e.message()));
+        }
+        // Sem o fim, o arquivo nunca sairia do preparo e a linha ficaria em "baixando": para já e mostra a falha.
+        if let Err(e) = operation.add_StateChanged(&state, &mut token) {
+            crate::log_line(&format!("[nav] fim do download {guid} sem ouvinte: {}", e.message()));
+            let _ = operation.Cancel();
+            let mut failed = unfollowed;
+            failed.state = model::DownloadState::Failed { reason: format!("webview2_state_handler: {}", e.message()) };
+            sink.send(failed);
+        }
     }
 }
 

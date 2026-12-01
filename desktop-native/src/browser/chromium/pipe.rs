@@ -171,8 +171,10 @@ struct Downloads {
     /// guid → dona e o estado. A dona é copiada no início: a aba pode fechar no meio, e o andamento e o Cancelar (que
     /// pede o contexto) ainda são dela. Sem dona ainda: o aviso da página não chegou.
     active: HashMap<String, (Option<Owner>, model::Download)>,
-    /// Cancelados por não ter aba dona: o resto do andamento deles não é cancelado de novo.
+    /// Cancelados por não ter aba dona, ou negados sem pasta de preparo: o resto do andamento deles é ignorado.
     refused: HashSet<String>,
+    /// Procura a pasta de preparo de novo enquanto ela falta; o teste troca por uma que não toca o disco.
+    find_dirs: fn() -> Result<(PathBuf, PathBuf), String>,
     diary: fn(&str),
 }
 
@@ -185,7 +187,7 @@ struct Owner {
 impl Downloads {
     fn new() -> Self {
         Downloads { dirs: None, owners: HashMap::new(), openers: HashMap::new(), shown: HashSet::new(), sessions: HashMap::new(),
-            active: HashMap::new(), refused: HashSet::new(), diary: diary_line }
+            active: HashMap::new(), refused: HashSet::new(), find_dirs: staging_dirs, diary: diary_line }
     }
 }
 
@@ -195,24 +197,31 @@ fn diary_line(line: &str) {
 }
 
 /// `Browser.setDownloadBehavior`: com pasta de preparo o Chromium grava `<pasta>/<guid>` e avisa o andamento; sem ela,
-/// nega. Por contexto: o de um servidor remoto não herda o do perfil.
-fn download_behavior(staging: Option<&str>, context: Option<&str>) -> Value {
+/// nega. `watch` (o painel): negado ainda avisa o início, para a aba mostrar a falha e a pasta ser procurada de novo.
+/// Por contexto: o de um servidor remoto não herda o do perfil.
+fn download_behavior(staging: Option<&str>, watch: bool, context: Option<&str>) -> Value {
     let mut params = match staging {
         Some(path) => json!({"behavior": "allowAndName", "downloadPath": path, "eventsEnabled": true}),
+        None if watch => json!({"behavior": "deny", "eventsEnabled": true}),
         None => json!({"behavior": "deny"}),
     };
     if let Some(context) = context { params["browserContextId"] = context.into(); }
     params
 }
 
-/// A pasta Downloads e a de preparo dentro dela (`downloads::staging_dirs`). Sem ela, o download é negado.
-fn staging_dirs() -> Option<(PathBuf, PathBuf)> {
+/// A pasta Downloads e a de preparo deste processo (`downloads::staging_dirs`). Sem ela, o download é negado.
+fn staging_dirs() -> Result<(PathBuf, PathBuf), String> {
     match downloads::staging_dirs() {
         // O caminho vai ao Chromium em JSON: fora de UTF-8 não dá para dizer.
-        Ok((dest, staging)) if staging.to_str().is_some() => Some((dest, staging)),
-        Ok(_) => { diary_line("[nav] pasta de downloads fora de UTF-8: download negado"); None }
-        Err(e) => { diary_line(&format!("[nav] sem pasta de preparo dos downloads ({e}): download negado")); None }
+        Ok((dest, staging)) if staging.to_str().is_some() => Ok((dest, staging)),
+        Ok(_) => Err("pasta de downloads fora de UTF-8".into()),
+        Err(e) => Err(format!("sem pasta de preparo dos downloads ({e})")),
     }
+}
+
+fn new_download(guid: &str, params: &Value, state: model::DownloadState) -> model::Download {
+    model::Download { guid: guid.to_owned(), file: downloads::clean_name(params["suggestedFilename"].as_str().unwrap_or("")),
+        url: params["url"].as_str().unwrap_or("").to_owned(), received: 0, total: None, state }
 }
 
 /// O guid vira nome de arquivo na pasta de preparo: só o formato que o Chromium usa.
@@ -291,8 +300,8 @@ impl Browser {
         let targets = self.call(None, "Target.getTargets", json!({}));
         // Sem isto o download cai na pasta do usuário sem ninguém acompanhar: no painel ele vai à pasta de preparo e é
         // acompanhado aqui; nas páginas da conversa, negado. Faz parte do aperto de mão, com o mesmo prazo.
-        let dirs = kind.downloads().then(staging_dirs).flatten();
-        let behavior = download_behavior(dirs.as_ref().and_then(|(_, staging)| staging.to_str()), None);
+        let dirs = kind.downloads().then(|| staging_dirs().inspect_err(|e| diary_line(&format!("[nav] {e}: download negado"))).ok()).flatten();
+        let behavior = download_behavior(dirs.as_ref().and_then(|(_, staging)| staging.to_str()), kind.downloads(), None);
         self.downloads.borrow_mut().dirs = dirs;
         let downloads = self.call(None, "Browser.setDownloadBehavior", behavior);
         let (weak, timer, bin) = (Rc::downgrade(self), background.timer(LAUNCH_WAIT), bin.display().to_string());
@@ -355,13 +364,14 @@ impl Browser {
             let call = self.call(None, "Target.createBrowserContext",
                 json!({"proxyServer": format!("socks5://127.0.0.1:{port}"), "proxyBypassList": bypass}));
             let weak = Rc::downgrade(self);
-            let staging = self.downloads.borrow().dirs.as_ref().and_then(|(_, staging)| staging.to_str().map(str::to_owned));
             async move {
                 let created = call.await.and_then(|r| r["browserContextId"].as_str().map(str::to_owned).ok_or_else(|| "createBrowserContext sem id".into()));
                 if created.is_err() && let Some(browser) = weak.upgrade() { browser.proxied.borrow_mut().remove(&port); }
-                // O download é por contexto: o do servidor remoto não herda o do perfil.
+                // O download é por contexto: o do servidor remoto não herda o do perfil. A pasta é lida agora: ela pode ter
+                // voltado enquanto o contexto nascia.
                 if let Ok(context) = &created && let Some(browser) = weak.upgrade() {
-                    let behavior = browser.call(None, "Browser.setDownloadBehavior", download_behavior(staging.as_deref(), Some(context.as_str())));
+                    let staging = browser.downloads.borrow().dirs.as_ref().and_then(|(_, staging)| staging.to_str().map(str::to_owned));
+                    let behavior = browser.call(None, "Browser.setDownloadBehavior", download_behavior(staging.as_deref(), true, Some(context.as_str())));
                     drop(browser);
                     if let Err(e) = behavior.await { diary_line(&format!("[nav] download no contexto do servidor remoto: {e}")); }
                 }
@@ -397,6 +407,15 @@ impl Browser {
         downloads.diary = diary;
     }
 
+    /// Sem pasta de preparo, procurada de novo por `find` a cada download.
+    #[cfg(test)]
+    pub(crate) fn contract_no_staging(&self, find: fn() -> Result<(PathBuf, PathBuf), String>, diary: fn(&str)) {
+        let mut downloads = self.downloads.borrow_mut();
+        downloads.dirs = None;
+        downloads.find_dirs = find;
+        downloads.diary = diary;
+    }
+
     pub fn port(&self) -> Port { Port(self.wire.clone()) }
 
     pub fn own(&self, target: &str, owned: bool) {
@@ -413,6 +432,11 @@ impl Browser {
         self.downloads.borrow_mut().owners.insert(target.to_owned(), Owner { sink: Rc::new(sink), context: context.map(str::to_owned) });
     }
 
+    /// Página do Chromium do painel que nenhum motor vai adotar: fecha, se o processo ainda existe.
+    pub fn close_orphan(target: &str) {
+        if let Some(browser) = Self::current(Kind::Panel) { drop(browser.call(None, "Target.closeTarget", json!({"targetId": target}))); }
+    }
+
     /// A aba saiu: download novo nela não tem mais dona. O que ela já baixava segue com a dona copiada no início.
     pub fn drop_downloads(&self, target: &str) { self.downloads.borrow_mut().owners.remove(target); }
 
@@ -420,12 +444,26 @@ impl Browser {
     pub fn mark_shown(&self, target: &str) { self.downloads.borrow_mut().shown.insert(target.to_owned()); }
 
     /// O botão Cancelar do painel; o `Browser.downloadProgress` `canceled` avisa a aba. O contexto vem do início do
-    /// download: a aba que o pediu pode já ter fechado.
-    pub fn cancel_download(&self, guid: &str) {
+    /// download: a aba que o pediu pode já ter fechado. O pedido sai já; o futuro diz se o Chromium recusou.
+    pub fn cancel_download(&self, guid: &str) -> impl Future<Output = Result<(), String>> + use<> {
         let context = self.downloads.borrow().active.get(guid).and_then(|(owner, _)| owner.as_ref()?.context.clone());
         let mut params = json!({"guid": guid});
         if let Some(context) = context { params["browserContextId"] = context.into(); }
-        drop(self.call(None, "Browser.cancelDownload", params));
+        let call = self.call(None, "Browser.cancelDownload", params);
+        async move { call.await.map(|_| ()) }
+    }
+
+    /// A pasta de preparo voltou: o perfil e cada contexto de servidor remoto já criado passam a baixar nela.
+    fn allow_downloads(&self, dirs: (PathBuf, PathBuf)) {
+        let staging = dirs.1.to_str().map(str::to_owned);
+        let diary = self.downloads.borrow().diary;
+        self.downloads.borrow_mut().dirs = Some(dirs);
+        let proxied: Vec<String> = self.proxied.borrow().values().filter_map(|c| c.peek()?.as_ref().ok().cloned()).collect();
+        for context in std::iter::once(None).chain(proxied.iter().map(|c| Some(c.as_str()))) {
+            self.wire.send(None, "Browser.setDownloadBehavior", download_behavior(staging.as_deref(), true, context), Some(Box::new(move |reply| {
+                if let Err(e) = reply { diary(&format!("[nav] a pasta de preparo voltou, mas o download segue negado: {e}")); }
+            })));
+        }
     }
 
     /// `Page.downloadWillBegin` traz a sessão (a aba que pediu); `Browser.downloadWillBegin`, o quadro, que no frame
@@ -433,12 +471,23 @@ impl Browser {
     fn download_begins(&self, params: &Value, frame: Option<&str>) {
         let Some(guid) = params["guid"].as_str().filter(|g| valid_guid(g)) else { return };
         let mut downloads = self.downloads.borrow_mut();
-        if downloads.dirs.is_none() || downloads.refused.contains(guid) { return; }
+        if downloads.refused.contains(guid) { return; }
         let found = frame.and_then(|f| downloads.owner_of(f)).and_then(|(o, empty)| Some((downloads.owners.get(&o)?.clone(), empty)));
-        let entry = downloads.active.entry(guid.to_owned()).or_insert_with(|| (None, model::Download {
-            guid: guid.to_owned(), file: downloads::clean_name(params["suggestedFilename"].as_str().unwrap_or("")),
-            url: params["url"].as_str().unwrap_or("").to_owned(), received: 0, total: None, state: model::DownloadState::InProgress,
-        }));
+        if downloads.dirs.is_none() {
+            // Sem pasta de preparo o Chromium já negou este: a aba vê a falha, e a pasta é procurada de novo para o próximo.
+            let Some((owner, empty)) = found else { return };
+            downloads.refused.insert(guid.to_owned());
+            let (find, diary) = (downloads.find_dirs, downloads.diary);
+            drop(downloads);
+            let reason = match find() {
+                Ok(dirs) => { self.allow_downloads(dirs); "a pasta de downloads voltou: baixe de novo".to_owned() }
+                Err(e) => e,
+            };
+            diary(&format!("[nav] download {guid} negado: {reason}"));
+            if let Some(empty) = empty { drop(self.call(None, "Target.closeTarget", json!({"targetId": empty}))); }
+            return (owner.sink)(new_download(guid, params, model::DownloadState::Failed { reason }));
+        }
+        let entry = downloads.active.entry(guid.to_owned()).or_insert_with(|| (None, new_download(guid, params, model::DownloadState::InProgress)));
         if entry.0.is_some() { return; }
         let Some((owner, empty)) = found else { return };
         entry.0 = Some(owner.clone());
@@ -451,14 +500,17 @@ impl Browser {
     fn download_progress(&self, params: &Value) {
         let Some(guid) = params["guid"].as_str().filter(|g| valid_guid(g)) else { return };
         let mut downloads = self.downloads.borrow_mut();
-        let Some((dest, staging)) = downloads.dirs.clone() else { return };
         let state = params["state"].as_str().unwrap_or("inProgress");
         let finished = state != "inProgress";
-        let partial = staging.join(guid);
         if downloads.refused.contains(guid) {
-            if finished { downloads.refused.remove(guid); let _ = std::fs::remove_file(&partial); }
+            if finished {
+                downloads.refused.remove(guid);
+                if let Some((_, staging)) = &downloads.dirs { let _ = std::fs::remove_file(staging.join(guid)); }
+            }
             return;
         }
+        let Some((dest, staging)) = downloads.dirs.clone() else { return };
+        let partial = staging.join(guid);
         let owner = downloads.active.get(guid).and_then(|(owner, _)| owner.clone());
         let Some(owner) = owner else {
             // Nenhuma aba pediu: a página da conversa aberta por endereço, ou um quadro que nenhuma aba conhece.
@@ -1173,7 +1225,7 @@ mod tests {
     fn the_panel_cancels_in_the_tab_context() {
         let t = tabs();
         t.begin(&t.b, "TB", "g7", "d.bin");
-        t.b.browser().cancel_download("g7");
+        drop(t.b.browser().cancel_download("g7"));
         let sent = t.sent();
         assert!(sent.iter().any(|m| m["method"] == "Browser.cancelDownload" && m["params"] == json!({"guid": "g7", "browserContextId": "CTX"})), "{sent:?}");
     }
@@ -1201,7 +1253,7 @@ mod tests {
         let t = tabs();
         t.begin(&t.b, "TB", "g10", "d.bin");
         t.b.browser().drop_downloads("TB");
-        t.b.browser().cancel_download("g10");
+        drop(t.b.browser().cancel_download("g10"));
         let sent = t.sent();
         assert!(sent.iter().any(|m| m["method"] == "Browser.cancelDownload" && m["params"] == json!({"guid": "g10", "browserContextId": "CTX"})), "{sent:?}");
     }
@@ -1209,9 +1261,36 @@ mod tests {
     #[test]
     fn only_the_panel_with_a_staging_folder_downloads() {
         assert!(Kind::Panel.downloads() && !Kind::Pages.downloads());
-        assert_eq!(download_behavior(None, None), json!({"behavior": "deny"}));
-        assert_eq!(download_behavior(Some("/d/.hangar-baixando"), Some("C")),
+        assert_eq!(download_behavior(None, false, None), json!({"behavior": "deny"}));
+        assert_eq!(download_behavior(None, true, None), json!({"behavior": "deny", "eventsEnabled": true}), "o painel ainda ouve o negado");
+        assert_eq!(download_behavior(Some("/d/.hangar-baixando"), true, Some("C")),
             json!({"behavior": "allowAndName", "downloadPath": "/d/.hangar-baixando", "eventsEnabled": true, "browserContextId": "C"}));
+    }
+
+    fn missing() -> Result<(PathBuf, PathBuf), String> { Err("sem pasta de preparo dos downloads (disco cheio)".into()) }
+
+    fn back() -> Result<(PathBuf, PathBuf), String> { Ok((PathBuf::from("/d"), PathBuf::from("/d/.hangar-baixando/1"))) }
+
+    #[test]
+    fn without_a_staging_folder_the_tab_sees_the_failure_and_the_folder_is_sought_again() {
+        let t = tabs();
+        t.a.browser().contract_no_staging(missing, diary);
+        t.begin(&t.a, "TA", "g11", "nota.pdf");
+        let got: Vec<(String, model::DownloadState)> = t.got_a.borrow().iter().map(|d| (d.guid.clone(), d.state.clone())).collect();
+        assert_eq!(got, [("g11".to_owned(), model::DownloadState::Failed { reason: "sem pasta de preparo dos downloads (disco cheio)".into() })],
+            "uma linha só, dos dois avisos");
+        assert!(DIARY.with(|d| d.borrow().iter().any(|l| l.contains("g11"))), "vai ao diário");
+        t.progress("g11", 0, 0, "canceled");
+        assert_eq!(t.got_a.borrow().len(), 1, "o fim do negado não vira outra linha");
+        // A pasta voltou: este ainda falha (o Chromium já o negou), e o próximo baixa nela.
+        t.a.browser().contract_no_staging(back, diary);
+        t.begin(&t.a, "TA", "g12", "b.pdf");
+        assert!(matches!(t.last_a().map(|d| d.state), Some(model::DownloadState::Failed { .. })));
+        t.begin(&t.a, "TA", "g13", "c.pdf");
+        assert_eq!(t.last_a().map(|d| (d.guid, d.state)), Some(("g13".into(), model::DownloadState::InProgress)));
+        let sent = t.sent();
+        assert!(sent.iter().any(|m| m["method"] == "Browser.setDownloadBehavior"
+            && m["params"] == json!({"behavior": "allowAndName", "downloadPath": "/d/.hangar-baixando/1", "eventsEnabled": true})), "{sent:?}");
     }
 
     #[test]
