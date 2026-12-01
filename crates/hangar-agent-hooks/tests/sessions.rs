@@ -69,6 +69,16 @@ fn headless_sessions_of_claude_and_codex_come_with_name_and_cwd() {
     assert_eq!(context_text(&prompt("oi"), &context(root.path())).unwrap(), listed(&["- alfa — /a", "- zeta — /z"]));
 }
 
+/// Aviso automático do sistema não leva a lista: não é a pessoa citando uma sessão.
+#[test]
+fn a_system_notification_gets_no_list() {
+    let root = tempfile::tempdir().unwrap();
+    world(root.path());
+    let ctx = context(root.path());
+    assert!(context_text(&prompt("<task-notification>\n<task-id>x</task-id>"), &ctx).is_none());
+    assert!(context_text(&prompt("oi"), &ctx).is_some());
+}
+
 #[test]
 fn nothing_alive_and_other_events_say_nothing() {
     let root = tempfile::tempdir().unwrap();
@@ -135,6 +145,21 @@ mod multiplexer {
         ctx.vars.insert("TMUX_PANE".into(), "%1".into());
         assert_eq!(context_text(&prompt("oi"), &ctx).unwrap(), listed(&["- beta (você)", "- gama"]));
         assert_eq!(calls(root.path()), vec![LIST_PANES.to_owned()], "sem chave não há o que conferir");
+    }
+
+    /// No psmux todo pane é `%1`: com a chave, o spec da abertura escolhe a sessão, sem outra chamada.
+    #[test]
+    fn a_repeated_pane_with_a_key_is_resolved_by_the_opening_spec() {
+        let root = tempfile::tempdir().unwrap();
+        let specs = root.path().join("home/.hangar/session-specs");
+        fs::create_dir_all(&specs).unwrap();
+        fs::write(specs.join("k-gama.json"), r#"{"key": "k-gama", "name": "gama"}"#).unwrap();
+        let mut ctx = context(root.path());
+        stub(root.path(), &mut ctx, "%1\tbeta\n%1\tgama\n", None);
+        ctx.vars.insert("TMUX_PANE".into(), "%1".into());
+        ctx.vars.insert("CP_SESSION_KEY".into(), "k-gama".into());
+        assert_eq!(context_text(&prompt("oi"), &ctx).unwrap(), listed(&["- beta", "- gama (você)"]));
+        assert_eq!(calls(root.path()), vec![LIST_PANES.to_owned()]);
     }
 
     /// O psmux repete `%N` entre sessões: pane em duas, ninguém é "você".

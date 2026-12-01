@@ -14,10 +14,14 @@ const INTERNAL: &str = "term-cp-";
 /// Sessões sem terminal: Claude e Codex.
 const SIDECARS: [&str; 2] = ["claude-headless", "codex-sessions"];
 
-/// O texto da lista; `None` fora do `UserPromptSubmit` ou sem sessão nenhuma.
+/// O texto da lista; `None` fora do `UserPromptSubmit`, em aviso do sistema ou sem sessão nenhuma.
 pub(crate) fn text(stdin: &[u8], context: &Context, panes: &Panes<'_>) -> Option<String> {
     let event = input::parse(&input::decode(stdin))?;
     if event.get("hook_event_name").and_then(Value::as_str) != Some("UserPromptSubmit") {
+        return None;
+    }
+    // Aviso automático (fim de subagente, tarefa em segundo plano) não é a pessoa citando sessão.
+    if nav::notification(&nav::prompt(stdin)) {
         return None;
     }
     let (mut live, keys) = sidecars(context);
@@ -92,7 +96,14 @@ fn me(context: &Context, keys: &BTreeMap<String, String>, listing: Option<&str>)
     if let Some(name) = key.and_then(|key| keys.get(key)) {
         return Some(name.clone());
     }
-    let name = py::strip(&nav::pane_owner(listing?, context.var("TMUX_PANE")?)?).to_owned();
+    let listing = listing?;
+    let Some(owner) = nav::pane_owner(listing, context.var("TMUX_PANE")?) else {
+        // O psmux repete `%1` em toda sessão: com a chave, o spec da abertura diz qual delas é esta.
+        let spec = spec_name(context, key?)?;
+        let listed = listing.lines().filter_map(|line| line.split_once('\t')).any(|(_, name)| py::strip(name) == spec);
+        return listed.then_some(spec);
+    };
+    let name = py::strip(&owner).to_owned();
     let Some(key) = key else { return Some(name) };
     // O spec da abertura acompanha o rename; confirmando o nome, poupa a segunda chamada ao `tmux`.
     if spec_name(context, key).as_deref() == Some(name.as_str()) {

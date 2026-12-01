@@ -102,13 +102,13 @@ fn pid_alive(pid: &Value) -> bool {
         .is_some_and(|pid| hangar_core::terminal_process::pid_alive(pid).unwrap_or(false))
 }
 
-fn prompt(stdin: &[u8]) -> String {
+pub(crate) fn prompt(stdin: &[u8]) -> String {
     input::parse(&input::decode(stdin))
         .and_then(|event| event.as_object()?.get("prompt")?.as_str().map(str::to_owned))
         .unwrap_or_default()
 }
 
-fn notification(prompt: &str) -> bool {
+pub(crate) fn notification(prompt: &str) -> bool {
     let head: String = py::lstrip(prompt).chars().take(400).collect();
     NOT_A_REQUEST.iter().any(|marker| head.contains(marker))
 }
@@ -139,7 +139,9 @@ fn session_name(context: &Context, panes: &Panes<'_>) -> Option<String> {
     if let Some(name) = headless_name(context) {
         return Some(name);
     }
-    pane_owner(panes.listing()?, context.var("TMUX_PANE")?)
+    // Sem pane não há quem procurar: o hook do Antigravity chama sem terminal e não paga o `tmux`.
+    let pane = context.var("TMUX_PANE")?;
+    pane_owner(panes.listing()?, pane)
 }
 
 /// A sessão dona do pane, só quando ele aparece uma vez: o psmux repete `%N` entre sessões.
