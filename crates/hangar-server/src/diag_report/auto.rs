@@ -97,10 +97,12 @@ const RETRY_WAITS: [u64; 4] = [0, 60, 180, 420];
 fn text<'a>(estado: &'a Map<String, Value>, key: &str) -> &'a str { estado.get(key).and_then(Value::as_str).unwrap_or("") }
 
 /// A falha atual, se houver: o `ts` muda a cada escrita, então a chave leva também a versão e o erro.
-fn failure_key(estado: &Map<String, Value>) -> Option<String> {
+fn failure_key(estado: &Map<String, Value>, now: chrono::DateTime<chrono::Utc>) -> Option<String> {
     if text(estado, "fase") != "pronto" || estado.get("ok") != Some(&Value::Bool(false)) { return None; }
+    // Parada da máquina no meio de uma rodada de outra vida do servidor não é falha a relatar.
+    if text(estado, "codigo") == crate::update::INTERRUPTED { return None; }
     let at = chrono::DateTime::parse_from_rfc3339(text(estado, "ts")).ok()?;
-    if chrono::Utc::now().signed_duration_since(at) > FRESH { return None; }
+    if now.signed_duration_since(at) > FRESH { return None; }
     Some(format!("{}|{}|{}", text(estado, "ts"), text(estado, "versao_para"), text(estado, "erro")))
 }
 
@@ -111,7 +113,7 @@ fn read_outcome(state_dir: &Path) -> Option<Outcome> {
 /// Os campos que `GET /api/atualizacao` junta ao `estado`: o código, o erro do envio, ou `pendente`
 /// enquanto a falha atual espera o envio com consentimento.
 pub fn merge(estado: &mut crate::update::StateSnapshot, home: &Path, state_dir: &Path) {
-    let Some(key) = failure_key(estado) else { return };
+    let Some(key) = failure_key(estado, chrono::Utc::now()) else { return };
     match read_outcome(state_dir).filter(|o| o.falha == key) {
         Some(Outcome { codigo: Some(code), .. }) => { estado.insert("relatorio".into(), code.into()); }
         Some(Outcome { erro: Some(error), .. }) => { estado.insert("relatorio_erro".into(), error.into()); }
@@ -128,7 +130,7 @@ fn is_transient(code: &str) -> bool { matches!(code, "diag_report_unreachable" |
 /// A falha atual, se a pessoa consentiu e ela ainda não saiu. Bloqueante.
 fn unsent_failure(home: &Path, state_dir: &Path) -> Option<(String, crate::update::StateSnapshot)> {
     let estado = crate::update::StateFile::new(state_dir).read();
-    let key = failure_key(&estado)?;
+    let key = failure_key(&estado, chrono::Utc::now())?;
     if read_outcome(state_dir).is_some_and(|o| o.falha == key && !o.erro.as_deref().is_some_and(is_transient)) { return None; }
     match consent(home) {
         Ok(Some(true)) => Some((key, estado)),
@@ -138,6 +140,18 @@ fn unsent_failure(home: &Path, state_dir: &Path) -> Option<(String, crate::updat
             None
         }
     }
+}
+
+/// O texto do relatório da falha.
+fn report_text(estado: &Map<String, Value>) -> String {
+    // O motor `git` não tem versão, só o commit.
+    let commit = text(estado, "commit_para");
+    let target = match text(estado, "versao_para") {
+        "" if commit.is_empty() => String::new(),
+        "" => format!(" para o commit {}", commit.chars().take(8).collect::<String>()),
+        version => format!(" para {version}"),
+    };
+    format!("Enviado sozinho: a atualização{target} falhou. {}", text(estado, "erro")).chars().take(super::TEXT_MAX).collect()
 }
 
 /// Manda o relatório da falha atual, uma vez por falha, se a pessoa consentiu.
@@ -152,8 +166,7 @@ async fn send_failure(st: &AppState, waits: &[u64]) {
         tokio::task::spawn_blocking(move || unsent_failure(&home, &state_dir))
     };
     let Ok(Some((key, estado))) = unsent().await else { return };
-    let report: String = format!("Enviado sozinho: a atualização para {} falhou. {}", text(&estado, "versao_para"), text(&estado, "erro"))
-        .chars().take(super::TEXT_MAX).collect();
+    let report = report_text(&estado);
     let version = crate::update::running_package().map_or(env!("CARGO_PKG_VERSION"), |p| p.version.as_str());
     let mut outcome = Outcome { falha: key.clone(), ..Outcome::default() };
     for (attempt, wait) in waits.iter().enumerate() {
@@ -569,6 +582,28 @@ mod tests {
         for error in errors {
             assert!(crate::update::FAILURE_CODES.contains(&error.code()), "{}", error.code());
         }
+    }
+
+    /// O motor `git` não grava `versao_para`, só `commit_para`.
+    #[test]
+    fn report_names_the_version_or_the_commit_of_the_round() {
+        let report = |fields: Value| report_text(&estado(fields));
+        assert_eq!(report(json!({"versao_para": "0.1.0.8700", "erro": "e"})), "Enviado sozinho: a atualização para 0.1.0.8700 falhou. e");
+        assert_eq!(report(json!({"versao_para": null, "commit_para": "0123456789abcdef", "erro": "e"})),
+            "Enviado sozinho: a atualização para o commit 01234567 falhou. e");
+        assert_eq!(report(json!({"versao_para": "", "commit_para": null, "erro": "e"})), "Enviado sozinho: a atualização falhou. e");
+    }
+
+    /// A rodada interrompida pela máquina parada conta na telemetria, mas não sai sozinha como relatório.
+    #[test]
+    fn interrupted_round_is_counted_but_not_reported() {
+        let round = |codigo: &str| estado(json!({"fase": "pronto", "ok": false, "origem": "auto", "versao_de": "0.1.0.8600", "versao_para": "0.1.0.8700", "codigo": codigo}));
+        assert_eq!(failure_key(&round(crate::update::INTERRUPTED), at()), None);
+        assert!(failure_key(&round(crate::update::ABANDONED), at()).is_some(), "abandonada nesta vida continua saindo");
+        let home = tempfile::tempdir().unwrap();
+        let t = telemetry(home.path());
+        count_outcome(&t, &round(crate::update::INTERRUPTED), "latest", at()).unwrap();
+        assert_eq!(counter(&t.counters(), "update_failed_code").dims["code"], crate::update::INTERRUPTED);
     }
 
     #[tokio::test(flavor = "multi_thread")]

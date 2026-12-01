@@ -69,8 +69,7 @@ impl Service {
     pub fn binary(&self, name: &str) -> Option<PathBuf> {
         let Some(path) = self.environment.get("PATH") else { return crate::machine_peers::doctor::find_binary(name); };
         std::env::split_paths(path).flat_map(|dir| {
-            let names = if cfg!(windows) { vec![name.to_owned(), format!("{name}.exe"), format!("{name}.cmd")] } else { vec![name.to_owned()] };
-            names.into_iter().map(move |name|dir.join(name))
+            crate::machine_peers::doctor::binary_names(name, cfg!(windows)).into_iter().map(move |name|dir.join(name))
         }).find(|path| {
             if !path.is_file() { return false; }
             #[cfg(unix)] { use std::os::unix::fs::PermissionsExt; path.metadata().is_ok_and(|m|m.permissions().mode() & 0o111 != 0) }

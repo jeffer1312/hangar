@@ -1161,3 +1161,52 @@ async fn update_incomplete_manifest_in_use_fails_with_the_reason_and_changes_not
     assert_eq!(machine.state()["erro"].as_str(), Some(erro.as_str()));
     assert_eq!(machine.current(), old);
 }
+
+/// O motivo da falha vem antes da cauda: um "ok" no fim da saída não explica nada sozinho.
+#[test]
+fn update_step_failure_says_why_before_the_last_lines() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("versao");
+    let docs = root.join("docs/atualizacoes");
+    std::fs::create_dir_all(&docs).unwrap();
+    let state_dir = home.path().join(".hangar-update");
+    std::fs::write(docs.join("2026-03-01-a.md"), step_doc("2026-03-01-a", "maquina", "instalar", "prova-a")).unwrap();
+    struct Ends(Option<i32>, &'static str);
+    impl StepRunner for Ends {
+        fn run(&self, _command: &str, _cwd: &Path) -> StepRun { StepRun { code: self.0, output: self.1.into() } }
+    }
+    let state = StateFile::new(&state_dir);
+    let detail = |runner: Ends| apply_machine_steps(&root, home.path(), &state_dir, &runner, &state).unwrap_err().to_string();
+    assert_eq!(detail(Ends(Some(1), "baixando\nok\n")), "Passo 2026-03-01-a: saiu com 1; últimas linhas: baixando\nok");
+    assert_eq!(detail(Ends(None, "ok")), "Passo 2026-03-01-a: estourou o prazo; últimas linhas: ok");
+    assert_eq!(detail(Ends(Some(2), "")), "Passo 2026-03-01-a: saiu com 2");
+    assert_eq!(detail(Ends(Some(1), "ok\n##HANGAR-FALHA## sem rede\n")), "Passo 2026-03-01-a: sem rede");
+}
+
+/// A rodada de uma vida anterior do servidor que parou antes da troca (máquina desligada) é interrompida,
+/// não abandonada; desta vida, ou já na troca, continua abandonada.
+#[test]
+fn update_round_from_an_earlier_life_stopped_before_the_swap_is_interrupted() {
+    let machine = Machine::new();
+    let state = StateFile::new(&machine.state_dir);
+    std::fs::create_dir_all(&machine.state_dir).unwrap();
+    let started = chrono::DateTime::parse_from_rfc3339("2026-11-30T10:00:00-03:00").unwrap();
+    let round = (started - chrono::TimeDelta::days(2)).to_rfc3339();
+    let write = |etapa: &str, passo: u64| std::fs::write(state.path(), serde_json::json!({"fase": "rodando", "pid": DEAD, "etapa": etapa,
+        "passo": passo, "versao_para": NEW, "ts": round}).to_string()).unwrap();
+
+    write("baixar", 1);
+    let screen = for_screen_at(&machine.state_dir, &machine.layout, Some(OLD), Some(started));
+    assert_eq!((screen["ok"].clone(), screen["codigo"].clone(), screen.get("interrompida_em").cloned()),
+        (false.into(), INTERRUPTED.into(), Some(round.clone().into())), "{screen:?}");
+    assert!(screen["erro"].as_str().unwrap().contains("foi interrompida quando a máquina ou o servidor parou"), "{screen:?}");
+    // Começando, com a etapa da rodada anterior ainda gravada: nada foi tocado.
+    write("reiniciar", 0);
+    assert_eq!(for_screen_at(&machine.state_dir, &machine.layout, Some(OLD), Some(started))["codigo"], INTERRUPTED);
+
+    write("baixar", 1);
+    let screen = for_screen_at(&machine.state_dir, &machine.layout, Some(OLD), Some(started - chrono::TimeDelta::days(3)));
+    assert_eq!(screen["codigo"], ABANDONED, "rodada desta vida do servidor");
+    write("trocar", 3);
+    assert_eq!(for_screen_at(&machine.state_dir, &machine.layout, Some(OLD), Some(started))["codigo"], ABANDONED, "já na troca");
+}

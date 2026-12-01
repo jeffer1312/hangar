@@ -241,3 +241,33 @@ fn startup_step_failure_finishes_preparation_without_aborting_startup() {
     assert!(!hangar_server::update::steps::applied(&service.state_dir).unwrap().contains("one"));
 }
 
+
+/// No Windows o front para antes do `npm ci`; o `npm` que nem abre (os error 193) religa o front como o
+/// que sai com erro. O `powershell` falso anota o que recebe.
+#[cfg(unix)]
+#[test]
+fn prepare_restarts_the_windows_front_when_npm_does_not_start() {
+    use hangar_server::update::git_engine::{Service, releases::{DownloadError, Source}};
+    struct Unused;
+    impl Source for Unused {
+        fn get(&self, _: &str, _: std::time::Duration) -> Result<Vec<u8>, DownloadError> { panic!("sem download no npm ci"); }
+    }
+    let temp = crate::physical_tempdir();
+    let (repo, home, bin) = (temp.path().join("repo"), temp.path().join("home"), temp.path().join("bin"));
+    for dir in [repo.join("node_modules"), home.clone(), bin.clone()] { std::fs::create_dir_all(dir).unwrap(); }
+    std::fs::write(repo.join("package-lock.json"), "{}").unwrap();
+    let calls = temp.path().join("powershell.log");
+    // `install` grava sem deixar descritor de escrita aberto neste processo: sem "text file busy".
+    for (name, body) in [("powershell", format!("#!/bin/sh\necho \"$*\" >> '{}'\n", calls.display())), ("npm", "#!/nao/existe/interpretador\n".into())] {
+        let source = temp.path().join(format!("{name}.src"));
+        std::fs::write(&source, body).unwrap();
+        assert!(std::process::Command::new("install").arg("-m").arg("755").arg(&source).arg(bin.join(name)).status().unwrap().success());
+    }
+    let environment = [("PATH".into(), bin.display().to_string()), ("HOME".into(), home.display().to_string())].into();
+    let service = Service::new(home.clone(), repo, home.join(".claude"), environment);
+    std::fs::create_dir_all(&service.state_dir).unwrap();
+    std::fs::write(service.state_dir.join("package-lock.sha"), "de-antes").unwrap();
+    let error = service.prepare("windows", false, None, &Unused, None).unwrap_err();
+    let calls = std::fs::read_to_string(&calls).unwrap_or_default();
+    assert!(calls.contains("Start-ScheduledTask -TaskName hangar-frontend"), "{error}\n{calls}");
+}

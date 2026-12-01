@@ -287,8 +287,9 @@ fn apply_selected_steps(root: &Path, home: &Path, state_dir: &Path, runner: &dyn
         let marked: Vec<&str> = run.output.lines().filter_map(|l| l.split_once("##HANGAR-FALHA##").map(|(_, why)| why.trim())).collect();
         let lines: Vec<&str> = run.output.trim().lines().collect();
         let tail = lines[lines.len().saturating_sub(8)..].join("\n");
-        let why = if !marked.is_empty() { marked.join("\n") } else if !tail.is_empty() { tail } else {
-            run.code.map_or_else(|| "estourou o prazo".to_owned(), |c| format!("saiu com {c}"))
+        let reason = run.code.map_or_else(|| "estourou o prazo".to_owned(), |c| format!("saiu com {c}"));
+        let why = if !marked.is_empty() { marked.join("\n") } else if tail.is_empty() { reason } else {
+            format!("{reason}; últimas linhas: {tail}")
         };
         Err(failure(step, exit_class(run.code), &why))
     };
