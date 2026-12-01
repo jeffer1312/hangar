@@ -80,6 +80,14 @@ mkdir -p "$repo/crates/target/debug"
 [[ "$(sed -n 1p "$tmp/log" 2>/dev/null)" == "build -p hangar-auth --lib --release --config x=1 -Zy -j 2 "* &&
    "$(sed -n 2p "$tmp/log" 2>/dev/null)" == "test -p hangar-server --release --config x=1 -Zy --test it -- filtro "* ]] || \
     { echo "FALHOU test não compilou a biblioteca do hangar-auth antes, com o mesmo perfil"; falhou=1; }
+rm -f "$tmp/log"
+(cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_CONTEUDO=v7 FAKE_LOG="$tmp/log" CARGO_BUILD_JOBS=2 \
+    "$P" test -p hangar-server --no-run) >/dev/null 2>&1
+[[ "$(sed -n 1p "$tmp/log" 2>/dev/null)" == "build -p hangar-auth --lib --profile test -j 2 "* ]] || \
+    { echo "FALHOU test sem perfil não compilou a biblioteca no perfil test"; falhou=1; }
+rm -f "$tmp/log"
+(cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_LOG="$tmp/log" "$P" test -p hangar-server --help) >/dev/null 2>&1
+[[ "$(grep -c '^build ' "$tmp/log" 2>/dev/null)" == 0 ]] || { echo "FALHOU test --help compilou a biblioteca"; falhou=1; }
 
 # Jobs e teto saem da memória livre: um job por 9 GB além de 2 GB de folga, entre 1 e o número de
 # núcleos; teto = livre - folga, no mínimo 4 GB.
