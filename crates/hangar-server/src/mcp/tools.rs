@@ -1433,8 +1433,11 @@ impl Tools {
             .ok_or("node não encontrado no PATH do backend: o objetivo roda pelo hangar-preview")?;
         // A raiz da instalação; sem ela, a da cópia onde o servidor roda.
         let home = crate::accounts::environment::AccountEnvironment::capture().home;
-        let script = crate::install_root::root(&home).or_else(crate::session_open::cli::server_root).unwrap_or_default()
-            .join("scripts").join("hangar-preview-jev.cjs");
+        let scripts = crate::install_root::root(&home).or_else(crate::session_open::cli::server_root).unwrap_or_default().join("scripts");
+        let mut script = scripts.join("hangar-preview-jev.cjs");
+        // Volta de versão: a raiz anterior ainda tem o script Node inteiro no lugar do atalho.
+        let old = scripts.join("hangar-preview");
+        if !script.is_file() && std::fs::read(&old).is_ok_and(|raw| raw.starts_with(b"#!/usr/bin/env node")) { script = old; }
         // Mesma trava dos verbos: um `browser` no meio refaria o snapshot e trocaria as refs do Jev.
         let lock = self.nav_lock(&target);
         let _held = lock.lock().await;

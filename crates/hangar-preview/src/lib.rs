@@ -111,7 +111,11 @@ impl Host for MachineHost {
     }
 
     fn node(&self, script: &Path, args: &[String]) -> std::io::Result<i32> {
-        Ok(Command::new("node").arg(script).args(args).status()?.code().unwrap_or(1))
+        // Pelo PATH com PATHEXT, como o MCP: no Windows o node pode ser só um `node.cmd`.
+        let vars: Vec<(String, String)> = std::env::vars().collect();
+        let node = hangar_core::process::resolve_program("node", vars.iter().map(|(k, v)| (k, v)))
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "node não está no PATH"))?;
+        Ok(Command::new(node).arg(script).args(args).status()?.code().unwrap_or(1))
     }
 }
 

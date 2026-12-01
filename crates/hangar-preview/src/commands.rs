@@ -169,6 +169,9 @@ async fn open(cx: &Cx<'_>) -> Result<u8, Fail> {
             Ok(0)
         }
         Err(nav::Unavailable(_, Some("desktop_app_closed" | "desktop_app_dead"))) => Err(app_gone(cx)),
+        // O texto do MCP não diz a sessão; o do CLI dizia.
+        Err(nav::Unavailable(text, Some("browser_not_ready"))) => Err(Fail::new(without_token(
+            &text.replacen("o navegador não ficou pronto", &format!("o navegador de \"{name}\" não ficou pronto"), 1)))),
         Err(nav::Unavailable(text, _)) => Err(Fail::new(without_token(&text))),
     }
 }

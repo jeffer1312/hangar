@@ -2635,11 +2635,13 @@ if (-not $bash) {
             Ok 'hangar-send do ~/.local/bin aponta pro script do repo'
         }
         # Mesmo conserto pro hangar-preview: o atalho sh acha a raiz pelo lugar do ARQUIVO, e a
-        # copia em ~/.local/bin procuraria o hangar-server e o .env em ~/.local/.
+        # copia em ~/.local/bin procuraria o hangar-server e o .env em ~/.local/. Volta de versao poe
+        # ali o script Node antigo, cujo shebang o sh nao honra: esse vai pelo node.
         $cpPreviewSh = Join-Path $binUsuario 'hangar-preview'
         $corpoPreview = "#!/bin/sh`n" +
                         "# Gerado pelo instalador do hangar (install.ps1 / install-hangar-send.sh).`n" +
                         "PATH='$binMsys':`$PATH; export PATH`n" +
+                        "case `$(head -n 1 '$shimRootMsys/scripts/hangar-preview' 2>/dev/null) in *node*) exec node '$shimRootMsys/scripts/hangar-preview' `"`$@`" ;; esac`n" +
                         "exec '$shimRootMsys/scripts/hangar-preview' `"`$@`"`n"
         if (Escrever-Lancador $cpPreviewSh $corpoPreview 'sh') {
             Ok 'hangar-preview do ~/.local/bin aponta pro script do repo'
