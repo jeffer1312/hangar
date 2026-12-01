@@ -67,6 +67,7 @@ hangar-conversation-transfer.workspace = true
 hangar-codex-transfer.workspace = true
 hangar-session-tools.workspace = true
 hangar-send.workspace = true
+hangar-orq.workspace = true
 hangar-registration.workspace = true
 hangar-optional-skills.workspace = true
 hangar-mcp-stdio.workspace = true

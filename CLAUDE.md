@@ -96,7 +96,7 @@ npm --prefix frontend run dev              # Vite dev server
 npm --prefix frontend run build            # production build — does NOT typecheck
 npm --prefix frontend run check            # svelte-check + tsc — THIS is the type gate
 
-scripts/cargo-pinned build -p hangar-server   # cache entre worktrees, trava e teto pela memória livre; fixa o binário em crates/target da worktree
+scripts/cargo-pinned build -p hangar-server   # um build por vez na máquina, jobs pela memória livre com o hangar_server em fila, cache entre worktrees; fixa o binário em crates/target da worktree
 scripts/verificar-local                    # opcional: só o ligado aos arquivos mudados (quem trava o PR é o CI)
 scripts/verificar-local --completo         # o que o CI rodaria para o commit (Linux + VM Windows)
 scripts/verificar-local --passos rust      # repete só um passo (o que já passou nesta árvore fica gravado)
@@ -501,12 +501,13 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
 - **Sessão orq: a conversa e o painel saem dos arquivos da execução, por um parser só**
   (`orchestration/timeline.rs`). O `ChatEvent` leva `orq` (texto cru mantido); o painel é um `GET` por
   execução em `/api/sessions/{name}/orq/panel`, fora do alcance do convidado e sem escrita, e o
-  Time lê o estado da lista de sessões. O `orq.py` só grava o que não dá para derivar.
+  Time lê o estado da lista de sessões. O `orq` (`crates/hangar-orq`) só grava o que não dá para derivar.
 - **Modelos Pi/omp/Kimi, sincronização omp e backend de orquestração pertencem ao Rust.**
   `provider_models/` decide catálogo, troca e confirmação no agente, incluindo o inbox Pi;
   `omp_sync/` reconcilia plugins e contexto e conduz o sincronizador em background;
   `orchestration/` lê execuções, watchdog, política, time, plano, timeline e painel e lança pelo
-  lançador único. O motor externo da skill usa esses leitores pelo CLI Rust; o Python não tem essas
+  lançador único; os leitores de execução, plano, papéis, triagem e armazenamento moram no crate
+  `hangar-orq`. O motor externo da skill usa esses leitores pelo CLI Rust; o Python não tem essas
   rotas. Os fatos
   internos `orq/*` foram removidos. [Contrato](docs/decisoes/plataforma.md#provedores-e-orquestração-no-rust).
 - **Worktrees mescladas usam a origem e a base publicada.** Base explícita vence; sem ela,
@@ -804,11 +805,12 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
 - **Uma configuração do Jev para navegador, orquestração, voz, Computer Use e escolha de envio.** `jev_api_key`,
   `jev_endpoint` e `jev_model` no `runtime_config`; no ambiente `TYPESAFE_API_KEY`, `JEV_ENDPOINT`
   e `JEV_MODEL`, já resolvidos. Não existe chave do Jev só para o Computer Use. A regra do destino
-  (chave `sk-or-` ou endereço do OpenRouter) tem cinco cópias que mudam juntas: `destino_jev`,
-  `destination` em `crates/hangar-server/src/voice/jev.rs`, `jev::destination` em
+  (chave `sk-or-` ou endereço do OpenRouter) tem cinco cópias que mudam juntas: `destination` em
+  `crates/hangar-server/src/voice/jev.rs`, `jev::destination` em
   `desktop-native/src/app/server_config.rs`, `destinoDoJev` em `shell/jev_objetivo.cjs` (só o CLI
-  fora de sessão) e `jev_destination` de `runtime/codex_launch.rs` (ambiente do Codex que o Rust
-  lança). Precedência única: runtime-config acima do ambiente. O modelo auxiliar (texto e
+  fora de sessão), `jev_destination` de `runtime/codex_launch.rs` (ambiente do Codex que o Rust
+  lança) e `destination` em `crates/hangar-orq/src/cli/jev.rs` (triagem do `orq notify` e integração
+  vermelha do `orq advance`). Precedência única: runtime-config acima do ambiente. O modelo auxiliar (texto e
   imagem) também é um só, `jev_aux_*`, lido pelo navegador e pelo Computer Use; com
   `jev_aux_mode=session` nenhum dos dois o chama e a dúvida volta à sessão que chamou o Jev. O hangar-preview
   manda o print ao Jev só quando a decisão sem ele sai fraca (o `confere`, só na faixa de dúvida); o
@@ -1001,7 +1003,6 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
     Não existe `/internal/workspace/context`.
   - Atualização: rotas, passos iniciais, fetch e atualização automática são do Rust.
     O pacote usa `update/http.rs` e `update/periodic.rs`; o checkout usa `update/git_engine/`.
-    O `rust_bins.py` lança o Rust pelo caminho real da versão.
   - Partida: o `hangar-server` sobe sozinho (`crates/hangar-boot`), sem processo Python. Travada,
     limite e queda são avisados pelo Rust (`push/watch.rs`); a retomada dos loops ativos na subida
     também é só do Rust (`loops/watch.rs`). O systemd religa e vigia pelo `WatchdogSec`.

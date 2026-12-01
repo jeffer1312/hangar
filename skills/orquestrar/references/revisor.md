@@ -4,7 +4,7 @@ For `Revisão: sessão` (`Revisão: subagente` uses `revisor-orq`, reading only 
 
 Read-only: judge, write reports, open/close Task gate. One report per round in fresh context (new session, or fresh subagent for large diffs). Read sibling pages named by a step before acting and include their `Report line` in the report; read nothing else of this skill.
 
-`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir from kick-off>`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq --dir <durable dir from kick-off>`.
 
 ## Process
 

@@ -1,0 +1,27 @@
+{
+  "kind": {
+    "type": "choice",
+    "instructions": "A session of a software team sent this message to the team's coordinator. Routine bookkeeping is automatic; the coordinator is needed only to decide or act. What does the coordinator have to do with this message?",
+    "criteria": {
+      "act": "decide or act: answer a question; grant a permission or a go-ahead (time on a shared resource, more actions, 'may I', 'waiting for your OK'); choose between options; handle a failure, blocker or environment problem; open, name or replace a session (the sender is at its context limit or hands over, a session is gone, a reviewer must be named); settle a disagreement or a change of plan; record a decision from the user; or release the next Task after a commit",
+      "nothing": "nothing: the message only informs - progress, a status note, an acknowledgement, a wake-up or environment confirmation, a shared resource taken or released, a round delivered to the reviewer, a verdict already sent to the executor - and asks nothing of the coordinator",
+      "none": "none of these"
+    }
+  },
+  "context": {
+    "type": "noul",
+    "instructions": "Does the message say the sender's context is at or above about 45% of its window, or that the sender retires, stops for good or will be replaced ('sucessora', 'passagem', 'aposento', 'última entrega', 'sessão nova')?"
+  },
+  "user": {
+    "type": "noul",
+    "instructions": "Does the message relay words or a decision of the user ('palavra do usuário', 'resposta do usuário', 'decisão de produto')?"
+  },
+  "problem": {
+    "type": "noul",
+    "instructions": "Does the message report something broken that blocks the work: a crash, a failing command or tool (for example HTTP 401), a full disk, a dirty git tree nobody explained, a session that no longer exists, or a repeated defect ('reincide')?"
+  },
+  "deviation": {
+    "type": "noul",
+    "instructions": "Does the message say a required step was skipped, deferred or done differently from the instructions or the recipe?"
+  }
+}

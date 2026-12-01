@@ -2,7 +2,7 @@
 
 Read whole at `arbitro.md` step 1; re-read "Opening a session" and "Kick-off" on each open/release.
 
-`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq --dir <durable dir>`.
 
 ## Launch (phase 2)
 

@@ -279,17 +279,24 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Com wrapper do usuário, fontes substituídas, dependência local fora do workspace ou Cargo anterior
   à 1.100, continua valendo a invalidação de fingerprints na troca de árvore. O script pega a
   trava `/tmp/hangar-build.lock` e copia os executáveis para o `crates/target` do checkout na mesma
-  trava. O pytest e `CP_RUST_SERVER_BIN` rodam essa cópia. Jobs e teto de
-  memória saem da memória livre ao pegar a trava: um job por 9 GB livres além de 2 GB de folga
-  (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos, e `MemoryHigh` num escopo do systemd do
-  usuário igual ao livre menos a folga (mínimo 4 GB), preso à unidade de quem chamou (`BindsTo`) para
+  trava. O pytest e `CP_RUST_SERVER_BIN` rodam essa cópia. No `test`, que não gera a biblioteca dinâmica do
+  `hangar-auth`, o script a compila antes num `build -p hangar-auth --lib` com o mesmo perfil e target. A trava deixa um build por vez na
+  máquina. Dentro dele, com o wrapper das worktrees, o cargo usa um job por GB livre além da folga,
+  até o número de núcleos, e o wrapper põe o `rustc` do `hangar_server` numa segunda trava
+  (`<trava>.server`): a biblioteca normal e a de teste nunca compilam juntas. Subagente só confere
+  (`cargo-pinned check -p <crate>`, ou teste de crate que não seja o `hangar-server`): na worktree
+  dele, build ou teste do servidor recompila o workspace inteiro e segura a fila; o hook
+  `hangar-build-trava.py` barra. Build e teste do servidor ficam com a sessão principal, uma vez. Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
+  de folga (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos. O `MemoryHigh` fica num
+  escopo do systemd do usuário igual ao livre menos a folga (mínimo 4 GB), preso à unidade de quem chamou (`BindsTo`) para
   não sobreviver a ela segurando a trava. Escopo que não abre compila de novo sem teto.
   `CARGO_BUILD_JOBS` explícito vence; sem `systemd-run --user` o build roda sem teto. A troca em
   `~/.hangar/bin` usa o release do target aquecido; o perfil dev não é mais rápido na mudança
   incremental. O `i18n:compile` de front, core e app passa por `scripts/i18n-compile.mjs` e pula
   quando entrada e saída batem com o carimbo da última compilação. Evidência em
-  [Cache Rust entre worktrees](#cache-rust-entre-worktrees-28112026) e
-  [Build e teste locais rápidos](#build-e-teste-locais-rápidos-23102026).
+  [Cache Rust entre worktrees](#cache-rust-entre-worktrees-28112026),
+  [Build e teste locais rápidos](#build-e-teste-locais-rápidos-23102026) e
+  [Todos os núcleos com o servidor em fila](#todos-os-núcleos-com-o-servidor-em-fila-01122026).
 - **Nada depende de onde o cargo guarda os intermediários do target.** Script e teste só contam com
   o que o cargo publica na raiz do perfil (`target/<perfil>/<binário>`) e com o `executable` das
   mensagens JSON. Quem precisa dos intermediários (`podar-target`, `cargo-freshness.sh`, a poda por
@@ -346,7 +353,7 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   atende, antes de preparar as sessões; o `WATCHDOG=1` sai sempre nos 180 s seguintes e depois só é
   retido na quarta rodada de provas falha seguida. Se a unit de notify cair numa versão que sobe pelo
   Python (volta da atualização), o lançador avisa pronto e desliga o watchdog. A tarefa do Windows
-  religa até 999 vezes; o `rust_bins` e todo
+  religa até 999 vezes; o `scripts/hangar-server-lookup` e todo
   `sys.executable` gravado usam o caminho real. Hooks, atalhos, `plugin-dir`, skills e `⟦HANGAR⟧`
   gravam `~/.hangar/current` sem resolver o link, e toleram a pasta ausente por um instante.
 - **Hooks e atalhos chamam a cópia dos hooks, que a volta de versão não troca.** No pacote, o
@@ -1206,6 +1213,32 @@ as 70 unidades locais e reaproveitou as dependências externas.
 Com o cache aquecido e o diretório final separado, o script publicou o par na worktree em
 **2,597 s**. Os SHA-256 do servidor e da biblioteca publicados foram conferidos contra o
 `hangar-server.auth.json`.
+
+## Todos os núcleos com o servidor em fila (01/12/2026)
+
+A trava da máquina já deixava um build por vez; dentro dele, os 9 GB por job davam `-j 1` no
+notebook (12 núcleos, 23 GB, ~11 GB disponíveis com as sessões abertas), e os ~90 crates do
+workspace compilavam um por vez. Os 9 GB vinham das duas cópias do `hangar_server` (biblioteca
+normal e de teste) juntas; agora o wrapper as põe em fila e o resto usa os núcleos.
+
+Medido em worktree nova a partir de `2ab3ce7c9`, Cargo 1.100, perfil `dev`, target configurado em
+`~/.cache/cargo/target` com as dependências aquecidas, um build por vez. Tempo = o `Finished` do
+cargo; pico = maior soma de RSS e swap dos `rustc` numa amostra por segundo.
+
+| Caso | Todos os núcleos, servidor em fila | `-j 1` (regra anterior) |
+|---|---|---|
+| `build -p hangar-server`, crates do workspace do zero | 524 s; pico 10 GB num `rustc`; até 12 `rustc` juntos, nunca dois do servidor; menor disponível 4 GB | não medido; na worktree `feat-telemetry-warn-cause` (30/11), só os crates menores levaram ~10 min antes do servidor |
+| `touch` em `hangar-core` (73 dependentes) + build | 62 s, 11 `rustc` juntos | 83 s |
+| `touch` em `hangar-update-news` + build | 49 s, pico 5 GB | 48 s |
+| `touch` em `hangar-update-news` + `test --no-run` | 338 s; pico 6,7 GB; menor disponível 3,8 GB | 318 s; menor disponível 6,3 GB |
+| `test -p hangar-server --no-run` do zero | 24 min 11 s; a biblioteca de teste chegou a 11,8 GB; menor disponível 3,3 GB | não medido |
+
+- **Ganho só quando muitos crates recompilam:** worktree nova e mudança em crate de base. Mudança
+  num crate folha recompila ele e o `hangar_server`, um depois do outro, e o tempo é o do
+  `rustc` do servidor (dois terços das linhas do workspace) nos dois casos. Esse tempo só cai
+  dividindo mais o `hangar-server`.
+- **Memória:** com todos os núcleos a disponível desce mais (3,3 a 4 GB contra 6 a 8 GB), sem
+  travar a máquina; o `MemoryHigh` recolhe a memória do build primeiro.
 
 ## Build e teste locais rápidos (23/10/2026)
 

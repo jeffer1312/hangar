@@ -2,7 +2,7 @@
 
 Read when arming watchdog, handling alarms, replacing sessions, or deciding whether to wake the user.
 
-`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq --dir <durable dir>`.
 
 ## Arming
 
@@ -113,7 +113,7 @@ Schedule nonblocking wake (unique id + `orq notify` keep routing to arbiter afte
 
 ```bash
 systemd-run --user --collect --unit=orq-question-<gid>-<id> --on-active=10m \
-  /usr/bin/python3 ~/.claude/skills/orquestrar/scripts/orq.py --dir <durable-dir> \
+  ~/.claude/skills/orquestrar/scripts/orq --dir <durable-dir> \
   notify --alarm "[decisao] Question <id> deadline: check reply/journal; if still pending, apply the authorized recommendation and record it."
 ```
 

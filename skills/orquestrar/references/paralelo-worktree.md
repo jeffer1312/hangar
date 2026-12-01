@@ -1,6 +1,6 @@
 # Tasks in parallel (one worktree each)
 
-`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq --dir <durable dir>`.
 
 Default is parallel: Tasks passing all four conditions share a wave (1 writer/worktree, independent gates). Within one tree, executor still parallelizes disjoint file sets via subagents (`executor-subagentes.md`).
 

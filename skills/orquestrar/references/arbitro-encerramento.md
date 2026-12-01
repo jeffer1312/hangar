@@ -2,7 +2,7 @@
 
 Read after code Tasks finish (`arbitro.md` step 6) and on arbiter handover. Closing items are created at launch (`arbitro.md` step 1).
 
-`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq --dir <durable dir>`.
 
 ## Closing items (written at launch)
 
