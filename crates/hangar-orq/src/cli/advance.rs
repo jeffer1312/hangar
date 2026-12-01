@@ -236,11 +236,11 @@ fn final_review(d: &Path, cfg: &Value, acts: &mut Vec<String>) -> Result<(), Ste
 /// O passo que quebrou: gravado e o árbitro acordado, uma vez. Quem chama pula o (passo, Task) que
 /// já falhou, para nunca repetir em laço.
 pub(super) fn fail(d: &Path, passo: &str, task: &Value, error: &str) -> Result<String, Failure> {
-    let motivo = head(error, 1200);
+    let reason = head(error, 1200);
     let mut ev = Map::new();
     ev.insert("tipo".into(), json!("advance_falhou"));
     ev.insert("passo".into(), json!(passo));
-    ev.insert("motivo".into(), json!(motivo));
+    ev.insert("motivo".into(), json!(reason));
     if !task.is_null() {
         ev.insert("task".into(), task.clone());
     }
@@ -252,8 +252,8 @@ pub(super) fn fail(d: &Path, passo: &str, task: &Value, error: &str) -> Result<S
     };
     let woke = wake(
         d,
-        &format!("[decisao] orq advance failed at {place}: {motivo}. It will not retry this step: do it by hand or take it to the user."),
-        &format!("falhou ao {}{on_task}: {}", step_pt(passo), head(error, 200)),
+        &format!("[decisao] orq advance failed at {place}: {reason}. It will not retry this step: do it by hand or take it to the user."),
+        &format!("falhou ao {}{on_task}: {}", step_label(passo), head(error, 200)),
         task,
         "failed",
     );
@@ -382,8 +382,8 @@ fn remove_if_present(path: &Path) -> io::Result<()> {
     }
 }
 
-fn step_pt(passo: &str) -> &'static str {
-    match passo {
+fn step_label(step: &str) -> &'static str {
+    match step {
         "integrate" => "integrar",
         "open" => "abrir",
         "batch" => "anunciar o lote de prova",

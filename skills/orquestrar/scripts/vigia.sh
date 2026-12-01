@@ -368,10 +368,10 @@ GROUP=$(mktemp /tmp/vigia-group-XXXXXX.py)
 LIVESUB=$(mktemp /tmp/vigia-livesub-XXXXXX.py)
 trap 'rm -f "$LEITOR" "$CURLRC" "$LOOPDET" "$CTXDET" "$ORQF" "$BEAT" "$GROUP" "$LIVESUB"' EXIT
 cat > "$LIVESUB" <<'PY'
-import json, re, subprocess, sys, time
+import json, re, sys, time
 from datetime import datetime
 from pathlib import Path
-# stdin = /api/sessions, argv = session, run dir, arbiter, hangar-server. Prints "live" when its transcript has a background
+# stdin = /api/sessions, argv = session, run dir, arbiter, `orq-info identity` reply. Prints "live" when its transcript has a background
 # Agent launched and not yet notified (same pairing as packages/core/src/activity.ts), else "none";
 # no transcript or a read error → exit 1. Bash background launches are ignored on purpose: a
 # forgotten dev server would block the close forever.
@@ -403,11 +403,9 @@ if s.get("pair_gid"):
     if s["pair_gid"] != gid:
         print(f"other-group {s['pair_gid']}")
         sys.exit()
-if identities.get(name):
-    out = subprocess.run([sys.argv[4], "orq-info", "identity"], input=json.dumps({"name": name}), capture_output=True, text=True, check=True, timeout=30).stdout
-    if json.loads(out)["result"] != identities[name]:
-        print("other-identity")
-        sys.exit()
+if identities.get(name) and json.loads(sys.argv[4])["result"] != identities[name]:
+    print("other-identity")
+    sys.exit()
 jsonl = s.get("jsonl")
 if not jsonl and s.get("provider", "claude") != "claude":
     print("none")   # Pi/Kimi/omp: no Agent tool, and no jsonl in the listing
@@ -504,7 +502,7 @@ attempt_failed() {  # $1 = close:<name> | join:<name>, $2 = what failed (starts 
   fi
 }
 close_finished() {
-  local out name reason k err live server names=() reasons=() states=()
+  local out name reason k err live server identity names=() reasons=() states=()
   out=$(ORQ_DIR="$ORQD" "$ORQ" done 2>>"$CP_VIGIA_LOG") || { echo "[vigia] orq done failed" >&2; return 0; }
   [ -n "$out" ] || return 0
   while read -r name reason; do names+=("$name"); reasons+=("$reason"); done <<< "$out"
@@ -518,9 +516,13 @@ close_finished() {
     IDLE_CYCLES[$name]=$(( ${IDLE_CYCLES[$name]:-0} + 1 ))
     [ $(( ${IDLE_CYCLES[$name]} * INTERVALO )) -ge "$CLOSE_IDLE_S" ] || continue
     IDLE_CYCLES[$name]=0
+    # The secrets of this process never reach the identity query.
+    identity=
+    if server=$(hangar_server); then
+      identity=$(printf '{"name":"%s"}' "$name" | timeout 30 env -u HANGAR_INTERNAL_SECRET -u HANGAR_RUNTIME_INSTANCE -u HANGAR_AUTH_CONTEXT -u CP_AUTH_TOKEN "$server" orq-info identity 2>>"$CP_VIGIA_LOG")
+    fi
     # A background subagent leaves its parent `idle`; closing would kill it.
-    server=$(hangar_server) || server=
-    if ! live=$(printf '%s' "$lista" | python3 "$LIVESUB" "$name" "$ORQD" "$ARB" "$server" 2>&1); then
+    if ! live=$(printf '%s' "$lista" | python3 "$LIVESUB" "$name" "$ORQD" "$ARB" "$identity" 2>&1); then
       attempt_failed "close:$name" "close failed: $name: subagents check: $(tail -n1 <<< "$live" | cut -c1-200)"; continue
     fi
     if [[ $live == other-group\ * ]]; then

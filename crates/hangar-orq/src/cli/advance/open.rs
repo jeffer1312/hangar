@@ -209,8 +209,8 @@ pub(super) fn role_row(rows: &[Value], role: &str, n: &Integer, risk: &str) -> R
     if mine.len() == 1 {
         return Ok(mine[0].clone());
     }
-    let vez: Vec<&str> = mine.iter().map(|r| crate::text(&r["vez"])).collect();
-    if vez.iter().all(|v| is_digits(v)) {
+    let turns: Vec<&str> = mine.iter().map(|r| crate::text(&r["vez"])).collect();
+    if turns.iter().all(|v| is_digits(v)) {
         let total = num_bigint::BigInt::from(mine.len());
         let index = ((&n.0 - num_bigint::BigInt::from(1)) % &total + &total) % &total;
         return Ok(mine[usize::try_from(&index).unwrap_or(0)].clone());
@@ -221,7 +221,7 @@ pub(super) fn role_row(rows: &[Value], role: &str, n: &Integer, risk: &str) -> R
     }
     Err(Failure::Orq(format!(
         "cannot pick the {role} row for Task {n} (vez {}, Risk {})",
-        py::py_repr(&json!(vez)),
+        py::py_repr(&json!(turns)),
         if risk.is_empty() { "none" } else { risk }
     )))
 }
@@ -247,17 +247,17 @@ pub(super) fn session_name(pattern: &str, n: &str) -> Result<String, Failure> {
 pub(super) fn open_flags(row: &Value, read_only: bool, with_jev: bool) -> Result<Vec<String>, Failure> {
     let provider = or(row, "provider", "claude").to_lowercase();
     let mut flags = vec!["--provider".to_owned(), provider.clone()];
-    let conta = crate::text(&row["conta"]);
-    if matches!(provider.as_str(), "claude" | "codex") && !matches!(conta, "" | "padrao" | "default") {
-        flags.extend(["--conta".to_owned(), conta.to_owned()]);
+    let account = crate::text(&row["conta"]);
+    if matches!(provider.as_str(), "claude" | "codex") && !matches!(account, "" | "padrao" | "default") {
+        flags.extend(["--conta".to_owned(), account.to_owned()]);
     }
-    let modelo = crate::text(&row["modelo"]);
-    if !matches!(modelo, "" | "default") {
-        flags.extend(["--model".to_owned(), modelo.to_owned()]);
+    let model = crate::text(&row["modelo"]);
+    if !matches!(model, "" | "default") {
+        flags.extend(["--model".to_owned(), model.to_owned()]);
     }
-    let esforco = crate::text(&row["esforco"]);
-    if !esforco.is_empty() && provider != "kimi" {
-        flags.extend(["--effort".to_owned(), esforco.to_owned()]);
+    let effort = crate::text(&row["esforco"]);
+    if !effort.is_empty() && provider != "kimi" {
+        flags.extend(["--effort".to_owned(), effort.to_owned()]);
     }
     let extra = crate::roles::split(crate::text(&row["abertura"])).map_err(Failure::Orq)?;
     let has = |flag: &str| extra.iter().any(|x| x == flag);
@@ -293,8 +293,8 @@ pub(super) fn model_matches(want: &str, got: Option<&str>) -> bool {
 /// do pane, traz o provider, o modelo e o service tier da linha. `None`: bate.
 pub(super) fn prove_born(name: &str, row: &Value) -> Result<Option<String>, Failure> {
     let provider = or(row, "provider", "claude").to_lowercase();
-    let modelo = crate::text(&row["modelo"]);
-    let want = if matches!(modelo, "" | "default") { "" } else { modelo };
+    let model = crate::text(&row["modelo"]);
+    let want = if matches!(model, "" | "default") { "" } else { model };
     let extra = crate::roles::split(crate::text(&row["abertura"])).map_err(Failure::Orq)?;
     let tier = extra
         .iter()

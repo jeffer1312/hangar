@@ -91,8 +91,8 @@ mod tests {
         let base = hangar_core::fs::without_verbatim(fs::canonicalize(d.join("plano")).unwrap());
         let roteiro = run::normalize(&base.join("r").join("2.md"));
         assert_eq!(line, format!("lote 2: T2 {} 0123456789ab", roteiro.display()));
-        let lotes = fs::read_to_string(d.join("prova-lotes.jsonl")).unwrap();
-        let last = lotes.lines().last().unwrap();
+        let batches = fs::read_to_string(d.join("prova-lotes.jsonl")).unwrap();
+        let last = batches.lines().last().unwrap();
         assert!(last.starts_with("{\"ts\": \"") && last.ends_with("\", \"lote\": 2, \"tasks\": [2]}"), "{last}");
         assert!(take_batch(d, false, None).unwrap().is_none());
     }

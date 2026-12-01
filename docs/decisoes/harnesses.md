@@ -665,7 +665,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   ali. Sem um `thread/settings/update` depois, o nível escolhido some no `model_reasoning_effort`
   do `config.toml`.
 - **Claude sem terminal: o `claude` é filho do CANO, nunca do backend.** O cano é o binário
-  `hangar-cano` quando o `rust_bins.find_bin` o acha (`CP_RUST_CANO_BIN`, `crates/target/release`,
+  `hangar-cano` quando o `runtime/process.rs` o acha (`CP_RUST_CANO_BIN`, a pasta do `hangar-server`,
   `~/.hangar/bin`), com o `cano.py` (stdlib) de reserva; os dois falam o mesmo protocolo. Um por
   sessão, escuta em socket local, nasce no escopo transiente do systemd e sintetiza um
   snapshot do que está em aberto; o backend só reconecta. O adapter (que muda sempre) fica no

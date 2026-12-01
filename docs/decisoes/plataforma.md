@@ -4514,9 +4514,10 @@ Python do commit `d2a42410f9fe6df4ea491b296c7fea7b98d8b844`; as fixtures em
   Grupos consultam fase e promoção em processo, sem `POST /internal/orq/*`. Os leitores puros
   (estado, plano, execuções e watchdog, papéis, markdown, triagem, identidade da sessão) e o espaço
   das provas (`orq-storage`) moram no crate `crates/hangar-orq`, que o servidor reexporta.
-- O motor externo da skill continua sendo uma ferramenta Python. Seus leitores compartilhados
-  chamam `hangar-server orq-info`; a preparação read-only usa o mesmo envelope do lançador Rust.
-  Esses consumidores não mantêm uma segunda implementação dos leitores.
+- O motor da orquestração é Rust (`hangar-server orq`, crate `hangar-orq`); o `orq.py` foi
+  removido. O roteador da skill (`skills/orquestrar/scripts/orq`) chama o `hangar-server orq`
+  direto, o vigia consulta `hangar-server orq-info`, e a preparação read-only usa o mesmo envelope
+  do lançador Rust. Nenhum consumidor mantém uma segunda implementação dos leitores.
 
 As portas do Python preservam autenticação e transporte em um sentido. Falha no Rust é erro
 visível; o modo `python` não oferece os controles migrados. Os módulos Python correspondentes

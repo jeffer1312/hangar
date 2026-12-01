@@ -220,7 +220,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **Pacote por versão: o `current` é junction (`mklink /J`), e a troca são dois `rename`.**
   Junction não pede administrador. Não há troca atômica: o link velho vai para `current.old`, o novo
   entra, e o velho volta se o novo não entrar; troca interrompida é recuperada antes da seguinte, e
-  o `rust_bins` espera até 1 s pelo link novo. Junction se tira com `remove_dir`, que nunca apaga o
+  o `scripts/hangar-server-lookup` espera até 1 s pelo link novo. Junction se tira com `remove_dir`, que nunca apaga o
   alvo. Pasta de versão com processo vivo não se renomeia nem se apaga: a poda a conta como em uso.
   Regras gerais do pacote em
   [instalacao.md](instalacao.md#pacote-por-versão); medição em
