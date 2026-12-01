@@ -74,7 +74,8 @@ pub fn estimate_rows(rows: Vec<UsageRow>, pricing: &Pricing) -> SessionCost {
 /// Custo de uma conversa do Claude pelo transcript e pelas tarifas, sem iniciar a coleta global.
 pub fn claude(collector: &Collector, transcript: &Path) -> Result<SessionCost, CollectError> {
     let index = collector.index()?;
-    let rows = claude::try_session_rows(index, transcript, collector.areas()).map_err(CollectError::Index)?;
+    let rows = claude::try_session_rows(index, transcript, collector.areas(), &collector.claude_roots())
+        .map_err(CollectError::Index)?;
     // Reler tarifas só depois do índice, como o custo do Codex.
     let mut pricing = collector.pricing();
     pricing.reload_if_changed();

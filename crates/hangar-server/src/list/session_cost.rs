@@ -77,9 +77,11 @@ impl SessionCosts {
                 if let Some(entry) = lock(&entries).get_mut(&transcript) {
                     entry.busy = false;
                     match result {
-                        Ok(cost) => (entry.done, entry.cost, entry.retry_at) = (Some(version), cost.cost_usd.filter(|value| value.is_finite()), None),
-                        // Falha passageira não apaga o custo nem marca a versão como feita: a conta volta depois.
-                        Err(_) => entry.retry_at = Some(std::time::Instant::now() + RETRY_AFTER),
+                        Ok(cost) if cost.missing_models.is_empty() =>
+                            (entry.done, entry.cost, entry.retry_at) = (Some(version), cost.cost_usd.filter(|value| value.is_finite()), None),
+                        // Falha passageira ou modelo ainda sem tarifa (a tabela chega depois) não apaga o custo nem
+                        // marca a versão como feita: a conta volta depois.
+                        _ => entry.retry_at = Some(std::time::Instant::now() + RETRY_AFTER),
                     }
                 }
                 if let Some(computed) = &computed { let _ = computed.send(()); }
@@ -170,5 +172,14 @@ mod tests {
         done.recv().expect("a thread da conta terminou sem guardar");
         costs.fill(&mut rows, true);
         assert_eq!(rows[0].cost_usd, Some(35.0));
+
+        let mut unpriced = std::fs::OpenOptions::new().append(true).open(&transcript).unwrap();
+        std::io::Write::write_all(&mut unpriced, format!("{}\n", json!({"type": "assistant", "timestamp": "2026-10-01T12:00:00Z",
+            "requestId": "d", "message": {"id": "d", "model": "modelo-sem-tarifa", "usage": {"input_tokens": 10}}})).as_bytes()).unwrap();
+        drop(unpriced);
+        costs.fill(&mut rows, true);
+        done.recv().expect("a thread da conta terminou sem guardar");
+        costs.fill(&mut rows, true);
+        assert_eq!(rows[0].cost_usd, Some(35.0), "modelo sem tarifa não apaga o custo");
     }
 }

@@ -315,14 +315,15 @@ pub async fn session_cost(
     let result = match state.info(&name).await {
         Err(_) => Err(FailureReason::InfoUnavailable),
         Ok(info) => {
-            let info = info.filter(|info| matches!(info.provider.as_str(), "codex" | "claude" | "claude-headless"));
+            let other = info.as_ref().is_some_and(|info| !matches!(info.provider.as_str(), "codex" | "claude" | "claude-headless"));
+            let info = info.filter(|_| !other);
             let codex = info.as_ref().is_none_or(|info| info.provider == "codex");
             // Motor: a tarifa da Anthropic não vale para o modelo do provedor; a lista e a statusline também o escondem.
             let engine = !codex && info.as_ref().is_some_and(|info| !info.session_key.is_empty()
                 && crate::session_open::record::read(&state.accounts.env.home, &info.session_key).ok().flatten()
                     .is_some_and(|spec| matches!(spec.account, hangar_session_open_policy::Account::Engine { .. })));
             match info.and_then(|info| info.jsonl).filter(|path| !path.as_os_str().is_empty()) {
-                None => Ok(Prepared::Missing(if codex { "Codex session not found" } else { "Claude session not found" })),
+                None => Ok(Prepared::Missing(if other { "Session provider has no cost" } else if codex { "Codex session not found" } else { "Claude session not found" })),
                 Some(transcript) => {
                     let worker = state.clone();
                     blocking(move || {

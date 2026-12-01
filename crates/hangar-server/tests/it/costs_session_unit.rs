@@ -286,7 +286,7 @@ fn claude_session_counts_subagents_and_one_hour_cache_per_row() {
         "cache_creation": {"ephemeral_1h_input_tokens": 1_000_000}}))).unwrap();
     let areas = AreaMap::load(&dir.path().join("missing-areas.json"));
     let index = Index::open(&dir.path().join("index")).unwrap();
-    let rows = claude::try_session_rows(&index, &transcript, &areas).unwrap();
+    let rows = claude::try_session_rows(&index, &transcript, &areas, &[]).unwrap();
     assert_eq!(rows.iter().map(|r| (r.input, r.output, r.cache_write, r.cache_write_1h, r.subagente)).collect::<Vec<_>>(),
         [(1_000_000, 0, 0, 0, false), (0, 1_000_000, 1_000_000, 1_000_000, true)]);
     let (_pricing_dir, pricing) = pricing();
@@ -294,6 +294,24 @@ fn claude_session_counts_subagents_and_one_hour_cache_per_row() {
     assert_eq!(estimate_rows(rows.clone(), &pricing).cost_usd, Some(40.0));
     assert_eq!(estimate(rows, &pricing).cost_usd, Some(36.25), "o agrupamento do Codex perde o cache de 1 h");
     assert!(index.read_costs(Some("claude:avulso"), None, None).unwrap().len() == 2);
+}
+
+#[cfg(unix)]
+#[test]
+fn claude_session_through_a_link_reuses_the_entry_of_the_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("real/projects/-repo/s1.jsonl");
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::write(&transcript, claude_response("a", json!({"input_tokens": 10}))).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("real"), dir.path().join("link")).unwrap();
+    let root = dir.path().join("link/projects");
+    let areas = AreaMap::load(&dir.path().join("missing-areas.json"));
+    let index = Index::open(&dir.path().join("index")).unwrap();
+    index.try_sync_file(&root.join("-repo/s1.jsonl"), &claude::new_fold(&root), claude::VERSION, "claude:scan",
+        areas.signature(), &|entries| areas.area_lines(entries)).unwrap();
+    let rows = claude::try_session_rows(&index, &transcript, &areas, std::slice::from_ref(&root)).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(index.read_costs(Some("claude:avulso"), None, None).unwrap().is_empty(), "sem segunda entrada do arquivo");
 }
 
 #[test]
@@ -306,6 +324,6 @@ fn claude_session_without_rate_has_no_cost() {
     let areas = AreaMap::load(&dir.path().join("missing-areas.json"));
     let index = Index::open(&dir.path().join("index")).unwrap();
     let (_pricing_dir, pricing) = pricing();
-    let cost = estimate_rows(claude::try_session_rows(&index, &transcript, &areas).unwrap(), &pricing);
+    let cost = estimate_rows(claude::try_session_rows(&index, &transcript, &areas, &[]).unwrap(), &pricing);
     assert_eq!((cost.cost_usd, cost.has_usage, cost.missing_models.len()), (None, true, 1));
 }

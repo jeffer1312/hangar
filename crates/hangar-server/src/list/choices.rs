@@ -1,6 +1,7 @@
 //! Modelo e esforço em uso numa sessão Claude com terminal, numa ordem só para todos os leitores (lista,
 //! reabertura, cura). Esforço: a statusline desta vida, a última saída do `/effort` ou do `/model` desta
-//! vida no transcript, o `CLAUDE_CODE_EFFORT_LEVEL` do processo, o `--effort` dele ou o da abertura.
+//! vida no transcript (voltar ao padrão encerra ali, sem esforço), o `CLAUDE_CODE_EFFORT_LEVEL` do processo,
+//! o `--effort` dele ou o da abertura.
 //! Modelo: o da statusline desta vida; sem ela, quem chama fica com o que já tinha (o transcript não traz o
 //! `[1m]` da escolha).
 use std::path::{Path, PathBuf};
@@ -42,20 +43,26 @@ pub fn sidecar(inputs: &Inputs<'_>) -> Option<Published> {
 pub fn session_choices(inputs: &Inputs<'_>) -> SessionChoices {
     let transcript = || {
         let scan = Scan::default().advance(inputs.transcript?, &mut Vec::new()).ok()?;
-        scan.effort_since(inputs.life_start).map(str::to_owned)
+        scan.choice_since(inputs.life_start).map(|choice| choice.map(str::to_owned))
     };
     let process = || inputs.agent_pid.and_then(|pid| process_effort(&super::procs::SystemProcs::default(), pid));
     pick(sidecar(inputs), transcript, process, inputs.opened_effort)
 }
 
 /// A ordem das fontes, com as caras só lidas quando as de antes não responderam.
-pub fn pick(published: Option<Published>, transcript: impl FnOnce() -> Option<String>,
+/// `transcript` dá `Some(None)` quando a escolha desta vida foi voltar ao padrão.
+pub fn pick(published: Option<Published>, transcript: impl FnOnce() -> Option<Option<String>>,
             process: impl FnOnce() -> Option<String>, opened: Option<&str>) -> SessionChoices {
     let mut choices = published
         .map(|p| SessionChoices { line: Some(p.line), model: p.model, effort: p.effort })
         .unwrap_or_default();
-    if choices.effort.is_none() { choices.effort = transcript(); }
-    if choices.effort.is_none() { choices.effort = process(); }
+    if choices.effort.is_some() { return choices; }
+    // O `/effort auto` desta vida desfaz o `--effort` do processo e o da abertura.
+    if let Some(choice) = transcript() {
+        choices.effort = choice;
+        return choices;
+    }
+    choices.effort = process();
     if choices.effort.is_none() { choices.effort = opened.filter(|effort| !effort.is_empty()).map(str::to_owned); }
     choices
 }
@@ -101,6 +108,13 @@ mod tests {
         assert_eq!((choices.model.as_deref(), choices.effort.as_deref(), choices.line.as_deref()), (Some("opus[1m]"), Some("max"), Some("L")));
         let old_life = session_choices(&inputs(Some(950.0)));
         assert_eq!((old_life.model, old_life.effort.as_deref(), old_life.line), (None, Some("low"), None), "statusline de outra vida não vale");
+    }
+
+    #[test]
+    fn going_back_to_the_default_ends_the_order() {
+        let fail = || -> Option<String> { panic!("depois de voltar ao padrão, o processo não é lido") };
+        assert_eq!(pick(None, || Some(None), fail, Some("low")).effort, None);
+        assert_eq!(pick(None, || None, || Some("high".into()), Some("low")).effort.as_deref(), Some("high"));
     }
 
     #[test]

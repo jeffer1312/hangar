@@ -100,7 +100,7 @@ impl SessionEfforts {
                     && jobs.is_some_and(|jobs| lock(jobs).send(jsonl.clone()).is_ok()) {
                     entry.busy = true;
                 }
-                entry.scan.effort_since(birth).map(str::to_owned)
+                entry.scan.choice_since(birth).map(|choice| choice.map(str::to_owned))
             };
             let process = || {
                 let pid = pid?;

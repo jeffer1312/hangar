@@ -294,6 +294,12 @@ impl Collector {
         Ok(())
     }
 
+    /// As raízes Claude da última varredura; antes da primeira, as que a fonte dá agora.
+    pub fn claude_roots(&self) -> Vec<PathBuf> {
+        let known = { let metadata = self.metadata.lock().unwrap(); metadata.active.clone().or_else(|| metadata.last_good.clone()) };
+        known.or_else(|| self.source.fetch().ok()).map(|scopes| scopes.claude.into_iter().map(|scope| scope.root).collect()).unwrap_or_default()
+    }
+
     fn active_scopes(&self) -> Result<Scopes, CollectError> {
         let scanner = self.scanner.lock().unwrap();
         if let Some(failure) = scanner.failure { return Err(failure.error()); }

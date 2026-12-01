@@ -1123,7 +1123,7 @@ impl RuntimeRegistry {
         };
         spec.name=name.into();
         spec.surface=Surface::Terminal;
-        if !matches!(spec.account,Account::Engine{..}) && let Ok(choices)=super::lifecycle::terminal_choices(&target,spec.effort.as_deref()) {
+        if !matches!(spec.account,Account::Engine{..}) && let Ok(choices)=super::lifecycle::terminal_choices(&target,spec.effort.clone()).await {
             if let Some(model)=choices.model.filter(|m|!m.is_empty()) {spec.model=Some(model);}
             // `ultracode` só existe no `/effort` em voo: a linha de comando não o aceita.
             if let Some(effort)=choices.effort.filter(|e|EFFORTS.contains(&e.as_str())) {spec.effort=Some(effort);}

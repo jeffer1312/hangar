@@ -1744,10 +1744,10 @@ if (-not (Test-Path $setupTmux)) {
 # A barra do Hangar no statusLine do Claude Code: o subcomando claude-statusline do servidor, sem Node.
 # Saida 2 e servidor anterior ao subcomando (modo desenvolvedor sem recompilar): fica a barra em Node.
 Titulo '5c/8 Statusline do Claude Code'
-$rcBarra = Srv 'harness-setup' 'statusline'
-if ($rcBarra -eq 0) {
+$statusLineRc = Srv 'harness-setup' 'statusline'
+if ($statusLineRc -eq 0) {
     Ok 'barra de status do Hangar no Claude Code'
-} elseif ($rcBarra -ne 2) {
+} elseif ($statusLineRc -ne 2) {
     Falta 'Não foi possível configurar a barra de status do Claude Code'
 } elseif (-not (Test-Path "$raiz\scripts\omniroute-statusline.js")) {
     Falta 'omniroute-statusline.js nao encontrado - pulando'

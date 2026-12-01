@@ -127,11 +127,23 @@ pub fn new_fold(root: &Path) -> impl Fn(&Path) -> ClaudeFold + Sync {
     }
 }
 
-/// Linhas de custo de uma conversa (transcript e subagentes), pelo mesmo índice da varredura.
-pub fn try_session_rows(ix: &Index, transcript: &Path, areas: &AreaMap) -> Result<Vec<UsageRow>, IndexError> {
-    let transcript = std::fs::canonicalize(transcript).map_err(|e| super::index::disk_error("canonicalizar", &e))?;
+/// Linhas de custo de uma conversa (transcript e subagentes), pelo mesmo índice da varredura. `roots` são
+/// as raízes `projects/` da varredura como ela as grava: o transcript entra pelo mesmo caminho, senão um
+/// link no caminho faria uma segunda entrada do arquivo no índice.
+pub fn try_session_rows(ix: &Index, transcript: &Path, areas: &AreaMap, roots: &[PathBuf]) -> Result<Vec<UsageRow>, IndexError> {
+    let canonical = std::fs::canonicalize(transcript).map_err(|e| super::index::disk_error("canonicalizar", &e))?;
+    let scanned = roots.iter().find_map(|root| {
+        let relative = canonical.strip_prefix(std::fs::canonicalize(root).ok()?).ok()?;
+        Some((root.join(relative), root.clone()))
+    });
     // A raiz da varredura é `projects/`: o id da sessão nas linhas sai relativo a ela, como lá.
-    let root = transcript.parent().and_then(Path::parent).ok_or(IndexError::NoDisk)?.to_path_buf();
+    let (transcript, root) = match scanned {
+        Some(found) => found,
+        None => {
+            let root = canonical.parent().and_then(Path::parent).ok_or(IndexError::NoDisk)?.to_path_buf();
+            (canonical, root)
+        }
+    };
     let fold = new_fold(&root);
     let mut rows = Vec::new();
     for path in session_files(&transcript) {

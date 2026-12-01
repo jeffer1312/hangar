@@ -179,7 +179,13 @@ pub async fn kill_pane(io:&dyn TerminalIo,binding:&TerminalBinding,expected:&Pro
 
 /// Modelo e esforço em uso na sessão com terminal (`list::choices`, na ordem de todos os leitores); a
 /// statusline que muda durante a leitura recusa, para a reabertura não misturar duas escolhas.
-pub fn terminal_choices(target:&super::terminal::TerminalTarget,opened_effort:Option<&str>)->Result<crate::list::choices::SessionChoices,RuntimeError> {
+/// Fora da thread do runtime: sem esforço na statusline, a leitura passa pelo transcript inteiro.
+pub async fn terminal_choices(target:&super::terminal::TerminalTarget,opened_effort:Option<String>)->Result<crate::list::choices::SessionChoices,RuntimeError> {
+    let target=target.clone();
+    tokio::task::spawn_blocking(move||read_terminal_choices(&target,opened_effort.as_deref())).await.map_err(|_|failure("lifecycle_choices_read"))?
+}
+
+fn read_terminal_choices(target:&super::terminal::TerminalTarget,opened_effort:Option<&str>)->Result<crate::list::choices::SessionChoices,RuntimeError> {
     let path=target.metadata.config_dir.join(".hangar-status").join(format!("{}.json",target.binding.conversation));
     let read=||match std::fs::read(&path) {Ok(bytes)=>Ok(Some(bytes)),Err(error) if error.kind()==std::io::ErrorKind::NotFound=>Ok(None),Err(_)=>Err(failure("lifecycle_choices_read"))};
     let before=read()?;

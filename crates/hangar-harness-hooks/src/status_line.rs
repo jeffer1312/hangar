@@ -1,7 +1,7 @@
 //! O `statusLine` do Claude Code que é do Hangar: o subcomando do servidor ou o script Node de antes.
 use serde_json::{Value, json};
 
-use crate::{refers_platform, runs_subcommand};
+use crate::{runs_subcommand, tokens};
 
 /// O subcomando gravado no `statusLine` (o mesmo nome do modo de `hangar-claude-statusline`).
 pub const MODE: &str = "claude-statusline";
@@ -16,9 +16,15 @@ pub fn is_current(command: &str) -> bool {
     [false, true].into_iter().any(|windows| runs_subcommand(&json!(command), MODE, windows))
 }
 
-/// O script Node de antes, pelo nome do arquivo.
+/// O script Node de antes, na pasta `scripts` de onde o Hangar o gravava; o mesmo nome noutra pasta é da pessoa.
 pub fn is_legacy(command: &str) -> bool {
-    [false, true].into_iter().any(|windows| refers_platform(&json!(command), LEGACY_SCRIPT, true, windows))
+    [false, true].into_iter().any(|windows| {
+        let separators: &[char] = if windows { &['/', '\\'] } else { &['/'] };
+        tokens(command, windows).iter().any(|token| {
+            let mut parts = token.trim_matches(['"', '\'']).rsplit(separators);
+            parts.next() == Some(LEGACY_SCRIPT) && parts.next() == Some("scripts")
+        })
+    })
 }
 
 /// A barra gravada é a do Hangar, em qualquer das duas formas.
@@ -53,6 +59,7 @@ mod tests {
         assert!(is_legacy(PORTABLE));
         assert!(!is_ours("echo claude-statusline"));
         assert!(!is_ours("bash ~/minha-barra.sh"));
+        assert!(!is_legacy(r#""node" "/home/u/bin/omniroute-statusline.js""#), "cópia da pessoa noutra pasta");
     }
 
     #[test]

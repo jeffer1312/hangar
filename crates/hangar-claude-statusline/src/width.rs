@@ -4,7 +4,7 @@
 //! Code cortar a linha com "…" em cima do par de contexto.
 use unicode_segmentation::UnicodeSegmentation;
 
-/// `\p{Extended_Pictographic}` do Unicode 17, a mesma tabela do `Intl`/regex do Node.
+/// `\p{Extended_Pictographic}`, a mesma tabela do `Intl`/regex do Node.
 const PICTOGRAPHIC: &[(u32, u32)] = &[
     (0xa9, 0xa9), (0xae, 0xae), (0x203c, 0x203c), (0x2049, 0x2049), (0x2122, 0x2122), (0x2139, 0x2139),
     (0x2194, 0x2199), (0x21a9, 0x21aa), (0x231a, 0x231b), (0x2328, 0x2328), (0x23cf, 0x23cf), (0x23e9, 0x23f3),

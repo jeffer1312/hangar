@@ -14,7 +14,7 @@ const CLOSE: &str = "</local-command-stdout>";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Said {
     Effort(String),
-    /// `auto`/`default`: o esforço voltou ao padrão, e quem decide é a próxima fonte.
+    /// `auto`/`default`: o esforço voltou ao padrão do Claude.
     Default,
     /// Saída do `/effort` ou do `/model` que fala de esforço e não foi entendida; o valor é o texto.
     Unmatched(String),
@@ -86,12 +86,12 @@ pub struct Scan {
 }
 
 impl Scan {
-    /// O esforço escolhido nesta vida da sessão (registro com hora a partir de `life_start`); escolha de
-    /// outra vida, sem hora ou de volta ao padrão não vale.
-    pub fn effort_since(&self, life_start: Option<f64>) -> Option<&str> {
+    /// A última escolha desta vida da sessão (registro com hora a partir de `life_start`), `Some(None)`
+    /// quando ela foi voltar ao padrão; escolha de outra vida ou sem hora não vale.
+    pub fn choice_since(&self, life_start: Option<f64>) -> Option<Option<&str>> {
         let (effort, ts) = self.last.as_ref()?;
         if let Some(start) = life_start && !ts.is_some_and(|ts| ts >= start) { return None; }
-        effort.as_deref()
+        Some(effort.as_deref())
     }
 
     /// A versão do arquivo que esta leitura já cobre.
@@ -168,20 +168,20 @@ mod tests {
         writeln!(file, "{}", user("oi", "1970-01-01T00:01:41Z")).unwrap();
         let mut unmatched = Vec::new();
         let scan = Scan::default().advance(&path, &mut unmatched).unwrap();
-        assert_eq!(scan.effort_since(None), Some("low"));
-        assert_eq!(scan.effort_since(Some(150.0)), None, "escolha de outra vida não vale");
+        assert_eq!(scan.choice_since(None), Some(Some("low")));
+        assert_eq!(scan.choice_since(Some(150.0)), None, "escolha de outra vida não vale");
         writeln!(file, "{}", user(&effort("xhigh"), "1970-01-01T00:03:20Z")).unwrap();
         write!(file, "{}", &user(&effort("max"), "1970-01-01T00:03:21Z")[..20]).unwrap();
         let scan = scan.advance(&path, &mut unmatched).unwrap();
-        assert_eq!(scan.effort_since(Some(150.0)), Some("xhigh"), "a linha pela metade fica para depois");
+        assert_eq!(scan.choice_since(Some(150.0)), Some(Some("xhigh")), "a linha pela metade fica para depois");
         assert!(unmatched.is_empty());
         writeln!(file).unwrap();
         writeln!(file, "{}", user(&effort("auto"), "1970-01-01T00:03:22Z")).unwrap();
         let scan = scan.advance(&path, &mut unmatched).unwrap();
-        assert_eq!(scan.effort_since(None), None, "voltar ao padrão passa à próxima fonte");
+        assert_eq!(scan.choice_since(None), Some(None), "voltar ao padrão é uma escolha");
         std::fs::write(&path, format!("{}\n", user(&effort("?"), "1970-01-01T00:03:23Z"))).unwrap();
         let scan = scan.advance(&path, &mut unmatched).unwrap();
-        assert_eq!(scan.effort_since(None), None, "arquivo trocado por um menor é lido do começo");
+        assert_eq!(scan.choice_since(None), None, "arquivo trocado por um menor é lido do começo");
         assert_eq!(unmatched.len(), 1);
     }
 }
