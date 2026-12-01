@@ -146,3 +146,152 @@ fn plan_check_init_event_and_check_through_the_dispatcher() {
     assert!(journal.contains(" · task_inicio T1 executor=subagente par=subagente\n"), "{journal}");
     assert!(journal.contains(&format!(" · entrega T1 r1 commit={stash}\n")), "{journal}");
 }
+
+/// Uma execução com a rodada 1 da Task 1 entregue (`a.txt` de 1 para 2), revisada por subagente.
+struct Delivered {
+    root: tempfile::TempDir,
+    repo: std::path::PathBuf,
+    d: std::path::PathBuf,
+}
+
+fn delivered_round(checagens: &str) -> Delivered {
+    let root = tempfile::tempdir().unwrap();
+    let repo = root.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q"]);
+    git(&repo, &["config", "user.email", "t@t"]);
+    git(&repo, &["config", "user.name", "t"]);
+    std::fs::write(repo.join("a.txt"), "1\n").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    let plan = root.path().join("orq-plano.md");
+    let projeto = format!("## Projeto\nChecagens: `{checagens}`\nIntegração: —\nProva: por-task\nParalelo: até 2\nRevisão: subagente\nCorreção pelo revisor: até 20 linhas\n");
+    let tasks = "## Tasks\n| # | What it is | Where in their plan | Files | Verification | Wave | Roteiro |\n|---|---|---|---|---|---|---|\n| 1 | a | §1 | `a.txt` | `true` | 1 | — |\n";
+    std::fs::write(&plan, format!("# Plano\nUser's plan: /x/plano.md\n\n{projeto}\n{tasks}")).unwrap();
+    let (plan_s, repo_s) = (plan.to_str().unwrap(), repo.to_str().unwrap());
+    let checked = report(&["plan-check", plan_s, "--repo", repo_s, "--stamp"]);
+    assert_eq!(checked.code, 0, "{}{}", checked.out, checked.err);
+    let d = root.path().join("orq");
+    std::fs::create_dir(&d).unwrap();
+    let d_s = d.to_str().unwrap();
+    let contract = root.path().join("regras.md");
+    std::fs::write(&contract, "comum\n## Task 1\nsó da T1\n").unwrap();
+    let init = report(&["--dir", d_s, "init", "--arbiter", "arb", "--repo", repo_s, "--contract", contract.to_str().unwrap(), "--plan", plan_s]);
+    assert_eq!(init.code, 0, "{}", init.err);
+    let started = report(&["--dir", d_s, "event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "subagente", "--par", "subagente"]);
+    assert_eq!(started.out, "ok\n", "{}", started.err);
+    std::fs::write(repo.join("a.txt"), "2\n").unwrap();
+    git(&repo, &["add", "a.txt"]);
+    let stash = git(&repo, &["stash", "create"]);
+    git(&repo, &["stash", "store", "-m", "round", &stash]);
+    let check = report(&["--dir", d_s, "check", "--task", "1", "--commit", &stash]);
+    assert_eq!(check.code, 0, "{}{}", check.out, check.err);
+    let delivered = report(&["--dir", d_s, "event", "entrega", "--task", "1", "--rodada", "1", "--commit", &stash]);
+    assert_eq!(delivered.out, "ok\n", "{}", delivered.err);
+    Delivered { root, repo, d }
+}
+
+/// O diff de `a.txt` para `novo` num arquivo, sem mexer na árvore.
+fn patch_to(round: &Delivered, novo: &str) -> std::path::PathBuf {
+    let current = std::fs::read(round.repo.join("a.txt")).unwrap();
+    std::fs::write(round.repo.join("a.txt"), novo).unwrap();
+    let diff = std::process::Command::new("git").arg("-C").arg(&round.repo).args(["diff", "--", "a.txt"]).output().unwrap();
+    std::fs::write(round.repo.join("a.txt"), current).unwrap();
+    let path = round.root.path().join("t1-r1.patch");
+    std::fs::write(&path, diff.stdout).unwrap();
+    path
+}
+
+/// O veredito CORRIGE gravado direto: pelo `orq event` ele acordaria o executor pelo hangar-send.
+fn record_corrige(round: &Delivered, patch: &std::path::Path) {
+    let ev = serde_json::json!({"ts": "x", "tipo": "veredito", "task": 1, "rodada": 1, "resultado": "corrige", "sessao": "revisor-orq", "patch": patch});
+    run::append_line(&round.d.join("eventos.jsonl"), &ev.to_string()).unwrap();
+}
+
+fn last_event(d: &std::path::Path) -> serde_json::Value {
+    let text = std::fs::read_to_string(d.join("eventos.jsonl")).unwrap();
+    serde_json::from_str(text.lines().last().unwrap()).unwrap()
+}
+
+#[test]
+fn apply_patch_freezes_the_next_round_and_the_package_cites_the_router() {
+    let round = delivered_round("git --version");
+    let (d_s, repo_s) = (round.d.to_str().unwrap(), round.repo.to_str().unwrap());
+    let patch = patch_to(&round, "3\n");
+    let good = std::fs::read(&patch).unwrap();
+    record_corrige(&round, &patch);
+    // Patch que não aplica: a árvore fica na rodada 1 e a sessão leva a receita.
+    std::fs::write(&patch, "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-9\n+3\n").unwrap();
+    let refused = report(&["--dir", d_s, "apply-patch", "--task", "1", "--repo", repo_s]);
+    assert_eq!(refused.code, 1);
+    assert!(refused.out.starts_with("patch does not apply: "), "{}", refused.out);
+    assert!(refused.out.ends_with("; the patch is your recipe now: fix it yourself and deliver round 2 as usual.\n"), "{}", refused.out);
+    assert_eq!(std::fs::read_to_string(round.repo.join("a.txt")).unwrap(), "2\n");
+    std::fs::write(&patch, good).unwrap();
+    let applied = report(&["--dir", d_s, "apply-patch", "--task", "1", "--repo", repo_s]);
+    assert_eq!(applied.code, 0, "{}{}", applied.out, applied.err);
+    assert!(applied.out.contains("Now run `orq review-package --task 1 --rodada 2` and dispatch a NEW revisor-orq"), "{}", applied.out);
+    assert_eq!(std::fs::read_to_string(round.repo.join("a.txt")).unwrap(), "3\n");
+    let ev = last_event(&round.d);
+    let frozen = ev["commit"].as_str().unwrap().to_owned();
+    assert_eq!((&ev["tipo"], &ev["rodada"], ev.get("fase")), (&serde_json::json!("entrega"), &serde_json::json!(2), None));
+    assert_eq!(ev["motivo"], serde_json::json!(format!("round 1 + reviewer patch {}", patch.display())));
+    assert!(git(&round.repo, &["stash", "list"]).lines().next().unwrap().ends_with("task-1 round 2 (reviewer patch)"));
+    assert!(check::check_ok(&round.d, &serde_json::json!(1), &frozen).unwrap());
+    let again = report(&["--dir", d_s, "apply-patch", "--task", "1", "--repo", repo_s]);
+    assert_eq!((again.code, again.err.as_str()), (2, "orq: round 2 of Task 1 already delivered\n"));
+
+    let missing = report(&["--dir", d_s, "review-package", "--task", "1"]);
+    assert!(missing.err.ends_with("orq: error: the following arguments are required: --rodada\n"), "{}", missing.err);
+    let rel = round.root.path().join("rel.md");
+    std::fs::write(&rel, "fiz X\n").unwrap();
+    let config = run::config(&round.d).unwrap();
+    let router = std::path::Path::new("/skill/scripts/orq");
+    let one = hangar_core::orq_codec::integers::Integer(1.into());
+    let two = hangar_core::orq_codec::integers::Integer(2.into());
+    let out = review::write(&round.d, &config, repo_s, &one, &two, Some(rel.to_str().unwrap()), router).unwrap();
+    assert_eq!(out, round.d.join("review").join("task1-r2.md"));
+    let text = std::fs::read_to_string(&out).unwrap();
+    let d = round.d.display();
+    for part in [
+        format!("Object: {frozen}  Base: {frozen}^1  Repo: {repo_s}  Durable dir: {d}\nPhase: none\nThis round is round 1 + reviewer patch {}.\n", patch.display()),
+        "## Contract\ncomum\n## Task 1\nsó da T1\n## Plan row\nUser's plan: /x/plano.md\n| # | What it is | Where in their plan |".to_owned(),
+        "| 1 | a | §1 | `a.txt` | `true` | 1 | — |\n## Roteiro\nnone\n## Check log\n".to_owned(),
+        format!("## Earlier verdicts\n- round 1: corrige, report none, patch {}\n## Round report\nfiz X\n", patch.display()),
+        // A base da rodada é a ponta do repositório, não a rodada 1.
+        "-1\n+3\n```\n".to_owned(),
+    ] {
+        assert!(text.contains(&part), "{part}\n---\n{text}");
+    }
+    let verdict = text.lines().last().unwrap();
+    assert_eq!(verdict, format!("{} --dir {d} event veredito --task 1 --rodada 2 --resultado <aprova|reprova|devolvido|corrige> --sessao revisor-orq --motivo {d}/pareceres/task1-r2.md --repo {repo_s}", router.display()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_patch_that_breaks_a_check_is_undone_and_a_failed_undo_is_said() {
+    let round = delivered_round("! grep -q 3 a.txt || { echo x >> a.txt; false; }");
+    let (d_s, repo_s) = (round.d.to_str().unwrap(), round.repo.to_str().unwrap());
+    record_corrige(&round, &patch_to(&round, "3\n"));
+    let res = report(&["--dir", d_s, "apply-patch", "--task", "1", "--repo", repo_s]);
+    assert_eq!(res.code, 1);
+    assert!(res.out.contains(". Worktree NOT restored to round 1: "), "{}", res.out);
+    // Congelada antes da checagem: o que ela escreveu não entra na rodada.
+    assert!(git(&round.repo, &["stash", "list"]).lines().next().unwrap().ends_with("task-1 round 2 (reviewer patch)"));
+    assert_eq!(git(&round.repo, &["show", "stash@{0}:a.txt"]), "3");
+    assert_eq!(last_event(&round.d)["tipo"], serde_json::json!("veredito"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_patch_that_breaks_a_check_goes_back_to_the_round() {
+    let round = delivered_round("! grep -q 3 a.txt");
+    let (d_s, repo_s) = (round.d.to_str().unwrap(), round.repo.to_str().unwrap());
+    record_corrige(&round, &patch_to(&round, "3\n"));
+    let res = report(&["--dir", d_s, "apply-patch", "--task", "1", "--repo", repo_s]);
+    assert_eq!(res.code, 1);
+    assert!(res.out.starts_with("check failed: `! grep -q 3 a.txt` (rc=1), log "), "{}", res.out);
+    assert!(res.out.ends_with(". Worktree back to round 1; the patch is your recipe now: fix it yourself and deliver round 2 as usual.\n"), "{}", res.out);
+    assert_eq!(std::fs::read_to_string(round.repo.join("a.txt")).unwrap(), "2\n");
+    assert_eq!(git(&round.repo, &["diff", "--cached", "--name-only"]), "a.txt");
+}

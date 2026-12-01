@@ -203,9 +203,9 @@ pub(crate) fn spawn_advance(d: &Path) -> Option<String> {
     }
 }
 
-/// O roteador que chamou este processo (ele exporta `ORQ_ROUTER`); o `advance` ainda roda no
-/// `orq.py` e só o roteador sabe chegar lá.
-fn router() -> io::Result<PathBuf> {
+/// O roteador que chamou este processo (ele exporta `ORQ_ROUTER`): o `advance` ainda roda no
+/// `orq.py` e só o roteador sabe chegar lá, e o pacote de revisão o cita no comando do veredito.
+pub(crate) fn router() -> io::Result<PathBuf> {
     let installed = crate::common::home().join(".claude").join("skills").join("orquestrar").join("scripts").join("orq");
     std::env::var_os("ORQ_ROUTER")
         .filter(|r| !r.is_empty())

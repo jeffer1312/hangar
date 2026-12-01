@@ -10,9 +10,11 @@ mod events;
 mod follow;
 mod init;
 mod lock;
+mod patch;
 mod process;
 mod project;
 mod read;
+mod review;
 mod roster;
 mod rounds;
 mod run;
@@ -42,10 +44,12 @@ pub const PORTED: &[&str] = &[
     "event",
     "check",
     "commit",
+    "apply-patch",
+    "review-package",
 ];
 
 /// Os que ainda rodam no `orq.py`: nome conhecido, mas recusado aqui com o caminho certo.
-const NOT_PORTED: &[&str] = &["apply-patch", "review-package", "notify", "advance"];
+const NOT_PORTED: &[&str] = &["notify", "advance"];
 
 const USAGE: &str = "usage: orq [-h] [--dir DIR] <command> ...";
 
@@ -167,6 +171,8 @@ fn dispatch(args: &[String]) -> Result<Command, Failure> {
         "event" => event::event(dir, &parsed)?,
         "check" => check::check(dir, &parsed)?,
         "commit" => commit::commit(dir, &parsed)?,
+        "apply-patch" => patch::apply_patch(dir, &parsed)?,
+        "review-package" => review::review_package(dir, &parsed)?,
         _ => unreachable!("todo subcomando de PORTED tem ramo"),
     };
     Ok(Command::Done(report))
@@ -226,6 +232,8 @@ fn options(sub: &str) -> &'static [Opt] {
         "event" => event::OPTIONS,
         "check" => &[Value("task"), Value("commit"), Value("repo")],
         "commit" => &[Value("task"), Value("hash"), Value("repo")],
+        "apply-patch" => &[Value("task"), Value("repo")],
+        "review-package" => &[Value("task"), Value("rodada"), Value("repo"), Value("report")],
         "prune-archive" => &[Flag("apply"), Flag("check"), Flag("receipt")],
         _ => &[],
     }

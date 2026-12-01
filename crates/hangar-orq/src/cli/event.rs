@@ -291,7 +291,7 @@ fn check_patch(d: &Path, ev: &Value) -> Result<(), Failure> {
 }
 
 /// Grava com `ts` primeiro e as identidades das sessões que o evento nomeia.
-fn append(d: &Path, ev: Value) -> Result<Value, Failure> {
+pub(crate) fn append(d: &Path, ev: Value) -> Result<Value, Failure> {
     let mut row = Map::new();
     row.insert("ts".into(), json!(run::now()));
     row.extend(ev.as_object().cloned().unwrap_or_default());
@@ -355,7 +355,7 @@ pub(crate) fn capture_identities(d: &Path, names: &[&str]) -> Result<Map<String,
 }
 
 /// A linha do registro: tipo, Task, rodada e os campos que dizem quem e o quê.
-fn line(ev: &Value) -> String {
+pub(crate) fn line(ev: &Value) -> String {
     let mut parts = vec![py::py_str(field(ev, "tipo"))];
     if let Some(task) = ev.get("task") {
         parts.push(format!("T{}", py::py_str(task)));

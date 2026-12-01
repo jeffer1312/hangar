@@ -41,7 +41,7 @@ pub(crate) fn run_checks(repo: &Path, commands: &[String], log: &Path) -> io::Re
     Ok((true, String::new()))
 }
 
-fn record_check(d: &Path, task: &Integer, commit: &str, ok: bool, log: &str) -> io::Result<()> {
+pub(crate) fn record_check(d: &Path, task: &Integer, commit: &str, ok: bool, log: &str) -> io::Result<()> {
     let row = json!({"ts": run::now(), "task": task, "commit": commit, "ok": ok, "log": log});
     run::append_line(&d.join("checks.jsonl"), &pyjson::dumps(&row, false))
 }
