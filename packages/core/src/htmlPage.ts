@@ -159,9 +159,9 @@ export function pageExpandable(ref: HtmlPageRef, state: PageFetchState): boolean
   return !ref.url && state === 'ready';
 }
 
-export type HostMessage = { kind: 'height'; height: number } | { kind: 'link'; url: string };
+export type HostMessage = { kind: 'height'; height: number } | { kind: 'link'; url: string } | { kind: 'copy'; text: string };
 
-// Mensagem da página do agente, não confiável: só altura finita positiva e link http(s). Chega como texto
+// Mensagem da página do agente, não confiável: só altura finita positiva, link http(s) e texto a copiar. Chega como texto
 // do WebView do app ou como objeto do postMessage do PWA.
 export function parseHostMessage(data: unknown): HostMessage | null {
   let d: unknown = data;
@@ -169,12 +169,15 @@ export function parseHostMessage(data: unknown): HostMessage | null {
     try { d = JSON.parse(d); } catch { return null; }
   }
   if (!d || typeof d !== 'object') return null;
-  const { method, params } = d as { method?: unknown; params?: { height?: unknown; url?: unknown } };
+  const { method, params } = d as { method?: unknown; params?: { height?: unknown; url?: unknown; text?: unknown } };
   const h = params?.height;
   if (method === 'ui/notifications/size-changed' && typeof h === 'number' && Number.isFinite(h) && h > 0) {
     return { kind: 'height', height: h };
   }
   const url = params?.url;
   if (method === 'ui/open-link' && typeof url === 'string' && /^https?:\/\//i.test(url)) return { kind: 'link', url };
+  // A página não conseguiu gravar na área de transferência (sandbox, contexto inseguro): o app grava por ela.
+  const text = params?.text;
+  if (method === 'ui/copy' && typeof text === 'string') return { kind: 'copy', text };
   return null;
 }

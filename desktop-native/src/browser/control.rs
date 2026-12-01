@@ -355,8 +355,8 @@ impl<P: Page> Controller<P> {
     pub fn forget_chooser(&self) { self.state.borrow_mut().chooser = None; }
 
     /// Por que um verbo que mexe na página não pode seguir agora.
-    fn blocked(&self) -> Option<&'static str> {
-        if self.paused.get() { Some(PAUSED) } else if self.picking.get() { Some(PICKING) } else { None }
+    fn blocked(&self) -> Option<(&'static str, &'static str)> {
+        if self.paused.get() { Some(("browser_paused", PAUSED)) } else if self.picking.get() { Some(("browser_picking", PICKING)) } else { None }
     }
 
     pub fn on_activity(&self, f: impl Fn(Activity) + 'static) { *self.on_activity.borrow_mut() = Some(Box::new(f)); }
@@ -564,7 +564,7 @@ impl<P: Page> Controller<P> {
     }
 
     async fn run_inner(&self, verb: &str, args: &[String], mut secret: Option<Secret>, deadline: Option<impl Deadline>) -> Reply {
-        if let Some(why) = self.blocked().filter(|_| ACTING.contains(&verb)) { return Reply::Text(why.into()); }
+        if let Some((code, why)) = self.blocked().filter(|_| ACTING.contains(&verb)) { return Reply::Error(code, why.into()); }
         // Antes da vez: o verbo que segura a vez pode estar parado justamente no diálogo.
         if verb == "dialog" { return Reply::Text(self.answer_dialog(args).await); }
         let _turn = self.turn.lock().await;
@@ -573,7 +573,7 @@ impl<P: Page> Controller<P> {
         self.secret_sent.set(false);
         self.input_sent.set(None);
         self.failure.set(None);
-        if let Some(why) = self.blocked().filter(|_| ACTING.contains(&verb)) { return Reply::Text(why.into()); }
+        if let Some((code, why)) = self.blocked().filter(|_| ACTING.contains(&verb)) { return Reply::Error(code, why.into()); }
         for _ in 0..20 {
             if !(self.dialog_answered.get() && self.dialog_open.borrow().is_some()) { break; }
             self.page.sleep(50).await;
@@ -629,7 +629,7 @@ impl<P: Page> Controller<P> {
             "back" => self.back().await.map(Reply::Text),
             "reload" => self.reload().await.map(Reply::Text),
             "tab-list" | "tab-new" | "tab-switch" | "tab-close" => Ok(Reply::Text("erro: o app nativo ainda nao tem abas: e um navegador por sessao".into())),
-            _ => Ok(Reply::Text(format!("erro: verbo desconhecido: {verb}"))),
+            _ => Ok(Reply::Error("unknown_verb", format!("erro: verbo desconhecido: {verb}"))),
         }
         };
         // Diálogo aberto no meio do verbo (o clique em "Excluir"): a página para até a resposta, e o verbo volta agora.
@@ -670,7 +670,7 @@ impl<P: Page> Controller<P> {
             (Ok(Reply::Text(text)), Some(code)) => Reply::Error(code, text),
             (Ok(reply), _) => reply,
             (Err(e), _) if self.page.closed() => Reply::Error("cdp_closed", format!("erro: {e}")),
-            (Err(e), _) => Reply::Text(format!("erro: {e}")),
+            (Err(e), _) => Reply::Error("cdp_error", format!("erro: {e}")),
         }
     }
 
@@ -925,10 +925,10 @@ impl<P: Page> Controller<P> {
     async fn click_as(&self, verb: &str, r: &str) -> Result<String, String> {
         if let Err(why) = self.resolve(verb, r).await? { return Ok(why); }
         self.mark(verb, r).await;
-        if let Some(why) = self.blocked() { self.unmark().await; return Ok(why.into()); }
+        if let Some((code, why)) = self.blocked() { self.unmark().await; return Ok(self.failed(code, why.into())); }
         let Some((x, y)) = self.measured(r).await? else { return Ok(self.no_ref(r)) };
         // A medida esperou a página: o modo de escolha pode ter ligado nesse meio-tempo.
-        if let Some(why) = self.blocked() { self.unmark().await; return Ok(why.into()); }
+        if let Some((code, why)) = self.blocked() { self.unmark().await; return Ok(self.failed(code, why.into())); }
         let base = |t: &str| json!({"type": t, "x": x, "y": y, "button": "left", "clickCount": 1});
         // O `fill` digita logo depois: esperar a página só no clique de verdade.
         let quiet = if verb == "click" { Some(self.arm_quiet(true).await) } else { None };
@@ -945,7 +945,7 @@ impl<P: Page> Controller<P> {
             Ok(true) => true,
             other => { if quiet.is_some() { self.drop_quiet().await; } other? }
         };
-        if !ok { return Ok(format!("erro: click {r}: o evento nao chegou na pagina (aba escondida sem quadro) — tire um shot e repita")); }
+        if !ok { return Ok(self.failed("input_not_delivered", format!("erro: click {r}: o evento nao chegou na pagina (aba escondida sem quadro) — tire um shot e repita"))); }
         let mut after = match quiet { Some(q) => self.calm(verb, q, 150).await, None => String::new() };
         if verb == "click" && self.state.borrow().chooser.is_some() {
             after.push_str(" — a página abriu um seletor de arquivo: entregue os arquivos com upload <caminho...>");
@@ -962,7 +962,7 @@ impl<P: Page> Controller<P> {
         let clicked = self.click_as("fill", r).await?;
         if clicked.starts_with("erro:") { return Ok(clicked); }
         // Assumir durante o clique: a pessoa pode já estar digitando no campo.
-        if let Some(why) = self.blocked() { return Ok(why.into()); }
+        if let Some((code, why)) = self.blocked() { return Ok(self.failed(code, why.into())); }
         if let Some(focus) = self.not_editable().await? {
             return Ok(format!("erro: fill {r}: o clique nao deixou um campo de texto com foco (foco em {focus}) — a ref e mesmo um campo? rode snapshot"));
         }
@@ -997,7 +997,7 @@ impl<P: Page> Controller<P> {
         }
         let clicked = self.click_as("fill-secret", r).await?;
         if clicked.starts_with("erro:") { return Ok(clicked); }
-        if let Some(why) = self.blocked() { return Ok(why.into()); }
+        if let Some((code, why)) = self.blocked() { return Ok(self.failed(code, why.into())); }
         if let Some(focus) = self.not_editable().await? {
             return Ok(format!("erro: fill-secret {r}: o clique nao deixou um campo de texto com foco (foco em {focus}) — rode snapshot"));
         }
@@ -1083,13 +1083,13 @@ impl<P: Page> Controller<P> {
         };
         Ok(if ok { format!("ok: press {key}{}", self.calm("press", quiet, 150).await) }
         else if open_list { format!("ok: press {key} (foi para a lista aberta do select, que nao avisa a pagina; confira com snapshot)") }
-        else { format!("erro: press {key}: o evento nao chegou na pagina (aba escondida sem quadro) — tire um shot e repita") })
+        else { self.failed("input_not_delivered", format!("erro: press {key}: o evento nao chegou na pagina (aba escondida sem quadro) — tire um shot e repita")) })
     }
 
     async fn hover(&self, r: &str) -> Result<String, String> {
         if let Err(why) = self.resolve("hover", r).await? { return Ok(why); }
         self.mark("hover", r).await;
-        if let Some(why) = self.blocked() { self.unmark().await; return Ok(why.into()); }
+        if let Some((code, why)) = self.blocked() { self.unmark().await; return Ok(self.failed(code, why.into())); }
         let Some((x, y)) = self.measured(r).await? else { return Ok(self.no_ref(r)) };
         self.call("Input.dispatchMouseEvent", json!({"type": "mouseMoved", "x": x, "y": y})).await?;
         self.frame().await;
@@ -1125,7 +1125,7 @@ impl<P: Page> Controller<P> {
         }
         let quiet = self.arm_quiet(true).await;
         // A espera acima dá tempo de a pessoa pausar: nada vai à página pausada, e o seletor fica para a próxima.
-        if let Some(why) = self.blocked() { self.drop_quiet().await; keep(); return Ok(why.into()); }
+        if let Some((code, why)) = self.blocked() { self.drop_quiet().await; keep(); return Ok(self.failed(code, why.into())); }
         self.state.borrow_mut().chooser = None;
         self.input_sent.set(Some(FILES_SENT));
         if let Err(e) = self.call("DOM.setFileInputFiles", json!({"files": files, "backendNodeId": chooser.node})).await {
@@ -1188,7 +1188,8 @@ impl<P: Page> Controller<P> {
         let answer = match self.eval_raw(js).await {
             // O js navegou e o documento sumiu antes de o valor voltar: é a navegação, não uma falha.
             Err(e) if e.contains("Execution context was destroyed") || e.contains("Inspected target navigated") => "ok: undefined".to_owned(),
-            Ok(answer) if answer.contains("Execution context was destroyed") || answer.contains("Inspected target navigated") => "ok: undefined".to_owned(),
+            // A exceção já marcou a causa; navegação não é falha.
+            Ok(answer) if answer.contains("Execution context was destroyed") || answer.contains("Inspected target navigated") => { self.failure.set(None); "ok: undefined".to_owned() }
             other => other?,
         };
         if !answer.starts_with("ok:") { return Ok(answer); }
@@ -1199,18 +1200,18 @@ impl<P: Page> Controller<P> {
         let wrapped = format!("(async()=>{{const v=({js});await {FRAME};return v}})()");
         let run = |params: Value| within(&self.page, WAIT_MS, self.call("Runtime.evaluate", params));
         let Some(mut r) = run(json!({"expression": wrapped, "awaitPromise": true, "returnByValue": true})).await else {
-            return Ok(format!("erro: eval nao respondeu em {WAIT_MS}ms"));
+            return Ok(self.failed("eval_timeout", format!("erro: eval nao respondeu em {WAIT_MS}ms")));
         };
         // Declaração não cabe entre parênteses: roda cru, como no console do DevTools.
         if r.as_ref().ok().and_then(exception).is_some_and(|e| e.starts_with("SyntaxError")) {
             let Some(raw) = run(json!({"expression": js, "awaitPromise": true, "returnByValue": true, "replMode": true})).await else {
-                return Ok(format!("erro: eval nao respondeu em {WAIT_MS}ms"));
+                return Ok(self.failed("eval_timeout", format!("erro: eval nao respondeu em {WAIT_MS}ms")));
             };
             r = raw;
             if r.as_ref().is_ok_and(|v| exception(v).is_none()) { self.frame().await; }
         }
         let r = r?;
-        if let Some(e) = exception(&r) { return Ok(format!("erro: {e}")); }
+        if let Some(e) = exception(&r) { return Ok(self.failed("eval_exception", format!("erro: {e}"))); }
         Ok(match r["result"].get("value") { Some(v) => format!("ok: {v}"), None => "ok: undefined".into() })
     }
 
@@ -1300,7 +1301,7 @@ impl<P: Page> Controller<P> {
         let url = if url.contains("://") { url.to_owned() } else { format!("http://{url}") };
         let before = self.state.borrow().navs;
         let r = self.call("Page.navigate", json!({"url": url})).await?;
-        if let Some(e) = r["errorText"].as_str().filter(|e| !e.is_empty()) { return Ok(format!("erro: goto {url}: {e}")); }
+        if let Some(e) = r["errorText"].as_str().filter(|e| !e.is_empty()) { return Ok(self.failed("navigation_failed", format!("erro: goto {url}: {e}"))); }
         self.settle("goto", before).await
     }
 
@@ -1402,11 +1403,11 @@ impl<P: Page> Controller<P> {
             params = json!({"format": "png", "captureBeyondViewport": true, "clip": {"x": 0, "y": 0, "width": w, "height": h, "scale": 1}});
         }
         let Some(r) = within(&self.page, SHOT_MS, self.call("Page.captureScreenshot", params)).await else {
-            return Ok(Reply::Text("erro: o navegador desta sessao nao produziu quadro — text/snapshot/click funcionam".into()));
+            return Ok(Reply::Error("no_frame", "erro: o navegador desta sessao nao produziu quadro — text/snapshot/click funcionam".into()));
         };
         let data = r.map_err(|e| format!("captureScreenshot falhou: {e}"))?;
         let png = screenshot_bytes(&data)?;
-        if png.is_empty() { return Ok(Reply::Text("erro: o navegador desta sessao nao produziu quadro — text/snapshot/click funcionam".into())); }
+        if png.is_empty() { return Ok(Reply::Error("no_frame", "erro: o navegador desta sessao nao produziu quadro — text/snapshot/click funcionam".into())); }
         let Some(max) = max else { return Ok(Reply::Png(png)) };
         let png = self.page.background(move || reduzir_png(&png, max)).await.map_err(|e| format!("shot --max {max}: {e}"))?;
         Ok(Reply::Png(png))
@@ -1896,7 +1897,37 @@ mod tests {
             _ => json!({}),
         }));
         block_on(c.run("snapshot", &[]));
-        assert!(text(block_on(c.run("click", &s(&["@e1"])))).starts_with("erro: click @e1: o evento nao chegou"));
+        let said = block_on(c.run("click", &s(&["@e1"])));
+        assert_eq!(code(&said), Some("input_not_delivered"));
+        assert!(text(said).starts_with("erro: click @e1: o evento nao chegou"));
+    }
+
+    /// A recusa leva a causa no código (`APP_CODES` do servidor); o texto continua o mesmo.
+    #[test]
+    fn refusals_carry_their_code() {
+        let c = ctl(|m, p| match m {
+            "Runtime.evaluate" if p["expression"].as_str().is_some_and(|e| e.contains("boom()")) =>
+                Ok(json!({"exceptionDetails": {"exception": {"description": "ReferenceError: boom is not defined"}}})),
+            "Page.navigate" => Ok(json!({"errorText": "net::ERR_NAME_NOT_RESOLVED"})),
+            "Page.captureScreenshot" => Ok(json!({"data": ""})),
+            "Page.getNavigationHistory" => Err("Target closed".into()),
+            _ => Ok(json!({})),
+        });
+        let said = |verb: &str, args: &[&str]| { let r = block_on(c.run(verb, &s(args))); (code(&r), text(r)) };
+        c.set_paused(true);
+        assert_eq!(said("click", &["@e1"]), (Some("browser_paused"), PAUSED.to_owned()));
+        c.set_paused(false);
+        c.set_picking(true);
+        assert_eq!(said("click", &["@e1"]), (Some("browser_picking"), PICKING.to_owned()));
+        c.set_picking(false);
+        assert_eq!(said("voar", &[]), (Some("unknown_verb"), "erro: verbo desconhecido: voar".to_owned()));
+        assert_eq!(said("eval", &["boom()"]), (Some("eval_exception"), "erro: ReferenceError: boom is not defined".to_owned()));
+        assert_eq!(said("goto", &["exemplo.invalid"]), (Some("navigation_failed"), "erro: goto http://exemplo.invalid: net::ERR_NAME_NOT_RESOLVED".to_owned()));
+        assert_eq!(said("shot", &["/tmp/x.png"]).0, Some("no_frame"));
+        assert_eq!(said("back", &[]), (Some("cdp_error"), "erro: Target closed".to_owned()));
+        let stuck = Controller::new(fake(|_, _| Ok(json!({})), "Runtime.evaluate"), false);
+        let r = block_on(stuck.run("eval", &s(&["1"])));
+        assert_eq!((code(&r), text(r)), (Some("eval_timeout"), format!("erro: eval nao respondeu em {WAIT_MS}ms")));
     }
 
 fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contains("__hangarTarget")) }
@@ -2311,7 +2342,7 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
     #[test]
     fn a_cdp_error_after_the_browser_left_is_cdp_closed() {
         let c = ctl(|_, _| Err("chromium_exited: o Chromium fechou".into()));
-        assert_eq!(code(&block_on(c.run("text", &[]))), None, "erro da página com o navegador vivo não é queda");
+        assert_eq!(code(&block_on(c.run("text", &[]))), Some("cdp_error"), "erro da página com o navegador vivo não é queda");
         c.page.gone.set(true);
         assert_eq!(code(&block_on(c.run("text", &[]))), Some("cdp_closed"));
     }

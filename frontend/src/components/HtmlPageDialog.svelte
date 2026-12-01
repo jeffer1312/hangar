@@ -98,6 +98,8 @@
     else {
       const msg = parseHostMessage(e.data);
       if (msg?.kind === 'link') openPageLink(msg.url);
+      // Só com gesto do leitor ainda valendo: sozinha a página não troca a área de transferência.
+      else if (msg?.kind === 'copy' && navigator.userActivation?.isActive) void copyText(msg.text);
     }
   }
 
@@ -163,7 +165,7 @@
     <div class="stage" bind:this={stage} hidden={showingSource}>
       <div class="zoomed" style:zoom={zoom}>
         <!-- Mesmo isolamento do cartão: sem allow-same-origin e sem allow-popups. -->
-        <iframe bind:this={frame} {title} srcdoc={src} sandbox="allow-scripts" referrerpolicy="no-referrer"
+        <iframe bind:this={frame} {title} srcdoc={src} sandbox="allow-scripts allow-forms allow-modals" referrerpolicy="no-referrer"
           onload={onFrameLoad} style:color-scheme={ownTheme ? 'normal' : scheme}></iframe>
       </div>
     </div>

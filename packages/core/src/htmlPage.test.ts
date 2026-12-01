@@ -176,4 +176,12 @@ describe('tela cheia da página', () => {
     expect(parseHostMessage('not json')).toBeNull();
     expect(parseHostMessage(null)).toBeNull();
   });
+
+  it('copiar que a página não conseguiu: só texto', () => {
+    const copy = (text: unknown) => ({ jsonrpc: '2.0', method: 'ui/copy', params: { text } });
+    expect(parseHostMessage(copy('abc'))).toEqual({ kind: 'copy', text: 'abc' });
+    expect(parseHostMessage(JSON.stringify(copy('')))).toEqual({ kind: 'copy', text: '' });
+    expect(parseHostMessage(copy(42))).toBeNull();
+    expect(parseHostMessage({ method: 'ui/copy' })).toBeNull();
+  });
 });

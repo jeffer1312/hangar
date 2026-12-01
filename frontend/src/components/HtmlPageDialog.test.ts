@@ -42,7 +42,7 @@ describe('HtmlPageDialog', () => {
   it('mesmo isolamento do cartão, com a ponte de zoom só na cópia', async () => {
     const { comp, target } = await open();
     const frame = document.body.querySelector('iframe') as HTMLIFrameElement;
-    expect(frame.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(frame.getAttribute('sandbox')).toBe('allow-scripts allow-forms allow-modals');
     // O Svelte pode pôr o srcdoc como propriedade em vez de atributo.
     expect(frame.getAttribute('srcdoc') ?? frame.srcdoc).toContain('hangar-zoom');
     unmount(comp); target.remove();
@@ -87,6 +87,22 @@ describe('HtmlPageDialog', () => {
     await vi.waitFor(() => expect(document.body.querySelector('[role="alert"]')?.textContent).toContain(m.page_source_error()));
     [...document.body.querySelectorAll('button')].find((b) => b.textContent?.trim() === m.page_retry())!.click();
     await vi.waitFor(() => expect(document.body.querySelector('.code pre')?.textContent).toContain('de novo'));
+    unmount(comp); target.remove();
+  });
+
+  it('cópia pedida pela página só sai com gesto do leitor', async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    const { comp, target } = await open();
+    const frame = document.body.querySelector('iframe') as HTMLIFrameElement;
+    const ask = () => window.dispatchEvent(new MessageEvent('message',
+      { data: { jsonrpc: '2.0', method: 'ui/copy', params: { text: 'oi' } }, source: frame.contentWindow }));
+    Object.defineProperty(navigator, 'userActivation', { configurable: true, value: { isActive: false } });
+    ask(); await tick();
+    expect(writeText).not.toHaveBeenCalled();
+    Object.defineProperty(navigator, 'userActivation', { configurable: true, value: { isActive: true } });
+    ask(); await tick();
+    expect(writeText).toHaveBeenCalledWith('oi');
     unmount(comp); target.remove();
   });
 

@@ -126,10 +126,10 @@ impl Budget {
 }
 
 #[derive(Debug, PartialEq)]
-pub enum HostMsg { Height(f32), Link(String, bool) }
+pub enum HostMsg { Height(f32), Link(String, bool), Copy(String) }
 
 /// Mensagem da página (`window.hangarHost`). Entrada não confiável: os iframes http(s) permitidos também chamam a
-/// ponte. Só os dois métodos, altura finita e positiva, link só http(s).
+/// ponte. Só os três métodos, altura finita e positiva, link só http(s), texto a copiar.
 pub fn parse_host(raw: &str) -> Option<HostMsg> {
     let message: Value = serde_json::from_str(raw).ok()?;
     let params = &message["params"];
@@ -140,9 +140,62 @@ pub fn parse_host(raw: &str) -> Option<HostMsg> {
             let external = params["ctrlKey"] == true || params["metaKey"] == true;
             matches!(url.scheme(), "http" | "https").then(|| HostMsg::Link(url.into(), external))
         }
+        "ui/copy" => params["text"].as_str().map(|text| HostMsg::Copy(text.to_owned())),
         _ => None,
     }
 }
+
+/// Exceções que a página lançou numa vida do motor, para o diário: só o código e a contagem, nunca a mensagem.
+pub(super) fn exceptions_line(count: u32) -> Value {
+    json!({"evento": "page.exceptions", "nivel": "aviso", "codigo": "page_exception", "quantidade": count})
+}
+
+/// Manda a contagem de exceções da página ao diário quando o motor cai, uma linha por vida.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(super) struct ErrorTally { pub(super) engine: Rc<Engine>, pub(super) api: Api, pub(super) runtime: Arc<Runtime> }
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+impl Drop for ErrorTally {
+    fn drop(&mut self) {
+        let count = self.engine.page_exceptions();
+        if count == 0 { return; }
+        // Pelo mesmo caminho das falhas de pedido: só a entrada do dono, uma vez a cada 30 s por servidor e código.
+        let _runtime = self.runtime.enter();
+        crate::api::diary::screen_line(&self.api, exceptions_line(count));
+    }
+}
+
+/// `alert`/`confirm`/`prompt` aberto na página, respondido pela caixa desenhada sobre ela.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(super) struct PageDialog { dialog: crate::browser::model::Dialog, input: Option<Entity<InputState>>, failed: Option<String>, focus: FocusHandle }
+
+/// A caixa do diálogo sobre a página, no estilo da do painel; cobre a página para o clique não ir a ela. `answer`
+/// recebe `true` no OK e `false` no Cancelar ou no Esc.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+pub(super) fn dialog_box(id: &str, d: &PageDialog, answer: impl Fn(&bool, &mut Window, &mut App) + 'static) -> AnyElement {
+    let answer = Rc::new(answer);
+    let reply = |accept: bool| { let answer = answer.clone(); move |_: &ClickEvent, window: &mut Window, cx: &mut App| answer(&accept, window, cx) };
+    let escape = answer.clone();
+    let title = tr(if d.dialog.kind == "alert" { "browser_dialog_says" } else { "browser_dialog_asks" });
+    let card = v_flex().id(SharedString::from(format!("page-dialog-{id}"))).w_full().max_w(px(420.)).max_h_full().overflow_y_scroll()
+        .gap_2().px_3().py(px(8.)).rounded(px(8.)).role(Role::AlertDialog).track_focus(&d.focus)
+        .on_key_down(move |event: &KeyDownEvent, window, cx| if event.keystroke.key == "escape" {
+            cx.stop_propagation();
+            escape(&false, window, cx);
+        })
+        .bg(theme::surface()).border_1().border_color(theme::warning().opacity(0.4))
+        .child(div().text_size(px(11.)).text_color(theme::muted()).child(title))
+        .child(div().text_size(px(13.)).whitespace_normal().child(d.dialog.message.clone()))
+        .children(d.input.as_ref().map(|input| Input::new(input).small()))
+        .children(d.failed.clone().map(|e| div().text_size(px(12.)).text_color(theme::danger()).whitespace_normal().child(e)))
+        .child(h_flex().justify_end().gap_2()
+            .when(d.dialog.kind != "alert", |el| el.child(Button::new(SharedString::from(format!("page-dialog-cancel-{id}"))).outline().small()
+                .label(tr("browser_dialog_cancel")).on_click(reply(false))))
+            .child(Button::new(SharedString::from(format!("page-dialog-ok-{id}"))).primary().small().label(tr("browser_dialog_ok")).on_click(reply(true))));
+    div().absolute().inset_0().flex().items_center().justify_center().p_2().bg(hsla(0., 0., 0., 0.25)).occlude().child(card).into_any_element()
+}
+
+/// Quem pintou a página neste quadro.
 
 /// Quem pintou a página neste quadro. A lista não pinta linha fora da tela: quem estava no quadro anterior e não
 /// voltou neste esconde o motor e fica "fora", e a página estacionada só recarrega depois de ter saído e voltado.
@@ -208,10 +261,43 @@ pub(super) fn forward_key(engine: &Engine, k: &Keystroke, cx: &App) {
 pub(super) struct Running {
     pub(super) engine: Rc<Engine>, pub(super) _drain: Task<()>, pub(super) framed: bool, pub(super) theme_sent: Option<ThemeKey>,
     pub(super) at: Option<String>,
+    pub(super) dialog: Option<PageDialog>,
+    pub(super) _tally: Option<ErrorTally>,
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 impl Running {
+    /// Diálogo do estado novo da página; o campo do `prompt` nasce com o texto sugerido e recebe o foco (sem campo, a
+    /// caixa), para o Esc e a digitação chegarem nela. Devolve se mudou.
+    pub(super) fn set_dialog(&mut self, dialog: Option<crate::browser::model::Dialog>, window: AnyWindowHandle, cx: &mut App) -> bool {
+        if self.dialog.as_ref().map(|d| &d.dialog) == dialog.as_ref() { return false; }
+        self.dialog = dialog.map(|dialog| {
+            let default = dialog.default.clone();
+            let input = (dialog.kind == "prompt").then(|| cx.update_window(window, |_, window, cx| cx.new(|cx| {
+                let mut input = InputState::new(window, cx);
+                input.set_value(default, window, cx);
+                input
+            })).ok()).flatten();
+            let focus = cx.focus_handle();
+            let target = input.as_ref().map_or_else(|| focus.clone(), |input| input.read(cx).focus_handle(cx));
+            let _ = cx.update_window(window, |_, window, cx| window.focus(&target, cx));
+            PageDialog { dialog, input, failed: None, focus }
+        });
+        true
+    }
+
+    /// Resposta da pessoa; a caixa sai quando a página avisa que o diálogo fechou.
+    pub(super) fn answer_dialog(&self, accept: bool, cx: &App) -> Option<impl std::future::Future<Output = Result<(), String>> + 'static + use<>> {
+        let d = self.dialog.as_ref()?;
+        let text = (accept && d.dialog.kind == "prompt").then(|| d.input.as_ref().map(|i| i.read(cx).value().to_string()).unwrap_or_default());
+        Some(self.engine.answer_dialog(accept, text.as_deref()))
+    }
+
+    /// Falha da resposta fica na caixa, que continua aberta para tentar de novo.
+    pub(super) fn dialog_failed(&mut self, error: &str) {
+        if let Some(d) = &mut self.dialog { d.failed = Some(tr("browser_dialog_failed").replace("{e}", error)); }
+    }
+
     /// Entrega o tema do app à página quando ele mudou desde o último envio; fonte embutida nova vai antes.
     pub(super) fn push_theme(&mut self) {
         let key = theme_key();
@@ -561,6 +647,7 @@ impl Hangar {
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     fn page_engine_ready(&mut self, id: String, engine: Result<Rc<Engine>, String>, received: async_channel::Receiver<crate::browser::Event>, cx: &mut Context<Self>) {
+        let (api, runtime) = (self.session_api(), self.runtime.clone());
         let Some(view) = self.pages.views.get_mut(&id) else { return };
         view.busy = false;
         // Recolhida enquanto o motor nascia: ele cai aqui mesmo.
@@ -580,7 +667,8 @@ impl Hangar {
                 if this.update(cx, |this, cx| this.page_event(&owner, event, cx)).is_err() { break; }
             }
         });
-        view.running = Some(Running { engine, _drain: drain, framed: false, theme_sent: None, at: None });
+        let tally = api.map(|api| ErrorTally { engine: engine.clone(), api, runtime });
+        view.running = Some(Running { engine, _drain: drain, framed: false, theme_sent: None, at: None, dialog: None, _tally: tally });
         view.state = ViewState::Ready;
         if let Some(old) = self.pages.budget.touch(&id) { self.park_page(&old, cx); }
         cx.notify();
@@ -643,15 +731,34 @@ impl Hangar {
                 Some(HostMsg::Link(url, external)) if view.gesture.take().is_some_and(|at| at.elapsed() < GESTURE) => {
                     super::links::open_link_later(self.pages.window, url, external, false, cx);
                 }
+                // Copiar que a página não conseguiu: o mesmo prazo de gesto do link.
+                Some(HostMsg::Copy(text)) if view.gesture.take().is_some_and(|at| at.elapsed() < GESTURE) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
                 _ => {}
             },
             // Endereço atual do site, para a faixa do cartão.
             crate::browser::Event::UserInput | crate::browser::Event::Escape | crate::browser::Event::Popup(_) | crate::browser::Event::Closed => {}
-            crate::browser::Event::State(state) => if let Some(running) = &mut view.running && running.at != state.url {
-                running.at = state.url;
-                self.redraw(panes::Area::Conversation, cx);
+            crate::browser::Event::State(state) => if let Some(running) = &mut view.running {
+                let asked = running.set_dialog(state.dialog, self.pages.window, cx);
+                if asked || running.at != state.url {
+                    running.at = state.url;
+                    self.redraw(panes::Area::Conversation, cx);
+                }
             },
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn answer_page_dialog(&mut self, id: &str, accept: bool, cx: &mut Context<Self>) {
+        let Some(call) = self.pages.views.get(id).and_then(|v| v.running.as_ref()).and_then(|r| r.answer_dialog(accept, cx)) else { return };
+        let id = id.to_owned();
+        cx.spawn(async move |this, cx| if let Err(error) = call.await {
+            let _ = this.update(cx, |this, cx| {
+                if let Some(running) = this.pages.views.get_mut(&id).and_then(|v| v.running.as_mut()) { running.dialog_failed(&error); }
+                this.redraw(panes::Area::Conversation, cx);
+            });
+        }).detach();
     }
 
     /// Recolher fecha o motor sem guardar quadro; abrir de novo recarrega (o site, no último endereço visitado).
@@ -721,6 +828,11 @@ impl Hangar {
         let host = page_fullscreen::Host { hangar: cx.entity().downgrade(), api, name: key.name.clone(), runtime: self.runtime.clone(),
             window: self.pages.window };
         page_fullscreen::open(host, source, window, cx);
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn page_dialog_open(&self, id: &str) -> bool {
+        self.pages.views.get(id).and_then(|v| v.running.as_ref()).is_some_and(|r| r.dialog.is_some())
     }
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -857,6 +969,10 @@ impl Hangar {
             });
             let focused = view.focus.clone();
             let (down, up, up_out, moved, key_down, key_up) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
+            let dialog = view.running.as_ref().and_then(|r| r.dialog.as_ref()).map(|d| {
+                let target = id.clone();
+                dialog_box(&id, d, cx.listener(move |this, accept: &bool, _, cx| this.answer_page_dialog(&target, *accept, cx)))
+            });
             // A borda sai da altura: sem somá-la, a página mede 2 px a menos, informa isso e o cartão encolhe a cada volta.
             let card = div().id(SharedString::from(format!("page-{id}"))).relative().w_full().h(height + px(2.)).overflow_hidden()
                 .rounded(px(8.)).border_1().border_color(transparent_black())
@@ -864,6 +980,7 @@ impl Hangar {
                 .focus(|el| el.border_color(theme::accent_focus()))
                 .child(surface)
                 .children(cover)
+                .children(dialog)
                 .on_mouse_down(MouseButton::Left, cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                     focused.focus(window, cx);
                     let Some(view) = this.pages.views.get_mut(&down) else { return };
@@ -874,8 +991,9 @@ impl Hangar {
                 .on_mouse_up(MouseButton::Left, cx.listener(move |this, event: &MouseUpEvent, _, _| this.page_pointer(&up, Pointer::Up, event.position, 0, &event.modifiers)))
                 .on_mouse_up_out(MouseButton::Left, cx.listener(move |this, event: &MouseUpEvent, _, _| this.page_pointer(&up_out, Pointer::Up, event.position, 0, &event.modifiers)))
                 .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, _| this.page_pointer(&moved, Pointer::Move, event.position, 0, &event.modifiers)))
-                // A tecla é da página; Esc devolve o foco à conversa.
+                // A tecla é da página; Esc devolve o foco à conversa. Com o diálogo aberto ela é do campo dele.
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+                    if this.page_dialog_open(&key_down) { return; }
                     cx.stop_propagation();
                     let k = &event.keystroke;
                     if k.key == "escape" { this.root_focus.focus(window, cx); return; }
@@ -883,6 +1001,7 @@ impl Hangar {
                     if let Some(engine) = this.page_engine(&key_down) { forward_key(&engine, k, cx); }
                 }))
                 .on_key_up(cx.listener(move |this, event: &KeyUpEvent, _, cx| {
+                    if this.page_dialog_open(&key_up) { return; }
                     cx.stop_propagation();
                     if let Some(engine) = this.page_engine(&key_up) { engine.key(false, &event.keystroke); }
                 }));
@@ -932,8 +1051,8 @@ fn toggle_button(id: &str, collapsed: bool, cx: &mut Context<Hangar>) -> Button 
 #[cfg(test)]
 mod tests {
     // Sem `super::*`: o glob da gpui_kit traz um `test` próprio que sombreia o `#[test]` da std.
-    use super::{Budget, HostMsg, Miss, PageRef, ViewState, expandable, frame_height, miss, page_failure, page_from_result, parse_host,
-        scrolls_inside, wheel_latched};
+    use super::{Budget, HostMsg, Miss, PageRef, ViewState, exceptions_line, expandable, frame_height, miss, page_failure, page_from_result,
+        parse_host, scrolls_inside, wheel_latched};
 
     #[test]
     fn a_wheel_gesture_started_on_the_conversation_stays_with_it() {
@@ -1070,6 +1189,19 @@ mod tests {
         assert_eq!(parse_host(&link("file:///etc/passwd")), None);
         assert_eq!(parse_host(r#"{"method":"ui/other"}"#), None);
         assert_eq!(parse_host("not json"), None);
+        // Copiar que a página não conseguiu: o app grava o texto, e só texto.
+        let copy = |t: &str| format!(r#"{{"jsonrpc":"2.0","method":"ui/copy","params":{{"text":{t}}}}}"#);
+        assert_eq!(parse_host(&copy(r#""a\nb""#)), Some(HostMsg::Copy("a\nb".into())));
+        assert_eq!(parse_host(&copy("42")), None);
+        assert_eq!(parse_host(r#"{"method":"ui/copy"}"#), None);
+    }
+
+    #[test]
+    fn page_exceptions_reach_the_diary_as_code_and_count_only() {
+        let line = exceptions_line(3);
+        assert_eq!((line["evento"].as_str(), line["codigo"].as_str(), line["quantidade"].as_u64()), (Some("page.exceptions"), Some("page_exception"), Some(3)));
+        let keys: Vec<&str> = line.as_object().unwrap().keys().map(String::as_str).collect();
+        assert!(keys.iter().all(|k| ["evento", "nivel", "codigo", "quantidade"].contains(k)), "nada da página: {keys:?}");
     }
 
     #[cfg(any(target_os = "linux", target_os = "windows"))]

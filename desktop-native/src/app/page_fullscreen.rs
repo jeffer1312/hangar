@@ -7,7 +7,7 @@ use gpui_kit::component::input::{Editor, EditorState};
 
 use super::page_card::{Miss, PageRef, miss, shot_width};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-use super::page_card::{GESTURE, HostMsg, Running, forward_key, parse_host};
+use super::page_card::{ErrorTally, GESTURE, HostMsg, Running, dialog_box, forward_key, parse_host};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 use crate::browser::{Engine, Pointer};
 
@@ -234,7 +234,8 @@ impl PageFullscreen {
                 if this.update(cx, |this, cx| this.event(event, cx)).is_err() { break; }
             }
         });
-        self.running = Some(Running { engine, _drain: drain, framed: false, theme_sent: None, at: None });
+        let tally = ErrorTally { engine: engine.clone(), api: self.host.api.clone(), runtime: self.host.runtime.clone() };
+        self.running = Some(Running { engine, _drain: drain, framed: false, theme_sent: None, at: None, dialog: None, _tally: Some(tally) });
         self.body = Body::Ready;
         cx.notify();
     }
@@ -254,13 +255,33 @@ impl PageFullscreen {
                 cx.notify();
             }
             // Link só logo depois de um clique ou tecla na página: sozinha ela não abre o navegador.
-            crate::browser::Event::Host(raw) => if let Some(HostMsg::Link(url, external)) = parse_host(&raw)
-                && self.gesture.take().is_some_and(|at| at.elapsed() < GESTURE) {
-                super::links::open_link_later(self.host.window, url, external, true, cx);
+            crate::browser::Event::Host(raw) => match parse_host(&raw) {
+                Some(HostMsg::Link(url, external)) if self.gesture.take().is_some_and(|at| at.elapsed() < GESTURE) => {
+                    super::links::open_link_later(self.host.window, url, external, true, cx);
+                }
+                // Copiar que a página não conseguiu: o mesmo prazo de gesto do link.
+                Some(HostMsg::Copy(text)) if self.gesture.take().is_some_and(|at| at.elapsed() < GESTURE) => {
+                    cx.write_to_clipboard(ClipboardItem::new_string(text));
+                }
+                _ => {}
             },
-            crate::browser::Event::State(state) => running.at = state.url,
+            crate::browser::Event::State(state) => {
+                if running.set_dialog(state.dialog, self.host.window, cx) { cx.notify(); }
+                running.at = state.url;
+            }
             crate::browser::Event::UserInput | crate::browser::Event::Escape | crate::browser::Event::Popup(_) | crate::browser::Event::Closed => {}
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
+    fn answer_dialog(&mut self, accept: bool, cx: &mut Context<Self>) {
+        let Some(call) = self.running.as_ref().and_then(|r| r.answer_dialog(accept, cx)) else { return };
+        cx.spawn(async move |this, cx| if let Err(error) = call.await {
+            let _ = this.update(cx, |this, cx| {
+                if let Some(running) = &mut this.running { running.dialog_failed(&error); }
+                cx.notify();
+            });
+        }).detach();
     }
 
     fn fetch_shot(&mut self, cx: &mut Context<Self>) {
@@ -335,8 +356,9 @@ impl PageFullscreen {
             window.dispatch_action(action, cx);
             return;
         }
+        // Com o diálogo da página aberto, a tecla é do campo dele.
         #[cfg(any(target_os = "linux", target_os = "windows"))]
-        if let Some(running) = self.running.as_ref().filter(|_| !self.showing_source) {
+        if let Some(running) = self.running.as_ref().filter(|r| !self.showing_source && r.dialog.is_none()) {
             cx.stop_propagation();
             self.gesture = Some(Instant::now());
             forward_key(&running.engine, k, cx);
@@ -345,7 +367,7 @@ impl PageFullscreen {
 
     fn on_key_up(&mut self, event: &KeyUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         #[cfg(any(target_os = "linux", target_os = "windows"))]
-        if let Some(running) = self.running.as_ref().filter(|_| !self.showing_source) { cx.stop_propagation(); running.engine.key(false, &event.keystroke); }
+        if let Some(running) = self.running.as_ref().filter(|r| !self.showing_source && r.dialog.is_none()) { cx.stop_propagation(); running.engine.key(false, &event.keystroke); }
         #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let _ = (event, cx);
     }
@@ -492,10 +514,16 @@ impl Render for PageFullscreen {
             return div().id("page-full").flex().flex_col().gap_3().child(header)
                 .child(stage.on_key_down(cx.listener(Self::on_key)).child(source));
         }
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
+        let dialog = self.running.as_ref().and_then(|r| r.dialog.as_ref()).map(|d| dialog_box("full", d,
+            cx.listener(|this, accept: &bool, _, cx| this.answer_dialog(*accept, cx))));
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        let dialog: Option<AnyElement> = None;
         let stage = stage.track_focus(&self.focus).key_context("PageFullscreen BrowserPage").aria_label(title)
             .on_key_down(cx.listener(Self::on_key)).on_key_up(cx.listener(Self::on_key_up))
             .child(surface)
-            .child(body);
+            .child(body)
+            .children(dialog);
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         let stage = stage
             .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, window, cx| {

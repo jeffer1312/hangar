@@ -14,6 +14,8 @@ const PARKED_X: f64 = -3000.0;
 
 pub(super) struct Page {
     pub(super) cdp: Rc<Cdp>,
+    /// Exceções que a página lançou nesta vida do motor; o cartão manda a contagem ao diário.
+    exceptions: Rc<Cell<u32>>,
     pub(super) frames: Arc<Frames>,
     placed: Cell<Option<(Size<Pixels>, f32)>>,
     cast: Rc<Cast>,
@@ -60,6 +62,8 @@ impl Starter {
 
     fn open(self, url: Option<String>, width: f32, events: async_channel::Sender<Event>) -> Result<Engine, String> {
         let site = url.is_some();
+        // Estado único da página: endereço do site e diálogo aberto saem juntos, um não apaga o outro.
+        let state: Rc<RefCell<model::PageState>> = Rc::default();
         // O documento tem pasta própria, sem os cookies do painel.
         let mut context = WebContext::new(crate::appearance::dir().map(|dir| dir.join(if site { "browser" } else { "pages" })));
         let builder = WebViewBuilder::new_with_web_context(&mut context)
@@ -71,12 +75,14 @@ impl Starter {
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny);
         let builder = match url {
             Some(url) => {
-                let loaded = events.clone();
+                let (loaded, page_state) = (events.clone(), state.clone());
                 builder.with_initialization_script(SAME_TAB).with_url(url)
                     .with_navigation_handler(|url| model::allowed_request(&url))
                     // Endereço atual do site, para a faixa do cartão.
                     .with_on_page_load_handler(move |_, url| {
-                        let _ = loaded.try_send(Event::State(model::PageState { url: Some(url), ..Default::default() }));
+                        let mut page = page_state.borrow_mut();
+                        page.url = Some(url);
+                        super::send(&loaded, &page);
                     })
             }
             // O documento já chega pelo CDP: a página não navega para outro (link vai pela ponte).
@@ -96,6 +102,28 @@ impl Starter {
                 if params["name"] == "hangarHost" { let _ = host.try_send(Event::Host(params["payload"].as_str().unwrap_or("").to_owned())); }
             })?;
         }
+        let exceptions = Rc::new(Cell::new(0u32));
+        if !site {
+            let count = exceptions.clone();
+            cdp.on("Runtime.exceptionThrown", move |_| count.set(count.get().saturating_add(1)))?;
+        }
+        // A WebView2 está fora da tela: o diálogo vai à caixa do cartão, que o responde pelo CDP.
+        for (event, open) in [("Page.javascriptDialogOpening", true), ("Page.javascriptDialogClosed", false)] {
+            let (state, events, weak) = (state.clone(), events.clone(), Rc::downgrade(&cdp));
+            cdp.on(event, move |p| {
+                if open && p["type"].as_str() == Some("beforeunload") {
+                    if let Some(cdp) = weak.upgrade() { cdp.fire("Page.handleJavaScriptDialog", json!({"accept": true})); }
+                    return;
+                }
+                let mut page = state.borrow_mut();
+                page.dialog = open.then(|| model::Dialog {
+                    kind: p["type"].as_str().unwrap_or("").to_owned(),
+                    message: p["message"].as_str().unwrap_or("").chars().take(500).collect(),
+                    default: p["defaultPrompt"].as_str().unwrap_or("").to_owned(),
+                });
+                super::send(&events, &page);
+            })?;
+        }
         let dead = Rc::new(Cell::new(false));
         let fell = dead.clone();
         cdp.on("Inspector.targetCrashed", move |_| fell.set(true))?;
@@ -113,13 +141,18 @@ impl Starter {
         });
         let cast = Rc::new(Cast { cdp: cdp.clone(), executor: self.executor.clone(), visible: Cell::new(false), wanted: RefCell::default(),
             running: Cell::new(false), busy: Cell::new(false) });
-        let page = Page { cdp, frames, placed: Cell::new(None), cast, pressed: Cell::new(false), zoom: Cell::new(1.),
+        let page = Page { cdp, exceptions, frames, placed: Cell::new(None), cast, pressed: Cell::new(false), zoom: Cell::new(1.),
             zoomed: Cell::new(false), zoom_turn: Rc::default(), executor: self.executor.clone(), background: self.background.clone(), _acks: acks };
         Ok(Engine {
-            view, _context: context, state: Rc::default(), events, placed: Cell::new(None), asleep: Cell::new(false), dead,
+            view, _context: context, state, events, placed: Cell::new(None), asleep: Cell::new(false), dead,
             _watch: None, page: Some(page),
         })
     }
+}
+
+impl Engine {
+    /// Exceções da página da conversa desde que o motor nasceu; o painel não conta.
+    pub fn page_exceptions(&self) -> u32 { self.page.as_ref().map_or(0, |page| page.exceptions.get()) }
 }
 
 impl Page {

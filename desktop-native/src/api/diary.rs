@@ -46,6 +46,9 @@ pub(super) fn stream_dropped(api: &Api, url: &Url, code: &str) { report(api, str
 
 pub(super) fn list_failed(api: &Api, detail: &str, code: &str) { report(api, list_line(detail, code)); }
 
+/// Linha que o app monta sem texto livre (só código e números), como a contagem de exceções de uma página.
+pub(crate) fn screen_line(api: &Api, line: Value) { report(api, line); }
+
 /// A abertura do fluxo falhou: `sse.caiu` com o código e, na lista, `lista.falhou` (`conexao` sem resposta HTTP).
 pub(super) fn stream_open_failed(api: &Api, url: &Url, list: bool, code: &str, answered: bool) {
     stream_dropped(api, url, code);

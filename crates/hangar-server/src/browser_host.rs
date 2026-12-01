@@ -123,7 +123,11 @@ async fn command(st: &AppState, name: &str, req: Request) -> Response {
             }).await;
             match written.map_err(std::io::Error::other).and_then(|r| r) {
                 Ok(()) => text_response(format!("ok: shot {shown}")),
-                Err(e) => text_response(format!("erro: shot {shown}: {e}")),
+                Err(e) => {
+                    let mut response = text_response(format!("erro: shot {shown}: {e}"));
+                    response.headers_mut().insert(BROWSER_CODE, header::HeaderValue::from_static("shot_write_failed"));
+                    response
+                }
             }
         }
         Err(refusal) => refused(refusal, &verb),

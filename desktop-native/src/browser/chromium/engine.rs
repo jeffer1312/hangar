@@ -290,6 +290,8 @@ pub struct Engine {
     /// Popups anunciados por esta página e ainda vivos: fecham junto com ela, mesmo se ninguém os adotou.
     announced: Popups,
     context: Context,
+    /// Exceções que a página da conversa lançou; o cartão manda a contagem ao diário.
+    exceptions: Rc<Cell<u32>>,
 }
 
 impl Engine {
@@ -426,6 +428,11 @@ impl Starter {
         let _ = session.on("Runtime.bindingCalled", move |params| {
             if params["name"] == "hangarHost" { let _ = host.try_send(Event::Host(params["payload"].as_str().unwrap_or("").to_owned())); }
         });
+        let exceptions = Rc::new(Cell::new(0u32));
+        if document.is_some() {
+            let count = exceptions.clone();
+            let _ = session.on("Runtime.exceptionThrown", move |_| count.set(count.get().saturating_add(1)));
+        }
         // Falhou aqui: quem fecha o alvo é o `open`, o único que chama.
         match self.setup_target(browser, &session, target, &document, proxied).await {
             // Página em branco que cai antes de nascer não é a página: é o Chromium que não consegue mais criá-las.
@@ -434,7 +441,7 @@ impl Starter {
             Ok((window, decoration)) => Ok(Engine {
                 session, publish, state, announced, target: target.to_owned(), window, decoration, executor: self.executor.clone(), background: self.background.clone(),
                 surface, dead, page_scale: (!panel).then(|| browser.scale() as f32), context, placed: Cell::new(None), resizes: Rc::default(), visible: Rc::default(),
-                pressed: Cell::new(false), zoom: Cell::new(1.),
+                pressed: Cell::new(false), zoom: Cell::new(1.), exceptions,
             }),
             Err(e) => { surface.close(); Err(e) }
         }
@@ -733,6 +740,9 @@ impl Engine {
     pub fn forward(&self) { self.history_step(1); }
     pub fn reload(&self) { self.send("Page.reload", json!({})); }
     pub fn stop(&self) { self.send("Page.stopLoading", json!({})); }
+
+    /// Exceções da página da conversa desde que o motor nasceu; o painel não conta.
+    pub fn page_exceptions(&self) -> u32 { self.exceptions.get() }
 
     /// Responde o diálogo aberto; o `javascriptDialogClosed` tira a caixa do painel.
     pub fn answer_dialog(&self, accept: bool, text: Option<&str>) -> impl std::future::Future<Output = Result<(), String>> + 'static + use<> {

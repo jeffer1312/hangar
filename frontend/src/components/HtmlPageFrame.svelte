@@ -9,6 +9,7 @@
   import HtmlPageDialog from './HtmlPageDialog.svelte';
   import IconMaximize from './icons/IconMaximize.svelte';
   import { getRouteBaseUrl } from '../lib/auth';
+  import { copyText } from '../lib/clipboard';
   import { useFollowTail } from '../lib/followTail';
 
   let { page, sessionName }: { page: HtmlPageRef; sessionName: string } = $props();
@@ -66,6 +67,8 @@
     const msg = parseHostMessage(e.data);
     if (msg?.kind === 'height') reported = msg.height;
     else if (msg?.kind === 'link') openPageLink(msg.url);
+    // Só com gesto do leitor ainda valendo: sozinha a página não troca a área de transferência.
+    else if (msg?.kind === 'copy' && navigator.userActivation?.isActive) void copyText(msg.text);
   }
 
   $effect(() => {
@@ -107,8 +110,9 @@
   class:backed={!desktop.atual && (status === 'ready' || status === 'loading')} aria-busy={status === 'loading'}>
   {#if status === 'ready'}
     <!-- Sem allow-same-origin: a página roda em origem opaca, longe do token e do localStorage do app.
-         Sem allow-popups: link só abre pela ponte ui/open-link, com gesto do leitor. -->
-    <iframe bind:this={frame} title={page.title} srcdoc={doc} sandbox="allow-scripts"
+         Sem allow-popups: link só abre pela ponte ui/open-link, com gesto do leitor. Formulário e alert/confirm/prompt
+         funcionam; o envio não sai da página (a ponte do servidor o segura). -->
+    <iframe bind:this={frame} title={page.title} srcdoc={doc} sandbox="allow-scripts allow-forms allow-modals"
       referrerpolicy="no-referrer" style:color-scheme={page.ownTheme ? 'normal' : scheme}></iframe>
     {#if fullscreen}
       <button type="button" class="expand" aria-label={m.page_fullscreen()} title={m.page_fullscreen()}
