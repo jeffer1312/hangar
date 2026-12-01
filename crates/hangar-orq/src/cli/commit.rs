@@ -155,7 +155,7 @@ fn listed<'a>(names: impl Iterator<Item = &'a String>) -> String {
 
 /// lote/manual: a prova da Task commitada entra na fila; devolve o texto do aviso de fechamento.
 fn queue_proof(d: &Path, task: &Integer, full: &str) -> Result<String, Failure> {
-    let Some((kind, size)) = project::plan_of(d)?.prova.filter(|(kind, _)| matches!(kind.as_str(), "lote" | "manual")) else {
+    let Some((kind, size)) = project::plan_of(d)?.proof.filter(|(kind, _)| matches!(kind.as_str(), "lote" | "manual")) else {
         return Ok(String::new());
     };
     let plan = py::py_str(&run::config(d)?["plan"]);

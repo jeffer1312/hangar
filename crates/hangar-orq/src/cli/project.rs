@@ -15,12 +15,12 @@ use super::{Failure, Report, check, read, run};
 
 /// Chave interna e o rótulo da linha no `## Projeto`, na ordem em que o `plan-check` as cobra.
 const KEYS: [(&str, &str); 6] = [
-    ("checagens", "Checagens"),
-    ("integracao", "Integração"),
-    ("prova", "Prova"),
-    ("paralelo", "Paralelo"),
-    ("correcao", "Correção pelo revisor"),
-    ("revisao", "Revisão"),
+    ("checks", "Checagens"),
+    ("integration", "Integração"),
+    ("proof", "Prova"),
+    ("parallel", "Paralelo"),
+    ("patch_limit", "Correção pelo revisor"),
+    ("review", "Revisão"),
 ];
 
 /// A linha inteira, com a quebra: tirá-la devolve o texto que entrou no hash.
@@ -37,14 +37,14 @@ static BLANK_RUN: LazyLock<Regex> = LazyLock::new(|| Regex::new("\n{3,}").expect
 /// O `## Projeto`: linha ausente fica `None`, para o `plan-check` dizer qual falta.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Project {
-    pub(crate) checagens: Option<Vec<String>>,
-    pub(crate) integracao: Option<Vec<String>>,
+    pub(crate) checks: Option<Vec<String>>,
+    pub(crate) integration: Option<Vec<String>>,
     /// `nenhuma`, `por-task`, `manual` ou `lote` com o N; `?` quando a linha não se lê.
-    pub(crate) prova: Option<(String, Integer)>,
+    pub(crate) proof: Option<(String, Integer)>,
     /// 1 em `sequencial`; 0 quando a linha não se lê.
-    pub(crate) paralelo: Option<Integer>,
-    pub(crate) correcao: Option<Integer>,
-    pub(crate) revisao: Option<String>,
+    pub(crate) parallel: Option<Integer>,
+    pub(crate) patch_limit: Option<Integer>,
+    pub(crate) review: Option<String>,
 }
 
 pub(crate) fn project(text: &str) -> Project {
@@ -58,10 +58,10 @@ pub(crate) fn project(text: &str) -> Project {
     for (key, label) in KEYS {
         let Some(value) = raw.get(&label.to_lowercase()) else { continue };
         match key {
-            "checagens" => out.checagens = Some(commands(value)),
-            "integracao" => out.integracao = Some(commands(value)),
-            "prova" => {
-                out.prova = Some(match PROVA.captures(value) {
+            "checks" => out.checks = Some(commands(value)),
+            "integration" => out.integration = Some(commands(value)),
+            "proof" => {
+                out.proof = Some(match PROVA.captures(value) {
                     Some(m) => match (m.get(1), m.get(2).and_then(|n| literal_integer(n.as_str()))) {
                         (Some(kind), _) => (kind.as_str().to_owned(), zero()),
                         (None, Some(n)) => ("lote".to_owned(), n),
@@ -70,22 +70,22 @@ pub(crate) fn project(text: &str) -> Project {
                     None => ("?".to_owned(), zero()),
                 });
             }
-            "paralelo" => {
-                out.paralelo = Some(match PARALELO.captures(value) {
+            "parallel" => {
+                out.parallel = Some(match PARALELO.captures(value) {
                     Some(m) => m.get(1).map_or(Some(Integer(1.into())), |n| literal_integer(n.as_str())).unwrap_or_else(zero),
                     None => zero(),
                 });
             }
-            "revisao" => {
+            "review" => {
                 let kind = match value.as_str() {
                     "subagente" => "subagente",
                     "sessão" | "sessao" => "sessao",
                     _ => "?",
                 };
-                out.revisao = Some(kind.to_owned());
+                out.review = Some(kind.to_owned());
             }
             _ => {
-                out.correcao = Some(NUMBER.find(value).and_then(|n| literal_integer(n.as_str())).unwrap_or_else(zero));
+                out.patch_limit = Some(NUMBER.find(value).and_then(|n| literal_integer(n.as_str())).unwrap_or_else(zero));
             }
         }
     }
@@ -133,7 +133,7 @@ pub(crate) fn plan_check(parsed: &Parsed) -> Result<Report, Failure> {
     let mut problems = structure_problems(&text, &path, &repo);
     let pj = project(&text);
     let plan_dir = path.parent().unwrap_or(&path);
-    for (i, line) in pj.checagens.iter().flatten().enumerate() {
+    for (i, line) in pj.checks.iter().flatten().enumerate() {
         let log = plan_dir.join(format!("plan-check-{}.log", i + 1));
         let (ok, why) = check::run_checks(&repo, std::slice::from_ref(line), &log)?;
         if !ok {
@@ -161,25 +161,25 @@ fn structure_problems(text: &str, path: &Path, repo: &Path) -> Vec<String> {
         problems.push("missing section: ## Projeto".to_owned());
     }
     let present = [
-        pj.checagens.is_some(),
-        pj.integracao.is_some(),
-        pj.prova.is_some(),
-        pj.paralelo.is_some(),
-        pj.correcao.is_some(),
-        pj.revisao.is_some(),
+        pj.checks.is_some(),
+        pj.integration.is_some(),
+        pj.proof.is_some(),
+        pj.parallel.is_some(),
+        pj.patch_limit.is_some(),
+        pj.review.is_some(),
     ];
     for ((_, label), present) in KEYS.iter().zip(present) {
         if !present {
             problems.push(format!("## Projeto: missing line '{label}:'"));
         }
     }
-    if pj.prova.as_ref().is_some_and(|(kind, _)| kind == "?") {
+    if pj.proof.as_ref().is_some_and(|(kind, _)| kind == "?") {
         problems.push("## Projeto: Prova must be nenhuma | por-task | manual | lote(N)".to_owned());
     }
-    if pj.paralelo.as_ref().is_some_and(|n| n.0 == 0.into()) {
+    if pj.parallel.as_ref().is_some_and(|n| n.0 == 0.into()) {
         problems.push("## Projeto: Paralelo must be sequencial | até N".to_owned());
     }
-    if pj.revisao.as_deref() == Some("?") {
+    if pj.review.as_deref() == Some("?") {
         problems.push("## Projeto: Revisão must be subagente | sessão".to_owned());
     }
     // Comando sem crase não vira comando: desligaria a checagem calado.
@@ -224,14 +224,14 @@ fn structure_problems(text: &str, path: &Path, repo: &Path) -> Vec<String> {
         }
         let roteiro = crate::text(&t["roteiro"]);
         if !roteiro.is_empty() {
-            if pj.prova.as_ref().is_some_and(|(kind, _)| kind == "nenhuma") {
+            if pj.proof.as_ref().is_some_and(|(kind, _)| kind == "nenhuma") {
                 problems.push(format!("T{n}: roteiro given but Prova: nenhuma"));
             } else if !plan_dir.join(roteiro).exists() && !Path::new(roteiro).exists() {
                 problems.push(format!("T{n}: roteiro not found: {roteiro}"));
             }
         }
     }
-    if let Some(allowed) = positive(pj.paralelo.as_ref()) {
+    if let Some(allowed) = positive(pj.parallel.as_ref()) {
         for (wave, count) in &waves {
             if Integer((*count).into()) > *allowed {
                 problems.push(format!("wave {wave} has {count} Tasks, Paralelo allows {allowed}"));
@@ -253,12 +253,12 @@ pub(crate) struct Stamped {
 
 /// O plano com a linha `Preparado:` nova logo depois do título; a antiga sai, nunca duplica.
 pub(crate) fn stamp(text: &str, pj: &Project, date: &str) -> Stamped {
-    let prova = match &pj.prova {
+    let proof = match &pj.proof {
         Some((kind, n)) if kind == "lote" => format!("lote({n})"),
         Some((kind, _)) => kind.clone(),
         None => "None".to_owned(),
     };
-    let par = match &pj.paralelo {
+    let par = match &pj.parallel {
         Some(n) if *n == 1 => "sequencial".to_owned(),
         Some(n) => n.to_string(),
         None => "None".to_owned(),
@@ -266,7 +266,7 @@ pub(crate) fn stamp(text: &str, pj: &Project, date: &str) -> Stamped {
     let body = PREPARADO.replace_all(text, "");
     let body = BLANK_RUN.replace_all(&body, "\n\n").into_owned();
     let line = format!(
-        "Preparado: {date} · paralelo {par} · prova {prova} · plan-check limpo · sha {}\n",
+        "Preparado: {date} · paralelo {par} · prova {proof} · plan-check limpo · sha {}\n",
         crate::plan::sha(&body)
     );
     let mut lines = read::lines_with_ends(&body);
@@ -283,23 +283,23 @@ mod tests {
     #[test]
     fn project_reads_every_line_of_the_section() {
         let pj = project(PROJETO);
-        assert_eq!(pj.checagens, Some(vec!["cargo check".to_owned(), "true".to_owned()]));
-        assert_eq!(pj.integracao, Some(Vec::new()));
-        assert_eq!(pj.prova, Some(("lote".to_owned(), Integer(2.into()))));
-        assert_eq!(pj.paralelo, Some(Integer(3.into())));
-        assert_eq!(pj.correcao, Some(Integer(20.into())));
-        assert_eq!(pj.revisao.as_deref(), Some("sessao"));
+        assert_eq!(pj.checks, Some(vec!["cargo check".to_owned(), "true".to_owned()]));
+        assert_eq!(pj.integration, Some(Vec::new()));
+        assert_eq!(pj.proof, Some(("lote".to_owned(), Integer(2.into()))));
+        assert_eq!(pj.parallel, Some(Integer(3.into())));
+        assert_eq!(pj.patch_limit, Some(Integer(20.into())));
+        assert_eq!(pj.review.as_deref(), Some("sessao"));
     }
 
     #[test]
     fn project_marks_unreadable_lines_and_leaves_missing_ones_out() {
         let pj = project("## Projeto\nProva: às vezes\nParalelo: muito\nRevisão: talvez\nCorreção pelo revisor: nada\n");
-        assert_eq!(pj.checagens, None);
-        assert_eq!(pj.prova, Some(("?".to_owned(), zero())));
-        assert_eq!(pj.paralelo, Some(zero()));
-        assert_eq!(pj.revisao.as_deref(), Some("?"));
-        assert_eq!(pj.correcao, Some(zero()));
-        assert_eq!(project("## Projeto\nParalelo: sequencial\n").paralelo, Some(Integer(1.into())));
+        assert_eq!(pj.checks, None);
+        assert_eq!(pj.proof, Some(("?".to_owned(), zero())));
+        assert_eq!(pj.parallel, Some(zero()));
+        assert_eq!(pj.review.as_deref(), Some("?"));
+        assert_eq!(pj.patch_limit, Some(zero()));
+        assert_eq!(project("## Projeto\nParalelo: sequencial\n").parallel, Some(Integer(1.into())));
     }
 
     #[test]

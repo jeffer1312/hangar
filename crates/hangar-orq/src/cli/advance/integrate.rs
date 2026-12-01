@@ -75,7 +75,7 @@ fn integrate(d: &Path, cfg: &Value, n: &Integer, hash: &str, acts: &mut Vec<Stri
     }
     let head = py::strip(&process::git(&repo, &["rev-parse", "HEAD"])?).to_owned();
     let short = super::head(&head, 12);
-    let commands = project::plan_of(d)?.integracao.unwrap_or_default();
+    let commands = project::plan_of(d)?.integration.unwrap_or_default();
     let mut log = d.join("checks").join(format!("integration-t{n}-{short}.log"));
     let (mut ok, mut why) = check::run_checks_beating(Path::new(&repo), &commands, &log, Some(beat.as_path()))?;
     let mut choice = "back";

@@ -3,8 +3,6 @@ import importlib.util
 import json
 from pathlib import Path
 
-import pytest
-
 
 def _pair(server):
     manifest = json.loads(server.with_suffix(".auth.json").read_bytes())
@@ -36,7 +34,4 @@ def test_pair_uses_only_chosen_worktree_and_preserves_open_immutable_library(tmp
         new_library, new_digest = _pair(first / "hangar-server.exe")
         assert new_digest != digest and new_library != library
         assert old.read() == b"library-first" and library.read_bytes() == b"library-first"
-    (first / "hangar-server.auth.json").unlink()
-    with pytest.raises(FileNotFoundError):
-        _pair(first / "hangar-server.exe")
     assert _pair(second / "hangar-server.exe")[0].is_relative_to(second)

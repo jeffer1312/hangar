@@ -27,11 +27,11 @@ pub(crate) fn warn(text: &str) {
     eprintln!("{text}");
 }
 
-/// Acorda uma sessão pelo `hangar-send`, com a identidade de quem chamou; `painel` manda como
+/// Acorda uma sessão pelo `hangar-send`, com a identidade de quem chamou; `panel` manda como
 /// aviso do painel, sem o `[de: …]`. `ORQ_SEND`: testes.
-pub(crate) fn send(target: &str, text: &str, tmux: bool, painel: bool) -> Result<(), Failure> {
+pub(crate) fn send(target: &str, text: &str, tmux: bool, panel: bool) -> Result<(), Failure> {
     let program = std::env::var_os("ORQ_SEND").unwrap_or_else(|| "hangar-send".into());
-    send_with(&program, target, text, tmux, painel, SEND_TIMEOUT)
+    send_with(&program, target, text, tmux, panel, SEND_TIMEOUT)
 }
 
 fn send_with(
@@ -39,7 +39,7 @@ fn send_with(
     target: &str,
     text: &str,
     tmux: bool,
-    painel: bool,
+    panel: bool,
     timeout: Duration,
 ) -> Result<(), Failure> {
     let mut command = Command::new(program);
@@ -47,7 +47,7 @@ fn send_with(
         command.arg("--tmux");
     }
     // Sempre explícito: o valor herdado do ambiente não pode reetiquetar o recado de uma sessão.
-    command.args([target, text]).env("HANGAR_SEND_PAINEL", if painel { "1" } else { "0" });
+    command.args([target, text]).env("HANGAR_SEND_PAINEL", if panel { "1" } else { "0" });
     match process::captured(&mut command, timeout) {
         Ok((Ended::Exited(status), _, _)) if status.success() => Ok(()),
         Ok((Ended::Exited(status), _, err)) => Err(Failure::Orq(format!(
@@ -188,10 +188,18 @@ pub(crate) fn advance_not_started(d: &Path, after: &str, task: &Value, error: &s
 pub(crate) fn spawn_advance(d: &Path) -> Option<String> {
     let started = (|| -> io::Result<()> {
         let log = fs::OpenOptions::new().create(true).append(true).open(d.join("advance.log"))?;
-        // O próprio `hangar-server`: o `ORQ_ROUTER` herdado leva a passada até os moldes de kick-off.
-        let mut command = Command::new(std::env::current_exe()?);
+        // Pelo roteador, que acha o `hangar-server` em uso a cada chamada: a atualização ou o
+        // `cargo-pinned` troca o binário enquanto este processo roda. Sem ele (ou no Windows, onde
+        // ele é sh), o próprio executável.
+        let mut command = match std::env::var_os("ORQ_ROUTER").filter(|r| cfg!(unix) && !r.is_empty()) {
+            Some(router) => Command::new(router),
+            None => {
+                let mut own = Command::new(std::env::current_exe()?);
+                own.arg("orq");
+                own
+            }
+        };
         command
-            .arg("orq")
             .arg("--dir")
             .arg(run::resolve(d))
             .arg("advance")

@@ -102,7 +102,7 @@ fn guard(d: &Path, ev: &mut Value, parsed: &Parsed) -> Result<(), Failure> {
     if kind == "espera" {
         wait_guard(d, ev)?;
     }
-    if kind == "entrega" && field(ev, "fase") != "prova" && !project::plan_of(d)?.checagens.unwrap_or_default().is_empty() {
+    if kind == "entrega" && field(ev, "fase") != "prova" && !project::plan_of(d)?.checks.unwrap_or_default().is_empty() {
         let shown = py::py_str(&task);
         let commit = or_empty(field(ev, "commit"));
         if commit.is_empty() {
@@ -216,7 +216,7 @@ fn until_future(deadline: &Value) -> bool {
 
 /// Patch do revisor é pequeno e fica dentro da rodada; senão é uma reprovação comum.
 fn check_patch(d: &Path, ev: &Value) -> Result<(), Failure> {
-    let limit = project::plan_of(d)?.correcao.unwrap_or_default();
+    let limit = project::plan_of(d)?.patch_limit.unwrap_or_default();
     if limit.0 == 0.into() {
         return Err(Failure::Orq(
             "corrige is off in the plan (Correção pelo revisor: até 0 linhas): reject the round as usual".into(),

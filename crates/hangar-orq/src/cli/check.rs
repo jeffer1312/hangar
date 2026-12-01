@@ -104,7 +104,7 @@ pub(crate) fn check(dir: Option<&str>, parsed: &Parsed) -> Result<Report, Failur
     if !process::git_succeeds(&repo, &["diff", "--quiet", &full, "--"])? {
         return Err(Failure::Orq(format!("worktree differs from {short}: freeze the round first, then check")));
     }
-    let commands = project::plan_of(&d)?.checagens.unwrap_or_default();
+    let commands = project::plan_of(&d)?.checks.unwrap_or_default();
     let log = d.join("checks").join(format!("task{task}-{short}.log"));
     if commands.is_empty() {
         record_check(&d, &task, &full, true, "")?;

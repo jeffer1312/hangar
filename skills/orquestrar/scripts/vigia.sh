@@ -371,10 +371,11 @@ cat > "$LIVESUB" <<'PY'
 import json, re, sys, time
 from datetime import datetime
 from pathlib import Path
-# stdin = /api/sessions, argv = session, run dir, arbiter, `orq-info identity` reply. Prints "live" when its transcript has a background
-# Agent launched and not yet notified (same pairing as packages/core/src/activity.ts), else "none";
-# no transcript or a read error → exit 1. Bash background launches are ignored on purpose: a
-# forgotten dev server would block the close forever.
+# stdin = /api/sessions; argv = sessão, pasta da execução, árbitro e a resposta do
+# `orq-info identity`. Imprime "live" quando o transcript tem um Agent em segundo plano lançado e
+# ainda não notificado (o mesmo pareamento de packages/core/src/activity.ts), senão "none"; sem
+# transcript, erro de leitura ou identidade que não se confere → sai com 1. Bash em segundo plano
+# fica de fora de propósito: um servidor de dev esquecido travaria o fechamento para sempre.
 # ponytail: a launch from another process (resumed session) is never notified, so it only counts
 # while agent-<id>.jsonl (or, before that file exists, the launch itself) is younger than FRESH_S.
 # ponytail: only the current transcript is read, so a launch made before a /clear is not seen.
@@ -403,9 +404,16 @@ if s.get("pair_gid"):
     if s["pair_gid"] != gid:
         print(f"other-group {s['pair_gid']}")
         sys.exit()
-if identities.get(name) and json.loads(sys.argv[4])["result"] != identities[name]:
-    print("other-identity")
-    sys.exit()
+if identities.get(name):
+    try:
+        reply = json.loads(sys.argv[4])
+    except ValueError:
+        sys.exit("identity check: hangar-server not found or gave no answer")
+    if not reply.get("ok"):
+        sys.exit(f"identity check: {reply.get('error')}")
+    if reply["result"] != identities[name]:
+        print("other-identity")
+        sys.exit()
 jsonl = s.get("jsonl")
 if not jsonl and s.get("provider", "claude") != "claude":
     print("none")   # Pi/Kimi/omp: no Agent tool, and no jsonl in the listing
@@ -516,7 +524,7 @@ close_finished() {
     IDLE_CYCLES[$name]=$(( ${IDLE_CYCLES[$name]:-0} + 1 ))
     [ $(( ${IDLE_CYCLES[$name]} * INTERVALO )) -ge "$CLOSE_IDLE_S" ] || continue
     IDLE_CYCLES[$name]=0
-    # The secrets of this process never reach the identity query.
+    # Os segredos deste processo nunca chegam à consulta de identidade.
     identity=
     if server=$(hangar_server); then
       identity=$(printf '{"name":"%s"}' "$name" | timeout 30 env -u HANGAR_INTERNAL_SECRET -u HANGAR_RUNTIME_INSTANCE -u HANGAR_AUTH_CONTEXT -u CP_AUTH_TOKEN "$server" orq-info identity 2>>"$CP_VIGIA_LOG")

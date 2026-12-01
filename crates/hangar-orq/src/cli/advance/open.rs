@@ -86,7 +86,7 @@ fn open_task(d: &Path, cfg: &Value, pj: &Project, t: &Value) -> Result<String, S
     let rows = crate::roles::cli_rows(&contract);
     let risk = crate::text(&t["risk"]);
     let ex_row = role_row(&rows, "executor", &number, risk)?;
-    let rev_row = if pj.revisao.as_deref() == Some("subagente") { None } else { Some(role_row(&rows, "revisor", &number, risk)?) };
+    let rev_row = if pj.review.as_deref() == Some("subagente") { None } else { Some(role_row(&rows, "revisor", &number, risk)?) };
     let ex = session_name(crate::text(&ex_row["sessao"]), &n)?;
     let rev = match &rev_row {
         Some(row) => session_name(crate::text(&row["sessao"]), &n)?,
@@ -365,7 +365,7 @@ fn hangar_new(name: &str, cwd: &str, flags: &[String]) -> Result<(), Failure> {
 
 /// `Paralelo:` ausente ou ilegível (0) é sequencial.
 fn parallel(pj: &Project) -> i64 {
-    match &pj.paralelo {
+    match &pj.parallel {
         Some(n) if n.0 != num_bigint::BigInt::from(0) => i64::try_from(&n.0).unwrap_or(i64::MAX),
         _ => 1,
     }

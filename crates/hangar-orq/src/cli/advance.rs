@@ -143,25 +143,25 @@ fn run_pass(d: &Path, cfg: &Value, acts: &mut Vec<String>) -> Result<(), Failure
     // Passo que falhou inteiro espera um fechamento novo; a abertura que falhou leva o número da
     // Task e é pulada dentro do `open_ready`.
     let since = latest_close(d)?;
-    for passo in ["batch", "open", "final"] {
-        if failed_since(&evs, passo, &Value::Null, &since) {
+    for step in ["batch", "open", "final"] {
+        if failed_since(&evs, step, &Value::Null, &since) {
             continue;
         }
-        let done = match passo {
+        let done = match step {
             "batch" => announce_batch(d, cfg, acts),
             "open" => open::open_ready(d, cfg, acts),
             _ => final_review(d, cfg, acts),
         };
-        match done.and_then(|()| forget_tries(d, passo)) {
+        match done.and_then(|()| forget_tries(d, step)) {
             Ok(()) => {}
             Err(StepError::Send(error)) => {
-                if send_retry(d, passo)? {
-                    acts.push(format!("{passo}: arbiter not reached ({error}), retried on the next pass"));
+                if send_retry(d, step)? {
+                    acts.push(format!("{step}: arbiter not reached ({error}), retried on the next pass"));
                 } else {
-                    acts.push(fail(d, passo, &Value::Null, &error)?);
+                    acts.push(fail(d, step, &Value::Null, &error)?);
                 }
             }
-            Err(StepError::Failed(error)) => acts.push(fail(d, passo, &Value::Null, &error)?),
+            Err(StepError::Failed(error)) => acts.push(fail(d, step, &Value::Null, &error)?),
         }
     }
     Ok(())
@@ -170,9 +170,9 @@ fn run_pass(d: &Path, cfg: &Value, acts: &mut Vec<String>) -> Result<(), Failure
 /// `Prova: lote(N)`: o lote sai cheio, ou quando uma onda acaba, e só com código integrado; o
 /// árbitro abre a sessão de prova (prova-lote.md).
 fn announce_batch(d: &Path, cfg: &Value, acts: &mut Vec<String>) -> Result<(), StepError> {
-    let prova = project::plan_of(d)?.prova;
+    let proof = project::plan_of(d)?.proof;
     let pending = batch::pending_proofs(d, &run::jsonl(&d.join("prova-lotes.jsonl"))?)?;
-    let Some((_, size)) = prova.filter(|(kind, _)| kind == "lote") else { return Ok(()) };
+    let Some((_, size)) = proof.filter(|(kind, _)| kind == "lote") else { return Ok(()) };
     if pending.is_empty() {
         return Ok(());
     }
@@ -235,25 +235,25 @@ fn final_review(d: &Path, cfg: &Value, acts: &mut Vec<String>) -> Result<(), Ste
 
 /// O passo que quebrou: gravado e o árbitro acordado, uma vez. Quem chama pula o (passo, Task) que
 /// já falhou, para nunca repetir em laço.
-pub(super) fn fail(d: &Path, passo: &str, task: &Value, error: &str) -> Result<String, Failure> {
+pub(super) fn fail(d: &Path, step: &str, task: &Value, error: &str) -> Result<String, Failure> {
     let reason = head(error, 1200);
     let mut ev = Map::new();
     ev.insert("tipo".into(), json!("advance_falhou"));
-    ev.insert("passo".into(), json!(passo));
+    ev.insert("passo".into(), json!(step));
     ev.insert("motivo".into(), json!(reason));
     if !task.is_null() {
         ev.insert("task".into(), task.clone());
     }
     event::append(d, Value::Object(ev))?;
     let (place, on_task) = if task.is_null() {
-        (passo.to_owned(), String::new())
+        (step.to_owned(), String::new())
     } else {
-        (format!("{passo} T{}", py::py_str(task)), format!(" a T{}", py::py_str(task)))
+        (format!("{step} T{}", py::py_str(task)), format!(" a T{}", py::py_str(task)))
     };
     let woke = wake(
         d,
         &format!("[decisao] orq advance failed at {place}: {reason}. It will not retry this step: do it by hand or take it to the user."),
-        &format!("falhou ao {}{on_task}: {}", step_label(passo), head(error, 200)),
+        &format!("falhou ao {}{on_task}: {}", step_label(step), head(error, 200)),
         task,
         "failed",
     );
@@ -297,10 +297,10 @@ pub(super) fn integrated(d: &Path, evs: &[Value]) -> Result<HashSet<Integer>, Fa
 }
 
 /// Um `advance_falhou` deste passo e desta Task (`null`: o passo inteiro) desde `since`.
-pub(super) fn failed_since(evs: &[Value], passo: &str, task: &Value, since: &Value) -> bool {
+pub(super) fn failed_since(evs: &[Value], step: &str, task: &Value, since: &Value) -> bool {
     evs.iter().any(|ev| {
         crate::kind(ev) == "advance_falhou"
-            && field(ev, "passo") == passo
+            && field(ev, "passo") == step
             && same(field(ev, "task"), task)
             && crate::state::at_or_after(field(ev, "ts"), since)
     })
@@ -356,8 +356,8 @@ fn off_branch(d: &Path, repo: &str) -> Result<Option<String>, Failure> {
 
 /// `true`: o recado que falhou deste passo é tentado de novo na próxima passada; a falha de
 /// número `SEND_TRIES` é definitiva e zera a conta.
-fn send_retry(d: &Path, passo: &str) -> Result<bool, Failure> {
-    let file = d.join(format!("send-tries-{passo}"));
+fn send_retry(d: &Path, step: &str) -> Result<bool, Failure> {
+    let file = d.join(format!("send-tries-{step}"));
     let tries = fs::read_to_string(&file)
         .ok()
         .and_then(|text| py::strip(&text).parse::<u32>().ok())
@@ -371,8 +371,8 @@ fn send_retry(d: &Path, passo: &str) -> Result<bool, Failure> {
     }
 }
 
-fn forget_tries(d: &Path, passo: &str) -> Result<(), StepError> {
-    Ok(remove_if_present(&d.join(format!("send-tries-{passo}")))?)
+fn forget_tries(d: &Path, step: &str) -> Result<(), StepError> {
+    Ok(remove_if_present(&d.join(format!("send-tries-{step}")))?)
 }
 
 fn remove_if_present(path: &Path) -> io::Result<()> {

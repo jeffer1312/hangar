@@ -45,7 +45,7 @@ pub(crate) fn apply_patch(dir: Option<&str>, parsed: &Parsed) -> Result<Report, 
         )));
     }
     // Lido antes de aplicar: plano ilegível ou revisor desconhecido não deixa a árvore no meio do caminho.
-    let commands = project::plan_of(&d)?.checagens.unwrap_or_default();
+    let commands = project::plan_of(&d)?.checks.unwrap_or_default();
     let st = run::state(&d)?;
     let reviewer = role(&st, &task_value, "par").clone();
     if reviewer != SUBAGENT && !crate::truthy(&reviewer) {
