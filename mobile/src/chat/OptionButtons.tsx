@@ -7,7 +7,7 @@ import { superficie } from '../theme/superficie';
 import { haptic } from '../ui/haptics';
 import { Icon } from '../ui/Icon';
 import { semEmoji } from '../ui/semEmoji';
-import { useAparencia } from '../stores/aparencia';
+import { useAskColor } from '../ui/AskFill';
 
 interface Props {
   question: string;
@@ -54,7 +54,7 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   // Aparência › Destaque das perguntas: a moldura do pedido que espera a pessoa.
-  const destaque = useAparencia((s) => s.destaquePergunta);
+  const askColor = useAskColor();
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -76,7 +76,7 @@ function OptionButtonsContent({ question, options, interactionId, onSelect, onCa
   }
 
   return (
-    <View style={embedded ? styles.embedded : [styles.wrap, { borderColor: destaque === 'amber' ? theme.tokens.status.warning : theme.tokens.accent.base }]}>
+    <View style={embedded ? styles.embedded : [styles.wrap, { borderColor: askColor }]}>
       {permission ? (
         <View style={[styles.permChip, { backgroundColor: theme.tokens.accent.dim }]}>
           <Icon name="ShieldAlert" size={13} color={theme.tokens.accent.base} />

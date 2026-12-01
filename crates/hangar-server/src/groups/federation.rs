@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use super::exit::{NO_SERVER_ID, segment};
 use super::local::{Snapshot, is_remote};
-use super::model::{Fed, GroupRecord, Member, OutsideRef, PROTOCOL, Sidecar};
+use super::model::{Fed, GroupRecord, GroupTag, Member, OutsideRef, PROTOCOL, Sidecar};
 use super::outbox::{Delivery, Fan, OutboxItem, OutboxSend, OutsideOp, QUEUE_FULL, fan_out, remote_servers};
 use super::peers::{PeerClient, PeerError};
 use super::routes::{Asked, Bridged, outside_addresses, providers};
@@ -155,7 +155,7 @@ fn old_version(server: &str) -> Refusal {
     no(StatusCode::CONFLICT, "erro_grupo_peer_versao_antiga", &format!("{server} está numa versão do Hangar sem grupo entre máquinas"), json!({"servidor": server}))
 }
 
-fn peer_refusal(server: &str, error: PeerError) -> Refusal {
+pub(super) fn peer_refusal(server: &str, error: PeerError) -> Refusal {
     match error {
         PeerError::OldVersion => old_version(server),
         PeerError::Unknown => unregistered(server),
@@ -186,6 +186,14 @@ pub(super) fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static
 /// Sidecar ilegível vale como sem grupo, como no `GroupService`.
 pub(super) fn read(dir: &PairDir, name: &str) -> Option<Sidecar> { dir.sidecar(name).ok().flatten() }
 
+/// `.tag` ilegível vale como sem etiqueta: a etiqueta não trava o envio, a fusão nem a leitura do grupo.
+fn readable_tag(dir: &PairDir, gid: &str) -> Option<GroupTag> {
+    dir.group_tag(gid).unwrap_or_else(|error| {
+        tracing::warn!(code = "groups_tag_unreadable", %gid, %error, "groups: etiqueta do grupo ilegível, tratada como sem etiqueta");
+        None
+    })
+}
+
 /// Os membros do grupo de `name` como o sidecar dele os vê: ele, e cada peer que não é par de
 /// fora. O provedor vem do `harness` pela chave como o peer aparece aqui (`srv::nome` de outra
 /// máquina, nome cru daqui): é assim que a dona e o `PUT` o gravam.
@@ -212,12 +220,12 @@ impl Sender {
         let behind = || PeerError::Refused { status: 409, detail: json!({"code": VERSION_BEHIND}) };
         for attempt in 0..2 {
             let (dir, g) = (self.dir.clone(), gid.to_owned());
-            let record = tokio::task::spawn_blocking(move || dir.record(&g)).await
+            let (record, tag) = tokio::task::spawn_blocking(move || dir.record(&g).map(|r| (r, readable_tag(&dir, &g)))).await
                 .map_err(|e| PeerError::Transport(e.to_string()))?
                 .map_err(|e| PeerError::Transport(format!("registro ilegível: {e}")))?;
             // Sem registro o grupo acabou aqui: o `Dissolved` que segue é quem avisa.
             let Some(record) = record else { return Ok(()) };
-            let answer = self.peers.call_group(server, reqwest::Method::PUT, &path, Some(&push_body(&record, server, joining))).await?;
+            let answer = put_tagged(&self.peers, server, &path, push_body(&record, tag.as_ref(), server, joining)).await?;
             if answer.get("ignored") != Some(&Value::Bool(true)) { return Ok(()); }
             // Ignorado sem dizer a versão que guarda: não há para onde pular.
             let Some(seen) = answer.get("version").and_then(Value::as_u64) else { return Err(behind()) };
@@ -250,14 +258,29 @@ impl Sender {
 
 /// Corpo do `PUT /api/groups/{gid}` montado do registro na hora do envio: a versão que sai é
 /// sempre a atual, e só entra em `joining` quem ainda é membro naquela máquina.
-fn push_body(record: &GroupRecord, server: &str, joining: &[String]) -> Value {
+fn push_body(record: &GroupRecord, tag: Option<&GroupTag>, server: &str, joining: &[String]) -> Value {
     let joining: Vec<&String> = joining.iter().filter(|j| record.members.iter().any(|m| m.server == server && &m.name == *j)).collect();
     let mut body = json!({"protocol": PROTOCOL, "owner": record.owner, "version": record.version, "task": record.task,
         "members": record.members, "outside": record.outside, "joining": joining});
     // Só a máquina da filha e a do pai usam o vínculo; a antiga, que recusaria o campo, não é ponta de nenhum.
     let links: BTreeMap<&String, &String> = record.links.iter().filter(|(c, p)| on(c, server) || on(p, server)).collect();
     if !links.is_empty() { body["links"] = json!(links); }
+    if let Some(tag) = tag { body["tag"] = json!(tag); }
     body
+}
+
+/// `PUT` de grupo a outra máquina com `tag` só quando há etiqueta. A máquina que não conhece a etiqueta
+/// recusa o campo (`deny_unknown_fields`): recebe o mesmo corpo sem ele e fica sem a etiqueta. Aqui, não na
+/// fila, que lê o 422 como recusa definitiva.
+pub(super) async fn put_tagged(peers: &PeerClient, server: &str, path: &str, mut body: Value) -> Result<Value, PeerError> {
+    match peers.call_group(server, reqwest::Method::PUT, path, Some(&body)).await {
+        Err(PeerError::Refused { status: 422, detail }) if body.get("tag").is_some() && detail["code"] == "erro_corpo_invalido" => {
+            tracing::info!(code = "groups_tag_unsupported", %server, "groups: a máquina não conhece a etiqueta do grupo; enviado sem ela");
+            if let Some(fields) = body.as_object_mut() { fields.remove("tag"); }
+            peers.call_group(server, reqwest::Method::PUT, path, Some(&body)).await
+        }
+        other => other,
+    }
 }
 
 /// `srv::nome` é de `server`.
@@ -335,6 +358,9 @@ impl Machine {
 
     pub(super) fn me(&self) -> String { self.groups.server_id().to_owned() }
 
+    /// `?with=tag`: quem pede conhece a etiqueta (a máquina antiga não pede e recebe o registro de sempre).
+    fn wants_tag(&self) -> bool { self.parts.uri.query().is_some_and(|q| q.split('&').any(|p| p == "with=tag")) }
+
     pub(super) fn answer(&self, result: Result<Value, Refusal>) -> Response {
         let (status, mut body) = match result { Ok(body) => (StatusCode::OK, body), Err(Refusal(status, body)) => (status, body) };
         body["server_id"] = json!(self.me());
@@ -349,13 +375,20 @@ fn reply(Refusal(status, body): Refusal) -> Response { json_response(status, bod
 /// `GET /api/groups/{gid}`: o registro na dona. A participante pede isto na subida.
 pub(super) async fn get_record(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request) -> Response {
     let m = match Machine::take(st, peer, req).await { Ok(m) => m, Err(r) => return r };
-    let (dir, gid, me) = (m.groups.dir(), m.gid.clone(), m.me());
+    let (dir, gid, me, with_tag) = (m.groups.dir(), m.gid.clone(), m.me(), m.wants_tag());
     // Id trocado: "inexistente" faria a participante achar que o grupo acabou.
-    let found = blocking(move || identity_ok(&dir, &me).map(|()| (dir.record(&gid), me))).await;
+    let found = blocking(move || identity_ok(&dir, &me).map(|()| {
+        let record = dir.record(&gid).map(|r| (r, if with_tag { readable_tag(&dir, &gid) } else { None }));
+        (record, me)
+    })).await;
     let result = match found {
         Ok(Err(refused)) => Err(refused),
         // Sem os vínculos: a participante antiga recusaria o campo, e a nova fica com os do sidecar dela.
-        Ok(Ok((Ok(Some(record)), me))) if record.owner == me => Ok(serde_json::to_value(GroupRecord { links: BTreeMap::new(), ..record }).unwrap_or_default()),
+        Ok(Ok((Ok((Some(record), tag)), me))) if record.owner == me => {
+            let mut body = serde_json::to_value(GroupRecord { links: BTreeMap::new(), ..record }).unwrap_or_default();
+            if with_tag { body["tag"] = json!(tag); }
+            Ok(body)
+        }
         Ok(Ok((Ok(_), _))) => Err(missing(&m.gid)),
         Ok(Ok((Err(error), _))) => Err(store_refusal(error)),
         Err(refused) => Err(refused),
@@ -378,6 +411,8 @@ pub struct PushBody {
     #[serde(default)] pub convert_from_legacy: Option<String>,
     /// Os vínculos do registro com uma ponta nesta máquina.
     #[serde(default)] pub links: BTreeMap<String, String>,
+    /// Etiqueta do grupo; ausente = sem etiqueta (a dona antiga nunca a manda).
+    #[serde(default)] pub tag: Option<GroupTag>,
     /// O registro pedido à dona na subida, que vem sem os vínculos: os do sidecar com outra máquina ficam.
     #[serde(skip)] pub startup: bool,
 }
@@ -466,6 +501,10 @@ struct OwnerPlan {
     /// Filhas daqui ligadas agora: ganham `linked_at` em `link-returns.json`.
     linked: Vec<String>,
     losers: Vec<GroupRecord>,
+    /// Etiqueta do grupo que sobrevive, gravada no `.tag` dele.
+    tag: Option<GroupTag>,
+    /// `.tag` de cada grupo com registro antes do join, para desfazer.
+    before_tags: Vec<(String, Option<GroupTag>)>,
 }
 
 /// Grupo de `gid` visto daqui: o registro (dona) ou os sidecars locais com esse gid.
@@ -553,6 +592,11 @@ fn plan_owner(dir: &PairDir, me: &str, ask: &JoinAsk, outside: &HashSet<String>,
     let record = GroupRecord { protocol: PROTOCOL, gid: survivor.clone(), owner: me.into(), version, task: task.clone(), members: members.clone(),
         outside: outside_refs, links: links.clone() };
 
+    // Fica a etiqueta do grupo que sobrevive: a do `.tag` se ele já tinha registro, senão a dos sidecars dele.
+    let tag = if records.iter().any(|r| r.gid == survivor) { readable_tag(dir, &survivor) }
+        else { all.iter().filter(|(_, s)| s.gid == survivor).find_map(|(_, s)| s.tag.clone()) };
+    // Ilegível volta como ausente se a fusão desfizer.
+    let before_tags: Vec<_> = gids.iter().filter(|g| records.iter().any(|r| &r.gid == *g)).map(|g| (g.clone(), readable_tag(dir, g))).collect();
     let survivor_before = bases.first().filter(|r| r.gid == survivor);
     let mut joiners: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for m in members.iter().filter(|m| m.server != me) {
@@ -582,7 +626,7 @@ fn plan_owner(dir: &PairDir, me: &str, ask: &JoinAsk, outside: &HashSet<String>,
         let mut peers: Vec<String> = members.iter().filter(|x| !x.same(m)).map(|x| x.view(me)).collect();
         peers.extend(kept_outside.iter().cloned());
         let mut s = Sidecar { peers, task: Some(task.clone()), gid: survivor.clone(), harness: harness_all.clone(), orq: false,
-            fed: Some(Fed { owner: me.into(), local: true, version }), lead: old.as_ref().and_then(|s| s.lead.clone()), ..Sidecar::default() };
+            fed: Some(Fed { owner: me.into(), local: true, version }), lead: old.as_ref().and_then(|s| s.lead.clone()), tag: tag.clone(), ..Sidecar::default() };
         linked_fields(&mut s, links.get(&key).map(|p| view_of(me, p)), children_of(&links, &key, me), old.as_ref(), true);
         if ask.links.contains_key(&key) && old.as_ref().and_then(Sidecar::linked_parent) != s.linked_by.as_deref() { linked.push(m.name.clone()); }
         writes.push((m.name.clone(), s));
@@ -590,7 +634,7 @@ fn plan_owner(dir: &PairDir, me: &str, ask: &JoinAsk, outside: &HashSet<String>,
     }
     let before_records = gids.iter().map(|g| (g.clone(), records.iter().find(|r| &r.gid == g).cloned())).collect();
     let losers = bases.into_iter().skip(1).collect();
-    Ok(OwnerPlan { record, before_records, before, writes, joiners, newcomers, linked, losers })
+    Ok(OwnerPlan { record, before_records, before, writes, joiners, newcomers, linked, losers, tag, before_tags })
 }
 
 /// `linked_by` e `linked_children` do registro, senão os que o sidecar já tinha, e só com a outra ponta no
@@ -649,6 +693,7 @@ fn apply_owner(dir: &PairDir, outbox: &Outbox, me: &str, plan: &OwnerPlan) -> Re
     for loser in &plan.losers { items.extend(fan_out(remote_servers(loser, me), &loser.gid, loser.version + 1, me, Fan::Dissolved)); }
     let written = (|| -> Result<(), super::store::StoreError> {
         dir.write_record(&plan.record)?;
+        dir.write_group_tag(&plan.record.gid, plan.tag.as_ref())?;
         // O contrato do absorvido só se junta depois da confirmação: desfazer não separa texto.
         for loser in &plan.losers { dir.remove_record(&loser.gid, "merge_absorbed")?; }
         super::service::apply(dir, &[], &plan.writes, "owner_join")
@@ -665,6 +710,7 @@ fn apply_owner(dir: &PairDir, outbox: &Outbox, me: &str, plan: &OwnerPlan) -> Re
                 tracing::error!(code = "groups_record_restore_failed", gid = %gid, %error, "groups: o registro do grupo não voltou ao de antes");
             }
         }
+        restore_tags(dir, &plan.before_tags);
         return Err(refused);
     }
     remember(dir, me);
@@ -778,6 +824,7 @@ async fn undo_owner(groups: &GroupService, fed: &Federation, plan: &OwnerPlan) -
     let me = groups.server_id().to_owned();
     let (dir, outbox) = (groups.dir(), fed.outbox.clone());
     let (record, before, before_records, joiners) = (plan.record.clone(), plan.before.clone(), plan.before_records.clone(), plan.joiners.clone());
+    let before_tags = plan.before_tags.clone();
     groups.locked(blocking(move || -> Result<(), Refusal> {
         for (server, names) in &joiners {
             for n in names { outbox.cancel_joining(server, &record.gid, n).map_err(store_refusal)?; }
@@ -806,10 +853,21 @@ async fn undo_owner(groups: &GroupService, fed: &Federation, plan: &OwnerPlan) -
             dir.remove_record(&record.gid, "undo_owner").map_err(store_refusal)?;
             items.extend(fan_out(remote_servers(&record, &me), &record.gid, bump, &me, Fan::Dissolved));
         }
+        // O absorvido volta com a etiqueta dele, que o `remove_record` da fusão levou.
+        restore_tags(&dir, &before_tags);
         outbox.enqueue(items).map_err(store_refusal)
     })).await??;
     groups.changed();
     Ok(())
+}
+
+/// `.tag` de antes do join, em quem desfaz: falha só ao log, como a restauração dos sidecars.
+pub(super) fn restore_tags(dir: &PairDir, before: &[(String, Option<GroupTag>)]) {
+    for (gid, tag) in before {
+        if let Err(error) = dir.write_group_tag(gid, tag.as_ref()) {
+            tracing::error!(code = "groups_tag_restore_failed", gid = %gid, %error, "groups: a etiqueta do grupo não voltou à de antes");
+        }
+    }
 }
 
 /// Tira `whos` do grupo `gid` desta dona num passo só: registro com uma versão nova, cada um fora
@@ -830,34 +888,69 @@ pub async fn remove_members(st: &AppState, groups: &GroupService, gid: &str, who
         // Pai ou filha que sai desfaz a ligação: um reingresso não a revive.
         let gone_keys: Vec<String> = whos.iter().map(|w| w.key()).collect();
         record.links.retain(|c, p| !gone_keys.contains(c) && !gone_keys.contains(p));
-        record.version += 1;
-        dir.write_record(&record).map_err(store_refusal)?;
-        for who in &whos { outbox.cancel_joining(&who.server, &gid, &who.name).map_err(store_refusal)?; }
         let gone: Vec<String> = whos.iter().map(|w| w.view(&me)).collect();
-        let mut alone = Vec::new();
-        for m in record.members.iter().filter(|m| m.server == me) {
-            if let Some(mut s) = read(&dir, &m.name).filter(|s| s.gid == gid) {
-                s.peers.retain(|p| !gone.contains(p));
-                s.drop_stale_links();
-                // Sem peers o sidecar já não vale como grupo: a dissolução não o veria para apagar e avisar.
-                if s.peers.is_empty() && !s.orq {
-                    dir.clear_sidecar(&m.name, why).map_err(store_refusal)?;
-                    alone.push(m.name.clone());
-                    continue;
-                }
-                s.fed = Some(Fed { owner: me.clone(), local: true, version: record.version });
-                dir.write_sidecar(&m.name, &s).map_err(store_refusal)?;
+        let (mut alone, mut locals) = (Vec::new(), Vec::new());
+        for (name, mut s) in local_sidecars(&dir, &me, &record, &gid) {
+            s.peers.retain(|p| !gone.contains(p));
+            s.drop_stale_links();
+            // Sem peers o sidecar já não vale como grupo: a dissolução não o veria para apagar e avisar.
+            if s.peers.is_empty() && !s.orq {
+                alone.push(name.clone());
+                locals.push((name, LocalSidecar::Clear(why)));
+            } else {
+                locals.push((name, LocalSidecar::Stamp(s)));
             }
         }
-        let mut servers = remote_servers(&record, &me);
+        let mut extra = BTreeSet::new();
         for who in &whos {
-            if who.server == me { dir.clear_sidecar(&who.name, why).map_err(store_refusal)?; } else { servers.insert(who.server.clone()); }
+            if who.server == me { locals.push((who.name.clone(), LocalSidecar::Clear(why))); } else { extra.insert(who.server.clone()); }
         }
-        outbox.enqueue(fan_out(servers, &gid, record.version, &me, Fan::Push)).map_err(store_refusal)?;
+        let cancel = || -> Result<(), Refusal> {
+            for who in &whos { outbox.cancel_joining(&who.server, &gid, &who.name).map_err(store_refusal)?; }
+            Ok(())
+        };
+        publish_owner(&dir, &outbox, &me, &mut record, cancel, locals, extra)?;
         Ok(Some((record, alone, true)))
     })).await??;
     if done.as_ref().is_some_and(|(_, _, changed)| *changed) { groups.changed(); }
     Ok(done)
+}
+
+/// O que a dona faz com um sidecar daqui ao publicar o registro novo.
+enum LocalSidecar {
+    /// Grava com o `fed` da versão nova.
+    Stamp(Sidecar),
+    /// Apaga, com o motivo do log.
+    Clear(&'static str),
+}
+
+/// Os sidecars daqui ainda no grupo `gid`, na ordem do registro.
+fn local_sidecars<'a>(dir: &'a PairDir, me: &'a str, record: &'a GroupRecord, gid: &'a str) -> impl Iterator<Item = (String, Sidecar)> + 'a {
+    record.members.iter().filter(move |m| m.server == me)
+        .filter_map(move |m| read(dir, &m.name).filter(|s| s.gid == gid).map(|s| (m.name.clone(), s)))
+}
+
+/// O passo da dona com o registro já mudado: versão nova gravada, `after_record`, os sidecars daqui na ordem dada e o
+/// envio às outras máquinas do registro e às de `extra`. Não desfaz nada: quem precisa da volta atrás a faz.
+fn publish_owner(
+    dir: &PairDir, outbox: &Outbox, me: &str, record: &mut GroupRecord, after_record: impl FnOnce() -> Result<(), Refusal>,
+    locals: Vec<(String, LocalSidecar)>, extra: BTreeSet<String>,
+) -> Result<(), Refusal> {
+    record.version += 1;
+    dir.write_record(record).map_err(store_refusal)?;
+    after_record()?;
+    for (name, local) in locals {
+        match local {
+            LocalSidecar::Stamp(mut s) => {
+                s.fed = Some(Fed { owner: me.to_owned(), local: true, version: record.version });
+                dir.write_sidecar(&name, &s).map_err(store_refusal)?;
+            }
+            LocalSidecar::Clear(why) => dir.clear_sidecar(&name, why).map_err(store_refusal)?,
+        }
+    }
+    let mut servers = remote_servers(record, me);
+    servers.extend(extra);
+    outbox.enqueue(fan_out(servers, &record.gid, record.version, me, Fan::Push)).map_err(store_refusal)
 }
 
 /// Par de fora ligado ou desfeito numa máquina do grupo, aplicado na dona (só informativo: o par
@@ -874,19 +967,56 @@ pub async fn owner_outside(st: &AppState, groups: &GroupService, gid: &str, op: 
             _ => false,
         };
         if !changed { return Ok((record.version, false)); }
-        record.version += 1;
-        dir.write_record(&record).map_err(store_refusal)?;
-        for m in record.members.iter().filter(|m| m.server == me) {
-            if let Some(mut s) = read(&dir, &m.name).filter(|s| s.gid == gid) {
-                s.fed = Some(Fed { owner: me.clone(), local: true, version: record.version });
-                dir.write_sidecar(&m.name, &s).map_err(store_refusal)?;
-            }
-        }
-        outbox.enqueue(fan_out(remote_servers(&record, &me), &gid, record.version, &me, Fan::Push)).map_err(store_refusal)?;
+        let locals = local_sidecars(&dir, &me, &record, &gid).map(|(name, s)| (name, LocalSidecar::Stamp(s))).collect();
+        publish_owner(&dir, &outbox, &me, &mut record, || Ok(()), locals, BTreeSet::new())?;
         Ok((record.version, true))
     })).await??;
     if version.1 { groups.changed(); }
     Ok(version.0)
+}
+
+/// Etiqueta nova do grupo, na dona: `groups/<gid>.tag`, uma versão nova no registro, os sidecars daqui e o
+/// envio às outras máquinas; responde só com o envio na fila. A mesma etiqueta não muda nada.
+pub async fn owner_tag(st: &AppState, groups: &GroupService, gid: &str, tag: Option<GroupTag>) -> Result<u64, Refusal> {
+    let me = groups.server_id().to_owned();
+    let fed = of(st, groups).await?;
+    let (dir, outbox, gid) = (groups.dir(), fed.outbox.clone(), gid.to_owned());
+    let (version, changed) = groups.locked(blocking(move || owner_tag_here(&dir, &outbox, &me, &gid, tag))).await??;
+    if changed { groups.changed(); }
+    Ok(version)
+}
+
+/// O disco e a fila de `owner_tag`, sob o lock: (versão, mudou).
+fn owner_tag_here(dir: &PairDir, outbox: &Outbox, me: &str, gid: &str, tag: Option<GroupTag>) -> Result<(u64, bool), Refusal> {
+    let Some(mut record) = dir.record(gid).map_err(store_refusal)?.filter(|r| r.owner == me) else { return Err(missing(gid)) };
+    // `.tag` torto vale como sem etiqueta e é regravado: recusar deixaria o grupo sem poder trocá-la.
+    let before = match dir.group_tag(gid) {
+        Ok(before) => Some(before),
+        Err(error) => {
+            tracing::warn!(code = "groups_tag_unreadable", %gid, %error, "groups: etiqueta do grupo ilegível, tratada como sem etiqueta");
+            None
+        }
+    };
+    if before.as_ref() == Some(&tag) { return Ok((record.version, false)); }
+    let original = record.clone();
+    let sidecars: Snapshot = local_sidecars(dir, me, &record, gid).map(|(name, s)| (name, Some(s))).collect();
+    let written = dir.write_group_tag(gid, tag.as_ref()).map_err(store_refusal).and_then(|()| {
+        // O retrato acima é o que está no disco: sob o lock ninguém mexe nos sidecars.
+        let locals = sidecars.iter()
+            .filter_map(|(name, s)| s.clone().map(|mut s| { s.tag = tag.clone(); (name.clone(), LocalSidecar::Stamp(s)) }))
+            .collect();
+        publish_owner(dir, outbox, me, &mut record, || Ok(()), locals, BTreeSet::new())
+    });
+    if let Err(refused) = written {
+        // Tudo volta: com a etiqueta igual à pedida, a próxima tentativa não mudaria nada nem enviaria.
+        restore_logged(dir, &sidecars);
+        if let Err(error) = dir.write_record(&original) {
+            tracing::error!(code = "groups_restore_failed", %gid, %error, "groups: o registro do grupo não voltou depois da etiqueta que falhou");
+        }
+        restore_tags(dir, &[(gid.to_owned(), before.flatten())]);
+        return Err(refused);
+    }
+    Ok((record.version, true))
 }
 
 /// Depois de um par de fora entrar (`link`) ou sair do grupo de `sidecar` nesta máquina: em grupo
@@ -1098,7 +1228,7 @@ fn apply_push(dir: &PairDir, me: &str, gid: &str, body: &PushBody, renamed: &Has
             for x in members.iter().filter(|x| !x.provider.is_empty()) { h.entry(x.view(me)).or_insert_with(|| x.provider.clone()); }
             let key = m.key();
             let mut s = Sidecar { peers, task: Some(body.task.clone()), gid: gid.into(), harness: h, orq: false,
-                fed: Some(Fed { owner: body.owner.clone(), local: false, version: body.version }), lead: old.lead.clone(), ..Sidecar::default() };
+                fed: Some(Fed { owner: body.owner.clone(), local: false, version: body.version }), lead: old.lead.clone(), tag: body.tag.clone(), ..Sidecar::default() };
             linked_fields(&mut s, links.get(&key).map(|p| view_of(me, p)), children_of(&links, &key, me), Some(&old), body.startup);
             if links.contains_key(&key) && old.linked_parent() != s.linked_by.as_deref() && !parent_renamed(&old, &s) { linked.push(m.name.clone()); }
             writes.push((m.name.clone(), s));
@@ -1156,7 +1286,7 @@ pub(super) async fn session_group(State(st): State<Arc<AppState>>, ConnectInfo(p
     };
     let sync = existing(asked.groups.pair_root()).is_none_or(|fed| !fed.outbox.touches(&s.gid));
     asked.reply(StatusCode::OK, json!({"server_id": me, "gid": s.gid, "owner": owner, "version": version, "task": s.task.unwrap_or_default(),
-        "orq": s.orq, "members": members, "outside": outside_refs, "sync": sync}))
+        "orq": s.orq, "members": members, "outside": outside_refs, "sync": sync, "tag": s.tag}))
 }
 
 /// O que outra máquina diz do grupo de uma sessão dela: (dona, gid), ou solta.
@@ -1318,16 +1448,20 @@ pub fn spawn(st: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
         const ASKS: usize = 8;
         let (st_ref, groups_ref) = (&st, &groups);
         futures_util::stream::iter(asks).for_each_concurrent(ASKS, |(owner, gid)| async move {
-            match st_ref.peers.call_group(&owner, reqwest::Method::GET, &format!("/api/groups/{}", segment(&gid)), None).await {
-                Ok(record) => match serde_json::from_value::<GroupRecord>({ let mut r = record; if let Some(o) = r.as_object_mut() { o.remove("server_id"); } r }) {
+            // `with=tag`: sem a etiqueta, a versão nova gravada aqui faria ignorar o envio dela que ainda vem.
+            match st_ref.peers.call_group(&owner, reqwest::Method::GET, &format!("/api/groups/{}?with=tag", segment(&gid)), None).await {
+                Ok(mut record) => {
+                    let tag = record.as_object_mut().and_then(|o| { o.remove("server_id"); o.remove("tag") }).as_ref().and_then(GroupTag::from_value);
+                    match serde_json::from_value::<GroupRecord>(record) {
                     Ok(r) => {
-                        let body = PushBody { protocol: PROTOCOL, owner: r.owner, version: r.version, task: r.task, members: r.members, outside: r.outside, joining: Vec::new(), dissolved: false, convert_from_legacy: None, links: BTreeMap::new(), startup: true };
+                        let body = PushBody { protocol: PROTOCOL, owner: r.owner, version: r.version, task: r.task, members: r.members, outside: r.outside, joining: Vec::new(), dissolved: false, convert_from_legacy: None, links: BTreeMap::new(), tag, startup: true };
                         if let Err(Refusal(status, _)) = local_apply(st_ref, groups_ref, &gid, body).await {
                             tracing::warn!(code = "groups_restart_apply_failed", %owner, %status, "groups: o grupo pedido à dona não foi aplicado");
                         }
                     }
                     Err(_) => tracing::warn!(code = "groups_restart_record_invalid", %owner, "groups: a dona respondeu um registro fora do formato"),
-                },
+                    }
+                }
                 // Só o `Dissolved` da dona (fila durável) desfaz o grupo aqui: "inexistente" pode ser
                 // registro perdido ou id trocado, e dissolver por isso seria para sempre.
                 Err(error) => tracing::warn!(code = "groups_restart_ask_failed", %owner, error = %error.text(&owner), "groups: a dona não respondeu na subida"),
@@ -1385,5 +1519,54 @@ mod tests {
         let outside = HashSet::from(["ana::x".to_owned()]);
         assert_eq!(members_from_sidecar("casa", "s0", &s, &outside),
             [Member::new("casa", "s0", "claude"), Member::new("lab", "s3", "codex"), Member::new("casa", "s1", "pi")]);
+    }
+
+    struct Down;
+    impl OutboxSend for Down {
+        fn send<'a>(&'a self, _item: &'a OutboxItem) -> BoxFuture<'a, Result<(), PeerError>> { Box::pin(async { Err(PeerError::Transport("fora".into())) }) }
+        fn failed(&self, _item: &OutboxItem, _code: &str, _error: &PeerError, _retry: bool) {}
+    }
+
+    /// Dona `casa` com s0 e s1 daqui e s3 em `lab`, versão 3, sem etiqueta.
+    fn owner_group(root: &Path) -> (PairDir, GroupRecord, Outbox) {
+        let dir = PairDir::new(root.to_path_buf(), root.join("archive"));
+        let record = GroupRecord { protocol: PROTOCOL, gid: "g".into(), owner: "casa".into(), version: 3, task: String::new(),
+            members: vec![Member::new("casa", "s0", "claude"), Member::new("casa", "s1", "claude"), Member::new("lab", "s3", "claude")],
+            outside: Vec::new(), links: Default::default() };
+        dir.write_record(&record).unwrap();
+        let fed = Some(Fed { owner: "casa".into(), local: true, version: 3 });
+        for (name, peers) in [("s0", ["s1", "lab::s3"]), ("s1", ["s0", "lab::s3"])] {
+            dir.write_sidecar(name, &Sidecar { peers: peers.map(str::to_owned).to_vec(), gid: "g".into(), fed: fed.clone(), ..Sidecar::default() }).unwrap();
+        }
+        let outbox = Outbox::open(root.join("groups"), Arc::new(Down)).unwrap();
+        (dir, record, outbox)
+    }
+
+    fn blue() -> GroupTag { GroupTag { label: Some("front".into()), color: Some("blue".into()) } }
+
+    /// Fila que não grava o envio: sidecars, registro e `.tag` voltam como eram.
+    #[tokio::test]
+    async fn owner_tag_that_cannot_enqueue_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, record, outbox) = owner_group(tmp.path());
+        let sidecars: Vec<_> = ["s0", "s1"].iter().map(|n| dir.sidecar(n).unwrap()).collect();
+        // O temporário da fila como pasta: a gravação dela falha.
+        std::fs::create_dir_all(tmp.path().join("groups/outbox.json.tmp/x")).unwrap();
+        assert!(owner_tag_here(&dir, &outbox, "casa", "g", Some(blue())).is_err());
+        assert_eq!(["s0", "s1"].iter().map(|n| dir.sidecar(n).unwrap()).collect::<Vec<_>>(), sidecars, "sidecars como eram");
+        assert_eq!(dir.record("g").unwrap(), Some(record), "registro como era");
+        assert_eq!(dir.group_tag("g").unwrap(), None);
+        assert!(outbox.pending().is_empty());
+    }
+
+    /// `.tag` torto vale como sem etiqueta: a dona grava a nova por cima.
+    #[tokio::test]
+    async fn owner_tag_over_an_unreadable_tag_file_writes_the_new_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (dir, _, outbox) = owner_group(tmp.path());
+        std::fs::write(tmp.path().join("groups/g.tag"), b"{torto").unwrap();
+        assert!(matches!(owner_tag_here(&dir, &outbox, "casa", "g", Some(blue())), Ok((4, true))), "grava por cima do torto");
+        assert_eq!(dir.group_tag("g").unwrap(), Some(blue()));
+        assert_eq!(dir.sidecar("s1").unwrap().unwrap().tag, Some(blue()));
     }
 }

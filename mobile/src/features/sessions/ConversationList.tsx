@@ -18,6 +18,10 @@ import { Icon } from '../../ui/Icon';
 import { ProviderGlyph } from '../../ui/ProviderGlyph';
 import { superficie } from '../../theme/superficie';
 import { HeadlessSignal } from './HeadlessSignal';
+import { pickKey } from '../pair/groupPairs';
+import { useRowOptions } from '../../stores/rowOptions';
+import { groupHex } from './SessionSection';
+import type { ListGroup } from './sessionSections';
 import * as m from '../../paraglide/messages';
 
 const PILL_DO_ESTADO: Record<State, 'working' | 'idle' | 'input' | 'dead'> = {
@@ -27,12 +31,15 @@ const PILL_DO_ESTADO: Record<State, 'working' | 'idle' | 'input' | 'dead'> = {
   dead: 'dead',
 };
 
+const NO_LOOKS: ReadonlyMap<string, ListGroup> = new Map();
+
 const chave = (r: ConversationRow) =>
   r.kind === 'live' ? `l:${r.serverId}:${r.name}` : `c:${r.serverId}:${r.entry.project}:${r.entry.session_id}`;
 
 // Modo "Conversas" da gaveta: vivas e fechadas juntas, por recência. As vivas vêm do store da lista
 // (um stream por servidor, que o SessionList já retém); as fechadas, dos recentes de cada servidor.
-export function ConversationList({ header, onClose }: { header: ReactElement; onClose: () => void }) {
+// `looks`: o grupo de cada linha, calculado pela lista (`groupLooks`).
+export function ConversationList({ header, onClose, looks = NO_LOOKS }: { header: ReactElement; onClose: () => void; looks?: ReadonlyMap<string, ListGroup> }) {
   const { theme } = useUnistyles();
   const router = useRouter();
   const servers = useServers((s) => s.servers);
@@ -51,6 +58,8 @@ export function ConversationList({ header, onClose }: { header: ReactElement; on
     return rows.filter((r) => own.has(r.serverId));
   }, [rows, servers]);
   const list = useMemo(() => mergeConversations(live, closedByServer), [live, closedByServer]);
+  // Grupo de cada conversa viva: etiqueta sempre, cor com "Cor por grupo" (o que o modo Conversas recebe da lista).
+  const groupColors = useRowOptions((s) => s.options.group_colors);
 
   const load = useCallback(async () => {
     const mine = ++seq.current;
@@ -136,6 +145,10 @@ export function ConversationList({ header, onClose }: { header: ReactElement; on
     const provider = session?.provider;
     const estado = item.kind === 'live' ? (item.state as State) : null;
     const when = relativeTime(item.at);
+    const group = item.kind === 'live' ? looks.get(pickKey(item.serverId, item.name)) : undefined;
+    // Grupo de um membro só nesta lista não é bloco: sem faixa nem etiqueta.
+    const look = group && group.members.length > 1 ? group : undefined;
+    const tagLabel = look?.tag?.label ?? null;
     return (
       <Pressable
         onPress={() => open(item)}
@@ -143,6 +156,7 @@ export function ConversationList({ header, onClose }: { header: ReactElement; on
         accessibilityRole="button"
         accessibilityLabel={[item.title, session?.headless === true ? m.criar_modo_exec_headless() : '', estado && PILL_DO_ESTADO[estado] ? rotuloEstado(estado) : '', when].filter(Boolean).join(', ')}
       >
+        {look && groupColors ? <View testID="group-stripe" pointerEvents="none" style={[styles.stripe, { backgroundColor: groupHex(look) }]} /> : null}
         <View style={styles.lead}>
           {item.kind === 'live' ? (
             <>
@@ -158,11 +172,12 @@ export function ConversationList({ header, onClose }: { header: ReactElement; on
         <View style={styles.titleRow}>
           <Text style={[styles.title, { color: theme.tokens.text.primary }]} numberOfLines={1}>{item.title}</Text>
           {session?.headless === true ? <HeadlessSignal /> : null}
+          {tagLabel && look ? <Text style={[styles.tag, { color: groupHex(look), borderColor: groupHex(look) }]} numberOfLines={1}>{tagLabel}</Text> : null}
         </View>
         <Text style={[styles.when, { color: muted }]} numberOfLines={1}>{when}</Text>
       </Pressable>
     );
-  }, [live, open, theme, muted]);
+  }, [live, open, theme, muted, looks, groupColors]);
 
   return (
     <FlatList
@@ -211,6 +226,8 @@ const styles = StyleSheet.create((theme) => ({
   dot: { position: 'absolute', right: -3, bottom: -3, width: 8, height: 8, borderRadius: theme.base.radius.full, borderWidth: 1 },
   titleRow: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1] },
   title: { flexShrink: 1, minWidth: 0, fontSize: theme.base.text.base },
+  tag: { flexShrink: 0, maxWidth: 96, fontSize: theme.base.text.xxs, fontWeight: theme.base.weight.semibold, borderWidth: 1, borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[1.5] },
+  stripe: { position: 'absolute', left: 0, top: 6, bottom: 6, width: 3, borderRadius: theme.base.radius.full },
   when: { flexShrink: 0, fontSize: theme.base.text.xs, fontVariant: ['tabular-nums'] },
   empty: { alignItems: 'center', gap: theme.base.space[2], paddingTop: theme.base.space[6] },
   emptyTxt: { fontSize: theme.base.text.sm, textAlign: 'center' },

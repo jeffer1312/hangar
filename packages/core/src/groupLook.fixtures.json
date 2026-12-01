@@ -1,0 +1,415 @@
+{
+  "note": "Casos da aparência dos grupos na lista, lidos por groupLook.test.ts e pelo #[cfg(test)] de desktop-native/src/theme.rs. `palette` = ordem da cor automática (índice = hash UTF-16 h*31+c do gid, o mesmo de serverColor, % 6). `colors`: cor escolhida válida vence; sem ela, a automática. `trim`: código do grupo no começo do nome, sem diferenciar maiúscula, seguido de - _ ou espaço; nome que ficaria vazio fica inteiro. `currentTool`: chave da mensagem e parâmetros; mcp/other sem alvo usam o nome da ferramenta. `headerTag`: a etiqueta da linha da máquina dona vence; sem essa linha, a primeira preenchida.",
+  "palette": [
+    "blue",
+    "green",
+    "violet",
+    "pink",
+    "lime",
+    "slate"
+  ],
+  "colors": [
+    {
+      "gid": "a",
+      "color": null,
+      "expected": "green"
+    },
+    {
+      "gid": "notebook",
+      "color": null,
+      "expected": "slate"
+    },
+    {
+      "gid": "srv-kbueb3n5",
+      "color": null,
+      "expected": "pink"
+    },
+    {
+      "gid": "g1",
+      "color": null,
+      "expected": "violet"
+    },
+    {
+      "gid": "7c9e2f41",
+      "color": null,
+      "expected": "pink"
+    },
+    {
+      "gid": "grupo-ação",
+      "color": null,
+      "expected": "violet"
+    },
+    {
+      "gid": "😀",
+      "color": null,
+      "expected": "green"
+    },
+    {
+      "gid": "",
+      "color": null,
+      "expected": "blue"
+    },
+    {
+      "gid": "a",
+      "color": "amber",
+      "expected": "amber"
+    },
+    {
+      "gid": "g1",
+      "color": "teal",
+      "expected": "violet"
+    }
+  ],
+  "trim": [
+    {
+      "name": "ABC-12-front",
+      "code": "ABC-12",
+      "expected": "front"
+    },
+    {
+      "name": "abc-12_back",
+      "code": "ABC-12",
+      "expected": "back"
+    },
+    {
+      "name": "ABC-12 tela nova",
+      "code": "ABC-12",
+      "expected": "tela nova"
+    },
+    {
+      "name": "ABC-12--x",
+      "code": "ABC-12",
+      "expected": "x"
+    },
+    {
+      "name": "ABC-12-ação",
+      "code": "ABC-12",
+      "expected": "ação"
+    },
+    {
+      "name": "ABC-12",
+      "code": "ABC-12",
+      "expected": "ABC-12"
+    },
+    {
+      "name": "ABC-12-",
+      "code": "ABC-12",
+      "expected": "ABC-12-"
+    },
+    {
+      "name": "ABC-123-x",
+      "code": "ABC-12",
+      "expected": "ABC-123-x"
+    },
+    {
+      "name": "ABC-12x",
+      "code": "ABC-12",
+      "expected": "ABC-12x"
+    },
+    {
+      "name": "ABC-12.x",
+      "code": "ABC-12",
+      "expected": "ABC-12.x"
+    },
+    {
+      "name": "front-ABC-12",
+      "code": "ABC-12",
+      "expected": "front-ABC-12"
+    },
+    {
+      "name": "ação",
+      "code": "ABC-12",
+      "expected": "ação"
+    },
+    {
+      "name": "ABC-12-front",
+      "code": null,
+      "expected": "ABC-12-front"
+    }
+  ],
+  "currentTool": [
+    {
+      "tool": {
+        "family": "read",
+        "name": "Read",
+        "target": "app.rs"
+      },
+      "key": "current_tool_read",
+      "params": {
+        "target": "app.rs"
+      }
+    },
+    {
+      "tool": {
+        "family": "read",
+        "name": "Read",
+        "target": null
+      },
+      "key": "current_tool_read_bare",
+      "params": {}
+    },
+    {
+      "tool": {
+        "family": "edit",
+        "name": "Edit",
+        "target": "row_layout.rs"
+      },
+      "key": "current_tool_edit",
+      "params": {
+        "target": "row_layout.rs"
+      }
+    },
+    {
+      "tool": {
+        "family": "create",
+        "name": "Write",
+        "target": null
+      },
+      "key": "current_tool_create_bare",
+      "params": {}
+    },
+    {
+      "tool": {
+        "family": "search",
+        "name": "Grep",
+        "target": null
+      },
+      "key": "current_tool_search_bare",
+      "params": {}
+    },
+    {
+      "tool": {
+        "family": "run",
+        "name": "Bash",
+        "target": "cargo"
+      },
+      "key": "current_tool_run",
+      "params": {
+        "target": "cargo"
+      }
+    },
+    {
+      "tool": {
+        "family": "agent",
+        "name": "Agent",
+        "target": "Explore"
+      },
+      "key": "current_tool_agent",
+      "params": {
+        "target": "Explore"
+      }
+    },
+    {
+      "tool": {
+        "family": "web",
+        "name": "WebSearch",
+        "target": null
+      },
+      "key": "current_tool_web_bare",
+      "params": {}
+    },
+    {
+      "tool": {
+        "family": "mcp",
+        "name": "send",
+        "target": "hangar"
+      },
+      "key": "current_tool_mcp",
+      "params": {
+        "target": "hangar"
+      }
+    },
+    {
+      "tool": {
+        "family": "mcp",
+        "name": "send",
+        "target": null
+      },
+      "key": "current_tool_mcp",
+      "params": {
+        "target": "send"
+      }
+    },
+    {
+      "tool": {
+        "family": "other",
+        "name": "TodoWrite",
+        "target": null
+      },
+      "key": "current_tool_other",
+      "params": {
+        "target": "TodoWrite"
+      }
+    },
+    {
+      "tool": {
+        "family": "other",
+        "name": "",
+        "target": "  "
+      },
+      "key": "current_tool_other_bare",
+      "params": {}
+    },
+    {
+      "tool": {
+        "family": "teleport",
+        "name": "Nova",
+        "target": null
+      },
+      "key": "current_tool_other",
+      "params": {
+        "target": "Nova"
+      }
+    }
+  ],
+  "headerTag": [
+    {
+      "name": "grupo de uma máquina: a primeira preenchida",
+      "rows": [
+        {
+          "server": "srv-a",
+          "pair_tag": null
+        },
+        {
+          "server": "srv-a",
+          "pair_tag": {
+            "label": "API",
+            "color": "blue"
+          }
+        },
+        {
+          "server": "srv-a",
+          "pair_tag": {
+            "label": "outra",
+            "color": "pink"
+          }
+        }
+      ],
+      "expected": {
+        "label": "API",
+        "color": "blue"
+      }
+    },
+    {
+      "name": "entre máquinas: a linha da dona vence a que chegou antes",
+      "rows": [
+        {
+          "server": "srv-b",
+          "pair_owner": "casa",
+          "pair_tag": {
+            "label": "velha",
+            "color": "pink"
+          }
+        },
+        {
+          "server": "srv-a",
+          "pair_owner": "casa",
+          "pair_tag": {
+            "label": "nova",
+            "color": "green"
+          }
+        }
+      ],
+      "expected": {
+        "label": "nova",
+        "color": "green"
+      }
+    },
+    {
+      "name": "a dona sem etiqueta vale: a cópia velha de outra máquina não volta",
+      "rows": [
+        {
+          "server": "srv-b",
+          "pair_owner": "casa",
+          "pair_tag": {
+            "label": "velha",
+            "color": "pink"
+          }
+        },
+        {
+          "server": "srv-a",
+          "pair_owner": "casa"
+        }
+      ],
+      "expected": null
+    },
+    {
+      "name": "sem a linha da dona, a primeira preenchida",
+      "rows": [
+        {
+          "server": "srv-b",
+          "pair_owner": "casa",
+          "pair_tag": {
+            "label": null,
+            "color": null
+          }
+        },
+        {
+          "server": "srv-c",
+          "pair_owner": "casa",
+          "pair_tag": {
+            "label": "  x ",
+            "color": null
+          }
+        }
+      ],
+      "expected": {
+        "label": "x",
+        "color": null
+      }
+    },
+    {
+      "name": "identificador repetido não vale como dona",
+      "identities": {
+        "srv-a": "casa",
+        "srv-b": "casa"
+      },
+      "rows": [
+        {
+          "server": "srv-a",
+          "pair_owner": "casa"
+        },
+        {
+          "server": "srv-b",
+          "pair_owner": "casa",
+          "pair_tag": {
+            "label": null,
+            "color": "lime"
+          }
+        }
+      ],
+      "expected": {
+        "label": null,
+        "color": "lime"
+      }
+    },
+    {
+      "name": "cor fora da lista sai; sem texto nem cor não é etiqueta",
+      "rows": [
+        {
+          "server": "srv-a",
+          "pair_tag": {
+            "label": "",
+            "color": "teal"
+          }
+        },
+        {
+          "server": "srv-a",
+          "pair_tag": {
+            "label": "Web",
+            "color": "teal"
+          }
+        }
+      ],
+      "expected": {
+        "label": "Web",
+        "color": null
+      }
+    }
+  ],
+  "defaultIdentities": {
+    "srv-a": "casa",
+    "srv-b": "lab",
+    "srv-c": "pc3"
+  }
+}

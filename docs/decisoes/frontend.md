@@ -460,6 +460,41 @@ que o próprio painel e sumia, e com a coluna na largura toda o controle de uma 
 - A caixa "Ver ao vivo" da Aparência (360 px, opaca, sobre a conversa) não muda: usa só o corpo da
   página (`SettingsPage::into_body`).
 
+## Melhorias da lista de sessões nascem desligadas (30/11/2026)
+
+Decisão do dono na conversa de 30/11 (sessão `melhorar-barra-grupos-etiquetas`), sobre os mocks aprovados
+da barra com grupos: toda melhoria da lista é opcional e nasce desligada, para a lista não mudar demais de
+uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo".
+
+| Chave | O que faz | Barra lateral | Abas | Conversas | Expo |
+|---|---|---|---|---|---|
+| `group_colors` | cor do grupo (automática pelo `gid` ou a da etiqueta) no ícone, no código e numa faixa contínua do cabeçalho ao último membro | sim | sim | segue a barra lateral | sim |
+| `machine_remote_only` | etiqueta da máquina na linha só quando a sessão roda em outra máquina | sim | — (já é assim) | segue a barra lateral | sim |
+| `group_rows_trim` | dentro do bloco: nome sem o código do grupo, branch igual ao código, conta padrão e o selo do próprio grupo saem | sim | sim | — | sim |
+| `row_ask_fill` | fundo de quem aguarda resposta, na cor de `theme::ask_highlight()` | sim | sim | — | sim |
+| `collapsed_summary` | grupo recolhido mostra uma bolinha por membro, com o estado | sim | — | — | sim |
+| `filter_chips` | chips de etiqueta de grupo e de máquina embaixo da busca | sim | — | — | sim |
+| `row_compact` | uma linha por sessão; detalhes só na selecionada | sim | — | — | sim |
+| `collapse_all` | botão que recolhe ou abre todos os grupos | sim | — | — | sim |
+| `current_tool` | "Editando app.rs" (o `current_tool` da linha) no lugar do texto de trabalho | sim | sim | — | sim |
+
+- **Onde mora.** Nativo: `row_layout::ViewLayout.options`, por vista (`View::Sidebar`, `View::Tabs`; abas em
+  cima e embaixo dividem a mesma), no `row-layout.json` local, com leitura tolerante: chave ausente vale
+  desligada. A vista oferece só o que `RowOption::offered` lista; o modo Conversas não tem vista própria e
+  segue `group_colors` e `machine_remote_only` da barra lateral. Expo: `stores/rowOptions.ts`, uma chave
+  `lista.rowOption.<chave>` por opção, em Configurações > Aparência > Melhorias da lista; vale na lista, na
+  barra do tablet e no seletor de sessões.
+- **Nomes próprios.** As chaves não reaproveitam `sidebar_compact` nem `ask_highlight`, que já existem e a
+  telemetria conta. `row_compact` vale na barra lateral e `sidebar_compact` no modo Conversas, cada um no
+  seu modo. As nove entram no retrato de preferências da telemetria (`list_<chave>` no Expo).
+- **O que não é opção.** A máquina na linha usa sempre nome, ícone e cor da etiqueta de `/api/tags` (era
+  conserto); a etiqueta do grupo gravada aparece sempre no cabeçalho, e o clique direito (toque longo no
+  Expo) a edita. "Recolher todos" mexe só em bloco de grupo e grupo de projeto, nunca em "Ocultas", máquina
+  nem trilho.
+- **Novidade.** Os modais de novidade não aceitam ação: a novidade aponta o editor de linhas
+  (`ancora: row-layout`), e o "Ligar tudo" mora no editor do nativo e na Aparência do Expo.
+- Opção nova da lista entra do mesmo jeito: desligada, com chave própria nas duas pontas e na telemetria.
+
 ## Bloco rolável dentro da conversa é `position: relative`, ou o `.sr-only` dele vaza pra lista
 
 

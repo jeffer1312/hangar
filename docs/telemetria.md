@@ -197,7 +197,12 @@ o aviso. Se um celular ou PC alternar entre três máquinas no mesmo dia, pode a
 | `row_sidebar_<peça>` | `line1` a `line5`, `hidden`: em que linha da barra lateral a peça está | PC |
 | `row_list_<peça>` | `line1` a `line5`, `hidden`: em que linha da lista de sessões a peça está | celular |
 | `row_tabs_<peça>` | `main`, `below`, `plate`, `hidden`: onde a peça está na aba | PC, tablet |
+| `row_sidebar_<opção>` | `on`, `off`: melhoria opcional da lista ligada na barra lateral | PC |
+| `row_tabs_<opção>` | `on`, `off`: só `group_colors`, `group_rows_trim`, `row_ask_fill` e `current_tool`, as que a aba oferece | PC |
+| `list_<opção>` | `on`, `off`: melhoria opcional da lista ligada na Aparência; só as que o celular oferece | celular |
 | `jev` | `configured`, `no` (só se há chave; a chave não sai) | servidor |
+
+`<opção>` é uma destas, todas desligadas de fábrica: `group_colors` (cor por grupo), `machine_remote_only` (máquina só quando é de fora), `group_rows_trim` (enxugar linhas do grupo), `row_ask_fill` (destacar quem aguarda resposta), `collapsed_summary` (resumo no grupo recolhido), `filter_chips` (chips de filtro), `row_compact` (lista compacta), `collapse_all` (botão recolher todos), `current_tool` (o que está fazendo agora).
 
 `<peça>` é uma destas (o celular não tem `number`): `number`, `no_terminal`, `badges`, `group`, `review`, `questions`, `orphan`, `engine`, `sync`, `diff`, `context`, `model`, `plan`, `loop`, `limit`, `dirty`, `working_time`, `children`, `ports`, `cost`, `waiting`, `queue`, `account`, `time`, `summary`, `machine`, `folder`, `branch`. O nome sempre aparece e não vai.
 

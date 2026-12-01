@@ -131,6 +131,8 @@ pub struct Engine {
     preview:LiveBuffer,
     thinking:LiveBuffer,
     tool:Option<String>,
+    /// A mesma chamada da faixa, saneada para a linha da lista.
+    current_tool:Option<hangar_transcript::current_tool::CurrentTool>,
     rpc:BTreeMap<String,Rpc>,
     server_requests:Vec<(RequestId,Value)>,
     request_epochs:BTreeMap<RequestId,u64>,
@@ -180,7 +182,7 @@ impl Engine {
             model:text(&metadata["current_model"]),wanted_model:text(&metadata["model"]),mode:text(&metadata["mode"]),permission_mode,
             models:Vec::new(),modes:Vec::new(),tier:None,token_usage:Value::Null,
             state:StateEvent { session:metadata["name"].as_str().unwrap_or("").into(),state:"idle".into(),headless:true,..StateEvent::default() },
-            preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool:None,
+            preview:LiveBuffer::default(),thinking:LiveBuffer::default(),tool:None,current_tool:None,
             rpc:BTreeMap::new(),server_requests:Vec::new(),request_epochs:BTreeMap::new(),answering:BTreeSet::new(),
             wires:BTreeMap::new(),policies:BTreeMap::new(),cancel_due:None,open_tools:BTreeMap::new(),held:false,reply_open:false,settle_at:None,progress_at:clock.monotonic_s,turn_output:false,commands:Vec::new(),resumed:false,stopping:false,
             turn_failure:None,boot_mode_tried:false,last_event:clock.monotonic_s,
@@ -259,6 +261,11 @@ impl Engine {
         let mut state = self.shown_state();
         self.stamp_shown(&mut state);
         serde_json::to_value(state).unwrap_or(Value::Null)
+    }
+
+    /// A ferramenta em uso para a linha da lista, só com o turno rodando.
+    pub fn current_tool(&self) -> Option<hangar_transcript::current_tool::CurrentTool> {
+        self.current_tool.clone().filter(|_|self.alive && (self.in_progress || self.held))
     }
 
     pub fn control_view(&self) -> Value {
@@ -401,6 +408,7 @@ impl Engine {
         if let Some(text) = self.preview.clear() { self.publish("preview",text,effects); }
         if let Some(text) = self.thinking.clear() { self.publish("thinking",text,effects); }
         if self.tool.take().is_some() { self.publish("tool",String::new(),effects); }
+        self.current_tool = None;
     }
 
     /// Pedido do cliente com id desta geração; a resposta chega por `reply`.
@@ -708,8 +716,14 @@ impl Engine {
                         // Texto depois de uma ferramenta é outra mensagem; o definitivo vem do transcript.
                         if let Some(text) = self.preview.clear() { self.publish("preview",text,effects); }
                         if let Some(text) = self.thinking.clear() { self.publish("thinking",text,effects); }
+                        // Sem nome, só o título, que pode trazer o argumento: a linha da lista fica sem a ferramenta.
+                        self.current_tool = None;
                         let (tool_name,input) = match name {
-                            Some(name) => hangar_transcript::agy_live_tool(&name,input.as_ref().unwrap_or(&Value::Null)),
+                            Some(name) => {
+                                let (tool_name,input) = hangar_transcript::agy_live_tool(&name,input.as_ref().unwrap_or(&Value::Null));
+                                self.current_tool = Some(hangar_transcript::current_tool::current_tool(&tool_name,&Value::Object(input.clone())));
+                                (tool_name,input)
+                            }
                             None => (title.unwrap_or_else(||"tool".into()),serde_json::Map::new()),
                         };
                         self.publish("tool",live_tool(&tool_name,input),effects);
@@ -717,6 +731,7 @@ impl Engine {
                     }
                     acp::Event::ToolUpdated { id,status,.. } => if matches!(status.as_deref(),Some("completed" | "failed")) {
                         self.open_tools.remove(&id);
+                        self.current_tool = None;
                         if self.tool.take().is_some() { self.publish("tool",String::new(),effects); }
                         self.arm_settle(now);
                     },
@@ -1174,6 +1189,22 @@ mod tests {
         assert_eq!((named[0]["nome"].as_str(),named[0]["input"]["command"].as_str()),(Some("Bash"),Some("rm -f /tmp/x")));
         let titled = tools(feed(&mut engine,call(json!({"sessionUpdate":"tool_call","toolCallId":"c2","title":"Pesquisando"})),3.0));
         assert_eq!(titled[0],json!({"nome":"Pesquisando","input":{}}));
+    }
+
+    #[test]
+    fn current_tool_follows_the_open_tool_call() {
+        use hangar_api::session::{CurrentTool,ToolFamily};
+        let mut engine = opened(json!({}));
+        command(&mut engine,"in1",OperationKind::Input,json!({"text":"oi"})).unwrap();
+        written(&mut engine,"in1");
+        let call = |update:Value| json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":OPENED,"update":update}});
+        feed(&mut engine,call(json!({"sessionUpdate":"tool_call","toolCallId":"c1","name":"run_command","kind":"execute",
+            "title":"rm -f /tmp/x","rawInput":{"CommandLine":"rm -f /tmp/x","WaitMsBeforeAsync":5000}})),2.0);
+        assert_eq!(engine.current_tool(),Some(CurrentTool { family:ToolFamily::Run,name:"Bash".into(),target:Some("rm".into()) }));
+        feed(&mut engine,call(json!({"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed"})),3.0);
+        assert_eq!(engine.current_tool(),None);
+        feed(&mut engine,call(json!({"sessionUpdate":"tool_call","toolCallId":"c2","title":"cat segredo.txt"})),4.0);
+        assert_eq!(engine.current_tool(),None,"só o título, que pode trazer o argumento");
     }
 
     /// Turno real com subagente e tarefa de fundo: cada medição de contexto do ACP chega ao estado, com a janela.

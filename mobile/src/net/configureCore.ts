@@ -7,6 +7,7 @@ import { useServers } from '../stores/servers';
 import { prefs } from '../stores/prefs';
 import { setPairNotice } from '../stores/sessions';
 import { useAparencia } from '../stores/aparencia';
+import { useRowOptions } from '../stores/rowOptions';
 import { useTabletPrefs } from '../stores/tabletPrefs';
 import { rowLayoutNow } from '../stores/rowLayout';
 import { useHandsFree } from '../stores/handsFree';
@@ -78,6 +79,7 @@ export function configureCore() {
         tabletBar: tablet ? useTabletPrefs.getState().placement : undefined,
         delivery: useDeliveryMode.getState().mode, handsFree: useHandsFree.getState().on,
         rows: { layout: rowLayoutNow(), tabsFull: useTabletPrefs.getState().tabsDetail === 'full', tablet },
+        rowOptions: useRowOptions.getState().options,
       }),
       device: updateDeviceId(),
     };

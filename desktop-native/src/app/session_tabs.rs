@@ -70,9 +70,8 @@ pub(super) fn context_pct(session: &SessionInfo) -> Option<f64> {
         .or_else(|| crate::status::parse(session.status_line.as_deref(), None)?.ctx_pct)
 }
 
-/// O que a placa lê das máquinas, uma vez por desenho da barra: o `machine_id` desta máquina e quais máquinas das abas
-/// estão em loopback.
-struct PlateMachines { local_id: Option<String>, loopback: HashSet<String> }
+/// O que a barra lê uma vez por desenho: quem é esta máquina, para a placa, e o visual dos grupos com o layout das abas.
+struct PlateMachines { here: row_pieces::Here, frame: super::grouping::ListFrame }
 
 /// Conta e contexto no rótulo da aba: placa e anel são só desenho.
 fn speak_extras(label: &mut String, account: Option<String>, pct: Option<f64>) {
@@ -234,16 +233,11 @@ pub(super) fn groups(entries: Vec<(Target, &SessionInfo)>, ids: &HashMap<String,
 }
 
 impl Hangar {
-    /// Lido por barra, e não por aba: `machine_api` clona a conexão. "Esta máquina" é a de endereço loopback; o
-    /// `machine_id` do evento dela é o que a placa compara.
-    fn plate_machines(&self, bands: &[TabGroup]) -> PlateMachines {
-        let loopback_of = |key: &str| self.machine_api(key).is_some_and(|api| api.is_loopback());
-        let local_id = self.servers.iter().filter(|s| !s.disabled).map(|s| servers::norm(&s.address))
-            .find(|key| loopback_of(key.as_str())).and_then(|key| self.tags.get(&key)).and_then(|t| t.machine_id.clone());
-        // Só máquina com evento `tags` chega a comparar; a sem ele desenha a legenda antiga.
-        let keys: HashSet<&str> = bands.iter().flat_map(|g| &g.members).map(|t| t.server.as_str())
-            .filter(|key| self.tags.contains_key(*key)).collect();
-        PlateMachines { local_id, loopback: keys.into_iter().filter(|key| loopback_of(*key)).map(str::to_owned).collect() }
+    /// Lido por barra, e não por aba: `machine_api` clona a conexão.
+    fn plate_machines(&self, cx: &App) -> PlateMachines {
+        let layout = crate::row_layout::shared();
+        let options = layout.tabs.options;
+        PlateMachines { here: self.here(), frame: self.list_frame(crate::row_layout::View::Tabs, layout, options, cx) }
     }
 
     /// A placa da aba e, para a leitura de tela (que não vê a placa), a conta dela; a máquina o rótulo da aba já diz.
@@ -263,31 +257,24 @@ impl Hangar {
 
     /// A máquina e a conta da placa uma vez por aba: o nome da máquina vai ao corpo, a conta ao rótulo falado.
     fn plate_info(&self, target: &Target, session: &SessionInfo, on: bool, legacy: Option<String>, machines: &PlateMachines)
-        -> ((Option<PlateSegment>, Option<PlateSegment>), Option<String>, Option<String>) {
-        let parts = self.plate_parts(target, session, on, legacy, machines);
-        let machine = parts.0.as_ref().map(|m| m.name.clone());
-        let spoken = parts.1.as_ref().map(|a| tr_shared("tags_plate_account", &[("name", &a.name)]));
-        (parts, machine, spoken)
+        -> ((Option<PlateSegment>, Option<PlateSegment>), Option<row_pieces::MachineTag>, Option<String>) {
+        let (machine, account) = self.plate_parts(target, session, on, legacy, machines);
+        // A máquina fora da placa leva o mesmo ícone e a mesma cor da etiqueta.
+        let segment = machine.as_ref().map(|m| PlateSegment { mark: PlateMark::Icon(m.icon.clone()), color: m.color.unwrap_or_else(theme::faint),
+            name: m.name.clone() });
+        let spoken = account.as_ref().map(|a| tr_shared("tags_plate_account", &[("name", &a.name)]));
+        ((segment, account), machine, spoken)
     }
 
-    /// Os dois pedaços possíveis da placa: a máquina, quando é outra, e a conta.
+    /// Os dois pedaços possíveis da placa: a máquina, quando é outra (`row_machine`), e a conta.
     fn plate_parts(&self, target: &Target, session: &SessionInfo, on: bool, legacy: Option<String>, machines: &PlateMachines)
-        -> (Option<PlateSegment>, Option<PlateSegment>) {
+        -> (Option<row_pieces::MachineTag>, Option<PlateSegment>) {
         let Some(tags) = self.tags.get(&target.server) else {
-            let machine = legacy.map(|name| PlateSegment { mark: PlateMark::Icon(IconName::Monitor), color: if on { theme::accent_text() } else { theme::faint() }, name });
+            let machine = legacy.map(|name| row_pieces::MachineTag { name, icon: IconName::Monitor,
+                color: Some(if on { theme::accent_text() } else { theme::faint() }) });
             return (machine, None);
         };
-        let loopback = machines.loopback.contains(&target.server);
-        let machine = super::tags::shows_machine(tags.machine_id.as_deref(), machines.local_id.as_deref(), loopback).then(|| {
-            let entry = self.server_entry(&target.server);
-            let tag = tags.machine.as_ref();
-            PlateSegment {
-                mark: PlateMark::Icon(tag.map_or(IconName::Monitor, |t| super::tags::machine_icon(&t.icon))),
-                color: tag.and_then(|t| t.color.as_deref()).and_then(theme::tag_color)
-                    .unwrap_or_else(|| theme::server_color(entry.map_or(target.server.as_str(), |e| e.id.as_str()))),
-                name: super::tags::machine_name(tag, entry.map_or("", |e| e.label.as_str()), entry.map_or(target.server.as_str(), |e| e.address.as_str())),
-            }
-        });
+        let machine = self.row_machine(&target.server, Some(&machines.here));
         let account = session.conta.as_deref().and_then(|conta| tags.accounts.get(conta).map(|badge| {
             let provider = conta.split_once(':').map_or(session.provider.as_str(), |(kind, _)| kind);
             PlateSegment {
@@ -316,7 +303,7 @@ impl Hangar {
         chosen.sort_by(|a, b| a.0.cmp(b.0));
         chosen.hash(&mut hasher);
         for (t, s) in &entries {
-            (t, &s.pair_gid, &s.pair_owner, s.peers(), &s.pair_task, s.orq(), &s.linked_by, &s.pair_lead).hash(&mut hasher);
+            (t, &s.pair_gid, &s.pair_owner, s.peers(), &s.pair_task, &s.pair_tag, s.orq(), &s.linked_by, &s.pair_lead).hash(&mut hasher);
             let busy = super::sidebar::working(s);
             if split { (busy, waits(s)).hash(&mut hasher); }
             // A data de quem trabalha não entra: resposta nova no meio do turno não mexe na barra.
@@ -494,7 +481,7 @@ impl Hangar {
             self.sidebar.tab_follow.set(seq);
             cx.on_next_frame(window, move |this, window, cx| this.follow_open_tab(seq, new, from, start, None, window, cx));
         }
-        let machines = self.plate_machines(&bands);
+        let machines = self.plate_machines(cx);
         // Só uma aba-mãe leva a âncora da dica das filhas: duas com o mesmo id brigariam pela posição. Vai na primeira à
         // vista na faixa (posição do quadro anterior), senão a dica esperaria por uma aba rolada para fora.
         let kids_tip = self.tour.tip_pending("kids").then(|| {
@@ -508,7 +495,7 @@ impl Hangar {
             let first = order;
             order += group.members.len();
             let tab = match group.label.as_deref() {
-                None => div().flex_shrink_0().children(self.render_session_tab(&group.members[0], None, None, first, &machines, window, cx)).into_any_element(),
+                None => div().flex_shrink_0().children(self.render_session_tab(&group.members[0], None, None, false, first, &machines, window, cx)).into_any_element(),
                 Some(label) => match group.mother.then(|| self.render_mother_tab(group, label, first, kids_tip == Some(ix), &machines, window, cx)).flatten() {
                     Some(tab) => tab,
                     None => {
@@ -516,7 +503,7 @@ impl Hangar {
                         let width = last + size;
                         // Os de trás pintam primeiro; todos mantêm a mesma altura e deixam uma faixa clicável exposta.
                         let tabs = group.members.iter().enumerate().rev().filter_map(|(index, target)| {
-                            self.render_session_tab(target, (index == 0).then_some(label), group.slot(index), first + index, &machines, window, cx)
+                            self.render_session_tab(target, (index == 0).then_some(label), group.slot(index), true, first + index, &machines, window, cx)
                         }).collect::<Vec<_>>();
                         div().id(SharedString::from(format!("tab-group-{}", group.members[0].id())))
                             .relative().flex_shrink_0().w(px(width)).h(px(tab_height())).children(tabs).into_any_element()
@@ -529,9 +516,10 @@ impl Hangar {
 
     /// O corpo da aba pelo layout das abas: as peças antes e depois do nome, e o nome com a linha de baixo, montado por `title`.
     #[allow(clippy::too_many_arguments)]
-    fn tab_body(&self, target: &Target, session: &SessionInfo, layout: &crate::row_layout::ViewLayout, questions: usize, machine: Option<String>, mother: bool,
-        title: impl FnOnce(Option<Div>) -> AnyElement, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn tab_body(&self, target: &Target, session: &SessionInfo, frame: &super::grouping::ListFrame, questions: usize, machine: Option<row_pieces::MachineTag>,
+        mother: bool, trim: Option<row_pieces::GroupTrim>, title: impl FnOnce(Option<Div>) -> AnyElement, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use crate::row_layout::{Item as RowItem, ItemKind, Slot, SummaryLook, TimeLook};
+        let layout = frame.view_layout();
         let id = target.id();
         let mut parts = row_pieces::Parts::default();
         parts.put(ItemKind::Name, Some(div()));
@@ -541,7 +529,7 @@ impl Hangar {
         parts.put(ItemKind::Badges, (session.asleep && !mother).then(|| badge(tr_shared("session_asleep_badge", &[]), theme::muted())));
         parts.put(ItemKind::Review, (!mother).then(|| self.work_review_badge(&target.server, &target.name).and_then(|_| self.work_review_chip_button(target, false, cx))).flatten());
         parts.put(ItemKind::Questions, (questions > 0).then(|| div().flex_shrink_0().text_size(px(12.)).text_color(theme::warning()).child(format!("? {questions}"))));
-        parts.put(ItemKind::Group, session.pair_task.as_deref().filter(|t| !t.trim().is_empty())
+        parts.put(ItemKind::Group, session.pair_task.as_deref().filter(|t| !t.trim().is_empty() && trim.is_none())
             .map(|t| badge(format!("🤝 {t}"), theme::muted()).max_w(px(120.)).truncate()));
         parts.put(ItemKind::Orphan, session.orphaned_from.as_deref()
             .map(|p| badge(tr_shared("session_orphaned_from", &[("name", p)]), theme::muted()).max_w(px(120.)).truncate()));
@@ -558,23 +546,28 @@ impl Hangar {
             .when_some(removed, |el, r| el.child(div().text_color(theme::removed()).child(format!("−{r}"))))));
         parts.put(ItemKind::ContextPercent, context_pct(session).map(|p| div().flex_shrink_0().text_size(px(10.)).text_color(theme::faint()).child(format!("{}%", p.round()))));
         self.put_more_parts(&mut parts, layout, target, session, &format!("tab-{id}"));
+        let mut machine = machine;
+        // Trabalhando, com "O que está fazendo agora", a ferramenta em uso no lugar da última resposta.
+        let doing = row_pieces::doing(session, frame.options);
         for item in layout.slots.iter().filter(|(slot, _)| !matches!(slot, Slot::Plate | Slot::Hidden)).flat_map(|(_, items)| items.iter().copied()) {
             match item {
                 RowItem::Account(look) => parts.put(ItemKind::Account, account_chip(session.conta.as_deref())
+                    .filter(|_| trim.is_none_or(|t| t.keeps_account(session.conta.as_deref())))
                     .map(|(label, color)| super::account_part(format!("tab-account-{id}"), label, color, look))),
                 RowItem::Time(look) => parts.put(ItemKind::Time, session.last_reply_at.filter(|_| session.state == "idle")
                     .map(|at| div().flex_shrink_0().text_size(px(10.)).text_color(theme::faint())
                         .child(match look { TimeLook::Short => side::since(at), TimeLook::Clock => super::clock(Some(at)).unwrap_or_default() }))),
-                RowItem::Summary(look) => parts.put(ItemKind::Summary, session.last_reply.as_deref().filter(|r| !r.trim().is_empty())
-                    .map(|r| div().min_w_0().flex_1().text_size(px(10.)).text_color(theme::muted())
+                RowItem::Summary(look) => parts.put(ItemKind::Summary, doing.clone()
+                    .or_else(|| session.last_reply.as_deref().filter(|r| !r.trim().is_empty()).map(|r| conversation::one_line(r, 120)))
+                    .map(|text| div().min_w_0().flex_1().text_size(px(10.)).text_color(theme::muted())
                         .map(|el| if look == SummaryLook::TwoLines { el.line_clamp(2) } else { el.truncate() })
-                        .child(conversation::one_line(r, 120)))),
-                RowItem::Machine(look) => parts.put(ItemKind::Machine, machine.clone()
-                    .map(|m| row_pieces::label(SharedString::from(format!("tab-machine-{id}")), IconName::Monitor, m, look, 10.))),
+                        .child(text))),
+                RowItem::Machine(look) => parts.put(ItemKind::Machine, machine.take()
+                    .map(|m| row_pieces::label(SharedString::from(format!("tab-machine-{id}")), m.icon, m.name, look, 10., m.color.unwrap_or_else(theme::faint)))),
                 RowItem::Folder(look) => parts.put(ItemKind::Folder, folder_name(session).filter(|f| *f != session.name)
-                    .map(|f| row_pieces::label(SharedString::from(format!("tab-folder-{id}")), IconName::Folder, f, look, 10.))),
-                RowItem::Branch(look) => parts.put(ItemKind::Branch, shown_branch(session)
-                    .map(|b| row_pieces::label(SharedString::from(format!("tab-branch-{id}")), IconName::GitBranch, b, look, 10.))),
+                    .map(|f| row_pieces::label(SharedString::from(format!("tab-folder-{id}")), IconName::Folder, f, look, 10., theme::faint()))),
+                RowItem::Branch(look) => parts.put(ItemKind::Branch, shown_branch(session).filter(|b| trim.is_none_or(|t| t.keeps_branch(b)))
+                    .map(|b| row_pieces::label(SharedString::from(format!("tab-branch-{id}")), IconName::GitBranch, b, look, 10., theme::faint()))),
                 _ => {}
             }
         }
@@ -641,6 +634,16 @@ impl Hangar {
                 }))
                 .into_any_element()
         }).collect::<Vec<_>>();
+        // A etiqueta gravada do grupo abre a legenda, na cor dela, como no cabeçalho da barra lateral. Com "Cor por grupo" nas
+        // abas, o nome do grupo na janela das filhas leva a mesma cor.
+        let look = machines.frame.look(mother, session);
+        let group_tag = look.label().map(str::to_owned);
+        let group_color = look.hsla();
+        if let Some(tag) = group_tag.clone() {
+            chips.insert(0, chip().id(SharedString::from(format!("tab-group-tag-{}", mother.id()))).flex_shrink_0().max_w(px(76.))
+                .border_color(group_color).text_color(group_color).font_weight(FontWeight::SEMIBOLD)
+                .child(div().min_w_0().truncate().child(tag)).into_any_element());
+        }
         if kids.len() > KID_CHIPS {
             chips.push(chip().flex_shrink_0().border_color(theme::border_strong()).text_color(theme::muted())
                 .child(format!("+{}", kids.len() - KID_CHIPS)).into_any_element());
@@ -656,11 +659,16 @@ impl Hangar {
         }
         let count = tr_shared("tab_group_children", &[("n", &kids.len().to_string())]);
         let ctx = context_pct(session);
-        let all = crate::row_layout::shared();
-        let layout = &all.tabs;
-        let (parts, plate_machine, account_spoken) = self.plate_info(mother, session, on, multi.then(|| machine(mother)), machines);
+        let frame = &machines.frame;
+        let layout = frame.view_layout();
+        let trim = row_pieces::GroupTrim::of(frame.options.group_rows_trim, true, session.pair_gid.as_ref().map(|_| &*look));
+        let (mut parts, plate_machine, account_spoken) = self.plate_info(mother, session, on, multi.then(|| machine(mother)), machines);
+        if trim.is_some_and(|t| !t.keeps_account(session.conta.as_deref())) { parts.1 = None; }
         let plate = Self::tab_plate(parts, on, layout.items(crate::row_layout::Slot::Plate));
-        let mut spoken = format!("{} · {} · {} · {label} · {count}", session.name, machine(mother), state(session));
+        let mut spoken = match &group_tag {
+            Some(tag) => format!("{} · {} · {} · {label} · {tag} · {count}", session.name, machine(mother), state(session)),
+            None => format!("{} · {} · {} · {label} · {count}", session.name, machine(mother), state(session)),
+        };
         speak_extras(&mut spoken, account_spoken, ctx);
         let aria = self.session_number_label(mother, spoken);
         let side = layout.mark.side(20., 16.);
@@ -671,20 +679,23 @@ impl Hangar {
         let state_end = row_pieces::state_end(layout.state, session,
             (layout.state == crate::row_layout::StateShow::IconAtEnd && session.state == "working")
                 .then(|| self.working_mark_slot(panes::Area::Nav, format!("tab-state-{}", mother.id()), 14., theme::accent())));
-        let name = session.name.clone();
-        let body = self.tab_body(mother, session, layout, session.pending_questions as usize + waiting, plate_machine, true, move |below| {
+        let name = trim.map_or_else(|| session.name.clone(), |t| t.name(&session.name).to_owned());
+        let body = self.tab_body(mother, session, frame, session.pending_questions as usize + waiting, plate_machine, true, trim, move |below| {
             let full = below.is_some();
             div().min_w_0().overflow_hidden().flex_1().flex().flex_col().when(full, |el| el.gap(px(1.)))
                 .child(div().min_w_0().truncate().text_size(px(12.)).line_height(px(14.)).child(name))
                 .children(below).into_any_element()
         }, cx);
         let window_tabs = was_open.then(|| {
-            let tabs = kids.iter().enumerate().filter_map(|(i, (t, _, _))| self.render_session_tab(t, None, None, tab_index + 1 + i, machines, window, cx))
+            let tabs = kids.iter().enumerate().filter_map(|(i, (t, _, _))| self.render_session_tab(t, None, None, true, tab_index + 1 + i, machines, window, cx))
                 .collect::<Vec<_>>();
             // O nome do grupo numa linha própria, inteiro, e as filhas embaixo: ao lado delas ele saía cortado.
             let body = div().id("tab-group-window").p(px(6.)).flex().flex_col().gap(px(4.))
-                .child(div().px(px(4.)).max_w(px(560.)).truncate().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme::accent_text()).child(label.to_owned()))
+                .child(div().px(px(4.)).max_w(px(560.)).flex().items_center().gap(px(6.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD)
+                    // Com "Cor por grupo" nas abas, o nome do grupo leva a cor dele.
+                    .text_color(if frame.options.group_colors { group_color } else { theme::accent_text() })
+                    .children(group_tag.clone().map(|tag| row_pieces::tag_pill(tag, group_color, 120.)))
+                    .child(div().min_w_0().truncate().child(label.to_owned())))
                 .child(div().flex().items_center().gap(px(2.)).children(tabs))
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| { this.tab_group_open = None; cx.notify(); }))
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| { this.tab_group_open = None; cx.notify(); }));
@@ -702,6 +713,7 @@ impl Hangar {
                 // Fundo e borda sempre à vista: a aba de grupo se distingue das soltas sem precisar do mouse.
                 else { el.bg(theme::text().alpha(0.07)).border_color(if waiting > 0 { theme::warning() } else if was_open { theme::accent() } else { theme::border_strong() })
                     .text_color(theme::muted()).hover(|el| el.border_color(theme::accent())) })
+            .when_some(row_pieces::ask_fill(frame.options.row_ask_fill, session, on), |el, fill| el.bg(fill))
             .when(focus.is_focused(window), |el| el.focus_ring_style(window, cx))
             .role(Role::Tab).aria_selected(on).aria_label(aria)
             .when(!appearance::get().tab_preview, |el| el.tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tooltip.clone()).build(window, cx)))
@@ -738,7 +750,7 @@ impl Hangar {
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| this.start_menu(menu_target.clone(), cx)))
             .when(!self.invite_target(mother) && !session.read_only(), |el| {
-                self.group_row(el, session, remote.then_some(mother.server.as_str()), 6., false, cx).ml(px(0.))
+                self.group_row(el, session, remote.then_some(mother.server.as_str()), 6., false, &machines.frame, cx).ml(px(0.))
             })
             .children(window_tabs);
         // As filhas montadas na borda de baixo, a partir do canto esquerdo, e a máquina na de cima. Fora da aba e depois
@@ -752,7 +764,8 @@ impl Hangar {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn render_session_tab(&self, target: &Target, group_label: Option<&str>, slot: Option<(f32, f32)>, tab_index: usize,
+    /// `in_group`: a aba está na faixa de um grupo ou na janela das filhas, onde o "Enxugar linhas do grupo" vale.
+    fn render_session_tab(&self, target: &Target, group_label: Option<&str>, slot: Option<(f32, f32)>, in_group: bool, tab_index: usize,
         machines: &PlateMachines, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let session = self.target_session(target)?;
         let focus = self.row_focus(target)?.clone().tab_index(tab_index as isize);
@@ -776,9 +789,14 @@ impl Hangar {
         // A aba de trás de um grupo é posicionada pela faixa dele: sem placa.
         // Conversa nova: o estado entra na aba; a conta fica na placa de cima, como no visual de sempre.
         let beta_end = appearance::conversation_beta() && slot.is_none();
-        let all = crate::row_layout::shared();
-        let layout = &all.tabs;
-        let (parts, plate_machine, account_spoken) = self.plate_info(target, session, on, self.multi_server().then(|| machine.to_owned()), machines);
+        let frame = &machines.frame;
+        let layout = frame.view_layout();
+        let look = frame.member_look(target, session);
+        let trim = row_pieces::GroupTrim::of(frame.options.group_rows_trim, in_group, look.as_deref());
+        let (mut parts, plate_machine, account_spoken) = self.plate_info(target, session, on, self.multi_server().then(|| machine.to_owned()), machines);
+        // Só a placa perde a conta padrão; o rótulo falado segue com ela.
+        if trim.is_some_and(|t| !t.keeps_account(session.conta.as_deref())) { parts.1 = None; }
+        let shown = trim.map_or_else(|| session.name.clone(), |t| t.name(&session.name).to_owned());
         // A aba de trás de um grupo é posicionada pela faixa dele: sem placa.
         let plate = if slot.is_some() { None } else { Self::tab_plate(parts, on, layout.items(crate::row_layout::Slot::Plate)) };
         let ctx = context_pct(session);
@@ -804,11 +822,11 @@ impl Hangar {
         // A aba estreita de trás da faixa fica com a marca e o nome: o layout não cabe nela.
         let medium = beta_end && !on;
         let body: Vec<AnyElement> = if compact {
-            vec![tab_title(session.name.clone(), group_label, grouped, false, None).into_any_element()]
+            vec![tab_title(shown, group_label, grouped, false, None).into_any_element()]
         } else {
-            let name = session.name.clone();
+            let name = shown;
             let (end, after) = if state_show == StateShow::Auto { (tab_end, None) } else { (None, tab_end) };
-            let mut body = self.tab_body(target, session, layout, session.pending_questions as usize, plate_machine, false, move |below| {
+            let mut body = self.tab_body(target, session, frame, session.pending_questions as usize, plate_machine, false, trim, move |below| {
                 let full = below.is_some();
                 div().min_w_0().flex_1().flex().items_center().gap(px(8.))
                     .child(tab_title(name, group_label, grouped, full, below).when(medium, |el| el.font_weight(FontWeight::MEDIUM)))
@@ -818,6 +836,7 @@ impl Hangar {
             body
         };
         let tab = tab_frame(on, grouped, compact, waits(session))
+            .when_some(row_pieces::ask_fill(frame.options.row_ask_fill, session, on), |el, fill| el.bg(fill))
             .id(SharedString::from(format!("tab-{}", target.id()))).relative().track_focus(&focus)
             .when_some(slot, |el, (left, width)| el.absolute().top_0().left(px(left)).w(px(width)).block_mouse_except_scroll())
             .cursor_pointer().when(!on, |el| el.hover(|el| el.border_color(theme::accent())))
@@ -838,7 +857,7 @@ impl Hangar {
             }))
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, _, _, cx| this.start_menu(menu_target.clone(), cx)))
             .when(!self.invite_target(target) && !session.read_only(), |el| {
-                self.group_row(el, session, remote.then_some(target.server.as_str()), 6., false, cx).ml(px(0.))
+                self.group_row(el, session, remote.then_some(target.server.as_str()), 6., false, &machines.frame, cx).ml(px(0.))
             });
         let tab = popup::anchor(tab, crate::tour::anchors::session_row(&target.server, &target.name))
             .context_menu(sidebar::session_menu(weak, target.server.clone(), session.clone()));
@@ -851,6 +870,16 @@ impl Hangar {
 mod tests {
     use super::{groups, reveal_offset, Target, SessionInfo};
     use std::collections::HashMap;
+
+    #[test]
+    fn mother_tab_shows_the_saved_tag_even_without_group_colors() {
+        use super::super::grouping::GroupLook;
+        use crate::api::dto::GroupTag;
+        let look = GroupLook::new("g", Some(GroupTag { label: Some("API".into()), color: Some("blue".into()) }));
+        assert_eq!((look.label(), look.color), (Some("API"), "blue"), "a etiqueta sempre, sem depender da opção");
+        let bare = GroupLook::new("g", Some(GroupTag { label: None, color: Some("green".into()) }));
+        assert_eq!(bare.label(), None, "só cor não é texto");
+    }
 
     fn session(name: &str, group: Option<&str>, label: Option<&str>) -> SessionInfo {
         SessionInfo { name: name.into(), pair_gid: group.map(str::to_owned), pair_task: label.map(str::to_owned), ..Default::default() }

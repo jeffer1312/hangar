@@ -40,6 +40,20 @@ export interface PortEntry {
   shared?: boolean;
 }
 
+/** Etiqueta do grupo (`pair_tag` da linha), gravada no grupo pela máquina dona. Cor é chave de `TAG_COLORS`. */
+export interface GroupTag { label: string | null; color: import('./tags').TagColor | null }
+
+export type ToolFamily = 'read' | 'edit' | 'create' | 'search' | 'run' | 'agent' | 'mcp' | 'web' | 'other';
+/** O que a sessão faz agora (`current_tool` da linha): família, nome da ferramenta e um alvo curto, nunca o argumento. */
+export interface CurrentTool { family: ToolFamily; name: string; target: string | null }
+
+/** Melhorias opcionais da lista de sessões; todas nascem desligadas. Os nomes valem no nativo, no Expo e na telemetria. */
+export const ROW_OPTIONS = ['group_colors', 'machine_remote_only', 'group_rows_trim', 'row_ask_fill', 'collapsed_summary',
+  'filter_chips', 'row_compact', 'collapse_all', 'current_tool'] as const;
+export type RowOption = typeof ROW_OPTIONS[number];
+/** As que as abas oferecem; a máquina nas abas já aparece só quando é de fora. */
+export const TABS_ROW_OPTIONS = ['group_colors', 'group_rows_trim', 'row_ask_fill', 'current_tool'] as const satisfies readonly RowOption[];
+
 export interface SessionInfo {
   interaction_id?: string | null;
   /** Formulário da pergunta aberta (AskUserQuestion, também a segurada pelo plugin), com o ID dele:
@@ -127,6 +141,8 @@ export interface SessionInfo {
   pair_gid?: string | null;     // id estável do grupo (cluster da lista agrupa por ele)
   pair_task?: string | null;    // rótulo do grupo (ex: ABC-1234) pro header do cluster
   pair_owner?: string | null;   // identificador da máquina dona do grupo entre máquinas; ausente = grupo de uma máquina só
+  pair_tag?: GroupTag | null;   // etiqueta do grupo gravada pela dona; ausente = sem etiqueta ou servidor antigo; ler por `headerTag`
+  current_tool?: CurrentTool | null; // só com `working`: a ferramenta em uso, já saneada pelo servidor
   linked_by?: string | null;    // sessão que abriu esta como filha ligada (está em pair_peers)
   orphaned_from?: string;       // pai que esta filha ligada perdeu (fechou ou morreu); ela segue aberta, sem linked_by
   auto_continue_off?: boolean;  // o dono desligou o continuar sozinho depois de queda passageira; ausente = ligado

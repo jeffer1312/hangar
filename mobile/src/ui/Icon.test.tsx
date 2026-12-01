@@ -36,6 +36,14 @@ describe('Icon', () => {
     expect((await render(name)).symbol).toBe(symbol);
   });
 
+  it.each([
+    { name: 'ListChecks', symbol: 'checklist' },
+    { name: 'ChevronsDownUp', symbol: 'arrow.down.and.line.horizontal.and.arrow.up' },
+  ] satisfies { name: IconName; symbol: string }[])('iOS usa $symbol para $name da lista de sessões', async ({ name, symbol }) => {
+    Platform.OS = 'ios';
+    expect((await render(name)).symbol).toBe(symbol);
+  });
+
   it('iOS sem símbolo mapeado fica no Lucide', async () => {
     Platform.OS = 'ios';
     expect((await render('Bot')).symbol).toBeNull();

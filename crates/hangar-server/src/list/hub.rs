@@ -840,7 +840,8 @@ fn guest_rows<'a>(rows: impl IntoIterator<Item = &'a SessionRow>, guest: &Guest)
         if let Some(peers) = r.pair_peers.as_mut() { peers.retain(|p| guest.sees(p)); }
         r.linked_by = r.linked_by.filter(|p| guest.sees(p));
         r.pair_lead = r.pair_lead.filter(|p| guest.sees(p));
-        if guest.invite { r.pair_task = None; }
+        // A etiqueta é organização do dono, como a tarefa: só o par a vê.
+        if guest.invite { (r.pair_task, r.pair_tag) = (None, None); }
         (r.pair_external, r.pair_externals, r.then_target) = (None, None, None);
         // Renomear pela sugestão é do dono.
         (r.rename_suggestion, r.rename_weak) = (None, false);

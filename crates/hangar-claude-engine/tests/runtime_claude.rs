@@ -965,6 +965,36 @@ fn turn_already_running_when_the_engine_opens_is_working_until_result() {
 }
 
 #[test]
+fn current_tool_follows_the_open_call_and_leaves_the_label_alone() {
+    let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
+    line(&mut engine,json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"TOKEN=abc cargo test -p x"}}]}}),11.0);
+    let view = engine.view();
+    assert_eq!(view["public_state"]["state"],"working");
+    assert_eq!(view["current_tool"],json!({"family":"run","name":"Bash","target":"cargo test"}));
+    assert!(view["public_state"]["label"].as_str().unwrap().starts_with("Bash: TOKEN=abc cargo test -p x"),"rótulo de sempre");
+    assert!(view["public_state"].get("current_tool").is_none(),"fora do estado do chat");
+    line(&mut engine,json!({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"ok"}]}}),12.0);
+    assert!(engine.view()["current_tool"].is_null(),"resultado chegou");
+    line(&mut engine,json!({"type":"assistant","message":{"content":[{"type":"tool_use","id":"t2","name":"Read","input":{"file_path":"/a/app.rs"}}]}}),13.0);
+    assert_eq!(engine.view()["current_tool"]["target"],"app.rs");
+    line(&mut engine,json!({"type":"result","subtype":"success"}),14.0);
+    assert!(engine.view()["current_tool"].is_null(),"turno acabou");
+}
+
+/// Ferramenta do servidor (`server_tool_use`) não tem `tool_result` do usuário: o texto que vem depois a encerra.
+#[test]
+fn current_tool_of_a_server_tool_ends_when_the_text_starts() {
+    let mut engine = engine(json!({"name":"session","session_id":"sid","initialized":true}));
+    let stream = |event:Value| json!({"type":"stream_event","parent_tool_use_id":null,"event":event});
+    line(&mut engine,stream(json!({"type":"message_start","message":{}})),11.0);
+    line(&mut engine,stream(json!({"type":"content_block_start","index":0,"content_block":{"type":"server_tool_use","id":"s1","name":"web_search"}})),11.1);
+    assert_eq!(engine.view()["current_tool"]["family"],"web");
+    line(&mut engine,stream(json!({"type":"content_block_stop","index":0})),11.2);
+    line(&mut engine,stream(json!({"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}})),11.3);
+    assert!(engine.view()["current_tool"].is_null(),"o texto encerra a ferramenta do servidor");
+}
+
+#[test]
 fn events_outside_a_turn_do_not_open_one() {
     for event in [
         json!({"type":"system","subtype":"init","session_id":"sid","model":"m"}),

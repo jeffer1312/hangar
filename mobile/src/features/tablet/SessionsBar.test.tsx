@@ -10,13 +10,16 @@ const state = vi.hoisted(() => ({
   rows: [] as AggSession[], byServer: [] as ServerBucket[], loading: false, keyboardVisible: false,
   retain: vi.fn(), release: vi.fn(), collapsed: false, toggleCollapsed: vi.fn(),
   tabsDetail: 'compact', tabsWorkingFirst: false, tabsRecentFirst: false,
-  servers: [] as { id: string; invite?: boolean }[],
+  servers: [] as { id: string; invite?: boolean }[], activeId: 'nb' as string | null,
 }));
 vi.mock('../../stores/sessions', () => ({ useSessions: Object.assign(
   (selector: (s: typeof state) => unknown) => selector(state), { getState: () => state },
 ) }));
-vi.mock('../../stores/servers', () => ({ useServers: (selector: (s: { servers: typeof state.servers }) => unknown) => selector({ servers: state.servers }) }));
+vi.mock('../../stores/servers', () => ({ useServers: (selector: (s: { servers: typeof state.servers; activeId: string | null }) => unknown) =>
+  selector({ servers: state.servers, activeId: state.activeId }) }));
 vi.mock('../../stores/tabletPrefs', () => ({ useTabletPrefs: (selector: (s: typeof state) => unknown) => selector(state) }));
+vi.mock('../../stores/prefs', () => ({ prefs: { getBoolean: () => undefined, set: () => {} } }));
+vi.mock('../../stores/aparencia', () => ({ useAparencia: (select: (s: { destaquePergunta: string }) => unknown) => select({ destaquePergunta: 'accent' }) }));
 vi.mock('../pair/identities', () => ({ useIdentities: () => ({ identities: new Map() }) }));
 vi.mock('../vault/VaultRequests', () => ({ VaultRequestsButton: () => null }));
 vi.mock('../integrations/IntegrationRequests', () => ({ IntegrationRequestsButton: () => null }));
@@ -31,9 +34,9 @@ vi.mock('../sessions/SessionAvatar', () => ({ SessionAvatar: ({ session, size }:
   createElement('i', { 'data-avatar': session.provider, 'data-state': session.state, 'data-engine': session.engine, 'data-size': size }) }));
 vi.mock('../../ui/Sheet', () => ({ Sheet: ({ children, open }: { children: ReactNode; open: boolean }) =>
   open ? createElement('div', { role: 'dialog' }, children) : null }));
-vi.mock('../sessions/SessionRow', () => ({ SessionRow: ({ session, onPress, mostrarServidor }: {
-  session: AggSession; onPress: (s: AggSession) => void; mostrarServidor: boolean;
-}) => createElement('button', { onClick: () => onPress(session) }, session.name, mostrarServidor ? session.serverLabel : '') }));
+vi.mock('../sessions/SessionRow', () => ({ SessionRow: ({ session, onPress, mostrarServidor, hereServerId }: {
+  session: AggSession; onPress: (s: AggSession) => void; mostrarServidor: boolean; hereServerId?: string;
+}) => createElement('button', { onClick: () => onPress(session), 'data-here': hereServerId }, session.name, mostrarServidor ? session.serverLabel : '') }));
 vi.mock('react-native', async (original) => {
   const native = await original<typeof import('react-native')>();
   return { ...native,
@@ -55,6 +58,8 @@ import { SessionChip } from './SessionChip';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../workReview/summaries';
 import { useUnistyles } from 'react-native-unistyles';
 import * as m from '../../paraglide/messages';
+import { useRowOptions } from '../../stores/rowOptions';
+import { groupColor, ROW_OPTIONS, TAG_COLOR_HEX, type RowOption } from '@hangar/core';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const session: AggSession = { name: 'api', serverId: 'nb', serverLabel: 'Notebook', serverColor: '#999', state: 'idle', last_activity: 1 };
@@ -64,7 +69,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   state.rows = [session]; state.byServer = []; state.loading = false; state.keyboardVisible = false; state.collapsed = false;
   state.tabsDetail = 'compact';
-  state.tabsWorkingFirst = false; state.tabsRecentFirst = false; state.servers = [];
+  state.tabsWorkingFirst = false; state.tabsRecentFirst = false; state.servers = []; state.activeId = 'nb';
   clearWorkReviewSummaries();
   state.retain.mockReturnValue(state.release);
   container = document.createElement('div'); root = createRoot(container);
@@ -352,4 +357,65 @@ it('o chip da revisão na aba pede a revisão da sessão; convite e sessão de f
   state.rows = [{ ...session, outside: { alias: 'ana', owner: 'ana', localServerId: 'nb', localSession: 'x' } }];
   renderBar();
   expect(container.querySelector('[data-testid="review-chip"]')).toBeNull();
+});
+
+describe('melhorias opcionais na barra do tablet', () => {
+  const only = (...on: RowOption[]) => useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, on.includes(o)])) as never });
+  afterEach(() => only());
+  const color = (hex: string) => { const probe = document.createElement('span'); probe.style.color = hex; return probe.style.color; };
+  const group = [
+    { ...session, name: 'ABC-7-front', pair_gid: 'g7', pair_task: 'ABC-7 tela', pair_tag: { label: 'bulas', color: 'lime' as const } },
+    { ...session, name: 'ABC-7-back', pair_gid: 'g7', pair_task: 'ABC-7 tela' },
+  ];
+
+  it.each(['top', 'left'] as const)('%s mostra a etiqueta do grupo sempre e a cor só com Cor por grupo', (placement) => {
+    state.rows = group;
+    render(placement);
+    expect(container.textContent).toContain('bulas');
+    const hex = TAG_COLOR_HEX[groupColor('g7', { label: 'bulas', color: 'lime' })];
+    expect(container.querySelector('[data-testid="group-color"]')).toBeNull();
+    act(() => only('group_colors'));
+    render(placement);
+    const mark = container.querySelector<HTMLElement>('[data-testid="group-color"]')!;
+    expect(mark).not.toBeNull();
+    expect([mark.style.borderColor, mark.style.backgroundColor].map((c) => c && color(c))).toContain(color(hex));
+  });
+
+  it('enxugar tira o código do nome da aba principal do grupo', () => {
+    state.rows = group;
+    only('group_rows_trim');
+    render('top');
+    const names = [...container.querySelectorAll('span')].map((el) => el.textContent);
+    expect(names).toContain('back');
+    expect(names).not.toContain('ABC-7-back');
+  });
+
+  it('aba que aguarda ganha fundo e a completa mostra o que está fazendo', () => {
+    state.tabsDetail = 'full';
+    state.rows = [
+      { ...session, name: 'espera', state: 'awaiting_input' },
+      { ...session, name: 'faz', state: 'working', cwd: '/repo/app', current_tool: { family: 'run', name: 'Bash', target: 'npm test' } },
+    ];
+    render('top');
+    expect(container.querySelector('[data-testid="ask-fill"]')).toBeNull();
+    expect(container.textContent).not.toContain(m.current_tool_run({ target: 'npm test' }));
+    act(() => only('row_ask_fill', 'current_tool'));
+    render('top');
+    expect(container.querySelectorAll('[data-testid="ask-fill"]')).toHaveLength(1);
+    expect(container.textContent).toContain(m.current_tool_run({ target: 'npm test' }));
+  });
+
+  it('a aba selecionada que aguarda fica com o fundo de selecionada', () => {
+    state.rows = [{ ...session, state: 'awaiting_input' }, { ...session, name: 'outra', state: 'awaiting_input' }];
+    only('row_ask_fill');
+    render('top');
+    const fills = [...container.querySelectorAll('[data-testid="ask-fill"]')];
+    expect(fills).toHaveLength(1);
+    expect(fills[0].parentElement!.textContent).toContain('outra');
+  });
+
+  it('a barra lateral diz às linhas qual é a máquina em uso, para "Máquina só quando é de fora"', () => {
+    render('left');
+    expect(container.querySelector('button[data-here]')?.getAttribute('data-here')).toBe('nb');
+  });
 });

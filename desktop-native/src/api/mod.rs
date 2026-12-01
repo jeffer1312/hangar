@@ -228,10 +228,19 @@ fn envelope_code(body: Option<&Value>) -> Option<String> {
 pub fn group_text(envelope: &Value) -> Option<String> {
     let code = envelope.get("code")?.as_str()?;
     if !(code.starts_with("erro_grupo_") || code.starts_with("erro_pareamento_") || matches!(code, "groups_need_rust_server"
-        | "erro_contrato_mudou" | "erro_link_remoto" | "erro_sessao_nao_pareada" | "erro_sessao_sem_grupo" | "erro_peer_nao_avisado"
+        | "erro_contrato_mudou" | "erro_link_remoto" | "erro_sessao_nao_pareada" | "erro_sessao_sem_grupo" | "erro_sem_grupo" | "erro_peer_nao_avisado"
         | "erro_group_message_tempestade")) { return None; }
     envelope_text(envelope)
 }
+
+/// Corpo de `PUT /api/sessions/{name}/pair/tag`: texto aparado e cor; vazio vira nulo, e os dois nulos tiram a etiqueta.
+pub fn group_tag_body(label: &str, color: Option<&str>) -> Value {
+    let label = label.trim();
+    json!({"label": (!label.is_empty()).then_some(label), "color": color.filter(|c| !c.is_empty())})
+}
+
+/// Rota que o servidor não conhece: 405, ou 404 sem código (a recusa de sessão inexistente vem com código).
+pub fn route_missing(error: &Failure) -> bool { error.status == Some(405) || (error.status == Some(404) && error.code.is_none()) }
 
 /// `{code, params}` pela frase do web; `None` = código sem frase.
 fn envelope_text(envelope: &Value) -> Option<String> {
@@ -929,6 +938,16 @@ impl Api {
     pub async fn pair(&self, name: &str, peers: &[String], task: &str, replace_task: bool) -> Result<PairResult, Failure> {
         let body = json!({"peers": peers, "task": task, "replace_task": replace_task});
         self.act(name, &["pair"], Some(body), false, 60).await.map(|value| PairResult::from_value(&value))
+    }
+
+    /// Grava a etiqueta do grupo de `name` (`group_tag_body`); o servidor dessa sessão leva até a dona, por isso o prazo
+    /// cobre a ida. `Ok(None)` = servidor sem a rota (404 sem código ou 405): a máquina precisa atualizar.
+    pub async fn set_group_tag(&self, name: &str, body: Value) -> Result<Option<Value>, Failure> {
+        match self.request(name, Method::PUT, &["pair", "tag"], None, Some(body), 30).await {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if route_missing(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
     }
 
     /// `name` sai do grupo; os outros seguem juntos.
@@ -1698,6 +1717,11 @@ mod tests {
         crate::i18n::english_in_this_thread(true);
         let detail = |code: &str| failure_detail(Some(json!({"detail": {"code": code, "params": {}, "msg": "frase fixa do servidor"}})), 409);
         assert_eq!(detail("erro_sessao_sem_grupo"), "session is not in a group");
+        // Etiqueta do grupo: as recusas da rota nova em frase, nunca o `msg` do servidor.
+        for code in ["erro_sem_grupo", "erro_grupo_cor_invalida", "erro_grupo_etiqueta_invalida", "erro_grupo_dono_antigo"] {
+            let text = detail(code);
+            assert!(text != "frase fixa do servidor" && !text.starts_with("erro_") && !text.contains('{'), "{code}: {text}");
+        }
         for code in ["erro_pareamento_desfeito", "erro_sessao_nao_pareada", "erro_peer_nao_avisado", "erro_group_message_tempestade"] {
             assert_ne!(detail(code), "frase fixa do servidor", "{code}");
         }

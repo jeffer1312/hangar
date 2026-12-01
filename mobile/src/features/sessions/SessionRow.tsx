@@ -3,7 +3,7 @@ import { ActionSheetIOS, Platform, Pressable, Text, View, type ViewStyle } from 
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Haptics from 'expo-haptics';
-import { cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pairExternals, providerName, relativeTime, rotuloEstado, sessionContextPct, tagHex, untrackedReason, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
+import { currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pairExternals, providerName, relativeTime, rotuloEstado, sessionContextPct, tagHex, trimGroupPrefix, untrackedReason, visibleLines, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
 import { Chip, type Tone } from '../../ui/Chip';
 import { SessionAvatar } from './SessionAvatar';
 import { HeadlessSignal } from './HeadlessSignal';
@@ -21,6 +21,8 @@ import { useWorkReviewSummary } from '../workReview/summaries';
 import { WorkReviewChip } from '../workReview/WorkReviewChip';
 import * as m from '../../paraglide/messages';
 import { reportTourAction } from '../tour/anchors';
+import { useRowOptions } from '../../stores/rowOptions';
+import { AskFill } from '../../ui/AskFill';
 import { accountChip } from './accountChip';
 import { useRowView, type RowFlash } from '../../stores/rowLayout';
 import { lookOf, moreParts, RowLines, type Parts } from './rowParts';
@@ -72,6 +74,11 @@ interface Props {
   // grupo de uma máquina só.
   crossBadgeText?: string | null;
   crossBadgeMachines?: number;
+  // Linha dentro do bloco do grupo e o código do ticket dele: "Enxugar linhas do grupo" usa os dois.
+  inGroup?: boolean;
+  groupCode?: string | null;
+  // Máquina em uso no app: com "Máquina só quando é de fora", a placa some nas sessões dela.
+  hereServerId?: string;
   /** Filhas ligadas a esta sessão, contadas pela lista (a peça "Filhas" do editor das linhas). */
   childrenCount?: number;
   /** Prévia do editor e animação da novidade: o layout desenhado no lugar do escolhido, e a peça que pisca. */
@@ -86,13 +93,17 @@ const isDisabled = (a: { id: string; attributes?: { disabled?: boolean; destruct
 const vibrarAoAbrir =
   Platform.OS === 'android' ? () => void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium).catch(() => {}) : undefined;
 
-export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onGit, onWorkReview, onExcluir, onRenomear, onResume, onReopen, onDismiss, onWorktree, onPair, onHidden, onAutoContinue, hiddenBadge, crossBadgeText, crossBadgeMachines, childrenCount = 0, layout, flash }: Props) {
+export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor, compact = false, selected, onPress, onGit, onWorkReview, onExcluir, onRenomear, onResume, onReopen, onDismiss, onWorktree, onPair, onHidden, onAutoContinue, hiddenBadge, crossBadgeText, crossBadgeMachines, inGroup = false, groupCode = null, hereServerId, childrenCount = 0, layout, flash }: Props) {
   const { theme } = useUnistyles();
   const chosen = useRowView('list');
   const view = layout ?? chosen;
   // Estado no fim da linha: a marca fica sem o selo e sem a animação dele.
   const stateApart = view.state === 'end' || view.state === 'text';
   const quiet = useMemo(() => ({ ...s, state: null }), [s]);
+  const options = useRowOptions((o) => o.options);
+  const trim = options.group_rows_trim && inGroup;
+  const oneLine = options.row_compact && !selected;
+  const showMachine = mostrarServidor && !(options.machine_remote_only && hereServerId !== undefined && s.serverId === hereServerId);
   // O orquestrador não se renomeia nem se fecha: o backend recusa, então a linha nem oferece.
   const orq = isOrq(s);
   const fora = s.outside ?? null;
@@ -171,7 +182,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     }
   };
   // Renomear/Git/Excluir moram no toque longo, gesto que o leitor de tela não alcança. Aqui elas viram ações do rotor/menu de acessibilidade da própria linha.
-  const badge = groupBadge(s, crossBadgeMachines ? { text: crossBadgeText ?? null, machines: crossBadgeMachines } : undefined);
+  // Dentro do bloco do próprio grupo o selo só repete o cabeçalho.
+  const badge = trim ? null : groupBadge(s, crossBadgeMachines ? { text: crossBadgeText ?? null, machines: crossBadgeMachines } : undefined);
   const badgeText = badge ? (badge.text ?? m.grupo_selo_maquinas({ n: badge.machines })) : null;
   // O selo abre o painel do grupo; no leitor de tela vira ação da linha.
   const groupTitle = badge && onPair && !fora ? m.par_grupo_titulo({ n: (s.pair_peers?.length ?? 0) + 1 }) : null;
@@ -194,11 +206,16 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const loop = loopBadge(s.loop_status, s.loop_iter, s.loop_max);
   const pendingQuestions = s.pending_questions ?? 0;
   const reply = s.state === 'idle' ? s.last_reply : null;
-  const sub = (fallen ? problemLabel(s.problema) : null) ?? s.question ?? (s.state === 'working' ? s.label : reply) ?? null;
+  const working = s.state === 'working' ? currentActivity(s, options) ?? s.label : null;
+  const sub = (fallen ? problemLabel(s.problema) : null) ?? s.question ?? (s.state === 'working' ? working : reply) ?? null;
+  const shownName = trim ? trimGroupPrefix(s.name, groupCode) : s.name;
   const engineLabel = !orq && s.provider === 'claude' ? s.engine : null;
   const providerLabel = orq ? null : [providerName(s.provider), engineLabel].filter(Boolean).join(', ');
-  const legacy = accountChip(s.conta);
-  const tag = s.accountTag;
+  const accountGuess = accountChip(s.conta);
+  // A conta padrão não distingue ninguém dentro do grupo, nem com etiqueta de conta.
+  const hideDefault = trim && !!accountGuess?.isDefault;
+  const legacy = hideDefault ? null : accountGuess;
+  const tag = hideDefault ? null : s.accountTag;
   const account = tag
     ? { label: tag.name, name: tag.name, color: tagHex(tag.color) ?? legacy?.color ?? theme.tokens.text.secondary, icon: tag.icon }
     : legacy && { ...legacy, icon: null };
@@ -208,7 +225,8 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   // Na worktree a branch sai do texto e ganha o ícone de ramo; a pasta some quando repete o nome
   // da sessão ou da worktree.
   // Sem branch (HEAD destacado), o nome da worktree ocupa o lugar dela.
-  const branchWt = wtNome && !s.worktree_gone ? `${s.branch ?? wtNome}${juntada ? ' ✓' : ''}` : null;
+  const sameAsCode = (b: string | null | undefined) => trim && !!b && !!groupCode && b.toLowerCase() === groupCode.toLowerCase();
+  const branchWt = wtNome && !s.worktree_gone && !sameAsCode(s.branch ?? wtNome) ? `${s.branch ?? wtNome}${juntada ? ' ✓' : ''}` : null;
   // Zero não desenha: a ausência de seta é "está em dia", como no PWA.
   const gitAhead = s.git_ahead || 0;
   const gitBehind = s.git_behind || 0;
@@ -227,7 +245,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       </View>;
   const parts: Parts = {
     ...moreParts(s, view, theme, childrenCount, styles.meta),
-    name: { node: <Text style={[styles.nome, { color: theme.tokens.text.primary }]} numberOfLines={1}>{s.name}</Text>, join: 'gap' },
+    name: { node: <Text style={[styles.nome, { color: theme.tokens.text.primary }]} numberOfLines={1}>{shownName}</Text>, join: 'gap' },
   };
   if (s.headless === true) parts.no_terminal = { node: <HeadlessSignal />, join: 'gap' };
   if (pendingQuestions > 0) parts.questions = { node: <Chip tone="warning">{`? ${pendingQuestions}`}</Chip>, join: 'gap', chip: true };
@@ -277,7 +295,7 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const folderLook = lookOf(view, 'folder');
   if (folder) parts.folder = folderLook === 'name_only' ? { text: folder, join: 'dot' } : { node: labeled('Folder', folder, folderLook), join: 'dot' };
   // "Automático": o ícone de ramo só na branch da worktree, que é o que ele diz; fora dela, texto junto da pasta.
-  const branchText = branchWt ?? s.branch ?? null;
+  const branchText = branchWt ?? (sameAsCode(s.branch) ? null : s.branch ?? null);
   const branchLook = lookOf(view, 'branch');
   if (branchText) {
     const plain = branchLook === 'name_only' || (branchLook === 'auto' && !branchWt);
@@ -324,12 +342,12 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
     };
   }
   // Placa: [máquina, só fora da lista agrupada] [conta]; lado a lado viram uma placa só, que os metadados cedem antes dela.
-  if (mostrarServidor) parts.machine = { node: null, join: 'plate' };
+  if (showMachine) parts.machine = { node: null, join: 'plate' };
   if (account) parts.account = { node: null, join: 'plate' };
   const plateOf = (pieces: readonly RowPiece[]) => (
     <SessionPlate
       accountFirst={pieces[0] === 'account' && pieces.includes('machine')}
-      machine={pieces.includes('machine') && mostrarServidor ? { label: s.serverLabel, color: s.serverColor, icon: s.machineTag ? MACHINE_ICON_NAME[s.machineTag.icon] : 'Monitor' } : null}
+      machine={pieces.includes('machine') && showMachine ? { label: s.serverLabel, color: s.serverColor, icon: s.machineTag ? MACHINE_ICON_NAME[s.machineTag.icon] : 'Monitor' } : null}
       account={pieces.includes('account') ? account ?? null : null}
       provider={accountProvider}
       machineLook={lookOf(view, 'machine')}
@@ -340,8 +358,9 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   if (s.orphaned_from) parts.orphan = { node: <Chip>{m.session_orphaned_from({ name: s.orphaned_from })}</Chip>, join: 'gap', chip: true, shrink: true };
   if (s.limited) parts.limit = { node: <Chip tone="warning" icon="Hourglass">{s.limit_reset ?? ''}</Chip>, join: 'gap', chip: true };
   if (loop) parts.loop = { node: <Chip tone={TOM_DO_LOOP[loop.tone]}>{loop.label}</Chip>, join: 'gap', chip: true };
-  const extras = s.worktree_gone || pendentes.length ? <>
-    {s.worktree_gone ? (
+  const gone = s.worktree_gone && !oneLine;
+  const extras = gone || pendentes.length ? <>
+    {gone ? (
       <Text style={[styles.meta, { color: muted }]} numberOfLines={1}>{m.worktree_apagada()}</Text>
     ) : null}
     {pendentes.length ? (
@@ -362,6 +381,9 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
       color: s.limited || waiting ? theme.tokens.status.warning : s.state === 'working' ? theme.tokens.accent.base : muted,
     }]} numberOfLines={1}>{s.limited ? m.sessao_limite() : rotuloEstado(s.state)}</Text>
       : null;
+  // Lista compacta: só a primeira faixa com conteúdo; a selecionada mostra o resto.
+  const firstLine = oneLine ? visibleLines(view, (p) => !!parts[p]).find(([, items]) => items.some((i) => i.piece !== 'spacer')) : undefined;
+  const lines = firstLine ? { ...view, slots: [firstLine], height: 'fit' as const } : view;
 
   // iOS: o menu de contexto (MenuView) engolia o toque simples da linha dentro da gaveta; a folha de
   // ações nativa abre pelo próprio toque longo e não disputa o toque. Android segue com o PopupMenu.
@@ -415,12 +437,13 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
         acao(nativeEvent.actionName);
       }}
     >
+      <AskFill on={options.row_ask_fill && s.state === 'awaiting_input' && !selected} />
       {fora ? <View style={[styles.faixa, { backgroundColor: theme.tokens.accent.base }]} /> : null}
       {view.mark === 'none' ? null : <View style={[styles.lead, view.mark === 'small' && styles.leadSmall]}>
         <SessionAvatar session={stateApart ? quiet : s} size={view.mark === 'small' ? 24 : 36} ctxPct={view.ring ? ctxPct : null} />
       </View>}
       <View style={styles.col}>
-        <RowLines view={view} parts={parts} flash={flash} extras={extras} firstEnd={stateEnd} plate={plateOf}
+        <RowLines view={lines} parts={parts} flash={flash} extras={extras} firstEnd={stateEnd} plate={plateOf}
           textStyle={[styles.meta, styles.metaRest, { color: muted }]} dotStyle={[styles.meta, styles.metaSeparator, { color: muted }]}
           emptyHeight={18} base={theme.base.space[1.5]} />
         {fallen && (onReopen || onDismiss) ? (

@@ -3,7 +3,7 @@
 //! Porta de `join_group`, `leave` e `rename_pair` do `pair.py`.
 use std::collections::BTreeMap;
 
-use super::model::Sidecar;
+use super::model::{GroupTag, Sidecar};
 
 pub use hangar_group_store::is_remote;
 
@@ -121,6 +121,8 @@ pub fn plan_join(read: &dyn Fn(&str) -> Option<Sidecar>, input: &JoinInput, fres
         let valid = |s: &Sidecar| s.lead.clone().filter(|l| members.iter().any(|m| m == l));
         olds().filter(|s| s.gid == gid).find_map(valid).or_else(|| olds().find_map(valid))
     };
+    // Na fusão fica a etiqueta do grupo que sobrevive: quem entra nunca troca a dele.
+    let tag = before.values().flatten().filter(|s| s.gid == gid).find_map(|s| s.tag.clone());
     let writes = members.iter().filter(|m| !is_remote(m)).map(|m| {
         let peers = members.iter().filter(|p| *p != m).cloned().collect();
         let old = before.get(m).cloned().flatten();
@@ -129,7 +131,7 @@ pub fn plan_join(read: &dyn Fn(&str) -> Option<Sidecar>, input: &JoinInput, fres
         // Grupo entre máquinas vai pela dona (`federation.rs`); aqui o `fed` só não se perde.
         let linked_children = old.as_ref().map(|s| s.linked_children.clone()).unwrap_or_default();
         let fed = old.and_then(|s| s.fed);
-        (m.clone(), Sidecar { peers, task: Some(task.clone()), gid: gid.clone(), harness: harness.clone(), orq, fed, linked_by, lead: lead.clone(), linked_children })
+        (m.clone(), Sidecar { peers, task: Some(task.clone()), gid: gid.clone(), harness: harness.clone(), orq, fed, linked_by, lead: lead.clone(), linked_children, tag: tag.clone() })
     }).collect();
     Ok(JoinPlan { members, gid, new_gid, task, orq, merged, writes, before })
 }
@@ -184,6 +186,18 @@ pub fn plan_rename(read: &dyn Fn(&str) -> Option<Sidecar>, old: &str, new: &str)
     (clears, writes)
 }
 
+/// A etiqueta nova em cada membro daqui do grupo de `name`; sem grupo, nada. Grupo entre máquinas é `None`:
+/// a etiqueta dele é da dona.
+pub fn plan_tag(read: &dyn Fn(&str) -> Option<Sidecar>, name: &str, tag: Option<&GroupTag>) -> Option<Vec<(String, Sidecar)>> {
+    let Some(link) = read(name) else { return Some(Vec::new()) };
+    if link.fed.is_some() { return None; }
+    let locals = std::iter::once(name.to_owned()).chain(link.peers.iter().filter(|p| !is_remote(p)).cloned());
+    Some(locals.filter_map(|m| {
+        let mut s = if m == name { link.clone() } else { read(&m)? };
+        (s.gid == link.gid).then(|| { s.tag = tag.cloned(); (m, s) })
+    }).collect())
+}
+
 /// Por que o grupo de `link` não recebe um par de fora: `orq` (o árbitro sozinho tem aviso próprio),
 /// ou par antigo 1:1 com máquina própria. Grupo entre máquinas (`fed`) aceita: a dona fica sabendo.
 pub fn external_link_refusal(link: Option<&Sidecar>, outside: &dyn Fn(&str) -> bool) -> Option<JoinRefusal> {
@@ -197,7 +211,7 @@ pub fn external_link_refusal(link: Option<&Sidecar>, outside: &dyn Fn(&str) -> b
 pub fn plan_external_link(read: &dyn Fn(&str) -> Option<Sidecar>, local: &str, address: &str,
     harness: &BTreeMap<String, String>, outside: &dyn Fn(&str) -> bool, fresh_gid: &dyn Fn() -> String) -> Result<Vec<(String, Sidecar)>, JoinRefusal> {
     let Some(link) = read(local) else {
-        let sidecar = Sidecar { peers: vec![address.to_owned()], task: Some(String::new()), gid: fresh_gid(), harness: harness.clone(), orq: false, fed: None, linked_by: None, lead: None, linked_children: Vec::new() };
+        let sidecar = Sidecar { peers: vec![address.to_owned()], task: Some(String::new()), gid: fresh_gid(), harness: harness.clone(), orq: false, fed: None, linked_by: None, lead: None, linked_children: Vec::new(), tag: None };
         return Ok(vec![(local.to_owned(), sidecar)]);
     };
     if let Some(refused) = external_link_refusal(Some(&link), outside) { return Err(refused); }

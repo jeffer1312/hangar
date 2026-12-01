@@ -59,6 +59,51 @@ pub struct Handoff {
     pub code: Option<String>,
 }
 
+/// Etiqueta do grupo da sessão: texto curto e chave de cor das etiquetas (`slate`…`violet`), nunca valor de cor.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct PairTag {
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+impl PairTag {
+    /// Caracteres do texto, contados como a pessoa os vê na lista.
+    pub const MAX_LABEL: usize = 12;
+
+    /// O texto que o servidor aceita, já aparado: até `MAX_LABEL` caracteres, sem quebra de linha nem caractere de controle.
+    pub fn label_ok(label: &str) -> bool {
+        let label = label.trim();
+        label.chars().count() <= Self::MAX_LABEL && !label.chars().any(char::is_control)
+    }
+}
+
+/// Família da ferramenta em uso, que os clientes traduzem ("Lendo", "Rodando"…). Valor novo cai em `other` neles
+/// e aqui: a voz lê a lista de outra máquina, e uma família desconhecida não pode derrubar a lista inteira.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolFamily { Read, Edit, Create, Search, Run, Agent, Mcp, Web, #[serde(other)] Other }
+
+impl ToolFamily {
+    /// O nome no JSON, que os clientes usam na chave do texto (`current_tool_<família>`).
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Read => "read", Self::Edit => "edit", Self::Create => "create", Self::Search => "search", Self::Run => "run",
+            Self::Agent => "agent", Self::Mcp => "mcp", Self::Web => "web", Self::Other => "other",
+        }
+    }
+}
+
+/// O que a sessão faz agora, só na linha da lista e só com `working`: rótulo curto, nunca argumento da ferramenta.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CurrentTool {
+    pub family: ToolFamily,
+    pub name: String,
+    #[serde(default)]
+    pub target: Option<String>,
+}
+
 /// Par de fora do grupo da sessão. `level` é o acesso DESTA sessão sob ele (`full`/`view`);
 /// `pending` = o par tem acesso completo e esta sessão ainda não (espera o "Liberar").
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -192,6 +237,12 @@ pub struct SessionRow {
     /// `server_id` da máquina dona do grupo entre máquinas (`fed.owner`); só existe no Rust.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pair_owner: Option<String>,
+    /// Etiqueta do grupo (a mesma em todos os membros); só existe no Rust.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pair_tag: Option<PairTag>,
+    /// A ferramenta em uso, saneada (`hangar_transcript::current_tool`); só com `working` e igual em duas voltas da lista.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_tool: Option<CurrentTool>,
     /// Sessão que abriu esta como filha ligada; só vale se ela ainda está no grupo (`pair_peers`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_by: Option<String>,

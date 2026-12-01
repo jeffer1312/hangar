@@ -1,10 +1,16 @@
 import type { ReactNode } from 'react';
-import { Pressable, Text, View } from 'react-native';
+import { Pressable, ScrollView, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Icon } from '../../ui/Icon';
 import { superficie } from '../../theme/superficie';
 import { GroupGlyph } from '../pair/GroupGlyph';
+import { MACHINE_ICON_NAME } from '../tags/tagVisuals';
+import { groupColor, TAG_COLOR_HEX, type AggSession } from '@hangar/core';
+import { StateDot } from '../../ui/StateDot';
+import { useTourAnchor } from '../tour/TourAnchor';
+import { haptic } from '../../ui/haptics';
 import { HIDDEN_SECTION_ID, type GroupHead, type SessionSection } from './sessionSections';
+import type { ListChip } from './listChips';
 import * as m from '../../paraglide/messages';
 
 export function SessionSectionHeader({ section, onToggle }: { section: SessionSection; onToggle: (id: string) => void }) {
@@ -31,20 +37,47 @@ export function SessionSectionHeader({ section, onToggle }: { section: SessionSe
   );
 }
 
+/** Cor do grupo como hex: a da etiqueta, senão a automática pelo gid. */
+export const groupHex = (head: Pick<GroupHead, 'gid' | 'tag'>) => TAG_COLOR_HEX[groupColor(head.gid, head.tag)];
+
 // Abre o bloco do grupo dentro da seção: rótulo (tarefa ou nomes) e, entre máquinas, quantas são.
-// Recolhido, quem espera resposta continua contado no cabeçalho.
-export function GroupBlockHeader({ head, onToggle }: { head: GroupHead; onToggle: (id: string) => void }) {
+// Recolhido, quem espera resposta continua contado no cabeçalho. `colored`: "Cor por grupo" no ícone e no código;
+// `summary`: uma bolinha por membro no recolhido; `onLongPress`: abre a etiqueta do grupo.
+export function GroupBlockHeader({ head, onToggle, colored = false, summary = false, onLongPress, anchorId = null }: {
+  head: GroupHead; onToggle: (id: string) => void; colored?: boolean; summary?: boolean; onLongPress?: () => void; anchorId?: string | null;
+}) {
   const { theme } = useUnistyles();
+  const anchor = useTourAnchor(anchorId);
   const muted = theme.tokens.text.muted;
+  const tint = colored ? groupHex(head) : null;
+  const tagLabel = head.tag?.label ?? null;
+  const tagHexColor = groupHex(head);
+  const code = tint && head.code && head.label.startsWith(head.code) ? head.code : null;
+  const states = head.members.map((r) => r.state);
+  const count = (state: AggSession['state']) => states.filter((s) => s === state).length;
+  const summaryLabel = m.group_collapsed_summary({ working: count('working'), waiting: count('awaiting_input'), idle: count('idle') });
   const machines = head.machines > 1 ? m.grupo_selo_maquinas({ n: head.machines }) : null;
   const awaiting = head.awaiting > 0 ? `${head.awaiting} ${m.estado_aguardando()}` : null;
+  const showSummary = summary && head.collapsed;
   return (
-    <Pressable onPress={() => onToggle(head.id)} style={styles.groupHead} accessibilityRole="button"
-      accessibilityLabel={[m.par_grupo_titulo({ n: head.size }), head.label, machines, awaiting].filter(Boolean).join(', ')}
+    <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
+    <Pressable onPress={() => onToggle(head.id)} onLongPress={onLongPress} style={styles.groupHead} accessibilityRole="button"
+      accessibilityLabel={[m.par_grupo_titulo({ n: head.size }), head.label, tagLabel, showSummary ? summaryLabel : null, machines, awaiting].filter(Boolean).join(', ')}
       accessibilityState={{ expanded: !head.collapsed }}
-      accessibilityHint={head.collapsed ? m.sessao_expandir() : m.sessao_recolher()}>
-      <GroupGlyph size={14} color={muted} />
-      <Text accessibilityRole="header" style={[styles.groupHeadLabel, { color: theme.tokens.text.primary }]} numberOfLines={2}>{head.label}</Text>
+      accessibilityHint={head.collapsed ? m.sessao_expandir() : m.sessao_recolher()}
+      accessibilityActions={onLongPress ? [{ name: 'tag', label: m.group_tag_menu() }] : undefined}
+      onAccessibilityAction={onLongPress ? ({ nativeEvent }) => { if (nativeEvent.actionName === 'tag') onLongPress(); } : undefined}>
+      <GroupGlyph size={14} color={tint ?? muted} />
+      <Text accessibilityRole="header" style={[styles.groupHeadLabel, { color: theme.tokens.text.primary }]} numberOfLines={2}>
+        {code ? <Text style={{ color: tint ?? undefined }}>{code}</Text> : null}{code ? head.label.slice(code.length) : head.label}
+      </Text>
+      {tagLabel ? <View style={[styles.tag, { borderColor: tagHexColor }]}>
+        <Text style={[styles.count, styles.tagText, { color: tagHexColor }]} numberOfLines={1}>{tagLabel}</Text>
+      </View> : null}
+      {/* O resumo é dito no rótulo do cabeçalho; as bolinhas não viram um foco à parte. */}
+      {showSummary ? <View style={styles.summary} accessible={false} importantForAccessibility="no-hide-descendants">
+        {states.map((state, i) => state ? <StateDot key={i} state={state} size={6} /> : null)}
+      </View> : null}
       {machines ? <Text style={[styles.count, { color: muted }]} numberOfLines={1}>{machines}</Text> : null}
       {head.awaiting > 0 ? <View style={[styles.badge, { backgroundColor: superficie(theme, 0.5) }]}>
         <Text style={[styles.count, { color: theme.tokens.pill.input.fg }]}>{head.awaiting}</Text>
@@ -56,16 +89,46 @@ export function GroupBlockHeader({ head, onToggle }: { head: GroupHead; onToggle
         <Icon name={head.collapsed ? 'ChevronRight' : 'ChevronDown'} size={12} color={muted} />
       </View>
     </Pressable>
+    </View>
   );
 }
 
-export function SessionSectionCard({ index, total, children }: { index: number; total: number; children: ReactNode }) {
+// `stripe`: cor do grupo do membro; cada cartão pinta a sua parte e a faixa sai contínua do cabeçalho ao último.
+export function SessionSectionCard({ index, total, children, stripe = null }: { index: number; total: number; children: ReactNode; stripe?: string | null }) {
   const { theme } = useUnistyles();
   return (
     <View style={[styles.card, { backgroundColor: superficie(theme, 0.4) }, index === 0 && styles.first,
       index === total - 1 && styles.last]}>
+      {stripe ? <View testID="group-stripe" pointerEvents="none" style={[styles.stripe, { backgroundColor: stripe }]} /> : null}
       {index > 0 ? <View style={[styles.divider, { backgroundColor: theme.tokens.border.subtle }]} /> : null}
       {children}
+    </View>
+  );
+}
+
+/** Chips embaixo da busca: tocar filtra, tocar de novo limpa. */
+export function FilterChips({ chips, active, onPick, anchorId = null }: {
+  chips: ListChip[]; active: string | null; onPick: (id: string | null) => void; anchorId?: string | null;
+}) {
+  const { theme } = useUnistyles();
+  const anchor = useTourAnchor(chips.length ? anchorId : null);
+  if (!chips.length) return null;
+  return (
+    <View ref={anchor.ref} onLayout={anchor.onLayout} collapsable={false}>
+    <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.chips} keyboardShouldPersistTaps="handled">
+      {chips.map((chip) => {
+        const on = chip.id === active;
+        return (
+          <Pressable key={chip.id} onPress={() => { haptic.selection(); onPick(on ? null : chip.id); }} hitSlop={{ top: 6, bottom: 6 }}
+            accessibilityRole="button" accessibilityLabel={m.chips_filter_by({ name: chip.label })} accessibilityState={{ selected: on }}
+            style={[styles.chip, { borderColor: on ? chip.color : theme.tokens.border.subtle, backgroundColor: on ? superficie(theme, 0.8) : 'transparent' }]}>
+            {chip.kind === 'tag' ? <View style={[styles.chipDot, { backgroundColor: chip.color }]} />
+              : <Icon name={chip.icon ? MACHINE_ICON_NAME[chip.icon] : 'Monitor'} size={12} color={chip.color} />}
+            <Text style={[styles.count, { color: theme.tokens.text.primary }]} numberOfLines={1}>{chip.label}</Text>
+          </Pressable>
+        );
+      })}
+    </ScrollView>
     </View>
   );
 }
@@ -84,4 +147,11 @@ const styles = StyleSheet.create((theme) => ({
   last: { borderBottomLeftRadius: theme.base.radius.lg, borderBottomRightRadius: theme.base.radius.lg },
   // O separador começa na coluna do texto, como nas listas do iOS.
   divider: { height: StyleSheet.hairlineWidth, marginLeft: theme.base.space[10] + theme.base.space[1.5] },
+  stripe: { position: 'absolute', left: 0, top: 0, bottom: 0, width: 3 },
+  tag: { borderWidth: 1, borderRadius: theme.base.radius.full, paddingHorizontal: theme.base.space[1.5], maxWidth: 120, flexShrink: 1 },
+  tagText: { fontWeight: theme.base.weight.semibold },
+  summary: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[0.5], flexShrink: 1 },
+  chips: { gap: theme.base.space[1.5], paddingBottom: theme.base.space[2], paddingHorizontal: theme.base.space[1] },
+  chip: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], minHeight: 32, paddingHorizontal: theme.base.space[3], borderRadius: theme.base.radius.full, borderWidth: 1 },
+  chipDot: { width: 8, height: 8, borderRadius: theme.base.radius.full },
 }));

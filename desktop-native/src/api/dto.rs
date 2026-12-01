@@ -112,6 +112,8 @@ pub struct PluginOperation {
 pub use hangar_api::chat::{ChatEvent, PatchHunk};
 pub use hangar_api::preview::PreviewEvent as Preview;
 pub use hangar_api::state::{ShellVivo as ShellAlive, StateEvent as SessionState};
+/// `pair_tag` e `current_tool` da linha, os tipos do servidor.
+pub use hangar_api::session::{CurrentTool, PairTag as GroupTag, ToolFamily};
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 pub struct ContextUse {
@@ -191,6 +193,10 @@ pub struct SessionInfo {
     pub pair_task: Option<String>,
     /// Identificador da máquina dona do grupo entre máquinas; `None` = grupo de uma máquina só.
     #[serde(default)] pub pair_owner: Option<String>,
+    /// Etiqueta do grupo gravada pela dona; ler por `grouping::header_tag`, que escolhe entre as linhas do grupo.
+    #[serde(default)] pub pair_tag: Option<GroupTag>,
+    /// Ferramenta em uso agora; o servidor só manda com `working` e depois de igual em duas voltas da lista.
+    #[serde(default)] pub current_tool: Option<CurrentTool>,
     /// Sessão que abriu esta como filha ligada; o servidor só manda se ela está em `pair_peers`.
     #[serde(default)] pub linked_by: Option<String>,
     /// Pai que esta filha ligada perdeu (fechou ou morreu); ela segue aberta, sem `linked_by`.

@@ -1,6 +1,7 @@
 // Etiqueta da máquina e das contas, gravada no servidor de cada máquina (`/api/tags`, Rust
 // `tags.rs`). Cor e ícone viajam como chave: cada cliente traduz para o próprio tema.
-import type { Server } from './servers';
+import { hashId, type Server } from './servers';
+import type { GroupTag } from './types';
 
 export const TAG_COLORS = ['slate', 'blue', 'green', 'lime', 'amber', 'orange', 'pink', 'violet'] as const;
 export const MACHINE_ICONS = ['laptop', 'monitor', 'server', 'house', 'briefcase', 'cloud'] as const;
@@ -33,7 +34,25 @@ export const TAG_COLOR_HEX: Record<TagColor, string> = {
 
 export const tagHex = (color: TagColor | null | undefined): string | null => (color ? TAG_COLOR_HEX[color] : null);
 
+// Âmbar e laranja ficam fora da automática: são a cor de quem aguarda resposta.
+export const GROUP_PALETTE: readonly TagColor[] = ['blue', 'green', 'violet', 'pink', 'lime', 'slate'];
+export const GROUP_TAG_MAX = 12;
+
+/** Cor do grupo como chave: a escolhida na etiqueta, senão a automática pelo `gid` (o mesmo hash de `serverColor`).
+ * Cópia em Rust: `theme::group_color_key`; casos em groupLook.fixtures.json. */
+export function groupColor(gid: string, tag: GroupTag | null | undefined): TagColor {
+  return tagColorKey(tag?.color) ?? GROUP_PALETTE[hashId(gid) % GROUP_PALETTE.length];
+}
+
+/** Texto aceito pelo servidor: até 12 caracteres Unicode, sem quebra de linha nem caractere de controle. */
+export function groupTagLabelOk(label: string): boolean {
+  const chars = Array.from(label);
+  return chars.length <= GROUP_TAG_MAX && !chars.some((c) => /\p{Cc}/u.test(c));
+}
+
 const isColor = (v: unknown): v is TagColor | null => v === null || (TAG_COLORS as readonly unknown[]).includes(v);
+/** A cor como chave conhecida; ausente ou desconhecida (servidor mais novo) = `null`. */
+export const tagColorKey = (v: unknown): TagColor | null => (v != null && isColor(v) ? v : null);
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 function parseTag<I extends string>(v: unknown, icons: readonly I[]): { name: string; icon: I; color: TagColor | null } | null | undefined {

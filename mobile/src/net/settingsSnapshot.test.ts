@@ -17,6 +17,13 @@ it('normaliza para os nomes do desktop e da lista do servidor', () => {
   });
 });
 
+it('melhorias da lista vão como list_<opção>, só as oferecidas', () => {
+  const values = settingsValues({ ...base, rowOptions: { group_colors: true, current_tool: false } });
+  expect(values).toMatchObject({ list_group_colors: 'on', list_current_tool: 'off' });
+  expect(values).not.toHaveProperty('list_row_compact');
+  expect(settingsValues(base)).not.toHaveProperty('list_group_colors');
+});
+
 it('barra do tablet só no tablet, e o tamanho do texto em faixa', () => {
   const tablet = settingsValues({ ...base, tabletBar: 'left', textScale: 1.2, background: 'aurora', thinkingTools: 'nada' });
   expect(tablet).toMatchObject({ tablet_bar: 'left', text_size: 'large', background: 'aurora', thinking_tools: 'none' });

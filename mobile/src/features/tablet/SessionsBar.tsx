@@ -19,6 +19,8 @@ import { StateDot } from '../../ui/StateDot';
 import { superficie } from '../../theme/superficie';
 import { SessionChip } from './SessionChip';
 import { barRows, type BarItem } from './barRows';
+import { useRowOptions } from '../../stores/rowOptions';
+import { groupHex } from '../sessions/SessionSection';
 import * as m from '../../paraglide/messages';
 
 type Props = {
@@ -35,6 +37,7 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
   const byServer = useSessions(s => s.byServer);
   const noticeNow = useNoticeClock(byServer);
   const servers = useServers(s => s.servers);
+  const activeId = useServers(s => s.activeId);
   const crossMachine = rows.some(s => s.pair_owner || s.pair_peers?.some(p => p.includes('::')));
   const identityServers = useMemo(() => crossMachine ? servers : [], [crossMachine, servers]);
   const { identities } = useIdentities(identityServers);
@@ -56,6 +59,7 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
   const collapsed = useTabletPrefs(s => s.collapsed);
   const toggleCollapsed = useTabletPrefs(s => s.toggleCollapsed);
   const keyboardVisible = useKeyboardState(s => s.isVisible);
+  const groupColors = useRowOptions(s => s.options.group_colors);
   useEffect(() => useSessions.getState().retain(), []);
 
   if ((horizontal && collapsed) || (placement === 'bottom' && keyboardVisible)) return null;
@@ -65,8 +69,9 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
   const isSelected = (s: AggSession) => s.serverId === selected?.serverId && s.name === selected?.name;
   // Mesma regra da lista do celular: convite e sessão de fora não abrem revisão.
   const reviewOf = (s: AggSession) => !s.outside && servers.some(x => x.id === s.serverId && !x.invite) ? onWorkReview : undefined;
-  const sessionItem = (s: AggSession) => {
-    if (placement === 'left' && !rail) return <SessionRow key={keyOf(s)} session={s} mostrarServidor compact selected={isSelected(s)} onPress={onPick} onWorkReview={reviewOf(s)} childrenCount={childCounts.get(keyOf(s)) ?? 0} />;
+  const sessionItem = (s: AggSession, code?: string | null) => {
+    if (placement === 'left' && !rail) return <SessionRow key={keyOf(s)} session={s} mostrarServidor compact selected={isSelected(s)} onPress={onPick} onWorkReview={reviewOf(s)}
+      childrenCount={childCounts.get(keyOf(s)) ?? 0} inGroup={code !== undefined} groupCode={code ?? null} hereServerId={activeId ?? undefined} />;
     if (rail) return (
       <Pressable key={keyOf(s)} onPress={() => onPick(s)} accessibilityRole="button"
         accessibilityLabel={`${s.name}, ${s.serverLabel}, ${rotuloEstado(s.state)}${s.asleep ? `, ${m.session_asleep_badge()}` : ''}${s.orphaned_from ? `, ${m.session_orphaned_from({ name: s.orphaned_from })}` : ''}`} accessibilityState={{ selected: isSelected(s) }}
@@ -78,14 +83,16 @@ export function SessionsBar({ placement, selected, onPick, onNew, onWorkReview }
     return <SessionChip key={keyOf(s)} session={s} selected={selected} full={tabsDetail === 'full'} onPick={onPick} onWorkReview={reviewOf(s)} childrenCount={childCounts.get(keyOf(s)) ?? 0} />;
   };
   const renderItem = ({ item }: { item: BarItem }) => item.kind === 'single' ? sessionItem(item.session) : horizontal ? (
-    <SessionChip session={item.members[0]} members={item.members.slice(1)} label={item.label}
+    <SessionChip session={item.members[0]} members={item.members.slice(1)} label={item.label} look={item.look}
       selected={selected} full={tabsDetail === 'full'} onPick={onPick} onWorkReview={reviewOf(item.members[0])}
       childrenCount={childCounts.get(keyOf(item.members[0])) ?? 0} />
   ) : (
-    <View style={styles.group}>
-      {!rail && item.label ? <Text numberOfLines={1}
-        style={[styles.groupLabel, { color: theme.tokens.text.muted }]}>{item.label}</Text> : null}
-      {item.members.map(sessionItem)}
+    <View testID={groupColors ? 'group-color' : undefined} style={[styles.group, groupColors && { borderColor: groupHex(item.look), borderLeftWidth: 3 }]}>
+      {!rail && (item.label || item.look.tag?.label) ? <View style={styles.groupHead}>
+        {item.label ? <Text numberOfLines={1} style={[styles.groupLabel, { color: theme.tokens.text.muted }]}>{item.label}</Text> : null}
+        {item.look.tag?.label ? <Text numberOfLines={1} style={[styles.groupLabel, styles.groupTag, { color: groupHex(item.look) }]}>{item.look.tag.label}</Text> : null}
+      </View> : null}
+      {item.members.map(s => sessionItem(s, item.look.code))}
     </View>
   );
 
@@ -134,7 +141,9 @@ const styles = StyleSheet.create((theme) => ({
   railItem: { minWidth: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center', borderRadius: theme.base.radius.md },
   dot: { position: 'absolute', right: 5, bottom: 5 },
   group: { borderWidth: 1, borderColor: theme.tokens.border.subtle, borderRadius: theme.base.radius.md, overflow: 'hidden' },
-  groupLabel: { fontSize: theme.base.text.xxxs, paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[1] },
+  groupHead: { flexDirection: 'row', alignItems: 'center', paddingRight: theme.base.space[2] },
+  groupLabel: { fontSize: theme.base.text.xxxs, paddingHorizontal: theme.base.space[3], paddingTop: theme.base.space[1], flexShrink: 1 },
+  groupTag: { marginLeft: 'auto', paddingHorizontal: 0, fontWeight: theme.base.weight.semibold },
   empty: { fontSize: theme.base.text.xxxs, padding: theme.base.space[1], alignSelf: 'center', flexShrink: 1 },
   emptyState: { justifyContent: 'center', flexShrink: 1 },
   controls: { alignItems: 'center', padding: theme.base.space[1] },

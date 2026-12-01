@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::model::{GroupRecord, Sidecar};
+use super::model::{GroupRecord, GroupTag, Sidecar};
 
 #[derive(Debug)]
 pub enum StoreError { Io(std::io::Error), Json(serde_json::Error) }
@@ -208,6 +208,8 @@ impl PairDir {
             Ok(None) => 0,
             Err(error) => { tracing::warn!(code = "groups_record_unreadable", %gid, %error, "groups: registro torto apagado sem guardar a versão"); 0 }
         };
+        // A etiqueta é do grupo que sai: o gid que voltar a ser entre máquinas traz a dos sidecars dele.
+        self.write_group_tag(gid, None)?;
         match std::fs::remove_file(self.record_path(gid)) {
             Ok(()) => {
                 tracing::info!(code = "groups_record_removed", gid, version, reason = why, pid = std::process::id(),
@@ -218,6 +220,34 @@ impl PairDir {
             Err(_) => Ok(()),
         }
     }
+
+    /// Etiqueta do grupo nesta dona; ausente = `None`, torta = erro.
+    pub fn group_tag(&self, gid: &str) -> Result<Option<GroupTag>, StoreError> {
+        match std::fs::read(self.tag_path(gid)) {
+            Ok(raw) => Ok(serde_json::from_slice::<GroupTag>(&raw)?.normalized()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// `None` apaga o arquivo (ausente não é erro).
+    pub fn write_group_tag(&self, gid: &str, tag: Option<&GroupTag>) -> Result<(), StoreError> {
+        let path = self.tag_path(gid);
+        match tag {
+            Some(tag) => {
+                std::fs::create_dir_all(self.groups_dir())?;
+                replace_durable(&path, &serde_json::to_vec(tag)?)?;
+            }
+            None => match std::fs::remove_file(&path) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            },
+        }
+        Ok(())
+    }
+
+    /// Fora de `.json` para o `records()` não o ler como registro.
+    fn tag_path(&self, gid: &str) -> PathBuf { self.groups_dir().join(format!("{}.tag", file_stem(gid))) }
 
     /// Fora de `.json` para o `records()` não o ler como registro.
     fn issued_path(&self) -> PathBuf { self.groups_dir().join("issued.versions") }

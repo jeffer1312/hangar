@@ -1,0 +1,23 @@
+import { describe, expect, it, vi } from 'vitest';
+import { MOBILE_TIPS } from '@hangar/core';
+
+vi.mock('react-native-reanimated', async (original) => ({ ...await original<object>() }));
+import { tourText } from './TourBalloon';
+import * as m from '../../paraglide/messages';
+
+describe('texto das dicas do celular', () => {
+  it('a do toque longo no cabeçalho do grupo aponta o cabeçalho e fala da etiqueta', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'group-tag', anchor: 'group-header', need: 'none', screen: 'home' });
+    expect(tourText('group-tag')).toEqual({ title: m.mobile_tour_tip_group_tag_title(), body: m.mobile_tour_tip_group_tag_body() });
+  });
+
+  it('a dos chips de filtro aponta a faixa de chips e fala do filtro', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'filter-chips', anchor: 'filter-chips', need: 'none', screen: 'home' });
+    expect(tourText('filter-chips')).toEqual({ title: m.mobile_tour_tip_filter_chips_title(), body: m.mobile_tour_tip_filter_chips_body() });
+  });
+
+  it('nenhuma dica cai no texto de outra', () => {
+    const bodies = MOBILE_TIPS.map((tip) => tourText(tip.id).body);
+    expect(new Set(bodies).size).toBe(bodies.length);
+  });
+});

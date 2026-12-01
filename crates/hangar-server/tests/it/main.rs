@@ -260,6 +260,8 @@ mod groups_outbox;
 mod groups_peers;
 mod groups_routes;
 mod groups_sweep;
+mod group_tag;
+mod group_tag_fed;
 #[cfg(unix)]
 mod keyring;
 mod list_bridge;

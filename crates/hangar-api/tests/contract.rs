@@ -4,7 +4,7 @@ use hangar_api::{
     ask::AskQuestion,
     chat::{ChatEvent, ChatKind},
     preview::PreviewEvent,
-    session::{ContextUse, SessionRow},
+    session::{ContextUse, CurrentTool, PairTag, SessionRow, ToolFamily},
     state::StateEvent,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -82,6 +82,34 @@ fn session_row_roundtrip() {
     let row: SessionRow = serde_json::from_value(json!({"name": "s1", "campo_novo": 1})).unwrap();
     assert_eq!(serde_json::to_value(&row).unwrap(), samples("session_minimal")[0].1);
     assert!(serde_json::from_value::<SessionRow>(json!({"state": "idle"})).is_err(), "name continua obrigatório");
+}
+
+/// `pair_tag` só sai com etiqueta, e então com as duas chaves (nulo no que falta).
+#[test]
+fn pair_tag_only_with_a_tag() {
+    let plain: SessionRow = serde_json::from_value(json!({"name": "s"})).unwrap();
+    assert!(serde_json::to_value(&plain).unwrap().get("pair_tag").is_none());
+    let row: SessionRow = serde_json::from_value(json!({"name": "s", "pair_tag": {"color": "blue"}})).unwrap();
+    assert_eq!(row.pair_tag, Some(PairTag { label: None, color: Some("blue".into()) }));
+    assert_eq!(serde_json::to_value(&row).unwrap()["pair_tag"], json!({"label": null, "color": "blue"}));
+}
+
+/// `current_tool` só sai com ferramenta, no formato que nativo e Expo leem (`dto.rs`, `types.ts`).
+#[test]
+fn current_tool_only_when_present() {
+    let plain: SessionRow = serde_json::from_value(json!({"name": "s"})).unwrap();
+    assert!(serde_json::to_value(&plain).unwrap().get("current_tool").is_none());
+    let row: SessionRow = serde_json::from_value(json!({"name": "s", "current_tool": {"family": "run", "name": "Bash", "target": "cargo"}})).unwrap();
+    assert_eq!(row.current_tool, Some(CurrentTool { family: ToolFamily::Run, name: "Bash".into(), target: Some("cargo".into()) }));
+    let bare = CurrentTool { family: ToolFamily::Mcp, name: "hangar · send".into(), target: None };
+    assert_eq!(serde_json::to_value(&bare).unwrap(), json!({"family": "mcp", "name": "hangar · send", "target": null}));
+}
+
+/// Família que um servidor mais novo inventar cai em `other`: a linha (e a lista inteira) continua legível.
+#[test]
+fn unknown_tool_family_falls_to_other() {
+    let row: SessionRow = serde_json::from_value(json!({"name": "s", "current_tool": {"family": "futura", "name": "X", "target": null}})).unwrap();
+    assert_eq!(row.current_tool.map(|t| t.family), Some(ToolFamily::Other));
 }
 
 #[test]

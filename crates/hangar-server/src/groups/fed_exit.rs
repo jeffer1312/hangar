@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashSet};
 
 use serde_json::{Value, json};
 
-use super::federation::{Refusal, need_server_id, of, read, remove_members, store_refusal};
+use super::federation::{Refusal, need_server_id, of, read, remove_members, restore_tags, store_refusal};
 use super::local::{self, Snapshot, is_remote};
 use super::model::{Fed, GroupRecord, Member, PROTOCOL, Sidecar};
 use super::outbox::{Fan, Outbox, OutboxItem, fan_out, remote_servers};
@@ -207,6 +207,8 @@ fn dissolve_here(dir: &PairDir, outbox: &Outbox, me: &str, gid: &str, outside: &
     servers.extend(gone_servers);
     servers.remove(me);
     let before: Snapshot = record.members.iter().filter(|m| m.server == me).map(|m| (m.name.clone(), read(dir, &m.name))).collect();
+    // O `remove_record` apaga o `.tag`; ilegível não volta (nem saberia como era).
+    let tag_before = dir.group_tag(gid).ok();
     let done = (|| {
         let mut dropped = Vec::new();
         for m in record.members.iter().filter(|m| m.server == me) {
@@ -231,6 +233,7 @@ fn dissolve_here(dir: &PairDir, outbox: &Outbox, me: &str, gid: &str, outside: &
         if let Err(error) = dir.write_record(&record) {
             tracing::error!(code = "groups_restore_failed", %gid, %error, "groups: o registro do grupo não voltou depois da dissolução que falhou");
         }
+        if let Some(tag) = tag_before { restore_tags(dir, &[(gid.to_owned(), tag)]); }
     }
     Ok((done?, orphan))
 }
@@ -261,12 +264,15 @@ mod tests {
         for (name, peer) in [("s0", "s3"), ("s3", "s0")] {
             dir.write_sidecar(name, &Sidecar { peers: vec![peer.into()], gid: "g".into(), fed: fed.clone(), ..Sidecar::default() }).unwrap();
         }
+        let tag = super::super::model::GroupTag { label: Some("front".into()), color: Some("blue".into()) };
+        dir.write_group_tag("g", Some(&tag)).unwrap();
         let outbox = Outbox::open(tmp.path().join("groups"), std::sync::Arc::new(Down)).unwrap();
         // O temporário da fila como pasta: a gravação dela falha.
         std::fs::create_dir_all(tmp.path().join("groups/outbox.json.tmp/x")).unwrap();
         let gone = BTreeSet::from(["lab".to_owned()]);
         assert!(dissolve_here(&dir, &outbox, "casa", "g", &HashSet::new(), gone, "test").is_err());
         assert_eq!(dir.record("g").unwrap(), Some(record));
+        assert_eq!(dir.group_tag("g").unwrap(), Some(tag), "a etiqueta volta com o registro");
         assert_eq!(read(&dir, "s0").and_then(|s| s.fed), fed);
         assert!(outbox.pending().is_empty());
     }

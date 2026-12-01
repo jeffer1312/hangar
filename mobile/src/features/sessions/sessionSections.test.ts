@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { groupGlobal, type AggSession } from '@hangar/core';
-import { buildSessionSections, HIDDEN_SECTION_ID } from './sessionSections';
+import { buildSessionSections, groupLooks, HIDDEN_SECTION_ID } from './sessionSections';
 import * as m from '../../paraglide/messages';
 
 const nb = { serverId: 'nb', serverLabel: 'notebook', serverColor: '#000' };
@@ -141,5 +141,62 @@ describe('sessão caída pelo sistema', () => {
     expect(flat).not.toContain('nb::morta');
     expect(sections.find((s) => s.id === 'state:working')?.data.map(key)).toEqual(['nb::viva']);
     expect(sections.some((s) => s.id === 'state:awaiting_input')).toBe(false);
+  });
+});
+
+describe('aparência do bloco do grupo', () => {
+  const tagged = rows.map((r) => r.serverId === 'nb' && r.pair_gid ? { ...r, pair_tag: { label: 'bulas', color: 'pink' as const } } : r);
+  const build = (collapsed = new Set<string>()) =>
+    buildSessionSections(tagged, 'collapsed', 'none', '', collapsed, undefined, groupGlobal(tagged, ids), undefined, ids);
+
+  it('o cabeçalho leva gid, etiqueta da dona, código da tarefa e o estado de cada membro', () => {
+    const head = build().flatMap((s) => [...s.heads.values()])[0];
+    expect(head).toMatchObject({ gid: 'g1', tag: { label: 'bulas', color: 'pink' }, code: 'ABC-1' });
+    expect(head.members.map((r) => r.state)).toEqual(['working', 'idle', 'idle', 'idle']);
+  });
+
+  it('cada membro sabe o grupo dele e só o último fecha a faixa', () => {
+    const sections = build();
+    const members = sections.flatMap((s) => s.data).filter((r) => r.pair_gid);
+    const marks = members.map((r) => sections[0].rowGroups.get(key(r)));
+    expect(marks.every((g) => g?.head.gid === 'g1')).toBe(true);
+    expect(marks.map((g) => g?.last)).toEqual([false, false, false, true]);
+    expect(sections[0].rowGroups.has('nb::solta')).toBe(false);
+  });
+
+  it('recolhido, o estado de todos os membros continua no cabeçalho', () => {
+    const head = build(new Set(['pair:fed:lab/g1'])).flatMap((s) => [...s.heads.values()])[0];
+    expect(head).toMatchObject({ collapsed: true });
+    expect(head.members.map((r) => r.state)).toEqual(['working', 'idle', 'idle', 'idle']);
+  });
+
+  it('groupLooks: um objeto por grupo, com as linhas dele; o bloco usa a mesma aparência', () => {
+    const groups = groupGlobal(tagged, ids);
+    const looks = groupLooks(tagged, groups, ids);
+    const group = looks.get(key(tagged.find((r) => r.pair_gid)!));
+    expect(group).toMatchObject({ gid: 'g1', tag: { label: 'bulas', color: 'pink' }, code: 'ABC-1' });
+    expect(group?.members.every((r) => looks.get(key(r)) === group)).toBe(true);
+    expect(looks.has('nb::solta')).toBe(false);
+    const shared = buildSessionSections(tagged, 'collapsed', 'none', '', new Set(), undefined, groups, undefined, ids, looks)
+      .flatMap((s) => [...s.heads.values()])[0];
+    expect(shared).toMatchObject({ gid: group?.gid, tag: group?.tag, code: group?.code });
+  });
+
+  it('groupLooks: dona oculta ou morta não dá a etiqueta, como no seletor', () => {
+    // as duas do notebook são da dona; só as da VM ficam na lista
+    const ownerGone = rows.map((r) => !r.pair_gid ? r
+      : r.name === 'ABC-1-coord' ? { ...r, state: 'dead', pair_tag: { label: 'bulas', color: 'pink' as const } }
+      : r.name === 'ABC-1-proxy' ? { ...r, hidden_from_list: true, pair_tag: { label: 'bulas', color: 'pink' as const } }
+      : { ...r, pair_tag: { label: 'velha', color: 'blue' as const } }) as AggSession[];
+    const groups = groupGlobal(ownerGone, ids);
+    const looks = groupLooks(ownerGone, groups, ids);
+    const picker = buildSessionSections(ownerGone, 'collapsed', 'server', '', new Set(), undefined, groups, undefined, ids)
+      .flatMap((s) => [...s.heads.values()])[0];
+    expect(picker.tag).toEqual({ label: 'velha', color: 'blue' });
+    const group = looks.get('vm::ABC-1-app');
+    expect(group?.tag).toEqual(picker.tag);
+    expect(group?.members.map(key)).toEqual(['vm::ABC-1-app', 'vm::abc2-app']);
+    expect(looks.has('nb::ABC-1-coord')).toBe(false);
+    expect(looks.has('nb::ABC-1-proxy')).toBe(false);
   });
 });

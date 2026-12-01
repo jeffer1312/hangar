@@ -47,20 +47,20 @@ describe('plano do tour do celular', () => {
   it('lista vazia começa pela nova conversa e guarda o menu da sessão como dica', () => {
     const { steps, tips } = planMobileTour(0);
     expect(steps.map((s) => s.id)).toEqual(['new', 'search', 'attach', 'dictation', 'model']);
-    expect(tips.map((t) => t.id)).toEqual(['tour-menu', 'resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout']);
+    expect(tips.map((t) => t.id)).toEqual(['tour-menu', 'resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout', 'group-tag', 'filter-chips']);
   });
 
   it('no modo nova conversa as peças da lista viram dica e o tour segue pelas da conversa', () => {
     const { steps, tips } = planMobileTour(3, 'newConversation');
     expect(steps.map((s) => s.id)).toEqual(['attach', 'dictation', 'model']);
-    expect(tips.map((t) => t.id)).toEqual(['tour-menu', 'tour-search', 'resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout']);
+    expect(tips.map((t) => t.id)).toEqual(['tour-menu', 'tour-search', 'resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout', 'group-tag', 'filter-chips']);
     expect(planMobileTour(0, 'newConversation').steps.map((s) => s.id)).toEqual(['attach', 'dictation', 'model']);
   });
 
   it('com sessões o primeiro passo some sem virar dica', () => {
     const { steps, tips } = planMobileTour(3);
     expect(steps.map((s) => s.id)).toEqual(['menu', 'search', 'attach', 'dictation', 'model']);
-    expect(tips.map((t) => t.id)).toEqual(['resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout']);
+    expect(tips.map((t) => t.id)).toEqual(['resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout', 'group-tag', 'filter-chips']);
   });
 });
 

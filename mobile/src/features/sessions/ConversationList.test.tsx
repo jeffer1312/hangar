@@ -13,6 +13,14 @@ const state = vi.hoisted(() => ({
     { serverId: 'casa', name: 'com-terminal', state: 'idle', last_activity: 8, headless: false },
   ],
 }));
+vi.mock('../../stores/prefs', () => ({ prefs: { getBoolean: () => undefined, set: () => {} } }));
+vi.mock('../pair/identities', () => ({ useIdentities: () => ({ identities: new Map() }) }));
+vi.mock('react-native', async (original) => {
+  const native = await original<typeof import('react-native')>();
+  // O mock comum não exporta o RefreshControl; com vi.mock por cima o vitest exige cada nome usado.
+  return { ...native, RefreshControl: () => null,
+    View: ({ testID, ...props }: import('react-native').ViewProps) => createElement(native.View, { ...props, ...{ 'data-testid': testID } }) };
+});
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('../../stores/sessions', () => ({
   useSessions: Object.assign((pick: (s: unknown) => unknown) => pick({ rows: state.rows, byServer: [] }), {
@@ -28,6 +36,9 @@ vi.mock('@hangar/core', async (original) => ({
 }));
 
 import { ConversationList } from './ConversationList';
+import { useRowOptions } from '../../stores/rowOptions';
+import { groupColor, groupGlobal, ROW_OPTIONS, TAG_COLOR_HEX, type AggSession } from '@hangar/core';
+import { groupLooks } from './sessionSections';
 
 it('conversas vivas mostram o sinal e anunciam sessão sem terminal', async () => {
   const host = document.createElement('div');
@@ -44,4 +55,35 @@ it('conversas vivas mostram o sinal e anunciam sessão sem terminal', async () =
     expect(title.style.flexShrink).toBe('1');
     expect(host.querySelector('button[aria-label^="com-terminal,"] [role="image"]')).toBeNull();
   } finally { act(() => root.unmount()); }
+});
+
+it('modo Conversas: a etiqueta do grupo aparece sempre e a cor só com Cor por grupo', async () => {
+  const previous = state.rows;
+  state.rows = [
+    { serverId: 'casa', name: 'ABC-1-front', state: 'idle', last_activity: 9, pair_gid: 'g1', pair_peers: ['ABC-1-back'], pair_tag: { label: 'bulas', color: null } },
+    { serverId: 'casa', name: 'ABC-1-back', state: 'idle', last_activity: 8, pair_gid: 'g1', pair_peers: ['ABC-1-front'] },
+    { serverId: 'casa', name: 'solta', state: 'idle', last_activity: 7 },
+  ] as never;
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const live = state.rows as unknown as AggSession[];
+  const looks = groupLooks(live, groupGlobal(live, new Map()), new Map());
+  const render = () => act(async () => root.render(createElement(ConversationList, { header: createElement('div'), onClose: () => {}, looks })));
+  try {
+    await render();
+    expect(host.querySelector('button[aria-label^="ABC-1-back,"]')?.textContent).toContain('bulas');
+    expect(host.querySelector('button[aria-label^="solta,"]')?.textContent).not.toContain('bulas');
+    expect(host.querySelector('[data-testid="group-stripe"]')).toBeNull();
+    useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, o === 'group_colors'])) as never });
+    await render();
+    const stripes = [...host.querySelectorAll<HTMLElement>('[data-testid="group-stripe"]')];
+    expect(stripes).toHaveLength(2);
+    const probe = document.createElement('span');
+    probe.style.backgroundColor = TAG_COLOR_HEX[groupColor('g1', null)];
+    expect(stripes[0].style.backgroundColor).toBe(probe.style.backgroundColor);
+  } finally {
+    act(() => root.unmount());
+    state.rows = previous;
+    useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, false])) as never });
+  }
 });

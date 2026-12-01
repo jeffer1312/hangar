@@ -119,13 +119,13 @@ describe('volta do tour', () => {
     useTour.setState({ synced: true });
     planTour(2);
     expect(useTour.getState().run?.steps[0].id).toBe('menu');
-    expect(useTour.getState().tips.map((t) => t.id)).toEqual(['resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout']);
+    expect(useTour.getState().tips.map((t) => t.id)).toEqual(['resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout', 'group-tag', 'filter-chips']);
   });
 
   it('no modo nova conversa o tour começa pelas peças da conversa', () => {
     planTour(2, 'newConversation');
     expect(useTour.getState().run?.steps.map((s) => s.id)).toEqual(['attach', 'dictation', 'model']);
-    expect(useTour.getState().tips.map((t) => t.id)).toEqual(['tour-menu', 'tour-search', 'resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout']);
+    expect(useTour.getState().tips.map((t) => t.id)).toEqual(['tour-menu', 'tour-search', 'resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout', 'group-tag', 'filter-chips']);
   });
 
   it('passo sem peça na tela dele vira dica e o tour segue; fora da tela ele espera', () => {
@@ -135,7 +135,7 @@ describe('volta do tour', () => {
     useAnchors.setState({ onScreen: ['list-search'] });
     dropStalledStep();
     expect(step()).toBe('search');
-    expect(useTour.getState().tips.map((t) => t.id)).toEqual(['tour-menu', 'resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout']);
+    expect(useTour.getState().tips.map((t) => t.id)).toEqual(['tour-menu', 'resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout', 'group-tag', 'filter-chips']);
     useTour.setState({ run: { ...useTour.getState().run!, index: 1 } });
     expect(step()).toBe('attach');
     useAnchors.setState({ onScreen: ['list-search', 'session-row'] });
@@ -151,7 +151,7 @@ describe('volta do tour', () => {
     useTour.setState({ progress: { tips: [MOBILE_TOUR_DONE] } });
     planTour(2);
     expect(useTour.getState().run).toBeNull();
-    expect(useTour.getState().tips.map((t) => t.id)).toEqual(['resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout']);
+    expect(useTour.getState().tips.map((t) => t.id)).toEqual(['resource-catalog', 'media', 'connect-email', 'connect-phones', 'row-layout', 'group-tag', 'filter-chips']);
   });
 
   it('tour visto só no PC não esconde o do celular', () => {
