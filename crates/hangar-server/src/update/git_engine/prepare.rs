@@ -244,15 +244,18 @@ impl Service {
                 ],
                 &self.root,
                 900,
-            )?;
-            if output.code != 0 {
+            );
+            // O npm que nem abre também deixou o front parado.
+            let failed = match output {
+                Ok(output) if output.code == 0 => None,
+                Ok(output) => Some(tail(&output, 6)),
+                Err(error) => Some(error),
+            };
+            if let Some(why) = failed {
                 if topology == "windows" {
                     let _=self.command(&["powershell","-NoProfile","-Command","Start-ScheduledTask -TaskName hangar-frontend -ErrorAction SilentlyContinue"],30);
                 }
-                return Err(format!(
-                    "as dependencias do front nao instalaram: {}",
-                    tail(&output, 6)
-                ));
+                return Err(format!("as dependencias do front nao instalaram: {why}"));
             }
         }
         if !hash.is_empty() {

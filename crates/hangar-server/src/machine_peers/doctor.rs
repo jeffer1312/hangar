@@ -186,19 +186,18 @@ pub fn find_binary(name: &str) -> Option<PathBuf> {
     std::env::var_os("PATH")
         .into_iter()
         .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .flat_map(|p| {
-            let names = if cfg!(windows) {
-                vec![
-                    name.to_owned(),
-                    format!("{name}.exe"),
-                    format!("{name}.cmd"),
-                ]
-            } else {
-                vec![name.into()]
-            };
-            names.into_iter().map(move |n| p.join(n))
-        })
+        .flat_map(|p| binary_names(name, cfg!(windows)).into_iter().map(move |n| p.join(n)))
         .find(|p| p.is_file())
+}
+
+/// Os nomes de arquivo que valem para o programa `name` numa pasta do PATH. No Windows, só com extensão
+/// executável: o `npm` sem extensão da pasta do Node é script de shell, e o CreateProcess recusa (os error 193).
+pub fn binary_names(name: &str, windows: bool) -> Vec<String> {
+    const EXTENSIONS: [&str; 3] = [".exe", ".cmd", ".bat"];
+    if !windows { return vec![name.to_owned()]; }
+    let lower = name.to_ascii_lowercase();
+    if EXTENSIONS.iter().any(|ext| lower.ends_with(ext)) { return vec![name.to_owned()]; }
+    EXTENSIONS.iter().map(|ext| format!("{name}{ext}")).collect()
 }
 async fn output(program: &str, args: &[&str], seconds: u64) -> Option<std::process::Output> {
     let mut cmd = tokio::process::Command::new(program);
@@ -439,4 +438,16 @@ pub fn cli(args: &[String]) -> std::process::ExitCode {
         "  tudo certo".into()
     });
     u8::from(errors > 0).into()
+}
+
+#[cfg(test)]
+mod tests {
+    /// No Windows o `npm` sem extensão é o script de shell do Node: o CreateProcess recusa (os error 193).
+    #[test]
+    fn windows_binary_names_skip_the_file_without_extension() {
+        assert_eq!(super::binary_names("npm", true), ["npm.exe", "npm.cmd", "npm.bat"]);
+        assert_eq!(super::binary_names("npm.cmd", true), ["npm.cmd"]);
+        assert_eq!(super::binary_names("git.EXE", true), ["git.EXE"]);
+        assert_eq!(super::binary_names("npm", false), ["npm"]);
+    }
 }
