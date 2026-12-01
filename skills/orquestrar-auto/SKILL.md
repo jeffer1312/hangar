@@ -13,7 +13,7 @@ Invoke only when user names `orquestrar-auto` or on an arbiter-succession kick-o
 
 Same pipeline as `orquestrar` (phases, roles, contract lines, locks, `orq`), except from launch on a model-free program (`orq advance`, run after every commit/verdict/delivery and every watchdog cycle) releases ready Tasks, opens executor/reviewer from `## Quem é quem`, sends kick-offs from this skill's molds, merges, runs `Integração:`, and takes proof batches. Arbiter wakes only for decisions without a rule.
 
-`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`. Wherever an `orquestrar` page writes `${CLAUDE_SKILL_DIR}`, use `~/.claude/skills/orquestrar`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq --dir <durable dir>`. Wherever an `orquestrar` page writes `${CLAUDE_SKILL_DIR}`, use `~/.claude/skills/orquestrar`.
 
 ## Phases
 

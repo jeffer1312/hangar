@@ -3,7 +3,7 @@ import { Platform, Pressable, Text, View } from 'react-native';
 import { useKeyboardState } from 'react-native-keyboard-controller';
 import { StyleSheet } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
-import { dismissRenameSuggestion, renameSession, requestRenameSuggestion, requestRenameSuggestionOnce, type RenameSuggestionResult } from '@hangar/core';
+import { dismissRenameSuggestion, renameSession, requestRenameSuggestion, requestRenameSuggestionOnce, setSessionDescription, type RenameSuggestionResult } from '@hangar/core';
 import * as m from '../paraglide/messages';
 import { useServers } from '../stores/servers';
 import { useSessions } from '../stores/sessions';
@@ -24,6 +24,8 @@ export const RenameSuggestion = memo(function RenameSuggestion({ serverId, name,
   const rowLoaded = useSessions((s) => s.rows.some((r) => r.serverId === serverId && r.name === name));
   const rowSuggestion = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.rename_suggestion ?? null);
   const rowWeak = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.rename_weak === true);
+  const descriptionSuggestion = useSessions((s) => s.rows.find((r) => r.serverId === serverId && r.name === name)?.description_suggestion?.trim() || null);
+  const hasDescription = useSessions((s) => !!s.rows.find((r) => r.serverId === serverId && r.name === name)?.description?.trim());
   const [returned, setReturned] = useState<RenameSuggestionResult | null>(null);
   const [hidden, setHidden] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -63,10 +65,16 @@ export const RenameSuggestion = memo(function RenameSuggestion({ serverId, name,
         toast.ok(r.name);
         // `replace`, como a troca de sessão: a conversa de nome antigo não fica na pilha.
         if (r.name !== name) router.replace(`/s/${serverId}/${r.name}` as never);
+        // A descrição sugerida só entra na sessão que ainda não tem uma. Depois do nome, sem segurar a troca de tela;
+        // a falha vem depois do "ok" e por isso não fica escondida por ele.
+        if (descriptionSuggestion && !hasDescription) {
+          void setSessionDescription(server, r.name, descriptionSuggestion)
+            .catch((e: unknown) => toast.erro(m.session_description_save_failed({ error: messageOf(e) })));
+        }
       })
       .catch((e: unknown) => toast.erro(messageOf(e)))
       .finally(() => setBusy(false));
-  }, [server, suggestion, name, serverId, router]);
+  }, [server, suggestion, name, serverId, router, descriptionSuggestion, hasDescription]);
 
   const dismiss = useCallback(() => {
     if (!server) return;
@@ -78,13 +86,16 @@ export const RenameSuggestion = memo(function RenameSuggestion({ serverId, name,
   }, [server, name]);
 
   if (!suggestion || !server || typingOnAndroid) return null;
-  return <RenameSuggestionView suggestion={suggestion} weak={weak} busy={busy} onApply={apply} onDismiss={dismiss} onAgain={again} />;
+  return <RenameSuggestionView suggestion={suggestion} description={hasDescription ? null : descriptionSuggestion} weak={weak} busy={busy}
+                               onApply={apply} onDismiss={dismiss} onAgain={again} />;
 });
 
 // A faixa sem servidor nem loja: a conversa e a animação da novidade desenham esta.
 // `applyPressed` mostra o Renomear apertado sem toque (a miniatura não recebe toques).
-export function RenameSuggestionView({ suggestion, weak = false, busy = false, applyPressed = false, onApply, onDismiss, onAgain }: {
+export function RenameSuggestionView({ suggestion, description = null, weak = false, busy = false, applyPressed = false, onApply, onDismiss, onAgain }: {
   suggestion: string;
+  /** Descrição sugerida junto, gravada no Renomear; ausente quando a sessão já tem descrição. */
+  description?: string | null;
   weak?: boolean;
   busy?: boolean;
   applyPressed?: boolean;
@@ -93,10 +104,16 @@ export function RenameSuggestionView({ suggestion, weak = false, busy = false, a
   onAgain?: () => void;
 }) {
   const title = m.rename_suggest_title({ name: suggestion });
+  const label = description ? `${title}. ${m.rename_suggest_description()} ${description}` : title;
   return (
-    <View style={styles.wrap} accessibilityLabel={title}>
+    <View style={styles.wrap} accessibilityLabel={label}>
       <View style={styles.head}>
         <Text style={styles.title} numberOfLines={2}>{title}</Text>
+        {description ? (
+          <Text style={styles.description} numberOfLines={2}>
+            <Text style={styles.descriptionLabel}>{m.rename_suggest_description()}</Text> {description}
+          </Text>
+        ) : null}
         {weak && <Text style={styles.weak}>{m.rename_suggest_weak()}</Text>}
       </View>
       <View style={styles.actions}>
@@ -142,6 +159,8 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.tokens.text.primary,
   },
   weak: { fontSize: theme.base.text.xs, color: theme.tokens.text.muted },
+  description: { fontSize: theme.base.text.xs, color: theme.tokens.text.secondary },
+  descriptionLabel: { fontWeight: theme.base.weight.semibold },
   actions: { flexDirection: 'row', gap: theme.base.space[2], marginLeft: 'auto' },
   btn: {
     minHeight: 44,

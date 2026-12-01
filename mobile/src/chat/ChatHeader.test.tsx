@@ -199,3 +199,40 @@ it('tocar no avatar mantém a ação do título para trocar de sessão', () => {
   act(() => avatar()!.click());
   expect(onTitlePress).toHaveBeenCalledTimes(1);
 });
+
+const descriptionButton = () => host.querySelector<HTMLButtonElement>(`button[aria-label^="${m.session_description_aria()},"]`);
+
+it.each([
+  { row: { description: 'tela de login', pair_task: 'ABC-1 tela' }, shown: 'tela de login' },
+  { row: { description: '  ', pair_task: 'ABC-1 tela' }, shown: 'ABC-1 tela' },
+])('a linha sob o nome mostra a descrição, senão a tarefa do grupo ($shown)', ({ row, shown }) => {
+  store.rows = [{ ...session, ...row }];
+  const onEditDescription = vi.fn();
+  render(undefined, { onEditDescription });
+  expect(descriptionButton()?.textContent).toBe(shown);
+  act(() => descriptionButton()!.click());
+  expect(onEditDescription).toHaveBeenCalledTimes(1);
+});
+
+it('sem descrição nem tarefa do grupo, quem pode editar vê o convite e ele abre a edição', () => {
+  store.rows = [{ ...session }];
+  const onEditDescription = vi.fn();
+  render(undefined, { onEditDescription });
+  const add = host.querySelector<HTMLButtonElement>(`button[aria-label="${m.session_description_add()}"]`);
+  expect(add?.textContent).toContain(m.session_description_add());
+  act(() => add!.click());
+  expect(onEditDescription).toHaveBeenCalledTimes(1);
+});
+
+it('sem descrição nem tarefa do grupo e sem edição não desenha linha nenhuma', () => {
+  store.rows = [{ ...session }];
+  render(undefined, {});
+  expect(host.textContent).not.toContain(m.session_description_add());
+});
+
+it('sem a edição (convidado, só leitura) a descrição aparece mas não é botão', () => {
+  store.rows = [{ ...session, description: 'tela de login' }];
+  render();
+  expect(host.textContent).toContain('tela de login');
+  expect(descriptionButton()).toBeNull();
+});

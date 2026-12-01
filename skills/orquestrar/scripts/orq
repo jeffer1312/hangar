@@ -1,0 +1,32 @@
+#!/bin/sh
+# orq — o condutor da orquestração: o `hangar-server orq`, achado pela regra única do
+# hangar-server-lookup.
+set -u
+self=$0
+while [ -L "$self" ]; do
+    dir=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd)
+    link=$(readlink -- "$self")
+    case $link in /*) self=$link ;; *) self=$dir/$link ;; esac
+done
+here=$(CDPATH= cd -P -- "$(dirname -- "$self")" && pwd -P)
+root=$(CDPATH= cd -P -- "$here/../../.." && pwd -P)
+# No Git Bash do Windows a skill é cópia em ~/.claude/skills: a raiz vira a versão em uso.
+[ -f "$root/scripts/hangar-server-lookup" ] || root=$HOME/.hangar/current
+if [ ! -f "$root/scripts/hangar-server-lookup" ]; then
+    echo 'orq: hangar-server-lookup não encontrado; atualize o Hangar' >&2
+    exit 2
+fi
+. "$root/scripts/hangar-server-lookup"
+if ! hangar_server_find "$root"; then
+    if [ "$HANGAR_SERVER_MISSING" = env ]; then
+        echo 'orq: CP_RUST_SERVER_BIN não é um executável' >&2
+    else
+        echo 'orq: hangar-server não encontrado; atualize o Hangar ou configure CP_RUST_SERVER_BIN' >&2
+    fi
+    exit 2
+fi
+# O pacote de revisão cita este caminho no comando do veredito, e a passada do `advance` acha
+# os moldes de kick-off ao lado dele.
+ORQ_ROUTER=$here/$(basename -- "$self")
+export ORQ_ROUTER
+exec "$HANGAR_SERVER_BIN" orq "$@"

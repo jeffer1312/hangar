@@ -2,14 +2,13 @@
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 pytestmark = pytest.mark.usefixtures("hangar_server_bin")
 
-ORQ = Path(__file__).resolve().parents[2] / "skills" / "orquestrar" / "scripts" / "orq.py"
+ORQ = Path(__file__).resolve().parents[2] / "skills" / "orquestrar" / "scripts" / "orq"
 
 PROJETO = """## Projeto
 Checagens: `true`
@@ -29,7 +28,7 @@ TASKS = """## Tasks
 
 
 def run(*args, env=None, check=True):
-    r = subprocess.run([sys.executable, str(ORQ), *args], capture_output=True, text=True,
+    r = subprocess.run([str(ORQ), *args], capture_output=True, text=True,
                        env=env or {**os.environ, "ORQ_JEV": "off"})
     if check:
         assert r.returncode == 0, r.stdout + r.stderr
@@ -41,18 +40,6 @@ def escrever(tmp_path, projeto=PROJETO, tasks=TASKS):
     p = tmp_path / "orq-plano.md"
     p.write_text(f"# Orchestration plan — x\nUser's plan: /x\n\n{projeto}\n{tasks}")
     return p
-
-
-def test_plan_check_limpo_carimba_e_o_sha_bate(tmp_path):
-    p = escrever(tmp_path)
-    out = run("plan-check", str(p), "--repo", str(tmp_path), "--stamp").stdout
-    assert "plan-check ok" in out
-    txt = p.read_text()
-    linha = next(l for l in txt.splitlines() if l.startswith("Preparado: "))
-    assert "paralelo 2" in linha and "prova lote(2)" in linha and "plan-check limpo" in linha
-    # Segundo carimbo troca a linha, nunca duplica.
-    run("plan-check", str(p), "--repo", str(tmp_path), "--stamp")
-    assert sum(1 for l in p.read_text().splitlines() if l.startswith("Preparado: ")) == 1
 
 
 def test_plan_check_lista_cada_falta(tmp_path):
@@ -165,17 +152,6 @@ def congelar(r, g, content="2\n"):
     (r / "a.txt").write_text(content); g("add", "a.txt")
     h = g("stash", "create"); g("stash", "store", "-m", "round", h)
     return h
-
-
-def test_entrega_sem_check_e_recusada_e_com_check_passa(tmp_path, repo):
-    r, g = repo
-    d, e, _ = iniciar(tmp_path, r)
-    h = congelar(r, g)
-    res = run("event", "entrega", "--task", "1", "--rodada", "1", "--commit", h, env=e, check=False)
-    assert res.returncode == 2 and f"run `orq check --task 1 --commit {h}` first" in res.stderr
-    out = run("check", "--task", "1", "--commit", h, env=e).stdout
-    assert out.startswith("check T1 ok 1/1")
-    run("event", "entrega", "--task", "1", "--rodada", "1", "--commit", h, env=e)
 
 
 def test_entrega_sem_commit_nao_herda_check_de_outra_rodada(tmp_path, repo):

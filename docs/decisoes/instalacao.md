@@ -353,7 +353,7 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   atende, antes de preparar as sessões; o `WATCHDOG=1` sai sempre nos 180 s seguintes e depois só é
   retido na quarta rodada de provas falha seguida. Se a unit de notify cair numa versão que sobe pelo
   Python (volta da atualização), o lançador avisa pronto e desliga o watchdog. A tarefa do Windows
-  religa até 999 vezes; o `rust_bins` e todo
+  religa até 999 vezes; o `scripts/hangar-server-lookup` e todo
   `sys.executable` gravado usam o caminho real. Hooks, atalhos, `plugin-dir`, skills e `⟦HANGAR⟧`
   gravam `~/.hangar/current` sem resolver o link, e toleram a pasta ausente por um instante.
 - **Hooks e atalhos chamam a cópia dos hooks, que a volta de versão não troca.** No pacote, o

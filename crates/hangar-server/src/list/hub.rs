@@ -842,9 +842,11 @@ fn guest_rows<'a>(rows: impl IntoIterator<Item = &'a SessionRow>, guest: &Guest)
         r.pair_lead = r.pair_lead.filter(|p| guest.sees(p));
         // A etiqueta é organização do dono, como a tarefa: só o par a vê.
         if guest.invite { (r.pair_task, r.pair_tag) = (None, None); }
+        // A descrição segue a tarefa do grupo: o convidado de convite não a vê.
+        if guest.invite { r.description = None; }
         (r.pair_external, r.pair_externals, r.then_target) = (None, None, None);
         // Renomear pela sugestão é do dono.
-        (r.rename_suggestion, r.rename_weak) = (None, false);
+        (r.rename_suggestion, r.rename_weak, r.description_suggestion) = (None, false, None);
         // O interruptor do continuar sozinho também.
         r.auto_continue_off = false;
         // Ocultar é organização da lista do dono.
@@ -1021,6 +1023,42 @@ pub(crate) fn unavailable_detail(e: &ListError) -> Value {
     }
 }
 
+async fn login_rows(service:Arc<crate::login_guests::Service>,produced:Produced,guest:crate::login_guests::store::Guest)->Result<Vec<SessionRow>,()> {
+    tokio::task::spawn_blocking(move||produced.rows.iter().filter(|row|service.store.visible(Some(&guest),&row.name,row.lifecycle_id.as_deref())).map(|row|SessionRow{ports:Vec::new(),rename_suggestion:None,rename_weak:false,description_suggestion:None,..row.clone()}).collect()).await.map_err(|_|())
+}
+
+async fn login_loop(mut sub:Subscription,service:Arc<crate::login_guests::Service>,token:String,out:mpsc::Sender<Bytes>) {
+    let start=tokio::time::Instant::now();
+    let mut refresh=tokio::time::interval(TICK);
+    let mut ping=tokio::time::interval_at(start+PING_EVERY,PING_EVERY);
+    let mut comment=tokio::time::interval_at(start+COMMENT_EVERY,COMMENT_EVERY);
+    let mut previous=None;let mut error=None;
+    loop {
+        let read=service.clone();let credential=token.clone();
+        let Some(guest)=tokio::task::spawn_blocking(move||read.store.lookup(credential.as_bytes())).await.ok().flatten() else{return};
+        let published=sub.rx.borrow_and_update().clone();
+        if let Some((code,frame))=&published.error {
+            if error!=Some(*code) {if !push(&out,frame.clone()).await{return;}error=Some(*code);}
+            previous=None;
+        }else if let Some(rows)=&published.rows {
+            error=None;
+            let Ok(rows)=login_rows(service.clone(),rows.clone(),guest).await else{let _=push(&out,error_frame("guests_worker_failed")).await;return;};
+            let Ok(json)=serde_json::to_string(&rows) else{return};
+            if previous.as_deref()!=Some(json.as_str()) {
+                if !push(&out,sse_frame("sessions",&json,None)).await{return;}
+                previous=Some(json);
+            }
+        }
+        tokio::select! {
+            _=out.closed()=>return,
+            _=refresh.tick()=>{},
+            _=ping.tick()=>if !push(&out,ping_frame()).await{return},
+            _=comment.tick()=>if !push(&out,comment_frame()).await{return},
+            changed=sub.rx.changed()=>if changed.is_err(){return},
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1143,6 +1181,22 @@ mod tests {
         let rows = guest_rows([&row], &guest);
         assert_eq!(rows.len(), 1);
         assert!(serde_json::to_value(&rows[0]).unwrap().get("ports").is_none());
+    }
+
+    /// A sugestão nunca chega ao convidado; a descrição só ao par, como a tarefa do grupo.
+    #[test]
+    fn a_guest_row_gets_the_description_only_as_a_pair_and_never_the_suggestion() {
+        let share: crate::share::store::Share = serde_json::from_value(json!({"id": "1", "session": "s", "life": null,
+            "created_at": 0.0, "code_expires_at": 0.0, "code_hash": "h"})).unwrap();
+        let row: SessionRow = serde_json::from_value(json!({"name": "s", "description": "Tela de login",
+            "description_suggestion": "Corrige o login", "pair_task": "ABC-1 Login"})).unwrap();
+        for invite in [true, false] {
+            let guest = Guest { token_hash: "t".into(), records: vec![share.clone()], invite };
+            let seen = &guest_rows([&row], &guest)[0];
+            assert_eq!(seen.description_suggestion, None, "invite={invite}");
+            assert_eq!(seen.description.is_some(), !invite, "invite={invite}");
+            assert_eq!(seen.description.is_some(), seen.pair_task.is_some(), "a descrição segue a tarefa do grupo");
+        }
     }
 
     #[test]
@@ -1331,41 +1385,5 @@ mod tests {
         let is_outbox = |f: &Bytes| f.starts_with(b"event: whatsapp_outbox\r\n");
         assert!(drain(owner_rx).await.iter().any(is_outbox));
         assert!(!drain(guest_rx).await.iter().any(is_outbox));
-    }
-}
-
-async fn login_rows(service:Arc<crate::login_guests::Service>,produced:Produced,guest:crate::login_guests::store::Guest)->Result<Vec<SessionRow>,()> {
-    tokio::task::spawn_blocking(move||produced.rows.iter().filter(|row|service.store.visible(Some(&guest),&row.name,row.lifecycle_id.as_deref())).map(|row|SessionRow{ports:Vec::new(),..row.clone()}).collect()).await.map_err(|_|())
-}
-
-async fn login_loop(mut sub:Subscription,service:Arc<crate::login_guests::Service>,token:String,out:mpsc::Sender<Bytes>) {
-    let start=tokio::time::Instant::now();
-    let mut refresh=tokio::time::interval(TICK);
-    let mut ping=tokio::time::interval_at(start+PING_EVERY,PING_EVERY);
-    let mut comment=tokio::time::interval_at(start+COMMENT_EVERY,COMMENT_EVERY);
-    let mut previous=None;let mut error=None;
-    loop {
-        let read=service.clone();let credential=token.clone();
-        let Some(guest)=tokio::task::spawn_blocking(move||read.store.lookup(credential.as_bytes())).await.ok().flatten() else{return};
-        let published=sub.rx.borrow_and_update().clone();
-        if let Some((code,frame))=&published.error {
-            if error!=Some(*code) {if !push(&out,frame.clone()).await{return;}error=Some(*code);}
-            previous=None;
-        }else if let Some(rows)=&published.rows {
-            error=None;
-            let Ok(rows)=login_rows(service.clone(),rows.clone(),guest).await else{let _=push(&out,error_frame("guests_worker_failed")).await;return;};
-            let Ok(json)=serde_json::to_string(&rows) else{return};
-            if previous.as_deref()!=Some(json.as_str()) {
-                if !push(&out,sse_frame("sessions",&json,None)).await{return;}
-                previous=Some(json);
-            }
-        }
-        tokio::select! {
-            _=out.closed()=>return,
-            _=refresh.tick()=>{},
-            _=ping.tick()=>if !push(&out,ping_frame()).await{return},
-            _=comment.tick()=>if !push(&out,comment_frame()).await{return},
-            changed=sub.rx.changed()=>if changed.is_err(){return},
-        }
     }
 }

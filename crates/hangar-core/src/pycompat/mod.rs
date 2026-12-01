@@ -1,6 +1,7 @@
 //! Texto e JSON com o comportamento do Python que os aparelhos e o backend esperam.
 use serde_json::Value;
 
+pub mod fnmatch;
 pub mod json_tree;
 mod json_writer;
 pub mod py;

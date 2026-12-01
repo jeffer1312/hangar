@@ -2,7 +2,7 @@
 
 Read-only in code from the user's "go ahead" to the end. Open and close the gate, verify every report against the repo, and maintain the contract. Read this page whole; open siblings only at the step that names them.
 
-`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq --dir <durable dir>`.
 
 ## Process
 
@@ -100,7 +100,7 @@ Done when branch is in user's hands, retrospective delivered, `orq event execuca
 > Sessions of this group: read the page of your role in ~/.claude/skills/orquestrar/references/ (executor.md, revisor.md, revisao-final.md, retrospectiva.md). Planner and arbiter invoke the `orquestrar` skill.
 > Branch: <branch> · Repo: <path>
 > Method: <name | none> · Executes with: <command | none> · Domain skill: <name | none> · Route: <audit | full>
-> Read with: ~/.claude/skills/orquestrar/scripts/orq.py --dir ~/.hangar/orq/<date>-<gid> read contract --task <N>
+> Read with: ~/.claude/skills/orquestrar/scripts/orq --dir ~/.hangar/orq/<date>-<gid> read contract --task <N>
 ```
 
 If `read contract` exits 3 or reports `contract over the cap`, trim common part under 8k chars (move specifics to `## Task N`) before next kick-off.

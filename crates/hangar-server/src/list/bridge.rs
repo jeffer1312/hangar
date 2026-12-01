@@ -676,6 +676,7 @@ impl ListBridge {
         }).await.map_err(|e| joined(e, "rodada parcial interrompida"))?;
         self.flush_notes();
         let Some((mut changed, effects)) = done else { return Ok(Partial::Unchanged) };
+        crate::session_description::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
         crate::dictation::rename_suggestion::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed).await;
         crate::auto_continue::fill_rows(&self.dirs()?.home, &self.env.mux, &mut changed, &self.facts.diag).await;
         let plugins = self.plugin_facts(&changed).await;
@@ -861,6 +862,7 @@ impl ListBridge {
         self.refresh_git(git_dirs);
         self.demote(effects);
         let mut rows = rows;
+        crate::session_description::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
         crate::dictation::rename_suggestion::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows).await;
         crate::auto_continue::fill_rows(&self.dirs()?.home, &self.env.mux, &mut rows, &self.facts.diag).await;
         self.project_plugins(&mut rows, &plugins);

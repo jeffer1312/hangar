@@ -130,6 +130,10 @@ pub fn rust_route(method: &Method, path: &str) -> bool {
     if matches!(*method, Method::POST | Method::DELETE) && tail == Some("rename-suggestion") {
         return true;
     }
+    // Descrição da sessão no cabeçalho (`session_description`): só o dono, nunca repassada.
+    if *method == Method::PUT && tail == Some("description") {
+        return true;
+    }
     // Consertar o hook de um aviso do Claude (`notice_actions`): só o dono, nunca repassada.
     if *method == Method::POST && matches!(tail, Some("notice/fix" | "notice/fix/preview")) {
         return true;

@@ -18,7 +18,7 @@ static MODES:[(&str,&str,&str);3] = [
 const DEFAULT_MODE:usize = 2;
 
 const JEV_MARK:&str = "HANGAR_JEV";
-/// `_JEV_TEXTO` do `runtime_config.py`.
+/// Campos do modelo auxiliar de texto do Jev no runtime-config e a variável de cada um.
 const JEV_TEXT:[(&str,&str);4] = [
     ("jev_texto_base_url","JEV_TEXTO_BASE_URL"),
     ("jev_texto_api_key","JEV_TEXTO_API_KEY"),
@@ -86,8 +86,7 @@ pub fn argv(meta:&Value) -> Result<Vec<String>,RuntimeError> {
     Ok(argv)
 }
 
-/// Regra do destino do Jev; muda junto com as outras cópias: `destino_jev` (`backend/app/runtime_config.py`),
-/// `voice::jev::destination` (`desktop-native/src/voice/jev.rs`) e `jev_config` (`skills/orquestrar/scripts/orq.py`).
+/// Regra do destino do Jev; muda junto com as outras cópias, listadas no CLAUDE.md ("Uma configuração do Jev…").
 fn jev_destination(key:&str,endpoint:&str,model:&str) -> (String,String) {
     let (endpoint,model) = (endpoint.trim(),model.trim());
     let or = |value:&str,fallback:&str|if value.is_empty() { fallback.to_owned() } else { value.to_owned() };

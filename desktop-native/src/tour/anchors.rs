@@ -47,10 +47,13 @@ pub const ROW_LAYOUT: &str = "row-layout";
 pub const GROUP_TAG: &str = "group-tag";
 /// A faixa de chips de filtro sob a busca da barra lateral; só existe com "Chips de filtro" e algum chip.
 pub const FILTER_CHIPS: &str = "filter-chips";
+/// A linha da descrição sob o nome, no cabeçalho da conversa; só existe para quem pode escrevê-la.
+pub const SESSION_DESCRIPTION: &str = "session-description";
 
 pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, SCHEDULED_TASKS, TOPBAR_REVIEWS,
-    SIDE_REVIEW, SIDE_MEDIA, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS, BROWSER_TABS, BROWSER_DOWNLOADS];
+    SIDE_REVIEW, SIDE_MEDIA, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
+    SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

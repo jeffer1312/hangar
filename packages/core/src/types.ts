@@ -90,6 +90,10 @@ export interface SessionInfo {
   rename_suggestion?: string | null;
   /** A sugestão saiu com pouco contexto: o servidor gera outra na próxima mensagem da pessoa. */
   rename_weak?: boolean;
+  /** Texto curto sob o nome no cabeçalho da conversa: escrito pela pessoa, por um agente ou pelo ppc. */
+  description?: string | null;
+  /** Descrição sugerida junto com o nome; só é gravada se a pessoa aceitar a sugestão. */
+  description_suggestion?: string | null;
   /** Fora da lista principal (oculta à mão ou parada além do prazo); o servidor só manda quando é `true`. */
   hidden_from_list?: boolean;
   /** Sem processo vivo; acorda na próxima mensagem. O servidor só manda quando é `true`. */
@@ -867,7 +871,7 @@ export interface PathDiff {
 }
 
 // ── Orquestração (GET /api/orq, /api/orq/{id}) ────────────────────────
-// Espelha as dataclasses de backend/app/orq.py. `eventos`/`eventos_execucao` só vêm no DETALHE —
+// Espelha o que `crates/hangar-server/src/orchestration/` responde. `eventos`/`eventos_execucao` só vêm no DETALHE —
 // a lista os corta pra não trafegar a linha do tempo inteira de toda execução.
 export interface OrqEvento {
   ts: string;

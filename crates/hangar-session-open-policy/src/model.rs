@@ -382,6 +382,13 @@ pub struct SessionSpec {
     /// "Agora não" do dono: a sugestão não volta nesta sessão.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rename_dismissed: bool,
+    /// Texto curto sob o nome no cabeçalho do chat, já normalizado (`normalize_description`). Um escritor
+    /// só, a rota `PUT /description`: quem regrava o registro a partir de um spec lido antes conserva o do disco.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Descrição que o modelo sugeriu junto com o nome; some com o nome sugerido (renomear ou "agora não").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_suggestion: Option<String>,
     /// Nasceu sem hooks (`SessionOpenRequest::disable_hooks`): a reabertura mantém.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hooks_off: bool,

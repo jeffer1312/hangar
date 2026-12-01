@@ -1882,6 +1882,45 @@ describe('subscribeExpoPushForServer', () => {
   });
 });
 
+describe('setSessionDescription', () => {
+  const b: Server = { id: 'b', label: 'Casa', baseUrl: 'https://b.test', token: 'token-b' };
+
+  it('grava por PUT na rota da sessão, no servidor dela, e devolve o texto normalizado', async () => {
+    const { setSessionDescription } = await import('./api');
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"description":"tela de login"}'));
+    expect(await setSessionDescription(b, 'api front', '  tela\n de   login ')).toBe('tela de login');
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith('https://b.test/api/sessions/api%20front/description', expect.objectContaining({
+      method: 'PUT',
+      body: JSON.stringify({ text: '  tela\n de   login ' }),
+      headers: expect.objectContaining({ Authorization: 'Bearer token-b' }),
+    }));
+  });
+
+  it('texto vazio apaga: a resposta null vira null', async () => {
+    const { setSessionDescription } = await import('./api');
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response('{"description":null}'));
+    expect(await setSessionDescription(b, 'x', '')).toBeNull();
+  });
+
+  it('a recusa por tamanho traz o código do servidor', async () => {
+    const { setSessionDescription } = await import('./api');
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({
+      detail: { code: 'description_too_long', params: {}, msg: 'longa demais' },
+    }), { status: 422 }));
+    await expect(setSessionDescription(b, 'x', 'a'.repeat(161))).rejects.toMatchObject({ status: 422, code: 'description_too_long' });
+  });
+
+  it('servidor sem a rota (404 sem código) vira a frase de máquina desatualizada; a sessão sumida mantém o código', async () => {
+    const { setSessionDescription } = await import('./api');
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () => new Response('Not Found', { status: 404 }));
+    await expect(setSessionDescription(b, 'x', 'a')).rejects.toMatchObject({ status: 404, code: 'session_description_unsupported' });
+    vi.spyOn(globalThis, 'fetch').mockImplementationOnce(async () => new Response(JSON.stringify({
+      detail: { code: 'erro_sessao_inexistente', params: {}, msg: 'x' },
+    }), { status: 404 }));
+    await expect(setSessionDescription(b, 'x', 'a')).rejects.toMatchObject({ status: 404, code: 'erro_sessao_inexistente' });
+  });
+});
+
 describe('ocultar da lista e ocultação automática', () => {
   const b: Server = { id: 'b', label: 'Casa', baseUrl: 'https://b.test', token: 'token-b' };
   const c: Server = { id: 'c', label: 'VPS', baseUrl: 'https://c.test', token: 'token-c' };

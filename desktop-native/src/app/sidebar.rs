@@ -128,7 +128,7 @@ struct MenuRead { target: Target, seq: u64, mute: Mute, branches: Option<Branche
 
 #[derive(Clone, Debug)]
 /// O renomear leva o número do pedido: resposta de um diálogo cancelado não fecha a tentativa seguinte na mesma sessão.
-pub(super) enum Write { Rename(String, u64), Mute(bool), Editor, Delete, Mode(bool), Reload, Account { path: String, label: String, engine_account: Option<String> }, Provider { label: String, request: hangar_api::session::ClaudeProviderSwitch }, DismissRename, AnotherRename, Hide, Show, Reopen { continue_turn: bool, lifecycle: Option<String> }, AutoContinue(bool), Dismiss(Option<String>) }
+pub(super) enum Write { Rename(String, u64), Mute(bool), Editor, Delete, Mode(bool), Reload, Account { path: String, label: String, engine_account: Option<String> }, Provider { label: String, request: hangar_api::session::ClaudeProviderSwitch }, DismissRename, AnotherRename, Hide, Show, Reopen { continue_turn: bool, lifecycle: Option<String> }, AutoContinue(bool), Dismiss(Option<String>), Description(String) }
 
 /// Gravações de git e o remover vínculo: o resultado é a notificação da sessão, já em texto.
 enum GitWrite { Pull, Checkout(String), StashCheckout(String), Unlink }
@@ -1305,7 +1305,7 @@ impl Hangar {
         self.write(target, Write::Dismiss(lifecycle), cx);
     }
 
-    fn write(&mut self, target: Target, what: Write, cx: &mut Context<Self>) {
+    pub(super) fn write(&mut self, target: Target, what: Write, cx: &mut Context<Self>) {
         let api = self.machine_api(&target.server).ok_or_else(|| self.machine_error(&target.server));
         let tell = self.sidebar_tell();
         let editor = matches!(what, Write::Editor).then(|| self.local_editor(api.clone().ok(), &target.name)).flatten();
@@ -1340,6 +1340,9 @@ impl Hangar {
                 Write::AutoContinue(enabled) => api.server_send(reqwest::Method::PUT, &["sessions", name.as_str(), "auto-continue"],
                     Some(json!({"enabled": enabled})), 15).await,
                 Write::Dismiss(life) => api.request(name, reqwest::Method::POST, &["dismiss"], life.as_deref().map(|id| ("lifecycle_id", id)), None, 15).await,
+                // Vazio apaga; o servidor apara e junta os espaços.
+                Write::Description(text) => api.server_send(reqwest::Method::PUT, &["sessions", name.as_str(), "description"],
+                    Some(json!({"text": text})), 15).await,
                 Write::Account { path, engine_account, .. } => api.act(name, &["conta"], Some(account_body(path, engine_account.as_deref())), false, crate::api::REOPEN_SECONDS).await,
                 Write::Provider { request, .. } => api.act(name, &["engine", "provider"], Some(json!(request)), false, crate::api::REOPEN_SECONDS).await,
             };
@@ -1804,6 +1807,7 @@ impl Hangar {
                             self.sidebar.leads_gen += 1;
                             self.persist(group_leads_path(), self.sidebar.leads_gen, &LEADS_WRITTEN, self.sidebar.group_leads.clone(), "sidebar_group_lead_not_saved");
                         }
+                        self.describe_after_rename(&target, &new, cx);
                         if in_dialog {
                             self.sidebar.editing = None;
                             window.close_dialog(cx);
@@ -1828,6 +1832,7 @@ impl Hangar {
                     }
                     (Write::Rename(..), Err(error)) => {
                         self.sidebar.renaming.remove(&target);
+                        self.session_description.after_rename.remove(&target);
                         // Sumiu da lista e o renomear falhou: aí sim ela foi encerrada.
                         if self.sidebar.lost.as_ref() == Some(&target) {
                             self.sidebar.lost = None;
@@ -1884,6 +1889,8 @@ impl Hangar {
                     (Write::AutoContinue(_), Ok(_)) => None,
                     (Write::AutoContinue(_), Err(error)) =>
                         Some(Notification::error(tr_shared("auto_continue_toggle_failed", &[("why", &Self::fetch_failure(&error))]))),
+                    (Write::Description(_), Ok(value)) => { self.description_saved(&target, &value, window, cx); None }
+                    (Write::Description(_), Err(error)) => Some(Notification::error(self.description_failed(&target, &error))),
                     (Write::Dismiss(_), Ok(_)) => None,
                     (Write::Dismiss(_), Err(error)) => {
                         self.sidebar.deleting.remove(&target);

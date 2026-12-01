@@ -30,8 +30,8 @@ pub fn is_openrouter(key: &str, endpoint: Option<&str>) -> bool {
     }
 }
 
-/// Endereço e modelo efetivos, pela mesma regra do servidor (`runtime_config.destino_jev`). No OpenRouter,
-/// `typesafe/jev-latest` ganha o `~` do apelido, sem o qual ele responde "does not exist".
+/// Endereço e modelo efetivos, pela regra do destino que o CLAUDE.md lista com as outras cópias. No
+/// OpenRouter, `typesafe/jev-latest` ganha o `~` do apelido, sem o qual ele responde "does not exist".
 pub fn destination(key: &str, endpoint: Option<&str>, model: Option<&str>) -> (Option<String>, Option<String>) {
     let (endpoint, model) = (endpoint.map(str::trim).filter(|v| !v.is_empty()), model.map(str::trim).filter(|v| !v.is_empty()));
     if is_openrouter(key, endpoint) {

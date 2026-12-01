@@ -1,10 +1,10 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   claudeAccountFolder,
   abbrevNum, attentionFeed, countAwaiting, effectiveGroupBy, fmtWhen, formatElapsed, groupSelectedByServer, initials, nextAwaiting,
   pedeMarcacao,
   projectKey, projectLabel, encodeCompareIds, parseCompareIds, latestAssistantEvent, resetsIn, relativeTime,
-  clusterByPair, railLabel, sortSessions, bubblesFromTail, ctxWindow, fileKind, fmtBytes, providerName, providerTag, isOrq,
+  clusterByPair, railLabel, sessionHeaderDescription, sortSessions, bubblesFromTail, ctxWindow, fileKind, fmtBytes, providerName, providerTag, isOrq,
   untrackedReason,
   summarizeText, summarizeToolInput, summarizeToolResult, toolPhase, toolGroupLabel, toolGroupCounts, toolGroupTitulo, splitTerminalRun, terminalFoldKind, terminalFoldTitle, toolVerbo, familiaTool,
   rotuloEstado,
@@ -406,14 +406,14 @@ describe('latestAssistantEvent', () => {
 });
 
 describe('resetsIn', () => {
-  const now = () => Date.now() / 1000;
+  const FIXED = Date.UTC(2026, 0, 1, 12);
+  beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(FIXED); });
+  afterEach(() => { vi.useRealTimers(); });
+  const now = () => FIXED / 1000;
   it('formata instante FUTURO como "em X" (o bug era cair em "agora")', () => {
-    // +5s de folga: o now() daqui e o Date.now() interno do resetsIn leem relógios com ms de
-    // diferença — sem folga o floor() caía pro degrau de baixo sempre que um ms virava entre as
-    // duas leituras ("em 6 d" em vez de "em 7 d"; flake real observado).
-    expect(resetsIn(now() + 7 * 86400 + 5)).toBe('em 7 d');
-    expect(resetsIn(now() + 2 * 3600 + 5)).toBe('em 2 h');
-    expect(resetsIn(now() + 30 * 60 + 5)).toBe('em 30 min');
+    expect(resetsIn(now() + 7 * 86400)).toBe('em 7 d');
+    expect(resetsIn(now() + 2 * 3600)).toBe('em 2 h');
+    expect(resetsIn(now() + 30 * 60)).toBe('em 30 min');
   });
   it('arredonda pra pelo menos 1 min e trata falsy/passado como vazio', () => {
     expect(resetsIn(now() + 20)).toBe('em 1 min');   // <1min -> não vira "em 0 min"
@@ -446,6 +446,18 @@ describe('fmtWhen', () => {
     expect(fmtWhen(ts)).toBe(new Date(ts * 1000).toLocaleString('en-US', { dateStyle: 'short', timeStyle: 'short' }));
     overwriteGetLocale(() => 'pt');
     expect(fmtWhen(ts)).toBe(new Date(ts * 1000).toLocaleString('pt-BR', { dateStyle: 'short', timeStyle: 'short' }));
+  });
+});
+
+describe('sessionHeaderDescription', () => {
+  it('a descrição vence a tarefa do grupo', () => {
+    expect(sessionHeaderDescription({ description: ' tela de login ', pair_task: 'ABC-1 tela' })).toBe('tela de login');
+  });
+
+  it('sem descrição cai na tarefa do grupo; sem as duas, nada', () => {
+    expect(sessionHeaderDescription({ description: '  ', pair_task: ' ABC-1 tela ' })).toBe('ABC-1 tela');
+    expect(sessionHeaderDescription({ description: null, pair_task: null })).toBeNull();
+    expect(sessionHeaderDescription({})).toBeNull();
   });
 });
 
@@ -1086,10 +1098,15 @@ describe('formatacao segue o idioma', () => {
   // teste (a tela escolhe via setLocale, mas em teste nao ha reload). As mensagens m.* leem
   // getLocale() a cada chamada, entao o hook cobre as duas pontas.
   it('relativeTime devolve "agora" em pt e "now" em en', () => {
-    overwriteGetLocale(() => 'pt');
-    expect(relativeTime(Date.now() / 1000)).toBe('agora');
-    overwriteGetLocale(() => 'en');
-    expect(relativeTime(Date.now() / 1000)).toBe('now');
+    const fixed = Date.UTC(2026, 0, 1, 12);
+    vi.useFakeTimers();
+    vi.setSystemTime(fixed);
+    try {
+      overwriteGetLocale(() => 'pt');
+      expect(relativeTime(fixed / 1000)).toBe('agora');
+      overwriteGetLocale(() => 'en');
+      expect(relativeTime(fixed / 1000)).toBe('now');
+    } finally { vi.useRealTimers(); }
   });
 
   it('intlLocale devolve etiqueta BCP-47 com regiao', () => {

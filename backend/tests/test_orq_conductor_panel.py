@@ -1,5 +1,4 @@
 """Painel do condutor (app/orq_conductor.py) e as rotas GET /api/orq e /api/orq/{id}/conductor."""
-import importlib.util
 import json
 import os
 import subprocess
@@ -33,7 +32,6 @@ class NativeConductor:
 
 orq_conductor = NativeConductor()
 
-ORQ_PY = Path(__file__).resolve().parents[2] / "skills" / "orquestrar" / "scripts" / "orq.py"
 AGORA = datetime.now().astimezone()
 
 
@@ -157,17 +155,6 @@ def test_units_outside_linux_is_unavailable():
     assert orq_conductor.units() is None
 
 
-def _orq_cli():
-    spec = importlib.util.spec_from_file_location("orq_cli", ORQ_PY)
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
-
-
-def test_limiar_do_veto_e_o_mesmo_do_orq():
-    assert orq_conductor.JEV_VETO_P == _orq_cli().VETO_P
-
-
 # ── rotas ───────────────────────────────────────────────────────────────────
 
 def test_condutor_valida_caminho_sem_exigir_eventos(monkeypatch, tmp_path):
@@ -185,5 +172,3 @@ def test_condutor_valida_caminho_sem_exigir_eventos(monkeypatch, tmp_path):
         answer = client.get(f"/api/orq/{invalid}/conductor")
         assert answer.status_code == 404
         assert answer.json()["detail"]["code"] == "erro_nao_encontrado"
-
-
