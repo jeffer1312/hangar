@@ -24,6 +24,12 @@ done
 case $sub in
     readiness|read|ball|done|team|log|batch|lock|screen|podar|prune-archive|proof|validate-events)
         root=$(CDPATH= cd -P -- "$here/../../.." && pwd -P)
+        # No Git Bash do Windows a skill é cópia em ~/.claude/skills: a raiz vira a versão em uso.
+        [ -f "$root/scripts/hangar-server-lookup" ] || root=$HOME/.hangar/current
+        if [ ! -f "$root/scripts/hangar-server-lookup" ]; then
+            echo 'orq: hangar-server-lookup não encontrado; atualize o Hangar' >&2
+            exit 2
+        fi
         . "$root/scripts/hangar-server-lookup"
         if ! hangar_server_find "$root"; then
             if [ "$HANGAR_SERVER_MISSING" = env ]; then

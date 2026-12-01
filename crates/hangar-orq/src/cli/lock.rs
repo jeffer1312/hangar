@@ -66,7 +66,8 @@ fn take(d: &Path, path: &Path, resource: &str, owner: &str, wait_min: f64) -> Re
                 let age = seconds(SystemTime::now()) - seconds(modified);
                 let minutes = (age / 60.).floor() as i64;
                 if held.as_deref() == Some(owner) {
-                    fs::File::open(path)?.set_modified(SystemTime::now())?;
+                    // Com escrita: no Windows, handle só de leitura não muda a data.
+                    fs::OpenOptions::new().write(true).open(path)?.set_modified(SystemTime::now())?;
                     return Ok(Report::line("already yours (renewed)"));
                 }
                 let held = held.unwrap_or_else(|| "None".into());

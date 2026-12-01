@@ -59,7 +59,8 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
 /// `Path.resolve()` sem `strict`: resolve o que existe e acrescenta o resto.
 pub(crate) fn resolve(path: &Path) -> PathBuf {
     if let Ok(real) = fs::canonicalize(path) {
-        return real;
+        // Sem o prefixo `\\?\` do Windows: o caminho vai impresso para a sessão.
+        return hangar_core::fs::without_verbatim(real);
     }
     let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
     match (absolute.parent(), absolute.file_name()) {

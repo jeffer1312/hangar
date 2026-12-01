@@ -72,7 +72,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         fs::create_dir(d.join("plano")).unwrap();
-        fs::write(d.join("orq.json"), format!(r#"{{"arbiter": "arb", "plan": "{}"}}"#, d.join("plano/p.md").display())).unwrap();
+        fs::write(d.join("orq.json"), json!({"arbiter": "arb", "plan": d.join("plano").join("p.md")}).to_string()).unwrap();
         fs::write(d.join("prova-lotes.jsonl"), "{\"ts\": \"x\", \"lote\": 1, \"tasks\": [1]}\n").unwrap();
         fs::write(
             d.join("prova-fila.jsonl"),
@@ -80,8 +80,9 @@ mod tests {
         )
         .unwrap();
         let line = take_batch(d).unwrap().unwrap();
-        let base = fs::canonicalize(d.join("plano")).unwrap();
-        assert_eq!(line, format!("lote 2: T2 {}/r/2.md 0123456789ab", base.display()));
+        let base = hangar_core::fs::without_verbatim(fs::canonicalize(d.join("plano")).unwrap());
+        let roteiro = run::normalize(&base.join("r").join("2.md"));
+        assert_eq!(line, format!("lote 2: T2 {} 0123456789ab", roteiro.display()));
         let lotes = fs::read_to_string(d.join("prova-lotes.jsonl")).unwrap();
         let last = lotes.lines().last().unwrap();
         assert!(last.starts_with("{\"ts\": \"") && last.ends_with("\", \"lote\": 2, \"tasks\": [2]}"), "{last}");

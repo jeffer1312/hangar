@@ -43,7 +43,9 @@ fn usage_errors_exit_2_with_the_orq_prefix() {
 #[test]
 fn a_missing_directory_is_an_orq_error() {
     let gone = report(&["--dir", "/nao/existe/orq-t9", "log", "x"]);
-    assert_eq!((gone.code, gone.err.as_str()), (2, "orq: directory does not exist: /nao/existe/orq-t9\n"));
+    let shown = run::normalize(std::path::Path::new("/nao/existe/orq-t9"));
+    assert_eq!(gone.code, 2);
+    assert_eq!(gone.err, format!("orq: directory does not exist: {}\n", shown.display()));
 }
 
 #[test]
@@ -64,11 +66,8 @@ fn log_read_journal_and_contract_through_the_dispatcher() {
     let d = dir.path().to_str().unwrap();
     let contract = dir.path().join("regras.md");
     std::fs::write(&contract, "# Contrato\ncomum\n\n## Task 1\nparte 1\n\n## Task 2\nparte 2\n").unwrap();
-    std::fs::write(
-        dir.path().join("orq.json"),
-        crate::cli::run::normalize(&contract).to_str().map(|c| format!(r#"{{"arbiter": "arb", "contract": "{c}"}}"#)).unwrap(),
-    )
-    .unwrap();
+    let config = serde_json::json!({"arbiter": "arb", "contract": contract});
+    std::fs::write(dir.path().join("orq.json"), config.to_string()).unwrap();
     assert_eq!(report(&["--dir", d, "log", "--task", "3", "decidi"]).out, "ok\n");
     for n in 0..20 {
         report(&["--dir", d, "log", format!("linha {n}").as_str()]);
