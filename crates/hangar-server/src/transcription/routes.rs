@@ -8,7 +8,7 @@ pub(crate) async fn configuration_snapshot(state: &AppState) -> Result<crate::co
         tracing::warn!(code = "transcription_config_unavailable", %error, "configuração de transcrição indisponível");
     })?;
     tokio::task::spawn_blocking(move || config.transcription_snapshot()).await.map_err(|error| {
-        tracing::warn!(code = "transcription_config_unavailable", %error, "leitura da configuração de transcrição falhou");
+        tracing::warn!(code = "transcription_config_unavailable", error = &error as &dyn std::error::Error, "leitura da configuração de transcrição falhou");
     })
 }
 
