@@ -99,6 +99,7 @@ pub fn sync_startup(service: &AccountService) {
         tracing::warn!(code = "harness_startup_agy_hooks_failed", %error, "hooks do Antigravity não conferidos na subida");
     }
     persona::sync_agy(&service.env.home);
+    claude_statusline::reconcile(&service.env);
 }
 
 pub fn sync_hooks(service: &AccountService, repo: &Path) -> Value {

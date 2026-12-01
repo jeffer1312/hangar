@@ -18,7 +18,7 @@ pub fn run(args: &[String]) -> ExitCode {
         .map(String::as_str)
         .filter(|v| matches!(*v, "skills" | "hooks" | "persona"))
     else {
-        eprintln!("uso: hangar-server harness-setup skills|hooks|persona [--repo CAMINHO] | statusline [--migrate]");
+        eprintln!("uso: hangar-server harness-setup skills|hooks|persona [--repo CAMINHO] | statusline");
         return ExitCode::from(2);
     };
     let env = AccountEnvironment::capture();

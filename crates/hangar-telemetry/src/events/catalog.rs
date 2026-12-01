@@ -247,7 +247,7 @@ pub const WARN_CODES: &[&str] = &[
     "groups_startup_skipped", "groups_store_failed", "guests_unreadable", "handoff_divider_unreadable",
     "harness_startup_agy_hooks_failed", "harness_startup_codex_hooks_failed", "harness_startup_failed",
     "harness_startup_hooks_failed", "harness_startup_kimi_engines_failed", "harness_startup_kimi_hooks_failed",
-    "harness_startup_no_root", "hidden_shell_kept", "hooks_copy_failed", "indice_custos_ilegivel",
+    "harness_startup_no_root", "harness_startup_statusline_failed", "hidden_shell_kept", "hooks_copy_failed", "indice_custos_ilegivel",
     "input_proof_read_failed", "integrations_key_bus", "integrations_key_bus_lost", "integrations_key_credman",
     "integrations_key_credman_thread", "integrations_key_dbus", "integrations_key_no_collection",
     "integrations_key_no_logon_session", "integrations_oauth_browser_launch_failed", "keyboard_loan_expired",

@@ -4408,7 +4408,10 @@ para o servidor anterior ao subcomando), que lê `runtime-config.json` sem backe
 respeita `CLAUDE_CONFIG_DIR`, faz backup e grava sem BOM. O comando gravado é
 `"~/.hangar/bin/hangar-hooks" claude-statusline`, a cópia que a volta de versão não rebaixa; na
 configuração compartilhada ele viaja na forma do script Node, que toda versão entende, e o destino novo o
-troca pelo subcomando. O passo de atualização (`--migrate`) só troca a barra que já é do Hangar. Preferência inválida não vira autorização
+troca pelo subcomando. A troca nas máquinas que já usam não é passo de atualização: passo roda antes da renovação do lançador
+(gravaria o caminho do `current`) e, no checkout, com o binário velho, e prova ou falha nele desfaz a
+atualização. Quem troca é a subida do servidor (`harness_setup::sync_startup`), depois da cópia dos hooks
+renovada, e só a barra que já é do Hangar; falha vai ao log (`harness_startup_statusline_failed`). Preferência inválida não vira autorização
 para sobrescrever a barra. Salvar só muda a preferência, não o comando atual.
 
 ## Marketplace nativo com outro nome (07/09/2026)

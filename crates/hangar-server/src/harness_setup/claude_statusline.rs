@@ -1,6 +1,6 @@
 //! `harness-setup statusline`: grava no `settings.json` do Claude Code a barra do Hangar, o subcomando
-//! `claude-statusline` pela cópia dos hooks (a que a volta de versão não rebaixa). Roda com o backend
-//! parado, pelos instaladores e pelo passo de atualização.
+//! `claude-statusline` pela cópia dos hooks (a que a volta de versão não rebaixa). Os instaladores o chamam
+//! com o backend parado; a subida do servidor reconcilia a barra que já é do Hangar (`reconcile`).
 use std::{fs, io, path::Path, process::ExitCode};
 
 use hangar_harness_hooks::status_line;
@@ -12,29 +12,20 @@ use crate::accounts::environment::AccountEnvironment;
 pub enum Outcome {
     /// A preferência da barra está desligada.
     Preserved,
-    /// `--migrate` e a barra gravada é da pessoa (ou não há barra).
+    /// Só a barra do Hangar seria trocada, e a gravada é da pessoa (ou não há barra).
     NotOurs,
     Unchanged,
     Written,
 }
 
-/// `statusline [--migrate]`. Sem `--migrate` grava como o instalador de antes, por cima do que houver;
-/// com ele, só troca a barra que já é do Hangar (o passo de atualização roda sozinho).
+/// `statusline`: grava como o instalador de antes, por cima do que houver.
 pub fn cli(args: &[String]) -> ExitCode {
-    let migrate = match args {
-        [] => false,
-        [flag] if flag == "--migrate" => true,
-        _ => {
-            eprintln!("uso: hangar-server harness-setup statusline [--migrate]");
-            return ExitCode::from(2);
-        }
-    };
+    if !args.is_empty() {
+        eprintln!("uso: hangar-server harness-setup statusline");
+        return ExitCode::from(2);
+    }
     let env = AccountEnvironment::capture();
-    let result = enabled(&env).and_then(|enabled| {
-        if !enabled { return Ok(Outcome::Preserved); }
-        let command = status_line_command(&env.home)?;
-        configure(&env.claude_base.join("settings.json"), &command, migrate)
-    });
+    let result = apply(&env, false);
     match result {
         Ok(Outcome::Preserved) => println!("Barra de status preservada conforme a preferência do Claude Code."),
         Ok(Outcome::NotOurs) => println!("Barra de status própria preservada."),
@@ -46,6 +37,24 @@ pub fn cli(args: &[String]) -> ExitCode {
         }
     }
     ExitCode::SUCCESS
+}
+
+fn apply(env: &AccountEnvironment, only_ours: bool) -> Result<Outcome, String> {
+    if !enabled(env)? { return Ok(Outcome::Preserved); }
+    let command = status_line_command(&env.home)?;
+    configure(&env.claude_base.join("settings.json"), &command, only_ours)
+}
+
+/// Na subida, depois do lançador renovado: a barra que já é do Hangar (a do Node ou a do Rust por outro
+/// caminho) passa a apontar para o programa dos hooks desta versão. Barra da pessoa fica; falha só vai ao
+/// log, nunca segura a subida.
+pub fn reconcile(env: &AccountEnvironment) {
+    match apply(env, true) {
+        Ok(Outcome::Written) => tracing::info!("barra de status do Claude Code apontada para o programa dos hooks"),
+        Ok(_) => {}
+        Err(error) => tracing::warn!(code = "harness_startup_statusline_failed", %error,
+            "barra de status do Claude Code não conferida na subida"),
+    }
 }
 
 /// O comando que esta máquina grava: `"<~/.hangar/bin/hangar-hooks>" claude-statusline`.
@@ -63,7 +72,7 @@ fn enabled(env: &AccountEnvironment) -> Result<bool, String> {
 
 /// Grava `command` no `statusLine` de `path`, com `.bak` do anterior; recusa quando o arquivo muda
 /// durante a escrita.
-pub fn configure(path: &Path, command: &str, migrate: bool) -> Result<Outcome, String> {
+pub fn configure(path: &Path, command: &str, only_ours: bool) -> Result<Outcome, String> {
     let before = match fs::read_to_string(path) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -74,7 +83,7 @@ pub fn configure(path: &Path, command: &str, migrate: bool) -> Result<Outcome, S
         Some(text) => serde_json::from_str(text).map_err(|error| error.to_string())?,
     };
     if !settings.is_object() { return Err("Objeto esperado".into()); }
-    if migrate && !status_line::command_of(&settings).is_some_and(status_line::is_ours) {
+    if only_ours && !status_line::command_of(&settings).is_some_and(status_line::is_ours) {
         return Ok(Outcome::NotOurs);
     }
     if !status_line::set(&mut settings, command) { return Ok(Outcome::Unchanged); }
@@ -137,7 +146,7 @@ mod tests {
     }
 
     #[test]
-    fn migrate_replaces_only_the_bar_of_the_hangar() {
+    fn only_ours_replaces_only_the_bar_of_the_hangar() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
         let own = r#"{"statusLine":{"type":"command","command":"bash ~/minha.sh"}}"#;
