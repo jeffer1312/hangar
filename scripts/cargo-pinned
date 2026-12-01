@@ -114,9 +114,10 @@ if [[ "${1:-}" == test && " $* " != *" --workspace "* && " $* " == *" hangar-ser
     for ((i=1; i<${#args[@]}; i++)); do
         case "${args[i]}" in
             --) break ;;
-            --release|-r|--locked|--offline|--frozen|--profile=*|--target=*|--target-dir=*|--manifest-path=*)
+            --release|-r|--locked|--offline|--frozen|--profile=*|--target=*|--target-dir=*|--manifest-path=*|--config=*|-Z?*)
                 auth+=("${args[i]}") ;;
-            --profile|--target|--target-dir|--manifest-path) auth+=("${args[i]}" "${args[i+1]}"); i=$((i+1)) ;;
+            --profile|--target|--target-dir|--manifest-path|--config|-Z)
+                auth+=("${args[i]}"); (( i + 1 < ${#args[@]} )) && auth+=("${args[i+1]}"); i=$((i+1)) ;;
         esac
     done
 fi
@@ -192,6 +193,7 @@ compila() {   # $@ = prefixo antes do nice: vazio ou o escopo com teto
     set -e
 }
 run_cargo() {
+    rm -f "$marca"
     compila "${teto[@]}"
     # A sonda passou mas o escopo não abriu (o cargo nem começou): compila de novo sem teto. Saída por
     # sinal (Ctrl-C, término) é interrupção, não escopo.

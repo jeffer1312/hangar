@@ -76,9 +76,9 @@ mkdir -p "$repo/crates/target/debug"
 
 # O cargo test não gera a biblioteca dinâmica do hangar-auth: ela sai antes, de um build com o mesmo perfil.
 (cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_CONTEUDO=v6 FAKE_LOG="$tmp/log" CARGO_BUILD_JOBS=2 \
-    "$P" test -p hangar-server --release --test it -- filtro) >/dev/null 2>&1 || { echo "FALHOU test saiu com erro"; falhou=1; }
-[[ "$(sed -n 1p "$tmp/log" 2>/dev/null)" == "build -p hangar-auth --lib --release -j 2 "* &&
-   "$(sed -n 2p "$tmp/log" 2>/dev/null)" == "test -p hangar-server --release --test it -- filtro "* ]] || \
+    "$P" test -p hangar-server --release --config x=1 -Zy --test it -- filtro) >/dev/null 2>&1 || { echo "FALHOU test saiu com erro"; falhou=1; }
+[[ "$(sed -n 1p "$tmp/log" 2>/dev/null)" == "build -p hangar-auth --lib --release --config x=1 -Zy -j 2 "* &&
+   "$(sed -n 2p "$tmp/log" 2>/dev/null)" == "test -p hangar-server --release --config x=1 -Zy --test it -- filtro "* ]] || \
     { echo "FALHOU test não compilou a biblioteca do hangar-auth antes, com o mesmo perfil"; falhou=1; }
 
 # Jobs e teto saem da memória livre: um job por 9 GB além de 2 GB de folga, entre 1 e o número de
