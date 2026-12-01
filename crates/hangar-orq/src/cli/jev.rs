@@ -1,4 +1,4 @@
-//! O Jev da triagem do `orq notify`: configuração, pedido e leitura da resposta, como no `orq.py`.
+//! O Jev do `orq notify` (triagem) e do `orq advance` (integração vermelha): configuração, pedido e leitura.
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -64,17 +64,20 @@ impl Answer {
 /// A configuração do Jev. Execução comum lê só o ambiente (e a chave antiga do `settings.json`);
 /// execução auto lê antes o `runtime-config.json` da conta, que a tela do Jev grava.
 pub(crate) fn config(auto: bool) -> Config {
-    let home = crate::common::home();
+    let config_dir = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|dir| !dir.is_empty()).map(PathBuf::from);
+    config_in(&crate::common::home(), config_dir, auto, |name| std::env::var(name).ok())
+}
+
+/// O `config` com a casa, a pasta da conta e o ambiente dados.
+pub(crate) fn config_in(home: &Path, config_dir: Option<PathBuf>, auto: bool, lookup: impl Fn(&str) -> Option<String>) -> Config {
     let runtime = if auto {
-        let base = std::env::var_os("CLAUDE_CONFIG_DIR")
-            .filter(|dir| !dir.is_empty())
-            .map_or_else(|| home.join(".claude"), PathBuf::from);
+        let base = config_dir.unwrap_or_else(|| home.join(".claude"));
         json_object(&base.join("runtime-config.json"))
     } else {
         Value::Null
     };
     let settings = json_object(&home.join(".claude").join("settings.json"));
-    resolve(&runtime, &settings["env"], |name| std::env::var(name).ok())
+    resolve(&runtime, &settings["env"], lookup)
 }
 
 /// Runtime-config acima do ambiente; chave, endereço e modelo vêm juntos da fonte que deu a chave.
@@ -305,12 +308,13 @@ mod tests {
 
     #[test]
     fn calibrated_questions_and_thresholds_do_not_change() {
-        // O mesmo hash do teste do orq.py: `json.dumps(JEV_QUESTIONS, sort_keys=True)`.
+        // O hash de `json.dumps(JEV_QUESTIONS, sort_keys=True)` medido na calibração.
         assert_eq!(
             crate::common::sha256(&pyjson::dumps(&QUESTIONS, true)),
             "ca05f591a55f640dd759536f4f33976a01a375f632c68ac345f39c62d1d4c22f"
         );
         assert_eq!((DISCARD_P, VETO_P, VETOES), (0.85, 0.40, ["context", "user", "problem", "deviation"]));
+        assert_eq!(VETO_P, hangar_core::orq_codec::conductor::JEV_VETO_P, "o painel do condutor e o orq vetam no mesmo limiar");
         let keys: Vec<&str> = QUESTIONS.as_object().unwrap().keys().map(String::as_str).collect();
         assert_eq!(keys, ["kind", "context", "user", "problem", "deviation"]);
     }
@@ -360,6 +364,52 @@ mod tests {
             env(&[("TYPESAFE_API_KEY", "sk-or-x"), ("JEV_ENDPOINT", "http://127.0.0.1:9/v1"), ("JEV_MODEL", "typesafe/jev-1.13")]),
         );
         assert_eq!((elsewhere.url.as_str(), elsewhere.model.as_str()), ("http://127.0.0.1:9/v1", "typesafe/jev-1.13"));
+        let bare = resolve(&json!({"jev_api_key": "k", "jev_endpoint": OPENROUTER_URL, "jev_model": ""}), &Value::Null, env(&[]));
+        assert_eq!(bare.model, OPENROUTER_MODEL, "endereço do OpenRouter nunca leva o nome da Typesafe");
+    }
+
+    /// Casa com a pasta `conta` e o runtime-config dela.
+    fn account(runtime: &str) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join("conta")).unwrap();
+        std::fs::write(home.path().join("conta/runtime-config.json"), runtime).unwrap();
+        home
+    }
+
+    #[test]
+    fn a_common_run_ignores_the_runtime_config() {
+        let home = account(r#"{"jev_api_key": "sk-or-v1-x", "jev_endpoint": "https://rc/v1", "jev_model": "rc-model"}"#);
+        let config = config_in(home.path(), Some(home.path().join("conta")), false, env(&[]));
+        assert_eq!(config, Config { key: String::new(), url: TYPESAFE_URL.into(), model: TYPESAFE_MODEL.into() });
+    }
+
+    #[test]
+    fn an_auto_run_reads_the_runtime_config_of_the_account() {
+        let home = account(r#"{"jev_api_key": "tk", "jev_endpoint": "https://jev.local/v1", "jev_model": "m1"}"#);
+        let config = config_in(home.path(), Some(home.path().join("conta")), true, env(&[]));
+        assert_eq!(config, Config { key: "tk".into(), url: "https://jev.local/v1".into(), model: "m1".into() });
+    }
+
+    #[test]
+    fn without_a_config_dir_the_runtime_config_comes_from_the_home() {
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(".claude")).unwrap();
+        std::fs::write(home.path().join(".claude/runtime-config.json"), r#"{"jev_api_key": "da-home"}"#).unwrap();
+        assert_eq!(config_in(home.path(), None, true, env(&[])).key, "da-home");
+    }
+
+    #[test]
+    fn crooked_account_files_count_as_absent_and_the_settings_key_counts() {
+        for crooked in ["[]", "{torto"] {
+            let home = account(crooked);
+            assert_eq!(config_in(home.path(), Some(home.path().join("conta")), true, env(&[])).key, "", "{crooked}");
+        }
+        let home = tempfile::tempdir().unwrap();
+        std::fs::create_dir(home.path().join(".claude")).unwrap();
+        std::fs::write(home.path().join(".claude/settings.json"), "[]").unwrap();
+        assert_eq!(config_in(home.path(), None, false, env(&[])).key, "");
+        std::fs::write(home.path().join(".claude/settings.json"), r#"{"env": {"TYPESAFE_API_KEY": "s"}}"#).unwrap();
+        assert_eq!(config_in(home.path(), None, false, env(&[])).key, "s");
     }
 
     #[test]

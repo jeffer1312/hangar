@@ -1,4 +1,4 @@
-//! O pedaço do argparse que o `orq.py` usa: opções longas com abreviação, `--x=v`, `--` e posicionais.
+//! O pedaço do argparse que o contrato do `orq` segue: opções longas com abreviação, `--x=v`, `--` e posicionais.
 use std::collections::HashMap;
 
 use hangar_core::orq_codec::integers::{Integer, literal_integer};

@@ -18,7 +18,7 @@ static MODES:[(&str,&str,&str);3] = [
 const DEFAULT_MODE:usize = 2;
 
 const JEV_MARK:&str = "HANGAR_JEV";
-/// `_JEV_TEXTO` do `runtime_config.py`.
+/// Campos do modelo auxiliar de texto do Jev no runtime-config e a variável de cada um.
 const JEV_TEXT:[(&str,&str);4] = [
     ("jev_texto_base_url","JEV_TEXTO_BASE_URL"),
     ("jev_texto_api_key","JEV_TEXTO_API_KEY"),

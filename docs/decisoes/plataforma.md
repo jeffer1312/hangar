@@ -1888,12 +1888,12 @@ Computer Use (`jev_windows_api_key`, gravada só no `env` do MCP) saiu: duas cha
 diferentes eram a confusão da tela, e com chave do OpenRouter o Computer Use respondia 401 porque
 tinha a TypeSafe fixa.
 
-- **Uma regra de destino, em seis cópias que precisam casar:** `destination` em
+- **Uma regra de destino, em cinco cópias que precisam casar:** `destination` em
   `crates/hangar-server/src/voice/jev.rs` (voz, que saiu do nativo para
   o servidor em 10/10/2026), `jev::destination` em `desktop-native/src/app/server_config.rs` (tela
   do Jev no nativo), `destinoDoJev` do `shell/jev_objetivo.cjs` (só o CLI fora de sessão),
-  `destination` em `crates/hangar-orq/src/cli/jev.rs` (triagem do `orq notify`, ver 01/12 abaixo),
-  o `jev_config` do `orq.py` (só o `advance`, até sair do Python) e `jev_destination` de
+  `destination` em `crates/hangar-orq/src/cli/jev.rs` (triagem do `orq notify` e integração
+  vermelha do `orq advance`, ver 01/12 abaixo; a cópia do `orq.py` saiu com ele) e `jev_destination` de
   `crates/hangar-server/src/runtime/codex_launch.rs`, chamada pelo `jev_env` (11/10/2026: o Rust monta o ambiente do Codex
   que ele lança e relança, e o `hangar-server` não tinha leitor do Jev; o `env_jev` do Python foi
   portado, nunca copiado do processo que morre). OpenRouter quando o

@@ -292,6 +292,11 @@ fn check_patch(d: &Path, ev: &Value) -> Result<(), Failure> {
 
 /// Grava com `ts` primeiro e as identidades das sessões que o evento nomeia.
 pub(crate) fn append(d: &Path, ev: Value) -> Result<Value, Failure> {
+    append_in(d, ev, &crate::common::home())
+}
+
+/// O `append` com a casa onde moram os sidecars das sessões.
+fn append_in(d: &Path, ev: Value, home: &Path) -> Result<Value, Failure> {
     let mut row = Map::new();
     row.insert("ts".into(), json!(run::now()));
     row.extend(ev.as_object().cloned().unwrap_or_default());
@@ -309,13 +314,13 @@ pub(crate) fn append(d: &Path, ev: Value) -> Result<Value, Failure> {
                 .filter(|(_, v)| !v.is_null())
                 .map(|(n, _)| n.as_str())
                 .collect();
-            ev["session_identities"] = Value::Object(capture_identities(d, &names)?);
+            ev["session_identities"] = Value::Object(capture_identities_in(d, &names, home)?);
         }
         "sessao_trocada" => {
             let to = field(&ev, "para").clone();
             if to.is_string() {
                 let to = py::py_str(&to);
-                if let Some(identity) = capture_identities(d, &[to.as_str()])?.remove(&to).filter(|i| crate::truthy(i)) {
+                if let Some(identity) = capture_identities_in(d, &[to.as_str()], home)?.remove(&to).filter(|i| crate::truthy(i)) {
                     ev["session_identity"] = identity;
                 }
             }
@@ -331,6 +336,10 @@ pub(crate) fn append(d: &Path, ev: Value) -> Result<Value, Failure> {
 
 /// A identidade durável de cada sessão nomeada; sem ela, o nome nunca associa outro trabalho.
 pub(crate) fn capture_identities(d: &Path, names: &[&str]) -> Result<Map<String, Value>, Failure> {
+    capture_identities_in(d, names, &crate::common::home())
+}
+
+fn capture_identities_in(d: &Path, names: &[&str], home: &Path) -> Result<Map<String, Value>, Failure> {
     let mut captured = Map::new();
     let mut seen: Vec<&str> = Vec::new();
     for name in names.iter().copied() {
@@ -341,7 +350,7 @@ pub(crate) fn capture_identities(d: &Path, names: &[&str]) -> Result<Map<String,
         let identity = if name.contains("::") {
             Err("cannot capture another server's session locally".to_owned())
         } else {
-            crate::identity::identity(&crate::common::home(), name, "tmux")
+            crate::identity::identity(home, name, "tmux")
         };
         match identity {
             Ok(identity) => {
@@ -463,6 +472,38 @@ mod tests {
         append(dir.path(), ev).unwrap();
         let text = std::fs::read_to_string(dir.path().join("eventos.jsonl")).unwrap();
         assert!(text.starts_with("{\"ts\": \"") && text.ends_with("\"tipo\": \"execucao_fim\", \"resultado\": \"concluída\"}\n"), "{text}");
+    }
+
+    /// Casa com o sidecar do Claude sem terminal de cada nome, com a chave `key-<nome>`.
+    fn home_with_sidecars(names: &[&str]) -> tempfile::TempDir {
+        let home = tempfile::tempdir().unwrap();
+        let sidecars = home.path().join(".hangar/claude-headless");
+        std::fs::create_dir_all(&sidecars).unwrap();
+        for name in names {
+            std::fs::write(sidecars.join(format!("{name}.json")), json!({"key": format!("key-{name}")}).to_string()).unwrap();
+        }
+        home
+    }
+
+    #[test]
+    fn a_task_start_records_both_session_identities() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_with_sidecars(&["ex1", "rev1"]);
+        let ev = json!({"tipo": "task_inicio", "task": 1, "titulo": "t1", "executor": "ex1", "par": "rev1"});
+        let ev = append_in(dir.path(), ev, home.path()).unwrap();
+        let identities = json!({"ex1": "claude:key-ex1", "rev1": "claude:key-rev1"});
+        assert_eq!(ev["session_identities"], identities);
+        let written = std::fs::read_to_string(dir.path().join("eventos.jsonl")).unwrap();
+        let row: Value = serde_json::from_str(written.trim()).unwrap();
+        assert_eq!(row["session_identities"], identities);
+    }
+
+    #[test]
+    fn a_session_swap_records_the_identity_of_who_comes_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = home_with_sidecars(&["arb2"]);
+        let ev = append_in(dir.path(), json!({"tipo": "sessao_trocada", "de": "arb", "para": "arb2"}), home.path()).unwrap();
+        assert_eq!(ev["session_identity"], json!("claude:key-arb2"));
     }
 
     #[test]

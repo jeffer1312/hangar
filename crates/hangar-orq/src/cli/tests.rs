@@ -13,20 +13,6 @@ fn report(args: &[&str]) -> Report {
 }
 
 #[test]
-fn router_routes_every_ported_subcommand() {
-    let router = std::fs::read_to_string(
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../skills/orquestrar/scripts/orq"),
-    )
-    .expect("o roteador mora em skills/orquestrar/scripts/orq");
-    let line = router
-        .lines()
-        .find(|l| l.trim_start().starts_with("readiness|"))
-        .expect("a linha do case com os subcomandos portados");
-    let routed: Vec<&str> = line.trim().trim_end_matches(')').split('|').collect();
-    assert_eq!(routed, PORTED);
-}
-
-#[test]
 fn usage_errors_exit_2_with_the_orq_prefix() {
     let missing = report(&[]);
     assert_eq!(missing.code, 2);
@@ -34,10 +20,6 @@ fn usage_errors_exit_2_with_the_orq_prefix() {
     let unknown = report(&["--dir", "/x", "nada"]);
     assert_eq!(unknown.code, 2);
     assert!(unknown.err.contains("orq: error: argument command: invalid choice: 'nada'"));
-    for sub in NOT_PORTED {
-        let not_yet = report(&[*sub, "x"]);
-        assert_eq!((not_yet.code, not_yet.err.starts_with(&format!("orq: {sub} ainda roda no orq.py"))), (2, true));
-    }
     assert_eq!(report(&["read", "tudo"]).code, 2);
     assert_eq!(report(&["ball", "-h"]).code, 0);
 }
@@ -99,6 +81,96 @@ fn notify_warning_goes_only_to_the_journal() {
     let journal = std::fs::read_to_string(dir.path().join("registro.md")).unwrap();
     assert!(journal.ends_with(" · aviso: [aviso] binário congelado abc\n"), "{journal}");
     assert_eq!(report(&["--dir", d, "notify"]).code, 2);
+}
+
+/// Execução com só o árbitro no `orq.json` e os eventos dados, em ordem.
+fn run_with(events: &[serde_json::Value]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("orq.json"), serde_json::json!({"arbiter": "arb"}).to_string()).unwrap();
+    let lines: String = events.iter().map(|e| format!("{e}\n")).collect();
+    std::fs::write(dir.path().join("eventos.jsonl"), lines).unwrap();
+    dir
+}
+
+fn task_start(task: u32, executor: &str, par: &str, ts: &str) -> serde_json::Value {
+    serde_json::json!({"ts": ts, "tipo": "task_inicio", "task": task, "titulo": "t", "executor": executor, "par": par})
+}
+
+fn delivery(task: u32) -> serde_json::Value {
+    serde_json::json!({"ts": "2026-12-01T10:01:00-03:00", "tipo": "entrega", "task": task, "rodada": 1})
+}
+
+/// A espera recusada sai 2, diz o motivo e não grava nada.
+fn wait_refused(dir: &tempfile::TempDir, args: &[&str], reason: &str) {
+    let d = dir.path().to_str().unwrap();
+    let mut call = vec!["--dir", d, "event", "espera"];
+    call.extend_from_slice(args);
+    let refused = report(&call);
+    assert_eq!(refused.code, 2, "{args:?}: {}{}", refused.out, refused.err);
+    assert!(refused.err.contains(reason), "{args:?}: {}", refused.err);
+    let events = std::fs::read_to_string(dir.path().join("eventos.jsonl")).unwrap();
+    assert!(!events.contains("\"espera\""), "{args:?}: {events}");
+}
+
+#[test]
+fn an_invalid_wait_is_refused_and_nothing_is_written() {
+    const T0: &str = "2026-12-01T10:00:00-03:00";
+    let cases: [(&[&str], &str); 5] = [
+        (&["--sessao", "rev1", "--ate", "2099-01-01T10:00:00+00:00", "--task", "9"], "Task 9 has no task_inicio"),
+        (&["--sessao", "stranger", "--ate", "2099-01-01T10:00:00+00:00"], "neither the arbiter nor a session"),
+        (&["--sessao", "rev1", "--ate", "2020-01-01T10:00:00+00:00"], "future ISO-8601"),
+        (&["--sessao", "rev1", "--ate", "tomorrow"], "future ISO-8601"),
+        (&["--sessao", "rev1", "--ate", "2099-01-01T10:00:00"], "future ISO-8601"),
+    ];
+    for (args, reason) in cases {
+        let dir = run_with(&[task_start(1, "exec1", "rev1", T0), delivery(1)]);
+        wait_refused(&dir, args, reason);
+    }
+    let ended = run_with(&[
+        task_start(1, "exec1", "rev1", T0),
+        delivery(1),
+        serde_json::json!({"ts": "2026-12-01T10:02:00-03:00", "tipo": "execucao_fim", "resultado": "done"}),
+    ]);
+    wait_refused(&ended, &["--sessao", "arb", "--ate", "2099-01-01T10:00:00+00:00", "--task", "1"], "the run has ended");
+    let other = run_with(&[task_start(1, "exec1", "rev1", T0), delivery(1), task_start(2, "exec2", "rev2", T0)]);
+    wait_refused(&other, &["--sessao", "exec2", "--ate", "2099-01-01T10:00:00+00:00", "--task", "1"], "executor or reviewer of Task 1");
+    // Entrega sem task_inicio não dá dono à Task.
+    let orphan = run_with(&[delivery(9)]);
+    wait_refused(&orphan, &["--sessao", "arb", "--ate", "2099-01-01T10:00:00+00:00", "--task", "9"], "Task 9 has no task_inicio");
+}
+
+#[test]
+fn a_wait_on_a_closed_task_is_refused_until_it_reopens() {
+    // Datas passadas: o `task_inicio` que reabre leva a hora de agora e precisa vir depois do fechamento.
+    let dir = run_with(&[
+        task_start(1, "exec1", "rev1", "2020-01-01T10:00:00-03:00"),
+        serde_json::json!({"ts": "2020-01-01T10:01:00-03:00", "tipo": "entrega", "task": 1, "rodada": 1}),
+        task_start(2, "exec1", "rev2", "2020-01-01T10:06:00-03:00"),
+    ]);
+    let closed = serde_json::json!({"ts": "2020-01-01T10:05:00-03:00", "task": 1, "hash": "abc"});
+    std::fs::write(dir.path().join("closed.jsonl"), format!("{closed}\n")).unwrap();
+    let args = ["--sessao", "exec1", "--ate", "2099-01-01T10:00:00+00:00", "--task", "1"];
+    wait_refused(&dir, &args, "Task 1 is not open");
+    let d = dir.path().to_str().unwrap();
+    let reopened = report(&["--dir", d, "event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "exec1", "--par", "rev1"]);
+    assert_eq!(reopened.code, 0, "{}", reopened.err);
+    let mut call = vec!["--dir", d, "event", "espera"];
+    call.extend_from_slice(&args);
+    let accepted = report(&call);
+    assert_eq!((accepted.out.as_str(), accepted.code), ("ok\n", 0), "{}", accepted.err);
+    let journal = std::fs::read_to_string(dir.path().join("registro.md")).unwrap();
+    assert!(journal.contains("espera T1 sessao=exec1 ate=2099-01-01T10:00:00+00:00"), "{journal}");
+}
+
+#[test]
+fn log_never_ends_a_wait() {
+    let dir = run_with(&[
+        task_start(1, "exec1", "rev1", "2026-12-01T10:00:00-03:00"),
+        serde_json::json!({"ts": "2026-12-01T10:01:00-03:00", "tipo": "espera", "sessao": "exec1", "ate": "2099-01-01T10:00:00+00:00"}),
+    ]);
+    let d = dir.path().to_str().unwrap();
+    assert_eq!(report(&["--dir", d, "log", "back from the user, nothing recorded yet"]).code, 0);
+    assert_eq!(crate::state::read(dir.path()).unwrap()["waiting"], serde_json::json!(["exec1"]));
 }
 
 #[test]

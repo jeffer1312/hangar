@@ -255,3 +255,77 @@ fn a_merge_that_hangs_is_killed_and_never_left_half_done() {
     assert!(!run.repo.join(".git").join("MERGE_HEAD").exists());
     assert_eq!(git(&run.repo, &["status", "--porcelain"]), "");
 }
+
+/// Execução auto cujo registro é uma pasta: o aviso ao árbitro para no registro, antes de chamar o
+/// hangar-send de verdade.
+fn crashing_run(repo: &Path) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("orq.json"), json!({"arbiter": "arb", "repo": repo, "auto": true}).to_string()).unwrap();
+    fs::create_dir(dir.path().join("registro.md")).unwrap();
+    dir
+}
+
+/// `[passo, task]` de cada `advance_falhou`.
+fn failures(d: &Path) -> Vec<Value> {
+    run::events(d)
+        .unwrap()
+        .into_iter()
+        .filter(|e| crate::kind(e) == "advance_falhou")
+        .map(|e| json!([e["passo"], e.get("task").cloned().unwrap_or(Value::Null)]))
+        .collect()
+}
+
+#[test]
+fn a_crashing_pass_is_reported_once_and_held_until_a_newer_close() {
+    let gone = tempfile::tempdir().unwrap();
+    let dir = crashing_run(&gone.path().join("nada"));
+    let d = dir.path();
+    let cfg = run::config(d).unwrap();
+    let first = passes(d, &cfg).unwrap();
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(first[0].starts_with("failed advance: OrqError: git branch --show-current"), "{first:?}");
+    // O árbitro soube que ela não se repete: a passada seguinte nem roda.
+    assert!(passes(d, &cfg).unwrap().is_empty());
+    assert_eq!(failures(d), [json!(["advance", null])]);
+    let newer = json!({"ts": "2999-01-01T00:00:00+00:00", "task": 1, "hash": "abc"});
+    run::append_line(&d.join("closed.jsonl"), &newer.to_string()).unwrap();
+    assert_eq!(passes(d, &cfg).unwrap().len(), 1);
+    assert_eq!(failures(d).len(), 2);
+}
+
+#[test]
+fn a_crash_outside_the_step_itself_is_still_a_failed_pass() {
+    let repo = tempfile::tempdir().unwrap();
+    let dir = crashing_run(repo.path());
+    fs::create_dir(dir.path().join("closed.jsonl")).unwrap();
+    let acts = passes(dir.path(), &run::config(dir.path()).unwrap()).unwrap();
+    assert_eq!(acts.len(), 1, "{acts:?}");
+    assert!(acts[0].starts_with("failed advance: "), "{acts:?}");
+    assert_eq!(failures(dir.path()), [json!(["advance", null])]);
+}
+
+#[test]
+fn a_crash_before_the_pass_is_reported_by_the_command() {
+    let repo = tempfile::tempdir().unwrap();
+    let dir = crashing_run(repo.path());
+    fs::create_dir(dir.path().join("advance.lock")).unwrap();
+    let none: [String; 0] = [];
+    let parsed = crate::cli::args::parse(&none, &[crate::cli::args::Opt::Flag("detach")], Some(&[])).unwrap().unwrap();
+    let report = advance(Some(dir.path().to_str().unwrap()), &parsed).unwrap();
+    assert_eq!(report.code, 1, "{}{}", report.out, report.err);
+    assert!(report.out.starts_with("failed advance: Error: "), "{}", report.out);
+    assert_eq!(failures(dir.path()), [json!(["advance", null])]);
+}
+
+/// A abertura leva `--jev` quando a tela do Jev gravou a chave no runtime-config da conta; o
+/// `open_task` decide por `!jev::config(true).key.is_empty()`.
+#[test]
+fn the_jev_key_the_settings_screen_wrote_opens_with_jev() {
+    let home = tempfile::tempdir().unwrap();
+    let account = home.path().join("cfg");
+    fs::create_dir(&account).unwrap();
+    fs::write(account.join("runtime-config.json"), r#"{"jev_api_key": "k"}"#).unwrap();
+    let with_jev = !crate::cli::jev::config_in(home.path(), Some(account), true, |_| None).key.is_empty();
+    let flags = open_flags(&json!({"provider": "claude"}), false, with_jev).unwrap();
+    assert!(flags.iter().any(|f| f == "--jev"), "{flags:?}");
+}

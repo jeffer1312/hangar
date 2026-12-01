@@ -1,20 +1,17 @@
-"""orq (skills/orquestrar/scripts/orq.py): o condutor da orquestração, rodado como CLI."""
-import hashlib
+"""orq (skills/orquestrar/scripts/orq) como CLI: os casos do condutor que os testes Rust ainda não cobrem."""
 import http.server
-import importlib.util
 import json
 import os
 import subprocess
 import threading
 import time
-from datetime import datetime
 from pathlib import Path
 
 import pytest
 
 pytestmark = pytest.mark.usefixtures("hangar_server_bin")
 
-ORQ = Path(__file__).resolve().parents[2] / "skills" / "orquestrar" / "scripts" / "orq.py"
+ORQ = Path(__file__).resolve().parents[2] / "skills" / "orquestrar" / "scripts" / "orq"
 
 
 @pytest.fixture
@@ -33,7 +30,7 @@ def env(tmp_path):
 
 
 def run(e, *args, check=True):
-    r = subprocess.run([str(ORQ.with_name("orq")), *args], env=e, capture_output=True, text=True)
+    r = subprocess.run([str(ORQ), *args], env=e, capture_output=True, text=True)
     if check:
         assert r.returncode == 0, r.stdout + r.stderr
     return r
@@ -54,7 +51,7 @@ def plano(tmp_path) -> str:
     p = tmp_path / "orq-plano.md"
     if not p.exists():
         p.write_text(PLANO)
-        subprocess.run([str(ORQ.with_name("orq")), "plan-check", str(p), "--repo", str(tmp_path),
+        subprocess.run([str(ORQ), "plan-check", str(p), "--repo", str(tmp_path),
                         "--stamp"], check=True, capture_output=True)
     return str(p)
 
@@ -65,68 +62,6 @@ def init(e, tmp_path, contract="", untouchable=(), flags=()):
     extra = [x for u in untouchable for x in ("--untouchable", u)]
     run(e, "init", "--arbiter", "arb", "--repo", str(tmp_path), "--contract", str(c), "--plan", plano(tmp_path),
         *extra, *flags)
-
-
-def test_event_valida_anexa_e_escreve_no_registro(env, tmp_path):
-    d, _, e = env
-    init(e, tmp_path)
-    run(e, "event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "ex", "--par", "rev")
-    ev = json.loads((d / "eventos.jsonl").read_text().splitlines()[-1])
-    assert ev["tipo"] == "task_inicio" and ev["task"] == 1 and "ts" in ev
-    assert "task_inicio T1" in (d / "registro.md").read_text()
-
-
-def test_event_invalido_recusa_e_nao_anexa(env, tmp_path):
-    d, _, e = env
-    init(e, tmp_path)
-    r = run(e, "event", "veredito", "--task", "1", "--rodada", "1", "--resultado", "talvez",
-            "--sessao", "rev", check=False)
-    assert r.returncode == 2 and "resultado" in r.stderr
-    assert not (d / "eventos.jsonl").exists()
-
-
-def test_ball_segue_a_rodada_a_troca_e_o_lote(env, tmp_path):
-    _, _, e = env
-    init(e, tmp_path)
-    ball = lambda: run(e, "ball").stdout.split()
-    assert ball() == []
-    run(e, "event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "ex", "--par", "rev")
-    assert ball() == ["ex"]
-    run(e, "event", "entrega", "--task", "1", "--rodada", "1", "--commit", "abc")
-    assert ball() == ["rev"]
-    run(e, "event", "veredito", "--task", "1", "--rodada", "1", "--resultado", "reprova", "--sessao", "rev")
-    assert ball() == ["ex"]
-    run(e, "event", "sessao_trocada", "--de", "ex", "--para", "ex2")
-    assert ball() == ["ex2"]
-    run(e, "event", "task_inicio", "--task", "2", "--titulo", "u", "--executor", "ey", "--par", "rev2")
-    assert sorted(ball()) == ["ex2", "ey"]
-    run(e, "event", "veredito", "--task", "2", "--rodada", "1", "--resultado", "devolvido", "--sessao", "rev2")
-    assert ball() == ["ex2"]
-    run(e, "event", "execucao_fim", "--resultado", "ok")
-    assert ball() == []
-
-
-def test_ball_retoma_depois_de_execucao_fim_sem_ressuscitar_task_velha(env, tmp_path):
-    _, _, e = env
-    init(e, tmp_path)
-    ball = lambda: run(e, "ball").stdout.split()
-    run(e, "event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "ex", "--par", "rev")
-    run(e, "event", "entrega", "--task", "1", "--rodada", "1", "--commit", "abc")
-    run(e, "event", "execucao_fim", "--resultado", "ok")
-    run(e, "event", "task_inicio", "--task", "2", "--titulo", "u", "--executor", "ey", "--par", "rev2")
-    assert ball() == ["ey"]
-    run(e, "event", "execucao_fim", "--resultado", "ok")
-    assert ball() == []
-
-
-def test_ball_com_arbitro_termina_no_arbitro_da_vez(env, tmp_path):
-    _, _, e = env
-    init(e, tmp_path)
-    assert run(e, "ball", "--with-arbiter").stdout.split() == ["arb"]
-    run(e, "event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "ex", "--par", "rev")
-    run(e, "event", "sessao_trocada", "--de", "arb", "--para", "arb2")
-    assert run(e, "ball", "--with-arbiter").stdout.split() == ["ex", "arb2"]
-    assert run(e, "ball").stdout.split() == ["ex"]
 
 
 def test_read_contract_da_parte_comum_e_so_a_task_pedida(env, tmp_path):
@@ -147,18 +82,6 @@ def test_contrato_acima_do_teto_entrega_a_task_com_aviso_e_codigo_3(env, tmp_pat
     assert r.returncode == 3
     assert r.stdout.splitlines()[0].startswith("WARNING: the contract's common part has 9001 characters")
     assert "só da Task 2" in r.stdout
-
-
-def test_lock_generico_e_screen_como_apelido(env, tmp_path):
-    d, _, e = env
-    init(e, tmp_path)
-    assert run(e, "lock", "take", "porta-8080", "--owner", "a", "--wait-min", "0").stdout.strip() == "taken"
-    assert (d / "lock-porta-8080.lock").read_text() == "a"
-    r = run(e, "lock", "take", "porta-8080", "--owner", "b", "--wait-min", "0", check=False)
-    assert r.returncode == 1 and "held by a" in r.stdout
-    run(e, "screen", "take", "--owner", "c", "--wait-min", "0")
-    assert (d / "screen.lock").read_text() == "c"
-    assert "porta-8080 taken by a" in (d / "registro.md").read_text()
 
 
 def test_init_recusa_contrato_acima_do_teto_e_a_task_longa_nao_conta(env, tmp_path):
@@ -193,44 +116,6 @@ def test_read_contract_ausente_sai_com_erro_do_orq(env, tmp_path):
     r = run(e, "read", "contract", "--task", "1", check=False)
     assert r.returncode == 2 and "orq: contract not found:" in r.stderr
     assert "Traceback" not in r.stderr
-
-
-def test_registro_gira_no_teto_de_caracteres(env, tmp_path):
-    d, _, e = env
-    init(e, tmp_path)
-    for i in range(45):
-        run(e, "event", "sessao_trocada", "--de", f"s{i}", "--para", "y" * 900)
-    assert (d / "registro-arquivo-1.md").exists()
-    # cada troca grava a linha do evento e a da identidade indisponível: o teto gira mais de uma vez
-    ultimo = max(d.glob("registro-arquivo-*.md"), key=lambda f: int(f.stem.rsplit("-", 1)[1]))
-    assert ultimo.name in (d / "registro.md").read_text().splitlines()[0]
-    assert (d / "registro.md").stat().st_size < 40_000
-
-
-def test_read_journal_da_as_ultimas_e_as_da_task(env, tmp_path):
-    d, _, e = env
-    init(e, tmp_path)
-    run(e, "event", "task_inicio", "--task", "7", "--titulo", "t", "--executor", "ex", "--par", "rev")
-    for i in range(20):
-        run(e, "event", "sessao_trocada", "--de", f"a{i}", "--para", f"b{i}")
-    out = run(e, "read", "journal", "--task", "7", "--last", "3").stdout.splitlines()
-    assert len(out) == 4 and "T7" in out[0] and "b19" in out[-1]
-
-
-def test_screen_trava_por_dono_e_expira(env, tmp_path):
-    d, _, e = env
-    init(e, tmp_path)
-    run(e, "screen", "take", "--owner", "a")
-    r = run(e, "screen", "take", "--owner", "b", "--wait-min", "0", check=False)
-    assert r.returncode == 1 and "held by a" in r.stdout
-    assert run(e, "screen", "release", "--owner", "b", check=False).returncode == 1
-    run(e, "screen", "release", "--owner", "a")
-    run(e, "screen", "take", "--owner", "b")
-    old = time.time() - 61 * 60
-    os.utime(d / "screen.lock", (old, old))
-    run(e, "screen", "take", "--owner", "c", "--wait-min", "0")
-    assert (d / "screen.lock").read_text() == "c"
-    assert "stale" in (d / "registro.md").read_text()
 
 
 @pytest.fixture
@@ -497,13 +382,6 @@ def test_notify_registra_antes_de_enviar_e_o_envio_falho_deixa_rastro(env, tmp_p
         assert f"notify → arbiter: {t}" in j
 
 
-def test_log_anexa_decisao_com_a_task(env, tmp_path):
-    d, _, e = env
-    init(e, tmp_path)
-    run(e, "log", "--task", "3", "decidi X")
-    assert "T3 decidi X" in (d / "registro.md").read_text()
-
-
 @pytest.fixture
 def jev_server():
     """Jev falso: devolve o `answers` que o teste pôs em `resp`, ou um status de erro."""
@@ -559,32 +437,6 @@ def test_sombra_consulta_registra_veto_e_acorda_igual(env, tmp_path, jev_server)
     assert jev_server["auth"] == "Bearer k"
 
 
-def test_jev_usa_endpoint_e_modelo_do_ambiente(env, tmp_path, jev_server):
-    d, log, e = env
-    init(e, tmp_path)
-    jev_server["resp"] = _answers("act", 0.9)
-    amb = {**e, "ORQ_JEV": "shadow", "TYPESAFE_API_KEY": "sk-or-x",
-           "JEV_ENDPOINT": jev_server["url"], "JEV_MODEL": "typesafe/jev-1.13-20260917"}
-    run(amb, "notify", "x")
-    assert jev_server["body"]["model"] == "typesafe/jev-1.13-20260917"
-    assert jev_server["auth"] == "Bearer sk-or-x"
-
-
-def test_pedido_leva_as_5_perguntas_calibradas(env, tmp_path, jev_server):
-    d, log, e = env
-    init(e, tmp_path)
-    jev_server["resp"] = _answers()
-    run(_jev_env(e, jev_server, "shadow"), "notify", "ok")
-    q = jev_server["body"]["questions"]
-    assert set(q) == {"kind", *VETOS}
-    assert q["kind"]["type"] == "choice" and all(q[k]["type"] == "noul" for k in VETOS)
-    assert q["kind"]["instructions"] == (
-        "A session of a software team sent this message to the team's coordinator. "
-        "Routine bookkeeping is automatic; the coordinator is needed only to decide "
-        "or act. What does the coordinator have to do with this message?")
-    assert jev_server["body"]["state"] == "ok"
-
-
 def test_ligado_descarta_informe_certo_sem_veto(env, tmp_path, jev_server):
     d, log, e = env
     init(e, tmp_path)
@@ -592,67 +444,6 @@ def test_ligado_descarta_informe_certo_sem_veto(env, tmp_path, jev_server):
     run(_jev_env(e, jev_server, "on"), "notify", "ok, recebido")
     assert sent(log) == []
     assert "(jev: no action) ok, recebido" in (d / "registro.md").read_text()
-
-
-def test_um_veto_acima_do_limite_acorda(env, tmp_path, jev_server):
-    d, log, e = env
-    init(e, tmp_path)
-    jev_server["resp"] = _answers(problem=0.5)
-    run(_jev_env(e, jev_server, "on"), "notify", "deu 401 no hangar-send")
-    assert sent(log) == ["arb deu 401 no hangar-send"]
-
-
-def test_limites_de_descarte_e_de_veto(env, tmp_path, jev_server):
-    d, log, e = env
-    init(e, tmp_path)
-    jev_server["resp"] = _answers(p=0.84)
-    run(_jev_env(e, jev_server, "on"), "notify", "quase")
-    assert sent(log) == ["arb quase"]
-    jev_server["resp"] = _answers(p=0.85, veto=0.40)
-    run(_jev_env(e, jev_server, "on"), "notify", "no limite")
-    assert sent(log) == ["arb quase"]
-    assert "(jev: no action) no limite" in (d / "registro.md").read_text()
-
-
-def test_veto_nan_fora_da_primeira_posicao_acorda(env, tmp_path, jev_server):
-    d, log, e = env
-    init(e, tmp_path)
-    jev_server["resp"] = _answers(deviation=float("nan"))
-    run(_jev_env(e, jev_server, "on"), "notify", "veto nan")
-    assert sent(log) == ["arb veto nan"]
-
-
-# The calibrated question set and thresholds: a changed word or number means measuring again.
-QUESTIONS_SHA256 = "ca05f591a55f640dd759536f4f33976a01a375f632c68ac345f39c62d1d4c22f"
-
-
-def test_perguntas_e_limites_calibrados_nao_mudam():
-    spec = importlib.util.spec_from_file_location("orq_pin", ORQ)
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    h = hashlib.sha256(json.dumps(m.JEV_QUESTIONS, sort_keys=True).encode()).hexdigest()
-    assert (h, m.DISCARD_P, m.VETO_P, m.JEV_VETOES) == (
-        QUESTIONS_SHA256, 0.85, 0.40, ("context", "user", "problem", "deviation"))
-
-
-def test_escolha_agir_acorda_mesmo_com_certeza(env, tmp_path, jev_server):
-    d, log, e = env
-    init(e, tmp_path)
-    jev_server["resp"] = _answers("act", 0.99, veto=0)
-    run(_jev_env(e, jev_server, "on"), "notify", "posso usar a tela?")
-    assert sent(log) == ["arb posso usar a tela?"]
-    assert json.loads((d / "jev-shadow.jsonl").read_text())["p"] == 0.0
-
-
-def test_resposta_sem_um_veto_acorda_o_arbitro(env, tmp_path, jev_server):
-    d, log, e = env
-    init(e, tmp_path)
-    resp = _answers()
-    del resp["deviation"]
-    jev_server["resp"] = resp
-    run(_jev_env(e, jev_server, "on"), "notify", "sem veto")
-    assert sent(log) == ["arb sem veto"]
-    assert json.loads((d / "jev-shadow.jsonl").read_text())["error"].startswith("KeyError")
 
 
 def test_jev_com_erro_json_torto_ou_sem_chave_acorda_o_arbitro(env, tmp_path, jev_server):
@@ -696,94 +487,6 @@ def test_settings_json_que_nao_e_objeto_acorda_o_arbitro(env, tmp_path, jev_serv
     run({**_jev_env(e, jev_server, "shadow"), "TYPESAFE_API_KEY": ""}, "notify", "y")
     assert sent(log) == ["arb y"]
     assert json.loads((d / "jev-shadow.jsonl").read_text())["error"] == "no key"
-
-
-@pytest.fixture
-def jev_cfg(tmp_path, monkeypatch):
-    """jev_config() com o ambiente limpo e o CLAUDE_CONFIG_DIR num tmp; devolve (módulo, pasta)."""
-    for k in ("TYPESAFE_API_KEY", "ORQ_JEV_URL", "JEV_ENDPOINT", "JEV_MODEL"):
-        monkeypatch.delenv(k, raising=False)
-    monkeypatch.setenv("HOME", str(tmp_path))
-    conta = tmp_path / "conta"
-    conta.mkdir()
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(conta))
-    spec = importlib.util.spec_from_file_location("orq_cfg", ORQ)
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m, conta
-
-
-def _runtime(conta, **campos):
-    (conta / "runtime-config.json").write_text(json.dumps(campos))
-
-
-def test_jev_config_sem_nada_e_a_typesafe_sem_chave(jev_cfg):
-    m, _ = jev_cfg
-    assert m.jev_config(auto=True) == {"key": "", "url": m.JEV_URL, "model": m.JEV_MODEL}
-
-
-def test_execucao_comum_ignora_o_runtime_config(jev_cfg):
-    m, conta = jev_cfg
-    _runtime(conta, jev_api_key="sk-or-v1-x", jev_endpoint="https://rc/v1", jev_model="rc-model")
-    assert m.jev_config() == {"key": "", "url": m.JEV_URL, "model": m.JEV_MODEL}
-
-
-def test_jev_config_le_o_runtime_config_da_conta(jev_cfg):
-    m, conta = jev_cfg
-    _runtime(conta, jev_api_key="tk", jev_endpoint="https://jev.local/v1", jev_model="m1")
-    assert m.jev_config(auto=True) == {"key": "tk", "url": "https://jev.local/v1", "model": "m1"}
-
-
-def test_jev_config_sem_config_dir_le_o_da_home(jev_cfg, tmp_path, monkeypatch):
-    m, _ = jev_cfg
-    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
-    (tmp_path / ".claude").mkdir()
-    _runtime(tmp_path / ".claude", jev_api_key="da-home")
-    assert m.jev_config(auto=True)["key"] == "da-home"
-
-
-def test_chave_openrouter_sem_endereco_usa_o_da_openrouter(jev_cfg):
-    m, conta = jev_cfg
-    _runtime(conta, jev_api_key="sk-or-v1-x", jev_endpoint="", jev_model="")
-    assert m.jev_config(auto=True) == {"key": "sk-or-v1-x", "url": "https://openrouter.ai/api/alpha/decisions",
-                              "model": "~typesafe/jev-latest"}
-
-
-def test_endereco_do_openrouter_nunca_leva_o_nome_da_typesafe(jev_cfg):
-    m, conta = jev_cfg
-    url = "https://openrouter.ai/api/alpha/decisions"
-    _runtime(conta, jev_api_key="sk-or-v1-x", jev_endpoint=url, jev_model="")
-    assert m.jev_config(auto=True)["model"] == "~typesafe/jev-latest"
-    _runtime(conta, jev_api_key="sk-or-v1-x", jev_endpoint=url, jev_model="typesafe/jev-latest")
-    assert m.jev_config(auto=True)["model"] == "~typesafe/jev-latest", "sem o til o OpenRouter recusa"
-
-
-def test_endereco_do_openrouter_nunca_leva_o_nome_da_typesafe(jev_cfg):
-    m, conta = jev_cfg
-    url = "https://openrouter.ai/api/alpha/decisions"
-    _runtime(conta, jev_api_key="sk-or-v1-x", jev_endpoint=url, jev_model="")
-    assert m.jev_config(auto=True)["model"] == "~typesafe/jev-latest"
-    _runtime(conta, jev_api_key="sk-or-v1-x", jev_endpoint=url, jev_model="typesafe/jev-latest")
-    assert m.jev_config(auto=True)["model"] == "~typesafe/jev-latest", "sem o til o OpenRouter recusa"
-
-
-def test_ambiente_vence_o_runtime_config(jev_cfg, monkeypatch):
-    m, conta = jev_cfg
-    _runtime(conta, jev_api_key="sk-or-v1-x", jev_endpoint="https://rc/v1", jev_model="rc-model")
-    monkeypatch.setenv("TYPESAFE_API_KEY", "env-key")
-    monkeypatch.setenv("JEV_ENDPOINT", "https://env/v1")
-    monkeypatch.setenv("JEV_MODEL", "env-model")
-    assert m.jev_config(auto=True) == {"key": "env-key", "url": "https://env/v1", "model": "env-model"}
-    monkeypatch.setenv("ORQ_JEV_URL", "http://127.0.0.1:1/t")
-    assert m.jev_config(auto=True)["url"] == "http://127.0.0.1:1/t"
-
-
-def test_runtime_config_torto_vale_como_ausente(jev_cfg):
-    m, conta = jev_cfg
-    (conta / "runtime-config.json").write_text("[]")
-    assert m.jev_config(auto=True)["key"] == ""
-    (conta / "runtime-config.json").write_text("{torto")
-    assert m.jev_config(auto=True)["key"] == ""
 
 
 def test_notify_comum_nao_le_a_chave_do_runtime_config(env, tmp_path, jev_server):
@@ -841,21 +544,6 @@ def test_envio_falho_deixa_notify_failed_no_registro(env, tmp_path):
     assert corpo[-1] == "notify FAILED: hangar-send arb failed (rc=3): sem rota"
 
 
-def test_envio_pendurado_vira_erro_no_prazo(tmp_path, monkeypatch):
-    spec = importlib.util.spec_from_file_location("orq_send", ORQ)
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    lento = tmp_path / "send-lento"
-    lento.write_text("#!/bin/sh\nexec sleep 5\n")
-    lento.chmod(0o755)
-    monkeypatch.setenv("ORQ_SEND", str(lento))
-    monkeypatch.setattr(m, "SEND_TIMEOUT_S", 0.2)
-    t0 = time.monotonic()
-    with pytest.raises(m.OrqError, match="did not answer"):
-        m.send("arb", "x")
-    assert time.monotonic() - t0 < 3
-
-
 def test_sombra_que_nao_grava_ainda_acorda_o_arbitro(env, tmp_path, jev_server):
     d, log, e = env
     init(e, tmp_path)
@@ -883,86 +571,6 @@ def test_evento_gravado_com_envio_falho_diz_como_reenviar(env, tmp_path):
     r = run(e2, "event", "veredito", "--task", "1", "--rodada", "2", "--resultado", "devolvido",
             "--sessao", "rev", "--motivo", "m", check=False)
     assert "Resend with: orq notify '[decisao] Task 1 round 2: devolvido. Report: m'" in r.stderr
-
-
-def _fecha(d, task):
-    """A linha que `orq commit` grava ao fechar a Task, sem passar pelo git."""
-    ts = datetime.now().astimezone().isoformat(timespec="seconds")
-    with (d / "closed.jsonl").open("a") as f:
-        f.write(json.dumps({"ts": ts, "task": task, "hash": "abc"}) + "\n")
-
-
-def _done(e):
-    return [tuple(l.split(" ", 1)) for l in run(e, "done").stdout.splitlines()]
-
-
-def test_done_lista_executor_de_task_fechada_e_quem_foi_trocado(env, tmp_path):
-    d, _, e = env
-    init(e, tmp_path)
-    run(e, "event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "ex1", "--par", "rev")
-    _fecha(d, 1)
-    run(e, "event", "task_inicio", "--task", "2", "--titulo", "u", "--executor", "ex2", "--par", "rev")
-    run(e, "event", "sessao_trocada", "--de", "ex2", "--para", "ex3")
-    assert _done(e) == [("ex1", "Task 1 closed"), ("ex2", "replaced by ex3")]
-
-
-def test_done_nunca_lista_dono_de_task_aberta_nem_o_arbitro_atual(env, tmp_path):
-    d, _, e = env
-    init(e, tmp_path)
-    run(e, "event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "ex1", "--par", "rev")
-    _fecha(d, 1)
-    run(e, "event", "task_inicio", "--task", "2", "--titulo", "u", "--executor", "rev", "--par", "ex1")
-    run(e, "event", "sessao_trocada", "--de", "arb", "--para", "arb2")
-    run(e, "event", "sessao_trocada", "--de", "arb2", "--para", "arb")
-    assert _done(e) == []
-
-
-def test_done_troca_so_lista_quem_foi_executor_ou_revisor(env, tmp_path):
-    # An arbiter swapped out may be the user's own coordinator session.
-    d, _, e = env
-    init(e, tmp_path)
-    run(e, "event", "sessao_trocada", "--de", "coord", "--para", "arb9")
-    run(e, "event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "ex1", "--par", "rev")
-    run(e, "event", "sessao_trocada", "--de", "ex1", "--para", "ex2")
-    run(e, "event", "sessao_trocada", "--de", "ex2", "--para", "ex3")
-    assert _done(e) == [("ex1", "replaced by ex2"), ("ex2", "replaced by ex3")]
-
-
-def test_done_nao_lista_arbitro_trocado_mesmo_sendo_revisor(env, tmp_path):
-    d, _, e = env
-    init(e, tmp_path)
-    run(e, "event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "ex1", "--par", "arb")
-    run(e, "event", "sessao_trocada", "--de", "arb", "--para", "arb2")
-    assert _done(e) == []
-
-
-def test_done_depois_do_fim_lista_o_time_e_trabalho_retomado_desfaz(env, tmp_path):
-    d, _, e = env
-    init(e, tmp_path)
-    run(e, "event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "ex1", "--par", "rev")
-    run(e, "event", "execucao_fim", "--resultado", "concluida")
-    assert sorted(_done(e)) == [("ex1", "execution ended"), ("rev", "execution ended")]
-    run(e, "event", "task_inicio", "--task", "2", "--titulo", "u", "--executor", "ex2", "--par", "rev")
-    assert _done(e) == []
-
-
-def test_done_ignora_task_fechada_que_nao_esta_nos_eventos(env, tmp_path):
-    d, _, e = env
-    init(e, tmp_path)
-    _fecha(d, 9)
-    assert _done(e) == []
-
-
-def test_team_e_os_donos_de_task_aberta_e_o_arbitro_e_nao_cruza_com_done(env, tmp_path):
-    d, _, e = env
-    init(e, tmp_path)
-    run(e, "event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "ex1", "--par", "rev1")
-    _fecha(d, 1)
-    run(e, "event", "task_inicio", "--task", "2", "--titulo", "u", "--executor", "ex2", "--par", "rev2")
-    run(e, "event", "entrega", "--task", "2", "--rodada", "1", "--commit", "abc")
-    time_ = run(e, "team").stdout.split()
-    assert time_ == ["ex2", "rev2", "arb"]
-    assert _done(e) == [("ex1", "Task 1 closed"), ("rev1", "Task 1 closed")]
 
 
 def _stash(g, r, content="2\n"):
@@ -1058,17 +666,6 @@ def test_commit_so_depois_da_prova_aprovada(env, repo, tmp_path):
     assert "ok" in run(e, "commit", "--task", "1", "--hash", head).stdout
 
 
-def test_fase_fora_do_vocabulario_e_recusada(env, tmp_path):
-    d, log, e = env
-    init(e, tmp_path)
-    run(e, "event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "ex", "--par", "rev")
-    bad = run(e, "event", "entrega", "--task", "1", "--rodada", "1", "--fase", "tela",
-              "--commit", "abc", check=False)
-    assert bad.returncode != 0
-    assert "fase" in bad.stdout + bad.stderr
-    assert '"tela"' not in (d / "eventos.jsonl").read_text()
-
-
 def test_veredito_sem_a_fase_da_entrega_e_recusado(env, repo, tmp_path):
     d, log, e = env
     r, g = repo
@@ -1101,12 +698,6 @@ def test_prova_grava_o_stash_inteiro_mesmo_com_prefixo(env, repo, tmp_path):
 
 # ── orquestrar-auto: init --auto, linha do tempo e triagem ──────────────────
 
-def _orq_mod():
-    spec = importlib.util.spec_from_file_location("orq_auto", ORQ)
-    m = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(m)
-    return m
-
 
 def linha_do_tempo(d):
     p = d / f"timeline-{d.name}.jsonl"
@@ -1117,7 +708,7 @@ def test_init_auto_grava_a_marca_e_os_modos(env, tmp_path):
     d, _, e = env
     init(e, tmp_path, flags=("--auto",))
     cfg = json.loads((d / "orq.json").read_text())
-    assert (cfg["auto"], cfg["jev"], cfg["regex"]) == (True, _orq_mod().AUTO_JEV_DEFAULT, "shadow")
+    assert (cfg["auto"], cfg["jev"], cfg["regex"]) == (True, "on", "shadow")
     init(e, tmp_path, flags=("--auto", "--jev", "on", "--regex", "on"))
     cfg = json.loads((d / "orq.json").read_text())
     assert (cfg["jev"], cfg["regex"]) == ("on", "on")
@@ -1173,13 +764,6 @@ def test_auto_grava_o_remetente_do_recado(env, tmp_path):
     assert sent(log)[0] == "arb [decisao] T4: pode?"
 
 
-def test_linha_do_orquestrador_nao_leva_from(env, tmp_path):
-    d, _, e = env
-    init(e, tmp_path, flags=("--auto",))
-    _orq_mod().timeline(d, "advance", "T1 fechada → integração verde", 1)
-    assert "from" not in linha_do_tempo(d)[0]
-
-
 def test_entrega_em_execucao_auto_vira_linha_do_tempo(env, tmp_path):
     d, _, e = env
     init(e, tmp_path, flags=("--auto",))
@@ -1189,44 +773,6 @@ def test_entrega_em_execucao_auto_vira_linha_do_tempo(env, tmp_path):
     # O spawn_advance que falha grava outra linha depois: procurar pela frase, nunca por [-1].
     assert {"kind": "advance", "task": 4, "text": "T4 entregou a rodada 2 · 3b799e6"}.items() <= next(
         l for l in linha_do_tempo(d) if l["text"].startswith("T4 entregou")).items()
-
-
-def test_jev_grava_as_probabilidades_da_escolha(env, tmp_path, jev_server):
-    d, _, e = env
-    init(e, tmp_path)
-    jev_server["resp"] = {**_answers("act", 0.94), "kind": {"choice": "act",
-                          "probabilities": {"act": 0.94, "nothing": 0.06}}}
-    run(_jev_env(e, jev_server, "shadow"), "notify", "preciso da tela, posso usar?")
-    r = json.loads((d / "jev-shadow.jsonl").read_text())
-    assert r["probs"] == {"act": 0.94, "nothing": 0.06} and r["p"] == 0.0
-
-
-def test_ids_da_sessao_pelo_sidecar(tmp_path, monkeypatch):
-    monkeypatch.setenv("HOME", str(tmp_path))
-    fake = tmp_path / "bin"   # o tmux do fallback nunca enxerga as sessões reais da máquina
-    fake.mkdir()
-    (fake / "tmux").write_text("#!/bin/sh\nexit 1\n")
-    (fake / "tmux").chmod(0o755)
-    monkeypatch.setenv("PATH", f"{fake}{os.pathsep}{os.environ['PATH']}")
-    side = tmp_path / ".hangar" / "claude-headless"
-    side.mkdir(parents=True)
-    (side / "w-t4.json").write_text(json.dumps({"name": "w-t4", "provider": "claude",
-        "session_id": "de3d45d5-a9c1-436b-b324-607f23b74058", "config_dir": "/home/x/.claude-200-01"}))
-    cx = tmp_path / ".hangar" / "codex-sessions"
-    cx.mkdir(parents=True)
-    (cx / "w-arbiter.json").write_text(json.dumps({"name": "w-arbiter", "provider": "codex",
-        "thread_id": "01a0efc7-25ef-7ee0-b078-1d31dc2c7c7d", "codex_home": "/home/x/.codex-j", "rollout_path": ""}))
-    d = tmp_path / "run"
-    d.mkdir()
-    m = _orq_mod()
-    m._record_session(d, "w-t4", "executor", 4)
-    m._record_session(d, "w-arbiter", "arbitro", None)
-    m._record_session(d, "sumiu", "revisor", 4)   # sem sidecar nem pane: grava o nome, ids nulos
-    a, b, c = [json.loads(l) for l in (d / "sessions.jsonl").read_text().splitlines()]
-    assert (a["provider"], a["session_id"], a["config_dir"], a["role"], a["task"]) == (
-        "claude", "de3d45d5-a9c1-436b-b324-607f23b74058", "/home/x/.claude-200-01", "executor", 4)
-    assert (b["provider"], b["thread_id"], b["codex_home"]) == ("codex", "01a0efc7-25ef-7ee0-b078-1d31dc2c7c7d", "/home/x/.codex-j")
-    assert c["name"] == "sumiu" and c["session_id"] is None
 
 
 def test_auto_regex_ligada_descarta_com_texto_inteiro(env, tmp_path):
@@ -1297,14 +843,3 @@ def test_auto_envio_falho_vira_falha_na_linha_do_tempo(env, tmp_path):
     assert r.returncode == 2
     [t] = linha_do_tempo(d)
     assert t["kind"] == "failed" and t["text"].endswith(": Peço a tela")
-
-
-def test_timeline_recusa_tipo_desconhecido_e_so_escreve_em_auto(tmp_path):
-    m = _orq_mod()
-    with pytest.raises(ValueError):
-        m.timeline(tmp_path, "sei-la", "x")
-    m.timeline(tmp_path, "notice", "sem orq.json")
-    (tmp_path / "orq.json").write_text(json.dumps({"auto": True}))
-    m.timeline(tmp_path, "advance", "T1 integrada", task=1)
-    [t] = [json.loads(l) for l in (tmp_path / f"timeline-{tmp_path.name}.jsonl").read_text().splitlines()]
-    assert (t["kind"], t["text"], t["task"]) == ("advance", "T1 integrada", 1) and "ts" in t

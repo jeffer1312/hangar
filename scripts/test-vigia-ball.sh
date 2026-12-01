@@ -165,7 +165,7 @@ retenta "MAY be looping"
 
 # `orq screen take` repetido é a fila da tela, não laço: nem alarme nem aviso à sessão.
 novo fila-tela; orq event task_inicio --task 1 --titulo x --executor exec1 --par rev1
-printf '%s' '[{"kind":"tool_use","tool_input":{"command":"python3 ~/.claude/skills/orquestrar/scripts/orq.py --dir /x screen take --owner ex --wait-min 9"}}]' > "$t/history.json"
+printf '%s' '[{"kind":"tool_use","tool_input":{"command":"~/.claude/skills/orquestrar/scripts/orq --dir /x screen take --owner ex --wait-min 9"}}]' > "$t/history.json"
 REP=1 vigia
 grep -q "/api/sessions/exec1/history" "$t/urls" || fail "o detector de laço não leu o histórico"
 if grep -q "MAY be looping" "$t/sent.log" "$t/out"; then fail "a fila da tela virou alarme de laço"; fi
@@ -173,7 +173,7 @@ if grep -q "You repeat the SAME command" "$t/sent.log"; then fail "a fila da tel
 
 # `orq lock take <recurso>` repetido é a mesma fila, agora para qualquer recurso.
 novo fila-trava; orq event task_inicio --task 1 --titulo x --executor exec1 --par rev1
-printf '%s' '[{"kind":"tool_use","tool_input":{"command":"python3 ~/.claude/skills/orquestrar/scripts/orq.py --dir /x lock take db --owner ex --wait-min 9"}}]' > "$t/history.json"
+printf '%s' '[{"kind":"tool_use","tool_input":{"command":"~/.claude/skills/orquestrar/scripts/orq --dir /x lock take db --owner ex --wait-min 9"}}]' > "$t/history.json"
 REP=1 vigia
 grep -q "/api/sessions/exec1/history" "$t/urls" || fail "o detector de laço não leu o histórico (trava)"
 if grep -q "MAY be looping" "$t/sent.log" "$t/out"; then fail "a fila da trava virou alarme de laço"; fi

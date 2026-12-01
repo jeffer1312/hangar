@@ -1,6 +1,6 @@
-//! `hangar-server orq`: o condutor da orquestração, subcomando a subcomando, no lugar do `orq.py`.
-//! Flags, saídas, códigos de saída e o prefixo `orq: ` no stderr são os do `orq.py`: o roteador
-//! `skills/orquestrar/scripts/orq` manda para cá só o que está em [`PORTED`].
+//! `hangar-server orq`: o condutor da orquestração, chamado pelo roteador `skills/orquestrar/scripts/orq`.
+//! Flags, saídas, códigos de saída e o prefixo `orq: ` no stderr seguem o contrato que as páginas da
+//! skill e os scripts já gravados usam.
 mod advance;
 mod args;
 mod batch;
@@ -27,8 +27,8 @@ use std::process::ExitCode;
 
 use args::{Opt, Parsed};
 
-/// Subcomandos atendidos aqui; o roteador repete esta lista (o teste `router_routes_every_ported_subcommand` confere).
-pub const PORTED: &[&str] = &[
+/// Os subcomandos do `orq`.
+pub const COMMANDS: &[&str] = &[
     "readiness",
     "read",
     "ball",
@@ -53,9 +53,6 @@ pub const PORTED: &[&str] = &[
     "advance",
 ];
 
-/// Os que ainda rodam no `orq.py`: nome conhecido, mas recusado aqui com o caminho certo.
-const NOT_PORTED: &[&str] = &[];
-
 const USAGE: &str = "usage: orq [-h] [--dir DIR] <command> ...";
 
 /// O que um subcomando devolve: as saídas inteiras e o código, escritos só no fim.
@@ -66,7 +63,7 @@ pub(crate) struct Report {
     pub(crate) code: u8,
 }
 
-/// Falhas com o código do `orq.py`: `OrqError` e uso errado saem 2; exceção não prevista, 1.
+/// Falhas com o código de sempre do `orq`: `OrqError` e uso errado saem 2; exceção não prevista, 1.
 #[derive(Debug)]
 pub(crate) enum Failure {
     Orq(String),
@@ -131,15 +128,10 @@ fn failed(failure: Failure) -> Report {
 fn dispatch(args: &[String]) -> Result<Command, Failure> {
     let (dir, sub, rest) = split_global(args)?;
     let Some(sub) = sub else {
-        return Ok(Command::Done(Report::line(format!("{USAGE}\n\n{}", PORTED.join(", ")))));
+        return Ok(Command::Done(Report::line(format!("{USAGE}\n\n{}", COMMANDS.join(", ")))));
     };
-    if NOT_PORTED.contains(&sub.as_str()) {
-        return Err(Failure::Orq(format!(
-            "{sub} ainda roda no orq.py: chame pelo roteador skills/orquestrar/scripts/orq"
-        )));
-    }
-    if !PORTED.contains(&sub.as_str()) {
-        let choices: Vec<String> = PORTED.iter().chain(NOT_PORTED).map(|c| format!("'{c}'")).collect();
+    if !COMMANDS.contains(&sub.as_str()) {
+        let choices: Vec<String> = COMMANDS.iter().map(|c| format!("'{c}'")).collect();
         return Err(Failure::Usage(format!(
             "argument command: invalid choice: '{sub}' (choose from {})",
             choices.join(", ")
@@ -180,12 +172,12 @@ fn dispatch(args: &[String]) -> Result<Command, Failure> {
         "review-package" => review::review_package(dir, &parsed)?,
         "notify" => notify::notify(dir, &parsed)?,
         "advance" => advance::advance(dir, &parsed)?,
-        _ => unreachable!("todo subcomando de PORTED tem ramo"),
+        _ => unreachable!("todo subcomando de COMMANDS tem ramo"),
     };
     Ok(Command::Done(report))
 }
 
-/// `--dir` só antes do subcomando, como no argparse do `orq.py`.
+/// `--dir` só antes do subcomando, como no argparse.
 fn split_global(args: &[String]) -> Result<(Option<String>, Option<String>, &[String]), Failure> {
     let mut dir = None;
     let mut i = 0;

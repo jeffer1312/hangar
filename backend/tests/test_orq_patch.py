@@ -72,22 +72,6 @@ def test_corrige_desligado_quando_o_plano_diz_zero_ou_nao_tem_plano(tmp_path, re
     assert res.returncode == 2 and "off in the plan" in res.stderr
 
 
-def test_patch_que_nao_aplica_ou_quebra_a_checagem_devolve_a_arvore_intacta(tmp_path, repo):
-    r, g = repo
-    # Passa com a.txt em 1 (carimbo) e em 2 (rodada); o patch põe 3 e ela falha.
-    d, e, log = iniciar(tmp_path, r, projeto=PROJETO.replace("Checagens: `true`",
-                                                             "Checagens: `! grep -q 3 a.txt`"))
-    entregar_r1(tmp_path, r, g, e)
-    p = patch_de(r, g, tmp_path)
-    run("event", "veredito", "--task", "1", "--rodada", "1", "--resultado", "corrige",
-        "--sessao", "rev", "--patch", p, env=e)
-    res = run("apply-patch", "--task", "1", "--repo", str(r), env=e, check=False)
-    assert res.returncode == 1 and "the patch is your recipe now" in res.stdout
-    assert (r / "a.txt").read_text() == "2\n"
-    assert subprocess.run(["git", "-C", str(r), "diff", "--cached", "--name-only"],
-                          capture_output=True, text=True).stdout.strip() == "a.txt"
-
-
 def test_corrige_numa_rodada_de_codigo_mantem_a_fase_de_codigo(tmp_path, repo):
     r, g = repo
     d, e, _ = iniciar(tmp_path, r)
@@ -103,37 +87,6 @@ def test_corrige_numa_rodada_de_codigo_mantem_a_fase_de_codigo(tmp_path, repo):
     res = run("event", "veredito", "--task", "1", "--rodada", "2", "--resultado", "aprova",
               "--sessao", "rev", env=e, check=False)
     assert res.returncode == 2 and "verdict phase must match" in res.stderr
-
-
-def test_checagem_que_suja_a_arvore_nao_entra_na_rodada_e_o_desfazer_falho_e_dito(tmp_path, repo):
-    r, g = repo
-    # Passa sem 3 em a.txt; com o patch, escreve em a.txt e falha.
-    d, e, _ = iniciar(tmp_path, r, projeto=PROJETO.replace(
-        "Checagens: `true`", "Checagens: `! grep -q 3 a.txt || { echo x >> a.txt; false; }`"))
-    entregar_r1(tmp_path, r, g, e)
-    run("event", "veredito", "--task", "1", "--rodada", "1", "--resultado", "corrige",
-        "--sessao", "rev", "--patch", patch_de(r, g, tmp_path), env=e)
-    res = run("apply-patch", "--task", "1", "--repo", str(r), env=e, check=False)
-    assert res.returncode == 1 and "Worktree NOT restored to round 1" in res.stdout
-    congelado = g("stash", "list").splitlines()[0]
-    assert "round 2 (reviewer patch)" in congelado
-    assert g("show", "stash@{0}:a.txt") == "3"
-
-
-def test_apply_patch_no_modo_subagente_manda_o_executor_abrir_um_revisor_novo(tmp_path, repo):
-    r, g = repo
-    d, e, log = iniciar(tmp_path, r)
-    run("event", "task_inicio", "--task", "1", "--titulo", "t", "--executor", "ex",
-        "--par", "subagente", env=e)
-    h = congelar(r, g)
-    run("check", "--task", "1", "--commit", h, env=e)
-    run("event", "entrega", "--task", "1", "--rodada", "1", "--commit", h, env=e)
-    p = patch_de(r, g, tmp_path)
-    run("event", "veredito", "--task", "1", "--rodada", "1", "--resultado", "corrige",
-        "--sessao", "revisor-orq", "--patch", p, env=e)
-    out = run("apply-patch", "--task", "1", "--repo", str(r), env=e).stdout
-    assert "orq review-package --task 1 --rodada 2" in out and "NEW revisor-orq" in out
-    assert not any(l.startswith("subagente ") for l in log.read_text().splitlines())
 
 
 def test_corrige_recusa_patch_binario_que_o_limite_nao_mede(tmp_path, repo):

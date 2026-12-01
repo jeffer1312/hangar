@@ -368,10 +368,10 @@ GROUP=$(mktemp /tmp/vigia-group-XXXXXX.py)
 LIVESUB=$(mktemp /tmp/vigia-livesub-XXXXXX.py)
 trap 'rm -f "$LEITOR" "$CURLRC" "$LOOPDET" "$CTXDET" "$ORQF" "$BEAT" "$GROUP" "$LIVESUB"' EXIT
 cat > "$LIVESUB" <<'PY'
-import importlib.util, json, re, sys, time
+import json, re, subprocess, sys, time
 from datetime import datetime
 from pathlib import Path
-# stdin = /api/sessions, argv[1] = session. Prints "live" when its transcript has a background
+# stdin = /api/sessions, argv = session, run dir, arbiter, hangar-server. Prints "live" when its transcript has a background
 # Agent launched and not yet notified (same pairing as packages/core/src/activity.ts), else "none";
 # no transcript or a read error → exit 1. Bash background launches are ignored on purpose: a
 # forgotten dev server would block the close forever.
@@ -404,9 +404,8 @@ if s.get("pair_gid"):
         print(f"other-group {s['pair_gid']}")
         sys.exit()
 if identities.get(name):
-    sys.path.insert(0, str(Path(sys.argv[4]).resolve().parent))
-    from providers_bridge import local
-    if local("orq-info", "identity", name=name) != identities[name]:
+    out = subprocess.run([sys.argv[4], "orq-info", "identity"], input=json.dumps({"name": name}), capture_output=True, text=True, check=True, timeout=30).stdout
+    if json.loads(out)["result"] != identities[name]:
         print("other-identity")
         sys.exit()
 jsonl = s.get("jsonl")
@@ -471,6 +470,15 @@ for n in team:
         print(f"join\t{n}\t{json.dumps(body, ensure_ascii=False)}")
 PY
 orq_log() { ORQ_DIR="$ORQD" "$ORQ" log "$1" >/dev/null 2>>"$CP_VIGIA_LOG"; }
+# O hangar-server da conferência de identidade, achado a cada uso como no roteador do orq: a
+# atualização troca a versão em uso enquanto o vigia roda.
+hangar_server() {
+  local root
+  root=$(CDPATH= cd -P -- "$(dirname "$ORQ")/../../.." && pwd -P)
+  [ -f "$root/scripts/hangar-server-lookup" ] || root=$HOME/.hangar/current
+  [ -f "$root/scripts/hangar-server-lookup" ] || return 1
+  . "$root/scripts/hangar-server-lookup" && hangar_server_find "$root" && printf '%s' "$HANGAR_SERVER_BIN"
+}
 # The orchestrator mid-pass (merge + Integração: outlast a cycle) holds advance.lock. Read from
 # /proc/locks, never by taking the lock: a probe holding it makes a starting pass give up.
 # The pass touches the lock before each merge and check, each bounded by the orq's 900 s: a lock
@@ -496,7 +504,7 @@ attempt_failed() {  # $1 = close:<name> | join:<name>, $2 = what failed (starts 
   fi
 }
 close_finished() {
-  local out name reason k err live names=() reasons=() states=()
+  local out name reason k err live server names=() reasons=() states=()
   out=$(ORQ_DIR="$ORQD" "$ORQ" done 2>>"$CP_VIGIA_LOG") || { echo "[vigia] orq done failed" >&2; return 0; }
   [ -n "$out" ] || return 0
   while read -r name reason; do names+=("$name"); reasons+=("$reason"); done <<< "$out"
@@ -511,7 +519,8 @@ close_finished() {
     [ $(( ${IDLE_CYCLES[$name]} * INTERVALO )) -ge "$CLOSE_IDLE_S" ] || continue
     IDLE_CYCLES[$name]=0
     # A background subagent leaves its parent `idle`; closing would kill it.
-    if ! live=$(printf '%s' "$lista" | python3 "$LIVESUB" "$name" "$ORQD" "$ARB" "$ORQ" 2>&1); then
+    server=$(hangar_server) || server=
+    if ! live=$(printf '%s' "$lista" | python3 "$LIVESUB" "$name" "$ORQD" "$ARB" "$server" 2>&1); then
       attempt_failed "close:$name" "close failed: $name: subagents check: $(tail -n1 <<< "$live" | cut -c1-200)"; continue
     fi
     if [[ $live == other-group\ * ]]; then

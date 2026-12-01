@@ -17,7 +17,6 @@ use super::{Failure, rounds, run};
 
 /// Backend pendurado não pendura a sessão que chamou o orq.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
-const SEND_TIMEOUT_S: u64 = 30;
 const MUX_TIMEOUT: Duration = Duration::from_secs(5);
 
 static SESSION_ID: LazyLock<Regex> =
@@ -32,13 +31,24 @@ pub(crate) fn warn(text: &str) {
 /// aviso do painel, sem o `[de: …]`. `ORQ_SEND`: testes.
 pub(crate) fn send(target: &str, text: &str, tmux: bool, painel: bool) -> Result<(), Failure> {
     let program = std::env::var_os("ORQ_SEND").unwrap_or_else(|| "hangar-send".into());
+    send_with(&program, target, text, tmux, painel, SEND_TIMEOUT)
+}
+
+fn send_with(
+    program: &std::ffi::OsStr,
+    target: &str,
+    text: &str,
+    tmux: bool,
+    painel: bool,
+    timeout: Duration,
+) -> Result<(), Failure> {
     let mut command = Command::new(program);
     if tmux {
         command.arg("--tmux");
     }
     // Sempre explícito: o valor herdado do ambiente não pode reetiquetar o recado de uma sessão.
     command.args([target, text]).env("HANGAR_SEND_PAINEL", if painel { "1" } else { "0" });
-    match process::captured(&mut command, SEND_TIMEOUT) {
+    match process::captured(&mut command, timeout) {
         Ok((Ended::Exited(status), _, _)) if status.success() => Ok(()),
         Ok((Ended::Exited(status), _, err)) => Err(Failure::Orq(format!(
             "hangar-send {target} failed (rc={}): {}",
@@ -46,7 +56,7 @@ pub(crate) fn send(target: &str, text: &str, tmux: bool, painel: bool) -> Result
             process::head(&err)
         ))),
         Ok((Ended::TimedOut, _, _)) => {
-            Err(Failure::Orq(format!("hangar-send {target} did not answer in {SEND_TIMEOUT_S}s")))
+            Err(Failure::Orq(format!("hangar-send {target} did not answer in {}s", timeout.as_secs())))
         }
         Err(error) => Err(Failure::Orq(format!("hangar-send {target} not started: {error}"))),
     }
@@ -261,5 +271,65 @@ mod tests {
         fs::write(side.join("w-arb.json"), json!({"thread_id": "t1", "codex_home": "/c"}).to_string()).unwrap();
         let ids = session_ids(home.path(), "w-arb").unwrap();
         assert_eq!(Value::Object(ids), json!({"provider": "codex", "session_id": null, "config_dir": null, "thread_id": "t1", "codex_home": "/c"}));
+    }
+
+    #[test]
+    fn session_ids_of_a_claude_sidecar() {
+        let home = tempfile::tempdir().unwrap();
+        let side = home.path().join(".hangar").join("claude-headless");
+        fs::create_dir_all(&side).unwrap();
+        let sidecar = json!({"name": "w-t4", "provider": "claude", "session_id": "de3d45d5-a9c1-436b-b324-607f23b74058", "config_dir": "/home/x/.claude-200-01"});
+        fs::write(side.join("w-t4.json"), sidecar.to_string()).unwrap();
+        let ids = session_ids(home.path(), "w-t4").unwrap();
+        assert_eq!(
+            Value::Object(ids),
+            json!({"provider": "claude", "session_id": "de3d45d5-a9c1-436b-b324-607f23b74058", "config_dir": "/home/x/.claude-200-01", "thread_id": null, "codex_home": null})
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hung_send_is_an_error_at_its_deadline() {
+        // `sh -c 'sleep 5'` faz o hangar-send pendurado: script gravado na hora pode dar ETXTBSY.
+        // Sem o prazo, o sleep acaba bem e a chamada daria Ok.
+        let hung = send_with(std::ffi::OsStr::new("sh"), "-c", "sleep 5", false, false, Duration::from_millis(200));
+        let message = match hung {
+            Err(Failure::Orq(message)) => message,
+            other => panic!("esperava estouro do prazo: {other:?}"),
+        };
+        assert!(message.contains("did not answer"), "{message}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_opened_through_a_symlink_writes_the_timeline_its_reader_finds() {
+        let root = tempfile::tempdir().unwrap();
+        let real = root.path().join("2026-09-28-real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("orq.json"), json!({"arbiter": "arb", "auto": true}).to_string()).unwrap();
+        let link = root.path().join("2026-09-28-link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        timeline(&link, "advance", "linha", &Value::Null);
+        let path = crate::runs::timeline_path(&link);
+        assert_eq!(path.file_name().unwrap(), "timeline-2026-09-28-real.jsonl");
+        assert_eq!(fs::read_to_string(&path).unwrap().matches("linha").count(), 1);
+        assert!(real.join("timeline-2026-09-28-real.jsonl").exists());
+    }
+
+    #[test]
+    fn a_wake_that_cannot_even_be_journaled_never_panics() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("registro.md")).unwrap();
+        wake_or_journal(dir.path(), "x", "x", &Value::Null);
+    }
+
+    #[test]
+    fn the_orchestrator_line_has_no_sender() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("orq.json"), json!({"arbiter": "arb", "auto": true}).to_string()).unwrap();
+        timeline(dir.path(), "advance", "linha", &Value::Null);
+        let text = fs::read_to_string(crate::runs::timeline_path(dir.path())).unwrap();
+        let row: Value = serde_json::from_str(text.trim()).unwrap();
+        assert!(row.get("from").is_none(), "{row}");
     }
 }

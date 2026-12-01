@@ -1,4 +1,4 @@
-//! `orq validate-events`: o contrato dos tipos e campos do `eventos.jsonl` (antes `orq-valida-eventos.py`).
+//! `orq validate-events`: o contrato dos tipos e campos do `eventos.jsonl`.
 use std::collections::BTreeSet;
 
 use serde_json::Value;
@@ -191,37 +191,5 @@ mod tests {
     #[test]
     fn files_are_split_like_python_text_mode() {
         assert_eq!(universal_lines("a\r\nb\rc\n\u{2028}d"), ["a", "b", "c", "\u{2028}d"]);
-    }
-    /// As duas listas convivem até o `orq-valida-eventos.py` sair: tipo ou campo novo entra nas duas.
-    #[test]
-    fn types_match_the_python_validator() {
-        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../skills/orquestrar/scripts/orq-valida-eventos.py");
-        let source = std::fs::read_to_string(path).expect("o validador Python ainda existe");
-        let quoted = regex::Regex::new(r#""([^"]+)""#).unwrap();
-        let names = |text: &str| -> Vec<String> {
-            let mut found: Vec<String> = quoted.captures_iter(text).map(|c| c[1].to_owned()).collect();
-            found.sort();
-            found
-        };
-        let block = source.split("TIPOS = {").nth(1).and_then(|rest| rest.split("\n}").next()).expect("bloco TIPOS");
-        let entry = regex::Regex::new(r#"(?m)^\s*"(\w+)":\s*(\{[^}]*\}|set\(\)),"#).unwrap();
-        let python: Vec<(String, Vec<String>)> =
-            entry.captures_iter(block).map(|c| (c[1].to_owned(), names(&c[2]))).collect();
-        let rust: Vec<(String, Vec<String>)> = TYPES
-            .iter()
-            .map(|(name, fields)| {
-                let mut fields: Vec<String> = fields.iter().map(|f| (*f).to_owned()).collect();
-                fields.sort();
-                ((*name).to_owned(), fields)
-            })
-            .collect();
-        assert_eq!(rust, python);
-        let set = |name: &str| {
-            let line = source.lines().find(|l| l.starts_with(name)).expect("constante do validador");
-            names(line)
-        };
-        assert_eq!(set("RESULTADOS = "), RESULTS);
-        assert_eq!(set("FASES = "), PHASES);
     }
 }

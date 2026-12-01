@@ -1738,8 +1738,8 @@ const JEV_OPENROUTER_MODELO = '~typesafe/jev-latest';
 
 /**
  * Endereço e modelo do Jev. O backend já injeta o par resolvido; esta é a mesma regra do
- * `destino_jev` (runtime_config.py) para quem pôs só TYPESAFE_API_KEY no ambiente — uma chave
- * `sk-or-` sem endereço ia para a typesafe.ai e era recusada.
+ * `destination` de `crates/hangar-server/src/voice/jev.rs` para quem pôs só TYPESAFE_API_KEY no
+ * ambiente — uma chave `sk-or-` sem endereço ia para a typesafe.ai e era recusada.
  */
 function destinoDoJev(env) {
   const chave = String(env.TYPESAFE_API_KEY ?? '').trim();

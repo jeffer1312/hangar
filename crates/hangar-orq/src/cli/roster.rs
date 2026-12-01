@@ -182,6 +182,269 @@ mod tests {
         assert_eq!(team(Some(path)).unwrap().out, "ex1 rev1 ex2 rev2 arb\n");
     }
 
+    const FUTURE: &str = "2099-01-01T10:00:00+00:00";
+
+    fn at(mut event: Value, ts: &str) -> Value {
+        event["ts"] = json!(ts);
+        event
+    }
+
+    fn delivered(task: u32, round: u32) -> Value {
+        json!({"ts": "2026-12-01T10:01:00-03:00", "tipo": "entrega", "task": task, "rodada": round})
+    }
+
+    fn verdict(task: u32, result: &str, who: &str) -> Value {
+        json!({"ts": "2026-12-01T10:02:00-03:00", "tipo": "veredito", "task": task, "rodada": 1, "resultado": result, "sessao": who})
+    }
+
+    fn wait(who: &str, until: &str, task: Option<u32>) -> Value {
+        let mut event = json!({"ts": "2026-12-01T10:01:30-03:00", "tipo": "espera", "sessao": who, "ate": until, "motivo": "external job"});
+        if let Some(task) = task {
+            event["task"] = json!(task);
+        }
+        event
+    }
+
+    /// Saída do `orq ball` com as flags dadas sobre esses eventos.
+    fn ball_of(events: &[Value], closed: &[Value], args: &[&str]) -> String {
+        let dir = run_dir(events, closed);
+        let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+        let parsed = parse(&args, &[Opt::Flag("with-arbiter"), Opt::Flag("coverage")], Some(&[])).unwrap().unwrap();
+        ball(Some(dir.path().to_str().unwrap()), &parsed).unwrap().out
+    }
+
+    fn waiting_of(events: &[Value], closed: &[Value]) -> Value {
+        let dir = run_dir(events, closed);
+        state::read(dir.path()).unwrap()["waiting"].clone()
+    }
+
+    #[test]
+    fn a_wait_takes_only_its_owner_off_the_ball_until_the_deadline() {
+        let mut events = vec![start(1, "exec1", "rev1"), delivered(1, 1), start(2, "exec2", "rev2")];
+        assert_eq!(ball_of(&events, &[], &[]), "rev1 exec2\n");
+        events.push(wait("rev1", FUTURE, None));
+        assert_eq!(ball_of(&events, &[], &[]), "exec2\n");
+        assert_eq!(ball_of(&events, &[], &["--coverage"]), "none\n");
+        events.push(wait("exec2", FUTURE, None));
+        assert_eq!(ball_of(&events, &[], &["--with-arbiter"]), "arb\n");
+        assert_eq!(ball_of(&events, &[], &["--coverage"]), "owners\n");
+        events.push(wait("arb", FUTURE, None));
+        assert_eq!(ball_of(&events, &[], &["--coverage"]), "all\n");
+    }
+
+    #[test]
+    fn a_renewed_wait_replaces_the_old_one_and_expires_at_its_deadline() {
+        let mut events = vec![start(1, "exec1", "rev1"), delivered(1, 1), wait("rev1", FUTURE, None)];
+        events.push(wait("rev1", "2099-06-01T10:00:00+00:00", None));
+        assert_eq!(ball_of(&events, &[], &[]), "\n");
+        events.push(wait("rev1", "2020-01-01T10:00:00+00:00", None));
+        assert_eq!(ball_of(&events, &[], &[]), "rev1\n");
+        assert_eq!(ball_of(&events, &[], &["--coverage"]), "none\n");
+    }
+
+    #[test]
+    fn a_later_event_of_the_task_ends_the_wait() {
+        let events = [
+            start(1, "exec1", "rev1"),
+            delivered(1, 1),
+            wait("rev1", FUTURE, Some(1)),
+            verdict(1, "reprova", "rev1"),
+            delivered(1, 2),
+        ];
+        assert_eq!(ball_of(&events, &[], &[]), "rev1\n");
+    }
+
+    #[test]
+    fn a_wait_without_task_ends_on_an_event_of_a_task_its_session_holds() {
+        let mut events = vec![start(1, "exec1", "rev1"), wait("exec1", FUTURE, None)];
+        assert_eq!(ball_of(&events, &[], &[]), "\n");
+        events.extend([delivered(1, 1), verdict(1, "reprova", "rev1")]);
+        assert_eq!(ball_of(&events, &[], &[]), "exec1\n");
+    }
+
+    #[test]
+    fn a_task_event_ends_the_waits_on_that_task_only() {
+        let events = [
+            start(1, "exec1", "rev1"),
+            delivered(1, 1),
+            start(2, "exec2", "rev2"),
+            wait("exec2", FUTURE, Some(2)),
+            wait("arb", FUTURE, Some(1)),
+            verdict(1, "reprova", "rev1"),
+        ];
+        assert_eq!(waiting_of(&events, &[]), json!(["exec2"]));
+        assert_eq!(ball_of(&events, &[], &[]), "exec1\n");
+    }
+
+    #[test]
+    fn a_recorded_event_of_the_waiting_session_ends_only_its_wait() {
+        let mut events = vec![
+            start(1, "exec1", "rev1"),
+            delivered(1, 1),
+            start(2, "exec2", "rev2"),
+            wait("arb", FUTURE, None),
+            wait("exec2", FUTURE, None),
+        ];
+        assert_eq!(waiting_of(&events, &[]), json!(["arb", "exec2"]));
+        events.push(verdict(1, "reprova", "arb"));
+        assert_eq!(waiting_of(&events, &[]), json!(["exec2"]));
+        assert_eq!(ball_of(&events, &[], &[]), "exec1\n");
+    }
+
+    #[test]
+    fn a_closed_task_leaves_the_ball_to_the_next_task_and_reopens_for_a_wait() {
+        let closed = [json!({"ts": "2026-12-01T10:05:00-03:00", "task": 1, "hash": "abc"})];
+        let mut events = vec![start(1, "exec1", "rev1"), delivered(1, 1), at(start(2, "exec1", "rev2"), "2026-12-01T10:06:00-03:00")];
+        assert_eq!(ball_of(&events, &closed, &[]), "exec1\n");
+        assert_eq!(ball_of(&events, &closed, &["--coverage"]), "none\n");
+        events.push(at(start(1, "exec1", "rev1"), "2026-12-01T10:07:00-03:00"));
+        events.push(at(wait("exec1", FUTURE, Some(1)), "2026-12-01T10:08:00-03:00"));
+        assert_eq!(waiting_of(&events, &closed), json!(["exec1"]));
+    }
+
+    #[test]
+    fn a_wait_from_a_closed_task_does_not_cover_the_next_task_of_the_same_executor() {
+        let closed = [json!({"ts": "2026-12-01T10:05:00-03:00", "task": 1, "hash": "abc"})];
+        for task in [Some(1), None] {
+            let mut events = vec![start(1, "exec1", "rev1"), wait("exec1", FUTURE, task)];
+            assert_eq!(waiting_of(&events, &[]), json!(["exec1"]), "{task:?}");
+            events.push(at(start(2, "exec1", "rev2"), "2026-12-01T10:06:00-03:00"));
+            assert_eq!(waiting_of(&events, &closed), json!([]), "{task:?}");
+            assert_eq!(ball_of(&events, &closed, &[]), "exec1\n", "{task:?}");
+            assert_eq!(ball_of(&events, &closed, &["--coverage"]), "none\n", "{task:?}");
+        }
+    }
+
+    #[test]
+    fn a_subagent_is_never_a_session_for_the_ball_nor_the_team() {
+        let events = [start(1, "ex", SUBAGENT), delivered(1, 1)];
+        assert_eq!(ball_of(&events, &[], &[]), "ex\n");
+        let dir = run_dir(&events, &[]);
+        assert_eq!(team(Some(dir.path().to_str().unwrap())).unwrap().out, "ex arb\n");
+    }
+
+    fn swap(from: &str, to: &str) -> Value {
+        json!({"ts": "2026-12-01T10:03:00-03:00", "tipo": "sessao_trocada", "de": from, "para": to})
+    }
+
+    fn end() -> Value {
+        json!({"ts": "2026-12-01T10:04:00-03:00", "tipo": "execucao_fim", "resultado": "ok"})
+    }
+
+    /// A Task fechada pelo `orq commit`, depois dos eventos de 10:00 a 10:04.
+    fn closed_task(task: u32) -> Value {
+        json!({"ts": "2026-12-01T10:05:00-03:00", "task": task, "hash": "abc"})
+    }
+
+    /// O que acontece depois do fechamento.
+    fn later(event: Value) -> Value {
+        at(event, "2026-12-01T10:06:00-03:00")
+    }
+
+    fn done_of(events: &[Value], closed: &[Value]) -> String {
+        let dir = run_dir(events, closed);
+        done(Some(dir.path().to_str().unwrap())).unwrap().out
+    }
+
+    #[test]
+    fn the_ball_follows_the_round_the_swap_and_the_end() {
+        let mut events: Vec<Value> = Vec::new();
+        assert_eq!(ball_of(&events, &[], &[]), "\n");
+        events.push(start(1, "ex", "rev"));
+        assert_eq!(ball_of(&events, &[], &[]), "ex\n");
+        events.push(delivered(1, 1));
+        assert_eq!(ball_of(&events, &[], &[]), "rev\n");
+        events.push(verdict(1, "reprova", "rev"));
+        assert_eq!(ball_of(&events, &[], &[]), "ex\n");
+        events.push(swap("ex", "ex2"));
+        assert_eq!(ball_of(&events, &[], &[]), "ex2\n");
+        events.push(start(2, "ey", "rev2"));
+        assert_eq!(ball_of(&events, &[], &[]), "ex2 ey\n");
+        events.push(json!({"ts": "2026-12-01T10:03:30-03:00", "tipo": "veredito", "task": 2, "rodada": 1, "resultado": "devolvido", "sessao": "rev2"}));
+        assert_eq!(ball_of(&events, &[], &[]), "ex2\n");
+        events.push(end());
+        assert_eq!(ball_of(&events, &[], &[]), "\n");
+    }
+
+    #[test]
+    fn work_after_the_end_resumes_without_reviving_an_old_task() {
+        let mut events = vec![start(1, "ex", "rev"), delivered(1, 1), end(), later(start(2, "ey", "rev2"))];
+        assert_eq!(ball_of(&events, &[], &[]), "ey\n");
+        events.push(at(end(), "2026-12-01T10:07:00-03:00"));
+        assert_eq!(ball_of(&events, &[], &[]), "\n");
+    }
+
+    #[test]
+    fn the_arbiter_at_the_end_of_the_ball_is_the_current_one() {
+        assert_eq!(ball_of(&[], &[], &["--with-arbiter"]), "arb\n");
+        let events = [start(1, "ex", "rev"), swap("arb", "arb2")];
+        assert_eq!(ball_of(&events, &[], &["--with-arbiter"]), "ex arb2\n");
+        assert_eq!(ball_of(&events, &[], &[]), "ex\n");
+    }
+
+    #[test]
+    fn done_lists_both_owners_of_a_closed_task_before_the_end() {
+        assert_eq!(done_of(&[start(1, "ex1", "rev1")], &[closed_task(1)]), "ex1 Task 1 closed\nrev1 Task 1 closed\n");
+    }
+
+    #[test]
+    fn done_keeps_the_owners_of_a_reopened_task() {
+        let events = [start(1, "ex1", "rev1"), at(start(1, "ex1", "rev1"), "2999-01-01T00:00:00+00:00")];
+        assert_eq!(done_of(&events, &[closed_task(1)]), "");
+    }
+
+    #[test]
+    fn done_never_lists_the_arbiter_nor_the_subagent() {
+        assert_eq!(done_of(&[start(1, "arb", SUBAGENT)], &[closed_task(1)]), "");
+    }
+
+    #[test]
+    fn done_lists_the_successor_of_a_closed_task_and_whom_it_replaced() {
+        let events = [start(1, "ex1", "rev1"), swap("rev1", "rev1b")];
+        assert_eq!(
+            done_of(&events, &[closed_task(1)]),
+            "ex1 Task 1 closed\nrev1b Task 1 closed\nrev1 replaced by rev1b\n"
+        );
+    }
+
+    #[test]
+    fn done_skips_whoever_holds_an_open_task_and_every_arbiter_swap() {
+        let events = [start(1, "ex1", "rev"), later(start(2, "rev", "ex1")), later(swap("arb", "arb2")), later(swap("arb2", "arb"))];
+        assert_eq!(done_of(&events, &[closed_task(1)]), "");
+        let events = [start(1, "ex1", "rev"), later(start(2, "ex2", "rev")), later(swap("ex2", "ex3"))];
+        assert_eq!(done_of(&events, &[closed_task(1)]), "ex1 Task 1 closed\nex2 replaced by ex3\n");
+    }
+
+    #[test]
+    fn done_lists_a_swap_only_of_an_executor_or_reviewer() {
+        // O árbitro trocado pode ser a sessão coordenadora do próprio usuário.
+        let events = [swap("coord", "arb9"), start(1, "ex1", "rev"), swap("ex1", "ex2"), swap("ex2", "ex3")];
+        assert_eq!(done_of(&events, &[]), "ex1 replaced by ex2\nex2 replaced by ex3\n");
+        assert_eq!(done_of(&[start(1, "ex1", "arb"), swap("arb", "arb2")], &[]), "");
+    }
+
+    #[test]
+    fn done_after_the_end_lists_the_team_and_new_work_undoes_it() {
+        let mut events = vec![start(1, "ex1", "rev"), end()];
+        assert_eq!(done_of(&events, &[]), "ex1 execution ended\nrev execution ended\n");
+        events.push(later(start(2, "ex2", "rev")));
+        assert_eq!(done_of(&events, &[]), "");
+    }
+
+    #[test]
+    fn done_ignores_a_closed_task_the_events_never_named() {
+        assert_eq!(done_of(&[], &[closed_task(9)]), "");
+    }
+
+    #[test]
+    fn team_holds_the_open_tasks_owners_and_never_crosses_done() {
+        let events = [start(1, "ex1", "rev1"), later(start(2, "ex2", "rev2")), later(delivered(2, 1))];
+        let dir = run_dir(&events, &[closed_task(1)]);
+        let path = dir.path().to_str().unwrap();
+        assert_eq!(team(Some(path)).unwrap().out, "ex2 rev2 arb\n");
+        assert_eq!(done(Some(path)).unwrap().out, "ex1 Task 1 closed\nrev1 Task 1 closed\n");
+    }
+
     #[test]
     fn ball_without_orq_json_fails_with_the_reader_message() {
         let dir = tempfile::tempdir().unwrap();
