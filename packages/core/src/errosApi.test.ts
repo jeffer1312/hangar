@@ -105,7 +105,7 @@ describe('abertura e ciclo de vida da sessão recusados pelo Rust', () => {
     'erro_recarregar_so_sem_terminal', 'session_open_fact_unavailable', 'session_open_name_needs_server',
     'session_patch_stale', 'session_patch_owner', 'session_patch_field', 'session_clear_cano_pid',
     'lifecycle_busy', 'heal_not_needed', 'relaunch_policy_forbids_bypass', 'relaunch_bypass_already_enabled',
-    'relaunch_read_only', 'relaunch_not_claude',
+    'relaunch_read_only', 'relaunch_not_claude', 'description_too_long',
     // Família sem frase própria: a frase do grupo.
     'lifecycle_kill', 'relaunch_ipc', 'heal_backoff',
   ])('%s vira frase do app, não o texto do servidor', (code) => {

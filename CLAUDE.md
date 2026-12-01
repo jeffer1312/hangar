@@ -725,6 +725,11 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   a linha leva `pair_tag`. Máquina antiga: a participante nova pede o registro com `?with=tag`, o push
   reenvia sem `tag` só ao 422 `erro_corpo_invalido`, e a dona antiga (404) vira "atualize a máquina dona".
   Na fusão fica a etiqueta do grupo que sobrevive. [Contrato](docs/decisoes/plataforma.md#etiqueta-do-grupo-30112026).
+- **Descrição da sessão: campo do spec, uma rota só do dono, sem busca em conector.** `SessionSpec::description`
+  chega à linha como `description` e aparece só no cabeçalho do chat; sem ela, `pair_task`. Dono, tool MCP
+  `session_description`, `hangar-send --descricao` e a CLI `ppc` gravam por `PUT /api/sessions/{name}/description`
+  (normaliza, 160 caracteres). A sugestão de nome traz `description_suggestion`, aplicada só se o dono aceitar.
+  [Decisão](docs/decisoes/plataforma.md#descrição-da-sessão-no-cabeçalho-01122026).
 - **`current_tool` só na linha da lista, nunca no `StateEvent`.** Família, nome e alvo curto, saneados por
   uma função só (nunca o argumento), só com `working`, e só depois de igual em duas voltas seguidas da
   lista, para ferramenta rápida não reenviar a lista inteira. Leitor sem fonte confiável deixa a linha sem

@@ -85,6 +85,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'group-tag', anchor: 'group-header', need: 'none', screen: 'home' },
   // Os chips de filtro só nascem com a opção ligada: quem liga ainda não sabe que tocar filtra.
   { id: 'filter-chips', anchor: 'filter-chips', need: 'none', screen: 'home' },
+  // A linha sob o nome parece só texto: ninguém adivinha que tocar nela edita a descrição.
+  { id: 'session-description', anchor: 'session-description', need: 'none', screen: 'chat' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

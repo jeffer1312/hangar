@@ -44,6 +44,7 @@ mod rename_suggestion;
 mod row_layout;
 mod search_conversations;
 mod server_status;
+mod session_description;
 mod session_ports;
 mod sleep_hidden;
 mod speech_pause;
@@ -145,6 +146,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "filhas-ligadas" => Some(linked_children::render),
         "linhas-das-sessoes" => Some(row_layout::render),
         "grupos-cores-etiquetas" => Some(group_tags::render),
+        "descricao-da-sessao" => Some(session_description::render),
         _ => None,
     }
 }

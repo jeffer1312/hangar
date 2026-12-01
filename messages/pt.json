@@ -13401,5 +13401,17 @@
   "mobile_tour_tip_group_tag_title": "Etiqueta do grupo",
   "mobile_tour_tip_group_tag_body": "Toque e segure o cabeçalho do grupo para dar a ele uma etiqueta curta e uma cor.",
   "mobile_tour_tip_filter_chips_title": "Filtre pela etiqueta",
-  "mobile_tour_tip_filter_chips_body": "Toque num chip para ver só as sessões daquele grupo ou daquela máquina. Toque de novo para limpar."
+  "mobile_tour_tip_filter_chips_body": "Toque num chip para ver só as sessões daquele grupo ou daquela máquina. Toque de novo para limpar.",
+  "session_description_add": "Adicionar descrição",
+  "session_description_aria": "Descrição da sessão",
+  "session_description_hint": "Enter salva, Esc cancela; vazio apaga.",
+  "session_description_save_failed": "Não deu para salvar a descrição: {error}",
+  "description_too_long": "A descrição passa de 160 caracteres.",
+  "session_description_unsupported": "Esta máquina ainda não tem a descrição da sessão. Atualize o Hangar dela.",
+  "news_session_description_demo": "Corrigir o zoom do visualizador de exames",
+  "rename_suggest_description": "Descrição:",
+  "native_tour_tip_session_description_title": "Diga do que trata a sessão",
+  "native_tour_tip_session_description_body": "Clique abaixo do nome para escrever uma descrição. A sugestão de nome e o ppc também podem preenchê-la.",
+  "mobile_tour_tip_session_description_title": "Diga do que trata a sessão",
+  "mobile_tour_tip_session_description_body": "Toque abaixo do nome para escrever uma descrição. A sugestão de nome e o ppc também podem preenchê-la."
 }

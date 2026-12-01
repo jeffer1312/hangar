@@ -369,7 +369,7 @@ pub const WARN_MODULES: &[&str] = &[
     "psmux", "push", "push_expo", "queue_feed", "queue_panel", "registration", "remote_browser", "resource_catalog",
     "restart_intent", "reviews", "routes", "runtime", "runtime_queue", "scheduled_tasks", "search", "search_context",
     "search_hits", "send", "send_cli", "server", "session_defaults", "session_media", "session_open",
-    "session_open_fields", "session_open_policy", "session_ports", "session_rename", "session_sleep",
+    "session_description", "session_open_fields", "session_open_policy", "session_ports", "session_rename", "session_sleep",
     "session_tools", "session_visibility", "session_write", "share", "share_reach", "shortcut_transfer", "shortcuts",
     "side", "sidecar_prune", "speech", "startup", "state", "stats", "status", "subagents", "tags", "tail",
     "telemetry", "telemetry_ctx", "telemetry_hooks", "telemetry_routes", "term", "terminal_control",

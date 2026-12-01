@@ -288,6 +288,12 @@ pub struct SessionRow {
     /// A sugestão saiu com pouco contexto e se refaz no próximo pedido.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rename_weak: bool,
+    /// Texto curto sob o nome no cabeçalho do chat (do spec); sem ele o cliente mostra `pair_task`. Só existe no Rust.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// Descrição sugerida junto com `rename_suggestion`, aplicada só se o dono aceitar. Só existe no Rust.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description_suggestion: Option<String>,
     /// Fora da lista principal pela marca do dono ou por tempo parada; só existe no Rust.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub hidden_from_list: bool,

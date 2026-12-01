@@ -656,7 +656,7 @@ impl Hangar {
         let view = cx.entity().downgrade();
         let sheet = (appearance::get().effective_reading() == appearance::Reading::Sheet).then(|| div().absolute().inset_0()
             .px(px(16.)).pt(px(4.)).pb(px(8.)).flex().justify_center()
-            .child(column_box(false).h_full().rounded(px(14.)).border_1().border_color(theme::border())
+            .child(column_box().h_full().rounded(px(14.)).border_1().border_color(theme::border())
                 .bg(theme::sheet()).shadow(theme::sheet_shadow())));
         Some(div().relative().size_full().flex().flex_col()
             .children(sheet)

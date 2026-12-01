@@ -26,17 +26,34 @@ pub(crate) fn path(home: &Path, key: &str) -> io::Result<PathBuf> {
     Ok(dir(home).join(format!("{key}.json")))
 }
 
-/// O interruptor do continuar sozinho tem um escritor só, a rota do dono: quem regrava o registro a partir de um
-/// spec lido antes dela (reabertura, troca de conta) conserva o valor do disco.
+/// O interruptor do continuar sozinho e a descrição têm um escritor só cada, a rota do dono: quem regrava o
+/// registro a partir de um spec lido antes dela (reabertura, troca de conta) conserva o valor do disco.
 static WRITING: Mutex<()> = Mutex::new(());
 
 pub fn write(home: &Path, spec: &SessionSpec) -> io::Result<()> {
     let path = path(home, &spec.key)?;
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-    match read(home, &spec.key).ok().flatten().map(|recorded| recorded.auto_continue_off) {
-        Some(off) if off != spec.auto_continue_off => write_at(home, &path, &SessionSpec { auto_continue_off: off, ..spec.clone() }),
+    match read(home, &spec.key).ok().flatten() {
+        Some(recorded) if recorded.auto_continue_off != spec.auto_continue_off || recorded.description != spec.description =>
+            write_at(home, &path, &SessionSpec { auto_continue_off: recorded.auto_continue_off, description: recorded.description, ..spec.clone() }),
         _ => write_at(home, &path, spec),
     }
+}
+
+/// A rota da descrição, com o texto já normalizado. `false`: a sessão não tem registro (chave fora do formato
+/// ou registro ausente).
+pub(crate) fn write_description(home: &Path, key: &str, description: Option<&str>) -> io::Result<bool> {
+    let path = match path(home, key) {
+        Err(error) if error.kind() == io::ErrorKind::InvalidInput => return Ok(false),
+        other => other?,
+    };
+    let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(mut spec) = read(home, key)? else { return Ok(false) };
+    if spec.description.as_deref() != description {
+        spec.description = description.map(str::to_owned);
+        write_at(home, &path, &spec)?;
+    }
+    Ok(true)
 }
 
 /// A rota do interruptor. `false`: a sessão não tem registro (chave fora do formato, de pane antigo, inclusive).
@@ -180,6 +197,7 @@ pub fn claude_live(home: &Path, meta: &Value, name: &str) -> io::Result<SessionS
     spec.created_at = recorded.created_at;
     (spec.name_auto, spec.rename_suggestion, spec.rename_weak_at, spec.rename_dismissed) =
         (recorded.name_auto, recorded.rename_suggestion, recorded.rename_weak_at, recorded.rename_dismissed);
+    (spec.description, spec.description_suggestion) = (recorded.description, recorded.description_suggestion);
     spec.auto_continue_off = recorded.auto_continue_off;
     Ok(spec)
 }
@@ -207,6 +225,7 @@ pub fn claude_from_meta(meta: &Value, name: &str, created_at: f64) -> io::Result
         read_only: meta["read_only"] == true, worktree: None, creator: None, created_at,
         conversation: text(meta, "session_id"),
         name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
+        description: None, description_suggestion: None,
         // O sidecar guarda o settings da conversa: a sessão sem hooks continua sem hooks reconstruída por ele.
         hooks_off: meta["claude_settings"]["disableAllHooks"] == true,
         auto_continue_off: false,
@@ -245,7 +264,8 @@ pub fn from_sidecars(home: &Path, name: &str) -> io::Result<Option<SessionSpec>>
         permission_mode: text(&meta, "permission_mode").as_deref().and_then(PermissionMode::codex),
         subagent_model: None, customizations: None, jev: meta["jev"] == true, code_mode: false, read_only: meta["read_only"] == true,
         worktree: None, creator: None, created_at: created(&codex_path), conversation: text(&meta, "thread_id"),
-        name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false, hooks_off: false,
+        name_auto: None, rename_suggestion: None, rename_weak_at: None, rename_dismissed: false,
+        description: None, description_suggestion: None, hooks_off: false,
         auto_continue_off: false,
     }))
 }
@@ -299,5 +319,28 @@ mod tests {
             std::fs::write(dir.join(format!("{key}.json")), spec.to_string()).unwrap();
         }
         assert_eq!(super::launch_mode(home.path(), "c1").as_deref(), Some("acceptEdits"));
+    }
+
+    /// A descrição tem um escritor só: a reabertura que regrava um spec lido antes da rota não a apaga, e o
+    /// spec do Claude sem terminal montado do sidecar a traz do registro.
+    #[test]
+    fn the_description_survives_a_rewrite_from_an_older_spec_and_the_live_spec() {
+        use super::*;
+        let home = tempfile::tempdir().unwrap();
+        let meta = serde_json::json!({"key": "c".repeat(32), "cwd": "/work", "session_id": "00000000-0000-4000-8000-000000000004"});
+        let mut stale = claude_from_meta(&meta, "chat", 10.0).unwrap();
+        stale.description_suggestion = Some("sugerida".into());
+        write(home.path(), &stale).unwrap();
+        assert!(write_description(home.path(), &stale.key, Some("Tela de login")).unwrap());
+        stale.model = Some("opus".into());
+        write(home.path(), &stale).unwrap();
+        let after = read(home.path(), &stale.key).unwrap().unwrap();
+        assert_eq!((after.description.as_deref(), after.model.as_deref()), (Some("Tela de login"), Some("opus")));
+        let live = claude_live(home.path(), &meta, "chat").unwrap();
+        assert_eq!((live.description.as_deref(), live.description_suggestion.as_deref()), (Some("Tela de login"), Some("sugerida")));
+        assert!(write_description(home.path(), &stale.key, None).unwrap());
+        assert_eq!(read(home.path(), &stale.key).unwrap().unwrap().description, None, "vazio apaga");
+        assert!(!write_description(home.path(), &"d".repeat(32), Some("x")).unwrap(), "sem registro");
+        assert!(!write_description(home.path(), "terminal_abc", Some("x")).unwrap(), "chave de pane antigo");
     }
 }
