@@ -409,8 +409,8 @@ if identities.get(name):
         reply = json.loads(sys.argv[4])
     except ValueError:
         sys.exit("identity check: hangar-server not found or gave no answer")
-    if not reply.get("ok"):
-        sys.exit(f"identity check: {reply.get('error')}")
+    if not isinstance(reply, dict) or not reply.get("ok") or "result" not in reply:
+        sys.exit(f"identity check: {reply.get('error') if isinstance(reply, dict) else reply}")
     if reply["result"] != identities[name]:
         print("other-identity")
         sys.exit()
