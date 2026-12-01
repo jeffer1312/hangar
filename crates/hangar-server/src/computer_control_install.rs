@@ -189,6 +189,8 @@ mod tests {
     use crate::{auth::TrustedHosts, config::Config};
 
     fn state(home: &std::path::Path) -> Arc<AppState> {
+        // Sem isto a configuração vem do `backend/.env` do checkout acima do binário de teste.
+        std::fs::create_dir_all(home.join(".hangar/current")).unwrap();
         let address = "127.0.0.1:0".parse().unwrap();
         let mut state = AppState::new(Config { listen: address, internal_secret: "s".into(),
             auth_token: "owner".into(), log_path: None, trusted: TrustedHosts::parse("127.0.0.1") });
