@@ -84,7 +84,7 @@ def const(path: str, pattern: str) -> int:
 
 def wanted(rel: str) -> bool:
     if rel.startswith("shell/") and not rel.endswith(".cjs"):
-        return False  # de shell/ só os módulos que o hangar-preview e o folha importam
+        return False  # de shell/ só os módulos que o scripts/hangar-preview-jev.cjs importa
     return not any(fnmatch(rel, p) for p in EXCLUDE)
 
 

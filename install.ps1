@@ -2495,20 +2495,25 @@ if (-not $bash) {
     # invisivel pro PowerShell e pro cmd: ele nao tem extensao, entao o PowerShell ACHA o arquivo
     # (Get-Command devolve Application) e executar nao produz nada, com $LASTEXITCODE VAZIO - falha
     # muda, pior que o "nao e reconhecido" do cmd.
-    # Por NODE, nao pelo bash nem pelo python: o hangar-preview e `#!/usr/bin/env node`. Copiar o
-    # corpo do hangar-send.cmd (que e bash de verdade) repetiria o erro ja cometido no hangar-conta.
+    # Direto no `hangar-server preview`, como o hangar-send.cmd: o scripts\hangar-preview e um atalho sh.
+    # O PATH na frente fica: `objetivo` e `confere` chamam o node.
     $lancadorPreview = Join-Path $binUsuario 'hangar-preview.cmd'
     $conteudoPreview = "@echo off`r`n" +
+                       "setlocal`r`n" +
                        "set `"PATH=%USERPROFILE%\.local\bin;%PATH%`"`r`n" +
-                       "node `"$raizAtalhos\scripts\hangar-preview`" %*`r`n"
+                       (Achar-Servidor 'hangar-preview' '126') +
+                       "`"%HANGAR_SERVER_BIN%`" preview --root `"$raizAtalhos`" %*`r`n" +
+                       "exit /b %ERRORLEVEL%`r`n"
     if (Escrever-Lancador $lancadorPreview $conteudoPreview 'cmd') { Ok "lancador hangar-preview.cmd criado em $binUsuario" }
     else { Ok 'lancador hangar-preview.cmd ja atualizado' }
 
-    # `folha` (grade de prints) tambem e node sem extensao: mesmo motivo do hangar-preview.
+    # `folha` (grade de prints) tambem e atalho sh sem extensao: mesmo motivo do hangar-preview.
     $lancadorFolha = Join-Path $binUsuario 'folha.cmd'
     $conteudoFolha = "@echo off`r`n" +
-                     "set `"PATH=%USERPROFILE%\.local\bin;%PATH%`"`r`n" +
-                     "node `"$raizAtalhos\scripts\folha`" %*`r`n"
+                     "setlocal`r`n" +
+                     (Achar-Servidor 'folha' '126') +
+                     "`"%HANGAR_SERVER_BIN%`" folha %*`r`n" +
+                     "exit /b %ERRORLEVEL%`r`n"
     if (Escrever-Lancador $lancadorFolha $conteudoFolha 'cmd') { Ok "lancador folha.cmd criado em $binUsuario" }
     else { Ok 'lancador folha.cmd ja atualizado' }
 
@@ -2629,16 +2634,15 @@ if (-not $bash) {
         if (Escrever-Lancador $cpSendSh $corpoCp 'sh') {
             Ok 'hangar-send do ~/.local/bin aponta pro script do repo'
         }
-        # Mesmo conserto pro hangar-preview, e pela mesma razao com um agravante: o `import` ESM
-        # estatico dele (`../shell/preview_fmt.cjs`) e resolvido pelo lugar do ARQUIVO, entao a
-        # copia em ~/.local/bin procura ~/.local/shell/ e morre com ERR_MODULE_NOT_FOUND - quebrado
-        # ate no Git Bash, nao so no PowerShell. `exec node`, nao `exec <script>`: sh tambem nao
-        # honra shebang de arquivo que ele mesmo executa por caminho.
+        # Mesmo conserto pro hangar-preview: o atalho sh acha a raiz pelo lugar do ARQUIVO, e a
+        # copia em ~/.local/bin procuraria o hangar-server e o .env em ~/.local/. Volta de versao poe
+        # ali o script Node antigo, cujo shebang o sh nao honra: esse vai pelo node.
         $cpPreviewSh = Join-Path $binUsuario 'hangar-preview'
         $corpoPreview = "#!/bin/sh`n" +
                         "# Gerado pelo instalador do hangar (install.ps1 / install-hangar-send.sh).`n" +
                         "PATH='$binMsys':`$PATH; export PATH`n" +
-                        "exec node '$shimRootMsys/scripts/hangar-preview' `"`$@`"`n"
+                        "case `$(head -n 1 '$shimRootMsys/scripts/hangar-preview' 2>/dev/null) in *node*) exec node '$shimRootMsys/scripts/hangar-preview' `"`$@`" ;; esac`n" +
+                        "exec '$shimRootMsys/scripts/hangar-preview' `"`$@`"`n"
         if (Escrever-Lancador $cpPreviewSh $corpoPreview 'sh') {
             Ok 'hangar-preview do ~/.local/bin aponta pro script do repo'
         }

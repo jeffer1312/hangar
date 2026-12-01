@@ -1,0 +1,68 @@
+uso: hangar-preview <verbo> [args] [--sessao <nome>]
+
+Identidade: sidecar da sessão no modo sem terminal; tmux no modo com terminal.
+
+  open <url>              abre o navegador desta sessão com a url
+  list                    navegadores vivos (chave, url, vivo/morto)
+  snapshot [--refs] [--max n]  árvore de acessibilidade com refs @eN e estados ([checked], [disabled]...);
+                          --refs só os acionáveis; corta em 24 mil caracteres com aviso (--max muda)
+  click <alvo>            clica no elemento; alvo = @eN, texto visível ou css=<seletor>; volta com a página assentada
+  fill <alvo> <texto>     limpa o campo e digita o texto
+  type <texto>            digita no elemento com foco
+  press <tecla>           uma tecla (Enter, Tab, Escape, ...); volta com a página assentada
+  hover <alvo>            passa o mouse sobre o elemento
+  wait <alvo>             @eN | --url <trecho> | --text <trecho> | --idle | <ms>
+                          (--text ignora maiúsculas e lê iframes do mesmo site; --timeout <ms> troca o teto de
+                          15 s, até 40 s; depois de click, press, goto e reload não precisa)
+  goto <url>              navega e só volta com a página carregada
+  back                    volta uma página no histórico
+  reload                  recarrega a página
+  dialog accept [texto] | dialog dismiss   responde o alert/confirm/prompt que a página abriu
+  eval '<js>'             roda JS na página (expressão ou declarações) e imprime o resultado
+  tema <claro|escuro|sistema>
+  layout [mobile|desktop|<largura> <altura>]
+                          emula o tamanho sem redimensionar a janela (sem valor, diz o atual)
+  console [--limpar]      log do console da página
+  network                 últimas respostas de rede
+  text                    texto visível da página (innerText) e dos iframes do mesmo site, sem árvore
+  estado                  pausado ou livre
+  login [site]            pede ao usuário o login do Chrome dele para o site (espera até 110 s)
+  url                     URL atual
+  shot [arquivo.png]      screenshot (default ~/.hangar/nav/shots/<sessao>/<epoch ms>.png)
+    --max <px>            reduz até o maior lado caber em px (só no app nativo; o Electron ignora)
+  folha                  junta numa grade (6 por folha) os shots sem nome desde a última folha
+  abas (até 8 por sessão; a ativa é a mesma que o usuário vê no painel):
+  tab list                lista as abas (* = ativa)
+  tab new <url>           abre outra aba no fim com a url e torna ativa
+  tab <id>                torna a aba ativa (aparece no painel)
+  tab close [id]          fecha a aba (sem id, a ativa; a última fecha o navegador)
+  --aba <id>              age nessa aba SEM trocar a ativa (vale pros verbos de página)
+  downloads               downloads desta sessão, um por linha: estado, caminho ou nome, tamanho, url
+                          (o arquivo vai para a pasta Downloads do usuário)
+  close                   fecha o navegador desta sessão (o painel some; terminou de usar, feche)
+  batch                   lê várias linhas do stdin, uma por comando
+  objetivo e confere precisam do Jev ligado na sessão (hangar-send --new ... --jev):
+  objetivo <texto>        o Jev dirige sozinho até cumprir o objetivo (uma requisição por ciclo)
+    --passos <n>          teto de passos (default 15)
+    --refazer             ignora o roteiro gravado do mesmo objetivo (o Jev decide tudo e regrava)
+    --pasta <dir>         onde ficam as gravações (padrão: automacao/gravacoes na raiz do git do cwd,
+                          lendo e2e/roteiros e .hangar/roteiros antigos como reserva; fora de repo,
+                          ~/.cache/hangar/roteiros)
+    --permitir-risco      libera, so nesta chamada, o clique que exclui, compra, envia ou publica
+                          (quem chama responde pela ordem do usuario; cada liberacao sai no log).
+                          O botao que o proprio objetivo nomeia ("clique em Confirmar") ja vale como ordem
+    --dados <json>        valores para os campos, com as chaves que você quiser: o Jev casa cada
+                          um com o rótulo da página. Campo não coberto cai no LLM pequeno
+                          (modelo auxiliar do Jev: JEV_AUX_BASE_URL/_API_KEY/_MODELO/_ESFORCO,
+                          ou JEV_TEXTO_CMD). Com JEV_AUX_MODE=session ("a própria sessão" na
+                          página Jev), a dúvida volta para quem chamou, sem modelo por API
+  confere <estado>        o Jev diz se a tela já mostra o estado (sai 0 = sim); use antes do shot.
+                          Em dúvida, pergunta de novo mandando o print da página ao Jev
+                          (objetivo faz o mesmo no passo em que a decisão sai fraca)
+  --cdp <url>             os verbos de página (e objetivo/confere) numa página FORA do app, pelo CDP dela;
+                          só loopback (ex.: http://127.0.0.1:9222 de um túnel). Env HANGAR_PREVIEW_CDP.
+                          Precisa do app desktop aberto nesta máquina; open não vale (use goto)
+  --alvo <trecho>         com --cdp, escolhe a página pela URL quando há mais de uma
+  JEV_ENDPOINT / JEV_MODEL  onde e com qual modelo o Jev decide (configuração do servidor; vazio = typesafe.ai)
+
+Referência completa: skill hangar-preview.

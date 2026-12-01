@@ -1166,7 +1166,7 @@ um PR para cada, começando pelo Windows.
   (`scripts/remover-electron.ps1`). Ele nunca falha, porque passo que falha derruba o Atualizar
   inteiro: sem o nativo instalado não mexe em nada; com o Electron aberto tira só os atalhos e
   deixa o `shell\node_modules` (binário em uso não se apaga). Ficam o código de `shell/` (o
-  `hangar-preview` importa `preview_fmt.cjs`, `folha.cjs` e `jev_objetivo.cjs`) e o
+  `hangar-preview-jev.cjs`, de `objetivo` e `confere`, importa `jev_objetivo.cjs` e `jev_roteiro.cjs`) e o
   `%APPDATA%\Electron` (o nativo importa servidores e aparência de lá, `src/electron.rs`).
 - **O aviso "feche e abra o app" do Atualizar** só aparece com `shell/node_modules/electron`
   presente.
