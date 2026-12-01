@@ -1398,8 +1398,9 @@ impl<P: Page> Controller<P> {
     async fn shot(&self, args: &[String]) -> Result<Reply, String> {
         let max = match shot_max(args) { Ok(m) => m, Err(e) => return Ok(Reply::Text(e)) };
         // Aba atrás de outra na janela do Chromium (a que abriu um link `_blank`) não compõe quadro, e o print esperaria
-        // para sempre: ela vem para a frente antes. Quem chamou com `aba` devolve a ativa ao lugar.
-        if FRONT_FOR_SHOT && matches!(within(&self.page, 500, self.value("document.visibilityState")).await, Some(Ok(v)) if v == "hidden") {
+        // para sempre: a escondida vem para a frente antes. O foco emulado faz `visibilityState` dizer sempre "visible",
+        // então quem decide é o `hidden` do painel. Quem chamou com `aba` devolve a ativa ao lugar.
+        if FRONT_FOR_SHOT && self.state.borrow().hidden {
             let _ = self.call("Page.bringToFront", json!({})).await;
         }
         self.frame().await;
@@ -1633,17 +1634,17 @@ mod tests {
     fn a_shot_of_a_page_behind_another_tab_brings_it_to_the_front_first() {
         use base64::Engine as _;
         let data = base64::engine::general_purpose::STANDARD.encode(png_of(8, 8));
-        for (visibility, front) in [("hidden", true), ("visible", false)] {
+        for (hidden, front) in [(true, true), (false, false)] {
             let data = data.clone();
-            let c = ctl(move |m, p| Ok(match m {
+            let c = ctl(move |m, _| Ok(match m {
                 "Page.captureScreenshot" => json!({"data": data}),
-                "Runtime.evaluate" if p["expression"] == "document.visibilityState" => json!({"result": {"value": visibility}}),
                 _ => json!({}),
             }));
-            assert!(matches!(block_on(c.run("shot", &s(&["/tmp/x.png"]))), Reply::Png(_)), "{visibility}");
+            block_on(c.set_hidden(hidden));
+            assert!(matches!(block_on(c.run("shot", &s(&["/tmp/x.png"]))), Reply::Png(_)), "hidden={hidden}");
             let calls = methods(&c);
             let at = |m: &str| calls.iter().position(|c| c == m);
-            assert_eq!(at("Page.bringToFront").is_some(), front, "{visibility}: {calls:?}");
+            assert_eq!(at("Page.bringToFront").is_some(), front, "hidden={hidden}: {calls:?}");
             if front { assert!(at("Page.bringToFront") < at("Page.captureScreenshot"), "{calls:?}"); }
         }
     }
