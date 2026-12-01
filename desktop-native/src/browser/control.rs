@@ -54,18 +54,22 @@ impl Deadline for Instant {
 pub enum Reply { Text(String), Png(Vec<u8>), Error(&'static str, String) }
 
 /// Agente do layout de desktop. O Chromium do Linux roda headless e se apresenta como "HeadlessChrome", que Google,
-/// GitHub e afins recusam no login: vira o de um Chrome comum, com as marcas dos client hints, que a troca sem
-/// metadados apagaria. Os outros motores voltam ao próprio agente (`""`).
-fn desktop_agent(version: &Value) -> Value {
+/// GitHub e afins recusam no login. Trocar só para "Chrome" puro cai na regra do BotGuard do Google que exige
+/// `window.chrome.app` (ausente no `chrome-headless-shell`); acrescentar `Hangar/<versão>` após `Safari/…` e declarar
+/// `Hangar` nos client hints identifica um navegador baseado em Chromium, sem fingir ser o Chrome oficial. Os outros
+/// motores voltam ao próprio agente (`""`).
+pub(crate) fn desktop_agent(version: &Value) -> Value {
     let agent = version["userAgent"].as_str().unwrap_or_default();
     if !agent.contains("HeadlessChrome") { return json!({"userAgent": ""}); }
     let full = version["product"].as_str().unwrap_or_default().rsplit('/').next().unwrap_or_default();
     let major = full.split('.').next().unwrap_or_default();
-    let brands = |v: &str, filler: &str| json!([{"brand": "Not;A=Brand", "version": filler},
-        {"brand": "Chromium", "version": v}, {"brand": "Google Chrome", "version": v}]);
+    let app = env!("CARGO_PKG_VERSION");
+    let app_major = app.split('.').next().unwrap_or("0");
+    let brands = |v: &str, app_v: &str, filler: &str| json!([{"brand": "Not;A=Brand", "version": filler},
+        {"brand": "Chromium", "version": v}, {"brand": "Hangar", "version": app_v}]);
     json!({
-        "userAgent": agent.replace("HeadlessChrome", "Chrome"),
-        "userAgentMetadata": {"brands": brands(major, "99"), "fullVersionList": brands(full, "99.0.0.0"), "fullVersion": full,
+        "userAgent": format!("{} Hangar/{app}", agent.replace("HeadlessChrome", "Chrome")),
+        "userAgentMetadata": {"brands": brands(major, app_major, "99"), "fullVersionList": brands(full, app, "99.0.0.0"), "fullVersion": full,
             "platform": "Linux", "platformVersion": "", "architecture": "x86", "bitness": "64", "model": "", "mobile": false},
     })
 }
@@ -2598,5 +2602,31 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
         assert_eq!((seen.get(), c.console(false).contains("ERR_FAILED")), (0, false));
         c.on_event("Log.entryAdded", &entry("https://site.test/app.js"));
         assert_eq!(seen.get(), 1, "erro da página continua contando");
+    }
+
+    #[test]
+    fn desktop_agent_identifies_hangar_instead_of_official_chrome() {
+        let version = json!({
+            "product": "HeadlessChrome/157.0.8103.78",
+            "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.8103.78 Safari/537.36",
+        });
+        let got = desktop_agent(&version);
+        let ua = got["userAgent"].as_str().unwrap();
+        let app = env!("CARGO_PKG_VERSION");
+        assert!(!ua.contains("HeadlessChrome"));
+        assert!(ua.ends_with(&format!("Safari/537.36 Hangar/{app}")), "UA deve carregar token Hangar após Safari: {ua}");
+        let brands = got["userAgentMetadata"]["brands"].as_array().unwrap();
+        assert!(brands.iter().any(|b| b["brand"] == "Chromium" && b["version"] == "157"));
+        assert!(brands.iter().any(|b| b["brand"] == "Hangar"));
+        assert!(!brands.iter().any(|b| b["brand"] == "Google Chrome"), "não deve declarar Google Chrome sem window.chrome.app");
+        let full = got["userAgentMetadata"]["fullVersionList"].as_array().unwrap();
+        assert!(full.iter().any(|b| b["brand"] == "Hangar" && b["version"] == app));
+        assert!(!full.iter().any(|b| b["brand"] == "Google Chrome"));
+
+        let webview = json!({
+            "product": "Edg/134.0.0.0",
+            "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/134.0.0.0 Safari/537.36 Edg/134.0.0.0",
+        });
+        assert_eq!(desktop_agent(&webview), json!({"userAgent": ""}));
     }
 }

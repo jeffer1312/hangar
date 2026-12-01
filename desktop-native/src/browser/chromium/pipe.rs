@@ -129,6 +129,8 @@ pub struct Browser {
     crashed: RefCell<HashSet<String>>,
     /// Aperto de mão do processo que nasceu sem travar a interface; `None` quando já respondeu.
     ready: RefCell<Option<Ready>>,
+    /// Resposta de `Browser.getVersion` guardada no aperto de mão para configurar o User-Agent antes da 1ª navegação.
+    version: RefCell<Value>,
     /// Porta do SOCKS de um servidor remoto → contexto com esse proxy, um só para todas as sessões dele: os cookies de
     /// `localhost` de lá não se misturam com os daqui. Vivem enquanto o processo vive.
     proxied: RefCell<HashMap<u16, Shared<LocalBoxFuture<'static, Result<String, String>>>>>,
@@ -207,7 +209,8 @@ impl Browser {
             };
             let Some(browser) = weak.upgrade() else { return Err("o Chromium fechou".into()) };
             match answers {
-                Ok((_, _, targets, _)) => {
+                Ok((version, _, targets, _)) => {
+                    *browser.version.borrow_mut() = version;
                     *browser.initial.borrow_mut() = targets["targetInfos"].as_array().into_iter().flatten()
                         .filter(|t| t["type"] == "page").filter_map(|t| t["targetId"].as_str().map(str::to_owned)).collect();
                     Ok(())
@@ -234,7 +237,7 @@ impl Browser {
         let browser = Rc::new(Browser {
             wire, scale, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(), ready: RefCell::new(None),
-            proxied: RefCell::default(), _drain: RefCell::new(None),
+            version: RefCell::new(Value::Null), proxied: RefCell::default(), _drain: RefCell::new(None),
         });
         let weak = Rc::downgrade(&browser);
         *browser._drain.borrow_mut() = Some(executor.spawn(async move {
@@ -250,6 +253,8 @@ impl Browser {
     pub fn alive(&self) -> bool { self.wire.alive() }
 
     pub fn scale(&self) -> u32 { self.scale }
+
+    pub fn version(&self) -> Value { self.version.borrow().clone() }
 
     /// O contexto com o SOCKS em `port` e o `bypass` daquele listener (cada porta é de um modo só). Aberturas
     /// simultâneas esperam a mesma criação; a que falhou sai do mapa para a próxima tentar de novo.
@@ -566,7 +571,7 @@ impl Session {
         let browser = Rc::new(Browser {
             wire, scale: 1, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(),
-            ready: RefCell::default(), proxied: RefCell::default(), _drain: RefCell::default(),
+            ready: RefCell::default(), version: RefCell::new(Value::Null), proxied: RefCell::default(), _drain: RefCell::default(),
         });
         (Rc::new(Self { browser, id: id.into(), viewport: Viewport::default() }), reader)
     }

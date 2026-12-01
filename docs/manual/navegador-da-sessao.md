@@ -46,6 +46,6 @@ O agente também pode pedir o seu login num site. O pedido aparece no app com **
 - O login trazido vale no navegador de todas as sessões desta máquina e para qualquer agente que o
   use. Traga só o site de que o trabalho precisa. Marcar **Todos os sites** deixa os agentes logados em
   tudo em que você está logado.
-- O Google (Gmail, Drive, YouTube logado) recusa este navegador. Para esses, use o seu navegador
-  normal.
+- No Google (Gmail, Drive, YouTube), entre digitando e-mail e senha no próprio navegador da sessão
+  (os cookies trazidos do Chrome podem não abrir a conta).
 - Para sair de um site, saia da conta nele, no próprio navegador da sessão.

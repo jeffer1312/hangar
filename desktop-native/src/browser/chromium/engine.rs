@@ -456,6 +456,14 @@ impl Starter {
         }
         // Várias páginas abertas não disputam o foco: `focus`/`release_focus` contam com isto.
         self.page_call(session, "Emulation.setFocusEmulationEnabled", json!({"enabled": true})).await?;
+        // Aplica o User-Agent antes da 1ª navegação (e em popups OAuth): esperar o `Controller::start` deixava a
+        // primeira requisição sair como `HeadlessChrome`.
+        if document.is_none() {
+            let agent = crate::browser::control::desktop_agent(&browser.version());
+            if agent["userAgent"].as_str().is_some_and(|u| !u.is_empty()) {
+                self.page_call(session, "Emulation.setUserAgentOverride", agent).await?;
+            }
+        }
         // Mesma regra de endereço do painel: só web (http/https sem usuário e senha); o resto não carrega.
         let mut patterns = vec![json!({"resourceType": "Document", "requestStage": "Request"})];
         // Com SOCKS, `0.0.0.0` e `[::]` iriam direto a este computador: todo pedido a eles para e vira `localhost`.

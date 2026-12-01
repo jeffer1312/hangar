@@ -937,9 +937,10 @@ alcançam esses botões). O agente fica sabendo só quantos cookies vieram, nunc
 trazido vale no navegador de qualquer sessão e para qualquer agente que o use. Traga só o site de
 que o trabalho precisa.
 
-**O que não funciona.** O **Google** (Gmail, Drive, YouTube logado) recusa o navegador embutido:
-digitando a senha aparece "Esse navegador ou app pode não ser seguro", e os cookies trazidos não
-abrem a conta. Para esses, use o Chrome normal.
+**Google.** No Linux, entrar na conta Google (Gmail, Drive, YouTube) digitando e-mail e senha
+funciona no navegador embutido (se a conta pedir chave de acesso sem autenticador local, escolha
+entrar com senha ou verificação em duas etapas). Os cookies trazidos do Chrome para o Google ainda
+podem não abrir a conta.
 
 **Desfazer.**
 
