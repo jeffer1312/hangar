@@ -3792,8 +3792,8 @@ mod tab_tests {
             assert!(risky_file(&dir.path().join(name)), "{name}");
         }
         // O que o Windows e o Linux também executam direto ao abrir.
-        for name in ["tela.scr", "velho.COM", "relatorio.hta", "atalho.lnk", "nota.pif", "painel.cpl", "rodar.wsf", "macro.vbe",
-            "script.jse", "chaves.reg", "patch.msp", "app.msix", "app.appx", "modulo.psm1", "abrir.desktop"] {
+        for name in ["protetor.scr", "velho.COM", "relatorio.hta", "atalho.lnk", "nota.pif", "painel.cpl", "rodar.wsf", "macro.vbe",
+            "script.jse", "chaves.reg", "patch.msp", "pacote.msix", "pacote.appx", "modulo.psm1", "abrir.desktop"] {
             assert!(risky_file(&dir.path().join(name)), "{name}");
         }
         for name in ["planilha.xlsx", "foto.jpg", "nota.xml", "dados.csv"] {

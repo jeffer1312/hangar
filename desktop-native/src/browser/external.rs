@@ -291,6 +291,6 @@ mod tests {
         assert_eq!(run("snapshot").await, "- RootWebArea \"x\"\n  - button \"Ok\" [ref=@e1]");
         assert_eq!(run("url").await, "ok: \"http://app.local/agenda\"");
         assert_eq!(run("close").await, "ok: close");
-        assert!(submit("http://10.0.0.1:9222", None, "url".into(), vec![]).unwrap_err().starts_with("erro: --cdp"));
+        assert!(submit("http://10.0.0.1:9222", None, "url".into(), vec![]).unwrap_err().1.starts_with("erro: --cdp"));
     }
 }
