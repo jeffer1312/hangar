@@ -179,7 +179,7 @@ const ENV_CODES: [&str; 31] = ["terminal", "pricing_offline", "claude_config_dir
 /// `ALERTA_ENV` do web: código do alerta e a mensagem dele.
 const ENV_ALERTS: [(&str, &str); 1] = [("codex_sync_desligado", "config_server_env_alerta_codex_sync")];
 
-/// Destino do Jev que a tela mostra: a mesma regra do servidor (`runtime_config.destino_jev`).
+/// Destino do Jev que a tela mostra: a mesma regra do servidor (`destination` em `voice/jev.rs`).
 pub(super) mod jev {
     pub(in crate::app) const TYPESAFE_URL: &str = "https://api.typesafe.ai/v1/systemone";
     pub(super) const TYPESAFE_MODEL: &str = "jev-latest";

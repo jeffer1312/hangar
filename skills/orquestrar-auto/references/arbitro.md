@@ -2,7 +2,7 @@
 
 Read-only in code from "go ahead" to end. Orchestrator runs the routine; you wake for rule gaps, decide, and return control. Read whole; open `orquestrar` pages only at the row that names them.
 
-`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq --dir <durable dir>`.
 
 ## Every wake
 

@@ -1888,11 +1888,12 @@ Computer Use (`jev_windows_api_key`, gravada só no `env` do MCP) saiu: duas cha
 diferentes eram a confusão da tela, e com chave do OpenRouter o Computer Use respondia 401 porque
 tinha a TypeSafe fixa.
 
-- **Uma regra de destino, em cinco cópias que precisam casar:** `runtime_config.destino_jev`
-  (Python), `destination` em `crates/hangar-server/src/voice/jev.rs` (voz, que saiu do nativo para
+- **Uma regra de destino, em cinco cópias que precisam casar:** `destination` em
+  `crates/hangar-server/src/voice/jev.rs` (voz, que saiu do nativo para
   o servidor em 10/10/2026), `jev::destination` em `desktop-native/src/app/server_config.rs` (tela
-  do Jev no nativo), `destinoDoJev` do `shell/jev_objetivo.cjs` (só o CLI fora de sessão; o `orq.py`
-  não tem mais cópia, ver 12/10 abaixo) e `jev_destination` de
+  do Jev no nativo), `destinoDoJev` do `shell/jev_objetivo.cjs` (só o CLI fora de sessão),
+  `destination` em `crates/hangar-orq/src/cli/jev.rs` (triagem do `orq notify` e integração
+  vermelha do `orq advance`, ver 01/12 abaixo; a cópia do `orq.py` saiu com ele) e `jev_destination` de
   `crates/hangar-server/src/runtime/codex_launch.rs`, chamada pelo `jev_env` (11/10/2026: o Rust monta o ambiente do Codex
   que ele lança e relança, e o `hangar-server` não tinha leitor do Jev; o `env_jev` do Python foi
   portado, nunca copiado do processo que morre). OpenRouter quando o
@@ -1921,6 +1922,15 @@ tinha a TypeSafe fixa.
   `env_jev` já resolveu. A quarta cópia hoje é o `destinoDoJev` do `shell/jev_objetivo.cjs`, que só
   decide quando o CLI roda fora de uma sessão; dentro dela recebe o par resolvido. A precedência é
   uma só: o runtime-config acima do ambiente.
+- **01/12/2026: o `orq notify` passou ao `hangar-server orq` com cópia própria da regra.** O crate
+  `hangar-orq` não depende do servidor, por isso copia a regra em vez de chamar a da voz. A triagem
+  segue a precedência única: em execução auto, a chave do `runtime-config.json` da conta vence a do
+  ambiente e traz junto o endereço e o modelo dela; sem ela, vale o ambiente e depois a chave antiga
+  do `env` do `~/.claude/settings.json`. Execução comum continua só com o ambiente. A chave `sk-or-`
+  sem endereço vai ao OpenRouter também na execução comum (o `orq.py` só fazia isso na auto). As
+  perguntas calibradas moram em `crates/hangar-orq/src/fixtures/jev-questions.json`, com o mesmo hash
+  e os limites 0,85 e 0,40 presos por teste Rust; o pedido tem prazo total de 5 s, e erro ou falta de
+  chave nunca descartam o recado.
 - **12/10/2026: o modelo auxiliar também é um só (`jev_aux_*`).** Antes havia dois modelos
   auxiliares OpenAI-compatíveis: o `jev_texto_*` do navegador e o `LLM_*` do json do MCP do Computer
   Use. Hoje há um conjunto só, com estes campos:
@@ -4501,10 +4511,13 @@ Python do commit `d2a42410f9fe6df4ea491b296c7fea7b98d8b844`; as fixtures em
 - `orchestration/` mantém política, papéis, contexto, plano, execuções, consumo, watchdog,
   timeline e painéis. A conversa sintética `-orq` usa o parser e o hub compartilhado do Rust;
   a vida da sessão limita o produtor de estado. O condutor lê os mesmos fatos em processo.
-  Grupos consultam fase e promoção em processo, sem `POST /internal/orq/*`.
-- O motor externo da skill continua sendo uma ferramenta Python. Seus leitores compartilhados
-  chamam `hangar-server orq-info`; a preparação read-only usa o mesmo envelope do lançador Rust.
-  Esses consumidores não mantêm uma segunda implementação dos leitores.
+  Grupos consultam fase e promoção em processo, sem `POST /internal/orq/*`. Os leitores puros
+  (estado, plano, execuções e watchdog, papéis, markdown, triagem, identidade da sessão) e o espaço
+  das provas (`orq-storage`) moram no crate `crates/hangar-orq`, que o servidor reexporta.
+- O motor da orquestração é Rust (`hangar-server orq`, crate `hangar-orq`); o `orq.py` foi
+  removido. O roteador da skill (`skills/orquestrar/scripts/orq`) chama o `hangar-server orq`
+  direto, o vigia consulta `hangar-server orq-info`, e a preparação read-only usa o mesmo envelope
+  do lançador Rust. Nenhum consumidor mantém uma segunda implementação dos leitores.
 
 As portas do Python preservam autenticação e transporte em um sentido. Falha no Rust é erro
 visível; o modo `python` não oferece os controles migrados. Os módulos Python correspondentes

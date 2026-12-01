@@ -319,6 +319,54 @@ pub fn remove(text: &str, name: &str, rotation: &str) -> Result<String, String> 
 mod tests {
     use super::*;
 
+    const WITH_TURN: &str = "# Regras
+
+## Quem é quem
+
+| papel | vez | sessão | provider | conta | modelo | esforço | abertura |
+|---|---|---|---|---|---|---|---|
+| árbitro | - | arb | claude | padrao | opus[1m] | high | - |
+| executor | low | w-t* | claude | 200-01 | opus[1m] | medium | - |
+| executor | high | w-t* | codex | openai-codex | gpt-6-sol | high | --headless |
+| revisor | - | w-rev-* | claude | padrao | opus[1m] | high | - |
+";
+    const WITHOUT_TURN: &str = "## Quem é quem
+
+| papel | sessão | provider | conta | modelo | esforço |
+|---|---|---|---|---|---|
+| **árbitro** | arb | claude | padrao | opus[1m] | high |
+| **executor** | `w-t*` | Claude | **200-01** | - | — |
+| revisor | w-rev-* | claude | padrao | sonnet | high |
+";
+    const MARKED: &str = "## Quem é quem
+
+| papel | vez | sessão | provider | conta | modelo | esforço |
+|---|---|---|---|---|---|---|
+| árbitro | - | arb | claude | padrao | opus[1m] | high |
+| **executor** | 1 | **w-a-t*** | claude | 200-01 | opus[1m] | medium |
+| executor | 2 | w-b-t* | codex | `openai-codex` | gpt-6-sol | high |
+";
+
+    /// O `advance` abre o time pelo `cli_rows`; o painel lê pelo `read`: os dois veem as mesmas linhas.
+    #[test]
+    fn the_cli_rows_read_like_the_panel_rows() {
+        for contract in [WITH_TURN, WITHOUT_TURN, MARKED] {
+            let ours: Vec<[String; 7]> = cli_rows(contract)
+                .iter()
+                .map(|x| {
+                    let get = |k: &str| crate::text(&x[k]).to_owned();
+                    [get("papel"), get("vez"), get("sessao"), get("provider").to_lowercase(), get("conta"), get("modelo"), get("esforco")]
+                })
+                .collect();
+            let theirs: Vec<[String; 7]> = read(contract)
+                .into_iter()
+                .map(|p| [p.papel, p.vez, p.sessao, p.provider, p.conta, p.modelo, p.esforco])
+                .collect();
+            assert!(!ours.is_empty(), "{contract}");
+            assert_eq!(ours, theirs, "{contract}");
+        }
+    }
+
     #[test]
     fn live_glob_keeps_the_first_candidate_when_activity_ties() {
         let role = Role { sessao: "worker-*".into(), ..Role::default() };

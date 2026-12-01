@@ -199,6 +199,11 @@ fn discard_unhanded_answer(question: &mut Question, now: Instant) {
         answer.result.send_replace(Some(PluginReply::NotWritten));
     }
 }
+/// A instância é `<ms de carga em base 36>-<aleatório>`; sem carimbo legível nada vence.
+fn loaded_after(instance: &str, owner: &str) -> bool {
+    let loaded = |instance: &str| instance.split('-').next().and_then(|stamp| u64::from_str_radix(stamp, 36).ok());
+    loaded(instance).zip(loaded(owner)).is_some_and(|(new, old)| new > old)
+}
 fn finish_session(session: Session) {
     if let Some(mut waiter) = session.waiter { let _ = waiter.send(json!({"text":null})); }
     if let Some(publication) = session.publication {
@@ -270,8 +275,11 @@ impl Store {
         memory.next_waiter += 1;
         let id = memory.next_waiter;
         let s = session(&mut memory, binding)?;
-        if s.owner.as_ref().is_some_and(|owner| owner.instance != pull.instance && now.saturating_duration_since(owner.seen) < ALIVE) {
-            return Err(ServiceError("plugin_instance_conflict"));
+        if let Some(owner) = s.owner.as_ref().filter(|owner| owner.instance != pull.instance && now.saturating_duration_since(owner.seen) < ALIVE) {
+            // A atualização recarrega o plugin dentro do mesmo Claude e o módulo velho segue com o laço dele: o
+            // carregado depois é o vivo. Sem isso o velho, que já não entrega nada, segurava a sessão sem /pull.
+            if !loaded_after(&pull.instance, &owner.instance) { return Err(ServiceError("plugin_instance_conflict")); }
+            if let Some(mut old) = s.waiter.take() { let _ = old.send(json!({"text":null})); }
         }
         if s.owner.as_ref().is_none_or(|owner| owner.instance != pull.instance)
             && s.publication.as_ref().is_some_and(|p| now >= p.deadline) {
@@ -1216,11 +1224,21 @@ mod tests {
         assert!(store.recent_state(&binding, now + Duration::from_secs(91)).unwrap().is_none());
     }
 
+    #[tokio::test]
+    async fn plugin_reloaded_in_the_same_claude_takes_the_pull_from_the_old_module() {
+        let (store, binding) = setup();
+        let old = store.begin_pull(&binding, pull("mio0a000-old"), Instant::now()).unwrap();
+        let _new = store.begin_pull(&binding, pull("mio0b000-new"), Instant::now()).unwrap();
+        assert_eq!(old.wait().await, json!({"text":null}), "o módulo velho larga o /pull");
+        assert_eq!(store.begin_pull(&binding, pull("mio0a000-old"), Instant::now()).err().unwrap().0, "plugin_instance_conflict");
+        assert!(store.conversation_pulling(&binding).unwrap(), "o novo prova a conversa");
+    }
+
     #[test]
     fn conversation_held_other_conversation_or_live_instance_cannot_take_pull() {
         let (store, binding) = setup();
         let first = store.begin_pull(&binding, pull("first"), Instant::now()).unwrap();
-        assert_eq!(store.begin_pull(&binding, pull("second"), Instant::now()).err().unwrap().0, "plugin_instance_conflict");
+        assert_eq!(store.begin_pull(&binding, pull("early"), Instant::now()).err().unwrap().0, "plugin_instance_conflict", "carregada antes da dona viva");
         assert_eq!(store.reported_conversation(&binding).unwrap(), None);
         let mut wrong = pull("first"); wrong.session_id = Some("other".into());
         assert_eq!(store.begin_pull(&binding, wrong, Instant::now()).err().unwrap().0, "plugin_conversation_mismatch");

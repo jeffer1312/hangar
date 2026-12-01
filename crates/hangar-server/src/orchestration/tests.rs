@@ -428,7 +428,10 @@ fn or066_compare_and_swap_has_one_winner() {
 #[test]
 fn or067_or068_or069_or070_python_roles() {
     let f = fixture("roles.json");
-    let base = text(&fixture("markdown.json")["cases"][2]["text"]).to_owned();
+    // O caso de markdown mora com o leitor, no hangar-orq.
+    let markdown: Value =
+        serde_json::from_str(include_str!("../../../hangar-orq/src/fixtures/markdown.json")).unwrap();
+    let base = text(&markdown["cases"][2]["text"]).to_owned();
     for c in array(&f["cases"]) {
         let role: roles::Role = serde_json::from_value(c["input"].clone()).unwrap();
         let actual = roles::write(&base, &role).unwrap();

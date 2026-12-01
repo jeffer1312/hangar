@@ -103,7 +103,12 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `stack_with_default` (a barra padrão, de onde o pane lê modo e modelo, continua), o `agy` passa a `quota` a
   cada mudança de estado e o comando grava `hangar-quota.json` na pasta da conta sem imprimir nada; a lista
   de cotas lê esse arquivo a cada pedido, e janela com `reset_time` vencido volta zerada. Statusline da
-  pessoa fica, e a conta fica sem cota. Nunca `agy -p` para ler a cota, nem a pedido. O grupo do Gemini
+  pessoa fica, e a conta fica sem cota. O `agy -p /usage --output-format json` (`hangar-antigravity/src/usage.rs`)
+  grava no mesmo arquivo, só a pedido: as rotas `/api/cotas` e `/api/credenciais` com a leitura guardada mais velha
+  que 1 min (esperam até 3 s antes de responder), o Atualizar (`forcar`; de novo só depois de 5 s) e o fim de turno do
+  `agy acp` da conta padrão. A leitura interna de cotas (sonho, abertura, troca de conta) só lê o arquivo. Uma chamada por vez no servidor (trava
+  em memória do processo; sem ser o Atualizar, quem pede com outra em curso não espera); falha também espera 1 min,
+  contado do fim dela; `agy` abaixo de `version::MIN` ou sem versão lida não recebe o `/usage`; nunca por relógio próprio. O grupo do Gemini
   vira `5h`/`7d` gerais e os outros grupos janelas por modelo (sem ele, todos ficam por modelo); sair da conta pelo
   Hangar apaga a cota guardada. Só com `agy` 1.5.19 ou mais novo (`version::STATUS_LINE_MIN`, a versão medida) e só na
   conta padrão: o comando grava sempre nela, porque o `agy` com terminal ignora `GEMINI_HOME`. O mesmo comando grava o retrato da conversa
@@ -114,7 +119,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `headless_turno_erro` do sem terminal, com o texto dele (`acp::failure_text`); a tentativa que o `agy` recupera não
   conta. O leitor do transcript não converte o passo: o `agy acp` grava o mesmo arquivo, e o sem terminal já avisa
   pelo ACP. Ver
-  [Cota do Antigravity pela statusline](#cota-do-antigravity-pela-statusline-28112026) e
+  [Cota do Antigravity pela statusline](#cota-do-antigravity-pela-statusline-28112026),
+  [Cota pelo `/usage` a pedido](#cota-do-antigravity-pelo-usage-a-pedido-01122026) e
   [Antigravity com terminal: contexto, orientar e erros](#antigravity-com-terminal-contexto-orientar-e-erros-28112026). A tela dos Termos e a das cores do
   primeiro uso viram cartão (`agy_terms`, `agy_onboarding_list`), e a tecla só sai da opção que a pessoa
   tocou; o Hangar nunca aceita os Termos sozinho. Na página de contas o aceite é pelo painel (desktop e
@@ -224,6 +230,12 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   também recusa a entrada resolvendo a promessa com `drop`. Nesse caso o plugin responde
   `submitted` com `ok: false` e `dropped: true`, e o escritor Rust pode seguir pelo composer e Enter. Resposta
   incerta continua sem reenvio automático. Ver [recusa explícita da entrada pelo plugin](#recusa-explícita-da-entrada-pelo-plugin).
+
+- **Plugin recarregado no mesmo Claude: a instância carregada depois fica com o `/pull`.** A atualização do
+  Hangar troca o `current` e o Claude Code recarrega o plugin sem matar o módulo velho, que segue no laço dele.
+  Instância diferente com a dona viva só vence se o carimbo de carga (`<ms base 36>-…`) for mais novo; a espera
+  da velha recebe `text: null` e o `/pull` seguinte dela leva 409 `plugin_instance_conflict`. Carimbo ilegível
+  continua recusado. Ver [plugin recarregado](#plugin-recarregado-fica-com-o-pull-01122026).
 
 - **Exceção à "entrada doente é 503": a permissão do Codex sem terminal caído.** Com o processo que
   caiu e não voltou, `GET /codex-permissions` lê o modo do motor (o mesmo do arquivo da sessão) e o
@@ -665,7 +677,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   ali. Sem um `thread/settings/update` depois, o nível escolhido some no `model_reasoning_effort`
   do `config.toml`.
 - **Claude sem terminal: o `claude` é filho do CANO, nunca do backend.** O cano é o binário
-  `hangar-cano` quando o `rust_bins.find_bin` o acha (`CP_RUST_CANO_BIN`, `crates/target/release`,
+  `hangar-cano` quando o `runtime/process.rs` o acha (`CP_RUST_CANO_BIN`, a pasta do `hangar-server`,
   `~/.hangar/bin`), com o `cano.py` (stdlib) de reserva; os dois falam o mesmo protocolo. Um por
   sessão, escuta em socket local, nasce no escopo transiente do systemd e sintetiza um
   snapshot do que está em aberto; o backend só reconecta. O adapter (que muda sempre) fica no
@@ -1567,7 +1579,28 @@ Medido no `agy` 1.5.16, Linux, em sessões abertas pelo Hangar desta máquina.
   high`), a mesma que o `agy_footer` lê.
 - **Desenho:** o comando regrava o arquivo só quando a cota muda ou depois de 60 s (o "visto há" da tela anda),
   porque a statusline roda a cada poucos segundos. A cota só atualiza com o `agy` aberto com terminal; o
-  `agy acp` sem terminal e as contas adicionais não foram medidos e não entram na lista de cotas.
+  `agy acp` sem terminal e as contas adicionais não foram medidos e não entram na lista de cotas. O sem terminal ganhou
+  o `/usage` a pedido em 01/12 ([entrada](#cota-do-antigravity-pelo-usage-a-pedido-01122026)).
+
+## Cota do Antigravity pelo `/usage` a pedido (01/12/2026)
+
+- **Termos novos:** na noite de 30/11 para 1º/12/2026 (Wayback: texto antigo às 07:40 UTC de 30/11, novo às 05:05
+  UTC de 1º/12) a cláusula 6 de antigravity.google/terms passou a permitir "running the unmodified Antigravity
+  harness through its supported interfaces—such as wrapping it with a third-party UI (e.g., via agent client
+  protocol), calling it as a tool or subagent from another harness, using the Antigravity CLI in headless mode". O
+  FAQ responde "Yes" a `agy -p` chamado de outro harness. Proibido segue: credencial do `agy` fora do runtime
+  oficial, proxy de modelo e conta dividida. Varun Mohan (time do Antigravity) anunciou no X em 1º/12. Violação
+  suspende só o acesso ao Antigravity, com recurso.
+- **Cota não tem palavra oficial:** nenhuma página fala de consulta de cota. As respostas do fórum contra o
+  `/usage` (tópicos 203283 e 203779, 23/11) são de antes da mudança e de conta sem selo de funcionário; a mesma
+  conta disse em 12/11 (tópico 199703) que `/usage` a pedido, ao abrir a tela, é permitido e por relógio não. O
+  único funcionário com selo (chunduriv, tópico 185992, 30/09) excluiu só "unattended high-frequency polling loop".
+- **Desenho:** o `/usage` roda só por ação de alguém (tela que lê cotas ou credenciais, Atualizar, fim de turno do
+  `agy acp`), com a leitura de menos de 1 min reaproveitada e uma chamada por vez, e só com o `agy` na versão mínima do
+  Hangar: antes da 1.1.11 o `-p "/usage"` iria ao modelo como pedido. A changelog do CLI 1.1.11 diz
+  que o `-p "/usage"` responde sem turno, sem gastar cota e sem deixar conversa. O `agy acp` não traz a cota da
+  conta (o `usage_update` é só a janela de contexto). Ler o token do `agy` e chamar a API de cota do Google
+  continua proibido (cláusula 6(a)).
 
 ## Antigravity com terminal: contexto, orientar e erros (28/11/2026)
 
@@ -5166,7 +5199,8 @@ Descartados: ferramentas de leitura restritas à pasta e desligar a pesquisa com
   conta. Troca por clique continua calada. Pedido do Jefferson: trocar pode ser só para ir até lá.
 
 **Destino do Jev: uma regra para todos os usos.**
-- A regra está em cinco cópias que mudam juntas: `runtime_config.destino_jev` (Python),
+- A regra está nas cópias listadas no CLAUDE.md ("Uma configuração do Jev…"); quando esta nota foi escrita
+  eram cinco: `runtime_config.destino_jev` (Python, já apagado),
   `crates/hangar-server/src/voice/jev.rs` `destination` (voz no servidor),
   `desktop-native/src/app/server_config.rs` `jev::destination` (tela do nativo),
   `destinoDoJev` do `shell/jev_objetivo.cjs` (CLI fora de sessão) e
@@ -6377,3 +6411,14 @@ Os testes da política acompanham a implementação; a prova de um monitor por h
 servidor, junto da composição que ela exercita. A comparação incremental usa uma edição de
 comentário no monitor, o mesmo teste de contagem de rodadas, perfil de teste e um job, com cache
 aquecido; os tempos e o alcance da prova ficam no relato da extração.
+
+## Plugin recarregado fica com o `/pull` (01/12/2026)
+
+Depois da atualização de 01/12 às 14:26, três sessões Claude com terminal da mesma máquina tiveram o `/pull` do plugin recusado com `plugin_instance_conflict`: o
+`--plugin-dir` aponta para `~/.hangar/current/plugins/hangar`, o Claude Code recarrega o plugin quando o
+`current` muda, e o módulo velho continua com o próprio laço, com outro id de instância. O velho seguiu dono,
+pegou uma entrega que não confirmou (`plugin_uncertain`) e parou de puxar (`plugin_off`, 121 s); o novo
+esperava 30 s a cada 409. Numa delas o `sessions/<pid>.json` do Claude estava com 0 bytes desde 13:46,
+então o `/pull` era a única prova da conversa: com ele fora, a resposta à pergunta saiu 502
+`erro_envio_falhou` (`no_safe_delivery`) às 14:39 e às 14:40. O mesmo 409 aparece no log depois das
+atualizações de 30/11.

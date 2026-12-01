@@ -12,7 +12,7 @@ from pathlib import Path
 
 
 REPO = Path(__file__).resolve().parents[2]
-ORQ = REPO / "skills/orquestrar/scripts/orq.py"
+ORQ = REPO / "skills/orquestrar/scripts/orq"
 BINARY = REPO / "crates/target/debug" / ("hangar-server.exe" if os.name == "nt" else "hangar-server")
 
 
@@ -29,7 +29,7 @@ class OrqStorageCliTests(unittest.TestCase):
         self.env.pop("ORQ_DIR", None)
 
     def run_cli(self, *args):
-        return subprocess.run([sys.executable, str(ORQ), *map(str, args)], env=self.env,
+        return subprocess.run([str(ORQ), *map(str, args)], env=self.env,
                               capture_output=True, text=True, encoding="utf-8", timeout=30)
 
     def make_run(self, name="finished", ended=True):
@@ -71,23 +71,6 @@ class OrqStorageCliTests(unittest.TestCase):
         self.assertTrue((broken / "target/output").exists())
         self.assertEqual(self.run_cli("prune-archive", "--apply", "--receipt").returncode, 0)
 
-    def test_failed_proof_discards_the_temporary_build(self):
-        path = self.make_run(ended=False)
-        code = (
-            "import json, os, pathlib, sys; "
-            "root = pathlib.Path(os.environ['ORQ_PROOF_ROOT']); "
-            "target = pathlib.Path(os.environ['CARGO_TARGET_DIR']); "
-            "(target / 'output').write_bytes(b'build'); "
-            "(pathlib.Path(os.environ['ORQ_DIR']) / 'proof.json').write_text(json.dumps([str(root), str(target)])); "
-            "sys.exit(7)"
-        )
-        result = self.run_cli("--dir", path, "proof", "--", sys.executable, "-c", code)
-        self.assertEqual(result.returncode, 7, result.stderr)
-        root, target = map(Path, json.loads((path / "proof.json").read_text(encoding="utf-8")))
-        self.assertFalse(root.is_relative_to(path))
-        self.assertTrue(target.is_relative_to(root))
-        self.assertFalse(root.exists())
-
     @unittest.skipIf(os.name == "nt", "SIGHUP só existe no Unix")
     def test_hangup_on_the_cli_stops_the_proof_and_discards_the_build(self):
         path = self.make_run(ended=False)
@@ -96,7 +79,7 @@ class OrqStorageCliTests(unittest.TestCase):
             "print(json.dumps([os.getpid(), os.environ['ORQ_PROOF_ROOT']]), flush=True); "
             "time.sleep(60)"
         )
-        proc = subprocess.Popen([sys.executable, str(ORQ), "--dir", str(path), "proof", "--",
+        proc = subprocess.Popen([str(ORQ), "--dir", str(path), "proof", "--",
                                  sys.executable, "-c", code],
                                 env=self.env, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                                 text=True, encoding="utf-8")

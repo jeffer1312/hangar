@@ -89,11 +89,10 @@ def checkout(tmp_path):
     library.write_bytes(b"old-library")
     publisher = _module("pin_auth_for_wrapper", ROOT / "scripts/pin-auth-pair.py")
     publisher.publish(server, library)
-    resolver = _module("rust_bins_for_wrapper", ROOT / "skills/orquestrar/scripts/rust_bins.py")
     environment = {"PATH": str(tools) + os.pathsep + os.defpath, "HOME": str(tmp_path),
         "FAKE_REPO": str(root), "FAKE_TARGET": str(tmp_path / "shared-target"),
         "HANGAR_BUILD_LOCK": str(tmp_path / "build.lock"), "CARGO_BUILD_JOBS": "3"}
-    return root, server, library, resolver, environment
+    return root, server, library, environment
 
 
 def _published(server):
@@ -102,9 +101,8 @@ def _published(server):
 
 @pytest.mark.parametrize("target", ["shared", "local", "explicit-local"])
 def test_failed_cargo_after_artifact_output_preserves_the_whole_pair(checkout, target):
-    root, server, library, resolver, environment = checkout
+    root, server, library, environment = checkout
     before = _published(server)
-    old_library, old_hash = resolver.auth_pair(server)
     args = ["build", "-p", "hangar-server"]
     if target == "local":
         environment["FAKE_TARGET"] = str(root / "crates/target")
@@ -116,48 +114,45 @@ def test_failed_cargo_after_artifact_output_preserves_the_whole_pair(checkout, t
     assert "saída do teste de ensaio" in result.stdout
     assert _published(server) == before
     assert server.read_bytes() == b"old-server" and library.read_bytes() == b"old-library"
-    assert resolver.auth_pair(server) == (old_library, old_hash)
 
 
 def test_successful_cargo_pairs_the_attested_cdylib_from_deps(checkout):
-    root, server, _, resolver, environment = checkout
+    root, server, _, environment = checkout
     result = subprocess.run(["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
                             cwd=root, env=environment, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
-    library, digest = resolver.auth_pair(server)
-    assert server.read_bytes() == b"new-server-from-cargo"
-    assert library.read_bytes() == b"new-library-from-cargo"
-    assert digest == hashlib.sha256(b"new-library-from-cargo").hexdigest()
-    assert library == server.parent / "auth" / digest / "libhangar_auth.so"
-    assert "saída do teste de ensaio" in result.stdout
     metadata = json.loads(server.with_suffix(".auth.json").read_bytes())
+    digest = metadata["library_sha256"]
+    assert server.read_bytes() == b"new-server-from-cargo"
+    assert (server.parent / metadata["library"]).read_bytes() == b"new-library-from-cargo"
+    assert digest == hashlib.sha256(b"new-library-from-cargo").hexdigest()
+    assert metadata["library"] == f"auth/{digest}/libhangar_auth.so"
+    assert "saída do teste de ensaio" in result.stdout
     assert metadata["server_sha256"] == hashlib.sha256(server.read_bytes()).hexdigest()
 
 
 @pytest.mark.parametrize("wrong", ["profile", "target", "workspace", "missing"])
 def test_unattested_library_never_reuses_another_pair_or_filesystem_candidate(checkout, wrong):
-    root, server, _, resolver, environment = checkout
+    root, server, _, environment = checkout
     before = _published(server)
-    old_pair = resolver.auth_pair(server)
     result = subprocess.run(["bash", str(root / "scripts/cargo-pinned"), "test", "-p", "hangar-server"],
                             cwd=root, env={**environment, "FAKE_WRONG": wrong}, capture_output=True, text=True)
     assert result.returncode != 0
-    assert _published(server) == before and resolver.auth_pair(server) == old_pair
+    assert _published(server) == before
 
 
 def test_corrupt_immutable_library_preserves_the_whole_pair(checkout):
-    root, server, _, resolver, environment = checkout
+    root, server, _, environment = checkout
     digest = hashlib.sha256(b"new-library-from-cargo").hexdigest()
     immutable = server.parent / "auth" / digest / "libhangar_auth.so"
     immutable.parent.mkdir(parents=True)
     immutable.write_bytes(b"corrupt-immutable-library")
-    before, old_pair = _published(server), resolver.auth_pair(server)
+    before = _published(server)
     result = subprocess.run(["bash", str(root / "scripts/cargo-pinned"), "build", "-p", "hangar-server"],
                             cwd=root, env=environment, capture_output=True, text=True)
     assert result.returncode != 0
     assert "auth_library_hash_mismatch" in result.stderr
     assert _published(server) == before
-    assert resolver.auth_pair(server) == old_pair
 
 
 def _attested_artifacts(root, source_target):
@@ -178,11 +173,11 @@ def _attested_artifacts(root, source_target):
 
 @pytest.mark.parametrize("after_replace", [False, True])
 def test_metadata_publication_failure_restores_the_whole_pair(checkout, monkeypatch, after_replace):
-    root, server, _, resolver, environment = checkout
+    root, server, _, environment = checkout
     source_target = Path(environment["FAKE_TARGET"])
     records = _attested_artifacts(root, source_target)
     publisher = _module("pin_auth_metadata_failure", ROOT / "scripts/pin-auth-pair.py")
-    before, old_pair = _published(server), resolver.auth_pair(server)
+    before = _published(server)
     replace, injected = publisher.os.replace, []
 
     def fail_metadata(source, destination):
@@ -200,11 +195,10 @@ def test_metadata_publication_failure_restores_the_whole_pair(checkout, monkeypa
     digest = hashlib.sha256(b"new-library-from-cargo").hexdigest()
     immutable = Path("auth") / digest / "libhangar_auth.so"
     assert _published(server) == {**before, immutable: b"new-library-from-cargo"}
-    assert resolver.auth_pair(server) == old_pair
 
 
 def test_metadata_publication_and_rollback_failures_are_both_visible(checkout, monkeypatch):
-    root, server, _, _, environment = checkout
+    root, server, _, environment = checkout
     source_target = Path(environment["FAKE_TARGET"])
     records = _attested_artifacts(root, source_target)
     publisher = _module("pin_auth_rollback_failure", ROOT / "scripts/pin-auth-pair.py")

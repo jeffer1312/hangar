@@ -32,6 +32,10 @@ fn main() -> std::process::ExitCode {
     }
     // `open`/`resolve`: o lançador como comando de terminal, com runtime próprio (fora do `run`).
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    // O condutor da orquestração (`skills/orquestrar/scripts/orq`): chamado a cada passo das sessões do time.
+    if args.first().map(String::as_str) == Some("orq") {
+        return hangar_orq::cli::cli(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("usage") {
         return hangar_server::usage_cli::cli(&args[1..]);
     }

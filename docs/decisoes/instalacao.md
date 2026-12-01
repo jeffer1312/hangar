@@ -279,7 +279,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   Com wrapper do usuário, fontes substituídas, dependência local fora do workspace ou Cargo anterior
   à 1.100, continua valendo a invalidação de fingerprints na troca de árvore. O script pega a
   trava `/tmp/hangar-build.lock` e copia os executáveis para o `crates/target` do checkout na mesma
-  trava. O pytest e `CP_RUST_SERVER_BIN` rodam essa cópia. A trava deixa um build por vez na
+  trava. O pytest e `CP_RUST_SERVER_BIN` rodam essa cópia. No `test`, que não gera a biblioteca dinâmica do
+  `hangar-auth`, o script a compila antes num `build -p hangar-auth --lib` com o mesmo perfil e target. A trava deixa um build por vez na
   máquina. Dentro dele, com o wrapper das worktrees, o cargo usa um job por GB livre além da folga,
   até o número de núcleos, e o wrapper põe o `rustc` do `hangar_server` numa segunda trava
   (`<trava>.server`): a biblioteca normal e a de teste nunca compilam juntas. Subagente só confere
@@ -352,7 +353,7 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   atende, antes de preparar as sessões; o `WATCHDOG=1` sai sempre nos 180 s seguintes e depois só é
   retido na quarta rodada de provas falha seguida. Se a unit de notify cair numa versão que sobe pelo
   Python (volta da atualização), o lançador avisa pronto e desliga o watchdog. A tarefa do Windows
-  religa até 999 vezes; o `rust_bins` e todo
+  religa até 999 vezes; o `scripts/hangar-server-lookup` e todo
   `sys.executable` gravado usam o caminho real. Hooks, atalhos, `plugin-dir`, skills e `⟦HANGAR⟧`
   gravam `~/.hangar/current` sem resolver o link, e toleram a pasta ausente por um instante.
 - **Hooks e atalhos chamam a cópia dos hooks, que a volta de versão não troca.** No pacote, o

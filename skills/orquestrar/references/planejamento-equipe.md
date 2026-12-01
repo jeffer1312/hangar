@@ -2,7 +2,7 @@
 
 Sibling of `planejamento.md`: "The team" → step 3; "The plan skeleton" → steps 4–5; "Phase 2" + contract skeleton → step 7.
 
-`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq --dir <durable dir>`.
 
 ## The team
 

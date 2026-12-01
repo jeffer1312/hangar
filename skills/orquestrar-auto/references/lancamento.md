@@ -2,7 +2,7 @@
 
 Read whole once at user's "go ahead". Return to `arbitro.md` once first wave is released.
 
-`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq --dir <durable dir>`.
 
 ## 1. Pre-flight
 

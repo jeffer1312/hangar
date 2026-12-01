@@ -2284,6 +2284,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-orq"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "hangar-core",
+ "indexmap",
+ "libc",
+ "num-bigint 0.5.1",
+ "regex",
+ "ring",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "unicode-normalization",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "hangar-other-terminal-policy"
 version = "0.1.0"
 dependencies = [
@@ -2600,6 +2620,7 @@ dependencies = [
  "hangar-open-cli",
  "hangar-opencode-cookie",
  "hangar-optional-skills",
+ "hangar-orq",
  "hangar-other-terminal-policy",
  "hangar-package",
  "hangar-pane-list",

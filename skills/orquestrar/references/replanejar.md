@@ -2,7 +2,7 @@
 
 A procedure (not a role): smaller phase 1 over remaining work only. The only door for switching methods or escalating `Route:`.
 
-`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir>`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq --dir <durable dir>`.
 
 ## Triggers
 

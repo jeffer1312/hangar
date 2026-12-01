@@ -2,7 +2,7 @@
 
 Only writer in this tree, one Task at a time (the one released in kick-off). Execute with the contract's `Executes with:` method (missing or unknown → ask arbiter before first `Edit`). When a step names a sibling page, read it before acting and include its `Report line` in the round report; read nothing else of this skill.
 
-`orq` = `~/.claude/skills/orquestrar/scripts/orq.py --dir <durable dir from kick-off>`.
+`orq` = `~/.claude/skills/orquestrar/scripts/orq --dir <durable dir from kick-off>`.
 
 ## Process
 

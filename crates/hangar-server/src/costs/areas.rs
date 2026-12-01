@@ -2,6 +2,7 @@
 
 use super::rows::UsoLinha;
 use super::uso_rules::python_space;
+use hangar_core::pycompat::fnmatch::{normcase, translate};
 use indexmap::{IndexMap, IndexSet};
 use md5::{Digest, Md5};
 use regex::Regex;
@@ -294,62 +295,6 @@ fn project_parts(path: &str) -> Vec<String> {
     { parts }
 }
 
-fn translate(pattern: &str) -> String {
-    let chars: Vec<char> = pattern.chars().collect();
-    let mut out = String::new();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        i += 1;
-        match c {
-            '*' => { out.push_str(".*"); while chars.get(i) == Some(&'*') { i += 1; } }
-            '?' => out.push('.'),
-            '[' => {
-                let mut j = i;
-                if chars.get(j) == Some(&'!') { j += 1; }
-                if chars.get(j) == Some(&']') { j += 1; }
-                while j < chars.len() && chars[j] != ']' { j += 1; }
-                if j == chars.len() { out.push_str(r"\["); } else {
-                    out.push_str(&translate_set(&chars[i..j]));
-                    i = j + 1;
-                }
-            }
-            _ => out.push_str(&regex::escape(&c.to_string())),
-        }
-    }
-    format!("(?s:{out})\\z")
-}
-
-fn translate_set(chars: &[char]) -> String {
-    let mut chunks: Vec<Vec<char>> = Vec::new();
-    let mut start = 0;
-    let mut search = if chars.first() == Some(&'!') { 2 } else { 1 };
-    while let Some(offset) = chars.get(search..).and_then(|s| s.iter().position(|c| *c == '-')) {
-        let index = search + offset;
-        chunks.push(chars[start..index].to_vec());
-        start = index + 1;
-        search = index + 3;
-    }
-    if start < chars.len() { chunks.push(chars[start..].to_vec()); }
-    else if let Some(last) = chunks.last_mut() { last.push('-'); }
-    for index in (1..chunks.len()).rev() {
-        if chunks[index - 1].last() > chunks[index].first() {
-            chunks[index - 1].pop();
-            let tail: Vec<_> = chunks[index].iter().skip(1).copied().collect();
-            chunks[index - 1].extend(tail);
-            chunks.remove(index);
-        }
-    }
-    let mut stuff = chunks.iter().map(|chunk| chunk.iter().map(|c| match c {
-        '\\' | '-' | '&' | '~' | '|' | '[' | ']' | '^' => format!("\\{c}"),
-        _ => c.to_string(),
-    }).collect::<String>()).collect::<Vec<_>>().join("-");
-    if stuff.is_empty() { return r"[^\s\S]".into(); }
-    if stuff == "!" { return ".".into(); }
-    if stuff.starts_with('!') { stuff.replace_range(..1, "^"); }
-    format!("[{stuff}]")
-}
-
 #[cfg(not(windows))]
 fn absolute_path(path: &str) -> bool { path.starts_with('/') }
 
@@ -439,13 +384,6 @@ fn dirname(path: &str) -> String {
     let head = tail.rfind(sep).map_or("", |i| &tail[..=i]);
     let head = if head.chars().any(|c| c != sep) { head.trim_end_matches(sep) } else { head };
     format!("{drive}{root}{head}")
-}
-
-fn normcase(path: &str) -> String {
-    #[cfg(windows)]
-    { path.replace('/', "\\").to_lowercase() }
-    #[cfg(not(windows))]
-    { path.into() }
 }
 
 fn inside(path: &str, root: &str) -> bool {
