@@ -405,11 +405,11 @@ impl Inner {
                     match tokio::task::spawn_blocking(move || inner.settle(entry, delivery)).await {
                         Ok(Ok(())) => true,
                         Ok(Err(error)) => {
-                            tracing::warn!(code = "groups_outbox_write_failed", server = %dest, %error, "groups: a baixa da fila não foi ao disco, o item volta a sair");
+                            tracing::warn!(code = "groups_outbox_write_failed", server = %dest, error = &error as &dyn std::error::Error, "groups: a baixa da fila não foi ao disco, o item volta a sair");
                             false
                         }
                         Err(error) => {
-                            tracing::error!(code = "groups_outbox_settle_failed", server = %dest, %error, "groups: a baixa do item da fila não rodou");
+                            tracing::error!(code = "groups_outbox_settle_failed", server = %dest, error = &error as &dyn std::error::Error, "groups: a baixa do item da fila não rodou");
                             false
                         }
                     }

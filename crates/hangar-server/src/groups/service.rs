@@ -213,7 +213,7 @@ impl GroupService {
             // A fase só interessa a sidecar `orq`; `Live` e `Unknown` contam como viva.
             let read = blocking({ let (dir, owner) = (dir.clone(), owner.clone()); move || dir.sidecar(&owner) }).await?;
             let link = read.unwrap_or_else(|error| {
-                tracing::warn!(code = "groups_sidecar_unreadable", name, %error, "groups: sidecar ilegível ao sair, tratado como sem grupo");
+                tracing::warn!(code = "groups_sidecar_unreadable", name, error = &error as &dyn std::error::Error, "groups: sidecar ilegível ao sair, tratado como sem grupo");
                 // Existe e não se lê não é "sem grupo" para quem investiga: vai ao diário, como no Python.
                 self.report("rust.grupos_sidecar_ilegivel", name, "groups_sidecar_unreadable", "sidecar de grupo ilegível ao sair; tratado como sem grupo");
                 None
@@ -259,7 +259,7 @@ impl GroupService {
                 match blocking(move || d.clear_sidecar(&s, "lone_orq_dissolved")).await? {
                     Ok(()) => dissolved.push((stem, sidecar.gid)),
                     Err(error) => {
-                        tracing::warn!(code = "groups_lone_orq_clear_failed", name = %stem, %error, "groups: o grupo orq sozinho não foi dissolvido");
+                        tracing::warn!(code = "groups_lone_orq_clear_failed", name = %stem, error = &error as &dyn std::error::Error, "groups: o grupo orq sozinho não foi dissolvido");
                         self.report("rust.groups_lone_orq_clear_failed", &stem, "groups_lone_orq_clear_failed", "o grupo orq sozinho não foi dissolvido");
                     }
                 }
@@ -384,7 +384,7 @@ fn reader(dir: &PairDir) -> impl Fn(&str) -> Option<Sidecar> + '_ {
         Ok(s) => s,
         Err(error) => {
             if crate::warn_limit::allow(Some(name), "groups_sidecar_unreadable") {
-                tracing::warn!(code = "groups_sidecar_unreadable", name, %error, "groups: sidecar de grupo ilegível ou torto, tratado como sem grupo");
+                tracing::warn!(code = "groups_sidecar_unreadable", name, error = &error as &dyn std::error::Error, "groups: sidecar de grupo ilegível ou torto, tratado como sem grupo");
             }
             None
         }
@@ -410,7 +410,7 @@ fn restore_members(dir: &PairDir, before: &Snapshot) -> Vec<(String, StoreError)
             Some(s) => dir.write_sidecar(name, s),
         };
         if let Err(error) = done {
-            tracing::warn!(code = "groups_restore_failed", name, %error, "groups: o sidecar não voltou ao estado anterior");
+            tracing::warn!(code = "groups_restore_failed", name, error = &error as &dyn std::error::Error, "groups: o sidecar não voltou ao estado anterior");
             failures.push((name.clone(), error));
         }
     }

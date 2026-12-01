@@ -87,7 +87,7 @@ struct Legacy { name: String, server: String, remote: String, sidecar: Sidecar }
 
 /// Os sidecars de `names` (vazio = todos). Falha ao ler só ao log: o par segue como está.
 fn sidecars(dir: &PairDir, names: &[String]) -> Vec<(String, Sidecar)> {
-    let unreadable = |error: StoreError| tracing::warn!(code = "groups_convert_unreadable", %error, "groups: os pares antigos não foram lidos");
+    let unreadable = |error: StoreError| tracing::warn!(code = "groups_convert_unreadable", error = &error as &dyn std::error::Error, "groups: os pares antigos não foram lidos");
     if names.is_empty() { return dir.sidecars().unwrap_or_else(|e| { unreadable(e); Vec::new() }); }
     names.iter().filter_map(|n| match dir.sidecar(n) {
         Ok(s) => s.map(|s| (n.clone(), s)),
@@ -218,8 +218,8 @@ async fn convert(st: &Arc<AppState>, groups: &Arc<GroupService>, me: &str, l: Le
             }
             false
         }
-        Ok(Err(error)) => { tracing::error!(code = "groups_convert_store_failed", %error, "groups: a conversão confirmada não foi gravada; tenta de novo na subida"); true }
-        Err(error) => { tracing::error!(code = "groups_convert_store_failed", %error, "groups: a conversão confirmada não foi gravada; tenta de novo na subida"); true }
+        Ok(Err(error)) => { tracing::error!(code = "groups_convert_store_failed", error = &error as &dyn std::error::Error, "groups: a conversão confirmada não foi gravada; tenta de novo na subida"); true }
+        Err(error) => { tracing::error!(code = "groups_convert_store_failed", error = &error as &dyn std::error::Error, "groups: a conversão confirmada não foi gravada; tenta de novo na subida"); true }
     }
 }
 
@@ -239,14 +239,14 @@ fn write_owner(dir: &PairDir, me: &str, name: &str, peer: &str, record: GroupRec
     // Sem o `.tag`, o próximo envio da dona apagaria a etiqueta que o par já tinha.
     if let Err(error) = dir.write_group_tag(&record.gid, s.tag.as_ref()) {
         if let Err(undo) = dir.remove_record(&record.gid, "convert_undo") {
-            tracing::error!(code = "groups_record_restore_failed", gid = %record.gid, error = %undo, "groups: o registro da conversão não foi desfeito");
+            tracing::error!(code = "groups_record_restore_failed", gid = %record.gid, error = &undo as &dyn std::error::Error, "groups: o registro da conversão não foi desfeito");
         }
         return Err(error);
     }
     let converted = Sidecar { task: Some(record.task.clone()), gid: record.gid.clone(), fed: Some(Fed { owner: me.into(), local: true, version: record.version }), ..s };
     if let Err(error) = dir.write_sidecar(name, &converted) {
         if let Err(undo) = dir.remove_record(&record.gid, "convert_undo") {
-            tracing::error!(code = "groups_record_restore_failed", gid = %record.gid, error = %undo, "groups: o registro da conversão não foi desfeito");
+            tracing::error!(code = "groups_record_restore_failed", gid = %record.gid, error = &undo as &dyn std::error::Error, "groups: o registro da conversão não foi desfeito");
         }
         return Err(error);
     }

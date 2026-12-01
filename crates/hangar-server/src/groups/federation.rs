@@ -104,8 +104,8 @@ pub async fn of(st: &AppState, groups: &GroupService) -> Result<Arc<Federation>,
     }).await;
     match opened {
         Ok(Ok(fed)) => Ok(fed),
-        Ok(Err(error)) => { tracing::error!(code = "groups_outbox_open_failed", %error, "groups: a fila entre máquinas não abriu"); Err(unavailable("groups_outbox_open_failed")) }
-        Err(error) => { tracing::error!(code = "groups_outbox_open_failed", %error, "groups: a fila entre máquinas não abriu"); Err(unavailable("groups_outbox_open_failed")) }
+        Ok(Err(error)) => { tracing::error!(code = "groups_outbox_open_failed", error = &error as &dyn std::error::Error, "groups: a fila entre máquinas não abriu"); Err(unavailable("groups_outbox_open_failed")) }
+        Err(error) => { tracing::error!(code = "groups_outbox_open_failed", error = &error as &dyn std::error::Error, "groups: a fila entre máquinas não abriu"); Err(unavailable("groups_outbox_open_failed")) }
     }
 }
 
@@ -189,7 +189,7 @@ pub(super) fn read(dir: &PairDir, name: &str) -> Option<Sidecar> { dir.sidecar(n
 /// `.tag` ilegível vale como sem etiqueta: a etiqueta não trava o envio, a fusão nem a leitura do grupo.
 fn readable_tag(dir: &PairDir, gid: &str) -> Option<GroupTag> {
     dir.group_tag(gid).unwrap_or_else(|error| {
-        tracing::warn!(code = "groups_tag_unreadable", %gid, %error, "groups: etiqueta do grupo ilegível, tratada como sem etiqueta");
+        tracing::warn!(code = "groups_tag_unreadable", %gid, error = &error as &dyn std::error::Error, "groups: etiqueta do grupo ilegível, tratada como sem etiqueta");
         None
     })
 }
@@ -680,7 +680,7 @@ fn owners_refusal() -> Refusal {
 pub(super) fn remember(dir: &PairDir, me: &str) {
     if dir.self_id().ok().flatten().as_deref() != Some(me)
         && let Err(error) = dir.remember_self(me) {
-        tracing::warn!(code = "groups_identity_not_saved", %error, "groups: o id desta máquina não foi gravado");
+        tracing::warn!(code = "groups_identity_not_saved", error = &error as &dyn std::error::Error, "groups: o id desta máquina não foi gravado");
     }
 }
 
@@ -707,7 +707,7 @@ fn apply_owner(dir: &PairDir, outbox: &Outbox, me: &str, plan: &OwnerPlan) -> Re
         restore_logged(dir, &plan.before);
         for (gid, record) in &plan.before_records {
             if let Err(error) = match record { Some(r) => dir.write_record(r), None => dir.remove_record(gid, "restore") } {
-                tracing::error!(code = "groups_record_restore_failed", gid = %gid, %error, "groups: o registro do grupo não voltou ao de antes");
+                tracing::error!(code = "groups_record_restore_failed", gid = %gid, error = &error as &dyn std::error::Error, "groups: o registro do grupo não voltou ao de antes");
             }
         }
         restore_tags(dir, &plan.before_tags);
@@ -865,7 +865,7 @@ async fn undo_owner(groups: &GroupService, fed: &Federation, plan: &OwnerPlan) -
 pub(super) fn restore_tags(dir: &PairDir, before: &[(String, Option<GroupTag>)]) {
     for (gid, tag) in before {
         if let Err(error) = dir.write_group_tag(gid, tag.as_ref()) {
-            tracing::error!(code = "groups_tag_restore_failed", gid = %gid, %error, "groups: a etiqueta do grupo não voltou à de antes");
+            tracing::error!(code = "groups_tag_restore_failed", gid = %gid, error = &error as &dyn std::error::Error, "groups: a etiqueta do grupo não voltou à de antes");
         }
     }
 }
@@ -993,7 +993,7 @@ fn owner_tag_here(dir: &PairDir, outbox: &Outbox, me: &str, gid: &str, tag: Opti
     let before = match dir.group_tag(gid) {
         Ok(before) => Some(before),
         Err(error) => {
-            tracing::warn!(code = "groups_tag_unreadable", %gid, %error, "groups: etiqueta do grupo ilegível, tratada como sem etiqueta");
+            tracing::warn!(code = "groups_tag_unreadable", %gid, error = &error as &dyn std::error::Error, "groups: etiqueta do grupo ilegível, tratada como sem etiqueta");
             None
         }
     };
@@ -1011,7 +1011,7 @@ fn owner_tag_here(dir: &PairDir, outbox: &Outbox, me: &str, gid: &str, tag: Opti
         // Tudo volta: com a etiqueta igual à pedida, a próxima tentativa não mudaria nada nem enviaria.
         restore_logged(dir, &sidecars);
         if let Err(error) = dir.write_record(&original) {
-            tracing::error!(code = "groups_restore_failed", %gid, %error, "groups: o registro do grupo não voltou depois da etiqueta que falhou");
+            tracing::error!(code = "groups_restore_failed", %gid, error = &error as &dyn std::error::Error, "groups: o registro do grupo não voltou depois da etiqueta que falhou");
         }
         restore_tags(dir, &[(gid.to_owned(), before.flatten())]);
         return Err(refused);
@@ -1151,12 +1151,12 @@ fn applied_path(dir: &PairDir) -> PathBuf { dir.groups_dir().join("applied.versi
 fn read_applied(dir: &PairDir) -> BTreeMap<String, u64> {
     match std::fs::read(applied_path(dir)) {
         Ok(raw) => serde_json::from_slice(&raw).unwrap_or_else(|error| {
-            tracing::warn!(code = "groups_applied_unreadable", %error, "groups: versões aplicadas ilegíveis, valem as dos sidecars");
+            tracing::warn!(code = "groups_applied_unreadable", error = &error as &dyn std::error::Error, "groups: versões aplicadas ilegíveis, valem as dos sidecars");
             BTreeMap::new()
         }),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
         Err(error) => {
-            tracing::warn!(code = "groups_applied_unreadable", %error, "groups: versões aplicadas ilegíveis, valem as dos sidecars");
+            tracing::warn!(code = "groups_applied_unreadable", error = &error as &dyn std::error::Error, "groups: versões aplicadas ilegíveis, valem as dos sidecars");
             BTreeMap::new()
         }
     }
@@ -1420,7 +1420,7 @@ pub fn spawn(st: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
                 return;
             }
             Ok((_, Err(error), _) | (_, _, Err(error))) => {
-                tracing::warn!(code = "groups_startup_skipped", %error, "groups: a subida não leu registros ou sidecars; nada reenviado");
+                tracing::warn!(code = "groups_startup_skipped", error = &error as &dyn std::error::Error, "groups: a subida não leu registros ou sidecars; nada reenviado");
                 return;
             }
             Err(Refusal(_, body)) => {
@@ -1439,7 +1439,7 @@ pub fn spawn(st: Arc<AppState>) -> Option<tokio::task::JoinHandle<()>> {
         if !pushes.is_empty() {
             let outbox = fed.outbox.clone();
             if let Ok(Err(error)) = blocking(move || outbox.enqueue(pushes)).await {
-                tracing::warn!(code = "groups_restart_push_failed", %error, "groups: o reenvio da subida não entrou na fila");
+                tracing::warn!(code = "groups_restart_push_failed", error = &error as &dyn std::error::Error, "groups: o reenvio da subida não entrou na fila");
             }
         }
         let asks: BTreeSet<(String, String)> = sidecars.iter().filter_map(|(_, s)| s.fed.as_ref().filter(|f| f.owner != me).map(|f| (f.owner.clone(), s.gid.clone()))).collect();
