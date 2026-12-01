@@ -3104,7 +3104,14 @@ fn tab_list(rows: &[(TabId, String, String)], active: Option<TabId>) -> String {
     }).collect::<Vec<_>>().join("\n")
 }
 
-/// Verbo `downloads`: `{estado} {caminho ou nome}  {tamanho}  {url}` por download, do mais antigo ao mais novo.
+/// Com mais de uma aba, o `shot` diz de qual aba é o print. O `url` fica sem sufixo: quem o lê (MCP, `hangar-preview`)
+/// espera só o endereço em JSON.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn tab_suffix(verb: &str, count: usize, tab: Option<TabId>) -> Option<String> {
+    (count > 1 && verb == "shot").then(|| format!(" (aba {} de {count})", tab.unwrap_or(1)))
+}
+
+/// Verbo `downloads`: `{estado} {caminho ou nome}  {tamanho}  {url sem query}` por download, do mais antigo ao mais novo.
 #[cfg_attr(target_os = "macos", allow(dead_code))]
 fn downloads_report(items: &[DownloadEntry]) -> String {
     use model::DownloadState;
@@ -3121,7 +3128,8 @@ fn downloads_report(items: &[DownloadEntry]) -> String {
             (DownloadState::InProgress, Some(total)) => format!("{} de {}", size(d.item.received), size(total)),
             (_, total) => size(total.unwrap_or(d.item.received).max(d.item.received)),
         };
-        format!("{state} {place}  {amount}  {}", d.item.url)
+        // A query e o fragmento ficam de fora: link assinado e token não vão ao agente.
+        format!("{state} {place}  {amount}  {}", crate::browser::control::without_query(&d.item.url))
     }).collect::<Vec<_>>().join("\n")
 }
 
@@ -3519,8 +3527,7 @@ impl Hangar {
         #[cfg(target_os = "windows")]
         let woke = browser.update(cx, |panel, cx| match hidden { None => panel.touch(cx), Some(id) => panel.touch_tab(id, cx) });
         let ctl = match browser.read(cx).verb_controller(hidden) { Ok(ctl) => ctl, Err(refusal) => return refuse(reply, refusal) };
-        // Com mais de uma aba, quem lê o endereço ou o print sabe de qual aba ele é.
-        let which = (count > 1 && matches!(verb.as_str(), "url" | "shot")).then(|| format!(" (aba {} de {count})", hidden.or(active).unwrap_or(1)));
+        let which = tab_suffix(&verb, count, hidden.or(active));
         // Os caminhos viram arquivos desta máquina antes do verbo, fora da vez da página: quem confere é o servidor da sessão.
         let files = if verb == "upload" {
             let (target, paths) = match crate::browser::control::upload_args(&args) {
@@ -3732,11 +3739,13 @@ mod tab_tests {
     fn downloads_report_has_one_line_per_download_and_says_when_there_is_none() {
         assert_eq!(downloads_report(&[]), "nenhum download nesta sessao");
         let done = std::path::PathBuf::from("/home/eu/Downloads/nota.pdf");
-        let items = [
+        let mut items = [
             entry("a", model::DownloadState::Completed { path: done }, 2048, Some(2048)),
             entry("b", model::DownloadState::InProgress, 1024, Some(4096)),
             entry("c", model::DownloadState::Failed { reason: "conexao caiu".into() }, 0, None),
         ];
+        // Link assinado: a assinatura não chega ao agente.
+        items[1].item.url = "https://nfse.test/nota.pdf?X-Amz-Signature=segredo&token=t#p2".into();
         let lines: Vec<String> = downloads_report(&items).lines().map(str::to_owned).collect();
         assert_eq!(lines, [
             "concluido /home/eu/Downloads/nota.pdf  2,0 KB  https://nfse.test/nota.pdf",
@@ -3950,5 +3959,10 @@ mod tab_tests {
         assert_eq!(run("tab-close", &["x"]), (Some("bad_request"), "erro: tab precisa do numero da aba (veja: hangar-preview tab list)".into()));
         assert_eq!(run("tab-close", &["4"]), (Some("tab_missing"), "erro: a sessao proof::native nao tem a aba 4".into()));
         assert_eq!(run("tab-close", &[]), (None, "ok: navegador fechado".into()));
+        // Só o print diz de qual aba é: o `url` volta só o endereço em JSON, que o MCP e o hangar-preview leem.
+        assert_eq!(tab_suffix("shot", 2, Some(2)).as_deref(), Some(" (aba 2 de 2)"));
+        assert_eq!(tab_suffix("shot", 3, None).as_deref(), Some(" (aba 1 de 3)"));
+        assert_eq!(tab_suffix("url", 2, Some(2)), None);
+        assert_eq!(tab_suffix("shot", 1, Some(1)), None);
     }
 }

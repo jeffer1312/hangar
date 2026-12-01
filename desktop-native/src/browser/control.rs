@@ -304,7 +304,8 @@ impl State {
 /// Teto de endereços em laço lembrados: além disso, voltam a contar para o `--idle`.
 const NOISE_MAX: usize = 64;
 
-fn without_query(url: &str) -> &str { url.split(['?', '#']).next().unwrap_or(url) }
+/// O endereço sem query nem fragmento: o que vai ao agente quando a query pode levar assinatura ou token.
+pub(crate) fn without_query(url: &str) -> &str { url.split(['?', '#']).next().unwrap_or(url) }
 
 impl<P: Page> Controller<P> {
     pub fn new(page: P, hidden: bool) -> Self {
@@ -524,7 +525,7 @@ impl<P: Page> Controller<P> {
                 push(&mut s.console, format!("dialogo {kind} {outcome}: {message}"));
             }
             "Page.downloadWillBegin" => {
-                push(&mut s.console, format!("download iniciado: {} {}", p["suggestedFilename"].as_str().unwrap_or(""), p["url"].as_str().unwrap_or("")));
+                push(&mut s.console, format!("download iniciado: {} {}", p["suggestedFilename"].as_str().unwrap_or(""), without_query(p["url"].as_str().unwrap_or(""))));
             }
             "Page.fileChooserOpened" => if let Some(node) = p["backendNodeId"].as_i64() {
                 s.chooser = Some(Chooser { node, multiple: p["mode"] == "selectMultiple" });
@@ -1850,6 +1851,15 @@ mod tests {
         assert!(c.state.borrow().marked.is_empty());
         c.on_event("Network.responseReceived", &json!({"requestId": "1", "response": {"status": 302, "url": format!("https://x.test/?p={}", url::form_urlencoded::byte_serialize(SECRET.as_bytes()).collect::<String>())}}));
         assert!(!text(block_on(c.run("network", &[]))).contains("S3nh"));
+    }
+
+    #[test]
+    fn a_download_reaches_the_console_without_query_or_fragment() {
+        let c = ctl(|_, _| Ok(json!({})));
+        c.on_event("Page.downloadWillBegin", &json!({"suggestedFilename": "nota.pdf", "url": "https://s3.test/a/nota.pdf?X-Amz-Signature=segredo&token=t#p2"}));
+        let console = text(block_on(c.run("console", &[])));
+        assert!(console.contains("download iniciado: nota.pdf https://s3.test/a/nota.pdf"), "{console}");
+        assert!(!console.contains("segredo") && !console.contains("#p2"), "{console}");
     }
 
     #[test]

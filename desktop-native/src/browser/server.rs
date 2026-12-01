@@ -393,7 +393,8 @@ fn refusal_code(status: u16) -> Option<&'static str> {
     match status {
         401 => Some("token_refused"),
         413 => Some("command_too_large"),
-        400 | 404 | 431 => Some("bad_request"),
+        // 501: `/cdp/browser` pedido fora do Linux, onde ele não existe.
+        400 | 404 | 431 | 501 => Some("bad_request"),
         _ => None,
     }
 }
@@ -498,7 +499,7 @@ async fn answer_at(bytes: &[u8], requests: &async_channel::Sender<Request>, arri
     let rx = if let Some(cdp) = body.cdp {
         if body.verb == "upload" { return (Some("bad_request"), "erro: upload só no navegador da sessão: a página de fora (--cdp) não tem sessão que confira o arquivo".into()); }
         if body.tab.is_some() { return (Some("bad_request"), "erro: --cdp nao tem abas: escolha a pagina com --alvo <trecho da url>".into()); }
-        match super::external::submit(&cdp, body.alvo, body.verb, body.args) { Ok(rx) => rx, Err(e) => return (None, e) }
+        match super::external::submit(&cdp, body.alvo, body.verb, body.args) { Ok(rx) => rx, Err((code, e)) => return (Some(code), e) }
     } else {
         let (tx, rx) = oneshot::channel();
         // Sem prazo no pedido (o CLI), vale o que este servidor espera pelo app: o verbo nunca roda depois da resposta.
@@ -1002,6 +1003,12 @@ mod tests {
         }
         let (requests, _ui) = async_channel::unbounded();
         assert_eq!(answer(br#"{"chave":"k","verbo":"shot"}"#, &requests).await, (Some("bad_request"), "erro: shot precisa de um caminho de arquivo".to_owned()));
+        // `/cdp/browser` fora do Linux responde 501, e a causa vai junto.
+        assert_eq!(refusal_code(501), Some("bad_request"));
+        // Página de fora (`--cdp`) num endereço que não é loopback: recusada na entrada, com a causa.
+        let (code, text) = answer(br#"{"cdp":"http://example.com:9222","verbo":"url"}"#, &requests).await;
+        assert_eq!(code, Some("bad_request"), "{text}");
+        assert!(text.starts_with("erro: --cdp"), "{text}");
     }
 
     /// Relógio pausado: os 110 s do login passam sem esperar.

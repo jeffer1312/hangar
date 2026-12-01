@@ -550,6 +550,11 @@ nativo (Linux e Windows) passa a baixar arquivos e ganha as abas que só o Elect
   `SetHandled`, andamento e `Cancel`; os handlers de download do wry ficam desligados. O WebView2
   recusando o caminho de preparo cancela o download e mostra a falha; ouvinte que não registra avisa
   na aba (`browser_downloads_unwatched`).
+- **Quando a pasta de preparo nasce:** no Windows, no primeiro `DownloadStarting`. No Linux, no
+  aperto de mão do Chromium do painel: com `allowAndName` o Chromium grava `<pasta>/<guid>` sem
+  criar a pasta (`DevToolsDownloadManagerDelegate::DetermineDownloadTarget`), e criá-la só no
+  `downloadWillBegin` disputaria a gravação do primeiro download. Ao fechar o app, a pasta do
+  processo sai se estiver vazia (e a `.hangar-baixando`, se ficar vazia).
 - **Nome limpo e único:** sem separador, sem `..`, sem nome reservado do Windows, até 200 bytes
   mantendo a extensão, vazio vira `download`. Nome repetido ganha ` (1)`, reservado por criação
   exclusiva, para dois downloads nunca ficarem com o mesmo nome. Pasta: a de downloads do sistema
@@ -576,6 +581,9 @@ injeta valem para todos os clientes.
 - **Diálogos:** `alert`, `confirm` e `prompt` aparecem como caixa dentro do cartão e da tela cheia
   do nativo, que respondem pelo `answer_dialog` do motor; no Windows, a página ganha o ouvinte de
   diálogo. Antes o leitor não via a pergunta, e o script da página ficava esperando a resposta.
+  Diálogo na carga, antes de o documento assentar (o cartão ainda não existe): `alert` passa,
+  `confirm` e `prompt` voltam cancelados, no Linux e no Windows, para nada destrutivo rodar sozinho;
+  sem diálogo, a carga não ganha prazo novo. Depois de assentar, vale a caixa do cartão.
 - **Armazenamento:** o `HOST` lê `localStorage`, `sessionStorage` e `document.cookie`; se a leitura
   lança `SecurityError` ou volta nula (documento sem origem), troca por um armazenamento em memória,
   que some ao recarregar. Cota cheia não troca. O de memória tem a forma de um `Storage` (Proxy sobre

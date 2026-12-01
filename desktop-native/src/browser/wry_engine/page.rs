@@ -1,8 +1,6 @@
 //! Página da conversa no Windows: uma WebView2 própria, estacionada fora da área da janela, que o app pinta pelo
 //! screencast (`paint_surface`) e dirige por CDP, como o Chromium sem janela do Linux.
-use std::{cell::{Cell, RefCell}, future::Future, pin::pin, rc::Rc, sync::Arc, time::Duration};
-
-use futures::future::{Either, select};
+use std::{cell::{Cell, RefCell}, future::Future, rc::Rc, sync::Arc, time::Duration};
 
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -18,6 +16,8 @@ pub(super) struct Page {
     pub(super) cdp: Rc<Cdp>,
     /// Exceções que a página lançou nesta vida do motor; o cartão manda a contagem ao diário.
     exceptions: Rc<Cell<u32>>,
+    /// O documento da conversa ainda não assentou: o diálogo dele é respondido na hora (`model::loading_dialog_answer`).
+    settling: Rc<Cell<bool>>,
     pub(super) frames: Arc<Frames>,
     placed: Cell<Option<(Size<Pixels>, f32)>>,
     cast: Rc<Cast>,
@@ -35,19 +35,15 @@ pub(super) struct Page {
 /// Espera depois do último clique de zoom antes de reiniciar o screencast.
 const ZOOM_SETTLE_MS: u64 = 120;
 
-/// Prazo do documento posto na página, o mesmo das chamadas do Chromium no Linux: o CDP do WebView2 não tem prazo.
-const DOCUMENT_TIMEOUT: Duration = Duration::from_secs(10);
-
 impl Starter {
     /// Documento do agente posto direto na página. Sem `background` o fundo é transparente; com ele, opaco nessa cor.
     pub fn start_page(self, html: Rc<str>, width: f32, background: Option<(u8, u8, u8)>, events: async_channel::Sender<Event>)
         -> impl Future<Output = Result<Engine, String>> + use<> {
         // O WebView2 nasce aqui, fora de qualquer empréstimo da App (ver `start`).
-        let timers = self.background.clone();
         let opened = self.open(None, width, events);
         async move {
             let engine = opened?;
-            let cdp = engine.page.as_ref().map(|page| page.cdp.clone()).ok_or("motor da pagina sem CDP")?;
+            let (cdp, settling) = engine.page.as_ref().map(|page| (page.cdp.clone(), page.settling.clone())).ok_or("motor da pagina sem CDP")?;
             // Ponte do script da página (`window.hangarHost`, ver `theme.rs` do servidor): o documento inicial da WebView2
             // não tem `chrome.webview` nem roda script de inicialização, e o binding do CDP vale em qualquer documento.
             cdp.call("Runtime.enable", json!({})).await?;
@@ -56,18 +52,9 @@ impl Starter {
             cdp.call("Emulation.setDefaultBackgroundColorOverride", json!({"color": {"r": r, "g": g, "b": b, "a": a}})).await?;
             let tree = cdp.call("Page.getFrameTree", json!({})).await?;
             let frame = tree["frameTree"]["frame"]["id"].as_str().unwrap_or_default().to_owned();
-            let mut content = pin!(cdp.call("Page.setDocumentContent", json!({"frameId": frame, "html": &*html})));
-            if let Either::Left((done, _)) = select(content.as_mut(), pin!(timers.timer(DOCUMENT_TIMEOUT))).await {
-                done?;
-                return Ok(engine);
-            }
-            // `alert` na carga segura o documento até alguém responder, e o cartão que mostraria a caixa ainda não existe.
-            if engine.state.borrow().dialog.is_none() { return Err("Page.setDocumentContent: a pagina nao respondeu".into()); }
-            cdp.fire("Page.handleJavaScriptDialog", json!({"accept": true}));
-            match select(content, pin!(timers.timer(DOCUMENT_TIMEOUT))).await {
-                Either::Left((done, _)) => done.map(|_| engine),
-                Either::Right(_) => Err("Page.setDocumentContent: a pagina nao respondeu depois do dialogo".into()),
-            }
+            cdp.call("Page.setDocumentContent", json!({"frameId": frame, "html": &*html})).await?;
+            settling.set(false);
+            Ok(engine)
         }
     }
 
@@ -124,12 +111,16 @@ impl Starter {
             let count = exceptions.clone();
             cdp.on("Runtime.exceptionThrown", move |_| count.set(count.get().saturating_add(1)))?;
         }
-        // A WebView2 está fora da tela: o diálogo vai à caixa do cartão, que o responde pelo CDP.
+        // A WebView2 está fora da tela: o diálogo vai à caixa do cartão, que o responde pelo CDP. Passam sozinhos o
+        // `beforeunload` e o diálogo do documento da conversa que ainda não assentou, que seguraria o
+        // `setDocumentContent` sem cartão onde aparecer: `alert` passa, `confirm` e `prompt` voltam cancelados.
+        let settling = Rc::new(Cell::new(!site));
         for (event, open) in [("Page.javascriptDialogOpening", true), ("Page.javascriptDialogClosed", false)] {
-            let (state, events, weak) = (state.clone(), events.clone(), Rc::downgrade(&cdp));
+            let (state, events, weak, settling) = (state.clone(), events.clone(), Rc::downgrade(&cdp), settling.clone());
             cdp.on(event, move |p| {
-                if open && p["type"].as_str() == Some("beforeunload") {
-                    if let Some(cdp) = weak.upgrade() { cdp.fire("Page.handleJavaScriptDialog", json!({"accept": true})); }
+                let kind = p["type"].as_str().unwrap_or("");
+                if open && (kind == "beforeunload" || settling.get()) {
+                    if let Some(cdp) = weak.upgrade() { cdp.fire("Page.handleJavaScriptDialog", model::loading_dialog_answer(kind)); }
                     return;
                 }
                 let mut page = state.borrow_mut();
@@ -158,7 +149,7 @@ impl Starter {
         });
         let cast = Rc::new(Cast { cdp: cdp.clone(), executor: self.executor.clone(), visible: Cell::new(false), wanted: RefCell::default(),
             running: Cell::new(false), busy: Cell::new(false) });
-        let page = Page { cdp, exceptions, frames, placed: Cell::new(None), cast, pressed: Cell::new(false), zoom: Cell::new(1.),
+        let page = Page { cdp, exceptions, settling, frames, placed: Cell::new(None), cast, pressed: Cell::new(false), zoom: Cell::new(1.),
             zoomed: Cell::new(false), zoom_turn: Rc::default(), executor: self.executor.clone(), background: self.background.clone(), _acks: acks };
         Ok(Engine {
             view, _context: context, state, events, placed: Cell::new(None), asleep: Cell::new(false), dead,

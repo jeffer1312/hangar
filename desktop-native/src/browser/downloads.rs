@@ -45,6 +45,22 @@ fn staging_in(dest: PathBuf, pid: u32, sweep: Option<fn(u32) -> bool>) -> io::Re
     Ok((dest, own))
 }
 
+/// Ao fechar o app: a pasta de preparo deste processo sai se estiver vazia, e a `.hangar-baixando` também, se ficar vazia.
+/// Com arquivo dentro (download no meio) ela fica para a varredura da próxima subida.
+pub fn remove_own_staging() { remove_empty_staging(&downloads_dir(), std::process::id()) }
+
+fn remove_empty_staging(dest: &Path, pid: u32) {
+    let root = dest.join(STAGING);
+    for dir in [root.join(pid.to_string()), root] {
+        // `remove_dir` só apaga pasta vazia: pasta ocupada ou que nunca nasceu não é falha.
+        match std::fs::remove_dir(&dir) {
+            Err(e) if !matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty) =>
+                crate::log_line(&format!("[nav] pasta de preparo {} nao apagada: {e}", dir.display())),
+            _ => {}
+        }
+    }
+}
+
 /// Apaga em `root` a pasta de cada pid sem processo, a deste pid e o que não é pasta de pid (arquivo solto do formato
 /// anterior, sem pasta por processo).
 fn sweep_leftovers(root: &Path, pid: u32, alive: fn(u32) -> bool) {
@@ -313,6 +329,26 @@ mod tests {
         std::fs::write(own.join("agora"), "meio").unwrap();
         staging_in(dir.path().to_path_buf(), 8, None).unwrap();
         assert!(own.join("agora").exists());
+    }
+
+    #[test]
+    fn closing_the_app_removes_its_staging_folder_only_when_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join(STAGING);
+        let (_, own) = staging_in(dir.path().to_path_buf(), 8, None).unwrap();
+        std::fs::write(own.join("guid"), "meio").unwrap();
+        remove_empty_staging(dir.path(), 8);
+        assert!(own.join("guid").exists(), "download no meio fica para a varredura da próxima subida");
+        std::fs::remove_file(own.join("guid")).unwrap();
+        std::fs::create_dir_all(root.join("11")).unwrap();
+        remove_empty_staging(dir.path(), 8);
+        assert!(!own.exists(), "a deste processo, vazia, sai");
+        assert!(root.join("11").is_dir(), "a de outro processo fica, e a raiz com ela");
+        std::fs::remove_dir(root.join("11")).unwrap();
+        remove_empty_staging(dir.path(), 8);
+        assert!(!root.exists(), "vazia, a raiz sai");
+        // Sem pasta nenhuma (nenhum download nesta execução): nada a fazer.
+        remove_empty_staging(dir.path(), 8);
     }
 
     #[test]

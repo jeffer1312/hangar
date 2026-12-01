@@ -436,7 +436,9 @@ impl Starter {
         browser.sink(session.id(), Box::new(move |params| sink.frame(params)));
         let dead = Rc::new(Cell::new(false));
         let announced = Popups::default();
-        let publish = listen(&session, target, &state, &events, &self.executor, &dead, document.is_some(), popups.then_some(&announced), proxied, panel);
+        // Página da conversa até o documento assentar: o diálogo dela ainda não tem cartão onde aparecer.
+        let settling = Rc::new(Cell::new(document.is_some()));
+        let publish = listen(&session, target, &state, &events, &self.executor, &dead, document.is_some(), popups.then_some(&announced), proxied, panel, &settling);
         let host = events.clone();
         let _ = session.on("Runtime.bindingCalled", move |params| {
             if params["name"] == "hangarHost" { let _ = host.try_send(Event::Host(params["payload"].as_str().unwrap_or("").to_owned())); }
@@ -452,6 +454,7 @@ impl Starter {
             Err(e) if dead.get() => { surface.close(); Err(format!("{BORN_DEAD}: a pagina caiu ao nascer ({e})")) }
             _ if dead.get() => { surface.close(); Err(format!("{BORN_DEAD}: a pagina caiu ao nascer")) }
             Ok((window, decoration)) => Ok({
+                settling.set(false);
                 if panel && let Some(sink) = downloads.clone() {
                     browser.take_downloads(target, context.id(), move |download| sink.send(download));
                 }
@@ -575,7 +578,7 @@ fn shown_title(info: &Value) -> String {
 #[allow(clippy::too_many_arguments)]
 fn listen(
     session: &Rc<Session>, target: &str, state: &Rc<RefCell<model::PageState>>, events: &async_channel::Sender<Event>, executor: &ForegroundExecutor,
-    dead: &Rc<Cell<bool>>, block_documents: bool, popups: Option<&Popups>, proxied: bool, downloads: bool,
+    dead: &Rc<Cell<bool>>, block_documents: bool, popups: Option<&Popups>, proxied: bool, downloads: bool, settling: &Rc<Cell<bool>>,
 ) -> Publish {
     let publish: Publish = {
         let (state, events) = (state.clone(), events.clone());
@@ -661,12 +664,14 @@ fn listen(
         }
     });
     // O diálogo fica aberto até alguém responder: o agente (verbo `dialog`) ou a pessoa (caixa do painel). Testar
-    // um "Excluir? OK/Cancelar" exige escolher. Só o `beforeunload` passa sozinho: sem isso a navegação travaria.
-    let (weak, p) = (Rc::downgrade(session), publish.clone());
+    // um "Excluir? OK/Cancelar" exige escolher. Passam sozinhos o `beforeunload`, que travaria a navegação, e o diálogo
+    // da página da conversa antes de o documento assentar (`settling`), que seguraria o `setDocumentContent` sem cartão
+    // onde aparecer: `alert` passa, `confirm` e `prompt` voltam cancelados.
+    let (weak, p, settling) = (Rc::downgrade(session), publish.clone(), settling.clone());
     let _ = session.on("Page.javascriptDialogOpening", move |params| {
         let kind = params["type"].as_str().unwrap_or("").to_owned();
-        if kind == "beforeunload" {
-            if let Some(session) = weak.upgrade() { drop(session.call("Page.handleJavaScriptDialog", json!({"accept": true}))); }
+        if kind == "beforeunload" || settling.get() {
+            if let Some(session) = weak.upgrade() { drop(session.call("Page.handleJavaScriptDialog", model::loading_dialog_answer(&kind))); }
             return;
         }
         let dialog = model::Dialog { kind, message: params["message"].as_str().unwrap_or("").chars().take(500).collect(),
@@ -1097,7 +1102,7 @@ mod tests {
         let (events, _received) = async_channel::unbounded();
         let state = Rc::new(RefCell::new(crate::browser::model::PageState::default()));
         let executor = cx.foreground_executor().clone();
-        let _publish = super::listen(&session, "MAIN", &state, &events, &executor, &Rc::new(Cell::new(false)), false, None, false, true);
+        let _publish = super::listen(&session, "MAIN", &state, &events, &executor, &Rc::new(Cell::new(false)), false, None, false, true, &Rc::new(Cell::new(false)));
         let target = |title: &str| json!({"targetInfo": {"targetId": "MAIN", "type": "page", "url": "http://127.0.0.1:8799/", "title": title}});
         session.contract_browser_event("Target.targetInfoChanged", target("127.0.0.1:8799"));
         assert_eq!(state.borrow().title, "", "na troca de documento o título ainda é o endereço");
@@ -1105,6 +1110,29 @@ mod tests {
         session.contract_answer(target("Teste abas e download"));
         cx.run_until_parked();
         assert_eq!(state.borrow().title, "Teste abas e download");
+    }
+
+    /// Página da conversa antes de o documento assentar: o diálogo é respondido na hora (`alert` passa, `confirm` e
+    /// `prompt` voltam cancelados) e não vai ao cartão, que ainda não existe. Depois de assentar, vai à caixa e espera.
+    #[::gpui::test]
+    fn a_dialog_before_the_document_settles_is_answered_at_once(cx: &mut ::gpui::TestAppContext) {
+        use std::{cell::{Cell, RefCell}, rc::Rc};
+        let (session, reader) = super::Session::contract_peer("S");
+        let (events, _received) = async_channel::unbounded();
+        let state = Rc::new(RefCell::new(crate::browser::model::PageState::default()));
+        let executor = cx.foreground_executor().clone();
+        let settling = Rc::new(Cell::new(true));
+        let publish = super::listen(&session, "MAIN", &state, &events, &executor, &Rc::new(Cell::new(false)), true, None, false, false, &settling);
+        let opening = |kind: &str| json!({"type": kind, "message": "Excluir tudo?", "defaultPrompt": "x"});
+        for kind in ["alert", "confirm", "prompt"] { session.contract_event("Page.javascriptDialogOpening", opening(kind)); }
+        assert_eq!(state.borrow().dialog, None, "na carga nada vai ao cartão");
+        settling.set(false);
+        session.contract_event("Page.javascriptDialogOpening", opening("confirm"));
+        assert_eq!(state.borrow().dialog.as_ref().map(|d| d.kind.as_str()), Some("confirm"), "assentado, a caixa espera alguém");
+        drop((publish, session));
+        let answers: Vec<serde_json::Value> = super::super::pipe::written(reader).into_iter()
+            .filter(|m| m["method"] == "Page.handleJavaScriptDialog").map(|m| m["params"].clone()).collect();
+        assert_eq!(answers, [json!({"accept": true}), json!({"accept": false}), json!({"accept": false})], "o confirm assentado não responde sozinho");
     }
 
     #[test]

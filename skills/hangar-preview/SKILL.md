@@ -92,7 +92,7 @@ React) ou `wait @eN` invalida/renumera refs (`erro: ref @eN nao existe`). Tire n
   A aba ativa é uma só, a mesma que o usuário vê no painel: `tab <id>` troca a tela dele. Para mexer
   numa página sem tirar a outra da frente, `--aba <id>` (no MCP, o campo `aba`) age naquela aba sem
   trocar a ativa. Link `_blank` ou `window.open` vira aba nova no fim; com 8 abertas, abre na ativa.
-  Com mais de uma aba, `url` e `shot` dizem `(aba N de M)`. Aba criada fora da tela no Electron pode
+  Com mais de uma aba, o `shot` diz `(aba N de M)`; o `url` devolve só o endereço (no Electron ele também leva o sufixo). Aba criada fora da tela no Electron pode
   vir com `innerWidth` 0 → aplique `layout 1280 800`.
 - **Downloads:** o arquivo que a página baixa vai para a pasta Downloads do usuário (nome repetido
   ganha `(1)`). `downloads` lista os desta sessão, um por linha: `<estado> <caminho ou nome>  <tamanho>  <url>`

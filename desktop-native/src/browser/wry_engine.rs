@@ -122,9 +122,6 @@ impl Engine {
 
     #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
     pub fn prepare(window: &Window, cx: &App) -> Result<Starter, String> {
-        // O que sobrou na pasta de preparo de uma execução que caiu sai na primeira vez (ver `staging_dirs`).
-        #[cfg(target_os = "windows")]
-        if let Err(e) = super::downloads::staging_dirs() { crate::log_line(&format!("[nav] pasta de preparo dos downloads: {e}")); }
         // Caminho completo: a `Window` tem um `window_handle()` próprio, que devolve o identificador da GPUI.
         Ok(Starter {
             parent: HasWindowHandle::window_handle(window).map_err(|e| e.to_string())?.as_raw(),
@@ -440,8 +437,10 @@ fn watch_downloads(view: &WebView, sink: &DownloadSink, downloads: &Downloads, s
         };
         if let Err(e) = taken { refuse(download, e.message().to_string(), Some(partial.as_path())); return Ok(()); }
         sink.send(download.clone());
-        follow_download(&operation, download, partial, dest, &sink, Rc::downgrade(&downloads));
-        downloads.borrow_mut().insert(guid, operation);
+        // Sem o ouvinte do fim a operação já foi cancelada e a falha avisada: não entra no mapa, que só o fim esvazia.
+        if follow_download(&operation, download, partial, dest, &sink, Rc::downgrade(&downloads)) {
+            downloads.borrow_mut().insert(guid, operation);
+        }
         Ok(())
     }));
     let mut token = 0i64;
@@ -450,10 +449,11 @@ fn watch_downloads(view: &WebView, sink: &DownloadSink, downloads: &Downloads, s
 }
 
 /// Bytes e fim de um download. No fim o arquivo sai do preparo para um nome livre em `dest`; cancelado ou falho, o de
-/// preparo some. O fim fica gravado: um aviso de bytes atrasado não reabre a linha como "baixando".
+/// preparo some. O fim fica gravado: um aviso de bytes atrasado não reabre a linha como "baixando". Devolve se o fim é
+/// acompanhado; sem isso a operação já foi cancelada e a falha, avisada.
 #[cfg(target_os = "windows")]
 fn follow_download(operation: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation, download: model::Download,
-    partial: std::path::PathBuf, dest: std::path::PathBuf, sink: &DownloadSink, downloads: Weak<DownloadMap>) {
+    partial: std::path::PathBuf, dest: std::path::PathBuf, sink: &DownloadSink, downloads: Weak<DownloadMap>) -> bool {
     use webview2_com::{BytesReceivedChangedEventHandler, StateChangedEventHandler, Microsoft::Web::WebView2::Win32::{
         COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON, COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED, COREWEBVIEW2_DOWNLOAD_STATE,
         COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED}};
@@ -532,8 +532,10 @@ fn follow_download(operation: &webview2_com::Microsoft::Web::WebView2::Win32::IC
             let mut failed = unfollowed;
             failed.state = model::DownloadState::Failed { reason: format!("webview2_state_handler: {}", e.message()) };
             sink.send(failed);
+            return false;
         }
     }
+    true
 }
 
 impl Engine {

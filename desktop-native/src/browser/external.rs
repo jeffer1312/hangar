@@ -50,11 +50,13 @@ pub fn pick_target(list: &Value, alvo: Option<&str>) -> Result<String, String> {
 
 struct Job { cdp: url::Url, alvo: Option<String>, verb: String, args: Vec<String>, reply: oneshot::Sender<Reply> }
 
-/// Endereço conferido aqui, antes da fila: o recusado nunca chega a abrir conexão.
-pub fn submit(cdp: &str, alvo: Option<String>, verb: String, args: Vec<String>) -> Result<oneshot::Receiver<Reply>, String> {
-    let cdp = endpoint(cdp)?;
+/// Endereço conferido aqui, antes da fila: o recusado nunca chega a abrir conexão. A recusa leva a causa: endereço
+/// inválido é `bad_request`; a fila das páginas de fora parada, `cdp_error`.
+pub fn submit(cdp: &str, alvo: Option<String>, verb: String, args: Vec<String>) -> Result<oneshot::Receiver<Reply>, (&'static str, String)> {
+    let cdp = endpoint(cdp).map_err(|e| ("bad_request", e))?;
     let (reply, rx) = oneshot::channel();
-    jobs().try_send(Job { cdp, alvo, verb, args, reply }).map_err(|_| "erro: --cdp: a fila das paginas de fora parou (veja o log do app)".to_string())?;
+    jobs().try_send(Job { cdp, alvo, verb, args, reply })
+        .map_err(|_| ("cdp_error", "erro: --cdp: a fila das paginas de fora parou (veja o log do app)".to_string()))?;
     Ok(rx)
 }
 
@@ -215,6 +217,10 @@ mod tests {
         for bad in ["http://192.168.77.142:9222", "http://example.com:9222", "http://127.0.0.1.example.com:9222", "https://localhost:9222", "file:///x", ""] {
             assert!(endpoint(bad).unwrap_err().starts_with("erro: --cdp"), "{bad}");
         }
+        // Endereço recusado na entrada sai com a causa, sem abrir a fila.
+        let refused = submit("http://example.com:9222", None, "url".into(), Vec::new()).map(|_| ()).unwrap_err();
+        assert_eq!(refused.0, "bad_request");
+        assert!(refused.1.starts_with("erro: --cdp"), "{}", refused.1);
     }
 
     fn page(id: &str, url: &str) -> Value {

@@ -1385,6 +1385,8 @@ impl Hangar {
         }
         #[cfg(not(target_os = "macos"))]
         {
+            // A pasta de preparo dos downloads deste processo não fica vazia na Downloads da pessoa.
+            App::on_app_quit(cx, |_| { crate::browser::downloads::remove_own_staging(); async {} }).detach();
             let (requests, received) = async_channel::unbounded::<crate::browser::server::Request>();
             match crate::browser::server::start(&runtime, requests) {
                 Ok(_) => {
