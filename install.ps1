@@ -1746,7 +1746,8 @@ if (-not (Test-Path $setupTmux)) {
 Titulo '5c/8 Statusline do Claude Code'
 $statusLineRc = Srv 'harness-setup' 'statusline'
 if ($statusLineRc -eq 0) {
-    Ok 'barra de status do Hangar no Claude Code'
+    # A saída diz se a barra foi gravada ou ficou pela preferência.
+    Ok $script:serverOutput.Trim()
 } elseif ($statusLineRc -ne 2) {
     Falta 'Não foi possível configurar a barra de status do Claude Code'
 } elseif (-not (Test-Path "$raiz\scripts\omniroute-statusline.js")) {

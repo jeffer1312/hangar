@@ -25,15 +25,16 @@ fn files(ctx: &Context) -> Vec<PathBuf> {
     }
 }
 
-/// A chave no topo do YAML (ou do JSON, que o kubectl também aceita), com as aspas tiradas.
+/// A chave no topo do YAML, sem aspas nem comentário, ou a do JSON, que o kubectl também aceita.
 fn parse(text: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let rest = line.strip_prefix("current-context:").or_else(|| line.trim_start().strip_prefix("\"current-context\":"))?;
-        let value = rest.trim().trim_end_matches(',').trim_end();
-        let unquoted = ['"', '\'']
-            .into_iter()
-            .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote))
-            .unwrap_or(value);
-        Some(unquoted.trim().to_owned())
+    let yaml = text.lines().find_map(|line| {
+        let value = line.strip_prefix("current-context:")?.trim();
+        let quoted = ['"', '\''].into_iter().find_map(|quote| value.strip_prefix(quote)?.split(quote).next());
+        Some(quoted.unwrap_or_else(|| value.split(" #").next().unwrap_or_default()).trim().to_owned())
+    });
+    yaml.or_else(|| {
+        let at = text.find("\"current-context\"")? + "\"current-context\"".len();
+        let value = text[at..].trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+        Some(value.split('"').next()?.trim().to_owned())
     })
 }

@@ -24,6 +24,8 @@ struct Entry {
     busy: bool,
     /// Depois de uma falha (índice ainda não pronto, SQLite ocupado), a próxima tentativa só a partir daqui.
     retry_at: Option<std::time::Instant>,
+    /// Quando `cost` foi calculado: a tarifa muda sem o transcript mudar, e a conta volta depois de `RATES_AGE`.
+    computed_at: Option<std::time::Instant>,
     /// A versão da pasta dos subagentes e os arquivos listados nela.
     listed: Option<(Option<FileKey>, Vec<PathBuf>)>,
 }
@@ -35,6 +37,7 @@ pub(crate) struct SessionCosts {
 }
 
 const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+const RATES_AGE: std::time::Duration = std::time::Duration::from_secs(600);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
@@ -78,7 +81,8 @@ impl SessionCosts {
                     entry.busy = false;
                     match result {
                         Ok(cost) if cost.missing_models.is_empty() =>
-                            (entry.done, entry.cost, entry.retry_at) = (Some(version), cost.cost_usd.filter(|value| value.is_finite()), None),
+                            (entry.done, entry.cost, entry.retry_at, entry.computed_at) =
+                                (Some(version), cost.cost_usd.filter(|value| value.is_finite()), None, Some(std::time::Instant::now())),
                         // Falha passageira ou modelo ainda sem tarifa (a tabela chega depois) não apaga o custo nem
                         // marca a versão como feita: a conta volta depois.
                         _ => entry.retry_at = Some(std::time::Instant::now() + RETRY_AFTER),
@@ -105,7 +109,8 @@ impl SessionCosts {
             let entry = entries.entry(transcript.clone()).or_default();
             let version = version(files(&mut entry.listed, Path::new(&transcript)));
             let waiting = entry.retry_at.is_some_and(|at| std::time::Instant::now() < at);
-            if entry.done.as_ref() != Some(&version) && !entry.busy && !waiting && jobs.send((transcript.clone(), version)).is_ok() {
+            let stale = entry.done.as_ref() != Some(&version) || entry.computed_at.is_none_or(|at| at.elapsed() >= RATES_AGE);
+            if stale && !entry.busy && !waiting && jobs.send((transcript.clone(), version)).is_ok() {
                 entry.busy = true;
             }
             row.cost_usd = entry.cost;

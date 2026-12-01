@@ -294,10 +294,10 @@ impl Collector {
         Ok(())
     }
 
-    /// As raízes Claude da última varredura; antes da primeira, as que a fonte dá agora.
+    /// As raízes Claude da última varredura (nenhuma antes da primeira: o custo avulso não lê as contas).
     pub fn claude_roots(&self) -> Vec<PathBuf> {
-        let known = { let metadata = self.metadata.lock().unwrap(); metadata.active.clone().or_else(|| metadata.last_good.clone()) };
-        known.or_else(|| self.source.fetch().ok()).map(|scopes| scopes.claude.into_iter().map(|scope| scope.root).collect()).unwrap_or_default()
+        let metadata = self.metadata.lock().unwrap();
+        metadata.active.as_ref().or(metadata.last_good.as_ref()).map(|scopes| scopes.claude.iter().map(|scope| scope.root.clone()).collect()).unwrap_or_default()
     }
 
     fn active_scopes(&self) -> Result<Scopes, CollectError> {

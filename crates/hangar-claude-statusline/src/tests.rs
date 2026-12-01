@@ -415,6 +415,23 @@ fn kubeconfig_with_two_files_takes_the_first_context_set() {
 }
 
 #[test]
+fn kubeconfig_comment_is_not_part_of_the_context_and_compact_json_is_read() {
+    let world = World::new();
+    let file = world.path("kube");
+    let file_text = file.to_string_lossy().into_owned();
+    let draw_with = |text: &str| {
+        std::fs::write(&file, text).expect("kube");
+        draw(&world.ctx(&[("KUBECONFIG", file_text.as_str())]), &payload(&world.path("cwd"), 60_000))
+    };
+    let out = draw_with("current-context: dev # produção\n");
+    assert!(out.contains("\x1b[36m⎈ dev\x1b[0m") && !out.contains("⚠ "), "{out}");
+    let out = draw_with("current-context: \"dev\" # prod\n");
+    assert!(out.contains("\x1b[36m⎈ dev\x1b[0m") && !out.contains("⚠ "), "{out}");
+    let out = draw_with(r#"{"apiVersion":"v1","current-context":"prod-a","contexts":[]}"#);
+    assert!(out.contains("\x1b[5;1;97;41m⚠ prod-a\x1b[0m"), "{out}");
+}
+
+#[test]
 fn psmux_session_comes_from_the_port_in_tmux() {
     let world = World::new();
     let data = world.path("psmux");
@@ -502,12 +519,15 @@ fn quota_reset_without_zone_is_local_time() {
 fn refresh_result_keeps_the_good_quota_when_the_read_fails() {
     let world = World::new();
     let ctx = world.ctx(&[]);
-    usage::store(&ctx, ENGINE, vec![json!({"pct": 10, "reset": null})], None);
-    usage::store(&ctx, ENGINE, Vec::new(), Some("fora do ar".to_owned()));
+    usage::store(&ctx, ENGINE, Some(vec![json!({"pct": 10, "reset": null})]), None);
+    usage::store(&ctx, ENGINE, None, Some("fora do ar".to_owned()));
     let written: Value = serde_json::from_slice(&std::fs::read(world.usage_cache()).expect("cache")).expect("json");
     assert_eq!(written["ts"].as_i64(), Some(now_s()));
     assert_eq!(written["janelas"][0]["pct"].as_i64(), Some(10));
     assert_eq!(written["erro"], "fora do ar");
+    usage::store(&ctx, ENGINE, Some(Vec::new()), None);
+    let written: Value = serde_json::from_slice(&std::fs::read(world.usage_cache()).expect("cache")).expect("json");
+    assert_eq!((written["janelas"].clone(), written.get("erro")), (json!([]), None), "leitura boa sem cota limpa as de antes");
 }
 
 #[test]

@@ -107,11 +107,8 @@ impl SessionEfforts {
                 let mut cache = lock(&self.process);
                 match cache.get(&pid) {
                     Some((seen, effort)) if *seen == birth => effort.clone(),
-                    _ => {
-                        let effort = choices::process_effort(procs, pid);
-                        cache.insert(pid, (birth, effort.clone()));
-                        effort
-                    }
+                    // Leitura que falhou não fica guardada: a próxima rodada tenta de novo.
+                    _ => choices::process_effort(procs, pid).ok().inspect(|effort| { cache.insert(pid, (birth, effort.clone())); }).flatten(),
                 }
             };
             row.effort = choices::pick(choices::sidecar(&inputs), transcript, process, None).effort;

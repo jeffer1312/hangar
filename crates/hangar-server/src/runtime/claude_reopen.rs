@@ -1126,7 +1126,8 @@ impl RuntimeRegistry {
         if !matches!(spec.account,Account::Engine{..}) && let Ok(choices)=super::lifecycle::terminal_choices(&target,spec.effort.clone()).await {
             if let Some(model)=choices.model.filter(|m|!m.is_empty()) {spec.model=Some(model);}
             // `ultracode` só existe no `/effort` em voo: a linha de comando não o aceita.
-            if let Some(effort)=choices.effort.filter(|e|EFFORTS.contains(&e.as_str())) {spec.effort=Some(effort);}
+            if choices.effort_default {spec.effort=None;}
+            else if let Some(effort)=choices.effort.filter(|e|EFFORTS.contains(&e.as_str())) {spec.effort=Some(effort);}
         }
         let observed=self.permission_view(&target.binding.conversation);
         if let Some(mode)=observed.as_ref().and_then(|view|PermissionMode::claude(&view.current)) {spec.permission_mode=Some(mode);}

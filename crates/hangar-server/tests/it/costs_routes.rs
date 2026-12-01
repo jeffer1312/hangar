@@ -881,7 +881,7 @@ async fn session_cost_other_provider_has_python_404_body() {
         h.upstream.infos.lock().unwrap().insert("session".into(), json!({"provider":provider, "jsonl":h.base.join("codex/sessions/2026/09/30/rollout-c1.jsonl")}));
         let response = h.request(reqwest::Method::GET, "/api/sessions/session/cost").send().await.unwrap();
         assert_eq!(response.status(), 404, "{provider}");
-        assert_eq!(serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(), session_error("Codex session not found"));
+        assert_eq!(serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(), session_error("Session provider has no cost"));
     }
 }
 

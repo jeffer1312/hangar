@@ -17,6 +17,8 @@ pub struct SessionChoices {
     pub line: Option<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// A escolha desta vida foi voltar ao padrão (`/effort auto`): sem esforço, e a reabertura não repõe o da abertura.
+    pub effort_default: bool,
 }
 
 #[derive(Default)]
@@ -34,7 +36,7 @@ pub struct Inputs<'a> {
 
 /// A statusline publicada, só quando é desta vida.
 pub fn sidecar(inputs: &Inputs<'_>) -> Option<Published> {
-    facts_files::published_status(inputs.conversation, inputs.config_dirs, inputs.now).filter(|published| {
+    facts_files::published_status_where(inputs.conversation, inputs.config_dirs, inputs.now, |published| {
         inputs.life_start.is_none_or(|start| published.ts.is_some_and(|ts| ts >= start && ts <= inputs.now + 5.0))
     })
 }
@@ -45,7 +47,7 @@ pub fn session_choices(inputs: &Inputs<'_>) -> SessionChoices {
         let scan = Scan::default().advance(inputs.transcript?, &mut Vec::new()).ok()?;
         scan.choice_since(inputs.life_start).map(|choice| choice.map(str::to_owned))
     };
-    let process = || inputs.agent_pid.and_then(|pid| process_effort(&super::procs::SystemProcs::default(), pid));
+    let process = || inputs.agent_pid.and_then(|pid| process_effort(&super::procs::SystemProcs::default(), pid).ok().flatten());
     pick(sidecar(inputs), transcript, process, inputs.opened_effort)
 }
 
@@ -54,11 +56,12 @@ pub fn session_choices(inputs: &Inputs<'_>) -> SessionChoices {
 pub fn pick(published: Option<Published>, transcript: impl FnOnce() -> Option<Option<String>>,
             process: impl FnOnce() -> Option<String>, opened: Option<&str>) -> SessionChoices {
     let mut choices = published
-        .map(|p| SessionChoices { line: Some(p.line), model: p.model, effort: p.effort })
+        .map(|p| SessionChoices { line: Some(p.line), model: p.model, effort: p.effort, effort_default: false })
         .unwrap_or_default();
     if choices.effort.is_some() { return choices; }
     // O `/effort auto` desta vida desfaz o `--effort` do processo e o da abertura.
     if let Some(choice) = transcript() {
+        choices.effort_default = choice.is_none();
         choices.effort = choice;
         return choices;
     }
@@ -67,11 +70,13 @@ pub fn pick(published: Option<Published>, transcript: impl FnOnce() -> Option<Op
     choices
 }
 
-/// O `CLAUDE_CODE_EFFORT_LEVEL` do agente e, sem ele, o `--effort` da linha de comando dele.
-pub fn process_effort(procs: &dyn ProcessView, pid: i64) -> Option<String> {
-    let env = procs.env_var(pid, "CLAUDE_CODE_EFFORT_LEVEL").ok().flatten()
+/// O `CLAUDE_CODE_EFFORT_LEVEL` do agente e, sem ele, o `--effort` da linha de comando dele. `Err`: o
+/// processo não foi lido, o que não diz que ele está sem esforço.
+pub fn process_effort(procs: &dyn ProcessView, pid: i64) -> std::io::Result<Option<String>> {
+    let env = procs.env_var(pid, "CLAUDE_CODE_EFFORT_LEVEL")?
         .map(|value| value.to_string_lossy().trim().to_ascii_lowercase()).filter(|value| !value.is_empty());
-    env.or_else(|| argv_effort(&procs.argv(pid)))
+    if env.is_some() { return Ok(env); }
+    Ok(argv_effort(&procs.argv_checked(pid)?))
 }
 
 fn argv_effort(argv: &[String]) -> Option<String> {
@@ -113,7 +118,8 @@ mod tests {
     #[test]
     fn going_back_to_the_default_ends_the_order() {
         let fail = || -> Option<String> { panic!("depois de voltar ao padrão, o processo não é lido") };
-        assert_eq!(pick(None, || Some(None), fail, Some("low")).effort, None);
+        let reset = pick(None, || Some(None), fail, Some("low"));
+        assert_eq!((reset.effort, reset.effort_default), (None, true));
         assert_eq!(pick(None, || None, || Some("high".into()), Some("low")).effort.as_deref(), Some("high"));
     }
 

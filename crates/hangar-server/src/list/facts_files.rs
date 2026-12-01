@@ -649,6 +649,11 @@ pub struct Published {
 
 /// Sidecar da statusline da sessão `stem`, com até 1 dia de idade em `now` (época em s).
 pub fn published_status(stem: Option<&str>, dirs: &[PathBuf], now: f64) -> Option<Published> {
+    published_status_where(stem, dirs, now, |_| true)
+}
+
+/// A primeira publicação que `accept` aceita: a recusada numa pasta não esconde a da pasta seguinte.
+pub fn published_status_where(stem: Option<&str>, dirs: &[PathBuf], now: f64, accept: impl Fn(&Published) -> bool) -> Option<Published> {
     let stem = stem.filter(|s| !s.is_empty())?;
     let text = |o: &Value, k| o.get(k).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
     for base in dirs {
@@ -676,7 +681,8 @@ pub fn published_status(stem: Option<&str>, dirs: &[PathBuf], now: f64) -> Optio
             continue;
         }
         let ts = o.get("ts").and_then(Value::as_f64).filter(|ts| ts.is_finite());
-        return Some(Published { line: line.to_owned(), model: text(&o, "model"), effort: text(&o, "effort"), ts });
+        let published = Published { line: line.to_owned(), model: text(&o, "model"), effort: text(&o, "effort"), ts };
+        if accept(&published) { return Some(published); }
     }
     None
 }

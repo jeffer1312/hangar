@@ -39,10 +39,16 @@ pub fn command_of(settings: &Value) -> Option<&str> {
     status.get("command").and_then(Value::as_str)
 }
 
-/// Grava `command` no `statusLine` de `settings` (um objeto); `true` quando mudou.
+/// Grava `command` no `statusLine` de `settings` (um objeto), com as outras opções dele; `true` quando mudou.
 pub fn set(settings: &mut Value, command: &str) -> bool {
     if command_of(settings) == Some(command) { return false; }
-    settings["statusLine"] = json!({"type": "command", "command": command});
+    match settings.get_mut("statusLine").and_then(Value::as_object_mut) {
+        Some(status) => {
+            status.insert("type".into(), json!("command"));
+            status.insert("command".into(), json!(command));
+        }
+        None => settings["statusLine"] = json!({"type": "command", "command": command}),
+    }
     true
 }
 
@@ -67,7 +73,7 @@ mod tests {
         let mut settings = json!({"statusLine": {"type": "command", "command": "x", "padding": 1}, "outro": true});
         assert!(!set(&mut settings, "x"));
         assert!(set(&mut settings, "y"));
-        assert_eq!(settings["statusLine"], json!({"type": "command", "command": "y"}));
+        assert_eq!(settings["statusLine"], json!({"type": "command", "command": "y", "padding": 1}));
         assert_eq!(settings["outro"], true);
         let mut empty = json!({});
         assert!(set(&mut empty, "y"));

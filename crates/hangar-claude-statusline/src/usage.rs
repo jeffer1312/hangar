@@ -85,18 +85,19 @@ pub(crate) fn refresh(ctx: &Context, engine: &str) {
     let Some((base, key)) = engine_entry(ctx, engine) else { return };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
     let (windows, error) = runtime.block_on(fetch(ctx, &base, &key));
-    store(ctx, engine, windows.into_iter().flatten().flatten().collect(), error);
+    store(ctx, engine, windows.map(|found| found.into_iter().flatten().collect()), error);
 }
 
 /// Grava o resultado da leitura no formato `{ts, janelas, erro?}`, carimbado na hora da gravação.
-pub(crate) fn store(ctx: &Context, engine: &str, windows: Vec<Value>, error: Option<String>) {
+/// `None`: nenhuma fonte respondeu, e as janelas de antes ficam; uma lista, mesmo vazia, é a resposta.
+pub(crate) fn store(ctx: &Context, engine: &str, windows: Option<Vec<Value>>, error: Option<String>) {
     let path = cache_path(ctx, engine);
-    let previous = files::read_json(&path).and_then(|c| c.get("janelas")?.as_array().cloned()).unwrap_or_default();
     let mut body = Map::new();
     body.insert("ts".to_owned(), json!(ctx.current_ms().div_euclid(1000)));
-    let empty = windows.is_empty();
-    body.insert("janelas".to_owned(), Value::Array(if empty { previous } else { windows }));
-    if let Some(error) = error.filter(|_| empty) {
+    let failed = windows.is_none();
+    let windows = windows.unwrap_or_else(|| files::read_json(&path).and_then(|c| c.get("janelas")?.as_array().cloned()).unwrap_or_default());
+    body.insert("janelas".to_owned(), Value::Array(windows));
+    if let Some(error) = error.filter(|_| failed) {
         body.insert("erro".to_owned(), Value::String(error));
     }
     let _ = files::write_atomic(&path, Value::Object(body).to_string().as_bytes());

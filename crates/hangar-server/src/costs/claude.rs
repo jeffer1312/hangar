@@ -129,24 +129,24 @@ pub fn new_fold(root: &Path) -> impl Fn(&Path) -> ClaudeFold + Sync {
 
 /// Linhas de custo de uma conversa (transcript e subagentes), pelo mesmo índice da varredura. `roots` são
 /// as raízes `projects/` da varredura como ela as grava: o transcript entra pelo mesmo caminho, senão um
-/// link no caminho faria uma segunda entrada do arquivo no índice.
+/// link no caminho faria uma segunda entrada do arquivo no índice. Sem raiz que o contenha, vale o caminho
+/// recebido, que é o texto que a varredura grava quando ele vem da pasta da conta.
 pub fn try_session_rows(ix: &Index, transcript: &Path, areas: &AreaMap, roots: &[PathBuf]) -> Result<Vec<UsageRow>, IndexError> {
-    let canonical = std::fs::canonicalize(transcript).map_err(|e| super::index::disk_error("canonicalizar", &e))?;
-    let scanned = roots.iter().find_map(|root| {
+    let scanned = std::fs::canonicalize(transcript).ok().and_then(|canonical| roots.iter().find_map(|root| {
         let relative = canonical.strip_prefix(std::fs::canonicalize(root).ok()?).ok()?;
         Some((root.join(relative), root.clone()))
-    });
+    }));
     // A raiz da varredura é `projects/`: o id da sessão nas linhas sai relativo a ela, como lá.
     let (transcript, root) = match scanned {
         Some(found) => found,
-        None => {
-            let root = canonical.parent().and_then(Path::parent).ok_or(IndexError::NoDisk)?.to_path_buf();
-            (canonical, root)
-        }
+        None => (transcript.to_path_buf(), transcript.parent().and_then(Path::parent).ok_or(IndexError::NoDisk)?.to_path_buf()),
     };
+    let subagents = super::collect::list_dir(&transcript.with_extension("").join("subagents"), |n| n.ends_with(".jsonl"), &mut Vec::new());
+    // Subagente ilegível daria um custo parcial com cara de completo.
+    if !subagents.unread.is_empty() { return Err(IndexError::NoDisk); }
     let fold = new_fold(&root);
     let mut rows = Vec::new();
-    for path in session_files(&transcript) {
+    for path in std::iter::once(transcript.clone()).chain(subagents.files) {
         let id = ix.try_sync_file(&path, &fold, VERSION, "claude:avulso", areas.signature(), &|entries| areas.area_lines(entries))?;
         rows.extend(ix.read_costs(None, None, Some(id))?);
     }

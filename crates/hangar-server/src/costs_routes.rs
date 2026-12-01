@@ -327,7 +327,7 @@ pub async fn session_cost(
                 Some(transcript) => {
                     let worker = state.clone();
                     blocking(move || {
-                        let path = match std::fs::canonicalize(transcript) {
+                        let path = match std::fs::canonicalize(&transcript) {
                             Ok(path) => path,
                             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                                 return Ok(Prepared::Missing(if codex { "Codex rollout not found" } else { "Claude transcript not found" }));
@@ -345,7 +345,8 @@ pub async fn session_cost(
                             pricing.reload_if_changed();
                             session_cost::estimate(rows, &pricing)
                         } else {
-                            session_cost::claude(&worker.costs, &path).map_err(|error| error_reason(&error))?
+                            // O caminho como a conta o dá: é o texto que a varredura grava.
+                            session_cost::claude(&worker.costs, &transcript).map_err(|error| error_reason(&error))?
                         };
                         if cost.cost_usd.is_some_and(|value| !value.is_finite()) {
                             return Err(FailureReason::NonFinite);

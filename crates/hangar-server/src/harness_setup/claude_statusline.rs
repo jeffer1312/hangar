@@ -88,11 +88,11 @@ pub fn configure(path: &Path, command: &str, only_ours: bool) -> Result<Outcome,
     }
     if !status_line::set(&mut settings, command) { return Ok(Outcome::Unchanged); }
     if let Some(dir) = path.parent() { fs::create_dir_all(dir).map_err(|error| error.to_string())?; }
-    if let Some(before) = &before { write_new(&path.with_extension("json.bak"), before.as_bytes(), true)?; }
+    if let Some(before) = &before { write_backup(&path.with_extension("json.bak"), before.as_bytes())?; }
     let text = format!("{}\n", hangar_core::pycompat::pyjson::dumps_indent(&settings, 2, false));
     let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
     let result = (|| {
-        write_new(&tmp, text.as_bytes(), false)?;
+        write_new(&tmp, text.as_bytes())?;
         let now = match fs::read_to_string(path) {
             Ok(text) => Some(text),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
@@ -105,12 +105,20 @@ pub fn configure(path: &Path, command: &str, only_ours: bool) -> Result<Outcome,
     result.map(|()| Outcome::Written)
 }
 
-/// Arquivo só do dono (o `settings.json` pode ter chaves); `replace` deixa sobrescrever o `.bak`.
-fn write_new(path: &Path, bytes: &[u8], replace: bool) -> Result<(), String> {
+/// O `.bak` nasce novo e troca o antigo: reabrir o existente herdaria permissão aberta dele.
+fn write_backup(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = path.with_extension(format!("bak.{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let result = write_new(&tmp, bytes).and_then(|()| fs::rename(&tmp, path).map_err(|error| format!("{}: {error}", path.display())));
+    if result.is_err() { let _ = fs::remove_file(&tmp); }
+    result
+}
+
+/// Arquivo novo, só do dono (o `settings.json` pode ter chaves).
+fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     use std::io::Write;
     let mut options = fs::OpenOptions::new();
-    options.write(true);
-    if replace { options.create(true).truncate(true); } else { options.create_new(true); }
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

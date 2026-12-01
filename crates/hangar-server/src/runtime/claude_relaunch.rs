@@ -214,6 +214,12 @@ impl Recipe {
         }
         Ok(())
     }
+    /// Tira o `--effort` da receita: a sessão voltou ao padrão do Claude.
+    pub fn clear_effort(&self,launch:&mut ProcessRecipe)->Result<(),RuntimeError> {
+        let start=if self.envelope.is_some() {launch.argv.iter().position(|a|a=="--").ok_or_else(||failure("relaunch_read_only"))?+1} else {0};
+        if let Some((at,width,_))=flag(&launch.argv[start..],"--effort")? {launch.argv.drain(start+at..start+at+width);}
+        Ok(())
+    }
     pub fn launch(&self,conversation:&str,mode:&str)->Result<ProcessRecipe,RuntimeError> {
         let mut recipe=self.agent.clone();
         for (at,copy) in &self.settings {
