@@ -1182,3 +1182,31 @@ fn update_step_failure_says_why_before_the_last_lines() {
     assert_eq!(detail(Ends(Some(2), "")), "Passo 2026-03-01-a: saiu com 2");
     assert_eq!(detail(Ends(Some(1), "ok\n##HANGAR-FALHA## sem rede\n")), "Passo 2026-03-01-a: sem rede");
 }
+
+/// A rodada de uma vida anterior do servidor que parou antes da troca (máquina desligada) é interrompida,
+/// não abandonada; desta vida, ou já na troca, continua abandonada.
+#[test]
+fn update_round_from_an_earlier_life_stopped_before_the_swap_is_interrupted() {
+    let machine = Machine::new();
+    let state = StateFile::new(&machine.state_dir);
+    std::fs::create_dir_all(&machine.state_dir).unwrap();
+    let started = chrono::DateTime::parse_from_rfc3339("2026-11-30T10:00:00-03:00").unwrap();
+    let round = (started - chrono::TimeDelta::days(2)).to_rfc3339();
+    let write = |etapa: &str, passo: u64| std::fs::write(state.path(), serde_json::json!({"fase": "rodando", "pid": DEAD, "etapa": etapa,
+        "passo": passo, "versao_para": NEW, "ts": round}).to_string()).unwrap();
+
+    write("baixar", 1);
+    let screen = for_screen_at(&machine.state_dir, &machine.layout, Some(OLD), Some(started));
+    assert_eq!((screen["ok"].clone(), screen["codigo"].clone(), screen.get("interrompida_em").cloned()),
+        (false.into(), INTERRUPTED.into(), Some(round.clone().into())), "{screen:?}");
+    assert!(screen["erro"].as_str().unwrap().contains("foi interrompida quando a máquina ou o servidor parou"), "{screen:?}");
+    // Começando, com a etapa da rodada anterior ainda gravada: nada foi tocado.
+    write("reiniciar", 0);
+    assert_eq!(for_screen_at(&machine.state_dir, &machine.layout, Some(OLD), Some(started))["codigo"], INTERRUPTED);
+
+    write("baixar", 1);
+    let screen = for_screen_at(&machine.state_dir, &machine.layout, Some(OLD), Some(started - chrono::TimeDelta::days(3)));
+    assert_eq!(screen["codigo"], ABANDONED, "rodada desta vida do servidor");
+    write("trocar", 3);
+    assert_eq!(for_screen_at(&machine.state_dir, &machine.layout, Some(OLD), Some(started))["codigo"], ABANDONED, "já na troca");
+}

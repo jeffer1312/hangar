@@ -400,6 +400,11 @@ desenvolvedor e para a máquina ainda não migrada. Evidência em
   que começou por outro motivo: a desistência de 180 s normalmente a resolve antes, mas não roda com o
   campo ocupado (placeholder de colagem, rascunho), e sem teto a máquina nunca atualizava. O motor `git` usa a mesma regra.
   Origem: relatório uedvxrgb (11/11/2026); o teto da entrega sem prova, decisão de 12/11/2026.
+- **Rodada de outra vida do servidor que parou antes da troca é `update_interrupted`, não abandonada.**
+  O `for_screen` compara o `ts` gravado com o nascimento do processo do servidor: gravado antes, com
+  `passo` 0 ou etapa `baixar`, a máquina ou o servidor parou no meio e nada foi trocado. Esse código
+  não segura a atualização automática por 24 h nem sai como relatório automático; a telemetria o conta.
+  Desta vida, ou já na troca, segue `update_abandoned`.
 - **Passo de máquina tem de funcionar com a versão anterior**: a volta não o desfaz. Script,
   skill, hook e atalho chegam com o pacote e deixam de ser passo.
 - **Modo desenvolvedor: o `current` aponta para um checkout sem `manifest.json`.** Atualizar é

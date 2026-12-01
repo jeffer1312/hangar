@@ -692,12 +692,15 @@ async fn wait_previous<H: HealthProbe>(health: &H, expected: Option<&Manifest>, 
 pub const RESTART_FAILED: &str = "update_restart_failed";
 /// `codigo` da rodada cujo executor morreu sem gravar o desfecho.
 pub const ABANDONED: &str = "update_abandoned";
+/// `codigo` da rodada de uma vida anterior do servidor que parou antes de trocar de versão: a máquina ou o
+/// servidor desligou no meio, e nada aqui falhou.
+pub const INTERRUPTED: &str = "update_interrupted";
 
 /// Todo `codigo` que uma atualização de pacote grava: os de `UpdateError::code()`, os do pacote e os
-/// dois acima. A telemetria só conta estes.
+/// três acima. A telemetria só conta estes.
 pub const FAILURE_CODES: &[&str] = &[
     "update_locked", "update_io", "update_index_unavailable", "update_no_platform", "update_download_failed",
-    "update_sha_mismatch", "update_step_failed", "update_swap_failed", RESTART_FAILED, ABANDONED,
+    "update_sha_mismatch", "update_step_failed", "update_swap_failed", RESTART_FAILED, ABANDONED, INTERRUPTED,
     "package_manifest_invalid", "package_sha_mismatch", "package_unsafe_path", "package_existing_differs",
     "package_rename_failed", "package_io",
 ];
@@ -844,6 +847,21 @@ const BIRTH_WINDOW: chrono::TimeDelta = chrono::TimeDelta::seconds(120);
 /// instalada e no ar (`running`): concluída. Quem chama é sempre o servidor de pé (rota, verificação
 /// periódica, lançamento do executor), com `running` = a versão dele.
 pub fn for_screen(state_dir: &Path, layout: &Layout, running: Option<&str>) -> StateSnapshot {
+    for_screen_at(state_dir, layout, running, server_started())
+}
+
+/// Quando este servidor subiu: o nascimento do processo. `None` quando o sistema não diz.
+fn server_started() -> Option<chrono::DateTime<chrono::FixedOffset>> {
+    static STARTED: std::sync::OnceLock<Option<chrono::DateTime<chrono::FixedOffset>>> = std::sync::OnceLock::new();
+    *STARTED.get_or_init(|| crate::terminal_facts::agent_birth(std::process::id())
+        .and_then(|at| chrono::DateTime::from_timestamp(at.floor() as i64, (at.fract() * 1e9) as u32))
+        .map(|at| at.fixed_offset()))
+}
+
+/// `for_screen` com a hora em que este servidor subiu (`started`). A rodada gravada antes dela, que não
+/// passou de baixar (`passo` 0 é o "Começando", sem etapa desta rodada), parou com a máquina ou o servidor:
+/// nada foi trocado, e ela fica `INTERRUPTED` em vez de `ABANDONED`.
+pub(crate) fn for_screen_at(state_dir: &Path, layout: &Layout, running: Option<&str>, started: Option<chrono::DateTime<chrono::FixedOffset>>) -> StateSnapshot {
     let state = StateFile::new(state_dir);
     let current = state.read();
     if current.get("fase").and_then(Value::as_str) != Some("rodando") { return current; }
@@ -861,7 +879,6 @@ pub fn for_screen(state_dir: &Path, layout: &Layout, running: Option<&str>) -> S
         keep_swap(layout, &state);
         state.write(json!({"fase": "pronto", "ok": true, "texto": "Atualizado"}));
     } else {
-        tracing::warn!(pid = ?owner, "update: atualização abandonada, o processo que a executava não existe mais");
         // A troca sem prova volta; com outra rodada segurando a trava, ela é que decide.
         let undone = match UpdateLock::try_acquire(layout) {
             Ok(_lock) => recover(layout).unwrap_or_else(|e| {
@@ -878,6 +895,20 @@ pub fn for_screen(state_dir: &Path, layout: &Layout, running: Option<&str>) -> S
             _ => "o current não aponta para uma versão em pacote".to_owned(),
         };
         let up = running.map_or_else(|| "de fora de pacote (versão desconhecida)".to_owned(), |v| format!("o da versão {v}"));
+        let stamp = current.get("ts").and_then(Value::as_str);
+        let round = stamp.and_then(|ts| chrono::DateTime::parse_from_rfc3339(ts).ok());
+        let untouched = current.get("passo").and_then(Value::as_u64) == Some(0)
+            || matches!(current.get("etapa").and_then(Value::as_str), None | Some("baixar"));
+        let earlier_life = round.zip(started).is_some_and(|(round, started)| round < started);
+        if earlier_life && untouched && !undone && let Some(round) = round {
+            tracing::info!(pid = ?owner, "update: a rodada de antes desta subida parou antes da troca; nada foi trocado");
+            let at = round.with_timezone(&chrono::Local).format("%d/%m/%Y %H:%M");
+            state.write(json!({"fase": "pronto", "ok": false, "voltou": false, "no_ar": true, "reiniciar_manual": false, "codigo": INTERRUPTED,
+                "interrompida_em": stamp,
+                "erro": format!("a rodada de {at} foi interrompida quando a máquina ou o servidor parou, antes de trocar de versão; {place}, e o servidor de pé é {up}")}));
+            return state.read();
+        }
+        tracing::warn!(pid = ?owner, "update: atualização abandonada, o processo que a executava não existe mais");
         // Só o servidor de pé chama esta função: `no_ar` é ele mesmo respondendo.
         let undone_text = if undone { "a troca sem prova foi desfeita, " } else { "" };
         // Desfeita com a versão nova já de pé (reinício no meio dos passos): a anterior sobe no próximo reinício.
