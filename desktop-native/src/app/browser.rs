@@ -743,6 +743,13 @@ impl BrowserPanel {
         self.tabs.get(id)?.borrow().controller.clone()
     }
 
+    /// A página da ativa na frente da janela dela no Chromium: a que abriu um link `_blank` divide a janela com a aba que
+    /// ele abriu, e a de trás não compõe quadro (painel sem screencast, `shot` parado).
+    #[cfg(target_os = "linux")]
+    fn front_active(&self) {
+        if let Some(Ok(engine)) = &self.engine { engine.bring_to_front(); }
+    }
+
     /// `(aba, endereço, título)` de cada aba, na ordem da faixa; a ativa pelos campos do painel.
     fn tab_rows(&self) -> Vec<(TabId, String, String)> {
         let active = self.tabs.active();
@@ -788,6 +795,8 @@ impl BrowserPanel {
             let hidden = !self.shown;
             cx.spawn(async move |_, _| ctl.set_hidden(hidden).await).detach();
         }
+        #[cfg(target_os = "linux")]
+        self.front_active();
         #[cfg(target_os = "windows")]
         if let Some(engine) = self.engine() {
             engine.wake();
@@ -3520,7 +3529,12 @@ impl Hangar {
             };
             if let (Some(which), Reply::Text(text)) = (&which, &mut done) && !text.starts_with("erro:") { text.push_str(which); }
             let _ = reply.send(done);
-            let _ = browser.update(cx, |panel, cx| panel.agent_finished(cx));
+            let _ = browser.update(cx, |panel, cx| {
+                // O `shot` com `aba` trouxe a escondida para a frente da janela dela no Chromium: a ativa volta.
+                #[cfg(target_os = "linux")]
+                if hidden.is_some() && verb == "shot" { panel.front_active(); }
+                panel.agent_finished(cx)
+            });
         }).detach();
     }
 

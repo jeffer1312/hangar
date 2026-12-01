@@ -515,6 +515,13 @@ nativo (Linux e Windows) passa a baixar arquivos e ganha as abas que só o Elect
   página. Com 8 abertas, o link navega na ativa e a linha de aviso diz que a faixa está cheia. O
   popup de login (`window.open` com features) não muda.
 - **Linux:** cada aba é um alvo no mesmo contexto da sessão, no Chromium compartilhado.
+- **Linux: a aba que a página abriu (`_blank`, `window.open`) nasce na janela do Chromium de quem a
+  abriu, e a aba de trás não compõe quadro** (sem screencast no painel, `Page.captureScreenshot` sem
+  resposta). A ativa do painel vai para a frente ao entrar (`Page.bringToFront` em `show_active`);
+  o `shot` traz para a frente a página com `visibilityState` `hidden` e, com `--aba`, a ativa volta
+  depois. O título é relido do alvo no `domContentEventFired`/`loadEventFired`: o
+  `targetInfoChanged` só vem na troca de documento, antes do `<title>` (Chromium
+  `target_handler.cc`, `DevToolsAgentHostNavigated`). Sem prova no uso real ainda.
 - **Windows:** uma WebView2 por aba, criada por `NewWindowResponse::Create` no ambiente de quem
   abriu: `window.opener` e o objeto devolvido por `window.open` continuam valendo, o que mantém o
   login em popup. A aba escondida fica estacionada fora da tela e dormindo, e só acorda ao virar

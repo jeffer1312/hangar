@@ -559,6 +559,14 @@ fn watch_new_pages(session: &Rc<Session>, main: &str, events: &async_channel::Se
     });
 }
 
+/// Título de um `TargetInfo`. Sem `<title>` o Chromium devolve o endereço, às vezes sem `http://` e sem a barra do fim
+/// (`127.0.0.1:8799`): aí não há título, e a barra mostra o nome do app.
+fn shown_title(info: &Value) -> String {
+    let (title, url) = (info["title"].as_str().unwrap_or(""), info["url"].as_str().unwrap_or(""));
+    let bare = url.strip_prefix("http://").unwrap_or(url);
+    if title == url || title == bare || title == bare.trim_end_matches('/') { String::new() } else { title.to_owned() }
+}
+
 /// Estado da barra (endereço, título, carregando, voltar/avançar), diálogos e janelas novas. `block_documents`:
 /// o frame principal não navega para documento nenhum (a página da conversa já nasce com o seu).
 #[allow(clippy::too_many_arguments)]
@@ -588,6 +596,24 @@ fn listen(
         })
     };
     let main = target.to_owned();
+    // O Chromium só avisa o alvo (`targetInfoChanged`) na troca de documento, antes de ler o `<title>`, e não avisa
+    // quando o título muda: ele é relido do alvo quando a página carrega.
+    let title = {
+        let (session, publish, executor, main) = (Rc::downgrade(session), publish.clone(), executor.clone(), main.clone());
+        Rc::new(move || {
+            let Some(session) = session.upgrade() else { return };
+            let (call, publish) = (session.browser().call(None, "Target.getTargetInfo", json!({"targetId": main})), publish.clone());
+            executor.spawn(async move {
+                let Ok(info) = call.await else { return };
+                let title = shown_title(&info["targetInfo"]);
+                publish(&|page| page.title = title.clone());
+            }).detach();
+        })
+    };
+    for event in ["Page.domContentEventFired", "Page.loadEventFired"] {
+        let t = title.clone();
+        let _ = session.on(event, move |_| t());
+    }
     let (p, h) = (publish.clone(), history.clone());
     let _ = session.on("Page.frameNavigated", move |params| {
         let frame = &params["frame"];
@@ -660,9 +686,7 @@ fn listen(
     session.watch("Target.targetInfoChanged", move |params| {
         let info = &params["targetInfo"];
         if info["targetId"] == m.as_str() {
-            let title = info["title"].as_str().unwrap_or("").to_owned();
-            // Sem título o Chromium devolve o endereço; a barra mostra o nome do app nesse caso.
-            let title = if info["url"].as_str() == Some(title.as_str()) { String::new() } else { title };
+            let title = shown_title(info);
             p(&|page| page.title = title.clone());
         }
     });
@@ -747,7 +771,7 @@ impl Engine {
                 (Ok(engine), Ok(info)) => {
                     let info = &info["targetInfo"];
                     let url = info["url"].as_str().unwrap_or("").to_owned();
-                    let title = info["title"].as_str().filter(|t| *t != url).unwrap_or("").to_owned();
+                    let title = shown_title(info);
                     (engine.publish)(&|page| { page.url = Some(url.clone()); page.title = title.clone(); });
                     Ok(engine)
                 }
@@ -916,6 +940,10 @@ impl Engine {
         *lock(&self.surface.shown) = None;
     }
 
+    /// Esta página vira a aba da frente da janela dela no Chromium. A aba que um link `_blank` abriu nasce na janela da
+    /// página que o abriu, e a que fica atrás não compõe quadro: sem screencast e com o `captureScreenshot` parado.
+    pub fn bring_to_front(&self) { self.send("Page.bringToFront", json!({})); }
+
     /// `at` relativo à origem da página, em px lógicos. Botão esquerdo, com os modificadores do clique.
     pub fn pointer(&self, kind: Pointer, at: Point<Pixels>, clicks: usize, modifiers: &Modifiers) { self.mouse(kind, MouseButton::Left, at, clicks, modifiers) }
 
@@ -1044,6 +1072,35 @@ mod tests {
     }
 
     /// Listas como o Chromium manda no `Page.windowOpen` (conferidas no headless-shell e no Chrome completo).
+    /// Sem `<title>` o Chromium devolve o endereço como título, inteiro ou sem `http://` e sem a barra do fim.
+    #[test]
+    fn an_address_given_as_title_is_no_title() {
+        let info = |url: &str, title: &str| json!({"url": url, "title": title});
+        assert_eq!(super::shown_title(&info("http://127.0.0.1:8799/", "127.0.0.1:8799")), "");
+        assert_eq!(super::shown_title(&info("http://127.0.0.1:8799/teste.html", "127.0.0.1:8799/teste.html")), "");
+        assert_eq!(super::shown_title(&info("https://site.test/a", "https://site.test/a")), "");
+        assert_eq!(super::shown_title(&info("http://127.0.0.1:8799/", "Teste abas e download")), "Teste abas e download");
+    }
+
+    /// O Chromium só manda `targetInfoChanged` na troca de documento, antes de ler o `<title>`: o título chega quando a
+    /// página carrega, relido do alvo.
+    #[::gpui::test]
+    fn the_title_is_read_from_the_target_when_the_page_loads(cx: &mut ::gpui::TestAppContext) {
+        use std::{cell::{Cell, RefCell}, rc::Rc};
+        let (session, _reader) = super::Session::contract_peer("S");
+        let (events, _received) = async_channel::unbounded();
+        let state = Rc::new(RefCell::new(crate::browser::model::PageState::default()));
+        let executor = cx.foreground_executor().clone();
+        let _publish = super::listen(&session, "MAIN", &state, &events, &executor, &Rc::new(Cell::new(false)), false, None, false, true);
+        let target = |title: &str| json!({"targetInfo": {"targetId": "MAIN", "type": "page", "url": "http://127.0.0.1:8799/", "title": title}});
+        session.contract_browser_event("Target.targetInfoChanged", target("127.0.0.1:8799"));
+        assert_eq!(state.borrow().title, "", "na troca de documento o título ainda é o endereço");
+        session.contract_event("Page.loadEventFired", json!({"timestamp": 1.0}));
+        session.contract_answer(target("Teste abas e download"));
+        cx.run_until_parked();
+        assert_eq!(state.borrow().title, "Teste abas e download");
+    }
+
     #[test]
     fn only_a_window_open_with_window_features_is_a_popup() {
         assert!(super::is_popup_window(&json!(["width=500", "height=600", "resizable"])), "login do Vault");

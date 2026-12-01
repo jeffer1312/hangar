@@ -81,6 +81,8 @@ const LOG_MAX: usize = 200;
 const WAIT_MS: u64 = 15_000;
 const WAIT_MAX_MS: u64 = 40_000;
 const SHOT_MS: u64 = 15_000;
+/// O `shot` traz para a frente a página escondida atrás de outra aba: só o Chromium do Linux tem abas na mesma janela.
+const FRONT_FOR_SHOT: bool = cfg!(target_os = "linux");
 const POLL_MS: u64 = 120;
 /// Escondida, a página fica sem tamanho; um viewport fixo a mantém desenhando para o `shot`.
 const HIDDEN_VIEWPORT: (u32, u32) = (1280, 800);
@@ -1395,6 +1397,11 @@ impl<P: Page> Controller<P> {
 
     async fn shot(&self, args: &[String]) -> Result<Reply, String> {
         let max = match shot_max(args) { Ok(m) => m, Err(e) => return Ok(Reply::Text(e)) };
+        // Aba atrás de outra na janela do Chromium (a que abriu um link `_blank`) não compõe quadro, e o print esperaria
+        // para sempre: ela vem para a frente antes. Quem chamou com `aba` devolve a ativa ao lugar.
+        if FRONT_FOR_SHOT && matches!(within(&self.page, 500, self.value("document.visibilityState")).await, Some(Ok(v)) if v == "hidden") {
+            let _ = self.call("Page.bringToFront", json!({})).await;
+        }
         self.frame().await;
         let mut params = json!({"format": "png"});
         if let Layout::Custom(w, h) = self.state.borrow().layout {
@@ -1617,6 +1624,28 @@ mod tests {
         }
         assert!(text(block_on(c.run("shot", &s(&["/tmp/x.png", "--max", "0"])))).starts_with("erro: shot: --max"));
         assert!(text(block_on(c.run("shot", &s(&["/tmp/x.png", "--max", "abc"])))).starts_with("erro: shot: --max"));
+    }
+
+    /// Aba atrás de outra na janela do Chromium não compõe quadro: o `shot` a traz para a frente antes do print. Página à
+    /// vista fica onde está.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_shot_of_a_page_behind_another_tab_brings_it_to_the_front_first() {
+        use base64::Engine as _;
+        let data = base64::engine::general_purpose::STANDARD.encode(png_of(8, 8));
+        for (visibility, front) in [("hidden", true), ("visible", false)] {
+            let data = data.clone();
+            let c = ctl(move |m, p| Ok(match m {
+                "Page.captureScreenshot" => json!({"data": data}),
+                "Runtime.evaluate" if p["expression"] == "document.visibilityState" => json!({"result": {"value": visibility}}),
+                _ => json!({}),
+            }));
+            assert!(matches!(block_on(c.run("shot", &s(&["/tmp/x.png"]))), Reply::Png(_)), "{visibility}");
+            let calls = methods(&c);
+            let at = |m: &str| calls.iter().position(|c| c == m);
+            assert_eq!(at("Page.bringToFront").is_some(), front, "{visibility}: {calls:?}");
+            if front { assert!(at("Page.bringToFront") < at("Page.captureScreenshot"), "{calls:?}"); }
+        }
     }
 
     #[test]

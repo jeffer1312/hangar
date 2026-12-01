@@ -814,6 +814,14 @@ impl Session {
         while let Ok(message) = received.try_recv() { self.browser.dispatch(message); }
     }
 
+    /// Responde, como o Chromium, o comando mais antigo ainda sem resposta.
+    #[cfg(test)]
+    pub(crate) fn contract_answer(&self, result: Value) {
+        let id = lock(&self.browser.wire.pending).keys().min().copied().expect("nenhum comando esperando resposta");
+        let (events, _received) = async_channel::unbounded();
+        route(json!({"id": id, "result": result}), &self.browser.wire, &events);
+    }
+
     /// Outra sessão no mesmo Chromium.
     #[cfg(test)]
     pub(crate) fn contract_sibling(&self, id: &str) -> Rc<Self> {
