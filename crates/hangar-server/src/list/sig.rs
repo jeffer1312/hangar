@@ -88,10 +88,14 @@ pub fn list_sig<'a>(rows: impl IntoIterator<Item = &'a SessionRow>) -> String {
             if let (Value::Array(items), true) = (&mut sig, i.auto_continue_off) { items.push(json!({"auto_continue_off": true})); }
             if let (Value::Array(items), false) = (&mut sig, i.ports.is_empty()) { items.push(json!({"ports": i.ports})); }
             if let (Value::Array(items), true) = (&mut sig, i.queue_waiting > 0) { items.push(json!({"queue_waiting": i.queue_waiting})); }
-            // O app prefere estes à statusline: sem eles aqui, o valor velho venceria a linha nova. Custo em faixas
-            // de 10 centavos: cada resposta muda o centavo, e a lista inteira sairia de novo a cada uma.
+            // O app prefere estes à statusline: sem eles aqui, o valor velho venceria a linha nova. Custo trabalhando
+            // em faixas de 10 centavos (cada resposta muda o centavo e a lista inteira sairia a cada uma); parada, no
+            // centavo, para o valor final chegar.
             if let (Value::Array(items), Some(effort)) = (&mut sig, i.effort.as_ref()) { items.push(json!({"effort": effort})); }
-            if let (Value::Array(items), Some(cost)) = (&mut sig, i.cost_usd) { items.push(json!({"cost_dimes": (cost * 10.0).floor() as i64})); }
+            if let (Value::Array(items), Some(cost)) = (&mut sig, i.cost_usd) {
+                let per_dollar = if i.state == "working" { 10 } else { 100 };
+                items.push(json!({"cost": (cost * f64::from(per_dollar)).floor() as i64, "per_dollar": per_dollar}));
+            }
             sig
         })
         .collect();
@@ -169,10 +173,16 @@ mod tests {
         row.cost_usd = Some(1.234);
         let cost = list_sig(&[row.clone()]);
         assert_ne!(high, cost);
+        row.cost_usd = Some(1.239);
+        assert_eq!(cost, list_sig(&[row.clone()]), "parada, menos de um centavo não reemite");
+        row.cost_usd = Some(1.25);
+        assert_ne!(cost, list_sig(&[row.clone()]), "parada, o centavo reemite");
+        row.state = "working".into();
+        let working = list_sig(&[row.clone()]);
         row.cost_usd = Some(1.29);
-        assert_eq!(cost, list_sig(&[row.clone()]), "dentro da mesma faixa de 10 centavos não reemite");
+        assert_eq!(working, list_sig(&[row.clone()]), "trabalhando, dentro da faixa de 10 centavos não reemite");
         row.cost_usd = Some(1.31);
-        assert_ne!(cost, list_sig(&[row]));
+        assert_ne!(working, list_sig(&[row]));
     }
 
     #[test]
