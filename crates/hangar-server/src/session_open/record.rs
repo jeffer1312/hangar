@@ -33,7 +33,12 @@ static WRITING: Mutex<()> = Mutex::new(());
 pub fn write(home: &Path, spec: &SessionSpec) -> io::Result<()> {
     let path = path(home, &spec.key)?;
     let _writing = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
-    match read(home, &spec.key).ok().flatten() {
+    let recorded = read(home, &spec.key).unwrap_or_else(|error| {
+        // Sem a releitura, o que só o disco guarda (descrição, continuar sozinho) sai com o spec recebido.
+        tracing::warn!(code = "session_spec_reread_failed", key = %spec.key, %error, "registro da sessão ilegível ao regravar");
+        None
+    });
+    match recorded {
         Some(recorded) if recorded.auto_continue_off != spec.auto_continue_off || recorded.description != spec.description =>
             write_at(home, &path, &SessionSpec { auto_continue_off: recorded.auto_continue_off, description: recorded.description, ..spec.clone() }),
         _ => write_at(home, &path, spec),

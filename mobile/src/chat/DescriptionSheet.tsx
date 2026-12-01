@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Sheet } from '../ui/Sheet';
@@ -17,7 +17,10 @@ export function DescriptionSheet({ open, current, busy = false, onSave, onClose 
 }) {
   const { theme } = useUnistyles();
   const [value, setValue] = useState(current);
-  useEffect(() => { if (open) setValue(current); }, [open, current]);
+  // Só ao abrir: a descrição mudando por fora (agente, ppc) não apaga o que a pessoa está digitando.
+  const currentRef = useRef(current);
+  currentRef.current = current;
+  useEffect(() => { if (open) setValue(currentRef.current); }, [open]);
   const changed = value.trim() !== current.trim();
   const save = () => { if (changed && !busy) onSave(value); };
 

@@ -307,7 +307,7 @@ pub const WARN_CODES: &[&str] = &[
     "scheduled_automation_config_unavailable", "scheduled_dispatch_interrupted", "scheduled_restoration_timeout",
     "scheduled_store_task_failed", "scheduled_timezone_fallback", "selection_unproved", "server_life_held",
     "server_ready_failed", "server_ready_late", "server_stop_record_failed", "session_patch_stale",
-    "session_restore_undecided", "session_restore_unreadable", "session_restore_unwritten", "session_spec_unwritten",
+    "session_restore_undecided", "session_restore_unreadable", "session_restore_unwritten", "session_spec_unwritten", "session_spec_reread_failed",
     "session_transfer_invalid_record", "share_store_failed", "shortcut_verify_kill_failed",
     "sidecar_prune_interrupted", "sidecar_prune_record_interrupted", "speech_audio_cleanup_failed",
     "speech_cache_cleanup_failed", "speech_cache_invalid", "speech_cache_touch_failed",

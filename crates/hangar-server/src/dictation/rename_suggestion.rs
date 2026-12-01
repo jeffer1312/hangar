@@ -83,13 +83,13 @@ pub fn clean_suggestion(output: &str) -> String {
     fit_name(&raw.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-"), "")
 }
 
-/// A linha do veredito: até duas palavras terminando em `boa` ou `fraca` (`fraca`, `Qualidade: fraca`).
-/// `Some(true)` = fraca. Uma frase que só começa com "boa" não é veredito.
+/// A linha do veredito: até quatro palavras terminando em `boa` ou `fraca` (`fraca`, `Qualidade: fraca`,
+/// `Pouco contexto, fraca`). `Some(true)` = fraca. Uma frase que só começa com "boa" não é veredito.
 fn verdict(line: &str) -> Option<bool> {
     let words: Vec<String> = line.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect();
     match words.as_slice() {
-        [.., last] if words.len() <= 2 && last == "fraca" => Some(true),
-        [.., last] if words.len() <= 2 && last == "boa" => Some(false),
+        [.., last] if words.len() <= 4 && last == "fraca" => Some(true),
+        [.., last] if words.len() <= 4 && last == "boa" => Some(false),
         _ => None,
     }
 }
@@ -512,6 +512,9 @@ mod tests {
         assert!(!weak_reply("etiquetas-maquina-conta\nboa"));
         assert!(!weak_reply("etiquetas-maquina-conta"), "sem a segunda linha vale como boa");
         assert!(!weak_reply("fraca"), "a palavra no nome não conta");
+        let explained = "teste-geral\nPouco contexto, fraca\nAjusta a tela de login";
+        assert!(weak_reply(explained), "veredito com o motivo antes");
+        assert_eq!(description_reply(explained).as_deref(), Some("Ajusta a tela de login"));
         let requests = Requests { count: 2, first: Some("oi".into()), recent: vec!["arruma o login".into()] };
         let input = prompt_input(Some("main"), &requests, Some("teste-geral"));
         assert!(input.contains("Primeiro pedido:\noi") && input.contains("- arruma o login") && input.contains("Nome que não serviu: teste-geral"));

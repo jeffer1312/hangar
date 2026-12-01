@@ -61,15 +61,16 @@ export const RenameSuggestion = memo(function RenameSuggestion({ serverId, name,
     if (!server || !suggestion) return;
     setBusy(true);
     renameSession(name, suggestion, server)
-      .then(async (r) => {
-        // A descrição sugerida só entra na sessão que ainda não tem uma; o nome já trocou.
-        if (descriptionSuggestion && !hasDescription) {
-          await setSessionDescription(server, r.name, descriptionSuggestion)
-            .catch((e: unknown) => toast.erro(m.session_description_save_failed({ error: messageOf(e) })));
-        }
+      .then((r) => {
         toast.ok(r.name);
         // `replace`, como a troca de sessão: a conversa de nome antigo não fica na pilha.
         if (r.name !== name) router.replace(`/s/${serverId}/${r.name}` as never);
+        // A descrição sugerida só entra na sessão que ainda não tem uma. Depois do nome, sem segurar a troca de tela;
+        // a falha vem depois do "ok" e por isso não fica escondida por ele.
+        if (descriptionSuggestion && !hasDescription) {
+          void setSessionDescription(server, r.name, descriptionSuggestion)
+            .catch((e: unknown) => toast.erro(m.session_description_save_failed({ error: messageOf(e) })));
+        }
       })
       .catch((e: unknown) => toast.erro(messageOf(e)))
       .finally(() => setBusy(false));
