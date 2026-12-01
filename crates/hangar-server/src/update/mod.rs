@@ -232,7 +232,7 @@ pub async fn entry(client: &reqwest::Client, release: &Release, platform: &str) 
             Err((error, retry)) => match waits.next()
                 .filter(|wait| retry && deadline.saturating_duration_since(tokio::time::Instant::now()) > *wait + Duration::from_secs(5)) {
                 Some(wait) => {
-                    tracing::warn!(code = "update_index_retry", error = %error, wait_s = wait.as_secs(), "índice da release não lido; tentando de novo");
+                    tracing::warn!(code = "update_index_retry", error = &error as &dyn std::error::Error, wait_s = wait.as_secs(), "índice da release não lido; tentando de novo");
                     tokio::time::sleep(wait).await;
                 }
                 None => return Err(error),
@@ -656,7 +656,7 @@ async fn put_back(layout: &Layout, previous: Option<PathBuf>) -> Result<(), Upda
         }
         // Sobra com o `current` fora do alvo é apagada pela próxima recuperação.
         if let Err(e) = clear_unproven(&layout) {
-            tracing::warn!(code = "update_unproven_not_cleared", path = %layout.unproven().display(), error = %e,
+            tracing::warn!(code = "update_unproven_not_cleared", path = %layout.unproven().display(), error = &e as &dyn std::error::Error,
                 "registro da troca sem prova ficou depois da volta");
         }
         Ok(())

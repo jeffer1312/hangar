@@ -1069,12 +1069,12 @@ pub fn conclude_checkout_early_exit(state_dir: &Path, pid: u32, code: Option<i32
     let _guard = match super::git_engine::Service::transition_guard_at(state_dir) {
         Ok(Some(guard)) => guard,
         Ok(None) => return,
-        Err(error) => {tracing::warn!(code="update_lock_unavailable",%error,"conclusão do filho sem acesso à guarda");return;}
+        Err(error) => {tracing::warn!(code="update_lock_unavailable",error = &error as &dyn std::error::Error,"conclusão do filho sem acesso à guarda");return;}
     };
     match std::fs::read_to_string(state_dir.join("rodando.lock")) {
         Ok(owner) if owner.trim() == pid.to_string() => conclude_early_exit(state_dir,pid,code,log),
         Ok(_) => {},
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
-        Err(error) => tracing::warn!(code="update_lock_unavailable",%error,"conclusão do filho sem acesso à posse"),
+        Err(error) => tracing::warn!(code="update_lock_unavailable",error = &error as &dyn std::error::Error,"conclusão do filho sem acesso à posse"),
     }
 }
