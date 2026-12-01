@@ -8,7 +8,7 @@ use hangar_core::pycompat::{py, truthy};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
-const HEADER: &str = "[hangar] Nomes REAIS das sessões vivas — são estes que o usuário vê e cita. O ListAgents mostra apelidos inventados a partir do diretório (a sessão `hangar-2` aparece lá como `hangar-2f`, `/tmp` vira `tmp-03`). Para falar com uma destas sessões use `hangar-send --tmux <nome> \"...\"` com o nome desta lista: o SendMessage só aceita os apelidos e recusa o nome real.";
+const HEADER: &str = "[hangar] Nomes REAIS das sessões vivas — são estes que o usuário vê e cita. O ListAgents mostra apelidos inventados a partir do diretório (a sessão `hangar-2` aparece lá como `hangar-2f`, `/tmp` vira `tmp-03`). Para falar com uma destas sessões use `hangar-send <nome> \"...\"` com o nome desta lista: o SendMessage só aceita os apelidos e recusa o nome real.";
 /// Sessões de terminal do próprio Hangar, que a pessoa não abriu.
 const INTERNAL: &str = "term-cp-";
 /// Sessões sem terminal: Claude e Codex.
@@ -26,9 +26,9 @@ pub(crate) fn text(stdin: &[u8], context: &Context, panes: &Panes<'_>) -> Option
     }
     let (mut live, keys) = sidecars(context);
     let listing = panes.listing();
-    let terminal = listing.into_iter().flat_map(str::lines)
-        .filter_map(|line| line.split_once('\t'))
-        .map(|(_, name)| py::strip(name))
+    let terminal = listing.into_iter().flat_map(nav::rows)
+        .filter(|(_, _, hidden)| !hidden)
+        .map(|(_, name, _)| py::strip(name))
         .filter(|name| !name.is_empty() && !name.starts_with(INTERNAL));
     for name in terminal {
         live.entry(name.to_owned()).or_default();

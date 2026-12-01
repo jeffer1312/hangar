@@ -37,7 +37,7 @@ pub struct Context {
 
 /// As variáveis que algum hook lê. `PATH` vai junto para o `tmux` do `nav-hook` ser achado pelo mesmo.
 const VARS: &[&str] = &[
-    "CLAUDE_CONFIG_DIR", "CP_SESSION_KEY", "HANGAR_CANO_KEY", "TMUX_PANE", "HANGAR_JEV", "TYPESAFE_API_KEY",
+    "CLAUDE_CONFIG_DIR", "CP_SESSION_KEY", "HANGAR_CANO_KEY", "TMUX", "TMUX_PANE", "HANGAR_JEV", "TYPESAFE_API_KEY",
     "JEV_ENDPOINT", "JEV_MODEL", "LOCALAPPDATA", "PATH",
 ];
 

@@ -9,10 +9,10 @@ use std::path::Path;
 const HEADER: &str = concat!(
     "[hangar] Nomes REAIS das sessões vivas — são estes que o usuário vê e cita. O ListAgents mostra apelidos ",
     "inventados a partir do diretório (a sessão `hangar-2` aparece lá como `hangar-2f`, `/tmp` vira `tmp-03`). ",
-    "Para falar com uma destas sessões use `hangar-send --tmux <nome> \"...\"` com o nome desta lista: o ",
+    "Para falar com uma destas sessões use `hangar-send <nome> \"...\"` com o nome desta lista: o ",
     "SendMessage só aceita os apelidos e recusa o nome real.",
 );
-const LIST_PANES: &str = "list-panes|-a|-F|#{pane_id}\t#{session_name}|";
+const LIST_PANES: &str = "list-panes|-a|-F|#{pane_id}\t#{session_name}\t#{@cp_hidden}|";
 
 /// Sem `tmux` no `PATH` (pasta vazia): nada do multiplexador real entra no teste.
 fn context(root: &Path) -> Context {
@@ -135,6 +135,16 @@ mod multiplexer {
         stub(root.path(), &mut ctx, "%1\tbeta\n%2\tterm-cp-7f3a\n%3\tzeta\n%4\tbeta\n", None);
         assert_eq!(context_text(&prompt("oi"), &ctx).unwrap(), listed(&["- alfa — /a", "- beta", "- zeta — /z"]));
         assert_eq!(calls(root.path()), vec![LIST_PANES.to_owned()]);
+    }
+
+    /// Sessão marcada `@cp_hidden` (shell separado, terminal de atalho) a pessoa não vê; o psmux devolve
+    /// o formato cru quando a opção não existe.
+    #[test]
+    fn hidden_sessions_stay_out() {
+        let root = tempfile::tempdir().unwrap();
+        let mut ctx = context(root.path());
+        stub(root.path(), &mut ctx, "%1\tbeta\t\n%2\tterm-beta\t1\n%3\tshortcut-hangar-9a\t1\r\n%4\tgama\t#{@cp_hidden}\r\n", None);
+        assert_eq!(context_text(&prompt("oi"), &ctx).unwrap(), listed(&["- beta", "- gama"]));
     }
 
     #[test]

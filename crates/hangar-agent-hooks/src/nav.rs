@@ -146,18 +146,23 @@ fn session_name(context: &Context, panes: &Panes<'_>) -> Option<String> {
 
 /// A sessão dona do pane, só quando ele aparece uma vez: o psmux repete `%N` entre sessões.
 pub(crate) fn pane_owner(listing: &str, pane: &str) -> Option<String> {
-    let found: Vec<&str> = listing.lines()
-        .filter_map(|line| line.split_once('\t'))
-        .filter(|(id, _)| *id == pane)
-        .map(|(_, name)| name)
-        .collect();
+    let found: Vec<&str> = rows(listing).filter(|(id, ..)| *id == pane).map(|(_, name, _)| name).collect();
     match found.as_slice() {
         [name] => Some((*name).to_owned()),
         _ => None,
     }
 }
 
-/// `tmux list-panes -a -F "#{pane_id}\t#{session_name}"`, pedido no máximo uma vez por hook: a mesma
+/// `(pane, sessão, escondida)` de cada linha; o psmux devolve `#{@cp_hidden}` cru quando a opção falta.
+pub(crate) fn rows(listing: &str) -> impl Iterator<Item = (&str, &str, bool)> {
+    listing.lines().filter_map(|line| {
+        let (pane, rest) = line.split_once('\t')?;
+        let (name, hidden) = rest.split_once('\t').unwrap_or((rest, ""));
+        Some((pane, name, py::strip(hidden) == "1"))
+    })
+}
+
+/// `tmux list-panes -a -F "#{pane_id}\t#{session_name}\t#{@cp_hidden}"`, pedido no máximo uma vez por hook: a mesma
 /// listagem acha o pane da sessão e as sessões com terminal.
 pub(crate) struct Panes<'a> {
     context: &'a Context,
@@ -171,7 +176,7 @@ impl<'a> Panes<'a> {
 
     /// `None` sem `tmux` ou no prazo estourado; saída de `tmux` que falhou vale como veio.
     pub(crate) fn listing(&self) -> Option<&str> {
-        self.listing.get_or_init(|| tmux(self.context, &["list-panes", "-a", "-F", "#{pane_id}\t#{session_name}"])).as_deref()
+        self.listing.get_or_init(|| tmux(self.context, &["list-panes", "-a", "-F", "#{pane_id}\t#{session_name}\t#{@cp_hidden}"])).as_deref()
     }
 }
 
