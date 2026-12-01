@@ -1,0 +1,25 @@
+[package]
+name = "hangar-claude-statusline"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+# Mesmas features do hangar-server: sem elas, compilar este crate sozinho guarda outra cópia de cada
+# dependência no target (ver o comentário do serde_json em hangar-server/Cargo.toml).
+[dependencies]
+chrono.workspace = true
+hangar-core.workspace = true
+reqwest = { workspace = true, features = ["rustls", "multipart"] }
+serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util", "io-std", "process", "sync", "time", "fs", "signal"] }
+unicode-segmentation.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+# O nome da sessão no psmux sai do servidor dela por TCP, sem abrir `tmux.exe`.
+[target.'cfg(windows)'.dependencies]
+hangar-psmux.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
