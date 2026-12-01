@@ -851,6 +851,13 @@ pub const MCP_CAUSES: &[&str] = &[
     "browser_host_verb_unsupported", "browser_host_app_outdated",
     "page_gone", "browser_starting", "browser_start_failed", "app_closing", "app_no_answer", "cdp_closed", "dialog_open",
     "queue_deadline", "verb_unconfirmed", "target_missing", "target_ambiguous", "ref_invalid", "wait_timeout",
+    "browser_picking", "cdp_error", "input_not_delivered", "eval_timeout", "eval_exception", "navigation_failed", "no_frame",
+    "upload_failed", "dialog_missing", "login_not_approved", "tab_missing", "tabs_full", "app_without_code",
+    "command_too_large", "token_refused", "bad_request", "shot_write_failed", "unclassified", "login_not_finished",
+    "browser_not_ready_no_record", "browser_not_ready_stale_record", "browser_not_ready_url_failed", "goal_failed",
+    "erro_pagina_invalida", "erro_pagina_html_ou_url", "erro_pagina_endereco_recusado", "erro_sessao_desconhecida",
+    "erro_pagina_sem_info", "erro_pagina_sem_transcript", "erro_pagina_imagem_ausente", "erro_pagina_nao_e_imagem",
+    "erro_pagina_imagem_grande", "erro_pagina_grande", "erro_pagina_nao_gravada", "erro_paginas_indisponivel",
     "voice_has_no_child", "child_remote_unsupported", "groups_unavailable", "group_file_unreadable", "erro_nao_ligada",
     "erro_permissao_do_dono", "erro_sem_resposta", "erro_resposta_nao_entregue", "erro_envio_falhou",
     "erro_interacao_desatualizada", "erro_sessao_inexistente", "runtime_unhealthy", "erro_corpo_invalido", "locate_timeout",
@@ -880,7 +887,7 @@ pub const CLIENT_CODES: &[&str] = &[
     "connection_lost", "audio_restore", "sync_vault_missing", "sync_vault_unreadable", "servers_vault_read_failed",
     "servers_vault_write_failed", "servers_vault_corrupt", "legacy_guest_unreadable", "telemetry_doc_open_failed",
     "etapa_inventariando", "termos_prazo", "asset_failed", "asset_failed_after_retry", "media_services_reset", "recording_error",
-    "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable",
+    "row_layout_bad_json", "row_layout_save_failed", "row_layout_unreadable", "page_exception",
 ];
 
 /// A família de um evento de tela pelo prefixo do nome (`tour.sync_failed` → `tour`). Servidor mais velho que o
@@ -888,7 +895,7 @@ pub const CLIENT_CODES: &[&str] = &[
 pub const FAMILIES: &[&str] = &[
     "acao", "leitura", "activity", "anexos", "aparelho", "api", "app", "atualizacao", "atualizar", "auto_report", "busca",
     "chat", "connect", "cota", "cotacao", "dictation", "docs", "esfriamento", "gallery", "guests", "integrations", "js",
-    "lista", "login", "machines", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
+    "lista", "login", "machines", "page", "rede", "rota", "row_layout", "servidor", "servidores", "sse", "status", "sync", "tela", "telemetry",
     "tour", "update", "update_all", "voice", "voz", "work_review",
 ];
 

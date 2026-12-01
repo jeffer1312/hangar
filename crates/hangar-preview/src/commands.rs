@@ -44,7 +44,7 @@ pub(crate) fn run(cx: &Cx<'_>, input: &mut dyn Read) -> Result<u8, Fail> {
             "folha" => sheet(cx),
             _ if server_verb(verb) => app_verb(cx, verb).await,
             _ => Err(Fail::new(format!("comando desconhecido: {verb} (vale open|list|snapshot|click|fill|type|press|hover|wait|goto|back|\
-                reload|dialog|eval|tema|layout|console|network|text|url|shot|folha|tab|confere|objetivo|close|batch)"))),
+                reload|dialog|eval|tema|layout|console|network|text|url|shot|folha|tab|downloads|confere|objetivo|close|batch)"))),
         }
     })
 }
@@ -170,7 +170,7 @@ async fn open(cx: &Cx<'_>) -> Result<u8, Fail> {
         }
         Err(nav::Unavailable(_, Some("desktop_app_closed" | "desktop_app_dead"))) => Err(app_gone(cx)),
         // O texto do MCP não diz a sessão; o do CLI dizia.
-        Err(nav::Unavailable(text, Some("browser_not_ready"))) => Err(Fail::new(without_token(
+        Err(nav::Unavailable(text, Some("browser_not_ready_no_record" | "browser_not_ready_stale_record" | "browser_not_ready_url_failed"))) => Err(Fail::new(without_token(
             &text.replacen("o navegador não ficou pronto", &format!("o navegador de \"{name}\" não ficou pronto"), 1)))),
         Err(nav::Unavailable(text, _)) => Err(Fail::new(without_token(&text))),
     }

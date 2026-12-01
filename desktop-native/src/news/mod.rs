@@ -6,6 +6,8 @@ mod agy_terms;
 mod antigravity;
 mod auto_continue;
 mod auto_report;
+mod browser_downloads;
+mod browser_tabs;
 mod claude_notices;
 mod cliproxy_wizard;
 mod notice_actions;
@@ -146,6 +148,8 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "filhas-ligadas" => Some(linked_children::render),
         "linhas-das-sessoes" => Some(row_layout::render),
         "grupos-cores-etiquetas" => Some(group_tags::render),
+        "navegador-abas" => Some(browser_tabs::render),
+        "navegador-downloads" => Some(browser_downloads::render),
         "descricao-da-sessao" => Some(session_description::render),
         _ => None,
     }

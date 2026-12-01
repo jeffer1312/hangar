@@ -27,6 +27,13 @@ export function openPageLink(url: string): void {
   window.open(url, '_blank', 'noopener,noreferrer');
 }
 
+/** Cópia pedida pela página: só com o gesto do leitor dentro dela. O gesto do app vale para a janela inteira, e o
+ *  clique noutra parte dele (o campo da mensagem) tira o foco da moldura; o clique na página o põe nela. */
+export function pageGesture(frame: HTMLIFrameElement): boolean {
+  const active = (navigator as Navigator & { userActivation?: { isActive: boolean } }).userActivation?.isActive;
+  return !!active && document.activeElement === frame;
+}
+
 export function postTheme(frame: HTMLIFrameElement | undefined, scheme: Scheme, vars: Record<string, string>): void {
   frame?.contentWindow?.postMessage({ jsonrpc: '2.0', method: 'ui/notifications/host-context-changed',
     params: { theme: scheme, styles: { variables: vars } } }, '*');

@@ -65,7 +65,7 @@ function Shell({ title, serverId, sessionName, actions, children }:
 function PageView({ page, serverId, sessionName }: { page: HtmlPageRef; serverId: string; sessionName: string }) {
   const { theme } = useUnistyles();
   const { state, doc, load, params, loadSource } = usePageDocument(page, sessionName, serverId);
-  const { web, applyTheme, touched, openLink } = usePageWebView(params, page.ownTheme);
+  const { web, applyTheme, touched, openLink, copy: copyFromPage } = usePageWebView(params, page.ownTheme);
   // Fonte: o código da página, para ler, copiar e compartilhar (no iOS como arquivo .html, que a folha salva em Arquivos).
   const [showingSource, setShowingSource] = useState(false);
   const [source, setSource] = useState<string | null>(null);
@@ -127,7 +127,8 @@ function PageView({ page, serverId, sessionName }: { page: HtmlPageRef; serverId
   const onMessage = useCallback((e: WebViewMessageEvent) => {
     const msg = parseHostMessage(e.nativeEvent.data);
     if (msg?.kind === 'link') openLink(msg.url);
-  }, [openLink]);
+    else if (msg?.kind === 'copy') copyFromPage(msg.text);
+  }, [openLink, copyFromPage]);
 
   let body: React.ReactNode;
   if (state === 'loading') {

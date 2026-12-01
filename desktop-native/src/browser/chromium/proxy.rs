@@ -181,8 +181,8 @@ impl Proxy {
                 Ok(json!({}))
             }
             "Target.getBrowserContexts" => Ok(json!({"browserContextIds": self.contexts})),
-            // O download segue negado pelo app e o tamanho da janela é do painel (o viewport do cliente vem pelo
-            // `Emulation`); foco e descoberta não têm o que mudar numa página só.
+            // O download é do app (pasta de preparo, acompanhado pelo painel) e o tamanho da janela é do painel (o
+            // viewport do cliente vem pelo `Emulation`); foco e descoberta não têm o que mudar numa página só.
             "Target.setDiscoverTargets" | "Target.activateTarget" | "Browser.setDownloadBehavior" | "Browser.setWindowBounds" => Ok(json!({})),
             "Browser.close" => { self.closing = true; Ok(json!({})) }
             _ => outside(&method),

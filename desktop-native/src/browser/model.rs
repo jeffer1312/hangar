@@ -26,6 +26,35 @@ pub struct Dialog {
     pub default: String,
 }
 
+/// Resposta ao diálogo que a página da conversa abre antes de o documento dela assentar, quando o cartão que mostraria a
+/// caixa ainda não existe: `alert` (e `beforeunload`) passa, `confirm` e `prompt` voltam cancelados (`false` e
+/// `null`), para nenhuma ação destrutiva rodar sem alguém escolher.
+pub fn loading_dialog_answer(kind: &str) -> serde_json::Value {
+    serde_json::json!({"accept": matches!(kind, "alert" | "beforeunload")})
+}
+
+/// Um download da página, do pedido ao fim. `guid` é o do motor e não se repete na vida do app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct Download {
+    pub guid: String,
+    /// Nome com que o arquivo é (ou foi) gravado, já limpo.
+    pub file: String,
+    pub url: String,
+    pub received: u64,
+    pub total: Option<u64>,
+    pub state: DownloadState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum DownloadState {
+    InProgress,
+    Completed { path: std::path::PathBuf },
+    Canceled,
+    Failed { reason: String },
+}
+
 pub fn loopback(url: &url::Url) -> bool {
     match url.host() {
         Some(url::Host::Domain(host)) => host == "localhost" || host.ends_with(".localhost"),
@@ -136,6 +165,14 @@ mod tests {
         }
         for bad in ["javascript:alert(1)", "file:///etc/passwd", "hangar://x", "https://u:p@a.com/"] {
             assert!(!allowed_request(bad), "{bad}");
+        }
+    }
+    #[test]
+    fn a_dialog_while_the_document_loads_passes_the_alert_and_cancels_the_rest() {
+        assert_eq!(loading_dialog_answer("alert"), serde_json::json!({"accept": true}));
+        assert_eq!(loading_dialog_answer("beforeunload"), serde_json::json!({"accept": true}));
+        for kind in ["confirm", "prompt", ""] {
+            assert_eq!(loading_dialog_answer(kind), serde_json::json!({"accept": false}), "{kind}");
         }
     }
     #[test]

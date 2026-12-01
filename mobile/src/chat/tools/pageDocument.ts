@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Linking } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import type { WebView } from 'react-native-webview';
 import { useUnistyles } from 'react-native-unistyles';
 import {
@@ -50,16 +51,27 @@ export function rememberReported(key: string, height: number): boolean {
   return true;
 }
 
-// Link só logo depois de um toque do leitor, e um por toque: a página não abre endereço sozinha.
-function openPageLink(url: string, touchedAt: { current: number }): void {
+// Gasta o toque do leitor: vale por pouco tempo e para uma ação só.
+function takeGesture(touchedAt: { current: number }): boolean {
   const recent = Date.now() - touchedAt.current < GESTURE_MS;
   touchedAt.current = 0;
-  if (!recent) return;
-  Linking.openURL(url).catch((err: unknown) => toast.erro(err instanceof Error ? err.message : String(err)));
+  return recent;
+}
+
+const showError = (err: unknown) => toast.erro(err instanceof Error ? err.message : String(err));
+
+// Link só logo depois de um toque do leitor, e um por toque: a página não abre endereço sozinha.
+function openPageLink(url: string, touchedAt: { current: number }): void {
+  if (takeGesture(touchedAt)) Linking.openURL(url).catch(showError);
+}
+
+// Cópia que a página pediu (`ui/copy`), com a mesma regra do link: sozinha ela não troca a área de transferência.
+function copyPageText(text: string, touchedAt: { current: number }): void {
+  if (takeGesture(touchedAt)) Clipboard.setStringAsync(text).catch(showError);
 }
 
 // A WebView da página, no cartão e na tela cheia: sem tema próprio, o do app entra ao carregar e a cada troca, sem
-// recarregar; `touched` marca o toque do leitor que libera um link.
+// recarregar; `touched` marca o toque do leitor que libera um link ou uma cópia.
 export function usePageWebView(params: ThemeParams, own: boolean) {
   const web = useRef<WebView>(null);
   const touchedAt = useRef(0);
@@ -67,7 +79,8 @@ export function usePageWebView(params: ThemeParams, own: boolean) {
   useEffect(applyTheme, [applyTheme]);
   const touched = useCallback(() => { touchedAt.current = Date.now(); }, []);
   const openLink = useCallback((url: string) => openPageLink(url, touchedAt), []);
-  return { web, applyTheme, touched, openLink };
+  const copy = useCallback((text: string) => copyPageText(text, touchedAt), []);
+  return { web, applyTheme, touched, openLink, copy };
 }
 
 // Documento da página com o tema do app: a mesma busca e o mesmo cache para o cartão e a tela cheia.

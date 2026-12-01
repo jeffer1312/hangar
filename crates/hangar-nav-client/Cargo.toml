@@ -18,3 +18,5 @@ zeroize = { version = "=1.9.0", features = ["serde"] }
 [dev-dependencies]
 axum = { workspace = true, features = ["matched-path"] }
 tempfile.workspace = true
+# `start_paused`: a espera do `wait_ready` sem os 50 s de relógio.
+tokio = { workspace = true, features = ["test-util"] }

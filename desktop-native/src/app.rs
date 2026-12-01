@@ -1382,6 +1382,8 @@ impl Hangar {
         }
         #[cfg(not(target_os = "macos"))]
         {
+            // A pasta de preparo dos downloads deste processo não fica vazia na Downloads da pessoa.
+            App::on_app_quit(cx, |_| { crate::browser::downloads::remove_own_staging(); async {} }).detach();
             let (requests, received) = async_channel::unbounded::<crate::browser::server::Request>();
             match crate::browser::server::start(&runtime, requests) {
                 Ok(_) => {
@@ -8102,13 +8104,7 @@ fn saved_connection_path() -> Option<PathBuf> {
     Some(appearance::dir()?.join("connection.json"))
 }
 
-/// Onde o diálogo de salvar abre: a pasta de downloads, ou a casa do usuário.
-fn downloads_folder() -> PathBuf {
-    // `home_dir` e não `HOME`: o Windows não define `HOME`, e o diálogo abria no %TEMP%.
-    std::env::var_os("XDG_DOWNLOAD_DIR").map(PathBuf::from).filter(|p| p.is_dir())
-        .or_else(|| std::env::home_dir().map(|home| home.join("Downloads")).filter(|p| p.is_dir()))
-        .or_else(std::env::home_dir).unwrap_or_else(std::env::temp_dir)
-}
+use crate::browser::downloads::downloads_dir as downloads_folder;
 
 fn load_connection() -> Option<(String, String)> {
     let value: Value = serde_json::from_slice(&std::fs::read(saved_connection_path()?).ok()?).ok()?;

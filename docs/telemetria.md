@@ -253,10 +253,15 @@ entrega mais de 30 s depois de acontecer leva só `up`: o resto já seria o esta
 
 Cada falha leva em `causa` um código de lista fechada, decidido onde ela nasce. As listas estão em
 `events.rs`: `HEALTH` (falhas do servidor, abaixo), `MCP_CAUSES` (por que uma ferramenta do MCP não
-concluiu: app desktop fechado, página fechada, navegador não pronto, sessão sem navegador, Jev desligado
-ou sem configuração, máquina do par fora…) e `CLIENT_CODES` (o que os apps dizem de uma falha de rede: `rede`, `timeout`,
-`silencio`, `servidor_fechou`, o status exato como `http_409` ou `http_503`, e `http_4xx`/`http_5xx` só para status fora
-da lista…). Na falha de tela sem código do servidor, a causa é a classe que o app decidiu (`ERROR_CLASSES`: `tls`,
+concluiu: app desktop fechado, página fechada, sessão sem navegador, Jev desligado ou sem configuração, máquina
+do par fora…; a recusa do navegador com a causa que o app mandou, como `eval_exception`, `navigation_failed`, `tabs_full`
+ou `input_not_delivered` (as recusas do próprio canal do app, como `command_too_large`, `token_refused`, `bad_request`,
+`login_not_finished` e `shot_write_failed`, e `unclassified` para a recusa ainda sem código própria), e `app_without_code` quando o app é antigo e não manda causa; o navegador não pronto pela
+etapa em que parou, `browser_not_ready_no_record`, `browser_not_ready_stale_record` ou `browser_not_ready_url_failed`;
+o `html_render` pelo código `erro_pagina_*` da recusa; o `browser_goal` que o Jev terminou com erro, `goal_failed`)
+e `CLIENT_CODES` (o que os apps dizem de uma falha de rede: `rede`, `timeout`, `silencio`, `servidor_fechou`, o status exato como `http_409` ou `http_503`, e `http_4xx`/`http_5xx` só para status
+fora da lista…; e `page_exception`, do evento `page.exceptions`, quando uma página da conversa lançou erro de script no
+app de desktop: só a contagem por vida da página, nunca a mensagem). Na falha de tela sem código do servidor, a causa é a classe que o app decidiu (`ERROR_CLASSES`: `tls`,
 `unreachable`, `timeout`, `cancelled`, `route_unproven`, `server_starting`, `json_invalid`, `http_404`…), pelo tipo do
 erro; o texto do erro não sai do aparelho.
 

@@ -5,16 +5,18 @@
 #![forbid(unsafe_code)]
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use hangar_telemetry::events::{Code, MCP_CAUSES};
 use serde_json::{Value, json};
 use zeroize::Zeroizing;
 
 /// Os verbos que o `/cmd` do app atende pelo MCP e pelo CLI; `fill-secret` fica de fora, só com o valor no corpo.
-pub const VERBS: [&str; 27] = ["snapshot", "click", "fill", "type", "press", "hover", "wait", "eval", "upload", "tema", "layout", "console",
+pub const VERBS: [&str; 28] = ["snapshot", "click", "fill", "type", "press", "hover", "wait", "eval", "upload", "tema", "layout", "console",
     "network", "text", "url", "shot", "close", "goto", "back", "reload", "dialog", "login", "estado", "tab-list", "tab-new",
-    "tab-switch", "tab-close"];
+    "tab-switch", "tab-close", "downloads"];
 /// O cabeçalho em que o app nativo diz por que o verbo respondeu `erro:`; a rota `browser-cmd` repassa o do app de lá.
 pub const BROWSER_CODE: &str = "x-hangar-browser-code";
 
@@ -56,11 +58,14 @@ impl Answer {
 }
 const APP_CODES: &[&str] = &["page_gone", "browser_starting", "browser_start_failed", "app_closing", "app_no_answer", "cdp_closed",
     "dialog_open", "queue_deadline", "verb_unconfirmed", "target_missing", "target_ambiguous", "ref_invalid", "wait_timeout",
-    "browser_not_open"];
+    "browser_not_open", "browser_paused", "browser_picking", "unknown_verb", "cdp_error", "input_not_delivered", "eval_timeout",
+    "eval_exception", "navigation_failed", "no_frame", "upload_failed", "dialog_missing", "login_not_approved", "tab_missing",
+    "tabs_full", "login_not_finished", "command_too_large", "token_refused", "bad_request", "shot_write_failed", "unclassified"];
 
-/// O código da recusa do app pelo cabeçalho; fora da lista (ou app antigo, sem ele), a recusa genérica.
+/// O código da recusa do app pelo cabeçalho: sem ele, app antigo; fora da lista, a recusa genérica.
 fn app_code(header: Option<&str>) -> &'static str {
-    header.and_then(|code| APP_CODES.iter().copied().find(|known| *known == code)).unwrap_or("browser_verb_refused")
+    let Some(code) = header else { return "app_without_code" };
+    APP_CODES.iter().copied().find(|known| *known == code).unwrap_or("browser_verb_refused")
 }
 
 /// Sem resposta do app: prazo estourado ou conexão que não abriu.
@@ -251,13 +256,17 @@ fn navigated(current: &str, before: Option<&str>, asked: &str) -> bool {
 pub async fn wait_ready(http: &reqwest::Client, home: &Path, name: &str, since_ms: u64, before: Option<&str>, asked: &str)
     -> Result<String, Unavailable> {
     const LIMIT: Duration = Duration::from_secs(20);
+    // Registro já regravado para o pedido é progresso: espera mais, sem passar do corte de ~60 s das tools MCP.
+    const LIMIT_WITH_PROGRESS: Duration = Duration::from_secs(30);
     // O app aberto retoma um registro órfão a cada 3 s; passado isso, o pid morto não volta sozinho.
     const DEAD_GRACE: Duration = Duration::from_secs(5);
     let started = Instant::now();
-    let deadline = started + LIMIT;
-    let left = || deadline.saturating_duration_since(Instant::now()).clamp(Duration::from_millis(500), VERB_TIMEOUT);
+    let limit = |progress: bool| if progress { LIMIT_WITH_PROGRESS } else { LIMIT };
+    let left = |progress: bool| (started + limit(progress)).saturating_duration_since(Instant::now())
+        .clamp(Duration::from_millis(500), VERB_TIMEOUT);
     let (mut last, mut pause_checked, mut app_seen) = (String::new(), false, false);
-    while Instant::now() < deadline {
+    let (mut stage, mut progress) = ("browser_not_ready_no_record", false);
+    while started.elapsed() < limit(progress) {
         // Sem arquivo (app subindo) ou lido pela metade, a espera segue.
         match server(home) {
             Err(dead) if started.elapsed() >= DEAD_GRACE => return Err(dead),
@@ -268,12 +277,16 @@ pub async fn wait_ready(http: &reqwest::Client, home: &Path, name: &str, since_m
         // Pausado pelo usuário o app não navega: dizer na hora em vez de esgotar o prazo.
         if sc.is_some() && !pause_checked {
             pause_checked = true;
-            if verb_on(http, home, sc.as_ref(), "estado", &[], None, left(), None).await.is_ok_and(|a| a.text.trim() == "pausado") {
+            if verb_on(http, home, sc.as_ref(), "estado", &[], None, left(progress), None).await.is_ok_and(|a| a.text.trim() == "pausado") {
                 return Err(Unavailable::new("browser_paused", PAUSED));
             }
         }
-        if let Some(sc) = &sc && sc["ts"].as_f64().unwrap_or(0.0) as u64 >= since_ms && navigated(sc["url"].as_str().unwrap_or_default(), before, asked) {
-            let text = verb_on(http, home, Some(sc), "url", &[], None, left(), None).await.map_or_else(|e| e.0, |a| a.text);
+        // Leitura que falha no meio (painel fechando, troca do arquivo) não desfaz o que já se viu.
+        progress |= sc.as_ref().is_some_and(|sc| sc["ts"].as_f64().unwrap_or(0.0) as u64 >= since_ms);
+        if sc.is_some() && stage == "browser_not_ready_no_record" { stage = "browser_not_ready_stale_record"; }
+        if let Some(sc) = &sc && progress && navigated(sc["url"].as_str().unwrap_or_default(), before, asked) {
+            stage = "browser_not_ready_url_failed";
+            let text = verb_on(http, home, Some(sc), "url", &[], None, left(progress), None).await.map_or_else(|e| e.0, |a| a.text);
             if let Some(value) = text.strip_prefix("ok:") {
                 let value = value.trim();
                 return Ok(match serde_json::from_str::<Value>(value) {
@@ -288,8 +301,8 @@ pub async fn wait_ready(http: &reqwest::Client, home: &Path, name: &str, since_m
     }
     if !app_seen { return Err(Unavailable::new("desktop_app_closed", NOT_OPEN)); }
     let detail = if last.is_empty() { String::new() } else { format!(" ({last})") };
-    Err(Unavailable::new("browser_not_ready", format!("o navegador não ficou pronto em 20s{detail}, com o app desktop aparentemente aberto. Tente uma vez de novo; \
-        falhou de novo, avise o usuário")))
+    Err(Unavailable::new(stage, format!("o navegador não ficou pronto em {}s{detail}, com o app desktop aparentemente aberto. \
+        Tente uma vez de novo; falhou de novo, avise o usuário", started.elapsed().as_secs())))
 }
 
 #[cfg(test)]
@@ -350,7 +363,8 @@ mod tests {
         assert_eq!(marked(json!({"detail": "error handling: a página fala disso"})), None, "leitura que começa com error");
         assert_eq!(marked(json!({"detail": "erro: a pagina caiu", "code": "page_gone"})), Some("page_gone"));
         assert_eq!(marked(json!({"detail": "erro: x", "code": "inventado"})), Some("browser_verb_refused"));
-        assert_eq!(marked(json!({"detail": "erro: x"})), Some("browser_verb_refused"), "app antigo, sem código");
+        assert_eq!(marked(json!({"detail": "erro: x", "code": "tabs_full"})), Some("tabs_full"));
+        assert_eq!(marked(json!({"detail": "erro: x"})), Some("app_without_code"), "app antigo, sem código");
     }
 
     /// O app nativo diz no cabeçalho por que o verbo deu `erro:`; sem ele, a recusa genérica.
@@ -361,7 +375,8 @@ mod tests {
             .route("/cmd", post(|body: String| async move {
                 use axum::response::IntoResponse;
                 if body.contains("\"url\"") { return "error handling: a página fala disso".into_response(); }
-                let code = if body.contains("\"click\"") { "page_gone" } else { "inventado" };
+                if body.contains("\"back\"") { return "erro: app antigo".into_response(); }
+                let code = if body.contains("\"click\"") { "page_gone" } else if body.contains("\"eval\"") { "eval_exception" } else { "inventado" };
                 ([(super::BROWSER_CODE, code)], "erro: a página fechou").into_response()
             }));
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -373,7 +388,7 @@ mod tests {
         std::fs::write(nav.join("_srv.json"), json!({"porta": port, "token": "t", "pid": std::process::id()}).to_string()).unwrap();
         std::fs::write(nav.join("s.json"), json!({"chave": "s", "url": "http://a/"}).to_string()).unwrap();
         let http = reqwest::Client::builder().no_proxy().build().unwrap();
-        for (verb, cause) in [("click", "page_gone"), ("text", "browser_verb_refused")] {
+        for (verb, cause) in [("click", "page_gone"), ("eval", "eval_exception"), ("text", "browser_verb_refused"), ("back", "app_without_code")] {
             let answer = super::verb(&http, home.path(), "s", verb, &[], None, super::VERB_TIMEOUT).await.unwrap();
             assert!(answer.text.starts_with("erro:"));
             assert_eq!(answer.refusal, Some(cause), "{verb}");
@@ -384,6 +399,33 @@ mod tests {
         let refused = super::verb(&http, home.path(), "s", "click", &[], None, super::VERB_TIMEOUT).await.unwrap_err();
         assert!(refused.0.contains("não tem navegador aberto"));
         assert_eq!(refused.1, Some("browser_not_open"));
+    }
+
+    /// O navegador que não ficou pronto diz em que etapa parou; registro já regravado para o pedido estende a espera.
+    #[tokio::test(start_paused = true)]
+    async fn browser_not_ready_says_where_it_stopped() {
+        let home = tempfile::tempdir().unwrap();
+        let nav = home.path().join(".hangar/nav");
+        std::fs::create_dir_all(&nav).unwrap();
+        // App que aceita e fecha na hora: parece aberto, mas o `url` não responde. A porta fica presa ao teste.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let closer = tokio::spawn(async move { while let Ok((conn, _)) = listener.accept().await { drop(conn); } });
+        std::fs::write(nav.join("_srv.json"), json!({"porta": port, "token": "t", "pid": std::process::id()}).to_string()).unwrap();
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let wait = || super::wait_ready(&http, home.path(), "s", 1_000, None, "http://b/");
+        let none = wait().await.unwrap_err();
+        assert_eq!(none.1, Some("browser_not_ready_no_record"));
+        assert!(none.0.contains("em 20s"), "{}", none.0);
+        std::fs::write(nav.join("s.json"), json!({"chave": "s", "url": "http://a/", "ts": 10}).to_string()).unwrap();
+        let stale = wait().await.unwrap_err();
+        assert_eq!(stale.1, Some("browser_not_ready_stale_record"));
+        assert!(stale.0.contains("em 20s"), "{}", stale.0);
+        std::fs::write(nav.join("s.json"), json!({"chave": "s", "url": "http://b/", "ts": 2_000}).to_string()).unwrap();
+        let failed = wait().await.unwrap_err();
+        assert_eq!(failed.1, Some("browser_not_ready_url_failed"));
+        assert!(failed.0.contains("em 30s"), "registro novo estende a espera: {}", failed.0);
+        closer.abort();
     }
 
     #[test]

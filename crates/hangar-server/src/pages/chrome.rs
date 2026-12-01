@@ -241,10 +241,15 @@ impl Cdp {
             Some(m @ ("Runtime.consoleAPICalled" | "Runtime.exceptionThrown")) if self.console.len() < CONSOLE_MAX => {
                 self.console.push(console_line(m, &v["params"]));
             }
-            _ => {}
+            _ => if let Some(params) = dialog_reply(v) { self.send(v["sessionId"].as_str(), "Page.handleJavaScriptDialog", params).await?; },
         }
         Ok(())
     }
+}
+
+/// A medição não tem quem responda: `alert` na carga prenderia o `setDocumentContent` até a página desistir.
+fn dialog_reply(v: &Value) -> Option<Value> {
+    (v["method"] == "Page.javascriptDialogOpening").then(|| json!({"accept": true}))
 }
 
 fn console_line(method: &str, p: &Value) -> ConsoleLine {
@@ -456,6 +461,13 @@ mod tests {
     async fn no_binary_is_absent() {
         let r = render_with(None, "<p>x</p>", &[Job { width: 360, theme: Theme::Dark, shot: None }], false).await;
         assert_eq!(r.err().map(|e| e.status()), Some("ausente"));
+    }
+
+    #[test]
+    fn page_dialog_is_accepted_so_the_measure_goes_on() {
+        let opening = json!({"method": "Page.javascriptDialogOpening", "sessionId": "s", "params": {"type": "alert", "message": "oi"}});
+        assert_eq!(dialog_reply(&opening), Some(json!({"accept": true})));
+        assert_eq!(dialog_reply(&json!({"method": "Page.javascriptDialogClosed"})), None);
     }
 
     #[test]

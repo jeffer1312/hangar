@@ -58,6 +58,8 @@ tree-sitter-kotlin-sg = "=0.4.1"
 sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
 # QR do APK e da fonte do SideStore na tela de instalar nos aparelhos; só o SVG.
 qrcode = { version = "=0.14.1", default-features = false, features = ["svg"] }
+# Pasta Downloads do sistema (`user-dirs.dirs` no Linux, pasta conhecida no Windows); a mesma versão que o lockfile já tem.
+dirs = "=6.0.0"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 wry = "=0.55.1"

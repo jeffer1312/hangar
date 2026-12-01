@@ -15,7 +15,7 @@ import { pageScreenHref } from './pageRoute';
 // Página publicada pelo html_render no lugar da chamada, como o cartão do nativo (page_card.rs):
 // sem moldura nem título (sobre a foto de fundo, num fundo liso); carregando ocupa a altura reservada,
 // erro e expirada viram uma linha de texto apagado. A mensagem da página é do agente, não confiável:
-// só altura finita e link http(s) passam.
+// só altura finita, link http(s) e texto a copiar passam.
 export const HtmlPageCard = memo(function HtmlPageCard(props: { page: HtmlPageRef; sessionName: string; serverId?: string }) {
   return props.page.url ? <SiteCard title={props.page.title} url={props.page.url} /> : <LivePageCard {...props} />;
 });
@@ -40,7 +40,7 @@ function LivePageCard({ page, sessionName, serverId }: { page: HtmlPageRef; sess
   const { width: screen } = useWindowDimensions();
   const [width, setWidth] = useState(0);
   const { key, state, doc, reported, setReported, load, params } = usePageDocument(page, sessionName, serverId);
-  const { web, applyTheme, touched, openLink } = usePageWebView(params, page.ownTheme);
+  const { web, applyTheme, touched, openLink, copy } = usePageWebView(params, page.ownTheme);
   // Sobre a foto de fundo a página transparente perde a letra na imagem: ganha um fundo liso, como no nativo.
   const backed = useAparencia(hasImageBackground);
 
@@ -51,8 +51,10 @@ function LivePageCard({ page, sessionName, serverId }: { page: HtmlPageRef; sess
       if (rememberReported(key, next)) setReported((prev) => (prev === next ? prev : next));
     } else if (msg?.kind === 'link') {
       openLink(msg.url);
+    } else if (msg?.kind === 'copy') {
+      copy(msg.text);
     }
-  }, [key, setReported, openLink]);
+  }, [key, setReported, openLink, copy]);
 
   const onLayout = useCallback((e: LayoutChangeEvent) => setWidth(e.nativeEvent.layout.width), []);
   const w = width || screen - 2 * theme.base.space[4] - (backed ? 2 * theme.base.space[3] : 0);
