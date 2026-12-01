@@ -29,6 +29,7 @@ fn files(ctx: &Context) -> Vec<PathBuf> {
 fn parse(text: &str) -> Option<String> {
     let yaml = text.lines().find_map(|line| {
         let value = line.strip_prefix("current-context:")?.trim();
+        let value = if value.starts_with('#') { "" } else { value };
         let quoted = ['"', '\''].into_iter().find_map(|quote| value.strip_prefix(quote)?.split(quote).next());
         Some(quoted.unwrap_or_else(|| value.split(" #").next().unwrap_or_default()).trim().to_owned())
     });
