@@ -109,7 +109,7 @@ cp "$(dirname "$P")/cargo-worktree-rustc" "$(dirname "$P")/cargo-worktree-cache.
 touch "$repo/crates/Cargo.toml"
 mkdir -p "$tmp/cargo-home"
 roda_com 40 CARGO_HOME="$tmp/cargo-home"
-[[ "$(jobs_de)" == "$nucleos" ]] && grep -q "^wrapper=.*/scripts/cargo-worktree-rustc$" "$tmp/args" 2>/dev/null || \
+[[ "$(jobs_de)" == "$(( nucleos < 38 ? nucleos : 38 ))" ]] && grep -q "^wrapper=.*/scripts/cargo-worktree-rustc$" "$tmp/args" 2>/dev/null || \
     { echo "FALHOU com o wrapper das worktrees o build não usou os $nucleos núcleos"; falhou=1; }
 roda_com 3 CARGO_HOME="$tmp/cargo-home"; [[ "$(jobs_de)" == 1 ]] || \
     { echo "FALHOU com o wrapper e 3 GB livres o build não ficou em -j 1"; falhou=1; }
