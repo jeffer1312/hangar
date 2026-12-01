@@ -267,6 +267,21 @@ fn apply_patch_freezes_the_next_round_and_the_package_cites_the_router() {
     assert_eq!(verdict, format!("{} --dir {d} event veredito --task 1 --rodada 2 --resultado <aprova|reprova|devolvido|corrige> --sessao revisor-orq --motivo {d}/pareceres/task1-r2.md --repo {repo_s}", router.display()));
 }
 
+#[test]
+fn a_patch_back_to_head_freezes_nothing_and_leaves_the_round_as_it_was() {
+    let round = delivered_round("git --version");
+    let (d_s, repo_s) = (round.d.to_str().unwrap(), round.repo.to_str().unwrap());
+    record_corrige(&round, &patch_to(&round, "1\n"));
+    let res = report(&["--dir", d_s, "apply-patch", "--task", "1", "--repo", repo_s]);
+    assert_eq!(res.code, 2);
+    assert_eq!(
+        res.err,
+        "orq: round 1 + the patch changes nothing against HEAD: no round 2 to freeze; patch undone, worktree back to round 1\n"
+    );
+    assert_eq!(std::fs::read_to_string(round.repo.join("a.txt")).unwrap(), "2\n");
+    assert_eq!(last_event(&round.d)["tipo"], serde_json::json!("veredito"));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_patch_that_breaks_a_check_is_undone_and_a_failed_undo_is_said() {
