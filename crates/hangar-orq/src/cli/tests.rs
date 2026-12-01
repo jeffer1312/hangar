@@ -113,7 +113,7 @@ fn plan_check_init_event_and_check_through_the_dispatcher() {
     git(&repo, &["add", "a.txt"]);
     git(&repo, &["commit", "-qm", "base"]);
     let plan = root.path().join("orq-plano.md");
-    let projeto = "## Projeto\nChecagens: `git diff --quiet HEAD -- a.txt || true`\nIntegração: —\nProva: por-task\nParalelo: até 2\nRevisão: sessão\nCorreção pelo revisor: até 0 linhas\n";
+    let projeto = "## Projeto\nChecagens: `git --version`\nIntegração: —\nProva: por-task\nParalelo: até 2\nRevisão: sessão\nCorreção pelo revisor: até 0 linhas\n";
     let tasks = "## Tasks\n| # | What it is | Files | Verification | Wave | Roteiro |\n|---|---|---|---|---|---|\n| 1 | a | `a.txt` | `true` | 1 | — |\n";
     std::fs::write(&plan, format!("# Plano\n\n{projeto}\n{tasks}")).unwrap();
     let (plan_s, repo_s) = (plan.to_str().unwrap(), repo.to_str().unwrap());

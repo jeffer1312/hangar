@@ -48,8 +48,8 @@ SH
 chmod +x "$t/bin/curl" "$t/bin/hangar-send" "$t/bin/orq-send"
 printf 'CP_AUTH_TOKEN=x\n' > "$t/env"
 export ORQ_SEND="$t/bin/orq-send" ORQ_JEV=off
-ORQPY="$raiz/skills/orquestrar/scripts/orq.py"
-orq() { python3 "$ORQPY" --dir "$d" "$@" >/dev/null; }
+ORQ="$raiz/skills/orquestrar/scripts/orq"
+orq() { "$ORQ" --dir "$d" "$@" >/dev/null; }
 novo() {
   d="$t/$1"; mkdir -p "$d"
   : > "$t/sent.log"; : > "$t/urls"; : > "$t/err"
@@ -70,7 +70,7 @@ Correção pelo revisor: até 0 linhas
 |---|---|---|---|---|---|---|
 | 1 | t | §1 | `README.md` | `true` | 1 | — |
 MD
-  python3 "$ORQPY" plan-check "$t/orq-plano.md" --repo "$raiz" --stamp >/dev/null
+  "$ORQ" plan-check "$t/orq-plano.md" --repo "$raiz" --stamp >/dev/null
   orq init --arbiter arb --repo "$raiz" --contract "$t/regras.md" --plan "$t/orq-plano.md"
 }
 # M, CICLOS, INTERVALO, REP e CLOSE_IDLE_S mudam por cenário (VAR=x vigia); o stderr do vigia vai pro $VT/err.
@@ -121,8 +121,8 @@ printf '%s' '[{"name":"exec1","state":"idle","limited":true},{"name":"rev1","sta
 novo cota
 orq event task_inicio --task 1 --titulo x --executor exec1 --par rev1
 orq event entrega --task 1 --rodada 1 --commit abc
-printf 'python3 %q --dir %q event veredito --task 1 --rodada 1 --resultado reprova --sessao rev1 >/dev/null\n' \
-  "$ORQPY" "$d" > "$t/on-sessions"
+printf '%q --dir %q event veredito --task 1 --rodada 1 --resultado reprova --sessao rev1 >/dev/null\n' \
+  "$ORQ" "$d" > "$t/on-sessions"
 vigia
 grep -q "^orq: --tmux arb \[vigia\] Account out of quota: rev1=noquota" "$t/sent.log" || fail "sem alarme de cota para rev1"
 grep -q "^orq: --tmux arb \[vigia\] Account out of quota: exec1=noquota" "$t/sent.log" || fail "o alarme de cota calou para exec1"
@@ -361,7 +361,7 @@ grep -q "re-armed" "$t/out" || fail "rearmar sem prova não disse nada"
 printf '%s' '[{"name":"exec1","state":"working","last_activity":9999999999},{"name":"rev1","state":"idle"},{"name":"arb","state":"idle","status_line":"💬 ctx 600k/1000k"}]' > "$t/sessions.json"
 novo ctx-vez
 orq event task_inicio --task 1 --titulo x --executor exec1 --par rev1
-printf 'python3 %q --dir %q event entrega --task 1 --rodada 1 --commit abc >/dev/null\n' "$ORQPY" "$d" > "$t/on-sessions"
+printf '%q --dir %q event entrega --task 1 --rodada 1 --commit abc >/dev/null\n' "$ORQ" "$d" > "$t/on-sessions"
 CICLOS=4 vigia
 n=$(grep -c "YOUR context is at 60%" "$t/sent.log" || true)
 [ "$n" -eq 1 ] || fail "alarme de contexto repetiu na troca de vez ($n)"
@@ -391,7 +391,7 @@ Correção pelo revisor: até 0 linhas
 |---|---|---|---|---|---|---|
 | 1 | t | §1 | `a.txt` | `true` | 1 | — |
 MD
-  python3 "$ORQPY" plan-check "$t/plano-$1.md" --repo "$ra" --stamp >/dev/null
+  "$ORQ" plan-check "$t/plano-$1.md" --repo "$ra" --stamp >/dev/null
   orq init --arbiter arb --repo "$ra" --contract "$t/regras.md" --plan "$t/plano-$1.md" --auto
   orq event execucao_inicio --plano "$t/plano-$1.md" --branch main --gid g1
   orq event task_inicio --task 1 --titulo x --executor exec1 --par rev1
