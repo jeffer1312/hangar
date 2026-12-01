@@ -225,6 +225,12 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `submitted` com `ok: false` e `dropped: true`, e o escritor Rust pode seguir pelo composer e Enter. Resposta
   incerta continua sem reenvio automático. Ver [recusa explícita da entrada pelo plugin](#recusa-explícita-da-entrada-pelo-plugin).
 
+- **Plugin recarregado no mesmo Claude: a instância carregada depois fica com o `/pull`.** A atualização do
+  Hangar troca o `current` e o Claude Code recarrega o plugin sem matar o módulo velho, que segue no laço dele.
+  Instância diferente com a dona viva só vence se o carimbo de carga (`<ms base 36>-…`) for mais novo; a espera
+  da velha recebe `text: null` e o `/pull` seguinte dela leva 409 `plugin_instance_conflict`. Carimbo ilegível
+  continua recusado. Ver [plugin recarregado](#plugin-recarregado-fica-com-o-pull-01122026).
+
 - **Exceção à "entrada doente é 503": a permissão do Codex sem terminal caído.** Com o processo que
   caiu e não voltou, `GET /codex-permissions` lê o modo do motor (o mesmo do arquivo da sessão) e o
   `POST` grava o modo novo no arquivo da sessão, que vale na próxima subida; a resposta espera a
@@ -6370,3 +6376,14 @@ Os testes da política acompanham a implementação; a prova de um monitor por h
 servidor, junto da composição que ela exercita. A comparação incremental usa uma edição de
 comentário no monitor, o mesmo teste de contagem de rodadas, perfil de teste e um job, com cache
 aquecido; os tempos e o alcance da prova ficam no relato da extração.
+
+## Plugin recarregado fica com o `/pull` (01/12/2026)
+
+Depois da atualização de 01/12 às 14:26, três sessões Claude com terminal da mesma máquina tiveram o `/pull` do plugin recusado com `plugin_instance_conflict`: o
+`--plugin-dir` aponta para `~/.hangar/current/plugins/hangar`, o Claude Code recarrega o plugin quando o
+`current` muda, e o módulo velho continua com o próprio laço, com outro id de instância. O velho seguiu dono,
+pegou uma entrega que não confirmou (`plugin_uncertain`) e parou de puxar (`plugin_off`, 121 s); o novo
+esperava 30 s a cada 409. Numa delas o `sessions/<pid>.json` do Claude estava com 0 bytes desde 13:46,
+então o `/pull` era a única prova da conversa: com ele fora, a resposta à pergunta saiu 502
+`erro_envio_falhou` (`no_safe_delivery`) às 14:39 e às 14:40. O mesmo 409 aparece no log depois das
+atualizações de 30/11.
