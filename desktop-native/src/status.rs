@@ -145,7 +145,8 @@ pub fn parse(raw: Option<&str>, session: Option<&SessionInfo>) -> Option<StatusF
     let raw = raw.unwrap_or("");
     let context = session.and_then(|s| s.context.as_ref()).filter(|c| c.window > 0.0);
     let model = session.and_then(|s| s.model.as_deref()).map(str::trim).filter(|m| !m.is_empty());
-    if raw.is_empty() && git.is_none() && context.is_none() && model.is_none() { return None; }
+    let listed_effort = session.and_then(|s| s.effort.as_deref()).map(str::trim).filter(|e| !e.is_empty());
+    if raw.is_empty() && git.is_none() && context.is_none() && model.is_none() && listed_effort.is_none() { return None; }
     let mut out = StatusFields::default();
 
     if let Some(i) = raw.find('🤖') {
@@ -167,6 +168,7 @@ pub fn parse(raw: Option<&str>, session: Option<&SessionInfo>) -> Option<StatusF
     }
     // Barra que não é a do Hangar, ou sessão que ainda não a desenhou: o nome sai do modelo que a lista informa.
     if out.model.is_none() { out.model = model.map(model_label); }
+    if let Some(effort) = listed_effort { out.effort = Some(effort.to_owned()); }
 
     if let Some(i) = raw.find('💬') {
         let rest = &raw[i + '💬'.len_utf8()..];
@@ -263,6 +265,9 @@ mod tests {
     #[test]
     fn model_from_the_list_fills_a_line_without_it() {
         let session = SessionInfo { name: "s".into(), provider: "claude".into(), model: Some("claude-fable-5-1[1m]".into()), ..Default::default() };
+        let listed = SessionInfo { effort: Some("xhigh".into()), ..session.clone() };
+        assert_eq!(parse(Some("🤖 Fable5 (high✦) │ 📁 repo"), Some(&listed)).unwrap().effort.as_deref(), Some("xhigh"), "o esforço da lista vence o da linha");
+        assert_eq!(parse(None, Some(&listed)).unwrap().effort.as_deref(), Some("xhigh"), "sem a barra do Hangar, o da lista");
         // Barra própria da pessoa: o app não lê o nome dela.
         let f = parse(Some(".../hangar | [main] | Fable 5.1 | 7d:12%"), Some(&session)).unwrap();
         assert_eq!(f.model.as_deref(), Some("Fable 5.1 1M"));

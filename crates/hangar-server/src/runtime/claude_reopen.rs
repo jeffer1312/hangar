@@ -682,7 +682,7 @@ impl RuntimeRegistry {
     pub async fn claude_model_in_use(&self,name:&str) -> Option<String> {
         if let Some((_,view))=self.claude_headless_view(name).await {return view["model"].as_str().filter(|m|!m.is_empty()).map(str::to_owned);}
         let (target,_)=self.claude_terminal_entry(name).await?;
-        super::lifecycle::terminal_choices(&target).ok().flatten()?.model.filter(|m|!m.is_empty())
+        super::lifecycle::terminal_choices(&target,None).ok()?.model.filter(|m|!m.is_empty())
     }
 
     /// A sessão Claude `name` está sem terminal (tem sidecar)? `None` com o sidecar ilegível.
@@ -1123,7 +1123,7 @@ impl RuntimeRegistry {
         };
         spec.name=name.into();
         spec.surface=Surface::Terminal;
-        if !matches!(spec.account,Account::Engine{..}) && let Ok(Some(choices))=super::lifecycle::terminal_choices(&target) {
+        if !matches!(spec.account,Account::Engine{..}) && let Ok(choices)=super::lifecycle::terminal_choices(&target,spec.effort.as_deref()) {
             if let Some(model)=choices.model.filter(|m|!m.is_empty()) {spec.model=Some(model);}
             // `ultracode` só existe no `/effort` em voo: a linha de comando não o aceita.
             if let Some(effort)=choices.effort.filter(|e|EFFORTS.contains(&e.as_str())) {spec.effort=Some(effort);}

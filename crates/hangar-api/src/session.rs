@@ -223,6 +223,9 @@ pub struct SessionRow {
     pub context: Option<ContextUse>,
     #[serde(default)]
     pub model: Option<String>,
+    /// Esforço em uso (Claude), pela ordem de `list::choices`; os clientes só leem a statusline sem ele.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     #[serde(default)]
     pub pair_peers: Option<Vec<String>>,
     #[serde(default)]

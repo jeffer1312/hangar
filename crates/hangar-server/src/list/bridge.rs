@@ -1341,7 +1341,8 @@ fn decorate_context(cache: &mut ContextCache, row: &mut SessionRow, pid: Option<
     let (ctx, model) = if cache.stale(&row.name, &jsonl, mono) {
         let version = context::source_version(&jsonl);
         let stem = Path::new(&jsonl).file_stem().and_then(|s| s.to_str()).map(str::to_owned);
-        let chosen = facts_files::published_status(stem.as_deref(), config_dirs, wall).and_then(|p| p.model);
+        let chosen = super::choices::session_choices(&super::choices::Inputs {
+            conversation: stem.as_deref(), config_dirs, now: wall, ..Default::default() }).model;
         let (opened, declared) = if row.headless {
             let meta = headless_meta(&dirs.home.join(".hangar/claude-headless").join(format!("{}.json", row.name)), &row.name);
             (meta["model"].as_str().map(str::to_owned), context::declared_window_value(&meta["context_window"]))

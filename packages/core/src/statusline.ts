@@ -88,9 +88,10 @@ export function parseStatusLine(raw: string | null | undefined, session?: Sessio
         dirty: session.git_dirty == null ? undefined : session.git_dirty > 0 }
     : null;
   const listed = session?.model?.trim() || null;
+  const listedEffort = session?.effort?.trim() || null;
   // `window` entre aspas: a trava de fronteira lê a palavra solta como o global do DOM.
   const listedCtx = session?.context && session.context['window'] > 0 ? session.context : null;
-  if (!raw && !git && !listed && !listedCtx) return null;
+  if (!raw && !git && !listed && !listedCtx && !listedEffort) return null;
   raw ??= '';
   const out: StatusFields = { raw };
 
@@ -106,6 +107,7 @@ export function parseStatusLine(raw: string | null | undefined, session?: Sessio
   }
   // Barra que não é a do Hangar, ou sessão que ainda não a desenhou: o nome sai do modelo que a lista informa.
   if (!out.model && listed) out.model = rotuloModelo(listed);
+  if (listedEffort) out.effort = listedEffort;
 
   // 💬 20k/1k 40k/200k — o 1º par é tokens-do-turno (in/out); o 2º, quando existe, é o uso de
   // contexto (usado/janela). Numa sessão zerada (pós /clear) a statusline traz só o par in/out —

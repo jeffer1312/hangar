@@ -3,6 +3,7 @@
 pub mod agy_context;
 pub mod bridge;
 pub mod capped;
+pub mod choices;
 pub mod classify;
 pub mod context;
 pub mod current_tool;

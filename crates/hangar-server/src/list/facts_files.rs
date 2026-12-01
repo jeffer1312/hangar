@@ -643,6 +643,8 @@ pub struct Published {
     pub line: String,
     pub model: Option<String>,
     pub effort: Option<String>,
+    /// Quando foi escrita (época em s), para quem confere a vida da sessão.
+    pub ts: Option<f64>,
 }
 
 /// Sidecar da statusline da sessão `stem`, com até 1 dia de idade em `now` (época em s).
@@ -673,7 +675,8 @@ pub fn published_status(stem: Option<&str>, dirs: &[PathBuf], now: f64) -> Optio
         if o.get("ts").and_then(Value::as_f64).is_some_and(|ts| now - ts > STATUS_MAX_AGE) {
             continue;
         }
-        return Some(Published { line: line.to_owned(), model: text(&o, "model"), effort: text(&o, "effort") });
+        let ts = o.get("ts").and_then(Value::as_f64).filter(|ts| ts.is_finite());
+        return Some(Published { line: line.to_owned(), model: text(&o, "model"), effort: text(&o, "effort"), ts });
     }
     None
 }
@@ -863,7 +866,7 @@ mod tests {
         write(&b.join(".hangar-status/s.json"), r#"{"line": "L", "model": "", "effort": "high", "ts": 100}"#);
         write(&a.join(".hangar-status/n.json"), "null");
         let dirs = [a, b];
-        let want = Published { line: "L".into(), model: None, effort: Some("high".into()) };
+        let want = Published { line: "L".into(), model: None, effort: Some("high".into()), ts: Some(100.0) };
         assert_eq!(published_status(Some("s"), &dirs, 100.0 + STATUS_MAX_AGE), Some(want));
         assert_eq!(published_status(Some("s"), &dirs, 101.0 + STATUS_MAX_AGE), None);
         assert_eq!(published_status(Some("n"), &dirs, 0.0), None);

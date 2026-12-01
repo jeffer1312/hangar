@@ -177,19 +177,19 @@ pub async fn kill_pane(io:&dyn TerminalIo,binding:&TerminalBinding,expected:&Pro
     wait_absent(procs,expected.pid,expected.birth,"lifecycle_kill").await
 }
 
-pub fn terminal_choices(target:&super::terminal::TerminalTarget)->Result<Option<crate::list::facts_files::Published>,RuntimeError> {
+/// Modelo e esforço em uso na sessão com terminal (`list::choices`, na ordem de todos os leitores); a
+/// statusline que muda durante a leitura recusa, para a reabertura não misturar duas escolhas.
+pub fn terminal_choices(target:&super::terminal::TerminalTarget,opened_effort:Option<&str>)->Result<crate::list::choices::SessionChoices,RuntimeError> {
     let path=target.metadata.config_dir.join(".hangar-status").join(format!("{}.json",target.binding.conversation));
-    let before=match std::fs::read(&path) {Ok(bytes)=>bytes,Err(error) if error.kind()==std::io::ErrorKind::NotFound=>return Ok(None),Err(_)=>return Err(failure("lifecycle_choices_read"))};
-    let value:serde_json::Value=serde_json::from_slice(&before).map_err(|_|failure("lifecycle_choices_read"))?;
+    let read=||match std::fs::read(&path) {Ok(bytes)=>Ok(Some(bytes)),Err(error) if error.kind()==std::io::ErrorKind::NotFound=>Ok(None),Err(_)=>Err(failure("lifecycle_choices_read"))};
+    let before=read()?;
     let now=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_err(|_|failure("lifecycle_clock"))?.as_secs_f64();
-    let ts=value["ts"].as_f64().filter(|ts|ts.is_finite()).ok_or_else(||failure("lifecycle_choices_time"))?;
-    if ts<target.metadata.cut(target.created) || ts>now+5.0 {return Err(failure("lifecycle_choices_old_life"));}
-    let meta=std::fs::metadata(&path).map_err(|_|failure("lifecycle_choices_read"))?;
-    let published=crate::list::facts_files::published_status(Some(&target.binding.conversation),&[target.metadata.config_dir.clone()],now);
-    let after=std::fs::read(&path).map_err(|_|failure("lifecycle_choices_read"))?;
-    let latest=std::fs::metadata(&path).map_err(|_|failure("lifecycle_choices_read"))?;
-    if before!=after || meta.modified().ok()!=latest.modified().ok() || meta.len()!=latest.len() {return Err(failure("lifecycle_choices_changed"));}
-    Ok(published)
+    let dirs=[target.metadata.config_dir.clone()];
+    let choices=crate::list::choices::session_choices(&crate::list::choices::Inputs {
+        conversation:Some(&target.binding.conversation),config_dirs:&dirs,now,life_start:Some(target.metadata.cut(target.created)),
+        transcript:Some(&target.transcript),agent_pid:Some(i64::from(target.metadata.agent_pid)),opened_effort });
+    if read()?!=before {return Err(failure("lifecycle_choices_changed"));}
+    Ok(choices)
 }
 
 pub fn target_value(target:&super::terminal::TerminalTarget)->serde_json::Value {

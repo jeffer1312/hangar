@@ -34,7 +34,7 @@ pub struct Context<'a> {
 /// `ad._SO_TERMINAL_PROTEGIDO`.
 pub const READ_ONLY_MSG: &str = "sessão read-only só roda no terminal protegido; volte-a para o terminal";
 
-const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+pub(crate) const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// Do backend subido de dentro de um pane: dariam a esta o pane de outra. O resto que não passa é o
 /// mesmo do terminal (`NOT_INHERITED` e `SERVER_SECRETS`).
