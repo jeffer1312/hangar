@@ -108,7 +108,7 @@ fn main() -> std::process::ExitCode {
     // O `hangar-preview` (navegador da sessão) e o `folha` (grade de prints), sem o Node.
     match args.first().map(String::as_str) {
         Some("preview") => return hangar_preview::cli(&args[1..]),
-        Some("folha") => return hangar_preview::folha::cli(&args[1..]),
+        Some("folha") => return hangar_preview::sheet::cli(&args[1..]),
         _ => {}
     }
     // O pedido do `scripts/hangar-open`: monta, chama o `open` e imprime o nome para o atalho anexar.

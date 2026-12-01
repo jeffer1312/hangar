@@ -12,7 +12,7 @@ mod identity;
 mod text;
 mod transport;
 
-pub mod folha;
+pub mod sheet;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
@@ -51,7 +51,8 @@ pub struct Invocation {
 pub trait Host {
     /// `tmux <args>` com a entrada vazia; `None` quando o programa não roda.
     fn tmux(&self, args: &[&str]) -> Option<Captured>;
-    /// `node <script> <args>` com a entrada e a saída deste processo; devolve o código de saída dele.
+    /// `node <script> <args>` com a entrada e a saída deste processo; devolve o código de saída dele. No Unix o processo
+    /// vira o Node e só volta com o erro de não ter virado.
     fn node(&self, script: &Path, args: &[String]) -> std::io::Result<i32>;
 }
 
@@ -115,7 +116,18 @@ impl Host for MachineHost {
         let vars: Vec<(String, String)> = std::env::vars().collect();
         let node = hangar_core::process::resolve_program("node", vars.iter().map(|(k, v)| (k, v)))
             .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "node não está no PATH"))?;
-        Ok(Command::new(node).arg(script).args(args).status()?.code().unwrap_or(1))
+        let mut command = Command::new(node);
+        command.arg(script).args(args);
+        // Um processo só, como o script antigo: o sinal a quem abriu chega ao laço do Jev, e o Node nunca fica órfão.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            Err(command.exec())
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(command.status()?.code().unwrap_or(1))
+        }
     }
 }
 

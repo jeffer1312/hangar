@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::identity::session_name;
 use crate::text::{absolute, js_str, parse_batch, tab_verb, without_token};
 use crate::transport::{self, Reply, app_gone, backend, call, call_server, cause, local_app, require_token, segment};
-use crate::{Cx, Fail, HELP, folha};
+use crate::{Cx, Fail, HELP, sheet};
 
 /// Os verbos que só o Node atende: o laço do Jev mora em `shell/jev_objetivo.cjs`.
 const JEV_VERBS: [&str; 2] = ["objetivo", "confere"];
@@ -252,7 +252,7 @@ fn sheet(cx: &Cx<'_>) -> Result<u8, Fail> {
         return Err(Fail::new("nenhum shot novo desde a última folha (tire com: hangar-preview shot)"));
     };
     let files: Vec<PathBuf> = shots.iter().map(|(_, name)| dir.join(name)).collect();
-    for out in folha::build(&files, &dir, &cx.inv.cwd).map_err(Fail::new)? {
+    for out in sheet::build(&files, &dir, &cx.inv.cwd).map_err(Fail::new)? {
         cx.say(&format!("ok: {}", out.display()));
     }
     std::fs::write(&mark, last.to_string()).map_err(|e| Fail::new(format!("não deu para gravar {}: {e}", mark.display())))?;
