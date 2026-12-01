@@ -7,6 +7,7 @@ use std::{
 use serde_json::{Value, json};
 
 use hangar_core::pycompat::truthy;
+use hangar_harness_hooks::status_line;
 
 use crate::{
     Services,
@@ -209,6 +210,13 @@ impl<S: Services> Apply<S> {
         Ok(())
     }
     pub(crate) fn fix_commands(&mut self, item: &str, value: &mut Value, place: &str) {
+        // A barra do Hangar viaja na forma de antes; o destino que tem o subcomando grava o dele.
+        if place == "statusLine"
+            && value["command"].as_str().is_some_and(status_line::is_legacy)
+            && let Some(command) = self.services.status_line_command()
+        {
+            value["command"] = json!(command);
+        }
         if let Some(command) = value["command"].as_str() {
             let (command, missing) = paths::fix_programs(
                 command,

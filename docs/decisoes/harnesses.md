@@ -4403,8 +4403,12 @@ não passa pelo diálogo, e ficaria com a pasta por marcar até virar terminal.
 o card de Harnesses abre **Opções**
 (`HarnessOpcoes.svelte`), com rascunho e Salvar no servidor selecionado. `claude_statusline_update`
 vem ligado; desligado, o instalador preserva `statusLine`. Linux e Windows chamam a mesma rotina
-stdlib Node (`scripts/configure-statusline.cjs`), que lê `runtime-config.json` sem backend,
-respeita `CLAUDE_CONFIG_DIR`, faz backup e grava sem BOM. Preferência inválida não vira autorização
+(`hangar-server harness-setup statusline`; o `scripts/configure-statusline.cjs` fica por uma versão
+para o servidor anterior ao subcomando), que lê `runtime-config.json` sem backend,
+respeita `CLAUDE_CONFIG_DIR`, faz backup e grava sem BOM. O comando gravado é
+`"~/.hangar/bin/hangar-hooks" claude-statusline`, a cópia que a volta de versão não rebaixa; na
+configuração compartilhada ele viaja na forma do script Node, que toda versão entende, e o destino novo o
+troca pelo subcomando. O passo de atualização (`--migrate`) só troca a barra que já é do Hangar. Preferência inválida não vira autorização
 para sobrescrever a barra. Salvar só muda a preferência, não o comando atual.
 
 ## Marketplace nativo com outro nome (07/09/2026)

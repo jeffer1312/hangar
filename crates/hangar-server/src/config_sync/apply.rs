@@ -45,6 +45,12 @@ impl hangar_config_bundle::Services for Services {
     fn valid_account_name(name: &str) -> bool {
         crate::accounts::catalog::valid_name(name)
     }
+    fn status_line_command(&self) -> Option<String> {
+        crate::harness_setup::claude_statusline::status_line_command(&self.accounts.env.home)
+            .inspect_err(|error| tracing::warn!(code = "config_sync_statusline_command", %error,
+                "comando da barra do Hangar indisponível; a forma de antes fica no settings.json"))
+            .ok()
+    }
     fn is_own_hook(command: &str, own: &BTreeSet<String>) -> bool {
         export::is_own_hook(command, own)
     }

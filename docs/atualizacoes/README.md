@@ -95,6 +95,7 @@ Passos marcados:
 | `2026-11-22-mcp-na-conta-padrao-com-config-dir` | MCP `hangar` no `.claude.json` que a conta padrão lê com `CLAUDE_CONFIG_DIR` (fora da pasta da versão; no pacote, só passo de máquina roda) |
 | `2026-11-23-wrappers-windows-agentes` | bloco dos wrappers no perfil do PowerShell (Windows) |
 | `2026-11-24-mcp-hangar-no-antigravity-posix` / `-windows` | lançador `hangar-mcp-stdio` no `~/.local/bin` e o MCP `hangar` no `~/.gemini/config/mcp_config.json` (fora da pasta da versão) |
+| `2026-12-01-statusline-em-rust` | troca no `settings.json` do Claude Code a barra do Hangar em Node pelo subcomando `claude-statusline` da cópia `~/.hangar/bin/hangar-hooks` (fora da pasta da versão) |
 
 Ficam sem o campo, mesmo com comando: os que rodam `install-hangar-send.sh`,
 `install-claude-wrapper.sh`/`setup-windows-wrappers.ps1` ou `hangar-server mcp-register` (conteúdo e
@@ -120,7 +121,7 @@ o CI recusam commit que mexa nesses arquivos sem o passo (`scripts/check-passo-d
 | `hangar-send`, skills, bloco no CLAUDE.md | `./scripts/install-hangar-send.sh` | `powershell -ExecutionPolicy Bypass -File install.ps1 -Update` |
 | Hooks do Claude (`install-hooks.sh`) | `./scripts/install-hooks.sh` | idem |
 | Units do systemd / tarefas agendadas / vigia | `./install.sh --update` | `powershell -ExecutionPolicy Bypass -File install.ps1 -Update` |
-| Statusline | `./install.sh --update` | idem |
+| Statusline | `scripts/hangar-server-command harness-setup statusline --migrate` | `bin\hangar-server.exe harness-setup statusline --migrate` |
 | Chave nova no `backend/.env` | `./install.sh --update` | idem |
 | Dependência nova do Electron (`shell/`) | `npm ci --prefix shell` | `npm ci --prefix shell` |
 

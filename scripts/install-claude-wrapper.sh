@@ -186,8 +186,17 @@ for velho in codex engine conta; do
     ln -sfn "$SCRIPT_DIR/hangar-$velho" "$HOME/.local/bin/cp-$velho"
 done
 
-# Point Claude Code's statusLine at scripts/omniroute-statusline.js so the app parses it reliably.
+# A barra do Hangar no statusLine do Claude Code: o subcomando claude-statusline do servidor.
 install_statusline() {
+  local rc=0
+  "$SCRIPT_DIR/hangar-harness-setup" statusline || rc=$?
+  [ "$rc" = 0 ] && return
+  # Saída 2: o hangar-server desta máquina é anterior ao subcomando (modo desenvolvedor sem recompilar);
+  # 126: não há hangar-server. Nos dois fica a barra em Node desta versão.
+  if [ "$rc" != 2 ] && [ "$rc" != 126 ]; then
+    echo "  aviso: statusline não configurada (o resto da instalação segue)"
+    return
+  fi
   local node
   node="$(command -v node || true)"
   # Resolve symlinks (fnm/nvm shims live in volatile per-shell dirs) -> stable real binary path.
@@ -366,7 +375,7 @@ enable_fullscreen pi  "$PI_AGENT_DIR"
 # Statusline: ask if undecided and interactive; default yes otherwise.
 if [ -z "$DO_STATUS" ]; then
   if [ -t 0 ]; then
-    printf "Set the claude-pocket statusline as your Claude statusLine? (recommended) [Y/n] "
+    printf "Set the Hangar statusline as your Claude statusLine? (recommended) [Y/n] "
     read -r ans </dev/tty || ans=""
     case "$ans" in [Nn]*) DO_STATUS=0 ;; *) DO_STATUS=1 ;; esac
   else

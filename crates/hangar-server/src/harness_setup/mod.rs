@@ -5,6 +5,7 @@ pub mod files;
 pub mod hooks;
 pub mod kimi_hooks;
 pub mod agy_hooks;
+pub mod claude_statusline;
 pub mod persona;
 pub mod skills;
 use crate::accounts::{AccountService, environment::AccountEnvironment};

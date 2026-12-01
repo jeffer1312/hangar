@@ -10,12 +10,15 @@ pub fn run(args: &[String]) -> ExitCode {
     if args.first().map(String::as_str) == Some("extensions") {
         return extensions(&args[1..]);
     }
+    if args.first().map(String::as_str) == Some("statusline") {
+        return super::claude_statusline::cli(&args[1..]);
+    }
     let Some(mode) = args
         .first()
         .map(String::as_str)
         .filter(|v| matches!(*v, "skills" | "hooks" | "persona"))
     else {
-        eprintln!("uso: hangar-server harness-setup skills|hooks|persona [--repo CAMINHO]");
+        eprintln!("uso: hangar-server harness-setup skills|hooks|persona [--repo CAMINHO] | statusline [--migrate]");
         return ExitCode::from(2);
     };
     let env = AccountEnvironment::capture();

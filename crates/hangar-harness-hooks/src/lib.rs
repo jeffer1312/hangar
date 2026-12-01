@@ -5,6 +5,8 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+pub mod status_line;
+
 pub fn tokens(command: &str, windows: bool) -> Vec<String> {
     let fallback = || command.split_whitespace().map(str::to_owned).collect();
     let mut result = Vec::new();
