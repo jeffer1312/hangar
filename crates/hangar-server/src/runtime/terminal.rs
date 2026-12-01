@@ -391,7 +391,7 @@ fn read_modes(state:&Path)->Option<Value> {
     let bytes=match std::fs::read(modes_path(state)) {
         Ok(bytes)=>bytes,
         Err(failure) if failure.kind()==std::io::ErrorKind::NotFound=>return None,
-        Err(failure)=>{tracing::warn!(code="permission_modes_read_failed",%failure,"ciclo de modos gravado e não lido; o menu espera nova leitura");return None;}
+        Err(failure)=>{tracing::warn!(code="permission_modes_read_failed",failure = &failure as &dyn std::error::Error,"ciclo de modos gravado e não lido; o menu espera nova leitura");return None;}
     };
     let modes=serde_json::from_slice::<Value>(&bytes).ok().filter(|modes|modes.as_array().is_some_and(|list|!list.is_empty()));
     if modes.is_none() {tracing::warn!(code="permission_modes_read_failed","ciclo de modos gravado ilegível; o menu espera nova leitura");}
@@ -399,7 +399,7 @@ fn read_modes(state:&Path)->Option<Value> {
 }
 fn save_modes(state:&Path,modes:&Value) {
     if let Err(failure)=super::queue::atomic_write(&modes_path(state),modes.to_string().as_bytes()) {
-        tracing::warn!(code="permission_modes_save_failed",%failure,"ciclo de modos lido e não gravado; o próximo reinício o esquece");
+        tracing::warn!(code="permission_modes_save_failed",failure = &failure as &dyn std::error::Error,"ciclo de modos lido e não gravado; o próximo reinício o esquece");
     }
 }
 
