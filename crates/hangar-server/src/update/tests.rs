@@ -1161,3 +1161,24 @@ async fn update_incomplete_manifest_in_use_fails_with_the_reason_and_changes_not
     assert_eq!(machine.state()["erro"].as_str(), Some(erro.as_str()));
     assert_eq!(machine.current(), old);
 }
+
+/// O motivo da falha vem antes da cauda: um "ok" no fim da saída não explica nada sozinho.
+#[test]
+fn update_step_failure_says_why_before_the_last_lines() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("versao");
+    let docs = root.join("docs/atualizacoes");
+    std::fs::create_dir_all(&docs).unwrap();
+    let state_dir = home.path().join(".hangar-update");
+    std::fs::write(docs.join("2026-03-01-a.md"), step_doc("2026-03-01-a", "maquina", "instalar", "prova-a")).unwrap();
+    struct Ends(Option<i32>, &'static str);
+    impl StepRunner for Ends {
+        fn run(&self, _command: &str, _cwd: &Path) -> StepRun { StepRun { code: self.0, output: self.1.into() } }
+    }
+    let state = StateFile::new(&state_dir);
+    let detail = |runner: Ends| apply_machine_steps(&root, home.path(), &state_dir, &runner, &state).unwrap_err().to_string();
+    assert_eq!(detail(Ends(Some(1), "baixando\nok\n")), "Passo 2026-03-01-a: saiu com 1; últimas linhas: baixando\nok");
+    assert_eq!(detail(Ends(None, "ok")), "Passo 2026-03-01-a: estourou o prazo; últimas linhas: ok");
+    assert_eq!(detail(Ends(Some(2), "")), "Passo 2026-03-01-a: saiu com 2");
+    assert_eq!(detail(Ends(Some(1), "ok\n##HANGAR-FALHA## sem rede\n")), "Passo 2026-03-01-a: sem rede");
+}

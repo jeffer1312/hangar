@@ -829,6 +829,13 @@ fn other_engine(state: &StateFile, state_dir: &Path) -> Option<u32> {
     pid_alive(pid).then_some(pid)
 }
 
+/// O passo que falhou e como saiu, para a telemetria; os dois motores gravam igual.
+pub(crate) fn record_step_failure(state: &StateFile, error: &UpdateError) {
+    if let UpdateError::StepFailed { id, exit, .. } = error {
+        state.write(json!({"passo_falhou": id, "passo_saida": exit}));
+    }
+}
+
 /// Quanto o executor tem para subir e gravar o pid dele (o `_JANELA_NASCIMENTO_S` do Python).
 const BIRTH_WINDOW: chrono::TimeDelta = chrono::TimeDelta::seconds(120);
 
@@ -978,9 +985,7 @@ pub async fn run<R: Restarter, H: HealthProbe>(job: &Job<'_>, steps: std::sync::
         match blocking(move || apply_machine_steps(&root, &home, &state_dir, &*steps, &log)).await {
             Ok(ids) => ids,
             Err(e) => {
-                if let UpdateError::StepFailed { id, exit, .. } = &e {
-                    state.write(serde_json::json!({"passo_falhou": id, "passo_saida": exit}));
-                }
+                record_step_failure(&state, &e);
                 if let Some(port) = job.startup_output {
                     let mut lines = vec![format!("etapas: baixar {} · trocar {} · passos {}; pid antes {}",
                         secs(swapping - downloading), secs(stepping - swapping), secs(stepping.elapsed()),

@@ -32,6 +32,12 @@ impl Service {
         let index = STEPS.iter().position(|(k, _)| *k == key).unwrap_or(0);
         self.state().try_write(json!({"fase":"rodando","etapa":key,"passo":index+1,"total":STEPS.len(),"texto":STEPS[index].1,"etapa_inicio":chrono::Local::now().format("%Y-%m-%dT%H:%M:%S%:z").to_string()}))
     }
+    /// O passo que falhou fica no estado com os campos do motor de pacote: a telemetria e o relatório os leem.
+    fn step_error(&self, error: &crate::update::UpdateError) -> String {
+        crate::update::record_step_failure(&self.state(), error);
+        self.state().write(json!({"codigo": error.code()}));
+        error.to_string()
+    }
     fn failed(&self, message: &str, port: u16, up: Option<bool>) -> super::super::StateSnapshot {
         if let Err(error)=self.state().try_write(json!({"fase":"pronto","ok":false,"erro":message,"voltou":false,"no_ar":up.unwrap_or_else(||self.up(port,5))})) {return super::super::StateSnapshot::failure(error);}
         self.state().read()
@@ -117,7 +123,7 @@ impl Service {
             .environment
             .get("HANGAR_UPDATE_BACKEND_PID")
             .and_then(|v| v.parse::<u32>().ok());
-        if let Err(error)=self.state().try_write(json!({"fase":"rodando","ok":null,"erro":null,"resgate":null,"voltou":null,"no_ar":null,"commit_de":"","commit_para":null,"pid":std::process::id(),"backend_pid":backend,"reiniciar_manual":false,"shell_mudou":false,"waiting_for_server_build":false,"request_id":null,"log":[],"avisos":[]})) {return super::super::StateSnapshot::failure(error);}
+        if let Err(error)=self.state().try_write(json!({"fase":"rodando","ok":null,"erro":null,"resgate":null,"voltou":null,"no_ar":null,"commit_de":"","commit_para":null,"codigo":null,"passo_falhou":null,"passo_saida":null,"pid":std::process::id(),"backend_pid":backend,"reiniciar_manual":false,"shell_mudou":false,"waiting_for_server_build":false,"request_id":null,"log":[],"avisos":[]})) {return super::super::StateSnapshot::failure(error);}
         let pre = match self.preflight() {
             Ok(pre) => pre,
             Err(e) => return self.failed(&e, port, None),
@@ -219,7 +225,7 @@ impl Service {
                 &self.state(),
                 true,
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| self.step_error(&e))?;
             self.step("instalar")?;
             self.prepare(topology, true, release.as_ref(), source, platform)
         })).unwrap_or_else(|payload| Err(panic_cause(payload.as_ref())));
@@ -338,6 +344,19 @@ impl Service {
 #[cfg(test)]
 mod stop_intent_tests {
     use super::*;
+
+    #[test]
+    fn step_failure_is_recorded_like_the_package_engine() {
+        let dir = tempfile::tempdir().unwrap();
+        let service = Service::new(dir.path().join("home"), dir.path().join("repo"), dir.path().join("claude"), Default::default());
+        std::fs::create_dir_all(&service.state_dir).unwrap();
+        let error = crate::update::UpdateError::StepFailed { id: "2026-11-30-x".into(), exit: "code_1", detail: "Passo x: saiu com 1".into() };
+        assert_eq!(service.step_error(&error), "Passo x: saiu com 1");
+        let state = service.state().read();
+        let field = |key: &str| state.get(key).cloned();
+        assert_eq!((field("passo_falhou"), field("passo_saida"), field("codigo")),
+            (Some(json!("2026-11-30-x")), Some(json!("code_1")), Some(json!("update_step_failed"))));
+    }
 
     /// Na mão o reinício só fica pedido: nada para, e a marca não é gravada.
     #[test]
