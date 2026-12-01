@@ -90,7 +90,8 @@ fn field(meta: &Map<String, Value>, name: &str) -> String {
 
 /// O nome ATUAL desta sessão: a chave não muda no rename, o `CP_SESSION_NAME` do nascimento sim. Chave
 /// num sidecar; senão o pane único, conferido pela chave quando há uma (pelo spec da abertura e, sem
-/// ele bater, pelo ambiente da sessão). Nada resolvido: ninguém é "você".
+/// ele bater, pelo ambiente da sessão); pane repetido, pelo servidor do psmux. Nada resolvido: ninguém
+/// é "você".
 fn me(context: &Context, keys: &BTreeMap<String, String>, listing: Option<&str>) -> Option<String> {
     let key = context.var("CP_SESSION_KEY").or_else(|| context.var("HANGAR_CANO_KEY"));
     if let Some(name) = key.and_then(|key| keys.get(key)) {
@@ -98,10 +99,11 @@ fn me(context: &Context, keys: &BTreeMap<String, String>, listing: Option<&str>)
     }
     let listing = listing?;
     let Some(owner) = nav::pane_owner(listing, context.var("TMUX_PANE")?) else {
-        // O psmux repete `%1` em toda sessão: com a chave, o spec da abertura diz qual delas é esta.
-        let spec = spec_name(context, key?)?;
-        let listed = listing.lines().filter_map(|line| line.split_once('\t')).any(|(_, name)| py::strip(name) == spec);
-        return listed.then_some(spec);
+        // O psmux repete `%1` em toda sessão, mas cada uma tem servidor próprio: o pid dele no `TMUX`.
+        let pid = psmux_pid(context.var("TMUX")?)?;
+        let sessions = nav::tmux(context, &["list-sessions", "-F", "#{pid}\t#{session_name}"])?;
+        return sessions.lines().filter_map(|line| line.split_once('\t'))
+            .find(|(found, _)| *found == pid).map(|(_, name)| py::strip(name).to_owned());
     };
     let name = py::strip(&owner).to_owned();
     let Some(key) = key else { return Some(name) };
@@ -113,4 +115,11 @@ fn me(context: &Context, keys: &BTreeMap<String, String>, listing: Option<&str>)
     let shown = nav::tmux(context, &["show-environment", "-t", &format!("={name}"), "CP_SESSION_KEY"])?;
     // Só a linha conta: o psmux ignora o alvo e lista o ambiente de todas as sessões.
     shown.lines().any(|line| line == expected).then_some(name)
+}
+
+/// `<pasta>/psmux-<pid>/<socket>,0,0`; o tmux de verdade não tem esse pedaço.
+fn psmux_pid(tmux: &str) -> Option<&str> {
+    let (_, tail) = tmux.split(',').next()?.rsplit_once("psmux-")?;
+    let pid = tail.split(['/', '\\']).next()?;
+    (!pid.is_empty() && pid.bytes().all(|byte| byte.is_ascii_digit())).then_some(pid)
 }

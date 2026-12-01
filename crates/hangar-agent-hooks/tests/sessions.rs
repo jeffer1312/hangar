@@ -106,7 +106,7 @@ mod multiplexer {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
 
-    /// `tmux` falso: anota cada chamada numa linha e responde `list-panes` e `show-environment`.
+    /// `tmux` falso: anota cada chamada numa linha e responde `list-panes`, `list-sessions` e `show-environment`.
     fn stub(root: &Path, ctx: &mut Context, panes: &str, environment: Option<&str>) {
         let stubs = root.join("stubs");
         fs::create_dir_all(&stubs).unwrap();
@@ -117,7 +117,7 @@ mod multiplexer {
         let script = stubs.join("tmux");
         fs::write(&script, concat!(
             "#!/bin/sh\nd=$(dirname \"$0\")\nprintf '%s|' \"$@\" >> \"$d/tmux.argv\"\necho >> \"$d/tmux.argv\"\n",
-            "case \"$1\" in list-panes) cat \"$d/panes.out\";; show-environment) cat \"$d/env.out\";; esac\n",
+            "case \"$1\" in list-panes) cat \"$d/panes.out\";; list-sessions) cat \"$d/sessions.out\";; show-environment) cat \"$d/env.out\";; esac\n",
         )).unwrap();
         fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
         ctx.vars.insert("PATH".into(), format!("{}:/usr/bin:/bin", stubs.display()));
@@ -147,19 +147,22 @@ mod multiplexer {
         assert_eq!(calls(root.path()), vec![LIST_PANES.to_owned()], "sem chave não há o que conferir");
     }
 
-    /// No psmux todo pane é `%1`: com a chave, o spec da abertura escolhe a sessão, sem outra chamada.
+    /// No psmux todo pane é `%1` e cada sessão tem servidor próprio: o pid no `TMUX` diz qual é esta,
+    /// mesmo com o spec da abertura num nome que agora é de outra sessão.
     #[test]
-    fn a_repeated_pane_with_a_key_is_resolved_by_the_opening_spec() {
+    fn a_repeated_pane_is_resolved_by_the_psmux_server_pid() {
         let root = tempfile::tempdir().unwrap();
         let specs = root.path().join("home/.hangar/session-specs");
         fs::create_dir_all(&specs).unwrap();
-        fs::write(specs.join("k-gama.json"), r#"{"key": "k-gama", "name": "gama"}"#).unwrap();
+        fs::write(specs.join("k-gama.json"), r#"{"key": "k-gama", "name": "beta"}"#).unwrap();
         let mut ctx = context(root.path());
-        stub(root.path(), &mut ctx, "%1\tbeta\n%1\tgama\n", None);
+        stub(root.path(), &mut ctx, "%1\tbeta\r\n%1\tgama\r\n", None);
+        fs::write(root.path().join("stubs/sessions.out"), "111\tbeta\r\n222\tgama\r\n").unwrap();
         ctx.vars.insert("TMUX_PANE".into(), "%1".into());
+        ctx.vars.insert("TMUX".into(), r"C:\Users\x\AppData\Local\Temp\psmux-222\default,0,0".into());
         ctx.vars.insert("CP_SESSION_KEY".into(), "k-gama".into());
         assert_eq!(context_text(&prompt("oi"), &ctx).unwrap(), listed(&["- beta", "- gama (você)"]));
-        assert_eq!(calls(root.path()), vec![LIST_PANES.to_owned()]);
+        assert_eq!(calls(root.path()), vec![LIST_PANES.to_owned(), "list-sessions|-F|#{pid}\t#{session_name}|".to_owned()]);
     }
 
     /// O psmux repete `%N` entre sessões: pane em duas, ninguém é "você".
