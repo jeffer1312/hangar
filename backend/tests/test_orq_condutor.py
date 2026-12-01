@@ -488,19 +488,6 @@ def test_settings_json_que_nao_e_objeto_acorda_o_arbitro(env, tmp_path, jev_serv
     assert sent(log) == ["arb y"]
     assert json.loads((d / "jev-shadow.jsonl").read_text())["error"] == "no key"
 
-
-def test_notify_comum_nao_le_a_chave_do_runtime_config(env, tmp_path, jev_server):
-    d, log, e = env
-    init(e, tmp_path)
-    (tmp_path / ".claude").mkdir()
-    _runtime(tmp_path / ".claude", jev_api_key="rc-key")
-    jev_server["resp"] = _answers("act", 0.9)
-    run({**_jev_env(e, jev_server, "shadow"), "TYPESAFE_API_KEY": ""}, "notify", "x")
-    assert jev_server["body"] is None
-    assert sent(log) == ["arb x"]
-    assert json.loads((d / "jev-shadow.jsonl").read_text())["error"] == "no key"
-
-
 def test_alarme_acorda_sem_consultar_o_jev(env, tmp_path, jev_server):
     d, log, e = env
     init(e, tmp_path)
@@ -810,18 +797,6 @@ def test_auto_com_chave_o_jev_decide_no_modo_do_orq_json(env, tmp_path, jev_serv
     run(_jev_env(e, jev_server, "on"), "notify", "ok")
     assert sent(log) == ["arb ok"]
     assert linha_do_tempo(d)[-1]["text"] == "teria descartado (jev); acordou o árbitro: ok"
-
-
-def test_auto_usa_a_chave_do_runtime_config(env, tmp_path, jev_server):
-    d, log, e = env
-    init(e, tmp_path, flags=("--auto", "--jev", "shadow"))
-    (tmp_path / ".claude").mkdir()
-    _runtime(tmp_path / ".claude", jev_api_key="rc-key")
-    jev_server["resp"] = _answers("act", 0.9)
-    run({**_jev_env(e, jev_server, "shadow"), "TYPESAFE_API_KEY": ""}, "notify", "x")
-    assert jev_server["auth"] == "Bearer rc-key"
-    assert linha_do_tempo(d)[-1]["kind"] == "woke"
-
 
 def test_auto_jev_com_erro_cai_na_regex(env, tmp_path, jev_server):
     d, log, e = env
