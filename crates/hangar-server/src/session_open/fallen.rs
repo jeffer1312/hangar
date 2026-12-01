@@ -80,7 +80,7 @@ fn path(home: &Path) -> PathBuf { home.join(".hangar").join(FILE) }
 fn load(home: &Path) -> BTreeMap<String, Fallen> {
     match std::fs::read(path(home)) {
         Ok(raw) => serde_json::from_slice::<Stored>(&raw).map(|s| s.sessions).unwrap_or_else(|error| {
-            tracing::warn!(code = "fallen_unreadable", %error, "registro das sessões caídas ilegível; começa vazio");
+            tracing::warn!(code = "fallen_unreadable", error = &error as &dyn std::error::Error, "registro das sessões caídas ilegível; começa vazio");
             BTreeMap::new()
         }),
         Err(error) => {
@@ -259,7 +259,7 @@ pub async fn reopen_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): Co
             answer(&headers, StatusCode::CONFLICT, detail_body(&code, "a sessão antiga não fechou", json!({}))),
         Ok(Err(code)) => answer(&headers, StatusCode::UNPROCESSABLE_ENTITY, detail_body(&code, "a sessão não reabriu", json!({}))),
         Err(error) => {
-            tracing::error!(code = "restore_open_failed", %error, session = %name, "a reabertura da sessão caída parou no meio");
+            tracing::error!(code = "restore_open_failed", error = &error as &dyn std::error::Error, session = %name, "a reabertura da sessão caída parou no meio");
             answer(&headers, StatusCode::INTERNAL_SERVER_ERROR, detail_body("restore_open_failed", "a sessão não reabriu", json!({})))
         }
     }
@@ -348,7 +348,7 @@ pub async fn dismiss_route(State(st): State<Arc<AppState>>, ConnectInfo(peer): C
             Ok(Ok(())) => return answer(&headers, StatusCode::OK, json!({"ok": true})),
             Ok(Err(code)) => return answer(&headers, StatusCode::CONFLICT, detail_body(code, "a sessão antiga não fechou", json!({}))),
             Err(error) => {
-                tracing::error!(code = "psmux_orphan_dismiss_failed", %error, "a dispensa da sessão caída parou no meio");
+                tracing::error!(code = "psmux_orphan_dismiss_failed", error = &error as &dyn std::error::Error, "a dispensa da sessão caída parou no meio");
                 return answer(&headers, StatusCode::INTERNAL_SERVER_ERROR, detail_body("psmux_orphan_dismiss_failed", "a sessão não foi dispensada", json!({})));
             }
         }
@@ -405,7 +405,7 @@ async fn journal(unit: &str) -> Option<String> {
         .stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true).output();
     match tokio::time::timeout(Duration::from_secs(2), run).await {
         Ok(Ok(out)) => Some(String::from_utf8_lossy(&out.stdout).into_owned()),
-        Ok(Err(error)) => { tracing::warn!(code = "fallen_journal_failed", %error, %unit, "journalctl não rodou"); None }
+        Ok(Err(error)) => { tracing::warn!(code = "fallen_journal_failed", error = &error as &dyn std::error::Error, %unit, "journalctl não rodou"); None }
         Err(_) => { tracing::warn!(code = "fallen_journal_timeout", %unit, "journalctl passou de 2 s"); None }
     }
 }
