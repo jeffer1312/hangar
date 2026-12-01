@@ -88,7 +88,7 @@ impl TermsAttempt {
         match self.task.await {
             Ok(closed) => closed,
             Err(error) => {
-                tracing::warn!(code = "terms_task_crashed", %error, "Termos do agy: a tarefa da tentativa caiu");
+                tracing::warn!(code = "terms_task_crashed", error = &error as &dyn std::error::Error, "Termos do agy: a tarefa da tentativa caiu");
                 // A tarefa que caiu não fechou a sua janela.
                 self.win.kill(&self.win.name(&self.id)).await
             }
@@ -207,7 +207,7 @@ async fn list(state: &crate::routes::AppState, home: &Path) -> Response {
         let (signed, in_use) = match check {
             Ok((_, signed, in_use)) => (signed, in_use),
             Err(error) => {
-                tracing::warn!(code = "agy_account_check_failed", %error, "conferência da conta do Antigravity caiu");
+                tracing::warn!(code = "agy_account_check_failed", error = &error as &dyn std::error::Error, "conferência da conta do Antigravity caiu");
                 (None, false)
             }
         };
@@ -235,7 +235,7 @@ fn signed_in(program: &Path, home: &Path, account: &Account, keys: Vec<String>) 
         Ok(value) => value,
         // Erro de execução não entra no cache: a próxima leitura tenta de novo.
         Err(error) => {
-            tracing::warn!(code = "agy_signed_probe_failed", %error, "agy models não rodou para conferir o login");
+            tracing::warn!(code = "agy_signed_probe_failed", error = &error as &dyn std::error::Error, "agy models não rodou para conferir o login");
             return None;
         }
     };
@@ -520,7 +520,7 @@ async fn logout(program: &Path, home: &Path, env: hangar_antigravity::env::Proce
         Ok(Ok(true)) => {
             // A cota guardada é da conta que saiu; a próxima statusline grava a da conta que entrar.
             if let Err(error) = std::fs::remove_file(account.quota_path(home)) && error.kind() != std::io::ErrorKind::NotFound {
-                tracing::warn!(code = "agy_quota_forget_failed", %error, "cota do Antigravity da conta que saiu não apagada");
+                tracing::warn!(code = "agy_quota_forget_failed", error = &error as &dyn std::error::Error, "cota do Antigravity da conta que saiu não apagada");
             }
             Json(json!({"ok": true})).into_response()
         }
