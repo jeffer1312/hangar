@@ -280,9 +280,12 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   à 1.100, continua valendo a invalidação de fingerprints na troca de árvore. O script pega a
   trava `/tmp/hangar-build.lock` e copia os executáveis para o `crates/target` do checkout na mesma
   trava. O pytest e `CP_RUST_SERVER_BIN` rodam essa cópia. A trava deixa um build por vez na
-  máquina. Dentro dele, com o wrapper das worktrees, o cargo usa todos os núcleos e o wrapper põe o
-  `rustc` do `hangar_server` numa segunda trava (`<trava>.server`): a biblioteca normal e a de
-  teste nunca compilam juntas. Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
+  máquina. Dentro dele, com o wrapper das worktrees, o cargo usa um job por GB livre além da folga,
+  até o número de núcleos, e o wrapper põe o `rustc` do `hangar_server` numa segunda trava
+  (`<trava>.server`): a biblioteca normal e a de teste nunca compilam juntas. Subagente só confere
+  (`cargo-pinned check -p <crate>`, ou teste de crate que não seja o `hangar-server`): na worktree
+  dele, build ou teste do servidor recompila o workspace inteiro e segura a fila; o hook
+  `hangar-build-trava.py` barra. Build e teste do servidor ficam com a sessão principal, uma vez. Sem o wrapper ou sem `flock`, um job por 9 GB livres além de 2 GB
   de folga (`HANGAR_BUILD_GB_POR_JOB`), entre 1 e o número de núcleos. O `MemoryHigh` fica num
   escopo do systemd do usuário igual ao livre menos a folga (mínimo 4 GB), preso à unidade de quem chamou (`BindsTo`) para
   não sobreviver a ela segurando a trava. Escopo que não abre compila de novo sem teto.
