@@ -220,11 +220,11 @@ async fn antigravity_catalog(st: &Arc<AppState>, conta: Option<&str>) -> Result<
         Ok(Ok(Some(models))) => models,
         Ok(Ok(None)) => return Err(coded(502, "erro_modelos_antigravity", "o agy não listou os modelos desta conta: sem login ou sem resposta em 20 s")),
         Ok(Err(error)) => {
-            tracing::warn!(code = "agy_models_failed", %error, "agy models não rodou");
+            tracing::warn!(code = "agy_models_failed", error = &error as &dyn std::error::Error, "agy models não rodou");
             return Err(coded(500, "erro_modelos_antigravity", &format!("o agy não rodou para listar os modelos: {error}")));
         }
         Err(error) => {
-            tracing::warn!(code = "agy_models_failed", %error, "agy models caiu");
+            tracing::warn!(code = "agy_models_failed", error = &error as &dyn std::error::Error, "agy models caiu");
             return Err(coded(500, "erro_modelos_antigravity", "o agy caiu ao listar os modelos"));
         }
     };
