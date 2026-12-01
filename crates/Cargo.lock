@@ -2395,6 +2395,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-preview"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "hangar-core",
+ "hangar-nav-client",
+ "percent-encoding",
+ "regex",
+ "reqwest",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "hangar-projects"
 version = "0.1.0"
 dependencies = [
@@ -2607,6 +2623,7 @@ dependencies = [
  "hangar-port-preview",
  "hangar-port-stop",
  "hangar-port-tunnel",
+ "hangar-preview",
  "hangar-projects",
  "hangar-psmux",
  "hangar-registration",

@@ -1434,7 +1434,7 @@ impl Tools {
         // A raiz da instalação; sem ela, a da cópia onde o servidor roda.
         let home = crate::accounts::environment::AccountEnvironment::capture().home;
         let script = crate::install_root::root(&home).or_else(crate::session_open::cli::server_root).unwrap_or_default()
-            .join("scripts").join("hangar-preview");
+            .join("scripts").join("hangar-preview-jev.cjs");
         // Mesma trava dos verbos: um `browser` no meio refaria o snapshot e trocaria as refs do Jev.
         let lock = self.nav_lock(&target);
         let _held = lock.lock().await;

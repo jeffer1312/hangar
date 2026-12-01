@@ -28,9 +28,8 @@ fi
 mkdir -p "$HOME/.local/bin"
 
 # No Git Bash o `ln -s` COPIA e devolve 0. Uma copia se localiza pelo PROPRIO caminho: o
-# hangar-send procura o `.env` em ~/.local/backend/ e o hangar-preview resolve o `import` de
-# ../shell/preview_fmt.cjs em ~/.local/shell/ — os dois quebram, e o `ok: -> ` de antes dizia que
-# tinha linkado. Por isso a checagem e `test -L` DEPOIS do ln, e nao o codigo de saida dele.
+# hangar-send e o hangar-preview procuram a raiz da cópia em ~/.local/ (o `.env` em
+# ~/.local/backend/) — os dois quebram, e o `ok: -> ` de antes dizia que tinha linkado. Por isso a checagem e `test -L` DEPOIS do ln, e nao o codigo de saida dele.
 # O corpo do shim e o mesmo que o install.ps1 escreve, pras duas fontes nao divergirem (o unico
 # byte que difere e a CAIXA da letra de unidade: o .ps1 gera /C/, o bash gera /c/ — equivalentes
 # aqui); o PATH na frente e o que impede o `python3` de cair no atalho da Microsoft Store.
@@ -53,9 +52,9 @@ linkar_bin() {
 }
 
 linkar_bin "$REPO/scripts/hangar-send"    "$HOME/.local/bin/hangar-send"    "'$REPO/scripts/hangar-send'"
-linkar_bin "$REPO/scripts/hangar-preview" "$HOME/.local/bin/hangar-preview" "node '$REPO/scripts/hangar-preview'"
+linkar_bin "$REPO/scripts/hangar-preview" "$HOME/.local/bin/hangar-preview" "'$REPO/scripts/hangar-preview'"
 linkar_bin "$REPO/scripts/hangar-doctor"  "$HOME/.local/bin/hangar-doctor"  "'$REPO/scripts/hangar-doctor'"
-linkar_bin "$REPO/scripts/folha"          "$HOME/.local/bin/folha"          "node '$REPO/scripts/folha'"
+linkar_bin "$REPO/scripts/folha"          "$HOME/.local/bin/folha"          "'$REPO/scripts/folha'"
 linkar_bin "$REPO/scripts/hangar-mcp-headers.sh" "$HOME/.local/bin/hangar-mcp-headers" "'$REPO/scripts/hangar-mcp-headers.sh'"
 linkar_bin "$REPO/scripts/hangar-mcp-stdio.sh" "$HOME/.local/bin/hangar-mcp-stdio" "'$REPO/scripts/hangar-mcp-stdio.sh'"
 # O registro, os agentes e o bloco do CLAUDE.md são subcomandos do hangar-server desta cópia.

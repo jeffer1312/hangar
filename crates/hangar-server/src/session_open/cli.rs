@@ -218,7 +218,7 @@ mod tests {
 
     /// P-53, P-55, P-56: com o servidor na raiz da cópia (onde o lançador o põe agora), a `backend/`
     /// segue achada: o `.env` da máquina não migrada (CP_PROJECTS_DIR da lista), e pela pai a raiz que
-    /// tem as skills da instalação e o `scripts/hangar-preview` do `browser_goal`.
+    /// tem as skills da instalação e o `scripts/hangar-preview-jev.cjs` do `browser_goal`.
     #[test]
     fn the_server_at_the_copy_root_still_finds_the_backend_env_and_the_root() {
         use crate::machine_peers::dotenv::{SettingsEnvironment, SettingsSnapshot};

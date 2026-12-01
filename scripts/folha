@@ -1,28 +1,23 @@
-#!/usr/bin/env node
-// folha <img>... [-o <pasta>] — junta prints numa grade (até 6 por folha) e imprime o caminho de
-// cada folha. Uma folha custa o contexto de UMA imagem; serve pra visão geral e layout, não pra
-// texto miúdo ou cor exata (aí leia a tela sozinha).
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import folha from '../shell/folha.cjs';
-
-const args = process.argv.slice(2);
-let dir = join(tmpdir(), 'folha');
-const arqs = [];
-for (let i = 0; i < args.length; i++) {
-  if (args[i] === '-o') dir = args[++i];
-  else if (args[i] === '-h' || args[i] === '--help') {
-    console.log('uso: folha <img>... [-o <pasta>]   (padrão: <tmp>/folha; imprime o caminho de cada folha)');
-    process.exit(0);
-  } else arqs.push(args[i]);
-}
-if (!arqs.length) {
-  console.error('uso: folha <img>... [-o <pasta>]');
-  process.exit(2);
-}
-try {
-  for (const saida of folha.montar(arqs, { dir })) console.log(saida);
-} catch (err) {
-  console.error(`folha: ${err.message}`);
-  process.exit(1);
-}
+#!/bin/sh
+# folha — folha <img>... [-o <pasta>]: junta prints numa grade (até 6 por folha) e imprime o caminho de
+# cada folha. O comando inteiro é o `hangar-server folha`.
+# Este atalho acha o binário pela regra única (hangar-server-lookup).
+# Não renomeie nem mova: o instalador, a skill e a lista de comandos liberados do Antigravity usam este caminho.
+set -u
+self=$0
+while [ -L "$self" ]; do
+    dir=$(CDPATH= cd -- "$(dirname -- "$self")" && pwd)
+    link=$(readlink -- "$self")
+    case $link in /*) self=$link ;; *) self=$dir/$link ;; esac
+done
+root=$(CDPATH= cd -P -- "$(dirname -- "$self")/.." && pwd -P)
+. "$root/scripts/hangar-server-lookup"
+if ! hangar_server_find "$root"; then
+    if [ "$HANGAR_SERVER_MISSING" = env ]; then
+        echo 'hangar: CP_RUST_SERVER_BIN não é um executável' >&2
+    else
+        echo 'hangar: hangar-server não encontrado; instale o Hangar ou configure CP_RUST_SERVER_BIN' >&2
+    fi
+    exit 126
+fi
+exec "$HANGAR_SERVER_BIN" folha "$@"

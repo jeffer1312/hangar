@@ -25,10 +25,10 @@ pub const PAUSED: &str = "o usuario pausou o navegador; espere ele clicar em Ret
 const NOT_OPEN: &str = "o app desktop do Hangar não está aberto nesta máquina. Se ele estava reiniciando (atualização), tente uma vez \
     daqui a 15 s; falhou de novo, repetir não adianta: avise o usuário uma vez que ele precisa abrir o app e siga sem o navegador \
     embutido (o agent-browser serve)";
-const NO_HOST: &str = "o app desktop não está aberto nesta máquina e nenhum app de outra máquina está com esta sessão aberta. \
+pub const NO_HOST: &str = "o app desktop não está aberto nesta máquina e nenhum app de outra máquina está com esta sessão aberta. \
     Repetir não adianta: avise o usuário uma vez que ele precisa abrir a sessão no app desktop; até lá, siga sem o navegador embutido \
     (o agent-browser serve)";
-const STALE_HOST: &str = "a sessão foi usada por último no app desktop de outra máquina, e ele não está mais ligado: \
+pub const STALE_HOST: &str = "a sessão foi usada por último no app desktop de outra máquina, e ele não está mais ligado: \
     abra a sessão no app desktop que você está usando e repita";
 
 /// O app não atende: a frase volta como erro, e o código (`events::MCP_CAUSES`) diz onde parou.
@@ -42,6 +42,7 @@ impl Unavailable {
 
 /// O texto do app; `refusal` é a causa quando ele começa por `erro:`.
 #[derive(Debug, PartialEq, Eq)]
+#[must_use = "a recusa do app (`refusal`) não pode sumir calada"]
 pub struct Answer {
     pub text: String,
     pub refusal: Option<&'static str>,
@@ -73,11 +74,20 @@ pub fn nav_dir(home: &Path) -> std::path::PathBuf { home.join(".hangar").join("n
 /// O sidecar do navegador da sessão (chave `<servidor>::<sessão>` ou só o nome). O do app nativo não
 /// tem alvo CDP; aqui só a chave, a URL e o `ts` importam.
 pub fn sidecar(home: &Path, name: &str) -> Option<Value> {
-    let entries = std::fs::read_dir(nav_dir(home)).ok()?;
-    entries.filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "json") && !p.file_name().is_some_and(|f| f.to_string_lossy().starts_with('_')))
-        .filter_map(|p| serde_json::from_slice::<Value>(&std::fs::read(p).ok()?).ok())
-        .find(|sc| sc["chave"].as_str().is_some_and(|k| k == name || k.ends_with(&format!("::{name}"))))
+    sidecars(home).into_iter().find(|sc| sc["chave"].as_str().is_some_and(|k| k == name || k.ends_with(&format!("::{name}"))))
+}
+
+/// Os sidecars de navegador, em ordem de nome. Arquivo com `_` é de processo (`_srv.json`, `_focus.json`) e com `.`
+/// está sendo escrito; sem `chave` não é de navegador.
+pub fn sidecars(home: &Path) -> Vec<Value> {
+    let Ok(entries) = std::fs::read_dir(nav_dir(home)) else { return Vec::new() };
+    let mut paths: Vec<_> = entries.filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "json")
+            && !p.file_name().is_some_and(|f| f.to_string_lossy().starts_with(['_', '.'])))
+        .collect();
+    paths.sort();
+    paths.into_iter().filter_map(|p| serde_json::from_slice::<Value>(&std::fs::read(p).ok()?).ok())
+        .filter(|sc| sc["chave"].is_string()).collect()
 }
 
 /// Endereço do navegador antes do `open`; `None` sem navegador.
@@ -109,7 +119,7 @@ pub async fn fill_secret(http: &reqwest::Client, home: &Path, name: &str, args: 
 
 /// O `_srv.json` lido; `None` = sem arquivo. Só a ausência é "sem app aqui": arquivo ilegível mandaria o verbo calado
 /// ao app de outra máquina.
-fn registration(home: &Path) -> Result<Option<Value>, Unavailable> {
+pub fn registration(home: &Path) -> Result<Option<Value>, Unavailable> {
     let raw = match std::fs::read(nav_dir(home).join("_srv.json")) {
         Ok(raw) => raw,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -119,7 +129,7 @@ fn registration(home: &Path) -> Result<Option<Value>, Unavailable> {
 }
 
 /// O pid do registro sabidamente sem processo. Sem pid, ou sem resposta do sistema, não decide.
-fn dead_pid(srv: &Value) -> bool {
+pub fn dead_pid(srv: &Value) -> bool {
     let pid = srv["pid"].as_u64().or_else(|| srv["pid"].as_str().and_then(|p| p.trim().parse().ok()));
     pid.and_then(|p| u32::try_from(p).ok()).is_some_and(|pid| matches!(hangar_core::terminal_process::pid_alive(pid), Ok(false)))
 }
