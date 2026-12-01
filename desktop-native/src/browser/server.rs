@@ -101,11 +101,16 @@ async fn reclaim(dir: &std::path::Path, own: &Value) -> std::io::Result<bool> {
 
 fn now_ms() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()) }
 
+/// Navegador de aba única.
+#[cfg(test)]
+pub fn write_sidecar(key: &str, url: &str, title: &str) { write_sidecar_tabs(key, &[(1, url, title)], 1); }
+
 /// Sidecar no formato do Electron (`url`/`targetId` no topo, `abas` ao lado), com o `pid` do dono para o `list`.
-pub fn write_sidecar(key: &str, url: &str, title: &str) {
-    let url = &without_token(url);
-    let tab = json!({"id": 1, "url": url, "titulo": title, "targetId": null});
-    let mut value = json!({"chave": key, "url": url, "targetId": null, "ts": now_ms(), "ativa": 1, "abas": [tab], "pid": std::process::id()});
+/// `tabs`: `(id, url, titulo)` na ordem da faixa.
+pub fn write_sidecar_tabs(key: &str, tabs: &[(super::tabs::TabId, &str, &str)], active: super::tabs::TabId) {
+    let abas: Vec<Value> = tabs.iter().map(|(id, url, title)| json!({"id": id, "url": without_token(url), "titulo": title, "targetId": null})).collect();
+    let url = tabs.iter().find(|(id, ..)| *id == active).or(tabs.first()).map_or_else(String::new, |(_, url, _)| without_token(url));
+    let mut value = json!({"chave": key, "url": url, "targetId": null, "ts": now_ms(), "ativa": active, "abas": abas, "pid": std::process::id()});
     // Endereço do CDP de navegador inteiro desta sessão, sem o token: ele vai no `Authorization`, lido do `_srv.json`.
     if cfg!(target_os = "linux") && let Some(port) = PORT.get() {
         value["cdp"] = browser_endpoint(*port, key).into();
@@ -380,7 +385,18 @@ async fn serve(mut stream: TcpStream, token: Arc<str>, requests: async_channel::
             Ok(Route::Local(_)) => (501, "erro: /cdp/browser so existe no app nativo do Linux".into()),
         },
     };
-    respond(&mut stream, status, &text).await;
+    respond_with(&mut stream, status, &text, refusal_code(status)).await;
+}
+
+/// A causa da recusa HTTP: sem ela o servidor conta o `erro:` como de app antigo.
+fn refusal_code(status: u16) -> Option<&'static str> {
+    match status {
+        401 => Some("token_refused"),
+        413 => Some("command_too_large"),
+        // 501: `/cdp/browser` pedido fora do Linux, onde ele não existe.
+        400 | 404 | 431 | 501 => Some("bad_request"),
+        _ => None,
+    }
 }
 
 /// Prazo para o navegador que o pedido abriu ficar pronto (o Chromium pode estar subindo).
@@ -476,14 +492,14 @@ async fn answer(bytes: &[u8], requests: &async_channel::Sender<Request>) -> (Opt
 }
 
 async fn answer_at(bytes: &[u8], requests: &async_channel::Sender<Request>, arrived: std::time::Instant) -> (Option<&'static str>, String) {
-    let body = match parse_body(bytes) { Ok(b) => b, Err(e) => return (None, e) };
+    let body = match parse_body(bytes) { Ok(b) => b, Err(e) => return (Some("bad_request"), e) };
     let path = (body.verb == "shot").then(|| body.args.first().cloned()).flatten();
-    if body.verb == "shot" && path.is_none() { return (None, "erro: shot precisa de um caminho de arquivo".into()); }
+    if body.verb == "shot" && path.is_none() { return (Some("bad_request"), "erro: shot precisa de um caminho de arquivo".into()); }
     let verb_is_login = body.verb == "login";
     let rx = if let Some(cdp) = body.cdp {
-        if body.verb == "upload" { return (None, "erro: upload só no navegador da sessão: a página de fora (--cdp) não tem sessão que confira o arquivo".into()); }
-        if body.tab.is_some() { return (None, "erro: --cdp nao tem abas: escolha a pagina com --alvo <trecho da url>".into()); }
-        match super::external::submit(&cdp, body.alvo, body.verb, body.args) { Ok(rx) => rx, Err(e) => return (None, e) }
+        if body.verb == "upload" { return (Some("bad_request"), "erro: upload só no navegador da sessão: a página de fora (--cdp) não tem sessão que confira o arquivo".into()); }
+        if body.tab.is_some() { return (Some("bad_request"), "erro: --cdp nao tem abas: escolha a pagina com --alvo <trecho da url>".into()); }
+        match super::external::submit(&cdp, body.alvo, body.verb, body.args) { Ok(rx) => rx, Err((code, e)) => return (Some(code), e) }
     } else {
         let (tx, rx) = oneshot::channel();
         // Sem prazo no pedido (o CLI), vale o que este servidor espera pelo app: o verbo nunca roda depois da resposta.
@@ -496,7 +512,7 @@ async fn answer_at(bytes: &[u8], requests: &async_channel::Sender<Request>, arri
     // `login` espera a pessoa aprovar no painel e, às vezes, escolher o perfil.
     let secs = if verb_is_login { LOGIN_SECS } else { REPLY_SECS };
     let text = match tokio::time::timeout(Duration::from_secs(secs), rx).await {
-        Err(_) if verb_is_login => format!("erro: o login nao terminou no painel em {secs}s (aprovacao ou escolha de perfil pendente)"),
+        Err(_) if verb_is_login => return (Some("login_not_approved"), format!("erro: o login nao terminou no painel em {secs}s (aprovacao ou escolha de perfil pendente)")),
         Err(_) => return (Some("app_no_answer"), format!("erro: o app nao respondeu em {secs}s")),
         Ok(Err(_)) => return (Some("cdp_closed"), "erro: o navegador fechou no meio do comando".into()),
         Ok(Ok(Reply::Error(code, text))) => return (Some(code), text),
@@ -506,12 +522,14 @@ async fn answer_at(bytes: &[u8], requests: &async_channel::Sender<Request>, arri
             // Fora da thread da interface: disco lento não trava a janela.
             match tokio::task::spawn_blocking({ let path = path.clone(); move || std::fs::write(path, png) }).await {
                 Ok(Ok(())) => format!("ok: shot {path}"),
-                Ok(Err(e)) => format!("erro: shot {path}: {e}"),
-                Err(e) => format!("erro: shot {path}: {e}"),
+                Ok(Err(e)) => return (Some("shot_write_failed"), format!("erro: shot {path}: {e}")),
+                Err(e) => return (Some("shot_write_failed"), format!("erro: shot {path}: {e}")),
             }
         }
     };
-    (None, text)
+    // Recusa do app atual sem código próprio: com o código genérico, o servidor não a confunde com app antigo.
+    let code = text.starts_with("erro:").then_some("unclassified");
+    (code, text)
 }
 
 #[cfg(test)]
@@ -701,12 +719,28 @@ mod tests {
             ui.await.unwrap();
         });
         let key = "http://127.0.0.1:18865::proof-native";
-        write_sidecar(key, "http://example.test/one?raw=1&token=sensitive-query-value#anchor", "Primeira");
+        let tabs = [
+            (1, "http://example.test/one?raw=1&token=sensitive-query-value#anchor", "Primeira"),
+            (3, "http://example.test/three?page_ticket=sensitive-query-value", "Terceira"),
+        ];
+        write_sidecar_tabs(key, &tabs, 3);
         let path = dir.join(format!("{}.json", sidecar_name(key)));
         let read = || serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap();
+        let both = read();
+        assert_eq!(both["ativa"], 3);
+        assert_eq!(both["url"], "http://example.test/three", "o topo é a ativa");
+        assert_eq!(both["targetId"], Value::Null);
+        let abas = both["abas"].as_array().unwrap();
+        assert_eq!(abas.iter().map(|a| a["id"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(abas.iter().map(|a| a["url"].as_str().unwrap()).collect::<Vec<_>>(), ["http://example.test/one?raw=1#anchor", "http://example.test/three"]);
+        assert_eq!(abas.iter().map(|a| a["titulo"].as_str().unwrap()).collect::<Vec<_>>(), ["Primeira", "Terceira"]);
+        assert!(abas.iter().all(|a| a["targetId"].is_null()));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("sensitive-query-value"));
+        write_sidecar(key, "http://example.test/one?raw=1&token=sensitive-query-value#anchor", "Primeira");
         let first = read();
         assert_eq!(first["url"], "http://example.test/one?raw=1#anchor");
         assert_eq!(first["abas"][0]["url"], first["url"]);
+        assert_eq!(first["abas"].as_array().unwrap().len(), 1);
         assert_eq!(first["targetId"], Value::Null);
         assert_eq!(first["abas"][0]["targetId"], Value::Null);
         assert_eq!(first["ativa"], 1);
@@ -950,6 +984,67 @@ mod tests {
         let head = response_head(&mut client).await;
         assert!(head.starts_with("HTTP/1.1 200 ") && head.contains("\r\nx-hangar-browser-code: page_gone\r\n"), "{head}");
         task.await.unwrap();
+    }
+
+    /// Toda recusa `erro:` do `/cmd` sai com a causa no cabeçalho: sem ela o servidor a conta como app antigo.
+    #[tokio::test]
+    async fn cmd_code_of_http_refusals() {
+        let cmd = |auth: &str, path: &str, length: usize, body: &str| format!("POST {path} HTTP/1.1\r\nAuthorization: Bearer {auth}\r\nContent-Length: {length}\r\n\r\n{body}");
+        for (request, status, code) in [
+            (cmd("zzz", "/cmd", 2, "{}"), 401, "token_refused"),
+            (cmd("component-proof", "/nada", 2, "{}"), 404, "bad_request"),
+            (cmd("component-proof", "/cmd", 1, "{"), 200, "bad_request"),
+            (cmd("zzz", "/cmd", BODY_MAX + 1, ""), 413, "command_too_large"),
+        ] {
+            let (mut client, _ui, task) = component_request(&request).await;
+            let head = response_head(&mut client).await;
+            assert!(head.starts_with(&format!("HTTP/1.1 {status} ")) && head.contains(&format!("\r\nx-hangar-browser-code: {code}\r\n")), "{request}: {head}");
+            task.await.unwrap();
+        }
+        let (requests, _ui) = async_channel::unbounded();
+        assert_eq!(answer(br#"{"chave":"k","verbo":"shot"}"#, &requests).await, (Some("bad_request"), "erro: shot precisa de um caminho de arquivo".to_owned()));
+        // `/cdp/browser` fora do Linux responde 501, e a causa vai junto.
+        assert_eq!(refusal_code(501), Some("bad_request"));
+        // Página de fora (`--cdp`) num endereço que não é loopback: recusada na entrada, com a causa.
+        let (code, text) = answer(br#"{"cdp":"http://example.com:9222","verbo":"url"}"#, &requests).await;
+        assert_eq!(code, Some("bad_request"), "{text}");
+        assert!(text.starts_with("erro: --cdp"), "{text}");
+    }
+
+    /// Relógio pausado: os 110 s do login passam sem esperar.
+    #[tokio::test(start_paused = true)]
+    async fn cmd_code_of_login_never_finished() {
+        let (requests, ui) = async_channel::unbounded();
+        let app = async {
+            let Ok(Request::Command { reply, .. }) = ui.recv().await else { panic!("esperava comando") };
+            tokio::time::sleep(Duration::from_secs(LOGIN_SECS + 10)).await;
+            drop(reply);
+        };
+        let ((code, text), ()) = futures::join!(answer(br#"{"chave":"k","verbo":"login","args":["github.com"]}"#, &requests), app);
+        assert_eq!(code, Some("login_not_approved"));
+        assert!(text.starts_with("erro: o login nao terminou no painel em 110s"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn cmd_code_of_unwritten_shot() {
+        let (requests, ui) = async_channel::unbounded();
+        let path = std::env::temp_dir().join(format!("hangar-shot-sem-pasta-{}", std::process::id())).join("a.png");
+        let body = json!({"chave": "k", "verbo": "shot", "args": [path.to_string_lossy()]}).to_string();
+        let app = async { let Ok(Request::Command { reply, .. }) = ui.recv().await else { panic!("esperava comando") }; reply.send(Reply::Png(vec![1])).ok().unwrap(); };
+        let ((code, text), ()) = futures::join!(answer(body.as_bytes(), &requests), app);
+        assert_eq!(code, Some("shot_write_failed"), "{text}");
+        assert!(text.starts_with("erro: shot "), "{text}");
+    }
+
+    /// Recusa em texto sem código próprio sai com o genérico; resposta de sucesso segue sem código.
+    #[tokio::test]
+    async fn cmd_code_of_a_refusal_without_its_own_code() {
+        for (sent, expected) in [("erro: upload precisa de arquivo", Some("unclassified")), ("ok: http://a/", None)] {
+            let (requests, ui) = async_channel::unbounded();
+            let app = async { let Ok(Request::Command { reply, .. }) = ui.recv().await else { panic!("esperava comando") }; reply.send(Reply::Text(sent.into())).ok().unwrap(); };
+            let ((code, text), ()) = futures::join!(answer(br#"{"chave":"k","verbo":"url"}"#, &requests), app);
+            assert_eq!((code, text.as_str()), (expected, sent));
+        }
     }
 
     #[tokio::test]

@@ -18,7 +18,27 @@ sem eles, a opção aparece desligada com o motivo.
 ## O agente usa o mesmo navegador
 
 Quando o agente abre uma página, clica ou preenche um formulário, é neste navegador. Você vê tudo
-acontecendo e pode mexer junto. Não há abas: é um navegador por sessão.
+acontecendo e pode mexer junto.
+
+## Abas
+
+O navegador de cada sessão tem até 8 abas, numa faixa acima da barra de endereço. Clique em **+** ou
+aperte **Ctrl+T** para abrir uma aba, **Ctrl+W** para fechar a que está na frente e **Ctrl+Tab** (ou
+**Ctrl+Shift+Tab**) para passar de uma para outra. Link que abriria outra janela vira uma aba nova no
+fim da faixa; com as 8 abas abertas, ele abre na aba da frente. Fechar a última aba fecha o navegador.
+
+A aba da frente é a mesma para você e para o agente: trocar de aba muda onde ele mexe a seguir. Quando
+o agente precisa olhar outra página sem tirar a sua da frente, ele usa uma aba escondida, e a faixa
+marca com um robozinho a aba onde ele mexeu por último.
+
+## Downloads
+
+O arquivo que uma página baixa vai para a sua pasta Downloads. Uma linha abaixo da barra mostra o
+andamento, com **Cancelar**; quando termina, ela mostra **Abrir** e **Mostrar na pasta**. Se já existe
+um arquivo com o mesmo nome, o novo ganha um número no fim, como `(1)`.
+
+O botão de downloads, na barra, lista o que foi baixado nesta sessão. Abrir um programa ou script
+pede a sua confirmação antes. O agente também fica sabendo onde o arquivo foi salvo.
 
 ## Mostrar um pedaço da página ao agente
 

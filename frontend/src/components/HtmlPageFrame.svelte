@@ -1,14 +1,15 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import * as m from '../paraglide/messages';
-  import { baseOf, fetchPageSource, fileAuthHeader, frameHeight, pageExpandable, pageFetchState, pageUrls, parseHostMessage, reservedHeight,
-    themedPageDocument, type HtmlPageRef, type PageFetchState } from '@hangar/core';
+  import { baseOf, fetchPageSource, fileAuthHeader, frameHeight, pageExpandable, pageFetchState, pageSandbox, pageUrls, parseHostMessage,
+    reservedHeight, themedPageDocument, type HtmlPageRef, type PageFetchState } from '@hangar/core';
   import { useSessionServer } from '../lib/sessionServer';
   import { desktop } from '../lib/desktop.svelte';
-  import { openPageLink, pageVariables, postTheme, readScheme } from '../lib/pageHost';
+  import { openPageLink, pageGesture, pageVariables, postTheme, readScheme } from '../lib/pageHost';
   import HtmlPageDialog from './HtmlPageDialog.svelte';
   import IconMaximize from './icons/IconMaximize.svelte';
   import { getRouteBaseUrl } from '../lib/auth';
+  import { copyText } from '../lib/clipboard';
   import { useFollowTail } from '../lib/followTail';
 
   let { page, sessionName }: { page: HtmlPageRef; sessionName: string } = $props();
@@ -66,6 +67,8 @@
     const msg = parseHostMessage(e.data);
     if (msg?.kind === 'height') reported = msg.height;
     else if (msg?.kind === 'link') openPageLink(msg.url);
+    // Só com gesto do leitor na própria página: sozinha ela não troca a área de transferência.
+    else if (msg?.kind === 'copy' && pageGesture(frame)) void copyText(msg.text);
   }
 
   $effect(() => {
@@ -107,8 +110,9 @@
   class:backed={!desktop.atual && (status === 'ready' || status === 'loading')} aria-busy={status === 'loading'}>
   {#if status === 'ready'}
     <!-- Sem allow-same-origin: a página roda em origem opaca, longe do token e do localStorage do app.
-         Sem allow-popups: link só abre pela ponte ui/open-link, com gesto do leitor. -->
-    <iframe bind:this={frame} title={page.title} srcdoc={doc} sandbox="allow-scripts"
+         Sem allow-popups: link só abre pela ponte ui/open-link, com gesto do leitor. alert/confirm/prompt funcionam;
+         formulário só com a ponte do servidor que segura o envio na página (pageSandbox). -->
+    <iframe bind:this={frame} title={page.title} srcdoc={doc} sandbox={pageSandbox(doc)}
       referrerpolicy="no-referrer" style:color-scheme={page.ownTheme ? 'normal' : scheme}></iframe>
     {#if fullscreen}
       <button type="button" class="expand" aria-label={m.page_fullscreen()} title={m.page_fullscreen()}

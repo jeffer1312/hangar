@@ -5,7 +5,7 @@ use std::{
     collections::{HashMap, HashSet},
     future::Future,
     io::{BufRead, BufReader, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::Child,
     rc::{Rc, Weak},
     sync::{
@@ -20,6 +20,7 @@ use gpui_kit::{BackgroundExecutor, ForegroundExecutor, Task};
 use serde_json::{Value, json};
 
 use super::launch;
+use crate::browser::{downloads, model};
 
 type Reply = Result<Value, String>;
 type Handler = Rc<RefCell<dyn FnMut(Value)>>;
@@ -137,6 +138,7 @@ pub struct Browser {
     /// Porta do SOCKS de um servidor remoto → contexto com esse proxy, um só para todas as sessões dele: os cookies de
     /// `localhost` de lá não se misturam com os daqui. Vivem enquanto o processo vive.
     proxied: RefCell<HashMap<u16, Shared<LocalBoxFuture<'static, Result<String, String>>>>>,
+    downloads: RefCell<Downloads>,
     _drain: RefCell<Option<Task<()>>>,
 }
 
@@ -152,6 +154,111 @@ impl Kind {
     fn scale(self) -> u32 { match self { Kind::Panel => 1, Kind::Pages => 2 } }
 
     fn folder(self) -> &'static str { match self { Kind::Panel => "chromium", Kind::Pages => "chromium-pages" } }
+
+    /// Só o painel baixa: as páginas da conversa recusam.
+    fn downloads(self) -> bool { self == Kind::Panel }
+}
+
+/// Downloads do Chromium do painel: o arquivo nasce em `<preparo>/<guid>` e, concluído, vai para a pasta Downloads com
+/// nome limpo e único. Mora no `Browser`, não na sessão: o andamento chega sem sessão, e o download segue depois que a
+/// aba fecha.
+struct Downloads {
+    /// Pasta final e a de preparo dentro dela; sem elas o download é negado e nada é acompanhado.
+    dirs: Option<(PathBuf, PathBuf)>,
+    /// Alvo de uma aba → quem recebe os downloads dela.
+    owners: HashMap<String, Owner>,
+    /// Alvo → a página que o abriu.
+    openers: HashMap<String, String>,
+    /// Alvos que já mostraram um documento.
+    shown: HashSet<String>,
+    /// Sessão → alvo: o `Page.downloadWillBegin` só traz a sessão.
+    sessions: HashMap<String, String>,
+    /// Quadro filho (iframe) → alvo da aba onde ele está, pelo `Page.frameAttached` da aba. O
+    /// `Browser.downloadWillBegin` de um iframe de outro site traz só o quadro: sem isto ele não teria dona.
+    frames: HashMap<String, String>,
+    /// guid → dona e o estado. A dona é copiada no início: a aba pode fechar no meio, e o andamento e o Cancelar (que
+    /// pede o contexto) ainda são dela. Sem dona ainda: o aviso da página não chegou.
+    active: HashMap<String, (Option<Owner>, model::Download)>,
+    /// Cancelados por não ter aba dona, ou negados sem pasta de preparo: o resto do andamento deles é ignorado.
+    refused: HashSet<String>,
+    /// Procura a pasta de preparo de novo enquanto ela falta; o teste troca por uma que não toca o disco.
+    find_dirs: fn() -> Result<(PathBuf, PathBuf), String>,
+    diary: fn(&str),
+}
+
+#[derive(Clone)]
+struct Owner {
+    sink: Rc<dyn Fn(model::Download)>,
+    context: Option<String>,
+}
+
+impl Downloads {
+    fn new() -> Self {
+        Downloads { dirs: None, owners: HashMap::new(), openers: HashMap::new(), shown: HashSet::new(), sessions: HashMap::new(),
+            frames: HashMap::new(), active: HashMap::new(), refused: HashSet::new(), find_dirs: staging_dirs, diary: diary_line }
+    }
+}
+
+fn diary_line(line: &str) {
+    eprintln!("{line}");
+    crate::log_line(line);
+}
+
+/// `Browser.setDownloadBehavior`: com pasta de preparo o Chromium grava `<pasta>/<guid>` e avisa o andamento; sem ela,
+/// nega. `watch` (o painel): negado ainda avisa o início, para a aba mostrar a falha e a pasta ser procurada de novo.
+/// Por contexto: o de um servidor remoto não herda o do perfil.
+fn download_behavior(staging: Option<&str>, watch: bool, context: Option<&str>) -> Value {
+    let mut params = match staging {
+        Some(path) => json!({"behavior": "allowAndName", "downloadPath": path, "eventsEnabled": true}),
+        None if watch => json!({"behavior": "deny", "eventsEnabled": true}),
+        None => json!({"behavior": "deny"}),
+    };
+    if let Some(context) = context { params["browserContextId"] = context.into(); }
+    params
+}
+
+/// A pasta Downloads e a de preparo deste processo (`downloads::staging_dirs`). Sem ela, o download é negado.
+fn staging_dirs() -> Result<(PathBuf, PathBuf), String> {
+    match downloads::staging_dirs() {
+        // O caminho vai ao Chromium em JSON: fora de UTF-8 não dá para dizer.
+        Ok((dest, staging)) if staging.to_str().is_some() => Ok((dest, staging)),
+        Ok(_) => Err("pasta de downloads fora de UTF-8".into()),
+        Err(e) => Err(format!("sem pasta de preparo dos downloads ({e})")),
+    }
+}
+
+fn new_download(guid: &str, params: &Value, state: model::DownloadState) -> model::Download {
+    model::Download { guid: guid.to_owned(), file: downloads::clean_name(params["suggestedFilename"].as_str().unwrap_or("")),
+        url: params["url"].as_str().unwrap_or("").to_owned(), received: 0, total: None, state }
+}
+
+/// O guid vira nome de arquivo na pasta de preparo: só o formato que o Chromium usa.
+fn valid_guid(guid: &str) -> bool { !guid.is_empty() && guid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') }
+
+impl Downloads {
+    /// Dona de um download que nasceu no alvo `frame`, e o alvo vazio a fechar. Alvo que já mostrou um documento é o
+    /// dono; página que uma aba abriu e que não mostrou nada (link `_blank` que virou download) devolve à aba e fecha.
+    /// Iframe conhecido conta como a aba onde está.
+    fn owner_of(&self, frame: &str) -> Option<(String, Option<String>)> {
+        let frame = self.frames.get(frame).map_or(frame, String::as_str);
+        let owned = self.owners.contains_key(frame);
+        if owned && self.shown.contains(frame) { return Some((frame.to_owned(), None)); }
+        if let Some(opener) = self.openers.get(frame).filter(|o| o.as_str() != frame && self.owners.contains_key(o.as_str())) {
+            return Some((opener.clone(), Some(frame.to_owned())));
+        }
+        owned.then(|| (frame.to_owned(), None))
+    }
+}
+
+/// Arquivo concluído na pasta de preparo → Downloads, com nome único.
+fn settle(dest: &Path, name: &str, from: &Path, diary: fn(&str)) -> model::DownloadState {
+    match downloads::settle(dest, name, from) {
+        Ok((path, left)) => {
+            if let Some(e) = left { diary(&format!("[nav] download copiado para {}, mas o arquivo de preparo ficou: {e}", path.display())); }
+            model::DownloadState::Completed { path }
+        }
+        Err(e) => model::DownloadState::Failed { reason: e.to_string() },
+    }
 }
 
 thread_local! {
@@ -168,7 +275,7 @@ impl Browser {
         // Cookies trazidos do Chrome são do perfil do painel; o das páginas nem guarda login.
         let carry = (kind == Kind::Panel).then(|| super::carry::prepare(&profile)).flatten();
         let browser = Self::spawn(bin, &profile, kind.scale(), executor)?;
-        let handshake = browser.handshake(bin, kind, background).boxed_local().shared();
+        let handshake = browser.handshake(bin, background, kind).boxed_local().shared();
         if let Some(copy) = carry {
             let (ready, weak, background) = (handshake.clone(), Rc::downgrade(&browser), background.clone());
             executor.spawn(async move {
@@ -197,17 +304,21 @@ impl Browser {
 
     /// As chamadas saem já, nesta ordem: o `getTargets` chega antes de qualquer `createTarget` de quem vier depois, e
     /// as abas iniciais continuam sendo só as do nascimento.
-    fn handshake(self: &Rc<Self>, bin: &Path, kind: Kind, background: &BackgroundExecutor) -> impl Future<Output = Result<(), String>> + use<> {
+    fn handshake(self: &Rc<Self>, bin: &Path, background: &BackgroundExecutor, kind: Kind) -> impl Future<Output = Result<(), String>> + use<> {
         let version = self.call(None, "Browser.getVersion", json!({}));
         let discover = self.call(None, "Target.setDiscoverTargets", json!({"discover": true}));
         let targets = self.call(None, "Target.getTargets", json!({}));
-        // Sem a negação o download cai na pasta do usuário sem ninguém pedir: faz parte do aperto de mão, com o mesmo prazo.
-        let deny = self.call(None, "Browser.setDownloadBehavior", json!({"behavior": "deny"}));
+        // Sem isto o download cai na pasta do usuário sem ninguém acompanhar: no painel ele vai à pasta de preparo e é
+        // acompanhado aqui; nas páginas da conversa, negado. Faz parte do aperto de mão, com o mesmo prazo.
+        let dirs = kind.downloads().then(|| staging_dirs().inspect_err(|e| diary_line(&format!("[nav] {e}: download negado"))).ok()).flatten();
+        let behavior = download_behavior(dirs.as_ref().and_then(|(_, staging)| staging.to_str()), kind.downloads(), None);
+        self.downloads.borrow_mut().dirs = dirs;
+        let downloads = self.call(None, "Browser.setDownloadBehavior", behavior);
         let (weak, timer, bin) = (Rc::downgrade(self), background.timer(LAUNCH_WAIT), bin.display().to_string());
         async move {
             let answers = async {
                 let version = version.await?;
-                let (_, targets, _) = (discover.await?, targets.await?, deny.await?);
+                let (_, targets, _) = (discover.await?, targets.await?, downloads.await?);
                 if let Some(browser) = weak.upgrade() {
                     let needs_override = kind == Kind::Panel
                         && crate::browser::control::desktop_agent(&version)["userAgent"].as_str().is_some_and(|u| !u.is_empty());
@@ -256,7 +367,8 @@ impl Browser {
         let browser = Rc::new(Browser {
             wire, scale, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(), ready: RefCell::new(None),
-            version: RefCell::new(Value::Null), auto_sessions: RefCell::default(), proxied: RefCell::default(), _drain: RefCell::new(None),
+            version: RefCell::new(Value::Null), auto_sessions: RefCell::default(), proxied: RefCell::default(),
+            downloads: RefCell::new(Downloads::new()), _drain: RefCell::new(None),
         });
         let weak = Rc::downgrade(&browser);
         *browser._drain.borrow_mut() = Some(executor.spawn(async move {
@@ -292,6 +404,14 @@ impl Browser {
             async move {
                 let created = call.await.and_then(|r| r["browserContextId"].as_str().map(str::to_owned).ok_or_else(|| "createBrowserContext sem id".into()));
                 if created.is_err() && let Some(browser) = weak.upgrade() { browser.proxied.borrow_mut().remove(&port); }
+                // O download é por contexto: o do servidor remoto não herda o do perfil. A pasta é lida agora: ela pode ter
+                // voltado enquanto o contexto nascia.
+                if let Ok(context) = &created && let Some(browser) = weak.upgrade() {
+                    let staging = browser.downloads.borrow().dirs.as_ref().and_then(|(_, staging)| staging.to_str().map(str::to_owned));
+                    let behavior = browser.call(None, "Browser.setDownloadBehavior", download_behavior(staging.as_deref(), true, Some(context.as_str())));
+                    drop(browser);
+                    if let Err(e) = behavior.await { diary_line(&format!("[nav] download no contexto do servidor remoto: {e}")); }
+                }
                 created
             }.boxed_local().shared()
         }).clone();
@@ -316,6 +436,23 @@ impl Browser {
     #[cfg(test)]
     pub(super) fn pid(&self) -> Option<u32> { lock(&self.wire.child).as_ref().map(Child::id) }
 
+    /// Pastas de download num lugar descartável, e o diário num registro do teste.
+    #[cfg(test)]
+    pub(crate) fn contract_downloads(&self, dest: PathBuf, staging: PathBuf, diary: fn(&str)) {
+        let mut downloads = self.downloads.borrow_mut();
+        downloads.dirs = Some((dest, staging));
+        downloads.diary = diary;
+    }
+
+    /// Sem pasta de preparo, procurada de novo por `find` a cada download.
+    #[cfg(test)]
+    pub(crate) fn contract_no_staging(&self, find: fn() -> Result<(PathBuf, PathBuf), String>, diary: fn(&str)) {
+        let mut downloads = self.downloads.borrow_mut();
+        downloads.dirs = None;
+        downloads.find_dirs = find;
+        downloads.diary = diary;
+    }
+
     pub fn port(&self) -> Port { Port(self.wire.clone()) }
 
     pub fn own(&self, target: &str, owned: bool) {
@@ -326,12 +463,163 @@ impl Browser {
 
     pub fn crashed(&self, target: &str) -> bool { self.crashed.borrow().contains(target) }
 
+    /// Os downloads que nascem em `target` (ou na página vazia que ele abriu só para baixar) vão a `sink`. `context`: o
+    /// contexto do alvo, que o `cancelDownload` pede.
+    pub fn take_downloads(&self, target: &str, context: Option<&str>, sink: impl Fn(model::Download) + 'static) {
+        self.downloads.borrow_mut().owners.insert(target.to_owned(), Owner { sink: Rc::new(sink), context: context.map(str::to_owned) });
+    }
+
+    /// Página do Chromium do painel que nenhum motor vai adotar: fecha, se o processo ainda existe.
+    pub fn close_orphan(target: &str) {
+        if let Some(browser) = Self::current(Kind::Panel) { drop(browser.call(None, "Target.closeTarget", json!({"targetId": target}))); }
+    }
+
+    /// A aba saiu: download novo nela não tem mais dona. O que ela já baixava segue com a dona copiada no início.
+    pub fn drop_downloads(&self, target: &str) { self.downloads.borrow_mut().owners.remove(target); }
+
+    /// O alvo já mostrava um documento quando foi adotado: download nele é dele, não de quem o abriu.
+    pub fn mark_shown(&self, target: &str) { self.downloads.borrow_mut().shown.insert(target.to_owned()); }
+
+    /// O botão Cancelar do painel; o `Browser.downloadProgress` `canceled` avisa a aba. O contexto vem do início do
+    /// download: a aba que o pediu pode já ter fechado. O pedido sai já; o futuro diz se o Chromium recusou.
+    pub fn cancel_download(&self, guid: &str) -> impl Future<Output = Result<(), String>> + use<> {
+        let context = self.downloads.borrow().active.get(guid).and_then(|(owner, _)| owner.as_ref()?.context.clone());
+        let mut params = json!({"guid": guid});
+        if let Some(context) = context { params["browserContextId"] = context.into(); }
+        let call = self.call(None, "Browser.cancelDownload", params);
+        async move { call.await.map(|_| ()) }
+    }
+
+    /// A pasta de preparo voltou: o perfil e cada contexto de servidor remoto já criado passam a baixar nela.
+    fn allow_downloads(&self, dirs: (PathBuf, PathBuf)) {
+        let staging = dirs.1.to_str().map(str::to_owned);
+        let diary = self.downloads.borrow().diary;
+        self.downloads.borrow_mut().dirs = Some(dirs);
+        let proxied: Vec<String> = self.proxied.borrow().values().filter_map(|c| c.peek()?.as_ref().ok().cloned()).collect();
+        for context in std::iter::once(None).chain(proxied.iter().map(|c| Some(c.as_str()))) {
+            self.wire.send(None, "Browser.setDownloadBehavior", download_behavior(staging.as_deref(), true, context), Some(Box::new(move |reply| {
+                if let Err(e) = reply { diary(&format!("[nav] a pasta de preparo voltou, mas o download segue negado: {e}")); }
+            })));
+        }
+    }
+
+    /// `Page.downloadWillBegin` traz a sessão (a aba que pediu); `Browser.downloadWillBegin`, o quadro, que no frame
+    /// principal é o próprio alvo. Os dois chegam; o primeiro que achar dona decide.
+    fn download_begins(&self, params: &Value, frame: Option<&str>) {
+        let Some(guid) = params["guid"].as_str().filter(|g| valid_guid(g)) else { return };
+        let mut downloads = self.downloads.borrow_mut();
+        if downloads.refused.contains(guid) { return; }
+        let found = frame.and_then(|f| downloads.owner_of(f)).and_then(|(o, empty)| Some((downloads.owners.get(&o)?.clone(), empty)));
+        if downloads.dirs.is_none() {
+            // Sem pasta de preparo o Chromium já negou este: a aba vê a falha, e a pasta é procurada de novo para o próximo.
+            let Some((owner, empty)) = found else { return };
+            downloads.refused.insert(guid.to_owned());
+            let (find, diary) = (downloads.find_dirs, downloads.diary);
+            drop(downloads);
+            let reason = match find() {
+                Ok(dirs) => { self.allow_downloads(dirs); "a pasta de downloads voltou: baixe de novo".to_owned() }
+                Err(e) => e,
+            };
+            diary(&format!("[nav] download {guid} negado: {reason}"));
+            if let Some(empty) = empty { drop(self.call(None, "Target.closeTarget", json!({"targetId": empty}))); }
+            return (owner.sink)(new_download(guid, params, model::DownloadState::Failed { reason }));
+        }
+        let entry = downloads.active.entry(guid.to_owned()).or_insert_with(|| (None, new_download(guid, params, model::DownloadState::InProgress)));
+        if entry.0.is_some() { return; }
+        let Some((owner, empty)) = found else { return };
+        entry.0 = Some(owner.clone());
+        let download = entry.1.clone();
+        drop(downloads);
+        if let Some(empty) = empty { drop(self.call(None, "Target.closeTarget", json!({"targetId": empty}))); }
+        (owner.sink)(download);
+    }
+
+    fn download_progress(&self, params: &Value) {
+        let Some(guid) = params["guid"].as_str().filter(|g| valid_guid(g)) else { return };
+        let mut downloads = self.downloads.borrow_mut();
+        let state = params["state"].as_str().unwrap_or("inProgress");
+        let finished = state != "inProgress";
+        if downloads.refused.contains(guid) {
+            if finished {
+                downloads.refused.remove(guid);
+                if let Some((_, staging)) = &downloads.dirs { let _ = std::fs::remove_file(staging.join(guid)); }
+            }
+            return;
+        }
+        let Some((dest, staging)) = downloads.dirs.clone() else { return };
+        let partial = staging.join(guid);
+        let owner = downloads.active.get(guid).and_then(|(owner, _)| owner.clone());
+        let Some(owner) = owner else {
+            // Nenhuma aba pediu: a página da conversa aberta por endereço, ou um quadro que nenhuma aba conhece.
+            downloads.active.remove(guid);
+            if finished { let _ = std::fs::remove_file(&partial); } else { downloads.refused.insert(guid.to_owned()); }
+            let diary = downloads.diary;
+            drop(downloads);
+            diary(&format!("[nav] download sem aba dona cancelado: {guid}"));
+            drop(self.call(None, "Browser.cancelDownload", json!({"guid": guid})));
+            return;
+        };
+        let diary = downloads.diary;
+        let Some((_, download)) = downloads.active.get_mut(guid) else { return };
+        download.received = params["receivedBytes"].as_f64().map_or(download.received, |b| b as u64);
+        download.total = params["totalBytes"].as_f64().filter(|b| *b > 0.).map(|b| b as u64);
+        download.state = match state {
+            // Concluir é um `rename` na mesma partição; a cópia de reserva, rara, roda aqui mesmo.
+            "completed" => settle(&dest, &download.file, &partial, diary),
+            "canceled" => { let _ = std::fs::remove_file(&partial); model::DownloadState::Canceled }
+            _ => model::DownloadState::InProgress,
+        };
+        let download = download.clone();
+        if finished { downloads.active.remove(guid); }
+        if let model::DownloadState::Failed { reason } = &download.state { diary(&format!("[nav] download {guid} nao foi para Downloads: {reason}")); }
+        drop(downloads);
+        (owner.sink)(download);
+    }
+
     /// Fecha as abas que nasceram com o processo, depois que já existe outra (sem nenhuma o Chromium sairia).
     pub fn close_initial(&self) {
         for target in self.initial.take() { drop(self.call(None, "Target.closeTarget", json!({"targetId": target}))); }
     }
 
-    fn closed(&self) { self.notify(CLOSED, Value::Null); }
+    /// O pipe fechou: o Chromium saiu e levou os downloads em curso. Cada um vira falha na aba dona (sem isso a linha
+    /// ficaria em "baixando" para sempre), e o arquivo de preparo dele sai.
+    fn closed(&self) {
+        let (ended, staging, diary) = {
+            let mut downloads = self.downloads.borrow_mut();
+            downloads.refused.clear();
+            let staging = downloads.dirs.as_ref().map(|(_, staging)| staging.clone());
+            (downloads.active.drain().collect::<Vec<_>>(), staging, downloads.diary)
+        };
+        for (guid, (owner, mut download)) in ended {
+            if let Some(staging) = &staging { let _ = std::fs::remove_file(staging.join(&guid)); }
+            diary(&format!("[nav] download {guid} interrompido: o Chromium fechou"));
+            let Some(owner) = owner else { continue };
+            download.state = model::DownloadState::Failed { reason: "o navegador fechou".into() };
+            (owner.sink)(download);
+        }
+        self.notify(CLOSED, Value::Null);
+    }
+
+    /// A aba da sessão começou um download, mostrou um documento (download depois disso é dela) ou ganhou/perdeu um
+    /// iframe (download nele é dela).
+    fn page_event(&self, session: &str, method: &str, params: &Value) {
+        let Some(target) = self.downloads.borrow().sessions.get(session).cloned() else { return };
+        if method == "Page.downloadWillBegin" { return self.download_begins(params, Some(&target)); }
+        let mut downloads = self.downloads.borrow_mut();
+        match method {
+            "Page.frameAttached" => if let Some(id) = params["frameId"].as_str() { downloads.frames.insert(id.to_owned(), target); },
+            // `swap`: o quadro só mudou de processo (virou iframe de outro site) e continua na aba.
+            "Page.frameDetached" => if params["reason"] != "swap" && let Some(id) = params["frameId"].as_str() { downloads.frames.remove(id); },
+            _ => {
+                let frame = &params["frame"];
+                if !frame["parentId"].is_null() {
+                    if let Some(id) = frame["id"].as_str() { downloads.frames.insert(id.to_owned(), target); }
+                } else if !matches!(frame["url"].as_str(), None | Some("" | "about:blank")) {
+                    downloads.shown.insert(target);
+                }
+            }
+        }
+    }
 
     fn notify(&self, method: &str, params: Value) {
         // Clonados antes de chamar: o ouvinte pode registrar outro sem o mapa estar emprestado.
@@ -348,24 +636,41 @@ impl Browser {
         if method == "Target.targetDestroyed" && let Some(id) = params["targetId"].as_str() {
             self.owned.borrow_mut().remove(id);
             self.auto_sessions.borrow_mut().remove(id);
+            let mut downloads = self.downloads.borrow_mut();
+            downloads.openers.remove(id);
+            downloads.shown.remove(id);
+            downloads.frames.retain(|_, tab| tab != id);
+        }
+        if matches!(method, "Target.targetCreated" | "Target.targetInfoChanged")
+            && let (Some(id), Some(opener)) = (params["targetInfo"]["targetId"].as_str(), params["targetInfo"]["openerId"].as_str().filter(|o| !o.is_empty())) {
+            self.downloads.borrow_mut().openers.insert(id.to_owned(), opener.to_owned());
         }
         let Some(session) = message["sessionId"].as_str() else {
-            // Alvo pausado pelo `Target.setAutoAttach`: aplica o User-Agent Hangar antes de liberar a 1ª requisição.
-            if method == "Target.attachedToTarget" && params["waitingForDebugger"] == true
-                && let Some(sid) = params["sessionId"].as_str() {
-                if params["targetInfo"]["type"] == "page" && let Some(tid) = params["targetInfo"]["targetId"].as_str() {
-                    let agent = crate::browser::control::desktop_agent(&self.version.borrow());
-                    if agent["userAgent"].as_str().is_some_and(|u| !u.is_empty()) {
-                        self.wire.send(Some(sid), "Emulation.setUserAgentOverride", agent, None);
-                    }
-                    if let Some(old) = self.auto_sessions.borrow_mut().insert(tid.to_owned(), sid.to_owned()) {
-                        self.wire.send(None, "Target.detachFromTarget", json!({"sessionId": old}), None);
+            match method {
+                "Browser.downloadWillBegin" => self.download_begins(&params, params["frameId"].as_str()),
+                "Browser.downloadProgress" => self.download_progress(&params),
+                // Alvo pausado pelo `Target.setAutoAttach`: aplica o User-Agent Hangar antes de liberar a 1ª requisição.
+                "Target.attachedToTarget" if params["waitingForDebugger"] == true => {
+                    if let Some(sid) = params["sessionId"].as_str() {
+                        if params["targetInfo"]["type"] == "page" && let Some(tid) = params["targetInfo"]["targetId"].as_str() {
+                            let agent = crate::browser::control::desktop_agent(&self.version.borrow());
+                            if agent["userAgent"].as_str().is_some_and(|u| !u.is_empty()) {
+                                self.wire.send(Some(sid), "Emulation.setUserAgentOverride", agent, None);
+                            }
+                            if let Some(old) = self.auto_sessions.borrow_mut().insert(tid.to_owned(), sid.to_owned()) {
+                                self.wire.send(None, "Target.detachFromTarget", json!({"sessionId": old}), None);
+                            }
+                        }
+                        self.wire.send(Some(sid), "Runtime.runIfWaitingForDebugger", json!({}), None);
                     }
                 }
-                self.wire.send(Some(sid), "Runtime.runIfWaitingForDebugger", json!({}), None);
+                _ => {}
             }
             return self.notify(method, params);
         };
+        if matches!(method, "Page.downloadWillBegin" | "Page.frameNavigated" | "Page.frameAttached" | "Page.frameDetached") {
+            self.page_event(session, method, &params);
+        }
         let handlers = self.handlers.borrow().get(&(session.to_owned(), method.to_owned())).cloned().unwrap_or_default();
         for handler in handlers { (handler.borrow_mut())(params.clone()); }
     }
@@ -397,6 +702,7 @@ impl Browser {
     }
 
     fn forget(&self, session: &str) {
+        self.downloads.borrow_mut().sessions.remove(session);
         self.handlers.borrow_mut().retain(|(s, _), _| s != session);
         for list in self.watchers.borrow_mut().values_mut() { list.retain(|(owner, _)| owner != session); }
         lock(&self.wire.sinks).remove(session);
@@ -592,6 +898,14 @@ impl Port {
     }
 }
 
+/// Comandos que o app escreveu no pipe de teste; espera todos os donos do pipe soltarem o Chromium de teste.
+#[cfg(test)]
+pub(in crate::browser) fn written(reader: std::io::PipeReader) -> Vec<Value> {
+    let mut all = Vec::new();
+    std::io::Read::read_to_end(&mut { reader }, &mut all).unwrap();
+    all.split(|b| *b == 0).filter(|p| !p.is_empty()).map(|p| serde_json::from_slice(p).unwrap()).collect()
+}
+
 /// Uma sessão CDP num alvo, com a mesma forma do `cdp::Cdp` do WebView2. Cair a sessão a desliga do alvo.
 pub struct Session {
     browser: Rc<Browser>,
@@ -616,7 +930,8 @@ impl Session {
         let browser = Rc::new(Browser {
             wire, scale: 1, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(),
-            ready: RefCell::default(), version: RefCell::new(Value::Null), auto_sessions: RefCell::default(), proxied: RefCell::default(), _drain: RefCell::default(),
+            ready: RefCell::default(), version: RefCell::new(Value::Null), auto_sessions: RefCell::default(),
+            proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), _drain: RefCell::default(),
         });
         (Rc::new(Self { browser, id: id.into(), viewport: Viewport::default() }), reader)
     }
@@ -628,11 +943,41 @@ impl Session {
         while let Ok(message) = received.try_recv() { self.browser.dispatch(message); }
     }
 
+    /// Evento do navegador inteiro (sem sessão), como se viesse do Chromium.
+    #[cfg(test)]
+    pub(crate) fn contract_browser_event(&self, method: &str, params: Value) {
+        let (events, received) = async_channel::unbounded();
+        route(json!({"method": method, "params": params}), &self.browser.wire, &events);
+        while let Ok(message) = received.try_recv() { self.browser.dispatch(message); }
+    }
+
+    /// Responde, como o Chromium, o comando mais antigo ainda sem resposta.
+    #[cfg(test)]
+    pub(crate) fn contract_answer(&self, result: Value) {
+        let id = lock(&self.browser.wire.pending).keys().min().copied().expect("nenhum comando esperando resposta");
+        let (events, _received) = async_channel::unbounded();
+        route(json!({"id": id, "result": result}), &self.browser.wire, &events);
+    }
+
+    /// Outra sessão no mesmo Chromium.
+    #[cfg(test)]
+    pub(crate) fn contract_sibling(&self, id: &str) -> Rc<Self> {
+        Rc::new(Self { browser: self.browser.clone(), id: id.into(), viewport: Viewport::default() })
+    }
+
+    /// Esta sessão está no alvo `target`, como depois do `attachToTarget`.
+    #[cfg(test)]
+    pub(crate) fn contract_target(&self, target: &str) {
+        self.browser.downloads.borrow_mut().sessions.insert(self.id.clone(), target.to_owned());
+    }
+
     /// Liga uma sessão CDP ao alvo, sem travar a interface.
     pub fn attach_async(browser: &Rc<Browser>, target: &str) -> impl Future<Output = Result<Session, String>> + use<> {
         let (call, browser) = (browser.call(None, "Target.attachToTarget", json!({"targetId": target, "flatten": true})), browser.clone());
+        let target = target.to_owned();
         async move {
             let id = call.await?["sessionId"].as_str().ok_or("attachToTarget sem sessionId")?.to_owned();
+            browser.downloads.borrow_mut().sessions.insert(id.clone(), target);
             Ok(Session { browser, id, viewport: Viewport::default() })
         }
     }
@@ -833,6 +1178,243 @@ mod tests {
         assert_eq!(pixels.get_pixel(100, 100).0, [255, 0, 0, 255], "caixa deveria ser opaca");
     }
 
+    thread_local! { static DIARY: RefCell<Vec<String>> = RefCell::default(); }
+
+    fn diary(line: &str) { DIARY.with(|d| d.borrow_mut().push(line.to_owned())); }
+
+    type Got = Rc<RefCell<Vec<model::Download>>>;
+
+    /// As abas A (alvo TA, sessão SA, já mostrando uma página) e B (TB, SB, num contexto CTX) no mesmo Chromium.
+    struct Tabs { a: Rc<Session>, b: Rc<Session>, reader: std::io::PipeReader, got_a: Got, got_b: Got, dest: PathBuf, staging: PathBuf, _dir: tempfile::TempDir }
+
+    fn tabs() -> Tabs {
+        let (a, reader) = Session::contract_peer("SA");
+        let b = a.contract_sibling("SB");
+        a.contract_target("TA");
+        b.contract_target("TB");
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("Downloads");
+        let staging = dest.join(".hangar-baixando");
+        std::fs::create_dir_all(&staging).unwrap();
+        a.browser().contract_downloads(dest.clone(), staging.clone(), diary);
+        let (got_a, got_b): (Got, Got) = (Rc::default(), Rc::default());
+        let g = got_a.clone();
+        a.browser().take_downloads("TA", None, move |d| g.borrow_mut().push(d));
+        let g = got_b.clone();
+        a.browser().take_downloads("TB", Some("CTX"), move |d| g.borrow_mut().push(d));
+        a.contract_event("Page.frameNavigated", json!({"frame": {"id": "TA", "url": "https://site.test/"}}));
+        b.contract_event("Page.frameNavigated", json!({"frame": {"id": "TB", "url": "https://outro.test/"}}));
+        Tabs { a, b, reader, got_a, got_b, dest, staging, _dir: dir }
+    }
+
+    impl Tabs {
+        /// A página da sessão `session` começa o download `guid` (aviso da página e do navegador, nessa ordem).
+        fn begin(&self, session: &Session, frame: &str, guid: &str, name: &str) {
+            let params = json!({"frameId": frame, "guid": guid, "url": format!("https://site.test/{guid}"), "suggestedFilename": name});
+            session.contract_event("Page.downloadWillBegin", params.clone());
+            session.contract_browser_event("Browser.downloadWillBegin", params);
+        }
+
+        fn progress(&self, guid: &str, received: u64, total: u64, state: &str) {
+            self.a.contract_browser_event("Browser.downloadProgress", json!({"guid": guid, "totalBytes": total, "receivedBytes": received, "state": state}));
+        }
+
+        fn last_a(&self) -> Option<model::Download> { self.got_a.borrow().last().cloned() }
+
+        /// O que o app mandou ao Chromium.
+        fn sent(self) -> Vec<Value> {
+            let Tabs { a, b, reader, .. } = self;
+            drop((a, b));
+            written(reader)
+        }
+    }
+
+    #[test]
+    fn a_download_reaches_only_the_tab_whose_page_began_it() {
+        let t = tabs();
+        t.begin(&t.a, "TA", "g1", "nota.pdf");
+        assert_eq!(t.last_a().map(|d| (d.guid, d.received, d.state)), Some(("g1".into(), 0, model::DownloadState::InProgress)));
+        t.progress("g1", 4, 10, "inProgress");
+        let last = t.last_a().unwrap();
+        assert_eq!((last.received, last.total, last.file.as_str(), last.state), (4, Some(10), "nota.pdf", model::DownloadState::InProgress));
+        assert!(t.got_b.borrow().is_empty(), "a outra aba não vê o download");
+    }
+
+    #[test]
+    fn a_blank_page_opened_by_a_tab_hands_its_download_to_the_tab_and_closes() {
+        let t = tabs();
+        // Link `_blank` que vira download antes de a aba nova ser adotada: só o `Browser.downloadWillBegin` chega.
+        t.a.contract_browser_event("Target.targetCreated", json!({"targetInfo": {"targetId": "T2", "type": "page", "openerId": "TA", "url": ""}}));
+        t.a.contract_browser_event("Browser.downloadWillBegin", json!({"frameId": "T2", "guid": "g2", "url": "https://site.test/a.zip", "suggestedFilename": "a.zip"}));
+        assert_eq!(t.last_a().map(|d| d.guid), Some("g2".into()));
+        // A mesma coisa com a aba nova já adotada, ainda sem documento.
+        t.a.contract_browser_event("Target.targetCreated", json!({"targetInfo": {"targetId": "T3", "type": "page", "openerId": "TA", "url": ""}}));
+        let new_tab = t.a.contract_sibling("S3");
+        new_tab.contract_target("T3");
+        let got_new: Got = Rc::default();
+        let g = got_new.clone();
+        t.a.browser().take_downloads("T3", None, move |d| g.borrow_mut().push(d));
+        t.begin(&new_tab, "T3", "g3", "b.zip");
+        assert_eq!(t.last_a().map(|d| d.guid), Some("g3".into()));
+        assert!(got_new.borrow().is_empty());
+        drop(new_tab);
+        let sent = t.sent();
+        for empty in ["T2", "T3"] {
+            assert!(sent.iter().any(|m| m["method"] == "Target.closeTarget" && m["params"]["targetId"] == empty), "{empty} fecha: {sent:?}");
+        }
+    }
+
+    #[test]
+    fn a_completed_download_moves_to_downloads_with_a_clean_unique_name() {
+        let t = tabs();
+        std::fs::write(t.dest.join("nota.pdf"), "antigo").unwrap();
+        std::fs::write(t.staging.join("g4"), "novo").unwrap();
+        t.begin(&t.a, "TA", "g4", "../nota.pdf");
+        t.progress("g4", 4, 4, "completed");
+        let target = t.dest.join("nota (1).pdf");
+        assert_eq!(t.last_a().map(|d| d.state), Some(model::DownloadState::Completed { path: target.clone() }));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "novo");
+        assert_eq!(std::fs::read_to_string(t.dest.join("nota.pdf")).unwrap(), "antigo");
+        assert!(!t.staging.join("g4").exists());
+    }
+
+    #[test]
+    fn a_canceled_download_leaves_nothing_in_the_staging_folder() {
+        let t = tabs();
+        std::fs::write(t.staging.join("g5"), "meio").unwrap();
+        t.begin(&t.a, "TA", "g5", "c.iso");
+        t.progress("g5", 2, 9, "canceled");
+        assert_eq!(t.last_a().map(|d| d.state), Some(model::DownloadState::Canceled));
+        assert!(!t.staging.join("g5").exists());
+    }
+
+    #[test]
+    fn a_download_without_a_tab_is_canceled_once_and_goes_to_the_diary() {
+        let t = tabs();
+        // A página da conversa aberta por endereço: no perfil do painel, sem aba dona.
+        let page = t.a.contract_sibling("SP");
+        page.contract_target("TP");
+        t.begin(&page, "TP", "g6", "y.bin");
+        t.progress("g6", 0, 9, "inProgress");
+        t.progress("g6", 1, 9, "inProgress");
+        assert!(t.got_a.borrow().is_empty() && t.got_b.borrow().is_empty());
+        assert!(DIARY.with(|d| d.borrow().iter().any(|l| l.contains("g6"))), "vai ao diário");
+        drop(page);
+        let sent = t.sent();
+        let cancels: Vec<&Value> = sent.iter().filter(|m| m["method"] == "Browser.cancelDownload").collect();
+        assert_eq!(cancels.len(), 1, "cancelado uma vez: {sent:?}");
+        assert_eq!(cancels[0]["params"]["guid"], "g6");
+    }
+
+    /// Iframe (até de outro site, que o `Browser.downloadWillBegin` só traz pelo quadro) baixa para a aba onde está; a
+    /// troca de processo do quadro (`swap`) não o tira da aba.
+    #[test]
+    fn a_download_in_an_iframe_goes_to_the_tab_that_holds_it() {
+        let t = tabs();
+        t.b.contract_event("Page.frameAttached", json!({"frameId": "IF1", "parentFrameId": "TB"}));
+        t.b.contract_event("Page.frameDetached", json!({"frameId": "IF1", "reason": "swap"}));
+        t.b.contract_browser_event("Browser.downloadWillBegin", json!({"frameId": "IF1", "guid": "g14", "url": "https://outro.test/x.pdf", "suggestedFilename": "x.pdf"}));
+        t.progress("g14", 1, 9, "inProgress");
+        let got: Vec<(String, model::DownloadState)> = t.got_b.borrow().iter().map(|d| (d.guid.clone(), d.state.clone())).collect();
+        assert_eq!(got, [("g14".to_owned(), model::DownloadState::InProgress), ("g14".to_owned(), model::DownloadState::InProgress)]);
+        assert!(t.got_a.borrow().is_empty());
+        // Quadro que saiu de vez, ou que a aba mostrou ao navegar, segue a mesma regra.
+        t.b.contract_event("Page.frameDetached", json!({"frameId": "IF1", "reason": "remove"}));
+        t.a.contract_event("Page.frameNavigated", json!({"frame": {"id": "IF2", "parentId": "TA", "url": "https://outro.test/"}}));
+        t.a.contract_browser_event("Browser.downloadWillBegin", json!({"frameId": "IF2", "guid": "g15", "url": "https://outro.test/y.pdf", "suggestedFilename": "y.pdf"}));
+        assert_eq!(t.last_a().map(|d| d.guid), Some("g15".into()));
+        t.b.contract_browser_event("Browser.downloadWillBegin", json!({"frameId": "IF1", "guid": "g16", "url": "https://outro.test/z.pdf", "suggestedFilename": "z.pdf"}));
+        assert!(t.got_b.borrow().iter().all(|d| d.guid != "g16"), "o quadro removido não tem mais dona");
+        // A mesma página continua sem ser "mostrada" por causa do iframe: o quadro filho não marca a aba.
+        assert!(!t.a.browser().downloads.borrow().shown.contains("IF2"));
+    }
+
+    /// O Chromium fechou no meio: o download em curso vira falha na aba, e o arquivo de preparo sai.
+    #[test]
+    fn a_download_in_progress_fails_when_the_chromium_closes() {
+        let t = tabs();
+        std::fs::write(t.staging.join("g17"), "meio").unwrap();
+        t.begin(&t.a, "TA", "g17", "grande.iso");
+        t.progress("g17", 3, 9, "inProgress");
+        t.a.browser().closed();
+        assert_eq!(t.last_a().map(|d| (d.received, d.state)), Some((3, model::DownloadState::Failed { reason: "o navegador fechou".into() })));
+        assert!(!t.staging.join("g17").exists());
+        assert!(t.a.browser().downloads.borrow().active.is_empty());
+        assert!(DIARY.with(|d| d.borrow().iter().any(|l| l.contains("g17"))), "vai ao diário");
+    }
+
+    #[test]
+    fn the_panel_cancels_in_the_tab_context() {
+        let t = tabs();
+        t.begin(&t.b, "TB", "g7", "d.bin");
+        drop(t.b.browser().cancel_download("g7"));
+        let sent = t.sent();
+        assert!(sent.iter().any(|m| m["method"] == "Browser.cancelDownload" && m["params"] == json!({"guid": "g7", "browserContextId": "CTX"})), "{sent:?}");
+    }
+
+    #[test]
+    fn a_tab_that_closes_mid_download_still_gets_the_end() {
+        let t = tabs();
+        std::fs::write(t.staging.join("g8"), "inteiro").unwrap();
+        t.begin(&t.a, "TA", "g8", "e.zip");
+        // A aba fechou (o motor solta a dona): o andamento e o fim seguem para o canal guardado no início.
+        t.a.browser().drop_downloads("TA");
+        t.progress("g8", 3, 7, "inProgress");
+        assert_eq!(t.last_a().map(|d| (d.received, d.state)), Some((3, model::DownloadState::InProgress)));
+        t.progress("g8", 7, 7, "completed");
+        let target = t.dest.join("e.zip");
+        assert_eq!(t.last_a().map(|d| d.state), Some(model::DownloadState::Completed { path: target.clone() }));
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "inteiro");
+        // Download novo de uma aba que já saiu não tem dona.
+        t.begin(&t.a, "TA", "g9", "f.zip");
+        assert_ne!(t.last_a().map(|d| d.guid), Some("g9".into()));
+    }
+
+    #[test]
+    fn cancel_after_the_tab_closed_keeps_its_context() {
+        let t = tabs();
+        t.begin(&t.b, "TB", "g10", "d.bin");
+        t.b.browser().drop_downloads("TB");
+        drop(t.b.browser().cancel_download("g10"));
+        let sent = t.sent();
+        assert!(sent.iter().any(|m| m["method"] == "Browser.cancelDownload" && m["params"] == json!({"guid": "g10", "browserContextId": "CTX"})), "{sent:?}");
+    }
+
+    #[test]
+    fn only_the_panel_with_a_staging_folder_downloads() {
+        assert!(Kind::Panel.downloads() && !Kind::Pages.downloads());
+        assert_eq!(download_behavior(None, false, None), json!({"behavior": "deny"}));
+        assert_eq!(download_behavior(None, true, None), json!({"behavior": "deny", "eventsEnabled": true}), "o painel ainda ouve o negado");
+        assert_eq!(download_behavior(Some("/d/.hangar-baixando"), true, Some("C")),
+            json!({"behavior": "allowAndName", "downloadPath": "/d/.hangar-baixando", "eventsEnabled": true, "browserContextId": "C"}));
+    }
+
+    fn missing() -> Result<(PathBuf, PathBuf), String> { Err("sem pasta de preparo dos downloads (disco cheio)".into()) }
+
+    fn back() -> Result<(PathBuf, PathBuf), String> { Ok((PathBuf::from("/d"), PathBuf::from("/d/.hangar-baixando/1"))) }
+
+    #[test]
+    fn without_a_staging_folder_the_tab_sees_the_failure_and_the_folder_is_sought_again() {
+        let t = tabs();
+        t.a.browser().contract_no_staging(missing, diary);
+        t.begin(&t.a, "TA", "g11", "nota.pdf");
+        let got: Vec<(String, model::DownloadState)> = t.got_a.borrow().iter().map(|d| (d.guid.clone(), d.state.clone())).collect();
+        assert_eq!(got, [("g11".to_owned(), model::DownloadState::Failed { reason: "sem pasta de preparo dos downloads (disco cheio)".into() })],
+            "uma linha só, dos dois avisos");
+        assert!(DIARY.with(|d| d.borrow().iter().any(|l| l.contains("g11"))), "vai ao diário");
+        t.progress("g11", 0, 0, "canceled");
+        assert_eq!(t.got_a.borrow().len(), 1, "o fim do negado não vira outra linha");
+        // A pasta voltou: este ainda falha (o Chromium já o negou), e o próximo baixa nela.
+        t.a.browser().contract_no_staging(back, diary);
+        t.begin(&t.a, "TA", "g12", "b.pdf");
+        assert!(matches!(t.last_a().map(|d| d.state), Some(model::DownloadState::Failed { .. })));
+        t.begin(&t.a, "TA", "g13", "c.pdf");
+        assert_eq!(t.last_a().map(|d| (d.guid, d.state)), Some(("g13".into(), model::DownloadState::InProgress)));
+        let sent = t.sent();
+        assert!(sent.iter().any(|m| m["method"] == "Browser.setDownloadBehavior"
+            && m["params"] == json!({"behavior": "allowAndName", "downloadPath": "/d/.hangar-baixando/1", "eventsEnabled": true})), "{sent:?}");
+    }
+
     #[test]
     fn frames_with_an_owner_skip_the_interface_and_wait_for_the_owner_to_ack() {
         let (wire, reader) = wire();
@@ -861,7 +1443,7 @@ mod tests {
                 "product": "HeadlessChrome/157.0.8103.78",
                 "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.8103.78 Safari/537.36",
             })),
-            auto_sessions: RefCell::default(), proxied: RefCell::default(), _drain: RefCell::default(),
+            auto_sessions: RefCell::default(), proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), _drain: RefCell::default(),
         };
         // Anexo manual (`waitingForDebugger: false`) não dispara override nem resume.
         browser.dispatch(json!({

@@ -3727,6 +3727,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "cpal",
+ "dirs 6.0.0",
  "embed-resource",
  "eventsource-stream",
  "futures",

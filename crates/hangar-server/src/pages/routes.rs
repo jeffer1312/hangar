@@ -169,7 +169,7 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
     let (heights, console) = match &rendered {
         Ok(r) => (r.heights.clone(), r.console.clone()),
         Err(e) => {
-            tracing::warn!(key = %key, status = e.status(), "página publicada sem medição: {}", e.reason());
+            tracing::warn!(key = %key, code = "page_measure_failed", status = e.status(), "página publicada sem medição: {}", e.reason());
             (BTreeMap::new(), Vec::new())
         }
     };
@@ -194,8 +194,12 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
         if unpainted { out["result"]["draft"]["warning"] = json!(UNPAINTED); }
         return out;
     }
-    let mut out = json!({"ok": true, "result": {"hangar_page": {"id": id, "title": title, "height": height, "heights": heights, "own_theme": own_theme},
-        "message": MESSAGE, "browser": browser, "browser_reason": browser_reason}});
+    published(json!({"id": id, "title": title, "height": height, "heights": heights, "own_theme": own_theme}), &console, browser, browser_reason, unpainted)
+}
+
+/// Resposta da página publicada; o `console` da medição deixa o erro de script à vista de quem publicou.
+fn published(page: Value, console: &[chrome::ConsoleLine], browser: &str, browser_reason: Option<&str>, unpainted: bool) -> Value {
+    let mut out = json!({"ok": true, "result": {"hangar_page": page, "message": MESSAGE, "console": console, "browser": browser, "browser_reason": browser_reason}});
     if unpainted { out["result"]["warning"] = json!(UNPAINTED); }
     out
 }
@@ -414,6 +418,8 @@ pub async fn page(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectInf
 
 /// O iframe é opaco e sem `allow-top-navigation`: o link da página só abre se a casca abrir por ele.
 const OPEN_LINK: &str = "var f=document.querySelector(\"iframe\");addEventListener(\"message\",function(e){var d=e.data;if(e.source===f.contentWindow&&d&&d.method===\"ui/open-link\"&&d.params&&typeof d.params.url===\"string\"&&/^https?:/i.test(d.params.url))window.open(d.params.url,\"_blank\",\"noopener\")});";
+/// Copiar que a página não conseguiu (sem permissão no iframe opaco): a casca grava, só com o gesto do leitor valendo.
+const COPY: &str = "addEventListener(\"message\",function(e){var d=e.data,u=navigator.userActivation;if(e.source===f.contentWindow&&d&&d.method===\"ui/copy\"&&d.params&&typeof d.params.text===\"string\"&&u&&u.isActive&&navigator.clipboard)navigator.clipboard.writeText(d.params.text).catch(function(){})});";
 const STRIP_TOKEN: &str = "var q=new URLSearchParams(location.search);if(q.has(\"token\")||q.has(\"page_ticket\")){q.delete(\"token\");q.delete(\"page_ticket\");q=q.toString();history.replaceState(null,\"\",location.pathname+(q?\"?\"+q:\"\")+location.hash)}";
 
 /// Casca da página: o HTML vai num JSON embutido e vira URL `blob:` no iframe isolado. Nem `data:`
@@ -426,7 +432,7 @@ pub(crate) fn isolated_shell(html: &str, title: &str) -> Response {
     // O token sai do endereço antes de tudo: `browser url`/abas/snapshot levariam ele ao transcript,
     // que convidado e par leem. Recarregar a casca depois dá 401; rascunho é de vida curta.
     let body = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title}</title><style>html,body{{margin:0;height:100%;overflow:hidden}}iframe{{display:block;width:100%;height:100%;border:0}}</style></head><body><iframe title=\"{title}\" sandbox=\"allow-scripts allow-popups\" referrerpolicy=\"no-referrer\"></iframe><script type=\"application/json\" id=\"p\">{data}</script><script>{STRIP_TOKEN}{OPEN_LINK}f.src=URL.createObjectURL(new Blob([JSON.parse(document.getElementById(\"p\").textContent)],{{type:\"text/html;charset=utf-8\"}}))</script></body></html>"
+        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title}</title><style>html,body{{margin:0;height:100%;overflow:hidden}}iframe{{display:block;width:100%;height:100%;border:0}}</style></head><body><iframe title=\"{title}\" sandbox=\"allow-scripts allow-forms allow-modals allow-popups\" referrerpolicy=\"no-referrer\"></iframe><script type=\"application/json\" id=\"p\">{data}</script><script>{STRIP_TOKEN}{OPEN_LINK}{COPY}f.src=URL.createObjectURL(new Blob([JSON.parse(document.getElementById(\"p\").textContent)],{{type:\"text/html;charset=utf-8\"}}))</script></body></html>"
     );
     let mut r = Response::new(Body::from(body));
     let h = r.headers_mut();
@@ -521,7 +527,8 @@ mod tests {
         assert!(!data.contains('\u{2028}'));
         assert_eq!(text.matches("</script>").count(), 2, "só os dois scripts da casca");
         assert!(text.contains("<title>T &quot;&lt;b&gt;&quot;</title>"));
-        assert!(text.contains("sandbox=\"allow-scripts allow-popups\""));
+        // Formulário, diálogo e link: a página fica com o que um navegador comum dá, menos a origem da casca.
+        assert!(text.contains("sandbox=\"allow-scripts allow-forms allow-modals allow-popups\""));
         assert!(!text.contains("allow-same-origin") && !text.contains("srcdoc") && !text.contains("data:text/html"));
         let json: String = serde_json::from_str(&data[7..]).unwrap();
         assert!(json.starts_with("<p>a</p></script>"));
@@ -531,6 +538,21 @@ mod tests {
         // Link morto não: a casca abre só o que veio do próprio iframe, e só http(s).
         assert!(OPEN_LINK.contains("e.source===f.contentWindow") && OPEN_LINK.contains("/^https?:/i.test(d.params.url)"));
         assert!(OPEN_LINK.contains("window.open(d.params.url,\"_blank\",\"noopener\")"));
+        // Copiar que a página não conseguiu: a casca grava, e só o texto vindo do próprio iframe.
+        assert!(text.contains(COPY) && COPY.contains("e.source===f.contentWindow") && COPY.contains("\"ui/copy\""));
+        assert!(COPY.contains("typeof d.params.text===\"string\"") && COPY.contains("navigator.clipboard.writeText(d.params.text)"));
+        assert!(COPY.contains("u&&u.isActive"), "sem gesto do leitor a página não troca a área de transferência");
+    }
+
+    #[test]
+    fn published_page_returns_the_measured_console_too() {
+        let console = vec![chrome::ConsoleLine { level: "error".into(), text: "Uncaught ReferenceError: x".into() }];
+        let out = published(json!({"id": "p"}), &console, "ok", None, false);
+        assert_eq!(out["result"]["console"][0]["level"], "error");
+        assert_eq!(out["result"]["console"][0]["text"], "Uncaught ReferenceError: x");
+        assert_eq!(out["result"]["hangar_page"]["id"], "p");
+        assert!(out["result"].get("warning").is_none());
+        assert_eq!(published(json!({}), &[], "falhou", Some("x"), true)["result"]["warning"], UNPAINTED);
     }
 
     #[test]

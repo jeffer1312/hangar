@@ -422,10 +422,20 @@ struct HtmlRender { title: String, html: Option<String>, url: Option<String>, he
     #[serde(default)] own_theme: bool, width: Option<i64>, theme: Option<String>, #[serde(default)] sessao: String }
 
 #[derive(Deserialize)]
-struct Browser { verbo: String, args: Option<Vec<Value>>, aba: Option<i64>, #[serde(default)] sessao: String }
+struct Browser { verbo: String, args: Option<Value>, aba: Option<i64>, #[serde(default)] sessao: String }
 
 #[derive(Deserialize)]
-struct Batch { passos: Vec<Map<String, Value>>, #[serde(default)] sessao: String }
+struct Batch { #[serde(deserialize_with = "steps")] passos: Vec<Map<String, Value>>, #[serde(default)] sessao: String }
+
+/// `passos` em lista ou no texto JSON dela, como alguns modelos mandam.
+fn steps<'de, D: serde::Deserializer<'de>>(de: D) -> Result<Vec<Map<String, Value>>, D::Error> {
+    use serde::de::Error;
+    let raw = match Value::deserialize(de)? {
+        Value::String(text) => serde_json::from_str(&text).map_err(D::Error::custom)?,
+        other => other,
+    };
+    serde_json::from_value(raw).map_err(D::Error::custom)
+}
 
 #[derive(Deserialize)]
 struct Goal { objetivo: String, dados: Option<Map<String, Value>>, #[serde(default = "fifteen")] passos: i64,
@@ -513,12 +523,21 @@ fn opt(value: &Option<String>) -> &str { value.as_deref().unwrap_or_default() }
 fn limit_text(limit: Option<u32>) -> String { limit.map(|n| n.to_string()).unwrap_or_default() }
 
 /// Argumento do verbo: texto ou número, como o `list[str | int]` do Python.
-fn verb_args(raw: Option<&[Value]>) -> Result<Vec<String>, String> {
-    raw.unwrap_or_default().iter().map(|a| match a {
+fn verb_args(raw: &[Value]) -> Result<Vec<String>, String> {
+    raw.iter().map(|a| match a {
         Value::String(s) => Ok(s.clone()),
         Value::Number(n) if n.is_i64() || n.is_u64() => Ok(n.to_string()),
         other => { fail("invalid_verb_args"); Err(format!("argumento de verbo inválido: {other}")) }
     }).collect()
+}
+
+/// Os `args` do verbo; um valor solto (`"@e1"`) vale como lista de um item.
+fn step_args(raw: Option<&Value>) -> Result<Vec<String>, String> {
+    match raw {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Array(items)) => verb_args(items),
+        Some(one) => verb_args(std::slice::from_ref(one)),
+    }
 }
 
 /// O verbo que `browser`/`browser_batch` não mandam. `fill-secret` sai só do `vault_fill`, com o valor fora dos args.
@@ -1353,7 +1372,10 @@ impl Tools {
     }
 
     async fn html_render(&self, headers: &HeaderMap, a: HtmlRender) -> Outcome {
-        if a.html.is_some() == a.url.is_some() { return Err("erro_pagina_html_ou_url: passe html ou url, nunca os dois".into()); }
+        if a.html.is_some() == a.url.is_some() {
+            fail("erro_pagina_html_ou_url");
+            return Err("erro_pagina_html_ou_url: passe html ou url, nunca os dois".into());
+        }
         let me = self.me(headers, &a.sessao).await?;
         let mut payload = json!({"session": me, "title": a.title, "draft": a.draft});
         match (a.url, a.html) {
@@ -1367,6 +1389,7 @@ impl Tools {
         let answer = crate::pages::routes::publish_value(&self.st, payload).await;
         if answer["ok"] != true {
             let (code, detail) = (answer["error"]["code"].as_str().unwrap_or("erro_paginas_indisponivel"), answer["error"]["detail"].as_str().unwrap_or(""));
+            fail(hangar_telemetry::events::Code::known(code, hangar_telemetry::events::MCP_CAUSES).as_str());
             return Err(if detail.is_empty() { code.to_owned() } else { format!("{code}: {detail}") });
         }
         let result = answer["result"].clone();
@@ -1402,7 +1425,7 @@ impl Tools {
 
     async fn browser(&self, headers: &HeaderMap, a: Browser) -> Outcome {
         let me = self.me(headers, &a.sessao).await?;
-        let args = verb_args(a.args.as_deref())?;
+        let args = step_args(a.args.as_ref())?;
         let answer = {
             let lock = self.nav_lock(&me);
             let _held = lock.lock().await;
@@ -1424,7 +1447,7 @@ impl Tools {
         let mut done: Vec<Value> = Vec::new();
         for (i, step) in a.passos.iter().enumerate() {
             let verb = step.get("verbo").and_then(Value::as_str).unwrap_or_default();
-            let ran = match verb_args(step.get("args").and_then(Value::as_array).map(Vec::as_slice)) {
+            let ran = match step_args(step.get("args")) {
                 Ok(args) => self.nav_verb(&me, verb, args, step.get("aba").and_then(Value::as_i64)).await,
                 Err(e) => Err(e),
             };
@@ -1493,7 +1516,7 @@ impl Tools {
         };
         let (code, output) = self.jev_cli(headers, &a.sessao, args, Duration::from_secs(300)).await?;
         let output = output + &note;
-        if code != 0 { return Err(output); }
+        if code != 0 { fail("goal_failed"); return Err(output); }
         let mut result = text(output.clone());
         result.structured_content = Some(json!({"result": output}));
         Ok(result)
@@ -1812,6 +1835,8 @@ mod tests {
             ("group", json!({"texto": "oi", "sessao": "x"}), voice.clone(), "erro_sessao_inexistente"),
             ("pair", json!({"alvo": "y", "sessao": "x"}), voice.clone(), "erro_par_encerrado"),
             ("contract", json!({"sessao": "x"}), voice.clone(), "http_502"),
+            ("html_render", json!({"title": "t", "sessao": "x"}), voice.clone(), "erro_pagina_html_ou_url"),
+            ("html_render", json!({"title": "t", "html": "", "sessao": "x"}), voice.clone(), "erro_pagina_invalida"),
         ];
         for (name, args, headers, cause) in cases {
             let call = tools.call(name, args.as_object().unwrap().clone(), &headers, None, None);
@@ -2026,6 +2051,22 @@ mod tests {
         assert_eq!(coded(409, &off), "whatsapp_off: O WhatsApp está desligado. Ligue em Configurações > WhatsApp.");
         let untrusted = json!({"detail": {"code": "whatsapp_untrusted", "params": {}, "msg": "sem assinatura"}});
         assert_eq!(coded(502, &untrusted), "whatsapp_untrusted: sem assinatura");
+    }
+
+    /// Modelos mandam `args` de um item só como texto e `passos` como texto JSON: os dois valem.
+    #[test]
+    fn browser_args_and_batch_steps_accept_text() {
+        assert_eq!(step_args(Some(&json!("@e1"))), Ok(vec!["@e1".to_owned()]), "args em texto num passo");
+        assert_eq!(step_args(Some(&json!(["a", 2]))), Ok(vec!["a".to_owned(), "2".to_owned()]));
+        assert_eq!(step_args(None), Ok(Vec::new()));
+        let raw = |v: Value| v.as_object().unwrap().clone();
+        let browser = args::<Browser>("browser", raw(json!({"verbo": "click", "args": "@e1"}))).expect("args em texto no browser");
+        assert_eq!(step_args(browser.args.as_ref()), Ok(vec!["@e1".to_owned()]));
+        let batch = args::<Batch>("browser_batch", raw(json!({"passos": "[{\"verbo\": \"click\", \"args\": \"@e1\"}]"})))
+            .expect("passos em texto JSON");
+        assert_eq!(batch.passos.len(), 1);
+        assert_eq!(step_args(batch.passos[0].get("args")), Ok(vec!["@e1".to_owned()]));
+        assert!(args::<Batch>("browser_batch", raw(json!({"passos": "nada"}))).is_err(), "texto que não é lista continua recusado");
     }
 
     #[test]

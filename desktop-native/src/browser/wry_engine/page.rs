@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 use wry::{NewWindowResponse, Rect, WebContext, WebViewBuilder, WebViewBuilderExtWindows, WebViewExtWindows, dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize}};
 
 use super::{BROWSER_ARGS, Engine, SAME_TAB, Starter};
+
+const DOCUMENT_LIMIT: Duration = Duration::from_secs(60);
 use crate::browser::{Event, Pointer, cdp::Cdp, frames::Frames, keys::modifier_bits, model};
 
 /// Fora da área do pai, que recorta a janela filha; longe demais estoura os 16 bits do WM_MOVE em DPI alto.
@@ -14,6 +16,10 @@ const PARKED_X: f64 = -3000.0;
 
 pub(super) struct Page {
     pub(super) cdp: Rc<Cdp>,
+    /// Exceções que a página lançou nesta vida do motor; o cartão manda a contagem ao diário.
+    exceptions: Rc<Cell<u32>>,
+    /// O documento da conversa ainda não assentou: o diálogo dele é respondido na hora (`model::loading_dialog_answer`).
+    settling: Rc<Cell<bool>>,
     pub(super) frames: Arc<Frames>,
     placed: Cell<Option<(Size<Pixels>, f32)>>,
     cast: Rc<Cast>,
@@ -36,10 +42,11 @@ impl Starter {
     pub fn start_page(self, html: Rc<str>, width: f32, background: Option<(u8, u8, u8)>, events: async_channel::Sender<Event>)
         -> impl Future<Output = Result<Engine, String>> + use<> {
         // O WebView2 nasce aqui, fora de qualquer empréstimo da App (ver `start`).
+        let timers = self.background.clone();
         let opened = self.open(None, width, events);
         async move {
             let engine = opened?;
-            let cdp = engine.page.as_ref().map(|page| page.cdp.clone()).ok_or("motor da pagina sem CDP")?;
+            let (cdp, settling) = engine.page.as_ref().map(|page| (page.cdp.clone(), page.settling.clone())).ok_or("motor da pagina sem CDP")?;
             // Ponte do script da página (`window.hangarHost`, ver `theme.rs` do servidor): o documento inicial da WebView2
             // não tem `chrome.webview` nem roda script de inicialização, e o binding do CDP vale em qualquer documento.
             cdp.call("Runtime.enable", json!({})).await?;
@@ -48,7 +55,13 @@ impl Starter {
             cdp.call("Emulation.setDefaultBackgroundColorOverride", json!({"color": {"r": r, "g": g, "b": b, "a": a}})).await?;
             let tree = cdp.call("Page.getFrameTree", json!({})).await?;
             let frame = tree["frameTree"]["frame"]["id"].as_str().unwrap_or_default().to_owned();
-            cdp.call("Page.setDocumentContent", json!({"frameId": frame, "html": &*html})).await?;
+            // Diálogo na carga já é respondido (`settling`); o teto largo é para a WebView2 que trava por outro motivo.
+            let content = cdp.call("Page.setDocumentContent", json!({"frameId": frame, "html": &*html}));
+            match futures::future::select(std::pin::pin!(content), std::pin::pin!(timers.timer(DOCUMENT_LIMIT))).await {
+                futures::future::Either::Left((done, _)) => { done?; }
+                futures::future::Either::Right(_) => return Err("Page.setDocumentContent: a pagina nao respondeu".into()),
+            }
+            settling.set(false);
             Ok(engine)
         }
     }
@@ -60,6 +73,8 @@ impl Starter {
 
     fn open(self, url: Option<String>, width: f32, events: async_channel::Sender<Event>) -> Result<Engine, String> {
         let site = url.is_some();
+        // Estado único da página: endereço do site e diálogo aberto saem juntos, um não apaga o outro.
+        let state: Rc<RefCell<model::PageState>> = Rc::default();
         // O documento tem pasta própria, sem os cookies do painel.
         let mut context = WebContext::new(crate::appearance::dir().map(|dir| dir.join(if site { "browser" } else { "pages" })));
         let builder = WebViewBuilder::new_with_web_context(&mut context)
@@ -71,12 +86,14 @@ impl Starter {
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny);
         let builder = match url {
             Some(url) => {
-                let loaded = events.clone();
+                let (loaded, page_state) = (events.clone(), state.clone());
                 builder.with_initialization_script(SAME_TAB).with_url(url)
                     .with_navigation_handler(|url| model::allowed_request(&url))
                     // Endereço atual do site, para a faixa do cartão.
                     .with_on_page_load_handler(move |_, url| {
-                        let _ = loaded.try_send(Event::State(model::PageState { url: Some(url), ..Default::default() }));
+                        let mut page = page_state.borrow_mut();
+                        page.url = Some(url);
+                        super::send(&loaded, &page);
                     })
             }
             // O documento já chega pelo CDP: a página não navega para outro (link vai pela ponte).
@@ -85,6 +102,7 @@ impl Starter {
         let view = builder.build_as_child(&self).map_err(|e| e.to_string())?;
         // Escondida de verdade (`SW_HIDE`) o WebView2 para de gerar quadros; estacionada visível, ninguém a vê.
         view.set_visible(true).map_err(|e| e.to_string())?;
+        refuse_downloads(&view, &state, &events);
         let cdp = Rc::new(Cdp::new(view.webview()));
         let (acks, pending) = async_channel::unbounded::<Value>();
         let frames = Frames::new(events.clone(), Box::new(move |id| { let _ = acks.try_send(id); }));
@@ -94,6 +112,32 @@ impl Starter {
             let host = events.clone();
             cdp.on("Runtime.bindingCalled", move |params| {
                 if params["name"] == "hangarHost" { let _ = host.try_send(Event::Host(params["payload"].as_str().unwrap_or("").to_owned())); }
+            })?;
+        }
+        let exceptions = Rc::new(Cell::new(0u32));
+        if !site {
+            let count = exceptions.clone();
+            cdp.on("Runtime.exceptionThrown", move |_| count.set(count.get().saturating_add(1)))?;
+        }
+        // A WebView2 está fora da tela: o diálogo vai à caixa do cartão, que o responde pelo CDP. Passam sozinhos o
+        // `beforeunload` e o diálogo do documento da conversa que ainda não assentou, que seguraria o
+        // `setDocumentContent` sem cartão onde aparecer: `alert` passa, `confirm` e `prompt` voltam cancelados.
+        let settling = Rc::new(Cell::new(!site));
+        for (event, open) in [("Page.javascriptDialogOpening", true), ("Page.javascriptDialogClosed", false)] {
+            let (state, events, weak, settling) = (state.clone(), events.clone(), Rc::downgrade(&cdp), settling.clone());
+            cdp.on(event, move |p| {
+                let kind = p["type"].as_str().unwrap_or("");
+                if open && (kind == "beforeunload" || settling.get()) {
+                    if let Some(cdp) = weak.upgrade() { cdp.fire("Page.handleJavaScriptDialog", model::loading_dialog_answer(kind)); }
+                    return;
+                }
+                let mut page = state.borrow_mut();
+                page.dialog = open.then(|| model::Dialog {
+                    kind: p["type"].as_str().unwrap_or("").to_owned(),
+                    message: p["message"].as_str().unwrap_or("").chars().take(500).collect(),
+                    default: p["defaultPrompt"].as_str().unwrap_or("").to_owned(),
+                });
+                super::send(&events, &page);
             })?;
         }
         let dead = Rc::new(Cell::new(false));
@@ -113,13 +157,18 @@ impl Starter {
         });
         let cast = Rc::new(Cast { cdp: cdp.clone(), executor: self.executor.clone(), visible: Cell::new(false), wanted: RefCell::default(),
             running: Cell::new(false), busy: Cell::new(false) });
-        let page = Page { cdp, frames, placed: Cell::new(None), cast, pressed: Cell::new(false), zoom: Cell::new(1.),
+        let page = Page { cdp, exceptions, settling, frames, placed: Cell::new(None), cast, pressed: Cell::new(false), zoom: Cell::new(1.),
             zoomed: Cell::new(false), zoom_turn: Rc::default(), executor: self.executor.clone(), background: self.background.clone(), _acks: acks };
         Ok(Engine {
-            view, _context: context, state: Rc::default(), events, placed: Cell::new(None), asleep: Cell::new(false), dead,
-            _watch: None, page: Some(page),
+            view, _context: context, state, events, placed: Cell::new(None), asleep: Cell::new(false), dead,
+            _watch: None, page: Some(page), requests: Rc::default(), downloads: Rc::default(),
         })
     }
+}
+
+impl Engine {
+    /// Exceções da página da conversa desde que o motor nasceu; o painel não conta.
+    pub fn page_exceptions(&self) -> u32 { self.page.as_ref().map_or(0, |page| page.exceptions.get()) }
 }
 
 impl Page {
@@ -264,6 +313,33 @@ impl Cast {
             }
         }
     }
+}
+
+/// A página da conversa não baixa nada. Sem recusar, o WebView2 baixaria sozinho, com a caixa dele fora da tela.
+fn refuse_downloads(view: &wry::WebView, state: &Rc<RefCell<model::PageState>>, events: &async_channel::Sender<Event>) {
+    use webview2_com::{DownloadStartingEventHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2_4};
+    use windows::core::Interface;
+    let core = match view.webview().cast::<ICoreWebView2_4>() {
+        Ok(core) => core,
+        Err(e) => return eprintln!("[pagina] download sem recusa: {}", e.message()),
+    };
+    let (state, events) = (state.clone(), events.clone());
+    let refuse = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        // SAFETY: thread da interface, dona do WebView2, dentro do evento que trouxe os argumentos.
+        unsafe { args.SetCancel(true)?; args.SetHandled(true)?; }
+        let path = super::read_text(|p| unsafe { args.ResultFilePath(p) });
+        let file = std::path::Path::new(&path).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        let text = crate::i18n::tr("browser_download_denied").replace("{file}", &file);
+        let mut page = state.borrow_mut();
+        page.notice = Some(text);
+        page.notice_seq += 1;
+        super::send(&events, &page);
+        Ok(())
+    }));
+    let mut token = 0i64;
+    // SAFETY: thread da interface; o handler vive enquanto o WebView2 o segurar.
+    if let Err(e) = unsafe { core.add_DownloadStarting(&refuse, &mut token) } { eprintln!("[pagina] download sem recusa: {}", e.message()); }
 }
 
 /// Escala fixa: a WebView2 não segue o monitor, que a página está fora dele.

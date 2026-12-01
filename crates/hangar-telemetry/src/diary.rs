@@ -40,6 +40,7 @@ const SCREEN_EVENTS: &[&str] = &[
     "work_review.draft_failed", "work_review.reread_failed",
     "voz.me_falhou",
     "row_layout.bad_json", "row_layout.read_failed", "row_layout.save_failed", "row_layout.save_skipped", "row_layout.set_aside_failed",
+    "page.exceptions",
 ];
 /// Leituras que os apps repetem e que não são recurso de `FEATURE_ROUTES`: só a falha delas chega ao diário.
 const CLIENT_READS: &[(&str, &str, &str)] = &[

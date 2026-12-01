@@ -251,7 +251,7 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
   O nativo é o único app de desktop do instalador: ele o baixa da release `native-latest` no
   pacote da máquina (`scripts/install-native.sh`/`.ps1`); sem o nativo, a reserva é o navegador.
   O instalador não instala mais o Electron. No Windows e no Linux o nativo atende o
-  `hangar-preview` e a tela remota do navegador no celular (um navegador por sessão, sem abas,
+  `hangar-preview` e a tela remota do navegador no celular (um navegador por sessão, até 8 abas,
   repasse em `/cdp`): no Windows por CDP dentro do WebView2; no Linux por um Chromium sem janela
   com CDP por pipe, pintado no painel pelo screencast. Os passos `2026-10-02-electron-removido-*`
   tiram o Electron de quem ainda o tem. No macOS, quem já o tinha fica com ele.
@@ -361,6 +361,12 @@ registrado, fora do caminho de leitura, para não competir com o que vale hoje.
 - **Aba ativa do navegador embutido é UMA só, compartilhada entre painel e CLI**; `--aba` age em
   outra sem trocar o que está na tela. O sidecar do navegador é ADITIVO: `url`/`targetId` no topo
   são os da aba ativa, e é só isso que o backend lê.
+- **Navegador do nativo: até 8 abas com o contrato do Electron, e download só no painel.** `_blank` e
+  `window.open` sem features abrem aba no fim (cheio, navega na ativa); no Windows uma WebView2 por
+  aba, criada pelo `Create` e dormindo escondida; `targetId` do sidecar sempre `null`. O download
+  passa pela pasta de preparo `.hangar-baixando/` dentro de Downloads e entra com nome limpo e único;
+  abrir executável ou script pede confirmação; página da conversa nunca baixa.
+  [Decisão](docs/decisoes/frontend.md#navegador-do-nativo-com-abas-e-downloads-01122026).
 - **O shell autenticado mantém a lista SSE mesmo com janela estreita ou outra tela aberta.**
   Pedidos de navegador de outras sessões chegam por ela; reutilize o `sessionsStore` compartilhado.
 - **Aba escondida que NAVEGA para de compor quadro, e aí o Chromium engole mousedown e keydown.**
