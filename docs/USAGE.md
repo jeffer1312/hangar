@@ -869,8 +869,8 @@ app**, um por sessão: no Windows é o WebView2; no Linux, um Chromium sem janel
 (precisa do Google Chrome ou do Chromium instalado). Digite o endereço na barra e a página abre
 ali: serve pra ver o `localhost:3000` do projeto sem sair do Hangar. O agente daquela sessão dirige
 o MESMO navegador pelo `hangar-preview` (`open`, clicar, preencher, tirar print) — quando ele abre
-uma página, o painel aparece sozinho na sua tela. No app nativo não há abas: é um navegador por
-sessão.
+uma página, o painel aparece sozinho na sua tela. Cada sessão tem até 8 abas, e o arquivo que uma
+página baixa vai para a sua pasta Downloads (veja **Abas** e **Downloads** abaixo).
 
 **Escolher elemento (app nativo):** o botão **Escolher elemento** da barra do navegador liga o modo
 de escolha: o navegador realça o que está sob o ponteiro e o clique não chega à página. Clique num
@@ -882,9 +882,19 @@ snapshot do `hangar-preview`), a tag, um seletor CSS e o HTML do elemento, marca
 **Pelo celular:** o mesmo navegador da sessão pode ser visto e mexido do PWA — o toque chega no
 mesmo lugar que o clique do agente, e arrastar rola a página.
 
-**Abas (só no Electron antigo):** quem ainda usa o Electron tem a faixa de abas, até 8 por sessão.
-A aba ativa é uma só, sua e do agente ao mesmo tempo; quando ele precisa mexer numa página sem
-tirar da sua frente a que você está olhando, usa uma aba escondida.
+**Abas:** a faixa de abas fica acima da barra de endereço, até 8 por sessão. Ctrl+T abre uma aba,
+Ctrl+W fecha a atual e Ctrl+Tab passa para a próxima. Link que abre em janela nova vira uma aba nova
+no fim; com 8 abertas, ele abre na aba atual. A aba ativa é uma só, sua e do agente ao mesmo tempo:
+quando ele precisa mexer numa página sem tirar da sua frente a que você está olhando, age numa aba
+escondida, e a faixa marca a aba onde ele mexeu por último. A tela remota no celular segue a aba
+ativa.
+
+**Downloads:** o que a página baixa vai para a sua pasta Downloads; nome repetido ganha `(1)`. Uma
+linha embaixo da barra mostra o andamento, com Cancelar, e no fim **Abrir** e **Mostrar na pasta**.
+Programa ou script (`.exe`, `.sh`, `.AppImage` e afins) pede confirmação antes de abrir. O botão
+de downloads da barra lista os desta sessão, com **Abrir pasta**. O agente vê o caminho de cada
+arquivo baixado (`hangar-preview downloads`). A página que o agente monta na conversa não baixa
+arquivo.
 
 #### Usar seu login no navegador embutido
 

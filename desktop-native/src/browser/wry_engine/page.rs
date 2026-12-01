@@ -1,6 +1,8 @@
 //! Página da conversa no Windows: uma WebView2 própria, estacionada fora da área da janela, que o app pinta pelo
 //! screencast (`paint_surface`) e dirige por CDP, como o Chromium sem janela do Linux.
-use std::{cell::{Cell, RefCell}, future::Future, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::{Cell, RefCell}, future::Future, pin::pin, rc::Rc, sync::Arc, time::Duration};
+
+use futures::future::{Either, select};
 
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -33,11 +35,15 @@ pub(super) struct Page {
 /// Espera depois do último clique de zoom antes de reiniciar o screencast.
 const ZOOM_SETTLE_MS: u64 = 120;
 
+/// Prazo do documento posto na página, o mesmo das chamadas do Chromium no Linux: o CDP do WebView2 não tem prazo.
+const DOCUMENT_TIMEOUT: Duration = Duration::from_secs(10);
+
 impl Starter {
     /// Documento do agente posto direto na página. Sem `background` o fundo é transparente; com ele, opaco nessa cor.
     pub fn start_page(self, html: Rc<str>, width: f32, background: Option<(u8, u8, u8)>, events: async_channel::Sender<Event>)
         -> impl Future<Output = Result<Engine, String>> + use<> {
         // O WebView2 nasce aqui, fora de qualquer empréstimo da App (ver `start`).
+        let background = self.background.clone();
         let opened = self.open(None, width, events);
         async move {
             let engine = opened?;
@@ -50,8 +56,18 @@ impl Starter {
             cdp.call("Emulation.setDefaultBackgroundColorOverride", json!({"color": {"r": r, "g": g, "b": b, "a": a}})).await?;
             let tree = cdp.call("Page.getFrameTree", json!({})).await?;
             let frame = tree["frameTree"]["frame"]["id"].as_str().unwrap_or_default().to_owned();
-            cdp.call("Page.setDocumentContent", json!({"frameId": frame, "html": &*html})).await?;
-            Ok(engine)
+            let mut content = pin!(cdp.call("Page.setDocumentContent", json!({"frameId": frame, "html": &*html})));
+            if let Either::Left((done, _)) = select(content.as_mut(), pin!(background.timer(DOCUMENT_TIMEOUT))).await {
+                done?;
+                return Ok(engine);
+            }
+            // `alert` na carga segura o documento até alguém responder, e o cartão que mostraria a caixa ainda não existe.
+            if engine.state.borrow().dialog.is_none() { return Err("Page.setDocumentContent: a pagina nao respondeu".into()); }
+            cdp.fire("Page.handleJavaScriptDialog", json!({"accept": true}));
+            match select(content, pin!(background.timer(DOCUMENT_TIMEOUT))).await {
+                Either::Left((done, _)) => done.map(|_| engine),
+                Either::Right(_) => Err("Page.setDocumentContent: a pagina nao respondeu depois do dialogo".into()),
+            }
         }
     }
 
@@ -91,6 +107,7 @@ impl Starter {
         let view = builder.build_as_child(&self).map_err(|e| e.to_string())?;
         // Escondida de verdade (`SW_HIDE`) o WebView2 para de gerar quadros; estacionada visível, ninguém a vê.
         view.set_visible(true).map_err(|e| e.to_string())?;
+        refuse_downloads(&view, &state, &events);
         let cdp = Rc::new(Cdp::new(view.webview()));
         let (acks, pending) = async_channel::unbounded::<Value>();
         let frames = Frames::new(events.clone(), Box::new(move |id| { let _ = acks.try_send(id); }));
@@ -145,7 +162,7 @@ impl Starter {
             zoomed: Cell::new(false), zoom_turn: Rc::default(), executor: self.executor.clone(), background: self.background.clone(), _acks: acks };
         Ok(Engine {
             view, _context: context, state, events, placed: Cell::new(None), asleep: Cell::new(false), dead,
-            _watch: None, page: Some(page),
+            _watch: None, page: Some(page), requests: Rc::default(), _tab: None, downloads: Rc::default(),
         })
     }
 }
@@ -297,6 +314,33 @@ impl Cast {
             }
         }
     }
+}
+
+/// A página da conversa não baixa nada. Sem recusar, o WebView2 baixaria sozinho, com a caixa dele fora da tela.
+fn refuse_downloads(view: &wry::WebView, state: &Rc<RefCell<model::PageState>>, events: &async_channel::Sender<Event>) {
+    use webview2_com::{DownloadStartingEventHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2_4};
+    use windows::core::Interface;
+    let core = match view.webview().cast::<ICoreWebView2_4>() {
+        Ok(core) => core,
+        Err(e) => return eprintln!("[pagina] download sem recusa: {}", e.message()),
+    };
+    let (state, events) = (state.clone(), events.clone());
+    let refuse = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        // SAFETY: thread da interface, dona do WebView2, dentro do evento que trouxe os argumentos.
+        unsafe { args.SetCancel(true)?; args.SetHandled(true)?; }
+        let path = super::read_text(|p| unsafe { args.ResultFilePath(p) });
+        let file = std::path::Path::new(&path).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned());
+        let text = crate::i18n::tr("browser_download_denied").replace("{file}", &file);
+        let mut page = state.borrow_mut();
+        page.notice = Some(text);
+        page.notice_seq += 1;
+        super::send(&events, &page);
+        Ok(())
+    }));
+    let mut token = 0i64;
+    // SAFETY: thread da interface; o handler vive enquanto o WebView2 o segurar.
+    if let Err(e) = unsafe { core.add_DownloadStarting(&refuse, &mut token) } { eprintln!("[pagina] download sem recusa: {}", e.message()); }
 }
 
 /// Escala fixa: a WebView2 não segue o monitor, que a página está fora dele.

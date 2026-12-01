@@ -522,8 +522,7 @@ impl<P: Page> Controller<P> {
                 push(&mut s.console, format!("dialogo {kind} {outcome}: {message}"));
             }
             "Page.downloadWillBegin" => {
-                let outcome = if cfg!(target_os = "linux") { "recusado (o navegador embutido nao baixa arquivos)" } else { "pedido" };
-                push(&mut s.console, format!("download {outcome}: {} {}", p["suggestedFilename"].as_str().unwrap_or(""), p["url"].as_str().unwrap_or("")));
+                push(&mut s.console, format!("download iniciado: {} {}", p["suggestedFilename"].as_str().unwrap_or(""), p["url"].as_str().unwrap_or("")));
             }
             "Page.fileChooserOpened" => if let Some(node) = p["backendNodeId"].as_i64() {
                 s.chooser = Some(Chooser { node, multiple: p["mode"] == "selectMultiple" });
@@ -628,7 +627,6 @@ impl<P: Page> Controller<P> {
             "goto" => self.goto(arg(0)).await.map(Reply::Text),
             "back" => self.back().await.map(Reply::Text),
             "reload" => self.reload().await.map(Reply::Text),
-            "tab-list" | "tab-new" | "tab-switch" | "tab-close" => Ok(Reply::Text("erro: o app nativo ainda nao tem abas: e um navegador por sessao".into())),
             _ => Ok(Reply::Error("unknown_verb", format!("erro: verbo desconhecido: {verb}"))),
         }
         };
@@ -2478,9 +2476,8 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
     }
 
     #[test]
-    fn tabs_and_unknown_verbs_are_refused() {
+    fn unknown_verbs_are_refused() {
         let c = ctl(|_, _| Ok(json!({})));
-        assert!(text(block_on(c.run("tab-list", &[]))).starts_with("erro: o app nativo ainda nao tem abas"));
         assert_eq!(text(block_on(c.run("voar", &[]))), "erro: verbo desconhecido: voar");
     }
 

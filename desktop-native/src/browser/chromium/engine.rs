@@ -23,7 +23,7 @@ use super::{
     launch,
     pipe::{Acker, Browser, CLOSED, Kind, Session},
 };
-use crate::browser::{Event, Pointer, keys::{key_event, modifier_bits}, model};
+use crate::browser::{Event, NewTab, Pointer, keys::{key_event, modifier_bits}, model};
 
 /// Último quadro do screencast, já na GPU, com o tamanho em px CSS da página que ele mostra.
 struct Shown {
@@ -351,6 +351,8 @@ impl Starter {
             self.fresh(Kind::Pages, async |browser| {
                 let created = self.browser_call(browser, "Target.createBrowserContext", json!({"disposeOnDetach": true})).await?;
                 let context = created["browserContextId"].as_str().ok_or("createBrowserContext sem id")?.to_owned();
+                // O contexto próprio não herda a recusa do processo.
+                drop(browser.call(None, "Browser.setDownloadBehavior", json!({"behavior": "deny", "browserContextId": context})));
                 let opened = self.open(browser, Context::Own(context.clone()), Some((html.clone(), width, background)), events.clone(), false).await;
                 // Falhou no meio: fechar o contexto fecha junto o alvo que já tenha nascido nele.
                 if opened.is_err() { drop(browser.call(None, "Target.disposeBrowserContext", json!({"browserContextId": context}))); }
@@ -423,7 +425,7 @@ impl Starter {
         browser.sink(session.id(), Box::new(move |params| sink.frame(params)));
         let dead = Rc::new(Cell::new(false));
         let announced = Popups::default();
-        let publish = listen(&session, target, &state, &events, &self.executor, &dead, document.is_some(), popups.then_some(&announced), proxied);
+        let publish = listen(&session, target, &state, &events, &self.executor, &dead, document.is_some(), popups.then_some(&announced), proxied, panel);
         let host = events.clone();
         let _ = session.on("Runtime.bindingCalled", move |params| {
             if params["name"] == "hangarHost" { let _ = host.try_send(Event::Host(params["payload"].as_str().unwrap_or("").to_owned())); }
@@ -438,11 +440,16 @@ impl Starter {
             // Página em branco que cai antes de nascer não é a página: é o Chromium que não consegue mais criá-las.
             Err(e) if dead.get() => { surface.close(); Err(format!("{BORN_DEAD}: a pagina caiu ao nascer ({e})")) }
             _ if dead.get() => { surface.close(); Err(format!("{BORN_DEAD}: a pagina caiu ao nascer")) }
-            Ok((window, decoration)) => Ok(Engine {
+            Ok((window, decoration)) => Ok({
+                if panel {
+                    let sink = events.clone();
+                    browser.take_downloads(target, context.id(), move |download| { let _ = sink.try_send(Event::Download(download)); });
+                }
+                Engine {
                 session, publish, state, announced, target: target.to_owned(), window, decoration, executor: self.executor.clone(), background: self.background.clone(),
                 surface, dead, page_scale: (!panel).then(|| browser.scale() as f32), context, placed: Cell::new(None), resizes: Rc::default(), visible: Rc::default(),
                 pressed: Cell::new(false), zoom: Cell::new(1.), exceptions,
-            }),
+            }}),
             Err(e) => { surface.close(); Err(e) }
         }
     }
@@ -481,6 +488,13 @@ impl Starter {
     }
 }
 
+/// A página adotada já tinha mostrado um documento antes de haver ouvinte nela: download nela é dela, não de quem a abriu.
+async fn shown_before(starter: &Starter, engine: &Engine, browser: &Browser, target: &str) {
+    let Ok(history) = answer(&starter.background, "Page.getNavigationHistory", engine.session.call("Page.getNavigationHistory", json!({}))).await else { return };
+    let current = history["currentIndex"].as_u64().and_then(|i| history["entries"].get(i as usize)).and_then(|e| e["url"].as_str());
+    if !matches!(current, None | Some("" | "about:blank")) { browser.mark_shown(target); }
+}
+
 /// `window.open` pediu janela, não aba: a regra do HTML ("popup window is requested"), que o Chromium já aplicou ao
 /// listar no `Page.windowOpen` só as barras visíveis. Aba traz as cinco; `width=…`, `popup` e afins tiram alguma.
 fn is_popup_window(features: &Value) -> bool {
@@ -488,12 +502,62 @@ fn is_popup_window(features: &Value) -> bool {
     ["menubar", "toolbar", "status", "scrollbars", "resizable"].iter().any(|bar| !shown.contains(bar))
 }
 
+/// Página que esta abriu. Com `popups` (as abas do painel): popup de verdade vira `Event::Popup`, e o resto (link
+/// `_blank`, `window.open` sem janela) aba nova, `Event::NewTab`. Sem: o endereço dela abre nesta mesma página. Página que nenhum navegador do app abriu (popup `noopener`, sem dono) fecha: sem painel,
+/// ninguém veria o JS dela rodando.
+fn watch_new_pages(session: &Rc<Session>, main: &str, events: &async_channel::Sender<Event>, popups: Option<&Popups>) {
+    // Popup de verdade: o `window.open` pediu janela e a página guarda a referência (`canAccessOpener`). É o login OAuth,
+    // que só termina com o `postMessage` ao `window.opener`. O `Page.windowOpen` chega antes do alvo nascer.
+    let popup_asked = Rc::new(Cell::new(false));
+    if popups.is_some() {
+        let asked = popup_asked.clone();
+        let _ = session.on("Page.windowOpen", move |params| asked.set(is_popup_window(&params["windowFeatures"])));
+    }
+    let tabs = popups.is_some();
+    let (weak, m, closing) = (Rc::downgrade(session), main.to_owned(), Rc::new(RefCell::new(HashSet::<String>::new())));
+    for event in ["Target.targetCreated", "Target.targetInfoChanged"] {
+        let (weak, m, closing, asked, events, announced) = (weak.clone(), m.clone(), closing.clone(), popup_asked.clone(), events.clone(), popups.cloned());
+        session.watch(event, move |params| {
+            let info = &params["targetInfo"];
+            let Some(id) = info["targetId"].as_str() else { return };
+            let Some(session) = weak.upgrade() else { return };
+            let browser = session.browser();
+            let (opener, url) = (info["openerId"].as_str().unwrap_or(""), info["url"].as_str().unwrap_or(""));
+            // Sem opener só nasce do `createTarget` de outra sessão do app, que o anuncia antes de responder e de marcá-lo
+            // como dela: fechá-lo derrubava a abertura dela e o Chromium inteiro. Popup, mesmo `noopener`, traz o opener.
+            if info["type"] != "page" || opener.is_empty() || browser.owns(id) { return; }
+            let mine = opener == m;
+            // Só o nascimento conta: o pedido é do último `window.open`, e um alvo antigo ainda sem endereço não o leva.
+            if mine && event == "Target.targetCreated" && asked.take() && info["canAccessOpener"] == true {
+                browser.own(id, true);
+                if let Some(announced) = &announced { announced.borrow_mut().push(id.to_owned()); }
+                let _ = events.try_send(Event::Popup(id.to_owned()));
+                return;
+            }
+            // Aberta por esta página: espera o endereço chegar. Por outra do app: o navegador dela cuida.
+            if (mine && (url.is_empty() || url == "about:blank")) || (!mine && browser.owns(opener)) { return; }
+            // Aba nova: fica com o app desde já, e o painel a adota pelo alvo (ou, sem lugar, a abre aqui: `open_here`).
+            if mine && tabs {
+                browser.own(id, true);
+                let _ = events.try_send(Event::NewTab(NewTab { target: id.to_owned() }));
+                return;
+            }
+            if !closing.borrow_mut().insert(id.to_owned()) { return; }
+            if mine { drop(session.call("Page.navigate", json!({"url": url}))); }
+            drop(browser.call(None, "Target.closeTarget", json!({"targetId": id})));
+        });
+    }
+    session.watch("Target.targetDestroyed", move |params| {
+        if let Some(id) = params["targetId"].as_str() { closing.borrow_mut().remove(id); }
+    });
+}
+
 /// Estado da barra (endereço, título, carregando, voltar/avançar), diálogos e janelas novas. `block_documents`:
 /// o frame principal não navega para documento nenhum (a página da conversa já nasce com o seu).
 #[allow(clippy::too_many_arguments)]
 fn listen(
     session: &Rc<Session>, target: &str, state: &Rc<RefCell<model::PageState>>, events: &async_channel::Sender<Event>, executor: &ForegroundExecutor,
-    dead: &Rc<Cell<bool>>, block_documents: bool, popups: Option<&Popups>, proxied: bool,
+    dead: &Rc<Cell<bool>>, block_documents: bool, popups: Option<&Popups>, proxied: bool, downloads: bool,
 ) -> Publish {
     let publish: Publish = {
         let (state, events) = (state.clone(), events.clone());
@@ -575,13 +639,16 @@ fn listen(
     });
     let p = publish.clone();
     let _ = session.on("Page.javascriptDialogClosed", move |_| p(&|page| page.dialog = None));
-    // O download é negado no navegador inteiro (`Browser.setDownloadBehavior`); sem aviso o clique parecia não fazer nada.
-    let p = publish.clone();
-    let _ = session.on("Page.downloadWillBegin", move |params| {
-        let file = params["suggestedFilename"].as_str().filter(|f| !f.is_empty()).or(params["url"].as_str()).unwrap_or("").to_owned();
-        let text = crate::i18n::tr("browser_download_denied").replace("{file}", &file);
-        p(&|page| { page.notice = Some(text.clone()); page.notice_seq += 1; });
-    });
+    // O painel baixa (o `Browser` acompanha e avisa a aba). A página da conversa recusa, e sem aviso o clique parecia não
+    // fazer nada; a aberta por endereço divide o Chromium do painel, e o download dela é cancelado por não ter aba dona.
+    if !downloads {
+        let p = publish.clone();
+        let _ = session.on("Page.downloadWillBegin", move |params| {
+            let file = params["suggestedFilename"].as_str().filter(|f| !f.is_empty()).or(params["url"].as_str()).unwrap_or("").to_owned();
+            let text = crate::i18n::tr("browser_download_denied").replace("{file}", &file);
+            p(&|page| { page.notice = Some(text.clone()); page.notice_seq += 1; });
+        });
+    }
     let (p, m) = (publish.clone(), main.clone());
     session.watch("Target.targetInfoChanged", move |params| {
         let info = &params["targetInfo"];
@@ -592,46 +659,10 @@ fn listen(
             p(&|page| page.title = title.clone());
         }
     });
-    // Popup de verdade (`popups`): o `window.open` pediu janela e a página guarda a referência (`canAccessOpener`). É o
-    // login OAuth, que só termina com o `postMessage` ao `window.opener`. O `Page.windowOpen` chega antes do alvo nascer.
-    let popup_asked = Rc::new(Cell::new(false));
-    if popups.is_some() {
-        let asked = popup_asked.clone();
-        let _ = session.on("Page.windowOpen", move |params| asked.set(is_popup_window(&params["windowFeatures"])));
-    }
-    // O nativo não tem abas: link com `target=_blank` e `window.open` sem janela abrem nesta mesma página. Página que
-    // nenhum navegador do app abriu (popup `noopener`, sem dono) fecha: sem painel, ninguém veria o JS dela rodando.
-    let (weak, m, closing) = (Rc::downgrade(session), main.clone(), Rc::new(RefCell::new(HashSet::<String>::new())));
-    for event in ["Target.targetCreated", "Target.targetInfoChanged"] {
-        let (weak, m, closing, asked, events, announced) = (weak.clone(), m.clone(), closing.clone(), popup_asked.clone(), events.clone(), popups.cloned());
-        session.watch(event, move |params| {
-            let info = &params["targetInfo"];
-            let Some(id) = info["targetId"].as_str() else { return };
-            let Some(session) = weak.upgrade() else { return };
-            let browser = session.browser();
-            let (opener, url) = (info["openerId"].as_str().unwrap_or(""), info["url"].as_str().unwrap_or(""));
-            // Sem opener só nasce do `createTarget` de outra sessão do app, que o anuncia antes de responder e de marcá-lo
-            // como dela: fechá-lo derrubava a abertura dela e o Chromium inteiro. Popup, mesmo `noopener`, traz o opener.
-            if info["type"] != "page" || opener.is_empty() || browser.owns(id) { return; }
-            let mine = opener == m;
-            // Só o nascimento conta: o pedido é do último `window.open`, e um alvo antigo ainda sem endereço não o leva.
-            if mine && event == "Target.targetCreated" && asked.take() && info["canAccessOpener"] == true {
-                browser.own(id, true);
-                if let Some(announced) = &announced { announced.borrow_mut().push(id.to_owned()); }
-                let _ = events.try_send(Event::Popup(id.to_owned()));
-                return;
-            }
-            // Aberta por esta página: espera o endereço chegar. Por outra do app: o navegador dela cuida.
-            if (mine && (url.is_empty() || url == "about:blank")) || (!mine && browser.owns(opener)) { return; }
-            if !closing.borrow_mut().insert(id.to_owned()) { return; }
-            if mine { drop(session.call("Page.navigate", json!({"url": url}))); }
-            drop(browser.call(None, "Target.closeTarget", json!({"targetId": id})));
-        });
-    }
+    watch_new_pages(session, &main, events, popups);
     let (closed, m, announced) = (events.clone(), main.clone(), popups.cloned());
     session.watch("Target.targetDestroyed", move |params| {
         let Some(id) = params["targetId"].as_str() else { return };
-        closing.borrow_mut().remove(id);
         if let Some(announced) = &announced { announced.borrow_mut().retain(|p| p != id); }
         if id == m { let _ = closed.try_send(Event::Closed); }
     });
@@ -667,12 +698,40 @@ impl Engine {
     /// Motor próprio no popup anunciado por `Event::Popup`, com o `window.opener` dele intacto. Popup aberto por ele
     /// abre nele mesmo; falhou, o alvo fecha aqui.
     pub fn adopt(&self, target: String, events: async_channel::Sender<Event>) -> impl Future<Output = Result<Engine, String>> + use<> {
+        self.adopt_as(target, events, false)
+    }
+
+    /// Motor próprio na aba anunciada por `Event::NewTab`: o contexto desta (perfil ou servidor remoto), o mesmo preparo
+    /// de uma aba aberta pelo painel, abas e popups próprios. O controlador desta não muda. Fechada antes de ser adotada:
+    /// `POPUP_GONE`, como o popup.
+    pub fn adopt_tab(&self, target: String, events: async_channel::Sender<Event>) -> impl Future<Output = Result<Engine, String>> + use<> {
+        self.adopt_as(target, events, true)
+    }
+
+    /// A página que viraria aba não cabe (o painel já tem o máximo): o endereço dela abre nesta, e ela fecha.
+    pub fn open_here(&self, target: &str) {
+        let browser = self.session.browser().clone();
+        let (info, session, target) = (browser.call(None, "Target.getTargetInfo", json!({"targetId": target})), Rc::downgrade(&self.session), target.to_owned());
+        self.executor.spawn(async move {
+            let url = info.await.ok().and_then(|i| i["targetInfo"]["url"].as_str().map(str::to_owned));
+            if let (Some(url), Some(session)) = (url.filter(|u| !u.is_empty() && u != "about:blank"), session.upgrade()) {
+                drop(session.call("Page.navigate", json!({"url": url})));
+            }
+            drop(browser.call(None, "Target.closeTarget", json!({"targetId": target})));
+        }).detach();
+    }
+
+    /// O Cancelar do painel; o fim chega como `Event::Download` com `Canceled`.
+    pub fn cancel_download(&self, guid: &str) { self.session.browser().cancel_download(guid); }
+
+    fn adopt_as(&self, target: String, events: async_channel::Sender<Event>, tab: bool) -> impl Future<Output = Result<Engine, String>> + use<> {
         let starter = Starter { executor: self.executor.clone(), background: self.background.clone() };
         let browser = self.session.browser().clone();
         // O popup nasce no contexto de quem o abriu: o do servidor remoto continua com a troca do `0.0.0.0`.
         let context = match &self.context { Context::Proxied(id) => Context::Proxied(id.clone()), _ => Context::Profile };
         async move {
-            let opened = starter.open_target(&browser, &target, context, None, events, true, false).await;
+            let opened = starter.open_target(&browser, &target, context, None, events, true, tab).await;
+            if let Ok(engine) = &opened { shown_before(&starter, engine, &browser, &target).await; }
             let info = browser.call(None, "Target.getTargetInfo", json!({"targetId": target})).await;
             match (opened, info) {
                 // O popup navegou antes de haver sessão nele: o endereço e o título vêm do alvo.
@@ -936,6 +995,7 @@ impl Fit {
 impl Drop for Engine {
     fn drop(&mut self) {
         self.surface.close();
+        self.session.browser().drop_downloads(&self.target);
         for popup in self.announced.take() { drop(self.session.browser().call(None, "Target.closeTarget", json!({"targetId": popup}))); }
         drop(self.session.browser().call(None, "Target.closeTarget", json!({"targetId": self.target})));
         if let Context::Own(context) = &self.context {
@@ -980,6 +1040,53 @@ mod tests {
         assert!(super::is_popup_window(&json!(["width=500", "height=600", "resizable"])), "login do Vault");
         assert!(!super::is_popup_window(&json!(["menubar", "toolbar", "status", "scrollbars", "resizable"])), "window.open(url) é aba");
         assert!(!super::is_popup_window(&json!(["left=0", "menubar", "toolbar", "status", "scrollbars", "resizable"])));
+    }
+
+    fn opened(id: &str, url: &str) -> serde_json::Value {
+        json!({"targetInfo": {"targetId": id, "type": "page", "openerId": "MAIN", "url": url, "canAccessOpener": true}})
+    }
+
+    /// Aba nova (`window.open` sem features, link `_blank`): vira `Event::NewTab` com o alvo já do app, e a página que
+    /// a abriu não navega nem fecha nada. Popup com features de janela segue `Event::Popup`.
+    #[test]
+    fn a_new_page_without_window_features_becomes_a_tab() {
+        use crate::browser::Event;
+        let (session, reader) = super::Session::contract_peer("S");
+        let (events, received) = async_channel::unbounded();
+        let popups = super::Popups::default();
+        super::watch_new_pages(&session, "MAIN", &events, Some(&popups));
+        // `window.open('/outra')`: nasce em branco e o endereço chega depois.
+        session.contract_event("Page.windowOpen", json!({"windowFeatures": ["menubar", "toolbar", "status", "scrollbars", "resizable"]}));
+        session.contract_browser_event("Target.targetCreated", opened("ABA", "about:blank"));
+        assert!(received.try_recv().is_err(), "sem endereço ainda");
+        session.contract_browser_event("Target.targetInfoChanged", opened("ABA", "http://site.test/outra"));
+        let tab = match received.try_recv() { Ok(Event::NewTab(tab)) => tab.target, _ => String::from("nenhuma") };
+        assert_eq!(tab, "ABA", "window.open sem features vira aba");
+        assert!(session.browser().owns("ABA"));
+        // Link `_blank`: já nasce com o endereço.
+        session.contract_browser_event("Target.targetCreated", opened("LINK", "http://site.test/link"));
+        assert!(matches!(received.try_recv(), Ok(Event::NewTab(t)) if t.target == "LINK"));
+        // Login em popup continua popup.
+        session.contract_event("Page.windowOpen", json!({"windowFeatures": ["width=500", "height=600", "resizable"]}));
+        session.contract_browser_event("Target.targetCreated", opened("LOGIN", "about:blank"));
+        assert!(matches!(received.try_recv(), Ok(Event::Popup(id)) if id == "LOGIN"));
+        drop(session);
+        let sent = super::super::pipe::written(reader);
+        assert!(!sent.iter().any(|m| m["method"] == "Page.navigate" || m["method"] == "Target.closeTarget"), "{sent:?}");
+    }
+
+    /// Sem abas (popup adotado, página da conversa por endereço): o endereço da página nova abre nesta, e ela fecha.
+    #[test]
+    fn without_tabs_a_new_page_opens_in_the_same_page() {
+        let (session, reader) = super::Session::contract_peer("S");
+        let (events, received) = async_channel::unbounded();
+        super::watch_new_pages(&session, "MAIN", &events, None);
+        session.contract_browser_event("Target.targetCreated", opened("NOVA", "http://site.test/outra"));
+        assert!(received.try_recv().is_err());
+        drop(session);
+        let sent = super::super::pipe::written(reader);
+        assert!(sent.iter().any(|m| m["method"] == "Page.navigate" && m["params"]["url"] == "http://site.test/outra" && m["sessionId"] == "S"), "{sent:?}");
+        assert!(sent.iter().any(|m| m["method"] == "Target.closeTarget" && m["params"]["targetId"] == "NOVA"), "{sent:?}");
     }
 
     #[test]
@@ -1119,8 +1226,8 @@ mod tests {
     }
 
     /// Login por popup (o OIDC do Vault): `window.open` com features de janela vira alvo próprio, adotado com o opener
-    /// intacto; o `postMessage` dele chega à origem e o `window.close()` avisa o painel. `window.open` sem features
-    /// segue abrindo na própria página.
+    /// intacto; o `postMessage` dele chega à origem e o `window.close()` avisa o painel. `window.open` sem features e
+    /// link `_blank` viram aba nova, e a origem fica onde estava.
     #[test]
     #[ignore = "sobe o Chromium da máquina"]
     fn a_login_popup_keeps_its_opener_and_its_close_returns_to_the_origin() {
@@ -1228,10 +1335,30 @@ mod tests {
             background.timer(Duration::from_secs(1)).await;
             let at = eval(&origin, "location.pathname").await?;
             if at != json!("/") { return Err(format!("fechar o popup levou a origem para {at}")); }
-            // Sem features de janela é aba: abre na própria página, sem popup.
-            eval(&origin, "window.open('/outra'), 0").await?;
-            until(&origin, "location.pathname", json!("/outra")).await?;
-            while let Ok(e) = received.try_recv() { if let super::Event::Popup(id) = e { return Err(format!("aba virou popup: {id}")); } }
+            // Sem features de janela é aba: `Event::NewTab`, e a origem fica onde estava. Link `target=_blank` idem.
+            let tab_of = async |received: &async_channel::Receiver<super::Event>| -> Option<String> {
+                let wait = async { loop {
+                    match received.recv().await {
+                        Ok(super::Event::NewTab(tab)) => return Some(tab.target),
+                        Ok(super::Event::Popup(_)) | Err(_) => return None,
+                        Ok(_) => {}
+                    }
+                } };
+                match futures::future::select(std::pin::pin!(wait), std::pin::pin!(background.timer(Duration::from_secs(10)))).await {
+                    futures::future::Either::Left((tab, _)) => tab,
+                    futures::future::Either::Right(_) => None,
+                }
+            };
+            let link = "const a = document.createElement('a'); a.href = '/link'; a.target = '_blank'; document.body.append(a); a.click(), 0";
+            for (open, path) in [("window.open('/outra'), 0", "/outra"), (link, "/link")] {
+                eval(&origin, open).await?;
+                let target = tab_of(&received).await.ok_or_else(|| format!("{open} nao virou aba"))?;
+                let (tab_events, _tab_received) = async_channel::unbounded();
+                let tab = origin.adopt_tab(target, tab_events).await?;
+                until(&tab, "location.pathname", json!(path)).await?;
+                drop(tab);
+            }
+            until(&origin, "location.pathname", json!("/")).await?;
             // Página descartada com um popup anunciado que ninguém adotou: ele fecha junto, sem ficar rodando sem dono.
             eval(&origin, "window.open('/popup', 'login', 'width=500,height=600'), 0").await?;
             let Some(super::Event::Popup(target)) = next(&received, true).await else { return Err("o quarto popup nao foi anunciado".into()) };

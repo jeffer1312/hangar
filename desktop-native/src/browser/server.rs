@@ -102,6 +102,7 @@ async fn reclaim(dir: &std::path::Path, own: &Value) -> std::io::Result<bool> {
 fn now_ms() -> u128 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis()) }
 
 /// Navegador de aba única.
+#[cfg(test)]
 pub fn write_sidecar(key: &str, url: &str, title: &str) { write_sidecar_tabs(key, &[(1, url, title)], 1); }
 
 /// Sidecar no formato do Electron (`url`/`targetId` no topo, `abas` ao lado), com o `pid` do dono para o `list`.

@@ -446,7 +446,7 @@ impl Hangar {
             let first = if ready { run(&this, cx, "goto", vec![url.clone()]).await } else {
                 // Motor nascendo com o endereço: espera os verbos responderem, como o `open` do CLI espera o sidecar.
                 loop {
-                    if Instant::now() > deadline { break Some(Reply::Text("erro: o navegador nao ficou pronto no prazo".into())); }
+                    if Instant::now() > deadline { break Some(Reply::Error("browser_not_open", "erro: o navegador nao ficou pronto no prazo".into())); }
                     cx.background_executor().timer(READY_POLL).await;
                     let ready = this.update(cx, |this, cx| this.side.browsers.get(&key).is_some_and(|b| agent_ready(b.read(cx))));
                     match ready {

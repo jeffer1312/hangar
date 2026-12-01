@@ -853,7 +853,7 @@ pub const MCP_CAUSES: &[&str] = &[
     "queue_deadline", "verb_unconfirmed", "target_missing", "target_ambiguous", "ref_invalid", "wait_timeout",
     "browser_picking", "cdp_error", "input_not_delivered", "eval_timeout", "eval_exception", "navigation_failed", "no_frame",
     "upload_failed", "dialog_missing", "login_not_approved", "tab_missing", "tabs_full", "app_without_code",
-    "command_too_large", "token_refused", "bad_request", "shot_write_failed", "unclassified",
+    "command_too_large", "token_refused", "bad_request", "shot_write_failed", "unclassified", "login_not_finished",
     "browser_not_ready_no_record", "browser_not_ready_stale_record", "browser_not_ready_url_failed", "goal_failed",
     "erro_pagina_invalida", "erro_pagina_html_ou_url", "erro_pagina_endereco_recusado", "erro_sessao_desconhecida",
     "erro_pagina_sem_info", "erro_pagina_sem_transcript", "erro_pagina_imagem_ausente", "erro_pagina_nao_e_imagem",

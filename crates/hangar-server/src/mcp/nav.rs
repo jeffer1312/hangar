@@ -42,7 +42,7 @@ const APP_CODES: &[&str] = &["page_gone", "browser_starting", "browser_start_fai
     "dialog_open", "queue_deadline", "verb_unconfirmed", "target_missing", "target_ambiguous", "ref_invalid", "wait_timeout",
     "browser_not_open", "browser_paused", "browser_picking", "unknown_verb", "cdp_error", "input_not_delivered", "eval_timeout",
     "eval_exception", "navigation_failed", "no_frame", "upload_failed", "dialog_missing", "login_not_approved", "tab_missing",
-    "tabs_full", "command_too_large", "token_refused", "bad_request", "shot_write_failed", "unclassified"];
+    "tabs_full", "login_not_finished", "command_too_large", "token_refused", "bad_request", "shot_write_failed", "unclassified"];
 
 /// O código da recusa do app pelo cabeçalho: sem ele, app antigo; fora da lista, a recusa genérica.
 fn app_code(header: Option<&str>) -> &'static str {

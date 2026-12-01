@@ -2,6 +2,7 @@
 //! Windows/macOS usam o webview do sistema (wry) como janela filha; Linux, um Chromium sem janela pintado pela GPUI.
 //! Windows e Linux falam CDP, e neles o app atende o hangar-preview e a tela remota.
 pub mod model;
+pub mod downloads;
 pub mod preview_fmt;
 #[allow(dead_code)]
 pub mod tabs;
@@ -38,6 +39,8 @@ pub use chromium::{Engine, POPUP_GONE, Warm, carry::take_notice as take_cookie_n
 mod wry_engine;
 #[cfg(any(target_os = "windows", target_os = "macos"))]
 pub use wry_engine::Engine;
+#[cfg(target_os = "windows")]
+pub use wry_engine::TabRequest;
 
 pub enum Event {
     State(model::PageState),
@@ -66,7 +69,14 @@ pub enum Event {
     /// Andamento de um download pedido por esta página.
     #[allow(dead_code)]
     Download(model::Download),
+    /// Atalho de aba (Ctrl+T, Ctrl+W, Ctrl+Tab) dentro da página nativa (Windows): a GPUI não o vê.
+    #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+    TabKey(TabKey),
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum TabKey { New, Close, Next, Previous }
 
 /// A página nova que o motor entrega: no Linux, o alvo já marcado como do app.
 #[cfg(target_os = "linux")]

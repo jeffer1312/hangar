@@ -65,7 +65,7 @@ React) ou `wait @eN` invalida/renumera refs (`erro: ref @eN nao existe`). Tire n
   `type <texto>` (campo focado), `hover <alvo>`.
 - **Inspeção:** `url`, `estado` (`pausado` | `livre`), `list` (sessões com navegador vivo),
   `console [--limpar]` (logs com prévia, erros/rejeições com arquivo:linha, diálogos, downloads
-  recusados), `network` (`MÉTODO status url` / `FALHOU`; **a escuta só liga na 1ª chamada de
+  concluídos ou recusados), `downloads` (ver abaixo), `network` (`MÉTODO status url` / `FALHOU`; **a escuta só liga na 1ª chamada de
   `network` ou `wait --idle`** — chame `network` ANTES da ação que quer inspecionar).
 - **`eval '<js>'`** — somente estado fora do DOM (`localStorage`, globais); aceita expressão ou
   declarações e espera navegação se o JS navegar. Para clicar, preencher ou navegar, use
@@ -87,6 +87,17 @@ React) ou `wait @eN` invalida/renumera refs (`erro: ref @eN nao existe`). Tire n
   na tela dele os cookies do Chrome para o site (padrão: site atual; espera até 110 s; retorna
   `ok: <n> cookies...` ou `erro:` — recusa e 0 cookies também são `erro:`; nunca devolve valor de
   cookie). **Chame uma única vez por necessidade, nunca em laço.**
+- **Abas** (até 8 por sessão): `tab list` (uma por linha, `*` na ativa), `tab new <url>` (abre no fim e
+  vira a ativa), `tab <id>`, `tab close [id]` (sem id, a ativa; fechar a última fecha o navegador).
+  A aba ativa é uma só, a mesma que o usuário vê no painel: `tab <id>` troca a tela dele. Para mexer
+  numa página sem tirar a outra da frente, `--aba <id>` (no MCP, o campo `aba`) age naquela aba sem
+  trocar a ativa. Link `_blank` ou `window.open` vira aba nova no fim; com 8 abertas, abre na ativa.
+  Com mais de uma aba, `url` e `shot` dizem `(aba N de M)`. Aba criada fora da tela no Electron pode
+  vir com `innerWidth` 0 → aplique `layout 1280 800`.
+- **Downloads:** o arquivo que a página baixa vai para a pasta Downloads do usuário (nome repetido
+  ganha `(1)`). `downloads` lista os desta sessão, um por linha: `<estado> <caminho ou nome>  <tamanho>  <url>`
+  (sem nenhum: `nenhum download nesta sessao`); o `console` ganha uma linha a cada conclusão. Use o
+  caminho devolvido para abrir ou citar o arquivo. Página da conversa (`html_render`) não baixa.
 - **`--sessao <nome>`** — opera o navegador de outra sessão somente a pedido explícito do usuário.
 
 ## Esperar (`wait`, nunca `sleep`)
@@ -129,6 +140,3 @@ hangar-preview objetivo "cadastrar serviço e salvar" --dados '{"nome":"Exames"}
 - **Iframes:** `snapshot` e alvos enxergam só o frame principal; `text` e `wait --text` leem iframes
   do mesmo site e contam os de outro site (ex.: checkout de terceiro). Para iframe de outro site,
   use `shot` e informe o limite (não tente furar com `eval`).
-- **Electron antigo:** até 8 abas (`tab list|new <url>|<id>|close [id]`, `--aba <id>` age sem
-  trocar a aba ativa); no app nativo retorna erro ("ainda nao tem abas"). Aba criada fora da tela
-  no Electron pode vir com `innerWidth` 0 → aplique `layout 1280 800`.

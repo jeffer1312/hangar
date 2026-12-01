@@ -73,6 +73,19 @@ pub fn frame_id(method: &str, params: &Value) -> Option<i64> {
 
 fn detached(reason: &str) -> String { json!({"method": "Inspector.detached", "params": {"reason": reason}}).to_string() }
 
+/// Guarda o último pedido de screencast do celular: a aba que entra na tela repete o mesmo, no tamanho do aparelho.
+pub fn remember(slot: &mut Option<Value>, method: &str, params: &Value) {
+    match method {
+        "Page.startScreencast" => *slot = Some(params.clone()),
+        "Page.stopScreencast" => *slot = None,
+        _ => {}
+    }
+}
+
+/// `Page.frameNavigated` do quadro principal (sem `parentId`) com o endereço da aba que entrou: o celular troca a barra
+/// sem esperar a página navegar.
+pub fn navigated(url: &str) -> Value { json!({"frame": {"id": "hangar-tab", "url": url}, "type": "Navigation"}) }
+
 /// `GET /cdp` com token já conferido: registra o espectador, completa o upgrade e repassa até alguém fechar.
 pub async fn serve(mut stream: TcpStream, ws_key: &str, key: String, requests: async_channel::Sender<Request>) {
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -185,6 +198,25 @@ mod tests {
         let mut data = vec![0; len];
         socket.read_exact(&mut data).await.unwrap();
         (head[0] & 15, serde_json::from_slice(&data).unwrap_or(Value::Null))
+    }
+
+    #[test]
+    fn the_last_screencast_request_is_remembered_and_stop_forgets_it() {
+        let mut slot = None;
+        let start = json!({"format": "jpeg", "quality": 45, "maxWidth": 390, "maxHeight": 390, "everyNthFrame": 5});
+        remember(&mut slot, "Page.startScreencast", &start);
+        assert_eq!(slot, Some(start.clone()));
+        remember(&mut slot, "Input.dispatchMouseEvent", &json!({"type": "mousePressed"}));
+        assert_eq!(slot, Some(start), "outros comandos não mexem no pedido guardado");
+        remember(&mut slot, "Page.stopScreencast", &json!({}));
+        assert_eq!(slot, None);
+    }
+
+    #[test]
+    fn a_synthetic_navigation_is_the_main_frame_with_the_new_address() {
+        let params = navigated("https://example.test/b");
+        assert_eq!(params["frame"]["url"], "https://example.test/b");
+        assert!(params["frame"]["parentId"].is_null(), "o servidor só troca a barra com o quadro principal");
     }
 
     #[test]

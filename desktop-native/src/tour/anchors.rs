@@ -26,6 +26,10 @@ pub const COMPOSER_GIT: &str = "composer-git";
 pub const RESOURCE_CATALOG: &str = "settings-resource-catalog";
 pub const SCHEDULED_TASKS: &str = "scheduled-tasks";
 pub const PICK_ELEMENT: &str = "browser-pick";
+/// A faixa de abas do navegador da sessão.
+pub const BROWSER_TABS: &str = "browser-tabs";
+/// O botão de downloads da barra do navegador.
+pub const BROWSER_DOWNLOADS: &str = "browser-downloads";
 /// O ícone de Revisões (PR e MR) na barra do topo.
 pub const TOPBAR_REVIEWS: &str = "topbar-reviews";
 /// A aba Revisão do painel lateral: só existe na sessão com revisão do trabalho.
@@ -46,7 +50,7 @@ pub const FILTER_CHIPS: &str = "filter-chips";
 
 pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, SCHEDULED_TASKS, TOPBAR_REVIEWS,
-    SIDE_REVIEW, SIDE_MEDIA, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS];
+    SIDE_REVIEW, SIDE_MEDIA, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS, BROWSER_TABS, BROWSER_DOWNLOADS];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.
 pub fn session_row(server: &str, name: &str) -> String { format!("{SESSION_ROW}:{server}::{name}") }

@@ -398,6 +398,7 @@ export const CAUSES: Record<string, string> = {
   upload_failed: "o envio do arquivo para a página falhou",
   dialog_missing: "não havia diálogo aberto para responder",
   login_not_approved: "a pessoa não aprovou o login",
+  login_not_finished: "o login não terminou no painel",
   tab_missing: "a aba indicada não existe",
   tabs_full: "o navegador já estava com o máximo de abas",
   app_without_code: "o app do PC recusou sem dizer o motivo (versão antiga)",

@@ -3,6 +3,8 @@ use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
+#[cfg(target_os = "windows")]
+use std::{collections::VecDeque, rc::Weak};
 
 use gpui_kit::*;
 use wry::{
@@ -11,7 +13,7 @@ use wry::{
     raw_window_handle::{self, HasWindowHandle},
 };
 
-use super::{Event, Pointer, model};
+use super::{Event, Pointer, TabKey, model};
 
 pub struct Engine {
     view: WebView,
@@ -32,6 +34,49 @@ pub struct Engine {
     /// Página da conversa: WebView2 estacionada pintada pelo app, com entrada por CDP. `None` é o painel.
     #[cfg(target_os = "windows")]
     page: Option<page::Page>,
+    /// Janelas novas pedidas por esta página, uma por `Event::NewTab`, na ordem: o painel as tira com `take_tab_request`.
+    #[cfg(target_os = "windows")]
+    requests: Rc<RefCell<VecDeque<TabRequest>>>,
+    /// Vaga ocupada entre as abas do painel; `None` na página da conversa.
+    #[cfg(target_os = "windows")]
+    _tab: Option<TabSlot>,
+    /// Downloads desta página em andamento, pelo guid gerado aqui: o Cancelar do painel chega a eles.
+    #[cfg(target_os = "windows")]
+    downloads: Downloads,
+}
+
+#[cfg(target_os = "windows")]
+type DownloadMap = RefCell<std::collections::HashMap<String, webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation>>;
+#[cfg(target_os = "windows")]
+type Downloads = Rc<DownloadMap>;
+
+/// O que aconteceu com uma janela nova pedida pela página, na ordem dos `Event::NewTab` da aba que pediu.
+#[cfg(target_os = "windows")]
+#[allow(dead_code)]
+pub enum TabRequest {
+    /// A aba nova, com a página já a caminho e o canal próprio dela.
+    Opened { engine: Engine, events: async_channel::Receiver<Event> },
+    /// O painel já tem `MAX_TABS`: o endereço abriu na aba que pediu.
+    Full,
+    /// A WebView2 nova não nasceu: o endereço abriu na aba que pediu.
+    Failed(String),
+}
+
+/// Conta a aba entre as do painel enquanto o motor dela viver.
+#[cfg(target_os = "windows")]
+struct TabSlot(Rc<Cell<usize>>);
+
+#[cfg(target_os = "windows")]
+impl TabSlot {
+    fn take(count: &Rc<Cell<usize>>) -> Self {
+        count.set(count.get() + 1);
+        Self(count.clone())
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for TabSlot {
+    fn drop(&mut self) { self.0.set(self.0.get().saturating_sub(1)); }
 }
 
 /// Clique e tecla de verdade na página vão ao painel, que pausa o agente se ele estiver agindo. Script de
@@ -39,7 +84,12 @@ pub struct Engine {
 /// O Esc também vai à parte: a escolha de elemento do painel se cancela com ele.
 const USER_INPUT: &str = "(()=>{const f=e=>{if(!e.isTrusted||!window.ipc)return;window.ipc.postMessage('hangar-user');if(e.type==='keydown'&&e.key==='Escape')window.ipc.postMessage('hangar-escape')};addEventListener('pointerdown',f,true);addEventListener('keydown',f,true)})()";
 
-/// Link com `target=_blank` e `window.open` abrem nesta página: o painel é um navegador de uma aba só.
+/// Atalhos de abas com o foco na página: a GPUI não vê a tecla dentro da janela filha. O `preventDefault` tira a tecla
+/// da página, que também a trataria.
+#[cfg(target_os = "windows")]
+const TAB_KEYS: &str = "(()=>{const k={t:'new',w:'close'};addEventListener('keydown',e=>{if(!e.isTrusted||!window.ipc||!e.ctrlKey||e.altKey||e.metaKey)return;const l=e.key.toLowerCase();const t=e.key==='Tab'?(e.shiftKey?'prev':'next'):(!e.shiftKey&&k[l]);if(!t)return;e.preventDefault();e.stopPropagation();window.ipc.postMessage('hangar-tab-'+t)},true)})()";
+
+/// Link com `target=_blank` e `window.open` abrem nesta página: o site na conversa e o painel do macOS têm uma aba só.
 const SAME_TAB: &str = "(()=>{addEventListener('click',e=>{const a=e.target&&e.target.closest&&e.target.closest('a[target]');if(a&&a.target!=='_self'&&a.target!=='_top'&&a.target!=='_parent')a.target='_self'},true);const o=window.open;window.open=function(u){if(u){location.href=u;return window}return o.apply(this,arguments)}})()";
 
 /// Os três primeiros são os padrões do wry, que somem quando se passa argumentos. Todo WebView2 de uma mesma pasta
@@ -53,7 +103,9 @@ fn send(events: &async_channel::Sender<Event>, state: &model::PageState) {
     let _ = events.try_send(Event::State(state.clone()));
 }
 
-/// Janela pai guardada sem o empréstimo da `Window` da GPUI, para o motor nascer fora dele.
+/// Janela pai guardada sem o empréstimo da `Window` da GPUI, para o motor nascer fora dele. O painel guarda o seu e
+/// abre por ele todas as abas: é por ele que a página sabe se ainda cabe uma janela nova.
+#[derive(Clone)]
 pub struct Starter {
     parent: raw_window_handle::RawWindowHandle,
     /// Confirmações de quadro da página da conversa, que voltam ao WebView2 na thread da interface.
@@ -62,7 +114,16 @@ pub struct Starter {
     /// Prazos da página da conversa (o reinício do screencast depois do zoom).
     #[cfg(target_os = "windows")]
     background: BackgroundExecutor,
+    /// Abas vivas abertas por este `Starter`, as nascidas da página inclusive.
+    #[cfg(target_os = "windows")]
+    tabs: Rc<Cell<usize>>,
 }
+
+/// Ambiente da página que pediu a janela nova: a aba nascida dela tem de usar o mesmo.
+#[cfg(target_os = "windows")]
+type Opener = Option<webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment>;
+#[cfg(not(target_os = "windows"))]
+type Opener = ();
 
 impl HasWindowHandle for Starter {
     fn window_handle(&self) -> Result<raw_window_handle::WindowHandle<'_>, raw_window_handle::HandleError> {
@@ -83,6 +144,8 @@ impl Engine {
             executor: cx.foreground_executor().clone(),
             #[cfg(target_os = "windows")]
             background: cx.background_executor().clone(),
+            #[cfg(target_os = "windows")]
+            tabs: Rc::default(),
         })
     }
 }
@@ -90,31 +153,49 @@ impl Engine {
 impl Starter {
     /// No Windows o WebView2 roda um laço de mensagens aninhado até o controle ficar pronto, e a GPUI executa outras
     /// tarefas dentro dele: chamar fora de qualquer empréstimo da App, senão elas entram em pânico.
-    pub fn start(self, events: async_channel::Sender<Event>) -> Result<Engine, String> {
+    pub fn start(&self, events: async_channel::Sender<Event>) -> Result<Engine, String> { self.build(events, Opener::default()) }
+
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))]
+    fn build(&self, events: async_channel::Sender<Event>, opener: Opener) -> Result<Engine, String> {
         // Cookies e logins ficam ao lado das configurações do app. O macOS ignora a pasta e usa o armazenamento do app.
         let mut context = WebContext::new(crate::appearance::dir().map(|dir| dir.join("browser")));
         let state = Rc::new(RefCell::new(model::PageState::default()));
         let (on_load, on_title, on_ipc) = ((state.clone(), events.clone()), (state.clone(), events.clone()), events.clone());
-        let builder = WebViewBuilder::new_with_web_context(&mut context).with_visible(false).with_initialization_script(SAME_TAB)
+        let builder = WebViewBuilder::new_with_web_context(&mut context).with_visible(false)
             .with_initialization_script(USER_INPUT)
             .with_ipc_handler(move |req| match req.body().as_str() {
                 "hangar-user" => { let _ = on_ipc.try_send(Event::UserInput); }
                 "hangar-escape" => { let _ = on_ipc.try_send(Event::Escape); }
+                "hangar-tab-new" => { let _ = on_ipc.try_send(Event::TabKey(TabKey::New)); }
+                "hangar-tab-close" => { let _ = on_ipc.try_send(Event::TabKey(TabKey::Close)); }
+                "hangar-tab-next" => { let _ = on_ipc.try_send(Event::TabKey(TabKey::Next)); }
+                "hangar-tab-prev" => { let _ = on_ipc.try_send(Event::TabKey(TabKey::Previous)); }
                 _ => {}
             });
+        #[cfg(target_os = "windows")]
+        let requests: Rc<RefCell<VecDeque<TabRequest>>> = Rc::default();
+        #[cfg(target_os = "windows")]
+        let downloads: Downloads = Rc::default();
         // Estacionada visível fora da tela (ver `park`): nascer com foco roubaria o teclado da janela do app.
         // O agente dirige a página com o app em segundo plano ou com ela estacionada: sem estes, o WebView2 a dá por
         // encoberta e congela os timers (eval e url estouravam o prazo até um clique no app).
         #[cfg(target_os = "windows")]
         let builder = {
             use wry::WebViewBuilderExtWindows;
-            builder.with_focused(false).with_additional_browser_args(BROWSER_ARGS)
+            let builder = builder.with_focused(false).with_additional_browser_args(BROWSER_ARGS).with_initialization_script(TAB_KEYS);
+            let builder = match opener { Some(environment) => builder.with_environment(environment), None => builder };
+            // Link `_blank` e `window.open` viram aba criada aqui: a página que abriu continua com o `window.opener`
+            // e com a janela que o `window.open` devolveu, de que o login em popup precisa.
+            let (starter, weak, events) = (self.clone(), Rc::downgrade(&requests), events.clone());
+            builder.with_new_window_req_handler(move |url, features| starter.new_tab(url, features, &weak, &events))
         };
+        #[cfg(not(target_os = "windows"))]
+        let builder = builder.with_initialization_script(SAME_TAB)
+            // O que escapar do SAME_TAB (página que abre janela sem ser por link nem `window.open`) não abre.
+            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny);
         let view = builder
             // Bloqueio sem aviso: o handler só recebe a URL e não distingue o quadro principal de um iframe.
             .with_navigation_handler(|url| model::allowed_request(&url))
-            // O que escapar do SAME_TAB (página que abre janela sem ser por link nem `window.open`) não abre.
-            .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
             .with_on_page_load_handler(move |event, url| {
                 let mut page = on_load.0.borrow_mut();
                 page.url = Some(url);
@@ -133,7 +214,7 @@ impl Starter {
                 page.title = title;
                 send(&on_title.1, &page);
             })
-            .build_as_child(&self)
+            .build_as_child(self)
             .map_err(|e| e.to_string())?;
         let dead = Rc::new(Cell::new(false));
         #[cfg(target_os = "windows")]
@@ -184,6 +265,7 @@ impl Starter {
                 if let Err(e) = listened { eprintln!("[nav] dialogo sem ouvinte ({event}): {e}"); }
             }
             watch_native(&view, &on_native.0, &on_native.1);
+            watch_downloads(&view, &on_native.1, &downloads);
             if let Err(e) = listened { eprintln!("[nav] queda da pagina sem ouvinte: {e}"); }
             cdp.fire("Page.enable", serde_json::json!({}));
             cdp.fire("Inspector.enable", serde_json::json!({}));
@@ -193,10 +275,48 @@ impl Starter {
             view, _context: context, state, events, placed: Cell::new(None), asleep: Cell::new(false), dead,
             #[cfg(target_os = "windows")] _watch: watch,
             #[cfg(target_os = "windows")] page: None,
+            #[cfg(target_os = "windows")] requests,
+            #[cfg(target_os = "windows")] _tab: Some(TabSlot::take(&self.tabs)),
+            #[cfg(target_os = "windows")] downloads,
         };
         #[cfg(target_os = "windows")]
         engine.park();
         Ok(engine)
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Starter {
+    /// Janela nova pedida pela página. O wry a despacha pela fila de mensagens da thread da interface, fora da vez da
+    /// GPUI: nada aqui toca a App, o painel sabe pelo canal da aba que pediu e tira o resultado dela.
+    fn new_tab(&self, url: String, features: wry::NewWindowFeatures, requests: &Weak<RefCell<VecDeque<TabRequest>>>,
+        events: &async_channel::Sender<Event>) -> NewWindowResponse {
+        let Some(requests) = requests.upgrade() else { return NewWindowResponse::Deny };
+        let (response, request) = if self.tabs.get() >= super::tabs::MAX_TABS {
+            (NewWindowResponse::Deny, TabRequest::Full)
+        } else {
+            let (sender, receiver) = async_channel::unbounded();
+            match self.build(sender, Some(features.opener.environment.clone())) {
+                Ok(engine) => {
+                    use wry::WebViewExtWindows;
+                    (NewWindowResponse::Create { webview: engine.view.webview() }, TabRequest::Opened { engine, events: receiver })
+                }
+                Err(e) => {
+                    eprintln!("[nav] aba nova nao nasceu: {e}");
+                    (NewWindowResponse::Deny, TabRequest::Failed(e))
+                }
+            }
+        };
+        // Sem aba nova o endereço abre na que pediu, como antes das abas. `window.open()` vazio não tem para onde ir.
+        if matches!(response, NewWindowResponse::Deny) && !matches!(url.as_str(), "" | "about:blank") {
+            // SAFETY: thread da interface, dona do WebView2; o wry já saiu do evento que pediu a janela.
+            if let Err(e) = unsafe { features.opener.webview.Navigate(&windows::core::HSTRING::from(url.as_str())) } {
+                eprintln!("[nav] endereco da janela nova nao abriu na aba: {}", e.message());
+            }
+        }
+        requests.borrow_mut().push_back(request);
+        let _ = events.try_send(Event::NewTab(super::NewTab { url }));
+        response
     }
 }
 
@@ -229,6 +349,141 @@ fn watch_native(view: &WebView, state: &Rc<RefCell<model::PageState>>, events: &
     if let Err(e) = unsafe { core.add_NavigationStarting(&starting, &mut token) } { eprintln!("[nav] inicio de navegacao sem ouvinte: {}", e.message()); }
 }
 
+/// Pasta de preparo dentro de Downloads (mesma partição): o arquivo só aparece com o nome dele quando termina. O mesmo
+/// nome do Linux.
+#[cfg(target_os = "windows")]
+const STAGING: &str = ".hangar-baixando";
+
+/// Andamento mandado ao painel no máximo a cada este tanto: o WebView2 avisa a cada pedaço recebido.
+#[cfg(target_os = "windows")]
+const PROGRESS_EVERY: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// Texto devolvido pelo WebView2 num `PWSTR` de saída; vazio se a leitura falhou.
+#[cfg(target_os = "windows")]
+fn read_text(read: impl FnOnce(*mut windows::core::PWSTR) -> windows::core::Result<()>) -> String {
+    let mut text = windows::core::PWSTR::null();
+    if read(&raw mut text).is_err() || text.is_null() { return String::new(); }
+    // SAFETY: o WebView2 aloca a string; `take_pwstr` a libera.
+    webview2_com::take_pwstr(text)
+}
+
+/// Download pelo ouvinte cru do WebView2 (os do wry ficam desligados): o arquivo vai para Downloads com nome limpo e
+/// único, sem a caixa própria do WebView2, e o andamento chega ao painel pelo canal desta aba.
+#[cfg(target_os = "windows")]
+fn watch_downloads(view: &WebView, events: &async_channel::Sender<Event>, downloads: &Downloads) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use webview2_com::{DownloadStartingEventHandler, Microsoft::Web::WebView2::Win32::ICoreWebView2_4};
+    use windows::core::Interface;
+    use wry::WebViewExtWindows;
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let core = match view.webview().cast::<ICoreWebView2_4>() {
+        Ok(core) => core,
+        Err(e) => return eprintln!("[nav] download sem ouvinte: {}", e.message()),
+    };
+    let (events, downloads) = (events.clone(), downloads.clone());
+    let starting = DownloadStartingEventHandler::create(Box::new(move |_, args| {
+        let Some(args) = args else { return Ok(()) };
+        // SAFETY: thread da interface, dona do WebView2, dentro do evento que trouxe os argumentos.
+        let operation = unsafe { args.DownloadOperation()? };
+        let suggested = read_text(|p| unsafe { args.ResultFilePath(p) });
+        let url = read_text(|p| unsafe { operation.Uri(p) });
+        let mut total = 0i64;
+        // SAFETY: idem.
+        let total = unsafe { operation.TotalBytesToReceive(&mut total) }.ok().and_then(|()| u64::try_from(total).ok());
+        let guid = format!("w{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let name = super::downloads::clean_name(std::path::Path::new(&suggested).file_name().map_or(String::new(), |n| n.to_string_lossy().into_owned()).as_str());
+        let dir = super::downloads::downloads_dir();
+        let staging = dir.join(STAGING);
+        let mut download = model::Download { guid: guid.clone(), file: name.clone(), url, received: 0, total, state: model::DownloadState::InProgress };
+        let reserved = std::fs::create_dir_all(&staging).and_then(|()| super::downloads::reserve(&dir, &name));
+        let path = match reserved {
+            // O arquivo reservado fica vazio até o fim; a troca o substitui (o Windows não troca arquivo aberto).
+            Ok((path, file)) => { drop(file); path }
+            Err(e) => {
+                // SAFETY: idem.
+                unsafe { args.SetCancel(true)?; args.SetHandled(true)?; }
+                download.state = model::DownloadState::Failed { reason: e.to_string() };
+                let _ = events.try_send(Event::Download(download));
+                return Ok(());
+            }
+        };
+        let partial = staging.join(&guid);
+        // SAFETY: idem.
+        unsafe {
+            args.SetResultFilePath(&windows::core::HSTRING::from(partial.as_path()))?;
+            args.SetHandled(true)?;
+        }
+        download.file = path.file_name().map_or(name, |n| n.to_string_lossy().into_owned());
+        let _ = events.try_send(Event::Download(download.clone()));
+        follow_download(&operation, download, partial, path, &events, Rc::downgrade(&downloads));
+        downloads.borrow_mut().insert(guid, operation);
+        Ok(())
+    }));
+    let mut token = 0i64;
+    // SAFETY: thread da interface; o handler vive enquanto o WebView2 o segurar.
+    if let Err(e) = unsafe { core.add_DownloadStarting(&starting, &mut token) } { eprintln!("[nav] download sem ouvinte: {}", e.message()); }
+}
+
+/// Bytes e fim de um download. No fim o arquivo sai do preparo para o nome reservado; cancelado ou falho, a reserva some.
+#[cfg(target_os = "windows")]
+fn follow_download(operation: &webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2DownloadOperation, download: model::Download,
+    partial: std::path::PathBuf, path: std::path::PathBuf, events: &async_channel::Sender<Event>, downloads: Weak<DownloadMap>) {
+    use webview2_com::{BytesReceivedChangedEventHandler, StateChangedEventHandler, Microsoft::Web::WebView2::Win32::{
+        COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON, COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED, COREWEBVIEW2_DOWNLOAD_STATE,
+        COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED, COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED}};
+    let current = Rc::new(RefCell::new((download, std::time::Instant::now())));
+    let (shared, sender) = (current.clone(), events.clone());
+    let bytes = BytesReceivedChangedEventHandler::create(Box::new(move |operation, _| {
+        let Some(operation) = operation else { return Ok(()) };
+        let (mut received, mut total) = (0i64, 0i64);
+        // SAFETY: thread da interface, dentro do evento da operação.
+        unsafe { operation.BytesReceived(&mut received)?; operation.TotalBytesToReceive(&mut total)?; }
+        let mut current = shared.borrow_mut();
+        current.0.received = u64::try_from(received).unwrap_or(0);
+        current.0.total = u64::try_from(total).ok();
+        if current.1.elapsed() >= PROGRESS_EVERY {
+            current.1 = std::time::Instant::now();
+            let _ = sender.try_send(Event::Download(current.0.clone()));
+        }
+        Ok(())
+    }));
+    let (shared, sender) = (current, events.clone());
+    let state = StateChangedEventHandler::create(Box::new(move |operation, _| {
+        let Some(operation) = operation else { return Ok(()) };
+        let mut state = COREWEBVIEW2_DOWNLOAD_STATE::default();
+        let mut received = 0i64;
+        // SAFETY: idem.
+        unsafe { operation.State(&mut state)?; operation.BytesReceived(&mut received)?; }
+        let mut download = shared.borrow().0.clone();
+        download.received = u64::try_from(received).unwrap_or(download.received);
+        download.state = if state == COREWEBVIEW2_DOWNLOAD_STATE_COMPLETED {
+            match super::downloads::move_into(&partial, &path) {
+                Ok(()) => model::DownloadState::Completed { path: path.clone() },
+                Err(e) => { let _ = std::fs::remove_file(&path); model::DownloadState::Failed { reason: e.to_string() } }
+            }
+        } else if state == COREWEBVIEW2_DOWNLOAD_STATE_INTERRUPTED {
+            let mut reason = COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON::default();
+            // SAFETY: idem.
+            unsafe { operation.InterruptReason(&mut reason)?; }
+            let _ = std::fs::remove_file(&path);
+            let _ = std::fs::remove_file(&partial);
+            if reason == COREWEBVIEW2_DOWNLOAD_INTERRUPT_REASON_USER_CANCELED { model::DownloadState::Canceled }
+            else { model::DownloadState::Failed { reason: format!("webview2_interrupt_{}", reason.0) } }
+        } else {
+            return Ok(());
+        };
+        if let Some(downloads) = downloads.upgrade() { downloads.borrow_mut().remove(&download.guid); }
+        let _ = sender.try_send(Event::Download(download));
+        Ok(())
+    }));
+    let mut token = 0i64;
+    // SAFETY: thread da interface; os handlers vivem enquanto a operação os segurar.
+    unsafe {
+        if let Err(e) = operation.add_BytesReceivedChanged(&bytes, &mut token) { eprintln!("[nav] andamento do download sem ouvinte: {}", e.message()); }
+        if let Err(e) = operation.add_StateChanged(&state, &mut token) { eprintln!("[nav] fim do download sem ouvinte: {}", e.message()); }
+    }
+}
+
 impl Engine {
     /// Falha da chamada nativa vira `error` do estado, para a tela mostrar.
     fn report(&self, result: wry::Result<()>) {
@@ -259,6 +514,21 @@ impl Engine {
     }
 
     pub fn alive(&self) -> bool { !self.dead.get() }
+
+    /// Resultado da próxima janela nova pedida por esta página, um para cada `Event::NewTab` que ela mandou.
+    #[cfg(target_os = "windows")]
+    #[allow(dead_code)]
+    pub fn take_tab_request(&self) -> Option<TabRequest> { self.requests.borrow_mut().pop_front() }
+
+    /// Cancela um download desta página; o fim (`Canceled`) chega pelo canal como os outros.
+    #[cfg(target_os = "windows")]
+    #[allow(dead_code)]
+    pub fn cancel_download(&self, guid: &str) -> Result<(), String> {
+        // Copiado antes: o `Cancel` pode avisar o fim na hora, e o aviso mexe nesta lista.
+        let operation = self.downloads.borrow().get(guid).cloned().ok_or("download nao encontrado")?;
+        // SAFETY: thread da interface, dona do WebView2.
+        unsafe { operation.Cancel() }.map_err(|e| e.message().to_string())
+    }
 
     /// Responde pelo CDP o diálogo nativo aberto; o `javascriptDialogClosed` tira o estado.
     #[cfg(target_os = "windows")]
@@ -430,9 +700,17 @@ impl Engine {
     }
 }
 
+/// Fechar a aba é soltar o motor: a WebView2 dela fecha sozinha, e as outras seguem no mesmo ambiente.
 #[cfg(target_os = "windows")]
 impl Drop for Engine {
-    fn drop(&mut self) { if let Some(page) = &self.page { page.frames.close(); } }
+    fn drop(&mut self) {
+        match &self.page {
+            Some(page) => page.frames.close(),
+            // A janela filha que some com o foco do sistema deixaria o teclado sem dono, como ao esconder.
+            None if self.placed.get().is_some() => { let _ = self.view.focus_parent(); }
+            None => {}
+        }
+    }
 }
 
 #[cfg(target_os = "windows")]

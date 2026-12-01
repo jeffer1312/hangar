@@ -45,9 +45,9 @@ const JEV_OFF: &str = "o Jev não chegou ligado nesta chamada: ou a sessão nasc
 conta foi registrado antes do cabeçalho X-Hangar-Jev (rode hangar-server mcp-register e abra a sessão de novo). \
 Sem ele, use browser e browser_batch.";
 const JEV_UNCONFIGURED: &str = "o Jev não está configurado neste servidor: cadastre a chave em Configurações do servidor > Jev.";
-const NAV_VERBS: [&str; 27] = ["snapshot", "click", "fill", "type", "press", "hover", "wait", "eval", "upload", "tema", "layout", "console",
+const NAV_VERBS: [&str; 28] = ["snapshot", "click", "fill", "type", "press", "hover", "wait", "eval", "upload", "tema", "layout", "console",
     "network", "text", "url", "shot", "close", "goto", "back", "reload", "dialog", "login", "estado", "tab-list", "tab-new",
-    "tab-switch", "tab-close"];
+    "tab-switch", "tab-close", "downloads"];
 /// O `login` espera o usuário aprovar no painel (até 110 s no app).
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(120);
 const ROUTE_BODY_LIMIT: usize = 16 << 20;

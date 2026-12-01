@@ -29,6 +29,7 @@
 //   hangar-preview tab <id>                torna a aba ativa (aparece no painel)
 //   hangar-preview tab close [id]          fecha a aba (sem id, a ativa; a última fecha o navegador)
 //   hangar-preview <verbo> --aba <id>      age nessa aba SEM trocar a ativa (verbos de página)
+//   hangar-preview downloads               downloads desta sessão (estado, caminho ou nome, tamanho, url)
 //   hangar-preview batch                   lê várias linhas do stdin, uma por comando (ver skill)
 //   hangar-preview --cdp <url> [--alvo <trecho da url>] <verbo>   os mesmos verbos numa página FORA do app
 //                                          (CDP só em loopback, ex.: túnel até um WebView2); env HANGAR_PREVIEW_CDP
@@ -65,6 +66,7 @@ let urlAberta = '';
 const VERBOS_SERVIDOR = new Set([
   'snapshot', 'click', 'fill', 'type', 'press', 'hover', 'wait', 'eval', 'upload',
   'tema', 'layout', 'console', 'network', 'text', 'url', 'shot', 'close', 'goto', 'back', 'reload', 'login', 'dialog', 'estado',
+  'downloads',
 ]);
 
 function erro(msg, codigo = 1) {
@@ -136,12 +138,14 @@ Identidade: sidecar da sessão no modo sem terminal; tmux no modo com terminal.
   shot [arquivo.png]      screenshot (default ~/.hangar/nav/shots/<sessao>/<epoch ms>.png)
     --max <px>            reduz até o maior lado caber em px (só no app nativo; o Electron ignora)
   folha                  junta numa grade (6 por folha) os shots sem nome desde a última folha
-  abas (só no Electron; o app nativo tem um navegador por sessão e recusa tab e --aba):
+  abas (até 8 por sessão; a ativa é a mesma que o usuário vê no painel):
   tab list                lista as abas (* = ativa)
-  tab new <url>           abre outra aba com a url e torna ativa
+  tab new <url>           abre outra aba no fim com a url e torna ativa
   tab <id>                torna a aba ativa (aparece no painel)
   tab close [id]          fecha a aba (sem id, a ativa; a última fecha o navegador)
   --aba <id>              age nessa aba SEM trocar a ativa (vale pros verbos de página)
+  downloads               downloads desta sessão, um por linha: estado, caminho ou nome, tamanho, url
+                          (o arquivo vai para a pasta Downloads do usuário)
   close                   fecha o navegador desta sessão (o painel some; terminou de usar, feche)
   batch                   lê várias linhas do stdin, uma por comando
   objetivo e confere precisam do Jev ligado na sessão (hangar-send --new ... --jev):

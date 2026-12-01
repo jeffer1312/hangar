@@ -495,6 +495,89 @@ uma vez para quem já a usa. Quem quer liga uma a uma ou todas pelo "Ligar tudo"
   (`ancora: row-layout`), e o "Ligar tudo" mora no editor do nativo e na Aparência do Expo.
 - Opção nova da lista entra do mesmo jeito: desligada, com chave própria nas duas pontas e na telemetria.
 
+## Navegador do nativo com abas e downloads (01/12/2026)
+
+Pedido do dono em 01/12/2026, sobre o mock aprovado
+(`docs/superpowers/plans/2026-12-01-navegador-abas-download-mock.html`): o navegador da sessão no
+nativo (Linux e Windows) passa a baixar arquivos e ganha as abas que só o Electron tinha.
+
+**Abas**
+
+- **Até 8 por sessão, com o contrato do Electron** (`browser/tabs.rs`, `MAX_TABS`). Ids por sessão a
+  partir de 1, nunca repetidos; aba nova entra no fim e vira a ativa. Fechada a ativa, vira ativa a
+  anterior (a ativa de antes da última troca) se ainda existe, senão a seguinte na lista, senão a
+  primeira. Fechar a última fecha o navegador. Verbos `tab-list`, `tab-new`, `tab-switch`,
+  `tab-close` e o campo `aba` com os textos do Electron.
+- **A aba ativa continua UMA só**, compartilhada entre painel, agente e tela remota do celular
+  (entrada "Aba ativa do navegador embutido é UMA só"). `--aba` age numa escondida sem trocar a
+  ativa, e a faixa marca a aba onde o agente mexeu por último.
+- **`target=_blank` e `window.open` sem features viram aba nova no fim**; antes navegavam na mesma
+  página. Com 8 abertas, o link navega na ativa e a linha de aviso diz que a faixa está cheia. O
+  popup de login (`window.open` com features) não muda.
+- **Linux:** cada aba é um alvo no mesmo contexto da sessão, no Chromium compartilhado.
+- **Windows:** uma WebView2 por aba, criada por `NewWindowResponse::Create` no ambiente de quem
+  abriu: `window.opener` e o objeto devolvido por `window.open` continuam valendo, o que mantém o
+  login em popup. A aba escondida fica estacionada fora da tela e dormindo, e só acorda ao virar
+  ativa ou por `--aba`. O pedido de janela nova chega na thread da interface, mas reentrante: avisa
+  a App por canal e nunca a toca dali. Ctrl+T, Ctrl+W e Ctrl+Tab dentro da página chegam por IPC,
+  porque a GPUI não vê a tecla dentro da WebView. O painel guarda um só iniciador de motor, e o
+  limite de 8 é contado nele.
+- **Sidecar `~/.hangar/nav/<chave>.json` segue aditivo:** `url` do topo é a da ativa, `ativa` e
+  `abas` ao lado, `targetId` sempre `null` no nativo (com valor, o servidor tentaria o Electron).
+
+**Downloads**
+
+- **Só o painel baixa.** A página da conversa (`html_render`, também a aberta por `url` no Chromium
+  do painel) e o Chromium das páginas seguem recusando, com `browser_download_denied`.
+- **Linux:** `allowAndName` com pasta de preparo oculta dentro da própria pasta Downloads
+  (`.hangar-baixando/`, mesma partição; sobras apagadas na subida). No fim o arquivo é movido para
+  Downloads; se o `rename` falhar mesmo assim, copia e apaga. O dono é a aba cuja sessão recebeu o
+  `Page.downloadWillBegin`, ou, pelo `Browser.downloadWillBegin`, o alvo do app ou o alvo cujo
+  `openerId` é aba conhecida (link `_blank` que vira download). Download sem dono é cancelado e vai
+  ao diário.
+- **Windows:** um ouvinte cru `ICoreWebView2_4::add_DownloadStarting` por WebView dá caminho,
+  `SetHandled`, andamento e `Cancel`; os handlers de download do wry ficam desligados.
+- **Nome limpo e único:** sem separador, sem `..`, sem nome reservado do Windows, até 200 bytes
+  mantendo a extensão, vazio vira `download`. Nome repetido ganha ` (1)`, reservado por criação
+  exclusiva, para dois downloads nunca ficarem com o mesmo nome. Pasta: a de downloads do sistema
+  (`user-dirs.dirs` no Linux, crate `dirs`), com reserva `~/Downloads` e depois a home.
+- **Abrir pede confirmação para executável ou script** (`.exe .msi .bat .cmd .ps1 .vbs .js .jar .sh
+  .AppImage .run .deb .rpm`, ou arquivo com bit de execução no Linux); o resto abre direto. Mostrar na
+  pasta nunca pergunta.
+- **O agente acha o arquivo** pela linha do `console` a cada conclusão e pelo verbo `downloads`:
+  uma linha por download, `{estado} {caminho ou nome}  {tamanho}  {url}`; sem nenhum,
+  `nenhum download nesta sessao`.
+- **Fora:** download iniciado pela tela remota do celular cai no PC sem aviso no celular; lista de
+  abas na tela remota; `createTarget`/`getTargets` do `/cdp/browser` mapeando para abas.
+
+Uso real no Linux e na DELPHI-02: a registrar aqui (roteiro na Task 13 do plano).
+
+## Páginas da conversa: diálogos, armazenamento, formulário e copiar (01/12/2026)
+
+Pedido do dono em 01/12/2026 ("botões não funcionam direito, sempre dá erro"; "qualidade da imagem
+ruim"), com a triagem da telemetria de 27/11 a 01/12. As correções do script `HOST` que o servidor
+injeta valem para todos os clientes.
+
+- **Diálogos:** `alert`, `confirm` e `prompt` aparecem como caixa dentro do cartão e da tela cheia
+  do nativo, que respondem pelo `answer_dialog` do motor; no Windows, a página ganha o ouvinte de
+  diálogo. Antes o leitor não via a pergunta, e o script da página ficava esperando a resposta.
+- **Armazenamento:** o `HOST` testa `localStorage`, `sessionStorage` e `document.cookie`; se algum
+  lança (documento sem origem), troca por um armazenamento em memória, que some ao recarregar.
+- **Formulário:** sandbox da casca `allow-scripts allow-forms allow-modals allow-popups` e do PWA
+  `allow-scripts allow-forms allow-modals`. O `HOST` cancela o envio do `submit` na bolha (a página
+  fica e o `onsubmit` roda), menos `<form method="dialog">`, que fecha o `<dialog>`.
+- **Copiar:** `navigator.clipboard.writeText` tenta o original; só se faltar ou recusar manda
+  `ui/copy`, que nativo, casca, PWA e Expo gravam na área de transferência só dentro do prazo do
+  gesto do leitor.
+- **Exceções:** o nativo conta as exceções da página (`Runtime.exceptionThrown`) e manda ao diário só
+  código e contagem, nunca o texto; o `html_render` publicado devolve também o `console` da medição.
+- **Nitidez no Linux: medir antes de mudar**, pelo método de "Quadro em fator inteiro, e sem guardar
+  o último quadro" (variância do laplaciano no mesmo recorte), no eDP-1 a 1,25 e no HDMI-A-1 a 1,0:
+  (a) como era, página em escala 2 e quadro 2× reduzido pela GPU; (b) `maxWidth`/`maxHeight` do
+  screencast = cartão × escala da janela; (c) quadro em fator inteiro `ceil(escala)` reduzido pela
+  GPU, como no Windows. Fica a que medir melhor no texto; sem vencedora, nada muda. Medição: a
+  registrar aqui.
+
 ## Bloco rolável dentro da conversa é `position: relative`, ou o `.sr-only` dele vaza pra lista
 
 
@@ -998,8 +1081,9 @@ confere o navegador nativo por esse pid, e o `navshell._chave` do backend acha o
 `targetId` de CDP.
 
 - **Nativo e Electron abertos juntos disputam o `_srv.json`, e vale o último que subiu.**
-- **Sem abas**: `tab ...` e `--aba` respondem `erro: o app nativo ainda nao tem abas: e um
-  navegador por sessao`.
+- **Sem abas** até 01/12/2026: `tab ...` e `--aba` respondiam `erro: o app nativo ainda nao tem
+  abas: e um navegador por sessao`. Hoje o nativo tem até 8 abas, com o contrato do Electron
+  (entrada "Navegador do nativo com abas e downloads (01/12/2026)").
 - **`open` só é atendido com o servidor ativo do app nesta máquina por loopback**
   (`127.0.0.1`/`localhost`). Com outra máquina ativa ele não faz nada, e a marca do pedido
   pendente espera o prazo dela.
@@ -1121,8 +1205,9 @@ como o instalador já não instalava o Electron, instalação nova no Linux esta
   nascimento.
 - **Página do agente se comporta como focada** (`Emulation.setFocusEmulationEnabled`), diálogo de
   JavaScript é aceito sozinho (sem resposta a página trava), `target=_blank` e `window.open`
-  abrem na mesma página (sem abas), download é negado, e a regra de endereço do painel
-  (`model::allowed_request`) vale por `Fetch` só para documentos.
+  abriam na mesma página e download era negado até 01/12/2026 (hoje viram aba nova e o download
+  do painel vai para Downloads: entrada "Navegador do nativo com abas e downloads (01/12/2026)"),
+  e a regra de endereço do painel (`model::allowed_request`) vale por `Fetch` só para documentos.
 - **Limitação conhecida:** a lista aberta de um `<select>` não aparece nos quadros (o Chromium sem
   janela não pinta o popup). O agente escolhe opção por `click`/`fill` na ref ou pelo Jev; no
   painel, as setas do teclado trocam a opção.
@@ -1251,7 +1336,9 @@ cabeçalho, nunca para a URL.
   ligam o cliente a essa mesma página: a pessoa vê a execução no painel. Contexto novo não isola
   cookies; é o perfil do painel.
 - Fechar a página (`Target.closeTarget`, `Page.close`) e desconectar só soltam as sessões do
-  cliente; a página continua. Download segue negado pelo app.
+  cliente; a página continua. O download é do app: `Browser.setDownloadBehavior` do cliente é
+  aceito sem efeito, e o arquivo segue a regra do painel (pasta de preparo e Downloads, entrada
+  "Navegador do nativo com abas e downloads (01/12/2026)").
 - O `/cdp` da tela remota do celular continua com a lista fechada de 8 comandos.
 
 ## CDP sem token por nome de sessão: sempre de pé, só loopback, sem Origin
