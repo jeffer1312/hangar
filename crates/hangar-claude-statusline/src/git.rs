@@ -1,7 +1,7 @@
 //! A branch do diretório e o `*` de sujo, sem processo no render. A branch sai de `.git` →
 //! `gitdir:`/`commondir` → `HEAD`. O sujo vem de um cache em `$TMPDIR` por gitdir, válido por 5 s:
 //! editar arquivo não muda `index` nem `HEAD`, então não há marca de disco que diga quando reler.
-//! Vencido, o render mostra o último valor e dispara `git status` numa cópia destacada.
+//! Vencido, o render mostra o último valor e dispara `git status` numa cópia destacada; só ela grava.
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -35,7 +35,7 @@ pub(crate) fn refresh(ctx: &Context, dir: &Path) {
     let mut command = std::process::Command::new("git");
     command.arg("-C").arg(dir).args(["--no-optional-locks", "status", "--porcelain"]);
     let Some(porcelain) = crate::spawn::output(command, STATUS_TIMEOUT) else { return };
-    let _ = store(&cache_path(ctx, &repo.git_dir), ctx.now_ms, !porcelain.trim().is_empty());
+    let _ = store(&cache_path(ctx, &repo.git_dir), ctx.current_ms(), !porcelain.trim().is_empty());
 }
 
 impl Repo {
@@ -84,9 +84,12 @@ fn dirty(ctx: &Context, repo: &Repo, dir: &Path) -> bool {
     let last = cached.as_ref().and_then(|cache| cache.get("dirty")?.as_bool());
     let stamp = cached.as_ref().and_then(|cache| cache.get("ts_ms")?.as_i64());
     let fresh = stamp.is_some_and(|stamp| (ctx.now_ms - stamp).abs() <= DIRTY_TTL_MS);
-    if !fresh {
-        // Carimba antes de disparar: os renders seguintes dentro do prazo não sobem outra cópia.
-        let _ = store(&path, ctx.now_ms, last.unwrap_or(false));
+    if !fresh
+        && ctx.var("CP_STATUSLINE_NO_REFRESH").is_none()
+        && files::recent_pending(&path, ctx.now_ms, DIRTY_TTL_MS).is_none()
+    {
+        // Marca antes de disparar: os renders seguintes dentro do prazo não sobem outra cópia.
+        files::mark_pending(&path, ctx.now_ms, None);
         let dir = dir.to_string_lossy();
         let _ = (ctx.spawn)(&["--refresh-git", dir.as_ref()]);
     }
@@ -97,7 +100,7 @@ fn store(path: &Path, now_ms: i64, dirty: bool) -> std::io::Result<()> {
     files::write_atomic(path, json!({"ts_ms": now_ms, "dirty": dirty}).to_string().as_bytes())
 }
 
-fn cache_path(ctx: &Context, git_dir: &Path) -> PathBuf {
+pub(crate) fn cache_path(ctx: &Context, git_dir: &Path) -> PathBuf {
     ctx.tmp.join(format!("hangar-git-dirty-{:016x}.json", fnv1a(git_dir.as_os_str().as_encoded_bytes())))
 }
 

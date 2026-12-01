@@ -7,7 +7,7 @@ use std::rc::Rc;
 use serde_json::{Value, json};
 
 use crate::context::{Context, Zone};
-use crate::{git, js, mux, render};
+use crate::{git, js, mux, render, usage};
 
 const ENGINE: &str = "motor-teste";
 const SESSION_KEY: &str = "0123456789abcdef0123456789abcdef";
@@ -47,6 +47,7 @@ impl World {
             tmp: self.path("tmp"),
             vars: vars.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect(),
             now_ms,
+            live: false,
             zone: Zone::Fixed(0),
             spawn: Box::new(move |args| {
                 spawned.borrow_mut().push(args.iter().map(|arg| (*arg).to_owned()).collect());
@@ -120,7 +121,7 @@ fn engine_session_hides_the_anthropic_cost_and_keeps_context_and_effort() {
     assert!(out.contains("high"), "{out}");
     assert!(!out.contains("⚡5h") && !out.contains("📅7d"), "sem cota guardada não inventa chip: {out}");
     assert!(world.spawned().is_empty(), "CP_STATUSLINE_NO_REFRESH corta a renovação");
-    assert!(world.usage_cache().exists(), "o render carimba o cache velho");
+    assert!(!world.usage_cache().exists(), "o render nunca grava o cache de cota");
 }
 
 #[test]
@@ -414,9 +415,99 @@ fn kubeconfig_with_two_files_takes_the_first_context_set() {
 }
 
 #[test]
-fn psmux_listing_maps_the_server_pid_to_the_session() {
-    assert_eq!(mux::session_of_server("24036 cx-plugin-d\r\n10316 outra\n", 10316), Some("outra".to_owned()));
-    assert_eq!(mux::session_of_server("24036 cx-plugin-d\n", 1), None);
+fn psmux_session_comes_from_the_port_in_tmux() {
+    let world = World::new();
+    let data = world.path("psmux");
+    std::fs::create_dir_all(&data).expect("pasta do psmux");
+    std::fs::write(data.join("a.port"), "50001").expect("porta");
+    std::fs::write(data.join("b.port"), "50002\r\n").expect("porta");
+    std::fs::write(data.join("b.key"), "50002").expect("chave");
+    let port = mux::psmux_port("/tmp/psmux-24036/default,50002,0").expect("porta no TMUX");
+    assert_eq!(mux::session_of_port(&data, port), Some("b".to_owned()));
+    assert_eq!(mux::session_of_port(&data, 1), None);
+    assert_eq!(mux::psmux_port("/tmp/tmux-1000/default"), None);
+}
+
+/// Repositório montado à mão na branch `main`, com o cache do sujo já gravado.
+fn repo_with_cache(world: &World, ctx: &Context, stamp_ms: i64, dirty: bool) -> (PathBuf, PathBuf) {
+    let repo = world.path("repo");
+    let dot = repo.join(".git");
+    std::fs::create_dir_all(dot.join("refs/heads")).expect("repo");
+    std::fs::write(dot.join("HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+    std::fs::write(dot.join("refs/heads/main"), format!("{}\n", "a".repeat(40))).expect("ref");
+    let cache = git::cache_path(ctx, &dot);
+    std::fs::write(&cache, json!({"ts_ms": stamp_ms, "dirty": dirty}).to_string()).expect("cache");
+    (repo, cache)
+}
+
+#[test]
+fn stale_render_never_overwrites_what_the_refresh_wrote() {
+    let world = World::new();
+    let ctx = world.ctx(&[]);
+    let (repo, cache) = repo_with_cache(&world, &ctx, now_ms() - 10_000, true);
+    let before = std::fs::read(&cache).expect("cache");
+    assert!(draw(&ctx, &payload(&repo, 60_000)).contains("[main*]"), "vencido, mostra o último valor");
+    assert_eq!(std::fs::read(&cache).expect("cache"), before, "só a cópia destacada grava o valor");
+    draw(&ctx, &payload(&repo, 60_000));
+    assert_eq!(world.spawned().len(), 1, "o disparo marcado vale pelo prazo");
+    draw(&world.ctx_at(now_ms() + 6000, &[]), &payload(&repo, 60_000));
+    assert_eq!(world.spawned().len(), 2, "passado o prazo, dispara de novo");
+}
+
+#[test]
+fn no_refresh_also_stops_the_git_refresh() {
+    let world = World::new();
+    let ctx = world.ctx(&[("CP_STATUSLINE_NO_REFRESH", "1")]);
+    let (repo, _) = repo_with_cache(&world, &ctx, now_ms() - 10_000, false);
+    assert!(draw(&ctx, &payload(&repo, 60_000)).contains("[main]"));
+    assert!(world.spawned().is_empty());
+}
+
+#[test]
+fn render_never_writes_the_quota_cache() {
+    let world = World::new();
+    let ctx = world.ctx(&[("CP_ENGINE", ENGINE)]);
+    let old = json!({"ts": now_s() - 120, "janelas": [{"pct": 42, "reset": now_s() + 3600}]}).to_string();
+    std::fs::write(world.usage_cache(), &old).expect("cache");
+    assert!(draw(&ctx, &payload(&world.path("cwd"), 60_000)).contains("⚡5h:42%"));
+    draw(&ctx, &payload(&world.path("cwd"), 60_000));
+    assert_eq!(std::fs::read_to_string(world.usage_cache()).expect("cache"), old);
+    assert_eq!(world.spawned(), vec![vec!["--refresh-usage".to_owned(), ENGINE.to_owned()]]);
+}
+
+#[test]
+fn failed_dispatch_marks_the_quota_chip_until_the_next_try() {
+    let world = World::new();
+    let now = now_s();
+    std::fs::write(world.usage_cache(), json!({"ts": now - 120, "janelas": [{"pct": 42, "reset": now + 3600}]}).to_string())
+        .expect("cache");
+    let mut ctx = world.ctx(&[("CP_ENGINE", ENGINE)]);
+    ctx.spawn = Box::new(|_| Err(std::io::Error::other("barrado")));
+    assert!(draw(&ctx, &payload(&world.path("cwd"), 60_000)).contains("⚡5h:42%⚠"));
+    assert!(draw(&ctx, &payload(&world.path("cwd"), 60_000)).contains("⚡5h:42%⚠"), "a falha fica no marcador");
+}
+
+#[test]
+fn quota_reset_without_zone_is_local_time() {
+    let world = World::new();
+    let mut ctx = world.ctx(&[]);
+    ctx.zone = Zone::Fixed(-3 * 3600);
+    let found = usage::window(&ctx, Some(&json!(10)), Some(&json!(5)), Some(&json!("2026-07-26T10:00:00"))).expect("janela");
+    let expected = chrono::DateTime::parse_from_rfc3339("2026-07-26T13:00:00Z").expect("data").timestamp();
+    assert_eq!(found["reset"].as_i64(), Some(expected));
+    assert_eq!(found["pct"].as_f64(), Some(50.0));
+}
+
+#[test]
+fn refresh_result_keeps_the_good_quota_when_the_read_fails() {
+    let world = World::new();
+    let ctx = world.ctx(&[]);
+    usage::store(&ctx, ENGINE, vec![json!({"pct": 10, "reset": null})], None);
+    usage::store(&ctx, ENGINE, Vec::new(), Some("fora do ar".to_owned()));
+    let written: Value = serde_json::from_slice(&std::fs::read(world.usage_cache()).expect("cache")).expect("json");
+    assert_eq!(written["ts"].as_i64(), Some(now_s()));
+    assert_eq!(written["janelas"][0]["pct"].as_i64(), Some(10));
+    assert_eq!(written["erro"], "fora do ar");
 }
 
 #[test]

@@ -10,6 +10,7 @@ use crate::context::Context;
 use crate::{files, js};
 
 const TTL_S: f64 = 60.0;
+const TTL_MS: i64 = 60_000;
 /// Sem prazo, provedor que não responde deixaria uma cópia órfã a cada ciclo de TTL.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -49,22 +50,19 @@ pub(crate) fn apply(ctx: &Context, engine: &str, windows: &mut Windows) {
     let cache = files::read_json(&path).filter(js::truthy);
     let entries: Vec<Value> = cache.as_ref().and_then(|c| c.get("janelas")?.as_array().cloned()).unwrap_or_default();
     let stamp = js::number(cache.as_ref().and_then(|c| c.get("ts")));
-    if cache.is_none() || !(now - stamp <= TTL_S) {
-        // Carimba sempre (senão cada render subiria uma cópia), com a falha do disparo junto: um
-        // disparo barrado congelaria o chip parecendo fresco.
-        let mut spawn_error = None;
-        if ctx.var("CP_STATUSLINE_NO_REFRESH").is_none()
-            && let Err(error) = (ctx.spawn)(&["--refresh-usage", engine])
-        {
-            spawn_error = Some(format!("spawn: {error}"));
+    let mut pending = files::recent_pending(&path, ctx.now_ms, TTL_MS);
+    if (cache.is_none() || !(now - stamp <= TTL_S)) && ctx.var("CP_STATUSLINE_NO_REFRESH").is_none() && pending.is_none() {
+        // Marca antes (senão cada render subiria uma cópia) e guarda a falha do disparo: um disparo
+        // barrado deixaria o número velho com cara de fresco.
+        files::mark_pending(&path, ctx.now_ms, None);
+        if let Err(error) = (ctx.spawn)(&["--refresh-usage", engine]) {
+            let error = format!("spawn: {error}");
+            files::mark_pending(&path, ctx.now_ms, Some(&error));
+            pending = Some(json!({"erro": error}));
         }
-        let mut body = json!({"ts": now as i64, "janelas": entries.clone()});
-        if let Some(error) = spawn_error {
-            body["erro"] = Value::String(error);
-        }
-        let _ = files::write_atomic(&path, body.to_string().as_bytes());
     }
-    if cache.as_ref().and_then(|c| c.get("erro")).is_some_and(js::truthy) {
+    let failed = |source: Option<&Value>| source.and_then(|s| s.get("erro")).is_some_and(js::truthy);
+    if failed(cache.as_ref()) || failed(pending.as_ref()) {
         windows.stale = true;
     }
     for entry in &entries {
@@ -86,12 +84,16 @@ pub(crate) fn apply(ctx: &Context, engine: &str, windows: &mut Windows) {
 pub(crate) fn refresh(ctx: &Context, engine: &str) {
     let Some((base, key)) = engine_entry(ctx, engine) else { return };
     let Ok(runtime) = tokio::runtime::Builder::new_current_thread().enable_all().build() else { return };
-    let (windows, error) = runtime.block_on(fetch(&base, &key));
-    let windows: Vec<Value> = windows.into_iter().flatten().flatten().collect();
+    let (windows, error) = runtime.block_on(fetch(ctx, &base, &key));
+    store(ctx, engine, windows.into_iter().flatten().flatten().collect(), error);
+}
+
+/// Grava o resultado da leitura no formato `{ts, janelas, erro?}`, carimbado na hora da gravação.
+pub(crate) fn store(ctx: &Context, engine: &str, windows: Vec<Value>, error: Option<String>) {
     let path = cache_path(ctx, engine);
     let previous = files::read_json(&path).and_then(|c| c.get("janelas")?.as_array().cloned()).unwrap_or_default();
     let mut body = Map::new();
-    body.insert("ts".to_owned(), json!(ctx.now_s() as i64));
+    body.insert("ts".to_owned(), json!(ctx.current_ms().div_euclid(1000)));
     let empty = windows.is_empty();
     body.insert("janelas".to_owned(), Value::Array(if empty { previous } else { windows }));
     if let Some(error) = error.filter(|_| empty) {
@@ -115,7 +117,7 @@ fn engine_entry(ctx: &Context, engine: &str) -> Option<(String, String)> {
 
 type Found = (Option<Vec<Option<Value>>>, Option<String>);
 
-async fn fetch(base: &str, key: &str) -> Found {
+async fn fetch(ctx: &Context, base: &str, key: &str) -> Found {
     let client = match reqwest::Client::builder()
         .timeout(REQUEST_TIMEOUT)
         // A chave nunca vai a outro endereço.
@@ -125,7 +127,7 @@ async fn fetch(base: &str, key: &str) -> Found {
         Ok(client) => client,
         Err(error) => return (None, Some(error.to_string())),
     };
-    let source = Source { client, base, key };
+    let source = Source { ctx, client, base, key };
     let mut errors: Vec<String> = Vec::new();
     let mut windows = match source.kimi().await {
         Ok(found) => found,
@@ -145,6 +147,7 @@ async fn fetch(base: &str, key: &str) -> Found {
 }
 
 struct Source<'a> {
+    ctx: &'a Context,
     client: reqwest::Client,
     base: &'a str,
     key: &'a str,
@@ -161,12 +164,12 @@ impl Source<'_> {
                 .iter()
                 .map(|limit| {
                     let detail = limit.get("detail");
-                    window(detail.and_then(|d| d.get("limit")), detail.and_then(|d| d.get("used")), detail.and_then(|d| d.get("resetTime")))
+                    window(self.ctx, detail.and_then(|d| d.get("limit")), detail.and_then(|d| d.get("used")), detail.and_then(|d| d.get("resetTime")))
                 })
                 .collect(),
             Some(_) => return Err("limits não é lista".to_owned()),
         };
-        windows.push(window(usage.get("limit"), usage.get("used"), usage.get("resetTime")));
+        windows.push(window(self.ctx, usage.get("limit"), usage.get("used"), usage.get("resetTime")));
         Ok(Some(windows))
     }
 
@@ -212,7 +215,7 @@ impl Source<'_> {
             quotas
                 .iter()
                 .filter(|quota| js::truthy(quota) && !quota.get("unlimited").is_some_and(js::truthy))
-                .map(|quota| window(quota.get("total"), quota.get("used"), quota.get("resetAt")))
+                .map(|quota| window(self.ctx, quota.get("total"), quota.get("used"), quota.get("resetAt")))
                 .collect(),
         ))
     }
@@ -236,14 +239,13 @@ impl Source<'_> {
 }
 
 /// `{limit, used, reset}` do provedor para o `{pct, reset}` que os chips desenham.
-fn window(limit: Option<&Value>, used: Option<&Value>, reset: Option<&Value>) -> Option<Value> {
+pub(crate) fn window(ctx: &Context, limit: Option<&Value>, used: Option<&Value>, reset: Option<&Value>) -> Option<Value> {
     let (limit, used) = (js::number(limit), js::number(used));
     if !(limit > 0.0) || !used.is_finite() {
         return None;
     }
-    let reset = match reset {
-        Some(Value::String(text)) => chrono::DateTime::parse_from_rfc3339(text.trim()).ok().map(|moment| moment.timestamp()),
-        _ => None,
-    };
+    // `Date.parse`: data e hora sem fuso é hora local.
+    let at = js::date_parse(ctx, reset);
+    let reset = at.is_finite().then(|| (at / 1000.0).floor() as i64);
     Some(json!({"pct": used / limit * 100.0, "reset": reset}))
 }

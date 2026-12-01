@@ -36,23 +36,32 @@ fn multiplexer_name(ctx: &Context) -> Option<String> {
     crate::spawn::output(command, std::time::Duration::from_secs(1))
 }
 
-/// No psmux cada sessão tem o seu servidor, cujo pid está no `TMUX`; a lista dos servidores liga
-/// pid a nome sem abrir `tmux.exe`.
+/// No psmux cada sessão tem o seu servidor, e a porta dele está no `TMUX` (`…,<porta>,0`); a pasta
+/// de dados liga porta a nome em `<nome>.port`. Sem rede e sem `tmux.exe`.
 #[cfg(windows)]
 fn multiplexer_name(ctx: &Context) -> Option<String> {
-    let pid = hangar_psmux::pane_server_pid(ctx.var("TMUX")?)?;
+    let port = psmux_port(ctx.var("TMUX")?)?;
     let dir = hangar_psmux::data_dir(|key| ctx.var(key).map(std::ffi::OsString::from))?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
-    let listing = hangar_psmux::list_panes(&dir, "#{pid} #{session_name}", deadline).ok()?;
-    session_of_server(&listing.text, pid)
+    session_of_port(&dir, port)
 }
 
 #[cfg(any(windows, test))]
-pub(crate) fn session_of_server(listing: &str, pid: u32) -> Option<String> {
-    listing.lines().find_map(|line| {
-        let (server, name) = line.trim_end().split_once(' ')?;
-        (server.parse::<u32>().ok()? == pid).then(|| name.to_owned())
-    })
+pub(crate) fn psmux_port(tmux: &str) -> Option<u16> {
+    tmux.split(',').nth(1)?.trim().parse().ok()
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn session_of_port(dir: &std::path::Path, port: u16) -> Option<String> {
+    for entry in std::fs::read_dir(dir).ok()? {
+        let Ok(entry) = entry else { continue };
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str().and_then(|name| name.strip_suffix(".port")) else { continue };
+        let Ok(text) = std::fs::read_to_string(entry.path()) else { continue };
+        if text.trim().parse::<u16>().ok() == Some(port) {
+            return Some(name.to_owned());
+        }
+    }
+    None
 }
 
 /// `<config>/.hangar-pair/<sessão>.json`: grupo `{peers: [...]}`, legado 1:1 `{peer}`.

@@ -13,6 +13,8 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 /// `<este executável> claude-statusline <args>` fora da sessão e sem stdio: sobrevive ao render,
 /// que não espera nem colhe o filho.
 pub(crate) fn detached(args: &[&str]) -> io::Result<()> {
+    #[cfg(windows)]
+    keep_std_handles();
     let mut command = Command::new(std::env::current_exe()?);
     command.arg(crate::MODE).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     detach(&mut command);
@@ -36,6 +38,23 @@ fn detach(command: &mut Command) {
 
 #[cfg(not(any(unix, windows)))]
 fn detach(_command: &mut Command) {}
+
+/// No Windows o filho herda todo handle herdável, e os do render são os canos do Claude Code: ele só
+/// veria o fim da barra quando a cópia saísse. Tirar a herança não impede o render de escrever neles.
+#[cfg(windows)]
+fn keep_std_handles() {
+    use windows_sys::Win32::Foundation::{HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation};
+    use windows_sys::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: só consulta e ajusta a bandeira de herança de handles do próprio processo.
+        unsafe {
+            let handle = GetStdHandle(which);
+            if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
+                SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0);
+            }
+        }
+    }
+}
 
 /// Saída de um comando que terminou bem dentro do prazo; passou do prazo, o filho é morto.
 pub(crate) fn output(mut command: Command, timeout: Duration) -> Option<String> {

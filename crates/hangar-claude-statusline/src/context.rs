@@ -23,6 +23,8 @@ pub(crate) struct Context {
     pub(crate) tmp: PathBuf,
     pub(crate) vars: BTreeMap<String, String>,
     pub(crate) now_ms: i64,
+    /// Relógio de verdade para o carimbo das cópias destacadas; no teste, `now_ms` parado.
+    pub(crate) live: bool,
     pub(crate) zone: Zone,
     /// Sobe `claude-statusline <args>` destacado; o render nunca espera por ele.
     pub(crate) spawn: Spawn,
@@ -42,15 +44,13 @@ impl Context {
             .iter()
             .filter_map(|key| std::env::var_os(key).map(|value| ((*key).to_owned(), value.to_string_lossy().into_owned())))
             .collect();
-        let now_ms = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX));
         Self {
             home: std::env::home_dir(),
             cwd: std::env::current_dir().ok(),
             tmp: std::env::temp_dir(),
             vars,
-            now_ms,
+            now_ms: system_ms(),
+            live: true,
             zone: Zone::Local,
             spawn: Box::new(crate::spawn::detached),
         }
@@ -64,6 +64,11 @@ impl Context {
     /// `CLAUDE_CONFIG_DIR`, senão `~/.claude`.
     pub(crate) fn config_dir(&self) -> Option<PathBuf> {
         self.var("CLAUDE_CONFIG_DIR").map(PathBuf::from).or_else(|| Some(self.home.as_ref()?.join(".claude")))
+    }
+
+    /// A hora de agora para carimbar o que a cópia destacada grava depois da rede ou do `git`.
+    pub(crate) fn current_ms(&self) -> i64 {
+        if self.live { system_ms() } else { self.now_ms }
     }
 
     pub(crate) fn now_s(&self) -> f64 {
@@ -89,4 +94,10 @@ impl Context {
         };
         Some(ms as f64)
     }
+}
+
+fn system_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX))
 }

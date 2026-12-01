@@ -20,6 +20,7 @@ libc.workspace = true
 # O nome da sessão no psmux sai do servidor dela por TCP, sem abrir `tmux.exe`.
 [target.'cfg(windows)'.dependencies]
 hangar-psmux.workspace = true
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_System_Console"] }
 
 [dev-dependencies]
 tempfile.workspace = true
