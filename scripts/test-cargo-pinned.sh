@@ -101,6 +101,10 @@ rm -f "$tmp/log"
 (cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_LOG="$tmp/log" CARGO_BUILD_JOBS=2 "$P" build --package=hangar-server) >/dev/null 2>&1
 [[ "$(sed -n 1p "$tmp/log" 2>/dev/null)" == "build --package=hangar-server -p hangar-auth "* ]] || \
     { echo "FALHOU build --package=hangar-server não levou o hangar-auth"; falhou=1; }
+rm -f "$tmp/log"
+(cd "$repo" && PATH="$tmp/bin:$PATH" FAKE_TARGET="$comum" FAKE_LOG="$tmp/log" CARGO_BUILD_JOBS=2 "$P" build --bin hangar-server) >/dev/null 2>&1
+[[ "$(sed -n 1p "$tmp/log" 2>/dev/null)" == "build --bin hangar-server -p hangar-auth "* ]] || \
+    { echo "FALHOU build --bin hangar-server não levou o hangar-auth"; falhou=1; }
 
 # Jobs e teto saem da memória livre: um job por 9 GB além de 2 GB de folga, entre 1 e o número de
 # núcleos; teto = livre - folga, no mínimo 4 GB.

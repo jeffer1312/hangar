@@ -47,7 +47,9 @@ for ((i=1; i<${#args[@]}; i++)); do
         -p?*) package="${args[i]#-p}" ;;
         --workspace|--all) whole=1 ;;
         --lib|--doc) lib_only=1 ;;
-        --bins|--bin|--bin=*|--test|--test=*|--tests|--all-targets|--benches|--bench|--bench=*|--examples|--example|--example=*) with_bin=1 ;;
+        --bin) with_bin=1; package="${args[i+1]-}"; i=$((i+1)) ;;
+        --bin=*) with_bin=1; package="${args[i]#*=}" ;;
+        --bins|--test|--test=*|--tests|--all-targets|--benches|--bench|--bench=*|--examples|--example|--example=*) with_bin=1 ;;
     esac
     case "${package%@*}" in hangar-server) server=1 ;; hangar-auth) auth_pkg=1 ;; esac
 done
