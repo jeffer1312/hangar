@@ -105,7 +105,10 @@ export const VALUES: Record<string, Record<string, string>> = {
     permission_denied: "sem permissão", not_found: "não encontrado", already_exists: "já existe", timed_out: "tempo esgotado",
     lock_busy: "trava do .claude.json ocupada", lock_abandoned: "trava do .claude.json largada", connection_refused: "conexão recusada",
     connection_reset: "conexão caiu", storage_full: "disco cheio", resource_busy: "arquivo em uso", invalid_data: "dado ilegível",
-    unexpected_eof: "arquivo cortado", read_only_filesystem: "disco só leitura", other: "motivo sem tipo" },
+    unexpected_eof: "arquivo cortado", read_only_filesystem: "disco só leitura", out_of_memory: "sem memória",
+    interrupted: "interrompido", broken_pipe: "conexão fechada do outro lado", invalid_input: "entrada inválida",
+    quota_exceeded: "cota do disco esgotada", unsupported: "não suportado", host_unreachable: "máquina inalcançável",
+    network_unreachable: "rede inalcançável", http_4xx: "recusa HTTP (4xx)", http_5xx: "erro HTTP do servidor (5xx)" },
   result: { updated: "atualizou", updated_manual: "atualizou (à mão)", up_to_date: "já estava em dia", failed: "falhou" },
   step: { download: "baixar", swap: "trocar a versão", steps: "rodar os passos", restart: "reiniciar", other: "outra" },
   route: { principal: "endereço principal", rede_local: "rede local", tailscale: "Tailscale", connect: "Hangar Connect",
@@ -138,7 +141,7 @@ export const VALUES: Record<string, Record<string, string>> = {
     "plugins.disable": "desligar plugin", "plugins.uninstall": "remover plugin", "plugins.marketplace_add": "adicionar loja de plugins",
     "integrations.add": "adicionar integração", resource_catalog: "abrir o catálogo de recursos" },
 };
-export const KEYS: Record<string, string> = { from: "de", to: "para", tool: "ferramenta", code: "código", model: "modelo", effort: "esforço", permission: "permissão", status: "resultado", cause: "motivo", module: "módulo" };
+export const KEYS: Record<string, string> = { from: "de", to: "para", tool: "ferramenta", code: "código", model: "modelo", effort: "esforço", permission: "permissão", status: "resultado", module: "módulo" };
 // Sim/não que só vale dizer quando é "sim" (ou quando "não" é a notícia).
 export const FLAGS: Record<string, [yes: string | null, no: string | null]> = { steer: ["corrigindo o rumo", null], restore: ["restaurada", null], jev: ["com Jev", null], prewarm: ["pré-aquecida", null],
   worktree: ["em worktree", null], failed: ["falhou", null], error: ["com erro", "sem erro"], ok: ["deu certo", "falhou"] };
