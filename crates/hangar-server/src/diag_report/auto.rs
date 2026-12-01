@@ -140,6 +140,18 @@ fn unsent_failure(home: &Path, state_dir: &Path) -> Option<(String, crate::updat
     }
 }
 
+/// O texto do relatório da falha.
+fn report_text(estado: &Map<String, Value>) -> String {
+    // O motor `git` não tem versão, só o commit.
+    let commit = text(estado, "commit_para");
+    let target = match text(estado, "versao_para") {
+        "" if commit.is_empty() => String::new(),
+        "" => format!(" para o commit {}", commit.chars().take(8).collect::<String>()),
+        version => format!(" para {version}"),
+    };
+    format!("Enviado sozinho: a atualização{target} falhou. {}", text(estado, "erro")).chars().take(super::TEXT_MAX).collect()
+}
+
 /// Manda o relatório da falha atual, uma vez por falha, se a pessoa consentiu.
 pub async fn check_failure(st: &AppState) { send_failure(st, &RETRY_WAITS).await }
 
@@ -152,8 +164,7 @@ async fn send_failure(st: &AppState, waits: &[u64]) {
         tokio::task::spawn_blocking(move || unsent_failure(&home, &state_dir))
     };
     let Ok(Some((key, estado))) = unsent().await else { return };
-    let report: String = format!("Enviado sozinho: a atualização para {} falhou. {}", text(&estado, "versao_para"), text(&estado, "erro"))
-        .chars().take(super::TEXT_MAX).collect();
+    let report = report_text(&estado);
     let version = crate::update::running_package().map_or(env!("CARGO_PKG_VERSION"), |p| p.version.as_str());
     let mut outcome = Outcome { falha: key.clone(), ..Outcome::default() };
     for (attempt, wait) in waits.iter().enumerate() {
@@ -569,6 +580,16 @@ mod tests {
         for error in errors {
             assert!(crate::update::FAILURE_CODES.contains(&error.code()), "{}", error.code());
         }
+    }
+
+    /// O motor `git` não grava `versao_para`, só `commit_para`.
+    #[test]
+    fn report_names_the_version_or_the_commit_of_the_round() {
+        let report = |fields: Value| report_text(&estado(fields));
+        assert_eq!(report(json!({"versao_para": "0.1.0.8700", "erro": "e"})), "Enviado sozinho: a atualização para 0.1.0.8700 falhou. e");
+        assert_eq!(report(json!({"versao_para": null, "commit_para": "0123456789abcdef", "erro": "e"})),
+            "Enviado sozinho: a atualização para o commit 01234567 falhou. e");
+        assert_eq!(report(json!({"versao_para": "", "commit_para": null, "erro": "e"})), "Enviado sozinho: a atualização falhou. e");
     }
 
     #[tokio::test(flavor = "multi_thread")]
