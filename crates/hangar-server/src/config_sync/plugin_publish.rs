@@ -54,7 +54,7 @@ pub async fn publish_for_state(state:Arc<crate::routes::AppState>) {
             match tokio::task::spawn_blocking(move||publish_address(&directory,port,&secret)).await {
                 Ok(Ok(()))=>{},
                 Ok(Err(error))=>tracing::warn!(code=error.code,%error,"endereço do plugin não foi publicado"),
-                Err(error)=>tracing::warn!(code="plugin_publish_interrupted",%error,"endereço do plugin não foi publicado"),
+                Err(error)=>tracing::warn!(code="plugin_publish_interrupted",error = &error as &dyn std::error::Error,"endereço do plugin não foi publicado"),
             }
             return;
         },
