@@ -51,7 +51,8 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   const account = session ? sessionAccountLabel(session) : null;
   const chat = chatStore(serverId, name);
   const statusLine = chat.use((s) => s.statusLine);
-  const statusModel = useMemo(() => parseStatusLine(statusLine), [statusLine]);
+  // A sessão leva o esforço que a lista resolveu, que vale também sem a barra do Hangar.
+  const statusModel = useMemo(() => parseStatusLine(statusLine, session), [statusLine, session]);
   const [chosen, setChosen] = useState<Chosen>({});
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<'model' | 'session' | 'usage'>('model');

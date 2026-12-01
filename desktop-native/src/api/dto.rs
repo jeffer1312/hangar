@@ -163,6 +163,10 @@ pub struct SessionInfo {
     #[serde(default)] pub context: Option<ContextUse>,
     /// Id do modelo em uso na sessão Claude, resolvido pelo backend; vale quando a linha não traz o nome.
     pub model: Option<String>,
+    /// Esforço em uso na sessão Claude, resolvido pelo backend; vence o da linha.
+    pub effort: Option<String>,
+    /// Custo da sessão Claude em US$ calculado pelo backend; vence o 💵 da linha.
+    pub cost_usd: Option<f64>,
     pub codex_service_tier: Option<String>,
     pub loop_status: Option<String>,
     pub loop_iter: Option<u32>,

@@ -426,7 +426,12 @@ fn export_item(
             let mut commands = hook_commands(&hooks);
             let mut all = hook_commands(&every);
             if settings["statusLine"].is_object() {
-                let status = canon(&settings["statusLine"], roots);
+                let mut status = canon(&settings["statusLine"], roots);
+                // O subcomando só existe nas versões novas: a barra do Hangar sai na forma de antes, que o
+                // destino novo troca de volta (`fix_commands`).
+                if status["command"].as_str().is_some_and(hangar_harness_hooks::status_line::is_current) {
+                    status["command"] = json!(hangar_harness_hooks::status_line::PORTABLE);
+                }
                 let command = status["command"].as_str().unwrap_or("").to_owned();
                 all.push(command.clone());
                 if selected("statusLine") {

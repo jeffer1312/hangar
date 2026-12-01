@@ -314,37 +314,49 @@ pub async fn session_cost(
     }
     let result = match state.info(&name).await {
         Err(_) => Err(FailureReason::InfoUnavailable),
-        Ok(info) => match info
-            .filter(|info| info.provider == "codex")
-            .and_then(|info| info.jsonl)
-            .filter(|path| !path.as_os_str().is_empty())
-        {
-            None => Ok(Prepared::Missing("Codex session not found")),
-            Some(rollout) => {
-                let worker = state.clone();
-                blocking(move || {
-                    let path = match std::fs::canonicalize(rollout) {
-                        Ok(path) => path,
-                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                            return Ok(Prepared::Missing("Codex rollout not found"));
+        Ok(info) => {
+            let other = info.as_ref().is_some_and(|info| !matches!(info.provider.as_str(), "codex" | "claude" | "claude-headless"));
+            let info = info.filter(|_| !other);
+            let codex = info.as_ref().is_none_or(|info| info.provider == "codex");
+            // Motor: a tarifa da Anthropic não vale para o modelo do provedor; a lista e a statusline também o escondem.
+            let engine = !codex && info.as_ref().is_some_and(|info| !info.session_key.is_empty()
+                && crate::session_open::record::read(&state.accounts.env.home, &info.session_key).ok().flatten()
+                    .is_some_and(|spec| matches!(spec.account, hangar_session_open_policy::Account::Engine { .. })));
+            match info.and_then(|info| info.jsonl).filter(|path| !path.as_os_str().is_empty()) {
+                None => Ok(Prepared::Missing(if other { "Session provider has no cost" } else if codex { "Codex session not found" } else { "Claude session not found" })),
+                Some(transcript) => {
+                    let worker = state.clone();
+                    blocking(move || {
+                        let path = match std::fs::canonicalize(&transcript) {
+                            Ok(path) => path,
+                            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                                return Ok(Prepared::Missing(if codex { "Codex rollout not found" } else { "Claude transcript not found" }));
+                            }
+                            Err(_) => return Err(FailureReason::Io),
+                        };
+                        let cost = if engine {
+                            session_cost::SessionCost { cost_usd: None, missing_models: Vec::new(), has_usage: false }
+                        } else if codex {
+                            let index = worker.costs.index().map_err(|error| error_reason(&error))?;
+                            let rows = codex::try_session_rows(index, &path, worker.costs.areas())
+                                .map_err(|error| error_reason(&CollectError::Index(error)))?;
+                            // A sessão avulsa não inicia a coleta global; reler tarifas só depois do índice.
+                            let mut pricing = worker.costs.pricing();
+                            pricing.reload_if_changed();
+                            session_cost::estimate(rows, &pricing)
+                        } else {
+                            // O caminho como a conta o dá: é o texto que a varredura grava.
+                            session_cost::claude(&worker.costs, &transcript).map_err(|error| error_reason(&error))?
+                        };
+                        if cost.cost_usd.is_some_and(|value| !value.is_finite()) {
+                            return Err(FailureReason::NonFinite);
                         }
-                        Err(_) => return Err(FailureReason::Io),
-                    };
-                    let index = worker.costs.index().map_err(|error| error_reason(&error))?;
-                    let rows = codex::try_session_rows(index, &path, worker.costs.areas())
-                        .map_err(|error| error_reason(&CollectError::Index(error)))?;
-                    // A sessão avulsa não inicia a coleta global; reler tarifas só depois do índice.
-                    let mut pricing = worker.costs.pricing();
-                    pricing.reload_if_changed();
-                    let cost = session_cost::estimate(rows, &pricing);
-                    if cost.cost_usd.is_some_and(|value| !value.is_finite()) {
-                        return Err(FailureReason::NonFinite);
-                    }
-                    serde_json::to_vec(&cost).map(Prepared::Body).map_err(|_| FailureReason::Json)
-                })
-                .await
+                        serde_json::to_vec(&cost).map(Prepared::Body).map_err(|_| FailureReason::Json)
+                    })
+                    .await
+                }
             }
-        },
+        }
     };
     finish(&state, request, &name, result).await
 }

@@ -877,11 +877,35 @@ async fn session_cost_reads_fixture_without_scopes_or_warming_scan() {
 #[tokio::test]
 async fn session_cost_other_provider_has_python_404_body() {
     let h = Harness::new(false, false).await;
-    for provider in ["claude", "pi", "kimi", "omp"] {
+    for provider in ["pi", "kimi", "omp"] {
         h.upstream.infos.lock().unwrap().insert("session".into(), json!({"provider":provider, "jsonl":h.base.join("codex/sessions/2026/09/30/rollout-c1.jsonl")}));
         let response = h.request(reqwest::Method::GET, "/api/sessions/session/cost").send().await.unwrap();
         assert_eq!(response.status(), 404, "{provider}");
-        assert_eq!(serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(), session_error("Codex session not found"));
+        assert_eq!(serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(), session_error("Session provider has no cost"));
+    }
+}
+
+#[tokio::test]
+async fn session_cost_reads_claude_transcript_with_subagents_without_scan() {
+    let h = Harness::new(false, false).await;
+    let transcript = h.base.join("claude/projects/-repo-a/s1.jsonl");
+    for provider in ["claude", "claude-headless"] {
+        h.upstream.infos.lock().unwrap().insert("claude-session".into(), json!({"provider":provider, "jsonl":transcript}));
+        let response = h.request(reqwest::Method::GET, "/api/sessions/claude-session/cost").send().await.unwrap();
+        assert_eq!(response.status(), 200, "{provider}");
+        let body: Value = serde_json::from_slice(&response.bytes().await.unwrap()).unwrap();
+        assert_eq!(body["has_usage"], true, "{provider}");
+        assert!(body["cost_usd"].as_f64().is_some_and(|cost| cost > 0.0), "{provider}: {body}");
+    }
+    assert_eq!(h.upstream.scope_reads.load(Ordering::SeqCst), 0);
+    for (info, message) in [
+        (json!({"provider":"claude"}), "Claude session not found"),
+        (json!({"provider":"claude", "jsonl":h.base.join("claude/projects/-repo-a/apagado.jsonl")}), "Claude transcript not found"),
+    ] {
+        h.upstream.infos.lock().unwrap().insert("claude-session".into(), info);
+        let response = h.request(reqwest::Method::GET, "/api/sessions/claude-session/cost").send().await.unwrap();
+        assert_eq!(response.status(), 404);
+        assert_eq!(serde_json::from_slice::<Value>(&response.bytes().await.unwrap()).unwrap(), session_error(message));
     }
 }
 

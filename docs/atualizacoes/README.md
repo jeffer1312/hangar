@@ -120,7 +120,7 @@ o CI recusam commit que mexa nesses arquivos sem o passo (`scripts/check-passo-d
 | `hangar-send`, skills, bloco no CLAUDE.md | `./scripts/install-hangar-send.sh` | `powershell -ExecutionPolicy Bypass -File install.ps1 -Update` |
 | Hooks do Claude (`install-hooks.sh`) | `./scripts/install-hooks.sh` | idem |
 | Units do systemd / tarefas agendadas / vigia | `./install.sh --update` | `powershell -ExecutionPolicy Bypass -File install.ps1 -Update` |
-| Statusline | `./install.sh --update` | idem |
+| Statusline | nenhum: a subida do servidor reconcilia a barra do Hangar (passo só de texto) | idem |
 | Chave nova no `backend/.env` | `./install.sh --update` | idem |
 | Dependência nova do Electron (`shell/`) | `npm ci --prefix shell` | `npm ci --prefix shell` |
 

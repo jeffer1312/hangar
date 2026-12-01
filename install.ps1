@@ -1741,16 +1741,19 @@ if (-not (Test-Path $setupTmux)) {
 }
 
 # -- 5c/8 Statusline ---------------------------------------------------------
-# O app le modelo, contexto, custo e limite de taxa da statusline do Claude Code - o parser
-# espera ESTE formato (scripts/omniroute-statusline.js). Sem isso o painel do app mostra
-# "medicao indisponivel" no lugar do contexto, e foi assim que a falta apareceu no teste.
-# O instalador do Linux ja fazia; o do Windows tinha ficado sem.
+# A barra do Hangar no statusLine do Claude Code: o subcomando claude-statusline do servidor, sem Node.
+# Saida 2 e servidor anterior ao subcomando (modo desenvolvedor sem recompilar): fica a barra em Node.
 Titulo '5c/8 Statusline do Claude Code'
-$slJs = "$raiz\scripts\omniroute-statusline.js"
-if (-not (Test-Path $slJs)) {
+$statusLineRc = Srv 'harness-setup' 'statusline'
+if ($statusLineRc -eq 0) {
+    # A saída diz se a barra foi gravada ou ficou pela preferência.
+    Ok $script:serverOutput.Trim()
+} elseif ($statusLineRc -ne 2) {
+    Falta 'Não foi possível configurar a barra de status do Claude Code'
+} elseif (-not (Test-Path "$raiz\scripts\omniroute-statusline.js")) {
     Falta 'omniroute-statusline.js nao encontrado - pulando'
 } elseif (-not (Tem 'node')) {
-    Falta 'node nao encontrado - a statusline precisa dele'
+    Falta 'node nao encontrado - a statusline desta versao do servidor precisa dele'
 } else {
     & node (Join-Path $raiz 'scripts\configure-statusline.cjs')
     if ($LASTEXITCODE -ne 0) { Falta 'Não foi possível configurar a barra de status do Claude Code' }

@@ -1,0 +1,184 @@
+//! `harness-setup statusline`: grava no `settings.json` do Claude Code a barra do Hangar, o subcomando
+//! `claude-statusline` pela cópia dos hooks (a que a volta de versão não rebaixa). Os instaladores o chamam
+//! com o backend parado; a subida do servidor reconcilia a barra que já é do Hangar (`reconcile`).
+use std::{fs, io, path::Path, process::ExitCode};
+
+use hangar_harness_hooks::status_line;
+use serde_json::{Value, json};
+
+use crate::accounts::environment::AccountEnvironment;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// A preferência da barra está desligada.
+    Preserved,
+    /// Só a barra do Hangar seria trocada, e a gravada é da pessoa (ou não há barra).
+    NotOurs,
+    Unchanged,
+    Written,
+}
+
+/// `statusline`: grava como o instalador de antes, por cima do que houver.
+pub fn cli(args: &[String]) -> ExitCode {
+    if !args.is_empty() {
+        eprintln!("uso: hangar-server harness-setup statusline");
+        return ExitCode::from(2);
+    }
+    let env = AccountEnvironment::capture();
+    let result = apply(&env, false);
+    match result {
+        Ok(Outcome::Preserved) => println!("Barra de status preservada conforme a preferência do Claude Code."),
+        Ok(Outcome::NotOurs) => println!("Barra de status própria preservada."),
+        Ok(Outcome::Unchanged) => println!("Barra de status já configurada."),
+        Ok(Outcome::Written) => println!("Barra de status do Hangar configurada no Claude Code."),
+        Err(error) => {
+            eprintln!("Não foi possível configurar a barra de status ({error}); confira settings.json e runtime-config.json.");
+            return ExitCode::FAILURE;
+        }
+    }
+    ExitCode::SUCCESS
+}
+
+fn apply(env: &AccountEnvironment, only_ours: bool) -> Result<Outcome, String> {
+    if !enabled(env)? { return Ok(Outcome::Preserved); }
+    let command = status_line_command(&env.home)?;
+    configure(&env.claude_base.join("settings.json"), &command, only_ours)
+}
+
+/// Na subida, depois do lançador renovado: a barra que já é do Hangar (a do Node ou a do Rust por outro
+/// caminho) passa a apontar para o programa dos hooks desta versão. Barra da pessoa fica; falha só vai ao
+/// log, nunca segura a subida.
+pub fn reconcile(env: &AccountEnvironment) {
+    match apply(env, true) {
+        Ok(Outcome::Written) => tracing::info!("barra de status do Claude Code apontada para o programa dos hooks"),
+        Ok(_) => {}
+        Err(error) => tracing::warn!(code = "harness_startup_statusline_failed", %error,
+            "barra de status do Claude Code não conferida na subida"),
+    }
+}
+
+/// O comando que esta máquina grava: `"<~/.hangar/bin/hangar-hooks>" claude-statusline`.
+pub fn status_line_command(home: &Path) -> Result<String, String> {
+    crate::provider_hooks::command(home, status_line::MODE)
+}
+
+/// `claude_statusline_update` do `runtime-config.json` (ou do ambiente); valor que não é booleano não
+/// autoriza a escrita.
+fn enabled(env: &AccountEnvironment) -> Result<bool, String> {
+    let config = crate::config_sync::runtime::RuntimeConfig::new(env.clone())?;
+    let value = config.get_checked("claude_statusline_update").map_err(|error| error.message)?;
+    value.as_bool().ok_or_else(|| "Preferência inválida".to_owned())
+}
+
+/// Grava `command` no `statusLine` de `path`, com `.bak` do anterior; recusa quando o arquivo muda
+/// durante a escrita.
+pub fn configure(path: &Path, command: &str, only_ours: bool) -> Result<Outcome, String> {
+    let before = match fs::read_to_string(path) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.to_string()),
+    };
+    let mut settings: Value = match before.as_deref() {
+        None => json!({}),
+        Some(text) => serde_json::from_str(text).map_err(|error| error.to_string())?,
+    };
+    if !settings.is_object() { return Err("Objeto esperado".into()); }
+    if only_ours && !status_line::command_of(&settings).is_some_and(status_line::is_ours) {
+        return Ok(Outcome::NotOurs);
+    }
+    if !status_line::set(&mut settings, command) { return Ok(Outcome::Unchanged); }
+    if let Some(dir) = path.parent() { fs::create_dir_all(dir).map_err(|error| error.to_string())?; }
+    if let Some(before) = &before { write_backup(&path.with_extension("json.bak"), before.as_bytes())?; }
+    let text = format!("{}\n", hangar_core::pycompat::pyjson::dumps_indent(&settings, 2, false));
+    let tmp = path.with_extension(format!("json.{}.tmp", std::process::id()));
+    let result = (|| {
+        write_new(&tmp, text.as_bytes())?;
+        let now = match fs::read_to_string(path) {
+            Ok(text) => Some(text),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+            Err(error) => return Err(error.to_string()),
+        };
+        if now != before { return Err("Configuração alterada durante a instalação".into()); }
+        fs::rename(&tmp, path).map_err(|error| error.to_string())
+    })();
+    let _ = fs::remove_file(&tmp);
+    result.map(|()| Outcome::Written)
+}
+
+/// O `.bak` nasce novo e troca o antigo: reabrir o existente herdaria permissão aberta dele.
+fn write_backup(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let tmp = path.with_extension(format!("bak.{}.tmp", std::process::id()));
+    let _ = fs::remove_file(&tmp);
+    let result = write_new(&tmp, bytes).and_then(|()| fs::rename(&tmp, path).map_err(|error| format!("{}: {error}", path.display())));
+    if result.is_err() { let _ = fs::remove_file(&tmp); }
+    result
+}
+
+/// Arquivo novo, só do dono (o `settings.json` pode ter chaves).
+fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write;
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path).map_err(|error| format!("{}: {error}", path.display()))?;
+    file.write_all(bytes).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OURS: &str = r#""/home/a/.hangar/bin/hangar-hooks" claude-statusline"#;
+
+    #[test]
+    fn the_mode_name_is_the_one_the_statusline_crate_answers() {
+        assert_eq!(status_line::MODE, hangar_claude_statusline::MODE);
+    }
+
+    #[test]
+    fn writes_the_bar_keeps_the_rest_and_leaves_a_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let old = r#"{"model":"opus","statusLine":{"type":"command","command":"bash ~/minha.sh"}}"#;
+        fs::write(&path, old).unwrap();
+        assert_eq!(configure(&path, OURS, false).unwrap(), Outcome::Written);
+        let doc: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(doc["statusLine"], json!({"type": "command", "command": OURS}));
+        assert_eq!(doc["model"], "opus");
+        assert_eq!(fs::read_to_string(dir.path().join("settings.json.bak")).unwrap(), old);
+        assert_eq!(configure(&path, OURS, false).unwrap(), Outcome::Unchanged);
+    }
+
+    #[test]
+    fn only_ours_replaces_only_the_bar_of_the_hangar() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let own = r#"{"statusLine":{"type":"command","command":"bash ~/minha.sh"}}"#;
+        fs::write(&path, own).unwrap();
+        assert_eq!(configure(&path, OURS, true).unwrap(), Outcome::NotOurs);
+        assert_eq!(fs::read_to_string(&path).unwrap(), own);
+        let legacy = r#"{"statusLine":{"type":"command","command":"'/usr/bin/node' '/h/.hangar/current/scripts/omniroute-statusline.js'"}}"#;
+        fs::write(&path, legacy).unwrap();
+        assert_eq!(configure(&path, OURS, true).unwrap(), Outcome::Written);
+        let doc: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(doc["statusLine"]["command"], OURS);
+        assert_eq!(configure(&dir.path().join("nada.json"), OURS, true).unwrap(), Outcome::NotOurs);
+    }
+
+    #[test]
+    fn a_new_file_is_created_and_a_broken_one_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub").join("settings.json");
+        assert_eq!(configure(&path, OURS, false).unwrap(), Outcome::Written);
+        assert!(!path.with_extension("json.bak").exists());
+        fs::write(&path, "{ quebrado").unwrap();
+        assert!(configure(&path, OURS, false).is_err());
+        fs::write(&path, "[]").unwrap();
+        assert!(configure(&path, OURS, false).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "[]");
+    }
+}

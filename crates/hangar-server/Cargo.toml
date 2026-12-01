@@ -120,6 +120,7 @@ hangar-desktop-theme.workspace = true
 hangar-shortcut-transfer.workspace = true
 hangar-sidecar-prune.workspace = true
 hangar-agent-hooks.workspace = true
+hangar-claude-statusline.workspace = true
 hangar-usage-diary.workspace = true
 hangar-status.workspace = true
 hangar-local-server.workspace = true

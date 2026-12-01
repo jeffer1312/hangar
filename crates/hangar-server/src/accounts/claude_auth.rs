@@ -381,14 +381,13 @@ impl AccountService {
     pub async fn claude_states(&self) -> Result<Value, AccountError> {
         Ok(json!(self.claude_states_of(self.claude_listed()?).await))
     }
-    /// Login e limite de cada conta dada, na mesma ordem.
+    /// Login de cada conta dada, na mesma ordem.
     pub async fn claude_states_of(&self, accounts: Vec<(Value, Account)>) -> Vec<Value> {
         use futures_util::StreamExt;
         // Cada leitura pode subir a CLI: algumas em paralelo poupam a soma sem subir uma por conta de uma vez.
         futures_util::stream::iter(accounts)
             .map(|(mut row, account)| async move {
                 row["login"] = self.read_claude_auth(&account).await;
-                row["limite"] = limit(&account.home);
                 row
             })
             .buffered(4)
@@ -416,37 +415,6 @@ pub fn catalog_account(rows: &[Value], label: &str) -> Result<Account, AccountEr
                 json!({"nome":label}),
             )
         })
-}
-fn limit(path: &Path) -> Value {
-    let mut best: Option<(f64, String)> = None;
-    if let Ok(files) = fs::read_dir(path.join(".hangar-status")) {
-        for entry in files
-            .flatten()
-            .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
-        {
-            let Some(raw) = fs::read(entry.path())
-                .ok()
-                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            else {
-                continue;
-            };
-            let (Some(ts), Some(line)) = (
-                raw["ts"].as_f64(),
-                raw["line"].as_str().filter(|s| !s.trim().is_empty()),
-            ) else {
-                continue;
-            };
-            if best.as_ref().is_none_or(|(old, _)| ts > *old) {
-                best = Some((ts, line.into()));
-            }
-        }
-    }
-    match best {
-        Some((ts, line)) => {
-            json!({"estado":"lido","linha":line,"ts":ts,"idade_s":std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64()-ts})
-        }
-        None => json!({"estado":"sem_leitura","linha":null,"ts":null,"idade_s":null}),
-    }
 }
 
 /// Sem o postinstall, o `bin/claude.exe` do pacote npm é um script de aviso, não um executável.

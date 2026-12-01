@@ -2711,9 +2711,11 @@ impl RuntimeRegistry {
         if mode=="bypassPermissions" {recipe.policy_preflight(&target.metadata.config_dir)?;}
         recipe.preserve_settings(directory)?;
         let mut launch=recipe.launch(&target.binding.conversation,&mode)?;
-        let choices=super::lifecycle::terminal_choices(&target)?;
-        if let Some(choices)=&choices {recipe.apply_choices(&mut launch,choices.model.as_deref(),choices.effort.as_deref())?;}
-        else {tracing::warn!(key,session=name,code="relaunch_choices_unpublished","modelo/esforço sem sidecar comprovado; conservada a receita viva sem padrão inventado");}
+        let chosen=|choices:crate::list::choices::SessionChoices|(choices.model,choices.effort.filter(|e|super::claude_launch::EFFORTS.contains(&e.as_str())),choices.effort_default);
+        let choices=chosen(super::lifecycle::terminal_choices(&target,None).await?);
+        if choices.2 {recipe.clear_effort(&mut launch)?;}
+        if choices.0.is_some() || choices.1.is_some() {recipe.apply_choices(&mut launch,choices.0.as_deref(),choices.1.as_deref())?;}
+        else if !choices.2 {tracing::warn!(key,session=name,code="relaunch_choices_unpublished","modelo/esforço sem fonte comprovada; conservada a receita viva sem padrão inventado");}
         let handoff=super::claude_relaunch::Handoff::prepare().map_err(|_|failure("relaunch_ipc"))?;
         let endpoint=handoff.endpoint().to_owned();
         let (staged,pid)=super::lifecycle::stage(&io,&target.binding,&endpoint).await?;
@@ -2731,7 +2733,7 @@ impl RuntimeRegistry {
         // Ainda sem parar a origem: reconfere ociosidade e toda a receita após criar o destino.
         handle.control(format!("guard-final:{id}"),guard.into(),json!({})).await?;
         recipe.verify(&procs)?;
-        if super::lifecycle::terminal_choices(&target)?!=choices {return Err(failure("lifecycle_choices_changed"));}
+        if chosen(super::lifecycle::terminal_choices(&target,None).await?)!=choices {return Err(failure("lifecycle_choices_changed"));}
         handle.lifecycle(format!("{phase}:dispatch"),Action::BeginDispatch {id:phase.clone(),wire_id:phase.clone(),staged:false}).await?;
         let original=procs.recipe(i64::from(target.metadata.agent_pid)).map_err(|_|failure("lifecycle_process_read"))?;
         self.close_locked(key,generation,false).await?;

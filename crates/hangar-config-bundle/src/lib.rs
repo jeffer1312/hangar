@@ -23,6 +23,8 @@ pub trait Services: Sized + Send {
     fn is_own_hook(command: &str, own: &BTreeSet<String>) -> bool;
     fn apply_account(apply: &mut Apply<Self>, name: &str, entry: &Value) -> Result<(), Error>;
     fn apply_preferences(apply: &mut Apply<Self>) -> Result<(), Error>;
+    /// O `statusLine` do Hangar como esta máquina o grava; `None` deixa a forma portável (a de antes).
+    fn status_line_command(&self) -> Option<String>;
     fn edit_codex(
         &self,
         context: &Context,

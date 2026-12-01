@@ -26,6 +26,10 @@ fn main() -> std::process::ExitCode {
     if let Some(mode) = hook_args.first().and_then(|arg| arg.to_str()).filter(|mode| hangar_agent_hooks::is_mode(mode)) {
         return hangar_agent_hooks::run(mode);
     }
+    // A statusline do Claude roda a cada render: nada antes dela.
+    if hook_args.first().and_then(|arg| arg.to_str()) == Some(hangar_claude_statusline::MODE) {
+        return hangar_claude_statusline::run(&hook_args[1..]);
+    }
     // `open`/`resolve`: o lançador como comando de terminal, com runtime próprio (fora do `run`).
     let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
     // O condutor da orquestração (`skills/orquestrar/scripts/orq`): chamado a cada passo das sessões do time.

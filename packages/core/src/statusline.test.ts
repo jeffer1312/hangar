@@ -181,3 +181,17 @@ describe('janelas de uso separadas so por espaco', () => {
     expect(f.monthlyReset).toBeUndefined();   // 🗓30d:2% nao tem seta
   });
 });
+
+it('o esforço da lista vence o da linha e vale sem a barra do Hangar', () => {
+  const session = { name: 's', state: 'idle' as const, provider: 'claude' as const, effort: 'xhigh' };
+  expect(parseStatusLine('🤖 Opus5 (high✦) │ 📁 repo', session)?.effort).toBe('xhigh');
+  expect(parseStatusLine(null, session)?.effort).toBe('xhigh');
+  expect(parseStatusLine('🤖 Opus5 (high✦)', { ...session, effort: null })?.effort).toBe('high');
+});
+
+it('o custo do servidor vence o da linha e vale sem a barra do Hangar', () => {
+  const session = { name: 's', state: 'idle' as const, provider: 'claude' as const, cost_usd: 2.5 };
+  expect(parseStatusLine('🤖 Opus5 │ 💵 $1.00', session)?.costUsd).toBe(2.5);
+  expect(parseStatusLine(null, session)?.costUsd).toBe(2.5);
+  expect(parseStatusLine('🤖 Opus5 │ 💵 $1.00', { ...session, cost_usd: null })?.costUsd).toBe(1);
+});

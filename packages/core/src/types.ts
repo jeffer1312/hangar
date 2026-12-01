@@ -162,6 +162,10 @@ export interface SessionInfo {
   // Id do modelo em uso na sessão Claude (`claude-opus-5-5[1m]`) ou Antigravity (`gemini-4-neon-low`): dá nome à
   // pílula quando a statusline não é a do Hangar ou ainda não chegou.
   model?: string | null;
+  // Esforço em uso na sessão Claude, resolvido pela lista do Rust; vence o da statusline.
+  effort?: string | null;
+  // Custo da sessão Claude em US$ calculado pelo servidor (transcript × tarifas); vence o 💵 da statusline.
+  cost_usd?: number | null;
   // Feature loop runner (Task 9+): estado de um loop autônomo por sessão
   loop_status?: LoopState['status'] | null;
   loop_iter?: number | null;    // iteração atual dentro do loop

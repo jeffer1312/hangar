@@ -3,6 +3,7 @@
 pub mod agy_context;
 pub mod bridge;
 pub mod capped;
+pub mod choices;
 pub mod classify;
 pub mod context;
 pub mod current_tool;
@@ -24,4 +25,6 @@ pub mod ports;
 pub mod procs;
 pub mod queue_count;
 pub mod reply;
+pub mod session_cost;
+pub mod session_effort;
 pub mod sig;

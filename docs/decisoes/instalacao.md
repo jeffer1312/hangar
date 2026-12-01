@@ -522,7 +522,8 @@ Medido nas provas de base (Task 1, Linux e DELPHI-02):
   Linux o prefixo do Python é resolvido, mas `PYTHONPATH` e filhos lançados por `sys.executable`
   seguem o link. Por isso serviço, lançador e todo `sys.executable` gravado usam o caminho real.
 - **`resources/` vai na raiz do pacote**: `transcribe.py` o lê na importação.
-- **Node fica na máquina** (statusline do Claude, `hangar-preview`, `folha`); a aceitação "sem `git`,
+- **Node fica na máquina** (`hangar-preview`, `folha`; a statusline do Claude é o subcomando
+  `claude-statusline` desde 01/12/2026, e o script Node dela fica só por uma versão); a aceitação "sem `git`,
   `uv`, `npm` ou `winget`" não inclui o Node. Máquinas em `SERVE=preview` (esta e a VPS) viram modo
   desenvolvedor, sem mudar endereço nem o que o navegador guardou; a VPS segue no `deploy.sh`.
 

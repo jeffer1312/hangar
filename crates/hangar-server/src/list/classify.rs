@@ -565,16 +565,19 @@ impl Classifier {
 
         let wall = io.wall();
         for row in rows.iter_mut().filter(|r| r.provider == "claude") {
-            let published = || facts_files::published_status(sid(row).as_deref(), facts.config_dirs, wall).map(|p| p.line);
+            let stem = sid(row);
+            // O esforço da linha é do `session_effort`, fora da rodada; aqui só a statusline.
+            let line = super::choices::sidecar(&super::choices::Inputs {
+                conversation: stem.as_deref(), config_dirs: facts.config_dirs, now: wall, ..Default::default() }).map(|p| p.line);
             if row.headless {
-                if row.status_line.is_none() { row.status_line = published(); }
+                if row.status_line.is_none() { row.status_line = line; }
                 continue;
             }
             if watched.contains(&row.name) {
                 continue;
             }
             // Sidecar antes do pane: a captura traz a linha cortada na largura da janela.
-            row.status_line = published().or_else(|| self.status.get(&row.name).and_then(|v| v.1.clone()));
+            row.status_line = line.or_else(|| self.status.get(&row.name).and_then(|v| v.1.clone()));
             if row.state == "working" && row.label.is_none() {
                 row.label = self.label.get(&row.name).cloned().flatten();
             }

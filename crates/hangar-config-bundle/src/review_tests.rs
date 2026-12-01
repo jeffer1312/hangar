@@ -26,6 +26,9 @@ impl Services for UnusedServices {
     fn apply_preferences(_: &mut Apply) -> Result<(), Error> {
         panic!("serviço de preferências inesperado")
     }
+    fn status_line_command(&self) -> Option<String> {
+        None
+    }
     async fn edit_codex(&self, _: &Context, _: &Path, _: &Value) -> Result<Vec<String>, Error> {
         panic!("serviço Codex inesperado")
     }
