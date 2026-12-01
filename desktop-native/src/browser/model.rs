@@ -26,6 +26,28 @@ pub struct Dialog {
     pub default: String,
 }
 
+/// Um download da página, do pedido ao fim. `guid` é o do motor e não se repete na vida do app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub struct Download {
+    pub guid: String,
+    /// Nome com que o arquivo é (ou foi) gravado, já limpo.
+    pub file: String,
+    pub url: String,
+    pub received: u64,
+    pub total: Option<u64>,
+    pub state: DownloadState,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(dead_code)]
+pub enum DownloadState {
+    InProgress,
+    Completed { path: std::path::PathBuf },
+    Canceled,
+    Failed { reason: String },
+}
+
 pub fn loopback(url: &url::Url) -> bool {
     match url.host() {
         Some(url::Host::Domain(host)) => host == "localhost" || host.ends_with(".localhost"),

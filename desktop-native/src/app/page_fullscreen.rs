@@ -269,7 +269,8 @@ impl PageFullscreen {
                 if running.set_dialog(state.dialog, self.host.window, cx) { cx.notify(); }
                 running.at = state.url;
             }
-            crate::browser::Event::UserInput | crate::browser::Event::Escape | crate::browser::Event::Popup(_) | crate::browser::Event::Closed => {}
+            crate::browser::Event::UserInput | crate::browser::Event::Escape | crate::browser::Event::Popup(_) | crate::browser::Event::Closed
+            | crate::browser::Event::NewTab(_) | crate::browser::Event::Download(_) => {}
         }
     }
 

@@ -738,7 +738,8 @@ impl Hangar {
                 _ => {}
             },
             // Endereço atual do site, para a faixa do cartão.
-            crate::browser::Event::UserInput | crate::browser::Event::Escape | crate::browser::Event::Popup(_) | crate::browser::Event::Closed => {}
+            crate::browser::Event::UserInput | crate::browser::Event::Escape | crate::browser::Event::Popup(_) | crate::browser::Event::Closed
+            | crate::browser::Event::NewTab(_) | crate::browser::Event::Download(_) => {}
             crate::browser::Event::State(state) => if let Some(running) = &mut view.running {
                 let asked = running.set_dialog(state.dialog, self.pages.window, cx);
                 if asked || running.at != state.url {

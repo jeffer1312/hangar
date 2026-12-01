@@ -60,7 +60,23 @@ pub enum Event {
     /// O alvo deste motor fechou sozinho (popup que chamou `window.close()`).
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     Closed,
+    /// Página nova pedida pela página (link `_blank`, `window.open` sem janela de popup): o painel a abre como aba.
+    #[allow(dead_code)]
+    NewTab(NewTab),
+    /// Andamento de um download pedido por esta página.
+    #[allow(dead_code)]
+    Download(model::Download),
 }
+
+/// A página nova que o motor entrega: no Linux, o alvo já marcado como do app.
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+pub struct NewTab { pub target: String }
+
+/// A página nova que o motor entrega: no Windows, o endereço pedido.
+#[cfg(not(target_os = "linux"))]
+#[allow(dead_code)]
+pub struct NewTab { pub url: String }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Pointer {
