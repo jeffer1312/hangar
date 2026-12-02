@@ -13,6 +13,7 @@ import { AntigravityAnimation } from './AntigravityAnimation';
 import { AntigravityTermsAnimation } from './AntigravityTermsAnimation';
 import { NoticeActionsAnimation } from './NoticeActionsAnimation';
 import { CodexActivityAnimation } from './CodexActivityAnimation';
+import { CodexHooksAnimation } from './CodexHooksAnimation';
 import { CompactIdleAnimation } from './CompactIdleAnimation';
 import { DesktopToolLookAnimation } from './DesktopToolLookAnimation';
 import { ConnectAnimation } from './ConnectAnimation';
@@ -71,6 +72,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'entregar-cliproxy': AdoptProxyAnimation,
   'cofre-de-senhas': VaultAnimation,
   'codex-atividade': CodexActivityAnimation,
+  'hooks-no-codex': CodexHooksAnimation,
   'compactar-parada': CompactIdleAnimation,
   'estilo-claude-desktop': DesktopToolLookAnimation,
   'etiquetas-maquina-conta': TagsPlateAnimation,

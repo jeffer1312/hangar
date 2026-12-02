@@ -33,6 +33,7 @@ async fn inner(state: Arc<AppState>, peer: SocketAddr, request: Request) -> Resp
     if state.settings_snapshot().is_err() {
         return crate::http_cors::internal_error();
     }
+    if path == "/api/harness/codex/hooks" { return crate::codex_setup::personal_hooks::handle(state, request).await; }
     if http::integration_path(&path) { return http::integration(&state,request).await; }
     let device = Some(crate::accounts::codex_login::CodexInvalidator::new(state.dictation_models.clone()));
     let service = Service {

@@ -523,14 +523,17 @@ async fn codex_preparation(st: &AppState, account_id: &str) -> Result<Option<Str
         .map_err(|error|OpenError::new(error.status,error.code,error.message))?;
     let bridge = crate::accounts::http::bridge(st)
         .map_err(|error|OpenError::new(error.status,error.code,error.message))?;
-    let status = st.accounts.prepare_for_session(&account,bridge,tokio::time::Instant::now()+std::time::Duration::from_secs(60)).await
+    let status = st.accounts.prepare_for_session(&account,bridge,std::time::Duration::from_secs(60)).await
         .map_err(|error|OpenError::new(error.status,error.code,error.message).with_params(error.params))?;
     Ok(partial_preparation_warning(&status))
 }
 
 fn partial_preparation_warning(status: &Value) -> Option<String> {
-    if status["status"] != "partial" { return None; }
-    let codes: Vec<&str> = status["issues"].as_array().into_iter().flatten().filter_map(|issue| issue["code"].as_str()).collect();
+    if !matches!(status["status"].as_str(), Some("partial" | "error")) { return None; }
+    let mut codes: Vec<&str> = Vec::new();
+    for code in status["issues"].as_array().into_iter().flatten().filter_map(|issue| issue["code"].as_str()) {
+        if !codes.contains(&code) { codes.push(code); }
+    }
     let codes = if codes.is_empty() { String::new() } else { format!(" ({})", codes.join(", ")) };
     Some(format!("a sincronização da conta Codex terminou com pendências{codes}; a sessão abriu assim mesmo. \
         Confira a sincronização da conta"))

@@ -5,7 +5,7 @@ import * as Linking from 'expo-linking';
 import * as Clipboard from 'expo-clipboard';
 import { createCodexAccountForServer, prepareCodexAccountForServer, getCodexPreparationForServer,
   startCodexAccountLoginForServer, getCodexAccountLoginForServer, cancelCodexAccountLoginForServer,
-  getCodexAccountsForServer, codexAccountMessage, contaCodexParaEntrar,
+  getCodexAccountsForServer, codexAccountIssueText, codexAccountMessage, contaCodexParaEntrar,
   type Server, type CodexAccount, type CodexLoginAttempt } from '@hangar/core';
 import * as m from '../../paraglide/messages';
 
@@ -145,7 +145,7 @@ export function CodexContaLogin({ server, accountId, onComplete }: {
     {!account ? <TextInput accessibilityLabel={m.novacred_nome_conta()} placeholder={m.novacred_nome_conta()} value={name} onChangeText={setName} editable={!busy} autoCapitalize="none" style={styles.input} /> : null}
     {sync ? <Text style={styles.text}>{sync.status === 'running' ? m.codex_ui_preparing() : sync.status === 'ready' ? m.codex_ui_inherited() : m.codex_ui_prepare_error()}</Text> : null}
     {sync?.trust_pending ? <Text style={styles.text}>{m.harness_codex_confianca()}</Text> : null}
-    {sync?.issues.map((issue, i) => <Text accessibilityRole="alert" style={styles.error} key={i}>{codexAccountMessage(issue)}</Text>)}
+    {sync?.issues.map((issue, i) => <Text accessibilityRole="alert" style={styles.error} key={i}>{codexAccountIssueText(issue)}</Text>)}
     {attempt?.status === 'waiting' ? <>
       <Text style={styles.text}>{m.novacred_codex_aguardando()}</Text>
       {attempt.user_code ? <><Text selectable style={styles.text}>{attempt.user_code}</Text>{button(m.comum_copiar_codigo(), () => void external(true))}</> : null}

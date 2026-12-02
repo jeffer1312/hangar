@@ -24,6 +24,7 @@ export function tourText(id: string): { title: string; body: string } {
     case 'group-tag': return { title: m.mobile_tour_tip_group_tag_title(), body: m.mobile_tour_tip_group_tag_body() };
     case 'filter-chips': return { title: m.mobile_tour_tip_filter_chips_title(), body: m.mobile_tour_tip_filter_chips_body() };
     case 'session-description': return { title: m.mobile_tour_tip_session_description_title(), body: m.mobile_tour_tip_session_description_body() };
+    case 'codex-hooks': return { title: m.native_tour_tip_codex_hooks_title(), body: m.mobile_tour_tip_codex_hooks_body() };
     default: return { title: m.mobile_tour_tip_media_title(), body: m.mobile_tour_tip_media_body() };
   }
 }

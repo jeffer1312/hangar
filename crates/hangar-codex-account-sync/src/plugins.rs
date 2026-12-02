@@ -2,7 +2,7 @@
 use crate::{Paths, hash, issue};
 use serde_json::{Map, Value, json};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
 };
 
@@ -156,7 +156,9 @@ fn origin(value: &Value, home: &Path) -> Option<(String, String)> {
         .get("marketplaceSource")
         .filter(|v| v.is_object())
         .unwrap_or(value);
-    let kind = text(source, "sourceType").or_else(|| text(source, "source_type"))?;
+    let Some(kind) = text(source, "sourceType").or_else(|| text(source, "source_type")) else {
+        return root_origin(value);
+    };
     if kind == "bundled" {
         return text(source, "name")
             .or_else(|| text(value, "marketplaceName"))
@@ -207,6 +209,18 @@ fn origin(value: &Value, home: &Path) -> Option<(String, String)> {
         }
     }
     Some((kind.into(), raw.into()))
+}
+// No Windows, o Codex lista os catálogos dele só com a pasta. A pasta `.tmp` é privada da conta e não identifica a origem.
+fn root_origin(value: &Value) -> Option<(String, String)> {
+    let raw = text(value, "root")?;
+    if bundled_path(raw) {
+        return Some(("bundled".into(), bundled_name(raw, value)?));
+    }
+    let path = Path::new(raw);
+    if !path.is_absolute() || path.components().any(|part| part.as_os_str() == ".tmp") {
+        return None;
+    }
+    Some(("local".into(), local_identity(resolved(path).ok()?)))
 }
 fn plugin_origin(value: &Value, home: &Path) -> Option<(String, String)> {
     origin(value, home).or_else(|| {
@@ -498,6 +512,148 @@ async fn materialize(
     true
 }
 
+/// Catálogo trocado e ainda não reinstalado: os plugins que a conta tinha nele e se estavam ligados.
+type Pending = BTreeMap<String, BTreeMap<String, bool>>;
+fn pending_path(paths: &Paths<'_>) -> Result<PathBuf, String> {
+    Ok(private_dir(paths)?.join("replaced-marketplaces.json"))
+}
+fn read_pending(paths: &Paths<'_>) -> Pending {
+    pending_path(paths)
+        .ok()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|raw| serde_json::from_slice(&raw).ok())
+        .unwrap_or_default()
+}
+fn write_pending(paths: &Paths<'_>, pending: &Pending) -> Result<(), String> {
+    let path = pending_path(paths)?;
+    let previous = crate::read(&path).map_err(|e| e.kind().to_string())?;
+    crate::write(&path, &crate::json_bytes(&json!(pending)), previous.as_deref(), None)
+        .map_err(|e| e.kind().to_string())
+}
+
+/// Os inventários de antes e os catálogos trocados pela origem da conta padrão.
+struct Swap<'a> {
+    source: &'a BTreeMap<String, Value>,
+    target: &'a BTreeMap<String, Value>,
+    pending: Pending,
+}
+impl Swap<'_> {
+    /// Plugins do catálogo que só a conta de destino tem.
+    fn only_in_target(&self, market: &str) -> Vec<&String> {
+        self.target
+            .iter()
+            .filter(|(id, item)| market_name(id, item) == market && !self.source.contains_key(*id))
+            .map(|(id, _)| id)
+            .collect()
+    }
+}
+fn offers(root: &Path, plugin: &str) -> bool {
+    [".agents/plugins/marketplace.json", ".claude-plugin/marketplace.json"]
+        .iter()
+        .filter_map(|name| std::fs::read(root.join(name)).ok())
+        .filter_map(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .any(|value| {
+            value["plugins"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|item| item["name"] == plugin)
+        })
+}
+/// O que desfaz a troca sem rede: a seção do catálogo e a cópia que o Codex guardou dele.
+struct Saved {
+    section: Map<String, Value>,
+    root: Option<(PathBuf, PathBuf)>,
+}
+impl Saved {
+    /// O erro leva os parâmetros do aviso: o que impede a troca.
+    fn new(
+        paths: &Paths<'_>,
+        entry: &Value,
+        current: &Value,
+        swap: &Swap<'_>,
+        native: &impl PluginsNative,
+    ) -> Result<Self, Value> {
+        let name = text(entry, "name").unwrap_or("?");
+        let refused = json!({"marketplace":name});
+        let replaceable = |item: &Value| {
+            !bundled(item) && origin(item, paths.home).is_some_and(|o| matches!(o.0.as_str(), "git" | "local"))
+        };
+        if !replaceable(entry) || !replaceable(current) {
+            return Err(refused);
+        }
+        for id in swap.only_in_target(name) {
+            let root = text(entry, "root").map(Path::new);
+            if !root.is_some_and(|root| offers(root, plugin_name(id, &swap.target[id]))) {
+                return Err(json!({"marketplace":name,"plugin":id}));
+            }
+        }
+        let save = || -> Result<Self, String> {
+            let raw = std::fs::read(paths.destination.join("config.toml")).map_err(|e| e.to_string())?;
+            let section = config(native, paths.destination)?
+                .get("marketplaces")
+                .and_then(|markets| markets.get(name))
+                .and_then(Value::as_object)
+                .cloned()
+                .ok_or("Catálogo não declarado")?;
+            let digest = hash(&raw);
+            let directory = private_dir(paths)?.join("backups");
+            std::fs::create_dir_all(&directory).map_err(|e| e.to_string())?;
+            std::fs::write(directory.join(format!("config.toml.{digest}.bak")), &raw).map_err(|e| e.to_string())?;
+            let account = resolved(paths.destination)?;
+            let stored = text(current, "root")
+                .map(PathBuf::from)
+                .filter(|root| root.is_dir() && resolved(root).is_ok_and(|root| root.starts_with(&account)));
+            let root = match stored {
+                Some(root) => {
+                    let copy = directory.join(format!("marketplace-{name}-{digest}"));
+                    if copy.exists() {
+                        std::fs::remove_dir_all(&copy).map_err(|e| e.to_string())?;
+                    }
+                    copy_tree(&root, &copy)?;
+                    Some((root, copy))
+                }
+                None => None,
+            };
+            Ok(Self { section, root })
+        };
+        save().map_err(|_| refused)
+    }
+    /// Só a seção do catálogo volta: o resto do `config.toml` pode ter mudado durante a troca.
+    async fn restore(&self, paths: &Paths<'_>, name: &str, native: &impl PluginsNative) -> Result<(), String> {
+        if let Some((root, copy)) = &self.root {
+            let fresh = root.with_extension("hangar-restore");
+            if fresh.exists() {
+                std::fs::remove_dir_all(&fresh).map_err(|e| e.to_string())?;
+            }
+            copy_tree(copy, &fresh)?;
+            if root.exists() {
+                std::fs::remove_dir_all(root).map_err(|e| e.to_string())?;
+            }
+            std::fs::rename(&fresh, root).map_err(|e| e.to_string())?;
+        }
+        let private = private_dir(paths)?;
+        let mut plan = |_: &Value| {
+            Ok(self
+                .section
+                .iter()
+                .map(|(field, value)| edit(&["marketplaces", name, field], value.clone()))
+                .collect())
+        };
+        native
+            .edit_config(&paths.destination.join("config.toml"), &private.join("backups"), &private, &mut plan)
+            .await?;
+        self.forget();
+        Ok(())
+    }
+    fn forget(&self) {
+        if let Some((_, copy)) = &self.root {
+            let _ = std::fs::remove_dir_all(copy);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn ensure_marketplace(
     paths: &Paths<'_>,
     entry: &Value,
@@ -505,6 +661,7 @@ async fn ensure_marketplace(
     target_plugin: Option<&Value>,
     target: &mut BTreeMap<String, Value>,
     source_config: &Value,
+    swap: &mut Swap<'_>,
     native: &impl PluginsNative,
     issues: &mut Vec<Value>,
 ) -> bool {
@@ -563,19 +720,17 @@ async fn ensure_marketplace(
         }
         return true;
     }
-    if let Some(current) = target.get(name) {
-        if origin(current, paths.home).as_ref() != Some(&expected) {
-            issues.push(issue(
-                "codex_account_plugin_origin_conflict",
-                json!({"marketplace":name}),
-            ));
-            return false;
-        }
+    let current = target.get(name).cloned();
+    if current
+        .as_ref()
+        .is_some_and(|current| origin(current, paths.home).as_ref() == Some(&expected))
+    {
         return true;
     }
     let source = entry
         .pointer("/marketplaceSource/source")
         .and_then(Value::as_str)
+        .or_else(|| text(entry, "root"))
         .unwrap_or("");
     if source.is_empty() || (expected.0 == "local" && !Path::new(source).is_dir()) {
         issues.push(issue(
@@ -602,6 +757,34 @@ async fn ensure_marketplace(
         }
     }
     args.push("--json".into());
+    let mut saved = None;
+    if let Some(current) = &current {
+        match Saved::new(paths, entry, current, swap, native) {
+            Ok(value) => saved = Some(value),
+            Err(params) => {
+                issues.push(issue("codex_account_plugin_origin_conflict", params));
+                return false;
+            }
+        }
+        // Gravado antes do primeiro efeito: parada no meio ainda reinstala na passada seguinte.
+        let owned = swap
+            .target
+            .iter()
+            .filter(|(id, item)| market_name(id, item) == name)
+            .map(|(id, item)| (id.clone(), item["enabled"] == true))
+            .collect();
+        swap.pending.insert(name.to_owned(), owned);
+        if write_pending(paths, &swap.pending).is_err() {
+            swap.pending.remove(name);
+            issues.push(issue("codex_account_plugin_config_failed", json!({"error":"OSError"})));
+            return false;
+        }
+        let remove = ["plugin", "marketplace", "remove", name, "--json"].map(String::from);
+        if native.cli(paths.destination, &remove).await.is_err() {
+            undo(saved.as_ref(), paths, name, swap, native, issues).await;
+            return false;
+        }
+    }
     let mut added = native.cli(paths.destination, &args).await;
     if added.as_ref().is_err_and(|e| {
         e.stderr
@@ -635,6 +818,7 @@ async fn ensure_marketplace(
         }
     }
     if added.is_err() {
+        undo(saved.as_ref(), paths, name, swap, native, issues).await;
         issues.push(issue(
             "codex_account_plugin_marketplace_add_failed",
             json!({"marketplace":name}),
@@ -652,9 +836,13 @@ async fn ensure_marketplace(
                 .is_some_and(|v| origin(v, paths.home).as_ref() == Some(&expected)) =>
         {
             target.extend(current);
+            if let Some(saved) = &saved {
+                saved.forget();
+            }
             true
         }
         Ok(_) => {
+            undo(saved.as_ref(), paths, name, swap, native, issues).await;
             issues.push(issue(
                 "codex_account_plugin_marketplace_unavailable",
                 json!({"marketplace":name}),
@@ -662,6 +850,7 @@ async fn ensure_marketplace(
             false
         }
         Err(_) => {
+            undo(saved.as_ref(), paths, name, swap, native, issues).await;
             issues.push(issue(
                 "codex_account_plugin_marketplace_add_failed",
                 json!({"marketplace":name}),
@@ -669,6 +858,28 @@ async fn ensure_marketplace(
             false
         }
     }
+}
+
+async fn undo(
+    saved: Option<&Saved>,
+    paths: &Paths<'_>,
+    name: &str,
+    swap: &mut Swap<'_>,
+    native: &impl PluginsNative,
+    issues: &mut Vec<Value>,
+) {
+    let Some(saved) = saved else { return };
+    let restored = saved.restore(paths, name, native).await.is_ok();
+    if restored {
+        swap.pending.remove(name);
+        let _ = write_pending(paths, &swap.pending);
+    }
+    let code = if restored {
+        "codex_account_plugin_origin_conflict"
+    } else {
+        "codex_account_plugin_marketplace_unavailable"
+    };
+    issues.push(issue(code, json!({"marketplace":name})));
 }
 
 /// O inventário é relido depois das instalações e das habilitações; sucesso da CLI não prova o efeito.
@@ -699,6 +910,9 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
                 return json!({"manifest":manifest,"issues":[issue("codex_account_plugin_inventory_failed",json!({"error":error.kind}))],"trust_pending":null});
             }
         };
+    let before = target_items.clone();
+    let mut swap = Swap { source: &source_items, target: &before, pending: read_pending(&paths) };
+    let mut unconfirmed = BTreeSet::new();
     let mut issues = Vec::new();
     let previous_plugins = manifest["plugins"].as_object().unwrap();
     let mut desired = BTreeMap::new();
@@ -714,15 +928,11 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
         let source_origin = plugin_origin(plugin, paths.home);
         if source_origin.as_ref().is_some_and(|o| o.0 == "remote") && target_item.is_some() {
             let target_item = target_item.unwrap();
-            let code = if plugin_origin(target_item, paths.home) != source_origin {
-                Some("codex_account_plugin_origin_conflict")
-            } else if target_item["version"] != plugin["version"] {
-                Some("codex_account_plugin_version_conflict")
-            } else {
-                None
-            };
-            if let Some(code) = code {
-                issues.push(issue(code, json!({"plugin":id})));
+            if plugin_origin(target_item, paths.home) != source_origin {
+                issues.push(issue(
+                    "codex_account_plugin_origin_conflict",
+                    json!({"plugin":id}),
+                ));
                 preserve(id, &mut managed);
             } else {
                 desired.insert(id.clone(), plugin["enabled"].as_bool().unwrap());
@@ -758,6 +968,7 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
             target_item,
             &mut target_markets,
             &source_config,
+            &mut swap,
             native,
             &mut issues,
         )
@@ -766,7 +977,10 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
             preserve(id, &mut managed);
             continue;
         }
-        if let Some(item) = target_item {
+        let swapped = swap.pending.contains_key(name);
+        if let Some(item) = target_item
+            && !swapped
+        {
             let current = origin(item, paths.home);
             if current.is_none() || current != expected {
                 issues.push(issue(
@@ -781,12 +995,14 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
                 continue;
             }
         }
-        if target_item.is_none_or(|p| p["version"] != plugin["version"]) {
+        // Origem trocada: a cópia instalada é da origem antiga, mesmo com a versão igual.
+        if swapped || target_item.is_none_or(|p| p["version"] != plugin["version"]) {
             match native.install(paths.destination, id).await {
                 Ok(value) => {
                     installs.insert(id.clone(), value);
                 }
                 Err(error) => {
+                    unconfirmed.insert(name.to_owned());
                     issues.push(issue(
                         if target_item.is_none() {
                             "codex_account_plugin_install_failed"
@@ -801,6 +1017,24 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
             }
         }
         desired.insert(id.clone(), plugin["enabled"].as_bool().unwrap());
+    }
+    // Os que só esta conta tem no catálogo trocado voltam como estavam.
+    let mut own = BTreeMap::new();
+    for (market, plugins) in &swap.pending {
+        for (id, enabled) in plugins.iter().filter(|(id, _)| !source_items.contains_key(*id)) {
+            match native.install(paths.destination, id).await {
+                Ok(_) => {
+                    own.insert(id.clone(), *enabled);
+                }
+                Err(error) => {
+                    unconfirmed.insert(market.clone());
+                    issues.push(issue(
+                        "codex_account_plugin_install_failed",
+                        json!({"plugin":id,"error":error.kind}),
+                    ));
+                }
+            }
+        }
     }
     target_items = match native.plugins(paths.destination).await.and_then(plugin_map) {
         Ok(items) => items,
@@ -822,7 +1056,9 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
             preserve(id, &mut managed);
             continue;
         };
-        if item["version"] != plugin["version"] {
+        // A versão do plugin remoto é a que a OpenAI serve a cada conta.
+        let remote = plugin_origin(plugin, paths.home).is_some_and(|o| o.0 == "remote");
+        if !remote && item["version"] != plugin["version"] {
             issues.push(issue(
                 "codex_account_plugin_version_conflict",
                 json!({"plugin":id}),
@@ -856,7 +1092,7 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
             .and_then(Value::as_str)
             .map(PathBuf::from)
             .unwrap_or_else(|| cache_path(paths.destination, item));
-        managed.insert(id.clone(),json!({"pluginId":id,"version":plugin["version"],"enabled":plugin["enabled"],"marketplace":market_name(id,plugin),"marketplaceSource":source_info,"origem":{"type":source_origin.0,"source":source_origin.1},"cache_fonte":cache_path(paths.source,plugin),"cache_destino":target_path}));
+        managed.insert(id.clone(),json!({"pluginId":id,"version":item["version"],"enabled":plugin["enabled"],"marketplace":market_name(id,plugin),"marketplaceSource":source_info,"origem":{"type":source_origin.0,"source":source_origin.1},"cache_fonte":cache_path(paths.source,plugin),"cache_destino":target_path}));
         let root = cache_path(paths.destination, item);
         let failed = root.is_dir()
             && match private_dir(&paths) {
@@ -873,6 +1109,15 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
             ));
         }
     }
+    // Catálogo trocado muda a origem do plugin que já era gerenciado.
+    let ours = |id: &str, old: &Value, current: &Option<(String, String)>| {
+        current.is_some()
+            && (*current == old_origin(old, paths.home)
+                || *current
+                    == source_markets
+                        .get(market_name(id, old))
+                        .and_then(|market| origin(market, paths.home)))
+    };
     for (id, old) in previous_plugins
         .iter()
         .filter(|(id, _)| !source_items.contains_key(*id))
@@ -881,7 +1126,7 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
         preserve(id, &mut managed);
         if let Some(item) = target_items.get(id) {
             let current = origin(item, paths.home);
-            if current.is_some() && current == old_origin(old, paths.home) {
+            if ours(id, old, &current) {
                 desired.insert(id.clone(), false);
             } else {
                 issues.push(issue(
@@ -892,6 +1137,13 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
         }
     }
     write_enabled(&paths, &desired, native, &mut issues).await;
+    write_enabled(&paths, &own, native, &mut issues).await;
+    if !swap.pending.is_empty() {
+        swap.pending.retain(|market, _| unconfirmed.contains(market));
+        if write_pending(&paths, &swap.pending).is_err() {
+            issues.push(issue("codex_account_plugin_config_failed", json!({"error":"OSError"})));
+        }
+    }
     match native.plugins(paths.destination).await.and_then(plugin_map) {
         Ok(items) => {
             for (id, old) in previous_plugins
@@ -899,10 +1151,7 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
                 .filter(|(id, _)| !source_items.contains_key(*id))
             {
                 let confirmed = items.get(id).is_none_or(|item| {
-                    let current = origin(item, paths.home);
-                    item["enabled"] == false
-                        && current.is_some()
-                        && current == old_origin(old, paths.home)
+                    item["enabled"] == false && ours(id, old, &origin(item, paths.home))
                 });
                 if confirmed {
                     managed.remove(id);

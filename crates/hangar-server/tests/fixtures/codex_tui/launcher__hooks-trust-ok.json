@@ -163,7 +163,7 @@
    "text": ""
   },
   "stderr": {
-   "text": "hangar-codex-tui: conferindo os plugins…\nhangar-codex-tui: subindo o app-server do Codex…\nhangar-codex-tui: 3 hooks sincronizados pelo Hangar foram aceitos\nhangar-codex-tui: 1 hooks de outra origem ficam para o Codex perguntar no terminal\n"
+   "text": "hangar-codex-tui: subindo o app-server do Codex…\nhangar-codex-tui: 3 hooks sincronizados pelo Hangar foram aceitos\nhangar-codex-tui: 1 hooks de outra origem ficam para o Codex perguntar no terminal\n"
   },
   "duration_ms": 1794,
   "files": {

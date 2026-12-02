@@ -2,17 +2,19 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ActivityIndicator, Alert, Linking, Pressable, ScrollView, Switch, Text, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import {
-  codexAccountMessage, codexOpcoes, getCodexAccountsForServer, getCodexIntegrationForServer, getCodexPreparationForServer,
+  codexAccountIssueText, codexHooksForServer, codexOpcoes, getCodexAccountsForServer, getCodexIntegrationForServer, getCodexPreparationForServer,
   getConfigForServer, getHarnessesForServer, getHarnessInstallForServer, patchConfigForServer, prepareCodexAccountForServer,
   repairHarnessForServer, startCodexIntegrationForServer, startHarnessInstallForServer, textoEtapaCodex,
-  type CampoConfig, type CodexAccount, type CodexIntegracaoEstado, type CodexOpcoes, type HarnessCli, type HarnessInstall,
+  type CampoConfig, type CodexAccount, type CodexHook, type CodexIntegracaoEstado, type CodexOpcoes, type HarnessCli, type HarnessInstall,
   type HarnessItem, type Server,
 } from '@hangar/core';
 import { Pagina } from '../../src/features/config/Pagina';
 import { PageHeader, Pill } from '../../src/features/config/PageHeader';
 import { SectionCard } from '../../src/features/config/SectionCard';
 import { InfoNotice } from '../../src/features/config/InfoNotice';
+import { CodexHookRow } from '../../src/features/config/CodexHookRow';
 import { useSettingsColors } from '../../src/features/config/colors';
+import { TourAnchor } from '../../src/features/tour/TourAnchor';
 import { ProviderGlyph } from '../../src/ui/ProviderGlyph';
 import { useServers } from '../../src/stores/servers';
 import { prefs } from '../../src/stores/prefs';
@@ -128,11 +130,16 @@ export default function Harnesses() {
   const [codexOptions, setCodexOptions] = useState<CodexOpcoes | null>(null);
   const [codexOptionsToggling, setCodexOptionsToggling] = useState(false);
   const [codexOptionsError, setCodexOptionsError] = useState('');
+  const [codexHooks, setCodexHooks] = useState<CodexHook[] | null>(null);
+  const [codexHooksError, setCodexHooksError] = useState('');
+  const [codexHooksToggling, setCodexHooksToggling] = useState<string[]>([]);
+  // Servidor sem a rota: a lista não aparece.
+  const [codexHooksMissing, setCodexHooksMissing] = useState(false);
 
   // Época: troca de servidor ou saída da tela invalida toda resposta e todo timer em voo.
   const epoch = useRef(0);
   const controller = useRef(new AbortController());
-  const seq = useRef({ load: 0, repair: 0, install: 0, options: 0, integration: 0, account: 0, codexOptions: 0 });
+  const seq = useRef({ load: 0, repair: 0, install: 0, options: 0, integration: 0, account: 0, codexOptions: 0, codexHooks: 0 });
   const timers = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const installRef = useRef<HarnessInstall | null>(null);
   const startingRef = useRef<string | null>(null);
@@ -154,7 +161,7 @@ export default function Harnesses() {
       if (e !== epoch.current || n !== seq.current.load) return;
       setList(value);
       setError('');
-      if (value.some((h) => h.id === 'codex' && h.instalado)) readCodexOptions(s, false);
+      if (value.some((h) => h.id === 'codex' && h.instalado)) { readCodexOptions(s, false); sendCodexHooks(s); }
     }).catch((cause: unknown) => {
       if (e === epoch.current && n === seq.current.load) setError(errorText(cause));
     }).finally(() => { if (e === epoch.current && n === seq.current.load) setLoading(false); });
@@ -171,6 +178,30 @@ export default function Harnesses() {
       if (e !== epoch.current || n !== seq.current.codexOptions) return;
       setCodexOptionsError((old) => old || errorText(cause));
     });
+  };
+
+  // Sem `change` lê; com ele grava. Só a resposta mais nova da fila aplica a lista.
+  const sendCodexHooks = (s: Server, change?: { id: string; enabled: boolean }) => {
+    const e = epoch.current, n = next('codexHooks');
+    setCodexHooksError('');
+    codexHooksForServer(s, controller.current.signal, change).then((value) => {
+      if (e !== epoch.current) return;
+      if (!Array.isArray(value.hooks)) throw new Error(m.native_invalid_response());
+      setCodexHooksMissing(false);
+      if (n === seq.current.codexHooks) setCodexHooks(value.hooks);
+      else if (change) sendCodexHooks(s);
+    }).catch((cause: unknown) => {
+      if (e !== epoch.current || (!change && n !== seq.current.codexHooks)) return;
+      if (!change && statusOf(cause) === 404) setCodexHooksMissing(true);
+      else setCodexHooksError(errorText(cause));
+    }).finally(() => {
+      if (change && e === epoch.current) setCodexHooksToggling((t) => t.filter((id) => id !== change.id));
+    });
+  };
+  const toggleCodexHook = (id: string, enabled: boolean) => {
+    if (!server || codexHooksToggling.includes(id)) return;
+    setCodexHooksToggling((t) => [...t, id]);
+    sendCodexHooks(server, { id, enabled });
   };
 
   const toggleCodexOption = (key: 'contexto_estendido', on: boolean) => {
@@ -413,6 +444,7 @@ export default function Harnesses() {
       catch { setAccountPreferenceError(m.native_harness_codex_preference_error()); }
     }
     accountRef.current = selected; setAccount(selected); setAccountSync(null); setAccountError('');
+    setCodexHooks(null); setCodexHooksError(''); setCodexHooksToggling([]); setCodexHooksMissing(false);
     setCodexOptions(null); codexOptionsRef.current = null; setReconciling(false); setAccountReconciling(false);
     if (server) reloadAll(server);
     return () => {
@@ -583,7 +615,7 @@ export default function Harnesses() {
             {line(status(), c.text)}
             {accountSync.trust_pending ? line(m.harness_codex_confianca()) : null}
             {accountSync.issues.map((issue, i) =>
-              line(codexAccountMessage(issue), accountSync.status === 'error' ? danger : c.muted, accountSync.status === 'error', i))}
+              line(codexAccountIssueText(issue), accountSync.status === 'error' ? danger : c.muted, accountSync.status === 'error', i))}
           </>
         ) : null}
         {accountError ? line(accountError, danger, true) : null}
@@ -627,6 +659,34 @@ export default function Harnesses() {
     );
   };
 
+  const codexHooksBlock = () => (
+    <View style={[styles.block, { borderTopColor: c.border }]}>
+      <TourAnchor id="codex-hooks">
+        <View style={styles.headRow}>
+          <Text style={[styles.rowTitle, styles.flex, { color: c.text }]}>{m.harness_codex_hooks_title()}</Text>
+          {codexHooks?.length
+            ? line(m.harness_codex_hooks_count({ on: codexHooks.filter((h) => h.enabled).length, total: codexHooks.length })) : null}
+        </View>
+      </TourAnchor>
+      {line(m.harness_codex_hooks_help())}
+      {!codexHooks && !codexHooksError ? line(m.native_loading()) : null}
+      {codexHooks && !codexHooks.length ? line(m.harness_codex_hooks_empty()) : null}
+      {codexHooks?.map((h) => (
+        <CodexHookRow key={h.id} hook={h} busy={codexHooksToggling.includes(h.id)} onChange={(v) => toggleCodexHook(h.id, v)} />
+      ))}
+      {codexHooksError ? line(codexHooks ? codexHooksError : m.harness_codex_hooks_error(), danger, true) : null}
+      {codexHooksError && !codexHooks && server ? (
+        <Pressable
+          onPress={() => sendCodexHooks(server)}
+          accessibilityRole="button"
+          style={({ pressed }) => [styles.smallButton, { borderColor: c.borderStrong, alignSelf: 'flex-start', minHeight: 44 }, pressed && { backgroundColor: c.hover }]}
+        >
+          <Text style={[styles.smallButtonText, { color: c.text }]}>{m.busca_tentar_de_novo()}</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+
   const codexIntegration = () => (
     <View style={[styles.block, { borderTopColor: c.border }]}>
       <View style={styles.headRow}>
@@ -653,6 +713,7 @@ export default function Harnesses() {
             integrationToggling.includes(o.key), (v) => toggleIntegration(o.key, v)))}
           {/* O prazo é lido antes de ligar: quem liga achando que já vale é o engano que ele evita. */}
           {whyBlock('codex/integration-memory', m.harness_codex_memoria(), m.harness_codex_memoria_vered(), m.harness_codex_memoria_prazo())}
+          {codexHooksMissing ? null : codexHooksBlock()}
           {account === 'default' ? codexStatus(integration) : null}
         </>
       ) : null}

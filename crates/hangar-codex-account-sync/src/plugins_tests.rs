@@ -11,8 +11,10 @@ struct Fake {
     target: PathBuf,
     states: Mutex<BTreeMap<PathBuf, State>>,
     installs: Mutex<Vec<String>>,
+    only_target: Mutex<Vec<Value>>,
     orphan: Mutex<bool>,
     fail_install: bool,
+    fail_add: bool,
     failed_plugin_reads: Mutex<std::collections::VecDeque<bool>>,
     fail_config: bool,
     reported_version: Option<&'static str>,
@@ -28,8 +30,10 @@ impl Fake {
                 (target.into(), State::default()),
             ])),
             installs: Mutex::new(vec![]),
+            only_target: Mutex::new(vec![]),
             orphan: Mutex::new(false),
             fail_install: false,
+            fail_add: false,
             failed_plugin_reads: Mutex::new(std::collections::VecDeque::new()),
             fail_config: false,
             reported_version: None,
@@ -91,7 +95,20 @@ impl PluginsNative for Fake {
         Box::pin(async move {
             if args[2] == "remove" {
                 *self.orphan.lock().unwrap() = false;
+                self.states
+                    .lock()
+                    .unwrap()
+                    .get_mut(account)
+                    .unwrap()
+                    .markets
+                    .retain(|market| market["name"] != args[3]);
                 return Ok(json!({}));
+            }
+            if self.fail_add {
+                return Err(NativeError {
+                    kind: "CodexNativoErro".into(),
+                    stderr: String::new(),
+                });
             }
             if *self.orphan.lock().unwrap() {
                 return Err(NativeError {
@@ -124,9 +141,11 @@ impl PluginsNative for Fake {
             }
             self.installs.lock().unwrap().push(id.into());
             let mut states = self.states.lock().unwrap();
+            let only_target = self.only_target.lock().unwrap().clone();
             let mut entry = states[&self.source]
                 .plugins
                 .iter()
+                .chain(&only_target)
                 .find(|p| p["pluginId"] == id)
                 .unwrap()
                 .clone();
@@ -330,6 +349,30 @@ async fn remote_plugin_does_not_require_a_marketplace() {
     assert!(fake.installs.lock().unwrap().is_empty());
 }
 #[tokio::test]
+async fn remote_plugin_version_is_decided_by_the_service() {
+    let f = Fixture::new();
+    let fake = f.fake();
+    let mut p = json!({"pluginId":"sites@remote","version":"1.2.2","enabled":true,"source":{"source":"remote","id":"connector-example"}});
+    fake.set(&f.source, vec![p.clone()], vec![]);
+    p["version"] = json!("1.1.7");
+    fake.set(&f.target, vec![p], vec![]);
+    let result = sync(f.paths(), &json!({}), &fake).await;
+    assert_eq!(result["issues"], json!([]));
+    assert_eq!(result["manifest"]["plugins"]["sites@remote"]["version"], "1.1.7");
+    assert!(fake.installs.lock().unwrap().is_empty());
+}
+#[tokio::test]
+async fn marketplace_listed_only_by_root_is_the_same_origin() {
+    let f = Fixture::new();
+    let fake = f.fake();
+    let market = json!({"name":"market","root":f.market});
+    fake.set(&f.source, vec![f.plugin()], vec![market.clone()]);
+    fake.set(&f.target, vec![], vec![market]);
+    let result = sync(f.paths(), &json!({}), &fake).await;
+    assert_eq!(result["issues"], json!([]));
+    assert_eq!(*fake.installs.lock().unwrap(), vec!["sample@market".to_owned()]);
+}
+#[tokio::test]
 async fn same_name_with_different_origin_keeps_target() {
     let f = Fixture::new();
     let fake = f.prepare();
@@ -343,6 +386,88 @@ async fn same_name_with_different_origin_keeps_target() {
     assert!(has(&result, "codex_account_plugin_origin_conflict"));
     assert_eq!(fake.target().plugins[0]["version"], "9.0.0");
     assert!(fake.installs.lock().unwrap().is_empty());
+}
+fn divergent_target(f: &Fixture, fake: &Fake) -> (Value, Value) {
+    let mut p = f.plugin();
+    p["marketplaceSource"]["source"] = json!(f.dir.path().join("other"));
+    let mut m = f.marketplace();
+    m["root"] = json!(f.dir.path().join("other"));
+    m["marketplaceSource"] = p["marketplaceSource"].clone();
+    std::fs::write(
+        f.target.join("config.toml"),
+        json!({"marketplaces":{"market":{"source_type":"local","source":f.dir.path().join("other")}}}).to_string(),
+    )
+    .unwrap();
+    std::fs::create_dir_all(f.market.join(".agents/plugins")).unwrap();
+    fake.set(&f.target, vec![p.clone()], vec![m.clone()]);
+    (p, m)
+}
+#[tokio::test]
+async fn default_account_origin_replaces_the_target_and_reinstalls() {
+    let f = Fixture::new();
+    let fake = f.prepare();
+    divergent_target(&f, &fake);
+    let result = sync(f.paths(), &json!({}), &fake).await;
+    assert_eq!(result["issues"], json!([]));
+    assert_eq!(fake.target().markets[0]["marketplaceSource"], f.marketplace()["marketplaceSource"]);
+    assert_eq!(*fake.installs.lock().unwrap(), vec!["sample@market".to_owned()]);
+}
+#[tokio::test]
+async fn failed_replacement_restores_the_previous_config() {
+    let f = Fixture::new();
+    let mut fake = f.prepare();
+    divergent_target(&f, &fake);
+    fake.fail_add = true;
+    let result = sync(f.paths(), &json!({}), &fake).await;
+    assert!(has(&result, "codex_account_plugin_origin_conflict"));
+    assert!(has(&result, "codex_account_plugin_marketplace_add_failed"));
+    assert_eq!(fake.target().markets[0]["marketplaceSource"]["source"], json!(f.dir.path().join("other")));
+    assert!(fake.installs.lock().unwrap().is_empty());
+}
+#[tokio::test]
+async fn failed_reinstall_after_a_replacement_is_retried_and_keeps_the_choice() {
+    let f = Fixture::new();
+    let mut fake = f.prepare();
+    let (p, m) = divergent_target(&f, &fake);
+    let mut only = p.clone();
+    only["pluginId"] = json!("only@market");
+    only["name"] = json!("only");
+    only["enabled"] = json!(false);
+    fake.set(&f.target, vec![p, only.clone()], vec![m]);
+    std::fs::write(f.market.join(".agents/plugins/marketplace.json"), json!({"plugins":[{"name":"sample"},{"name":"only"}]}).to_string()).unwrap();
+    only["enabled"] = json!(true);
+    fake.only_target.lock().unwrap().push(only);
+    fake.fail_install = true;
+    let failed = sync(f.paths(), &json!({}), &fake).await;
+    assert!(has(&failed, "codex_account_plugin_install_failed"));
+    fake.fail_install = false;
+    let retried = sync(f.paths(), &failed["manifest"], &fake).await;
+    assert_eq!(retried["issues"], json!([]));
+    let target = fake.target();
+    let only = target.plugins.iter().find(|p| p["pluginId"] == "only@market").unwrap();
+    assert_eq!(only["enabled"], false, "o desligado continua desligado");
+    let installs = fake.installs.lock().unwrap().len();
+    sync(f.paths(), &retried["manifest"], &fake).await;
+    assert_eq!(fake.installs.lock().unwrap().len(), installs, "confirmada não se repete");
+}
+#[tokio::test]
+async fn plugin_only_in_the_target_blocks_a_replacement_that_would_lose_it() {
+    for offered in [false, true] {
+        let f = Fixture::new();
+        let fake = f.prepare();
+        let (p, m) = divergent_target(&f, &fake);
+        let mut only = p.clone();
+        only["pluginId"] = json!("only@market");
+        only["name"] = json!("only");
+        fake.set(&f.target, vec![p, only.clone()], vec![m.clone()]);
+        let names = if offered { json!([{"name":"sample"},{"name":"only"}]) } else { json!([{"name":"sample"}]) };
+        std::fs::write(f.market.join(".agents/plugins/marketplace.json"), json!({"plugins":names}).to_string()).unwrap();
+        fake.only_target.lock().unwrap().push(only);
+        let result = sync(f.paths(), &json!({}), &fake).await;
+        assert_eq!(has(&result, "codex_account_plugin_origin_conflict"), !offered);
+        let expected: Vec<String> = if offered { vec!["sample@market".into(), "only@market".into()] } else { vec![] };
+        assert_eq!(*fake.installs.lock().unwrap(), expected);
+    }
 }
 #[tokio::test]
 async fn removed_source_disables_only_same_origin_managed_plugin() {

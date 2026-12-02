@@ -19,13 +19,14 @@ pub struct Service {
     mutations:Mutex<Mutations>,
     state:super::phase::State,
     rounds:Mutex<Option<Round>>,
+    pub(crate) wake:tokio::sync::Notify,
     runner:Option<Arc<dyn RoundRunner>>,
     #[cfg(test)]
     before_start:Option<Arc<dyn Fn(&str)+Send+Sync>>,
 }
 impl Service {
     pub fn new(accounts:AccountService,config:RuntimeConfig,repo:PathBuf,runtime:Option<Arc<RuntimeRegistry>>)->Arc<Self>{
-        Arc::new(Self{accounts,config,repo,runtime,mutations:Mutex::new(Mutations::default()),state:super::phase::State::new(status::snapshot()),rounds:Mutex::new(None),runner:None,#[cfg(test)] before_start:None})
+        Arc::new(Self{accounts,config,repo,runtime,mutations:Mutex::new(Mutations::default()),state:super::phase::State::new(status::snapshot()),rounds:Mutex::new(None),wake:tokio::sync::Notify::new(),runner:None,#[cfg(test)] before_start:None})
     }
     pub async fn session(self:&Arc<Self>)->Result<Value,String>{
         if super::sync_enabled(&self.config)&&self.needs_reconcile()?{self.start("sessao",false).await}else{self.status()}
@@ -42,7 +43,6 @@ impl Service {
         if mutations.closed{return Err("serviço Codex encerrado".into());}
         let mut rounds=self.rounds.lock().unwrap_or_else(|e|e.into_inner());
         if let Some(round)=rounds.as_ref().filter(|round|round.result.borrow().is_none()){return Ok((self.status()?,round.clone()));}
-        match std::fs::remove_file(self.accounts.env.codex_default.join(PREPARED_MARKER)){Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.to_string())}
         let mut state=self.status()?;state["estado"]=json!("executando");state["etapa"]=super::messages::message("etapa_aguardando",&serde_json::Map::new()).expect("Mensagem versionada");
         self.state.update(|current|crate::orchestration::codec::discard(std::mem::replace(current,state)));
         let initial=self.status()?;

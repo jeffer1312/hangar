@@ -7,6 +7,8 @@ pub mod import_api;
 
 pub mod ecc;
 pub mod hooks;
+pub(crate) mod maintenance;
+mod marketplaces;
 pub mod instructions;
 mod instructions_alias;
 pub(crate) mod instructions_imports;
@@ -14,6 +16,7 @@ mod instructions_lock;
 mod instructions_projects;
 pub(crate) use hangar_codex_instructions::toml as instructions_toml;
 pub mod normalize;
+pub mod personal_hooks;
 pub mod plugins;
 pub mod plugin_selection;
 pub mod plugin_sync;

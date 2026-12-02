@@ -328,7 +328,7 @@ async fn partial_preparation_opens_is_reused_and_retries_after_expiry() {
         .prepare_for_session(
             &account,
             bridge.clone(),
-            tokio::time::Instant::now() + Duration::from_secs(15),
+            Duration::from_secs(15),
         )
         .await
         .unwrap();
@@ -346,7 +346,7 @@ async fn partial_preparation_opens_is_reused_and_retries_after_expiry() {
             .prepare_for_session(
                 &account,
                 bridge.clone(),
-                tokio::time::Instant::now() + Duration::from_secs(15)
+                Duration::from_secs(15)
             )
             .await
             .unwrap()["status"],
@@ -367,7 +367,7 @@ async fn partial_preparation_opens_is_reused_and_retries_after_expiry() {
             .prepare_for_session(
                 &account,
                 bridge.clone(),
-                tokio::time::Instant::now() + Duration::from_secs(15)
+                Duration::from_secs(15)
             )
             .await
             .unwrap()["status"],
@@ -392,7 +392,7 @@ async fn preparation_error_refuses_session_open() {
             .prepare_for_session(
                 &account,
                 bridge.clone(),
-                tokio::time::Instant::now() + Duration::from_secs(15)
+                Duration::from_secs(15)
             )
             .await
             .unwrap_err()
@@ -403,6 +403,25 @@ async fn preparation_error_refuses_session_open() {
         settled(&service, &account, &bridge).await["status"],
         "error"
     );
+}
+#[tokio::test]
+async fn a_prepared_account_opens_after_a_failed_preparation() {
+    let root = tempfile::tempdir().unwrap();
+    let env = environment(root.path());
+    let service = AccountService::new(env.clone());
+    let (_native, _receive) = bind_native(&service, "ready", None);
+    let account = service.create(Provider::Codex, "extra", |_| Ok(())).unwrap();
+    let bridge = bridge();
+    service.prepare_for_session(&account, bridge.clone(), Duration::from_secs(15)).await.unwrap();
+    settled(&service, &account, &bridge).await;
+    let restarted = AccountService::new(env);
+    let (_native, _receive) = bind_native(&restarted, "error", None);
+    restarted.prepare(&account, bridge.clone(), true, None).await.unwrap();
+    assert_eq!(settled(&restarted, &account, &bridge).await["status"], "error");
+    assert!(account.home.join(".hangar-prepared-v1").is_file(), "a falha não apaga a marca");
+    let opened = restarted.prepare_for_session(&account, bridge.clone(), Duration::ZERO).await.unwrap();
+    assert_eq!(opened["status"], "error");
+    settled(&restarted, &account, &bridge).await;
 }
 #[tokio::test]
 async fn first_open_waits_for_preparation_and_expired_birth_budget_refuses_open() {
@@ -422,7 +441,7 @@ async fn first_open_waits_for_preparation_and_expired_birth_budget_refuses_open(
                 .prepare_for_session(
                     &account,
                     bridge.clone(),
-                    tokio::time::Instant::now() + Duration::from_secs(15)
+                    Duration::from_secs(15)
                 )
                 .await
                 .unwrap()["status"],
@@ -433,11 +452,11 @@ async fn first_open_waits_for_preparation_and_expired_birth_budget_refuses_open(
         assert!(receive.try_recv().is_err());
         assert_eq!(
             service
-                .prepare_for_session(&account, bridge.clone(), tokio::time::Instant::now())
+                .prepare_for_session(&account, bridge.clone(), Duration::ZERO)
                 .await
-                .unwrap_err()
-                .code,
-            "codex_account_preparing"
+                .unwrap()["status"],
+            "ready",
+            "já preparada: o prazo não segura"
         );
     }
 }

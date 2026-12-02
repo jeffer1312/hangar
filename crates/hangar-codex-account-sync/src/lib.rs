@@ -41,6 +41,7 @@ mod config;
 mod engine;
 pub mod plugins;
 mod resources;
+pub mod schedule;
 mod storage;
 
 use common::{Error, blocking, hash, issue, json_bytes, object, public_state, status};

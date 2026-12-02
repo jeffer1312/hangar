@@ -458,11 +458,17 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
 - **O `wire.jsonl` do Kimi não é bem-comportado**: nem toda escrita é turno (`config.update` com
   a sessão parada), e o main fica mudo quando delega. Quem decide é a fronteira de turno, não o
   mtime. `tool.result` não tem `uuid` — id é `res:<toolCallId>`.
-- **Integração nativa do Codex: o Codex converte, o backend decide quando, o lançador só avisa.**
-  Dois gatilhos, e só: abertura de sessão Codex e o botão Reconciliar. A integração não grava
-  confiança de hooks; quem confia nos pendentes é o lançador, na abertura, e o ator Codex, na
-  recusa com a sessão aberta (regras abaixo). Fonte
-  inválida nunca significa remoção.
+- **Integração nativa do Codex: o Codex converte e o servidor decide quando, ao fundo.** A manutenção
+  (`codex_setup/maintenance.rs`) roda com o servidor pronto, de hora em hora e depois de uma abertura
+  (nunca a menos de 10 min da anterior): catálogos, integração da padrão e herança das adicionais,
+  nessa ordem. Só em conta já preparada; com turno em andamento espera até 6 h. Integração e herança
+  obedecem a `sync_enabled()`; os catálogos, não. O botão Reconciliar força. Fonte inválida nunca
+  significa remoção. Ver [integração sem espera](#integração-do-codex-sem-espera-02122026).
+- **Hook pessoal do Claude só vai ao Codex quando a pessoa o liga, um a um**
+  (`~/.hangar/codex-personal-hooks.json`, `GET/POST /api/harness/codex/hooks`, só do dono). Ligar ou
+  desligar pede uma rodada mesmo com a sincronização automática desligada. A escolha é desta máquina e não entra na configuração compartilhada. Hook de plugin e os do Hangar para o
+  Codex (`nav-hook`, `guard-tmux`) não dependem dela; `pair-context` sai do Codex. `reason` (`event`, `tool`, `type` ou nulo) segue a
+  tabela do Codex: `Edit` e `Write` casam com `apply_patch`; `Read` não existe lá.
 - **Triagem do Claude não atravessa a importação para o Codex.** `skill-suggester.py`,
   `jev-command-gate.py` e `jev-answer-check.py` são excluídos pelo nome exato do arquivo,
   inclusive em caminhos Windows. O manifesto anterior retira só entradas já importadas;
@@ -594,15 +600,12 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   antes dessa identidade comum.
 - **Contas Codex adicionais têm `CODEX_HOME` próprio**; a identidade é `credential_id=codex:<home>`,
   nunca a chave. Sem migração, rotação ou troca automática por cota.
-- **O primeiro preparo do Codex termina antes da abertura**, com e sem terminal. A conta pronta
-  fica registrada e é reutilizada; relógio, nova abertura e mudança na fonte não mandam reinstalar
-  recursos. Atualizações posteriores entram pela sincronização manual. A confiança do novo `cwd`
-  continua separada do preparo da conta. Falha (`error`) ou prazo vencido recusam a abertura antes
-  de criar a sessão; o trabalho de preparo continua e pode ser consultado. Preparo parcial
-  (`partial`, um recurso que não sincronizou) abre a sessão: o servidor devolve as pendências em
-  `avisos` e o `hangar-codex-tui` as escreve no pane. O parcial fica registrado e é reaproveitado
-  por 5 minutos; a primeira abertura depois disso prepara de novo e, sem pendência, a conta passa
-  a pronta. Ver [a entrada](#preparo-parcial-abre-a-sessão-31102026). O runtime do ECC é conferido antes
+- **Só o primeiro preparo de uma conta Codex segura a abertura**, com e sem terminal: sem
+  `.hangar-prepared-v1`, falha (`error`) ou prazo vencido recusam antes de criar a sessão. Com a marca,
+  a sessão abre com o estado gravado, mesmo `partial`, `error` ou com preparo em andamento, e o novo
+  preparo segue ao fundo; só um preparo que terminou bem ou parcial troca a marca, e falha não a apaga.
+  As pendências saem em `avisos` e no pane. A confiança do novo `cwd` é local, em toda conta, sem o
+  portão do preparo nem a `.hangar-integracao.lock`. O parcial é reaproveitado por 5 minutos. Ver [a entrada](#preparo-parcial-abre-a-sessão-31102026). O runtime do ECC é conferido antes
   de registrar a conta pronta, com dependências de produção sem scripts de instalação ou links de
   binários. O passo de máquina `2026-10-29-codex-preparo-unico` repara as instalações anteriores uma
   vez, preservando hooks pessoais e comandos próprios que já funcionam.
@@ -661,7 +664,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   linha marcada já entregue (`queued_delivered`) sai do painel da fila e vai aos aparelhos com
   `queued_conversation`; a ainda não entregue fica no painel, onde pode ser cancelada. "Enviar agora" é o `queue/<id>/steer` de sempre: linha
   ainda esperando segue o Orientar; já escrita no Claude sem terminal, vira `SteerWritten`, que
-  manda o `interrupt` e guarda a escrita em `steer_now`, sem reescrever o texto. Codex não tem
+  manda o `interrupt` e guarda a escrita em `steer_now`, sem reescrever o texto; outro "Enviar agora"
+  durante o corte responde como enviado, porque a guardada sai junto. Codex não tem
   "Enviar agora". Servidor antigo recusa a chave com 422 antes de gravar; os aparelhos reenviam
   como fila. Ver [mensagem na conversa](#mensagem-na-conversa-sem-cortar-o-turno-16112026).
 - **Modo de permissão troca COM a sessão trabalhando** — é tecla, não texto. O guard de "está
@@ -737,6 +741,14 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   confirmada identificam um alias (o mesmo pacote tem nome diferente em cada manifesto);
   associar só pelo nome deixa o plugin antigo executando. Hook de arquivo em subpasta preserva
   o caminho relativo inteiro — homônimo na raiz não o substitui.
+- **A conta Codex padrão vence na origem do catálogo da adicional**: `marketplace remove` e `add`
+  nativos, com `config.toml` e catálogo copiados antes e devolvidos se o `add` falhar. Não troca quando
+  um plugin só da adicional não existe na origem nova, nem catálogo embutido ou plugin remoto. O
+  `remove` só tira o catálogo do `config.toml`; plugin trocado é reinstalado mesmo com a versão igual.
+- **Na herança da conta Codex, catálogo listado só com `root` tem a origem tirada da pasta** (`.tmp`
+  que não seja embutido fica fora); plugin remoto não compara versão, `windows` é de cada conta, e a
+  preparação interrompida por escrita concorrente se refaz até três vezes. Ver
+  [origem vazia no Windows](#herança-codex-catálogo-sem-origem-no-windows-02122026).
 - **Falha do CLI do Codex deixa diagnóstico privado**, nunca stdout/stderr cru no log do
   serviço: a saída pode transcrever tokens.
 - **Quem segura a abertura de uma sessão Codex é a TUI parada num widget**, não a
@@ -747,11 +759,9 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   ou o standalone oficial por `codex update` com `CODEX_RELEASE` fixado e o `CODEX_HOME` do
   standalone (nunca o da conta), antes do app-server (versão publicada consultada no máximo
   uma vez por hora, a tela mostra
-  "atualizando o Codex"), confere os marketplaces de plugins (`codex plugin marketplace upgrade`,
-  no máximo uma vez por hora por conta, também no sem terminal; só a que terminou bem conta) e
-  confia nos hooks pendentes pelo app-server (`hooks/list` +
+  "atualizando o Codex") e confia nos hooks pendentes pelo app-server (`hooks/list` +
   `config/batchWrite` do `trusted_hash`), porque eles vêm da sincronização do próprio Hangar.
-  Falha em qualquer dos dois só registra na tela e a abertura segue. O cartão pré-thread
+  Os catálogos são conferidos pela manutenção ao fundo. Falha em qualquer dos dois só registra na tela e a abertura segue. O cartão pré-thread
   reconhece o rodapé curto (`enter continue · esc skip`) além do antigo.
 - **Hook sincronizado recusado com a sessão já aberta é aprovado pelo ator Codex, pela conexão
   da própria sessão.** O `hook/completed` com "hook approval required" dispara `hooks/list` e
@@ -1365,7 +1375,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `decode`): a gravação seguinte o devolve ao principal e apaga o irmão. Ver
   [catálogo de comandos fora do arquivo da fila](#catálogo-de-comandos-fora-do-arquivo-da-fila-10112026).
 - **Hooks do Claude e do Codex e pontes de skills são conferidos na subida do `hangar-server`
-  (`harness_setup::sync_startup`), antes de liberar as rotas.** O Python não instala nada disso.
+  (`harness_setup::sync_startup`), antes de liberar as rotas, em todas as contas Codex.** O Python não instala nada disso.
   Servidor de ensaio (`CP_RUST_NO_ORPHAN_SWEEP=1`) não grava na máquina. Ver
   [hooks e skills da subida no Rust](#hooks-e-skills-da-subida-no-rust-12112026).
 - **Parar tarefa do Claude (subagente ou shell em fundo) é `stop_task` sem terminal e `TaskStop` pelo
@@ -2179,6 +2189,8 @@ primeiras ferramentas; a reaprovação reativa gravou o `config.toml` às 08:23:
   reinstala o cache dos plugins, então a do app-server não acha nada novo. A marca
   `.hangar-marketplaces-upgraded` na pasta da conta só é gravada quando a conferência termina bem;
   dentro da hora, o plugin que mudar é reinstalado pelo app-server e reaprovado pelo observador.
+  Superada em 02/12/2026: a conferência saiu da abertura
+  ([integração sem espera](#integração-do-codex-sem-espera-02122026)).
   Custa ~5 s com 10 marketplaces e nada a atualizar (medido duas vezes: 5,6 s e 5,2 s); roda depois
   da atualização do Codex porque no Windows o binário não troca com outro `codex` aberto. Falha ou
   prazo de 20 s só registram e a abertura segue (sem rede, o `git fetch` não segura a sessão; o
@@ -3717,6 +3729,32 @@ isolada: `plugin_accepted`, marca ainda presente), então com algo guardado o es
   Na mesma investigação: sessão aberta na home lista o `~/.codex/hooks.json` como hook de
   projeto (19 hooks pendentes na pergunta da TUI); o lançador passa a aceitá-lo pelo caminho do
   arquivo, além das origens `user` e `plugin`.
+  A espera tinha voltado em 29/10/2026 (`8a3ce81c1`) e saiu de novo em 02/12/2026.
+
+## Integração do Codex sem espera (02/12/2026)
+
+Decisão do dono: a abertura não espera, hook pessoal só vai ligado e a padrão vence na segunda conta.
+Medido neste PC de 26/11 a 02/12: criar Codex sem terminal (`sessao.criar.fim`, 6 aberturas) teve
+mediana de 8,9 s e máximo de 22,7 s; nas três aberturas com terminal com etapas, a conferência dos
+catálogos levou 6,8, 20,0 e 20,0 s, e o preparo, 0,1 s. A `.codex-jefferson-felizardo` tinha
+`hooks.json` de 29/10 chamando `scripts/codex-hook-allow.py`, que não existia mais: conta pronta nunca
+se refazia. O filtro da importação não reconhecia `hangar-hooks`. Codex 0.172: `plugin marketplace
+remove` apaga só a seção do `config.toml`; `[plugins]` e `plugins/cache` ficam, e o plugin ausente da
+origem nova some do `plugin list`. A troca de versão do Codex continua na abertura, por escolha do dono.
+
+## Herança Codex: catálogo sem origem no Windows (02/12/2026)
+
+Conta adicional `codex-n2`, Windows, Codex 0.173.0: toda abertura avisava dez
+`codex_account_plugin_origin_conflict` sem conflito. O `codex plugin marketplace list --json` da
+padrão trouxe `openai-bundled` e `openai-primary-runtime` só com `name` e `root`, enquanto o
+`plugin list` trazia `marketplaceSource` com `\\?\`. A origem vazia virava conflito e os dez plugins
+não eram herdados. No Linux os dois vieram com `marketplaceSource`. Na mesma conta, `sites` remoto
+era 1.2.2-relay na padrão e 1.1.7 na adicional: a versão remota é servida por conta. Com a sessão
+aberta, "Reconciliar agora" falhou por `codex_account_changed_during_prepare`.
+
+No mesmo dia, o segundo "Enviar agora" de uma sessão Claude sem terminal levou 409
+`queue_steer_not_delivered`: o primeiro cortou às 15:26:25 e a CLI só puxou as duas guardadas às
+15:26:50, juntas; nesse intervalo o motor recusava por `steer_in_flight`.
 
 ## Kimi só com os provedores dele (24/11/2026)
 

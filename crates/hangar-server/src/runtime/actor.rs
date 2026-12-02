@@ -48,7 +48,7 @@ impl PolicyClient {
             .into_iter().find(|account|crate::accounts::AccountKey::new(crate::accounts::Provider::Codex,&account.home).is_ok_and(|candidate|candidate==key))
             .ok_or_else(||failure("codex_account_invalid"))?;
         let bridge = self.preparation.clone().ok_or_else(||failure("account_prepare_bridge_unavailable"))?;
-        accounts.prepare_for_session(&account,bridge,tokio::time::Instant::now()+Duration::from_secs(60)).await
+        accounts.prepare_for_session(&account,bridge,Duration::from_secs(60)).await
             .map(|_|()).map_err(|error|RuntimeError::new(error.code,&error.message))
     }
     pub fn with_plugin_bridge(mut self,bridge:crate::session_open::claude::PluginBridge) -> Self { self.plugin_bridge = Some(bridge); self }

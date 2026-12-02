@@ -79,8 +79,10 @@ pub fn sync_startup(service: &AccountService) {
     if let Err(errors) = hooks::sync_installers(service, &repo, &names) {
         tracing::warn!(code = "harness_startup_hooks_failed", ?errors, "hooks do Claude não conferidos na subida");
     }
-    if let Err(error) = codex_hooks::sync(&service.env.codex_default, &service.env.home, cfg!(windows)) {
-        tracing::warn!(code = "harness_startup_codex_hooks_failed", %error, "hooks do Codex não conferidos na subida");
+    for home in codex_homes(service) {
+        if let Err(error) = codex_hooks::sync(&home, &service.env.home, cfg!(windows)) {
+            tracing::warn!(code = "harness_startup_codex_hooks_failed", %error, "hooks do Codex não conferidos na subida");
+        }
     }
     // As entradas antigas do Kimi (uma por raiz de venv) viram uma por evento já na subida; o que
     // não havia continua sendo do `harness-setup`.
@@ -119,14 +121,25 @@ pub fn sync_hooks(service: &AccountService, repo: &Path) -> Value {
             result["antigravity_erro"] = serde_json::json!(error.to_string());
         }
     }
-    match codex_hooks::sync(&service.env.codex_default, &service.env.home, cfg!(windows)) {
-        Ok(events) => result["codex"] = serde_json::json!(events),
-        Err(error) => {
-            tracing::warn!(%error,"Hooks Codex não atualizados");
-            result["codex"] = serde_json::json!([]);
+    let mut events = std::collections::BTreeSet::new();
+    for home in codex_homes(service) {
+        match codex_hooks::sync(&home, &service.env.home, cfg!(windows)) {
+            Ok(touched) => events.extend(touched),
+            Err(error) => tracing::warn!(%error,"Hooks Codex não atualizados"),
         }
     }
+    result["codex"] = serde_json::json!(events);
     result
+}
+
+/// A conta padrão e as adicionais; catálogo ilegível deixa só a padrão.
+fn codex_homes(service: &AccountService) -> Vec<std::path::PathBuf> {
+    let mut homes = vec![service.env.codex_default.clone()];
+    if let Ok(accounts) = service.snapshot(crate::accounts::Provider::Codex) {
+        // Antes do primeiro preparo, um hooks.json nosso viraria conflito com o herdado.
+        homes.extend(accounts.into_iter().filter(|account| !account.is_default && AccountService::prepared(account)).map(|account| account.home));
+    }
+    homes
 }
 
 pub mod health;

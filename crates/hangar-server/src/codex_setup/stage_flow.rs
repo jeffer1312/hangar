@@ -60,7 +60,8 @@ pub async fn run(paths:&Paths<'_>,registry:&mut Value,state:&State,memory:bool,a
 async fn import_stage(paths:&Paths<'_>,registry:&mut Value,state:&State,memory:bool,actions:&mut impl Actions,history:&Value,beginning:&str,settings:&Value,stage:&Path)->Result<(),Error>{
  let empty=json!({});let cc=stage.join(".claude");let cx=stage.join(".codex");std::fs::create_dir(&cc).map_err(io)?;std::fs::create_dir(&cx).map_err(io)?;
  let env=get(settings,"env",&empty)?;if !env_valid(env){return Err(error("ValueError","settings.env inválido; variáveis existentes preservadas"));}
- let config=ValueGuard(json!({"hooks":stage_sources::without_app_hooks(get(settings,"hooks",&empty)?),"env":codec::clone_value(env)}));
+ let personal=ValueGuard(stage_sources::without_app_hooks(get(settings,"hooks",&empty)?));
+ let config=ValueGuard(json!({"hooks":super::personal_hooks::filter(&personal,&super::personal_hooks::enabled(paths.home)?),"env":codec::clone_value(env)}));
  let checked=ValueGuard(hooks::merge(&empty,&config,&empty).map_err(|message|error("ValueError",message))?);drop(checked);
  files::write(&cc.join("settings.json"),&files::bytes(&config)?,None,None)?;
  for name in ["commands","agents"]{let source=paths.home.join(".claude").join(name);if source.is_dir(){stage_sources::copy_tree(&source,&cc.join(name)).map_err(io)?;}}

@@ -108,7 +108,7 @@
    "text": ""
   },
   "stderr": {
-   "text": "hangar-codex-tui: conferindo os plugins…\nhangar-codex-tui: subindo o app-server do Codex…\nhangar-codex-tui: o app-server saiu com codigo 9 antes de abrir ws://127.0.0.1:$WS_PORT:\nfake app-server crashed\nhangar-codex-tui: app-server ressubido em ws://127.0.0.1:$WS_PORT\n"
+   "text": "hangar-codex-tui: subindo o app-server do Codex…\nhangar-codex-tui: o app-server saiu com codigo 9 antes de abrir ws://127.0.0.1:$WS_PORT:\nfake app-server crashed\nhangar-codex-tui: app-server ressubido em ws://127.0.0.1:$WS_PORT\n"
   },
   "duration_ms": 6977,
   "files": {
