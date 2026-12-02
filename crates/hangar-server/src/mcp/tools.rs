@@ -1437,6 +1437,7 @@ impl Tools {
     }
 
     async fn browser(&self, headers: &HeaderMap, a: Browser) -> Outcome {
+        note_browser_verb(&a.verbo);
         let me = self.me(headers, &a.sessao).await?;
         let args = step_args(a.args.as_ref())?;
         let answer = {
@@ -1460,6 +1461,7 @@ impl Tools {
         let mut done: Vec<Value> = Vec::new();
         for (i, step) in a.passos.iter().enumerate() {
             let verb = step.get("verbo").and_then(Value::as_str).unwrap_or_default();
+            note_browser_verb(verb);
             let ran = match step_args(step.get("args")) {
                 Ok(args) => self.nav_verb(&me, verb, args, step.get("aba").and_then(Value::as_i64)).await,
                 Err(e) => Err(e),

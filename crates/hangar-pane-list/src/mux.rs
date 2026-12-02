@@ -287,26 +287,29 @@ impl MismatchKind {
     }
 }
 
-/// Classifica por que a conferência byte a byte da leitura direta contra o CLI falhou.
+/// Classifica por que a conferência da leitura direta contra o CLI falhou.
 pub fn classify_mismatch(cli_ok: bool, servers_empty: bool, direct_text: &str, cli_stdout: &[u8]) -> MismatchKind {
     if !cli_ok { return MismatchKind::CliFailed; }
     if servers_empty { return MismatchKind::EmptyServers; }
     let Ok(cli_text) = std::str::from_utf8(cli_stdout) else { return MismatchKind::NonUtf8; };
-    if direct_text.replace("\r\n", "\n") == cli_text.replace("\r\n", "\n") {
+    if direct_text != cli_text && direct_text.replace("\r\n", "\n") == cli_text.replace("\r\n", "\n") {
         return MismatchKind::Crlf;
     }
-    if direct_text.trim_end_matches(['\r', '\n']) == cli_text.trim_end_matches(['\r', '\n']) {
+    if direct_text != cli_text && direct_text.trim_end_matches(['\r', '\n']) == cli_text.trim_end_matches(['\r', '\n']) {
         return MismatchKind::TrailingNewline;
     }
-    let mut direct_lines: Vec<&str> = direct_text.lines().collect();
-    let mut cli_lines: Vec<&str> = cli_text.lines().collect();
+    let direct_lines: Vec<&str> = direct_text.lines().collect();
+    let cli_lines: Vec<&str> = cli_text.lines().collect();
     if direct_lines.len() != cli_lines.len() {
         return MismatchKind::LineCount;
     }
-    direct_lines.sort_unstable();
-    cli_lines.sort_unstable();
-    if direct_lines == cli_lines {
-        return MismatchKind::Order;
+    if direct_lines != cli_lines {
+        let (mut sorted_direct, mut sorted_cli) = (direct_lines, cli_lines);
+        sorted_direct.sort_unstable();
+        sorted_cli.sort_unstable();
+        if sorted_direct == sorted_cli {
+            return MismatchKind::Order;
+        }
     }
     MismatchKind::FieldDiff
 }

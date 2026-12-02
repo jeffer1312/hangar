@@ -545,6 +545,7 @@ fn mismatch_classifier_distinguishes_every_divergence_without_raw_text() {
     assert_eq!(classify_mismatch(true, false, &format!("{LINE_A}\n{LINE_B}\n"), format!("{LINE_A}\n").as_bytes()), MismatchKind::LineCount);
     assert_eq!(classify_mismatch(true, false, &format!("{LINE_A}\n{LINE_B}\n"), format!("{LINE_B}\n{LINE_A}\n").as_bytes()), MismatchKind::Order);
     assert_eq!(classify_mismatch(true, false, &format!("{LINE_A}\n"), format!("{LINE_B}\n").as_bytes()), MismatchKind::FieldDiff);
+    assert_eq!(classify_mismatch(true, false, "lixo\n", b"lixo\n"), MismatchKind::FieldDiff, "texto idêntico inválido não é diferença de CRLF");
 }
 
 #[tokio::test]
