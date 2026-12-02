@@ -12,7 +12,7 @@ use hangar_dream::memory;
 use hangar_dream::project::sanitize;
 use hangar_dream::render::{self, Header};
 use hangar_dream::run::{self, Auth, Input};
-use hangar_dream::state::{Mode, Month, ProjectState, RootEntry, State};
+use hangar_dream::state::{KeyRefusal, Mode, Month, ProjectState, RootEntry, State};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -139,7 +139,7 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
     let mut sessions = collect_sessions(st, &me, since).await?;
     resolve_roots(st, &mut state, &mut sessions);
     let groups = group(&state, sessions);
-    let accounts = weekly(st).await;
+    let week_start = weekly(st).await;
     let account_dirs = claude_account_dirs(st);
 
     let groups: Vec<(String, Vec<(String, SessionRef)>)> = groups
@@ -161,6 +161,7 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
             continue;
         }
         let ps = state.projects.entry(pid.clone()).or_default().clone();
+        let accounts = night(st, &week_start).await;
         let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &accounts, account_dirs: &account_dirs, scrub: &scrub, paths: &paths };
         progress::project(idx, |p| p.status = Status::Reading);
         match dream_one(&ctx, &mut state, &pid, &ps, list, opts.forced, idx).await {
@@ -188,6 +189,7 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
     }
     let user_idx = user_listed.then(|| progress::PROGRESS.borrow().as_ref().map_or(0, |p| p.projects.len() - 1));
     if let Some(idx) = user_idx {
+        let accounts = night(st, &week_start).await;
         let ctx = Ctx { st, config: &config, me: &me, run_id, now, accounts: &accounts, account_dirs: &account_dirs, scrub: &scrub, paths: &paths };
         if progress::stopping() {
             progress::project(idx, |p| p.status = Status::Stopped);
@@ -280,6 +282,16 @@ fn group(state: &State, sessions: Vec<(String, SessionRef)>) -> BTreeMap<String,
     out
 }
 
+/// As contas com folga agora, fora as que já gastaram a parte da noite.
+async fn night(st: &AppState, start: &[(PathBuf, f64)]) -> Vec<(PathBuf, f64)> {
+    let now = weekly(st).await;
+    let room = budget::night_room(start, &now);
+    if room.len() < now.len() {
+        st.diag.record_line(json!({"evento": "dream.night_cap", "nivel": "info", "contas": now.len() - room.len()}));
+    }
+    room
+}
+
 /// Conta Claude e o `pct` da semana; conta sem leitura boa da janela de 7 dias fica de fora.
 pub(crate) async fn weekly(st: &AppState) -> Vec<(PathBuf, f64)> {
     let bridge = crate::accounts::http::bridge(st).ok();
@@ -287,7 +299,8 @@ pub(crate) async fn weekly(st: &AppState) -> Vec<(PathBuf, f64)> {
     rows.as_array()
         .into_iter()
         .flatten()
-        .filter(|r| r["provedor"] == "claude" && r["estado"] == "lida")
+        // Conta com alguma janela cheia (a de 5 h inclusive) responderia "limite" na primeira chamada.
+        .filter(|r| r["provedor"] == "claude" && r["estado"] == "lida" && !crate::claude_p::exhausted(r))
         .filter_map(|r| {
             let dir = r["id"].as_str()?.strip_prefix("claude:")?;
             let pct = r["janelas"].as_array()?.iter().filter(|j| j["rotulo"] == "7d").filter_map(|j| j["pct"].as_f64()).reduce(f64::max)?;
@@ -326,8 +339,9 @@ async fn dream_one(
     for (machine, s) in &list {
         places.insert((machine.clone(), s.root.clone().unwrap_or_default()));
         let cursor_key = format!("{machine}/{}", s.path);
-        // Já lida e sem mudança desde o último sonho do projeto: nem relê o arquivo.
-        if ps.last_dream_at.is_some_and(|t| s.mtime <= t) && state.cursors.contains_key(&cursor_key) {
+        // Já lida e sem mudança desde o último sonho do projeto: nem relê o arquivo. A que ficou
+        // para depois volta mesmo parada.
+        if ps.last_dream_at.is_some_and(|t| s.mtime <= t) && state.cursors.contains_key(&cursor_key) && !ps.deferred.contains(&cursor_key) {
             continue;
         }
         let from = state.cursors.get(&cursor_key).copied().unwrap_or(0);
@@ -357,13 +371,14 @@ async fn dream_one(
 
     let limits = Limits { project_cap_usd: ctx.config.project_cap_usd, month_cap_usd: ctx.config.month_cap_usd };
     let month = state.month_at(ctx.now).clone();
-    let (auth, cap) = match budget::decide(ps.mode, !ctx.config.api_key.is_empty(), &month, &limits, ctx.accounts) {
+    let (auth, cap) = match budget::decide(ps.mode, key_usable(ctx, state), &month, &limits, ctx.accounts) {
         Plan::Key { cap_usd } => (Auth::Key, cap_usd),
         Plan::Account { dir, cap_usd } => (Auth::Account(dir), cap_usd),
         Plan::Skip(_) => return Err("dream_no_budget".into()),
     };
     let candidates: Vec<Candidate> = pieces.iter().map(|p| Candidate { mtime: p.mtime, chars: p.parts.iter().map(String::len).sum() }).collect();
-    let picked = budget::pick_sessions(&candidates, cap, ps.last_dream_at.is_none(), ctx.now);
+    let rate = ps.usd_per_char.unwrap_or_else(budget::default_usd_per_char);
+    let picked = budget::pick_sessions(&candidates, cap, rate, ps.last_dream_at.is_none(), ctx.now);
     if picked.is_empty() {
         return Err("dream_project_cap".into());
     }
@@ -398,45 +413,44 @@ async fn dream_one(
     let base_digest = snapshots[base_at].1.clone();
 
     let mut inputs = Vec::new();
+    let mut session_inputs: Vec<(usize, Vec<String>)> = Vec::new();
     for (n, i) in picked.iter().enumerate() {
-        for (k, part) in pieces[*i].parts.iter().enumerate() {
-            inputs.push(Input { name: format!("s{n}-p{k}.txt"), text: part.clone() });
+        let names: Vec<String> = (0..pieces[*i].parts.len()).map(|k| format!("s{n}-p{k}.txt")).collect();
+        for (name, part) in names.iter().zip(&pieces[*i].parts) {
+            inputs.push(Input { name: name.clone(), text: part.clone(), required: false });
         }
+        session_inputs.push((*i, names));
     }
     for (n, (p, digest)) in snapshots.iter().enumerate() {
         if *digest != base_digest && !p.before.is_empty() {
             let text: String = p.before.iter().map(|(name, content)| format!("=== FILE {name} ===\n{content}\n")).collect();
             let machine: String = p.machine.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-            inputs.push(Input { name: format!("memory-{machine}-{n}.txt"), text });
+            inputs.push(Input { name: format!("memory-{machine}-{n}.txt"), text, required: true });
         }
     }
 
     std::fs::create_dir_all(ctx.paths.work()).map_err(|e| format!("dream_io: {e}"))?;
     let workdir = tempfile::Builder::new().prefix("run-").tempdir_in(ctx.paths.work()).map_err(|e| format!("dream_io: {e}"))?;
     let model = super::cli::ClaudeModel { accounts: st.accounts.clone(), api_key: ctx.config.api_key.clone() };
-    let fallback_accounts = ctx.accounts.to_vec();
-    let fallback_limits = Limits { project_cap_usd: limits.project_cap_usd, month_cap_usd: None };
-    let on_no_credit = move || match budget::decide(Mode::Account, false, &Month::default(), &fallback_limits, &fallback_accounts) {
-        Plan::Account { dir, .. } => Some(Auth::Account(dir)),
-        _ => None,
-    };
+    let accounts = ctx.accounts.to_vec();
+    let fallback = move |refused: &[PathBuf]| next_account(&accounts, refused);
     progress::project(idx, |p| p.calls_total = inputs.len() + 1);
     let recorder = Recorder::new(progress::calls_dir(&ctx.paths.runs(), ctx.run_id, pid), workdir.path(), idx);
-    let payer = run::Payer::new(auth, &on_no_credit).observed(&recorder);
+    let payer = run::Payer::new(auth, &fallback).observed(&recorder);
     let job = run::Job { workdir: workdir.path(), base: &base, inputs: &inputs, cap_usd: cap, scrub: ctx.scrub };
     let outcome = run::dream_project(&job, &payer, &model).await;
     if recorder.unrecorded() {
         st.diag.record_line(json!({"evento": "dream.call_unrecorded", "nivel": "aviso", "projeto": pid, "codigo": "dream_call_unrecorded"}));
     }
     let spent = payer.spent();
-    {
-        let month = state.month_at(ctx.now);
-        month.key_usd += spent.key_usd;
-        month.account_usd += spent.account_usd;
-    }
+    charge(ctx, state, &spent);
     let outcome = outcome.map_err(|e| e.to_string())?;
     // Daqui em diante o Parar não interrompe: gravar pela metade deixaria lugares sem Desfazer.
-    progress::project(idx, |p| p.status = Status::Writing);
+    // Chamada adiada nunca começou: o total passa a ser o que rodou.
+    progress::project(idx, |p| {
+        p.status = Status::Writing;
+        p.calls_total = p.calls_done;
+    });
 
     let mut changes = Vec::new();
     for (mut change, digest) in snapshots {
@@ -458,7 +472,8 @@ async fn dream_one(
     }
     changes.extend(unread);
     let cost = spent.key_usd + spent.account_usd;
-    let cursors_before = picked.iter().map(|i| (pieces[*i].cursor_key.clone(), state.cursors.get(&pieces[*i].cursor_key).copied())).collect();
+    let advanced = advancing(&changes, &session_inputs, &outcome.deferred);
+    let cursors_before = advanced.iter().map(|i| (pieces[*i].cursor_key.clone(), state.cursors.get(&pieces[*i].cursor_key).copied())).collect();
     let record = RunRecord {
         run_id: ctx.run_id.into(),
         project: pid.into(),
@@ -470,24 +485,61 @@ async fn dream_one(
     };
     save_record(ctx.paths, &record)?;
 
-    // Uma pasta sem gravar: o que foi lido volta na próxima noite, senão aquela máquina nunca o recebe.
-    let failure = place_failure(&record.places);
-    if failure.is_none() {
-        for i in &picked {
-            state.cursors.insert(pieces[*i].cursor_key.clone(), pieces[*i].end);
-        }
+    for i in &advanced {
+        state.cursors.insert(pieces[*i].cursor_key.clone(), pieces[*i].end);
     }
+    let failure = place_failure(&record.places);
     let entry = state.projects.entry(pid.into()).or_default();
-    // A data também fica: com ela a sessão de cursor antigo e mtime anterior seria pulada.
-    if failure.is_none() {
+    // Sem lugar gravado a data não anda, senão a sessão de cursor antigo e mtime anterior seria pulada.
+    if record.places.iter().any(|p| p.written) {
         entry.last_dream_at = Some(ctx.now);
+        entry.deferred = pieces.iter().enumerate().filter(|(i, _)| !advanced.contains(i)).map(|(_, p)| p.cursor_key.clone()).collect();
+    }
+    if let Some(rate) = budget::measured_usd_per_char(outcome.analyzer_usd, outcome.analyzed_chars) {
+        entry.usd_per_char = Some(rate);
     }
     entry.last_cost_usd = cost;
     entry.last_run_id = Some(ctx.run_id.into());
     entry.last_error = failure;
     st.diag.record_line(json!({"evento": "dream.project_done", "nivel": "info", "projeto": pid, "custo_usd": cost,
-        "notas": outcome.files.len(), "aposentadas": outcome.retired, "sessoes": picked.len()}));
+        "notas": outcome.files.len(), "aposentadas": outcome.retired, "sessoes": advanced.len(), "sessoes_adiadas": pieces.len() - advanced.len()}));
     Ok(Some(NoteCounts::between(&base, &outcome.files)))
+}
+
+/// A chave entra se existe e não recusou por crédito há pouco.
+fn key_usable(ctx: &Ctx<'_>, state: &State) -> bool {
+    !ctx.config.api_key.is_empty() && !state.key_refused(&crate::engines::store::mask(&ctx.config.api_key), ctx.now)
+}
+
+/// A conta de mais folga na semana, fora as que já recusaram nesta rodada.
+fn next_account(accounts: &[(PathBuf, f64)], refused: &[PathBuf]) -> Option<Auth> {
+    let left: Vec<(PathBuf, f64)> = accounts.iter().filter(|(dir, _)| !refused.contains(dir)).cloned().collect();
+    // Só o filtro da semana importa aqui: o teto em dólar fica com quem chama.
+    let limits = Limits { project_cap_usd: 0.0, month_cap_usd: None };
+    match budget::decide(Mode::Account, false, &Month::default(), &limits, &left) {
+        Plan::Account { dir, .. } => Some(Auth::Account(dir)),
+        _ => None,
+    }
+}
+
+/// Lança o gasto no mês e guarda a chave que recusou, para as próximas rodadas irem direto à conta.
+fn charge(ctx: &Ctx<'_>, state: &mut State, spent: &run::Spent) {
+    let month = state.month_at(ctx.now);
+    month.key_usd += spent.key_usd;
+    month.account_usd += spent.account_usd;
+    if spent.key_refused {
+        state.key_no_credit = Some(KeyRefusal { at: ctx.now, key: crate::engines::store::mask(&ctx.config.api_key) });
+    }
+}
+
+/// Sessões (índice em `pieces`) cujo cursor anda: todas as partes analisadas e ao menos um lugar
+/// gravado. Lugar que falhou não segura as outras: na rodada seguinte a memória dele é lida de novo
+/// e entra como notas de outra máquina, e só então recebe a gravação.
+pub(super) fn advancing(places: &[PlaceChange], sessions: &[(usize, Vec<String>)], deferred: &BTreeSet<String>) -> Vec<usize> {
+    if !places.iter().any(|p| p.written) {
+        return Vec::new();
+    }
+    sessions.iter().filter(|(_, names)| names.iter().all(|n| !deferred.contains(n))).map(|(i, _)| *i).collect()
 }
 
 /// `None` com todas as pastas gravadas; senão o primeiro código e as máquinas que falharam
@@ -619,7 +671,7 @@ async fn user_pass(ctx: &Ctx<'_>, state: &mut State, idx: usize) -> Result<(), S
     // Quem pôs todos os projetos na conta não quer a chave gasta na passada do usuário.
     let enabled: Vec<&ProjectState> = state.projects.values().filter(|p| p.enabled).collect();
     let mode = if !enabled.is_empty() && enabled.iter().all(|p| p.mode == Mode::Account) { Mode::Account } else { Mode::Key };
-    let (auth, cap) = match budget::decide(mode, !ctx.config.api_key.is_empty(), &month, &limits, ctx.accounts) {
+    let (auth, cap) = match budget::decide(mode, key_usable(ctx, state), &month, &limits, ctx.accounts) {
         Plan::Key { cap_usd } => (Auth::Key, cap_usd),
         Plan::Account { dir, cap_usd } => (Auth::Account(dir), cap_usd),
         Plan::Skip(_) => return Err("dream_no_budget".into()),
@@ -627,21 +679,18 @@ async fn user_pass(ctx: &Ctx<'_>, state: &mut State, idx: usize) -> Result<(), S
     std::fs::create_dir_all(ctx.paths.work()).map_err(|e| format!("dream_io: {e}"))?;
     let workdir = tempfile::Builder::new().prefix("user-").tempdir_in(ctx.paths.work()).map_err(|e| format!("dream_io: {e}"))?;
     let model = super::cli::ClaudeModel { accounts: st.accounts.clone(), api_key: ctx.config.api_key.clone() };
-    let none = || None;
+    let accounts = ctx.accounts.to_vec();
+    let fallback = move |refused: &[PathBuf]| next_account(&accounts, refused);
     progress::project(idx, |p| p.calls_total = 1);
     let recorder = Recorder::new(progress::calls_dir(&ctx.paths.runs(), ctx.run_id, progress::USER_PROJECT), workdir.path(), idx);
-    let payer = run::Payer::new(auth, &none).observed(&recorder);
+    let payer = run::Payer::new(auth, &fallback).observed(&recorder);
     let job = run::UserJob { workdir: workdir.path(), notes: &notes, claude_md: &claude_md, current: &current, cap_usd: cap, scrub: ctx.scrub };
     let outcome = run::dream_user(&job, &payer, &model).await;
     if recorder.unrecorded() {
         st.diag.record_line(json!({"evento": "dream.call_unrecorded", "nivel": "aviso", "projeto": progress::USER_PROJECT, "codigo": "dream_call_unrecorded"}));
     }
     let spent = payer.spent();
-    {
-        let month = state.month_at(ctx.now);
-        month.key_usd += spent.key_usd;
-        month.account_usd += spent.account_usd;
-    }
+    charge(ctx, state, &spent);
     let outcome = outcome.map_err(|e| e.to_string())?;
     // A versão de antes fica no registro da rodada, como a memória dos projetos.
     let record = record_dir(ctx.paths, ctx.run_id);

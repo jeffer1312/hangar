@@ -6066,8 +6066,8 @@ Medido no Claude Code 2.1.323:
 Decisões: uma máquina sonha por todas e busca as transcrições nos peers em partes de ≤512 KB
 (teto de 1 MiB do `PeerClient`); cursor por sessão em eventos lidos, porque o leitor do Pi depende
 do estado desde o início do arquivo; teto do mês só sobre o gasto da chave (é o crédito da
-Anthropic), com passagem para a conta Claude de mais folga abaixo de 70% na semana; qualquer falha
-de analisador recusa a rodada e a memória fica intacta; a memória de antes fica 30 dias no registro
+Anthropic), com passagem para a conta Claude de mais folga abaixo de 70% na semana; falha de
+analisador recusa a rodada e a memória fica intacta, salvo o teto (ver 01/12/2026); a memória de antes fica 30 dias no registro
 da rodada e serve o Desfazer, por projeto. Limite conhecido: nas outras máquinas só a pasta principal
 do projeto é gravada, não as pastas próprias de contas.
 
@@ -6097,6 +6097,48 @@ ferramentas que pediu, com o alvo e o texto escrito (cortado em 4000), passado p
 que as ferramentas devolvem (o texto das conversas) não é gravado. Chamada que ficou `running` numa
 rodada que não está mais no ar sai como `dream_interrupted`. `CLIENT_API` foi a 11; ao juntar a beta
 dos conectores (que estava em 16), foi a 17.
+
+Corte pelo teto e fila que só crescia (01/12/2026). O projeto hangar não fechou um sonho de 14/11 a
+01/12 e a fila foi de 47 chamadas (16/11) a 181 (01/12). Três causas encadeadas, medidas em
+`~/.hangar/dream/runs`: de 16/11 a 22/11 o organizador estourou os 20 min; em 23/11 ele terminou, mas
+`delphi-02` e `jefferson-felizardo` não gravaram, e uma pasta sem gravar segurava todos os cursores;
+desde 24/11 os analisadores gastavam exatamente a parte deles (US$ 11,25 de 15: 11,17 a 11,65 por
+noite) e o `Payer` recusava o resto com custo 0 (104 de 108 recusas em 01/12), e qualquer recusa
+derrubava a rodada antes do organizador. Foram ~US$ 80 sem resultado desde 24/11. A escolha das
+sessões usava US$ 2,70 por milhão de tokens; o real foi US$ 0,151 por analisador (média de 01/12, 22
+passos de ferramenta cada), quase o dobro, porque cada analisador lê a pasta `memory/` e trabalha em
+vários turnos. Decisões: recusa pelo teto adia a sessão em vez de derrubar a rodada; o organizador
+junta o que foi lido, o cursor só anda na sessão com todas as partes analisadas, e a adiada é relida
+mesmo sem mudar (`ProjectState.deferred`); chamada recusada antes de começar não entra no "Como
+sonhou"; notas de outra máquina vão primeiro e nunca são adiadas (sem elas, gravar por cima apagaria o
+que só aquela máquina tem); a escolha das sessões usa o custo medido do projeto na última rodada
+(`usd_per_char`) contra a parte dos analisadores; e um lugar gravado basta para o cursor andar: a
+máquina que falhou tem a memória lida de novo na rodada seguinte e recebe a gravação ali.
+
+Chave sem crédito e conta no limite (01/12/2026). Desde 25/11 a chave do sonho responde "Credit
+balance is too low": cada projeto gastava a primeira chamada nela antes de passar para a conta, e a
+passada do usuário, sem essa passagem, falhou toda noite com `dream_no_credit`. Em 28/11 a conta
+escolhida (só pela janela de 7 dias) estava no limite de 5 h ("You've hit your 5-hour limit") e as
+165 chamadas falharam uma a uma, ~4 s cada. Decisões: a recusa por crédito fica no estado
+(`key_no_credit`, com a chave mascarada) e as rodadas vão direto à conta por 7 dias ou até a chave
+mudar; a passada do usuário passa para a conta como os projetos; conta com qualquer janela cheia fica
+fora da escolha, e "limite" numa conta passa para a próxima com folga; sem nenhuma, as chamadas que
+esperavam param antes de subir o CLI.
+
+Memória que só crescia (01/12/2026). A memória do hangar chegou a 160 notas e 1,5 MB, com o índice em
+162 linhas (o Claude Code lê 200). Os prompts mandavam guardar "every fact line and every dated history
+line" e "what burned turns", e o teto de notas crescia 30% por noite sem limite: as notas viraram diário
+de casos (`feedback-pr-do-hangar.md` com 45 KB de entradas "2026-11-09: …"). Decisões: a nota guarda a
+regra, o porquê e como aplicar, ou o estado atual do trabalho, nunca a história de cada sessão; o
+histórico de trabalho fechado fica no git; nota até 6 KB; alvo de 90 notas, crescendo 30% até ele e
+encolhendo no máximo 15% por noite acima dele (juntar tudo numa noite estoura os 20 min do
+organizador); o organizador recebe no pedido as 8 maiores notas acima de 6 KB para condensar primeiro.
+Teto da noite na conta (01/12/2026): o teto em dólar não diz quanto da semana a conta perde. Antes de
+cada projeto e da passada do usuário a cota é relida (o cache dura 5 min e um projeto leva mais), e a
+conta que já subiu 3 pontos da janela de 7 dias desde o começo da rodada sai da escolha
+(`NIGHT_WEEK_POINTS`). O projeto que começa pode passar um pouco, até o teto em dólar dele.
+Tokens (01/12/2026): o registro de cada chamada (`calls/<n>.json`) guarda o uso de tokens ao lado do
+custo, somado do `modelUsage` da linha `result`, que acumula todos os turnos (o `usage` do topo não).
 
 ## Conectores de trabalho: host Rust e processo externo por capacidade (12/11/2026)
 

@@ -8,7 +8,7 @@ use std::sync::{LazyLock, Mutex};
 
 use chrono::{DateTime, Utc};
 use hangar_dream::run::{CallKind, Observer};
-use hangar_dream::steps::{self, Step};
+use hangar_dream::steps::{self, Step, Usage};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
@@ -145,6 +145,9 @@ pub struct CallMeta {
     pub cost_usd: Option<f64>,
     pub error: Option<String>,
     pub steps: usize,
+    /// Tokens da linha `result` do CLI; chamada sem ela (morta, recusada antes) fica sem.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Usage>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prompt: String,
 }
@@ -223,6 +226,7 @@ impl Observer for Recorder {
             cost_usd: None,
             error: None,
             steps: 0,
+            usage: None,
             prompt: prompt.into(),
         };
         self.save(&meta);
@@ -233,13 +237,15 @@ impl Observer for Recorder {
     }
 
     fn line(&self, n: usize, line: &str) {
-        let parsed: Vec<Step> = steps::parse(line, &self.workdir).into_iter().map(scrub).collect();
-        if !parsed.is_empty() {
-            if self.append(n, &parsed).is_err() {
-                self.unrecorded.store(true, Ordering::SeqCst);
-            }
+        let read = steps::parse(line, &self.workdir);
+        let parsed: Vec<Step> = read.steps.into_iter().map(scrub).collect();
+        if !parsed.is_empty() && self.append(n, &parsed).is_err() {
+            self.unrecorded.store(true, Ordering::SeqCst);
+        }
+        if !parsed.is_empty() || read.usage.is_some() {
             if let Some(meta) = self.calls.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().find(|m| m.n == n) {
                 meta.steps += parsed.len();
+                meta.usage = read.usage.or(meta.usage);
             }
         }
         touch();

@@ -13,12 +13,21 @@ pub const CHARS_PER_TOKEN: f64 = 3.5;
 pub const FIRST_DREAM_DAYS: i64 = 14;
 /// A conta só paga o sonho se ainda sobra bastante semana para o trabalho da pessoa.
 pub const FALLBACK_MAX_WEEK_PCT: f64 = 70.0;
+/// Pontos da semana que o sonho pode tirar de uma conta numa noite.
+pub const NIGHT_WEEK_POINTS: f64 = 3.0;
 pub const MAX_PARALLEL: usize = 4;
 /// Parte do teto guardada para o organizador, que roda depois de todos os analisadores.
 pub const ORGANIZER_SHARE: f64 = 0.25;
 
-pub fn estimate_usd(chars: usize) -> f64 {
-    chars as f64 / CHARS_PER_TOKEN / 1e6 * USD_PER_MTOK_ESTIMATE
+/// Taxa de partida por caractere de transcrição, enquanto o projeto não tem medida própria.
+pub fn default_usd_per_char() -> f64 {
+    USD_PER_MTOK_ESTIMATE / CHARS_PER_TOKEN / 1e6
+}
+
+/// Custo real dos analisadores por caractere lido: inclui a leitura da memória e os turnos de
+/// ferramenta, que a taxa de partida não vê.
+pub fn measured_usd_per_char(analyzer_usd: f64, analyzed_chars: usize) -> Option<f64> {
+    (analyzer_usd > 0.0 && analyzed_chars > 0).then(|| analyzer_usd / analyzed_chars as f64)
 }
 
 #[derive(Clone, Debug)]
@@ -28,17 +37,18 @@ pub struct Candidate {
     pub chars: usize,
 }
 
-/// Índices das sessões que entram, da mais nova para a mais velha, até a estimativa bater no teto.
-/// O que fica de fora espera a próxima noite com o cursor parado. No primeiro sonho só entram as
-/// sessões dos últimos `FIRST_DREAM_DAYS`.
-pub fn pick_sessions(candidates: &[Candidate], cap_usd: f64, first: bool, now: DateTime<Utc>) -> Vec<usize> {
+/// Índices das sessões que entram, da mais nova para a mais velha, até a estimativa bater na parte
+/// dos analisadores no teto. O que fica de fora espera a próxima noite com o cursor parado. No
+/// primeiro sonho só entram as sessões dos últimos `FIRST_DREAM_DAYS`.
+pub fn pick_sessions(candidates: &[Candidate], cap_usd: f64, usd_per_char: f64, first: bool, now: DateTime<Utc>) -> Vec<usize> {
+    let cap_usd = cap_usd * (1.0 - ORGANIZER_SHARE);
     let oldest = now - Duration::days(FIRST_DREAM_DAYS);
     let mut order: Vec<usize> = (0..candidates.len()).filter(|&i| !first || candidates[i].mtime >= oldest).collect();
     order.sort_by(|&a, &b| candidates[b].mtime.cmp(&candidates[a].mtime));
     let mut total = 0.0;
     let mut picked = Vec::new();
     for i in order {
-        let cost = estimate_usd(candidates[i].chars);
+        let cost = candidates[i].chars as f64 * usd_per_char;
         if total + cost <= cap_usd {
             total += cost;
             picked.push(i);
@@ -82,6 +92,16 @@ pub fn decide(mode: Mode, key_usable: bool, month: &Month, limits: &Limits, acco
         .map_or(Plan::Skip(SkipReason::NoBudget), |(dir, _)| Plan::Account { dir: dir.clone(), cap_usd: limits.project_cap_usd })
 }
 
+/// Contas que ainda cabem na noite: subiram menos de `NIGHT_WEEK_POINTS` desde o começo da rodada.
+/// A conferência é antes de cada projeto, então o projeto que começa pode passar um pouco, até o teto
+/// em dólar dele.
+pub fn night_room(start: &[(PathBuf, f64)], now: &[(PathBuf, f64)]) -> Vec<(PathBuf, f64)> {
+    now.iter()
+        .filter(|(dir, pct)| start.iter().find(|(d, _)| d == dir).is_none_or(|(_, before)| pct - before < NIGHT_WEEK_POINTS))
+        .cloned()
+        .collect()
+}
+
 /// Teto de uma chamada de analisador: o que resta da parte deles dividido pelas chamadas que podem
 /// estar rodando juntas, com folga porque o CLI só para entre um turno e outro.
 pub fn analyzer_call_cap(cap_usd: f64, spent_usd: f64) -> f64 {
@@ -113,7 +133,7 @@ mod tests {
     #[test]
     fn estimate_matches_the_reference_rate() {
         // 3,5 M caracteres = 1 M tokens = US$ 2,70.
-        assert!((estimate_usd(3_500_000) - 2.70).abs() < 1e-9);
+        assert!((3_500_000.0 * default_usd_per_char() - 2.70).abs() < 1e-9);
     }
 
     #[test]
@@ -132,6 +152,14 @@ mod tests {
     }
 
     #[test]
+    fn an_account_leaves_the_night_after_three_points_of_its_week() {
+        let start = vec![(PathBuf::from("/a"), 20.0), (PathBuf::from("/b"), 40.0)];
+        let now = vec![(PathBuf::from("/a"), 23.5), (PathBuf::from("/b"), 41.0), (PathBuf::from("/c"), 10.0)];
+        // /a gastou 3,5 pontos; /c não tinha leitura no começo e entra.
+        assert_eq!(night_room(&start, &now), vec![(PathBuf::from("/b"), 41.0), (PathBuf::from("/c"), 10.0)]);
+    }
+
+    #[test]
     fn no_key_and_every_account_busy_skips() {
         let accounts = vec![(PathBuf::from("/a"), 70.0), (PathBuf::from("/b"), 99.0)];
         assert_eq!(decide(Mode::Key, false, &month(0.0), &limits(None), &accounts), Plan::Skip(SkipReason::NoBudget));
@@ -142,16 +170,35 @@ mod tests {
         let day = |d: u32| Utc.with_ymd_and_hms(2026, 11, d, 12, 0, 0).unwrap();
         // ~US$ 5,40 cada.
         let c = |d: u32| Candidate { mtime: day(d), chars: 7_000_000 };
-        let picked = pick_sessions(&[c(10), c(12), c(11)], 15.0, false, now());
+        let picked = pick_sessions(&[c(10), c(12), c(11)], 15.0, default_usd_per_char(), false, now());
         assert_eq!(picked, vec![1, 2]);
+    }
+
+    #[test]
+    fn the_pick_fits_the_analyzers_share_at_the_measured_rate() {
+        let day = |d: u32| Utc.with_ymd_and_hms(2026, 11, d, 12, 0, 0).unwrap();
+        let c = |d: u32| Candidate { mtime: day(d), chars: 1_000_000 };
+        let all = [c(10), c(11), c(12), c(13), c(14)];
+        // US$ 3 por sessão: a parte dos analisadores (US$ 11,25 de 15) leva três, não cinco.
+        assert_eq!(pick_sessions(&all, 15.0, 3e-6, false, now()), vec![4, 3, 2]);
+        // Pela taxa de partida (~US$ 0,77 cada) as cinco cabem.
+        assert_eq!(pick_sessions(&all, 15.0, default_usd_per_char(), false, now()).len(), 5);
+    }
+
+    #[test]
+    fn measured_rate_comes_from_what_the_analyzers_spent_and_read() {
+        assert_eq!(measured_usd_per_char(6.0, 2_000_000), Some(3e-6));
+        assert_eq!(measured_usd_per_char(0.0, 2_000_000), None);
+        assert_eq!(measured_usd_per_char(1.0, 0), None);
     }
 
     #[test]
     fn first_dream_reads_only_the_last_14_days() {
         let old = Candidate { mtime: Utc.with_ymd_and_hms(2026, 10, 1, 0, 0, 0).unwrap(), chars: 10 };
         let new = Candidate { mtime: Utc.with_ymd_and_hms(2026, 11, 10, 0, 0, 0).unwrap(), chars: 10 };
-        assert_eq!(pick_sessions(&[old.clone(), new.clone()], 15.0, true, now()), vec![1]);
-        assert_eq!(pick_sessions(&[old, new], 15.0, false, now()).len(), 2);
+        let rate = default_usd_per_char();
+        assert_eq!(pick_sessions(&[old.clone(), new.clone()], 15.0, rate, true, now()), vec![1]);
+        assert_eq!(pick_sessions(&[old, new], 15.0, rate, false, now()).len(), 2);
     }
 
     #[test]

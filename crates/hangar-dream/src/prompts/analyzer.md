@@ -34,13 +34,14 @@ For your input:
 ### Verify
 - For each claim in the related files, look for evidence in the input. Do this in your thinking, not in files.
 - No evidence in your input: leave the claim (another input may support it).
-- The input contradicts a claim: fix it. When something used to be true and no longer is, keep the history in one line: `STALE since <YYYY-MM-DD>: <what changed>`.
+- The input contradicts a claim: fix it in place. When the old value could still mislead someone, add one line: `STALE since <YYYY-MM-DD>: <what changed>`.
 - The memory is confident but the input shows doubt or an ambiguous source: say so in the note.
 
 ### Enrich
 - Concrete details a future agent can grep for or act on: exact names, paths, commands, values, the causal mechanism.
-- When a fact was verified and how, or that it may go stale.
-- What burned turns before the right approach, mistakes, corrections the person made. Quote the person's own words when they matter.
+- Corrections the person made become rules: the rule, why, and how to apply it. Quote the person only when a short phrase states the rule better than you can.
+- Write the rule, not the case. A session that hits a rule the memory already has adds nothing, not a dated line saying it happened again; change the rule's text only when the input adds a condition, an exception or a reason it lacked.
+- `project` notes say the current state (decided, open, where it lives) with absolute dates, not what each session did. Work that the input shows finished leaves only what still applies.
 - Write current understanding as plain statements, not a story of the session.
 - Never copy secrets, API keys, tokens, passwords or other credentials, even if the input has them. Name the credential ("the deploy token") without its value.
 
@@ -49,7 +50,7 @@ For your input:
 - Link rather than merge, and never rename or move files: merging and renaming are the organizer's job, after every analyzer is done.
 - A file whose whole content is `MOVED TO [[slug]]` is retired: add to the file it names.
 - Every file you touch or create has its line in `MEMORY.md`.
-- Drop first-person narration and dead-end hypotheses. Keep each file under 20 KB.
+- Drop first-person narration and dead-end hypotheses. Keep each file under 6 KB: past that, condense what is there before adding.
 
 Work in as few turns as you can: every turn resends your whole context. Read the input once. Make independent calls together in one turn (several memory reads, edits to different files). Read each changed file back once, in a later turn.
 

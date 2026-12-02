@@ -290,7 +290,8 @@ async fn status(st: &Arc<AppState>) -> Response {
         .collect();
     let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let progress = progress::PROGRESS.borrow().clone();
-    ok(json!({"projects": projects, "month": state.month, "running": running, "progress": progress, "suggestions": state.suggestions, "last_round_at": state.last_round_at}))
+    ok(json!({"projects": projects, "month": state.month, "running": running, "progress": progress, "suggestions": state.suggestions, "last_round_at": state.last_round_at,
+        "key_no_credit_at": state.key_no_credit.as_ref().map(|r| r.at)}))
 }
 
 /// Cada mudança do andamento vira um `progress`; o primeiro sai na conexão. Mudanças seguidas se
