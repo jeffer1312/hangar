@@ -684,6 +684,15 @@ pub const MACHINE: &[(&str, Kind)] = &[
     ("connect", Kind::List(ON_OFF)), ("tailscale", Kind::List(ON_OFF)),
 ];
 
+pub const PSMUX_MISMATCHES: &[&str] = &[
+    "cli_failed", "empty_servers", "non_utf8", "crlf", "trailing_newline", "line_count", "order", "field_diff",
+];
+/// Verbos fechados do navegador embutido que podem aparecer no retrato de uma falha MCP (`browser_verb`).
+pub const BROWSER_VERBS: &[&str] = &[
+    "snapshot", "click", "fill", "type", "press", "hover", "wait", "eval", "upload", "tema", "layout", "console",
+    "network", "text", "url", "shot", "close", "goto", "back", "reload", "dialog", "login", "estado", "tab-list",
+    "tab-new", "tab-switch", "tab-close", "downloads", "open", "fill-secret",
+];
 /// O retrato de cada falha (`Record::ctx_first`/`ctx_last`). `sessions.<provider>.<surface>` também vale.
 pub const CONTEXT: &[(&str, Kind)] = &[
     ("up", Kind::List(UP_VALUES)), ("mem_free", Kind::List(MEM_BANDS)), ("disk_free", Kind::List(DISK_BANDS)),
@@ -704,6 +713,8 @@ pub const CONTEXT: &[(&str, Kind)] = &[
     ("io", Kind::List(IO_KINDS)), ("panic_at", Kind::Site),
     ("exit", Kind::List(&["code_0", "code_1", "code_other", "sigkill", "sigterm", "sigsegv", "sigabrt", "signal_other", "none"])),
     ("psmux_version", Kind::List(&["below_min", "min_or_newer", "unreadable"])),
+    ("psmux_mismatch", Kind::List(PSMUX_MISMATCHES)),
+    ("browser_verb", Kind::List(BROWSER_VERBS)),
 ];
 
 const ALL_MODELS: &[&str] = &[
@@ -824,7 +835,7 @@ pub const HEALTH: &[Health] = &[
             "psmux_direct_panicked"] },
     Health { code: "server_exit", event: "health.server_exit", description: "O servidor do Hangar parou.",
         causes: &["out_of_memory", "timeout", "signal", "exit_code", "core_dump", "watchdog", "resources", "start_limit_hit",
-            "serve_failed", "panic", "none"] },
+            "serve_failed", "panic", "os_reboot", "launcher_gone", "none"] },
     Health { code: "erro_criacao_sessao", event: "health.session_open", description: "A sessão pedida não pôde ser criada.",
         causes: &["name_invalid", "headless_provider_unsupported", "headless_read_only", "omp_profile_invalid",
             "permission_mode_invalid", "fast_unsupported", "ultrafast_refused", "branch_name_missing", "root_not_allowed",
@@ -851,7 +862,7 @@ pub const MCP_CAUSES: &[&str] = &[
     "browser_host_verb_unsupported", "browser_host_app_outdated",
     "page_gone", "browser_starting", "browser_start_failed", "app_closing", "app_no_answer", "cdp_closed", "dialog_open",
     "queue_deadline", "verb_unconfirmed", "target_missing", "target_ambiguous", "ref_invalid", "wait_timeout",
-    "browser_picking", "cdp_error", "input_not_delivered", "eval_timeout", "eval_exception", "navigation_failed", "no_frame",
+    "browser_picking", "cdp_error", "input_not_delivered", "focus_not_editable", "eval_timeout", "eval_exception", "navigation_failed", "no_frame",
     "upload_failed", "dialog_missing", "login_not_approved", "tab_missing", "tabs_full", "app_without_code",
     "command_too_large", "token_refused", "bad_request", "shot_write_failed", "unclassified", "login_not_finished",
     "browser_not_ready_no_record", "browser_not_ready_stale_record", "browser_not_ready_url_failed", "goal_failed",
@@ -913,7 +924,7 @@ pub const TARGETS: &[&str] = &["self", "peer"];
 pub const UPDATE_CHECK_RESULTS: &[&str] = &["up_to_date", "available", "failed", "skipped"];
 
 /// Motivo do `server_warn`, tirado do erro tipado do aviso: o `io::ErrorKind`, a trava do `.claude.json`
-/// (`lock_busy`, `lock_abandoned`) ou o status HTTP. Aviso que só traz texto sai `other`.
+/// (`lock_busy`, `lock_abandoned`), causas fechadas de domínio (`WarnCause`) ou o status HTTP. Aviso que só traz texto sai `other`.
 pub const WARN_CAUSES: &[&str] = &[
     "not_found", "permission_denied", "connection_refused", "connection_reset", "host_unreachable",
     "network_unreachable", "connection_aborted", "not_connected", "addr_in_use", "addr_not_available", "network_down",
@@ -921,8 +932,13 @@ pub const WARN_CAUSES: &[&str] = &[
     "read_only_filesystem", "stale_network_file_handle", "invalid_input", "invalid_data", "timed_out", "write_zero",
     "storage_full", "not_seekable", "quota_exceeded", "file_too_large", "resource_busy", "executable_file_busy",
     "deadlock", "crosses_devices", "too_many_links", "invalid_filename", "argument_list_too_long", "interrupted",
-    "unsupported", "unexpected_eof", "out_of_memory",
+    "unsupported", "unexpected_eof", "out_of_memory", "io_error",
     "lock_busy", "lock_abandoned",
+    "empty_file", "json_invalid", "mcp_servers_invalid", "env_invalid", "file_changed", "file_displaced",
+    "not_migrated", "config_unreadable", "accounts_unavailable", "target_unavailable",
+    "queue_state_invalid", "queue_generation_mismatch", "queue_op_invalid", "queue_full", "queue_dispatch_invalid",
+    "queue_uncertain_protected", "queue_closed", "queue_payload_invalid", "queue_refusal",
+    "cli_failed", "empty_servers", "non_utf8", "crlf", "trailing_newline", "line_count", "order", "field_diff",
     "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410", "http_413",
     "http_422", "http_429", "http_4xx", "http_500", "http_501", "http_502", "http_503", "http_504", "http_5xx",
     "other",
@@ -1162,7 +1178,7 @@ mod tests {
         names.extend(API_ROUTES.iter().map(|(_, code)| *code));
         names.extend(PlacementOutcome::ALL.iter().map(|v| v.as_str()));
         names.extend(PLACEMENT_REASONS);
-        names.extend([LINK_RETURNS, HEALTH_REPLIES, STOP_CAUSES, STEP_EXITS, VOICE_ENDS, MOBILE_SCREENS].concat());
+        names.extend([LINK_RETURNS, HEALTH_REPLIES, STOP_CAUSES, STEP_EXITS, VOICE_ENDS, MOBILE_SCREENS, PSMUX_MISMATCHES, BROWSER_VERBS].concat());
         names.extend(LogLevel::ALL.iter().map(|v| v.as_str()));
         names.extend(FEATURE_ROUTES.iter().map(|(_, _, code)| *code));
         names.extend([CLAUDE_MODELS, CODEX_MODELS, KIMI_MODELS, ANTIGRAVITY_MODELS].concat());

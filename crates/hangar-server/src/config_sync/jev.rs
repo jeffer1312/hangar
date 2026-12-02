@@ -18,14 +18,14 @@ pub(super) fn env_of(entry: &Map<String, Value>, path: &Path) -> Result<Map<Stri
         _ => Err(format!("env em {} não é um objeto JSON", path.display())),
     }
 }
-pub(super) fn write(
+pub(super) fn write_typed(
     path: &Path,
     data: Map<String, Value>,
     private: bool,
     expected: Option<&[u8]>,
     link: Option<&Path>,
-) -> Result<(), String> {
-    setup::write_json(path, data, private, expected, link).map_err(|e| e.msg)
+) -> Result<(), setup::Error> {
+    setup::write_json(path, data, private, expected, link)
 }
 impl RuntimeConfig {
     pub(crate) fn jev_env(&self) -> Map<String, Value> {
@@ -83,7 +83,12 @@ impl RuntimeConfig {
     pub(super) fn computer_use_paths(&self) -> Result<setup::Paths, String> {
         crate::computer_control::account_paths(&crate::accounts::AccountService::new(self.env.clone()))
     }
+    pub fn sync_jev_typed(&self) -> Result<(), setup::Error> {
+        let paths = self.computer_use_paths()
+            .map_err(|e| setup::Error::io_caused(hangar_core::warn_cause::WarnCause::new("accounts_unavailable"), e))?;
+        setup::sync_jev(&paths, &self.jev_env())
+    }
     pub fn sync_jev(&self) -> Result<(), String> {
-        setup::sync_jev(&self.computer_use_paths()?, &self.jev_env()).map_err(|e| e.msg)
+        self.sync_jev_typed().map_err(|e| e.msg)
     }
 }

@@ -126,6 +126,14 @@ pub(crate) fn mark_this_process_running(hangar_dir: &Path, now: &str) -> u32 {
 /// última vida chegou (`hangar_boot::trace`), que explica também a que morreu antes do pronto.
 pub fn record_previous(hangar_dir: &Path, update_state: &Path, previous: Option<&Previous>, pid: Option<u32>,
     trace: Option<&Trace>, errors: impl FnOnce() -> String) -> Vec<Value> {
+    record_previous_at(hangar_dir, update_state, previous, pid, trace, None, errors)
+}
+
+/// Como `record_previous`, levando também `current_boot` (segundos desde a época Unix do boot atual do SO)
+/// para distinguir reinício/desligamento da máquina (`os_reboot`) e queda do lançador (`launcher_gone`) de
+/// crash sem causa.
+pub fn record_previous_at(hangar_dir: &Path, update_state: &Path, previous: Option<&Previous>, pid: Option<u32>,
+    trace: Option<&Trace>, current_boot: Option<u64>, errors: impl FnOnce() -> String) -> Vec<Value> {
     let now = now_secs();
     let panic = take_panic(hangar_dir);
     let _ = crate::PANIC_MARKER.set(hangar_dir.join(PANIC_FILE));
@@ -136,9 +144,9 @@ pub fn record_previous(hangar_dir: &Path, update_state: &Path, previous: Option<
     });
     let life = previous.map_or(pid, |previous| previous.pid);
     let seen = trace.filter(|trace| life == Some(trace.pid));
-    remember_exits(&lines, panic_of(panic.as_ref(), life).as_deref(), exit_at(previous, now), seen, journal.exit());
+    remember_exits(&lines, panic_of(panic.as_ref(), life).as_deref(), exit_at(previous, now), seen, journal.exit(), current_boot);
     if let Some(trace) = trace.filter(|trace| died_starting(trace, life, now)) {
-        remember_startup_death(trace, &journal, panic_of(panic.as_ref(), Some(trace.pid)));
+        remember_startup_death(trace, &journal, panic_of(panic.as_ref(), Some(trace.pid)), current_boot);
     }
     lines
 }
@@ -155,14 +163,15 @@ fn died_starting(trace: &Trace, life: Option<u32>, now: u64) -> bool {
 }
 
 /// A queda na subida, com a causa do lançador ou do journal desde o nascimento dela e a etapa alcançada.
-fn remember_startup_death(trace: &Trace, journal: &SystemdJournal, panic: Option<String>) {
+fn remember_startup_death(trace: &Trace, journal: &SystemdJournal, panic: Option<String>, current_boot: Option<u64>) {
     use hangar_telemetry::events::Code;
     let from_journal = journal.failed_result(trace.started.as_deref()).map(|result| hangar_restart_intent::journal_cause(&result));
-    let cause = trace.cause.clone().or(from_journal);
-    let (cause, panic_at) = crash_cause(cause.as_deref(), panic.as_deref());
+    let resolved_exit = journal.exit().map(str::to_owned).or_else(|| trace.exit.clone());
+    let inferred = infer_crash_cause(from_journal.as_deref(), Some(trace), resolved_exit.as_deref(), panic.as_deref(), current_boot);
+    let (cause, panic_at) = crash_cause(inferred.as_deref(), panic.as_deref());
     let at = trace.started.as_deref().and_then(|at| DateTime::parse_from_rfc3339(at).ok());
     let mut extra = vec![("step", trace.step.clone())];
-    extra.extend(journal.exit().map(str::to_owned).or_else(|| trace.exit.clone()).map(|exit| ("exit", exit)));
+    extra.extend(resolved_exit.map(|exit| ("exit", exit)));
     extra.extend(panic_at.map(|site| ("panic_at", site)));
     extra.extend(trace.health_reply.clone().map(|reply| ("health_reply", reply)));
     PREVIOUS_EXITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Exit {
@@ -209,7 +218,7 @@ const EXIT_KINDS: &[&str] = &["crash", "update", "requested"];
 /// Causas que as marcas, a parada e o journal (`journal_cause` do `hangar_restart_intent`) gravam; outra sai `other`.
 const EXIT_CAUSES: &[&str] = &["none", "package", "rollback", "checkout", "migrate", "restart_only", "dev_mode", "sigterm", "sigint",
     "serve_failed", "out_of_memory", "timeout", "signal", "exit_code", "core_dump", "watchdog", "resources", "start_limit_hit",
-    "ctrl_c", "ctrl_break", "ctrl_close", "ctrl_logoff", "ctrl_shutdown", "panic"];
+    "ctrl_c", "ctrl_break", "ctrl_close", "ctrl_logoff", "ctrl_shutdown", "panic", "os_reboot", "launcher_gone"];
 
 /// O registro de saúde de uma saída: código de `events::HEALTH`, causa fechada, chaves próprias do retrato e quando
 /// a vida saiu.
@@ -228,33 +237,65 @@ static PREVIOUS_EXITS: std::sync::Mutex<Vec<Exit>> = std::sync::Mutex::new(Vec::
 
 /// `seen`: o arquivo da subida da mesma vida; `exit`: a faixa do código de saída que o journal leu.
 fn remember_exits(lines: &[Value], panic: Option<&str>, at: Option<DateTime<chrono::FixedOffset>>, seen: Option<&Trace>,
-    exit: Option<&'static str>) {
+    exit: Option<&'static str>, current_boot: Option<u64>) {
     use hangar_telemetry::events::Code;
     let exits = lines.iter().filter(|line| line["evento"] == "hangar_server.saida").map(|line| {
         // O sinal chega como o tokio o nomeia (`SIGTERM`); as listas são minúsculas.
         let cause = line["causa"].as_str().map(str::to_ascii_lowercase);
-        let report = match line["tipo"].as_str() {
-            Some("crash") => Some(crash_report(cause.as_deref(), panic, at, seen, exit)),
-            Some("requested") => stop_report(cause.as_deref().unwrap_or("none"), at),
-            _ => None,
+        let (report, counted_cause) = match line["tipo"].as_str() {
+            Some("crash") => {
+                let report = crash_report(cause.as_deref(), panic, at, seen, exit, current_boot);
+                let resolved = report.cause;
+                (Some(report), resolved.to_owned())
+            }
+            Some("requested") => (stop_report(cause.as_deref().unwrap_or("none"), at), cause.unwrap_or_else(|| "none".into())),
+            _ => (None, cause.unwrap_or_else(|| "none".into())),
         };
         Exit { kind: Code::known(line["tipo"].as_str().unwrap_or_default(), EXIT_KINDS),
-            cause: Code::known(cause.as_deref().unwrap_or("none"), EXIT_CAUSES), report }
+            cause: Code::known(&counted_cause, EXIT_CAUSES), report }
     });
     PREVIOUS_EXITS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend(exits);
 }
 
-/// A queda: sem causa no journal (o Windows não tem), vale a do lançador (`watchdog` quando ele encerrou o travado).
+/// Causa inferida quando o journal (ausente no Windows) não informou: causa do lançador, código de saída
+/// gravado por ele, reinício do SO (`os_reboot`) ou desaparecimento do lançador no mesmo boot (`launcher_gone`).
+fn infer_crash_cause(cause: Option<&str>, seen: Option<&Trace>, resolved_exit: Option<&str>,
+    panic: Option<&str>, current_boot: Option<u64>) -> Option<String> {
+    if let Some(explicit) = cause.filter(|c| *c != "none") {
+        return Some(explicit.to_owned());
+    }
+    if let Some(from_launcher) = seen.and_then(|t| t.cause.as_deref()).filter(|c| *c != "none") {
+        return Some(from_launcher.to_owned());
+    }
+    if let Some(from_exit) = resolved_exit.and_then(hangar_boot::trace::exit_cause_from_name) {
+        return Some(from_exit.to_owned());
+    }
+    if panic.is_some() {
+        return None;
+    }
+    let trace = seen?;
+    if hangar_boot::trace::os_rebooted(trace.boot_time, current_boot) {
+        return Some("os_reboot".to_owned());
+    }
+    if trace.launcher_pid.is_some() && resolved_exit.is_none() {
+        return Some("launcher_gone".to_owned());
+    }
+    None
+}
+
+/// A queda: sem causa no journal (o Windows não tem), vale a do lançador (`watchdog`, `signal`, `exit_code`),
+/// ou a detecção de reboot do SO (`os_reboot`) / morte externa do lançador (`launcher_gone`).
 fn crash_report(cause: Option<&str>, panic: Option<&str>, at: Option<DateTime<chrono::FixedOffset>>, seen: Option<&Trace>,
-    exit: Option<&'static str>) -> Report {
-    let cause = cause.filter(|cause| *cause != "none").or_else(|| seen.and_then(|trace| trace.cause.as_deref()));
-    let (cause, panic_at) = crash_cause(cause, panic);
+    exit: Option<&'static str>, current_boot: Option<u64>) -> Report {
+    let resolved_exit = exit.map(str::to_owned).or_else(|| seen.and_then(|trace| trace.exit.clone()));
+    let inferred = infer_crash_cause(cause, seen, resolved_exit.as_deref(), panic, current_boot);
+    let (cause, panic_at) = crash_cause(inferred.as_deref(), panic);
     let mut extra: Vec<(&'static str, String)> = panic_at.map(|site| ("panic_at", site)).into_iter().collect();
     if let Some(trace) = seen {
         extra.push(("step", trace.step.clone()));
         extra.extend(trace.health_reply.clone().map(|reply| ("health_reply", reply)));
     }
-    extra.extend(exit.map(str::to_owned).or_else(|| seen.and_then(|trace| trace.exit.clone())).map(|exit| ("exit", exit)));
+    extra.extend(resolved_exit.map(|exit| ("exit", exit)));
     Report { code: "server_exit", cause, severity: Severity::Error, extra, at }
 }
 
@@ -337,15 +378,44 @@ mod tests {
     #[test]
     fn telemetry_a_crash_carries_how_far_the_life_got_and_what_the_launcher_saw() {
         let seen = Trace { cause: Some("watchdog".into()), health_reply: Some("timeout".into()), exit: Some("code_1".into()), ..trace(7, "harness") };
-        let report = crash_report(None, None, None, Some(&seen), None);
+        let report = crash_report(None, None, None, Some(&seen), None, None);
         assert_eq!((report.code, report.cause), ("server_exit", "watchdog"));
         assert_eq!(report.extra, [("step", "harness".to_owned()), ("health_reply", "timeout".to_owned()), ("exit", "code_1".to_owned())]);
-        let report = crash_report(Some("out_of_memory"), None, None, Some(&seen), Some("sigkill"));
+        let report = crash_report(Some("out_of_memory"), None, None, Some(&seen), Some("sigkill"), None);
         assert_eq!(report.cause, "out_of_memory", "a causa do journal vence a do lançador");
         assert_eq!(report.extra.last(), Some(&("exit", "sigkill".to_owned())));
         for (key, value) in &report.extra {
             assert_eq!(hangar_telemetry::events::closed(hangar_telemetry::events::CONTEXT, key, value).as_deref(), Some(value.as_str()), "{key}");
         }
+    }
+
+    #[test]
+    fn telemetry_windows_exit_without_cause_infers_signal_exit_code_os_reboot_or_launcher_gone() {
+        let with_sigsegv = Trace { exit: Some("sigsegv".into()), ..trace(7, "restore") };
+        let report = crash_report(None, None, None, Some(&with_sigsegv), None, Some(1_700_000_000));
+        assert_eq!(report.cause, "signal");
+        assert!(report.extra.contains(&("exit", "sigsegv".to_owned())));
+
+        let with_code1 = Trace { exit: Some("code_1".into()), ..trace(7, "restore") };
+        let report = crash_report(None, None, None, Some(&with_code1), None, Some(1_700_000_000));
+        assert_eq!(report.cause, "exit_code");
+
+        // Reboot do SO detectado pela mudança de boot_time (> 60s)
+        let rebooted = Trace { boot_time: Some(1_700_000_000), launcher_pid: Some(42), ..trace(7, "restore") };
+        let report = crash_report(None, None, None, Some(&rebooted), None, Some(1_700_000_600));
+        assert_eq!(report.cause, "os_reboot");
+
+        // Mesmo boot, mas supervisionado por lançador e sem saída gravada -> launcher_gone
+        let same_boot = Trace { boot_time: Some(1_700_000_000), launcher_pid: Some(42), ..trace(7, "restore") };
+        let report = crash_report(None, None, None, Some(&same_boot), None, Some(1_700_000_010));
+        assert_eq!(report.cause, "launcher_gone");
+
+        // Pânico vence signal/exit_code/none, mas não sobrescreve watchdog/os_reboot/launcher_gone
+        let panic_over_signal = crash_report(None, Some("crates.hangar-server.src.main:10"), None, Some(&with_sigsegv), None, None);
+        assert_eq!(panic_over_signal.cause, "panic");
+        let watchdog_kept = Trace { cause: Some("watchdog".into()), ..trace(7, "restore") };
+        let watchdog_over_panic = crash_report(None, Some("crates.hangar-server.src.main:10"), None, Some(&watchdog_kept), None, None);
+        assert_eq!(watchdog_over_panic.cause, "watchdog");
     }
 
     #[test]

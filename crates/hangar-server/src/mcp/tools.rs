@@ -55,6 +55,8 @@ tokio::task_local! {
     pub(super) static ARGUMENTS_REJECTED: std::cell::Cell<bool>;
     /// Onde a tool parou, num código de `events::MCP_CAUSES`; o último a marcar vence.
     pub(super) static FAILURE: std::cell::Cell<Option<&'static str>>;
+    /// O verbo fechado do navegador em curso (`events::BROWSER_VERBS`), sem argumentos nem URLs.
+    pub(super) static BROWSER_VERB: std::cell::Cell<Option<&'static str>>;
     /// O convidado com login dono da sessão que chamou: as rotas seguem pelo porteiro dele, não como o dono.
     static GUEST: Option<crate::login_guests::store::Guest>;
 }
@@ -94,16 +96,22 @@ fn answered(answer: nav::Answer) -> String {
     answer.text
 }
 
+/// Marca qual verbo fechado do navegador estava em execução; verbo desconhecido vira `other`.
+fn note_browser_verb(verb: &str) {
+    let closed = hangar_telemetry::events::Code::known(verb, hangar_telemetry::events::BROWSER_VERBS).as_str();
+    let _ = BROWSER_VERB.try_with(|slot| slot.set(Some(closed)));
+}
+
 /// Apaga a marca de uma tentativa que o chamador tratou e deixou para trás.
 fn clear_failure() { let _ = FAILURE.try_with(|failure| failure.set(None)); }
 
-/// `call` com o argumento recusado e o lugar da falha à vista de quem grava a telemetria.
-pub(super) async fn observed<T>(call: impl std::future::Future<Output = T>) -> (T, bool, Option<&'static str>) {
+/// `call` com o argumento recusado, o lugar da falha e o verbo fechado do navegador à vista de quem grava a telemetria.
+pub(super) async fn observed<T>(call: impl std::future::Future<Output = T>) -> (T, bool, Option<&'static str>, Option<&'static str>) {
     use std::cell::Cell;
-    ARGUMENTS_REJECTED.scope(Cell::new(false), FAILURE.scope(Cell::new(None), async move {
+    ARGUMENTS_REJECTED.scope(Cell::new(false), FAILURE.scope(Cell::new(None), BROWSER_VERB.scope(Cell::new(None), async move {
         let out = call.await;
-        (out, ARGUMENTS_REJECTED.with(Cell::get), FAILURE.with(Cell::get))
-    })).await
+        (out, ARGUMENTS_REJECTED.with(Cell::get), FAILURE.with(Cell::get), BROWSER_VERB.with(Cell::get))
+    }))).await
 }
 
 pub struct Tools {
@@ -785,16 +793,19 @@ impl Tools {
         Some((name, life))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) async fn observe(&self, period: hangar_telemetry::Collection, epoch: u64, name: &str,
-                                stage: &'static str, code: Option<&str>, cause: Option<&'static str>, session: &str,
+                                stage: &'static str, code: Option<&str>, cause: Option<&'static str>,
+                                browser_verb: Option<&'static str>, session: &str,
                                 took: std::time::Duration) {
         use hangar_telemetry::events::{Code, Dims, Event};
         let Some(telemetry) = self.telemetry() else { return };
         let tool = Code::known(name, super::tool_names());
         let dims = Dims::new().with("tool", tool).with("error", code.is_some());
         telemetry.count_in(epoch, Event::McpTool, dims, 1);
-        crate::telemetry_hooks::record_action(&self.st, period, hangar_usage_diary::OwnerAction::Mcp, tool.as_str(), stage, code, cause,
-            Some(session), took).await;
+        let extra = browser_verb.map(|verb| vec![("browser_verb", verb.to_owned())]).unwrap_or_default();
+        crate::telemetry_hooks::record_action_with_ctx(&self.st, period, hangar_usage_diary::OwnerAction::Mcp, tool.as_str(), stage, code, cause,
+            Some(session), extra, took).await;
     }
 
     /// O convidado com login dono da sessão `name`; `None` = sessão do dono. Convidados ilegíveis sem última leitura
@@ -1269,6 +1280,7 @@ impl Tools {
     }
 
     async fn browser_open(&self, headers: &HeaderMap, a: BrowserOpen) -> Outcome {
+        note_browser_verb("open");
         let me = self.me(headers, &a.sessao).await?;
         let (since, home) = (now_ms(), self.home());
         if self.remote_browser(&me, &home)? {
@@ -1406,6 +1418,7 @@ impl Tools {
     }
 
     async fn nav_verb(&self, name: &str, verb: &str, mut args: Vec<String>, tab: Option<i64>) -> Result<String, String> {
+        note_browser_verb(verb);
         if let Some(refusal) = verb_refusal(verb) { return Err(refusal); }
         if verb == "eval" && args.is_empty() { fail("invalid_verb_args"); return Err("eval precisa de um trecho JS".into()); }
         let home = self.home();
@@ -1840,7 +1853,7 @@ mod tests {
         ];
         for (name, args, headers, cause) in cases {
             let call = tools.call(name, args.as_object().unwrap().clone(), &headers, None, None);
-            let (result, _, failure) = observed(Box::pin(call)).await;
+            let (result, _, failure, _) = observed(Box::pin(call)).await;
             assert_eq!(result.is_error, Some(true), "{name} {args}");
             assert_eq!(failure, Some(cause), "{name} {args}");
         }
@@ -2105,12 +2118,35 @@ mod tests {
     #[tokio::test]
     async fn the_app_refusal_code_marks_the_tool() {
         let refused = nav::Answer { text: "erro: a página fechou".into(), refusal: Some("page_gone") };
-        let (text, _, failure) = observed(async { answered(refused) }).await;
+        let (text, _, failure, _) = observed(async { answered(refused) }).await;
         assert_eq!((text.as_str(), failure), ("erro: a página fechou", Some("page_gone")));
-        let (_, _, failure) = observed(async { answered(nav::Answer { text: "ok: x".into(), refusal: None }) }).await;
+        let (_, _, failure, _) = observed(async { answered(nav::Answer { text: "ok: x".into(), refusal: None }) }).await;
         assert_eq!(failure, None);
-        let (text, _, failure) = observed(async { unavailable(nav::Unavailable("sem navegador".into(), Some("browser_not_open"))) }).await;
+        let (text, _, failure, _) = observed(async { unavailable(nav::Unavailable("sem navegador".into(), Some("browser_not_open"))) }).await;
         assert_eq!((text.as_str(), failure), ("sem navegador", Some("browser_not_open")));
+    }
+
+    #[tokio::test]
+    async fn observed_records_closed_browser_verb_and_maps_unknown_or_urls_to_other() {
+        let (_, _, cause, verb) = observed(async {
+            note_browser_verb("click");
+            fail("browser_verb_refused");
+        }).await;
+        assert_eq!(cause, Some("browser_verb_refused"));
+        assert_eq!(verb, Some("click"));
+
+        let (_, _, cause, verb) = observed(async {
+            note_browser_verb("eval https://interno.empresa.local/?token=segredo");
+            fail("browser_verb_refused");
+        }).await;
+        assert_eq!(cause, Some("browser_verb_refused"));
+        assert_eq!(verb, Some("other"));
+
+        let (_, _, cause, verb) = observed(async {
+            fail("desktop_app_closed");
+        }).await;
+        assert_eq!(cause, Some("desktop_app_closed"));
+        assert_eq!(verb, None);
     }
 
     #[tokio::test]

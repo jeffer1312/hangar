@@ -98,7 +98,12 @@ async fn migrate_jev(state: Arc<AppState>, last: bool) -> bool {
     let migrated = tokio::task::spawn_blocking(move || match RuntimeConfig::from_state(&state) {
         Ok(runtime) => runtime.startup_jev_migration(last),
         Err(error) => {
-            crate::config_sync::jev_startup::report(&state.accounts.env, "configuracao", &error);
+            crate::config_sync::jev_startup::report(
+                &state.accounts.env,
+                "configuracao",
+                hangar_core::warn_cause::WarnCause::new("config_unreadable"),
+                &error,
+            );
             false
         }
     })
@@ -138,9 +143,15 @@ fn register(state: &AppState, last: bool, lock_wait: Duration) -> bool {
     match crate::computer_control::paths(state) {
         Ok(paths) => register_with(state, &setup::Paths { lock_wait, ..paths }, last),
         Err(error) => {
-            tracing::warn!(code = "computer_control_register_failed", msg = %error.msg, "Computer Use: sem a lista de contas");
+            let cause = error.warn_cause();
+            tracing::warn!(
+                code = "computer_control_register_failed",
+                cause = &cause as &dyn std::error::Error,
+                msg = %error.msg,
+                "Computer Use: sem a lista de contas"
+            );
             let line = json!({"evento": "computer_control.registrar", "nivel": "erro",
-                "codigo": "computer_control_register_failed", "erro": error.code, "detalhe": error.msg});
+                "codigo": "computer_control_register_failed", "erro": error.code, "causa": cause.as_str(), "detalhe": error.msg});
             crate::diag::record_blocking(crate::diag::diary_dir_in(&state.accounts.env).as_deref(), &[line], "computer control");
             false
         }
@@ -158,8 +169,11 @@ fn register_with(state: &AppState, paths: &setup::Paths, last: bool) -> bool {
     let diary = crate::diag::diary_dir_in(&state.accounts.env);
     // O env do Jev relido sob a trava, como no PUT; só é pedido quando alguma entrada vai ser reescrita.
     let jev = || -> Result<_, setup::Error> {
-        let runtime = RuntimeConfig::from_state(state).map_err(setup::Error::io)?;
-        runtime.keep_keys_before_register().map_err(setup::Error::io)?;
+        let runtime = RuntimeConfig::from_state(state)
+            .map_err(|e| setup::Error::io_caused(hangar_core::warn_cause::WarnCause::new("config_unreadable"), e))?;
+        runtime
+            .keep_keys_before_register()
+            .map_err(|e| setup::Error::io_caused(e.cause, e.message))?;
         Ok(runtime.jev_env())
     };
     match setup::try_register(paths, setup::hyprland_found, jev) {

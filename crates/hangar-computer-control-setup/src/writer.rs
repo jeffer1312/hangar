@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 use hangar_core::config_lock::{ConfigLock, lock_config_within, lock_owned_within};
 use hangar_core::orq_codec::codec::python_string;
 use hangar_core::pycompat::{pyjson, truthy};
+use hangar_core::warn_cause::WarnCause;
 
 use crate::files::{entry_of, known_from, parsed, read_entries, read_entry, read_raw};
 use crate::{Error, NAME, Paths};
@@ -284,6 +285,7 @@ fn checked_servers(path: &Path, data: &Map<String, Value>) -> Result<(), Error> 
             path,
             "mcpServers inválido",
             format!("mcpServers em {} não é um objeto JSON", path.display()),
+            WarnCause::new("mcp_servers_invalid"),
         )),
     }
 }
@@ -331,6 +333,7 @@ fn env_in(entry: &Map<String, Value>, path: &Path) -> Result<Map<String, Value>,
             code: "erro_computer_control_io",
             msg: format!("env em {} não é um objeto JSON", path.display()),
             params: json!({"file": path.to_string_lossy(), "error": "env inválido"}),
+            cause: Some(WarnCause::new("env_invalid")),
         }),
     }
 }
@@ -374,7 +377,7 @@ fn lock_all(paths: &Paths) -> Result<Vec<ConfigLock>, Error> {
                 std::fs::create_dir_all(parent).map_err(|e| Error::at(parent, &e))?;
             }
             let lock = if hangar { lock_owned_within(path, paths.lock_wait) } else { lock_config_within(path, paths.lock_wait) };
-            lock.map_err(|e| Error::io(format!("{}: {e}", path.display())))
+            lock.map_err(|e| Error::io_caused(WarnCause::from_lock(&e), format!("{}: {e}", path.display())))
         })
         .collect()
 }
@@ -397,7 +400,7 @@ fn update(
         }
         return write_json(path, data, private, raw.as_deref(), link.as_deref()).map(|()| true);
     }
-    Err(Error::io(format!("Arquivo continua mudando: {}; tentar novamente", path.display())))
+    Err(Error::io_caused(WarnCause::new("file_changed"), format!("Arquivo continua mudando: {}; tentar novamente", path.display())))
 }
 
 /// O JSON do Python (`indent=2`, ASCII; surrogate solto lido volta como estava), trocado de uma vez só
@@ -412,7 +415,7 @@ pub fn write_json(
 ) -> Result<(), Error> {
     let bytes = pyjson::dumps_indent(&Value::Object(data), 2, true).into_bytes();
     let mode = if private { 0o600 } else { hangar_core::fs::file_mode(path).unwrap_or(0o644) };
-    let parent = path.parent().ok_or_else(|| Error::io(format!("{}: arquivo sem pasta", path.display())))?;
+    let parent = path.parent().ok_or_else(|| Error::io_caused(WarnCause::new("invalid_input"), format!("{}: arquivo sem pasta", path.display())))?;
     let io = |error: std::io::Error| Error::at(path, &error);
     std::fs::create_dir_all(parent).map_err(io)?;
     let mut file = tempfile::Builder::new().prefix(".hangar-config-").tempfile_in(parent).map_err(io)?;
@@ -422,7 +425,7 @@ pub fn write_json(
     let file = file.into_temp_path();
     #[cfg(test)]
     race::fire(path);
-    hangar_core::fs_replace::replace(&file, path, expected, link).map_err(Error::io)
+    hangar_core::fs_replace::replace(&file, path, expected, link).map_err(|e| Error::io_caused(WarnCause::from_replace(&e), e))
 }
 
 /// Escrita alheia no último instante antes da troca, para provar que ela é retida e não perdida.

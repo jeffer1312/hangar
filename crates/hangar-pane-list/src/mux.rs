@@ -143,9 +143,61 @@ impl PsmuxVersion {
     }
 }
 
+/// Classe fechada de divergência entre a listagem direta do psmux e a do CLI; nunca texto bruto.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MismatchKind {
+    CliFailed,
+    EmptyServers,
+    NonUtf8,
+    Crlf,
+    TrailingNewline,
+    LineCount,
+    Order,
+    FieldDiff,
+}
+
+impl MismatchKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CliFailed => "cli_failed",
+            Self::EmptyServers => "empty_servers",
+            Self::NonUtf8 => "non_utf8",
+            Self::Crlf => "crlf",
+            Self::TrailingNewline => "trailing_newline",
+            Self::LineCount => "line_count",
+            Self::Order => "order",
+            Self::FieldDiff => "field_diff",
+        }
+    }
+}
+
+/// Classifica por que a conferência byte a byte da leitura direta contra o CLI falhou.
+pub fn classify_mismatch(cli_ok: bool, servers_empty: bool, direct_text: &str, cli_stdout: &[u8]) -> MismatchKind {
+    if !cli_ok { return MismatchKind::CliFailed; }
+    if servers_empty { return MismatchKind::EmptyServers; }
+    let Ok(cli_text) = std::str::from_utf8(cli_stdout) else { return MismatchKind::NonUtf8; };
+    if direct_text.replace("\r\n", "\n") == cli_text.replace("\r\n", "\n") {
+        return MismatchKind::Crlf;
+    }
+    if direct_text.trim_end_matches(['\r', '\n']) == cli_text.trim_end_matches(['\r', '\n']) {
+        return MismatchKind::TrailingNewline;
+    }
+    let mut direct_lines: Vec<&str> = direct_text.lines().collect();
+    let mut cli_lines: Vec<&str> = cli_text.lines().collect();
+    if direct_lines.len() != cli_lines.len() {
+        return MismatchKind::LineCount;
+    }
+    direct_lines.sort_unstable();
+    cli_lines.sort_unstable();
+    if direct_lines == cli_lines {
+        return MismatchKind::Order;
+    }
+    MismatchKind::FieldDiff
+}
+
 /// A lista passou a ir pelo CLI: `cause` é o código `psmux_direct_*` da queda.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DirectOff { pub cause: &'static str, pub version: PsmuxVersion }
+pub struct DirectOff { pub cause: &'static str, pub version: PsmuxVersion, pub mismatch: Option<MismatchKind> }
 
 static DIRECT_OFF_HOOK: std::sync::OnceLock<fn(DirectOff) -> bool> = std::sync::OnceLock::new();
 
@@ -231,14 +283,17 @@ impl Direct {
     }
     /// Uma tentativa sem conferência; a terceira seguida desliga o direto até a espera vencer.
     fn missed(&self, code: &'static str) {
+        self.missed_with(code, None);
+    }
+    fn missed_with(&self, code: &'static str, mismatch: Option<MismatchKind>) {
         #[cfg(test)]
         MISSES.lock().unwrap().push((self.dir.clone(), code));
         let tries = match self.gate() { Gate::Trying(n) => n + 1, _ => 1 };
         if tries < DIRECT_TRIES { self.set(Gate::Trying(tries)); return; }
-        self.off(code, PsmuxVersion::MinOrNewer, None, true);
+        self.off(code, PsmuxVersion::MinOrNewer, None, mismatch, true);
     }
     /// Desliga o direto. O diário recebe a queda só quando o motivo muda, não a cada nova tentativa.
-    fn off(&self, code: &'static str, version: PsmuxVersion, seen: Option<&str>, backoff: bool) {
+    fn off(&self, code: &'static str, version: PsmuxVersion, seen: Option<&str>, mismatch: Option<MismatchKind>, backoff: bool) {
         // O motivo fica reservado já sob a trava: duas leituras que caem juntas no mesmo servidor avisam uma vez só.
         let (new, before) = {
             let mut state = self.state();
@@ -250,9 +305,15 @@ impl Direct {
         // A versão recusada é reconferida a cada `REVALIDATE` sem abrir nada: só o motivo novo vai ao log.
         if (new || backoff) && hangar_core::warn_limit::allow(None, code) {
             let seen = seen.map(|v| v.split_whitespace().collect::<Vec<_>>().join(" "));
-            tracing::warn!(code, version = version.as_str(), ?seen, "psmux: leitura direta desligada; a lista segue pelo CLI");
+            if let Some(kind) = mismatch {
+                let cause = hangar_core::warn_cause::WarnCause::new(kind.as_str());
+                tracing::warn!(code, cause = &cause as &dyn std::error::Error, version = version.as_str(), ?seen,
+                    "psmux: leitura direta desligada; a lista segue pelo CLI");
+            } else {
+                tracing::warn!(code, version = version.as_str(), ?seen, "psmux: leitura direta desligada; a lista segue pelo CLI");
+            }
         }
-        if let Some(before) = before && !self.report(DirectOff { cause: code, version }) {
+        if let Some(before) = before && !self.report(DirectOff { cause: code, version, mismatch }) {
             let mut state = self.state();
             if state.reported == Some(code) { state.reported = before; }
         }
@@ -364,10 +425,11 @@ impl Mux {
             if out.status.success() && !listing.servers.is_empty() && listing.text.as_bytes() == out.stdout.as_slice() {
                 direct.verified(listing.servers);
             } else {
+                let mismatch = classify_mismatch(out.status.success(), listing.servers.is_empty(), &listing.text, &out.stdout);
                 #[cfg(test)]
                 MISSES.lock().unwrap().push((direct.dir.clone(), Box::leak(format!("cli {:?} {:?} x direto {:?}",
                     out.status.code(), String::from_utf8_lossy(&out.stdout), listing.text).into_boxed_str())));
-                direct.missed("psmux_direct_mismatch");
+                direct.missed_with("psmux_direct_mismatch", Some(mismatch));
             }
         }
         if out.status.success() {
@@ -435,8 +497,8 @@ impl Mux {
                 PsmuxVersion::MinOrNewer => { gate = Gate::Trying(0); direct.set(gate.clone()); }
                 // Sem resposta pode ser a máquina carregada: tenta de novo com a espera. Versão lida só muda com o executável,
                 // e a resposta sem a versão do psmux também.
-                PsmuxVersion::Unreadable if !answered => { direct.off("psmux_direct_version_unread", band, None, true); return DirectRead::Skip; }
-                _ => { direct.off("psmux_direct_version", band, seen.as_deref(), false); return DirectRead::Skip; }
+                PsmuxVersion::Unreadable if !answered => { direct.off("psmux_direct_version_unread", band, None, None, true); return DirectRead::Skip; }
+                _ => { direct.off("psmux_direct_version", band, seen.as_deref(), None, false); return DirectRead::Skip; }
             }
         }
         let (until, wait) = direct_window(tokio::time::Instant::now(), deadline, self.direct_budget);

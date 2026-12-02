@@ -52,6 +52,9 @@ pub(crate) fn take_lines() -> Option<mpsc::Receiver<Line>> { CHANNEL.1.lock().ok
 /// A camada que `init_log` instala ao lado do `fmt`.
 pub fn layer() -> Capture { Capture(CHANNEL.0.clone(), CHANNEL.2.clone()) }
 
+#[cfg(test)]
+pub(crate) fn layer_for_test(tx: mpsc::Sender<Line>) -> Capture { Capture(tx, Arc::default()) }
+
 pub struct Capture(mpsc::Sender<Line>, Arc<AtomicU64>);
 
 impl<S: Subscriber> Layer<S> for Capture {
@@ -154,5 +157,43 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap().message, "primeira");
         assert!(rx.try_recv().is_err());
         assert_eq!(dropped.load(Ordering::Relaxed), 2, "o descarte é contado");
+    }
+
+    #[test]
+    fn warn_cause_survives_capture_and_scrub_while_free_text_and_secrets_are_dropped() {
+        use hangar_core::warn_cause::WarnCause;
+        let (tx, mut rx) = mpsc::channel(8);
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let cause = WarnCause::new("json_invalid");
+        let queue_cause = WarnCause::new("queue_closed");
+        let secret_msg = format!("falha em /home/fulano/.claude.json com token {}exemplo1234567890", "sk-");
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(Capture(tx, Arc::default())), || {
+            tracing::warn!(
+                target: "hangar_server::config_sync",
+                code = "jev_startup_migration_failed",
+                step = "chave",
+                cause = &cause as &dyn std::error::Error,
+                msg = %secret_msg,
+                "migração do Jev da subida falhou"
+            );
+            tracing::warn!(
+                target: "hangar_server::runtime",
+                code = "queue_io",
+                cause = &queue_cause as &dyn std::error::Error,
+                reason = "C:\\Users\\Fulano\\sessao-privada\\state.json falhou",
+                "runtime falhou em E/S (diário ou transcript)"
+            );
+        });
+        let scrubber = crate::diag_report::Scrubber::new(Some("/home/fulano".into()), None);
+        let words = crate::telemetry_scrub::Names::default().words().unwrap();
+        let first = crate::telemetry_scrub::clean(&scrubber, &rx.try_recv().unwrap().message, &words);
+        let second = crate::telemetry_scrub::clean(&scrubber, &rx.try_recv().unwrap().message, &words);
+        assert!(first.contains("code=jev_startup_migration_failed"), "{first}");
+        assert!(first.contains("step=chave"), "{first}");
+        assert!(first.contains("cause=json_invalid"), "{first}");
+        assert!(!first.contains("fulano") && !first.contains("exemplo1234567890"), "{first}");
+        assert!(second.contains("code=queue_io"), "{second}");
+        assert!(second.contains("cause=queue_closed"), "{second}");
+        assert!(!second.contains("Fulano") && !second.contains("sessao-privada"), "{second}");
     }
 }

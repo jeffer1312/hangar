@@ -45,11 +45,17 @@ pub fn try_register(
     register_on(paths, crate::supported(), cfg!(windows), hyprland, jev)
 }
 
-/// A falha do registro no log e no diário, com código.
+/// A falha do registro no log e no diário, com código e causa fechada.
 pub fn register_failed(error: &Error, diary: Option<&Path>) {
-    tracing::warn!(code = FAILED, erro = error.code, msg = %error.msg, "Computer Use: registro do MCP falhou");
+    let cause = error.warn_cause();
+    tracing::warn!(
+        code = "computer_control_register_failed",
+        cause = &cause as &dyn std::error::Error,
+        msg = %error.msg,
+        "Computer Use: registro do MCP falhou"
+    );
     let line = json!({"evento": "computer_control.registrar", "nivel": "erro", "codigo": FAILED,
-        "erro": error.code, "detalhe": error.msg});
+        "erro": error.code, "causa": cause.as_str(), "detalhe": error.msg});
     hangar_core::diag::record_blocking(diary, &[line], "computer control");
 }
 
@@ -404,7 +410,45 @@ mod tests {
         let lines: Vec<Value> = std::fs::read_dir(home.diary()).unwrap()
             .flat_map(|entry| std::fs::read_to_string(entry.unwrap().path()).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect::<Vec<Value>>())
             .collect();
-        assert!(lines.iter().any(|line| line["codigo"] == FAILED && line["erro"] == "erro_computer_control_read"), "{lines:?}");
+        assert!(lines.iter().any(|line| line["codigo"] == FAILED && line["erro"] == "erro_computer_control_read"
+            && line["causa"] == "json_invalid"), "{lines:?}");
+    }
+
+    #[test]
+    fn failure_classifies_closed_cause_for_telemetry() {
+        let home = Home::new();
+        home.target("a");
+
+        // JSON quebrado -> json_invalid
+        std::fs::write(home.paths.main_file(), b"{quebrado").unwrap();
+        let err = home.run(false).unwrap_err();
+        assert_eq!(err.warn_cause().as_str(), "json_invalid");
+
+        // Arquivo vazio -> empty_file
+        std::fs::write(home.paths.main_file(), b"   ").unwrap();
+        let err = home.run(false).unwrap_err();
+        assert_eq!(err.warn_cause().as_str(), "empty_file");
+
+        // mcpServers não-objeto -> mcp_servers_invalid
+        std::fs::write(home.paths.main_file(), br#"{"mcpServers": 42}"#).unwrap();
+        let err = home.run(false).unwrap_err();
+        assert_eq!(err.warn_cause().as_str(), "mcp_servers_invalid");
+
+        // env não-objeto na entrada existente -> env_invalid
+        std::fs::write(home.paths.main_file(), json!({"mcpServers": {NAME: {"command": "uvx", "env": "texto"}}}).to_string()).unwrap();
+        let err = home.run(false).unwrap_err();
+        assert_eq!(err.warn_cause().as_str(), "env_invalid");
+
+        // LockError::Busy -> lock_busy (trava real ocupada no .claude.json)
+        let _held = hangar_core::config_lock::lock_config(&home.paths.main_file()).unwrap();
+        let fast = Paths { lock_wait: std::time::Duration::from_millis(10), ..home.paths.clone() };
+        let err = register(&fast, || false, || Ok(jev()), None).unwrap_err();
+        assert_eq!(err.warn_cause().as_str(), "lock_busy");
+        drop(_held);
+
+        // io::Error PermissionDenied -> permission_denied
+        let denied = Error::at(&home.paths.main_file(), &std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+        assert_eq!(denied.warn_cause().as_str(), "permission_denied");
     }
 
     #[test]

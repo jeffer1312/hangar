@@ -116,6 +116,7 @@ async fn identity(paths: &Paths, host: &str, ssh: Option<&Path>, env: &BTreeMap<
                 code: "erro_computer_control_ssh_timeout",
                 msg: format!("ssh -G {host} não respondeu em {} s", RESOLVE_DEADLINE.as_secs()),
                 params: json!({"host": host}),
+                cause: Some(hangar_core::warn_cause::WarnCause::new("timed_out")),
             });
         }
         Err(RunError::Other(error)) => return Err(Error::at(ssh, &error)),
@@ -127,6 +128,7 @@ async fn identity(paths: &Paths, host: &str, ssh: Option<&Path>, env: &BTreeMap<
             code: "erro_computer_control_ssh_resolve",
             msg: format!("ssh -G {host} saiu com {}: {detail}", out.code),
             params: json!({"host": host, "code": out.code, "error": detail}),
+            cause: None,
         });
     }
     let home = paths.home.clone();

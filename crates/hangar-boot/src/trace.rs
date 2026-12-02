@@ -21,17 +21,27 @@ pub struct Trace {
     pub ready: bool,
     /// A parada foi pedida e gravada.
     pub stopped: bool,
-    /// Gravados pelo lançador: o código de saída em faixa, a causa que ele decidiu (`watchdog`) e a resposta da saúde
-    /// na rodada que o fez encerrar.
+    /// Gravados pelo lançador: o código de saída em faixa, a causa que ele decidiu (`watchdog`, `signal`,
+    /// `exit_code`) e a resposta da saúde na rodada que o fez encerrar.
     pub exit: Option<String>,
     pub cause: Option<String>,
     pub health_reply: Option<String>,
+    /// Hora do boot do SO quando esta vida nasceu (segundos desde a época Unix): mudança entre vidas prova reboot.
+    pub boot_time: Option<u64>,
+    /// Pid do `hangar-launcher` que supervisionou esta vida, quando lançada por ele.
+    pub launcher_pid: Option<u32>,
 }
 
 /// Começo desta vida: devolve a anterior (de outro pid) e grava esta em `start`. `alive(pid, nascimento)`: a vida do
 /// arquivo ainda está de pé; aí o arquivo é dela e fica.
 /// A anterior fica guardada em `previous`, uma só, para o relatório de diagnóstico ler depois desta subida.
 pub fn start(dir: &Path, pid: u32, birth: Option<f64>, now: &str, alive: impl Fn(u32, f64) -> bool) -> std::io::Result<Option<Trace>> {
+    start_with(dir, pid, birth, now, None, None, alive)
+}
+
+/// Como `start`, anotando também o boot do SO e o pid do lançador que supervisiona esta vida.
+pub fn start_with(dir: &Path, pid: u32, birth: Option<f64>, now: &str, boot_time: Option<u64>, launcher_pid: Option<u32>,
+    alive: impl Fn(u32, f64) -> bool) -> std::io::Result<Option<Trace>> {
     // O pid sozinho não diz que é esta vida: reaproveitado depois de um reboot, o nascimento é outro.
     let this_life = |value: &Value| value.get("pid").and_then(Value::as_u64) == Some(u64::from(pid))
         && value.get("birth").and_then(Value::as_f64) == birth;
@@ -39,7 +49,12 @@ pub fn start(dir: &Path, pid: u32, birth: Option<f64>, now: &str, alive: impl Fn
     let previous = raw.as_ref().and_then(parse);
     if previous.as_ref().is_some_and(|trace| trace.birth.is_some_and(|birth| alive(trace.pid, birth))) { return Ok(None); }
     let kept = raw.map(|mut value| { if let Some(map) = value.as_object_mut() { map.remove("previous"); } value });
-    write(dir, &json!({"pid": pid, "birth": birth, "started": now, "step": "start", "previous": kept}))?;
+    let mut record = json!({"pid": pid, "birth": birth, "started": now, "step": "start", "previous": kept});
+    if let Some(map) = record.as_object_mut() {
+        if let Some(boot) = boot_time.filter(|&t| t > 0) { map.insert("boot_time".into(), json!(boot)); }
+        if let Some(launcher) = launcher_pid { map.insert("launcher_pid".into(), json!(launcher)); }
+    }
+    write(dir, &record)?;
     Ok(previous)
 }
 
@@ -87,6 +102,8 @@ fn parse(value: &Value) -> Option<Trace> {
         exit: text("exit"),
         cause: text("cause"),
         health_reply: text("health_reply"),
+        boot_time: value.get("boot_time").and_then(Value::as_u64).filter(|&t| t > 0),
+        launcher_pid: value.get("launcher_pid").and_then(Value::as_u64).and_then(|p| u32::try_from(p).ok()),
     })
 }
 
@@ -110,6 +127,45 @@ pub fn windows_exit(code: i32) -> &'static str {
     }
 }
 
+/// Causa fechada (`events::HEALTH` de `server_exit`) correspondente a uma saída não-pedida no Windows.
+pub fn windows_exit_cause(code: i32) -> &'static str {
+    match code as u32 {
+        0xC000_0005 | 0xC000_00FD | 0xC000_0409 => "signal",
+        _ => "exit_code",
+    }
+}
+
+/// Códigos de encerramento que o próprio Windows aplica a processos de console no shutdown/logoff/fechamento:
+/// `0x40010004` (`DBG_TERMINATE_PROCESS` do CSRSS) e `0xC000013A` (`STATUS_CONTROL_C_EXIT`).
+pub fn windows_console_stop(code: Option<i32>) -> Option<&'static str> {
+    match code.map(|c| c as u32) {
+        Some(0x4001_0004) => Some("ctrl_shutdown"),
+        Some(0xC000_013A) => Some("ctrl_close"),
+        _ => None,
+    }
+}
+
+/// Causa fechada derivada do nome do `exit` gravado no `server-boot.json` ou lido do journal.
+pub fn exit_cause_from_name(exit: &str) -> Option<&'static str> {
+    match exit {
+        "sigsegv" | "sigabrt" | "sigkill" | "sigterm" | "signal_other" => Some("signal"),
+        "code_1" | "code_other" => Some("exit_code"),
+        _ => None,
+    }
+}
+
+/// Folga de 60 s no boot do SO (mesma de `restore.rs`): no Windows `boot_time` deriva de "agora − uptime"
+/// e oscila com ajustes de relógio/NTP.
+const BOOT_SLACK_S: u64 = 60;
+
+/// A máquina reiniciou entre a vida anterior e esta subida.
+pub fn os_rebooted(previous_boot: Option<u64>, current_boot: Option<u64>) -> bool {
+    match (previous_boot.filter(|&t| t > 0), current_boot.filter(|&t| t > 0)) {
+        (Some(before), Some(now)) => now > before.saturating_add(BOOT_SLACK_S),
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,7 +181,8 @@ mod tests {
         outside(dir.path(), 10, None, Some("watchdog"), Some("timeout")).unwrap();
         let previous = start(dir.path(), 11, Some(2.0), "t1", dead).unwrap().unwrap();
         assert_eq!(previous, Trace { pid: 10, birth: Some(1.0), started: Some("t0".into()), step: "listen".into(), ready: false,
-            stopped: false, exit: Some("sigabrt".into()), cause: Some("watchdog".into()), health_reply: Some("timeout".into()) },
+            stopped: false, exit: Some("sigabrt".into()), cause: Some("watchdog".into()), health_reply: Some("timeout".into()),
+            boot_time: None, launcher_pid: None },
             "a etapa de outro pid não conta e o lançador só acrescenta");
         assert_eq!(read(dir.path()).unwrap().step, "start");
         assert_eq!(read_previous(dir.path()), Some(previous), "a anterior fica para o relatório");
@@ -159,5 +216,32 @@ mod tests {
         assert_eq!(windows_exit(0xC000_0409_u32 as i32), "sigabrt");
         assert_eq!(windows_exit(0xC000_0005_u32 as i32), "sigsegv");
         assert_eq!(windows_exit(-1), "code_other");
+        assert_eq!(windows_exit_cause(0xC000_0005_u32 as i32), "signal");
+        assert_eq!(windows_exit_cause(0xC000_0409_u32 as i32), "signal");
+        assert_eq!(windows_exit_cause(1), "exit_code");
+        assert_eq!(windows_exit_cause(-1), "exit_code");
+        assert_eq!(windows_console_stop(Some(0x4001_0004_u32 as i32)), Some("ctrl_shutdown"));
+        assert_eq!(windows_console_stop(Some(0xC000_013A_u32 as i32)), Some("ctrl_close"));
+        assert_eq!(windows_console_stop(Some(0xC000_0005_u32 as i32)), None);
+        assert_eq!(windows_console_stop(Some(1)), None);
+        assert_eq!(exit_cause_from_name("sigsegv"), Some("signal"));
+        assert_eq!(exit_cause_from_name("sigabrt"), Some("signal"));
+        assert_eq!(exit_cause_from_name("code_1"), Some("exit_code"));
+        assert_eq!(exit_cause_from_name("code_other"), Some("exit_code"));
+        assert_eq!(exit_cause_from_name("code_0"), None);
+        assert_eq!(exit_cause_from_name("none"), None);
+    }
+
+    #[test]
+    fn boot_time_and_launcher_pid_round_trip_and_detect_os_reboot() {
+        let dir = tempfile::tempdir().unwrap();
+        let dead = |_: u32, _: f64| false;
+        assert_eq!(start_with(dir.path(), 10, Some(1.0), "t0", Some(1_700_000_000), Some(77), dead).unwrap(), None);
+        let prev = start_with(dir.path(), 11, Some(2.0), "t1", Some(1_700_000_500), Some(88), dead).unwrap().unwrap();
+        assert_eq!(prev.boot_time, Some(1_700_000_000));
+        assert_eq!(prev.launcher_pid, Some(77));
+        assert!(os_rebooted(prev.boot_time, Some(1_700_000_500)), "boot_time avançou 500s: SO reiniciou");
+        assert!(!os_rebooted(prev.boot_time, Some(1_700_000_055)), "variação dentro da folga de 60s não é reboot");
+        assert!(!os_rebooted(None, Some(1_700_000_500)), "sem boot_time anterior não afirma reboot");
     }
 }
