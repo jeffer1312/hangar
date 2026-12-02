@@ -894,7 +894,8 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   (`Restarter::restart(RestartIntent)`, `restart_service` do motor git), e quem de fato derruba o
   servidor grava a marca antes (`update/stop_intent.rs`). Com o servidor parado, o nativo age pelo crate folha `hangar-local-server`, que guarda as
   primitivas do `current` e a `UpdateLock`; nenhuma dessas ações ganha rota. O ponto na linha
-  "Status" segue só o servidor. [Decisão](docs/decisoes/plataforma.md#tela-de-status-17112026).
+  "Status" segue só o servidor. No Linux o disco da máquina vem do `statvfs` na casa e na pasta
+  temporária, nunca da lista de montagens (mount FUSE parado trava a parada do servidor). [Decisão](docs/decisoes/plataforma.md#tela-de-status-17112026).
 - **Computer Use e transferência de atalhos são do Rust.** `/api/computer-control*` mora no crate
   `hangar-computer-control-setup` e `/api/shortcuts/*` no `hangar-shortcut-transfer`, sem reserva
   Python. O hcu se instala sozinho da release e se atualiza só por tag

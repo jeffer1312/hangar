@@ -1,15 +1,24 @@
 //! Memória, swap, carga, núcleos e disco desta máquina, para o bloco "Esta máquina", e a carga que
 //! o balanceamento lê na hora.
-use std::path::{Component, Path, PathBuf};
+#[cfg(not(target_os = "linux"))]
+use std::path::Component;
+use std::path::{Path, PathBuf};
 
 use hangar_api::status::{DirSize, DiskUse, HostBlock};
-use sysinfo::{CpuRefreshKind, DiskRefreshKind, Disks, MemoryRefreshKind, System};
+#[cfg(not(target_os = "linux"))]
+use sysinfo::{DiskRefreshKind, Disks};
+use sysinfo::{CpuRefreshKind, MemoryRefreshKind, System};
 
-/// Leitor da máquina que guarda o `System` e a lista de discos entre as rodadas; cada leitura os
-/// atualiza (os discos pelo `/proc/mounts` de novo: montagem nova entra, a que saiu sai).
+/// Leitor da máquina que guarda o `System` entre as rodadas; cada leitura o atualiza.
+///
+/// No Linux o disco é perguntado só no caminho da casa e da pasta temporária: listar todos os pontos
+/// de montagem consultaria também os de rede e FUSE (rclone, sshfs), e um deles parado prende a thread
+/// num estado que nem o SIGKILL encerra, segurando a parada do servidor. O macOS segue na lista, que
+/// conta o espaço que o sistema libera sozinho; o `statvfs` não conta.
 #[derive(Default)]
 pub struct HostReader {
     system: System,
+    #[cfg(not(target_os = "linux"))]
     disks: Disks,
 }
 
@@ -24,13 +33,10 @@ impl HostReader {
     }
 
     pub fn read_at(&mut self, home: &Path, temp: &Path, dir_hangar: DirSize, dir_build_cache: DirSize) -> Option<HostBlock> {
-        let Self { system, disks } = self;
-        system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram().with_swap());
-        system.refresh_cpu_list(CpuRefreshKind::nothing());
-        disks.refresh_specifics(true, DiskRefreshKind::nothing().with_storage());
-        let home_disk = disk_of(disks, home)?;
-        let temp_disk = disk_of(disks, temp);
-        let disk_tmp = temp_disk.filter(|tmp| tmp.mount_point() != home_disk.mount_point()).map(usage);
+        self.system.refresh_memory_specifics(MemoryRefreshKind::nothing().with_ram().with_swap());
+        self.system.refresh_cpu_list(CpuRefreshKind::nothing());
+        let (disk_home, disk_tmp) = self.disks(home, temp)?;
+        let system = &self.system;
         Some(HostBlock {
             mem_total: system.total_memory(),
             mem_available: system.available_memory(),
@@ -38,7 +44,7 @@ impl HostReader {
             swap_used: system.used_swap(),
             load: load(),
             cpus: u32::try_from(system.cpus().len()).unwrap_or(u32::MAX),
-            disk_home: usage(home_disk),
+            disk_home,
             disk_tmp,
             dir_hangar,
             dir_build_cache,
@@ -92,12 +98,87 @@ fn load_pct(five: f64, cpus: usize) -> Option<f32> {
     (cpus > 0).then(|| (five / cpus as f64 * 100.0) as f32)
 }
 
+impl HostReader {
+    /// O disco da casa e o da pasta temporária quando é outro.
+    #[cfg(target_os = "linux")]
+    fn disks(&mut self, home: &Path, temp: &Path) -> Option<(DiskUse, Option<DiskUse>)> {
+        let home = disk_at(home)?;
+        let tmp = disk_at(temp).filter(|tmp| !tmp.same_disk(&home)).map(|tmp| tmp.usage);
+        Some((home.usage, tmp))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    fn disks(&mut self, home: &Path, temp: &Path) -> Option<(DiskUse, Option<DiskUse>)> {
+        self.disks.refresh_specifics(true, DiskRefreshKind::nothing().with_storage());
+        let home_disk = disk_of(&self.disks, home)?;
+        let tmp = disk_of(&self.disks, temp).filter(|tmp| tmp.mount_point() != home_disk.mount_point()).map(usage);
+        Some((usage(home_disk), tmp))
+    }
+}
+
+/// O disco que guarda um caminho: o dispositivo e a montagem, para comparar, e o uso.
+#[cfg(target_os = "linux")]
+struct PathDisk {
+    device: u64,
+    /// `None` em kernel que não informa a montagem.
+    mount: Option<u64>,
+    usage: DiskUse,
+}
+
+#[cfg(target_os = "linux")]
+impl PathDisk {
+    /// No btrfs cada subvolume tem o próprio dispositivo, mesmo sem montagem própria: mesma montagem é o mesmo disco.
+    fn same_disk(&self, other: &Self) -> bool {
+        self.device == other.device || (self.mount.is_some() && self.mount == other.mount)
+    }
+}
+
+/// O disco de `path`, perguntado só por esse caminho. Caminho que ainda não existe usa a pasta existente
+/// mais próxima acima dele, como o ponto de montagem que o contém. `None` quando nem a raiz responde ou
+/// o tamanho vem zerado.
+#[cfg(target_os = "linux")]
+#[allow(clippy::unnecessary_cast)] // os campos do `statvfs` mudam de largura entre sistemas
+fn disk_at(path: &Path) -> Option<PathDisk> {
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+    let path = resolved(path);
+    let (path, meta) = path.ancestors().find_map(|dir| std::fs::metadata(dir).ok().map(|meta| (dir, meta)))?;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: caminho terminado em zero e destino do tamanho do `statvfs`, preenchido quando volta 0.
+    while unsafe { libc::statvfs(c_path.as_ptr(), stat.as_mut_ptr()) } != 0 {
+        if std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted { return None; }
+    }
+    // SAFETY: a chamada acima devolveu 0.
+    let stat = unsafe { stat.assume_init() };
+    let block = stat.f_frsize as u64;
+    let total = block.saturating_mul(stat.f_blocks as u64);
+    let available = block.saturating_mul(stat.f_bavail as u64);
+    (total > 0).then(|| PathDisk {
+        device: meta.dev(),
+        mount: mount_id(&c_path),
+        usage: DiskUse { used: total.saturating_sub(available), total },
+    })
+}
+
+/// A montagem que contém o caminho, sem consultar as outras.
+#[cfg(target_os = "linux")]
+fn mount_id(path: &std::ffi::CStr) -> Option<u64> {
+    let mut stat = std::mem::MaybeUninit::<libc::statx>::zeroed();
+    // SAFETY: caminho terminado em zero e destino do tamanho do `statx`.
+    if unsafe { libc::statx(libc::AT_FDCWD, path.as_ptr(), 0, libc::STATX_MNT_ID, stat.as_mut_ptr()) } != 0 { return None; }
+    // SAFETY: só inteiros, zerados antes da chamada.
+    let stat = unsafe { stat.assume_init() };
+    (stat.stx_mask & libc::STATX_MNT_ID != 0).then_some(stat.stx_mnt_id)
+}
+
+#[cfg(not(target_os = "linux"))]
 fn usage(disk: &sysinfo::Disk) -> DiskUse {
     let total = disk.total_space();
     DiskUse { used: total.saturating_sub(disk.available_space()), total }
 }
 
 /// O disco cujo ponto de montagem é o prefixo mais longo do caminho.
+#[cfg(not(target_os = "linux"))]
 fn disk_of<'a>(disks: &'a Disks, path: &Path) -> Option<&'a sysinfo::Disk> {
     let path = resolved(path);
     disks.list().iter()
@@ -115,6 +196,7 @@ fn resolved(path: &Path) -> PathBuf {
 }
 
 /// Comparação por componente; no Windows a letra do disco e os nomes não diferenciam maiúscula.
+#[cfg(not(target_os = "linux"))]
 fn contains(mount: &Path, path: &Path) -> bool {
     let norm = |c: Component<'_>| {
         let text = c.as_os_str().to_string_lossy().into_owned();
@@ -142,9 +224,9 @@ mod tests {
         assert!(host.swap_used <= host.swap_total);
         assert!(host.cpus > 0);
         assert!(0 < host.disk_home.used && host.disk_home.used <= host.disk_home.total);
-        if let Some(tmp) = host.disk_tmp {
-            assert!(tmp.used <= tmp.total && tmp.total > 0);
-        }
+        assert_eq!(host.disk_tmp, None, "pasta temporária no mesmo disco da casa não repete o disco");
+        let missing = home.path().join("ainda-nao-existe");
+        assert!(reader.read_at(&missing, temp.path(), NONE, NONE).is_some(), "casa inexistente usa a pasta de cima");
         if cfg!(windows) {
             assert_eq!(host.load, None);
         } else {
@@ -167,6 +249,18 @@ mod tests {
         assert!(load.cpu_pct.is_some_and(|pct| pct >= 0.0), "{load:?}");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn temp_disk_repeats_only_by_device_or_mount() {
+        let disk = |device, mount| PathDisk { device, mount, usage: DiskUse { used: 1, total: 2 } };
+        let home = disk(1, Some(10));
+        assert!(disk(1, Some(11)).same_disk(&home), "mesmo dispositivo em duas montagens");
+        assert!(disk(2, Some(10)).same_disk(&home), "subvolume btrfs sem montagem própria");
+        assert!(!disk(2, Some(11)).same_disk(&home), "outro disco");
+        assert!(!disk(2, None).same_disk(&disk(1, None)), "sem a montagem vale só o dispositivo");
+    }
+
+    #[cfg(not(target_os = "linux"))]
     #[test]
     fn mount_contains_by_component() {
         assert!(contains(Path::new("/"), Path::new("/home/u")));
