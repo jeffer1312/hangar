@@ -34,7 +34,7 @@ fn reason(o: &Output) -> String {
     last_chars(if err.is_empty() { o.stdout.trim_matches(crate::loops::check::py_space) } else { err }, 500)
 }
 
-fn exhausted(row: &Value) -> bool {
+pub(crate) fn exhausted(row: &Value) -> bool {
     row["janelas"].as_array().is_some_and(|w| w.iter().any(|j| j["por_modelo"] != true && j["pct"].as_f64().is_some_and(|p| p >= 100.0)))
 }
 

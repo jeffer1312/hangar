@@ -1,7 +1,7 @@
 //! Uma rodada de sonho: analisadores em paralelo, um organizador, e a conferência antes de qualquer
 //! máquina ser tocada. Quem grava a memória é quem chama, com o resultado conferido daqui.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs;
 use std::future::Future;
@@ -26,6 +26,13 @@ pub const USER_MEMORY_FILE: &str = "memoria-do-usuario.md";
 pub const USER_MEMORY_MAX_LINES: usize = 100;
 /// Quanto o organizador pode deixar a pasta crescer além do que havia, salvo assunto novo.
 pub const GROWTH: f64 = 1.3;
+/// O índice tem uma linha por nota: com este alvo ele fica bem abaixo do que o Claude Code lê.
+pub const NOTES_TARGET: usize = 90;
+/// Quanto a pasta acima do alvo encolhe numa noite: juntar tudo de uma vez estoura o prazo do organizador.
+pub const SHRINK: f64 = 0.85;
+pub const NOTE_MAX_BYTES: usize = 6 * 1024;
+/// Notas grandes que o organizador condensa por noite, das maiores para as menores.
+pub const CONDENSE_PER_RUN: usize = 8;
 
 const ANALYZER: &str = include_str!("prompts/analyzer.md");
 const ORGANIZER: &str = include_str!("prompts/organizer.md");
@@ -90,7 +97,7 @@ pub struct Reply {
     pub text: String,
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ModelError {
     /// A chave respondeu "credit balance too low".
     NoCredit,
@@ -114,6 +121,8 @@ pub enum DreamError {
     Model(ModelError),
     /// O resultado não passou na conferência: nenhuma memória foi tocada.
     Rejected(String),
+    /// O teto já tinha acabado: a chamada nem começou, e por isso não aparece no "Como sonhou".
+    Deferred,
     Io(io::Error),
 }
 
@@ -121,7 +130,7 @@ impl fmt::Display for DreamError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Model(ModelError::NoCredit) => write!(f, "dream_no_credit"),
-            Self::Model(ModelError::Budget { .. }) => write!(f, "dream_budget_exhausted"),
+            Self::Model(ModelError::Budget { .. }) | Self::Deferred => write!(f, "dream_budget_exhausted"),
             Self::Model(ModelError::Limited) => write!(f, "dream_account_limited"),
             Self::Model(ModelError::Timeout { .. }) => write!(f, "dream_timeout"),
             Self::Model(ModelError::Stopped { .. }) => write!(f, "dream_stopped"),
@@ -144,12 +153,17 @@ impl From<io::Error> for DreamError {
 pub struct Input {
     pub name: String,
     pub text: String,
+    /// Notas de outra máquina: sem elas analisadas, gravar por cima apagaria o que só ela tem.
+    /// Transcrição pode ficar para a próxima noite.
+    pub required: bool,
 }
 
-/// Quem paga e quanto já foi gasto. A troca da chave para a conta acontece uma vez por rodada.
+/// Quem paga e quanto já foi gasto. A chave sem crédito passa para a conta, e a conta no limite
+/// para a próxima com folga.
 pub struct Payer<'a> {
     ledger: Mutex<Ledger>,
-    on_no_credit: &'a (dyn Fn() -> Option<Auth> + Sync),
+    /// A conta de mais folga fora as que já recusaram; `None` = nenhuma.
+    fallback: &'a (dyn Fn(&[PathBuf]) -> Option<Auth> + Sync),
     observer: &'a dyn Observer,
 }
 
@@ -157,8 +171,11 @@ struct Ledger {
     auth: Auth,
     key_usd: f64,
     account_usd: f64,
-    /// A chave acabou e não havia conta: as outras chamadas não perguntam de novo.
-    no_account: bool,
+    /// Contas que responderam "limite" nesta rodada.
+    refused: Vec<PathBuf>,
+    key_refused: bool,
+    /// Quem paga recusou e não sobrou outro: as chamadas seguintes param antes de subir o CLI.
+    dead: Option<ModelError>,
 }
 
 impl Ledger {
@@ -175,11 +192,14 @@ pub struct Spent {
     pub key_usd: f64,
     pub account_usd: f64,
     pub auth: Auth,
+    /// A chave respondeu "sem crédito" nesta rodada.
+    pub key_refused: bool,
 }
 
 impl<'a> Payer<'a> {
-    pub fn new(auth: Auth, on_no_credit: &'a (dyn Fn() -> Option<Auth> + Sync)) -> Self {
-        Self { ledger: Mutex::new(Ledger { auth, key_usd: 0.0, account_usd: 0.0, no_account: false }), on_no_credit, observer: &Silent }
+    pub fn new(auth: Auth, fallback: &'a (dyn Fn(&[PathBuf]) -> Option<Auth> + Sync)) -> Self {
+        let ledger = Ledger { auth, key_usd: 0.0, account_usd: 0.0, refused: Vec::new(), key_refused: false, dead: None };
+        Self { ledger: Mutex::new(ledger), fallback, observer: &Silent }
     }
 
     pub fn observed(self, observer: &'a dyn Observer) -> Self {
@@ -188,7 +208,7 @@ impl<'a> Payer<'a> {
 
     pub fn spent(&self) -> Spent {
         let l = self.ledger.lock().unwrap();
-        Spent { key_usd: l.key_usd, account_usd: l.account_usd, auth: l.auth.clone() }
+        Spent { key_usd: l.key_usd, account_usd: l.account_usd, auth: l.auth.clone(), key_refused: l.key_refused }
     }
 
     async fn call(
@@ -201,6 +221,15 @@ impl<'a> Payer<'a> {
         workdir: &Path,
         budget: impl Fn(f64) -> f64,
     ) -> Result<Reply, DreamError> {
+        {
+            let l = self.ledger.lock().unwrap();
+            if let Some(dead) = &l.dead {
+                return Err(DreamError::Model(dead.clone()));
+            }
+            if budget(l.key_usd + l.account_usd) <= 0.0 {
+                return Err(DreamError::Deferred);
+            }
+        }
         let id = self.observer.started(kind, label, name, prompt);
         let on_line = |line: &str| self.observer.line(id, line);
         let result = self.call_paying(model, name, prompt, workdir, budget, &on_line).await;
@@ -222,7 +251,6 @@ impl<'a> Payer<'a> {
         budget: impl Fn(f64) -> f64,
         on_line: &(dyn Fn(&str) + Sync),
     ) -> Result<Reply, DreamError> {
-        let mut switched = false;
         loop {
             let (auth, budget_usd) = {
                 let l = self.ledger.lock().unwrap();
@@ -237,18 +265,25 @@ impl<'a> Payer<'a> {
                     self.ledger.lock().unwrap().add(&auth, reply.cost_usd);
                     return Ok(reply);
                 }
-                Err(ModelError::NoCredit) if auth == Auth::Key && !switched => {
-                    switched = true;
+                Err(e @ (ModelError::NoCredit | ModelError::Limited))
+                    if matches!((&auth, &e), (Auth::Key, ModelError::NoCredit) | (Auth::Account(_), ModelError::Limited)) =>
+                {
                     let mut l = self.ledger.lock().unwrap();
-                    // Outra chamada pode já ter trocado; só a primeira pergunta pela conta.
-                    if l.auth == Auth::Key {
-                        match (!l.no_account).then(|| (self.on_no_credit)()).flatten() {
-                            Some(account) => l.auth = account,
+                    // Outra chamada pode já ter trocado; só a primeira pergunta pela próxima conta.
+                    if l.auth == auth {
+                        match &auth {
+                            Auth::Key => l.key_refused = true,
+                            Auth::Account(dir) => l.refused.push(dir.clone()),
+                        }
+                        match (self.fallback)(&l.refused) {
+                            Some(next) => l.auth = next,
                             None => {
-                                l.no_account = true;
-                                return Err(DreamError::Model(ModelError::NoCredit));
+                                l.dead = Some(e.clone());
+                                return Err(DreamError::Model(e));
                             }
                         }
+                    } else if let Some(dead) = &l.dead {
+                        return Err(DreamError::Model(dead.clone()));
                     }
                 }
                 Err(e) if matches!(e, ModelError::Budget { .. } | ModelError::Timeout { .. } | ModelError::Stopped { .. }) => {
@@ -276,6 +311,35 @@ pub struct Outcome {
     pub files: BTreeMap<String, String>,
     pub retired: usize,
     pub organizer_reply: String,
+    /// Entradas que o teto deixou sem análise; as sessões delas voltam na próxima noite.
+    pub deferred: BTreeSet<String>,
+    /// Gasto dos analisadores e o tamanho do que eles chegaram a ler, para medir a taxa do projeto.
+    pub analyzer_usd: f64,
+    pub analyzed_chars: usize,
+}
+
+pub fn notes_cap(before: usize) -> usize {
+    if before > NOTES_TARGET {
+        ((before as f64 * SHRINK).floor() as usize).max(NOTES_TARGET)
+    } else {
+        ((before.max(5) as f64 * GROWTH).ceil() as usize).min(NOTES_TARGET)
+    }
+}
+
+/// As maiores notas acima de `NOTE_MAX_BYTES`, como o organizador as recebe no pedido.
+fn oversized(mem: &Path) -> io::Result<String> {
+    let mut big = Vec::new();
+    for entry in fs::read_dir(mem)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let size = entry.metadata()?.len() as usize;
+        if name != INDEX && size > NOTE_MAX_BYTES {
+            big.push((size, name));
+        }
+    }
+    big.sort_by(|a, b| b.cmp(a));
+    let list: Vec<String> = big.iter().take(CONDENSE_PER_RUN).map(|(size, name)| format!("{name} ({} KB)", size.div_ceil(1024))).collect();
+    Ok(if list.is_empty() { "none".into() } else { list.join(", ") })
 }
 
 pub async fn dream_project(job: &Job<'_>, payer: &Payer<'_>, model: &dyn Model) -> Result<Outcome, DreamError> {
@@ -297,30 +361,59 @@ pub async fn dream_project(job: &Job<'_>, payer: &Payer<'_>, model: &dyn Model) 
         }
         fs::write(inputs.join(&input.name), (job.scrub)(&input.text))?;
     }
-    let cap = job.cap_usd;
+    let (cap, inputs_total) = (job.cap_usd, job.inputs.len());
+    // As obrigatórias primeiro: o teto acaba nas transcrições do fim, que podem esperar.
+    let mut order: Vec<usize> = (0..job.inputs.len()).collect();
+    order.sort_by_key(|&i| !job.inputs[i].required);
     // Montadas antes e em caixa: um `map` que devolve bloco async deixa o futuro sem `Send` provável
     // dentro do `tokio::spawn` do servidor.
-    let calls: Vec<BoxFut<'_, Result<Reply, DreamError>>> = job
-        .inputs
-        .iter()
-        .map(|input| -> BoxFut<'_, Result<Reply, DreamError>> {
+    let calls: Vec<BoxFut<'_, (usize, Result<Reply, DreamError>)>> = order
+        .into_iter()
+        .map(|i| -> BoxFut<'_, (usize, Result<Reply, DreamError>)> {
+            let input = &job.inputs[i];
             let prompt = ANALYZER.replace("{input}", &format!("inputs/{}", input.name));
             Box::pin(async move {
-                payer.call(model, CallKind::Analyzer, &input.name, ANALYZER_MODEL, &prompt, job.workdir, move |spent| analyzer_call_cap(cap, spent)).await
+                let result = payer.call(model, CallKind::Analyzer, &input.name, ANALYZER_MODEL, &prompt, job.workdir, move |spent| analyzer_call_cap(cap, spent, inputs_total)).await;
+                (i, result)
             })
         })
         .collect();
-    let results: Vec<Result<Reply, DreamError>> = stream::iter(calls).buffer_unordered(MAX_PARALLEL).collect().await;
-    if let Some(err) = results.into_iter().find_map(Result::err) {
+    let results: Vec<(usize, Result<Reply, DreamError>)> = stream::iter(calls).buffer_unordered(MAX_PARALLEL).collect().await;
+    let (mut deferred, mut analyzed_chars, mut analyzed, mut failure) = (BTreeSet::new(), 0, 0, None);
+    for (i, result) in results {
+        let input = &job.inputs[i];
+        if !matches!(result, Err(DreamError::Deferred)) {
+            analyzed_chars += input.text.len();
+        }
+        match result {
+            Ok(_) => analyzed += 1,
+            // O teto acabou: a sessão fica para a próxima noite e o organizador junta o que foi lido.
+            Err(DreamError::Deferred | DreamError::Model(ModelError::Budget { .. })) if !input.required => {
+                deferred.insert(input.name.clone());
+            }
+            Err(e) => {
+                failure.get_or_insert(e);
+            }
+        }
+    }
+    if let Some(err) = failure {
         return Err(err);
     }
+    if analyzed == 0 && !job.inputs.is_empty() {
+        return Err(DreamError::Model(ModelError::Budget { cost_usd: 0.0 }));
+    }
+    let analyzer_usd = {
+        let spent = payer.spent();
+        spent.key_usd + spent.account_usd
+    };
     let before = job.base.keys().filter(|n| n.as_str() != INDEX).count();
     let prompt = ORGANIZER
         .replace("{notes_before}", &before.to_string())
-        .replace("{notes_cap}", &((before.max(5) as f64 * GROWTH).ceil() as usize).to_string());
+        .replace("{notes_cap}", &notes_cap(before).to_string())
+        .replace("{large_notes}", &oversized(&mem)?);
     let reply = payer.call(model, CallKind::Organizer, "organizer", ORGANIZER_MODEL, &prompt, job.workdir, |spent| organizer_call_cap(cap, spent)).await?;
     let (files, retired) = collect(job.workdir, job.scrub)?;
-    Ok(Outcome { files, retired, organizer_reply: reply.text })
+    Ok(Outcome { files, retired, organizer_reply: reply.text, deferred, analyzer_usd, analyzed_chars })
 }
 
 /// Nome montado a partir de dados de outras máquinas: só `[A-Za-z0-9._-]`, sem começar por ponto.
@@ -454,7 +547,7 @@ mod tests {
     }
 
     fn inputs() -> Vec<Input> {
-        vec![Input { name: "s1.txt".into(), text: "USER:\na".into() }, Input { name: "s2.txt".into(), text: "USER:\nb".into() }]
+        vec![Input { name: "s1.txt".into(), text: "USER:\na".into(), required: false }, Input { name: "s2.txt".into(), text: "USER:\nb".into(), required: false }]
     }
 
     fn base() -> BTreeMap<String, String> {
@@ -468,7 +561,7 @@ mod tests {
             agents(call);
             ok(0.1)
         });
-        let none = || None;
+        let none = |_: &[PathBuf]| None;
         let payer = Payer::new(Auth::Key, &none);
         let (base, inputs) = (base(), inputs());
         let job = Job { workdir: tmp.path(), base: &base, inputs: &inputs, cap_usd: 15.0, scrub: &redact };
@@ -490,7 +583,7 @@ mod tests {
             ok(0.1)
         });
         let asked = AtomicUsize::new(0);
-        let fallback = || {
+        let fallback = |_: &[PathBuf]| {
             asked.fetch_add(1, Ordering::SeqCst);
             Some(Auth::Account("/conta".into()))
         };
@@ -500,19 +593,138 @@ mod tests {
         dream_project(&job, &payer, &model).await.unwrap();
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         let spent = payer.spent();
+        assert!(spent.key_refused);
         assert_eq!(spent.auth, Auth::Account("/conta".into()));
         assert!((spent.account_usd - 0.3).abs() < 1e-9);
+    }
+
+    #[tokio::test]
+    async fn account_at_its_limit_moves_to_the_next_and_none_left_stops_the_queue() {
+        let next = |refused: &[PathBuf]| ["/a", "/b"].iter().map(PathBuf::from).find(|d| !refused.contains(d)).map(Auth::Account);
+        let tmp = tempfile::tempdir().unwrap();
+        let model = fake(|call, _| {
+            if call.auth == Auth::Account("/a".into()) {
+                return Err(ModelError::Limited);
+            }
+            agents(call);
+            ok(0.1)
+        });
+        let payer = Payer::new(Auth::Account("/a".into()), &next);
+        let (base, inputs) = (base(), inputs());
+        let job = Job { workdir: tmp.path(), base: &base, inputs: &inputs, cap_usd: 15.0, scrub: &redact };
+        dream_project(&job, &payer, &model).await.unwrap();
+        assert_eq!(payer.spent().auth, Auth::Account("/b".into()));
+
+        let tmp = tempfile::tempdir().unwrap();
+        let model = fake(|_, _| Err(ModelError::Limited));
+        let payer = Payer::new(Auth::Account("/a".into()), &next);
+        let inputs = vec![
+            Input { name: "s0-p0.txt".into(), text: "USER:\na".into(), required: false },
+            Input { name: "s1-p0.txt".into(), text: "USER:\nb".into(), required: false },
+            Input { name: "s2-p0.txt".into(), text: "USER:\nc".into(), required: false },
+        ];
+        let job = Job { workdir: tmp.path(), base: &base, inputs: &inputs, cap_usd: 15.0, scrub: &redact };
+        assert!(matches!(dream_project(&job, &payer, &model).await, Err(DreamError::Model(ModelError::Limited))));
+        // Uma tentativa em cada conta; as outras entradas nem sobem o CLI.
+        assert_eq!(model.calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
     async fn no_credit_without_an_account_fails_the_round() {
         let tmp = tempfile::tempdir().unwrap();
         let model = fake(|_, _| Err(ModelError::NoCredit));
-        let none = || None;
+        let none = |_: &[PathBuf]| None;
         let payer = Payer::new(Auth::Key, &none);
         let (base, inputs) = (base(), inputs());
         let job = Job { workdir: tmp.path(), base: &base, inputs: &inputs, cap_usd: 15.0, scrub: &redact };
         assert!(matches!(dream_project(&job, &payer, &model).await, Err(DreamError::Model(ModelError::NoCredit))));
+    }
+
+    #[test]
+    fn the_folder_grows_up_to_the_target_and_shrinks_toward_it_a_step_a_night() {
+        assert_eq!(notes_cap(3), 7);
+        assert_eq!(notes_cap(41), 54);
+        assert_eq!(notes_cap(80), NOTES_TARGET);
+        assert_eq!(notes_cap(150), 127);
+        assert_eq!(notes_cap(100), NOTES_TARGET);
+    }
+
+    #[test]
+    fn the_organizer_gets_the_biggest_notes_first_and_never_the_index() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join(INDEX), "x".repeat(20_000)).unwrap();
+        fs::write(tmp.path().join("pequena.md"), "x".repeat(100)).unwrap();
+        fs::write(tmp.path().join("media.md"), "x".repeat(7_000)).unwrap();
+        fs::write(tmp.path().join("diario.md"), "x".repeat(46_000)).unwrap();
+        assert_eq!(oversized(tmp.path()).unwrap(), "diario.md (45 KB), media.md (7 KB)");
+        for n in 0..10 {
+            fs::write(tmp.path().join(format!("n{n}.md")), "x".repeat(8_000)).unwrap();
+        }
+        assert_eq!(oversized(tmp.path()).unwrap().split(", ").count(), CONDENSE_PER_RUN);
+        let empty = tempfile::tempdir().unwrap();
+        assert_eq!(oversized(empty.path()).unwrap(), "none");
+    }
+
+    #[tokio::test]
+    async fn exhausted_cap_defers_the_rest_and_the_organizer_keeps_what_was_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        // A primeira análise esgota a parte dos analisadores: as outras nem começam.
+        let model = fake(|call, _| {
+            agents(call);
+            ok(if call.model == ANALYZER_MODEL { 0.8 } else { 0.1 })
+        });
+        let none = |_: &[PathBuf]| None;
+        let log = Log::default();
+        let payer = Payer::new(Auth::Key, &none).observed(&log);
+        let base = base();
+        let inputs = vec![
+            Input { name: "s0-p0.txt".into(), text: "USER:\na".into(), required: false },
+            Input { name: "s1-p0.txt".into(), text: "USER:\nbb".into(), required: false },
+            Input { name: "s2-p0.txt".into(), text: "USER:\nccc".into(), required: false },
+        ];
+        let job = Job { workdir: tmp.path(), base: &base, inputs: &inputs, cap_usd: 1.0, scrub: &redact };
+        let out = dream_project(&job, &payer, &model).await.unwrap();
+        assert_eq!(out.deferred.len(), 2, "{:?}", out.deferred);
+        let read: Vec<&Input> = inputs.iter().filter(|i| !out.deferred.contains(&i.name)).collect();
+        assert_eq!(read.len(), 1);
+        assert!(out.files.contains_key(&read[0].name.replace(".txt", ".md")));
+        assert!((out.analyzer_usd - 0.8).abs() < 1e-9);
+        assert_eq!(out.analyzed_chars, read[0].text.len());
+        let log = log.0.lock().unwrap();
+        assert_eq!(log.iter().filter(|l| l.starts_with("start Analyzer")).count(), 1, "{log:?}");
+        assert!(log.iter().any(|l| l.starts_with("start Organizer")), "{log:?}");
+    }
+
+    #[tokio::test]
+    async fn notes_of_another_machine_go_first_and_never_wait() {
+        let tmp = tempfile::tempdir().unwrap();
+        let model = fake(|call, _| {
+            agents(call);
+            ok(if call.model == ANALYZER_MODEL { 0.8 } else { 0.1 })
+        });
+        let none = |_: &[PathBuf]| None;
+        let payer = Payer::new(Auth::Key, &none);
+        let base = base();
+        let inputs = vec![
+            Input { name: "s0-p0.txt".into(), text: "USER:\na".into(), required: false },
+            Input { name: "memory-pc-1.txt".into(), text: "=== FILE x.md ===\nfato".into(), required: true },
+        ];
+        let job = Job { workdir: tmp.path(), base: &base, inputs: &inputs, cap_usd: 1.0, scrub: &redact };
+        let out = dream_project(&job, &payer, &model).await.unwrap();
+        assert_eq!(out.deferred.into_iter().collect::<Vec<_>>(), ["s0-p0.txt"]);
+
+        let tmp = tempfile::tempdir().unwrap();
+        let model = fake(|call, _| {
+            if call.prompt.contains("memory-pc-1.txt") {
+                return Err(ModelError::Budget { cost_usd: 0.1 });
+            }
+            agents(call);
+            ok(0.1)
+        });
+        let payer = Payer::new(Auth::Key, &none);
+        let job = Job { workdir: tmp.path(), base: &base, inputs: &inputs, cap_usd: 15.0, scrub: &redact };
+        let err = dream_project(&job, &payer, &model).await.unwrap_err();
+        assert_eq!(err.to_string(), "dream_budget_exhausted");
     }
 
     async fn rejected_by(organizer: impl Fn(&Path) + Send + Sync + 'static) -> String {
@@ -524,7 +736,7 @@ mod tests {
             }
             ok(0.1)
         });
-        let none = || None;
+        let none = |_: &[PathBuf]| None;
         let payer = Payer::new(Auth::Key, &none);
         let (base, inputs) = (base(), inputs());
         let job = Job { workdir: tmp.path(), base: &base, inputs: &inputs, cap_usd: 15.0, scrub: &redact };
@@ -550,7 +762,7 @@ mod tests {
             }
             ok(0.1)
         });
-        let none = || None;
+        let none = |_: &[PathBuf]| None;
         let payer = Payer::new(Auth::Key, &none);
         let (base, inputs) = (base(), inputs());
         let job = Job { workdir: tmp.path(), base: &base, inputs: &inputs, cap_usd: 15.0, scrub: &redact };
@@ -571,11 +783,11 @@ mod tests {
             agents(call);
             ok(0.1)
         });
-        let none = || None;
+        let none = |_: &[PathBuf]| None;
         let payer = Payer::new(Auth::Key, &none);
         let mut base = base();
         base.insert("deploy.md".into(), "token sk-ant-base".into());
-        let inputs = vec![Input { name: "s1.txt".into(), text: "USER:\nsk-ant-conversa".into() }];
+        let inputs = vec![Input { name: "s1.txt".into(), text: "USER:\nsk-ant-conversa".into(), required: false }];
         let job = Job { workdir: tmp.path(), base: &base, inputs: &inputs, cap_usd: 15.0, scrub: &redact };
         dream_project(&job, &payer, &model).await.unwrap();
 
@@ -612,7 +824,7 @@ mod tests {
             }
             ok(0.1)
         });
-        let none = || None;
+        let none = |_: &[PathBuf]| None;
         let payer = Payer::new(Auth::Key, &none);
         let (base, inputs) = (base(), inputs());
         let job = Job { workdir: tmp.path(), base: &base, inputs: &inputs, cap_usd: 15.0, scrub: &redact };
@@ -649,10 +861,10 @@ mod tests {
             agents(call);
             ok(0.1)
         });
-        let none = || None;
+        let none = |_: &[PathBuf]| None;
         let log = Log::default();
         let payer = Payer::new(Auth::Key, &none).observed(&log);
-        let inputs = vec![Input { name: "s1.txt".into(), text: "USER:\na".into() }];
+        let inputs = vec![Input { name: "s1.txt".into(), text: "USER:\na".into(), required: false }];
         let base = base();
         let job = Job { workdir: tmp.path(), base: &base, inputs: &inputs, cap_usd: 15.0, scrub: &redact };
         dream_project(&job, &payer, &model).await.unwrap();
@@ -672,7 +884,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let failed = Log::default();
         let payer = Payer::new(Auth::Key, &none).observed(&failed);
-        let inputs = vec![Input { name: "s2.txt".into(), text: "USER:\nb".into() }];
+        let inputs = vec![Input { name: "s2.txt".into(), text: "USER:\nb".into(), required: false }];
         let job = Job { workdir: tmp.path(), base: &base, inputs: &inputs, cap_usd: 15.0, scrub: &redact };
         assert!(dream_project(&job, &payer, &model).await.is_err());
         assert_eq!(failed.0.lock().unwrap().last().unwrap(), "end Some(0.5) Some(\"dream_budget_exhausted\")");
@@ -687,7 +899,7 @@ mod tests {
             fs::write(call.workdir.join("suggestions.json"), r#"[{"text":"usar inglês","conflicts_with":"todo texto sai em pt-BR"}]"#).unwrap();
             ok(0.2)
         });
-        let none = || None;
+        let none = |_: &[PathBuf]| None;
         let payer = Payer::new(Auth::Key, &none);
         let notes = vec![("git:a/b/c".to_string(), "prefere pt-BR".to_string())];
         let job = UserJob { workdir: tmp.path(), notes: &notes, claude_md: "todo texto sai em pt-BR", current: "", cap_usd: 5.0, scrub: &redact };

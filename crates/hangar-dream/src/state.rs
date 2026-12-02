@@ -5,8 +5,11 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
+
+/// Depois de tanto tempo a chave volta a ser tentada: crédito comprado não muda a chave.
+pub const KEY_RETRY_DAYS: i64 = 7;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -30,11 +33,27 @@ pub struct ProjectState {
     pub last_run_id: Option<String>,
     #[serde(default)]
     pub last_error: Option<String>,
+    /// Custo medido dos analisadores por caractere na última rodada; `None` usa a taxa de partida.
+    #[serde(default)]
+    pub usd_per_char: Option<f64>,
+    /// Sessões que ficaram para a próxima noite (chave do cursor → mtime): são relidas mesmo sem
+    /// mudar desde o último sonho e entram no inventário mesmo fora da janela.
+    #[serde(default)]
+    pub deferred: BTreeMap<String, DateTime<Utc>>,
 }
 
 impl Default for ProjectState {
     fn default() -> Self {
-        Self { enabled: true, mode: Mode::Key, last_dream_at: None, last_cost_usd: 0.0, last_run_id: None, last_error: None }
+        Self {
+            enabled: true,
+            mode: Mode::Key,
+            last_dream_at: None,
+            last_cost_usd: 0.0,
+            last_run_id: None,
+            last_error: None,
+            usd_per_char: None,
+            deferred: BTreeMap::new(),
+        }
     }
 }
 
@@ -54,6 +73,13 @@ pub struct Month {
     pub month: String,
     pub key_usd: f64,
     pub account_usd: f64,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeyRefusal {
+    pub at: DateTime<Utc>,
+    /// A chave mascarada, como a tela mostra: chave trocada volta a ser tentada na hora.
+    pub key: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -83,6 +109,9 @@ pub struct State {
     /// Última rodada noturna: o relógio conta o próximo horário a partir dela, mesmo depois de reiniciar.
     #[serde(default)]
     pub last_round_at: Option<DateTime<Utc>>,
+    /// A chave respondeu "sem crédito": as rodadas seguintes vão direto à conta.
+    #[serde(default)]
+    pub key_no_credit: Option<KeyRefusal>,
 }
 
 impl State {
@@ -110,6 +139,11 @@ impl State {
             self.month = Month { month: current, key_usd: 0.0, account_usd: 0.0 };
         }
         &mut self.month
+    }
+
+    /// A chave `masked` recusou por falta de crédito há menos de `KEY_RETRY_DAYS`.
+    pub fn key_refused(&self, masked: &str, now: DateTime<Utc>) -> bool {
+        self.key_no_credit.as_ref().is_some_and(|r| r.key == masked && now - r.at < Duration::days(KEY_RETRY_DAYS))
     }
 
     pub fn canonical<'a>(&'a self, project: &'a str) -> &'a str {
@@ -144,6 +178,16 @@ mod tests {
         assert_eq!(back, state);
         assert_eq!(back.month_at(Utc.with_ymd_and_hms(2026, 11, 30, 23, 59, 0).unwrap()).key_usd, 12.5);
         assert_eq!(back.month_at(Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap()).key_usd, 0.0);
+    }
+
+    #[test]
+    fn refused_key_waits_a_week_or_a_new_key() {
+        let at = Utc.with_ymd_and_hms(2026, 11, 25, 4, 0, 0).unwrap();
+        let state = State { key_no_credit: Some(KeyRefusal { at, key: "sk-…abcd".into() }), ..State::default() };
+        assert!(state.key_refused("sk-…abcd", at + Duration::days(6)));
+        assert!(!state.key_refused("sk-…abcd", at + Duration::days(7)));
+        assert!(!state.key_refused("sk-…wxyz", at + Duration::days(1)));
+        assert!(!State::default().key_refused("sk-…abcd", at));
     }
 
     #[test]

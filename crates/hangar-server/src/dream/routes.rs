@@ -290,7 +290,8 @@ async fn status(st: &Arc<AppState>) -> Response {
         .collect();
     let running = RUNNING.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let progress = progress::PROGRESS.borrow().clone();
-    ok(json!({"projects": projects, "month": state.month, "running": running, "progress": progress, "suggestions": state.suggestions, "last_round_at": state.last_round_at}))
+    ok(json!({"projects": projects, "month": state.month, "running": running, "progress": progress, "suggestions": state.suggestions, "last_round_at": state.last_round_at,
+        "key_no_credit_at": state.key_no_credit.as_ref().map(|r| r.at)}))
 }
 
 /// Cada mudança do andamento vira um `progress`; o primeiro sai na conexão. Mudanças seguidas se
@@ -521,7 +522,9 @@ async fn undo(st: &Arc<AppState>, run_id: &str, project: Option<&str>) -> Respon
                 };
             }
             for record in &restored {
-                state.projects.entry(record.project.clone()).or_default().last_dream_at = record.last_dream_before;
+                let entry = state.projects.entry(record.project.clone()).or_default();
+                entry.last_dream_at = record.last_dream_before;
+                entry.deferred = record.deferred_before.clone();
             }
             state.save(&Paths::of(st).state()).map_err(|e| format!("dream_io: {e}"))
         });
@@ -604,24 +607,24 @@ async fn serve_inventory(st: &Arc<AppState>, query: &HashMap<String, String>) ->
 /// `(caminho, from, to)` → partes já renderizadas e o fim: a máquina que sonha pede uma parte por
 /// chamada e cada chamada relia a sessão inteira.
 type PartsKey = (String, usize, Option<usize>);
-static PARTS: LazyLock<Mutex<HashMap<PartsKey, (Instant, Vec<String>, usize)>>> = LazyLock::new(Default::default);
+static PARTS: LazyLock<Mutex<HashMap<PartsKey, (Instant, Vec<String>, Vec<usize>, usize)>>> = LazyLock::new(Default::default);
 const PARTS_TTL: Duration = Duration::from_secs(10 * 60);
 const PARTS_KEPT: usize = 8;
 
-/// `(total de partes, a parte pedida, fim)` se a sessão já foi renderizada há pouco.
-fn cached_part(key: &PartsKey, part: usize) -> Option<(usize, Option<String>, usize)> {
+/// `(total de partes, a parte pedida, fim dela, fim)` se a sessão já foi renderizada há pouco.
+fn cached_part(key: &PartsKey, part: usize) -> Option<(usize, Option<String>, Option<usize>, usize)> {
     let mut cache = PARTS.lock().unwrap_or_else(|e| e.into_inner());
     cache.retain(|_, (at, ..)| at.elapsed() < PARTS_TTL);
-    cache.get(key).map(|(_, parts, end)| (parts.len(), parts.get(part).cloned(), *end))
+    cache.get(key).map(|(_, parts, ends, end)| (parts.len(), parts.get(part).cloned(), ends.get(part).copied(), *end))
 }
 
-fn keep_parts(key: PartsKey, parts: Vec<String>, end: usize) {
+fn keep_parts(key: PartsKey, parts: Vec<String>, part_ends: Vec<usize>, end: usize) {
     let mut cache = PARTS.lock().unwrap_or_else(|e| e.into_inner());
     while cache.len() >= PARTS_KEPT && !cache.contains_key(&key) {
         let Some(oldest) = cache.iter().min_by_key(|(_, (at, ..))| *at).map(|(k, _)| k.clone()) else { break };
         cache.remove(&oldest);
     }
-    cache.insert(key, (Instant::now(), parts, end));
+    cache.insert(key, (Instant::now(), parts, part_ends, end));
 }
 
 /// Uma parte do texto novo de uma sessão; só serve arquivo que está no índice.
@@ -635,28 +638,28 @@ async fn serve_transcript(st: &Arc<AppState>, query: &HashMap<String, String>) -
     };
     let until = query.get("to").and_then(|v| v.parse::<usize>().ok());
     if let Some(to) = until {
-        if let Some((total, text, end)) = cached_part(&(path.clone(), from, Some(to)), part) {
-            return ok(json!({"parts": total, "text": text, "end_event": end}));
+        if let Some((total, text, part_end, end)) = cached_part(&(path.clone(), from, Some(to)), part) {
+            return ok(json!({"parts": total, "text": text, "part_end": part_end, "end_event": end}));
         }
     }
     let index = st.search.path().to_owned();
     let machine = this_machine(st);
     let key_path = path.clone();
-    let result = tokio::task::spawn_blocking(move || -> Result<Option<(Vec<String>, usize)>, String> {
+    let result = tokio::task::spawn_blocking(move || -> Result<Option<render::Rendered>, String> {
         let conn = rusqlite::Connection::open_with_flags(&index, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|e| format!("dream_index_unavailable: {e}"))?;
         let provider: Option<String> = conn.query_row("SELECT provider FROM files WHERE path=?1", [&path], |r| r.get(0)).ok();
         let Some(provider) = provider.as_deref().and_then(hangar_transcript::Provider::parse) else { return Ok(None) };
         let session = Path::new(&path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let r = render::render(provider, Path::new(&path), from, until, &Header { session: &session, machine: &machine }, &|t| hangar_dream::secrets::scrub(t).into_owned())
             .map_err(|e| format!("dream_io: {e}"))?;
-        Ok(Some((r.parts, r.end_event)))
+        Ok(Some(r))
     })
     .await;
     match result {
-        Ok(Ok(Some((parts, end)))) => {
-            let response = ok(json!({"parts": parts.len(), "text": parts.get(part), "end_event": end}));
+        Ok(Ok(Some(r))) => {
+            let response = ok(json!({"parts": r.parts.len(), "text": r.parts.get(part), "part_end": r.part_ends.get(part), "end_event": r.end_event}));
             // As partes seguintes chegam com `to` = este fim: a sessão é renderizada uma vez só.
-            keep_parts((key_path, from, Some(until.unwrap_or(end))), parts, end);
+            keep_parts((key_path, from, Some(until.unwrap_or(r.end_event))), r.parts, r.part_ends, r.end_event);
             response
         }
         Ok(Ok(None)) => error(404, "dream_unknown_transcript", "transcrição fora do índice"),

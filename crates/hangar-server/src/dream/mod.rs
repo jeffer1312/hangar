@@ -103,6 +103,10 @@ pub(crate) fn code_of(error: &str) -> String {
 
 /// Quanto falta para o próximo sonho; `None` = esta máquina não sonha (desligado ou outra escolhida).
 fn next_wait(st: &AppState) -> Option<std::time::Duration> {
+    next_wait_at(st, Utc::now())
+}
+
+fn next_wait_at(st: &AppState, now: chrono::DateTime<Utc>) -> Option<std::time::Duration> {
     let config = load_config(st).ok()?;
     if !config.enabled || config.machine != this_machine(st) {
         return None;
@@ -120,7 +124,7 @@ fn next_wait(st: &AppState) -> Option<std::time::Duration> {
             None
         }
     }
-    .unwrap_or_else(Utc::now);
+    .unwrap_or(now);
     let next = hangar_scheduled_tasks::next_run(&schedule, last, &zone).ok()??;
-    Some((next - Utc::now()).to_std().unwrap_or_default())
+    Some((next - now).to_std().unwrap_or_default())
 }

@@ -186,11 +186,12 @@ fn records_of_projects_with_the_same_clean_name_do_not_overwrite_each_other() {
         let record = RunRecord {
             run_id: run_id.into(),
             project: project.into(),
-            at: chrono::Utc::now(),
+            at: chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 14, 1, 0, 0).unwrap(),
             cost_usd: 0.0,
             places: Vec::new(),
             cursors_before: Default::default(),
             last_dream_before: None,
+            deferred_before: Default::default(),
         };
         save_record(&paths, &record).unwrap();
     }
@@ -206,14 +207,15 @@ async fn turning_the_dream_on_waits_for_the_next_hour() {
     let st = state(home.path());
     let Some(zone) = iana_time_zone::get_timezone().ok().and_then(|z| z.parse::<chrono_tz::Tz>().ok()) else { return };
     // O horário de um minuto atrás: contar de ontem sonharia agora.
-    let hour = (chrono::Utc::now() - chrono::Duration::minutes(1)).with_timezone(&zone).format("%H:%M").to_string();
+    let now = chrono::TimeZone::with_ymd_and_hms(&chrono::Utc, 2026, 11, 14, 12, 0, 0).unwrap();
+    let hour = (now - chrono::Duration::minutes(1)).with_timezone(&zone).format("%H:%M").to_string();
     DreamConfig { enabled: true, hour, machine: super::this_machine(&st), ..DreamConfig::default() }.save(&super::Paths::of(&st).config()).unwrap();
-    let wait = super::next_wait(&st).expect("esta máquina sonha");
+    let wait = super::next_wait_at(&st, now).expect("esta máquina sonha");
     assert!(wait > std::time::Duration::from_secs(22 * 3600), "{wait:?}");
 }
 
 #[test]
-fn a_place_left_unwritten_holds_the_cursors_and_names_code_and_machines() {
+fn a_place_left_unwritten_is_named_with_code_and_machines() {
     use super::round::{place_failure, PlaceChange};
     let place = |machine: &str, error: Option<&str>| PlaceChange {
         machine: machine.into(),
@@ -229,8 +231,32 @@ fn a_place_left_unwritten_holds_the_cursors_and_names_code_and_machines() {
         place_failure(&[place("notebook", None), place("vps", Some("dream_locked")), place("vps", Some("dream_io")), place("pc", Some("dream_peer_failed"))]),
         Some("dream_locked: pc, vps".into())
     );
-    // Peer sem leitura da memória segura os cursores como um que não gravou.
     assert_eq!(place_failure(&[place("notebook", None), super::round::unread_place("pc", "/srv/proj")]), Some("dream_peer_failed: pc".into()));
+}
+
+#[test]
+fn cursors_move_with_one_place_written_and_skip_the_deferred_sessions() {
+    use super::round::{advancing, unread_place, Advance, PlaceChange, SessionRead};
+    let written = PlaceChange { written: true, error: None, ..unread_place("notebook", "/srv/proj") };
+    let names = |s: usize, n: usize| (0..n).map(|k| format!("s{s}-p{k}.txt")).collect::<Vec<_>>();
+    let sessions = vec![
+        // Três partes, a última adiada: anda até o fim da segunda e continua esperando.
+        SessionRead { piece: 0, names: names(0, 3), end: 90, part_ends: vec![30, 60, 90] },
+        SessionRead { piece: 3, names: names(1, 1), end: 12, part_ends: vec![12] },
+        // Máquina que não diz onde as partes terminam: só anda inteira.
+        SessionRead { piece: 5, names: names(2, 2), end: 40, part_ends: vec![] },
+        // A primeira parte adiada: nada anda.
+        SessionRead { piece: 6, names: names(3, 2), end: 50, part_ends: vec![25, 50] },
+    ];
+    let deferred: std::collections::BTreeSet<String> = ["s0-p2.txt", "s2-p1.txt", "s3-p0.txt"].map(String::from).into();
+    // Máquina fora do ar não segura: a memória dela entra na próxima rodada.
+    let places = [written, unread_place("pc", "/srv/proj")];
+    assert_eq!(
+        advancing(&places, &sessions, &deferred),
+        [Advance { piece: 0, cursor: 60, whole: false }, Advance { piece: 3, cursor: 12, whole: true }]
+    );
+    // Nenhum lugar gravado: nada anda.
+    assert!(advancing(&places[1..], &sessions, &deferred).is_empty());
 }
 
 #[tokio::test]
