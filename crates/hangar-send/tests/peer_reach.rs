@@ -29,12 +29,18 @@ fn base_of(port: u16) -> String {
 /// Host com uma máquina `id` no `peers.json` (que existe de verdade), o tmux que falha em tudo e o
 /// relógio em `NOW`.
 fn host(home: &Home, id: &str, base: &str) -> FakeHost {
+    hosts(home, &[(id, base)])
+}
+
+/// `host` com várias máquinas, na ordem dada.
+fn hosts(home: &Home, machines: &[(&str, &str)]) -> FakeHost {
     let peers = home.home().join(".hangar").join("config").join("peers.json");
     std::fs::write(&peers, "{}").unwrap();
     let answer = |stdout: String| Answer { stdout, ..Answer::default() };
+    let rows: String = machines.iter().map(|(id, base)| format!("{id}\t{base}\ttok-{id}\n")).collect();
     let server = BTreeMap::from([
         ("peers path".to_owned(), answer(format!("{}\n", peers.display()))),
-        ("peers tsv".to_owned(), answer(format!("{id}\t{base}\ttok-{id}\n"))),
+        ("peers tsv".to_owned(), answer(rows)),
     ]);
     let host = FakeHost::new(Some(server), BTreeMap::from([("*".to_owned(), Answer { rc: 1, ..Answer::default() })]));
     host.set_now(NOW);
@@ -65,11 +71,24 @@ fn skipped_notice(id: &str) -> Regex {
 fn a_peer_without_answer_is_remembered_for_two_seconds() {
     let local = local();
     let home = Home::new(local.port, "");
+    let alive = live_peer();
     let base = base_of(common::dead_port());
-    let done = home.run(&["--list"], &[], &host(&home, "morta", &base));
+    let done = home.run(&["--list"], &[], &hosts(&home, &[("morta", &base), ("viva", &base_of(alive.port))]));
     assert_eq!(done.code, 0, "{}", done.stderr);
     assert_eq!(done.stderr, format!("⚠ servidor 'morta' fora do ar ({base})\n"));
     assert_eq!(memory(&home), json!({"morta": {"base": base, "failures": 1, "since": 1_700_000_000_u64, "retry_at": 1_700_000_002_u64}}));
+}
+
+/// Nenhuma máquina tentada respondeu: pode ser a rede daqui, e nada é lembrado.
+#[test]
+fn when_no_peer_answers_nothing_is_remembered() {
+    let local = local();
+    let home = Home::new(local.port, "");
+    let (one, two) = (base_of(common::dead_port()), base_of(common::dead_port()));
+    let done = home.run(&["--list"], &[], &hosts(&home, &[("um", &one), ("dois", &two)]));
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    assert_eq!(done.stderr, format!("⚠ servidor 'um' fora do ar ({one})\n⚠ servidor 'dois' fora do ar ({two})\n"));
+    assert!(!reach_file(&home).exists());
 }
 
 #[test]
@@ -92,8 +111,9 @@ fn a_peer_inside_its_wait_gets_no_request_and_the_notice_says_until_when() {
 fn after_the_wait_it_tries_again_and_each_new_failure_climbs_one_step() {
     let local = local();
     let home = Home::new(local.port, "");
+    let alive = live_peer();
     let base = base_of(common::dead_port());
-    let host = host(&home, "morta", &base);
+    let host = hosts(&home, &[("morta", &base), ("viva", &base_of(alive.port))]);
     let tried = format!("⚠ servidor 'morta' fora do ar ({base})\n");
     let mut at = NOW;
     for (index, wait) in [2_u64, 5, 30, 60, 120, 240, 300, 600, 1800, 1800, 1800].into_iter().enumerate() {
@@ -164,8 +184,9 @@ fn list_all_on_a_peer_still_down_climbs_one_step() {
     let local = local();
     let home = Home::new(local.port, "");
     let base = base_of(common::dead_port());
+    let alive = live_peer();
     remember(&home, json!({"morta": {"base": base, "failures": 2, "since": NOW - 100, "retry_at": NOW + 20}}));
-    let done = home.run(&["--list-all"], &[], &host(&home, "morta", &base));
+    let done = home.run(&["--list-all"], &[], &hosts(&home, &[("morta", &base), ("viva", &base_of(alive.port))]));
     assert_eq!(done.stderr, format!("⚠ servidor 'morta' fora do ar ({base})\n"));
     assert_eq!(memory(&home), json!({"morta": {"base": base, "failures": 3, "since": 1_699_999_900_u64, "retry_at": 1_700_000_030_u64}}));
 }
@@ -175,8 +196,9 @@ fn an_unreadable_file_is_no_memory() {
     let local = local();
     let home = Home::new(local.port, "");
     let base = base_of(common::dead_port());
+    let alive = live_peer();
     std::fs::write(reach_file(&home), "{ isto não é json").unwrap();
-    let done = home.run(&["--list"], &[], &host(&home, "morta", &base));
+    let done = home.run(&["--list"], &[], &hosts(&home, &[("morta", &base), ("viva", &base_of(alive.port))]));
     assert_eq!(done.code, 0, "{}", done.stderr);
     assert_eq!(done.stderr, format!("⚠ servidor 'morta' fora do ar ({base})\n"));
     assert_eq!(memory(&home), json!({"morta": {"base": base, "failures": 1, "since": 1_700_000_000_u64, "retry_at": 1_700_000_002_u64}}));

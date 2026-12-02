@@ -33,7 +33,8 @@ pub(crate) type Changes = BTreeMap<String, Option<Down>>;
 /// O desfecho de um pedido, para a memória.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Outcome {
-    /// Sem resposta: a máquina está fora.
+    /// A conexão nem abriu: a máquina está fora. Resposta lenta ou cortada não conta: a máquina
+    /// pode estar de pé e só carregada.
     Down,
     /// Respondeu, com qualquer status: a máquina está de pé.
     Up,
@@ -52,9 +53,9 @@ pub(crate) fn delay(failures: u32) -> u64 {
 
 pub(crate) fn outcome(fetched: &Fetched) -> Outcome {
     match fetched {
-        Err(Failure::NoAnswer | Failure::Cut) => Outcome::Down,
+        Err(Failure::NoAnswer) => Outcome::Down,
         Ok(_) | Err(Failure::TooLarge(_)) => Outcome::Up,
-        Err(Failure::Invalid(_)) => Outcome::Other,
+        Err(Failure::Cut | Failure::Invalid(_)) => Outcome::Other,
     }
 }
 
@@ -206,7 +207,7 @@ mod tests {
     #[test]
     fn only_a_missing_answer_counts_as_down() {
         assert_eq!(outcome(&Err(Failure::NoAnswer)), Outcome::Down);
-        assert_eq!(outcome(&Err(Failure::Cut)), Outcome::Down);
+        assert_eq!(outcome(&Err(Failure::Cut)), Outcome::Other);
         assert_eq!(outcome(&Err(Failure::Invalid("x".into()))), Outcome::Other);
         assert_eq!(outcome(&Err(Failure::TooLarge("x".into()))), Outcome::Up);
         assert_eq!(outcome(&Ok((500, Vec::new()))), Outcome::Up);
