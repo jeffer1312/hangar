@@ -23,10 +23,15 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   fallback ramifica pelo **código de retorno**, nunca pelo nome do sistema.
 - **`send-keys` e `capture-pane` vão direto ao servidor do psmux** que a lista conferiu
   (`hangar_psmux::command`), sem abrir o `tmux.exe`. Vale do psmux 3.3.8 para cima
-  (`hangar_psmux::MIN_VERSION`), nunca uma lista de compilações: quem garante é a conferência contra
-  o CLI, e versão abaixo segue pelo CLI. O `-V` só roda de novo quando o executável muda (caminho,
-  tamanho, data), e a queda para o CLI espera 30 s, 1 min, 5 min e daí 30 min antes de tentar de novo
-  ([Portão do psmux sem laço](#portão-do-psmux-sem-laço-29112026)). Os terminais de atalho (`list-sessions`, cursor e tela da
+  (`hangar_psmux::MIN_VERSION`), nunca uma lista de compilações: quem garante é a conferência
+  estrutural contra o CLI (ordem canônica, tolera CRLF e estado transitório, exige os mesmos panes e
+  colunas), e versão abaixo segue pelo CLI. A listagem consulta múltiplos servidores em paralelo com
+  `shutdown` do envio; o `-V` tem orçamento próprio de 2 s (uma vez por executável, em cache por
+  caminho, tamanho e data), a identidade do executável é reconferida a cada 30 s sem abrir processo,
+  a revalidação completa contra o CLI roda a cada 5 min quando nada mudou, e a queda para o CLI
+  espera 30 s, 1 min, 5 min e daí 30 min antes de tentar de novo
+  ([Portão do psmux sem laço](#portão-do-psmux-sem-laço-29112026),
+  [Leitura direta estável e paralela](#leitura-direta-estável-e-paralela-no-psmux-02122026)). Os terminais de atalho (`list-sessions`, cursor e tela da
   pergunta) também vão direto. O `display-message` da conferência de identidade
   fica no CLI: o servidor responde OK para alvo que não existe. Uma linha com contrabarra vai direto,
   inteira, num comando só (o argv do Windows a estraga pelo CLI); sem o caminho direto, ela vai pelo
@@ -1406,3 +1411,27 @@ no Windows) e na poda, e cada skill que falha entra numa lista: `erro` na estat�
 a ser o número de skills que falharam, e o aviso (`errors`, `optional_skills_bridge_failed`, o
 conserto `skills`/`skills-agy` e o pós-aplicar da configuração compartilhada) traz a contagem e as
 três primeiras. Erro na pasta da ponte continua abortando aquela ponte.
+
+## Leitura direta estável e paralela no psmux (02/12/2026)
+
+Telemetria de 27/11 a 02/12 (pacotes `0.1.0.12800` a `0.1.0.12850`, Windows): três quedas repetidas
+mantinham o caminho direto caindo de volta para `tmux.exe`:
+
+- **`psmux_direct_mismatch` (430× em 2 máquinas com psmux 3.3.8; 179× + 108× num dia em `5ba8f9c3`):**
+  a conferência comparava `listing.text` contra `tmux.exe list-panes -a` byte a byte. Ordem de linhas
+  diferente de `fs::read_dir`, CRLF ou mudança em trânsito de `pane_active`/`pane_current_path`/`pane_dead`
+  derrubavam o portão a cada revalidação de 30 s, zerando o backoff quando a tentativa seguinte batia.
+  Agora `listings_match` faz conferência estrutural em ordem canônica, rejeitando qualquer linha
+  descartada, divergência de identidade (`session`, `pid`, `pane_id`, janela/pane, `session_created`,
+  `@cp_hidden`, `CP_PROVIDER`), contagem de colunas diferente ou variável sem expansão (`#{...}`), e
+  a revalidação contra o CLI passou para 5 min com checagem leve da identidade do binário (`Stamp`) a
+  cada 30 s.
+- **`psmux_direct_timeout` (185× no log / 45× em saúde em 6 máquinas):** `hangar_psmux::list_panes`
+  consultava cada servidor `.port` em série e sem `shutdown(Write)`, sob `DIRECT_BUDGET = 250 ms` —
+  com 4–9 sessões e `cpu=ge80`, somava esperas ociosas até estourar o teto e cair no `tmux.exe`.
+  Agora `list_panes` ordena os servidores por nome, fecha o lado de escrita após o pedido (como
+  `command`), consulta múltiplos servidores em paralelo (até 8 workers no `std::thread::scope`, zero
+  threads para 1 servidor e nunca devolvendo lista parcial) e `DIRECT_BUDGET` passou a 500 ms.
+- **`psmux_direct_version_unread` (9× em 5 máquinas com `up=lt1m`):** a sonda única de `tmux.exe -V`
+  compartilhava o `DIRECT_BUDGET = 250 ms` e estourava no boot frio do Windows. Agora usa orçamento
+  próprio (`VERSION_BUDGET = 2 s`, limitado à metade do prazo geral) e segue em cache por `Stamp`.
