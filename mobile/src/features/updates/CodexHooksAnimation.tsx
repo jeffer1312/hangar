@@ -16,8 +16,8 @@ const STILL = 3;
 const noop = () => {};
 const sample = (name: string, event: string, matcher: string | null): CodexHook =>
   ({ id: name, name, event, matcher, command: name, enabled: false, reason: null });
-const FIRST = sample('rtk hook claude', 'PreToolUse', 'Bash');
-const SECOND = sample('resposta-pt.py', 'Stop', null);
+const FIRST = sample('bash-gate', 'PreToolUse', 'Bash');
+const SECOND = sample('sync-skills.sh', 'SessionStart', null);
 
 export function CodexHooksAnimation({ width }: { width: number }) {
   const t = useScriptStep(STEPS, CYCLE, STILL, useReducedMotion());

@@ -624,12 +624,15 @@ impl Saved {
     /// Só a seção do catálogo volta: o resto do `config.toml` pode ter mudado durante a troca.
     async fn restore(&self, paths: &Paths<'_>, name: &str, native: &impl PluginsNative) -> Result<(), String> {
         if let Some((root, copy)) = &self.root {
-            let fresh = root.with_extension("hangar-restore");
+            let sibling = |suffix: &str| {
+                root.with_file_name(format!("{}.{suffix}", root.file_name().unwrap_or_default().to_string_lossy()))
+            };
+            let fresh = sibling("hangar-restore");
             if fresh.exists() {
                 std::fs::remove_dir_all(&fresh).map_err(|e| e.to_string())?;
             }
             copy_tree(copy, &fresh)?;
-            let aside = root.with_extension("hangar-replaced");
+            let aside = sibling("hangar-replaced");
             if aside.exists() {
                 std::fs::remove_dir_all(&aside).map_err(|e| e.to_string())?;
             }
