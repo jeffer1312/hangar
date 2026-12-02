@@ -6281,6 +6281,14 @@ curvas, linha do tempo, cartões de máquina, barra dividida, colunas por hora e
   `install-package` recusa máquina já instalada.
 - **O ponto na linha "Status" segue só o servidor** (vermelho parado, âmbar subindo, nada de pé):
   disco quase cheio ou máquina com versão antiga não são ação que falhou, e ficam dentro da tela.
+- **No Linux o disco da máquina é perguntado só na casa e na pasta temporária** (02/12/2026). O
+  `sysinfo::Disks` chama `statvfs` em todos os pontos de montagem a cada leitura; um mount FUSE parado
+  (rclone, sshfs) prendeu a thread em `fuse_chan_send`, nem o SIGKILL a encerrou, e o systemd esperou
+  ~8 min para subir a versão nova. Com um mount FUSE de prova, o servidor instalado o consultava a cada
+  28–46 s; com `statvfs` só nos dois caminhos, nenhuma consulta. Casa e temporário são o mesmo disco
+  com o mesmo dispositivo ou a mesma montagem (`statx`): no btrfs cada subvolume tem o próprio dispositivo. Windows e macOS seguem
+  na lista do `sysinfo`; no macOS o `statvfs` não conta o espaço liberável e a tela mostraria o disco
+  mais cheio que antes.
 - **Fora:** "Python vivo" (o Python não sobe mais), `lan` dos peers (o servidor só chama o
   `base_url`), limpar restos pela tela (só conta).
 
