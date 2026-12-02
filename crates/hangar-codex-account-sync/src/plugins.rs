@@ -517,12 +517,12 @@ type Pending = BTreeMap<String, BTreeMap<String, bool>>;
 fn pending_path(paths: &Paths<'_>) -> Result<PathBuf, String> {
     Ok(private_dir(paths)?.join("replaced-marketplaces.json"))
 }
-fn read_pending(paths: &Paths<'_>) -> Pending {
-    pending_path(paths)
-        .ok()
-        .and_then(|path| std::fs::read(path).ok())
-        .and_then(|raw| serde_json::from_slice(&raw).ok())
-        .unwrap_or_default()
+/// Ausente = nenhuma troca; ilegível é erro, para não gravar por cima do que faltava reinstalar.
+fn read_pending(paths: &Paths<'_>) -> Result<Pending, String> {
+    match crate::read(&pending_path(paths)?).map_err(|e| e.kind().to_string())? {
+        None => Ok(Pending::new()),
+        Some(raw) => serde_json::from_slice(&raw).map_err(|e| e.to_string()),
+    }
 }
 fn write_pending(paths: &Paths<'_>, pending: &Pending) -> Result<(), String> {
     let path = pending_path(paths)?;
@@ -536,6 +536,8 @@ struct Swap<'a> {
     source: &'a BTreeMap<String, Value>,
     target: &'a BTreeMap<String, Value>,
     pending: Pending,
+    /// O registro ilegível não autoriza troca nem escrita.
+    readable: bool,
 }
 impl Swap<'_> {
     /// Plugins do catálogo que só a conta de destino tem.
@@ -579,7 +581,7 @@ impl Saved {
         let replaceable = |item: &Value| {
             !bundled(item) && origin(item, paths.home).is_some_and(|o| matches!(o.0.as_str(), "git" | "local"))
         };
-        if !replaceable(entry) || !replaceable(current) {
+        if !swap.readable || !replaceable(entry) || !replaceable(current) {
             return Err(refused);
         }
         for id in swap.only_in_target(name) {
@@ -617,7 +619,7 @@ impl Saved {
             };
             Ok(Self { section, root })
         };
-        save().map_err(|_| refused)
+        save().map_err(|error| json!({"marketplace":name,"error":error}))
     }
     /// Só a seção do catálogo volta: o resto do `config.toml` pode ter mudado durante a troca.
     async fn restore(&self, paths: &Paths<'_>, name: &str, native: &impl PluginsNative) -> Result<(), String> {
@@ -627,10 +629,21 @@ impl Saved {
                 std::fs::remove_dir_all(&fresh).map_err(|e| e.to_string())?;
             }
             copy_tree(copy, &fresh)?;
-            if root.exists() {
-                std::fs::remove_dir_all(root).map_err(|e| e.to_string())?;
+            let aside = root.with_extension("hangar-replaced");
+            if aside.exists() {
+                std::fs::remove_dir_all(&aside).map_err(|e| e.to_string())?;
             }
-            std::fs::rename(&fresh, root).map_err(|e| e.to_string())?;
+            let moved = root.exists();
+            if moved {
+                std::fs::rename(root, &aside).map_err(|e| e.to_string())?;
+            }
+            if let Err(error) = std::fs::rename(&fresh, root) {
+                if moved {
+                    let _ = std::fs::rename(&aside, root);
+                }
+                return Err(error.to_string());
+            }
+            let _ = std::fs::remove_dir_all(&aside);
         }
         let private = private_dir(paths)?;
         let mut plan = |_: &Value| {
@@ -872,7 +885,9 @@ async fn undo(
     let restored = saved.restore(paths, name, native).await.is_ok();
     if restored {
         swap.pending.remove(name);
-        let _ = write_pending(paths, &swap.pending);
+        if write_pending(paths, &swap.pending).is_err() {
+            issues.push(issue("codex_account_plugin_config_failed", json!({"error":"OSError"})));
+        }
     }
     let code = if restored {
         "codex_account_plugin_origin_conflict"
@@ -911,9 +926,14 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
             }
         };
     let before = target_items.clone();
-    let mut swap = Swap { source: &source_items, target: &before, pending: read_pending(&paths) };
-    let mut unconfirmed = BTreeSet::new();
     let mut issues = Vec::new();
+    let pending = read_pending(&paths);
+    if pending.is_err() {
+        issues.push(issue("codex_account_state_invalid", json!({})));
+    }
+    let readable = pending.is_ok();
+    let mut swap = Swap { source: &source_items, target: &before, pending: pending.unwrap_or_default(), readable };
+    let mut unconfirmed = BTreeSet::new();
     let previous_plugins = manifest["plugins"].as_object().unwrap();
     let mut desired = BTreeMap::new();
     let mut managed = Map::new();
@@ -974,6 +994,9 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
         )
         .await
         {
+            if swap.pending.contains_key(name) {
+                unconfirmed.insert(name.to_owned());
+            }
             preserve(id, &mut managed);
             continue;
         }

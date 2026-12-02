@@ -26,7 +26,8 @@ export function CodexHookRow({ hook, busy, onChange }: { hook: CodexHook; busy: 
         {reason ? <Text style={[styles.small, { color: c.muted }]}>{reason}</Text> : null}
       </View>
       {/* O ligado que o Codex não roda ainda pode ser desligado. */}
-      <Switch value={hook.enabled} disabled={busy || (!!reason && !hook.enabled)} onValueChange={onChange} accessibilityLabel={hook.name} />
+      <Switch value={hook.enabled} disabled={busy || (!!reason && !hook.enabled)} onValueChange={onChange} accessibilityLabel={hook.name}
+        accessibilityHint={reason || undefined} />
     </View>
   );
 }

@@ -34,7 +34,10 @@ pub(super) async fn refresh(home: &Path, env: &BTreeMap<String, String>) -> bool
 
 async fn refresh_within(home: &Path, env: &BTreeMap<String, String>, limit: Duration) -> bool {
     if !schedule::catalogs_due(age(home, MARKER), age(home, ATTEMPT)) { return false; }
-    let Some(codex) = crate::runtime::process::resolve_program("codex", env) else { return false };
+    let Some(codex) = crate::runtime::process::resolve_program("codex", env) else {
+        tracing::info!("codex fora do PATH: catálogos não conferidos");
+        return false;
+    };
     mark(home, ATTEMPT);
     let mut command = tokio::process::Command::new(codex);
     command.args(["plugin", "marketplace", "upgrade", "--json"]).env_clear().envs(env)

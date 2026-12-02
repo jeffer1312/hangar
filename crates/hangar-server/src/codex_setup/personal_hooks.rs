@@ -119,7 +119,10 @@ pub async fn handle(state: Arc<AppState>, mut request: Request) -> Response {
         match tokio::task::spawn_blocking(move || set(&directory, &id, on)).await {
             Ok(Ok(true)) => {}
             Ok(Ok(false)) => return refused(StatusCode::UNPROCESSABLE_ENTITY, "erro_codex_hook_unknown", "o hook não existe mais no Claude"),
-            _ => return crate::http_cors::internal_error(),
+            failed => {
+                tracing::warn!(code = "codex_personal_hooks_write", ?failed, "a escolha do hook não foi gravada");
+                return crate::http_cors::internal_error();
+            }
         }
         match state.codex_setup_service() {
             // A rodada em curso pode ter lido a escolha anterior, e as adicionais são da manutenção.
@@ -129,12 +132,16 @@ pub async fn handle(state: Arc<AppState>, mut request: Request) -> Response {
                     tracing::warn!(code = "codex_personal_hooks_round", %error, "a escolha foi gravada, mas a integração não começou");
                 }
             }
-            Err(_) => return crate::http_cors::internal_error(),
+            // A escolha já está gravada: a próxima rodada a aplica.
+            Err(error) => tracing::warn!(code = "codex_personal_hooks_round", %error, "a escolha foi gravada, mas a integração não começou"),
         }
     }
     match tokio::task::spawn_blocking(move || list(&home)).await {
         Ok(Ok(hooks)) => crate::session_write::json_response(StatusCode::OK, json!({"hooks": hooks})),
-        _ => crate::http_cors::internal_error(),
+        failed => {
+            tracing::warn!(code = "codex_personal_hooks_read", failed = ?failed.map(|read| read.map(|hooks| hooks.len())), "hooks pessoais ilegíveis");
+            crate::http_cors::internal_error()
+        }
     }
 }
 

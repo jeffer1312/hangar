@@ -115,7 +115,9 @@ pub(crate) async fn run(target: &Target<'_>, screen: &dyn Screen) -> Result<(), 
         report(&first, screen);
         if !matches!(state_of(&first), Some("ready" | "ok" | "running" | "executando")) {
             // Só pede: o servidor refaz ao fundo, e esta abertura usa o que está gravado.
-            let _ = ask(&target.server, reqwest::Method::POST, &path).await;
+            if let Err(failed) = ask(&target.server, reqwest::Method::POST, &path).await {
+                screen.say(&format!("o novo preparo não foi pedido ({})", reason(failed)));
+            }
         }
         return Ok(());
     }

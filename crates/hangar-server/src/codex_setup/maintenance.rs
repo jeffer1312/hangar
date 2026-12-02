@@ -33,7 +33,10 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
     for account in accounts {
         // A primeira vez de uma conta é da abertura, que a espera.
         if !AccountService::prepared(&account) { continue; }
-        let Ok(key) = AccountKey::new(Provider::Codex, &account.home) else { continue };
+        let Ok(key) = AccountKey::new(Provider::Codex, &account.home) else {
+            tracing::warn!(code = "codex_maintenance_key", account = %account.id, "pasta da conta Codex ilegível; manutenção pulada");
+            continue;
+        };
         let busy = match &service.runtime { Some(runtime) => runtime.codex_working(&key).await, None => false };
         if busy {
             let since = *waiting.entry(key.clone()).or_insert_with(Instant::now);

@@ -470,7 +470,11 @@ impl AccountService {
                 }
             });
             // Quem espera é a abertura: instruções lentas terminam ao fundo.
-            let _ = tokio::time::timeout(PROJECT_WAIT, project).await;
+            match tokio::time::timeout(PROJECT_WAIT, project).await {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) => tracing::warn!(code="codex_project_instructions_failed", %error, "a tarefa das instruções do projeto caiu"),
+                Err(_) => tracing::info!(code="codex_project_instructions_late", "instruções do projeto seguem ao fundo"),
+            }
             return Ok(self.preparation_status(account, &bridge).await);
         }
         let (service, account) = (self.clone(), account.clone());
