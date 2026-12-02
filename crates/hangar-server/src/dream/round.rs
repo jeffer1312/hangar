@@ -67,7 +67,7 @@ pub struct RunRecord {
     pub last_dream_before: Option<DateTime<Utc>>,
     /// As sessões que esperavam antes desta rodada: o Desfazer as devolve com os cursores.
     #[serde(default)]
-    pub deferred_before: BTreeSet<String>,
+    pub deferred_before: BTreeMap<String, DateTime<Utc>>,
 }
 
 /// Solta a marca de rodada em andamento mesmo se a tarefa cair no meio.
@@ -142,8 +142,12 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
 
     // Janela fixa: um projeto que nunca sonhou não aparece no estado, e a data de outro projeto
     // esconderia as sessões dele. O que já foi lido sai por projeto, em `dream_one`.
-    let since = now - Duration::days(budget::FIRST_DREAM_DAYS);
+    // Sessão adiada entra mesmo fora da janela, senão a que esperou mais some sem ser lida.
+    let window = now - Duration::days(budget::FIRST_DREAM_DAYS);
+    let since = state.projects.values().filter(|p| p.enabled).flat_map(|p| p.deferred.values()).min().map_or(window, |t| (*t).min(window));
     let mut sessions = collect_sessions(st, &me, since).await?;
+    let waiting: HashSet<String> = state.projects.values().flat_map(|p| p.deferred.keys().cloned()).collect();
+    sessions.retain(|(machine, s)| s.mtime >= window || waiting.contains(&format!("{machine}/{}", s.path)));
     resolve_roots(st, &mut state, &mut sessions);
     let groups = group(&state, sessions);
     let week_start = weekly(st).await;
@@ -294,7 +298,7 @@ async fn night(st: &AppState, start: &[(PathBuf, f64)]) -> Vec<(PathBuf, f64)> {
     let now = weekly(st).await;
     let room = budget::night_room(start, &now);
     if room.len() < now.len() {
-        st.diag.record_line(json!({"evento": "dream.night_cap", "nivel": "info", "contas": now.len() - room.len()}));
+        st.diag.record_line(json!({"evento": "dream.night_cap", "nivel": "info", "accounts": now.len() - room.len()}));
     }
     room
 }
@@ -364,11 +368,11 @@ async fn dream_one(
     let mut unread_sessions = Vec::new();
     let mut places: BTreeSet<(String, String)> = BTreeSet::new();
     for (machine, s) in &list {
-        places.insert((machine.clone(), s.root.clone().unwrap_or_default()));
         let cursor_key = format!("{machine}/{}", s.path);
+        places.insert((machine.clone(), s.root.clone().unwrap_or_default()));
         // Já lida e sem mudança desde o último sonho do projeto: nem relê o arquivo. A que ficou
         // para depois volta mesmo parada.
-        if ps.last_dream_at.is_some_and(|t| s.mtime <= t) && state.cursors.contains_key(&cursor_key) && !ps.deferred.contains(&cursor_key) {
+        if ps.last_dream_at.is_some_and(|t| s.mtime <= t) && state.cursors.contains_key(&cursor_key) && !ps.deferred.contains_key(&cursor_key) {
             continue;
         }
         let from = state.cursors.get(&cursor_key).copied().unwrap_or(0);
@@ -391,11 +395,13 @@ async fn dream_one(
             Ok((parts, end, part_ends)) => pieces.push(Piece { cursor_key, mtime: s.mtime, parts, end, part_ends }),
             Err(e) => {
                 st.diag.record_line(json!({"evento": "dream.transcript_failed", "nivel": "aviso", "maquina": machine, "codigo": super::code_of(&e)}));
-                unread_sessions.push(cursor_key);
+                unread_sessions.push((cursor_key, s.mtime));
             }
         }
     }
-    if pieces.is_empty() || (pieces.len() < 3 && !forced) {
+    // Sessão que ficou para depois não espera juntar três novas.
+    let waiting = pieces.iter().any(|p| ps.deferred.contains_key(&p.cursor_key));
+    if pieces.is_empty() || (pieces.len() < 3 && !forced && !waiting) {
         return Ok(None);
     }
 
@@ -525,7 +531,7 @@ async fn dream_one(
     if record.places.iter().any(|p| p.written) {
         entry.last_dream_at = Some(ctx.now);
         let whole: BTreeSet<usize> = advanced.iter().filter(|a| a.whole).map(|a| a.piece).collect();
-        entry.deferred = pieces.iter().enumerate().filter(|(i, _)| !whole.contains(i)).map(|(_, p)| p.cursor_key.clone()).chain(unread_sessions).collect();
+        entry.deferred = pieces.iter().enumerate().filter(|(i, _)| !whole.contains(i)).map(|(_, p)| (p.cursor_key.clone(), p.mtime)).chain(unread_sessions).collect();
     }
     if let Some(rate) = budget::measured_usd_per_char(outcome.analyzer_usd, outcome.analyzed_chars) {
         entry.usd_per_char = Some(rate);
@@ -534,7 +540,7 @@ async fn dream_one(
     entry.last_run_id = Some(ctx.run_id.into());
     entry.last_error = failure;
     st.diag.record_line(json!({"evento": "dream.project_done", "nivel": "info", "projeto": pid, "custo_usd": cost,
-        "notas": outcome.files.len(), "aposentadas": outcome.retired, "sessoes": advanced.iter().filter(|a| a.whole).count(), "sessoes_adiadas": pieces.len() - advanced.iter().filter(|a| a.whole).count()}));
+        "notas": outcome.files.len(), "aposentadas": outcome.retired, "sessoes": advanced.iter().filter(|a| a.whole).count(), "deferred_sessions": pieces.len() - advanced.iter().filter(|a| a.whole).count()}));
     Ok(Some(NoteCounts::between(&base, &outcome.files)))
 }
 

@@ -1,7 +1,7 @@
 //! O que o sonho lembra entre rodadas: até onde leu cada sessão, o gasto do mês e o último resultado
 //! de cada projeto. Só a máquina que sonha tem este arquivo.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
@@ -36,10 +36,10 @@ pub struct ProjectState {
     /// Custo medido dos analisadores por caractere na última rodada; `None` usa a taxa de partida.
     #[serde(default)]
     pub usd_per_char: Option<f64>,
-    /// Sessões (chave do cursor) que ficaram para a próxima noite: são relidas mesmo sem mudar desde
-    /// o último sonho.
+    /// Sessões que ficaram para a próxima noite (chave do cursor → mtime): são relidas mesmo sem
+    /// mudar desde o último sonho e entram no inventário mesmo fora da janela.
     #[serde(default)]
-    pub deferred: BTreeSet<String>,
+    pub deferred: BTreeMap<String, DateTime<Utc>>,
 }
 
 impl Default for ProjectState {
@@ -52,7 +52,7 @@ impl Default for ProjectState {
             last_run_id: None,
             last_error: None,
             usd_per_char: None,
-            deferred: BTreeSet::new(),
+            deferred: BTreeMap::new(),
         }
     }
 }

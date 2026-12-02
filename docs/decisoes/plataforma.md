@@ -6116,7 +6116,9 @@ que só aquela máquina tem); a escolha das sessões usa o custo medido do proje
 sessões pequenas superestima as grandes e travaria o projeto), e a sessão maior que o teto anda parte a
 parte: o leitor diz até que evento cada parte cobre e o cursor para no fim da última parte analisada
 em sequência (máquina que ainda não manda `part_end` só anda inteira); o Desfazer devolve também a
-lista de adiadas; sessão cuja leitura falha na noite também fica pendente; e um lugar gravado basta para o cursor andar: a
+lista de adiadas; sessão cuja leitura falha na noite também fica pendente; a adiada entra no
+inventário mesmo fora da janela de 14 dias e não espera juntar três sessões novas; com menos entradas
+que as chamadas simultâneas, cada chamada recebe uma fatia maior do teto; e um lugar gravado basta para o cursor andar: a
 máquina que falhou tem a memória lida de novo na rodada seguinte e recebe a gravação ali.
 
 Chave sem crédito e conta no limite (01/12/2026). Desde 25/11 a chave do sonho responde "Credit
@@ -6136,7 +6138,8 @@ de casos (`feedback-pr-do-hangar.md` com 45 KB de entradas "2026-11-09: …"). D
 regra, o porquê e como aplicar, ou o estado atual do trabalho, nunca a história de cada sessão; o
 histórico de trabalho fechado fica no git; nota até 6 KB; alvo de 90 notas, crescendo 30% até ele e
 encolhendo no máximo 15% por noite acima dele (juntar tudo numa noite estoura os 20 min do
-organizador); o organizador recebe no pedido as 8 maiores notas acima de 6 KB para condensar primeiro.
+organizador); condensar é só do organizador, que roda sozinho (os analisadores rodam quatro por vez
+sobre a mesma pasta); o organizador recebe no pedido as 8 maiores notas acima de 6 KB para condensar primeiro.
 Teto da noite na conta (01/12/2026): o teto em dólar não diz quanto da semana a conta perde. Antes de
 cada projeto e da passada do usuário a cota é relida (o cache dura 5 min e um projeto leva mais), e a
 conta que já subiu 3 pontos da janela de 7 dias desde o começo da rodada sai da escolha

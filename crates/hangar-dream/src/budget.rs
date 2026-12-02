@@ -106,9 +106,10 @@ pub fn night_room(start: &[(PathBuf, f64)], now: &[(PathBuf, f64)]) -> Vec<(Path
 
 /// Teto de uma chamada de analisador: o que resta da parte deles dividido pelas chamadas que podem
 /// estar rodando juntas, com folga porque o CLI só para entre um turno e outro.
-pub fn analyzer_call_cap(cap_usd: f64, spent_usd: f64) -> f64 {
+/// `inputs` é quantas entradas a rodada tem: com menos que `MAX_PARALLEL` cada uma recebe mais.
+pub fn analyzer_call_cap(cap_usd: f64, spent_usd: f64, inputs: usize) -> f64 {
     let left = cap_usd * (1.0 - ORGANIZER_SHARE) - spent_usd;
-    (left / MAX_PARALLEL as f64 * 0.8).max(0.0)
+    (left / inputs.clamp(1, MAX_PARALLEL) as f64 * 0.8).max(0.0)
 }
 
 pub fn organizer_call_cap(cap_usd: f64, spent_usd: f64) -> f64 {
@@ -207,9 +208,12 @@ mod tests {
 
     #[test]
     fn call_caps_never_add_up_past_the_project_cap() {
-        let per_call = analyzer_call_cap(15.0, 0.0);
+        let per_call = analyzer_call_cap(15.0, 0.0, 10);
         assert!(per_call * MAX_PARALLEL as f64 <= 15.0 * (1.0 - ORGANIZER_SHARE));
-        assert_eq!(analyzer_call_cap(15.0, 20.0), 0.0);
+        assert_eq!(analyzer_call_cap(15.0, 20.0, 10), 0.0);
+        // Entrada sozinha não fica presa à fatia de quatro chamadas simultâneas.
+        assert_eq!(analyzer_call_cap(15.0, 0.0, 1), analyzer_call_cap(15.0, 0.0, 10) * MAX_PARALLEL as f64);
+        assert!(analyzer_call_cap(15.0, 0.0, 1) <= 15.0 * (1.0 - ORGANIZER_SHARE));
         assert!(organizer_call_cap(15.0, 10.0) <= 5.0);
     }
 }

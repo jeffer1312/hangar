@@ -361,7 +361,7 @@ pub async fn dream_project(job: &Job<'_>, payer: &Payer<'_>, model: &dyn Model) 
         }
         fs::write(inputs.join(&input.name), (job.scrub)(&input.text))?;
     }
-    let cap = job.cap_usd;
+    let (cap, inputs_total) = (job.cap_usd, job.inputs.len());
     // As obrigatórias primeiro: o teto acaba nas transcrições do fim, que podem esperar.
     let mut order: Vec<usize> = (0..job.inputs.len()).collect();
     order.sort_by_key(|&i| !job.inputs[i].required);
@@ -373,7 +373,7 @@ pub async fn dream_project(job: &Job<'_>, payer: &Payer<'_>, model: &dyn Model) 
             let input = &job.inputs[i];
             let prompt = ANALYZER.replace("{input}", &format!("inputs/{}", input.name));
             Box::pin(async move {
-                let result = payer.call(model, CallKind::Analyzer, &input.name, ANALYZER_MODEL, &prompt, job.workdir, move |spent| analyzer_call_cap(cap, spent)).await;
+                let result = payer.call(model, CallKind::Analyzer, &input.name, ANALYZER_MODEL, &prompt, job.workdir, move |spent| analyzer_call_cap(cap, spent, inputs_total)).await;
                 (i, result)
             })
         })

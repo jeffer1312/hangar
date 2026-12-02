@@ -50,7 +50,7 @@ For your input:
 - Link rather than merge, and never rename or move files: merging and renaming are the organizer's job, after every analyzer is done.
 - A file whose whole content is `MOVED TO [[slug]]` is retired: add to the file it names.
 - Every file you touch or create has its line in `MEMORY.md`.
-- Drop first-person narration and dead-end hypotheses. Keep each file under 6 KB: past that, condense what is there before adding.
+- Drop first-person narration and dead-end hypotheses. Keep what you add short. Never rewrite a whole file to shorten it: other agents are editing it now, and condensing is the organizer's job after you.
 
 Work in as few turns as you can: every turn resends your whole context. Read the input once. Make independent calls together in one turn (several memory reads, edits to different files). Read each changed file back once, in a later turn.
 
