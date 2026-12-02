@@ -108,31 +108,24 @@ fn scan_peers(cx: &Ctx, all: bool, out: &mut dyn Write, err: &mut dyn Write) {
         }),
     ));
     let mut changes = peer_reach::Changes::new();
-    let mut answered = false;
     for ((peer, skip), fetched) in peers.iter().zip(&skipped).zip(answers) {
         let id = peer.peer.as_deref().unwrap_or("");
         let mut lines = Vec::new();
         let mut warnings = Vec::new();
         match (skip, fetched) {
             (_, Some(fetched)) => {
-                let outcome = peer_reach::outcome(&fetched);
-                answered |= outcome == peer_reach::Outcome::Up;
-                peer_reach::observe(&memory, &mut changes, id, &peer.base, outcome, now);
+                peer_reach::observe(&memory, &mut changes, id, &peer.base, peer_reach::outcome(&fetched), now);
                 if let Ok(body) = crate::http::report(peer, fetched, &mut warnings) {
                     peer_lines(peer, &body, &mut lines, &mut warnings);
                 }
             }
             (Some(down), None) => {
-                let _ = writeln!(warnings, "{}", peer_reach::notice(id, down, &chrono::Local));
+                let _ = writeln!(warnings, "{}", peer_reach::notice(id, down, now, &chrono::Local));
             }
             (None, None) => {}
         }
         let _ = out.write_all(&lines);
         let _ = err.write_all(&warnings);
-    }
-    // Ninguém respondeu: pode ser a rede daqui, e lembrar esconderia máquinas vivas quando ela voltar.
-    if !answered {
-        changes.retain(|_, change| change.is_none());
     }
     // A memória só poupa tempo: gravar mal não muda a lista.
     if let Err(error) = peer_reach::save(&file, &changes) {

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use chrono::{TimeZone, Timelike};
+use chrono::{Datelike, TimeZone, Timelike};
 use serde_json::{Map, Value, json};
 
 use crate::http::{Failure, Fetched};
@@ -13,6 +13,11 @@ use crate::http::{Failure, Fetched};
 /// Espera depois da n-ésima falha seguida, em segundos; o último degrau se repete. É a mesma
 /// escada dos apps para servidor fora do ar.
 const LADDER: [u64; 9] = [2, 5, 30, 60, 120, 240, 300, 600, 1800];
+
+/// Queda com menos de um dia não espera mais que 30 s, como nos apps: a máquina estava de pé há
+/// pouco, e a falha pode ser o aparelho suspenso ou a rede daqui.
+const RECENT: u64 = 24 * 3600;
+const RECENT_CEILING: u64 = 30;
 
 /// Uma máquina que não respondeu: a base em que caiu, quantas vezes seguidas, desde quando e
 /// quando volta a ser tentada (segundos da época Unix).
@@ -61,8 +66,7 @@ pub(crate) fn outcome(fetched: &Fetched) -> Outcome {
 
 /// A memória do disco; ausente ou ilegível é memória vazia, e entrada torta fica de fora.
 pub(crate) fn load(path: &Path) -> Memory {
-    // Leitura simples: no Windows o `read_replaced` esperaria ~50 ms pelo arquivo ausente, que é o
-    // caso comum, e perder a memória no instante de uma troca só faz tentar a máquina.
+    // Leitura simples: no Windows o `read_replaced` espera pelo arquivo ausente, que é o caso comum, e perder a memória no instante de uma troca só faz tentar a máquina.
     let Ok(bytes) = std::fs::read(path) else { return Memory::new() };
     let Ok(Value::Object(entries)) = serde_json::from_slice::<Value>(&bytes) else { return Memory::new() };
     entries.iter().filter_map(|(id, entry)| Some((id.clone(), decode(entry)?))).collect()
@@ -90,7 +94,11 @@ pub(crate) fn fail(previous: Option<&Down>, base: &str, now: u64) -> Down {
         Some(down) => (down.failures.saturating_add(1), down.since),
         None => (1, now),
     };
-    Down { base: base.to_owned(), failures, since, retry_at: now.saturating_add(delay(failures)) }
+    let mut wait = delay(failures);
+    if now.saturating_sub(since) < RECENT {
+        wait = wait.min(RECENT_CEILING);
+    }
+    Down { base: base.to_owned(), failures, since, retry_at: now.saturating_add(wait) }
 }
 
 /// Anota o desfecho de um pedido feito nesta varredura.
@@ -138,19 +146,21 @@ pub(crate) fn save(path: &Path, changes: &Changes) -> io::Result<()> {
 }
 
 /// O aviso da máquina pulada, no lugar do "fora do ar" de quem foi tentado.
-pub(crate) fn notice<Tz: TimeZone>(id: &str, down: &Down, zone: &Tz) -> String {
+pub(crate) fn notice<Tz: TimeZone>(id: &str, down: &Down, now: u64, zone: &Tz) -> String {
     format!(
         "⚠ servidor '{id}' fora do ar desde {} (próxima tentativa às {}; --list-all tenta agora)",
-        hour_minute(down.since, zone),
-        hour_minute(down.retry_at, zone)
+        moment(down.since, now, zone),
+        moment(down.retry_at, now, zone)
     )
 }
 
-fn hour_minute<Tz: TimeZone>(epoch: u64, zone: &Tz) -> String {
-    let seconds = i64::try_from(epoch).unwrap_or(i64::MAX);
-    match zone.timestamp_opt(seconds, 0).single() {
-        Some(moment) => format!("{:02}:{:02}", moment.hour(), moment.minute()),
-        None => "??:??".to_owned(),
+/// Hora local, com o dia na frente quando não é hoje.
+fn moment<Tz: TimeZone>(epoch: u64, now: u64, zone: &Tz) -> String {
+    let local = |epoch: u64| zone.timestamp_opt(i64::try_from(epoch).unwrap_or(i64::MAX), 0).single();
+    match (local(epoch), local(now)) {
+        (Some(at), Some(today)) if at.date_naive() == today.date_naive() => format!("{:02}:{:02}", at.hour(), at.minute()),
+        (Some(at), _) => format!("{:02}/{:02} {:02}:{:02}", at.day(), at.month(), at.hour(), at.minute()),
+        (None, _) => "??:??".to_owned(),
     }
 }
 
@@ -170,17 +180,30 @@ mod tests {
     }
 
     #[test]
-    fn each_failure_in_a_row_climbs_one_step_up_to_thirty_minutes() {
+    fn a_fall_younger_than_a_day_waits_at_most_thirty_seconds() {
         let mut previous: Option<Down> = None;
         let mut waits = Vec::new();
-        for now in 1_000..1_011 {
+        for now in 1_000..1_006 {
             let next = fail(previous.as_ref(), BASE, now);
             waits.push(next.retry_at - now);
             assert_eq!(next.since, 1_000, "o início da queda não anda");
             previous = Some(next);
         }
-        assert_eq!(waits, [2, 5, 30, 60, 120, 240, 300, 600, 1800, 1800, 1800]);
-        assert_eq!(previous.map(|down| down.failures), Some(11));
+        assert_eq!(waits, [2, 5, 30, 30, 30, 30]);
+        assert_eq!(previous.map(|down| down.failures), Some(6));
+    }
+
+    #[test]
+    fn a_fall_older_than_a_day_climbs_one_step_up_to_thirty_minutes() {
+        let day_later = 1_000 + 86_400;
+        let waits: Vec<u64> = (1..=11).map(|failures| {
+            let previous = down(failures - 1, 1_000, 0);
+            let next = fail((failures > 1).then_some(&previous), BASE, day_later);
+            next.retry_at - day_later
+        }).collect();
+        assert_eq!(waits[1..], [5, 30, 60, 120, 240, 300, 600, 1800, 1800, 1800]);
+        let one_second_short = fail(Some(&down(8, 1_000, 0)), BASE, day_later - 1);
+        assert_eq!(one_second_short.retry_at - (day_later - 1), 30, "ainda dentro do dia");
     }
 
     #[test]
@@ -266,7 +289,14 @@ mod tests {
     #[test]
     fn the_notice_says_since_when_and_the_next_try_in_local_time() {
         let zone = chrono::FixedOffset::west_opt(3 * 3600).unwrap();
-        let line = notice("morta", &down(3, 1_700_000_000, 1_700_000_600), &zone);
+        let line = notice("morta", &down(3, 1_700_000_000, 1_700_000_600), 1_700_000_300, &zone);
         assert_eq!(line, "⚠ servidor 'morta' fora do ar desde 19:13 (próxima tentativa às 19:23; --list-all tenta agora)");
+    }
+
+    #[test]
+    fn a_moment_on_another_day_carries_the_date() {
+        let zone = chrono::FixedOffset::west_opt(3 * 3600).unwrap();
+        let line = notice("morta", &down(9, 1_700_000_000 - 2 * 86_400, 1_700_001_800), 1_700_000_300, &zone);
+        assert_eq!(line, "⚠ servidor 'morta' fora do ar desde 12/11 19:13 (próxima tentativa às 19:43; --list-all tenta agora)");
     }
 }

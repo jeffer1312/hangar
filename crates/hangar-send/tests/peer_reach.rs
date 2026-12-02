@@ -64,7 +64,7 @@ fn gets(server: &FakeServer) -> usize {
 }
 
 fn skipped_notice(id: &str) -> Regex {
-    Regex::new(&format!(r"^⚠ servidor '{id}' fora do ar desde \d\d:\d\d \(próxima tentativa às \d\d:\d\d; --list-all tenta agora\)\n$")).unwrap()
+    Regex::new(&format!(r"^⚠ servidor '{id}' fora do ar desde (\d\d/\d\d )?\d\d:\d\d \(próxima tentativa às (\d\d/\d\d )?\d\d:\d\d; --list-all tenta agora\)\n$")).unwrap()
 }
 
 #[test]
@@ -79,16 +79,28 @@ fn a_peer_without_answer_is_remembered_for_two_seconds() {
     assert_eq!(memory(&home), json!({"morta": {"base": base, "failures": 1, "since": 1_700_000_000_u64, "retry_at": 1_700_000_002_u64}}));
 }
 
-/// Nenhuma máquina tentada respondeu: pode ser a rede daqui, e nada é lembrado.
+/// Todas fora do ar, ou a única do `peers.json`: cada uma é lembrada, e a espera curta da queda
+/// recente cobre a rede daqui que caiu.
 #[test]
-fn when_no_peer_answers_nothing_is_remembered() {
+fn every_peer_down_is_remembered_even_when_none_answers() {
     let local = local();
     let home = Home::new(local.port, "");
     let (one, two) = (base_of(common::dead_port()), base_of(common::dead_port()));
     let done = home.run(&["--list"], &[], &hosts(&home, &[("um", &one), ("dois", &two)]));
     assert_eq!(done.code, 0, "{}", done.stderr);
     assert_eq!(done.stderr, format!("⚠ servidor 'um' fora do ar ({one})\n⚠ servidor 'dois' fora do ar ({two})\n"));
-    assert!(!reach_file(&home).exists());
+    let entry = |base: &str| json!({"base": base, "failures": 1, "since": NOW, "retry_at": NOW + 2});
+    assert_eq!(memory(&home), json!({"um": entry(&one), "dois": entry(&two)}));
+}
+
+#[test]
+fn the_only_peer_down_is_remembered() {
+    let local = local();
+    let home = Home::new(local.port, "");
+    let base = base_of(common::dead_port());
+    let done = home.run(&["--list"], &[], &host(&home, "morta", &base));
+    assert_eq!(done.code, 0, "{}", done.stderr);
+    assert_eq!(memory(&home), json!({"morta": {"base": base, "failures": 1, "since": NOW, "retry_at": NOW + 2}}));
 }
 
 #[test]
@@ -115,10 +127,14 @@ fn after_the_wait_it_tries_again_and_each_new_failure_climbs_one_step() {
     let base = base_of(common::dead_port());
     let host = hosts(&home, &[("morta", &base), ("viva", &base_of(alive.port))]);
     let tried = format!("⚠ servidor 'morta' fora do ar ({base})\n");
+    // Até um dia de queda a espera para em 30 s; depois sobe pela escada.
+    let steps = [(2_u64, false), (5, false), (30, false), (30, false), (120, true), (240, false), (300, false), (600, false), (1800, false), (1800, false)];
     let mut at = NOW;
-    for (index, wait) in [2_u64, 5, 30, 60, 120, 240, 300, 600, 1800, 1800, 1800].into_iter().enumerate() {
+    for (index, (wait, a_day_later)) in steps.into_iter().enumerate() {
         let failures = u64::try_from(index).unwrap() + 1;
-        if index > 0 {
+        if a_day_later {
+            at = NOW + 86_400;
+        } else if index > 0 {
             // Um segundo antes do fim da espera a máquina ainda é pulada.
             host.set_now(at - 1);
             let done = home.run(&["--list"], &[], &host);
