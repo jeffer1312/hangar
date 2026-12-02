@@ -92,7 +92,7 @@ fn sync_once(
         if !raw.is_empty() {
             let backups = crate::codex_setup::status::root(user_home, home).map_err(|error| error.message)?.join("backups");
             fs::create_dir_all(backups.parent().unwrap_or(&backups)).map_err(|error| error.to_string())?;
-            crate::codex_setup::files::backup(&path, raw.as_bytes(), &backups).map_err(|error| error.to_string())?;
+            crate::codex_setup::files::backup_version(&path, raw.as_bytes(), &backups).map_err(|error| error.to_string())?;
         }
         let current = match fs::read_to_string(&path) {
             Ok(current) => current,

@@ -20,13 +20,15 @@ pub struct Service {
     state:super::phase::State,
     rounds:Mutex<Option<Round>>,
     pub(crate) wake:tokio::sync::Notify,
+    /// Escolha de hook que ainda não chegou às contas adicionais; vale mesmo com a sincronização desligada.
+    pub(crate) hooks_changed:std::sync::atomic::AtomicBool,
     runner:Option<Arc<dyn RoundRunner>>,
     #[cfg(test)]
     before_start:Option<Arc<dyn Fn(&str)+Send+Sync>>,
 }
 impl Service {
     pub fn new(accounts:AccountService,config:RuntimeConfig,repo:PathBuf,runtime:Option<Arc<RuntimeRegistry>>)->Arc<Self>{
-        Arc::new(Self{accounts,config,repo,runtime,mutations:Mutex::new(Mutations::default()),state:super::phase::State::new(status::snapshot()),rounds:Mutex::new(None),wake:tokio::sync::Notify::new(),runner:None,#[cfg(test)] before_start:None})
+        Arc::new(Self{accounts,config,repo,runtime,mutations:Mutex::new(Mutations::default()),state:super::phase::State::new(status::snapshot()),rounds:Mutex::new(None),wake:tokio::sync::Notify::new(),hooks_changed:std::sync::atomic::AtomicBool::new(false),runner:None,#[cfg(test)] before_start:None})
     }
     pub async fn session(self:&Arc<Self>)->Result<Value,String>{
         if super::sync_enabled(&self.config)&&self.needs_reconcile()?{self.start("sessao",false).await}else{self.status()}

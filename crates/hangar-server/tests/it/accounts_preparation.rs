@@ -196,6 +196,40 @@ async fn detached_preparation_keeps_guard_and_force_waits_for_effective_worker()
     assert!(calls.iter().any(|c| c == "inherit:true"));
 }
 #[tokio::test]
+async fn background_refresh_keeps_the_last_result_until_someone_forces() {
+    let root = tempfile::tempdir().unwrap();
+    let service = AccountService::new(environment(root.path()));
+    let release = Arc::new(tokio::sync::Semaphore::new(1));
+    let (_native, mut receive) = bind_native(&service, "ready", Some(release.clone()));
+    let account = service
+        .create(Provider::Codex, "extra", |_| Ok(()))
+        .unwrap();
+    let bridge = bridge();
+    service
+        .prepare(&account, bridge.clone(), false, None)
+        .await
+        .unwrap();
+    assert!(!started(&mut receive).await);
+    settled(&service, &account, &bridge).await;
+    let refresh = tokio::spawn({
+        let (service, account, bridge) = (service.clone(), account.clone(), bridge.clone());
+        async move { service.refresh(&account, bridge).await }
+    });
+    assert!(!started(&mut receive).await);
+    assert_eq!(
+        service.preparation_status(&account, &bridge).await["status"],
+        "ready"
+    );
+    let forced = service
+        .prepare(&account, bridge.clone(), true, None)
+        .await
+        .unwrap();
+    assert_eq!(forced["status"], "running");
+    release.add_permits(2);
+    assert!(started(&mut receive).await);
+    assert_eq!(refresh.await.unwrap().unwrap()["status"], "ready");
+}
+#[tokio::test]
 async fn newer_legacy_state_is_not_hidden_by_coordinator_result() {
     let root = tempfile::tempdir().unwrap();
     let env = environment(root.path());

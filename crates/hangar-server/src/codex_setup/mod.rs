@@ -8,7 +8,6 @@ pub mod import_api;
 pub mod ecc;
 pub mod hooks;
 pub(crate) mod maintenance;
-mod marketplaces;
 pub mod instructions;
 mod instructions_alias;
 pub(crate) mod instructions_imports;

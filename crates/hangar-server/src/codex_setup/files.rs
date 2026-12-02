@@ -86,6 +86,24 @@ pub fn backup(path: &Path, raw: &[u8], root: &Path) -> Result<(), Error> {
     }
     Ok(())
 }
+/// Cópia por conteúdo: cada versão substituída fica, não só a primeira.
+pub fn backup_version(path: &Path, raw: &[u8], root: &Path) -> Result<(), Error> {
+    restricted_directory(root)?;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    match options.open(root.join(format!("{name}.{}.bak", hash(raw)))) {
+        Ok(mut file) => file.write_all(raw)?,
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(e.into()),
+    }
+    Ok(())
+}
 pub fn write(
     path: &Path,
     raw: &[u8],

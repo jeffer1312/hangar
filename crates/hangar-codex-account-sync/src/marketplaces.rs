@@ -5,7 +5,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use hangar_codex_account_sync::schedule;
+use crate::schedule;
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 const MARKER: &str = ".hangar-marketplaces-upgraded";
@@ -28,13 +28,13 @@ fn failed_lines(stderr: &str) -> Vec<String> {
 }
 
 /// `env` é o da conta, com `CODEX_HOME`. Diz se conferiu agora.
-pub(super) async fn refresh(home: &Path, env: &BTreeMap<String, String>) -> bool {
+pub async fn refresh(home: &Path, env: &BTreeMap<String, String>) -> bool {
     refresh_within(home, env, TIMEOUT).await
 }
 
 async fn refresh_within(home: &Path, env: &BTreeMap<String, String>, limit: Duration) -> bool {
     if !schedule::catalogs_due(age(home, MARKER), age(home, ATTEMPT)) { return false; }
-    let Some(codex) = crate::runtime::process::resolve_program("codex", env) else {
+    let Some(codex) = hangar_core::process::resolve_program("codex", env) else {
         tracing::info!("codex fora do PATH: catálogos não conferidos");
         return false;
     };

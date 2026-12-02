@@ -319,7 +319,7 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
     }
     let guard = match service
         .locks
-        .acquire(&key, GuardMode::Exclusive, std::time::Instant::now())
+        .acquire(&key, GuardMode::Exclusive, service.background_deadline(&key))
         .await
     {
         Ok(guard) => guard,

@@ -11,6 +11,7 @@ struct Fake {
     target: PathBuf,
     states: Mutex<BTreeMap<PathBuf, State>>,
     installs: Mutex<Vec<String>>,
+    adds: Mutex<usize>,
     only_target: Mutex<Vec<Value>>,
     orphan: Mutex<bool>,
     fail_install: bool,
@@ -30,6 +31,7 @@ impl Fake {
                 (target.into(), State::default()),
             ])),
             installs: Mutex::new(vec![]),
+            adds: Mutex::new(0),
             only_target: Mutex::new(vec![]),
             orphan: Mutex::new(false),
             fail_install: false,
@@ -104,7 +106,13 @@ impl PluginsNative for Fake {
                     .retain(|market| market["name"] != args[3]);
                 return Ok(json!({}));
             }
+            *self.adds.lock().unwrap() += 1;
             if self.fail_add {
+                // O Codex já tinha começado a gravar a seção nova.
+                let path = account.join("config.toml");
+                if path.exists() {
+                    std::fs::write(&path, json!({"marketplaces":{"market":{"source_type":"git","source":"x","ref":"y"}}}).to_string()).unwrap();
+                }
                 return Err(NativeError {
                     kind: "CodexNativoErro".into(),
                     stderr: String::new(),
@@ -187,6 +195,10 @@ impl PluginsNative for Fake {
                     edit["keyPath"].as_str().unwrap().replace("\".\"", "\",\"")
                 ))
                 .unwrap();
+                if edit["value"].is_null() {
+                    config[&key[0]][&key[1]].as_object_mut().unwrap().remove(&key[2]);
+                    continue;
+                }
                 config[&key[0]][&key[1]][&key[2]] = edit["value"].clone();
                 let mut states = self.states.lock().unwrap();
                 let state = states.get_mut(path.parent().unwrap()).unwrap();
@@ -416,13 +428,36 @@ async fn default_account_origin_replaces_the_target_and_reinstalls() {
 async fn failed_replacement_restores_the_previous_config() {
     let f = Fixture::new();
     let mut fake = f.prepare();
-    divergent_target(&f, &fake);
+    let (p, m) = divergent_target(&f, &fake);
+    let (mut second, mut mine) = (f.plugin(), p.clone());
+    for plugin in [&mut second, &mut mine] {
+        plugin["pluginId"] = json!("second@market");
+        plugin["name"] = json!("second");
+    }
+    fake.set(&f.source, vec![f.plugin(), second], vec![f.marketplace()]);
+    fake.set(&f.target, vec![p, mine], vec![m]);
+    let before: Value = serde_json::from_slice(&std::fs::read(f.target.join("config.toml")).unwrap()).unwrap();
     fake.fail_add = true;
     let result = sync(f.paths(), &json!({}), &fake).await;
+    assert_eq!(*fake.adds.lock().unwrap(), 1, "um catálogo, uma tentativa");
+    let after: Value = serde_json::from_slice(&std::fs::read(f.target.join("config.toml")).unwrap()).unwrap();
+    assert_eq!(after, before);
     assert!(has(&result, "codex_account_plugin_origin_conflict"));
     assert!(has(&result, "codex_account_plugin_marketplace_add_failed"));
     assert_eq!(fake.target().markets[0]["marketplaceSource"]["source"], json!(f.dir.path().join("other")));
     assert!(fake.installs.lock().unwrap().is_empty());
+}
+#[cfg(unix)]
+#[test]
+fn the_saved_catalog_keeps_its_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+    std::fs::create_dir_all(from.join("sub")).unwrap();
+    std::fs::write(from.join("sub/AGENTS.md"), "x").unwrap();
+    std::os::unix::fs::symlink("AGENTS.md", from.join("sub/CLAUDE.md")).unwrap();
+    clone_tree(&from, &to).unwrap();
+    assert_eq!(std::fs::read_link(to.join("sub/CLAUDE.md")).unwrap(), Path::new("AGENTS.md"));
+    assert_eq!(std::fs::read_to_string(to.join("sub/CLAUDE.md")).unwrap(), "x");
 }
 #[tokio::test]
 async fn failed_reinstall_after_a_replacement_is_retried_and_keeps_the_choice() {

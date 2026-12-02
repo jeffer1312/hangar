@@ -334,9 +334,9 @@ async fn write_enabled(
     choices: &BTreeMap<String, bool>,
     native: &impl PluginsNative,
     issues: &mut Vec<Value>,
-) {
+) -> bool {
     if choices.is_empty() {
-        return;
+        return true;
     }
     let private = private_dir(paths);
     let mut plan = |current: &Value| {
@@ -376,6 +376,7 @@ async fn write_enabled(
             json!({"error":"RuntimeError"}),
         ));
     }
+    edited
 }
 fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
     if source.is_symlink() {
@@ -391,6 +392,29 @@ fn copy_tree(source: &Path, target: &Path) -> Result<(), String> {
             let item = item.map_err(|e| e.to_string())?;
             copy_tree(&item.path(), &target.join(item.file_name()))?;
         }
+    }
+    Ok(())
+}
+/// Cópia fiel do catálogo guardado, com os links dele: serve só para desfazer.
+fn clone_tree(source: &Path, target: &Path) -> std::io::Result<()> {
+    if source.is_symlink() {
+        let link = std::fs::read_link(source)?;
+        #[cfg(unix)]
+        return std::os::unix::fs::symlink(link, target);
+        #[cfg(windows)]
+        return if source.is_dir() {
+            std::os::windows::fs::symlink_dir(link, target)
+        } else {
+            std::os::windows::fs::symlink_file(link, target)
+        };
+    }
+    if !source.is_dir() {
+        return std::fs::copy(source, target).map(drop);
+    }
+    std::fs::create_dir_all(target)?;
+    for item in std::fs::read_dir(source)? {
+        let item = item?;
+        clone_tree(&item.path(), &target.join(item.file_name()))?;
     }
     Ok(())
 }
@@ -542,6 +566,8 @@ struct Swap<'a> {
     pending: Pending,
     /// O registro ilegível não autoriza troca nem escrita.
     readable: bool,
+    /// Troca desfeita nesta passada: repetir por plugin só repetiria o download.
+    failed: BTreeSet<String>,
 }
 impl Swap<'_> {
     fn put_back(&mut self, market: &str, prior: Option<BTreeMap<String, bool>>) {
@@ -549,6 +575,13 @@ impl Swap<'_> {
             Some(prior) => self.pending.insert(market.to_owned(), prior),
             None => self.pending.remove(market),
         };
+    }
+    /// O catálogo trocado em que este plugin espera reinstalação.
+    fn market_of(&self, id: &str) -> Option<String> {
+        self.pending
+            .iter()
+            .find(|(_, plugins)| plugins.contains_key(id))
+            .map(|(market, _)| market.clone())
     }
     /// Plugins do catálogo que só a conta de destino tem.
     fn only_in_target(&self, market: &str) -> Vec<&String> {
@@ -625,7 +658,7 @@ impl Saved {
                     if copy.exists() {
                         std::fs::remove_dir_all(&copy).map_err(|e| e.to_string())?;
                     }
-                    copy_tree(&root, &copy)?;
+                    clone_tree(&root, &copy).map_err(|e| e.to_string())?;
                     Some((root, copy))
                 }
                 None => None,
@@ -644,7 +677,7 @@ impl Saved {
             if fresh.exists() {
                 std::fs::remove_dir_all(&fresh).map_err(|e| e.to_string())?;
             }
-            copy_tree(copy, &fresh)?;
+            clone_tree(copy, &fresh).map_err(|e| e.to_string())?;
             let aside = sibling("hangar-replaced");
             if aside.exists() {
                 std::fs::remove_dir_all(&aside).map_err(|e| e.to_string())?;
@@ -662,11 +695,20 @@ impl Saved {
             let _ = std::fs::remove_dir_all(&aside);
         }
         let private = private_dir(paths)?;
-        let mut plan = |_: &Value| {
+        let mut plan = |current: &Value| {
+            // O `add` pode ter criado campos que a seção anterior não tinha.
+            let added = current
+                .get("marketplaces")
+                .and_then(|markets| markets.get(name))
+                .and_then(Value::as_object)
+                .into_iter()
+                .flat_map(Map::keys)
+                .filter(|field| !self.section.contains_key(*field));
             Ok(self
                 .section
                 .iter()
                 .map(|(field, value)| edit(&["marketplaces", name, field], value.clone()))
+                .chain(added.map(|field| edit(&["marketplaces", name, field], Value::Null)))
                 .collect())
         };
         native
@@ -755,6 +797,9 @@ async fn ensure_marketplace(
         .is_some_and(|current| origin(current, paths.home).as_ref() == Some(&expected))
     {
         return true;
+    }
+    if swap.failed.contains(name) {
+        return false;
     }
     let source = entry
         .pointer("/marketplaceSource/source")
@@ -903,6 +948,7 @@ async fn undo(
     issues: &mut Vec<Value>,
 ) {
     let Some(saved) = saved else { return };
+    swap.failed.insert(name.to_owned());
     let restored = saved.restore(paths, name, native).await.is_ok();
     if restored {
         swap.put_back(name, saved.prior.clone());
@@ -953,7 +999,7 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
         issues.push(issue("codex_account_state_invalid", json!({})));
     }
     let readable = pending.is_ok();
-    let mut swap = Swap { source: &source_items, target: &before, pending: pending.unwrap_or_default(), readable };
+    let mut swap = Swap { source: &source_items, target: &before, pending: pending.unwrap_or_default(), readable, failed: BTreeSet::new() };
     let mut unconfirmed = BTreeSet::new();
     let previous_plugins = manifest["plugins"].as_object().unwrap();
     let mut desired = BTreeMap::new();
@@ -1062,6 +1108,13 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
         }
         desired.insert(id.clone(), plugin["enabled"].as_bool().unwrap());
     }
+    // O que a conta tinha no catálogo e não chegou a ser conferido acima continua esperando.
+    unconfirmed.extend(
+        source_items
+            .keys()
+            .filter(|id| !desired.contains_key(*id))
+            .filter_map(|id| swap.market_of(id)),
+    );
     // Os que só esta conta tem no catálogo trocado voltam como estavam.
     let mut own = BTreeMap::new();
     for (market, plugins) in &swap.pending {
@@ -1181,7 +1234,9 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
         }
     }
     write_enabled(&paths, &desired, native, &mut issues).await;
-    write_enabled(&paths, &own, native, &mut issues).await;
+    if !write_enabled(&paths, &own, native, &mut issues).await {
+        unconfirmed.extend(own.keys().filter_map(|id| swap.market_of(id)));
+    }
     if !swap.pending.is_empty() {
         swap.pending.retain(|market, _| unconfirmed.contains(market));
         if write_pending(&paths, &swap.pending).is_err() {

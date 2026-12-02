@@ -463,10 +463,13 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   (nunca a menos de 10 min da anterior): catálogos, integração da padrão e herança das adicionais,
   nessa ordem. Só em conta já preparada; com turno em andamento espera até 6 h. Integração e herança
   obedecem a `sync_enabled()`; os catálogos, não. O botão Reconciliar força. Fonte inválida nunca
-  significa remoção. Ver [integração sem espera](#integração-do-codex-sem-espera-02122026).
+  significa remoção. Enquanto ela roda, a conta mostra o resultado anterior, e login, saída e
+  exclusão esperam até 20 s pela guarda em vez de recusar. Catálogo e escolha de hooks moram no
+  `hangar-codex-account-sync` (`marketplaces`, `personal_hooks`). Ver [integração sem espera](#integração-do-codex-sem-espera-02122026).
 - **Hook pessoal do Claude só vai ao Codex quando a pessoa o liga, um a um**
   (`~/.hangar/codex-personal-hooks.json`, `GET/POST /api/harness/codex/hooks`, só do dono). Ligar ou
-  desligar pede uma rodada mesmo com a sincronização automática desligada. A escolha é desta máquina e não entra na configuração compartilhada. Hook de plugin e os do Hangar para o
+  desligar pede uma rodada mesmo com a sincronização automática desligada, e a manutenção seguinte
+  leva a escolha às contas adicionais. A escolha é desta máquina e não entra na configuração compartilhada. Hook de plugin e os do Hangar para o
   Codex (`nav-hook`, `guard-tmux`) não dependem dela; `pair-context` sai do Codex. `reason` (`event`, `tool`, `type` ou nulo) segue a
   tabela do Codex: `Edit` e `Write` casam com `apply_patch`; `Read` não existe lá.
 - **Triagem do Claude não atravessa a importação para o Codex.** `skill-suggester.py`,

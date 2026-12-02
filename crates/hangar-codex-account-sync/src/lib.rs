@@ -39,6 +39,8 @@ pub use preferences::{project_preferences, project_trust_edits};
 mod common;
 mod config;
 mod engine;
+pub mod marketplaces;
+pub mod personal_hooks;
 pub mod plugins;
 mod resources;
 pub mod schedule;

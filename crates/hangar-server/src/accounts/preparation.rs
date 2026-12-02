@@ -68,6 +68,8 @@ pub struct PrepareRequest {
 #[derive(Clone)]
 pub struct PreparationState {
     pub running: bool,
+    /// Manutenção: o resultado anterior segue publicado enquanto ela roda.
+    pub background: bool,
     pub force_pending: bool,
     pub result: Value,
 }
@@ -78,6 +80,7 @@ pub const PREPARED_MARKER: &str = ".hangar-prepared-v1";
 const PARTIAL_RETRY: Duration = Duration::from_secs(300);
 /// Abaixo dos 5 s que o lançador dá a cada pedido.
 const PROJECT_WAIT: Duration = Duration::from_secs(2);
+const BACKGROUND_WAIT: Duration = Duration::from_secs(20);
 
 pub fn running() -> Value {
     json!({"status":"running","trust_pending":false,"issues":[],"etapa":null})
@@ -247,7 +250,7 @@ impl AccountService {
         };
         if let Some(state) = self.preparations.lock().unwrap().get(&key) {
             let mut result = state.result.clone();
-            if state.running && result["etapa"] != "principal" {
+            if state.running && !state.background && result["etapa"] != "principal" {
                 let current = self.stored_status(account, &key);
                 if current["status"] == "running" { result["etapa"] = current["etapa"].clone(); }
             }
@@ -278,6 +281,7 @@ impl AccountService {
                     key.clone(),
                     PreparationState {
                         running: true,
+                        background: false,
                         force_pending: self.force_path(&key).is_ok_and(|path| path.exists()),
                         result: running(),
                     },
@@ -322,12 +326,17 @@ impl AccountService {
     }
     /// Refaz a conta pronta sem forçar a rodada da padrão, e volta quando terminar.
     pub async fn refresh(&self, account: &Account, bridge: AccountsBridge) -> Result<Value, AccountError> {
-        let mut status = self.begin(account, bridge.clone(), false, true, None).await?;
-        while status["status"] == "running" {
+        let key = AccountKey::new(Provider::Codex, &account.home).map_err(|_| AccountError::io())?;
+        self.begin(account, bridge.clone(), false, true, None).await?;
+        while self.preparations.lock().unwrap().get(&key).is_some_and(|state| state.running) {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            status = self.preparation_status(account, &bridge).await;
         }
-        Ok(status)
+        Ok(self.preparation_status(account, &bridge).await)
+    }
+    /// Até quando esperar a guarda exclusiva: a manutenção ao fundo não é motivo de recusa.
+    pub(crate) fn background_deadline(&self, key: &AccountKey) -> std::time::Instant {
+        let background = self.preparations.lock().unwrap().get(key).is_some_and(|state| state.running && state.background);
+        std::time::Instant::now() + if background { BACKGROUND_WAIT } else { Duration::ZERO }
     }
     async fn begin(
         &self,
@@ -362,24 +371,33 @@ impl AccountService {
         } else {
             Value::Null
         };
+        let stored = refresh.then(|| self.stored_status(account, &key));
         {
             let mut states = self.preparations.lock().unwrap();
             if let Some(state) = states.get_mut(&key).filter(|state| state.running) {
                 state.force_pending |= force;
                 if force {
                     Self::persist(&self.force_path(&key)?, &json!(true))?;
+                    if std::mem::take(&mut state.background) {
+                        state.result = running();
+                    }
                 }
                 return Ok(state.result.clone());
             }
             if prepared["status"] == "ready" || (prepared["status"] == "partial" && Self::recent(&marker)) {
                 return Ok(prepared);
             }
+            // Arquivo parado em "running" é de uma rodada que caiu, não um resultado a manter.
+            let previous = stored
+                .map(|stored| states.get(&key).map_or(stored, |state| state.result.clone()))
+                .filter(|value| value["status"] != "running");
             states.insert(
                 key.clone(),
                 PreparationState {
                     running: true,
+                    background: previous.is_some(),
                     force_pending: self.force_path(&key).is_ok_and(|path| path.exists()),
-                    result: running(),
+                    result: previous.unwrap_or_else(running),
                 },
             );
         }
@@ -431,6 +449,7 @@ impl AccountService {
                         result = failed("account_prepare_state_failed");
                     }
                     state.running = false;
+                    state.background = false;
                     state.force_pending = false;
                     state.result = result;
                     return;
@@ -542,7 +561,7 @@ impl AccountService {
         // Obtido antes de gravar `prepare.json`: sem o serviço, nenhuma operação fica registrada.
         let setup = self.codex_preparation_service()?;
         let source = if cwd.is_none() {
-            if let Some(state) = self.preparations.lock().unwrap().get_mut(&key) {
+            if let Some(state) = self.preparations.lock().unwrap().get_mut(&key).filter(|state| !state.background) {
                 state.result["etapa"] = json!("principal");
             }
             Some(setup.clone().update(force).await
@@ -564,7 +583,7 @@ impl AccountService {
         if force {
             self.clear_force(&request.key)?;
         }
-        if let Some(state) = self.preparations.lock().unwrap().get_mut(&request.key) {
+        if let Some(state) = self.preparations.lock().unwrap().get_mut(&request.key).filter(|state| !state.background) {
             state.result["etapa"] = Value::Null;
         }
         let result = if let Some(cwd) = &request.cwd {

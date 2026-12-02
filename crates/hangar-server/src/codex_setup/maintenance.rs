@@ -1,9 +1,9 @@
 //! O que a abertura do Codex esperava: catálogos, integração e herança, ao fundo.
-use super::{marketplaces, service::Service};
+use super::service::Service;
 use crate::accounts::{AccountKey, AccountService, Provider, bridge::AccountsBridge};
 use crate::routes::AppState;
-use hangar_codex_account_sync::schedule;
-use std::{collections::HashMap, sync::Arc};
+use hangar_codex_account_sync::{marketplaces, schedule};
+use std::{collections::HashMap, sync::{Arc, atomic::Ordering}};
 use tokio::time::{Instant, sleep};
 
 /// Só com o servidor pronto; a tarefa do preparo não é desta, e parar esta não a corta no meio de uma escrita.
@@ -30,6 +30,8 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
     };
     accounts.sort_by_key(|account| !account.is_default);
     let mut default_waits = false;
+    let hooks = service.hooks_changed.swap(false, Ordering::SeqCst);
+    let mut missed = false;
     for account in accounts {
         // A primeira vez de uma conta é da abertura, que a espera.
         if !AccountService::prepared(&account) { continue; }
@@ -42,6 +44,7 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
             let since = *waiting.entry(key.clone()).or_insert_with(Instant::now);
             if schedule::defer(busy, since.elapsed()) {
                 default_waits |= account.is_default;
+                missed = true;
                 continue;
             }
         }
@@ -51,11 +54,18 @@ async fn pass(service: &Arc<Service>, bridge: &AccountsBridge, waiting: &mut Has
         // Independe da sincronização: sem isto o app-server da sessão reinstalaria o plugin com ela aberta.
         marketplaces::refresh(&account.home, &env).await;
         // Refazer a adicional começa pela rodada da padrão, que está em uso.
-        if !service.sync_enabled() || default_waits { continue; }
+        if !(service.sync_enabled() || hooks) || default_waits { continue; }
         match service.accounts.refresh(&account, bridge.clone()).await {
-            Ok(status) if status["status"] == "error" => tracing::warn!(code = "codex_maintenance_failed", account = %account.id, "conta Codex não foi atualizada ao fundo"),
+            Ok(status) if status["status"] == "error" => {
+                missed = true;
+                tracing::warn!(code = "codex_maintenance_failed", account = %account.id, "conta Codex não foi atualizada ao fundo");
+            }
             Ok(_) => {}
-            Err(error) => tracing::warn!(code = error.code, account = %account.id, "conta Codex não foi atualizada ao fundo"),
+            Err(error) => {
+                missed = true;
+                tracing::warn!(code = error.code, account = %account.id, "conta Codex não foi atualizada ao fundo");
+            }
         }
     }
+    if hooks && missed { service.hooks_changed.store(true, Ordering::SeqCst); }
 }
