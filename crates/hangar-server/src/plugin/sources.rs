@@ -101,7 +101,7 @@ fn terminal_plugin_key(launched: Option<String>, terminal_key: &str) -> String {
     launched.filter(|key| !key.is_empty()).unwrap_or_else(|| terminal_key.to_owned())
 }
 
-/// A loja do plugin recusou a vida da entrada (outra vida, ou nenhuma) ou não pôde ser lida.
+/// A loja do plugin, ou a das perguntas, recusou a vida da entrada ou não pôde ser usada.
 fn facts_cause(error: ServiceError) -> &'static str {
     if error.0 == "erro_interacao_desatualizada" { "unbound_facts_refused" } else { "unbound_facts_failed" }
 }
