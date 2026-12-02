@@ -1138,7 +1138,7 @@ mod tests {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::write(account_home.join(crate::accounts::storage::CLAUDE_MARKER), "1").unwrap();
         let now_ms = now() * 1000.0;
-        // Retrato real da telemetria: `credential=file`, `access_left=expired`, `login_left=expired`.
+        // Conta com token de acesso e refreshToken já vencidos em disco.
         std::fs::write(
             account_home.join(".credentials.json"),
             json!({"claudeAiOauth":{

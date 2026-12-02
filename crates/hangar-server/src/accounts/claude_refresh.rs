@@ -73,12 +73,17 @@ impl QuickRenewalBackoff {
     const WAITS: [f64; 4] = [1800.0, 3600.0, 7200.0, 21600.0];
 
     pub fn pending(&self, key: &AccountKey, credential: &Value, at: f64) -> bool {
+        self.remaining(key, credential, at).is_some()
+    }
+
+    pub fn remaining(&self, key: &AccountKey, credential: &Value, at: f64) -> Option<f64> {
         let map = self
             .0
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         map.get(key)
-            .is_some_and(|(seen, until, _)| seen == credential && at < *until)
+            .filter(|(seen, until, _)| seen == credential && at < *until)
+            .map(|(_, until, _)| *until - at)
     }
 
     /// Devolve a espera aplicada, em segundos.
@@ -176,6 +181,9 @@ fn loop_action(auth: &Value, at: f64) -> LoopAction {
     {
         return LoopAction::Skip;
     }
+    if !filled(auth, "accessToken") {
+        return LoopAction::RefreshNow;
+    }
     match positive_seconds(auth, "expiresAt") {
         Some(exp) => {
             let left = exp - at;
@@ -185,15 +193,20 @@ fn loop_action(auth: &Value, at: f64) -> LoopAction {
                 LoopAction::Wait(left - CLI_REFRESH_MARGIN_SECS)
             }
         }
-        None if !filled(auth, "accessToken") => LoopAction::RefreshNow,
         None => LoopAction::Skip,
     }
 }
 
-fn next_loop_wait(current: f64, until_window: f64) -> f64 {
-    let target = (until_window + LOOP_WAKE_BUFFER_SECS)
-        .clamp(LOOP_MIN_INTERVAL_SECS, LOOP_MAX_INTERVAL_SECS);
-    current.min(target)
+fn next_loop_wait(until_window: f64) -> f64 {
+    (until_window + LOOP_WAKE_BUFFER_SECS).clamp(LOOP_MIN_INTERVAL_SECS, LOOP_MAX_INTERVAL_SECS)
+}
+
+fn earliest_wake(
+    current: tokio::time::Instant,
+    evaluated_at: tokio::time::Instant,
+    wait_secs: f64,
+) -> tokio::time::Instant {
+    current.min(evaluated_at + Duration::from_secs_f64(wait_secs))
 }
 
 fn oauth(path: &Path) -> Value {
@@ -609,15 +622,17 @@ pub fn start(
 ) {
     let (stop, mut stopped) = tokio::sync::watch::channel(false);
     let task = tokio::spawn(async move {
-        let mut wait = Duration::from_secs(LOOP_INITIAL_DELAY_SECS);
+        let mut wake_at = tokio::time::Instant::now() + Duration::from_secs(LOOP_INITIAL_DELAY_SECS);
+        let loop_retries = QuickRenewalBackoff::default();
         loop {
             tokio::select! { biased;
                 _ = stopped.changed() => break,
-                _ = tokio::time::sleep(wait) => {},
+                _ = tokio::time::sleep_until(wake_at) => {},
             }
-            let mut next_wait = LOOP_MAX_INTERVAL_SECS;
+            let mut next_wake =
+                tokio::time::Instant::now() + Duration::from_secs_f64(LOOP_MAX_INTERVAL_SECS);
             let Ok(accounts) = service.claude_accounts() else {
-                wait = Duration::from_secs_f64(next_wait);
+                wake_at = next_wake;
                 continue;
             };
             for (_, account) in accounts {
@@ -629,29 +644,57 @@ pub fn start(
                 {
                     continue;
                 }
-                match loop_action(&oauth(&account.home), now()) {
+                let evaluated_at = tokio::time::Instant::now();
+                let current_at = now();
+                let before = oauth(&account.home);
+                let key = AccountKey::new(Provider::Claude, &account.home).ok();
+                match loop_action(&before, current_at) {
                     LoopAction::Skip => continue,
                     LoopAction::Wait(until_window) => {
-                        next_wait = next_loop_wait(next_wait, until_window);
+                        next_wake =
+                            earliest_wake(next_wake, evaluated_at, next_loop_wait(until_window));
                         continue;
                     }
                     LoopAction::RefreshNow => {}
                 }
+                if let Some(key) = &key
+                    && let Some(left) = loop_retries.remaining(key, &before, current_at)
+                {
+                    next_wake = earliest_wake(next_wake, evaluated_at, left);
+                    continue;
+                }
                 let result = service
                     .refresh_claude(&account, service.claude_windows.clone(), Some(runtime.clone()), false)
                     .await;
+                let done_at = tokio::time::Instant::now();
+                let done_now = now();
                 service.renewal_event(&account, "laco", if result.is_ok() { "ok" } else { "aviso" },
                     result.err().unwrap_or("renovada"), Value::Null);
-                if result.is_ok()
-                    && let LoopAction::Wait(until_window) = loop_action(&oauth(&account.home), now())
-                {
-                    next_wait = next_loop_wait(next_wait, until_window);
-                }
-                if let Err(reason) = result {
-                    tracing::info!(code = reason, "renovação de conta não concluída");
+                match result {
+                    Ok(()) => {
+                        if let Some(key) = &key {
+                            loop_retries.clear(key);
+                        }
+                        if let LoopAction::Wait(until_window) = loop_action(&oauth(&account.home), done_now) {
+                            next_wake = earliest_wake(next_wake, done_at, next_loop_wait(until_window));
+                        }
+                    }
+                    Err("login-necessario") => {
+                        if let Some(key) = &key {
+                            loop_retries.clear(key);
+                        }
+                        tracing::info!(code = "login-necessario", "renovação de conta não concluída");
+                    }
+                    Err(reason) => {
+                        if let Some(key) = &key {
+                            let wait = loop_retries.failed(key, oauth(&account.home), done_now);
+                            next_wake = earliest_wake(next_wake, done_at, wait);
+                        }
+                        tracing::info!(code = reason, "renovação de conta não concluída");
+                    }
                 }
             }
-            wait = Duration::from_secs_f64(next_wait);
+            wake_at = next_wake;
         }
     });
     (stop, task)
@@ -889,7 +932,7 @@ mod tests {
         fs::create_dir(&account_home).unwrap();
         fs::create_dir(&bin).unwrap();
         let now_ms = now() * 1000.0;
-        // Token ainda válido por 30 min (`access_left=lt1h`, `login_left=ok`): fora da janela de 5 min do CLI.
+        // Token ainda fora da margem em que o CLI renova.
         let fresh = json!({"claudeAiOauth":{
             "accessToken":"valid-access",
             "refreshToken":"valid-refresh",
@@ -924,7 +967,7 @@ mod tests {
         assert!(actions.lock().unwrap().is_empty(), "não pode abrir janela fora da margem do CLI: {:?}", actions.lock().unwrap());
         assert!(!cli_ran.exists(), "não precisa subir o CLI fora da margem de renovação");
 
-        // Dentro da margem do CLI (2 min restantes): a CLI não renova e a janela renova o arquivo.
+        // Dentro da margem do CLI: quando a CLI não renova, a janela assume.
         let near_expiry = json!({"claudeAiOauth":{
             "accessToken":"expiring-access",
             "refreshToken":"valid-refresh",
@@ -987,7 +1030,7 @@ mod tests {
             LoopAction::Skip
         );
 
-        // Token válido por 40 min (`access_left=lt1h`, `login_left=ok`): espera entrar na margem do CLI.
+        // Token válido fora da margem do CLI espera o instante de entrada na janela.
         assert_eq!(
             loop_action(
                 &json!({"accessToken":"a","refreshToken":"r","expiresAt":ms(at + 2400.0),"refreshTokenExpiresAt":future_refresh}),
@@ -995,7 +1038,6 @@ mod tests {
             ),
             LoopAction::Wait(2400.0 - CLI_REFRESH_MARGIN_SECS)
         );
-        // Token válido por 6 min ainda está fora da margem de 5 min do CLI.
         assert_eq!(
             loop_action(
                 &json!({"accessToken":"a","refreshToken":"r","expiresAt":ms(at + 360.0),"refreshTokenExpiresAt":future_refresh}),
@@ -1003,7 +1045,7 @@ mod tests {
             ),
             LoopAction::Wait(360.0 - CLI_REFRESH_MARGIN_SECS)
         );
-        // Dentro da margem (4 min) ou já expirado com refreshToken válido: renova agora.
+        // Dentro da margem ou já expirado com refreshToken válido: renova agora.
         assert_eq!(
             loop_action(
                 &json!({"accessToken":"a","refreshToken":"r","expiresAt":ms(at + 240.0),"refreshTokenExpiresAt":future_refresh}),
@@ -1018,7 +1060,7 @@ mod tests {
             ),
             LoopAction::RefreshNow
         );
-        // Sem accessToken mas com refreshToken válido: renova agora.
+        // Sem accessToken (mesmo com expiresAt futuro) mas com refreshToken válido: renova agora.
         assert_eq!(
             loop_action(
                 &json!({"accessToken":"","refreshToken":"r","expiresAt":0,"refreshTokenExpiresAt":future_refresh}),
@@ -1026,11 +1068,34 @@ mod tests {
             ),
             LoopAction::RefreshNow
         );
+        assert_eq!(
+            loop_action(
+                &json!({"accessToken":"","refreshToken":"r","expiresAt":ms(at + 1800.0),"refreshTokenExpiresAt":future_refresh}),
+                at
+            ),
+            LoopAction::RefreshNow
+        );
 
-        assert_eq!(next_loop_wait(LOOP_MAX_INTERVAL_SECS, 2160.0), 2165.0);
-        assert_eq!(next_loop_wait(LOOP_MAX_INTERVAL_SECS, 10.0), LOOP_MIN_INTERVAL_SECS);
-        assert_eq!(next_loop_wait(LOOP_MAX_INTERVAL_SECS, 40_000.0), LOOP_MAX_INTERVAL_SECS);
-        assert_eq!(next_loop_wait(500.0, 2160.0), 500.0);
+        assert_eq!(next_loop_wait(2160.0), 2165.0);
+        assert_eq!(next_loop_wait(10.0), LOOP_MIN_INTERVAL_SECS);
+        assert_eq!(next_loop_wait(40_000.0), LOOP_MAX_INTERVAL_SECS);
+
+        // O despertar conta a partir da avaliação de cada conta, descontando renovações posteriores.
+        let t0 = tokio::time::Instant::now();
+        let cap = t0 + Duration::from_secs(LOOP_MAX_INTERVAL_SECS as u64);
+        let wake_a = earliest_wake(cap, t0, 65.0);
+        let wake_b = earliest_wake(wake_a, t0 + Duration::from_secs(120), 1800.0);
+        assert_eq!(wake_b, t0 + Duration::from_secs(65));
+
+        // Falhas recuperáveis no laço recuam por conta/credencial e liberam na troca do arquivo.
+        let temp = tempfile::tempdir().unwrap();
+        let key = AccountKey::new(Provider::Claude, temp.path()).unwrap();
+        let retries = QuickRenewalBackoff::default();
+        let cred = json!({"refreshToken":"r"});
+        assert_eq!(retries.failed(&key, cred.clone(), 1000.0), 1800.0);
+        assert_eq!(retries.remaining(&key, &cred, 1600.0), Some(1200.0));
+        assert_eq!(retries.remaining(&key, &json!({"refreshToken":"r2"}), 1600.0), None);
+        assert_eq!(retries.failed(&key, cred.clone(), 2800.0), 3600.0);
     }
 
     #[cfg(unix)]
@@ -1059,7 +1124,7 @@ mod tests {
         let windows = WindowClient::with(Arc::new(super::super::claude_window::Refused));
         let runtime = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("synthetic".into()));
 
-        // Caso 1: `login_needed_missing` (`credential=cleared`).
+        // Credencial apagada sem refreshToken.
         let cleared = json!({"accessToken":"","refreshToken":"","expiresAt":0});
         fs::write(account_home.join(".credentials.json"), json!({"claudeAiOauth": cleared}).to_string()).unwrap();
         assert_eq!(service.refresh_claude(&account, windows.clone(), Some(runtime.clone()), true).await, Err("login-necessario"));
