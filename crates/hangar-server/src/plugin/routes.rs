@@ -59,8 +59,8 @@ pub trait Sources: Send + Sync {
 pub enum Unowned {
     /// Reserva pré-aquecida à espera da adoção: não é falha.
     Reserved,
-    /// Entrada aberta no runtime, ainda sem o vínculo da conversa.
-    Unbound,
+    /// Entrada aberta no runtime que não valeu para o pedido, e por quê.
+    Unbound(&'static str),
     /// Sessão conhecida (spec gravado) sem entrada: o processo sobreviveu à sessão.
     Orphan,
     /// Chave que nenhuma sessão daqui conhece.
@@ -69,7 +69,7 @@ pub enum Unowned {
 
 impl Unowned {
     fn cause(self) -> &'static str {
-        match self { Self::Reserved => "prewarm_reserve", Self::Unbound => "headless_unbound", Self::Orphan => "orphan_process", Self::Unknown => "key_not_found" }
+        match self { Self::Reserved => "prewarm_reserve", Self::Unbound(cause) => cause, Self::Orphan => "orphan_process", Self::Unknown => "key_not_found" }
     }
 }
 
@@ -295,7 +295,8 @@ const EPISODE_GAP: std::time::Duration = std::time::Duration::from_secs(10);
 const REPORT_MAX: usize = 1024;
 
 /// A mesma recusa do mesmo processo (chave do token, senão nome) vai à telemetria uma vez por episódio, e só
-/// se ele durar. O tempo é o decorrido desde a subida do servidor.
+/// se ele durar. O tempo é o decorrido desde a subida do servidor. As causas `unbound_*` são um episódio só: a que
+/// muda no meio não recomeça a contagem, e sai a do momento do registro.
 #[derive(Default)]
 struct RefusalLedger { seen: std::collections::HashMap<(String, &'static str), Episode> }
 
@@ -303,6 +304,7 @@ struct Episode { first: std::time::Duration, last: std::time::Duration, reported
 
 impl RefusalLedger {
     fn report(&mut self, who: &str, cause: &'static str, now: std::time::Duration) -> bool {
+        let cause = if cause.starts_with("unbound_") { "unbound" } else { cause };
         if self.seen.len() >= REPORT_MAX { self.seen.retain(|_, e| now.saturating_sub(e.last) < EPISODE_GAP); }
         // Mais de mil processos recusados ao mesmo tempo: o log ainda vê; a telemetria não vira enxurrada.
         if self.seen.len() >= REPORT_MAX && !self.seen.contains_key(&(who.to_owned(), cause)) { return false; }
@@ -482,8 +484,11 @@ mod tests {
         assert_eq!(every_2s("k", "orphan_process", 0, 28), 0, "a recusa da subida não sai");
         assert_eq!(every_2s("k", "orphan_process", 30, 200), 1, "a que dura 30 s sai uma vez, não uma por minuto");
         assert_eq!(every_2s("k", "key_not_found", 200, 220), 0, "outra causa do mesmo processo conta do zero");
-        assert_eq!(every_2s("k", "headless_unbound", 1000, 1004), 0);
-        assert_eq!(every_2s("k", "headless_unbound", 5000, 5004), 0, "a recusa breve horas depois é outro episódio, não sai");
+        assert_eq!(every_2s("k", "unbound_live_missing", 1000, 1004), 0);
+        assert_eq!(every_2s("k", "unbound_live_missing", 5000, 5004), 0, "a recusa breve horas depois é outro episódio, não sai");
+        assert_eq!(every_2s("k", "unbound_live_missing", 7000, 7018), 0);
+        assert_eq!(every_2s("k", "unbound_binding_missing", 7020, 7060), 1, "a causa do vínculo que muda não recomeça os 30 s");
+        assert_eq!(every_2s("k", "unbound_live_error", 7062, 7100), 0, "nem sai de novo no mesmo episódio");
         assert_eq!(every_2s("k", "orphan_process", 9000, 9040), 1, "a falha que volta depois sai de novo");
     }
 }

@@ -60,6 +60,11 @@ impl QuotaCache {
         {
             return false;
         }
+        // Conta cujo refreshToken está ausente ou expirado não se renova sozinha: espera a credencial
+        // em disco mudar (que remove a entrada) ou um Atualizar manual (`force`).
+        if !force && entry["login_needed"] == true && entry["cota"].is_object() {
+            return false;
+        }
         force || now - at >= TTL || !entry["cota"].is_object()
     }
 
@@ -171,6 +176,18 @@ impl QuotaCache {
         entry.insert("unreachable_until".into(), json!(now + wait));
         self.dirty = true;
         count
+    }
+
+    /// Conta Claude cuja renovação falhou por `login-necessario` com a credencial em disco atual:
+    /// evita refazer a tentativa a cada TTL enquanto o arquivo não mudar.
+    pub fn mark_login_needed(&mut self, id: &str) {
+        let Some(entry) = self.entries.get_mut(id).and_then(Value::as_object_mut) else {
+            return;
+        };
+        if entry.get("login_needed") != Some(&Value::Bool(true)) {
+            entry.insert("login_needed".into(), json!(true));
+            self.dirty = true;
+        }
     }
 
     pub fn credential_changed(&self, id: &str, signature: &Value) -> bool {
@@ -442,5 +459,32 @@ mod tests {
         cache.update("test", good(), 10000.0);
         assert!(cache.needs_refresh("test", 1000.0, false));
         assert!(cache.needs_refresh("test", 1000.0, true));
+    }
+
+    #[test]
+    fn login_needed_parks_automatic_refresh_until_credential_changes_or_forced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache.json");
+        let mut cache = QuotaCache::default();
+        let old_sig = json!([1, 2, 3]);
+        let new_sig = json!([4, 5, 6]);
+        cache.update(
+            "claude:x",
+            json!({"estado":"expirada","ts":null,"janelas":[],"motivo":"login-necessario"}),
+            1000.0,
+        );
+        cache.set_credential("claude:x", old_sig.clone());
+        cache.mark_login_needed("claude:x");
+        cache.save(&path).unwrap();
+
+        let mut loaded = QuotaCache::load(&path);
+        assert!(!loaded.credential_changed("claude:x", &old_sig));
+        assert!(!loaded.needs_refresh("claude:x", 5000.0, false), "poll automático não repete após TTL");
+        assert!(loaded.needs_refresh("claude:x", 1001.0, true), "tentativa manual continua furando a espera");
+
+        // Nova credencial em disco invalida a entrada e libera imediatamente.
+        assert!(loaded.credential_changed("claude:x", &new_sig));
+        loaded.remove("claude:x");
+        assert!(loaded.needs_refresh("claude:x", 1001.0, false));
     }
 }
