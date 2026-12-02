@@ -25,6 +25,7 @@ pub struct AccountService {
     pub resets: super::quotas::reset::Resets,
     pub refresh_cleanup: super::claude_refresh::PendingCleanup,
     pub quick_renewals: super::claude_refresh::QuickRenewalBackoff,
+    pub login_needed: super::claude_refresh::LoginNeededRefusals,
     pub claude_auth: super::claude_auth::AuthCache,
     pub claude_logins: super::claude_login::ClaudeLogins,
     /// Janelas do login e da renovação das contas Claude.
@@ -50,6 +51,7 @@ impl AccountService {
             resets: Default::default(),
             refresh_cleanup: Default::default(),
             quick_renewals: Default::default(),
+            login_needed: Default::default(),
             claude_auth: Default::default(),
             claude_logins: Default::default(),
             claude_windows: super::claude_login::WindowClient::local(&env),
