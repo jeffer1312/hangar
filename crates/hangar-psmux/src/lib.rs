@@ -34,6 +34,9 @@ pub fn version(output: &str) -> Option<(u32, u32, u32)> {
 /// Resposta de um servidor de sessão; acima disso não é `list-panes`.
 const MAX_REPLY: usize = 1 << 20;
 
+/// Teto de conexões simultâneas na listagem direta, para evitar explosão de threads com muitas sessões.
+const MAX_PARALLEL_LIST: usize = 8;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Failure { pub code: &'static str }
 
@@ -89,8 +92,11 @@ fn session(dir: &Path, base: &str, query: &str, deadline: Instant) -> Result<(St
         "psmux_direct_timeout" => fail("psmux_direct_timeout"),
         _ => fail("psmux_direct_connect"),
     })?;
+    let _ = stream.set_nodelay(true);
     stream.set_write_timeout(Some(left(deadline)?)).map_err(|e| fail(io_code(&e)))?;
     stream.write_all(format!("AUTH {key}\n{query}").as_bytes()).map_err(|e| fail(io_code(&e)))?;
+    // Fecha o envio para o servidor do psmux responder e fechar sem aguardar outra linha.
+    let _ = stream.shutdown(std::net::Shutdown::Write);
     // Cada leitura espera só o que falta do prazo: resposta que chega aos poucos não o estica.
     let mut reply = Vec::new();
     let mut chunk = [0u8; 8192];
@@ -115,26 +121,82 @@ fn session(dir: &Path, base: &str, query: &str, deadline: Instant) -> Result<(St
     Ok((text, server))
 }
 
-/// `list-panes -a -F <format>` no espaço padrão (sem `-L`), na ordem da pasta, como o CLI. Um
+fn session_with_retry(dir: &Path, base: &str, query: &str, deadline: Instant) -> Result<(String, Server), Failure> {
+    // O servidor que abre um processo enquanto aceita a conexão deixa uma cópia dela no filho, e
+    // o fechamento chega como reset: uma segunda tentativa, no mesmo prazo, encontra a conexão limpa.
+    match session(dir, base, query, deadline) {
+        Err(Failure { code: "psmux_direct_reset" | "psmux_direct_aborted" }) => session(dir, base, query, deadline),
+        other => other,
+    }
+}
+
+/// `list-panes -a -F <format>` no espaço padrão (sem `-L`), ordenado pelo nome no registro. Um
 /// servidor que falha derruba a lista inteira: o CLI o pularia calado. Tudo termina até `deadline`.
 pub fn list_panes(dir: &Path, format: &str, deadline: Instant) -> Result<Listing, Failure> {
     let query = format!("list-panes -s -F {}\n", quote(format));
     let entries = std::fs::read_dir(dir).map_err(|_| fail("psmux_direct_registry"))?;
-    let mut listing = Listing { text: String::new(), servers: Vec::new() };
+    let mut bases = Vec::new();
     for entry in entries {
-        left(deadline)?;
         let name = entry.map_err(|_| fail("psmux_direct_registry"))?.file_name();
         let Some(base) = name.to_str().and_then(|n| n.strip_suffix(".port")) else { continue };
         // A sessão pré-aberta e as de outro `-L` levam `__` no nome.
         if base.contains("__") { continue; }
-        // O servidor que abre um processo enquanto aceita a conexão deixa uma cópia dela no filho, e
-        // o fechamento chega como reset: uma segunda tentativa, no mesmo prazo, encontra a conexão limpa.
-        let (text, server) = match session(dir, base, &query, deadline) {
-            Err(Failure { code: "psmux_direct_reset" | "psmux_direct_aborted" }) => session(dir, base, &query, deadline)?,
-            other => other?,
-        };
-        listing.text.push_str(&text);
-        listing.servers.push(server);
+        bases.push(base.to_owned());
+    }
+    if bases.is_empty() {
+        return Ok(Listing { text: String::new(), servers: Vec::new() });
+    }
+    bases.sort();
+    left(deadline)?;
+    if bases.len() == 1 {
+        let (text, server) = session_with_retry(dir, &bases[0], &query, deadline)?;
+        return Ok(Listing { text, servers: vec![server] });
+    }
+    list_panes_parallel(dir, &bases, &query, deadline)
+}
+
+fn list_panes_parallel(dir: &Path, bases: &[String], query: &str, deadline: Instant) -> Result<Listing, Failure> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let count = bases.len();
+    let workers = count.min(MAX_PARALLEL_LIST);
+    let next = AtomicUsize::new(0);
+    let aborted = AtomicBool::new(false);
+    let slots: Vec<std::sync::Mutex<Option<Result<(String, Server), Failure>>>> =
+        (0..count).map(|_| std::sync::Mutex::new(None)).collect();
+
+    let run = || {
+        loop {
+            if aborted.load(Ordering::Acquire) { break; }
+            let index = next.fetch_add(1, Ordering::AcqRel);
+            if index >= count { break; }
+            let result = session_with_retry(dir, &bases[index], query, deadline);
+            if result.is_err() {
+                aborted.store(true, Ordering::Release);
+            }
+            *slots[index].lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+        }
+    };
+
+    std::thread::scope(|scope| {
+        for _ in 1..workers {
+            scope.spawn(run);
+        }
+        run();
+    });
+
+    let mut listing = Listing { text: String::new(), servers: Vec::with_capacity(count) };
+    for slot in slots {
+        match slot.into_inner().unwrap_or_else(|e| e.into_inner()) {
+            Some(Ok((text, server))) => {
+                listing.text.push_str(&text);
+                listing.servers.push(server);
+            }
+            Some(Err(failure)) => return Err(failure),
+            None => {}
+        }
+    }
+    if listing.servers.len() != count {
+        return Err(fail("psmux_direct_io"));
     }
     Ok(listing)
 }
