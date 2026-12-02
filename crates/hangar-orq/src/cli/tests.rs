@@ -38,9 +38,10 @@ fn storage_commands_keep_the_storage_cli_arguments() {
         Ok(Command::Storage(storage)) => storage,
         _ => panic!("esperava armazenamento"),
     };
-    assert_eq!(call(&["--dir", "/r", "podar", "--check"]), ["podar", "/r", "--check"]);
-    assert_eq!(call(&["--dir", "/r", "prune-archive", "--apply", "--receipt"]), ["prune-archive", "/r", "--apply", "--receipt"]);
-    assert_eq!(call(&["--dir=/r", "proof", "--", "cargo", "--dir", "x"]), ["proof", "/r", "--", "cargo", "--dir", "x"]);
+    let r = if cfg!(windows) { "\\r" } else { "/r" };
+    assert_eq!(call(&["--dir", "/r", "podar", "--check"]), ["podar", r, "--check"]);
+    assert_eq!(call(&["--dir", "/r", "prune-archive", "--apply", "--receipt"]), ["prune-archive", r, "--apply", "--receipt"]);
+    assert_eq!(call(&["--dir=/r", "proof", "--", "cargo", "--dir", "x"]), ["proof", r, "--", "cargo", "--dir", "x"]);
     assert_eq!(report(&["--dir", "/r", "podar", "--apply", "--check"]).code, 2);
 }
 
@@ -248,6 +249,8 @@ fn delivered_round(checagens: &str) -> Delivered {
     git(&repo, &["init", "-q"]);
     git(&repo, &["config", "user.email", "t@t"]);
     git(&repo, &["config", "user.name", "t"]);
+    // Sem isto o Git for Windows grava o patch aplicado em CRLF.
+    git(&repo, &["config", "core.autocrlf", "false"]);
     std::fs::write(repo.join("a.txt"), "1\n").unwrap();
     git(&repo, &["add", "a.txt"]);
     git(&repo, &["commit", "-qm", "base"]);
