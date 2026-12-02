@@ -520,10 +520,10 @@ describe('rota do Connect', () => {
     expect(baseOf(device())).toBe(CONNECT);
   });
 
-  it('rede local descoberta e provada antes de o Connect responder vence', async () => {
+  it.each([0, 30])('rede local descoberta e provada em %s ms, antes de o Connect responder, vence', async (atraso) => {
     vi.useFakeTimers();
     env(null);
-    rede({ [TS]: { ...maqDevice, atraso: 10, lan_url: LAN }, [LAN]: maqDevice, [CONNECT]: { ...maqDevice, atraso: 300 } });
+    rede({ [TS]: { ...maqDevice, atraso: 10, lan_url: LAN }, [LAN]: { ...maqDevice, atraso }, [CONNECT]: { ...maqDevice, atraso: 300 } });
     const decided = decidirRota(device());
     await vi.advanceTimersByTimeAsync(2000);
     await decided;

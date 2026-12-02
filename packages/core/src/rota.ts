@@ -247,6 +247,7 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
   let primaryAnswered = false;
   let discovered = null as string | null;
   let primaryConfirmed = !requiresRouteProof(s);
+  const connect = connectCandidate(s);
   const inspect = async (base: string, timeout: number) => {
     const started = Date.now();
     const learned = await aprender(s, current, base, timeout);
@@ -255,7 +256,7 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
     if (base === s.baseUrl) primaryAnswered = true;
     if (learned.url && learned.url !== s.lan?.url) {
       const probeStarted = Date.now();
-      if (await verifyServerIdentity(s, learned) && Date.now() - probeStarted <= elapsed) return discovered = learned.url;
+      if (await verifyServerIdentity(s, learned) && (connect || Date.now() - probeStarted <= elapsed)) return discovered = learned.url;
     }
     return base;
   };
@@ -271,7 +272,6 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
     const remaining = PRAZO_PRINCIPAL_MS - (Date.now() - inicio);
     return remaining > 0 ? inspect(s.baseUrl, remaining) : s.baseUrl;
   })();
-  const connect = connectCandidate(s);
   const lanProof = s.lan?.url && (connect || s.lan.url !== s.baseUrl) ? verifyServerIdentity(s, s.lan) : Promise.resolve(false);
   const prove = async (route: LanInfo, proof: Promise<boolean>) => {
     if (!await proof) throw new Error('route_unconfirmed');
@@ -298,7 +298,10 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
       if (route) setTimeout(() => resolve(false), CONNECT_GRACE_MS);
     }));
     if (await lanProof) preferred = s.lan!.url;
-    else if (await Promise.race([connectProof, giveUp])) preferred = discovered ?? connect.url;
+    else {
+      const connected = await Promise.race([connectProof, giveUp]);
+      preferred = discovered ?? (connected ? connect.url : null);
+    }
   }
   const agora = preferred ?? await others ?? (primaryConfirmed ? s.baseUrl : UNCONFIRMED_BASE);
   if (!current()) return;
