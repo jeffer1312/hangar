@@ -1,6 +1,6 @@
 import { comTeto, getSessions, probeServerResponse } from './api';
 import { SERVIDOR_CANDIDATO } from './esfriamento';
-import { baseOf, UNCONFIRMED_BASE } from './rota';
+import { baseOf, UNCONFIRMED_BASE, verifyServerIdentity } from './rota';
 import type { LanInfo, Server } from './servers';
 import { tailscaleHost } from './share';
 
@@ -120,12 +120,18 @@ export async function confirmImportedMachine(server: Server): Promise<Server> {
 
 // Aparelho recebe tokens mascarados e não lê o de peer. A leitura vai com a senha do dono pela rota
 // já provada, com id próprio para não mexer na rota da entrada; pelo Connect a senha é recusada.
-function importReader(source: Server): Server | null {
+async function importReader(source: Server): Promise<Server | null> {
   if (source.credential !== 'device') return source;
-  const base = baseOf(source);
+  if (!source.ownerToken) return null;
   // O Connect recusa a senha do dono: ela não vai a esse endereço nem quando a rota dele não foi gravada.
-  const connectHost = new URL(base).hostname.endsWith('.hangar.dev.br');
-  if (!source.ownerToken || base === UNCONFIRMED_BASE || base === source.connect?.url || connectHost) return null;
+  const isConnect = (url: string) => url === source.connect?.url || new URL(url).hostname.endsWith('.hangar.dev.br');
+  let base = baseOf(source);
+  if (base === UNCONFIRMED_BASE) return null;
+  if (isConnect(base)) {
+    base = source.baseUrl;
+    const id = source.connect?.id ?? source.lan?.id;
+    if (!id || isConnect(base) || !await verifyServerIdentity(source, { url: base, id })) return null;
+  }
   return { id: SERVIDOR_CANDIDATO, label: source.label, baseUrl: base, token: source.ownerToken };
 }
 
@@ -141,7 +147,7 @@ export async function discoverMachineCandidates(sources: Server[], current: () =
   const peerJobs: { source: Server; id: string; baseUrl: string }[] = [];
   // Só estas fontes participam: candidatas novas nunca entram nesta rodada.
   await Promise.all(sources.filter(isOwnMachine).map(async (source) => {
-    const reader = importReader(source);
+    const reader = await importReader(source);
     if (!reader) {
       issues.push(machineImportIssue('device_source', undefined, source.baseUrl));
       return;

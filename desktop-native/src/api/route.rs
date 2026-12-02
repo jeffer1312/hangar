@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use reqwest::Client;
 use serde_json::{Value, json};
 use url::Url;
@@ -180,7 +180,7 @@ fn active(connect: ConnectRoute, client: Client) -> ConnectState {
 /// Troca o estado do Connect. A rota que passava pelo endereço antigo é decidida de novo.
 fn set_connect(known: &mut Known, connect: ConnectState) {
     let stale = matches!((&known.connect, &known.route), (ConnectState::Active(_, _, old), Some((route, _))) if *old == route.origin());
-    if stale { known.route = None; }
+    if stale { (known.route, known.saved_answered) = (None, false); }
     if let ConnectState::Active(_, _, origin) = &connect && !known.connect_origins.contains(origin) { known.connect_origins.push(origin.clone()); }
     known.connect = connect;
 }
@@ -307,8 +307,13 @@ pub async fn ensure(api: &Api) {
     tokio::spawn(refresh_connect(api.clone()));
 }
 
-/// Rede local que se provar; senão o Connect que se provar; senão o salvo.
 async fn decide(api: &Api, saved: Option<Lan>, connect: Option<ConnectRoute>) -> Url {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    decide_by(api, saved, connect, || START.elapsed()).await
+}
+
+/// Rede local que se provar; senão o Connect que se provar; senão o salvo.
+async fn decide_by(api: &Api, saved: Option<Lan>, connect: Option<ConnectRoute>, clock: impl Fn() -> Duration) -> Url {
     let connect = connect.and_then(|c| lan_url(&Lan { url: c.url.clone(), id: c.id.clone() }).filter(|url| *url != api.base).map(|url| (url, c)));
     // Prova em paralelo para não somar ao prazo da rede local.
     let connect_proof = connect.as_ref().map(|(url, c)| {
@@ -328,27 +333,33 @@ async fn decide(api: &Api, saved: Option<Lan>, connect: Option<ConnectRoute>) ->
         })
     };
     // Primeira vez: pergunta pelo salvo antes de conectar, pra já nascer na rota certa.
-    let (lan, saved_task) = match saved {
-        Some(lan) => (Some(lan), Some(ask_saved())),
+    let (lan, saved_task, saved_took) = match saved {
+        Some(lan) => (Some(lan), Some(ask_saved()), None),
+        // O local tem o tempo que o salvo levou: perguntar de novo, pela conexão já aberta, venceria sempre.
         None if connect.is_none() => {
+            let started = clock();
             let lan = learn(api).await;
-            let task = lan.is_some().then(ask_saved);
-            (lan, task)
+            (lan, None, Some(clock() - started))
         }
         // Com Connect, o salvo mudo não segura a decisão até o prazo dele.
         None => {
             let mut task = ask_saved();
             match tokio::time::timeout(CONNECT_GRACE, &mut task).await {
-                Ok(answer) => (answer.ok().flatten(), None),
-                Err(_) => (None, Some(task)),
+                Ok(answer) => (answer.ok().flatten(), None, None),
+                Err(_) => (None, Some(task), None),
             }
         }
     };
+    let asked = clock();
     let proven = match lan.as_ref().and_then(|lan| lan_url(lan).map(|route| (route, lan.id.clone()))) {
         Some((route, id)) if same_machine(api, &route, &id, None, LAN_TIMEOUT).await => Some(route),
         _ => None,
     };
-    let wins = proven.filter(|_| connect.is_some() || !saved_answered.load(Ordering::SeqCst));
+    let lost = match saved_took {
+        Some(took) => clock() - asked > took,
+        None => connect.is_none() && saved_answered.load(Ordering::SeqCst),
+    };
+    let wins = proven.filter(|_| !lost);
     // Prova que já perdeu sai: não fica batendo no Connect até o prazo dela.
     if let Some(route) = wins {
         if let Some(proof) = &connect_proof { proof.abort(); }
@@ -425,14 +436,15 @@ async fn learn(api: &Api) -> Option<Lan> {
     let url = answer.get("lan_url").and_then(Value::as_str).unwrap_or_default().trim_end_matches('/').to_owned();
     let lan = Lan { url, id };
     let key = api.identity();
-    let changed = with(|t| {
+    let (changed, answered) = with(|t| {
         let known = t.entry(key.clone()).or_default();
         let changed = known.lan.as_ref() != Some(&lan);
         known.lan = Some(lan.clone());
-        known.saved_answered = true;
-        changed
+        (changed, !std::mem::replace(&mut known.saved_answered, true))
     });
-    if changed { notify(key, Learned::Lan(lan.clone())); }
+    if changed { notify(key.clone(), Learned::Lan(lan.clone())); }
+    // A tela oferece o que só a porta do dono atende.
+    if answered { notify(key, Learned::Route); }
     Some(lan)
 }
 
@@ -700,6 +712,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn without_connect_the_first_decision_gives_the_lan_the_time_the_saved_address_took() {
+        let (lan, lan_server) = serve(|req| prova(req, "casa", "owner", None)).await;
+        let lan_url = lan.clone();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let (saved, saved_server) = serve(move |req| match req.path() {
+            "/api/peers/identificador" => { count.fetch_add(1, Ordering::SeqCst); (200, json!({"identificador": "casa", "lan_url": lan}), None) }
+            _ => (404, json!({}), None),
+        }).await;
+        let api = Api::new(&saved, "owner").unwrap();
+        // Relógio falso: começo e fim da pergunta ao salvo, começo e fim da prova do local.
+        let decided = async |reads: [u64; 4]| {
+            let reads = std::cell::RefCell::new(reads.into_iter());
+            decide_by(&api, None, None, || Duration::from_secs(reads.borrow_mut().next().unwrap())).await
+        };
+        assert_eq!(decided([0, 5, 5, 6]).await, route_of(&lan_url), "o local foi mais rápido");
+        assert_eq!(decided([0, 1, 1, 5]).await, api.base, "o local foi mais lento");
+        saved_server.abort();
+        lan_server.abort();
+        assert_eq!(asked.load(Ordering::SeqCst), 2, "uma pergunta por decisão");
+    }
+
+    #[tokio::test]
     async fn connect_with_wrong_proof_is_never_chosen() {
         let (connect, server) = serve(|_| (200, json!({"identificador": "casa", "prova": "00"}), None)).await;
         let api = Api::new(&closed().await, "owner").unwrap();
@@ -936,6 +971,14 @@ mod tests {
         with(|t| t.get_mut(&api.identity()).unwrap().saved_answered = true);
         assert!(reaches_owner_port(saved));
         assert_eq!(owner_route(&api), api.base);
+        for path in [&["alcance", "pareamento"][..], &["connect", "link"], &["connect"], &["connect", "devices", "dev-2"], &["peers"], &["peers", "casa", "token"], &["peers", "app-list"], &["device-install", "devices"]] {
+            assert_eq!(api.server_url(path, &[]).origin(), api.base.origin(), "{path:?}");
+        }
+        for path in [&["peers", "identificador"][..], &["config"]] {
+            assert_eq!(api.server_url(path, &[]).origin(), route_of(&connect.url).origin(), "{path:?}");
+        }
+        seed(saved, false, None, Some(&connect_route("https://casa-nova.jeff.hangar.dev.br")), false);
+        assert!(!with(|t| t[&api.identity()].saved_answered), "trocar o Connect pede nova decisão");
         forget(&api);
         assert!(!reaches_owner_port(saved));
     }

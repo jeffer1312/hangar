@@ -2610,12 +2610,17 @@ conexões novas e 21 reaproveitadas): Connect 97 ms e 38 ms; Tailscale, que ali 
   responde durante a prova da rede local, o prazo só começa quando ela termina: até 2,3 s depois da resposta.
 - Sem rede local conhecida, o nativo espera o salvo por até 1,5 s para descobri-la antes de aceitar o Connect. No
   core, a rede local descoberta e provada antes de o Connect responder vence.
-- O Connect recusa o bilhete de página e as rotas que devolvem segredo do dono
-  (`/api/alcance/pareamento`, `/api/peers/*/token`). O nativo guarda se o salvo respondeu desde a última
-  decisão e manda essas por ele; sem ele, a recusa aparece como antes.
+- O Connect recusa o bilhete de página e parte das rotas do dono (`/api/alcance/pareamento`, `/api/peers/*/token`,
+  `/api/connect/link`, `/api/device-install/*`) e atende outras como aparelho, com menos do que o dono pode. O nativo
+  guarda se o salvo respondeu desde a última decisão e manda por ele `connect`, `device-install` e `peers` (menos
+  `identificador`); sem ele, a recusa aparece como antes. No core, a importação de máquinas manda a senha ao salvo
+  que provar a identidade.
+- Sem Connect e sem rede local conhecida, o nativo dá à prova da rede local o tempo que o salvo levou para responder.
 - Entre servidores (`groups/peers.rs`), endereço salvo da rede local vem primeiro e o de fora vem depois
   do Connect. O caminho que atende no lugar do preferido fica à frente por 5 min, e o salvo também quando o
-  Connect cai ou estoura o prazo já conectado (o pedido não se repete). O cofre começa sempre pelo salvo: a VPS invadida é limite aceito do Connect, e senha não vai por ele sem necessidade.
+  Connect cai ou estoura o prazo já conectado (o pedido não se repete). O pedido que pode levar senha (`send_secret`: valores
+  do cofre, imagem e texto do login no navegador, missão) começa pelo salvo: a VPS invadida é limite aceito do Connect, e
+  senha não vai por ele sem necessidade. Salvo que não conectou espera 5 min, para não pagar o prazo dele a cada pedido.
 
 `baseUrl` segue sendo a identidade (dedupe, sincronização, agrupamento, diário, endereço mandado
 ao par). Chamada nova sai por `baseOf(s)` ou pelo `getBaseUrl` do `ApiEnv`; `s.baseUrl` cru numa

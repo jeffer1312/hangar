@@ -1052,9 +1052,10 @@ impl Api {
 
     /// `/api/<path>` do servidor (fora de uma sessão), com o método pedido.
     fn server_url(&self, path: &[&str], query: &[(&str, &str)]) -> Url {
-        // O Connect recusa as que devolvem segredo do dono.
-        let secret = matches!(path, ["alcance", "pareamento"] | ["peers", _, "token"]);
-        let mut url = if secret { route::owner_route(self) } else { self.route() };
+        // O Connect recusa estas ou as atende como aparelho, com menos do que o dono pode.
+        let owner = matches!(path, ["alcance", "pareamento"] | ["connect" | "device-install", ..])
+            || matches!(path, ["peers", rest @ ..] if *rest != ["identificador"]);
+        let mut url = if owner { route::owner_route(self) } else { self.route() };
         url.path_segments_mut().expect("validated HTTP base").pop_if_empty().push("api").extend(path);
         if !query.is_empty() { url.query_pairs_mut().extend_pairs(query); }
         url

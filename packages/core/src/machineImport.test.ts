@@ -1,9 +1,11 @@
+import { createHash, createHmac } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { configureApi } from './apiEnv';
 import {
   confirmImportedMachine, createMachineImportLink, discoverMachineCandidates, isLocalMachineUrl, machineImportIssue,
   mergeImportedMachines, normalizeMachineUrl, parseMachineImportPayload, readGroupIdentity, readMachineIdentity,
 } from './machineImport';
+import { baseOf, decidirRota } from './rota';
 import type { Server } from './servers';
 
 const machine: Server = { id: 'home', label: 'fixture-home', baseUrl: 'https://home.test', token: 'secret%25/#?+' };
@@ -90,6 +92,27 @@ describe('confirmação e redirecionamentos', () => {
       expect(String(url).startsWith(machine.baseUrl)).toBe(true);
       expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer owner-password');
     }
+  });
+
+  test('com a rota no Connect, lê pelo endereço salvo que prova a identidade', async () => {
+    const connect = { url: 'https://home.acme.hangar.dev.br', id: 'home' };
+    const upgraded: Server = { ...device, ownerToken: 'owner-password', lan: { url: '', id: 'home' }, connect };
+    const proof = (url: URL) => createHmac('sha256', createHash('sha256').update('device-token').digest('hex'))
+      .update(`${url.searchParams.get('desafio')}|home|${url.host}`).digest('hex');
+    const owner: string[] = [];
+    fetchMock.mockImplementation(async (input, init) => {
+      const url = new URL(String(input));
+      if (new Headers(init?.headers).get('Authorization') === 'Bearer owner-password') owner.push(url.origin);
+      if (url.pathname === '/api/peers/prova') return json({ identificador: 'home', prova: proof(url) });
+      if (url.pathname === '/api/peers/identificador') throw new TypeError('rede');
+      if (url.pathname === '/api/peers') return json([{ id: 'remote', base_url: 'https://remote.test', token: '••••mask' }]);
+      if (url.pathname.endsWith('/app-list')) return json({ rev: 'r1', servers: [] });
+      return json({ token: 'fixture-remote-token' });
+    });
+    await decidirRota(upgraded);
+    expect(baseOf(upgraded)).toBe(connect.url);
+    expect((await discoverMachineCandidates([upgraded], () => [upgraded])).candidates.map((s) => s.token)).toEqual(['fixture-remote-token']);
+    expect(new Set(owner)).toEqual(new Set([new URL(machine.baseUrl).origin]));
   });
 
   test.each([
