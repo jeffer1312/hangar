@@ -101,6 +101,20 @@ impl QuickRenewalBackoff {
         wait
     }
 
+    /// Espera sem contar como falha: o degrau da credencial fica onde estava.
+    fn hold(&self, key: &AccountKey, credential: Value, at: f64, wait: f64) -> f64 {
+        let mut map = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let attempts = map
+            .get(key)
+            .filter(|entry| entry.0 == credential)
+            .map_or(0, |entry| entry.2);
+        map.insert(key.clone(), (credential, at + wait, attempts));
+        wait
+    }
+
     pub fn clear(&self, key: &AccountKey) {
         self.0
             .lock()
@@ -209,7 +223,7 @@ fn loop_failure_wait(
     at: f64,
 ) -> f64 {
     if matches!(reason, "sessao-viva" | "cedeu-sessao") {
-        return LOOP_BUSY_RETRY_SECS;
+        return retries.hold(key, credential, at, LOOP_BUSY_RETRY_SECS);
     }
     retries.failed(key, credential, at)
 }
@@ -1102,14 +1116,15 @@ mod tests {
         assert_eq!(retries.remaining(&key, &json!({"refreshToken":"r2"}), 1600.0), None);
         assert_eq!(retries.failed(&key, cred.clone(), 2800.0), 3600.0);
 
-        // Conta em uso espera sempre o mesmo tempo e não deixa espera gravada.
+        // Conta em uso espera sempre o mesmo tempo, mesmo com outra conta acordando o laço antes.
         let busy = QuickRenewalBackoff::default();
         for reason in ["sessao-viva", "cedeu-sessao", "sessao-viva"] {
             assert_eq!(loop_failure_wait(&busy, &key, cred.clone(), reason, 1000.0), 1800.0);
         }
-        assert_eq!(busy.remaining(&key, &cred, 1000.0), None);
-        assert_eq!(loop_failure_wait(&busy, &key, cred.clone(), "timeout", 1000.0), 1800.0);
-        assert_eq!(loop_failure_wait(&busy, &key, cred.clone(), "timeout", 2800.0), 3600.0);
+        assert_eq!(busy.remaining(&key, &cred, 1060.0), Some(1740.0));
+        assert_eq!(loop_failure_wait(&busy, &key, cred.clone(), "timeout", 2800.0), 1800.0);
+        assert_eq!(loop_failure_wait(&busy, &key, cred.clone(), "sessao-viva", 4600.0), 1800.0);
+        assert_eq!(loop_failure_wait(&busy, &key, cred.clone(), "timeout", 6400.0), 3600.0);
     }
 
     #[cfg(unix)]
