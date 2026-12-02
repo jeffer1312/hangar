@@ -116,13 +116,15 @@ impl HostReader {
 }
 
 /// O sistema de arquivos que guarda `path` (o dispositivo dele, para comparar) e o uso, só por esse
-/// caminho. `None` quando ele não existe ou o tamanho vem zerado.
+/// caminho. Caminho que ainda não existe usa a pasta existente mais próxima acima dele, como o ponto
+/// de montagem que o contém. `None` quando nem a raiz responde ou o tamanho vem zerado.
 #[cfg(not(windows))]
 #[allow(clippy::unnecessary_cast)] // os campos do `statvfs` mudam de largura entre sistemas
 fn disk_at(path: &Path) -> Option<(u64, DiskUse)> {
     use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
     let path = resolved(path);
-    let device = std::fs::metadata(&path).ok()?.dev();
+    let (path, meta) = path.ancestors().find_map(|dir| std::fs::metadata(dir).ok().map(|meta| (dir, meta)))?;
+    let device = meta.dev();
     let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
     let mut stat = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: caminho terminado em zero e destino do tamanho do `statvfs`, preenchido quando volta 0.
@@ -189,6 +191,8 @@ mod tests {
         assert!(host.cpus > 0);
         assert!(0 < host.disk_home.used && host.disk_home.used <= host.disk_home.total);
         assert_eq!(host.disk_tmp, None, "pasta temporária no mesmo disco da casa não repete o disco");
+        let missing = home.path().join("ainda-nao-existe");
+        assert!(reader.read_at(&missing, temp.path(), NONE, NONE).is_some(), "casa inexistente usa a pasta de cima");
         if cfg!(windows) {
             assert_eq!(host.load, None);
         } else {
