@@ -1108,13 +1108,6 @@ pub async fn sync(paths: Paths<'_>, previous: &Value, native: &impl PluginsNativ
         }
         desired.insert(id.clone(), plugin["enabled"].as_bool().unwrap());
     }
-    // O que a conta tinha no catálogo e não chegou a ser conferido acima continua esperando.
-    unconfirmed.extend(
-        source_items
-            .keys()
-            .filter(|id| !desired.contains_key(*id))
-            .filter_map(|id| swap.market_of(id)),
-    );
     // Os que só esta conta tem no catálogo trocado voltam como estavam.
     let mut own = BTreeMap::new();
     for (market, plugins) in &swap.pending {
