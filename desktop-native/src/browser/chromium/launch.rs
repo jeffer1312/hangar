@@ -93,6 +93,8 @@ pub fn args(bin: &Path, profile: &Path, scale: u32) -> Vec<String> {
         "--password-store=basic".into(),
         // `navigator.webdriver` ligado faz o Google recusar o login ("navegador pode não ser seguro").
         "--disable-blink-features=AutomationControlled".into(),
+        // O diálogo nativo do FedCM não existe no headless; desativado, o login segue pelo fluxo web normal.
+        "--disable-features=FedCm".into(),
         // Ambiente de teste local (túnel da VM em https://localhost) usa certificado autoassinado. Só localhost:
         // site de fora continua exigindo certificado válido.
         "--allow-insecure-localhost".into(),
@@ -187,6 +189,7 @@ mod tests {
         assert!(shell.contains(&"--force-device-scale-factor=1".to_string()));
         assert!(args(Path::new("/x/chrome-headless-shell"), profile, 2).contains(&"--force-device-scale-factor=2".to_string()));
         assert!(shell.contains(&"--password-store=basic".to_string()));
+        assert!(shell.contains(&"--disable-features=FedCm".to_string()));
         assert!(shell.contains(&"--allow-insecure-localhost".to_string()));
         assert!(!shell.iter().any(|a| a == "--ignore-certificate-errors"));
     }

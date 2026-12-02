@@ -485,6 +485,15 @@ impl Starter {
         }
         // Várias páginas abertas não disputam o foco: `focus`/`release_focus` contam com isto.
         self.page_call(session, "Emulation.setFocusEmulationEnabled", json!({"enabled": true})).await?;
+        // Aplica o User-Agent antes da 1ª navegação (e em popups OAuth): esperar o `Controller::start` deixava a
+        // primeira requisição sair como `HeadlessChrome`.
+        if document.is_none() {
+            let agent = crate::browser::control::desktop_agent(&browser.version());
+            if agent["userAgent"].as_str().is_some_and(|u| !u.is_empty()) {
+                self.page_call(session, "Emulation.setUserAgentOverride", agent).await?;
+            }
+        }
+        browser.release_auto_session(target);
         // Mesma regra de endereço do painel: só web (http/https sem usuário e senha); o resto não carrega.
         let mut patterns = vec![json!({"resourceType": "Document", "requestStage": "Request"})];
         // Com SOCKS, `0.0.0.0` e `[::]` iriam direto a este computador: todo pedido a eles para e vira `localhost`.
@@ -1375,14 +1384,22 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let base = format!("http://{addr}");
         let stop = Arc::new(AtomicBool::new(false));
+        let popup_uas = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
         let server = {
-            let stop = stop.clone();
+            let (stop, popup_uas) = (stop.clone(), popup_uas.clone());
             std::thread::spawn(move || for stream in listener.incoming() {
                 if stop.load(Ordering::SeqCst) { break; }
                 let Ok(mut stream) = stream else { continue };
                 let mut request = [0u8; 4096];
                 let n = stream.read(&mut request).unwrap_or(0);
-                let path = String::from_utf8_lossy(&request[..n]).split_whitespace().nth(1).unwrap_or("/").to_owned();
+                let raw = String::from_utf8_lossy(&request[..n]);
+                let path = raw.split_whitespace().nth(1).unwrap_or("/").to_owned();
+                if path == "/popup" || path == "/sozinho" {
+                    let ua = raw.lines()
+                        .find_map(|l| l.split_once(':').filter(|(k, _)| k.eq_ignore_ascii_case("user-agent")).map(|(_, v)| v.trim().to_owned()))
+                        .unwrap_or_default();
+                    popup_uas.lock().unwrap().push(ua);
+                }
                 let body = match path.as_str() {
                     "/" => "<title>origem</title><script>addEventListener('message', e => document.title = 'got:' + e.data)</script>",
                     "/popup" => "<title>login</title><p>login</p>",
@@ -1408,6 +1425,12 @@ mod tests {
         server.join().unwrap();
         let _ = std::fs::remove_dir_all(&home);
         outcome.take().expect("o cenario nao terminou").unwrap();
+        let seen = popup_uas.lock().unwrap();
+        assert!(!seen.is_empty(), "nenhum request de popup foi capturado");
+        for ua in seen.iter() {
+            assert!(!ua.contains("HeadlessChrome"), "popup saiu como HeadlessChrome: {ua}");
+            assert!(ua.contains(&format!("Hangar/{}", env!("CARGO_PKG_VERSION"))), "popup sem token Hangar: {ua}");
+        }
 
         async fn scenario(starter: impl Fn() -> super::Starter, base: String) -> Result<(), String> {
             let background = starter().background;

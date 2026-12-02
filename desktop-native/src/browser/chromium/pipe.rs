@@ -130,6 +130,11 @@ pub struct Browser {
     crashed: RefCell<HashSet<String>>,
     /// Aperto de mão do processo que nasceu sem travar a interface; `None` quando já respondeu.
     ready: RefCell<Option<Ready>>,
+    /// Resposta de `Browser.getVersion` guardada no aperto de mão para configurar o User-Agent antes da 1ª navegação.
+    version: RefCell<Value>,
+    /// Sessões temporárias criadas pelo `Target.setAutoAttach` (targetId → sessionId) para aplicar o User-Agent antes
+    /// da primeira requisição de popups; liberadas quando a sessão própria do alvo assume ou quando o alvo fecha.
+    auto_sessions: RefCell<HashMap<String, String>>,
     /// Porta do SOCKS de um servidor remoto → contexto com esse proxy, um só para todas as sessões dele: os cookies de
     /// `localhost` de lá não se misturam com os daqui. Vivem enquanto o processo vive.
     proxied: RefCell<HashMap<u16, Shared<LocalBoxFuture<'static, Result<String, String>>>>>,
@@ -311,14 +316,31 @@ impl Browser {
         let downloads = self.call(None, "Browser.setDownloadBehavior", behavior);
         let (weak, timer, bin) = (Rc::downgrade(self), background.timer(LAUNCH_WAIT), bin.display().to_string());
         async move {
-            let answers = async { Ok::<_, String>((version.await?, discover.await?, targets.await?, downloads.await?)) };
+            let answers = async {
+                let version = version.await?;
+                let (_, targets, _) = (discover.await?, targets.await?, downloads.await?);
+                if let Some(browser) = weak.upgrade() {
+                    let needs_override = kind == Kind::Panel
+                        && crate::browser::control::desktop_agent(&version)["userAgent"].as_str().is_some_and(|u| !u.is_empty());
+                    *browser.version.borrow_mut() = version;
+                    if needs_override {
+                        // Pausa páginas novas (como popups OAuth de `window.open`) antes da 1ª requisição para aplicar
+                        // o User-Agent Hangar antes de liberar o alvo.
+                        browser.call(None, "Target.setAutoAttach", json!({
+                            "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
+                            "filter": [{"type": "page", "exclude": false}],
+                        })).await?;
+                    }
+                }
+                Ok::<_, String>(targets)
+            };
             let answers = match futures::future::select(std::pin::pin!(answers), std::pin::pin!(timer)).await {
                 futures::future::Either::Left((answers, _)) => answers,
                 futures::future::Either::Right(_) => Err("tempo esgotado".into()),
             };
             let Some(browser) = weak.upgrade() else { return Err("o Chromium fechou".into()) };
             match answers {
-                Ok((_, _, targets, _)) => {
+                Ok(targets) => {
                     *browser.initial.borrow_mut() = targets["targetInfos"].as_array().into_iter().flatten()
                         .filter(|t| t["type"] == "page").filter_map(|t| t["targetId"].as_str().map(str::to_owned)).collect();
                     Ok(())
@@ -345,7 +367,8 @@ impl Browser {
         let browser = Rc::new(Browser {
             wire, scale, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(), ready: RefCell::new(None),
-            proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), _drain: RefCell::new(None),
+            version: RefCell::new(Value::Null), auto_sessions: RefCell::default(), proxied: RefCell::default(),
+            downloads: RefCell::new(Downloads::new()), _drain: RefCell::new(None),
         });
         let weak = Rc::downgrade(&browser);
         *browser._drain.borrow_mut() = Some(executor.spawn(async move {
@@ -361,6 +384,15 @@ impl Browser {
     pub fn alive(&self) -> bool { self.wire.alive() }
 
     pub fn scale(&self) -> u32 { self.scale }
+
+    pub fn version(&self) -> Value { self.version.borrow().clone() }
+
+    /// Solta a sessão temporária criada pelo `Target.setAutoAttach` depois que o alvo já recebeu a sessão própria.
+    pub fn release_auto_session(&self, target: &str) {
+        if let Some(sid) = self.auto_sessions.borrow_mut().remove(target) {
+            self.wire.send(None, "Target.detachFromTarget", json!({"sessionId": sid}), None);
+        }
+    }
 
     /// O contexto com o SOCKS em `port` e o `bypass` daquele listener (cada porta é de um modo só). Aberturas
     /// simultâneas esperam a mesma criação; a que falhou sai do mapa para a próxima tentar de novo.
@@ -603,6 +635,7 @@ impl Browser {
         // seria aberto na página que o abriu.
         if method == "Target.targetDestroyed" && let Some(id) = params["targetId"].as_str() {
             self.owned.borrow_mut().remove(id);
+            self.auto_sessions.borrow_mut().remove(id);
             let mut downloads = self.downloads.borrow_mut();
             downloads.openers.remove(id);
             downloads.shown.remove(id);
@@ -616,6 +649,21 @@ impl Browser {
             match method {
                 "Browser.downloadWillBegin" => self.download_begins(&params, params["frameId"].as_str()),
                 "Browser.downloadProgress" => self.download_progress(&params),
+                // Alvo pausado pelo `Target.setAutoAttach`: aplica o User-Agent Hangar antes de liberar a 1ª requisição.
+                "Target.attachedToTarget" if params["waitingForDebugger"] == true => {
+                    if let Some(sid) = params["sessionId"].as_str() {
+                        if params["targetInfo"]["type"] == "page" && let Some(tid) = params["targetInfo"]["targetId"].as_str() {
+                            let agent = crate::browser::control::desktop_agent(&self.version.borrow());
+                            if agent["userAgent"].as_str().is_some_and(|u| !u.is_empty()) {
+                                self.wire.send(Some(sid), "Emulation.setUserAgentOverride", agent, None);
+                            }
+                            if let Some(old) = self.auto_sessions.borrow_mut().insert(tid.to_owned(), sid.to_owned()) {
+                                self.wire.send(None, "Target.detachFromTarget", json!({"sessionId": old}), None);
+                            }
+                        }
+                        self.wire.send(Some(sid), "Runtime.runIfWaitingForDebugger", json!({}), None);
+                    }
+                }
                 _ => {}
             }
             return self.notify(method, params);
@@ -882,7 +930,8 @@ impl Session {
         let browser = Rc::new(Browser {
             wire, scale: 1, handlers: RefCell::default(), watchers: RefCell::default(),
             initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(),
-            ready: RefCell::default(), proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), _drain: RefCell::default(),
+            ready: RefCell::default(), version: RefCell::new(Value::Null), auto_sessions: RefCell::default(),
+            proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), _drain: RefCell::default(),
         });
         (Rc::new(Self { browser, id: id.into(), viewport: Viewport::default() }), reader)
     }
@@ -1381,5 +1430,56 @@ mod tests {
         let mut all = Vec::new();
         std::io::Read::read_to_end(&mut { reader }, &mut all).unwrap();
         assert!(all.is_empty(), "a confirmação é de quem desenha, não do pipe");
+    }
+
+    #[test]
+    fn auto_attached_popup_gets_hangar_user_agent_before_resuming_and_detaches_on_release() {
+        let (wire, reader) = wire();
+        let browser = Browser {
+            wire: wire.clone(), scale: 1, handlers: RefCell::default(), watchers: RefCell::default(),
+            initial: RefCell::default(), owned: RefCell::default(), crashed: RefCell::default(),
+            ready: RefCell::default(),
+            version: RefCell::new(json!({
+                "product": "HeadlessChrome/157.0.8103.78",
+                "userAgent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/157.0.8103.78 Safari/537.36",
+            })),
+            auto_sessions: RefCell::default(), proxied: RefCell::default(), downloads: RefCell::new(Downloads::new()), _drain: RefCell::default(),
+        };
+        // Anexo manual (`waitingForDebugger: false`) não dispara override nem resume.
+        browser.dispatch(json!({
+            "method": "Target.attachedToTarget",
+            "params": {"sessionId": "S-manual", "waitingForDebugger": false, "targetInfo": {"targetId": "T0", "type": "page"}},
+        }));
+        // Popup pausado pelo `Target.setAutoAttach`: recebe User-Agent Hangar e só depois é liberado.
+        browser.dispatch(json!({
+            "method": "Target.attachedToTarget",
+            "params": {"sessionId": "S-pop", "waitingForDebugger": true, "targetInfo": {"targetId": "T1", "type": "page"}},
+        }));
+        browser.release_auto_session("T1");
+        browser.release_auto_session("T1");
+        // Popup que fecha antes da adoção limpa o mapa sem enviar detach.
+        browser.dispatch(json!({
+            "method": "Target.attachedToTarget",
+            "params": {"sessionId": "S-gone", "waitingForDebugger": true, "targetInfo": {"targetId": "T2", "type": "page"}},
+        }));
+        browser.dispatch(json!({"method": "Target.targetDestroyed", "params": {"targetId": "T2"}}));
+        browser.release_auto_session("T2");
+        drop(browser);
+        drop(wire);
+        let mut raw = Vec::new();
+        std::io::Read::read_to_end(&mut { reader }, &mut raw).unwrap();
+        let sent: Vec<Value> = raw.split(|&b| b == 0).filter(|s| !s.is_empty()).map(|s| serde_json::from_slice(s).unwrap()).collect();
+        let methods: Vec<(&str, Option<&str>)> = sent.iter().map(|m| (m["method"].as_str().unwrap(), m["sessionId"].as_str())).collect();
+        assert_eq!(methods, [
+            ("Emulation.setUserAgentOverride", Some("S-pop")),
+            ("Runtime.runIfWaitingForDebugger", Some("S-pop")),
+            ("Target.detachFromTarget", None),
+            ("Emulation.setUserAgentOverride", Some("S-gone")),
+            ("Runtime.runIfWaitingForDebugger", Some("S-gone")),
+            ("Browser.close", None),
+        ]);
+        let ua = sent[0]["params"]["userAgent"].as_str().unwrap();
+        assert!(!ua.contains("HeadlessChrome") && ua.contains(&format!("Hangar/{}", env!("CARGO_PKG_VERSION"))));
+        assert_eq!(sent[2]["params"]["sessionId"], "S-pop");
     }
 }
