@@ -6,12 +6,13 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use crate::http::Endpoint;
-use crate::{Ctx, fields, identity, missing, parse, text, truthy, unreadable};
+use crate::{Ctx, fields, identity, missing, parse, peer_reach, text, truthy, unreadable};
 
 const SESSIONS: &str = "/api/sessions";
 const EXTERNAL: &str = "/api/external-pairs";
 
-pub(crate) fn run(cx: &Ctx, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
+/// `all` = `--list-all`: tenta também as máquinas que a memória mandaria pular.
+pub(crate) fn run(cx: &Ctx, all: bool, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
     let body = match cx.api(&cx.local(), "GET", SESSIONS, None, err) {
         Ok(body) => body,
         Err(code) => return code,
@@ -33,7 +34,7 @@ pub(crate) fn run(cx: &Ctx, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
         let owner = if truthy(mine.get("pair_owner")) { format!(" (guardado na máquina {})", text(&mine["pair_owner"])) } else { String::new() };
         let _ = writeln!(out, "# seu grupo: {}{owner}", joined(&mine["pair_peers"]));
     }
-    scan_peers(cx, out, err);
+    scan_peers(cx, all, out, err);
     external_pairs(cx, out, err)
 }
 
@@ -63,8 +64,9 @@ fn objects(body: &[u8]) -> Option<Vec<Map<String, Value>>> {
     }
 }
 
-/// Uma máquina por pedido, todas juntas; a saída volta na ordem do `peers.json`.
-fn scan_peers(cx: &Ctx, out: &mut dyn Write, err: &mut dyn Write) {
+/// Uma máquina por pedido, todas juntas; a saída volta na ordem do `peers.json`. Máquina que
+/// não respondeu há pouco fica de fora até a espera dela acabar (`peer_reach`).
+fn scan_peers(cx: &Ctx, all: bool, out: &mut dyn Write, err: &mut dyn Write) {
     let found = cx.host.peers(&["path"]);
     let path = String::from_utf8_lossy(&found.stdout).trim_end_matches(['\n', '\r']).to_owned();
     if found.code != 0 || !Path::new(&path).is_file() {
@@ -90,17 +92,44 @@ fn scan_peers(cx: &Ctx, out: &mut dyn Write, err: &mut dyn Write) {
             peer: Some(id.to_owned()),
         })
     }).collect();
+    let file = peer_reach::path(&cx.inv.home);
+    let now = cx.host.now();
+    let memory = peer_reach::load(&file);
+    let skipped: Vec<Option<&peer_reach::Down>> = peers.iter().map(|peer| {
+        let id = peer.peer.as_deref().unwrap_or("");
+        if all { None } else { peer_reach::waiting(&memory, id, &peer.base, now) }
+    }).collect();
     let answers = cx.runtime.block_on(futures_util::future::join_all(
-        peers.iter().map(|peer| crate::http::fetch(peer, "GET", SESSIONS, None)),
+        peers.iter().zip(&skipped).map(|(peer, skip)| async move {
+            match skip {
+                Some(_) => None,
+                None => Some(crate::http::fetch(peer, "GET", SESSIONS, None).await),
+            }
+        }),
     ));
-    for (peer, fetched) in peers.iter().zip(answers) {
+    let mut changes = peer_reach::Changes::new();
+    for ((peer, skip), fetched) in peers.iter().zip(&skipped).zip(answers) {
+        let id = peer.peer.as_deref().unwrap_or("");
         let mut lines = Vec::new();
         let mut warnings = Vec::new();
-        if let Ok(body) = crate::http::report(peer, fetched, &mut warnings) {
-            peer_lines(peer, &body, &mut lines, &mut warnings);
+        match (skip, fetched) {
+            (_, Some(fetched)) => {
+                peer_reach::observe(&memory, &mut changes, id, &peer.base, peer_reach::outcome(&fetched), now);
+                if let Ok(body) = crate::http::report(peer, fetched, &mut warnings) {
+                    peer_lines(peer, &body, &mut lines, &mut warnings);
+                }
+            }
+            (Some(down), None) => {
+                let _ = writeln!(warnings, "{}", peer_reach::notice(id, down, now, &chrono::Local));
+            }
+            (None, None) => {}
         }
         let _ = out.write_all(&lines);
         let _ = err.write_all(&warnings);
+    }
+    // A memória só poupa tempo: gravar mal não muda a lista.
+    if let Err(error) = peer_reach::save(&file, &changes) {
+        let _ = writeln!(err, "⚠ não gravei {}: {error}", file.display());
     }
 }
 

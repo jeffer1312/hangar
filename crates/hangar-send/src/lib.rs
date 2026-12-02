@@ -25,6 +25,8 @@ pub trait Host {
     fn account_prep(&self, name: &str) -> Captured;
     /// `tmux <args>` com a entrada vazia; `None` quando o programa não roda.
     fn tmux(&self, args: &[&str]) -> Option<Captured>;
+    /// Segundos da época Unix: a espera das máquinas fora do ar no `--list` conta por ele.
+    fn now(&self) -> u64;
 }
 
 /// Uma chamada do comando, com o ambiente lido uma vez na largada.
@@ -83,7 +85,8 @@ pub fn run(invocation: &Invocation, host: &dyn Host, out: &mut dyn Write, err: &
             let _ = writeln!(out, "{name}");
             0
         }
-        None | Some("--list") => list::run(&cx, out, err),
+        None | Some("--list") => list::run(&cx, false, out, err),
+        Some("--list-all") => list::run(&cx, true, out, err),
         Some("--pair") => group::pair(&cx, &args[1..], out, err),
         Some("--aceitar-par") => group::accept(&cx, &args[1..], out, err),
         Some("--new") => new::run(&cx, &args[1..], out, err),
@@ -107,6 +110,7 @@ mod identity;
 mod list;
 mod message;
 mod new;
+mod peer_reach;
 mod tasks;
 pub use new::create_timeout;
 
