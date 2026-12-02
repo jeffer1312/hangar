@@ -572,14 +572,10 @@ async fn pretrust_requires_prepared_account_and_valid_directory() {
                 .unwrap()["status"],
             status
         );
-        assert!(
-            native
-                .calls
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|c| c == &format!("trust:{cwd}"))
-        );
+        // A confiança é local: sem o portão do preparo nem a trava da integração.
+        assert!(!native.calls.lock().unwrap().iter().any(|c| c.starts_with("trust:")));
+        let config: toml::Table = toml::from_str(&std::fs::read_to_string(account.home.join("config.toml")).unwrap()).unwrap();
+        assert_eq!(config["projects"][cwd.as_str()]["trust_level"].as_str(), Some("trusted"));
         for invalid in [
             "relative".to_owned(),
             root.path().join("missing").display().to_string(),

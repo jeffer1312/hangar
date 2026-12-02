@@ -32,7 +32,7 @@ fn reason(event: &str, group: &Value, hook: &Value) -> Option<&'static str> {
 fn name(command: &str) -> String {
     let script = command.split_whitespace().map(|token| token.trim_matches(['"', '\''])).take(2)
         .filter_map(|token| token.rsplit(['/', '\\']).next().filter(|last| last.len() < token.len() || last.ends_with(".py") || last.ends_with(".sh")))
-        .next_back();
+        .last();
     match script {
         Some(script) if !script.is_empty() => script.to_owned(),
         _ => command.chars().take(60).collect(),
