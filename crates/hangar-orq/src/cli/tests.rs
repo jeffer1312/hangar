@@ -38,8 +38,7 @@ fn storage_commands_keep_the_storage_cli_arguments() {
         Ok(Command::Storage(storage)) => storage,
         _ => panic!("esperava armazenamento"),
     };
-    let shown = run::normalize(std::path::Path::new("/r")).display().to_string();
-    let r = shown.as_str();
+    let r = if cfg!(windows) { "\\r" } else { "/r" };
     assert_eq!(call(&["--dir", "/r", "podar", "--check"]), ["podar", r, "--check"]);
     assert_eq!(call(&["--dir", "/r", "prune-archive", "--apply", "--receipt"]), ["prune-archive", r, "--apply", "--receipt"]);
     assert_eq!(call(&["--dir=/r", "proof", "--", "cargo", "--dir", "x"]), ["proof", r, "--", "cargo", "--dir", "x"]);
