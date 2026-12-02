@@ -8,6 +8,9 @@ use std::path::Path;
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
 
+/// Depois de tanto tempo a chave volta a ser tentada: crédito comprado não muda a chave.
+pub const KEY_RETRY_DAYS: i64 = 7;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -71,9 +74,6 @@ pub struct Month {
     pub key_usd: f64,
     pub account_usd: f64,
 }
-
-/// Depois de tanto tempo a chave volta a ser tentada: crédito comprado não muda a chave.
-pub const KEY_RETRY_DAYS: i64 = 7;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct KeyRefusal {

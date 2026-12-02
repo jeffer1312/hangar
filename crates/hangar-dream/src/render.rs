@@ -22,6 +22,9 @@ pub struct Rendered {
     pub parts: Vec<String>,
     /// Quantos eventos o arquivo tinha: o cursor da próxima rodada.
     pub end_event: usize,
+    /// Até que evento cada parte cobre por inteiro, somada às anteriores: com as primeiras partes
+    /// analisadas o cursor anda até ali, e uma sessão maior que o teto avança noite a noite.
+    pub part_ends: Vec<usize>,
 }
 
 /// Lê desde o início (o leitor do Pi depende do estado acumulado) e escreve só os eventos depois de
@@ -45,7 +48,7 @@ pub fn render(
         if seen > from_event {
             if let Some(block) = block_of(&event, scrub) {
                 first_ts = first_ts.or(event.ts);
-                blocks.push(scrub(&block));
+                blocks.push((seen, scrub(&block)));
             }
         }
         true
@@ -59,7 +62,8 @@ pub fn render(
         .map(|d| d.format("%Y-%m-%d").to_string())
         .unwrap_or_default();
     let head = format!("SESSION {} · {} · {} · {date}\n\n", header.session, provider.as_str(), header.machine);
-    Ok(Rendered { parts: split(&head, &blocks), end_event: seen })
+    let (parts, part_ends) = split(&head, &blocks, from_event, seen);
+    Ok(Rendered { parts, end_event: seen, part_ends })
 }
 
 fn block_of(event: &ChatEvent, scrub: &dyn Fn(&str) -> String) -> Option<String> {
@@ -95,13 +99,18 @@ fn cut(text: &str, chars: usize) -> String {
     }
 }
 
-fn split(head: &str, blocks: &[String]) -> Vec<String> {
+/// As partes e, de cada uma, o último evento cujo bloco ficou inteiro nela ou antes; a última vai
+/// até `end`, que conta também os eventos sem texto depois do último bloco.
+fn split(head: &str, blocks: &[(usize, String)], from: usize, end: usize) -> (Vec<String>, Vec<usize>) {
     let mut parts = Vec::new();
+    let mut ends = Vec::new();
     let mut current = String::new();
-    for block in blocks {
+    let mut done = from;
+    for (event, block) in blocks {
         for piece in pieces(block, PART_BYTES - head.len()) {
             if !current.is_empty() && current.len() + piece.len() + 2 > PART_BYTES - head.len() {
                 parts.push(format!("{head}{current}"));
+                ends.push(done);
                 current.clear();
             }
             if !current.is_empty() {
@@ -109,11 +118,13 @@ fn split(head: &str, blocks: &[String]) -> Vec<String> {
             }
             current.push_str(piece);
         }
+        done = *event;
     }
     if !current.is_empty() {
         parts.push(format!("{head}{current}"));
+        ends.push(end);
     }
-    parts
+    (parts, ends)
 }
 
 /// Só um bloco maior que a parte inteira é cortado, em fronteira de caractere.
@@ -213,5 +224,10 @@ mod tests {
             assert!(part.len() <= PART_BYTES);
             assert_eq!(part.matches("USER:\n").count(), 2, "bloco cortado no meio");
         }
+        // Cada parte cobre duas mensagens inteiras: o cursor pode parar depois da segunda e da quarta.
+        assert_eq!(out.part_ends, [2, 4, out.end_event]);
+        let rest = render(Provider::Claude, f.path(), 2, None, &HEADER, &redact).unwrap();
+        assert_eq!(rest.parts.len(), 2);
+        assert_eq!(rest.part_ends, [4, rest.end_event]);
     }
 }

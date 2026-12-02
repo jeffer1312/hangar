@@ -26,8 +26,11 @@ pub async fn inventory(st: &AppState, machine: &str, since: Option<DateTime<Utc>
 }
 
 /// Todas as partes do texto novo de uma sessão de lá, e até onde ela foi lida.
-pub async fn transcript(st: &AppState, machine: &str, path: &str, from: usize) -> Result<(Vec<String>, usize), String> {
+/// As partes, o fim e onde cada parte termina; máquina que ainda não diz isso devolve a lista vazia,
+/// e a sessão só anda inteira.
+pub async fn transcript(st: &AppState, machine: &str, path: &str, from: usize) -> Result<(Vec<String>, usize, Vec<usize>), String> {
     let mut parts = Vec::new();
+    let mut part_ends = Some(Vec::new());
     let mut part = 0;
     // A primeira resposta fixa até onde ler; as outras partes param no mesmo evento.
     let mut until: Option<u64> = None;
@@ -40,10 +43,14 @@ pub async fn transcript(st: &AppState, machine: &str, path: &str, from: usize) -
         until.get_or_insert(end);
         if let Some(text) = value["text"].as_str() {
             parts.push(text.to_string());
+            part_ends = part_ends.zip(value["part_end"].as_u64()).map(|(mut ends, e)| {
+                ends.push(e as usize);
+                ends
+            });
         }
         part += 1;
         if part >= total {
-            return Ok((parts, until.unwrap_or(end) as usize));
+            return Ok((parts, until.unwrap_or(end) as usize, part_ends.unwrap_or_default()));
         }
     }
 }

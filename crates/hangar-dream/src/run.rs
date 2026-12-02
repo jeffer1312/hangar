@@ -26,37 +26,13 @@ pub const USER_MEMORY_FILE: &str = "memoria-do-usuario.md";
 pub const USER_MEMORY_MAX_LINES: usize = 100;
 /// Quanto o organizador pode deixar a pasta crescer além do que havia, salvo assunto novo.
 pub const GROWTH: f64 = 1.3;
-/// O índice tem uma linha por nota: com este alvo ele fica bem abaixo das 200 linhas que o Claude Code lê.
+/// O índice tem uma linha por nota: com este alvo ele fica bem abaixo do que o Claude Code lê.
 pub const NOTES_TARGET: usize = 90;
 /// Quanto a pasta acima do alvo encolhe numa noite: juntar tudo de uma vez estoura o prazo do organizador.
 pub const SHRINK: f64 = 0.85;
 pub const NOTE_MAX_BYTES: usize = 6 * 1024;
 /// Notas grandes que o organizador condensa por noite, das maiores para as menores.
 pub const CONDENSE_PER_RUN: usize = 8;
-
-pub fn notes_cap(before: usize) -> usize {
-    if before > NOTES_TARGET {
-        ((before as f64 * SHRINK).floor() as usize).max(NOTES_TARGET)
-    } else {
-        ((before.max(5) as f64 * GROWTH).ceil() as usize).min(NOTES_TARGET)
-    }
-}
-
-/// As maiores notas acima de `NOTE_MAX_BYTES`, como o organizador as recebe no pedido.
-fn oversized(mem: &Path) -> io::Result<String> {
-    let mut big = Vec::new();
-    for entry in fs::read_dir(mem)? {
-        let entry = entry?;
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let size = entry.metadata()?.len() as usize;
-        if name != INDEX && size > NOTE_MAX_BYTES {
-            big.push((size, name));
-        }
-    }
-    big.sort_by(|a, b| b.cmp(a));
-    let list: Vec<String> = big.iter().take(CONDENSE_PER_RUN).map(|(size, name)| format!("{name} ({} KB)", size.div_ceil(1024))).collect();
-    Ok(if list.is_empty() { "none".into() } else { list.join(", ") })
-}
 
 const ANALYZER: &str = include_str!("prompts/analyzer.md");
 const ORGANIZER: &str = include_str!("prompts/organizer.md");
@@ -340,6 +316,30 @@ pub struct Outcome {
     /// Gasto dos analisadores e o tamanho do que eles chegaram a ler, para medir a taxa do projeto.
     pub analyzer_usd: f64,
     pub analyzed_chars: usize,
+}
+
+pub fn notes_cap(before: usize) -> usize {
+    if before > NOTES_TARGET {
+        ((before as f64 * SHRINK).floor() as usize).max(NOTES_TARGET)
+    } else {
+        ((before.max(5) as f64 * GROWTH).ceil() as usize).min(NOTES_TARGET)
+    }
+}
+
+/// As maiores notas acima de `NOTE_MAX_BYTES`, como o organizador as recebe no pedido.
+fn oversized(mem: &Path) -> io::Result<String> {
+    let mut big = Vec::new();
+    for entry in fs::read_dir(mem)? {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let size = entry.metadata()?.len() as usize;
+        if name != INDEX && size > NOTE_MAX_BYTES {
+            big.push((size, name));
+        }
+    }
+    big.sort_by(|a, b| b.cmp(a));
+    let list: Vec<String> = big.iter().take(CONDENSE_PER_RUN).map(|(size, name)| format!("{name} ({} KB)", size.div_ceil(1024))).collect();
+    Ok(if list.is_empty() { "none".into() } else { list.join(", ") })
 }
 
 pub async fn dream_project(job: &Job<'_>, payer: &Payer<'_>, model: &dyn Model) -> Result<Outcome, DreamError> {
@@ -668,7 +668,7 @@ mod tests {
     #[tokio::test]
     async fn exhausted_cap_defers_the_rest_and_the_organizer_keeps_what_was_read() {
         let tmp = tempfile::tempdir().unwrap();
-        // A primeira análise passa da parte dos analisadores (US$ 0,75 de 1): as outras nem começam.
+        // A primeira análise esgota a parte dos analisadores: as outras nem começam.
         let model = fake(|call, _| {
             agents(call);
             ok(if call.model == ANALYZER_MODEL { 0.8 } else { 0.1 })

@@ -6113,8 +6113,10 @@ mesmo sem mudar (`ProjectState.deferred`); chamada recusada antes de começar n�
 sonhou"; notas de outra máquina vão primeiro e nunca são adiadas (sem elas, gravar por cima apagaria o
 que só aquela máquina tem); a escolha das sessões usa o custo medido do projeto na última rodada
 (`usd_per_char`) contra a parte dos analisadores, e a sessão mais nova entra sempre (a taxa medida em
-sessões pequenas superestima as grandes e travaria o projeto); sessão cuja leitura falha na noite
-também fica pendente; e um lugar gravado basta para o cursor andar: a
+sessões pequenas superestima as grandes e travaria o projeto), e a sessão maior que o teto anda parte a
+parte: o leitor diz até que evento cada parte cobre e o cursor para no fim da última parte analisada
+em sequência (máquina que ainda não manda `part_end` só anda inteira); o Desfazer devolve também a
+lista de adiadas; sessão cuja leitura falha na noite também fica pendente; e um lugar gravado basta para o cursor andar: a
 máquina que falhou tem a memória lida de novo na rodada seguinte e recebe a gravação ali.
 
 Chave sem crédito e conta no limite (01/12/2026). Desde 25/11 a chave do sonho responde "Credit

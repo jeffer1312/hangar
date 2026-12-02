@@ -19,6 +19,13 @@ pub const MAX_PARALLEL: usize = 4;
 /// Parte do teto guardada para o organizador, que roda depois de todos os analisadores.
 pub const ORGANIZER_SHARE: f64 = 0.25;
 
+#[derive(Clone, Debug)]
+pub struct Candidate {
+    pub mtime: DateTime<Utc>,
+    /// Texto novo (depois do cursor), já renderizado.
+    pub chars: usize,
+}
+
 /// Taxa de partida por caractere de transcrição, enquanto o projeto não tem medida própria.
 pub fn default_usd_per_char() -> f64 {
     USD_PER_MTOK_ESTIMATE / CHARS_PER_TOKEN / 1e6
@@ -28,13 +35,6 @@ pub fn default_usd_per_char() -> f64 {
 /// ferramenta, que a taxa de partida não vê.
 pub fn measured_usd_per_char(analyzer_usd: f64, analyzed_chars: usize) -> Option<f64> {
     (analyzer_usd > 0.0 && analyzed_chars > 0).then(|| analyzer_usd / analyzed_chars as f64)
-}
-
-#[derive(Clone, Debug)]
-pub struct Candidate {
-    pub mtime: DateTime<Utc>,
-    /// Texto novo (depois do cursor), já renderizado.
-    pub chars: usize,
 }
 
 /// Índices das sessões que entram, da mais nova para a mais velha, até a estimativa bater na parte
@@ -157,7 +157,7 @@ mod tests {
     fn an_account_leaves_the_night_after_three_points_of_its_week() {
         let start = vec![(PathBuf::from("/a"), 20.0), (PathBuf::from("/b"), 40.0)];
         let now = vec![(PathBuf::from("/a"), 23.5), (PathBuf::from("/b"), 41.0), (PathBuf::from("/c"), 10.0)];
-        // /a gastou 3,5 pontos; /c não tinha leitura no começo e entra.
+        // A conta que passou do limite da noite sai; a que não tinha leitura no começo entra.
         assert_eq!(night_room(&start, &now), vec![(PathBuf::from("/b"), 41.0), (PathBuf::from("/c"), 10.0)]);
     }
 
@@ -181,11 +181,11 @@ mod tests {
         let day = |d: u32| Utc.with_ymd_and_hms(2026, 11, d, 12, 0, 0).unwrap();
         let c = |d: u32| Candidate { mtime: day(d), chars: 1_000_000 };
         let all = [c(10), c(11), c(12), c(13), c(14)];
-        // US$ 3 por sessão: a parte dos analisadores (US$ 11,25 de 15) leva três, não cinco.
+        // A taxa alta leva só as sessões que cabem na parte dos analisadores.
         assert_eq!(pick_sessions(&all, 15.0, 3e-6, false, now()), vec![4, 3, 2]);
         // Taxa alta demais para qualquer uma: a mais nova entra mesmo assim, senão o projeto travaria.
         assert_eq!(pick_sessions(&all, 15.0, 1e-3, false, now()), vec![4]);
-        // Pela taxa de partida (~US$ 0,77 cada) as cinco cabem.
+        // Com a taxa de partida todas cabem.
         assert_eq!(pick_sessions(&all, 15.0, default_usd_per_char(), false, now()).len(), 5);
     }
 

@@ -65,6 +65,9 @@ pub struct RunRecord {
     /// O último sonho do projeto antes desta rodada: o inventário só pega conversa mexida depois dele.
     #[serde(default)]
     pub last_dream_before: Option<DateTime<Utc>>,
+    /// As sessões que esperavam antes desta rodada: o Desfazer as devolve com os cursores.
+    #[serde(default)]
+    pub deferred_before: BTreeSet<String>,
 }
 
 /// Solta a marca de rodada em andamento mesmo se a tarefa cair no meio.
@@ -303,7 +306,7 @@ pub(crate) async fn weekly(st: &AppState) -> Vec<(PathBuf, f64)> {
     rows.as_array()
         .into_iter()
         .flatten()
-        // Conta com alguma janela cheia (a de 5 h inclusive) responderia "limite" na primeira chamada.
+        // Conta com alguma janela cheia, a curta inclusive, responderia "limite" na primeira chamada.
         .filter(|r| r["provedor"] == "claude" && r["estado"] == "lida" && !crate::claude_p::exhausted(r))
         .filter_map(|r| {
             let dir = r["id"].as_str()?.strip_prefix("claude:")?;
@@ -325,6 +328,24 @@ struct Piece {
     mtime: DateTime<Utc>,
     parts: Vec<String>,
     end: usize,
+    /// Onde cada parte termina; vazio quando a máquina não diz, e então a sessão só anda inteira.
+    part_ends: Vec<usize>,
+}
+
+/// Uma sessão que entrou na rodada: os nomes das partes dela em `inputs/` e onde cada uma termina.
+pub(super) struct SessionRead {
+    pub piece: usize,
+    pub names: Vec<String>,
+    pub end: usize,
+    pub part_ends: Vec<usize>,
+}
+
+/// Até onde o cursor de uma sessão anda; `whole` = lida até o fim.
+#[derive(Debug, PartialEq)]
+pub(super) struct Advance {
+    pub piece: usize,
+    pub cursor: usize,
+    pub whole: bool,
 }
 
 /// Sonha um projeto. `Ok(None)` = nada a fazer (menos de 3 sessões novas); senão, as notas que mudaram.
@@ -356,18 +377,18 @@ async fn dream_one(
             let session = Path::new(&s.path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             // Lê o arquivo inteiro: sai do executor sem copiar o limpador, que é emprestado.
             tokio::task::block_in_place(|| render::render(provider, Path::new(&s.path), from, None, &Header { session: &session, machine: ctx.me }, ctx.scrub))
-                .map(|r| (r.parts, r.end_event))
+                .map(|r| (r.parts, r.end_event, r.part_ends))
                 .map_err(|e| e.to_string())
         } else {
             peers::transcript(st, machine, &s.path, from).await
         };
         match rendered {
-            Ok((parts, end)) if parts.is_empty() => {
+            Ok((parts, end, _)) if parts.is_empty() => {
                 if end > from {
                     state.cursors.insert(cursor_key, end);
                 }
             }
-            Ok((parts, end)) => pieces.push(Piece { cursor_key, mtime: s.mtime, parts, end }),
+            Ok((parts, end, part_ends)) => pieces.push(Piece { cursor_key, mtime: s.mtime, parts, end, part_ends }),
             Err(e) => {
                 st.diag.record_line(json!({"evento": "dream.transcript_failed", "nivel": "aviso", "maquina": machine, "codigo": super::code_of(&e)}));
                 unread_sessions.push(cursor_key);
@@ -422,13 +443,13 @@ async fn dream_one(
     let base_digest = snapshots[base_at].1.clone();
 
     let mut inputs = Vec::new();
-    let mut session_inputs: Vec<(usize, Vec<String>)> = Vec::new();
+    let mut session_inputs: Vec<SessionRead> = Vec::new();
     for (n, i) in picked.iter().enumerate() {
         let names: Vec<String> = (0..pieces[*i].parts.len()).map(|k| format!("s{n}-p{k}.txt")).collect();
         for (name, part) in names.iter().zip(&pieces[*i].parts) {
             inputs.push(Input { name: name.clone(), text: part.clone(), required: false });
         }
-        session_inputs.push((*i, names));
+        session_inputs.push(SessionRead { piece: *i, names, end: pieces[*i].end, part_ends: pieces[*i].part_ends.clone() });
     }
     for (n, (p, digest)) in snapshots.iter().enumerate() {
         if *digest != base_digest && !p.before.is_empty() {
@@ -482,7 +503,7 @@ async fn dream_one(
     changes.extend(unread);
     let cost = spent.key_usd + spent.account_usd;
     let advanced = advancing(&changes, &session_inputs, &outcome.deferred);
-    let cursors_before = advanced.iter().map(|i| (pieces[*i].cursor_key.clone(), state.cursors.get(&pieces[*i].cursor_key).copied())).collect();
+    let cursors_before = advanced.iter().map(|a| (pieces[a.piece].cursor_key.clone(), state.cursors.get(&pieces[a.piece].cursor_key).copied())).collect();
     let record = RunRecord {
         run_id: ctx.run_id.into(),
         project: pid.into(),
@@ -491,18 +512,20 @@ async fn dream_one(
         places: changes,
         cursors_before,
         last_dream_before: ps.last_dream_at,
+        deferred_before: ps.deferred.clone(),
     };
     save_record(ctx.paths, &record)?;
 
-    for i in &advanced {
-        state.cursors.insert(pieces[*i].cursor_key.clone(), pieces[*i].end);
+    for a in &advanced {
+        state.cursors.insert(pieces[a.piece].cursor_key.clone(), a.cursor);
     }
     let failure = place_failure(&record.places);
     let entry = state.projects.entry(pid.into()).or_default();
     // Sem lugar gravado a data não anda, senão a sessão de cursor antigo e mtime anterior seria pulada.
     if record.places.iter().any(|p| p.written) {
         entry.last_dream_at = Some(ctx.now);
-        entry.deferred = pieces.iter().enumerate().filter(|(i, _)| !advanced.contains(i)).map(|(_, p)| p.cursor_key.clone()).chain(unread_sessions).collect();
+        let whole: BTreeSet<usize> = advanced.iter().filter(|a| a.whole).map(|a| a.piece).collect();
+        entry.deferred = pieces.iter().enumerate().filter(|(i, _)| !whole.contains(i)).map(|(_, p)| p.cursor_key.clone()).chain(unread_sessions).collect();
     }
     if let Some(rate) = budget::measured_usd_per_char(outcome.analyzer_usd, outcome.analyzed_chars) {
         entry.usd_per_char = Some(rate);
@@ -511,7 +534,7 @@ async fn dream_one(
     entry.last_run_id = Some(ctx.run_id.into());
     entry.last_error = failure;
     st.diag.record_line(json!({"evento": "dream.project_done", "nivel": "info", "projeto": pid, "custo_usd": cost,
-        "notas": outcome.files.len(), "aposentadas": outcome.retired, "sessoes": advanced.len(), "sessoes_adiadas": pieces.len() - advanced.len()}));
+        "notas": outcome.files.len(), "aposentadas": outcome.retired, "sessoes": advanced.iter().filter(|a| a.whole).count(), "sessoes_adiadas": pieces.len() - advanced.iter().filter(|a| a.whole).count()}));
     Ok(Some(NoteCounts::between(&base, &outcome.files)))
 }
 
@@ -541,14 +564,25 @@ fn charge(ctx: &Ctx<'_>, state: &mut State, spent: &run::Spent) {
     }
 }
 
-/// Sessões (índice em `pieces`) cujo cursor anda: todas as partes analisadas e ao menos um lugar
-/// gravado. Lugar que falhou não segura as outras: na rodada seguinte a memória dele é lida de novo
-/// e entra como notas de outra máquina, e só então recebe a gravação.
-pub(super) fn advancing(places: &[PlaceChange], sessions: &[(usize, Vec<String>)], deferred: &BTreeSet<String>) -> Vec<usize> {
+/// Até onde anda o cursor de cada sessão lida: até o fim com todas as partes analisadas, senão até o
+/// fim da última parte analisada em sequência desde a primeira. Nada anda sem um lugar gravado; lugar
+/// que falhou não segura os outros, porque na rodada seguinte a memória dele é lida de novo e entra
+/// como notas de outra máquina.
+pub(super) fn advancing(places: &[PlaceChange], sessions: &[SessionRead], deferred: &BTreeSet<String>) -> Vec<Advance> {
     if !places.iter().any(|p| p.written) {
         return Vec::new();
     }
-    sessions.iter().filter(|(_, names)| names.iter().all(|n| !deferred.contains(n))).map(|(i, _)| *i).collect()
+    sessions
+        .iter()
+        .filter_map(|s| {
+            let done = s.names.iter().take_while(|n| !deferred.contains(*n)).count();
+            if done == s.names.len() {
+                return Some(Advance { piece: s.piece, cursor: s.end, whole: true });
+            }
+            let cursor = done.checked_sub(1).and_then(|last| s.part_ends.get(last)).copied()?;
+            (s.part_ends.len() == s.names.len()).then_some(Advance { piece: s.piece, cursor, whole: false })
+        })
+        .collect()
 }
 
 /// `None` com todas as pastas gravadas; senão o primeiro código e as máquinas que falharam
