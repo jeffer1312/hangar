@@ -203,8 +203,9 @@ const styles = StyleSheet.create((theme) => ({
     paddingBottom: theme.base.space[1],
   },
   description: { minHeight: 24, justifyContent: 'center', borderRadius: theme.base.radius.sm },
-  // Vazia: o convite fica mais apagado que uma descrição de verdade.
-  descriptionAdd: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], opacity: 0.7 },
+  // Vazia: o convite fica mais apagado que uma descrição de verdade. Encostado no começo: em linha, o
+  // `justifyContent` de `description` centralizaria na horizontal.
+  descriptionAdd: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-start', gap: theme.base.space[1], opacity: 0.7 },
   descriptionText: { fontSize: theme.base.text.xs },
   chipsTablet: { paddingLeft: theme.base.space[10] + theme.base.space[1] + theme.base.space[0.5] },
   chipsHome: { paddingLeft: theme.base.space[10] * 3 + theme.base.space[2] + theme.base.space[0.5] },
