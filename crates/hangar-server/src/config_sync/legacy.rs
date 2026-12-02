@@ -2,19 +2,28 @@
 use super::runtime::RuntimeConfig;
 use crate::orchestration::truthy;
 use hangar_core::llm_url::base_url;
+use hangar_core::warn_cause::WarnCause;
 use serde_json::{Map, Value, json};
 use std::path::Path;
 
 pub const AUX: [&str;4] = ["jev_aux_base_url","jev_aux_api_key","jev_aux_modelo","jev_aux_esforco"];
 
 pub fn read_object(path:&Path)->Result<Map<String,Value>,String> {
+    read_object_typed(path).map_err(|(_, msg)| msg)
+}
+
+pub(super) fn read_object_typed(path:&Path)->Result<Map<String,Value>,(WarnCause, String)> {
     let raw=match std::fs::read(path) {
         Ok(raw)=>raw,
         Err(error) if error.kind()==std::io::ErrorKind::NotFound=>return Ok(Map::new()),
-        Err(error)=>return Err(format!("não consegui ler {}: {}",path.display(),error)),
+        Err(error)=>return Err((WarnCause::from_io_kind(error.kind()), format!("não consegui ler {}: {}",path.display(),error))),
     };
-    let value:Value=serde_json::from_slice(&raw).map_err(|_|format!("não consegui ler {}: JSON ou encoding inválido",path.display()))?;
-    value.as_object().cloned().ok_or_else(||format!("{} não é um objeto JSON",path.display()))
+    if raw.iter().all(u8::is_ascii_whitespace) {
+        return Err((WarnCause::new("empty_file"), format!("não consegui ler {}: JSON ou encoding inválido",path.display())));
+    }
+    let value:Value=serde_json::from_slice(&raw)
+        .map_err(|_|(WarnCause::new("json_invalid"), format!("não consegui ler {}: JSON ou encoding inválido",path.display())))?;
+    value.as_object().cloned().ok_or_else(||(WarnCause::new("json_invalid"), format!("{} não é um objeto JSON",path.display())))
 }
 
 pub(super) fn text(value:Option<&Value>)->String {
@@ -31,15 +40,19 @@ fn values(url:String,key:String,model:String,effort:String)->Map<String,Value> {
 
 impl RuntimeConfig {
     pub fn legacy_aux(&self,current:&Map<String,Value>,strict:bool)->Result<Map<String,Value>,String> {
+        self.legacy_aux_typed(current, strict).map_err(|(_, msg)| msg)
+    }
+
+    pub(super) fn legacy_aux_typed(&self,current:&Map<String,Value>,strict:bool)->Result<Map<String,Value>,(WarnCause, String)> {
         let url=text(current.get("jev_texto_base_url"));
         let browser=if url.is_empty(){Map::new()}else{values(url,text(current.get("jev_texto_api_key")),text(current.get("jev_texto_modelo")),String::new())};
         // O leitor do Computer Use aceita o surrogate solto que o Claude Code grava no `.claude.json`.
         let paths=hangar_computer_control_setup::Paths::new(self.env.home.clone(),Vec::new());
-        let known=hangar_computer_control_setup::known_entry(&paths).map(Option::unwrap_or_default).map_err(|e|e.msg);
+        let known=hangar_computer_control_setup::known_entry(&paths).map(Option::unwrap_or_default);
         let known=match known {
             Ok(entry)=>entry,
-            Err(error) if strict=>return Err(format!("jev_aux: não consegui ler o modelo antigo do Computer Use ({error}); tente de novo")),
-            Err(error)=>{tracing::warn!(%error,"Modelo auxiliar antigo ilegível");Map::new()},
+            Err(error) if strict=>return Err((error.warn_cause(), format!("jev_aux: não consegui ler o modelo antigo do Computer Use ({}); tente de novo", error.msg))),
+            Err(error)=>{tracing::warn!(error = %error.msg,"Modelo auxiliar antigo ilegível");Map::new()},
         };
         let env=known.get("env").and_then(Value::as_object);
         let get=|key|text(env.and_then(|env|env.get(key)));

@@ -163,7 +163,7 @@ pub async fn update_tick(paths: &Paths, http: &reqwest::Client, github: &Github,
 /// Sem cliente http a passada não instala nem atualiza: vai ao diário e fica como a falha da instalação,
 /// que o `GET` mostra se o binário faltar.
 pub fn client_failed(paths: &Paths, error: &str, diary: Option<&Path>) {
-    let error = Error { status: 500, code: CLIENT_FAILED, msg: format!("sem cliente http: {error}"), params: json!({"error": error}) };
+    let error = Error { status: 500, code: CLIENT_FAILED, msg: format!("sem cliente http: {error}"), params: json!({"error": error}), cause: None };
     remember_failure(paths, &error);
     report(diary, "computer_control.instalar", &error);
 }
@@ -187,7 +187,7 @@ async fn latest(paths: &Paths, http: &reqwest::Client, github: &Github, only_if_
     }
     let url = format!("{}/repos/{REPO}/releases/latest", github.api);
     let release = parse_release(&get(http, &url, RELEASE_TIMEOUT).await?).ok_or_else(|| {
-        Error { status: 502, code: RELEASE_FAILED, msg: "a release mais recente veio sem tag".into(), params: json!({"error": "sem tag_name"}) }
+        Error { status: 502, code: RELEASE_FAILED, msg: "a release mais recente veio sem tag".into(), params: json!({"error": "sem tag_name"}), cause: None }
     })?;
     if !TAG.is_match(&release.tag) {
         return Err(Error {
@@ -195,6 +195,7 @@ async fn latest(paths: &Paths, http: &reqwest::Client, github: &Github, only_if_
             code: TAG_INVALID,
             msg: format!("a release mais recente veio com a tag inválida {:?}", release.tag),
             params: json!({"tag": release.tag}),
+            cause: None,
         });
     }
     if only_if_newer && let Some(installed) = &before {
@@ -207,6 +208,7 @@ async fn latest(paths: &Paths, http: &reqwest::Client, github: &Github, only_if_
                     code: TAG_INCOMPARABLE,
                     msg: format!("não dá para comparar a release {} com a instalada {installed}", release.tag),
                     params: json!({"tag": release.tag, "installed": installed}),
+                    cause: None,
                 });
             }
         }
@@ -218,6 +220,7 @@ async fn latest(paths: &Paths, http: &reqwest::Client, github: &Github, only_if_
             code: NO_BINARY,
             msg: format!("a release {} não tem o binário {name}", release.tag),
             params: json!({"tag": release.tag}),
+            cause: None,
         });
     }
     let mut downloads = Vec::new();
@@ -253,6 +256,7 @@ async fn asset(http: &reqwest::Client, github: &Github, tag: &str, name: &str, m
             code: ASSET_INVALID,
             msg: format!("{url} não é um executável ({} bytes)", bytes.len()),
             params: json!({"asset": name, "size": bytes.len()}),
+            cause: None,
         });
     }
     Ok(bytes)
@@ -261,13 +265,14 @@ async fn asset(http: &reqwest::Client, github: &Github, tag: &str, name: &str, m
 /// O `_get` do Python: os mesmos cabeçalhos em todo pedido; HTTP de erro é falha. Corpo acima de
 /// `MAX_BODY` é recusado, pelo `Content-Length` ou durante a leitura.
 async fn get(http: &reqwest::Client, url: &str, timeout: Duration) -> Result<Vec<u8>, Error> {
-    let failed = |msg: String, error: String| Error { status: 502, code: RELEASE_FAILED, msg, params: json!({"error": error}) };
+    let failed = |msg: String, error: String| Error { status: 502, code: RELEASE_FAILED, msg, params: json!({"error": error}), cause: None };
     let network = |error: reqwest::Error| failed(format!("não consegui baixar {url}: {error}"), error.to_string());
     let too_big = || Error {
         status: 502,
         code: ASSET_INVALID,
         msg: format!("{url} passa de {} MiB", MAX_BODY >> 20),
         params: json!({"error": "corpo grande demais"}),
+        cause: None,
     };
     let mut response = http
         .get(url)
@@ -646,12 +651,14 @@ fn report_skipped(diary: Option<&Path>, skipped: &[String]) {
 }
 
 fn disk(path: &Path, error: &std::io::Error) -> Error {
+    let cause = hangar_core::warn_cause::WarnCause::from_io_kind(error.kind());
     let error = crate::strerror(error);
     Error {
         status: 500,
         code: DISK_FAILED,
         msg: format!("{}: {error}", path.display()),
         params: json!({"file": path.to_string_lossy(), "error": error}),
+        cause: Some(cause),
     }
 }
 

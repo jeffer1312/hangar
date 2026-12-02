@@ -161,7 +161,7 @@ pub(crate) fn target_files_checked(paths: &Paths) -> std::io::Result<Vec<String>
 
 fn exists(name: &str) -> Error {
     Error { status: 409, code: "erro_computer_control_target_exists", msg: format!("o alvo {name} já existe"),
-        params: json!({"name": name}) }
+        params: json!({"name": name}), cause: None }
 }
 
 /// Host aparado e conferido inteiro.

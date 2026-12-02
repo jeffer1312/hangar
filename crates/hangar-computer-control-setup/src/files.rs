@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use hangar_core::pycompat::{pyjson, truthy};
+use hangar_core::warn_cause::WarnCause;
 
 use crate::{Error, NAME, Paths};
 
@@ -69,6 +70,7 @@ pub(crate) fn entry_of(path: &Path, data: &Map<String, Value>) -> Result<Option<
             path,
             "mcpServers inválido",
             format!("mcpServers em {} não é um objeto JSON", path.display()),
+            WarnCause::new("mcp_servers_invalid"),
         ));
     }
     Ok(servers.and_then(|v| v.get(NAME)).and_then(Value::as_object).cloned())
@@ -95,8 +97,9 @@ pub(crate) fn parsed(path: &Path, bytes: Option<&[u8]>, empty_ok: bool) -> Resul
 }
 
 fn unreadable(path: &Path, error: &std::io::Error) -> Error {
+    let cause = WarnCause::from_io_kind(error.kind());
     let error = crate::strerror(error);
-    Error::read(path, &error, format!("não consegui ler {}: {error}", path.display()))
+    Error::read(path, &error, format!("não consegui ler {}: {error}", path.display()), cause)
 }
 
 /// O objeto JSON de um arquivo já lido, com os mesmos erros de `read_object`.
@@ -104,12 +107,16 @@ fn object_of(path: &Path, bytes: &[u8], empty_ok: bool) -> Result<Map<String, Va
     if empty_ok && bytes.is_empty() {
         return Ok(Map::new());
     }
+    if bytes.iter().all(u8::is_ascii_whitespace) {
+        let error = "JSON ou encoding inválido";
+        return Err(Error::read(path, error, format!("não consegui ler {}: {error}", path.display()), WarnCause::new("empty_file")));
+    }
     match parse(bytes) {
         Some(Value::Object(data)) => Ok(data),
-        Some(_) => Err(Error::read(path, "", format!("{} não é um objeto JSON", path.display()))),
+        Some(_) => Err(Error::read(path, "", format!("{} não é um objeto JSON", path.display()), WarnCause::new("json_invalid"))),
         None => {
             let error = "JSON ou encoding inválido";
-            Err(Error::read(path, error, format!("não consegui ler {}: {error}", path.display())))
+            Err(Error::read(path, error, format!("não consegui ler {}: {error}", path.display()), WarnCause::new("json_invalid")))
         }
     }
 }
