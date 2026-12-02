@@ -29,8 +29,8 @@ in PR tree; `<main tree>` = line 1 of `git worktree list`.
 4. Check `git status`: exclude foreign dirty files from all commits.
 5. Read the full PR description and comments (`gh pr view <N> --json title,body,comments`) before
    analyzing or fixing anything: what the author wanted to change, why, what they tested, what they did
-   not test and what they left out. A choice the description explains is not a defect; if you disagree,
-   say which evidence contradicts it.
+   not test and what they left out. In your own analysis, a choice the description explains is
+   not a defect; if you disagree, say which evidence contradicts it. CodeRabbit items still follow §3.
 
 ## 2. Watch
 
