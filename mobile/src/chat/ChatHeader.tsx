@@ -79,6 +79,8 @@ export function ChatHeader({
             <Icon name="House" size={19} color={theme.tokens.text.primary} />
           </EdgeButton>
         ) : null}
+        {/* Descrição fora do botão do título: dentro dele o leitor de tela não alcançava o editar. */}
+        <View style={styles.tituloCol}>
         <Pressable
           onPress={onTitlePress}
           style={({ pressed }) => [styles.titulo, pressed && styles.tocado]}
@@ -114,13 +116,14 @@ export function ChatHeader({
                 </> : null}
               </View>
             ) : null}
-            {description || onEditDescription ? (
-              <TourAnchor id={onEditDescription ? 'session-description' : null} style={styles.descriptionSlot}>
-                <SessionDescriptionLine text={description} onEdit={onEditDescription} />
-              </TourAnchor>
-            ) : null}
           </View>
         </Pressable>
+        {description || onEditDescription ? (
+          <TourAnchor id={onEditDescription ? 'session-description' : null} style={styles.descriptionSlot}>
+            <SessionDescriptionLine text={description} onEdit={onEditDescription} />
+          </TourAnchor>
+        ) : null}
+        </View>
         {header === 'phone' && serverId ? <LiveVoiceChatButton serverId={serverId} name={name} /> : null}
         {header === 'tablet' ? (
           <Pressable onPress={onTogglePanel} hitSlop={8} style={styles.more}
@@ -152,7 +155,7 @@ export function SessionDescriptionLine({ text, onEdit }: { text: string | null; 
   if (!text) {
     if (!onEdit) return null;
     return (
-      <Pressable onPress={onEdit} hitSlop={{ bottom: 8 }}
+      <Pressable onPress={onEdit} hitSlop={{ bottom: 20 }}
                  style={({ pressed }) => [styles.description, styles.descriptionAdd, pressed && styles.tocado]}
                  accessibilityRole="button" accessibilityLabel={m.session_description_add()}>
         <Icon name="Pencil" size={12} color={theme.tokens.text.muted} />
@@ -162,7 +165,7 @@ export function SessionDescriptionLine({ text, onEdit }: { text: string | null; 
   }
   const label = `${m.session_description_aria()}, ${text}`;
   return onEdit ? (
-    <Pressable onPress={onEdit} hitSlop={{ bottom: 8 }}
+    <Pressable onPress={onEdit} hitSlop={{ bottom: 20 }}
                style={({ pressed }) => [styles.description, pressed && styles.tocado]}
                accessibilityRole="button" accessibilityLabel={label}>
       <Text style={[styles.descriptionText, { color: theme.tokens.text.muted }]} numberOfLines={1}>{text}</Text>
@@ -195,10 +198,11 @@ const styles = StyleSheet.create((theme) => ({
     paddingRight: theme.base.space[2],
     paddingBottom: theme.base.space[1],
   },
-  // Terceira linha do título, sob pasta e máquina.
-  descriptionSlot: { minWidth: 0 },
-  // Do tamanho do texto: o resto da coluna continua sendo o toque do título (trocar de sessão).
-  description: { alignSelf: 'flex-start', maxWidth: '100%', borderRadius: theme.base.radius.sm },
+  tituloCol: { flex: 1, minWidth: 0 },
+  // Sob pasta e máquina, na coluna do nome: recuo do título + avatar + vão.
+  descriptionSlot: { minWidth: 0, paddingLeft: theme.base.space[1] + 30 + theme.base.space[2], marginTop: -theme.base.space[1] },
+  // Do tamanho do texto, 24 de altura que o hitSlop de baixo leva a 44 sem invadir o título.
+  description: { alignSelf: 'flex-start', maxWidth: '100%', minHeight: 24, justifyContent: 'center', borderRadius: theme.base.radius.sm },
   // Vazia: o convite fica mais apagado que uma descrição de verdade.
   descriptionAdd: { flexDirection: 'row', alignItems: 'center', gap: theme.base.space[1], opacity: 0.7 },
   descriptionText: { fontSize: theme.base.text.xs },
@@ -206,7 +210,6 @@ const styles = StyleSheet.create((theme) => ({
   chipsHome: { paddingLeft: theme.base.space[10] * 3 + theme.base.space[2] + theme.base.space[0.5] },
   marca: { width: 30, height: 30, alignItems: 'center', justifyContent: 'center' },
   titulo: {
-    flex: 1,
     flexShrink: 1,
     minWidth: 0,
     flexDirection: 'row',
