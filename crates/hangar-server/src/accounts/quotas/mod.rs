@@ -205,6 +205,12 @@ pub fn cache_path(home: &std::path::Path, local_app_data: Option<&str>) -> PathB
     }
 }
 
+/// Só o token vencido em disco estaciona a conta: 401/403 com ele no prazo pode ser passageiro e a
+/// próxima leitura volta ao normal sozinha.
+fn parks_until_login(reading: &Value, reason: &str, signature: &Value) -> bool {
+    reason == "login-necessario" && reading["motivo"] == "token-expirado" && !signature.is_null()
+}
+
 impl AccountService {
     pub async fn invalidate_quota(&self, id: &str) -> std::io::Result<()> {
         let path = self.quota_path();
@@ -774,7 +780,7 @@ impl AccountService {
                                 false,
                             );
                         }
-                        let login_needed = reason == "login-necessario" && !after.is_null();
+                        let login_needed = parks_until_login(&value, reason, &after);
                         return (reading("expirada", vec![], Some(reason)), Some(after), login_needed);
                     }
                     guard = match self.locks.try_acquire(&key, GuardMode::Shared) {
@@ -1125,6 +1131,17 @@ mod tests {
         let result = suggestion(&rows).unwrap();
         assert_eq!(result["id"], "claude:model");
         assert_eq!(result["folga"], 70.0);
+    }
+
+    #[test]
+    fn only_a_token_expired_on_disk_parks_the_account_until_login() {
+        let signature = json!([1, 2, 3]);
+        let expired = reading("expirada", vec![], Some("token-expirado"));
+        let refused = reading("expirada", vec![], Some("login-necessario"));
+        assert!(parks_until_login(&expired, "login-necessario", &signature));
+        assert!(!parks_until_login(&refused, "login-necessario", &signature), "401/403 com token no prazo tenta de novo");
+        assert!(!parks_until_login(&expired, "sessao-viva", &signature));
+        assert!(!parks_until_login(&expired, "login-necessario", &Value::Null), "sem arquivo não há credencial para mudar");
     }
 
     #[cfg(unix)]

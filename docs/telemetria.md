@@ -286,7 +286,7 @@ vínculo ainda chegando, não sai).
 | `server_exit` | o servidor caiu, também antes de ficar pronto (a vida que não chegou a atender, vista pela subida seguinte em até 1 h, com a hora em que nasceu) | falta de memória, pânico, sinal, código de saída, vigia do sistema (no Windows, o lançador que encerrou o servidor travado)… |
 | `server_stopped` | o servidor foi parado sem o Hangar pedir (o reinício e a atualização do Hangar ficam fora) | `system`: sinal ou evento do console; `unknown`: parada sem causa gravada |
 | `terminal_fallen` | o terminal de uma sessão foi encerrado pelo sistema | `out_of_memory`, `died` |
-| `claude_refresh_failed` | a renovação do login de uma conta Claude falhou, uma vez por minuto por etapa | a etapa (`window_refresh`, `window_close`, `timeout`, `validate`…), `login_needed_missing`/`login_needed_expired` (sem token de renovação ou com ele vencido) ou `quick_cli` (a renovação rápida pelo CLI não trocou o token; a espera depois dela não conta) |
+| `claude_refresh_failed` | a renovação do login de uma conta Claude falhou, uma vez por minuto por etapa e conta (`login_needed_*`, uma vez por credencial, até ela mudar ou o servidor reiniciar) | a etapa (`window_refresh`, `window_close`, `timeout`, `validate`…), `login_needed_missing`/`login_needed_expired` (sem token de renovação ou com ele vencido) ou `quick_cli` (a renovação rápida pelo CLI não trocou o token; a espera depois dela não conta) |
 | `erro_criacao_sessao` | a sessão pedida não abriu | pasta fora do permitido, tmux recusou, terminal fechou ao nascer, conta inválida… |
 
 Além delas, o contador `server_warn` (`module`, `code`, `cause`) soma cada aviso e erro do log do servidor que traz um

@@ -109,23 +109,14 @@ impl QuickRenewalBackoff {
     }
 }
 
-/// Recusas por falta ou vencimento do `refreshToken`: enquanto o `.credentials.json` em disco
-/// continuar igual, nenhuma nova tentativa pode renovar a conta; um novo login muda a credencial
-/// e libera na hora.
+/// Recusas por falta ou vencimento do `refreshToken` já avisadas: só evita repetir o aviso e a
+/// telemetria da mesma credencial. Quem segura novas tentativas é o laço e o cache de cotas.
 #[derive(Clone, Default)]
 pub struct LoginNeededRefusals(
     Arc<std::sync::Mutex<std::collections::HashMap<AccountKey, Value>>>,
 );
 
 impl LoginNeededRefusals {
-    pub fn pending(&self, key: &AccountKey, credential: &Value) -> bool {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(key)
-            .is_some_and(|seen| seen == credential)
-    }
-
     /// Registra a recusa para esta credencial; devolve `true` só na primeira vez em que ela é vista.
     pub fn record(&self, key: &AccountKey, credential: Value) -> bool {
         let mut map = self
@@ -147,13 +138,13 @@ impl LoginNeededRefusals {
     }
 }
 
-/// O CLI do Claude Code só renova o `accessToken` proativamente nos últimos 5 min de validade.
-/// Usar 4 min mantém 60 s de folga para garantir que o CLI aceite renovar em vez de sair sem trocar o token.
+/// Menor que a margem em que o CLI aceita renovar: chamado antes dela, ele sai sem trocar o token.
 const CLI_REFRESH_MARGIN_SECS: f64 = 240.0;
 const LOOP_INITIAL_DELAY_SECS: u64 = 120;
 const LOOP_MIN_INTERVAL_SECS: f64 = 60.0;
 const LOOP_MAX_INTERVAL_SECS: f64 = 6.0 * 3600.0;
 const LOOP_WAKE_BUFFER_SECS: f64 = 5.0;
+const LOOP_BUSY_RETRY_SECS: f64 = 1800.0;
 
 fn filled(auth: &Value, field: &str) -> bool {
     auth[field].as_str().is_some_and(|s| !s.is_empty())
@@ -207,6 +198,20 @@ fn earliest_wake(
     wait_secs: f64,
 ) -> tokio::time::Instant {
     current.min(evaluated_at + Duration::from_secs_f64(wait_secs))
+}
+
+/// Conta em uso não é falha de renovação: sem subir degrau, senão a conta já livre esperaria horas.
+fn loop_failure_wait(
+    retries: &QuickRenewalBackoff,
+    key: &AccountKey,
+    credential: Value,
+    reason: &str,
+    at: f64,
+) -> f64 {
+    if matches!(reason, "sessao-viva" | "cedeu-sessao") {
+        return LOOP_BUSY_RETRY_SECS;
+    }
+    retries.failed(key, credential, at)
 }
 
 fn oauth(path: &Path) -> Value {
@@ -320,9 +325,9 @@ impl LoginFacts {
 }
 
 /// A falha da renovação como registro de saúde, sem a conta: a etapa e o estado do login em faixas. Uma vez por
-/// minuto por etapa, como o log.
+/// minuto por etapa e conta: o limite sem a conta engoliria a recusa da segunda, que não se repete.
 fn report_refresh(home: &Path, stage: &'static str) {
-    if !crate::warn_limit::allow(None, &format!("health:claude_refresh_failed:{stage}")) { return; }
+    if !crate::warn_limit::allow(home.to_str(), &format!("health:claude_refresh_failed:{stage}")) { return; }
     let facts = login_facts(home).telemetry(now());
     crate::telemetry_hooks::report_health("claude_refresh_failed", stage, hangar_usage_diary::Severity::Warn, None, facts, None);
 }
@@ -687,7 +692,7 @@ pub fn start(
                     }
                     Err(reason) => {
                         if let Some(key) = &key {
-                            let wait = loop_retries.failed(key, oauth(&account.home), done_now);
+                            let wait = loop_failure_wait(&loop_retries, key, oauth(&account.home), reason, done_now);
                             next_wake = earliest_wake(next_wake, done_at, wait);
                         }
                         tracing::info!(code = reason, "renovação de conta não concluída");
@@ -1096,6 +1101,15 @@ mod tests {
         assert_eq!(retries.remaining(&key, &cred, 1600.0), Some(1200.0));
         assert_eq!(retries.remaining(&key, &json!({"refreshToken":"r2"}), 1600.0), None);
         assert_eq!(retries.failed(&key, cred.clone(), 2800.0), 3600.0);
+
+        // Conta em uso espera sempre o mesmo tempo e não deixa espera gravada.
+        let busy = QuickRenewalBackoff::default();
+        for reason in ["sessao-viva", "cedeu-sessao", "sessao-viva"] {
+            assert_eq!(loop_failure_wait(&busy, &key, cred.clone(), reason, 1000.0), 1800.0);
+        }
+        assert_eq!(busy.remaining(&key, &cred, 1000.0), None);
+        assert_eq!(loop_failure_wait(&busy, &key, cred.clone(), "timeout", 1000.0), 1800.0);
+        assert_eq!(loop_failure_wait(&busy, &key, cred.clone(), "timeout", 2800.0), 3600.0);
     }
 
     #[cfg(unix)]
@@ -1128,7 +1142,6 @@ mod tests {
         let cleared = json!({"accessToken":"","refreshToken":"","expiresAt":0});
         fs::write(account_home.join(".credentials.json"), json!({"claudeAiOauth": cleared}).to_string()).unwrap();
         assert_eq!(service.refresh_claude(&account, windows.clone(), Some(runtime.clone()), true).await, Err("login-necessario"));
-        assert!(service.login_needed.pending(&key, &cleared));
         assert!(!service.login_needed.record(&key, cleared.clone()), "mesma credencial não registra novo aviso/telemetria");
         assert_eq!(service.refresh_claude(&account, windows.clone(), Some(runtime.clone()), true).await, Err("login-necessario"));
 
@@ -1141,9 +1154,7 @@ mod tests {
             "refreshTokenExpiresAt": now_ms - 600.0 * 1000.0
         });
         fs::write(account_home.join(".credentials.json"), json!({"claudeAiOauth": expired}).to_string()).unwrap();
-        assert!(!service.login_needed.pending(&key, &expired));
         assert_eq!(service.refresh_claude(&account, windows.clone(), Some(runtime.clone()), true).await, Err("login-necessario"));
-        assert!(service.login_needed.pending(&key, &expired));
         assert!(!service.login_needed.record(&key, expired.clone()));
 
         // Caso 3: novo login em disco (refreshToken válido) libera e renova na hora.
@@ -1155,7 +1166,7 @@ mod tests {
         });
         fs::write(account_home.join(".credentials.json"), json!({"claudeAiOauth": relogged}).to_string()).unwrap();
         assert_eq!(service.refresh_claude(&account, windows, Some(runtime), true).await, Ok(()));
-        assert!(!service.login_needed.pending(&key, &expired));
+        assert!(service.login_needed.record(&key, expired), "novo login esquece a recusa anterior");
         assert_eq!(oauth(&account_home)["accessToken"], "after");
     }
 }
