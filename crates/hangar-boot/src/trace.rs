@@ -135,12 +135,12 @@ pub fn windows_exit_cause(code: i32) -> &'static str {
     }
 }
 
-/// Códigos de encerramento que o próprio Windows aplica a processos de console no shutdown/logoff/fechamento:
+/// Códigos de encerramento que o próprio Windows aplica a processos de console no shutdown/Ctrl+C:
 /// `0x40010004` (`DBG_TERMINATE_PROCESS` do CSRSS) e `0xC000013A` (`STATUS_CONTROL_C_EXIT`).
 pub fn windows_console_stop(code: Option<i32>) -> Option<&'static str> {
     match code.map(|c| c as u32) {
         Some(0x4001_0004) => Some("ctrl_shutdown"),
-        Some(0xC000_013A) => Some("ctrl_close"),
+        Some(0xC000_013A) => Some("ctrl_c"),
         _ => None,
     }
 }
@@ -220,7 +220,7 @@ mod tests {
         assert_eq!(windows_exit_cause(1), "exit_code");
         assert_eq!(windows_exit_cause(-1), "exit_code");
         assert_eq!(windows_console_stop(Some(0x4001_0004_u32 as i32)), Some("ctrl_shutdown"));
-        assert_eq!(windows_console_stop(Some(0xC000_013A_u32 as i32)), Some("ctrl_close"));
+        assert_eq!(windows_console_stop(Some(0xC000_013A_u32 as i32)), Some("ctrl_c"));
         assert_eq!(windows_console_stop(Some(0xC000_0005_u32 as i32)), None);
         assert_eq!(windows_console_stop(Some(1)), None);
         assert_eq!(exit_cause_from_name("sigsegv"), Some("signal"));

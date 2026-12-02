@@ -400,7 +400,7 @@ mod tests {
         let report = crash_report(None, None, None, Some(&with_code1), None, Some(1_700_000_000));
         assert_eq!(report.cause, "exit_code");
 
-        // Reboot do SO detectado pela mudança de boot_time (> 60s)
+        // Reboot do SO detectado pelo avanço de boot_time acima da folga.
         let rebooted = Trace { boot_time: Some(1_700_000_000), launcher_pid: Some(42), ..trace(7, "restore") };
         let report = crash_report(None, None, None, Some(&rebooted), None, Some(1_700_000_600));
         assert_eq!(report.cause, "os_reboot");

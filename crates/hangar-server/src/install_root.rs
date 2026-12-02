@@ -205,7 +205,9 @@ fn run_direct(backend: Backend, log: Option<&Path>, version: &str, lines: Vec<St
                     }
                     Ok((status, watchdog_killed)) => {
                         let exited = format!("launch_backend_exited: versão {version}, {who} pid {pid}, {status}, depois de {} s", started.elapsed().as_secs());
-                        if let Some(console_cause) = hangar_boot::trace::windows_console_stop(status.code()) {
+                        let console_cause = take_observed_console_cause()
+                            .or_else(|| hangar_boot::trace::windows_console_stop(status.code()));
+                        if let Some(console_cause) = console_cause {
                             if let Err(error) = hangar_boot::trace::stopped(hangar_dir, pid) {
                                 say(file.as_ref(), log, &format!("launch_boot_trace_unwritable: {error}"));
                             }
@@ -357,6 +359,7 @@ fn close_life_with(hangar_dir: &Path, pid: u32, cause: Option<&str>, file: Optio
 struct SupervisedState {
     hangar_dir: PathBuf,
     child_pid: std::sync::atomic::AtomicU32,
+    console_cause: std::sync::atomic::AtomicU8,
 }
 
 #[cfg(windows)]
@@ -365,7 +368,23 @@ static SUPERVISED: std::sync::OnceLock<SupervisedState> = std::sync::OnceLock::n
 #[cfg(windows)]
 fn set_supervised_child(pid: u32) {
     if let Some(state) = SUPERVISED.get() {
+        if pid != 0 {
+            state.console_cause.store(0, std::sync::atomic::Ordering::SeqCst);
+        }
         state.child_pid.store(pid, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(windows)]
+fn take_observed_console_cause() -> Option<&'static str> {
+    let tag = SUPERVISED.get()?.console_cause.swap(0, std::sync::atomic::Ordering::SeqCst);
+    match tag {
+        1 => Some("ctrl_c"),
+        2 => Some("ctrl_break"),
+        3 => Some("ctrl_close"),
+        4 => Some("ctrl_logoff"),
+        5 => Some("ctrl_shutdown"),
+        _ => None,
     }
 }
 
@@ -378,6 +397,7 @@ fn install_console_ctrl_handler(hangar_dir: &Path) {
     if SUPERVISED.set(SupervisedState {
         hangar_dir: hangar_dir.to_path_buf(),
         child_pid: std::sync::atomic::AtomicU32::new(0),
+        console_cause: std::sync::atomic::AtomicU8::new(0),
     }).is_err() {
         return;
     }
@@ -391,15 +411,16 @@ unsafe extern "system" fn on_launcher_console_ctrl(ctrl_type: u32) -> windows_sy
     use windows_sys::Win32::System::Console::{
         CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
     };
-    let cause = match ctrl_type {
-        CTRL_C_EVENT => "ctrl_c",
-        CTRL_BREAK_EVENT => "ctrl_break",
-        CTRL_CLOSE_EVENT => "ctrl_close",
-        CTRL_LOGOFF_EVENT => "ctrl_logoff",
-        CTRL_SHUTDOWN_EVENT => "ctrl_shutdown",
+    let (tag, cause) = match ctrl_type {
+        CTRL_C_EVENT => (1, "ctrl_c"),
+        CTRL_BREAK_EVENT => (2, "ctrl_break"),
+        CTRL_CLOSE_EVENT => (3, "ctrl_close"),
+        CTRL_LOGOFF_EVENT => (4, "ctrl_logoff"),
+        CTRL_SHUTDOWN_EVENT => (5, "ctrl_shutdown"),
         _ => return 0,
     };
     if let Some(state) = SUPERVISED.get() {
+        state.console_cause.store(tag, std::sync::atomic::Ordering::SeqCst);
         let pid = state.child_pid.load(std::sync::atomic::Ordering::SeqCst);
         if pid != 0 {
             let _ = hangar_boot::trace::stopped(&state.hangar_dir, pid);
