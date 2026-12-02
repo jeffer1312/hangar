@@ -248,6 +248,22 @@ fn healthy(terminal:bool,view:&Value)->bool {
 
 fn failure(code:&str) -> RuntimeError { RuntimeError::new(code,"runtime indisponível para esta chave ou geração") }
 
+/// O vínculo da entrada, ou a conferência que o recusou (causa de `events::HEALTH`).
+fn checked_binding(key:&str,entry:&Entry)->Result<crate::interactions::InteractionBinding,&'static str> {
+    if let EntryHandle::Terminal {target,..}=&entry.handle {
+        if target.key!=key || target.generation!=entry.generation || target.binding.generation!=entry.generation || target.binding.name!=entry.name {return Err("unbound_terminal_stale");}
+        if target.binding.conversation.is_empty() {return Err("unbound_conversation_empty");}
+        return Ok(crate::terminal_facts::LocalTerminalFacts::binding(target));
+    }
+    let live=entry.live.borrow().clone().ok_or("unbound_live_missing")?;
+    if live.error.is_some() {return Err("unbound_live_error");}
+    let binding=live.binding.clone().ok_or("unbound_binding_missing")?;
+    if binding.key!=key {return Err("unbound_binding_key");}
+    if binding.generation!=entry.generation {return Err("unbound_binding_generation");}
+    if binding.conversation.is_empty() {return Err("unbound_conversation_empty");}
+    Ok(binding)
+}
+
 /// Encerrar recusado porque a vida guardada não se comprova; ocupação e transferência não estão aqui.
 /// Código interno da religação automática que achou a sessão fechada pelo nome; nunca sai do Rust.
 const SESSION_CLOSED:&str="lifecycle_session_closed";
@@ -1681,13 +1697,15 @@ impl RuntimeRegistry {
         let entries=self.entries.lock().await;let mut matches=entries.iter().filter(|(_,entry)|entry.name==name);
         let (key,entry)=matches.next().ok_or_else(||failure("runtime_binding"))?;
         if matches.next().is_some() {return Err(failure("runtime_binding"));}
-        if let EntryHandle::Terminal {target,..}=&entry.handle {
-            if target.key!=*key || target.generation!=entry.generation || target.binding.generation!=entry.generation || target.binding.name!=name || target.binding.conversation.is_empty() {return Err(failure("runtime_binding"));}
-            return Ok(crate::terminal_facts::LocalTerminalFacts::binding(target));
-        }
-        let live=entry.live.borrow().clone().filter(|state|state.error.is_none()).ok_or_else(||failure("runtime_binding"))?;
-        let binding=live.binding.clone().filter(|binding|binding.key==*key && binding.generation==entry.generation && !binding.conversation.is_empty()).ok_or_else(||failure("runtime_binding"))?;
-        Ok(binding)
+        checked_binding(key,entry).map_err(|_|failure("runtime_binding"))
+    }
+    /// O vínculo da entrada da chave, pelas conferências do `interaction_binding_readonly`; o erro diz qual falhou
+    /// (causa de `events::HEALTH`). `None`: sem entrada.
+    pub async fn entry_binding(&self,key:&str)->Option<Result<crate::interactions::InteractionBinding,&'static str>> {
+        let entries=self.entries.lock().await;let entry=entries.get(key)?;
+        if entry.provider!="claude" {return Some(Err("unbound_other_provider"));}
+        if entries.values().filter(|other|other.name==entry.name).count()>1 {return Some(Err("unbound_duplicate_name"));}
+        Some(checked_binding(key,entry))
     }
     /// Transcript da conversa vigente do Claude, conferido sob a mesma trava do vínculo: a medida de
     /// contexto do plugin nunca cai no arquivo de outra vida nem no metadado do boot.
@@ -3775,6 +3793,40 @@ pub(crate) mod tests {
         registry.close(&key,1).await.unwrap();server.abort();
     }
 
+    /// Cada conferência do vínculo que falha tem a sua causa na telemetria do plugin.
+    #[tokio::test]
+    async fn telemetry_entry_binding_names_the_check_that_failed() {
+        use crate::interactions::InteractionBinding;
+        let home=tempfile::tempdir().unwrap();
+        let (escuta,server)=fake_cano().await;
+        let key="ab".repeat(16);
+        let (registry,_hubs)=claude_registry(home.path(),&[json!({"name":"cl","key":key,"cwd":home.path(),"session_id":"a","headless":true,
+            "permission_mode":"manual","cano":{"pid":42,"escuta":escuta,"token":"fixture","versao":2}})]);
+        assert!(registry.entry_binding(&key).await.is_none(),"sem entrada não há o que conferir");
+        registry.open_claude_headless("cl",false).await.expect("é dela").expect("abriu");
+        // Ator parado: só este teste escreve no canal.
+        registry.entries.lock().await.get(&key).unwrap().handle.clone().stop().await.unwrap();
+        let good=InteractionBinding {key:key.clone(),conversation:"a".into(),generation:1};
+        let state=|binding:Option<InteractionBinding>|LiveState {binding,..Default::default()};
+        let cases=[
+            (None,Err("unbound_live_missing")),
+            (Some(LiveState {error:Some(("queue_io".into(),"x".into())),..state(Some(good.clone()))}),Err("unbound_live_error")),
+            (Some(state(None)),Err("unbound_binding_missing")),
+            (Some(state(Some(InteractionBinding {key:"outra".into(),..good.clone()}))),Err("unbound_binding_key")),
+            (Some(state(Some(InteractionBinding {generation:2,..good.clone()}))),Err("unbound_binding_generation")),
+            (Some(state(Some(InteractionBinding {conversation:String::new(),..good.clone()}))),Err("unbound_conversation_empty")),
+            (Some(state(Some(good.clone()))),Ok(good.clone())),
+        ];
+        for (live,expected) in cases {
+            registry.live_sender("cl").send_replace(live.map(Arc::new));
+            assert_eq!(registry.entry_binding(&key).await,Some(expected.clone()));
+            assert_eq!(registry.interaction_binding_readonly("cl").await.ok(),expected.ok(),"a mesma conferência decide a identidade");
+        }
+        registry.entries.lock().await.get_mut(&key).unwrap().provider="codex".into();
+        assert_eq!(registry.entry_binding(&key).await,Some(Err("unbound_other_provider")));
+        registry.close(&key,1).await.unwrap();server.abort();
+    }
+
     /// Duas aberturas viram o mesmo ator morto: a que chega à barreira depois de a outra já ter reaberto
     /// (mesma geração, que vem do arquivo da fila) acha o ator vivo e não o fecha.
     #[tokio::test]
@@ -3974,6 +4026,11 @@ pub(crate) mod tests {
         assert!(registry.entries.lock().await.contains_key("B"));
         assert_eq!(handle.queue("fixture-load".into(),Action::Load).await.unwrap(),json!([row]));
         assert_eq!(registry.interaction_binding_readonly("same").await.unwrap(),binding);
+        assert_eq!(registry.entry_binding("B").await,Some(Ok(binding.clone())));
+        // O alvo de outra geração na entrada: a causa é a do terminal, não a da sessão sem terminal.
+        registry.entries.lock().await.get_mut("B").unwrap().generation=8;
+        assert_eq!(registry.entry_binding("B").await,Some(Err("unbound_terminal_stale")));
+        registry.entries.lock().await.get_mut("B").unwrap().generation=7;
         // Medida de contexto: a de A (SID e geração antigos) não toca B; falha de gravação aparece e não invalida a lista.
         let measure=||crate::plugin::routes::MeasuredContext {used:10,window:100};
         let invalidated=std::sync::atomic::AtomicUsize::new(0);let count=||{invalidated.fetch_add(1,std::sync::atomic::Ordering::Relaxed);};

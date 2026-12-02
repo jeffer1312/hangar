@@ -278,7 +278,7 @@ vínculo ainda chegando, não sai).
 | `state_facts_unavailable` | o estado da sessão não pôde ser lido | vínculo da sessão perdido ou trocado, plugin ou pergunta ilegível, tempo esgotado… |
 | `terminal_observacao_falhou` | a tela do terminal não pôde ser lida | tempo esgotado, observador caiu, erro de entrada e saída, multiplexador recusou… |
 | `permission_observe_failed` | o modo de permissão não se confirmou | captura velha, modo não confirmado ou desconhecido… |
-| `plugin_identity_missing` | o plugin do Claude não foi reconhecido | chave de nenhuma sessão (`key_not_found`), processo que sobreviveu à sessão (`orphan_process`), sessão aberta sem vínculo da conversa (`headless_unbound`), nome diferente, adoção recusada, servidor ainda sem o estado (`source_unbound`, `runtime_absent`) ou outra falha da fonte (`source_failed`)… A reserva pré-aquecida à espera da adoção não é falha e não sai. |
+| `plugin_identity_missing` | o plugin do Claude não foi reconhecido | chave de nenhuma sessão (`key_not_found`), processo que sobreviveu à sessão (`orphan_process`), sessão aberta que não valeu para o pedido (`unbound_*`, abaixo da tabela), nome diferente, adoção recusada, servidor ainda sem o estado (`source_unbound`, `runtime_absent`) ou outra falha da fonte (`source_failed`)… A reserva pré-aquecida à espera da adoção não é falha e não sai. |
 | `work_review_refresh_failed` | a revisão do trabalho não foi relida | conector fora, tempo esgotado, login pedido… |
 | `limit_switch_no_room` | limite batido e nenhuma conta com folga | nenhuma outra conta, sem login, todas gastas, cota não lida, todas cheias |
 | `headless_processo_caiu`, `headless_caiu` | o processo sem terminal terminou sozinho | morto pelo sistema (`sigkill`), saída com erro, saída no meio do turno, sem login… |
@@ -288,6 +288,27 @@ vínculo ainda chegando, não sai).
 | `terminal_fallen` | o terminal de uma sessão foi encerrado pelo sistema | `out_of_memory`, `died` |
 | `claude_refresh_failed` | a renovação do login de uma conta Claude falhou, uma vez por minuto por etapa e conta (`login_needed_*`, uma vez por credencial, até ela mudar ou o servidor reiniciar) | a etapa (`window_refresh`, `window_close`, `timeout`, `validate`…), `login_needed_missing`/`login_needed_expired` (sem token de renovação ou com ele vencido) ou `quick_cli` (a renovação rápida pelo CLI não trocou o token; a espera depois dela não conta) |
 | `erro_criacao_sessao` | a sessão pedida não abriu | pasta fora do permitido, tmux recusou, terminal fechou ao nascer, conta inválida… |
+
+As causas `unbound_*` de `plugin_identity_missing` dizem qual conferência recusou a entrada aberta que tem a chave do plugin:
+
+| Causa | O que é |
+|---|---|
+| `unbound_live_missing` | o ator ainda não publicou estado nenhum |
+| `unbound_live_error` | o ator tem um erro gravado |
+| `unbound_binding_missing` | o estado publicado veio sem vínculo |
+| `unbound_binding_key` | o vínculo publicado é de outra chave |
+| `unbound_binding_generation` | o vínculo publicado é de outra geração |
+| `unbound_conversation_empty` | o vínculo, com ou sem terminal, não traz a conversa |
+| `unbound_terminal_stale` | sessão com terminal cujo alvo é de outra chave, geração ou nome |
+| `unbound_duplicate_name` | outra entrada aberta tem o mesmo nome |
+| `unbound_other_provider` | a chave é de uma sessão de outro agente |
+| `unbound_facts_refused` | o vínculo vale, mas a memória do plugin ou a das perguntas é de outra vida (a do plugin, também de nenhuma) |
+| `unbound_facts_failed` | o vínculo vale, mas a memória do plugin ou a das perguntas não pôde ser usada |
+| `unbound_not_listed` | a identidade vale agora: a procura pelo nome e pela lista não achou a entrada |
+
+Elas contam como um episódio só por processo: a causa que muda no meio não recomeça os 30 s, e sai a do momento do
+registro. `headless_unbound` é o nome único de antes desta separação: fica na lista só para as linhas já
+gravadas pela versão anterior.
 
 Além delas, o contador `server_warn` (`module`, `code`, `cause`) soma cada aviso e erro do log do servidor que traz um
 código fixo da lista `WARN_CODES` (os `code = "…"` do próprio código, como `open_quota_no_room` ou `update_queue_unreadable`).
