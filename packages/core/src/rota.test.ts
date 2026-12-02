@@ -510,16 +510,29 @@ describe('rota do Connect', () => {
     expect(baseOf(device())).toBe(TS);
   });
 
-  it('keeps Tailscale first when both routes answer', async () => {
+  it('Connect provado vence o Tailscale que respondeu antes', async () => {
+    vi.useFakeTimers();
     env(null);
-    rede({ [TS]: { ...maqDevice, atraso: 50 }, [CONNECT]: maqDevice });
-    await decidirRota(device());
+    rede({ [TS]: maqDevice, [CONNECT]: { ...maqDevice, atraso: 50 } });
+    const decided = decidirRota(device());
+    await vi.advanceTimersByTimeAsync(100);
+    await decided;
+    expect(baseOf(device())).toBe(CONNECT);
+  });
+
+  it('Connect mudo não segura o Tailscale que responde', async () => {
+    vi.useFakeTimers();
+    env(null);
+    rede({ [TS]: maqDevice, [CONNECT]: { ...maqDevice, atraso: 60_000 } });
+    const decided = decidirRota(device());
+    await vi.advanceTimersByTimeAsync(2000);
+    await decided;
     expect(baseOf(device())).toBe(TS);
   });
 
   it('a rede local provada continua vencendo com credencial de aparelho', async () => {
     env(null);
-    rede({ [TS]: { ...maqDevice, atraso: 100, lan_url: LAN }, [LAN]: maqDevice, [CONNECT]: maqDevice });
+    rede({ [TS]: { ...maqDevice, lan_url: LAN }, [LAN]: { ...maqDevice, atraso: 50 }, [CONNECT]: maqDevice });
     await decidirRota(device({ lan: { url: LAN, id: 'maq' } }));
     expect(baseOf(device({ lan: { url: LAN, id: 'maq' } }))).toBe(LAN);
   });

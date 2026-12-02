@@ -875,8 +875,8 @@ impl Api {
     }
 
     /// Endereço de `file/page` para o navegador: o servidor o monta com o endereço em que ele escuta (127.0.0.1 ou o IP
-    /// da rede dele), que daqui pode não alcançar. Caminho e bilhete vão sobre a rota até ele; o token do dono nunca.
-    pub fn page_url(&self, open_url: &str) -> Option<String> { rebase_page_url(&self.route(), open_url).map(|url| url.to_string()) }
+    /// da rede dele), que daqui pode não alcançar. Caminho e bilhete vão sobre a rota até a porta do dono; o token dele nunca.
+    pub fn page_url(&self, open_url: &str) -> Option<String> { rebase_page_url(&route::owner_route(self), open_url).map(|url| url.to_string()) }
 
     /// Diagrama desenhado pelo servidor (`POST /api/mermaid`). Só 503, rede e prazo podem passar numa nova tentativa.
     pub async fn mermaid(&self, source: &str, dark: bool, width: u32) -> MermaidReply {
@@ -1052,7 +1052,9 @@ impl Api {
 
     /// `/api/<path>` do servidor (fora de uma sessão), com o método pedido.
     fn server_url(&self, path: &[&str], query: &[(&str, &str)]) -> Url {
-        let mut url = self.route();
+        // O Connect recusa as que devolvem segredo do dono.
+        let secret = matches!(path, ["alcance", "pareamento"] | ["peers", _, "token"]);
+        let mut url = if secret { route::owner_route(self) } else { self.route() };
         url.path_segments_mut().expect("validated HTTP base").pop_if_empty().push("api").extend(path);
         if !query.is_empty() { url.query_pairs_mut().extend_pairs(query); }
         url

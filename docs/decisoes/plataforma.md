@@ -2599,6 +2599,21 @@ responder (os dois são perguntados juntos). Medido em 29/09/2026, de casa: o `1
 delphi-02 respondia pela VPN do trabalho (`wg0`) em 412 ms para 5 chamadas, contra 309 ms pelo
 Tailscale — "sempre o local" escolhia o caminho mais lento.
 
+**Connect antes do endereço salvo (02/12/2026, pedido do usuário).** Com credencial de aparelho e prova
+do Connect, a ordem é rede local provada, Connect provado, endereço salvo. Antes o Connect só entrava
+com os dois fora. Medido em 02/12/2026, do PC de casa ao notebook pelo `/api/peers/prova` (mediana de 3
+conexões novas e 21 reaproveitadas): Connect 97 ms e 38 ms; Tailscale, que ali passava por relay, 609 ms e
+199 ms.
+- Com Connect, o local provado vence sempre, sem corrida com o salvo. A medida da VPN acima segue
+  valendo para máquina sem Connect; com Connect, um IP local alcançado por VPN ganha dele.
+- Connect mudo não segura a decisão: depois de o salvo responder, espera 1,5 s por ele.
+- O Connect recusa o bilhete de página e as rotas que devolvem segredo do dono
+  (`/api/alcance/pareamento`, `/api/peers/*/token`). O nativo guarda se o salvo respondeu desde a última
+  decisão e manda essas por ele; sem ele, a recusa aparece como antes.
+- Entre servidores (`groups/peers.rs`), endereço salvo da rede local vem primeiro e o de fora vem depois
+  do Connect. Se o salvo atende no lugar do Connect, fica à frente por 5 min. O cofre começa sempre pelo
+  salvo: a VPS invadida é limite aceito do Connect, e senha não vai por ele sem necessidade.
+
 `baseUrl` segue sendo a identidade (dedupe, sincronização, agrupamento, diário, endereço mandado
 ao par). Chamada nova sai por `baseOf(s)` ou pelo `getBaseUrl` do `ApiEnv`; `s.baseUrl` cru numa
 URL de chamada ignora a rede local sem erro nenhum.

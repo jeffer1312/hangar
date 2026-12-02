@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 use zeroize::Zeroizing;
@@ -12,6 +12,8 @@ use crate::transcript::py::py_str;
 
 const READ_TIMEOUT: Duration = Duration::from_secs(8);
 const TOTAL_TIMEOUT: Duration = Duration::from_secs(16);
+/// Depois de o endereço salvo atender no lugar do Connect, quanto ele fica à frente antes de o Connect ser tentado de novo.
+const CONNECT_RETRY: Duration = Duration::from_secs(300);
 /// Leitura e prazo total do pedido à dona que espera outras máquinas antes de responder (`op: join`
 /// espera até `federation::JOIN_WAIT`, `op: message` até `fed_notice::DELIVER_WAIT`): maior que as
 /// duas, senão quem pede desiste antes do resultado e relata o contrário do que a dona fez.
@@ -211,8 +213,8 @@ pub struct PeerClient {
     book: Arc<PeerBook>,
     /// Quem leva a senha do dono no corpo (o anúncio) ou pede o que só a senha faz fica sem o Connect.
     connect_route: bool,
-    /// O último caminho que respondeu 2xx, por máquina: a próxima chamada começa por ele.
-    routes: Mutex<HashMap<String, Route>>,
+    /// O último caminho que respondeu 2xx, por máquina, e desde quando é ele.
+    routes: Mutex<HashMap<String, (Route, Instant)>>,
     http: OnceLock<reqwest::Client>,
     /// Pedidos que mudam algo lá (`writes`, e `waiting`, que só leva POST): sem redirect. Uma conexão que falha
     /// depois do 3xx parece não enviada, e o Connect repetiria o que lá já foi feito.
@@ -233,38 +235,46 @@ impl PeerClient {
             writes: OnceLock::new(), waiting: OnceLock::new(), opening: OnceLock::new(), cloning: OnceLock::new(), secret: OnceLock::new(), long: OnceLock::new() }
     }
 
-    /// Aceita o Connect da entrada quando o endereço salvo não conecta.
+    /// Aceita o Connect da entrada como caminho.
     pub fn with_connect_route(mut self) -> Self { self.connect_route = true; self }
 
     /// O último caminho que atendeu `server` com 2xx; `None` sem chamada boa desde a subida ou depois de uma falha de conexão no Connect.
-    pub fn route(&self, server: &str) -> Option<Route> { self.routes.lock().unwrap_or_else(|e| e.into_inner()).get(server).copied() }
+    pub fn route(&self, server: &str) -> Option<Route> { self.routes.lock().unwrap_or_else(|e| e.into_inner()).get(server).map(|(route, _)| *route) }
 
     fn remember(&self, server: &str, route: Option<Route>) {
         let mut routes = self.routes.lock().unwrap_or_else(|e| e.into_inner());
         match route {
-            Some(route) => { routes.insert(server.to_owned(), route); }
+            Some(route) if routes.get(server).is_some_and(|(known, _)| *known == route) => {}
+            Some(route) => { routes.insert(server.to_owned(), (route, Instant::now())); }
             None => { routes.remove(server); }
         }
     }
 
-    /// As tentativas em ordem: o caminho que atendeu por último vem primeiro.
-    fn attempts<'a>(&self, server: &str, cfg: &'a PeerCfg) -> Vec<(Route, &'a str, &'a str)> {
+    /// As tentativas em ordem: endereço salvo da rede local, Connect, endereço salvo de fora. O Connect que já atendeu
+    /// segue à frente; o que falhou espera `CONNECT_RETRY`. Senha (`secret`) só vai pelo Connect quando o salvo não conecta.
+    fn attempts<'a>(&self, server: &str, cfg: &'a PeerCfg, secret: bool) -> Vec<(Route, &'a str, &'a str)> {
         let saved = (Route::Saved, cfg.base_url.as_str(), cfg.token.as_str());
         let Some(connect) = cfg.connect.as_ref().filter(|_| self.connect_route) else { return vec![saved] };
         let connect = (Route::Connect, connect.url.as_str(), connect.token.as_str());
-        if self.route(server) == Some(Route::Connect) { vec![connect, saved] } else { vec![saved, connect] }
+        let last = self.routes.lock().unwrap_or_else(|e| e.into_inner()).get(server).copied();
+        let connect_first = !secret && match last {
+            Some((Route::Connect, _)) => true,
+            Some((Route::Saved, since)) if since.elapsed() < CONNECT_RETRY => false,
+            _ => crate::telemetry_routes::classify(&cfg.base_url) != Some(hangar_telemetry::events::PeerKind::Lan),
+        };
+        if connect_first { vec![connect, saved] } else { vec![saved, connect] }
     }
 
     /// Uma tentativa por caminho, em ordem, até um decidir; sem decisão, volta o erro do último. O `bool` do
     /// erro: nada chegou ao Hangar de lá.
-    async fn over_routes<'a, T, Fut>(&self, server: &str, cfg: &'a PeerCfg, mut once: impl FnMut(usize, Route, &'a str, &'a str) -> Fut)
+    async fn over_routes<'a, T, Fut>(&self, server: &str, cfg: &'a PeerCfg, secret: bool, mut once: impl FnMut(usize, Route, &'a str, &'a str) -> Fut)
         -> Result<T, (PeerError, bool)>
     where Fut: Future<Output = Result<T, Failed>> {
-        let attempts = self.attempts(server, cfg);
+        let attempts = self.attempts(server, cfg, secret);
         let last = attempts.len() - 1;
         let mut failure = (PeerError::Unknown, true);
         for (at, (route, base, token)) in attempts.into_iter().enumerate() {
-            match self.after(server, route, token, at == last, once(at, route, base, token).await).await {
+            match self.after(server, route, token, at == last, secret, once(at, route, base, token).await).await {
                 ControlFlow::Break(result) => return result.map_err(|e| (e, false)),
                 ControlFlow::Continue(error) => failure = error,
             }
@@ -275,13 +285,17 @@ impl PeerClient {
     /// `Continue`: tentar o próximo caminho. Só quando o pedido não chegou ao Hangar de lá (falha de conexão, ou o
     /// proxy do Connect sem alcançá-lo) ou o Connect recusou a credencial; prazo de leitura ou outra resposta
     /// faria recado e cofre chegarem em dobro.
-    async fn after<T>(&self, server: &str, route: Route, token: &str, last: bool, outcome: Result<T, Failed>) -> ControlFlow<Result<T, PeerError>, (PeerError, bool)> {
+    async fn after<T>(&self, server: &str, route: Route, token: &str, last: bool, secret: bool, outcome: Result<T, Failed>) -> ControlFlow<Result<T, PeerError>, (PeerError, bool)> {
         let outcome = match outcome {
             Err(Failed { error, bare_502: true, .. }) if route == Route::Connect => Err(Failed { error, unsent: true, bare_502: true }),
             other => other,
         };
         match outcome {
-            Ok(value) => { self.remember(server, Some(route)); ControlFlow::Break(Ok(value)) }
+            Ok(value) => {
+                // O cofre começa sempre pelo salvo: o sucesso dele não diz que o Connect falhou.
+                if !(secret && route == Route::Saved) { self.remember(server, Some(route)); }
+                ControlFlow::Break(Ok(value))
+            }
             Err(Failed { unsent: true, error, .. }) => {
                 // Só a falha de conexão tira o Connect da frente.
                 if route == Route::Connect || last { self.remember(server, None); }
@@ -411,7 +425,7 @@ impl PeerClient {
                 slot.get_or_init(|| built)
             }
         };
-        self.over_routes(server, &cfg, |at, route, base, token| {
+        self.over_routes(server, &cfg, false, |at, route, base, token| {
             if at > 0 && let Some(operation) = operation {
                 operation.emit(serde_json::json!({"evento":"peer.outro_caminho","nivel":"aviso","etapa":route.name()}));
             }
@@ -442,7 +456,7 @@ impl PeerClient {
         let kind = body.as_ref().map_or("application/json", |(_, kind)| *kind);
         // `Bytes` divide o mesmo buffer entre as tentativas: a senha não ganha cópia.
         let body = body.map(|(body, _)| bytes::Bytes::from(body));
-        self.over_routes(server, &cfg, |_, _, base, token| {
+        self.over_routes(server, &cfg, true, |_, _, base, token| {
             let (url, method, body) = (format!("{base}{path}"), method.clone(), body.clone());
             async move { secret_once(http, server, &url, token, method, kind, body, limit).await }
         }).await.map_err(|(e, _)| e)
@@ -608,7 +622,24 @@ pub(crate) fn chain(e: &dyn std::error::Error) -> String {
 mod connect_route_tests {
     use super::*;
 
-    /// O cofre segue a regra do `call`: o Connect só quando o endereço salvo nem conecta.
+    #[test]
+    fn connect_comes_before_a_saved_address_outside_the_local_network() {
+        let client = PeerClient::new(PeerBook::new(None)).with_connect_route();
+        let first = |server: &str, base: &str, secret: bool| {
+            let cfg = PeerCfg { base_url: base.into(), token: "dono".into(), connect: Some(ConnectRoute { url: "https://lab.acme.hangar.dev.br".into(), token: "aparelho".into() }) };
+            client.attempts(server, &cfg, secret)[0].0
+        };
+        assert_eq!(first("lab", "https://lab.tail1.ts.net", false), Route::Connect);
+        assert_eq!(first("lab", "http://192.168.0.7:8765", false), Route::Saved, "rede local primeiro");
+        assert_eq!(first("lab", "https://lab.tail1.ts.net", true), Route::Saved, "senha não prefere o Connect");
+        client.remember("lab", Some(Route::Saved));
+        assert_eq!(first("lab", "https://lab.tail1.ts.net", false), Route::Saved, "Connect que falhou espera");
+        client.remember("lab", Some(Route::Connect));
+        assert_eq!(first("lab", "https://lab.tail1.ts.net", false), Route::Connect);
+        assert_eq!(first("lab", "https://lab.tail1.ts.net", true), Route::Saved, "nem com o Connect em uso");
+    }
+
+    /// O cofre só vai pelo Connect quando o endereço salvo nem conecta.
     #[tokio::test]
     async fn secrets_go_through_connect_only_when_the_saved_address_does_not_connect() {
         let seen: Arc<Mutex<Vec<String>>> = Arc::default();

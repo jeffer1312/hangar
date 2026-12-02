@@ -592,10 +592,14 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   O aviso vermelho "offline" no topo da lista só aparece nos 30 s após a primeira falha da queda
   (`OFFLINE_NOTICE_MS`) e some enquanto a máquina continua fora; o início da queda tem registro
   gravado próprio, fora do prazo de tentativas (`startOutage`/`endOutage`), e só uma lista boa o encerra.
-- **Rede local antes do Tailscale: `baseUrl` é identidade, a rota é `baseOf(s)`.** Toda URL de
-  chamada a um servidor sai por `baseOf` (ou `getBaseUrl` do `ApiEnv`); `s.baseUrl` cru ignora a
-  rede local calado. O token só vai ao endereço local depois da prova HMAC (`/api/peers/prova`),
-  e o local só vence se provar antes de o principal responder (IP local via VPN é mais lento).
+- **Rede local, depois Connect, depois o endereço salvo: `baseUrl` é identidade, a rota é `baseOf(s)`.**
+  Toda URL de chamada a um servidor sai por `baseOf` (ou `getBaseUrl` do `ApiEnv`); `s.baseUrl` cru
+  ignora a rota calado. O token só vai ao endereço local e ao Connect depois da prova HMAC
+  (`/api/peers/prova`). Sem Connect, o local só vence se provar antes de o principal responder (IP
+  local via VPN é mais lento). No nativo, o que o Connect recusa (bilhete de página, pareamento, token
+  de peer) sai pelo endereço salvo que respondeu (`route::owner_route`). Entre servidores a ordem é a
+  mesma, menos o cofre, que começa sempre pelo endereço salvo.
+  [Motivo](docs/decisoes/plataforma.md#rede-local-antes-do-tailscale-baseurl-é-identidade-a-rota-é-baseof).
 - **Atalho No Hangar é uma cópia só por atalho, e de nenhuma sessão.** Dono vazio +
   `@cp_shortcut_key` no multiplexador: `close_all`/lista da sessão não o alcançam; clicar de novo
   reaproveita. A aba dele fica no painel de terminal de toda sessão. O estado chega pelo stream da
