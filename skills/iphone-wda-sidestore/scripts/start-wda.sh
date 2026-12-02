@@ -7,6 +7,8 @@ cd "${IOS_CTL:-$HOME/Applications/ios-ctl}" || exit 1
 # Pasta só do usuário e de nome fixo, para quem for diagnosticar achar os logs.
 LOGS="${XDG_RUNTIME_DIR:-$HOME/.cache}/ios-ctl"
 mkdir -p -m 700 "$LOGS" || exit 1
+# O arquivo só existe com o teclado já religado: quem espera por ele não toma a sessão do religamento.
+rm -f "$LOGS/wda-url"
 TUNNELD="${PMD3_TUNNELD:-127.0.0.1:49151}"
 B=$("$HERE/wda.sh" bundle) || exit 1
 D=$("$HERE/wda.sh" device) || exit 1
@@ -39,7 +41,9 @@ fi
 # A ativação da automação no iPhone pode demorar bem mais que a subida do túnel; espera até 3 min.
 for i in $(seq 1 180); do curl -s -m 2 "$WDA_URL/status" | grep -q '"ready" : true' && break; sleep 1; done
 curl -s -m 2 "$WDA_URL/status" | grep -q '"ready" : true' || { echo "WebDriverAgent não respondeu em $WDA_URL; veja $LOGS/wda.log"; exit 1; }
-echo "$WDA_URL" > "$LOGS/wda-url"
 # O WebDriverAgent desliga correção automática e predições do iPhone ao subir; religa pelos Ajustes.
 WDA_URL="$WDA_URL" python3 "$HERE/restore-keyboard.py"
+KEYBOARD=$?
+echo "$WDA_URL" > "$LOGS/wda-url"
 echo "pronto: $WDA_URL"
+[ "$KEYBOARD" = 0 ] || { echo "erro: a Correção Automática do iPhone ficou DESLIGADA; rode com o iPhone desbloqueado: WDA_URL=$WDA_URL python3 $HERE/restore-keyboard.py" >&2; exit 4; }

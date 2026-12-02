@@ -15,6 +15,10 @@ WDA = os.environ.get("WDA_URL", "http://127.0.0.1:8100")
 SWITCHES = ("Correção Automática", "Texto Preditivo")
 
 
+class SessionLost(Exception):
+    """Outra automação abriu a sessão dela: o WebDriverAgent só mantém uma e derruba a nossa."""
+
+
 def call(method, path, body=None):
     req = urllib.request.Request(WDA + path, method=method,
                                  data=None if body is None else json.dumps(body).encode(),
@@ -23,6 +27,9 @@ def call(method, path, body=None):
         with urllib.request.urlopen(req, timeout=30) as r:
             return json.load(r)
     except urllib.error.HTTPError as e:
+        # Também vem como 404; sem separar, passaria por "não está na tela".
+        if b"invalid session id" in e.read():
+            raise SessionLost(f"{method} {path}") from e
         e.msg = f"{e.msg} em {method} {path}"
         raise
 
@@ -122,7 +129,13 @@ def main():
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except OSError as e:
-        sys.exit(f"aviso: WebDriverAgent não respondeu ao religar o teclado ({e})")
+    for attempt in range(3):
+        try:
+            main()
+            break
+        except SessionLost as e:
+            if attempt == 2:
+                sys.exit(f"aviso: outra automação tomou o iPhone ao religar o teclado ({e})")
+            time.sleep(5)
+        except OSError as e:
+            sys.exit(f"aviso: WebDriverAgent não respondeu ao religar o teclado ({e})")

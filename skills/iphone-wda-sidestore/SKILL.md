@@ -58,6 +58,12 @@ curl -s "$(cat $XDG_RUNTIME_DIR/ios-ctl/wda-url)/status"   # "ready" : true
 URL salva em `$XDG_RUNTIME_DIR/ios-ctl/wda-url` (`127.0.0.1:8100` no cabo; `<IP do iPhone>:8100` no
 Wi-Fi, lido do `tunneld` a cada subida).
 
+- Subir o WDA desliga a Correção Automática e o Texto Preditivo do iPhone; `start-wda.sh` os religa
+  pelos Ajustes. Rode-o em primeiro plano e **espere ele terminar** antes de criar sessão ou tocar no
+  iPhone: outra sessão derruba a do religamento. Em segundo plano, espere o processo encerrar, nunca o
+  `/status`.
+- Saída com código 4: o WDA está de pé e o teclado ficou desligado. Rode o comando que ele mostra até
+  sair sem erro, antes de seguir; não conseguiu, diga ao usuário que ficou desligado.
 - `install` assina com `zsign` para preservar `com.facebook.WebDriverAgentRunner` (remove `.dSYM`;
   `plumesign` só busca o perfil).
 - `renew` troca só o perfil; o app volta a abrir mesmo já vencido. Se não subir depois (certificado
@@ -77,4 +83,5 @@ Wi-Fi, lido do `tunneld` a cada subida).
 | App do SideStore some após dias | Certificado diferente ou LocalDevVPN desligado | Reinstalar via Impactor ([setup.md](references/setup.md)) e ligar LocalDevVPN |
 | `iOS 18.2+ removed QUIC tunnel support` | `pymobiledevice3` em Python < 3.13 | Reinstalar com Python 3.13+ ([setup.md](references/setup.md)) |
 | `Failed to connect to usbmuxd socket` sem cabo | Comando só busca USB (`developer wda` / `go-ios`) | `tunneld` ativo ([setup.md](references/setup.md)) + `--tunnel <udid>` (ou `start-wda.sh`) |
+| `start-wda.sh` código 4 / `aviso: não religou` / `outra automação tomou o iPhone` | Teclado não religado (tela travada ou sessão aberta no meio) | Rodar `restore-keyboard.py` de novo, com o iPhone desbloqueado |
 | `achei 0 no cabo ... e 0 pelo Wi-Fi` | `tunneld` não vê o iPhone | `systemctl status pmd3-tunneld`; mesma rede; refazer pareamento Wi-Fi pelo cabo ([setup.md](references/setup.md)) |
