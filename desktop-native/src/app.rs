@@ -4077,7 +4077,7 @@ impl Hangar {
 
     /// "Abrir no navegador" aparece no HTML citado de sessão com conexão aberta, desta máquina ou de outra: o servidor
     /// devolve o endereço dele com o bilhete da página, refeito sobre a rota até ele. Só o navegador da sessão (Linux e
-    /// Windows) o abre, e só quando a rota chega à porta do dono: o Connect e a porta do convidado recusam o bilhete.
+    /// Windows) o abre, e só quando há caminho até a porta do dono: o Connect e a porta do convidado recusam o bilhete.
     fn page_openable(&self, key: Option<&SessionKey>, source: &Source, name: &str) -> bool {
         cfg!(any(target_os = "linux", target_os = "windows"))
             && matches!(source, Source::Cited(_))
@@ -4090,7 +4090,7 @@ impl Hangar {
     // A sessão é a do cartão: na prévia de outra aba ela não é a selecionada.
     fn open_html_page(&mut self, key: SessionKey, source: Source, cx: &mut Context<Self>) {
         let Source::Cited(path) = &source else { return };
-        // A rota pode ter mudado para o Connect depois do desenho do botão.
+        // A rota pode ter mudado depois do desenho do botão.
         let Some(api) = self.api_for(&key.server).filter(|api| api::route::reaches_owner_port(&api.identity())) else { return };
         let (connection, tx, path) = (self.connection, self.tx.clone(), path.clone());
         self.file_cards.insert((key.clone(), source.clone()), FileCard::Busy);

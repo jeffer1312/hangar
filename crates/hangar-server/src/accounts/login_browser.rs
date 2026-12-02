@@ -384,7 +384,9 @@ impl BrowserChannel for AppChannel {
                 return self.browser.input(operation, input).await.map_err(|error| error.code.to_string());
             }
             let path = format!("/api/login-browser/input?operation={operation}");
-            match self.peers.call(machine, reqwest::Method::POST, &path, Some(&input)).await {
+            // O texto digitado pode ser a senha da conta.
+            let body = crate::groups::peers::json_body(Some(&input));
+            match self.peers.send_secret(false, machine, reqwest::Method::POST, &path, body, crate::groups::peers::MAX_BODY).await {
                 Ok(_) => Ok(()),
                 Err(crate::groups::peers::PeerError::Refused { detail, .. }) => {
                     Err(detail["code"].as_str().unwrap_or("erro_login_view_input_invalid").to_owned())
