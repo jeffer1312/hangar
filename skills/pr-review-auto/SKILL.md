@@ -27,6 +27,10 @@ in PR tree; `<main tree>` = line 1 of `git worktree list`.
    - Not checked out → ask user where to check it out (never create a worktree or switch `<main tree>` on your own).
    - Cross-repo PR with `maintainerCanModify: false` → reply to threads only; report needed fixes.
 4. Check `git status`: exclude foreign dirty files from all commits.
+5. Read the full PR description and comments (`gh pr view <N> --json title,body,comments`) before
+   analyzing or fixing anything: what the author wanted to change, why, what they tested, what they did
+   not test and what they left out. A choice the description explains is not a defect; if you disagree,
+   say which evidence contradicts it.
 
 ## 2. Watch
 
