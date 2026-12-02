@@ -40,6 +40,21 @@ nova nasce 0700. Só depois da cópia e de cada pasta criada gravadas no disco a
 `account_transcripts_merge_failed` e mantém a conta. `keep_transcripts=0` volta a
 apagar tudo; ausente vale guardar, para cliente antigo não perder conversa.
 
+### Renovação do Claude só na margem do CLI (02/12/2026)
+
+Medido no binário do Claude Code 2.1.334: o CLI só renova o `accessToken` quando faltam 5 minutos
+ou menos. O laço abria a janela com até 90 minutos restantes e esperava 45 s por uma troca que o CLI
+recusa (telemetria de 7 dias, pacotes 0.1.0.12800 a 0.1.0.12922: `timeout` 15 vezes em 7 máquinas).
+Agora ele age com 4 minutos ou menos e acorda quando a conta mais próxima entra nessa margem, entre
+60 s e 6 h. Falha de renovação espera 30 min, 1 h, 2 h e 6 h por credencial; conta em uso por uma
+sessão espera sempre 30 min.
+
+Sem `refreshToken`, ou com ele vencido, a conta se repetia a cada leitura de cota
+(`login_needed_expired` 731 vezes em 3 máquinas; `login_needed_missing` 89 vezes em 12). O aviso sai
+uma vez por credencial e o cache de cotas guarda `login_needed`, que segura a leitura automática,
+inclusive após reinício, até o `.credentials.json` mudar ou a pessoa pedir Atualizar. Só o
+`accessToken` vencido em disco estaciona: 401/403 com ele no prazo pode ser passageiro.
+
 ### Catálogo efetivo em crate próprio (29/11/2026)
 
 `hangar-account-catalog` descobre contas, valida marcadores, resolve a identidade dos

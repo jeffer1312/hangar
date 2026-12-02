@@ -562,6 +562,9 @@ de `docs/decisoes/instalacao.md`**. Ali está a atualização real obrigatória 
   [plataforma.md](docs/decisoes/plataforma.md#transcrição-no-rust-e-envio-encerra-o-ditado).
 - **Cota tem cache em disco e respeita 429**: restart do backend não relê todas as contas, e
   fonte que levou 429 espera 10 min antes de insistir.
+- **O laço renova o login do Claude só na margem em que o CLI troca o token, e conta que precisa de login
+  fica sem leitura automática até a credencial mudar ou um Atualizar.** Só token vencido em disco a estaciona.
+  [Medição](docs/decisoes/accounts-uploads-rust.md#renovação-do-claude-só-na-margem-do-cli-02122026).
 - **Redefinição guardada do Codex só vale com a janela de 7 dias em 100%.** O backend relê a cota
   antes de consumir, usa UUID idempotente por tentativa e força nova leitura após resultado definitivo.
 - **Registro de peer nunca grava um endereço loopback, e endereço torto tem frase própria.**

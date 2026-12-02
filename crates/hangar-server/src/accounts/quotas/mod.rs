@@ -205,6 +205,12 @@ pub fn cache_path(home: &std::path::Path, local_app_data: Option<&str>) -> PathB
     }
 }
 
+/// Só o token vencido em disco estaciona a conta: 401/403 com ele no prazo pode ser passageiro e a
+/// próxima leitura volta ao normal sozinha.
+fn parks_until_login(reading: &Value, reason: &str, signature: &Value) -> bool {
+    reason == "login-necessario" && reading["motivo"] == "token-expirado" && !signature.is_null()
+}
+
 impl AccountService {
     pub async fn invalidate_quota(&self, id: &str) -> std::io::Result<()> {
         let path = self.quota_path();
@@ -506,16 +512,16 @@ impl AccountService {
                         let id = source["id"].as_str().unwrap_or("");
                         let flight = || service.quotas.in_flight.lock().unwrap_or_else(|p| p.into_inner());
                         flight().insert(id.to_owned(), std::time::Instant::now());
-                        let (mut value, signature, contact) = match origin {
+                        let (mut value, signature, login_needed, contact) = match origin {
                             Origin::Account(provider, account) => {
-                                let (value, signature) = service
+                                let (value, signature, login_needed) = service
                                     .read_quota(provider, &account, &client, bridge.as_ref())
                                     .await;
-                                (value, signature, None)
+                                (value, signature, login_needed, None)
                             }
-                            Origin::CliProxy(binding) => (service.read_cliproxy_quota(&binding).await, None, None),
+                            Origin::CliProxy(binding) => (service.read_cliproxy_quota(&binding).await, None, false, None),
                             // Fica fora da leitura de rede (filtro acima): a cota sai do arquivo, na saída.
-                            Origin::Antigravity => (reading("indisponivel", vec![], None), None, None),
+                            Origin::Antigravity => (reading("indisponivel", vec![], None), None, false, None),
                             Origin::Other(reader) => {
                                 let (outcome, endpoint) = other::read_source(
                                     &other_client,
@@ -526,14 +532,14 @@ impl AccountService {
                                     now(),
                                 )
                                 .await;
-                                (outcome.value, None, Some((outcome.contact, outcome.code, reader.kind(), endpoint)))
+                                (outcome.value, None, false, Some((outcome.contact, outcome.code, reader.kind(), endpoint)))
                             }
                         };
                         for field in ["id", "label", "provedor", "ativa"] {
                             value[field] = source[field].clone();
                         }
                         flight().remove(id);
-                        (id.to_owned(), value, signature, contact)
+                        (id.to_owned(), value, signature, login_needed, contact)
                     }
                 })
                 .buffer_unordered(8);
@@ -544,7 +550,7 @@ impl AccountService {
         }
         let mut held = self.quotas.cache.lock().await;
         let cache = held.get_or_insert_with(|| cache::QuotaCache::load(&self.quota_path()));
-        for ((id, value, signature, contact), at) in readings {
+        for ((id, value, signature, login_needed, contact), at) in readings {
             if value["motivo"] == "cliproxy-gerenciamento-espera" { continue; }
             if value["motivo"] == "credencial-alterada" {
                 cache.remove(&id);
@@ -556,6 +562,9 @@ impl AccountService {
             cache.update(&id, value, at);
             if let Some(signature) = signature {
                 cache.set_credential(&id, signature);
+            }
+            if login_needed {
+                cache.mark_login_needed(&id);
             }
             let endpoint = renewed_endpoint.or_else(|| {
                 endpoints.iter().find(|(other, _)| *other == id).map(|(_, endpoint)| endpoint.as_str())
@@ -672,7 +681,7 @@ impl AccountService {
         // Com a listagem já lendo a rede, ela grava o cache: a linha usa o que já houver.
         if stale && let Ok(_refresh) = self.quotas.refresh.try_lock() {
             let client = external_client(Duration::from_secs(8)).map_err(|_| "quota_client")?;
-            let (value, signature) = self.read_quota(Provider::Claude, &account, &client, None).await;
+            let (value, signature, _) = self.read_quota(Provider::Claude, &account, &client, None).await;
             let mut held = self.quotas.cache.lock().await;
             let cache = held.get_or_insert_with(|| cache::QuotaCache::load(&self.quota_path()));
             if value["motivo"] == "credencial-alterada" {
@@ -707,16 +716,17 @@ impl AccountService {
         account: &Account,
         client: &reqwest::Client,
         bridge: Option<&AccountsBridge>,
-    ) -> (Value, Option<Value>) {
+    ) -> (Value, Option<Value>, bool) {
         let Ok(key) = AccountKey::new(provider, &account.home) else {
             return (
                 reading("indisponivel", vec![], Some("credencial-ilegivel")),
                 None,
+                false,
             );
         };
         let mut guard = match self.locks.try_acquire(&key, GuardMode::Shared) {
             Ok(guard) => guard,
-            Err(error) => return (self.lock_refused(error), None),
+            Err(error) => return (self.lock_refused(error), None, false),
         };
         let valid = match provider {
             Provider::Claude => self.validate_claude(account, &key).is_ok(),
@@ -732,6 +742,7 @@ impl AccountService {
             return (
                 reading("indisponivel", vec![], Some("credencial-ilegivel")),
                 None,
+                false,
             );
         }
         let signature = || {
@@ -761,16 +772,26 @@ impl AccountService {
                         )
                         .await
                     {
-                        return (reading("expirada", vec![], Some(reason)), None);
+                        let after = signature();
+                        if before != after {
+                            return (
+                                reading("indisponivel", vec![], Some("credencial-alterada")),
+                                None,
+                                false,
+                            );
+                        }
+                        let login_needed = parks_until_login(&value, reason, &after);
+                        return (reading("expirada", vec![], Some(reason)), Some(after), login_needed);
                     }
                     guard = match self.locks.try_acquire(&key, GuardMode::Shared) {
                         Ok(guard) => guard,
-                        Err(error) => return (self.lock_refused(error), None),
+                        Err(error) => return (self.lock_refused(error), None, false),
                     };
                     if self.validate_claude(account, &key).is_err() {
                         return (
                             reading("indisponivel", vec![], Some("credencial-ilegivel")),
                             None,
+                            false,
                         );
                     }
                     before = signature();
@@ -787,9 +808,10 @@ impl AccountService {
             return (
                 reading("indisponivel", vec![], Some("credencial-alterada")),
                 None,
+                false,
             );
         }
-        (value, Some(after))
+        (value, Some(after), false)
     }
 }
 
@@ -1109,5 +1131,107 @@ mod tests {
         let result = suggestion(&rows).unwrap();
         assert_eq!(result["id"], "claude:model");
         assert_eq!(result["folga"], 70.0);
+    }
+
+    #[test]
+    fn only_a_token_expired_on_disk_parks_the_account_until_login() {
+        let signature = json!([1, 2, 3]);
+        let expired = reading("expirada", vec![], Some("token-expirado"));
+        let refused = reading("expirada", vec![], Some("login-necessario"));
+        assert!(parks_until_login(&expired, "login-necessario", &signature));
+        assert!(!parks_until_login(&refused, "login-necessario", &signature), "401/403 com token no prazo tenta de novo");
+        assert!(!parks_until_login(&expired, "sessao-viva", &signature));
+        assert!(!parks_until_login(&expired, "login-necessario", &Value::Null), "sem arquivo não há credencial para mudar");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn expired_claude_refresh_token_parks_until_credential_changes_or_forced() {
+        let temp = tempfile::tempdir().unwrap();
+        let account_home = temp.path().join(".claude-test");
+        let bin = temp.path().join("bin");
+        let cli_ran = temp.path().join("cli-ran");
+        std::fs::create_dir_all(&account_home).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(account_home.join(crate::accounts::storage::CLAUDE_MARKER), "1").unwrap();
+        let now_ms = now() * 1000.0;
+        // Conta com token de acesso e refreshToken já vencidos em disco.
+        std::fs::write(
+            account_home.join(".credentials.json"),
+            json!({"claudeAiOauth":{
+                "accessToken":"expired-access",
+                "refreshToken":"expired-refresh",
+                "expiresAt": now_ms - 3600.0 * 1000.0,
+                "refreshTokenExpiresAt": now_ms - 600.0 * 1000.0
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let script = format!(
+            "#!/bin/sh\necho ran >> '{}'\nprintf '%s' '{{\"claudeAiOauth\":{{\"accessToken\":\"\",\"refreshToken\":\"fresh-r\",\"expiresAt\":20000000000000}}}}' > \"$CLAUDE_CONFIG_DIR/.credentials.json\"\n",
+            cli_ran.display()
+        );
+        crate::write_test_executable(&bin.join("claude"), script.as_bytes());
+        let mut env = crate::accounts::environment::AccountEnvironment::from_map(Default::default());
+        env.home = temp.path().to_owned();
+        env.claude_base = temp.path().join(".claude");
+        env.codex_default = temp.path().join(".codex");
+        env.claude_fixed = format!("test:{}", account_home.display());
+        env.base.insert("PATH".into(), bin.to_string_lossy().into_owned());
+        env.terminal_fixture = Some(Arc::new(|| Ok(String::new())));
+        let service = AccountService::new(env);
+        let _ = service.quotas.runtime.set(Arc::new(
+            crate::runtime::gateway::RuntimeRegistry::new("synthetic".into()),
+        ));
+        let id = format!(
+            "claude:{}",
+            crate::accounts::catalog::resolved(&account_home).to_string_lossy()
+        );
+
+        let rows = service.quotas(Some(bridge()), false, false).await.unwrap();
+        let entry = row(&rows, &id).expect("conta Claude na resposta de cotas");
+        assert_eq!((&entry["estado"], &entry["motivo"]), (&json!("expirada"), &json!("login-necessario")));
+        assert!(!cli_ran.exists(), "refreshToken vencido nunca pode subir a CLI");
+
+        // Mesmo muito depois do TTL e após restart (recarregando do disco), o poll automático
+        // não volta a tentar renovar enquanto `.credentials.json` não mudar.
+        let reloaded = cache::QuotaCache::load(&service.quota_path());
+        assert!(
+            !reloaded.needs_refresh(&id, now() + 3600.0, false),
+            "conta com refreshToken vencido não pode voltar a disparar a cada TTL"
+        );
+        assert!(
+            reloaded.needs_refresh(&id, now() + 10.0, true),
+            "tentativa manual (force) continua funcionando na hora"
+        );
+
+        // Novo login em disco (refreshToken válido) libera imediatamente sem precisar de `force`.
+        std::fs::write(
+            account_home.join(".credentials.json"),
+            json!({"claudeAiOauth":{
+                "accessToken":"expired-after-relogin",
+                "refreshToken":"valid-refresh",
+                "expiresAt": now_ms - 60.0 * 1000.0,
+                "refreshTokenExpiresAt": now_ms + 7.0 * 86_400.0 * 1000.0
+            }})
+            .to_string(),
+        )
+        .unwrap();
+        let new_sig = json!(
+            ring::digest::digest(
+                &ring::digest::SHA256,
+                &std::fs::read(account_home.join(".credentials.json")).unwrap()
+            )
+            .as_ref()
+        );
+        assert!(
+            reloaded.credential_changed(&id, &new_sig),
+            "mudança em .credentials.json precisa invalidar a entrada estacionada"
+        );
+        let _ = service.quotas(Some(bridge()), false, false).await.unwrap();
+        assert!(
+            cli_ran.exists(),
+            "após novo login em disco, a renovação volta a rodar na hora"
+        );
     }
 }

@@ -539,6 +539,8 @@ impl AccountService {
             .await?;
         self.complete_claude_onboarding(&attempt.account);
         self.claude_auth.invalidate(&attempt.key);
+        self.quick_renewals.clear(&attempt.key);
+        self.login_needed.clear(&attempt.key);
         if let Some(target) = &attempt.target
             && self.remember_login_target(&attempt.account.id, target).is_err()
         {

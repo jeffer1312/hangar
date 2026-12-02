@@ -312,6 +312,8 @@ impl AccountService {
         let key =
             AccountKey::new(Provider::Claude, &account.home).map_err(|_| AccountError::io())?;
         self.claude_auth.invalidate(&key);
+        self.quick_renewals.clear(&key);
+        self.login_needed.clear(&key);
         if !matches!(result, Ok((true, _)))
             || self.claude_auth_guarded(account).await["loggedIn"] != false
         {
