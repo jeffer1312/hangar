@@ -488,9 +488,9 @@ fn the_version_band_is_a_closed_list() {
 
 #[test]
 fn the_wait_after_each_fall_grows_up_to_thirty_minutes() {
-    let waits: Vec<u64> = (1..=6).map(|n| off_wait(REVALIDATE, n, true).as_secs()).collect();
+    let waits: Vec<u64> = (1..=6).map(|n| off_wait(STAMP_CHECK, n, true).as_secs()).collect();
     assert_eq!(waits, [30, 60, 300, 1800, 1800, 1800]);
-    assert_eq!(off_wait(REVALIDATE, 9, false).as_secs(), 30, "versão recusada só reconfere o executável");
+    assert_eq!(off_wait(STAMP_CHECK, 9, false).as_secs(), 30, "versão recusada só reconfere o executável");
 }
 
 #[tokio::test]
@@ -545,4 +545,139 @@ fn mismatch_classifier_distinguishes_every_divergence_without_raw_text() {
     assert_eq!(classify_mismatch(true, false, &format!("{LINE_A}\n{LINE_B}\n"), format!("{LINE_A}\n").as_bytes()), MismatchKind::LineCount);
     assert_eq!(classify_mismatch(true, false, &format!("{LINE_A}\n{LINE_B}\n"), format!("{LINE_B}\n{LINE_A}\n").as_bytes()), MismatchKind::Order);
     assert_eq!(classify_mismatch(true, false, &format!("{LINE_A}\n"), format!("{LINE_B}\n").as_bytes()), MismatchKind::FieldDiff);
+}
+
+#[tokio::test]
+async fn direct_verification_accepts_reordered_lines_crlf_and_transient_pane_changes() {
+    let cli = FakeCli::new(V338);
+    let direct_a = "a\t1\t7\tC:\\repo\\sub\t%1\t\tcodex\t5\t0\t0\t0\n";
+    let direct_b = "b\t0\t8\tC:\\other\\dir\t%1\t\tclaude\t6\t0\t0\t0\n";
+    let cli_out = "b\t1\t8\tC:\\other\t%1\t\tclaude\t6\t0\t0\t0\r\n\
+                   a\t0\t7\tC:\\repo\t%1\t\tcodex\t5\t0\t0\t0\r\n";
+    let a = FakeServer::start("ka", direct_a.into());
+    let b = FakeServer::start("kb", direct_b.into());
+    a.register(&cli.data, "a", "ka");
+    b.register(&cli.data, "b", "kb");
+    cli.lists(cli_out);
+    let mux = cli.mux(ROOMY);
+    let first = mux.list_panes().await.unwrap();
+    assert_eq!(first.len(), 2);
+    let second = mux.list_panes().await.unwrap();
+    assert_eq!(second.len(), 2);
+    assert_eq!((cli.calls(), cli.reads()), (1, 2), "ordem, CRLF e estado transitório não derrubam o direto; {}", mux.why());
+}
+
+#[test]
+fn structural_comparison_rejects_broken_format_or_divergent_panes() {
+    let cli = "a\t1\t7\tC:\\repo\t%1\t\tcodex\t5\t0\t0\t0\r\n";
+    assert!(listings_match("a\t0\t7\tC:\\repo\\sub\t%1\t\tcodex\t5\t0\t0\t1\n", cli));
+    // Rejeita campos sem expansão, cwd vazio contra caminho válido, colunas faltando e identidade divergente.
+    for broken in [
+        "",
+        "a\t1\t7\t\t%1\t\tcodex\t5\t0\t0\t0\n",
+        "a\t1\t7\t#{pane_current_path}\t%1\t\tcodex\t5\t0\t0\t0\n",
+        "a\t#{pane_active}\t7\tC:\\repo\t%1\t\tcodex\t5\t0\t0\t0\n",
+        "a\t1\t7\tC:\\repo\t%1\t#{@cp_hidden}\tcodex\t5\t0\t0\t0\n",
+        "a\t1\t7\tC:\\repo\t%1\t\t#{CP_PROVIDER}\t5\t0\t0\t0\n",
+        "a\t1\t7\tC:\\repo\t%1\n",
+        "a\t1\t99\tC:\\repo\t%1\t\tcodex\t5\t0\t0\t0\n",
+        "a\t1\t7\tC:\\repo\t%1\t\tcodex\t5\t0\t1\t0\n",
+        "a\t1\t7\tC:\\repo\t%1\t\tcodex\t5\t0\t0\t0\nlixo\n",
+        "a\t1\t7\tC:\\repo\u{fffd}\t%1\t\tcodex\t5\t0\t0\t0\n",
+    ] {
+        assert!(!listings_match(broken, cli), "não deveria aceitar {broken:?}");
+    }
+    // Pane morto sem pid/session_created no CLI não pode aceitar variável sem expansão ou lixo no direto.
+    let dead_cli = "a\t1\t\t\t%1\t\t\t0\t0\t0\t1\n";
+    assert!(listings_match("a\t1\t\t\t%1\t\t\t0\t0\t0\t1\r\n", dead_cli));
+    for broken in [
+        "a\t1\t#{pane_pid}\t\t%1\t\t\t0\t0\t0\t1\n",
+        "a\t1\t\t\t%1\t\t\t#{session_created}\t0\t0\t1\n",
+        "a\t1\t\t\t%1\t\t\t\t0\t0\t1\n",
+    ] {
+        assert!(!listings_match(broken, dead_cli), "não deveria aceitar {broken:?}");
+    }
+}
+
+#[test]
+fn the_version_window_leaves_half_the_deadline_for_the_cli() {
+    assert!(VERSION_BUDGET > DIRECT_BUDGET, "sonda única de -V precisa de orçamento maior que o caminho quente");
+    for left_ms in [0u64, 1, 100, 1000, 5000, 20000] {
+        let left = Duration::from_millis(left_ms);
+        let probe = version_window(left, VERSION_BUDGET);
+        assert!(probe <= VERSION_BUDGET && probe <= left / 2, "{left:?} -> {probe:?}");
+    }
+    assert_eq!(version_window(Duration::from_secs(5), VERSION_BUDGET), Duration::from_secs(2));
+}
+
+#[tokio::test]
+async fn version_probe_uses_version_budget_independently_of_direct_budget() {
+    let cli = FakeCli::new(V340);
+    let a = FakeServer::start("ka", LINE_A.into());
+    a.register(&cli.data, "a", "ka");
+    cli.lists(LINE_A);
+    // Mesmo com orçamento direto apertado, `-V` usa o orçamento próprio e fica em cache para as próximas.
+    let probe_only = Mux::with_direct(&cli.path, ROOMY, cli.data.clone())
+        .direct_budget(Duration::ZERO)
+        .version_budget(Duration::from_secs(5));
+    probe_only.list_panes().await.unwrap();
+    assert_eq!(cli.probes(), 1, "sonda -V deve rodar mesmo com direct_budget zero");
+    assert!(cli.diary().is_empty(), "não deve falhar com psmux_direct_version_unread");
+    cli.mux(ROOMY).list_panes().await.unwrap();
+    cli.mux(ROOMY).list_panes().await.unwrap();
+    assert_eq!((cli.probes(), cli.calls(), cli.reads()), (1, 2, 2), "versão ficou em cache e o direto assumiu");
+}
+
+#[tokio::test]
+async fn stamp_check_skips_cli_when_binary_is_unchanged_and_rechecks_when_replaced() {
+    let cli = FakeCli::new(V340);
+    let a = FakeServer::start("ka", LINE_A.into());
+    a.register(&cli.data, "a", "ka");
+    cli.lists(LINE_A);
+    cli.mux(ROOMY).list_panes().await.unwrap();
+    assert_eq!((cli.calls(), cli.reads(), cli.probes()), (1, 1, 1));
+    // Conferência leve do executável sem vencer `REVALIDATE`: binário igual não abre o CLI nem `-V`.
+    cli.mux(ROOMY).stamp_check(Duration::ZERO).list_panes().await.unwrap();
+    assert_eq!((cli.calls(), cli.reads(), cli.probes()), (1, 2, 1), "binário igual segue direto sem abrir CLI");
+    // Binário trocado para versão abaixo da mínima é detectado antes do fim de `REVALIDATE`.
+    cli.reports(UNKNOWN);
+    cli.mux(ROOMY).stamp_check(Duration::ZERO).list_panes().await.unwrap();
+    assert_eq!((cli.calls(), cli.reads(), cli.probes()), (2, 2, 2), "binário trocado força nova conferência de -V e volta ao CLI");
+}
+
+#[test]
+fn tab_in_cwd_still_parses_and_compares_trailing_provider_and_dead_fields() {
+    let cli = "a\t1\t7\tC:\\dir\tsub\t%1\t\tcodex\t5\t0\t0\t0\n";
+    let (panes, dropped) = parse_list_panes(cli);
+    assert_eq!(dropped, 0);
+    assert_eq!(panes[0].cwd, "C:\\dir\tsub");
+    assert_eq!(panes[0].pane_id, "%1");
+    assert_eq!(panes[0].provider.as_deref(), Some("codex"));
+    assert_eq!((panes[0].window_index, panes[0].pane_index, panes[0].dead), (Some(0), Some(0), false));
+    assert!(listings_match("a\t1\t7\tC:\\dir\tsub\t%1\t\tcodex\t5\t0\t0\t0\r\n", cli));
+    // Divergência em `provider` ou `dead` malformado precisa falhar mesmo com tab no cwd.
+    assert!(!listings_match("a\t1\t7\tC:\\dir\tsub\t%1\t\tclaude\t5\t0\t0\t0\n", cli));
+    assert!(!listings_match("a\t1\t7\tC:\\dir\tsub\t%1\t\tcodex\t5\t0\t0\t#{pane_dead}\n", cli));
+}
+
+#[tokio::test]
+async fn binary_replaced_while_trying_reprobes_version_instead_of_trusting_new_stamp() {
+    let cli = FakeCli::new(V340);
+    let a = FakeServer::start("ka", LINE_B.into());
+    a.register(&cli.data, "a", "ka");
+    cli.lists(LINE_A);
+    // 1ª tentativa dá mismatch -> portão entra em `Trying(1)`.
+    cli.mux(ROOMY).list_panes().await.unwrap();
+    assert_eq!((cli.probes(), cli.calls(), cli.reads()), (1, 1, 1));
+    // Executável é trocado para versão abaixo do mínimo antes de a 2ª tentativa bater.
+    cli.reports(UNKNOWN);
+    a.replies(LINE_A);
+    cli.mux(ROOMY).list_panes().await.unwrap();
+    cli.mux(ROOMY).list_panes().await.unwrap();
+    assert_eq!(
+        (cli.probes(), cli.calls(), cli.reads()),
+        (2, 3, 1),
+        "troca durante Trying precisa resondar -V e desligar o direto; {}",
+        cli.mux(ROOMY).why()
+    );
 }
