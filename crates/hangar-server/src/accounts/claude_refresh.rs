@@ -338,8 +338,8 @@ impl LoginFacts {
     }
 }
 
-/// A falha da renovação como registro de saúde, sem a conta: a etapa e o estado do login em faixas. Uma vez por
-/// minuto por etapa e conta: o limite sem a conta engoliria a recusa da segunda, que não se repete.
+/// A falha da renovação como registro de saúde, sem a conta: a etapa e o estado do login em faixas. O
+/// limite é por conta: sem ela, engoliria a recusa da segunda, que não se repete.
 fn report_refresh(home: &Path, stage: &'static str) {
     if !crate::warn_limit::allow(home.to_str(), &format!("health:claude_refresh_failed:{stage}")) { return; }
     let facts = login_facts(home).telemetry(now());
@@ -706,7 +706,9 @@ pub fn start(
                     }
                     Err(reason) => {
                         if let Some(key) = &key {
-                            let wait = loop_failure_wait(&loop_retries, key, oauth(&account.home), reason, done_now);
+                            let wait = loop_failure_wait(&loop_retries, key, before.clone(), reason, done_now);
+                            // Credencial trocada durante a tentativa não herda a espera da anterior.
+                            let wait = if oauth(&account.home) == before { wait } else { LOOP_MIN_INTERVAL_SECS };
                             next_wake = earliest_wake(next_wake, done_at, wait);
                         }
                         tracing::info!(code = reason, "renovação de conta não concluída");

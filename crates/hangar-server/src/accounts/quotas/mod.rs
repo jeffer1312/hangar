@@ -1193,7 +1193,7 @@ mod tests {
         assert_eq!((&entry["estado"], &entry["motivo"]), (&json!("expirada"), &json!("login-necessario")));
         assert!(!cli_ran.exists(), "refreshToken vencido nunca pode subir a CLI");
 
-        // Mesmo muito depois do TTL (5 min) e após restart (recarregando do disco), o poll automático
+        // Mesmo muito depois do TTL e após restart (recarregando do disco), o poll automático
         // não volta a tentar renovar enquanto `.credentials.json` não mudar.
         let reloaded = cache::QuotaCache::load(&service.quota_path());
         assert!(
