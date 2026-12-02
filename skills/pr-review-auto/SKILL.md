@@ -27,10 +27,12 @@ in PR tree; `<main tree>` = line 1 of `git worktree list`.
    - Not checked out → ask user where to check it out (never create a worktree or switch `<main tree>` on your own).
    - Cross-repo PR with `maintainerCanModify: false` → reply to threads only; report needed fixes.
 4. Check `git status`: exclude foreign dirty files from all commits.
-5. Read the full PR description and comments (`gh pr view <N> --json title,body,comments`) before
-   analyzing or fixing anything: what the author wanted to change, why, what they tested, what they did
-   not test and what they left out. In your own analysis, a choice the description explains is
-   not a defect; if you disagree, say which evidence contradicts it. CodeRabbit items still follow §3.
+5. Read the full PR description, comments and reviews (`gh pr view <N> --json title,body,comments,reviews`
+   and `gh api --paginate repos/<repo>/pulls/<N>/comments`) before analyzing or fixing anything: what the
+   author wanted to change, why, what they tested, what they did not test and what they left out. In your
+   own analysis, a choice the description explains is not a defect by itself. The description states
+   intent, it does not prove the code right: with contrary evidence it is still a defect, so fix it or
+   report it to the user with that evidence. CodeRabbit items still follow §3.
 
 ## 2. Watch
 
