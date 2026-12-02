@@ -6112,7 +6112,9 @@ junta o que foi lido, o cursor só anda na sessão com todas as partes analisada
 mesmo sem mudar (`ProjectState.deferred`); chamada recusada antes de começar não entra no "Como
 sonhou"; notas de outra máquina vão primeiro e nunca são adiadas (sem elas, gravar por cima apagaria o
 que só aquela máquina tem); a escolha das sessões usa o custo medido do projeto na última rodada
-(`usd_per_char`) contra a parte dos analisadores; e um lugar gravado basta para o cursor andar: a
+(`usd_per_char`) contra a parte dos analisadores, e a sessão mais nova entra sempre (a taxa medida em
+sessões pequenas superestima as grandes e travaria o projeto); sessão cuja leitura falha na noite
+também fica pendente; e um lugar gravado basta para o cursor andar: a
 máquina que falhou tem a memória lida de novo na rodada seguinte e recebe a gravação ali.
 
 Chave sem crédito e conta no limite (01/12/2026). Desde 25/11 a chave do sonho responde "Credit
@@ -6121,7 +6123,7 @@ passada do usuário, sem essa passagem, falhou toda noite com `dream_no_credit`.
 escolhida (só pela janela de 7 dias) estava no limite de 5 h ("You've hit your 5-hour limit") e as
 165 chamadas falharam uma a uma, ~4 s cada. Decisões: a recusa por crédito fica no estado
 (`key_no_credit`, com a chave mascarada) e as rodadas vão direto à conta por 7 dias ou até a chave
-mudar; a passada do usuário passa para a conta como os projetos; conta com qualquer janela cheia fica
+mudar (o "Sonhar agora" tenta a chave de novo, para quem recarregou o crédito); a passada do usuário passa para a conta como os projetos; conta com qualquer janela cheia fica
 fora da escolha, e "limite" numa conta passa para a próxima com folga; sem nenhuma, as chamadas que
 esperavam param antes de subir o CLI.
 

@@ -49,7 +49,9 @@ pub fn pick_sessions(candidates: &[Candidate], cap_usd: f64, usd_per_char: f64, 
     let mut picked = Vec::new();
     for i in order {
         let cost = candidates[i].chars as f64 * usd_per_char;
-        if total + cost <= cap_usd {
+        // A mais nova entra sempre: a taxa medida em sessões pequenas superestima as grandes, e o que
+        // não couber de fato fica para a noite seguinte.
+        if total + cost <= cap_usd || picked.is_empty() {
             total += cost;
             picked.push(i);
         }
@@ -181,6 +183,8 @@ mod tests {
         let all = [c(10), c(11), c(12), c(13), c(14)];
         // US$ 3 por sessão: a parte dos analisadores (US$ 11,25 de 15) leva três, não cinco.
         assert_eq!(pick_sessions(&all, 15.0, 3e-6, false, now()), vec![4, 3, 2]);
+        // Taxa alta demais para qualquer uma: a mais nova entra mesmo assim, senão o projeto travaria.
+        assert_eq!(pick_sessions(&all, 15.0, 1e-3, false, now()), vec![4]);
         // Pela taxa de partida (~US$ 0,77 cada) as cinco cabem.
         assert_eq!(pick_sessions(&all, 15.0, default_usd_per_char(), false, now()).len(), 5);
     }

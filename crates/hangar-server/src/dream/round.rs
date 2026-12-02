@@ -127,6 +127,10 @@ async fn execute(st: &Arc<AppState>, opts: &Options, run_id: &str) -> Result<(),
     let paths = Paths::of(st);
     let mut state = load_state(st)?;
     let now = Utc::now();
+    // "Sonhar agora" é quem confere a chave recarregada sem esperar os dias da marca.
+    if opts.forced {
+        state.key_no_credit = None;
+    }
     let pruned_failed = prune_runs(&paths.runs());
     if pruned_failed > 0 {
         st.diag.record_line(json!({"evento": "dream.prune_failed", "nivel": "aviso", "codigo": "dream_io", "pastas": pruned_failed}));
@@ -335,6 +339,8 @@ async fn dream_one(
 ) -> Result<Option<NoteCounts>, String> {
     let st = ctx.st;
     let mut pieces = Vec::new();
+    // Leitura que falhou nesta noite: com a data do sonho andando, a sessão seria pulada para sempre.
+    let mut unread_sessions = Vec::new();
     let mut places: BTreeSet<(String, String)> = BTreeSet::new();
     for (machine, s) in &list {
         places.insert((machine.clone(), s.root.clone().unwrap_or_default()));
@@ -362,7 +368,10 @@ async fn dream_one(
                 }
             }
             Ok((parts, end)) => pieces.push(Piece { cursor_key, mtime: s.mtime, parts, end }),
-            Err(e) => st.diag.record_line(json!({"evento": "dream.transcript_failed", "nivel": "aviso", "maquina": machine, "codigo": super::code_of(&e)})),
+            Err(e) => {
+                st.diag.record_line(json!({"evento": "dream.transcript_failed", "nivel": "aviso", "maquina": machine, "codigo": super::code_of(&e)}));
+                unread_sessions.push(cursor_key);
+            }
         }
     }
     if pieces.is_empty() || (pieces.len() < 3 && !forced) {
@@ -493,7 +502,7 @@ async fn dream_one(
     // Sem lugar gravado a data não anda, senão a sessão de cursor antigo e mtime anterior seria pulada.
     if record.places.iter().any(|p| p.written) {
         entry.last_dream_at = Some(ctx.now);
-        entry.deferred = pieces.iter().enumerate().filter(|(i, _)| !advanced.contains(i)).map(|(_, p)| p.cursor_key.clone()).collect();
+        entry.deferred = pieces.iter().enumerate().filter(|(i, _)| !advanced.contains(i)).map(|(_, p)| p.cursor_key.clone()).chain(unread_sessions).collect();
     }
     if let Some(rate) = budget::measured_usd_per_char(outcome.analyzer_usd, outcome.analyzed_chars) {
         entry.usd_per_char = Some(rate);
