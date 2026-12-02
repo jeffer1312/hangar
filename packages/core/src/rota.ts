@@ -245,6 +245,7 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
   const anterior = baseOf(s);
   const inicio = Date.now();
   let primaryAnswered = false;
+  let discovered = null as string | null;
   let primaryConfirmed = !requiresRouteProof(s);
   const inspect = async (base: string, timeout: number) => {
     const started = Date.now();
@@ -254,7 +255,7 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
     if (base === s.baseUrl) primaryAnswered = true;
     if (learned.url && learned.url !== s.lan?.url) {
       const probeStarted = Date.now();
-      if (await verifyServerIdentity(s, learned) && Date.now() - probeStarted <= elapsed) return learned.url;
+      if (await verifyServerIdentity(s, learned) && Date.now() - probeStarted <= elapsed) return discovered = learned.url;
     }
     return base;
   };
@@ -297,7 +298,7 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
       if (route) setTimeout(() => resolve(false), CONNECT_GRACE_MS);
     }));
     if (await lanProof) preferred = s.lan!.url;
-    else if (await Promise.race([connectProof, giveUp])) preferred = connect.url;
+    else if (await Promise.race([connectProof, giveUp])) preferred = discovered ?? connect.url;
   }
   const agora = preferred ?? await others ?? (primaryConfirmed ? s.baseUrl : UNCONFIRMED_BASE);
   if (!current()) return;

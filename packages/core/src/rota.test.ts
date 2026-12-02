@@ -520,6 +520,16 @@ describe('rota do Connect', () => {
     expect(baseOf(device())).toBe(CONNECT);
   });
 
+  it('rede local descoberta e provada antes de o Connect responder vence', async () => {
+    vi.useFakeTimers();
+    env(null);
+    rede({ [TS]: { ...maqDevice, atraso: 10, lan_url: LAN }, [LAN]: maqDevice, [CONNECT]: { ...maqDevice, atraso: 300 } });
+    const decided = decidirRota(device());
+    await vi.advanceTimersByTimeAsync(2000);
+    await decided;
+    expect(baseOf(device({ lan: { url: LAN, id: 'maq' } }))).toBe(LAN);
+  });
+
   it('Connect mudo não segura o Tailscale que responde', async () => {
     vi.useFakeTimers();
     env(null);

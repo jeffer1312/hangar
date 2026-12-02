@@ -444,8 +444,7 @@ async fn handle_inner(
         Err(e) => error_response(e),
     }
 }
-/// `route`: o caminho da última chamada desta máquina que a outra atendeu com 2xx, ou o salvo depois de o Connect cair já
-/// conectado; fica de fora sem chamada assim ou depois de o Connect nem conectar.
+/// `route` fica de fora enquanto `PeerClient::route` não conhece o caminho.
 fn with_routes(peers: &crate::groups::peers::PeerClient, rows: &mut Value) {
     for row in rows.as_array_mut().into_iter().flatten() {
         if let Some(route) = row["id"].as_str().and_then(|id| peers.route(id)) {

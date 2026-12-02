@@ -13,7 +13,7 @@ use super::Api;
 // Rede local responde em poucos ms; fora dela o IP não existe ou é outra máquina.
 const LAN_TIMEOUT: Duration = Duration::from_millis(800);
 const SAVED_TIMEOUT: Duration = Duration::from_secs(4);
-/// Quanto o Connect mudo ainda segura a decisão depois de o endereço salvo responder.
+/// Quanto um caminho mudo (o Connect, ou o salvo na primeira vez) ainda segura a decisão.
 const CONNECT_GRACE: Duration = Duration::from_millis(1500);
 const ENROLL_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -318,17 +318,32 @@ async fn decide(api: &Api, saved: Option<Lan>, connect: Option<ConnectRoute>) ->
     // Sem Connect, o local ganha só se provar a identidade ANTES de o salvo responder: o mesmo IP alcançado por
     // VPN de outra rede responde, mas mais devagar que o Tailscale.
     let saved_answered = Arc::new(AtomicBool::new(false));
-    // Primeira vez: pergunta pelo salvo antes de conectar, pra já nascer na rota certa.
-    let lan = match saved { Some(lan) => Some(lan), None => learn(api).await };
     // A pergunta disputa com a prova do local e atualiza o IP dele (DHCP, bind aberto depois).
-    let saved_task = lan.is_some().then(|| {
+    let ask_saved = || {
         let (api, answered) = (api.clone(), saved_answered.clone());
         tokio::spawn(async move {
-            let ok = learn(&api).await.is_some();
-            if ok { answered.store(true, Ordering::SeqCst); }
-            ok
+            let lan = learn(&api).await;
+            if lan.is_some() { answered.store(true, Ordering::SeqCst); }
+            lan
         })
-    });
+    };
+    // Primeira vez: pergunta pelo salvo antes de conectar, pra já nascer na rota certa.
+    let (lan, saved_task) = match saved {
+        Some(lan) => (Some(lan), Some(ask_saved())),
+        None if connect.is_none() => {
+            let lan = learn(api).await;
+            let task = lan.is_some().then(ask_saved);
+            (lan, task)
+        }
+        // Com Connect, o salvo mudo não segura a decisão até o prazo dele.
+        None => {
+            let mut task = ask_saved();
+            match tokio::time::timeout(CONNECT_GRACE, &mut task).await {
+                Ok(answer) => (answer.ok().flatten(), None),
+                Err(_) => (None, Some(task)),
+            }
+        }
+    };
     let proven = match lan.as_ref().and_then(|lan| lan_url(lan).map(|route| (route, lan.id.clone()))) {
         Some((route, id)) if same_machine(api, &route, &id, None, LAN_TIMEOUT).await => Some(route),
         _ => None,
@@ -340,7 +355,9 @@ async fn decide(api: &Api, saved: Option<Lan>, connect: Option<ConnectRoute>) ->
         return route;
     }
     let (Some((url, _)), Some(mut proof)) = (connect, connect_proof) else { return api.base.clone() };
-    let saved_ok = async { match saved_task { Some(task) => task.await.unwrap_or(false), None => false } };
+    let saved_ok = async {
+        saved_answered.load(Ordering::SeqCst) || match saved_task { Some(task) => task.await.is_ok_and(|lan| lan.is_some()), None => false }
+    };
     let connected = tokio::select! {
         proven = &mut proof => proven.unwrap_or(false),
         true = saved_ok => tokio::time::timeout(CONNECT_GRACE, &mut proof).await.is_ok_and(|proven| proven.unwrap_or(false)),
@@ -661,6 +678,25 @@ mod tests {
         let chosen = decide(&api, Some(Lan { url: lan.clone(), id: "casa".into() }), Some(connect_route(&connect))).await;
         for task in [saved_server, lan_server, connect_server] { task.abort(); }
         assert_eq!(chosen, route_of(&lan));
+    }
+
+    #[tokio::test]
+    async fn the_first_answer_of_the_saved_address_is_not_asked_twice() {
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        let (saved, saved_server) = serve(move |req| match req.path() {
+            "/api/peers/identificador" => { count.fetch_add(1, Ordering::SeqCst); (200, json!({"identificador": "casa", "lan_url": ""}), None) }
+            _ => (404, json!({}), None),
+        }).await;
+        // Connect mudo: a decisão espera o prazo dele.
+        let hold = Arc::new(tokio::sync::Notify::new());
+        let (connect, connect_server) = serve(move |_| (200, json!({}), Some(hold.clone()))).await;
+        let api = Api::new(&saved, "owner").unwrap();
+        let chosen = decide(&api, None, Some(connect_route(&connect))).await;
+        saved_server.abort();
+        connect_server.abort();
+        assert_eq!(chosen, api.base);
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
