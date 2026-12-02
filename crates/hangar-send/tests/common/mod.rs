@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -185,11 +185,17 @@ pub struct FakeHost {
     pub tmux: BTreeMap<String, Answer>,
     pub calls: Mutex<Vec<Vec<String>>>,
     counters: Mutex<BTreeMap<String, usize>>,
+    /// O relógio do caso (segundos da época Unix), que o teste avança.
+    clock: AtomicU64,
 }
 
 impl FakeHost {
     pub fn new(server: Option<BTreeMap<String, Answer>>, tmux: BTreeMap<String, Answer>) -> Self {
         Self { server, tmux, ..Self::default() }
+    }
+
+    pub fn set_now(&self, now: u64) {
+        self.clock.store(now, Ordering::SeqCst);
     }
 
     fn hangar_server(&self, args: &[&str]) -> Captured {
@@ -231,6 +237,10 @@ impl Host for FakeHost {
         };
         let code = if answer.rcs.is_empty() { answer.rc } else { answer.rcs[(call - 1).min(answer.rcs.len() - 1)] };
         Some(Captured { code, stdout: answer.stdout.into_bytes(), stderr: answer.stderr.into_bytes() })
+    }
+
+    fn now(&self) -> u64 {
+        self.clock.load(Ordering::SeqCst)
     }
 }
 

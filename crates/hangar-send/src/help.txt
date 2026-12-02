@@ -1,6 +1,9 @@
 hangar-send — mensagem entre sessões Claude via hangar.
 
   hangar-send --list                 lista sessões vivas (nome, estado, harness, cwd) — locais e remotas
+  hangar-send --list-all             idem, tentando agora também as máquinas que não responderam há pouco
+                                     (o --list pula a máquina fora do ar por 2 s, 5 s, 30 s, 1, 2, 4, 5 e 10 min,
+                                     depois 30 min a cada vez; memória em ~/.hangar/peer-reach.json)
   hangar-send <sessao> <mensagem...> orienta o turno atual quando suportado; senão, mantém na fila
                                  (como o recado chega: ver "TRANSPORTE" abaixo).
   hangar-send <servidor>::<sessao> <mensagem...>  idem, pra sessão em OUTRO servidor (peers.json)
