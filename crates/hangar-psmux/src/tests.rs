@@ -198,3 +198,85 @@ fn any_build_from_the_minimum_version_up_is_tried() {
     assert!(!known_version("tmux 3.3a"));
     assert!(!known_version(""));
 }
+
+#[test]
+fn lists_multiple_servers_in_parallel_and_in_sorted_order() {
+    use std::sync::{Arc, Condvar, Mutex, atomic::{AtomicUsize, Ordering::SeqCst}};
+
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Arc::new((Mutex::new(0usize), Condvar::new()));
+    let concurrent = Arc::new(AtomicUsize::new(0));
+    let mut handles = Vec::new();
+    for name in ["z", "a", "m"] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        register(dir.path(), name, port, "k");
+        let gate = Arc::clone(&gate);
+        let concurrent = Arc::clone(&concurrent);
+        let line = format!("{name}\n");
+        handles.push(std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let (mut auth, mut cmd) = (String::new(), String::new());
+            reader.read_line(&mut auth).unwrap();
+            let mut out = stream;
+            out.write_all(b"OK\n").unwrap();
+            reader.read_line(&mut cmd).unwrap();
+            let (lock, cvar) = &*gate;
+            let mut arrived = lock.lock().unwrap();
+            *arrived += 1;
+            cvar.notify_all();
+            let (arrived, _) = cvar.wait_timeout_while(arrived, Duration::from_secs(5), |n| *n < 3).unwrap();
+            if *arrived >= 3 {
+                concurrent.fetch_add(1, SeqCst);
+            }
+            drop(arrived);
+            out.write_all(line.as_bytes()).unwrap();
+        }));
+    }
+    let listing = list_panes(dir.path(), "#{session_name}", soon(10_000)).unwrap();
+    for handle in handles { handle.join().unwrap(); }
+    assert_eq!(concurrent.load(SeqCst), 3, "todos os servidores devem ser consultados em paralelo");
+    let names: Vec<&str> = listing.servers.iter().map(|s| s.base.as_str()).collect();
+    assert_eq!(names, ["a", "m", "z"], "servidores saem em ordem determinística por nome");
+    assert_eq!(listing.text, "a\nm\nz\n", "saída sai na mesma ordem dos servidores");
+}
+
+#[test]
+fn a_failure_in_one_parallel_server_never_returns_a_partial_listing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (pa, ha) = server("ka", Reply::Answer("a\n"));
+    let (pb, hb) = server("certa", Reply::Answer("b\n"));
+    let (pc, hc) = server("kc", Reply::Answer("c\n"));
+    register(dir.path(), "a", pa, "ka");
+    register(dir.path(), "b", pb, "errada");
+    register(dir.path(), "c", pc, "kc");
+    let result = list_panes(dir.path(), "#{session_name}", soon(5000));
+    // Em falha paralela, servidores ainda não conectados são acordados para encerrar a thread limpa.
+    let _ = TcpStream::connect(("127.0.0.1", pa));
+    let _ = TcpStream::connect(("127.0.0.1", pc));
+    let _ = ha.join();
+    let _ = hb.join();
+    let _ = hc.join();
+    assert_eq!(result, Err(Failure { code: "psmux_direct_auth" }));
+}
+
+#[test]
+fn session_closes_write_half_so_server_does_not_wait_for_another_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    register(dir.path(), "main", port, "k");
+    let handle = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut received = String::new();
+        // Só responde depois que o cliente fechar o lado de escrita (EOF).
+        if stream.read_to_string(&mut received).is_ok() {
+            let _ = stream.write_all(b"OK\nmain\n");
+        }
+    });
+    let listing = list_panes(dir.path(), "#{session_name}", soon(5000));
+    handle.join().unwrap();
+    assert_eq!(listing.map(|l| l.text), Ok("main\n".to_owned()));
+}

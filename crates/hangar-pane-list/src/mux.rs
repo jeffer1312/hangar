@@ -51,34 +51,141 @@ impl std::fmt::Display for MuxUnavailable {
 }
 impl std::error::Error for MuxUnavailable {}
 
+struct ParsedLine<'a> {
+    pane: Pane,
+    fields: usize,
+    raw_active: &'a str,
+    raw_pid: &'a str,
+    raw_hidden: &'a str,
+    raw_provider: &'a str,
+    raw_created: &'a str,
+    raw_window: &'a str,
+    raw_pane: &'a str,
+    raw_dead: &'a str,
+}
+
+fn parse_lines(output: &str) -> (Vec<ParsedLine<'_>>, usize) {
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let mut rows = Vec::new();
+    let mut dropped = 0;
+    for line in output.lines() {
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() < 5 {
+            dropped += usize::from(!line.trim().is_empty());
+            continue;
+        }
+        // `pane_current_path` pode conter tab literal: acima de 11 colunas, ancora os 7 campos finais no fim.
+        let (raw_cwd, pane_id, raw_hidden, raw_provider, raw_created, raw_window, raw_pane, raw_dead) = if parts.len() > 11 {
+            let tail = parts.len() - 7;
+            (
+                std::borrow::Cow::Owned(parts[3..tail].join("\t")),
+                parts[tail],
+                parts[tail + 1],
+                parts[tail + 2],
+                parts[tail + 3],
+                parts[tail + 4],
+                parts[tail + 5],
+                parts[tail + 6],
+            )
+        } else {
+            let field = |i: usize| parts.get(i).copied().unwrap_or("");
+            (
+                std::borrow::Cow::Borrowed(parts[3]),
+                parts[4],
+                field(5),
+                field(6),
+                field(7),
+                field(8),
+                field(9),
+                field(10),
+            )
+        };
+        let pane = Pane {
+            session: parts[0].to_string(),
+            active: parts[1] == "1",
+            pid: if digits(parts[2]) { parts[2].parse().ok() } else { None },
+            cwd: live_cwd(&raw_cwd),
+            pane_id: pane_id.to_string(),
+            hidden: raw_hidden == "1",
+            provider: PROVIDERS.contains(&raw_provider).then(|| raw_provider.to_string()),
+            session_created: if digits(raw_created) { raw_created.parse().ok().filter(|n| *n > 0) } else { None },
+            window_index: if digits(raw_window) { raw_window.parse().ok() } else { None },
+            pane_index: if digits(raw_pane) { raw_pane.parse().ok() } else { None },
+            dead: raw_dead == "1",
+        };
+        rows.push(ParsedLine {
+            pane,
+            fields: parts.len(),
+            raw_active: parts[1],
+            raw_pid: parts[2],
+            raw_hidden,
+            raw_provider,
+            raw_created,
+            raw_window,
+            raw_pane,
+            raw_dead,
+        });
+    }
+    (rows, dropped)
+}
+
 /// Uma linha por pane, e quantas linhas não vazias ficaram de fora por terem menos de 5 campos
 /// (cwd com `\n` parte o pane em dois). Os demais campos podem faltar (opção de usuário que o
 /// multiplexador não interpola): faltando, a sessão aparece como sempre.
 pub fn parse_list_panes(output: &str) -> (Vec<Pane>, usize) {
-    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
-    let mut dropped = 0;
-    let panes = output.lines().filter_map(|line| {
-        let parts: Vec<&str> = line.split('\t').collect();
-        if parts.len() < 5 {
-            dropped += usize::from(!line.trim().is_empty());
-            return None;
-        }
-        let field = |i: usize| parts.get(i).copied().unwrap_or("");
-        Some(Pane {
-            session: parts[0].to_string(),
-            active: parts[1] == "1",
-            pid: if digits(parts[2]) { parts[2].parse().ok() } else { None },
-            cwd: live_cwd(parts[3]),
-            pane_id: parts[4].to_string(),
-            hidden: field(5) == "1",
-            provider: PROVIDERS.contains(&field(6)).then(|| field(6).to_string()),
-            session_created: if digits(field(7)) { field(7).parse().ok().filter(|n| *n > 0) } else { None },
-            window_index: if digits(field(8)) { field(8).parse().ok() } else { None },
-            pane_index: if digits(field(9)) { field(9).parse().ok() } else { None },
-            dead: field(10) == "1",
-        })
-    }).collect();
-    (panes, dropped)
+    let (rows, dropped) = parse_lines(output);
+    (rows.into_iter().map(|row| row.pane).collect(), dropped)
+}
+
+/// Conferência estrutural entre a leitura direta e o CLI: tolera ordem de linhas, CRLF e campos
+/// voláteis (`pane_active`, `pane_current_path`, `pane_dead`) que mudem em trânsito, mas exige os
+/// mesmos panes, o mesmo número de colunas e nenhuma linha descartada ou variável sem expansão.
+fn listings_match(direct: &str, cli: &str) -> bool {
+    let (mut direct_rows, direct_dropped) = parse_lines(direct);
+    let (mut cli_rows, cli_dropped) = parse_lines(cli);
+    if direct_dropped > 0 || cli_dropped > 0 || direct_rows.is_empty() || direct_rows.len() != cli_rows.len() {
+        return false;
+    }
+    fn sort_key<'a>(row: &'a ParsedLine<'_>) -> (&'a str, Option<u32>, Option<u32>, &'a str, Option<u32>, Option<u64>) {
+        (
+            row.pane.session.as_str(),
+            row.pane.window_index,
+            row.pane.pane_index,
+            row.pane.pane_id.as_str(),
+            row.pane.pid,
+            row.pane.session_created,
+        )
+    }
+    direct_rows.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+    cli_rows.sort_by(|a, b| sort_key(a).cmp(&sort_key(b)));
+    direct_rows.iter().zip(cli_rows.iter()).all(|(d, c)| {
+        d.fields == c.fields
+            && d.pane.session == c.pane.session
+            && d.pane.pane_id == c.pane.pane_id
+            && d.raw_pid == c.raw_pid
+            && d.raw_hidden == c.raw_hidden
+            && d.raw_provider == c.raw_provider
+            && d.raw_created == c.raw_created
+            && d.raw_window == c.raw_window
+            && d.raw_pane == c.raw_pane
+            && flag_compatible(d.raw_active, c.raw_active)
+            && flag_compatible(d.raw_dead, c.raw_dead)
+            && cwd_compatible(&d.pane.cwd, &c.pane.cwd)
+    })
+}
+
+fn flag_compatible(direct: &str, cli: &str) -> bool {
+    direct == cli || (matches!(direct, "0" | "1") && matches!(cli, "0" | "1"))
+}
+
+fn cwd_compatible(direct: &str, cli: &str) -> bool {
+    direct == cli
+        || (!direct.is_empty()
+            && !cli.is_empty()
+            && !direct.contains("#{")
+            && !cli.contains("#{")
+            && !direct.contains('\u{fffd}')
+            && !cli.contains('\u{fffd}'))
 }
 
 /// Pasta apagada com o processo dentro: o Linux devolve o caminho com " (deleted)" no fim, e com
@@ -92,7 +199,16 @@ fn live_cwd(cwd: &str) -> String {
 
 use hangar_core::terminal_process::mux_absence as is_absence;
 
-pub struct Mux { program: OsString, timeout: Duration, direct: Option<Direct>, revalidate: Duration, direct_budget: Duration, shared: SharedPanes }
+pub struct Mux {
+    program: OsString,
+    timeout: Duration,
+    direct: Option<Direct>,
+    revalidate: Duration,
+    stamp_check: Duration,
+    direct_budget: Duration,
+    version_budget: Duration,
+    shared: SharedPanes,
+}
 
 /// Os panes que a lista acabou de ler, com a hora da leitura.
 type SharedPanes = std::sync::Arc<std::sync::Mutex<Option<(std::time::Instant, std::sync::Arc<Vec<Pane>>)>>>;
@@ -184,14 +300,20 @@ pub fn verified_direct(program: &std::ffi::OsStr, base: &str) -> Option<std::pat
     let gates: Vec<_> = GATES.lock().unwrap_or_else(|e| e.into_inner()).iter()
         .filter(|((p, _), _)| p.as_os_str() == program).map(|((_, dir), gate)| (dir.clone(), gate.clone())).collect();
     gates.into_iter().find(|(_, gate)| matches!(&gate.lock().unwrap_or_else(|e| e.into_inner()).gate,
-        Gate::Verified { servers, at } if at.elapsed() < REVALIDATE && servers.iter().any(|s| s.base == base)))
+        Gate::Verified { servers, at, .. } if at.elapsed() < REVALIDATE && servers.iter().any(|s| s.base == base)))
         .map(|(dir, _)| dir)
 }
 
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub fn verify_for_test(program: &str, dir: &std::path::Path, servers: Vec<hangar_psmux::Server>) {
-    shared_gate(&program.into(), dir).lock().unwrap().gate = Gate::Verified { servers, at: std::time::Instant::now() };
+    let now = std::time::Instant::now();
+    shared_gate(&program.into(), dir).lock().unwrap().gate = Gate::Verified {
+        servers,
+        stamp: None,
+        checked_at: now,
+        at: now,
+    };
 }
 
 #[derive(Clone, Debug, Default)]
@@ -201,33 +323,48 @@ enum Gate {
     Unchecked,
     /// Comparações que não bateram (ou leituras que falharam) desde a última conferência.
     Trying(u8),
-    /// Vale para estes servidores até `REVALIDATE` depois de `at`.
-    Verified { servers: Vec<hangar_psmux::Server>, at: std::time::Instant },
-    /// Versão fora da lista: confere o executável de novo após `REVALIDATE`. `-V` sem resposta ou
+    /// Vale para estes servidores e este executável até `REVALIDATE` depois de `at`.
+    Verified {
+        servers: Vec<hangar_psmux::Server>,
+        stamp: Option<Stamp>,
+        checked_at: std::time::Instant,
+        at: std::time::Instant,
+    },
+    /// Versão fora da lista: confere o executável de novo após `STAMP_CHECK`. `-V` sem resposta ou
     /// tentativas esgotadas (`backoff`): tenta de novo após a espera de `BACKOFF`.
     Off { at: std::time::Instant, backoff: bool },
 }
 
-/// Rodar o CLI de novo detecta troca do programa e conserva a limpeza do registro do psmux.
-const REVALIDATE: Duration = Duration::from_secs(30);
+/// Conferência periódica contra o CLI quando executável e servidores continuam iguais.
+const REVALIDATE: Duration = Duration::from_secs(300);
 
-/// Espera depois de cada queda seguida, em múltiplos de `REVALIDATE` (30 s, 1 min, 5 min e daí 30 min):
+/// Intervalo da conferência leve do executável (sem abrir processo) e base da espera após queda.
+const STAMP_CHECK: Duration = Duration::from_secs(30);
+
+/// Espera depois de cada queda seguida, em múltiplos de `STAMP_CHECK` (30 s, 1 min, 5 min e daí 30 min):
 /// a resposta não muda sozinha, e cada tentativa abre o CLI e o servidor de novo.
 const BACKOFF: [u32; 4] = [1, 2, 10, 60];
 
-/// Reserva tempo para o CLI mesmo quando o servidor direto demora.
-const DIRECT_BUDGET: Duration = Duration::from_millis(250);
+/// Reserva tempo para o CLI mesmo quando o servidor direto demora sob carga.
+const DIRECT_BUDGET: Duration = Duration::from_millis(500);
+/// Orçamento da sonda única de `-V` por binário: evita `psmux_direct_version_unread` no boot frio
+/// do Windows sem pesar no caminho quente (o resultado fica em cache por identidade do executável).
+const VERSION_BUDGET: Duration = Duration::from_secs(2);
 const DIRECT_TRIES: u8 = 3;
 
-enum DirectRead { Served(String), Compare(hangar_psmux::Listing), Skip }
+enum DirectRead { Served(String), Compare(hangar_psmux::Listing, Option<Stamp>), Skip }
 
 impl Direct {
     fn state(&self) -> std::sync::MutexGuard<'_, GateState> { self.gate.lock().unwrap_or_else(|e| e.into_inner()) }
     fn gate(&self) -> Gate { self.state().gate.clone() }
     fn set(&self, gate: Gate) { self.state().gate = gate; }
     /// Conferido: zera a espera, e a próxima queda volta a ser avisada.
-    fn verified(&self, servers: Vec<hangar_psmux::Server>) {
-        *self.state() = GateState { gate: Gate::Verified { servers, at: std::time::Instant::now() }, ..GateState::default() };
+    fn verified(&self, servers: Vec<hangar_psmux::Server>, stamp: Option<Stamp>) {
+        let now = std::time::Instant::now();
+        *self.state() = GateState {
+            gate: Gate::Verified { servers, stamp, checked_at: now, at: now },
+            ..GateState::default()
+        };
     }
     /// Uma tentativa sem conferência; a terceira seguida desliga o direto até a espera vencer.
     fn missed(&self, code: &'static str) {
@@ -247,7 +384,7 @@ impl Direct {
             let before = state.reported.replace(code);
             (state.logged.replace(code) != Some(code), (before != Some(code)).then_some(before))
         };
-        // A versão recusada é reconferida a cada `REVALIDATE` sem abrir nada: só o motivo novo vai ao log.
+        // A versão recusada é reconferida a cada `STAMP_CHECK` sem abrir nada: só o motivo novo vai ao log.
         if (new || backoff) && hangar_core::warn_limit::allow(None, code) {
             let seen = seen.map(|v| v.split_whitespace().collect::<Vec<_>>().join(" "));
             tracing::warn!(code, version = version.as_str(), ?seen, "psmux: leitura direta desligada; a lista segue pelo CLI");
@@ -275,7 +412,16 @@ impl Mux {
             Some(dir) => Self::with_direct(program, timeout, dir),
             None => {
                 let program = program.into();
-                Self { shared: shared_panes(&program), program, timeout, direct: None, revalidate: REVALIDATE, direct_budget: DIRECT_BUDGET }
+                Self {
+                    shared: shared_panes(&program),
+                    program,
+                    timeout,
+                    direct: None,
+                    revalidate: REVALIDATE,
+                    stamp_check: STAMP_CHECK,
+                    direct_budget: DIRECT_BUDGET,
+                    version_budget: VERSION_BUDGET,
+                }
             }
         }
     }
@@ -297,7 +443,16 @@ impl Mux {
     pub fn with_direct(program: impl Into<OsString>, timeout: Duration, dir: std::path::PathBuf) -> Self {
         let program = program.into();
         let gate = shared_gate(&program, &dir);
-        Self { shared: shared_panes(&program), program, timeout, direct: Some(Direct { dir, gate }), revalidate: REVALIDATE, direct_budget: DIRECT_BUDGET }
+        Self {
+            shared: shared_panes(&program),
+            program,
+            timeout,
+            direct: Some(Direct { dir, gate }),
+            revalidate: REVALIDATE,
+            stamp_check: STAMP_CHECK,
+            direct_budget: DIRECT_BUDGET,
+            version_budget: VERSION_BUDGET,
+        }
     }
 
     /// Valor de uma variável no ambiente da sessão (`show-environment`); ausente ou erro = `None`.
@@ -344,7 +499,7 @@ impl Mux {
                     Ok((panes, None)) => return Ok((panes, None)),
                     _ => direct.missed("psmux_direct_unparsed"),
                 },
-                DirectRead::Compare(listing) => unverified = Some(listing),
+                DirectRead::Compare(listing, current_stamp) => unverified = Some((listing, current_stamp)),
                 DirectRead::Skip => {}
             }
         }
@@ -359,10 +514,14 @@ impl Mux {
             Ok(Err(error)) => return Err(unavailable("mux_spawn_failed", Some(&error), None)),
             Ok(Ok(out)) => out,
         };
-        if let (Some(direct), Some(listing)) = (&self.direct, unverified) {
-            // Conferido byte a byte, e só para estes servidores: outro `-L` ou outra pasta não bate.
-            if out.status.success() && !listing.servers.is_empty() && listing.text.as_bytes() == out.stdout.as_slice() {
-                direct.verified(listing.servers);
+        let cli_stdout = out.status.success().then(|| String::from_utf8_lossy(&out.stdout));
+        if let (Some(direct), Some((listing, current_stamp))) = (&self.direct, unverified) {
+            // Conferido estruturalmente e só para estes servidores: outro `-L` ou outra pasta não bate.
+            if let Some(cli_text) = cli_stdout.as_deref()
+                && !listing.servers.is_empty()
+                && listings_match(&listing.text, cli_text)
+            {
+                direct.verified(listing.servers, current_stamp);
             } else {
                 #[cfg(test)]
                 MISSES.lock().unwrap().push((direct.dir.clone(), Box::leak(format!("cli {:?} {:?} x direto {:?}",
@@ -370,8 +529,8 @@ impl Mux {
                 direct.missed("psmux_direct_mismatch");
             }
         }
-        if out.status.success() {
-            return panes_of(&String::from_utf8_lossy(&out.stdout));
+        if let Some(cli_text) = cli_stdout {
+            return panes_of(&cli_text);
         }
         // O Python lia qualquer recusa como "zero sessões"; só a ausência conhecida vira vazio.
         if out.status.code() == Some(1) && is_absence(&String::from_utf8_lossy(&out.stderr)) {
@@ -384,7 +543,13 @@ impl Mux {
     pub fn revalidating(mut self, every: Duration) -> Self { self.revalidate = every; self }
 
     #[cfg(test)]
+    fn stamp_check(mut self, every: Duration) -> Self { self.stamp_check = every; self }
+
+    #[cfg(test)]
     fn direct_budget(mut self, budget: Duration) -> Self { self.direct_budget = budget; self }
+
+    #[cfg(test)]
+    fn version_budget(mut self, budget: Duration) -> Self { self.version_budget = budget; self }
 
     /// Publica como se a leitura tivesse começado há `age`.
     #[cfg(test)]
@@ -400,39 +565,78 @@ impl Mux {
         format!("portão {:?}, falhas {misses:?}", direct.gate())
     }
 
-    /// A versão do programa, relida só quando o executável muda. Sem a identidade do arquivo, lê sempre. O último
-    /// campo diz se o `-V` respondeu: só a resposta vai ao cache, então a versão guardada sempre respondeu.
-    async fn version_band(&self, deadline: tokio::time::Instant) -> (PsmuxVersion, Option<String>, bool) {
-        let stamp = stamp(&self.program);
-        if let Some(stamp) = &stamp
+    /// A versão do programa, relida só quando o executável muda. Sem a identidade do arquivo, lê sempre.
+    /// Devolve também se o `-V` respondeu (só a resposta vai ao cache) e a identidade atual do binário.
+    async fn version_band(&self, deadline: tokio::time::Instant) -> (PsmuxVersion, Option<String>, bool, Option<Stamp>) {
+        let current_stamp = stamp(&self.program);
+        if let Some(stamp) = &current_stamp
             && let Some((seen, band)) = VERSIONS.lock().unwrap_or_else(|e| e.into_inner()).get(&self.program)
-            && seen == stamp { return (*band, None, true); }
-        // É a versão do programa chamado; a dos servidores vivos fica provada só pela comparação.
-        // Tem o orçamento da leitura direta: um `-V` lento não tira o prazo do CLI.
-        let (_, probe) = direct_window(tokio::time::Instant::now(), deadline, self.direct_budget);
+            && seen == stamp { return (*band, None, true, current_stamp); }
+        // Sonda única por binário: tem orçamento próprio para sobreviver ao boot frio do Windows sem
+        // tomar mais da metade do prazo do `list-panes`.
+        let now = tokio::time::Instant::now();
+        let probe = now + version_window(deadline.saturating_duration_since(now), self.version_budget);
         let version = self.version_until(probe).await;
         let band = PsmuxVersion::of(version.as_deref());
-        if let Some(stamp) = stamp.filter(|_| version.is_some()) {
+        if let Some(stamp) = current_stamp.clone().filter(|_| version.is_some()) {
             VERSIONS.lock().unwrap_or_else(|e| e.into_inner()).insert(self.program.clone(), (stamp, band));
         }
         let answered = version.is_some();
-        (band, version, answered)
+        (band, version, answered, current_stamp)
     }
 
     async fn read_direct(&self, direct: &Direct, deadline: tokio::time::Instant) -> DirectRead {
         let (mut gate, strikes) = { let state = direct.state(); (state.gate.clone(), state.strikes) };
+        let mut current_stamp = None;
+        let mut probe_tries = None;
         match &gate {
             Gate::Off { at, backoff } => {
-                if at.elapsed() < off_wait(self.revalidate, strikes, *backoff) { return DirectRead::Skip; }
+                if at.elapsed() < off_wait(self.revalidate.min(self.stamp_check), strikes, *backoff) { return DirectRead::Skip; }
                 gate = Gate::Unchecked;
             }
             Gate::Verified { at, .. } if at.elapsed() >= self.revalidate => gate = Gate::Unchecked,
-            _ => {}
+            Gate::Verified { stamp: seen_stamp, checked_at, .. } => {
+                if checked_at.elapsed() >= self.stamp_check {
+                    let now_stamp = stamp(&self.program);
+                    if seen_stamp.is_none() || now_stamp != *seen_stamp {
+                        gate = Gate::Unchecked;
+                    } else {
+                        let mut state = direct.state();
+                        if let Gate::Verified { checked_at, .. } = &mut state.gate {
+                            *checked_at = std::time::Instant::now();
+                        }
+                        current_stamp = now_stamp;
+                    }
+                } else {
+                    current_stamp = seen_stamp.clone();
+                }
+            }
+            Gate::Trying(tries) => {
+                // Só reaproveita a versão aprovada se o executável continuar sendo o mesmo do cache.
+                let now_stamp = stamp(&self.program);
+                let approved = now_stamp.as_ref().is_some_and(|s| {
+                    VERSIONS.lock().unwrap_or_else(|e| e.into_inner())
+                        .get(&self.program)
+                        .is_some_and(|(seen, band)| seen == s && *band == PsmuxVersion::MinOrNewer)
+                });
+                if approved {
+                    current_stamp = now_stamp;
+                } else {
+                    // Sem identidade de arquivo, resonda `-V` preservando a conta de tentativas para o backoff agir.
+                    if now_stamp.is_none() { probe_tries = Some(*tries); }
+                    gate = Gate::Unchecked;
+                }
+            }
+            Gate::Unchecked => {}
         }
         if matches!(gate, Gate::Unchecked) {
-            let (band, seen, answered) = self.version_band(deadline).await;
+            let (band, seen, answered, resolved_stamp) = self.version_band(deadline).await;
+            current_stamp = resolved_stamp;
             match band {
-                PsmuxVersion::MinOrNewer => { gate = Gate::Trying(0); direct.set(gate.clone()); }
+                PsmuxVersion::MinOrNewer => {
+                    gate = Gate::Trying(probe_tries.unwrap_or(0));
+                    direct.set(gate.clone());
+                }
                 // Sem resposta pode ser a máquina carregada: tenta de novo com a espera. Versão lida só muda com o executável,
                 // e a resposta sem a versão do psmux também.
                 PsmuxVersion::Unreadable if !answered => { direct.off("psmux_direct_version_unread", band, None, true); return DirectRead::Skip; }
@@ -451,7 +655,7 @@ impl Mux {
                 DIRECT_READS.lock().unwrap().push(direct.dir.clone());
                 return match gate {
                     Gate::Verified { servers, .. } if servers == listing.servers => DirectRead::Served(listing.text),
-                    _ => DirectRead::Compare(listing),
+                    _ => DirectRead::Compare(listing, current_stamp),
                 };
             }
             Ok(Ok(Err(failure))) => failure.code,
@@ -485,7 +689,12 @@ fn window(left: Duration, budget: Duration) -> (Duration, Duration) {
     (until, (until + Duration::from_millis(50)).min(left))
 }
 
-/// Saída do `list-panes`, do CLI ou da leitura direta, que deram os mesmos bytes ao serem conferidas.
+/// Orçamento da sonda `-V`: no máximo `budget`, sem consumir mais da metade do prazo restante do CLI.
+fn version_window(left: Duration, budget: Duration) -> Duration {
+    budget.min(left / 2)
+}
+
+/// Saída do `list-panes`, do CLI ou da leitura direta conferida estruturalmente.
 fn panes_of(stdout: &str) -> Result<(Vec<Pane>, Option<ReadProblem>), MuxUnavailable> {
     let (panes, dropped) = parse_list_panes(stdout);
     if panes.is_empty() && !stdout.trim().is_empty() {
