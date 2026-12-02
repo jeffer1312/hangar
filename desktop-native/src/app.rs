@@ -1398,8 +1398,7 @@ impl Hangar {
                 Err(e) => eprintln!("[nav] servidor do hangar-preview nao subiu: {e}"),
             }
         }
-        // O fim que encolhe vira folga embaixo: o histórico à vista não sobe e desce a cada linha que entra e sai no fim.
-        let list_state = ListState::new(0, ListAlignment::Bottom, px(300.)).hold_tail(px(160.));
+        let list_state = ListState::new(0, ListAlignment::Bottom, px(300.));
         Self::watch_user_scroll(&list_state, cx);
         let sidebar = sidebar::Sidebar::new(window, cx);
         let machines_tray = machines_tray::Tray::new(cx);
