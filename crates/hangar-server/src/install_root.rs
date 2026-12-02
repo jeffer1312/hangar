@@ -199,7 +199,7 @@ fn run_direct(backend: Backend, log: Option<&Path>, version: &str, lines: Vec<St
                     Err(error) => {
                         failed(log, "erro", "launch_wait_failed", &format!("{:?}", error.kind()));
                         let killed = child.kill().and_then(|()| child.wait().map(drop));
-                        let _ = hangar_boot::trace::outside(hangar_dir, pid, Some("code_1"), Some("exit_code"), None);
+                        let _ = hangar_boot::trace::outside(hangar_dir, pid, None, Some("launch_wait_failed"), None);
                         let killed = killed.err().map(|e| format!("; encerrar falhou: {e}")).unwrap_or_default();
                         (format!("launch_wait_failed: versão {version}, {who} pid {pid}: {error}{killed}"), None)
                     }

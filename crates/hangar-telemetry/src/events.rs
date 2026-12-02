@@ -838,7 +838,7 @@ pub const HEALTH: &[Health] = &[
             "psmux_direct_panicked"] },
     Health { code: "server_exit", event: "health.server_exit", description: "O servidor do Hangar parou.",
         causes: &["out_of_memory", "timeout", "signal", "exit_code", "core_dump", "watchdog", "resources", "start_limit_hit",
-            "serve_failed", "panic", "os_reboot", "launcher_gone", "none"] },
+            "serve_failed", "panic", "os_reboot", "launcher_gone", "launch_wait_failed", "none"] },
     Health { code: "erro_criacao_sessao", event: "health.session_open", description: "A sessão pedida não pôde ser criada.",
         causes: &["name_invalid", "headless_provider_unsupported", "headless_read_only", "omp_profile_invalid",
             "permission_mode_invalid", "fast_unsupported", "ultrafast_refused", "branch_name_missing", "root_not_allowed",

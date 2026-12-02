@@ -218,7 +218,7 @@ const EXIT_KINDS: &[&str] = &["crash", "update", "requested"];
 /// Causas que as marcas, a parada e o journal (`journal_cause` do `hangar_restart_intent`) gravam; outra sai `other`.
 const EXIT_CAUSES: &[&str] = &["none", "package", "rollback", "checkout", "migrate", "restart_only", "dev_mode", "sigterm", "sigint",
     "serve_failed", "out_of_memory", "timeout", "signal", "exit_code", "core_dump", "watchdog", "resources", "start_limit_hit",
-    "ctrl_c", "ctrl_break", "ctrl_close", "ctrl_logoff", "ctrl_shutdown", "panic", "os_reboot", "launcher_gone"];
+    "ctrl_c", "ctrl_break", "ctrl_close", "ctrl_logoff", "ctrl_shutdown", "panic", "os_reboot", "launcher_gone", "launch_wait_failed"];
 
 /// O registro de saúde de uma saída: código de `events::HEALTH`, causa fechada, chaves próprias do retrato e quando
 /// a vida saiu.
@@ -405,10 +405,16 @@ mod tests {
         let report = crash_report(None, None, None, Some(&rebooted), None, Some(1_700_000_600));
         assert_eq!(report.cause, "os_reboot");
 
-        // Mesmo boot, mas supervisionado por lançador e sem saída gravada -> launcher_gone
+        // Sem saída gravada no mesmo boot, o lançador morreu antes de registrar o filho.
         let same_boot = Trace { boot_time: Some(1_700_000_000), launcher_pid: Some(42), ..trace(7, "restore") };
         let report = crash_report(None, None, None, Some(&same_boot), None, Some(1_700_000_010));
         assert_eq!(report.cause, "launcher_gone");
+
+        // Falha de espera do lançador preserva a causa própria sem fabricar `exit` nem cair em `launcher_gone`.
+        let wait_failed = Trace { cause: Some("launch_wait_failed".into()), launcher_pid: Some(42), ..trace(7, "restore") };
+        let report = crash_report(None, None, None, Some(&wait_failed), None, Some(1_700_000_010));
+        assert_eq!(report.cause, "launch_wait_failed");
+        assert!(report.extra.iter().all(|(k, _)| *k != "exit"));
 
         // Pânico vence signal/exit_code/none, mas não sobrescreve watchdog/os_reboot/launcher_gone
         let panic_over_signal = crash_report(None, Some("crates.hangar-server.src.main:10"), None, Some(&with_sigsegv), None, None);

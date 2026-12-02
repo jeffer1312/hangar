@@ -416,7 +416,10 @@ impl<P: Page> Controller<P> {
                 self.dialog_answered.set(true);
                 Reply::Text(format!("ok: dialog {}", if accept { "accept" } else { "dismiss" }))
             }
-            Some(Ok(Err(e))) => Reply::Error("cdp_error", format!("erro: dialog: a pagina nao recebeu a resposta: {e}")),
+            Some(Ok(Err(e))) => Reply::Error(
+                if self.page.closed() { "cdp_closed" } else { "cdp_error" },
+                format!("erro: dialog: a pagina nao recebeu a resposta: {e}"),
+            ),
             Some(Err(_)) => Reply::Error("app_closing", "erro: dialog: o painel do navegador fechou antes de responder".into()),
             None => Reply::Error("app_no_answer", "erro: dialog: o navegador nao confirmou a resposta em 5 s".into()),
         }
@@ -2398,7 +2401,12 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
     fn a_cdp_error_after_the_browser_left_is_cdp_closed() {
         let c = ctl(|_, _| Err("chromium_exited: o Chromium fechou".into()));
         assert_eq!(code(&block_on(c.run("text", &[]))), Some("cdp_error"), "erro da página com o navegador vivo não é queda");
+        c.set_dialog(Some(("confirm".into(), "Sair?".into(), String::new())));
+        c.on_dialog_answer(|_, _, done| { let _ = done.send(Err("canal fechou".into())); });
+        assert_eq!(code(&block_on(c.run("dialog", &s(&["accept"])))), Some("cdp_error"));
         c.page.gone.set(true);
+        assert_eq!(code(&block_on(c.run("dialog", &s(&["accept"])))), Some("cdp_closed"));
+        c.set_dialog(None);
         assert_eq!(code(&block_on(c.run("text", &[]))), Some("cdp_closed"));
     }
 

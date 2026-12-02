@@ -154,11 +154,10 @@ pub fn exit_cause_from_name(exit: &str) -> Option<&'static str> {
     }
 }
 
-/// Folga de 60 s no boot do SO (mesma de `restore.rs`): no Windows `boot_time` deriva de "agora − uptime"
-/// e oscila com ajustes de relógio/NTP.
+/// Folga contra oscilação de NTP em `boot_time` (mesma de `restore.rs`).
 const BOOT_SLACK_S: u64 = 60;
 
-/// A máquina reiniciou entre a vida anterior e esta subida.
+/// Exige ambos os boots positivos e avanço acima de `BOOT_SLACK_S`.
 pub fn os_rebooted(previous_boot: Option<u64>, current_boot: Option<u64>) -> bool {
     match (previous_boot.filter(|&t| t > 0), current_boot.filter(|&t| t > 0)) {
         (Some(before), Some(now)) => now > before.saturating_add(BOOT_SLACK_S),

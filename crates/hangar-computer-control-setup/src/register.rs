@@ -419,34 +419,29 @@ mod tests {
         let home = Home::new();
         home.target("a");
 
-        // JSON quebrado -> json_invalid
         std::fs::write(home.paths.main_file(), b"{quebrado").unwrap();
         let err = home.run(false).unwrap_err();
         assert_eq!(err.warn_cause().as_str(), "json_invalid");
 
-        // Arquivo vazio -> empty_file
         std::fs::write(home.paths.main_file(), b"   ").unwrap();
         let err = home.run(false).unwrap_err();
         assert_eq!(err.warn_cause().as_str(), "empty_file");
 
-        // mcpServers não-objeto -> mcp_servers_invalid
         std::fs::write(home.paths.main_file(), br#"{"mcpServers": 42}"#).unwrap();
         let err = home.run(false).unwrap_err();
         assert_eq!(err.warn_cause().as_str(), "mcp_servers_invalid");
 
-        // env não-objeto na entrada existente -> env_invalid
         std::fs::write(home.paths.main_file(), json!({"mcpServers": {NAME: {"command": "uvx", "env": "texto"}}}).to_string()).unwrap();
         let err = home.run(false).unwrap_err();
         assert_eq!(err.warn_cause().as_str(), "env_invalid");
 
-        // LockError::Busy -> lock_busy (trava real ocupada no .claude.json)
+        // Exercita o caminho real da trava ocupada no `.claude.json`.
         let _held = hangar_core::config_lock::lock_config(&home.paths.main_file()).unwrap();
         let fast = Paths { lock_wait: std::time::Duration::from_millis(10), ..home.paths.clone() };
         let err = register(&fast, || false, || Ok(jev()), None).unwrap_err();
         assert_eq!(err.warn_cause().as_str(), "lock_busy");
         drop(_held);
 
-        // io::Error PermissionDenied -> permission_denied
         let denied = Error::at(&home.paths.main_file(), &std::io::Error::from(std::io::ErrorKind::PermissionDenied));
         assert_eq!(denied.warn_cause().as_str(), "permission_denied");
     }
