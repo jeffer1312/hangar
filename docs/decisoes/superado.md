@@ -312,3 +312,31 @@ Agentes e Contas), e a mesma largura se repetia na faixa de abas e no rodapé do
 - Fica de fora, sem teto de leitura: cabeçalhos montados à mão em cada página (título + linha
   de explicação próprios) e textos vindos de fora, como a descrição dos plugins. As quebras de
   Contas e Servidores continuam lendo a largura da janela, não a do painel.
+
+## Folga no fim da lista nativa (`hold_tail`)
+
+Retirada em 02/12/2026: substituída por [Lista da conversa no nativo sem folga no fim](frontend.md#lista-da-conversa-no-nativo-sem-folga-no-fim-02122026).
+
+### Resize não é encolhimento de conteúdo na lista nativa (05/10/2026)
+
+A compensação do fim (`ListState::hold_tail`, teto de 160 px) compara alturas antes e depois de
+uma mudança de conteúdo. A régua e a folga só valem na geometria em que foram medidas. Quando a
+largura ou a altura muda, `List::prepaint` invalida `tail_ref`, `tail_slack` e `tail_visible`
+antes da remedição; a âncora e os handles permanecem. Não se resolve com `reset` da lista nem
+com a retirada dos caches de desenho. A próxima medição reconstrói a referência; sem resize,
+encolher conteúdo continua criando folga limitada e crescer continua consumindo-a.
+
+Medição em compositor Wayland isolado, pele Terminal e conversa longa sintética: na base,
+1200×800 → 820×600 acrescentava 160 px de vão além dos 67 px do aviso de plano. Após uma nova
+mensagem e a restauração, sobravam 54 px artificiais. Com a invalidação, fim do conteúdo/composer
+ficaram em 594/661 na janela grande, 394/461 na pequena, 394/461 após mensagem enquanto pequena
+e 594/661 ao restaurar sem outro evento: só os 67 px do aviso, sem folga artificial. As decisões
+puras de geometria e compensação ficam em `elements/list_tail.rs`, fonte usada pela lista e
+incluída na suíte do app; isso não equivale a executar a suíte completa do GPUI vendorizado.
+
+### A folga do fim volta quando o fim fica parado (14/10/2026)
+
+A folga do `hold_tail` só era gasta por um crescimento seguinte; sem ele, ficava como um vão de até
+160 px entre a última linha e o compositor (raciocínio ao vivo recolhido em "Raciocínio", linha do
+comando que some), parecendo um bloco que faltou desenhar. Agora a folga parada por 500 ms desliza
+até zero. Durante o streaming ela segue segurando o histórico, porque cada mudança reinicia a espera.

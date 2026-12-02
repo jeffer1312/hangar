@@ -42,9 +42,6 @@ mod update;
 mod video;
 mod voice;
 #[cfg(test)]
-#[path = "../vendor/gpui-pre-0.3.12/src/elements/list_tail.rs"]
-mod list_tail_tests;
-#[cfg(test)]
 mod a11y_snapshot_tests {
     use gpui_kit::accesskit;
     include!("../vendor/gpui-pre-0.3.12/src/window/a11y/snapshot.rs");
