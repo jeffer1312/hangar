@@ -26,10 +26,11 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   (`hangar_psmux::MIN_VERSION`), nunca uma lista de compilações: quem garante é a conferência
   estrutural contra o CLI (ordem canônica, tolera CRLF e estado transitório, exige os mesmos panes e
   colunas), e versão abaixo segue pelo CLI. A listagem consulta múltiplos servidores em paralelo com
-  `shutdown` do envio; o `-V` tem orçamento próprio de 2 s (uma vez por executável, em cache por
-  caminho, tamanho e data), a identidade do executável é reconferida a cada 30 s sem abrir processo,
-  a revalidação completa contra o CLI roda a cada 5 min quando nada mudou, e a queda para o CLI
-  espera 30 s, 1 min, 5 min e daí 30 min antes de tentar de novo
+  `shutdown` do envio; o `-V` tem orçamento próprio de 2 s (em cache por caminho, tamanho e data
+  quando responde; sem resposta, não fica em cache e volta a tentar após a espera), a identidade do
+  executável é reconferida a cada 30 s sem abrir processo, a revalidação completa contra o CLI roda
+  a cada 5 min quando nada mudou, e a queda para o CLI espera 30 s, 1 min, 5 min e daí 30 min antes
+  de tentar de novo
   ([Portão do psmux sem laço](#portão-do-psmux-sem-laço-29112026),
   [Leitura direta estável e paralela](#leitura-direta-estável-e-paralela-no-psmux-02122026)). Os terminais de atalho (`list-sessions`, cursor e tela da
   pergunta) também vão direto. O `display-message` da conferência de identidade

@@ -62,36 +62,62 @@ struct ParsedLine<'a> {
 
 fn parse_lines(output: &str) -> (Vec<ParsedLine<'_>>, usize) {
     let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let mut rows = Vec::new();
     let mut dropped = 0;
-    let rows = output.lines().filter_map(|line| {
+    for line in output.lines() {
         let parts: Vec<&str> = line.split('\t').collect();
         if parts.len() < 5 {
             dropped += usize::from(!line.trim().is_empty());
-            return None;
+            continue;
         }
-        let field = |i: usize| parts.get(i).copied().unwrap_or("");
+        // `pane_current_path` pode conter tab literal: acima de 11 colunas, ancora os 7 campos finais no fim.
+        let (raw_cwd, pane_id, raw_hidden, raw_provider, raw_created, raw_window, raw_pane, raw_dead) = if parts.len() > 11 {
+            let tail = parts.len() - 7;
+            (
+                std::borrow::Cow::Owned(parts[3..tail].join("\t")),
+                parts[tail],
+                parts[tail + 1],
+                parts[tail + 2],
+                parts[tail + 3],
+                parts[tail + 4],
+                parts[tail + 5],
+                parts[tail + 6],
+            )
+        } else {
+            let field = |i: usize| parts.get(i).copied().unwrap_or("");
+            (
+                std::borrow::Cow::Borrowed(parts[3]),
+                parts[4],
+                field(5),
+                field(6),
+                field(7),
+                field(8),
+                field(9),
+                field(10),
+            )
+        };
         let pane = Pane {
             session: parts[0].to_string(),
             active: parts[1] == "1",
             pid: if digits(parts[2]) { parts[2].parse().ok() } else { None },
-            cwd: live_cwd(parts[3]),
-            pane_id: parts[4].to_string(),
-            hidden: field(5) == "1",
-            provider: PROVIDERS.contains(&field(6)).then(|| field(6).to_string()),
-            session_created: if digits(field(7)) { field(7).parse().ok().filter(|n| *n > 0) } else { None },
-            window_index: if digits(field(8)) { field(8).parse().ok() } else { None },
-            pane_index: if digits(field(9)) { field(9).parse().ok() } else { None },
-            dead: field(10) == "1",
+            cwd: live_cwd(&raw_cwd),
+            pane_id: pane_id.to_string(),
+            hidden: raw_hidden == "1",
+            provider: PROVIDERS.contains(&raw_provider).then(|| raw_provider.to_string()),
+            session_created: if digits(raw_created) { raw_created.parse().ok().filter(|n| *n > 0) } else { None },
+            window_index: if digits(raw_window) { raw_window.parse().ok() } else { None },
+            pane_index: if digits(raw_pane) { raw_pane.parse().ok() } else { None },
+            dead: raw_dead == "1",
         };
-        Some(ParsedLine {
+        rows.push(ParsedLine {
             pane,
             fields: parts.len(),
             raw_active: parts[1],
-            raw_hidden: field(5),
-            raw_provider: field(6),
-            raw_dead: field(10),
-        })
-    }).collect();
+            raw_hidden,
+            raw_provider,
+            raw_dead,
+        });
+    }
     (rows, dropped)
 }
 
@@ -576,7 +602,21 @@ impl Mux {
                     current_stamp = seen_stamp.clone();
                 }
             }
-            _ => {}
+            Gate::Trying(_) => {
+                // Só reaproveita a versão aprovada se o executável continuar sendo o mesmo do cache.
+                let now_stamp = stamp(&self.program);
+                let approved = now_stamp.as_ref().is_some_and(|s| {
+                    VERSIONS.lock().unwrap_or_else(|e| e.into_inner())
+                        .get(&self.program)
+                        .is_some_and(|(seen, band)| seen == s && *band == PsmuxVersion::MinOrNewer)
+                });
+                if approved {
+                    current_stamp = now_stamp;
+                } else {
+                    gate = Gate::Unchecked;
+                }
+            }
+            Gate::Unchecked => {}
         }
         if matches!(gate, Gate::Unchecked) {
             let (band, seen, answered, resolved_stamp) = self.version_band(deadline).await;
@@ -588,8 +628,6 @@ impl Mux {
                 PsmuxVersion::Unreadable if !answered => { direct.off("psmux_direct_version_unread", band, None, true); return DirectRead::Skip; }
                 _ => { direct.off("psmux_direct_version", band, seen.as_deref(), false); return DirectRead::Skip; }
             }
-        } else if matches!(gate, Gate::Trying(_)) {
-            current_stamp = stamp(&self.program);
         }
         let (until, wait) = direct_window(tokio::time::Instant::now(), deadline, self.direct_budget);
         let dir = direct.dir.clone();

@@ -622,3 +622,40 @@ async fn stamp_check_skips_cli_when_binary_is_unchanged_and_rechecks_when_replac
     cli.mux(ROOMY).stamp_check(Duration::ZERO).list_panes().await.unwrap();
     assert_eq!((cli.calls(), cli.reads(), cli.probes()), (2, 2, 2), "binário trocado força nova conferência de -V e volta ao CLI");
 }
+
+#[test]
+fn tab_in_cwd_still_parses_and_compares_trailing_provider_and_dead_fields() {
+    let cli = "a\t1\t7\tC:\\dir\tsub\t%1\t\tcodex\t5\t0\t0\t0\n";
+    let (panes, dropped) = parse_list_panes(cli);
+    assert_eq!(dropped, 0);
+    assert_eq!(panes[0].cwd, "C:\\dir\tsub");
+    assert_eq!(panes[0].pane_id, "%1");
+    assert_eq!(panes[0].provider.as_deref(), Some("codex"));
+    assert_eq!((panes[0].window_index, panes[0].pane_index, panes[0].dead), (Some(0), Some(0), false));
+    assert!(listings_match("a\t1\t7\tC:\\dir\tsub\t%1\t\tcodex\t5\t0\t0\t0\r\n", cli));
+    // Divergência em `provider` ou `dead` malformado precisa falhar mesmo com tab no cwd.
+    assert!(!listings_match("a\t1\t7\tC:\\dir\tsub\t%1\t\tclaude\t5\t0\t0\t0\n", cli));
+    assert!(!listings_match("a\t1\t7\tC:\\dir\tsub\t%1\t\tcodex\t5\t0\t0\t#{pane_dead}\n", cli));
+}
+
+#[tokio::test]
+async fn binary_replaced_while_trying_reprobes_version_instead_of_trusting_new_stamp() {
+    let cli = FakeCli::new(V340);
+    let a = FakeServer::start("ka", LINE_B.into());
+    a.register(&cli.data, "a", "ka");
+    cli.lists(LINE_A);
+    // 1ª tentativa dá mismatch -> portão entra em `Trying(1)`.
+    cli.mux(ROOMY).list_panes().await.unwrap();
+    assert_eq!((cli.probes(), cli.calls(), cli.reads()), (1, 1, 1));
+    // Executável é trocado para versão abaixo do mínimo antes de a 2ª tentativa bater.
+    cli.reports(UNKNOWN);
+    a.replies(LINE_A);
+    cli.mux(ROOMY).list_panes().await.unwrap();
+    cli.mux(ROOMY).list_panes().await.unwrap();
+    assert_eq!(
+        (cli.probes(), cli.calls(), cli.reads()),
+        (2, 3, 1),
+        "troca durante Trying precisa resondar -V e desligar o direto; {}",
+        cli.mux(ROOMY).why()
+    );
+}
