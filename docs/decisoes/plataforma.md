@@ -2611,7 +2611,7 @@ conexões novas e 21 reaproveitadas): Connect 97 ms e 38 ms; Tailscale, que ali 
   (`/api/alcance/pareamento`, `/api/peers/*/token`). O nativo guarda se o salvo respondeu desde a última
   decisão e manda essas por ele; sem ele, a recusa aparece como antes.
 - Entre servidores (`groups/peers.rs`), endereço salvo da rede local vem primeiro e o de fora vem depois
-  do Connect. Se o salvo atende no lugar do Connect, fica à frente por 5 min. O cofre começa sempre pelo
+  do Connect. Se o salvo atende no lugar do Connect, ou o Connect cai ou estoura o prazo já conectado (o pedido não se repete), o salvo fica à frente por 5 min. O cofre começa sempre pelo
   salvo: a VPS invadida é limite aceito do Connect, e senha não vai por ele sem necessidade.
 
 `baseUrl` segue sendo a identidade (dedupe, sincronização, agrupamento, diário, endereço mandado

@@ -213,7 +213,7 @@ pub struct PeerClient {
     book: Arc<PeerBook>,
     /// Quem leva a senha do dono no corpo (o anúncio) ou pede o que só a senha faz fica sem o Connect.
     connect_route: bool,
-    /// O último caminho que respondeu 2xx, por máquina, e desde quando é ele.
+    /// O último caminho que respondeu 2xx (ou o salvo, quando o Connect caiu depois de conectar), por máquina, e desde quando é ele.
     routes: Mutex<HashMap<String, (Route, Instant)>>,
     http: OnceLock<reqwest::Client>,
     /// Pedidos que mudam algo lá (`writes`, e `waiting`, que só leva POST): sem redirect. Uma conexão que falha
@@ -238,7 +238,7 @@ impl PeerClient {
     /// Aceita o Connect da entrada como caminho.
     pub fn with_connect_route(mut self) -> Self { self.connect_route = true; self }
 
-    /// O último caminho que atendeu `server` com 2xx; `None` sem chamada boa desde a subida ou depois de uma falha de conexão no Connect.
+    /// O último caminho que atendeu `server` com 2xx, ou o salvo depois de o Connect cair já conectado; `None` sem chamada boa desde a subida ou depois de uma falha de conexão no Connect.
     pub fn route(&self, server: &str) -> Option<Route> { self.routes.lock().unwrap_or_else(|e| e.into_inner()).get(server).map(|(route, _)| *route) }
 
     fn remember(&self, server: &str, route: Option<Route>) {
@@ -304,6 +304,12 @@ impl PeerClient {
             Err(Failed { error: error @ PeerError::Refused { status: 401, .. }, .. }) if route == Route::Connect => {
                 self.refuse_connect(server, token).await;
                 ControlFlow::Continue((error, true))
+            }
+            // Conectou e caiu ou passou do prazo: o pedido não se repete, mas o próximo começa pelo salvo.
+            Err(Failed { error: error @ PeerError::Transport(_), .. }) if route == Route::Connect && !last => {
+                self.remember(server, None);
+                self.remember(server, Some(Route::Saved));
+                ControlFlow::Break(Err(error))
             }
             // Resposta HTTP (o 5xx do proxy incluído) prova que o caminho conecta: ele segue à frente, e a
             // próxima chamada não paga de novo o prazo de conexão do endereço salvo.
@@ -637,6 +643,19 @@ mod connect_route_tests {
         client.remember("lab", Some(Route::Connect));
         assert_eq!(first("lab", "https://lab.tail1.ts.net", false), Route::Connect);
         assert_eq!(first("lab", "https://lab.tail1.ts.net", true), Route::Saved, "nem com o Connect em uso");
+    }
+
+    #[tokio::test]
+    async fn a_connect_that_fails_after_connecting_waits_behind_the_saved_address() {
+        let client = PeerClient::new(PeerBook::new(None)).with_connect_route();
+        let cfg = PeerCfg { base_url: "https://lab.tail1.ts.net".into(), token: "dono".into(), connect: Some(ConnectRoute { url: "https://lab.acme.hangar.dev.br".into(), token: "aparelho".into() }) };
+        let cut = || Err::<(), _>(Failed::sent(PeerError::Transport("lab inacessível".into())));
+        client.remember("lab", Some(Route::Connect));
+        assert!(matches!(client.after("lab", Route::Connect, "aparelho", false, false, cut()).await, ControlFlow::Break(Err(_))), "o pedido pode ter chegado: não se repete");
+        assert_eq!(client.attempts("lab", &cfg, false)[0].0, Route::Saved);
+        client.remember("lab", Some(Route::Connect));
+        let _ = client.after("lab", Route::Connect, "aparelho", true, false, cut()).await;
+        assert_eq!(client.attempts("lab", &cfg, false)[0].0, Route::Connect, "o endereço salvo já tinha falhado");
     }
 
     /// O cofre só vai pelo Connect quando o endereço salvo nem conecta.
