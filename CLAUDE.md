@@ -199,7 +199,9 @@ Escopo: recados, pareamento, `--group` e `--list` alcançam OUTROS servidores vi
 endereço `servidor::sessao`: `backend/peers.json` (id → base_url+token, gitignored;
 ver `peers.json.example`) + `CP_SERVER_ID` no `backend/.env`. Peer com `"enabled": false` sai da
 VARREDURA (painel e `--list`) mas segue endereçável por `servidor::sessao` — é pra máquina que
-você sabe que está desligada, senão cada poll paga o timeout de 4s esperando ela (id desta máquina, endereço de
+você sabe que está desligada, senão cada poll paga o timeout de 4s esperando ela. O `--list` também lembra a
+máquina que não respondeu (`~/.hangar/peer-reach.json`) e a pula pela espera crescente dos apps; `--list-all`
+tenta todas (id desta máquina, endereço de
 resposta do `[de: id::sessao]`). Recados usam o script; o pareamento remoto passa pelo backend
 local e pela máquina dona do grupo (`/api/groups/{gid}/*`); `/pair-remote` só atende máquina
 ainda na versão antiga.

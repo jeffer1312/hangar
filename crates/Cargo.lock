@@ -2577,6 +2577,7 @@ name = "hangar-send"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",
+ "chrono",
  "futures-util",
  "hangar-core",
  "hangar-session-open-fields",
