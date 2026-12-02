@@ -728,4 +728,39 @@ mod tests {
         assert_eq!((sse.fields["codigo"].as_str(), sse.ctx_first["client"].as_str(), sse.ctx_first["resumed"].as_str()), ("silencio", "other", "no"));
         assert!(!serde_json::to_string(&detail).unwrap().contains("aparelho-1"));
     }
+
+    #[test]
+    fn telemetry_projects_psmux_mismatch_browser_verb_and_windows_exit_causes_without_free_text() {
+        let rows = [
+            line("2026-11-27T10:00:00Z", "server_health", "health.psmux", "aviso", json!({
+                "codigo": "psmux_direct_off", "causa": "psmux_direct_mismatch",
+                "ctx": {"psmux_mismatch": "crlf", "raw": "sessao-secreta"}
+            })),
+            line("2026-11-27T10:01:00Z", "owner_mcp", "mcp.tool", "erro", json!({
+                "action": "browser", "codigo": "tool_failed", "causa": "focus_not_editable",
+                "ctx": {"browser_verb": "fill", "url": "https://segredo.interno/x"}
+            })),
+            line("2026-11-27T10:02:00Z", "owner_mcp", "mcp.tool", "erro", json!({
+                "action": "browser_batch", "codigo": "tool_failed", "causa": "browser_verb_refused",
+                "ctx": {"browser_verb": "click https://segredo.interno/token=123"}
+            })),
+            line("2026-11-27T10:03:00Z", "server_health", "health.server_exit", "erro", json!({
+                "codigo": "server_exit", "causa": "os_reboot", "ctx": {"step": "restore"}
+            })),
+            line("2026-11-27T10:04:00Z", "server_health", "health.server_exit", "erro", json!({
+                "codigo": "server_exit", "causa": "launcher_gone", "ctx": {"step": "restore"}
+            })),
+        ];
+        let detail = detail_of(&rows);
+        assert_eq!(detail.records.len(), 5, "{:?}", detail.records);
+        assert_eq!(detail.records[0].ctx_first.get("psmux_mismatch").map(String::as_str), Some("crlf"));
+        assert_eq!(detail.records[1].fields["causa"], "focus_not_editable");
+        assert_eq!(detail.records[1].ctx_first.get("browser_verb").map(String::as_str), Some("fill"));
+        assert_eq!(detail.records[2].ctx_first.get("browser_verb").map(String::as_str), Some("other"), "verbo fora da lista sai other");
+        assert_eq!(detail.records[3].fields["causa"], "os_reboot");
+        assert_eq!(detail.records[4].fields["causa"], "launcher_gone");
+        let wire = serde_json::to_string(&detail).unwrap();
+        assert!(!wire.contains("segredo.interno"));
+        assert!(!wire.contains("sessao-secreta"));
+    }
 }

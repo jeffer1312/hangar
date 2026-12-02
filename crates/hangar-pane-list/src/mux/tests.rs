@@ -515,7 +515,7 @@ async fn a_refused_version_is_not_probed_again_and_goes_to_the_diary_once() {
     cli.lists(LINE_A);
     for _ in 0..4 { cli.eager(ROOMY).list_panes().await.unwrap(); }
     assert_eq!((cli.probes(), cli.calls(), a.conns()), (1, 4, 0));
-    assert_eq!(cli.diary(), [DirectOff { cause: "psmux_direct_version", version: PsmuxVersion::BelowMin }]);
+    assert_eq!(cli.diary(), [DirectOff { cause: "psmux_direct_version", version: PsmuxVersion::BelowMin, mismatch: None }]);
 }
 
 #[tokio::test]
@@ -529,10 +529,23 @@ async fn a_repeated_mismatch_waits_longer_and_goes_to_the_diary_once_until_it_ma
     // A segunda queda espera dois intervalos: com o intervalo normal, nada é tentado.
     cli.mux(ROOMY).list_panes().await.unwrap();
     assert_eq!((cli.calls(), cli.reads()), (7, 6));
-    assert_eq!(cli.diary(), [DirectOff { cause: "psmux_direct_mismatch", version: PsmuxVersion::MinOrNewer }]);
+    assert_eq!(cli.diary(), [DirectOff { cause: "psmux_direct_mismatch", version: PsmuxVersion::MinOrNewer, mismatch: Some(MismatchKind::FieldDiff) }]);
     a.replies(LINE_A);
     cli.eager(ROOMY).list_panes().await.unwrap();
     assert_eq!((cli.strikes(), cli.probes()), (0, 1), "conferido zera a espera, sem rodar o -V de novo");
+}
+
+#[test]
+fn mismatch_classifier_distinguishes_every_divergence_without_raw_text() {
+    assert_eq!(classify_mismatch(false, false, LINE_A, LINE_A.as_bytes()), MismatchKind::CliFailed);
+    assert_eq!(classify_mismatch(true, true, LINE_A, LINE_A.as_bytes()), MismatchKind::EmptyServers);
+    assert_eq!(classify_mismatch(true, false, LINE_A, &[0xff, 0xfe]), MismatchKind::NonUtf8);
+    assert_eq!(classify_mismatch(true, false, &format!("{LINE_A}\n"), format!("{LINE_A}\r\n").as_bytes()), MismatchKind::Crlf);
+    assert_eq!(classify_mismatch(true, false, LINE_A, format!("{LINE_A}\n").as_bytes()), MismatchKind::TrailingNewline);
+    assert_eq!(classify_mismatch(true, false, &format!("{LINE_A}\n{LINE_B}\n"), format!("{LINE_A}\n").as_bytes()), MismatchKind::LineCount);
+    assert_eq!(classify_mismatch(true, false, &format!("{LINE_A}\n{LINE_B}\n"), format!("{LINE_B}\n{LINE_A}\n").as_bytes()), MismatchKind::Order);
+    assert_eq!(classify_mismatch(true, false, &format!("{LINE_A}\n"), format!("{LINE_B}\n").as_bytes()), MismatchKind::FieldDiff);
+    assert_eq!(classify_mismatch(true, false, "lixo\n", b"lixo\n"), MismatchKind::FieldDiff, "texto idêntico inválido não é diferença de CRLF");
 }
 
 #[tokio::test]

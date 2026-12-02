@@ -227,7 +227,10 @@ impl RuntimeConfig {
             self.write_idle_compaction(idle,idle_min).map_err(rest_saved)?;
         }
         if touches_aux||["jev_api_key","jev_endpoint","jev_model","jev_aux_mode"].iter().any(|key|changes.contains_key(*key)||remove.contains(*key)) {
-            self.sync_jev().map_err(|error|format!("jev: salvo, mas o Computer Use não recebeu a configuração: {error}"))?;
+            self.sync_jev_typed().map_err(|error| RuntimeError::new(
+                "ValueError",
+                format!("jev: salvo, mas o Computer Use não recebeu a configuração: {}", error.msg),
+            ).with_cause(error.warn_cause()))?;
         }
         Ok(current.into_map())
     }
@@ -366,7 +369,9 @@ fn read_at(path: &std::path::Path) -> Map<String, Value> {
 }
 fn read_for_write(path: &std::path::Path) -> Result<Values, RuntimeError> {
     match crate::runtime::queue::read_replaced(path) {
-        Ok(raw) => Values::read(&raw).ok_or_else(|| RuntimeError::new("ValueError", "runtime-config.json ilegível; arquivo preservado").storage(StorageOperation::Read)),
+        Ok(raw) => Values::read(&raw).ok_or_else(|| RuntimeError::new("ValueError", "runtime-config.json ilegível; arquivo preservado")
+            .storage(StorageOperation::Read)
+            .with_cause(hangar_core::warn_cause::WarnCause::new("json_invalid"))),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Values(Map::new())),
         Err(error) => Err(RuntimeError::io(&error, StorageOperation::Read)),
     }
@@ -377,7 +382,16 @@ fn write_values(path: &std::path::Path, current: &Values) -> Result<(), RuntimeE
         "UnicodeEncodeError", "runtime-config.json contém surrogate Unicode isolado; arquivo preservado"
     ).storage(StorageOperation::Write))?;
     super::files::write_file(path, &super::bundle::Blob { data: encoded.into_bytes(), mode: 0o600 })
-        .map_err(|error| RuntimeError { kind: "OSError", message: error.to_string(), os_error: error.os_error, operation: Some(StorageOperation::Write) })?;
+        .map_err(|error| RuntimeError {
+            kind: "OSError",
+            message: error.to_string(),
+            os_error: error.os_error,
+            operation: Some(StorageOperation::Write),
+            cause: Some(error.os_error.map_or_else(
+                || hangar_core::warn_cause::WarnCause::new("io_error"),
+                |raw| hangar_core::warn_cause::WarnCause::from_io_kind(std::io::Error::from_raw_os_error(raw).kind()),
+            )),
+        })?;
     CACHE.lock().unwrap_or_else(|e|e.into_inner()).remove(path);
     Ok(())
 }

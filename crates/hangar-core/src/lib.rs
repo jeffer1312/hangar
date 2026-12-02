@@ -52,4 +52,5 @@ pub mod terminal_process;
 pub mod terminal_state;
 pub mod user_data;
 pub mod value_coercion;
+pub mod warn_cause;
 pub mod warn_limit;

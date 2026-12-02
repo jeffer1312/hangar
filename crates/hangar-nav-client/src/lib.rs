@@ -58,9 +58,10 @@ impl Answer {
 }
 const APP_CODES: &[&str] = &["page_gone", "browser_starting", "browser_start_failed", "app_closing", "app_no_answer", "cdp_closed",
     "dialog_open", "queue_deadline", "verb_unconfirmed", "target_missing", "target_ambiguous", "ref_invalid", "wait_timeout",
-    "browser_not_open", "browser_paused", "browser_picking", "unknown_verb", "cdp_error", "input_not_delivered", "eval_timeout",
-    "eval_exception", "navigation_failed", "no_frame", "upload_failed", "dialog_missing", "login_not_approved", "tab_missing",
-    "tabs_full", "login_not_finished", "command_too_large", "token_refused", "bad_request", "shot_write_failed", "unclassified"];
+    "browser_not_open", "browser_paused", "browser_picking", "unknown_verb", "invalid_verb_args", "cdp_error",
+    "input_not_delivered", "focus_not_editable", "eval_timeout", "eval_exception", "navigation_failed", "no_frame",
+    "upload_failed", "dialog_missing", "login_not_approved", "tab_missing", "tabs_full", "login_not_finished",
+    "command_too_large", "token_refused", "bad_request", "shot_write_failed", "unclassified"];
 
 /// O código da recusa do app pelo cabeçalho: sem ele, app antigo; fora da lista, a recusa genérica.
 fn app_code(header: Option<&str>) -> &'static str {
@@ -364,6 +365,8 @@ mod tests {
         assert_eq!(marked(json!({"detail": "erro: a pagina caiu", "code": "page_gone"})), Some("page_gone"));
         assert_eq!(marked(json!({"detail": "erro: x", "code": "inventado"})), Some("browser_verb_refused"));
         assert_eq!(marked(json!({"detail": "erro: x", "code": "tabs_full"})), Some("tabs_full"));
+        assert_eq!(marked(json!({"detail": "erro: x", "code": "focus_not_editable"})), Some("focus_not_editable"));
+        assert_eq!(marked(json!({"detail": "erro: x", "code": "invalid_verb_args"})), Some("invalid_verb_args"));
         assert_eq!(marked(json!({"detail": "erro: x"})), Some("app_without_code"), "app antigo, sem código");
     }
 

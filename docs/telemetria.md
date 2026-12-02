@@ -244,6 +244,8 @@ entrega mais de 30 s depois de acontecer leva só `up`: o resto já seria o esta
 | `credential`, `access_left`, `login_left` | renovação do login do Claude: onde o login mora (`file`, `no_file`, `unreadable`, `keychain`, `cleared`: o CLI apagou os tokens) e quanto falta para o acesso e a renovação vencerem (`none`, `expired`, `lt1h`, `lt24h`, `ok`); a conta não sai |
 | `sessions`, `working`, `sessions.<provider>.<terminal\|headless>` | sessões vivas, trabalhando e por provedor e superfície, nas faixas de contagem |
 | `psmux_version` | na queda da leitura direta do psmux: `below_min` (abaixo da 3.3.8), `min_or_newer` ou `unreadable` (o `-V` não respondeu ou não traz a versão do psmux); o texto do `-V` não sai |
+| `psmux_mismatch` | na divergência entre a leitura direta do psmux e a do CLI: `cli_failed`, `empty_servers`, `non_utf8`, `crlf`, `trailing_newline`, `line_count`, `order` ou `field_diff`; a saída bruta nunca sai |
+| `browser_verb` | nas falhas das ferramentas MCP do navegador embutido (`browser`, `browser_batch`, `browser_open`): o verbo fechado que falhou (`snapshot`, `click`, `fill`, `eval`, `goto`, `open`…; fora da lista sai `other`); argumentos e URLs nunca saem |
 | `provider`, `surface`, `model`, `state`, `cli` | da sessão da falha: provedor, superfície, modelo da lista curta (motor sai `engine`), estado (`working`, `idle`, `awaiting_input`) e versão da CLI dela |
 | `client`, `client_version`, `runtime`, `resumed` | falha de app: qual (`ios`, `android`, `native`, `pwa`), a versão em números (o celular e o desktop nativo mandam em toda linha), no celular o número do binário (`runtime`, o `native-N` sem o prefixo, que a atualização pelo ar não troca) e se ele tinha acabado de voltar à tela (`lt5s`, `lt30s`, `no`) |
 | `accounts`, `no_login`, `spent`, `quota_unread`, `full` | troca de conta sem folga: quantas contas havia e quantas sem login, gastas, com cota não lida e cheias |
@@ -255,8 +257,8 @@ Cada falha leva em `causa` um código de lista fechada, decidido onde ela nasce.
 `events.rs`: `HEALTH` (falhas do servidor, abaixo), `MCP_CAUSES` (por que uma ferramenta do MCP não
 concluiu: app desktop fechado, página fechada, sessão sem navegador, Jev desligado ou sem configuração, máquina
 do par fora…; a recusa do navegador com a causa que o app mandou, como `eval_exception`, `navigation_failed`, `tabs_full`
-ou `input_not_delivered` (as recusas do próprio canal do app, como `command_too_large`, `token_refused`, `bad_request`,
-`login_not_finished` e `shot_write_failed`, e `unclassified` para a recusa ainda sem código própria), e `app_without_code` quando o app é antigo e não manda causa; o navegador não pronto pela
+ou `input_not_delivered` e `focus_not_editable` (as recusas do próprio canal do app, como `command_too_large`, `token_refused`, `bad_request`,
+`login_not_finished` e `shot_write_failed`, e `unclassified` para a recusa ainda sem código próprio), e `app_without_code` quando o app é antigo e não manda causa; nas falhas das ferramentas do navegador, o retrato leva também `browser_verb`; o navegador não pronto pela
 etapa em que parou, `browser_not_ready_no_record`, `browser_not_ready_stale_record` ou `browser_not_ready_url_failed`;
 o `html_render` pelo código `erro_pagina_*` da recusa; o `browser_goal` que o Jev terminou com erro, `goal_failed`)
 e `CLIENT_CODES` (o que os apps dizem de uma falha de rede: `rede`, `timeout`, `silencio`, `servidor_fechou`, o status exato como `http_409` ou `http_503`, e `http_4xx`/`http_5xx` só para status
@@ -282,8 +284,8 @@ vínculo ainda chegando, não sai).
 | `work_review_refresh_failed` | a revisão do trabalho não foi relida | conector fora, tempo esgotado, login pedido… |
 | `limit_switch_no_room` | limite batido e nenhuma conta com folga | nenhuma outra conta, sem login, todas gastas, cota não lida, todas cheias |
 | `headless_processo_caiu`, `headless_caiu` | o processo sem terminal terminou sozinho | morto pelo sistema (`sigkill`), saída com erro, saída no meio do turno, sem login… |
-| `psmux_direct_off` | a lista do Windows deixou de ler o psmux direto e voltou a abrir o `tmux.exe` | versão do psmux abaixo da 3.3.8 ou ilegível, resposta direta diferente da do CLI, servidor do psmux sem resposta ou com registro ilegível… (o código `psmux_direct_*`). Sai uma vez por motivo, até a leitura direta voltar |
-| `server_exit` | o servidor caiu, também antes de ficar pronto (a vida que não chegou a atender, vista pela subida seguinte em até 1 h, com a hora em que nasceu) | falta de memória, pânico, sinal, código de saída, vigia do sistema (no Windows, o lançador que encerrou o servidor travado)… |
+| `psmux_direct_off` | a lista do Windows deixou de ler o psmux direto e voltou a abrir o `tmux.exe` | versão do psmux abaixo da 3.3.8 ou ilegível, resposta direta diferente da do CLI (com a classe em `psmux_mismatch`), servidor do psmux sem resposta ou com registro ilegível… (o código `psmux_direct_*`). Sai uma vez por motivo, até a leitura direta voltar |
+| `server_exit` | o servidor caiu, também antes de ficar pronto (a vida que não chegou a atender, vista pela subida seguinte em até 1 h, com a hora em que nasceu) | falta de memória, pânico, sinal, código de saída, vigia do sistema (no Windows, o lançador que encerrou o servidor travado), reinício ou desligamento do sistema (`os_reboot`), lançador do Windows encerrado no mesmo boot sem gravar a saída (`launcher_gone`), falha ao acompanhar o processo no lançador (`launch_wait_failed`)… |
 | `server_stopped` | o servidor foi parado sem o Hangar pedir (o reinício e a atualização do Hangar ficam fora) | `system`: sinal ou evento do console; `unknown`: parada sem causa gravada |
 | `terminal_fallen` | o terminal de uma sessão foi encerrado pelo sistema | `out_of_memory`, `died` |
 | `claude_refresh_failed` | a renovação do login de uma conta Claude falhou, uma vez por minuto por etapa e conta (`login_needed_*`, uma vez por credencial, até ela mudar ou o servidor reiniciar) | a etapa (`window_refresh`, `window_close`, `timeout`, `validate`…), `login_needed_missing`/`login_needed_expired` (sem token de renovação ou com ele vencido) ou `quick_cli` (a renovação rápida pelo CLI não trocou o token; a espera depois dela não conta) |
@@ -314,8 +316,10 @@ Além delas, o contador `server_warn` (`module`, `code`, `cause`) soma cada avis
 código fixo da lista `WARN_CODES` (os `code = "…"` do próprio código, como `open_quota_no_room` ou `update_queue_unreadable`).
 `module` é o módulo de topo do servidor (`plugin`, `update`…) ou o crate. `cause` é o motivo, da lista fechada
 `WARN_CAUSES`, tirado só do tipo do erro que o aviso carrega: o tipo do erro de arquivo ou de rede (`permission_denied`,
-`not_found`, `already_exists`, `timed_out`…), a trava do `.claude.json` ocupada (`lock_busy`) ou largada por um
-processo que morreu (`lock_abandoned`) e o status HTTP de erro (`http_404`, `http_503`; os outros como `http_4xx` e
+`not_found`, `already_exists`, `timed_out`, `io_error`…), a trava do `.claude.json` ocupada (`lock_busy`) ou largada por um
+processo que morreu (`lock_abandoned`), causas fechadas de domínio (`empty_file`, `json_invalid`, `mcp_servers_invalid`,
+`env_invalid`, `file_changed`, `file_displaced`, `not_migrated`, `config_unreadable`, `accounts_unavailable`,
+`target_unavailable`, recusas `queue_*` da fila do runtime e classes de divergência do psmux) e o status HTTP de erro (`http_404`, `http_503`; os outros como `http_4xx` e
 `http_5xx`). Aviso que traz o erro só como texto sai `other`. Só esses nomes saem: a mensagem, o texto do erro, os
 outros campos e o nome da sessão nunca são lidos.
 

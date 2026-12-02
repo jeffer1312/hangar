@@ -378,10 +378,12 @@ pub fn record_boot(hangar_dir: &std::path::Path, claude_base: &std::path::Path, 
     let mut lines = Vec::new();
     match hangar_boot::life::begin(hangar_dir, &iso(chrono::Local::now()), life_alive) {
         Ok(begin) => {
+            let boot_time = Some(sysinfo::System::boot_time()).filter(|&t| t > 0);
+            let launcher_pid = std::env::var("HANGAR_LAUNCHER_PID").ok().and_then(|v| v.parse::<u32>().ok());
             // O arquivo da subida é da vida de pé que segura a marca: fica com ela.
             let trace = if begin.held_by.is_some() { None } else {
                 let birth = crate::terminal_facts::agent_birth(pid);
-                match hangar_boot::trace::start(hangar_dir, pid, birth, &iso(chrono::Local::now()), life_alive) {
+                match hangar_boot::trace::start_with(hangar_dir, pid, birth, &iso(chrono::Local::now()), boot_time, launcher_pid, life_alive) {
                     Ok(previous) => {
                         let _ = TRACE_DIR.set(hangar_dir.to_path_buf());
                         previous
@@ -404,8 +406,8 @@ pub fn record_boot(hangar_dir: &std::path::Path, claude_base: &std::path::Path, 
             let errors = || saida.get_or_init(|| log.map(|log| hangar_boot::life::last_errors(log, 3)).unwrap_or_default()).clone();
             // A marca de intenção é da vida que o outro servidor de pé ainda vive: fica para ela.
             let exit = if begin.held_by.is_none() {
-                crate::update::stop_intent::record_previous(hangar_dir, &crate::update::state::state_dir(claude_base),
-                    begin.previous.as_ref(), begin.pid, trace.as_ref(), errors)
+                crate::update::stop_intent::record_previous_at(hangar_dir, &crate::update::state::state_dir(claude_base),
+                    begin.previous.as_ref(), begin.pid, trace.as_ref(), boot_time, errors)
             } else { Vec::new() };
             // Saída não limpa que a atualização ou o reinício explicam não é queda: no Windows eles encerram à força.
             let explained = exit.iter().any(|line| line["evento"] == "hangar_server.saida" && line["tipo"] != "crash");

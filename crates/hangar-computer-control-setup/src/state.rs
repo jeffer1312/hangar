@@ -105,7 +105,8 @@ pub(crate) fn env_of(entry: Option<&Map<String, Value>>, paths: &Paths, active: 
             let file = if active { paths.main_file() } else { paths.parked_file() };
             Err(Error { status: 500, code: "erro_computer_control_io",
                 msg: format!("env em {} não é um objeto JSON", file.display()),
-                params: json!({"file": file.to_string_lossy(), "error": "env inválido"}) })
+                params: json!({"file": file.to_string_lossy(), "error": "env inválido"}),
+                cause: Some(hangar_core::warn_cause::WarnCause::new("env_invalid")) })
         }
     }
 }
