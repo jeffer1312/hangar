@@ -8,7 +8,7 @@ import { tailscaleHost } from './share';
 
 // Rede local responde em poucos ms; fora dela o IP não existe ou é outra máquina.
 const PRAZO_LAN_MS = 800;
-const PRAZO_PRINCIPAL_MS = 4000;
+export const PRAZO_PRINCIPAL_MS = 4000;
 // Quanto o Connect mudo ainda segura a decisão depois de outra rota responder.
 const CONNECT_GRACE_MS = 1500;
 

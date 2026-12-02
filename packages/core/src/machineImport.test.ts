@@ -94,7 +94,7 @@ describe('confirmação e redirecionamentos', () => {
     }
   });
 
-  test('com a rota no Connect, lê pelo endereço salvo que prova a identidade', async () => {
+  test.each([true, false])('com a rota no Connect, só lê pelo endereço salvo que prova a identidade (prova: %s)', async (proves) => {
     const connect = { url: 'https://home.acme.hangar.dev.br', id: 'home' };
     const upgraded: Server = { ...device, ownerToken: 'owner-password', lan: { url: '', id: 'home' }, connect };
     const proof = (url: URL) => createHmac('sha256', createHash('sha256').update('device-token').digest('hex'))
@@ -103,7 +103,7 @@ describe('confirmação e redirecionamentos', () => {
     fetchMock.mockImplementation(async (input, init) => {
       const url = new URL(String(input));
       if (new Headers(init?.headers).get('Authorization') === 'Bearer owner-password') owner.push(url.origin);
-      if (url.pathname === '/api/peers/prova') return json({ identificador: 'home', prova: proof(url) });
+      if (url.pathname === '/api/peers/prova') return json({ identificador: 'home', prova: proves || url.host !== 'home.test' ? proof(url) : '00' });
       if (url.pathname === '/api/peers/identificador') throw new TypeError('rede');
       if (url.pathname === '/api/peers') return json([{ id: 'remote', base_url: 'https://remote.test', token: '••••mask' }]);
       if (url.pathname.endsWith('/app-list')) return json({ rev: 'r1', servers: [] });
@@ -111,8 +111,10 @@ describe('confirmação e redirecionamentos', () => {
     });
     await decidirRota(upgraded);
     expect(baseOf(upgraded)).toBe(connect.url);
-    expect((await discoverMachineCandidates([upgraded], () => [upgraded])).candidates.map((s) => s.token)).toEqual(['fixture-remote-token']);
-    expect(new Set(owner)).toEqual(new Set([new URL(machine.baseUrl).origin]));
+    const found = await discoverMachineCandidates([upgraded], () => [upgraded]);
+    expect(found.candidates.map((s) => s.token)).toEqual(proves ? ['fixture-remote-token'] : []);
+    expect(found.issues.map((issue) => issue.stage)).toEqual(proves ? [] : ['device_source']);
+    expect(new Set(owner)).toEqual(new Set(proves ? [new URL(machine.baseUrl).origin] : []));
   });
 
   test.each([

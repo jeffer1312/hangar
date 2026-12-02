@@ -1,6 +1,6 @@
 import { comTeto, getSessions, probeServerResponse } from './api';
 import { SERVIDOR_CANDIDATO } from './esfriamento';
-import { baseOf, UNCONFIRMED_BASE, verifyServerIdentity } from './rota';
+import { baseOf, PRAZO_PRINCIPAL_MS, UNCONFIRMED_BASE, verifyServerIdentity } from './rota';
 import type { LanInfo, Server } from './servers';
 import { tailscaleHost } from './share';
 
@@ -130,7 +130,7 @@ async function importReader(source: Server): Promise<Server | null> {
   if (isConnect(base)) {
     base = source.baseUrl;
     const id = source.connect?.id ?? source.lan?.id;
-    if (!id || isConnect(base) || !await verifyServerIdentity(source, { url: base, id })) return null;
+    if (!id || isConnect(base) || !await verifyServerIdentity(source, { url: base, id }, AbortSignal.timeout(PRAZO_PRINCIPAL_MS))) return null;
   }
   return { id: SERVIDOR_CANDIDATO, label: source.label, baseUrl: base, token: source.ownerToken };
 }
