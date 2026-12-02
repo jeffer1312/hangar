@@ -464,16 +464,25 @@ impl AccountService {
                 .await
                 .map_err(|_| AccountError::io())?;
             let setup = self.codex_preparation_service()?;
-            let project = tokio::spawn(async move {
-                if setup.project(account_home, cwd).await.is_err() {
-                    tracing::warn!(code="codex_project_instructions_failed", "instruções do projeto não foram preparadas");
+            let key = AccountKey::new(Provider::Codex, &account.home).map_err(|_| AccountError::io())?;
+            match self.locks.try_acquire(&key, GuardMode::Shared) {
+                Ok(guard) => {
+                    let project = tokio::spawn(async move {
+                        // Excluir a conta espera a última escrita.
+                        let _guard = guard;
+                        if setup.project(account_home, cwd).await.is_err() {
+                            tracing::warn!(code="codex_project_instructions_failed", "instruções do projeto não foram preparadas");
+                        }
+                    });
+                    // Quem espera é a abertura: instruções lentas terminam ao fundo.
+                    match tokio::time::timeout(PROJECT_WAIT, project).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => tracing::warn!(code="codex_project_instructions_failed", %error, "a tarefa das instruções do projeto caiu"),
+                        Err(_) => tracing::info!(code="codex_project_instructions_late", "instruções do projeto seguem ao fundo"),
+                    }
                 }
-            });
-            // Quem espera é a abertura: instruções lentas terminam ao fundo.
-            match tokio::time::timeout(PROJECT_WAIT, project).await {
-                Ok(Ok(())) => {}
-                Ok(Err(error)) => tracing::warn!(code="codex_project_instructions_failed", %error, "a tarefa das instruções do projeto caiu"),
-                Err(_) => tracing::info!(code="codex_project_instructions_late", "instruções do projeto seguem ao fundo"),
+                // Conta em exclusão: a abertura não depende das instruções do projeto.
+                Err(error) => tracing::warn!(code="codex_project_instructions_failed", ?error, "conta ocupada; instruções do projeto não foram preparadas"),
             }
             return Ok(self.preparation_status(account, &bridge).await);
         }

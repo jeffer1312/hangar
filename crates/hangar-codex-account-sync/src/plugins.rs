@@ -405,6 +405,14 @@ fn verify_tree(source: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+/// Nome que cabe num só componente de caminho.
+fn path_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.bytes().any(|c| c != b'.')
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+}
 async fn materialize(
     paths: &Paths<'_>,
     entry: &Value,
@@ -418,11 +426,7 @@ async fn materialize(
             .pointer("/marketplaceSource/source")
             .and_then(Value::as_str)
     });
-    if name.is_empty()
-        || !name
-            .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
-        || raw.is_none()
+    if !path_name(name) || raw.is_none()
     {
         issues.push(issue(
             "codex_account_plugin_marketplace_invalid",
@@ -540,6 +544,12 @@ struct Swap<'a> {
     readable: bool,
 }
 impl Swap<'_> {
+    fn put_back(&mut self, market: &str, prior: Option<BTreeMap<String, bool>>) {
+        match prior {
+            Some(prior) => self.pending.insert(market.to_owned(), prior),
+            None => self.pending.remove(market),
+        };
+    }
     /// Plugins do catálogo que só a conta de destino tem.
     fn only_in_target(&self, market: &str) -> Vec<&String> {
         self.target
@@ -564,6 +574,8 @@ fn offers(root: &Path, plugin: &str) -> bool {
 }
 /// O que desfaz a troca sem rede: a seção do catálogo e a cópia que o Codex guardou dele.
 struct Saved {
+    /// O que já esperava reinstalação neste catálogo.
+    prior: Option<BTreeMap<String, bool>>,
     section: Map<String, Value>,
     root: Option<(PathBuf, PathBuf)>,
 }
@@ -581,7 +593,8 @@ impl Saved {
         let replaceable = |item: &Value| {
             !bundled(item) && origin(item, paths.home).is_some_and(|o| matches!(o.0.as_str(), "git" | "local"))
         };
-        if !swap.readable || !replaceable(entry) || !replaceable(current) {
+        // O nome vira pasta da cópia.
+        if !swap.readable || !path_name(name) || !replaceable(entry) || !replaceable(current) {
             return Err(refused);
         }
         for id in swap.only_in_target(name) {
@@ -617,7 +630,7 @@ impl Saved {
                 }
                 None => None,
             };
-            Ok(Self { section, root })
+            Ok(Self { prior: swap.pending.get(name).cloned(), section, root })
         };
         save().map_err(|error| json!({"marketplace":name,"error":error}))
     }
@@ -783,15 +796,20 @@ async fn ensure_marketplace(
             }
         }
         // Gravado antes do primeiro efeito: parada no meio ainda reinstala na passada seguinte.
-        let owned = swap
+        let owned: Vec<_> = swap
             .target
             .iter()
             .filter(|(id, item)| market_name(id, item) == name)
             .map(|(id, item)| (id.clone(), item["enabled"] == true))
             .collect();
-        swap.pending.insert(name.to_owned(), owned);
+        let prior = swap.pending.get(name).cloned();
+        let entry = swap.pending.entry(name.to_owned()).or_default();
+        // O plugin que ainda espera reinstalação não está no inventário de agora.
+        for (id, enabled) in owned {
+            entry.entry(id).or_insert(enabled);
+        }
         if write_pending(paths, &swap.pending).is_err() {
-            swap.pending.remove(name);
+            swap.put_back(name, prior);
             issues.push(issue("codex_account_plugin_config_failed", json!({"error":"OSError"})));
             return false;
         }
@@ -887,7 +905,7 @@ async fn undo(
     let Some(saved) = saved else { return };
     let restored = saved.restore(paths, name, native).await.is_ok();
     if restored {
-        swap.pending.remove(name);
+        swap.put_back(name, saved.prior.clone());
         if write_pending(paths, &swap.pending).is_err() {
             issues.push(issue("codex_account_plugin_config_failed", json!({"error":"OSError"})));
         }

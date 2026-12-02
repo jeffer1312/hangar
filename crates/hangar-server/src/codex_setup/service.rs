@@ -37,6 +37,21 @@ impl Service {
         status["memoria"]=json!(crate::orchestration::truthy(&self.config.get("codex_memory_import")));status
     }
     pub async fn start(self:&Arc<Self>,reason:&str,force:bool)->Result<Value,String>{self.start_round(reason,force).map(|(status,_)|status)}
+    /// Rodada que lê o que foi gravado agora: com outra em curso, começa uma depois dela.
+    pub async fn start_again(self:&Arc<Self>,reason:&'static str)->Result<Value,String>{
+        let busy=self.current_round().filter(|round|round.result.borrow().is_none());
+        let status=self.start(reason,false).await?;
+        if let Some(round)=busy{
+            let service=self.clone();
+            let mut mutations=self.mutations.lock().unwrap_or_else(|e|e.into_inner());
+            if mutations.closed{return Err("serviço Codex encerrado".into());}
+            mutations.tasks.push(tokio::spawn(async move{
+                let _=Self::wait_round(round).await;
+                if let Err(error)=service.start(reason,false).await{tracing::warn!(code="codex_personal_hooks_round",%error,"a rodada depois da atual não começou");}
+            }));
+        }
+        Ok(status)
+    }
     fn start_round(self:&Arc<Self>,reason:&str,force:bool)->Result<(Value,Round),String>{
         #[cfg(test)] if let Some(hook)=&self.before_start{hook(reason);}
         let mut mutations=self.mutations.lock().unwrap_or_else(|e|e.into_inner());

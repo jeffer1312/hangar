@@ -825,7 +825,11 @@ impl Hangar {
                             (self.harness.codex_hooks, self.harness.codex_hooks_missing) = (Some(read.hooks), false);
                         }
                         Ok(_) => self.read_codex_hooks(cx),
-                        Err(error) => self.harness.codex_hooks_error = Some(error),
+                        Err(error) => {
+                            // A gravação pode ter pegado antes da falha: o servidor relido desempata.
+                            if written.is_some() { self.read_codex_hooks(cx); }
+                            self.harness.codex_hooks_error = Some(error);
+                        }
                     }
                 }
             }

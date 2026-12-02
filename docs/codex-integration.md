@@ -41,7 +41,8 @@ O gatilho automático (manutenção ao fundo: servidor pronto, de hora em hora e
 preferência escrita no Codex. A suíte de testes usa a variável para não acionar a integração no
 perfil de quem executa os testes; os testes específicos instanciam o serviço com diretórios
 temporários. A abertura só espera o primeiro preparo de uma conta; depois, a sessão abre com o que
-está gravado.
+está gravado. A conferência dos catálogos de plugins não depende desses portões: sem ela, o app-server
+reinstalaria o plugin com a sessão aberta.
 
 Os hooks do próprio Hangar (`backend/hooks/`) não passam pelo importador: o hook de estado do
 Codex é instalado por `crates/hangar-server/src/harness_setup/codex_hooks.rs` na subida do servidor, como no Claude

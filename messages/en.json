@@ -4370,7 +4370,7 @@
   "harness_codex_m_aviso_copia_obsoleta_falha": "Obsolete copy {nome} kept after failure: {erro}",
   "harness_codex_m_aviso_skills_sem_fonte": "No skills source available; previous bridges kept.",
   "harness_codex_automatica": "Automatic sync",
-  "harness_codex_automatica_ajuda": "In the background, imports what changed in Claude: when the server starts, every hour and after a session opens. Off, only the button above and the hook list touch Codex.",
+  "harness_codex_automatica_ajuda": "In the background, imports what changed in Claude: when the server starts, every hour and after a session opens. Off, only the button above, the hook list and plugin updates touch Codex.",
   "harness_codex_hooks_title": "Claude hooks in Codex",
   "harness_codex_hooks_help": "None goes on its own. Turn on the ones you also want in Codex; Hangar and plugin hooks already go.",
   "harness_codex_hooks_count": "{on} of {total} on",

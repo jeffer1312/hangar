@@ -192,8 +192,10 @@ export default function Harnesses() {
       else if (change) sendCodexHooks(s);
     }).catch((cause: unknown) => {
       if (e !== epoch.current || (!change && n !== seq.current.codexHooks)) return;
-      if (!change && statusOf(cause) === 404) setCodexHooksMissing(true);
-      else setCodexHooksError(errorText(cause));
+      if (!change && statusOf(cause) === 404) { setCodexHooksMissing(true); return; }
+      // A gravação pode ter pegado antes da falha: o servidor relido desempata.
+      if (change) sendCodexHooks(s);
+      setCodexHooksError(errorText(cause));
     }).finally(() => {
       if (change && e === epoch.current) setCodexHooksToggling((t) => t.filter((id) => id !== change.id));
     });

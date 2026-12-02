@@ -4370,7 +4370,7 @@
   "harness_codex_m_aviso_copia_obsoleta_falha": "Cópia obsoleta {nome} preservada após falha: {erro}",
   "harness_codex_m_aviso_skills_sem_fonte": "Nenhuma fonte de skills disponível; pontes anteriores preservadas.",
   "harness_codex_automatica": "Sincronização automática",
-  "harness_codex_automatica_ajuda": "Ao fundo, importa o que mudou no Claude: ao iniciar o servidor, de hora em hora e depois de abrir uma sessão. Desligado, só o botão acima e a lista de hooks mexem no Codex.",
+  "harness_codex_automatica_ajuda": "Ao fundo, importa o que mudou no Claude: ao iniciar o servidor, de hora em hora e depois de abrir uma sessão. Desligado, só o botão acima, a lista de hooks e a atualização dos plugins mexem no Codex.",
   "harness_codex_hooks_title": "Hooks do Claude no Codex",
   "harness_codex_hooks_help": "Nenhum vai sozinho. Ligue os que você quer também no Codex; os do Hangar e os dos plugins já vão.",
   "harness_codex_hooks_count": "{on} de {total} ligados",

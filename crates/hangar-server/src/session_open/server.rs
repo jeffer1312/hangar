@@ -529,7 +529,11 @@ async fn codex_preparation(st: &AppState, account_id: &str) -> Result<Option<Str
 }
 
 fn partial_preparation_warning(status: &Value) -> Option<String> {
-    if !matches!(status["status"].as_str(), Some("partial" | "error")) { return None; }
+    if status["status"] == "error" {
+        // Erro de uma rodada anterior: a nova já foi pedida ao fundo, e esta abertura não falhou.
+        tracing::warn!(code = "codex_account_opened_after_error", "a conta Codex abriu com o preparo anterior em erro");
+    }
+    if status["status"] != "partial" { return None; }
     let mut codes: Vec<&str> = Vec::new();
     for code in status["issues"].as_array().into_iter().flatten().filter_map(|issue| issue["code"].as_str()) {
         if !codes.contains(&code) { codes.push(code); }
@@ -897,6 +901,7 @@ mod tests {
         let warning = super::partial_preparation_warning(&partial).unwrap();
         assert!(warning.contains("codex_account_source_sync_incomplete"), "{warning}");
         assert_eq!(super::partial_preparation_warning(&serde_json::json!({"status": "ready", "issues": []})), None);
+        assert_eq!(super::partial_preparation_warning(&serde_json::json!({"status": "error", "issues": [{"code": "x"}]})), None);
         let bare = super::partial_preparation_warning(&serde_json::json!({"status": "partial", "issues": []})).unwrap();
         assert!(!bare.contains("()"), "{bare}");
     }

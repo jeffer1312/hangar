@@ -604,7 +604,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `.hangar-prepared-v1`, falha (`error`) ou prazo vencido recusam antes de criar a sessão. Com a marca,
   a sessão abre com o estado gravado, mesmo `partial`, `error` ou com preparo em andamento, e o novo
   preparo segue ao fundo; só um preparo que terminou bem ou parcial troca a marca, e falha não a apaga.
-  As pendências saem em `avisos` e no pane. A confiança do novo `cwd` é local, em toda conta, sem o
+  As pendências do `partial` saem em `avisos` e no pane; o `error` anterior, só no log. A confiança do novo `cwd` é local, em toda conta, sem o
   portão do preparo nem a `.hangar-integracao.lock`. O parcial é reaproveitado por 5 minutos. Ver [a entrada](#preparo-parcial-abre-a-sessão-31102026). O runtime do ECC é conferido antes
   de registrar a conta pronta, com dependências de produção sem scripts de instalação ou links de
   binários. O passo de máquina `2026-10-29-codex-preparo-unico` repara as instalações anteriores uma
@@ -665,7 +665,7 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   `queued_conversation`; a ainda não entregue fica no painel, onde pode ser cancelada. "Enviar agora" é o `queue/<id>/steer` de sempre: linha
   ainda esperando segue o Orientar; já escrita no Claude sem terminal, vira `SteerWritten`, que
   manda o `interrupt` e guarda a escrita em `steer_now`, sem reescrever o texto; outro "Enviar agora"
-  durante o corte responde como enviado, porque a guardada sai junto. Codex não tem
+  durante o corte responde 200 com `steered: false`: a guardada costuma sair junto, sem prova. Codex não tem
   "Enviar agora". Servidor antigo recusa a chave com 422 antes de gravar; os aparelhos reenviam
   como fila. Ver [mensagem na conversa](#mensagem-na-conversa-sem-cortar-o-turno-16112026).
 - **Modo de permissão troca COM a sessão trabalhando** — é tecla, não texto. O guard de "está
@@ -761,7 +761,8 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   uma vez por hora, a tela mostra
   "atualizando o Codex") e confia nos hooks pendentes pelo app-server (`hooks/list` +
   `config/batchWrite` do `trusted_hash`), porque eles vêm da sincronização do próprio Hangar.
-  Os catálogos são conferidos pela manutenção ao fundo. Falha em qualquer dos dois só registra na tela e a abertura segue. O cartão pré-thread
+  Falha em qualquer dos dois só registra na tela e a abertura segue. Os catálogos são conferidos pela
+  manutenção ao fundo, e a falha deles vai só ao log. O cartão pré-thread
   reconhece o rodapé curto (`enter continue · esc skip`) além do antigo.
 - **Hook sincronizado recusado com a sessão já aberta é aprovado pelo ator Codex, pela conexão
   da própria sessão.** O `hook/completed` com "hook approval required" dispara `hooks/list` e

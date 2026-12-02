@@ -128,7 +128,7 @@ pub async fn handle(state: Arc<AppState>, mut request: Request) -> Response {
             // A rodada em curso pode ter lido a escolha anterior, e as adicionais são da manutenção.
             Ok(service) => {
                 service.wake.notify_one();
-                if let Err(error) = service.start("personal_hooks", false).await {
+                if let Err(error) = service.start_again("personal_hooks").await {
                     tracing::warn!(code = "codex_personal_hooks_round", %error, "a escolha foi gravada, mas a integração não começou");
                 }
             }

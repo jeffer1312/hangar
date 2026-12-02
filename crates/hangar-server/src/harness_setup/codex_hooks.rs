@@ -5,6 +5,8 @@ use super::hooks::{refers_platform, remove_hook, sync_hook_any};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
+const SYNC_ATTEMPTS: usize = 3;
+
 /// No Windows o Codex roda o hook pelo PowerShell, onde `"exe" "arg"` é erro de sintaxe: `& "exe" …`.
 /// O guarda leva o código de saída ao Codex (2 barra); os outros nunca barram.
 pub fn command(program: &Path, mode: &str, windows: bool, guard: bool) -> String {
@@ -32,8 +34,24 @@ fn sync_impl(
     windows: bool,
     checked: bool,
 ) -> Result<Vec<String>, String> {
+    // A integração grava o mesmo arquivo: conteúdo que mudou desde a leitura é lido de novo.
+    for _ in 0..SYNC_ATTEMPTS {
+        if let Some(touched) = sync_once(home, user_home, windows, checked)? {
+            return Ok(touched);
+        }
+    }
+    Err("hooks.json mudou durante a escrita".into())
+}
+
+/// `None` = o arquivo mudou entre a leitura e a escrita; nada foi gravado.
+fn sync_once(
+    home: &Path,
+    user_home: &Path,
+    windows: bool,
+    checked: bool,
+) -> Result<Option<Vec<String>>, String> {
     if !home.is_dir() {
-        return Ok(vec![]);
+        return Ok(Some(vec![]));
     }
     let path = home.join("hooks.json");
     let raw = match fs::read_to_string(&path) {
@@ -50,7 +68,7 @@ fn sync_impl(
         match serde_json::from_str(&raw) {
             Ok(v) => v,
             Err(_) if checked => return Err("hooks.json inválido; hooks preservados".into()),
-            Err(_) => return Ok(vec![]),
+            Err(_) => return Ok(Some(vec![])),
         }
     };
     if !data.is_object()
@@ -61,7 +79,7 @@ fn sync_impl(
         return if checked {
             Err("hooks.json inválido; hooks preservados".into())
         } else {
-            Ok(vec![])
+            Ok(Some(vec![]))
         };
     }
     if data.get("hooks").is_none() {
@@ -76,6 +94,14 @@ fn sync_impl(
             fs::create_dir_all(backups.parent().unwrap_or(&backups)).map_err(|error| error.to_string())?;
             crate::codex_setup::files::backup(&path, raw.as_bytes(), &backups).map_err(|error| error.to_string())?;
         }
+        let current = match fs::read_to_string(&path) {
+            Ok(current) => current,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.to_string()),
+        };
+        if current != raw {
+            return Ok(None);
+        }
         let resolved = fs::canonicalize(&path).unwrap_or(path);
         super::files::write_preserving(
             &resolved,
@@ -85,7 +111,7 @@ fn sync_impl(
             ),
         )?;
     }
-    Ok(touched)
+    Ok(Some(touched))
 }
 
 /// Os hooks do Hangar num `hooks.json` já lido; devolve os eventos alterados. `allow` é o programa do

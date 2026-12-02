@@ -112,11 +112,11 @@ pub(crate) async fn run(target: &Target<'_>, screen: &dyn Screen) -> Result<(), 
         Err(failed) => return Err(self::reason(failed)),
     };
     if target.codex_home.join(PREPARED_MARKER).is_file() {
-        report(&first, screen);
+        if state_of(&first) == Some("partial") { report(&first, screen); }
         if !matches!(state_of(&first), Some("ready" | "ok" | "running" | "executando")) {
             // Só pede: o servidor refaz ao fundo, e esta abertura usa o que está gravado.
             if let Err(failed) = ask(&target.server, reqwest::Method::POST, &path).await {
-                screen.say(&format!("o novo preparo não foi pedido ({})", reason(failed)));
+                tracing::warn!(code = "codex_prepare_request_failed", reason = %reason(failed), "o novo preparo não foi pedido");
             }
         }
         return Ok(());
@@ -135,9 +135,7 @@ fn report(result: &serde_json::Map<String, Value>, screen: &dyn Screen) {
     for code in issues(result) {
         screen.say(&format!("pendência do preparo: {code}"));
     }
-    if matches!(state_of(result), Some("partial" | "error")) {
-        screen.say("a sessão abre com pendências; confira a sincronização da conta");
-    }
+    screen.say("a sessão abre com pendências; confira a sincronização da conta");
 }
 
 /// Servidor fora: só a conta com a marca do preparo abre, com a pasta pré-confiada aqui.
@@ -289,8 +287,8 @@ mod tests {
 
         // Já preparada: abre com as pendências gravadas, e o preparo é só pedido.
         std::fs::write(home.path().join(PREPARED_MARKER), "{}").unwrap();
-        for (status, asked, said) in [("running", 1, 0), ("ready", 1, 0), ("error", 2, 2)] {
-            let (server, seen) = fake_server(vec![(200, json!({"status": status, "issues": if status == "error" { json!([{"code": "x"}]) } else { json!([]) }})),
+        for (status, asked, said) in [("running", 1, 0), ("ready", 1, 0), ("error", 2, 0), ("partial", 2, 2)] {
+            let (server, seen) = fake_server(vec![(200, json!({"status": status, "issues": if matches!(status, "error" | "partial") { json!([{"code": "x"}]) } else { json!([]) }})),
                 (202, json!({"status": "running"}))]).await;
             let lines = Lines::new();
             assert_eq!(run(&target(home.path(), server), &lines).await, Ok(()), "{status}");
