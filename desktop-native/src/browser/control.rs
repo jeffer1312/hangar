@@ -391,29 +391,37 @@ impl<P: Page> Controller<P> {
         if kind == "prompt" { "dialog accept <texto> | dialog accept | dialog dismiss" } else if kind == "alert" { "dialog accept" } else { "dialog accept | dialog dismiss" }
     }
 
-    async fn answer_dialog(&self, args: &[String]) -> String {
-        let Some((kind, _, default)) = self.dialog_open.borrow().clone() else { return "erro: dialog: nenhum dialogo aberto na pagina".into() };
+    async fn answer_dialog(&self, args: &[String]) -> Reply {
+        let Some((kind, _, default)) = self.dialog_open.borrow().clone() else {
+            return Reply::Error("dialog_missing", "erro: dialog: nenhum dialogo aberto na pagina".into());
+        };
         let accept = match args.first().map(String::as_str) {
             Some("accept" | "aceitar" | "ok") => true,
             Some("dismiss" | "recusar" | "cancel") => false,
-            _ => return format!("erro: dialog: use {}", Self::dialog_hint(&kind)),
+            _ => return Reply::Error("invalid_verb_args", format!("erro: dialog: use {}", Self::dialog_hint(&kind))),
         };
         // Sem texto, o sugerido pela página, como no OK da caixa do painel.
         let text = (accept && kind == "prompt").then(|| if args.len() > 1 { args[1..].join(" ") } else { default });
         // O gancho só põe a resposta no canal do painel: chamá-lo com o empréstimo aberto não reentra.
         // O diálogo só some com o fechamento visto pelo motor: resposta que falhou deixa ele aberto para outra tentativa.
         let (done, result) = futures::channel::oneshot::channel();
-        match self.on_dialog_answer.borrow().as_ref() { Some(f) => f(accept, text, done), None => return "erro: dialog: o painel nao respondeu".into() }
+        match self.on_dialog_answer.borrow().as_ref() {
+            Some(f) => f(accept, text, done),
+            None => return Reply::Error("app_no_answer", "erro: dialog: o painel nao respondeu".into()),
+        }
         // O ok só depois de o motor confirmar: aceite que falhou vira recusa na página, e o agente precisa saber.
         match within(&self.page, 5000, result).await {
             Some(Ok(Ok(()))) => {
                 // Só com a resposta aceita o próximo verbo espera o fechamento; com erro o diálogo segue aberto.
                 self.dialog_answered.set(true);
-                format!("ok: dialog {}", if accept { "accept" } else { "dismiss" })
+                Reply::Text(format!("ok: dialog {}", if accept { "accept" } else { "dismiss" }))
             }
-            Some(Ok(Err(e))) => format!("erro: dialog: a pagina nao recebeu a resposta: {e}"),
-            Some(Err(_)) => "erro: dialog: o painel do navegador fechou antes de responder".into(),
-            None => "erro: dialog: o navegador nao confirmou a resposta em 5 s".into(),
+            Some(Ok(Err(e))) => Reply::Error(
+                if self.page.closed() { "cdp_closed" } else { "cdp_error" },
+                format!("erro: dialog: a pagina nao recebeu a resposta: {e}"),
+            ),
+            Some(Err(_)) => Reply::Error("app_closing", "erro: dialog: o painel do navegador fechou antes de responder".into()),
+            None => Reply::Error("app_no_answer", "erro: dialog: o navegador nao confirmou a resposta em 5 s".into()),
         }
     }
 
@@ -572,7 +580,7 @@ impl<P: Page> Controller<P> {
     async fn run_inner(&self, verb: &str, args: &[String], mut secret: Option<Secret>, deadline: Option<impl Deadline>) -> Reply {
         if let Some((code, why)) = self.blocked().filter(|_| ACTING.contains(&verb)) { return Reply::Error(code, why.into()); }
         // Antes da vez: o verbo que segura a vez pode estar parado justamente no diálogo.
-        if verb == "dialog" { return Reply::Text(self.answer_dialog(args).await); }
+        if verb == "dialog" { return self.answer_dialog(args).await; }
         let _turn = self.turn.lock().await;
         self.in_flight.borrow_mut().take();
         self.pressed.borrow_mut().take();
@@ -620,7 +628,7 @@ impl<P: Page> Controller<P> {
             "eval" => self.eval(arg(0)).await.map(Reply::Text),
             "upload" => match upload_args(args) {
                 Ok((target, files)) => self.upload(target.as_deref().unwrap_or(""), &files).await.map(Reply::Text),
-                Err(e) => Ok(Reply::Text(format!("erro: {e}"))),
+                Err(e) => Ok(Reply::Error("invalid_verb_args", format!("erro: {e}"))),
             },
             // Pelo histórico do navegador, não por JS: responde mesmo com a página presa (diálogo aberto, laço de script).
             "url" => self.current_url().await.map(Reply::Text),
@@ -744,7 +752,7 @@ impl<P: Page> Controller<P> {
             None => SNAPSHOT_MAX,
             Some(i) => match args.get(i + 1).and_then(|v| v.parse::<usize>().ok()).filter(|m| *m >= 1000) {
                 Some(m) => m,
-                None => return Ok("erro: snapshot --max precisa de um numero de caracteres (1000 ou mais)".into()),
+                None => return Ok(self.failed("invalid_verb_args", "erro: snapshot --max precisa de um numero de caracteres (1000 ou mais)".into())),
             },
         };
         Ok(capped(&self.tree(refs_only).await?, max))
@@ -969,7 +977,7 @@ impl<P: Page> Controller<P> {
         // Assumir durante o clique: a pessoa pode já estar digitando no campo.
         if let Some((code, why)) = self.blocked() { return Ok(self.failed(code, why.into())); }
         if let Some(focus) = self.not_editable().await? {
-            return Ok(format!("erro: fill {r}: o clique nao deixou um campo de texto com foco (foco em {focus}) — a ref e mesmo um campo? rode snapshot"));
+            return Ok(self.failed("focus_not_editable", format!("erro: fill {r}: o clique nao deixou um campo de texto com foco (foco em {focus}) — a ref e mesmo um campo? rode snapshot")));
         }
         // `commands` seleciona o campo inteiro; insertText substitui a seleção, vazio incluído.
         self.call("Input.dispatchKeyEvent", json!({"type": "keyDown", "commands": ["selectAll"]})).await?;
@@ -1053,7 +1061,7 @@ impl<P: Page> Controller<P> {
 
     async fn type_text(&self, text: &str) -> Result<String, String> {
         if let Some(focus) = self.not_editable().await? {
-            return Ok(format!("erro: type: nenhum campo de texto com foco (foco em {focus}) — use fill @eN, ou click no campo antes"));
+            return Ok(self.failed("focus_not_editable", format!("erro: type: nenhum campo de texto com foco (foco em {focus}) — use fill @eN, ou click no campo antes")));
         }
         self.input_sent.set(Some(TEXT_SENT));
         self.call("Input.insertText", json!({"text": text})).await?;
@@ -1105,7 +1113,7 @@ impl<P: Page> Controller<P> {
     /// `input[type=file]` do alvo, ou no seletor que o clique no alvo abriu; sem alvo, no seletor que a página já abriu.
     /// Só o caminho vai à página: o Chromium lê o arquivo do disco.
     async fn upload(&self, r: &str, files: &[String]) -> Result<String, String> {
-        if files.is_empty() { return Ok("erro: upload precisa de ao menos um arquivo".into()); }
+        if files.is_empty() { return Ok(self.failed("invalid_verb_args", "erro: upload precisa de ao menos um arquivo".into())); }
         let shown = if r.is_empty() { "no seletor aberto".to_owned() } else { r.to_owned() };
         // Seletor aberto pela página (o de antes ou o que o clique no alvo abriu): recusa abaixo não o gasta, e o
         // agente repete sem alvo com os arquivos certos.
@@ -1126,7 +1134,7 @@ impl<P: Page> Controller<P> {
         let keep = || if opened { self.state.borrow_mut().chooser = Some(chooser); };
         if files.len() > 1 && !chooser.multiple {
             keep();
-            return Ok(format!("erro: upload {shown}: o campo aceita um arquivo só, e vieram {}", files.len()));
+            return Ok(self.failed("upload_failed", format!("erro: upload {shown}: o campo aceita um arquivo só, e vieram {}", files.len())));
         }
         let quiet = self.arm_quiet(true).await;
         // A espera acima dá tempo de a pessoa pausar: nada vai à página pausada, e o seletor fica para a próxima.
@@ -1136,7 +1144,7 @@ impl<P: Page> Controller<P> {
         if let Err(e) = self.call("DOM.setFileInputFiles", json!({"files": files, "backendNodeId": chooser.node})).await {
             self.drop_quiet().await;
             keep();
-            return Ok(format!("erro: upload {shown}: a página não aceitou os arquivos: {e}"));
+            return Ok(self.failed("upload_failed", format!("erro: upload {shown}: a página não aceitou os arquivos: {e}")));
         }
         let names = files.iter().map(|f| file_name(f)).collect::<Vec<_>>().join(", ");
         let after = self.calm("upload", quiet, 150).await;
@@ -1238,7 +1246,7 @@ impl<P: Page> Controller<P> {
             "--idle" => true,
             t => t.len() > 2 && t.starts_with("@e") && t[2..].bytes().all(|b| b.is_ascii_digit()),
         };
-        if !valid { return Ok(format!("erro: wait: alvo invalido: {joined} (use @eN, --url texto, --text texto, --idle ou ms; teto com --timeout ms)")); }
+        if !valid { return Ok(self.failed("invalid_verb_args", format!("erro: wait: alvo invalido: {joined} (use @eN, --url texto, --text texto, --idle ou ms; teto com --timeout ms)"))); }
         if target == "--idle" { self.enable("Network").await?; }
         // O que a pessoa lê como texto inclui o rótulo de botão `<input>`, que o innerText não traz.
         // Iframes do mesmo site entram; os de outro site só são contados, para a recusa dizer.
@@ -1302,7 +1310,7 @@ impl<P: Page> Controller<P> {
 
     async fn goto(&self, url: &str) -> Result<String, String> {
         let url = url.trim();
-        if url.is_empty() { return Ok("erro: goto precisa de uma url".into()); }
+        if url.is_empty() { return Ok(self.failed("invalid_verb_args", "erro: goto precisa de uma url".into())); }
         let url = if url.contains("://") { url.to_owned() } else { format!("http://{url}") };
         let before = self.state.borrow().navs;
         let r = self.call("Page.navigate", json!({"url": url})).await?;
@@ -1334,7 +1342,9 @@ impl<P: Page> Controller<P> {
     }
 
     async fn theme(&self, mode: &str) -> Result<String, String> {
-        let Some(mode) = ["claro", "escuro", "sistema"].into_iter().find(|m| *m == mode) else { return Ok(format!("erro: tema desconhecido: {mode}")) };
+        let Some(mode) = ["claro", "escuro", "sistema"].into_iter().find(|m| *m == mode) else {
+            return Ok(self.failed("invalid_verb_args", format!("erro: tema desconhecido: {mode}")));
+        };
         self.state.borrow_mut().theme = mode;
         self.apply_theme().await?;
         Ok(format!("tema: {mode}"))
@@ -1376,7 +1386,7 @@ impl<P: Page> Controller<P> {
 
     async fn layout(&self, args: &[String]) -> Result<String, String> {
         if args.is_empty() { return Ok(format!("layout: {}", self.state.borrow().layout.label())); }
-        let wanted = match parse_layout(args) { Ok(l) => l, Err(e) => return Ok(e) };
+        let wanted = match parse_layout(args) { Ok(l) => l, Err(e) => return Ok(self.failed("invalid_verb_args", e)) };
         let previous = self.state.borrow().layout;
         if let Err(e) = self.apply_layout(wanted).await {
             let _ = self.apply_layout(previous).await;
@@ -2379,13 +2389,24 @@ fn finder(p: &Value) -> bool { p["expression"].as_str().is_some_and(|e| e.contai
         let waiting = ctl(|_, _| Ok(json!({"result": {"value": "http://a/"}})));
         assert_eq!(code(&block_on(waiting.run("wait", &s(&["--url", "/done"])))), Some("wait_timeout"));
         assert_eq!(code(&block_on(waiting.run("goto", &s(&["http://b/"])))), Some("wait_timeout"), "carga que não termina");
+        assert_eq!(code(&block_on(waiting.run("dialog", &s(&["accept"])))), Some("dialog_missing"));
+        assert_eq!(code(&block_on(waiting.run("tema", &s(&["neon"])))), Some("invalid_verb_args"));
+        assert_eq!(code(&block_on(waiting.run("goto", &s(&[""])))), Some("invalid_verb_args"));
+        assert_eq!(code(&block_on(waiting.run("upload", &[]))), Some("invalid_verb_args"));
+        let non_editable = ctl(|m, _| Ok(if m == "Runtime.evaluate" { json!({"result": {"type": "string", "value": "BODY"}}) } else { json!({}) }));
+        assert_eq!(code(&block_on(non_editable.run("type", &s(&["oi"])))), Some("focus_not_editable"));
     }
 
     #[test]
     fn a_cdp_error_after_the_browser_left_is_cdp_closed() {
         let c = ctl(|_, _| Err("chromium_exited: o Chromium fechou".into()));
         assert_eq!(code(&block_on(c.run("text", &[]))), Some("cdp_error"), "erro da página com o navegador vivo não é queda");
+        c.set_dialog(Some(("confirm".into(), "Sair?".into(), String::new())));
+        c.on_dialog_answer(|_, _, done| { let _ = done.send(Err("canal fechou".into())); });
+        assert_eq!(code(&block_on(c.run("dialog", &s(&["accept"])))), Some("cdp_error"));
         c.page.gone.set(true);
+        assert_eq!(code(&block_on(c.run("dialog", &s(&["accept"])))), Some("cdp_closed"));
+        c.set_dialog(None);
         assert_eq!(code(&block_on(c.run("text", &[]))), Some("cdp_closed"));
     }
 

@@ -147,7 +147,8 @@ async fn ssh_program(env: &crate::accounts::environment::AccountEnvironment) -> 
 }
 
 pub(crate) fn paths(st: &AppState) -> Result<setup::Paths, setup::Error> {
-    account_paths(&st.accounts).map_err(setup::Error::io)
+    account_paths(&st.accounts)
+        .map_err(|e| setup::Error::io_caused(hangar_core::warn_cause::WarnCause::new("accounts_unavailable"), e))
 }
 
 /// `~/.claude.json` e o de cada conta do catálogo, menos a pasta padrão: a lista das rotas, do registro

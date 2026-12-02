@@ -90,6 +90,7 @@ pub fn save(
             code: "erro_computer_control_agent",
             msg: format!("o arquivo {agent} não existe"),
             params: json!({"file": agent}),
+            cause: None,
         });
     }
     reject_own_model(body, aux, &facts.cliproxy_keys)?;
@@ -124,6 +125,7 @@ fn reject_own_model(body: &SaveRequest, aux: &Aux, cliproxy_keys: &[String]) -> 
         code: "erro_computer_control_llm_movido",
         msg: "o modelo do Computer Use agora é o modelo auxiliar da página Jev".into(),
         params: json!({"fields": moved.join(",")}),
+        cause: None,
     })
 }
 

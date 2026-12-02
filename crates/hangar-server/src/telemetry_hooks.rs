@@ -295,17 +295,27 @@ pub(crate) async fn count_feature(State(st): State<Arc<AppState>>, req: Request,
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn record_action(st: &AppState, period: Collection, origin: OwnerAction, action: &str, stage: &'static str,
                                   code: Option<&str>, cause: Option<&str>, session: Option<&str>, took: Duration) {
+    record_action_with_ctx(st, period, origin, action, stage, code, cause, session, Vec::new(), took).await;
+}
+
+/// Como `record_action`, levando chaves extras de `events::CONTEXT` no retrato da falha (ex.: `browser_verb`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn record_action_with_ctx(st: &AppState, period: Collection, origin: OwnerAction, action: &str, stage: &'static str,
+                                           code: Option<&str>, cause: Option<&str>, session: Option<&str>,
+                                           extra: Vec<(&'static str, String)>, took: Duration) {
     if st.counting().and_then(Telemetry::collection).is_none_or(|current| current.id != period.id) { return; }
     let Some(base) = crate::diag::diary_base(st) else { return };
     let now = chrono::Local::now().fixed_offset();
     // O retrato lê memória e discos: a leitura vai junto da gravação, fora da thread do runtime.
     let machine = code.is_some().then(|| crate::telemetry_ctx::machine_later(st));
     let session = session.filter(|_| code.is_some()).map(|name| crate::telemetry_ctx::session(st, name)).unwrap_or_default();
+    let extra = if code.is_some() { extra } else { Vec::new() };
     let (action, code, cause) = (action.to_owned(), code.map(str::to_owned), cause.map(str::to_owned));
     let ms = took.as_millis().min(3_600_000) as u64;
     match tokio::task::spawn_blocking(move || {
         let mut ctx = machine.map(|read| read()).unwrap_or_default();
         ctx.extend(session);
+        ctx.extend(extra);
         hangar_usage_diary::record_owner_action(&base, origin, &period.id, now, &action, stage, code.as_deref(), ms, cause.as_deref(), &ctx)
     }).await {
         Ok(Ok(())) => {}
@@ -366,8 +376,12 @@ fn health_write(code: &'static str, cause: &str, severity: hangar_usage_diary::S
 /// A lista do psmux passou a ir pelo CLI. Quem chama só avisa quando o motivo muda; a queda só conta como avisada
 /// com a gravação feita, por isso grava aqui mesmo (uma vez por motivo).
 fn report_psmux_off(off: crate::list::mux::DirectOff) -> bool {
-    health_write("psmux_direct_off", off.cause, hangar_usage_diary::Severity::Warn, None,
-        vec![("psmux_version", off.version.as_str().to_owned())], None).is_some_and(|write| write())
+    let mut extra = vec![("psmux_version", off.version.as_str().to_owned())];
+    if let Some(mismatch) = off.mismatch {
+        extra.push(("psmux_mismatch", mismatch.as_str().to_owned()));
+    }
+    health_write("psmux_direct_off", off.cause, hangar_usage_diary::Severity::Warn, None, extra, None)
+        .is_some_and(|write| write())
 }
 
 /// Conta os avisos e erros do log que trazem um `code` da lista `WARN_CODES`, pelo módulo que escreveu e pelo
@@ -431,20 +445,27 @@ impl tracing::field::Visit for WarnFields {
     }
 }
 
-/// O motivo pelo tipo do erro e das causas dele: a trava do `.claude.json`, o status ou o prazo de um pedido
-/// HTTP, o `io::ErrorKind`. Erro que só carrega texto (`String`, `anyhow!`) sai `other`.
+/// O motivo pelo tipo do erro e das causas dele: `WarnCause` fechado, a trava do `.claude.json`, a troca
+/// atômica de arquivo, o status ou o prazo de um pedido HTTP, o `io::ErrorKind`. Erro que só carrega
+/// texto (`String`, `anyhow!`) sai `other`.
 fn warn_cause(error: &(dyn std::error::Error + 'static)) -> Code {
     use hangar_core::config_lock::LockError;
+    use hangar_core::fs_replace::Error as ReplaceError;
+    use hangar_core::warn_cause::WarnCause;
     use hangar_telemetry::events::{WARN_CAUSES, http_cause, io_cause};
     let mut next = Some(error);
     while let Some(error) = next {
         next = error.source();
-        if let Some(lock) = error.downcast_ref::<LockError>() {
+        if let Some(cause) = error.downcast_ref::<WarnCause>() {
+            return Code::known(cause.as_str(), WARN_CAUSES);
+        } else if let Some(lock) = error.downcast_ref::<LockError>() {
             match lock {
                 LockError::Busy => return Code::known("lock_busy", WARN_CAUSES),
                 LockError::Abandoned => return Code::known("lock_abandoned", WARN_CAUSES),
                 LockError::Io(io) => return io_cause(io.kind()),
             }
+        } else if let Some(replace) = error.downcast_ref::<ReplaceError>() {
+            return Code::known(WarnCause::from_replace(replace).as_str(), WARN_CAUSES);
         } else if let Some(io) = error.downcast_ref::<std::io::Error>() {
             let cause = io_cause(io.kind());
             if cause != Code::OTHER { return cause; }
@@ -617,6 +638,82 @@ mod tests {
         for (cause, _) in &causes {
             assert!(hangar_telemetry::events::WARN_CAUSES.contains(&cause.as_str()), "{cause}");
         }
+    }
+
+    #[test]
+    fn telemetry_warn_cause_accepts_typed_domain_causes_and_rejects_free_text() {
+        use hangar_core::warn_cause::WarnCause;
+        use tracing_subscriber::layer::SubscriberExt;
+        let telemetry = installed_for_test();
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let json_invalid = WarnCause::new("json_invalid");
+        let not_migrated = WarnCause::new("not_migrated");
+        let queue_closed = WarnCause::new("queue_closed");
+        let crlf = WarnCause::new("crlf");
+        let unknown = WarnCause::new("texto livre /home/fulano/segredo");
+        tracing::subscriber::with_default(tracing_subscriber::registry().with(WarnCounter), || {
+            tracing::warn!(target: "hangar_server::computer_control_install", code = "computer_control_register_failed", cause = &json_invalid as &dyn std::error::Error, "a");
+            tracing::warn!(target: "hangar_server::computer_control_install", code = "computer_control_register_failed", cause = &not_migrated as &dyn std::error::Error, "b");
+            tracing::warn!(target: "hangar_server::config_sync::jev_startup", code = "jev_startup_migration_failed", step = "chave", cause = &json_invalid as &dyn std::error::Error, "c");
+            tracing::warn!(target: "hangar_server::runtime::actor", code = "queue_io", cause = &queue_closed as &dyn std::error::Error, "d");
+            tracing::warn!(target: "hangar_pane_list::mux", code = "psmux_direct_mismatch", cause = &crlf as &dyn std::error::Error, "e");
+            tracing::warn!(target: "hangar_server::runtime::actor", code = "queue_io", cause = &unknown as &dyn std::error::Error, "f");
+            tracing::warn!(target: "hangar_server::runtime::actor", code = "queue_io", cause = "queue_closed", "texto cru nunca conta");
+        });
+        let seen: Vec<(String, String, String, u64)> = telemetry.counters().into_iter()
+            .filter(|c| c.event == Event::ServerWarn.as_str())
+            .filter(|c| matches!(c.dims.get("code").map(String::as_str),
+                Some("computer_control_register_failed" | "jev_startup_migration_failed" | "queue_io" | "psmux_direct_mismatch")))
+            .map(|c| (
+                c.dims.get("module").cloned().unwrap_or_default(),
+                c.dims.get("code").cloned().unwrap_or_default(),
+                c.dims.get("cause").cloned().unwrap_or_default(),
+                c.count,
+            ))
+            .collect();
+        for expected in [
+            ("computer_control_install", "computer_control_register_failed", "json_invalid", 1),
+            ("computer_control_install", "computer_control_register_failed", "not_migrated", 1),
+            ("config_sync", "jev_startup_migration_failed", "json_invalid", 1),
+            ("runtime", "queue_io", "queue_closed", 1),
+            ("runtime", "queue_io", "other", 2),
+            ("pane_list", "psmux_direct_mismatch", "crlf", 1),
+        ] {
+            assert!(seen.iter().any(|(m, code, cause, n)| m == expected.0 && code == expected.1 && cause == expected.2 && *n >= expected.3),
+                "esperava {expected:?} em {seen:?}");
+        }
+        assert!(seen.iter().all(|(_, _, cause, _)| !cause.contains("fulano") && hangar_telemetry::events::WARN_CAUSES.contains(&cause.as_str())));
+    }
+
+    #[tokio::test]
+    async fn telemetry_action_failure_with_extra_ctx_records_closed_browser_verb() {
+        let home = tempfile::tempdir().unwrap();
+        let local_appdata = home.path().join("local-app-data");
+        let mut st = test_app_state(home.path(), true);
+        st.accounts.env = crate::accounts::environment::AccountEnvironment::from_pairs([
+            ("HOME", home.path().to_string_lossy()),
+            ("LOCALAPPDATA", local_appdata.to_string_lossy()),
+        ]);
+        let log_dir = if cfg!(windows) { local_appdata.join("hangar") } else { home.path().join(".hangar") };
+        let base = log_dir.join("logs").join("diario");
+        let period = st.counting().and_then(Telemetry::collection).expect("coleta ligada");
+        record_action_with_ctx(
+            &st,
+            period,
+            OwnerAction::Mcp,
+            "browser",
+            "dispatch",
+            Some("tool_failed"),
+            Some("browser_verb_refused"),
+            Some("sessao-secreta"),
+            vec![("browser_verb", "eval".to_owned())],
+            Duration::from_millis(7),
+        ).await;
+        let rows = crate::diag::test_support::rows(&base);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["causa"], "browser_verb_refused");
+        assert_eq!(rows[0]["ctx"]["browser_verb"], "eval");
+        assert!(!serde_json::to_string(&rows).unwrap().contains("sessao-secreta"));
     }
     use super::*;
     use axum::body::Body;

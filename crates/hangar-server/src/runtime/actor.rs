@@ -402,15 +402,47 @@ impl RuntimeEngine {
     }
 }
 
+/// Classifica um `io::Error` da fila em causa fechada de `WARN_CAUSES`, sem texto livre nem caminho.
+fn queue_io_cause(error: &std::io::Error) -> hangar_core::warn_cause::WarnCause {
+    use hangar_core::warn_cause::WarnCause;
+    match super::queue::refusal(error) {
+        Some("estado da fila inválido" | "estado da fila incompatível") => WarnCause::new("queue_state_invalid"),
+        Some("geração da fila mudou" | "resposta de outra geração" | "avanço de vida inválido"
+            | "troca de conversa inválida" | "conversa anterior inválida" | "conversa nova inválida"
+            | "primeira conversa ausente" | "a primeira conversa pertence a outra vida") => WarnCause::new("queue_generation_mismatch"),
+        Some("operação da fila sem identificador" | "identificador reservado"
+            | "identificador reutilizado com outra operação" | "intenção da operação mudou") => WarnCause::new("queue_op_invalid"),
+        Some("entrada da fila já existe" | "fila cheia de entradas pendentes") => WarnCause::new("queue_full"),
+        Some("operação não preparada" | "cursor precisa preceder o despacho" | "operação não pode ser reenviada"
+            | "escrita fora do despacho" | "tentativa não registrada" | "resposta não corresponde ao pedido"
+            | "operação sem cursor de despacho" | "entrada da operação não existe"
+            | "prova de entrega não corresponde ao despacho" | "entrada legada não existe"
+            | "prova da entrada legada não corresponde") => WarnCause::new("queue_dispatch_invalid"),
+        Some("resultado terminal protegido não permite reentrega" | "resultado incerto não permite reenvio"
+            | "entrega incerta não pode voltar para a fila" | "avanço removeria uma entrega incerta"
+            | "substituição removeria uma entrada incerta" | "limpeza incerta não permite reentrega"
+            | "operação terminal ausente" | "entrada terminal ausente na finalização"
+            | "resultado terminal sem prova de limpeza" | "intenção terminal inválida") => WarnCause::new("queue_uncertain_protected"),
+        Some("fila encerrada" | "fila encerrada sem recibo" | "fila encerrada sem estado"
+            | "fila já encerrada" | "persistência da fila interrompida") => WarnCause::new("queue_closed"),
+        Some("texto da fila inválido" | "nome vazio na fila" | "estado privado inválido"
+            | "arquivo sem diretório" | "relógio do arquivo temporário inválido") => WarnCause::new("queue_payload_invalid"),
+        Some(_) => WarnCause::new("queue_refusal"),
+        None => WarnCause::from_io_kind(error.kind()),
+    }
+}
+
 fn failure(code:&str) -> RuntimeError { RuntimeError::new(code,"runtime indisponível; operação conservada no diário") }
 fn io_failure(error:std::io::Error) -> RuntimeError {
     if super::queue::refusal(&error) == Some(super::queue::BATCH_SIZE_MESSAGE) {
         return RuntimeError::new(super::queue::BATCH_TOO_LARGE,"O lote é grande demais. Edite ou remova mensagens da fila para enviar.");
     }
-    // Recusa da fila tem frase fixa e vai inteira (log e diário do Python); de resto só o tipo, porque
-    // a mensagem do io::Error ou do serde pode trazer caminho ou texto.
+    // Recusa da fila tem frase fixa e vai inteira (log local e diário); para telemetria sai só a causa fechada.
     let reason = super::queue::refusal(&error).map_or_else(||format!("{:?}",error.kind()),str::to_owned);
-    if crate::warn_limit::allow(None,&format!("queue_io:{reason}")) { tracing::warn!(reason=%reason,"runtime falhou em E/S (diário ou transcript)"); }
+    let cause = queue_io_cause(&error);
+    if crate::warn_limit::allow(None,&format!("queue_io:{}",cause.as_str())) {
+        tracing::warn!(code = "queue_io", cause = &cause as &dyn std::error::Error, reason = %reason, "runtime falhou em E/S (diário ou transcript)");
+    }
     RuntimeError::new("queue_io",&format!("fila recusou: {reason}"))
 }
 
@@ -3693,5 +3725,43 @@ mod tests {
         store_view(&queue,1,at(VIEW_SAVE_EVERY+0.8),&gate,None,false,false).await.unwrap();
         assert_eq!(disk().await.0,first+4);
         queue.shutdown().await.unwrap();
+    }
+
+    #[test]
+    fn queue_io_cause_classifies_refusals_and_io_kinds_without_free_text() {
+        use std::io::{Error, ErrorKind};
+        use tracing_subscriber::layer::SubscriberExt;
+
+        let cases = [
+            (hangar_core::fs::invalid("estado da fila inválido"), "queue_state_invalid"),
+            (hangar_core::fs::invalid("geração da fila mudou"), "queue_generation_mismatch"),
+            (hangar_core::fs::invalid("operação da fila sem identificador"), "queue_op_invalid"),
+            (hangar_core::fs::invalid("fila cheia de entradas pendentes"), "queue_full"),
+            (hangar_core::fs::invalid("operação não preparada"), "queue_dispatch_invalid"),
+            (hangar_core::fs::invalid("resultado incerto não permite reenvio"), "queue_uncertain_protected"),
+            (hangar_core::fs::invalid("fila encerrada"), "queue_closed"),
+            (hangar_core::fs::invalid("texto da fila inválido"), "queue_payload_invalid"),
+            (hangar_core::fs::invalid("recusa futura não mapeada"), "queue_refusal"),
+            (Error::from(ErrorKind::PermissionDenied), "permission_denied"),
+            (Error::from(ErrorKind::StorageFull), "storage_full"),
+            (Error::other("/home/fulano/segredo falhou"), "io_error"),
+        ];
+        for (err, expected) in cases {
+            let cause = queue_io_cause(&err);
+            assert_eq!(cause.as_str(), expected);
+            assert!(hangar_telemetry::events::WARN_CAUSES.contains(&cause.as_str()), "{expected}");
+        }
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+        let subscriber = tracing_subscriber::registry().with(crate::telemetry_log::layer_for_test(tx));
+        tracing::subscriber::with_default(subscriber, || {
+            let err = io_failure(Error::other("/home/fulano/sessao-privada/state.json"));
+            assert_eq!(err.code, "queue_io");
+        });
+        let captured = rx.try_recv().unwrap();
+        assert!(captured.message.contains("code=queue_io"), "{}", captured.message);
+        assert!(captured.message.contains("cause=io_error"), "{}", captured.message);
+        assert!(!captured.message.contains("fulano") && !captured.message.contains("sessao-privada"), "{}", captured.message);
     }
 }

@@ -141,6 +141,7 @@ fn run_direct(backend: Backend, log: Option<&Path>, version: &str, lines: Vec<St
     let (mut command, mut python) = split(backend);
     let mut version = version.to_owned();
     let launcher = std::process::id();
+    install_console_ctrl_handler(hangar_dir);
     let mut relaunch = Relaunch::new(relaunch_first());
     let (mut pending, mut previous_fall) = (lines, None::<u32>);
     loop {
@@ -178,6 +179,8 @@ fn run_direct(backend: Backend, log: Option<&Path>, version: &str, lines: Vec<St
         // A versão que sobe pelo Python precisa do interpretador efetivo registrado, como na subida dela.
         let snapshot = python.then(|| crate::boot_version::PythonLaunch::capture(&command)
             .inspect_err(|error| say(file.as_ref(), log, &format!("launch_python_version_unavailable: {error}"))).ok()).flatten();
+        // Permite ao servidor anotar no `server-boot.json` que foi supervisionado por este lançador.
+        command.env("HANGAR_LAUNCHER_PID", launcher.to_string());
         let started = std::time::Instant::now();
         let (ended, exit) = match command.spawn() {
             Err(error) => {
@@ -186,25 +189,48 @@ fn run_direct(backend: Backend, log: Option<&Path>, version: &str, lines: Vec<St
             }
             Ok(mut child) => {
                 let pid = child.id();
+                set_supervised_child(pid);
                 let who = if python { "python" } else { "hangar-server" };
                 if let Some(snapshot) = snapshot { record_python_launch(&snapshot, &mut child, file.as_ref(), log); }
-                match wait_watching(&mut child, hangar_dir, file.as_ref(), log) {
+                let waited = wait_watching(&mut child, hangar_dir, file.as_ref(), log);
+                set_supervised_child(0);
+                match waited {
                     // Sem saber se o servidor saiu, ele é encerrado antes da religada: dois na mesma porta não sobem.
                     Err(error) => {
                         failed(log, "erro", "launch_wait_failed", &format!("{:?}", error.kind()));
                         let killed = child.kill().and_then(|()| child.wait().map(drop));
+                        let _ = hangar_boot::trace::outside(hangar_dir, pid, None, Some("launch_wait_failed"), None);
                         let killed = killed.err().map(|e| format!("; encerrar falhou: {e}")).unwrap_or_default();
                         (format!("launch_wait_failed: versão {version}, {who} pid {pid}: {error}{killed}"), None)
                     }
-                    Ok(status) => {
+                    Ok((status, watchdog_killed)) => {
                         let exited = format!("launch_backend_exited: versão {version}, {who} pid {pid}, {status}, depois de {} s", started.elapsed().as_secs());
+                        let console_cause = take_observed_console_cause()
+                            .or_else(|| hangar_boot::trace::windows_console_stop(status.code()));
+                        if let Some(console_cause) = console_cause {
+                            if let Err(error) = hangar_boot::trace::stopped(hangar_dir, pid) {
+                                say(file.as_ref(), log, &format!("launch_boot_trace_unwritable: {error}"));
+                            }
+                            say(file.as_ref(), log, &exited);
+                            let life = close_life_with(hangar_dir, pid, Some(console_cause), file.as_ref(), log);
+                            record(log, "lancador.parada", serde_json::json!({"evento": "lancador.parada", "nivel": "ok",
+                                "causa": console_cause, "saida": format!("0x{:08X}", status.code().unwrap_or(0) as u32),
+                                "vida_s": started.elapsed().as_secs(), "vida": life}));
+                            std::process::exit(status.code().unwrap_or(0));
+                        }
                         // A subida seguinte lê no arquivo da subida como esta vida saiu: o servidor não vê o próprio código.
-                        let seen = if exit_is_requested_stop(status.code()) { hangar_boot::trace::stopped(hangar_dir, pid) }
-                            else { hangar_boot::trace::outside(hangar_dir, pid, status.code().map(hangar_boot::trace::windows_exit), None, None) };
+                        let seen = if exit_is_requested_stop(status.code()) {
+                            hangar_boot::trace::stopped(hangar_dir, pid)
+                        } else {
+                            let exit_band = status.code().map(hangar_boot::trace::windows_exit);
+                            // Não sobrescreve `watchdog` já gravado pelo vigia em `wait_watching`.
+                            let cause = if watchdog_killed { None } else { status.code().map(hangar_boot::trace::windows_exit_cause) };
+                            hangar_boot::trace::outside(hangar_dir, pid, exit_band, cause, None)
+                        };
                         if let Err(error) = seen { say(file.as_ref(), log, &format!("launch_boot_trace_unwritable: {error}")); }
                         if exit_is_requested_stop(status.code()) {
                             if !status.success() { say(file.as_ref(), log, &exited); }
-                            let life = close_life(hangar_dir, pid, file.as_ref(), log);
+                            let life = close_life_with(hangar_dir, pid, None, file.as_ref(), log);
                             record(log, "lancador.parada", serde_json::json!({"evento": "lancador.parada", "nivel": "ok",
                                 "saida": format!("0x{:08X}", status.code().unwrap_or(0) as u32), "vida_s": started.elapsed().as_secs(), "vida": life}));
                             std::process::exit(status.code().unwrap_or(1));
@@ -255,12 +281,12 @@ fn run_direct(backend: Backend, log: Option<&Path>, version: &str, lines: Vec<St
 /// o lançador o encerra (código 1, que não é parada pedida) e a queda segue para a religada.
 #[cfg(windows)]
 fn wait_watching(child: &mut std::process::Child, hangar_dir: &Path, file: Option<&std::fs::File>, log: Option<&Path>)
-    -> std::io::Result<std::process::ExitStatus> {
+    -> std::io::Result<(std::process::ExitStatus, bool)> {
     let pid = child.id();
     let mut watch = crate::watchdog::LauncherWatch::new(std::time::Instant::now());
     let mut hung = false;
     loop {
-        if let Some(status) = child.try_wait()? { return Ok(status); }
+        if let Some(status) = child.try_wait()? { return Ok((status, false)); }
         let mut reply = None;
         let verdict = watch.tick(std::time::Instant::now(), || hangar_boot::life::health(hangar_dir, pid), |address| {
             let got = crate::watchdog::health_reply_blocking(address, crate::watchdog::TIMEOUT);
@@ -286,7 +312,7 @@ fn wait_watching(child: &mut std::process::Child, hangar_dir: &Path, file: Optio
                         say(file, log, &format!("launch_boot_trace_unwritable: {error}"));
                     }
                     note_restart_for_doctor(pid, rounds, file, log);
-                    return Ok(status);
+                    return Ok((status, true));
                 }
                 // Sem encerrar não há religada: a próxima rodada tenta de novo.
                 Err(error) => say(file, log, &format!("launch_kill_failed: hangar-server pid {pid}: {error}")),
@@ -315,8 +341,8 @@ fn note_restart_for_doctor(pid: u32, rounds: u32, file: Option<&std::fs::File>, 
 /// deixa a marca de pé dele: o lançador a fecha como parada limpa, só se ela for desse filho. Com o
 /// handle do filho ainda aberto, o pid dele não foi reusado.
 #[cfg(windows)]
-fn close_life(hangar_dir: &Path, pid: u32, file: Option<&std::fs::File>, log: Option<&Path>) -> &'static str {
-    match hangar_boot::life::end(hangar_dir, pid, hangar_boot::life::now_secs()) {
+fn close_life_with(hangar_dir: &Path, pid: u32, cause: Option<&str>, file: Option<&std::fs::File>, log: Option<&Path>) -> &'static str {
+    match hangar_boot::life::end_with(hangar_dir, pid, cause, false, hangar_boot::life::now_secs()) {
         Ok(hangar_boot::life::Ended::Cleared) => "limpa",
         Ok(hangar_boot::life::Ended::OtherLife) => "outra",
         Ok(hangar_boot::life::Ended::Reset) => "ilegivel",
@@ -326,6 +352,82 @@ fn close_life(hangar_dir: &Path, pid: u32, file: Option<&std::fs::File>, log: Op
             "erro"
         }
     }
+}
+
+/// Estado do filho supervisionado para o handler de console do lançador no Windows (shutdown/logoff/close).
+#[cfg(windows)]
+struct SupervisedState {
+    hangar_dir: PathBuf,
+    child_pid: std::sync::atomic::AtomicU32,
+    console_cause: std::sync::atomic::AtomicU8,
+}
+
+#[cfg(windows)]
+static SUPERVISED: std::sync::OnceLock<SupervisedState> = std::sync::OnceLock::new();
+
+#[cfg(windows)]
+fn set_supervised_child(pid: u32) {
+    if let Some(state) = SUPERVISED.get() {
+        if pid != 0 {
+            state.console_cause.store(0, std::sync::atomic::Ordering::SeqCst);
+        }
+        state.child_pid.store(pid, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+#[cfg(windows)]
+fn take_observed_console_cause() -> Option<&'static str> {
+    let tag = SUPERVISED.get()?.console_cause.swap(0, std::sync::atomic::Ordering::SeqCst);
+    match tag {
+        1 => Some("ctrl_c"),
+        2 => Some("ctrl_break"),
+        3 => Some("ctrl_close"),
+        4 => Some("ctrl_logoff"),
+        5 => Some("ctrl_shutdown"),
+        _ => None,
+    }
+}
+
+/// Registra `SetConsoleCtrlHandler` no lançador: quando o Windows desliga ou faz logoff antes de o
+/// servidor gravar a parada (ou mata o lançador e o Job leva o filho), a marca do filho já sai fechada
+/// com a causa do sistema (`ctrl_shutdown`, `ctrl_logoff`, `ctrl_close`) em vez de parecer crash.
+#[cfg(windows)]
+fn install_console_ctrl_handler(hangar_dir: &Path) {
+    use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+    if SUPERVISED.set(SupervisedState {
+        hangar_dir: hangar_dir.to_path_buf(),
+        child_pid: std::sync::atomic::AtomicU32::new(0),
+        console_cause: std::sync::atomic::AtomicU8::new(0),
+    }).is_err() {
+        return;
+    }
+    unsafe {
+        let _ = SetConsoleCtrlHandler(Some(on_launcher_console_ctrl), 1);
+    }
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn on_launcher_console_ctrl(ctrl_type: u32) -> windows_sys::core::BOOL {
+    use windows_sys::Win32::System::Console::{
+        CTRL_BREAK_EVENT, CTRL_CLOSE_EVENT, CTRL_C_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT,
+    };
+    let (tag, cause) = match ctrl_type {
+        CTRL_C_EVENT => (1, "ctrl_c"),
+        CTRL_BREAK_EVENT => (2, "ctrl_break"),
+        CTRL_CLOSE_EVENT => (3, "ctrl_close"),
+        CTRL_LOGOFF_EVENT => (4, "ctrl_logoff"),
+        CTRL_SHUTDOWN_EVENT => (5, "ctrl_shutdown"),
+        _ => return 0,
+    };
+    if let Some(state) = SUPERVISED.get() {
+        state.console_cause.store(tag, std::sync::atomic::Ordering::SeqCst);
+        let pid = state.child_pid.load(std::sync::atomic::Ordering::SeqCst);
+        if pid != 0 {
+            let _ = hangar_boot::trace::stopped(&state.hangar_dir, pid);
+            let _ = hangar_boot::life::end_with(&state.hangar_dir, pid, Some(cause), false, hangar_boot::life::now_secs());
+        }
+    }
+    0
 }
 
 /// A primeira espera da religada. `HANGAR_LAUNCH_RELAUNCH_FIRST_MS` só existe para os testes, que

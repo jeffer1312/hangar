@@ -1,5 +1,5 @@
 // Rota até cada servidor: o endereço da rede local quando ele responde como a MESMA máquina, senão
-// o `baseUrl` (Tailscale). `baseUrl` continua sendo a identidade da entrada; só a rede muda.
+// o Connect, senão o `baseUrl` (Tailscale). `baseUrl` continua sendo a identidade da entrada; só a rede muda.
 import { apiEnv } from './apiEnv';
 import { errorClass, registrar as registrarDiag } from './diag';
 import { hmacSha256Hex, sha256Hex } from './hmac';
@@ -8,7 +8,9 @@ import { tailscaleHost } from './share';
 
 // Rede local responde em poucos ms; fora dela o IP não existe ou é outra máquina.
 const PRAZO_LAN_MS = 800;
-const PRAZO_PRINCIPAL_MS = 4000;
+export const PRAZO_PRINCIPAL_MS = 4000;
+// Quanto o Connect mudo ainda segura a decisão depois de outra rota responder.
+const CONNECT_GRACE_MS = 1500;
 
 const rotas = new Map<string, { base: string; connection: string }>();
 const emCurso = new Map<string, { promise: Promise<void>; connection: string }>();
@@ -236,13 +238,16 @@ export async function verifyServerIdentity(s: Server, target: LanInfo | null | u
   return r?.identificador === target.id && r.prova === hmacSha256Hex(key, `${d}|${target.id}${bound}`);
 }
 
-// O endereço local ganha só se provar a identidade ANTES de o principal responder: o mesmo IP
-// alcançado por VPN de outra rede responde, mas mais devagar que o Tailscale.
+// Com Connect: rede local provada, Connect provado, o resto. Sem ele, o endereço local ganha só se
+// provar a identidade ANTES de o principal responder: o mesmo IP alcançado por VPN de outra rede
+// responde, mas mais devagar que o Tailscale.
 async function decidir(s: Server, current: () => boolean): Promise<void> {
   const anterior = baseOf(s);
   const inicio = Date.now();
   let primaryAnswered = false;
+  let discovered = null as string | null;
   let primaryConfirmed = !requiresRouteProof(s);
+  const connect = connectCandidate(s);
   const inspect = async (base: string, timeout: number) => {
     const started = Date.now();
     const learned = await aprender(s, current, base, timeout);
@@ -251,7 +256,7 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
     if (base === s.baseUrl) primaryAnswered = true;
     if (learned.url && learned.url !== s.lan?.url) {
       const probeStarted = Date.now();
-      if (await verifyServerIdentity(s, learned) && Date.now() - probeStarted <= elapsed) return learned.url;
+      if (await verifyServerIdentity(s, learned) && (connect || Date.now() - probeStarted <= elapsed)) return discovered = learned.url;
     }
     return base;
   };
@@ -267,32 +272,42 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
     const remaining = PRAZO_PRINCIPAL_MS - (Date.now() - inicio);
     return remaining > 0 ? inspect(s.baseUrl, remaining) : s.baseUrl;
   })();
-  const prove = async (route: LanInfo, timeout: number) => {
-    if (!await verifyServerIdentity(s, route, AbortSignal.timeout(timeout))) throw new Error('route_unconfirmed');
+  const lanProof = s.lan?.url && (connect || s.lan.url !== s.baseUrl) ? verifyServerIdentity(s, s.lan) : Promise.resolve(false);
+  const prove = async (route: LanInfo, proof: Promise<boolean>) => {
+    if (!await proof) throw new Error('route_unconfirmed');
     return primaryAnswered ? s.baseUrl : route.url;
   };
   const candidates = [principal];
-  if (s.lan?.url && s.lan.url !== s.baseUrl) candidates.push(prove(s.lan, PRAZO_LAN_MS));
+  if (s.lan?.url && s.lan.url !== s.baseUrl) candidates.push(prove(s.lan, lanProof));
   if (s.remote?.url && s.remote.url !== s.baseUrl) candidates.push((async () => {
-    const base = await prove(s.remote!, PRAZO_PRINCIPAL_MS);
+    const base = await prove(s.remote!, verifyServerIdentity(s, s.remote, AbortSignal.timeout(PRAZO_PRINCIPAL_MS)));
     const remaining = PRAZO_PRINCIPAL_MS - (Date.now() - inicio);
     if (remaining <= 0 || !current()) return base;
     return inspect(base, remaining).catch(() => base);
   })());
-  // Prova em paralelo para não somar ao prazo, mas o Connect só vale depois de as outras falharem.
-  const connect = connectCandidate(s);
-  const connectProof = connect && verifyServerIdentity(s, connect, AbortSignal.timeout(PRAZO_PRINCIPAL_MS));
-  const chosen = await new Promise<string | null>((resolve) => {
+  const others = new Promise<string | null>((resolve) => {
     let remaining = candidates.length;
     for (const candidate of candidates) void candidate.then(resolve, () => {
       if (--remaining === 0) resolve(null);
     });
   });
-  const agora = chosen ?? (connect && await connectProof ? connect.url : primaryConfirmed ? s.baseUrl : UNCONFIRMED_BASE);
+  let preferred: string | null = null;
+  if (connect) {
+    const connectProof = verifyServerIdentity(s, connect, AbortSignal.timeout(PRAZO_PRINCIPAL_MS));
+    const giveUp = others.then((route) => new Promise<boolean>((resolve) => {
+      if (route) setTimeout(() => resolve(false), CONNECT_GRACE_MS);
+    }));
+    if (await lanProof) preferred = s.lan!.url;
+    else {
+      const connected = await Promise.race([connectProof, giveUp]);
+      preferred = discovered ?? (connected ? connect.url : null);
+    }
+  }
+  const chosen = preferred ?? await others ?? (primaryConfirmed ? s.baseUrl : UNCONFIRMED_BASE);
   if (!current()) return;
-  setRoute(s.id, { base: agora, connection: connectionKey(s) });
-  if (agora !== anterior) {
-    const detalhe = agora === s.baseUrl ? 'principal' : agora === s.remote?.url ? 'tailscale' : agora === connect?.url ? 'connect' : 'rede_local';
+  setRoute(s.id, { base: chosen, connection: connectionKey(s) });
+  if (chosen !== anterior) {
+    const detalhe = chosen === s.baseUrl ? 'principal' : chosen === s.remote?.url ? 'tailscale' : chosen === connect?.url ? 'connect' : 'rede_local';
     registrarDiag({ evento: 'rota.escolhida', detalhe, ms: Date.now() - inicio }, s.baseUrl);
   }
 }

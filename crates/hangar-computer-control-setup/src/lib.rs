@@ -15,6 +15,7 @@ mod writer;
 
 use std::path::{Path, PathBuf};
 
+use hangar_core::warn_cause::WarnCause;
 use serde_json::{Value, json};
 
 pub use files::{FileEntry, installed, known_entry, parked_entry, read_entries, read_entry};
@@ -36,6 +37,8 @@ pub struct Error {
     pub code: &'static str,
     pub msg: String,
     pub params: Value,
+    /// Causa fechada para telemetria/log (`WARN_CAUSES`), decidida onde o erro nasce.
+    pub cause: Option<WarnCause>,
 }
 
 /// Caminhos de uma máquina. `accounts` são as pastas de conta Claude fora de `~/.claude`, mais a pasta do
@@ -54,30 +57,44 @@ impl Error {
     /// Falha de disco ou de ambiente fora do previsto: 500 com código, nunca o texto cru do servidor.
     pub fn io(error: impl std::fmt::Display) -> Self {
         let error = error.to_string();
-        Self { status: 500, code: "erro_computer_control_io", msg: error.clone(), params: json!({"error": error}) }
+        Self { status: 500, code: "erro_computer_control_io", msg: error.clone(), params: json!({"error": error}), cause: None }
+    }
+
+    pub fn io_caused(cause: WarnCause, error: impl std::fmt::Display) -> Self {
+        Self { cause: Some(cause), ..Self::io(error) }
+    }
+
+    pub fn warn_cause(&self) -> WarnCause {
+        self.cause.unwrap_or_else(|| match self.code {
+            "erro_computer_control_unavailable" | "erro_computer_control_local_only_windows" => WarnCause::new("target_unavailable"),
+            _ => WarnCause::new("other"),
+        })
     }
 
     pub(crate) fn at(path: &Path, error: &std::io::Error) -> Self {
+        let cause = WarnCause::from_io_kind(error.kind());
         let error = strerror(error);
         Self {
             status: 500,
             code: "erro_computer_control_io",
             msg: format!("{}: {error}", path.display()),
             params: json!({"file": path.to_string_lossy(), "error": error}),
+            cause: Some(cause),
         }
     }
 
-    pub(crate) fn read(path: &Path, error: &str, msg: String) -> Self {
+    pub(crate) fn read(path: &Path, error: &str, msg: String, cause: WarnCause) -> Self {
         Self {
             status: 500,
             code: "erro_computer_control_read",
             msg,
             params: json!({"file": path.to_string_lossy(), "error": error}),
+            cause: Some(cause),
         }
     }
 
     pub(crate) fn plain(status: u16, code: &'static str, msg: &str) -> Self {
-        Self { status, code, msg: msg.into(), params: json!({}) }
+        Self { status, code, msg: msg.into(), params: json!({}), cause: None }
     }
 }
 

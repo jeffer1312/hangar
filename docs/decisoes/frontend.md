@@ -154,29 +154,18 @@ todas, e o bundle não mudou. O custo estava nos testes: cada arquivo de teste i
 `m.*()`, e o vitest, que isola cada arquivo, transformava e carregava os ~8 mil módulos de novo.
 O build do Expo com o core nesse formato não foi conferido.
 
-## Resize não é encolhimento de conteúdo na lista nativa (05/10/2026)
+## Lista da conversa no nativo sem folga no fim (02/12/2026)
 
-A compensação do fim (`ListState::hold_tail`, teto de 160 px) compara alturas antes e depois de
-uma mudança de conteúdo. A régua e a folga só valem na geometria em que foram medidas. Quando a
-largura ou a altura muda, `List::prepaint` invalida `tail_ref`, `tail_slack` e `tail_visible`
-antes da remedição; a âncora e os handles permanecem. Não se resolve com `reset` da lista nem
-com a retirada dos caches de desenho. A próxima medição reconstrói a referência; sem resize,
-encolher conteúdo continua criando folga limitada e crescer continua consumindo-a.
-
-Medição em compositor Wayland isolado, pele Terminal e conversa longa sintética: na base,
-1200×800 → 820×600 acrescentava 160 px de vão além dos 67 px do aviso de plano. Após uma nova
-mensagem e a restauração, sobravam 54 px artificiais. Com a invalidação, fim do conteúdo/composer
-ficaram em 594/661 na janela grande, 394/461 na pequena, 394/461 após mensagem enquanto pequena
-e 594/661 ao restaurar sem outro evento: só os 67 px do aviso, sem folga artificial. As decisões
-puras de geometria e compensação ficam em `elements/list_tail.rs`, fonte usada pela lista e
-incluída na suíte do app; isso não equivale a executar a suíte completa do GPUI vendorizado.
-
-## A folga do fim volta quando o fim fica parado (14/10/2026)
-
-A folga do `hold_tail` só era gasta por um crescimento seguinte; sem ele, ficava como um vão de até
-160 px entre a última linha e o compositor (raciocínio ao vivo recolhido em "Raciocínio", linha do
-comando que some), parecendo um bloco que faltou desenhar. Agora a folga parada por 500 ms desliza
-até zero. Durante o streaming ela segue segurando o histórico, porque cada mudança reinicia a espera.
+A conversa usa a lista do GPUI sem a folga do fim (`ListState::hold_tail`, retirada do vendor). Com o
+fim à vista, o que encolhia no fim virava espaço vazio embaixo, de até 160 px, que só ia embora depois
+de 500 ms sem mudança. Durante o turno, cada mudança reiniciava a espera: o vão ficava entre
+"Trabalhando" e a faixa de baixo, a conversa subia aos poucos e depois pulava quando a folga voltava a
+zero. No vídeo da sessão com o defeito, o vão media cerca de 160 px. Numa sessão real, medindo a
+folga pelo nativo instrumentado, ela apareceu com 23 px e 70 px e voltou a zero deslizando em cerca
+de 0,8 s. Foi o terceiro defeito do mecanismo (antes: o vão de 160 px no redimensionamento e o vão
+que ficava parado). Sem ele, a conversa colada no fim segue o fim, como o terminal do Claude Code:
+linha que sai do fim desce o histórico na hora, sem vão nem pulo depois. As entradas antigas estão em
+[superado.md](superado.md#folga-no-fim-da-lista-nativa-hold_tail).
 
 ## Padrões de criação compartilhados com o APK (19/10/2026)
 
