@@ -55,8 +55,12 @@ struct ParsedLine<'a> {
     pane: Pane,
     fields: usize,
     raw_active: &'a str,
+    raw_pid: &'a str,
     raw_hidden: &'a str,
     raw_provider: &'a str,
+    raw_created: &'a str,
+    raw_window: &'a str,
+    raw_pane: &'a str,
     raw_dead: &'a str,
 }
 
@@ -113,8 +117,12 @@ fn parse_lines(output: &str) -> (Vec<ParsedLine<'_>>, usize) {
             pane,
             fields: parts.len(),
             raw_active: parts[1],
+            raw_pid: parts[2],
             raw_hidden,
             raw_provider,
+            raw_created,
+            raw_window,
+            raw_pane,
             raw_dead,
         });
     }
@@ -153,13 +161,13 @@ fn listings_match(direct: &str, cli: &str) -> bool {
     direct_rows.iter().zip(cli_rows.iter()).all(|(d, c)| {
         d.fields == c.fields
             && d.pane.session == c.pane.session
-            && d.pane.pid == c.pane.pid
             && d.pane.pane_id == c.pane.pane_id
-            && d.pane.session_created == c.pane.session_created
-            && d.pane.window_index == c.pane.window_index
-            && d.pane.pane_index == c.pane.pane_index
+            && d.raw_pid == c.raw_pid
             && d.raw_hidden == c.raw_hidden
             && d.raw_provider == c.raw_provider
+            && d.raw_created == c.raw_created
+            && d.raw_window == c.raw_window
+            && d.raw_pane == c.raw_pane
             && flag_compatible(d.raw_active, c.raw_active)
             && flag_compatible(d.raw_dead, c.raw_dead)
             && cwd_compatible(&d.pane.cwd, &c.pane.cwd)
@@ -376,7 +384,7 @@ impl Direct {
             let before = state.reported.replace(code);
             (state.logged.replace(code) != Some(code), (before != Some(code)).then_some(before))
         };
-        // A versão recusada é reconferida a cada `REVALIDATE` sem abrir nada: só o motivo novo vai ao log.
+        // A versão recusada é reconferida a cada `STAMP_CHECK` sem abrir nada: só o motivo novo vai ao log.
         if (new || backoff) && hangar_core::warn_limit::allow(None, code) {
             let seen = seen.map(|v| v.split_whitespace().collect::<Vec<_>>().join(" "));
             tracing::warn!(code, version = version.as_str(), ?seen, "psmux: leitura direta desligada; a lista segue pelo CLI");
@@ -580,16 +588,17 @@ impl Mux {
     async fn read_direct(&self, direct: &Direct, deadline: tokio::time::Instant) -> DirectRead {
         let (mut gate, strikes) = { let state = direct.state(); (state.gate.clone(), state.strikes) };
         let mut current_stamp = None;
+        let mut probe_tries = None;
         match &gate {
             Gate::Off { at, backoff } => {
-                if at.elapsed() < off_wait(self.revalidate.min(STAMP_CHECK), strikes, *backoff) { return DirectRead::Skip; }
+                if at.elapsed() < off_wait(self.revalidate.min(self.stamp_check), strikes, *backoff) { return DirectRead::Skip; }
                 gate = Gate::Unchecked;
             }
             Gate::Verified { at, .. } if at.elapsed() >= self.revalidate => gate = Gate::Unchecked,
             Gate::Verified { stamp: seen_stamp, checked_at, .. } => {
                 if checked_at.elapsed() >= self.stamp_check {
                     let now_stamp = stamp(&self.program);
-                    if now_stamp != *seen_stamp {
+                    if seen_stamp.is_none() || now_stamp != *seen_stamp {
                         gate = Gate::Unchecked;
                     } else {
                         let mut state = direct.state();
@@ -602,7 +611,7 @@ impl Mux {
                     current_stamp = seen_stamp.clone();
                 }
             }
-            Gate::Trying(_) => {
+            Gate::Trying(tries) => {
                 // Só reaproveita a versão aprovada se o executável continuar sendo o mesmo do cache.
                 let now_stamp = stamp(&self.program);
                 let approved = now_stamp.as_ref().is_some_and(|s| {
@@ -613,6 +622,8 @@ impl Mux {
                 if approved {
                     current_stamp = now_stamp;
                 } else {
+                    // Sem identidade de arquivo, resonda `-V` preservando a conta de tentativas para o backoff agir.
+                    if now_stamp.is_none() { probe_tries = Some(*tries); }
                     gate = Gate::Unchecked;
                 }
             }
@@ -622,7 +633,10 @@ impl Mux {
             let (band, seen, answered, resolved_stamp) = self.version_band(deadline).await;
             current_stamp = resolved_stamp;
             match band {
-                PsmuxVersion::MinOrNewer => { gate = Gate::Trying(0); direct.set(gate.clone()); }
+                PsmuxVersion::MinOrNewer => {
+                    gate = Gate::Trying(probe_tries.unwrap_or(0));
+                    direct.set(gate.clone());
+                }
                 // Sem resposta pode ser a máquina carregada: tenta de novo com a espera. Versão lida só muda com o executável,
                 // e a resposta sem a versão do psmux também.
                 PsmuxVersion::Unreadable if !answered => { direct.off("psmux_direct_version_unread", band, None, true); return DirectRead::Skip; }
@@ -680,7 +694,7 @@ fn version_window(left: Duration, budget: Duration) -> Duration {
     budget.min(left / 2)
 }
 
-/// Saída do `list-panes`, do CLI ou da leitura direta, que deram os mesmos bytes ao serem conferidas.
+/// Saída do `list-panes`, do CLI ou da leitura direta conferida estruturalmente.
 fn panes_of(stdout: &str) -> Result<(Vec<Pane>, Option<ReadProblem>), MuxUnavailable> {
     let (panes, dropped) = parse_list_panes(stdout);
     if panes.is_empty() && !stdout.trim().is_empty() {

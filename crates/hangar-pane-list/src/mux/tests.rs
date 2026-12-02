@@ -575,6 +575,16 @@ fn structural_comparison_rejects_broken_format_or_divergent_panes() {
     ] {
         assert!(!listings_match(broken, cli), "não deveria aceitar {broken:?}");
     }
+    // Pane morto sem pid/session_created no CLI não pode aceitar variável sem expansão ou lixo no direto.
+    let dead_cli = "a\t1\t\t\t%1\t\t\t0\t0\t0\t1\n";
+    assert!(listings_match("a\t1\t\t\t%1\t\t\t0\t0\t0\t1\r\n", dead_cli));
+    for broken in [
+        "a\t1\t#{pane_pid}\t\t%1\t\t\t0\t0\t0\t1\n",
+        "a\t1\t\t\t%1\t\t\t#{session_created}\t0\t0\t1\n",
+        "a\t1\t\t\t%1\t\t\t\t0\t0\t1\n",
+    ] {
+        assert!(!listings_match(broken, dead_cli), "não deveria aceitar {broken:?}");
+    }
 }
 
 #[test]
