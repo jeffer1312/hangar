@@ -3736,7 +3736,7 @@ isolada: `plugin_accepted`, marca ainda presente), então com algo guardado o es
 Decisão do dono: a abertura não espera, hook pessoal só vai ligado e a padrão vence na segunda conta.
 Medido neste PC de 26/11 a 02/12: criar Codex sem terminal (`sessao.criar.fim`, 6 aberturas) teve
 mediana de 8,9 s e máximo de 22,7 s; nas três aberturas com terminal com etapas, a conferência dos
-catálogos levou 6,8, 20,0 e 20,0 s, e o preparo, 0,1 s. A `.codex-jefferson-felizardo` tinha
+catálogos levou 6,8, 20,0 e 20,0 s, e o preparo, 0,1 s. Uma conta adicional tinha
 `hooks.json` de 29/10 chamando `scripts/codex-hook-allow.py`, que não existia mais: conta pronta nunca
 se refazia. O filtro da importação não reconhecia `hangar-hooks`. Codex 0.172: `plugin marketplace
 remove` apaga só a seção do `config.toml`; `[plugins]` e `plugins/cache` ficam, e o plugin ausente da
@@ -3744,7 +3744,7 @@ origem nova some do `plugin list`. A troca de versão do Codex continua na abert
 
 ## Herança Codex: catálogo sem origem no Windows (02/12/2026)
 
-Conta adicional `codex-n2`, Windows, Codex 0.173.0: toda abertura avisava dez
+Conta adicional, Windows, Codex 0.173.0: toda abertura avisava dez
 `codex_account_plugin_origin_conflict` sem conflito. O `codex plugin marketplace list --json` da
 padrão trouxe `openai-bundled` e `openai-primary-runtime` só com `name` e `root`, enquanto o
 `plugin list` trazia `marketplaceSource` com `\\?\`. A origem vazia virava conflito e os dez plugins
