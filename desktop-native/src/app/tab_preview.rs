@@ -98,7 +98,7 @@ impl ConversationSlot {
         Self {
             selected: Some(session), open_api: api, chat: Chat::default(), chat_online: true, loading: true, history_started: true,
             history_installed: false, pending_chat: Vec::new(), history_limit: EVENTS, has_older: false, error: None,
-            list_state: ListState::new(0, ListAlignment::Bottom, px(300.)).hold_tail(px(160.)), rail_hover: None, follow: Default::default(),
+            list_state: ListState::new(0, ListAlignment::Bottom, px(300.)), rail_hover: None, follow: Default::default(),
             row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(),
             expanded: HashSet::new(), orq_days: HashSet::new(), table_column: HashMap::new(), tables: HashMap::new(), last_message: None,
             live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(),

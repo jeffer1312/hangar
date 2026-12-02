@@ -32,20 +32,6 @@ Bandeja: `PlatformWindow::set_hidden` (padrão sem efeito) e `Window::set_hidden
 destruí-la e a mostram de novo, para a opção "Manter na bandeja ao fechar". O upstream não tem como esconder uma janela;
 as implementações ficam nas cópias de gpui-pre-linux e gpui-pre-windows.
 
-Fim que encolhe vira folga: `ListState::hold_tail(max)` (desligado por padrão) faz `src/elements/list.rs` guardar, com o
-fim da lista à vista, a altura que o fim perdeu como espaço embaixo (até `max`; o Hangar usa 160 px), e o próximo crescimento consome
-esse espaço antes de empurrar as linhas de cima. A régua é a primeira linha à vista e a altura dela até o fim; `splice`
-a desloca, e `reset` zera a folga. Quando a folga muda, o layout é refeito no mesmo quadro, para não haver um quadro
-com o conteúdo fora do lugar. É o comportamento do terminal: o que já está na tela não sobe e desce quando uma linha
-do fim aparece e some. A folga que fica parada por 500 ms desliza até zero (`released_slack`); um despertador acorda a
-view no fim da espera, porque a conversa quieta não redesenha sozinha. Os testes da lib não compilam nesta cópia (faltam as fontes do repositório de origem); a
-medição está na mensagem do commit.
-
-Redimensionamento: `List::prepaint` invalida a régua e a folga do fim quando a largura ou a altura da lista muda,
-antes de remedir as linhas. Alturas de geometrias diferentes não contam como conteúdo que encolheu. A âncora do
-histórico e os handles permanecem; a compensação continua valendo quando só o conteúdo muda. As decisões puras
-ficam em `src/elements/list_tail.rs`, incluído também na suíte do app sem duplicar a fórmula.
-
 Tecla física da fileira de números: `KeyDownEvent::physical_digit` (`src/interactive.rs`) leva o dígito pela posição
 da tecla, seja qual for o layout, preenchido pelas cópias de gpui-pre-linux, gpui-pre-windows e gpui-pre-macos. Com
 Shift a tecla chega como símbolo, e o Hangar escolhe a sessão por Ctrl+Shift+número em qualquer layout. Os

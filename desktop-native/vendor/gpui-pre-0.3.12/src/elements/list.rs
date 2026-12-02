@@ -1,4 +1,3 @@
-// Modified for Hangar: `ListState::hold_tail` keeps the visible rows still when the tail shrinks (see MODIFICADO.md).
 //! A list element that can be used to render a large number of differently sized elements
 //! efficiently. Clients of this API need to ensure that elements outside of the scrolled
 //! area do not change their height for this element to function correctly. If your elements
@@ -16,10 +15,8 @@ use crate::{
 };
 use collections::VecDeque;
 use refineable::Refineable as _;
-use std::{cell::{Cell, RefCell}, ops::Range, rc::Rc, time::{Duration, Instant}};
+use std::{cell::RefCell, ops::Range, rc::Rc};
 use sum_tree::{Bias, Dimensions, SumTree};
-#[path = "list_tail.rs"]
-mod tail;
 
 type RenderItemFn = dyn FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static;
 
@@ -52,11 +49,6 @@ impl List {
     }
 }
 
-/// Hangar: altura das linhas antes de `ix`, a régua da folga do fim.
-fn height_before(items: &SumTree<ListItem>, ix: usize) -> Pixels {
-    items.find::<ListItemSummary, _>((), &Count(ix), Bias::Right).0.height
-}
-
 /// The list state that views must hold on behalf of the list element.
 #[derive(Clone)]
 pub struct ListState(Rc<RefCell<StateInner>>);
@@ -81,17 +73,6 @@ struct StateInner {
     measuring_behavior: ListMeasuringBehavior,
     item_measurement_ready: Option<Box<dyn Fn(usize, &App) -> bool>>,
     follow_state: FollowState,
-    /// Hangar: com o teto da folga, o que encolhe no fim vira espaço embaixo em vez de puxar o resto para baixo.
-    hold_tail: Option<Pixels>,
-    tail_slack: Pixels,
-    /// Primeira linha à vista no último layout e a altura dela até o fim: a régua do que cresceu ou encolheu.
-    tail_ref: Option<(usize, Pixels)>,
-    /// O fim estava à vista no último layout: só então o que muda nele mexeria no que está na tela.
-    tail_visible: bool,
-    /// Quando a folga mudou pela última vez e o último passo do deslize que a devolve.
-    tail_settled: Option<Instant>,
-    tail_step: Option<Instant>,
-    tail_wake: Rc<Cell<bool>>,
 }
 
 #[derive(Clone, Copy)]
@@ -344,24 +325,9 @@ impl ListState {
             measuring_behavior: ListMeasuringBehavior::default(),
             item_measurement_ready: None,
             follow_state: FollowState::default(),
-            hold_tail: None,
-            tail_slack: px(0.),
-            tail_ref: None,
-            tail_visible: false,
-            tail_settled: None,
-            tail_step: None,
-            tail_wake: Rc::new(Cell::new(false)),
         })));
         state.splice(0..0, item_count);
         state
-    }
-
-    /// Hangar: ancorada no fim, uma linha do fim que encolhe deixa folga embaixo, como o terminal, e a próxima que
-    /// cresce a consome antes de empurrar o resto. O que já estava à vista não sobe e desce a cada troca no fim.
-    /// `max` é o teto da folga: um bloco grande recolhido perto do fim não deixa um vão do tamanho dele.
-    pub fn hold_tail(self, max: Pixels) -> Self {
-        self.0.borrow_mut().hold_tail = Some(max);
-        self
     }
 
     /// Set the list to measure all items in the list in the first layout phase.
@@ -393,7 +359,6 @@ impl ListState {
             state.measuring_behavior.reset();
             state.set_scroll_anchor(None);
             state.scrollbar_drag_start_height = None;
-            (state.tail_slack, state.tail_ref) = (px(0.), None);
             state.items.summary().count
         };
 
@@ -537,10 +502,6 @@ impl ListState {
     ) {
         let state = &mut *self.0.borrow_mut();
 
-        // A régua da folga acompanha a troca: linhas antes dela a deslocam; trocada a própria, ela recua para o começo
-        // da troca, somando a altura das linhas que saíram entre os dois (lida antes de elas saírem).
-        let tail_ref = state.tail_ref.map(|(ix, tail)| (ix, tail, height_before(&state.items, ix) - height_before(&state.items, old_range.start)));
-
         let mut old_items = state.items.cursor::<Count>(());
         let mut new_items = old_items.slice(&Count(old_range.start), Bias::Right);
         old_items.seek_forward(&Count(old_range.end), Bias::Right);
@@ -559,12 +520,6 @@ impl ListState {
         new_items.append(old_items.suffix(), ());
         drop(old_items);
         state.items = new_items;
-
-        state.tail_ref = tail_ref.map(|(ix, tail, between)| {
-            if old_range.end <= ix { (ix - old_range.len() + spliced_count, tail) }
-            else if old_range.start <= ix { (old_range.start, tail + between) }
-            else { (ix, tail) }
-        });
 
         if let Some(anchor) = state.scroll_anchor.as_mut() {
             if anchor.provisional && old_range.start <= anchor.position.item_ix {
@@ -1088,64 +1043,6 @@ impl StateInner {
         window: &mut Window,
         cx: &mut App,
     ) -> LayoutItemsResponse {
-        let Some(max) = self.hold_tail else {
-            return self.layout_items_once(available_width, available_height, padding, render_item, window, cx);
-        };
-        let held = |slack: Pixels| Edges { bottom: padding.bottom + slack, ..*padding };
-        let now = Instant::now();
-        if let Some(settled) = self.tail_settled.filter(|_| self.tail_slack > px(0.)) {
-            let quiet = (now - settled).as_secs_f32() * 1000.;
-            let from = self.tail_step.unwrap_or(settled + Duration::from_secs_f32(tail::TAIL_HOLD_MS / 1000.));
-            let step = now.saturating_duration_since(from).as_secs_f32() * 1000.;
-            self.tail_slack = px(tail::released_slack(self.tail_slack.0, quiet, step));
-            if quiet >= tail::TAIL_HOLD_MS { self.tail_step = Some(now); }
-        }
-        let mut response = self.layout_items_once(available_width, available_height, &held(self.tail_slack), render_item, window, cx);
-        let tail_from = |items: &SumTree<ListItem>, ix: usize| items.summary().height - height_before(items, ix);
-        // Com o fim à vista no último layout (colado nele ou pousado logo acima pela mola de quem acompanha), o trecho da
-        // régua até o fim que cresceu ou encolheu vai para a folga, e quem estava à vista fica onde estava.
-        if let Some((ix, before)) = self.tail_ref.filter(|(ix, _)| self.tail_visible && *ix < self.items.summary().count) {
-            let slack = px(tail::held_slack(self.tail_slack.0, before.0, tail_from(&self.items, ix).0, max.0));
-            if (slack - self.tail_slack).abs() >= px(0.5) {
-                self.tail_slack = slack;
-                (self.tail_settled, self.tail_step) = (Some(now), None);
-                response = self.layout_items_once(available_width, available_height, &held(slack), render_item, window, cx);
-            }
-        }
-        let top = response.scroll_top.item_ix.min(self.items.summary().count);
-        self.tail_ref = Some((top, tail_from(&self.items, top)));
-        let shown_until = self.scroll_top(&response.scroll_top) + available_height;
-        // Folga de 2 px: a mola pousa um pixel acima do fim de propósito.
-        self.tail_visible = shown_until + px(2.) >= self.items.summary().height + padding.bottom + self.tail_slack;
-        self.wake_for_release(now, window, cx);
-        response
-    }
-
-    /// A folga parada só vai embora com um quadro novo: a conversa quieta não redesenha sozinha. Um despertador acorda
-    /// a view no fim da espera, e o deslize pede quadro a quadro até zerar.
-    fn wake_for_release(&mut self, now: Instant, window: &mut Window, cx: &mut App) {
-        let Some(settled) = self.tail_settled.filter(|_| self.tail_slack > px(0.)) else { return };
-        let hold = Duration::from_secs_f32(tail::TAIL_HOLD_MS / 1000.);
-        let quiet = now.saturating_duration_since(settled);
-        if quiet >= hold { window.request_animation_frame(); return; }
-        if self.tail_wake.replace(true) { return; }
-        let (wake, view) = (self.tail_wake.clone(), window.current_view());
-        window.spawn(cx, async move |cx| {
-            cx.background_executor().timer(hold - quiet).await;
-            wake.set(false);
-            cx.update(move |_, cx| cx.notify(view)).ok();
-        }).detach();
-    }
-
-    fn layout_items_once(
-        &mut self,
-        available_width: Option<Pixels>,
-        available_height: Pixels,
-        padding: &Edges<Pixels>,
-        render_item: &mut RenderItemFn,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> LayoutItemsResponse {
         let old_items = self.items.clone();
         let mut measured_items = VecDeque::new();
         let mut item_layouts = VecDeque::new();
@@ -1660,13 +1557,6 @@ impl Element for List {
 
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
 
-        // Reflow não é redução de conteúdo: a régua e a folga só valem na geometria em que foram medidas.
-        if tail::geometry_changed(state.last_layout_bounds.map(|last| last.size), bounds.size) {
-            state.tail_slack = px(0.);
-            state.tail_ref = None;
-            state.tail_visible = false;
-        }
-
         let padding = content_insets(&style, bounds.size, window.rem_size());
 
         // If the width of the list or the list content insets have changed,
@@ -1712,8 +1602,7 @@ impl Element for List {
         };
 
         state.last_layout_bounds = Some(bounds);
-        // A folga é espaço da lista: a rolagem e a volta ao fim a contam.
-        state.last_padding = Some(Edges { bottom: padding.bottom + state.tail_slack, ..padding });
+        state.last_padding = Some(padding);
         ListPrepaintState { hitbox, layout }
     }
 

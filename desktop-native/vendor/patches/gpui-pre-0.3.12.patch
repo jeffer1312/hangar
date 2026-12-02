@@ -1,7 +1,7 @@
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-0.3.12/MODIFICADO.md gpui-pre-0.3.12/MODIFICADO.md
 --- gpui-pre-0.3.12/MODIFICADO.md
 +++ gpui-pre-0.3.12/MODIFICADO.md
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,54 @@
 +# Cópia modificada do gpui-pre 0.3.12
 +
 +Origem: crate `gpui-pre` 0.3.12 do crates.io, checksum `29db89613527079737f53752eab27fb65c9a7dd94979256c65a0e590c9fd34d8`, licença Apache-2.0 (`LICENSE-APACHE`).
@@ -35,20 +35,6 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +Bandeja: `PlatformWindow::set_hidden` (padrão sem efeito) e `Window::set_hidden(hidden)` escondem a janela sem
 +destruí-la e a mostram de novo, para a opção "Manter na bandeja ao fechar". O upstream não tem como esconder uma janela;
 +as implementações ficam nas cópias de gpui-pre-linux e gpui-pre-windows.
-+
-+Fim que encolhe vira folga: `ListState::hold_tail(max)` (desligado por padrão) faz `src/elements/list.rs` guardar, com o
-+fim da lista à vista, a altura que o fim perdeu como espaço embaixo (até `max`; o Hangar usa 160 px), e o próximo crescimento consome
-+esse espaço antes de empurrar as linhas de cima. A régua é a primeira linha à vista e a altura dela até o fim; `splice`
-+a desloca, e `reset` zera a folga. Quando a folga muda, o layout é refeito no mesmo quadro, para não haver um quadro
-+com o conteúdo fora do lugar. É o comportamento do terminal: o que já está na tela não sobe e desce quando uma linha
-+do fim aparece e some. A folga que fica parada por 500 ms desliza até zero (`released_slack`); um despertador acorda a
-+view no fim da espera, porque a conversa quieta não redesenha sozinha. Os testes da lib não compilam nesta cópia (faltam as fontes do repositório de origem); a
-+medição está na mensagem do commit.
-+
-+Redimensionamento: `List::prepaint` invalida a régua e a folga do fim quando a largura ou a altura da lista muda,
-+antes de remedir as linhas. Alturas de geometrias diferentes não contam como conteúdo que encolheu. A âncora do
-+histórico e os handles permanecem; a compensação continua valendo quando só o conteúdo muda. As decisões puras
-+ficam em `src/elements/list_tail.rs`, incluído também na suíte do app sem duplicar a fórmula.
 +
 +Tecla física da fileira de números: `KeyDownEvent::physical_digit` (`src/interactive.rs`) leva o dígito pela posição
 +da tecla, seja qual for o layout, preenchido pelas cópias de gpui-pre-linux, gpui-pre-windows e gpui-pre-macos. Com
@@ -238,263 +224,6 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
                  }
                  .to_platform_input(),
                  cx,
-diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-0.3.12/src/elements/list.rs gpui-pre-0.3.12/src/elements/list.rs
---- gpui-pre-0.3.12/src/elements/list.rs
-+++ gpui-pre-0.3.12/src/elements/list.rs
-@@ -1,3 +1,4 @@
-+// Modified for Hangar: `ListState::hold_tail` keeps the visible rows still when the tail shrinks (see MODIFICADO.md).
- //! A list element that can be used to render a large number of differently sized elements
- //! efficiently. Clients of this API need to ensure that elements outside of the scrolled
- //! area do not change their height for this element to function correctly. If your elements
-@@ -15,8 +16,10 @@
- };
- use collections::VecDeque;
- use refineable::Refineable as _;
--use std::{cell::RefCell, ops::Range, rc::Rc};
-+use std::{cell::{Cell, RefCell}, ops::Range, rc::Rc, time::{Duration, Instant}};
- use sum_tree::{Bias, Dimensions, SumTree};
-+#[path = "list_tail.rs"]
-+mod tail;
- 
- type RenderItemFn = dyn FnMut(usize, &mut Window, &mut App) -> AnyElement + 'static;
- 
-@@ -49,6 +52,11 @@
-     }
- }
- 
-+/// Hangar: altura das linhas antes de `ix`, a régua da folga do fim.
-+fn height_before(items: &SumTree<ListItem>, ix: usize) -> Pixels {
-+    items.find::<ListItemSummary, _>((), &Count(ix), Bias::Right).0.height
-+}
-+
- /// The list state that views must hold on behalf of the list element.
- #[derive(Clone)]
- pub struct ListState(Rc<RefCell<StateInner>>);
-@@ -73,6 +81,17 @@
-     measuring_behavior: ListMeasuringBehavior,
-     item_measurement_ready: Option<Box<dyn Fn(usize, &App) -> bool>>,
-     follow_state: FollowState,
-+    /// Hangar: com o teto da folga, o que encolhe no fim vira espaço embaixo em vez de puxar o resto para baixo.
-+    hold_tail: Option<Pixels>,
-+    tail_slack: Pixels,
-+    /// Primeira linha à vista no último layout e a altura dela até o fim: a régua do que cresceu ou encolheu.
-+    tail_ref: Option<(usize, Pixels)>,
-+    /// O fim estava à vista no último layout: só então o que muda nele mexeria no que está na tela.
-+    tail_visible: bool,
-+    /// Quando a folga mudou pela última vez e o último passo do deslize que a devolve.
-+    tail_settled: Option<Instant>,
-+    tail_step: Option<Instant>,
-+    tail_wake: Rc<Cell<bool>>,
- }
- 
- #[derive(Clone, Copy)]
-@@ -325,11 +344,26 @@
-             measuring_behavior: ListMeasuringBehavior::default(),
-             item_measurement_ready: None,
-             follow_state: FollowState::default(),
-+            hold_tail: None,
-+            tail_slack: px(0.),
-+            tail_ref: None,
-+            tail_visible: false,
-+            tail_settled: None,
-+            tail_step: None,
-+            tail_wake: Rc::new(Cell::new(false)),
-         })));
-         state.splice(0..0, item_count);
-         state
-     }
- 
-+    /// Hangar: ancorada no fim, uma linha do fim que encolhe deixa folga embaixo, como o terminal, e a próxima que
-+    /// cresce a consome antes de empurrar o resto. O que já estava à vista não sobe e desce a cada troca no fim.
-+    /// `max` é o teto da folga: um bloco grande recolhido perto do fim não deixa um vão do tamanho dele.
-+    pub fn hold_tail(self, max: Pixels) -> Self {
-+        self.0.borrow_mut().hold_tail = Some(max);
-+        self
-+    }
-+
-     /// Set the list to measure all items in the list in the first layout phase.
-     ///
-     /// This is useful for ensuring that the scrollbar size is correct instead of based on only rendered elements.
-@@ -359,6 +393,7 @@
-             state.measuring_behavior.reset();
-             state.set_scroll_anchor(None);
-             state.scrollbar_drag_start_height = None;
-+            (state.tail_slack, state.tail_ref) = (px(0.), None);
-             state.items.summary().count
-         };
- 
-@@ -502,6 +537,10 @@
-     ) {
-         let state = &mut *self.0.borrow_mut();
- 
-+        // A régua da folga acompanha a troca: linhas antes dela a deslocam; trocada a própria, ela recua para o começo
-+        // da troca, somando a altura das linhas que saíram entre os dois (lida antes de elas saírem).
-+        let tail_ref = state.tail_ref.map(|(ix, tail)| (ix, tail, height_before(&state.items, ix) - height_before(&state.items, old_range.start)));
-+
-         let mut old_items = state.items.cursor::<Count>(());
-         let mut new_items = old_items.slice(&Count(old_range.start), Bias::Right);
-         old_items.seek_forward(&Count(old_range.end), Bias::Right);
-@@ -521,6 +560,12 @@
-         drop(old_items);
-         state.items = new_items;
- 
-+        state.tail_ref = tail_ref.map(|(ix, tail, between)| {
-+            if old_range.end <= ix { (ix - old_range.len() + spliced_count, tail) }
-+            else if old_range.start <= ix { (old_range.start, tail + between) }
-+            else { (ix, tail) }
-+        });
-+
-         if let Some(anchor) = state.scroll_anchor.as_mut() {
-             if anchor.provisional && old_range.start <= anchor.position.item_ix {
-                 anchor.provisional = false;
-@@ -1043,6 +1088,64 @@
-         window: &mut Window,
-         cx: &mut App,
-     ) -> LayoutItemsResponse {
-+        let Some(max) = self.hold_tail else {
-+            return self.layout_items_once(available_width, available_height, padding, render_item, window, cx);
-+        };
-+        let held = |slack: Pixels| Edges { bottom: padding.bottom + slack, ..*padding };
-+        let now = Instant::now();
-+        if let Some(settled) = self.tail_settled.filter(|_| self.tail_slack > px(0.)) {
-+            let quiet = (now - settled).as_secs_f32() * 1000.;
-+            let from = self.tail_step.unwrap_or(settled + Duration::from_secs_f32(tail::TAIL_HOLD_MS / 1000.));
-+            let step = now.saturating_duration_since(from).as_secs_f32() * 1000.;
-+            self.tail_slack = px(tail::released_slack(self.tail_slack.0, quiet, step));
-+            if quiet >= tail::TAIL_HOLD_MS { self.tail_step = Some(now); }
-+        }
-+        let mut response = self.layout_items_once(available_width, available_height, &held(self.tail_slack), render_item, window, cx);
-+        let tail_from = |items: &SumTree<ListItem>, ix: usize| items.summary().height - height_before(items, ix);
-+        // Com o fim à vista no último layout (colado nele ou pousado logo acima pela mola de quem acompanha), o trecho da
-+        // régua até o fim que cresceu ou encolheu vai para a folga, e quem estava à vista fica onde estava.
-+        if let Some((ix, before)) = self.tail_ref.filter(|(ix, _)| self.tail_visible && *ix < self.items.summary().count) {
-+            let slack = px(tail::held_slack(self.tail_slack.0, before.0, tail_from(&self.items, ix).0, max.0));
-+            if (slack - self.tail_slack).abs() >= px(0.5) {
-+                self.tail_slack = slack;
-+                (self.tail_settled, self.tail_step) = (Some(now), None);
-+                response = self.layout_items_once(available_width, available_height, &held(slack), render_item, window, cx);
-+            }
-+        }
-+        let top = response.scroll_top.item_ix.min(self.items.summary().count);
-+        self.tail_ref = Some((top, tail_from(&self.items, top)));
-+        let shown_until = self.scroll_top(&response.scroll_top) + available_height;
-+        // Folga de 2 px: a mola pousa um pixel acima do fim de propósito.
-+        self.tail_visible = shown_until + px(2.) >= self.items.summary().height + padding.bottom + self.tail_slack;
-+        self.wake_for_release(now, window, cx);
-+        response
-+    }
-+
-+    /// A folga parada só vai embora com um quadro novo: a conversa quieta não redesenha sozinha. Um despertador acorda
-+    /// a view no fim da espera, e o deslize pede quadro a quadro até zerar.
-+    fn wake_for_release(&mut self, now: Instant, window: &mut Window, cx: &mut App) {
-+        let Some(settled) = self.tail_settled.filter(|_| self.tail_slack > px(0.)) else { return };
-+        let hold = Duration::from_secs_f32(tail::TAIL_HOLD_MS / 1000.);
-+        let quiet = now.saturating_duration_since(settled);
-+        if quiet >= hold { window.request_animation_frame(); return; }
-+        if self.tail_wake.replace(true) { return; }
-+        let (wake, view) = (self.tail_wake.clone(), window.current_view());
-+        window.spawn(cx, async move |cx| {
-+            cx.background_executor().timer(hold - quiet).await;
-+            wake.set(false);
-+            cx.update(move |_, cx| cx.notify(view)).ok();
-+        }).detach();
-+    }
-+
-+    fn layout_items_once(
-+        &mut self,
-+        available_width: Option<Pixels>,
-+        available_height: Pixels,
-+        padding: &Edges<Pixels>,
-+        render_item: &mut RenderItemFn,
-+        window: &mut Window,
-+        cx: &mut App,
-+    ) -> LayoutItemsResponse {
-         let old_items = self.items.clone();
-         let mut measured_items = VecDeque::new();
-         let mut item_layouts = VecDeque::new();
-@@ -1557,6 +1660,13 @@
- 
-         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
- 
-+        // Reflow não é redução de conteúdo: a régua e a folga só valem na geometria em que foram medidas.
-+        if tail::geometry_changed(state.last_layout_bounds.map(|last| last.size), bounds.size) {
-+            state.tail_slack = px(0.);
-+            state.tail_ref = None;
-+            state.tail_visible = false;
-+        }
-+
-         let padding = content_insets(&style, bounds.size, window.rem_size());
- 
-         // If the width of the list or the list content insets have changed,
-@@ -1602,7 +1712,8 @@
-         };
- 
-         state.last_layout_bounds = Some(bounds);
--        state.last_padding = Some(padding);
-+        // A folga é espaço da lista: a rolagem e a volta ao fim a contam.
-+        state.last_padding = Some(Edges { bottom: padding.bottom + state.tail_slack, ..padding });
-         ListPrepaintState { hitbox, layout }
-     }
- 
-diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-0.3.12/src/elements/list_tail.rs gpui-pre-0.3.12/src/elements/list_tail.rs
---- gpui-pre-0.3.12/src/elements/list_tail.rs
-+++ gpui-pre-0.3.12/src/elements/list_tail.rs
-@@ -0,0 +1,55 @@
-+// A compensação só compara alturas medidas na mesma geometria.
-+pub(super) fn geometry_changed<T: PartialEq>(previous: Option<T>, current: T) -> bool {
-+    previous.is_some_and(|previous| previous != current)
-+}
-+
-+pub(super) fn held_slack(current: f32, before: f32, after: f32, max: f32) -> f32 {
-+    (current + before - after).clamp(0., max)
-+}
-+
-+/// Quanto tempo a folga segura o fim parado antes de ir embora.
-+pub(super) const TAIL_HOLD_MS: f32 = 500.;
-+const TAIL_GLIDE_TAU_MS: f32 = 70.;
-+
-+/// Folga que ninguém consumiu não fica de vão para sempre: parada há `TAIL_HOLD_MS`, desliza até zero.
-+/// `quiet_ms` conta desde a última mudança da folga; `step_ms`, desde o passo anterior do deslize.
-+pub(super) fn released_slack(slack: f32, quiet_ms: f32, step_ms: f32) -> f32 {
-+    if quiet_ms < TAIL_HOLD_MS { return slack; }
-+    let left = slack * (-step_ms / TAIL_GLIDE_TAU_MS).exp();
-+    if left < 0.5 { 0. } else { left }
-+}
-+
-+#[cfg(test)]
-+mod tests {
-+    use super::*;
-+
-+    #[test]
-+    fn width_and_height_changes_invalidate_the_old_reference() {
-+        let large = (1200., 800.);
-+        assert!(!geometry_changed(None, large));
-+        assert!(!geometry_changed(Some(large), large));
-+        assert!(geometry_changed(Some(large), (820., 800.)));
-+        assert!(geometry_changed(Some(large), (1200., 600.)));
-+        assert!(geometry_changed(Some((820., 600.)), large));
-+    }
-+
-+    #[test]
-+    fn content_shrink_is_held_and_growth_consumes_only_the_slack() {
-+        assert_eq!(held_slack(0., 400., 300., 160.), 100.);
-+        assert_eq!(held_slack(100., 300., 340., 160.), 60.);
-+        assert_eq!(held_slack(60., 340., 500., 160.), 0.);
-+        assert_eq!(held_slack(0., 500., 100., 160.), 160.);
-+        assert_eq!(held_slack(160., 100., 100., 160.), 160.);
-+    }
-+
-+    #[test]
-+    fn idle_slack_waits_then_glides_to_zero() {
-+        assert_eq!(released_slack(100., 499., 16.), 100.);
-+        let first = released_slack(100., 516., 16.);
-+        assert!(first > 0. && first < 100.);
-+        let mut slack = 160.;
-+        for _ in 0..60 { slack = released_slack(slack, 1_000., 16.); }
-+        assert_eq!(slack, 0.);
-+        assert_eq!(released_slack(0., 1_000., 16.), 0.);
-+    }
-+}
 diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig gpui-pre-0.3.12/src/elements/text.rs gpui-pre-0.3.12/src/elements/text.rs
 --- gpui-pre-0.3.12/src/elements/text.rs
 +++ gpui-pre-0.3.12/src/elements/text.rs
@@ -2214,7 +1943,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      }
  
      pub(crate) fn is_enabled(&self) -> bool {
-@@ -273,12 +289,72 @@
+@@ -273,12 +289,80 @@
  
      /// Clear per-frame state and push the root node to start a new frame.
      pub(crate) fn begin_frame(&mut self) {
@@ -2251,13 +1980,21 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +
 +    /// Re-emits the subtree of a cached view that was reused without running prepaint/paint.
 +    pub(crate) fn replay(&mut self, capture: &A11yCapture, focused: Option<FocusId>) {
++        // O nó que o quadro já tem fica com o pai de agora: a cópia do pai antigo não pode listá-lo (filho com dois pais
++        // derruba o accesskit).
++        let skipped: FxHashSet<NodeId> = capture.nodes.iter().map(|(id, _)| *id).filter(|id| self.nodes.seen_ids.contains(id)).collect();
 +        let mut inserted = FxHashSet::default();
 +        for (id, node) in &capture.nodes {
 +            if !self.nodes.seen_ids.insert(*id) {
 +                continue;
 +            }
 +            inserted.insert(*id);
-+            self.nodes.all_nodes.push((*id, node.clone()));
++            let mut node = node.clone();
++            if node.children().iter().any(|child| skipped.contains(child)) {
++                let kept: Vec<NodeId> = node.children().iter().copied().filter(|child| !skipped.contains(child)).collect();
++                node.set_children(kept);
++            }
++            self.nodes.all_nodes.push((*id, node));
 +            if let Some(bounds) = self.prev_node_bounds.remove(id) {
 +                self.node_bounds.insert(*id, bounds);
 +            }
@@ -2290,7 +2027,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// Finalize the tree and produce a [`TreeUpdate`] for the platform adapter.
      pub(crate) fn end_frame(&mut self, frame: debug::FrameDebugInfo) -> TreeUpdate {
          let update = self.nodes.finalize();
-@@ -299,6 +375,119 @@
+@@ -299,6 +383,119 @@
      }
  }
  
@@ -2410,7 +2147,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  /// Builder API for synthetic children. See the docs for
  /// [`Element::a11y_synthetic_children`].
  pub struct A11ySubtreeBuilder<'a> {
-@@ -375,6 +564,14 @@
+@@ -375,6 +572,14 @@
      /// `HashMap<NodeId, Node>` to remove the need for `seen_ids`
      all_nodes: Vec<(NodeId, accesskit::Node)>,
      seen_ids: FxHashSet<NodeId>,
@@ -2425,7 +2162,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      /// The node that GPUI considers focused. Note that this may be different to
      /// what is reported to accesskit - see [`Self::active_descendant`]
      focus: Option<NodeId>,
-@@ -394,6 +591,10 @@
+@@ -394,6 +599,10 @@
              nodes_stack: SmallVec::new(),
              all_nodes: Vec::new(),
              seen_ids: FxHashSet::default(),
@@ -2436,7 +2173,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
              focus: None,
              active_descendant: None,
              #[cfg(debug_assertions)]
-@@ -436,6 +637,9 @@
+@@ -436,6 +645,9 @@
          }
          self.ids_stack.push(id);
          self.nodes_stack.push(node);
@@ -2446,7 +2183,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          true
      }
  
-@@ -465,9 +669,124 @@
+@@ -465,9 +677,124 @@
      pub(crate) fn pop(&mut self) {
          debug_assert!(self.ids_stack.len() > 1, "pop would remove the root node");
  
@@ -2572,7 +2309,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      }
  
      /// Push the root node to start a new frame.
-@@ -485,6 +804,13 @@
+@@ -485,6 +812,13 @@
  
          self.ids_stack.push(ROOT_NODE_ID);
          self.nodes_stack.push(root_node);
@@ -2586,7 +2323,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
          self.focus = None;
          self.active_descendant = None;
      }
-@@ -560,6 +886,7 @@
+@@ -560,6 +894,7 @@
                  self.all_nodes.push((id, node));
              }
          }
@@ -2594,7 +2331,44 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
  
          let focus = match self.active_descendant {
              Some(id) if self.has_node(id) => id,
-@@ -637,7 +964,7 @@
+@@ -591,6 +926,36 @@
+     fn repair_tree_update(mut update: TreeUpdate) -> TreeUpdate {
+         let node_ids: FxHashSet<NodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
+ 
++        // Um filho tem um pai só ("duplicate child" do accesskit). O `replay` já evita a repetição; esta é a rede para
++        // outra origem dela, e fica o primeiro pai da lista.
++        let mut parented = FxHashSet::default();
++        for (id, node) in &mut update.nodes {
++            let children = node.children();
++            let kept: Vec<NodeId> = children
++                .iter()
++                .copied()
++                .filter(|child| !node_ids.contains(child) || (*child != ROOT_NODE_ID && parented.insert(*child)))
++                .collect();
++            if kept.len() != children.len() {
++                log::error!("a11y: Node {:?} repeats {} children of other nodes. Dropping the repeats.", id, children.len() - kept.len());
++                node.set_children(kept);
++            }
++        }
++
++        // Nó fora do caminho a partir da raiz derruba o accesskit ("neither in the current tree nor a child").
++        let children: FxHashMap<NodeId, Vec<NodeId>> = update.nodes.iter().map(|(id, node)| (*id, node.children().to_vec())).collect();
++        let mut reachable = FxHashSet::default();
++        let mut stack = vec![ROOT_NODE_ID];
++        while let Some(id) = stack.pop() {
++            if reachable.insert(id) && let Some(kids) = children.get(&id) { stack.extend(kids.iter().copied()); }
++        }
++        let before = update.nodes.len();
++        update.nodes.retain(|(id, _)| reachable.contains(id));
++        if update.nodes.len() != before {
++            log::error!("a11y: Dropping {} nodes without a parent.", before - update.nodes.len());
++        }
++        let node_ids: FxHashSet<NodeId> = update.nodes.iter().map(|(id, _)| *id).collect();
++
+         // Focus must point to a node in the tree.
+         if !node_ids.contains(&update.focus) {
+             log::error!(
+@@ -637,7 +1002,7 @@
  mod tests {
      // Import specific items rather than glob-importing `super`, which would pull
      // in gpui's own `test` attribute macro and shadow the standard one.
@@ -2603,7 +2377,7 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
      use crate::FocusId;
      use accesskit::{NodeId, Role};
      use std::sync::{Arc, atomic::AtomicBool};
-@@ -658,6 +985,93 @@
+@@ -658,6 +1023,116 @@
          a11y
      }
  
@@ -2629,6 +2403,29 @@ diff -ruN -x .cargo_vcs_info.json -x .cargo-ok -x Cargo.lock -x Cargo.toml.orig 
 +        a11y.nodes.pop();
 +        a11y.nodes.pop();
 +        a11y.end_frame(Default::default())
++    }
++
++    #[test]
++    fn repair_keeps_one_parent_per_child_and_only_nodes_reached_from_the_root() {
++        let node = |children: &[u64]| {
++            let mut node = test_node();
++            node.set_children(children.iter().map(|id| NodeId(*id)).collect::<Vec<_>>());
++            node
++        };
++        // 3 é repetido pelo pai copiado (4), como no `replay`; 5 e o filho 6 não são alcançados a partir da raiz.
++        let update = accesskit::TreeUpdate {
++            nodes: vec![(ROOT_NODE_ID, node(&[2, 4])), (NodeId(2), node(&[3])), (NodeId(3), node(&[])), (NodeId(4), node(&[3])),
++                (NodeId(5), node(&[6])), (NodeId(6), node(&[]))],
++            tree: Some(accesskit::Tree::new(ROOT_NODE_ID)),
++            tree_id: accesskit::TreeId::ROOT,
++            focus: NodeId(6),
++        };
++        let repaired = A11yNodeBuilder::repair_tree_update(update);
++        let children = |id: u64| repaired.nodes.iter().find(|(n, _)| *n == NodeId(id)).map(|(_, node)| node.children().to_vec());
++        assert_eq!(children(2), Some(vec![NodeId(3)]), "o primeiro pai fica com o filho");
++        assert_eq!(children(4), Some(vec![]), "o pai copiado perde a repetição");
++        assert_eq!(repaired.nodes.iter().map(|(id, _)| id.0).collect::<Vec<_>>(), [ROOT_NODE_ID.0, 2, 3, 4]);
++        assert_eq!(repaired.focus, ROOT_NODE_ID, "o foco no nó tirado volta à raiz");
 +    }
 +
 +    #[test]
