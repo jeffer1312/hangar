@@ -101,6 +101,11 @@ fn terminal_plugin_key(launched: Option<String>, terminal_key: &str) -> String {
     launched.filter(|key| !key.is_empty()).unwrap_or_else(|| terminal_key.to_owned())
 }
 
+/// A loja do plugin recusou a vida da entrada (outra vida, ou nenhuma) ou não pôde ser lida.
+fn facts_cause(error: ServiceError) -> &'static str {
+    if error.0 == "erro_interacao_desatualizada" { "unbound_facts_refused" } else { "unbound_facts_failed" }
+}
+
 impl NativeSources {
     pub fn new(state: &Arc<AppState>) -> Self {
         Self { state: Arc::downgrade(state), io: Arc::new(ProcessIo::default()), refused_adoption: Default::default() }
@@ -216,7 +221,12 @@ impl Sources for NativeSources {
             let state = self.state()?;
             if state.prewarm.holds(key) { return Ok(Unowned::Reserved); }
             let registry = state.state.runtime.get().ok_or(ServiceError("plugin_runtime_absent"))?;
-            if registry.has_entry(Some(key), "").await { return Ok(Unowned::Unbound); }
+            if let Some(bound) = registry.entry_binding(key).await {
+                return Ok(Unowned::Unbound(match bound {
+                    Err(cause) => cause,
+                    Ok(binding) => state.plugin.facts(&binding, std::time::Instant::now()).map_or_else(facts_cause, |_| "unbound_not_listed"),
+                }));
+            }
             let (home, key) = (state.accounts.env.home.clone(), key.to_owned());
             let known = tokio::task::spawn_blocking(move || crate::session_open::record::path(&home, &key).is_ok_and(|path| path.is_file()))
                 .await.map_err(|_| ServiceError("plugin_source_unbound"))?;
@@ -366,6 +376,18 @@ mod tests {
         assert_eq!(terminal_plugin_key(Some("lancamento".into()), "terminal"), "lancamento");
         assert_eq!(terminal_plugin_key(None, "terminal"), "terminal");
         assert_eq!(terminal_plugin_key(Some(String::new()), "terminal"), "terminal");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn telemetry_facts_cause_separates_another_life_from_an_unreadable_store() {
+        let store = super::super::Store::new(Arc::new(crate::interactions::InteractionStore::default()));
+        let now = tokio::time::Instant::now().into_std();
+        let facts = |generation| store.facts(&binding(generation), now).map_err(facts_cause).map(|_| ());
+        assert_eq!(facts(1), Err("unbound_facts_refused"), "vida que a loja não conhece");
+        store.bind(&binding(1)).unwrap();
+        assert_eq!(facts(1), Ok(()));
+        assert_eq!(facts(2), Err("unbound_facts_refused"), "a loja segue em outra geração");
+        assert_eq!(facts_cause(ServiceError("plugin_store_unavailable")), "unbound_facts_failed");
     }
 
     #[test]
