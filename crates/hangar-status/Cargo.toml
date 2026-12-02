@@ -13,7 +13,14 @@ hangar-usage-diary.workspace = true
 chrono.workspace = true
 serde = { workspace = true, features = ["alloc"] }
 serde_json = { workspace = true, features = ["float_roundtrip", "alloc", "unbounded_depth", "arbitrary_precision", "raw_value"] }
-sysinfo = { version = "=0.39.6", default-features = false, features = ["system", "disk", "linux-tmpfs"] }
+sysinfo = { version = "=0.39.6", default-features = false, features = ["system"] }
+
+# O disco da casa sai do `statvfs` no próprio caminho; só o Windows lista os discos.
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+sysinfo = { version = "=0.39.6", default-features = false, features = ["system", "disk"] }
 
 [dev-dependencies]
 tempfile.workspace = true
