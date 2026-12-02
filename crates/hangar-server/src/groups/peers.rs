@@ -216,7 +216,7 @@ pub struct PeerClient {
     connect_route: bool,
     /// O caminho que vem à frente, por máquina, e desde quando.
     routes: Mutex<HashMap<String, (Route, Instant)>>,
-    /// Desde quando o Connect atende no lugar do salvo que não conectou: o pedido com senha não paga o prazo dele de novo.
+    /// Desde quando o salvo não conecta: o pedido com senha não paga o prazo dele de novo.
     saved_down: Mutex<HashMap<String, Instant>>,
     http: OnceLock<reqwest::Client>,
     /// Pedidos que mudam algo lá (`writes`, e `waiting`, que só leva POST): sem redirect. Uma conexão que falha
@@ -295,12 +295,12 @@ impl PeerClient {
             Err(failed @ Failed { bare_502: true, .. }) if route == Route::Connect => Err(Failed { unsent: true, ..failed }),
             other => other,
         };
+        if route == Route::Saved {
+            let mut down = self.saved_down.lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(outcome, Err(Failed { unsent: true, .. })) { down.insert(server.to_owned(), Instant::now()); } else { down.remove(server); }
+        }
         match outcome {
             Ok(value) => {
-                let mut down = self.saved_down.lock().unwrap_or_else(|e| e.into_inner());
-                if route == Route::Saved { down.remove(server); }
-                else if last { down.insert(server.to_owned(), Instant::now()); }
-                drop(down);
                 // O cofre começa sempre pelo salvo: o sucesso dele não diz que o Connect falhou.
                 if !(secret && route == Route::Saved) {
                     // O outro caminho acabou de falhar: o prazo dele recomeça.
@@ -519,9 +519,15 @@ impl PeerClient {
 
 /// Erro de uma tentativa; `unsent`: a conexão nem abriu (DNS, recusada, prazo de conexão), nada chegou lá.
 /// `bare_502`: 502 com o corpo lido até o fim e vazio, a resposta padrão do Caddy de lá sem alcançar a 8768
-/// (sem `handle_errors` no Caddyfile). `lost`: caiu ou passou do prazo depois de conectar. Os 502 do próprio Hangar sempre levam corpo; o `frps` e o `frpc` fora
+/// (sem `handle_errors` no Caddyfile). Os 502 do próprio Hangar sempre levam corpo; o `frps` e o `frpc` fora
 /// derrubam o TLS, que já é falha de conexão.
-struct Failed { error: PeerError, unsent: bool, bare_502: bool, lost: bool }
+struct Failed {
+    error: PeerError,
+    unsent: bool,
+    bare_502: bool,
+    /// Caiu ou passou do prazo depois de conectar.
+    lost: bool,
+}
 
 impl Failed {
     fn sent(error: PeerError) -> Self { Self { error, unsent: false, bare_502: false, lost: false } }
@@ -548,6 +554,7 @@ async fn secret_once(http: &reqwest::Client, server: &str, url: &str, token: &st
     let status = resp.status();
     // Capacidade reservada antes: o vetor que cresce deixa cópias do corpo sem zerar.
     let mut raw = Zeroizing::new(Vec::with_capacity(resp.content_length().map_or(SECRET_RESERVE.min(limit), |n| (n as usize).min(limit))));
+    let mut lost = false;
     let complete = loop {
         match resp.chunk().await {
             Ok(Some(chunk)) if raw.len() + chunk.len() > limit => {
@@ -557,11 +564,11 @@ async fn secret_once(http: &reqwest::Client, server: &str, url: &str, token: &st
             Ok(Some(chunk)) => raw.extend_from_slice(&chunk),
             Ok(None) => break true,
             Err(e) if status.is_success() => return Err(Failed::lost(transport(server, &e))),
-            Err(_) => break false,
+            Err(_) => { lost = true; break false; }
         }
     };
     if !status.is_success() {
-        return Err(Failed::refused(status, &raw, complete));
+        return Err(Failed { lost, ..Failed::refused(status, &raw, complete) });
     }
     Ok((status.as_u16(), raw))
 }
@@ -596,6 +603,7 @@ async fn request_observed(agent: Option<&str>, http: &reqwest::Client, label: &s
     })?;
     let status = resp.status();
     let mut raw = Vec::new();
+    let mut lost = false;
     let complete = loop {
         match resp.chunk().await {
             Ok(Some(chunk)) => {
@@ -612,12 +620,12 @@ async fn request_observed(agent: Option<&str>, http: &reqwest::Client, label: &s
                 if let Some(operation)=operation{operation.result(&method,None,Some(("transporte_resultado_incerto",transport_kind(&e))));}
                 return Err(Failed::lost(transport(label, &e)));
             },
-            Err(_) => break false,
+            Err(_) => { lost = true; break false; }
         }
     };
     if !status.is_success() {
         if let Some(operation)=operation{operation.result(&method,Some(status.as_u16()),Some(("http_recusado","HTTPError")));}
-        return Err(Failed::refused(status, &raw, complete));
+        return Err(Failed { lost, ..Failed::refused(status, &raw, complete) });
     }
     let text = String::from_utf8_lossy(&raw);
     let result=if text.trim().is_empty(){Ok((status.as_u16(),None))}else{
@@ -693,10 +701,43 @@ mod connect_route_tests {
         let client = PeerClient::new(PeerBook::new(None)).with_connect_route();
         let cfg = PeerCfg { base_url: "https://lab.tail1.ts.net".into(), token: "dono".into(), connect: Some(ConnectRoute { url: "https://lab.acme.hangar.dev.br".into(), token: "aparelho".into() }) };
         assert_eq!(client.attempts("lab", &cfg, true)[0].0, Route::Saved);
-        let _ = client.after("lab", Route::Connect, "aparelho", true, true, Ok(())).await;
-        assert_eq!(client.attempts("lab", &cfg, true)[0].0, Route::Connect);
+        let unreached = || Err::<(), _>(Failed { unsent: true, ..Failed::sent(PeerError::Transport("lab inacessível".into())) });
+        let _ = client.after("lab", Route::Saved, "dono", false, true, unreached()).await;
+        assert_eq!(client.attempts("lab", &cfg, true)[0].0, Route::Connect, "sem depender do que o Connect respondeu");
         tokio::time::advance(CONNECT_RETRY).await;
         assert_eq!(client.attempts("lab", &cfg, true)[0].0, Route::Saved);
+        let _ = client.after("lab", Route::Saved, "dono", false, true, unreached()).await;
+        let refused = Failed::refused(reqwest::StatusCode::NOT_FOUND, b"{}", true);
+        let _ = client.after("lab", Route::Saved, "dono", true, false, Err::<(), _>(refused)).await;
+        assert_eq!(client.attempts("lab", &cfg, true)[0].0, Route::Saved, "o salvo respondeu");
+    }
+
+    #[tokio::test]
+    async fn an_error_answer_cut_midway_sends_the_next_call_to_the_saved_address() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let connect = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                let _ = stream.read(&mut [0; 4096]).await;
+                let _ = stream.write_all(b"HTTP/1.1 503 X\r\nContent-Length: 50\r\n\r\n{").await;
+            }
+        });
+        for secret in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("peers.json");
+            std::fs::write(&file, serde_json::json!({"lab": {"base_url": "https://lab.tail1.ts.net", "token": "dono",
+                "connect_url": format!("http://{connect}"), "connect_token": "aparelho", "connect_device": "abc"}}).to_string()).unwrap();
+            let client = PeerClient::new(PeerBook::new(Some(file))).with_connect_route();
+            if secret {
+                client.saved_down.lock().unwrap().insert("lab".into(), Instant::now());
+                assert!(client.send_secret(false, "lab", reqwest::Method::POST, "/x", None, 1024).await.is_err());
+            } else {
+                assert!(client.call("lab", reqwest::Method::GET, "/x", None).await.is_err());
+            }
+            let cfg = client.book.get("lab").unwrap();
+            assert_eq!(client.attempts("lab", &cfg, secret)[0].0, Route::Saved);
+        }
     }
 
     #[tokio::test]

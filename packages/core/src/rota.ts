@@ -303,11 +303,11 @@ async function decidir(s: Server, current: () => boolean): Promise<void> {
       preferred = discovered ?? (connected ? connect.url : null);
     }
   }
-  const agora = preferred ?? await others ?? (primaryConfirmed ? s.baseUrl : UNCONFIRMED_BASE);
+  const chosen = preferred ?? await others ?? (primaryConfirmed ? s.baseUrl : UNCONFIRMED_BASE);
   if (!current()) return;
-  setRoute(s.id, { base: agora, connection: connectionKey(s) });
-  if (agora !== anterior) {
-    const detalhe = agora === s.baseUrl ? 'principal' : agora === s.remote?.url ? 'tailscale' : agora === connect?.url ? 'connect' : 'rede_local';
+  setRoute(s.id, { base: chosen, connection: connectionKey(s) });
+  if (chosen !== anterior) {
+    const detalhe = chosen === s.baseUrl ? 'principal' : chosen === s.remote?.url ? 'tailscale' : chosen === connect?.url ? 'connect' : 'rede_local';
     registrarDiag({ evento: 'rota.escolhida', detalhe, ms: Date.now() - inicio }, s.baseUrl);
   }
 }

@@ -46,8 +46,7 @@ pub fn route_kind(address: &str) -> Option<RouteKind> {
     with(|t| t.get(&key)?.route.as_ref().map(|(_, kind)| *kind))
 }
 
-/// Há caminho até a porta do dono (esta máquina, rede local, Tailscale ou endereço salvo direto). O bilhete de página é
-/// recusado na porta do Connect e na do convidado; sem rota decidida, também não.
+/// Há caminho até a porta do dono; o Connect e o convidado recusam o bilhete de página.
 pub fn reaches_owner_port(address: &str) -> bool { key(address).and_then(|key| owner_base(&key)).is_some() }
 
 /// Base para o que o Connect recusa (bilhete de página, segredos do dono); sem caminho até a porta do dono, a rota em uso.
