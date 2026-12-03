@@ -907,7 +907,7 @@ pub struct Hangar {
     /// Perguntas dos outros membros do grupo respondidas pela aba Perguntas, por `servidor::nome`.
     member_asks: HashMap<String, questions::MemberAsk>,
     /// Contexto da pergunta desta sessão no painel, pela impressão da pergunta.
-    own_question_context: Option<(String, Option<Entity<TextViewState>>)>,
+    own_question_context: Option<(String, Entity<TextViewState>)>,
     ask_drafts: HashMap<String, AskDraft>,
     plans_dismissed: HashSet<String>,
     // Pergunta do transcript aceita pelo backend, por sessão: vale até o `tool_result`, mesmo trocando de seleção.

@@ -621,6 +621,8 @@ impl Hangar {
         if cuts.is_empty() { return None; }
         let picks = self.selected_key().and_then(|key| self.lettered_picks.get(&key)).filter(|p| p.message == id)
             .map(|p| p.picks.clone()).unwrap_or_default();
+        // A resposta inteira desenhada antes (turno em andamento) não fica de sobra: a citação procuraria nela.
+        self.rich.remove(id);
         let mut out = Vec::new();
         let mut from = 0;
         let pieces = cuts.into_iter().map(|(end, q)| (end, Some(q))).chain(std::iter::once((markdown.len(), None)));

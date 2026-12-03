@@ -248,7 +248,7 @@ impl Hangar {
         // Ao lado das perguntas do grupo, a desta sessão também leva nome e contexto, para se ler igual às outras.
         let own = form.zip(docked).map(|(form, ask)| {
             let name = self.open_group().map(|(current, _, _)| current.name).unwrap_or_default();
-            let context = self.own_context(&ask.fingerprint, cx).map(context_block);
+            let context = self.own_context(cx).map(context_block);
             div().flex_shrink_0().flex().flex_col().gap_2()
                 .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(name))
                 .children(context).child(form)
@@ -314,13 +314,15 @@ impl Hangar {
             .into_any_element()
     }
 
-    /// O texto que esta sessão escreveu antes da própria pergunta, montado uma vez por pergunta.
-    fn own_context(&mut self, fingerprint: &str, cx: &mut Context<Self>) -> Option<Entity<TextViewState>> {
-        if self.own_question_context.as_ref().is_none_or(|(seen, _)| seen != fingerprint) {
-            let view = member_context(&self.chat.events).map(|text| cx.new(|cx| TextViewState::markdown(&safe_markdown(&text), cx)));
-            self.own_question_context = Some((fingerprint.to_owned(), view));
+    /// O texto que esta sessão escreveu antes da própria pergunta, refeito quando esse texto muda: outra sessão com a
+    /// mesma pergunta, ou o histórico chegando depois dela, não reaproveita o de antes.
+    fn own_context(&mut self, cx: &mut Context<Self>) -> Option<Entity<TextViewState>> {
+        let text = member_context(&self.chat.events)?;
+        if self.own_question_context.as_ref().is_none_or(|(seen, _)| *seen != text) {
+            let view = cx.new(|cx| TextViewState::markdown(&safe_markdown(&text), cx));
+            self.own_question_context = Some((text, view));
         }
-        self.own_question_context.as_ref().and_then(|(_, view)| view.clone())
+        self.own_question_context.as_ref().map(|(_, view)| view.clone())
     }
 
     /// Campos de texto do formulário de um membro, refeitos quando a pergunta dele muda; sem rascunho nem ditado.
