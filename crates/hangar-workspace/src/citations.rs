@@ -461,16 +461,20 @@ fn ask(jsonl: Transcript<'_>, cited: &[String], mentioned: &[String]) -> (Value,
         .collect();
     (Value::Object(map), mentions)
 }
-/// O caminho pedido escrito como link `file://` codificado, lido como o cliente lê: sem host local, sem `#`/`?`,
-/// com `%XX` decodificado e parênteses equilibrados dentro do caminho. Só o caminho inteiro vale.
+/// O caminho pedido escrito como link `file://` codificado, lido como o cliente lê: destino inteiro (com espaço
+/// dentro de `<...>` ou antes do `)`), sem host local, sem `#`/`?`, sem `.`/`..` e com `%XX` decodificado.
+/// Só o caminho inteiro vale.
 fn cited_as_file_url(text: &str, path: &str) -> bool {
     text.match_indices("file://").any(|(at, scheme)| {
+        let angled = text[..at].ends_with('<');
         let rest = &text[at + scheme.len()..];
         let rest = rest.strip_prefix("localhost").unwrap_or(rest);
         let mut depth = 0usize;
         let end = rest
             .char_indices()
             .find(|&(_, c)| match c {
+                '>' | '\n' => true,
+                _ if angled => false,
                 '(' => {
                     depth += 1;
                     false
@@ -479,14 +483,14 @@ fn cited_as_file_url(text: &str, path: &str) -> bool {
                     depth -= 1;
                     false
                 }
-                _ => c == ')' || c.is_whitespace() || "\"\\]<>#?".contains(c),
+                _ => c == ')' || "\"\\]<".contains(c),
             })
             .map_or(rest.len(), |(end, _)| end);
-        let token = &rest[..end];
+        let token = rest[..end].split(['#', '?']).next().unwrap_or_default().trim_end();
         if !token.starts_with('/') || !token.contains('%') {
             return false;
         }
-        percent_decoded(token).is_some_and(|decoded| {
+        percent_decoded(&without_dot_segments(token)).is_some_and(|decoded| {
             let local = match decoded.as_bytes() {
                 [b'/', drive, b':', b'/', ..] if drive.is_ascii_alphabetic() => &decoded[1..],
                 _ => decoded.as_str(),
@@ -494,6 +498,20 @@ fn cited_as_file_url(text: &str, path: &str) -> bool {
             local == path
         })
     })
+}
+/// `.` e `..` (também `%2e`) saem como o parser de URL do cliente tira.
+fn without_dot_segments(path: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    for segment in path.split('/').skip(1) {
+        match segment.to_ascii_lowercase().as_str() {
+            "." | "%2e" => {}
+            ".." | ".%2e" | "%2e." | "%2e%2e" => {
+                kept.pop();
+            }
+            _ => kept.push(segment),
+        }
+    }
+    format!("/{}", kept.join("/"))
 }
 fn percent_decoded(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
@@ -730,6 +748,10 @@ mod tests {
         append(&jsonl, &row("/proj", "nada aqui"));
         append(&jsonl, &row("/proj/a", "[a](file:///home/u/%C3%81rea%20de%20trabalho/a%20(1).pdf#L2)"));
         assert_eq!(cited(&jsonl, &[path.clone(), sibling]), json!({path: ["/proj/a"]}));
+        let spaced = "/home/u/Área de trabalho/b.pdf".to_owned();
+        let parent = "/tmp/a b.pdf".to_owned();
+        append(&jsonl, &row("/proj/b", "[b](<file:///home/u/%C3%81rea de trabalho/b.pdf>) e [c](file:///tmp/sub/../a%20b.pdf \"t\")"));
+        assert_eq!(cited(&jsonl, &[spaced.clone(), parent.clone()]), json!({spaced: ["/proj/b"], parent: ["/proj/b"]}));
         let windows = "C:/Users/Ana Lu/x.pdf".to_owned();
         let rows = [row("/w", "[x](file:///C:/Users/Ana%20Lu/x.pdf)")];
         assert_eq!(cwds(Transcript::Rows(&rows), &[windows.clone()]), json!({windows: ["/w"]}));

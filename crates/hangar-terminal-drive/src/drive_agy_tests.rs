@@ -215,7 +215,8 @@ async fn agy_question_answer_drives_option_and_other_text() {
     let store = InteractionStore::default();
     store.bind(&binding).unwrap();
     let id = store.observe(&binding, &pending.target, Some(pending.semantic.clone())).unwrap().unwrap();
-    let io = Screens::texts(&[screen_1, screen_2, done]);
+    // A primeira leitura pode ser o quadro guardado; cursor e caixas vêm da segunda.
+    let io = Screens::texts(&[screen_1, screen_1, screen_2, done]);
     let reply = control(&t, &io, &store, "op1", "answer_questions", &json!({
         "interaction_id": id,
         "answers": [{"kind": "option", "indices": [1], "multi": false, "labels": ["SQLite"]}]
@@ -227,7 +228,8 @@ async fn agy_question_answer_drives_option_and_other_text() {
     let store = InteractionStore::default();
     store.bind(&binding).unwrap();
     let id = store.observe(&binding, &pending.target, Some(pending.semantic.clone())).unwrap().unwrap();
-    let io = Screens::texts(&[screen_1, screen_3, screen_3, done]);
+    let editor = "Qual banco usar?\n  1. Postgres\n  2. SQLite\n> 3. Other: \n\n  Enter Submit · Esc Cancel\n";
+    let io = Screens::texts(&[screen_1, screen_1, screen_3, editor, done]);
     let reply = control(&t, &io, &store, "op2", "answer_questions", &json!({
         "interaction_id": id,
         "answers": [{"kind": "text", "value": "Firebird", "labels": ["Firebird"]}]
@@ -235,12 +237,24 @@ async fn agy_question_answer_drives_option_and_other_text() {
     assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
     assert_eq!(io.keys(), ["Down", "Down", "Enter", "Firebird", "Enter"]);
 
+    // O Enter no "Other" não abriu o campo (tela igual): nada é digitado e o resultado fica incerto.
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending.target, Some(pending.semantic.clone())).unwrap().unwrap();
+    let io = Screens::texts(&[screen_1, screen_1, screen_3, screen_3]);
+    let reply = control(&t, &io, &store, "op2b", "answer_questions", &json!({
+        "interaction_id": id,
+        "answers": [{"kind": "text", "value": "Firebird", "labels": ["Firebird"]}]
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Unknown, "{}", reply.payload);
+    assert_eq!(io.keys(), ["Down", "Down", "Enter"]);
+
     // Avanço imediato para uma segunda pergunta confirma a entrega da primeira.
     let next_question = "Qual tema prefere?\n> 1. Escuro\n  2. Claro\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
     let store = InteractionStore::default();
     store.bind(&binding).unwrap();
     let id = store.observe(&binding, &pending.target, Some(pending.semantic.clone())).unwrap().unwrap();
-    let io = Screens::texts(&[screen_1, next_question]);
+    let io = Screens::texts(&[screen_1, screen_1, next_question]);
     let reply = control(&t, &io, &store, "op3", "answer_questions", &json!({
         "interaction_id": id,
         "answers": [{"kind": "option", "indices": [0], "multi": false, "labels": ["Postgres"]}]
@@ -251,7 +265,7 @@ async fn agy_question_answer_drives_option_and_other_text() {
     let store = InteractionStore::default();
     store.bind(&binding).unwrap();
     let id = store.observe(&binding, &pending.target, Some(pending.semantic)).unwrap().unwrap();
-    let io = Screens::texts(&[screen_1, screen_2, done]);
+    let io = Screens::texts(&[screen_1, screen_1, screen_2, done]);
     let reply = control(&t, &io, &store, "op4", "select", &json!({
         "interaction_id": id,
         "option": 2
@@ -268,7 +282,7 @@ async fn agy_question_answer_drives_option_and_other_text() {
     store.bind(&binding).unwrap();
     let id = store.observe(&binding, &multi_pending.target, Some(multi_pending.semantic)).unwrap().unwrap();
     let multi_2_marked = "Quais módulos?\n  1. [ ] Back\n> 2. [x] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
-    let io = Screens::texts(&[multi_1, multi_2, multi_2_marked]);
+    let io = Screens::texts(&[multi_1, multi_1, multi_2, multi_2_marked]);
     let reply = control(&t, &io, &store, "op5", "select", &json!({
         "interaction_id": id,
         "option": 2
@@ -340,7 +354,8 @@ async fn agy_question_multi_answer_left_open_is_not_accepted_and_other_text_is_o
     let store = InteractionStore::default();
     store.bind(&binding).unwrap();
     let id = store.observe(&binding, &pending.target, Some(pending.semantic)).unwrap().unwrap();
-    let io = Screens::texts(&[single, on_other, on_other, &screen("idle.txt")]);
+    let editor = "Qual banco usar?\n  1. Postgres\n  2. SQLite\n> 3. Other: \n\n  Enter Submit · Esc Cancel\n";
+    let io = Screens::texts(&[single, single, on_other, editor, &screen("idle.txt")]);
     let reply = control(&t, &io, &store, "op2", "answer_questions", &json!({
         "interaction_id": id,
         "answers": [{"kind": "text", "value": "Firebird\ncom réplica", "labels": ["Firebird"]}]

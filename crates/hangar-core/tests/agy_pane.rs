@@ -114,6 +114,11 @@ fn agy_question_separates_ask_question_from_permissions_and_extracts_other() {
     assert_eq!(agy_question(&fixture("terms.txt")), None);
     assert_eq!(agy_question(&fixture("onboarding-colors.txt")), None);
     assert_eq!(agy_question("Qual?\n> 4. A\n  5. B\n  6. Other\n\n  ↑/↓ Navigate · Enter Select\n"), None, "lista rolada");
+    assert_eq!(agy_question("Qual?\n> 1. A\n  3. B\n  4. Other\n\n  ↑/↓ Navigate · Enter Select\n"), None, "numeração com buraco");
+    let allow = agy_question("Allow the cache to be cleared?\n> 1. Yes\n  2. No, cancel\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n");
+    assert_eq!(allow.map(|q| q.options), Some(vec!["Yes".to_owned(), "No, cancel".to_owned()]), "título com Allow sem o marcador é pergunta");
+    let wrapped = agy_question("saída anterior\n\nWhich database should we use for the audit logs\nin production?\n> 1. Postgres\n  2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n");
+    assert_eq!(wrapped.map(|q| q.question).as_deref(), Some("Which database should we use for the audit logs in production?"));
 
     let single = "Requesting permission for:\n  old command\n────────────────────\nQual banco de dados prefere?\n> 1. (Recommended) Postgres\n  2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
     assert_eq!(agy_question(single), Some(AgyQuestion {

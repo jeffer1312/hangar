@@ -776,6 +776,11 @@ fn agy_option(line: &str) -> Option<String> {
     OPTION.captures(line).map(|c| c[1].to_owned())
 }
 
+fn agy_option_number(line: &str) -> Option<usize> {
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| terminal_regex(r"^\s*>?\s*(\d+)\.\s"));
+    NUMBER.captures(line).and_then(|c| c[1].parse().ok())
+}
+
 fn agy_is_other_option(option: &str) -> bool {
     let lower = trim(option).to_ascii_lowercase();
     lower == "other"
@@ -807,14 +812,10 @@ fn agy_is_permission_menu(lines: &[&str], above: usize, question: &str, options:
     if lines[block_start..above].iter().any(|l| trim(l) == "Requesting permission for:") {
         return true;
     }
+    // Sem o marcador, o título sozinho não basta: "Allow the cache to be cleared?" é pergunta comum.
     let q_lower = question.to_ascii_lowercase();
-    if q_lower.starts_with("run this command")
-        || q_lower.starts_with("allow ")
-        || q_lower.starts_with("permitir")
-    {
-        return true;
-    }
-    options.iter().any(|opt| {
+    let titled = q_lower.starts_with("run this command") || q_lower.starts_with("allow ") || q_lower.starts_with("permitir");
+    titled && options.iter().any(|opt| {
         let lower = opt.to_ascii_lowercase();
         lower.starts_with("yes, run command")
             || lower.starts_with("yes, and always allow")
@@ -838,11 +839,18 @@ pub fn agy_question(pane: &str) -> Option<AgyQuestion> {
     while start > 0 && agy_option(lines[start - 1]).is_some() { start -= 1; }
     let raw_options: Vec<String> = lines[start..end].iter().filter_map(|l| agy_option(l)).collect();
     if raw_options.len() < 2 { return None; }
-    // Lista rolada (não começa em "1."): a posição na tela não é o número da opção, e o cartão perderia opções.
-    if !trim(lines[start]).trim_start_matches('>').trim_start().starts_with("1.") { return None; }
+    // A linha na tela tem de ser o número da opção (1, 2, 3…): lista rolada ou com buraco vira menu comum.
+    if !lines[start..end].iter().enumerate().all(|(row, line)| agy_option_number(line) == Some(row + 1)) { return None; }
     let above = lines[..start].iter().rposition(|l| !trim(l).is_empty())?;
-    let question = trim(lines[above]).to_owned();
-    if question.is_empty() || agy_is_permission_menu(&lines, above, &question, &raw_options) {
+    // O enunciado longo quebra em várias linhas: junta o parágrafo até a linha em branco ou o separador.
+    let mut first = above;
+    while first > 0 && above - first < 5 {
+        let prev = trim(lines[first - 1]);
+        if prev.is_empty() || agy_is_separator(prev) || prev == "Requesting permission for:" { break; }
+        first -= 1;
+    }
+    let question = lines[first..=above].iter().map(|l| trim(l)).collect::<Vec<_>>().join(" ");
+    if question.is_empty() || agy_is_permission_menu(&lines, first, trim(lines[first]), &raw_options) {
         return None;
     }
     let mut multi_select = false;

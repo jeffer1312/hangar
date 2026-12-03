@@ -1152,6 +1152,7 @@ fn agy_question_still_open(pane: &str, question: &hangar_core::terminal_state::A
         now.question == question.question
             && now.options == question.options
             && now.other_option == question.other_option
+            && now.multi_select == question.multi_select
     })
 }
 
@@ -1211,8 +1212,11 @@ async fn agy_answer(
     if expected.target.kind != InteractionKind::Question {
         return Err(failure("other_terminal_picker_unavailable"));
     }
-    let mut frame = control.frame(true, false).await?;
-    let question = verify_agy_question(&expected, &frame)?;
+    let first_frame = control.frame(true, false).await?;
+    let question = verify_agy_question(&expected, &first_frame)?;
+    // O primeiro quadro pode ser o da última rodada do observador: cursor e caixas vêm da tela de agora.
+    let mut frame = control.frame(false, false).await?;
+    let _ = verify_agy_question(&expected, &frame)?;
     let supplied = payload["answers"]
         .as_array()
         .filter(|a| a.len() == 1)
@@ -1251,8 +1255,6 @@ async fn agy_answer(
                 let differs = |shown: &hangar_core::terminal_state::AgyQuestion, index: usize| {
                     shown.checked.get(index).copied().unwrap_or(false) != wanted.contains(&index)
                 };
-                // O primeiro quadro pode ser o da última rodada do observador, de antes de um `/select` marcar uma caixa.
-                frame = control.frame(false, false).await?;
                 for index in 0..question.options.len() {
                     if differs(&verify_agy_question(&expected, &frame)?, index) {
                         frame = agy_move_cursor(control, &expected, frame, menu_row(index)).await?;
@@ -1297,8 +1299,12 @@ async fn agy_answer(
             let _ = verify_agy_question(&expected, &frame)?;
             control.write("Enter", false, false).await?;
             control.pause(SETTLE, false).await?;
-            // Confirma antes de digitar o texto livre que o terminal ainda exibe a mesma pergunta (não mudou para outra).
             let typing_frame = control.frame(false, false).await?;
+            // Tela igual depois do Enter: o campo do "Other" não abriu, e o texto cairia no seletor.
+            if typing_frame.text == frame.text {
+                return Ok(control.unknown("erro_sem_confirmacao_resposta"));
+            }
+            // Confirma antes de digitar o texto livre que o terminal ainda exibe a mesma pergunta (não mudou para outra).
             let normalized_q = question.question.split_whitespace().collect::<Vec<_>>().join(" ");
             let normalized_pane = typing_frame.text.split_whitespace().collect::<Vec<_>>().join(" ");
             let changed_question = hangar_core::terminal_state::agy_question(&typing_frame.text)
@@ -1371,6 +1377,8 @@ async fn agy_select_question(
         if question.other_option.is_some_and(|other| other <= row) {
             row += 1;
         }
+        // Cursor e caixas da tela de agora, não do quadro guardado antes do `/select` anterior.
+        frame = control.frame(false, false).await?;
         frame = agy_move_cursor(control, &expected, frame, row).await?;
         let before = verify_agy_question(&expected, &frame)?.checked.get(index).copied();
         control.write("Space", false, false).await?;
