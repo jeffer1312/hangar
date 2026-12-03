@@ -29,8 +29,7 @@ pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, 
     let question = state.question.as_deref()?.trim();
     let plan_prompt = question.starts_with("Claude has written up a plan")
         || question == "Would you like to proceed?"
-        || question == "Ready to code?"
-        || (provider == "antigravity" && agy_plan_prompt(question));
+        || question == "Ready to code?";
     if pending.is_none() && !plan_prompt { return None; }
     let mut answered = HashSet::new();
     for event in events.iter().rev() {
@@ -51,13 +50,6 @@ pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, 
     serde_json::to_string(pending).unwrap_or_default().hash(&mut hash);
     Some(PlanReview { tool_id: format!("pending:{:x}", hash.finish()), plan: text(pending.get("plan")).unwrap_or_default(),
         path: text(pending.get("path")), file_candidates: Vec::new() })
-}
-
-/// Palavra inteira: "explain" e `implementation_plan.md` não são o pedido de aprovação do plano.
-fn agy_plan_prompt(question: &str) -> bool {
-    question.split_whitespace()
-        .map(|word| word.trim_matches(|c: char| !c.is_alphanumeric()).to_ascii_lowercase())
-        .any(|word| word == "plan" || word == "proceed")
 }
 
 fn confirmed_plan_paths(events: &[ChatEvent], exit_id: &str) -> Vec<String> {
@@ -109,7 +101,10 @@ impl Ask {
     pub fn codex(&self) -> bool { self.payload.provider.as_deref() == Some("codex") }
     pub fn antigravity(&self) -> bool { self.payload.provider.as_deref() == Some("antigravity") }
     pub fn allows_text(&self, item: &AskItem) -> bool {
-        if self.codex() || self.antigravity() { item.is_other || item.options.is_empty() } else { true }
+        if self.codex() { item.is_other || item.options.is_empty() }
+        // No agy, Enter na linha "Other" de uma múltipla escolha envia o menu inteiro: não há campo para digitar.
+        else if self.antigravity() { (item.is_other && !item.multi_select) || item.options.is_empty() }
+        else { true }
     }
     pub fn allows_chat(&self) -> bool { !self.codex() && !self.antigravity() }
 }
@@ -631,6 +626,8 @@ mod tests {
         assert!(!agy_no_other.allows_chat());
         let agy_with_other = ask(Some("antigravity"), None, vec![item(false, true, &["A", "B"])]);
         assert!(agy_with_other.allows_text(&agy_with_other.payload.questions[0]));
+        let agy_multi_other = ask(Some("antigravity"), None, vec![item(true, true, &["A", "B"])]);
+        assert!(!agy_multi_other.allows_text(&agy_multi_other.payload.questions[0]));
 
         let events = vec![tool("tool_use", "agy:3:0", "ExitPlanMode", json!({"plan": "1. Fazer A\n2. Fazer B"}))];
         let state = crate::api::dto::SessionState {
@@ -642,7 +639,7 @@ mod tests {
         let review = plan_review(&events, &state, "antigravity").expect("plano do Antigravity deve abrir revisão");
         assert_eq!(review.tool_id, "agy:3:0");
         assert_eq!(review.plan, "1. Fazer A\n2. Fazer B");
-        for other in ["Do you want me to explain the changes?", "Allow write to implementation_plan.md?"] {
+        for other in ["Do you want me to explain the changes?", "Allow write to implementation_plan.md?", "Do you want to proceed with this command?", "Permitir: Update the plan?"] {
             let state = crate::api::dto::SessionState { question: Some(other.into()), ..state.clone() };
             assert!(plan_review(&events, &state, "antigravity").is_none(), "{other}");
         }

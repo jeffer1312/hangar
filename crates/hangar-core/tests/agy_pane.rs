@@ -113,6 +113,7 @@ fn agy_question_separates_ask_question_from_permissions_and_extracts_other() {
     assert_eq!(agy_question(&fixture("permission.txt")), None);
     assert_eq!(agy_question(&fixture("terms.txt")), None);
     assert_eq!(agy_question(&fixture("onboarding-colors.txt")), None);
+    assert_eq!(agy_question("Qual?\n> 4. A\n  5. B\n  6. Other\n\n  ↑/↓ Navigate · Enter Select\n"), None, "lista rolada");
 
     let single = "Requesting permission for:\n  old command\n────────────────────\nQual banco de dados prefere?\n> 1. (Recommended) Postgres\n  2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
     assert_eq!(agy_question(single), Some(AgyQuestion {

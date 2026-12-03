@@ -543,7 +543,7 @@ fn citation_line(tail: &str) -> (Option<u32>, usize) {
 }
 
 fn inline_reference(value: &str, link: bool) -> Option<CodeReference> {
-    let value = link_destination(value);
+    let value = if link { link_destination(value) } else { value.strip_prefix('<').and_then(|s| s.strip_suffix('>')).unwrap_or(value) };
     if value.is_empty() || value.starts_with(['#', '?']) { return None; }
     if link && let Some((path, line)) = parse_file_url(value) {
         return Some(CodeReference { path, line, start: 0, end: value.len() });

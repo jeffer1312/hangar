@@ -1274,6 +1274,10 @@ async fn agy_answer(
             }
         }
         Some("text") => {
+            // Na múltipla escolha, Enter na linha "Other" envia o menu, e o texto iria ao agente como mensagem nova.
+            if question.multi_select {
+                return Err(failure("invalid_answers"));
+            }
             let other_row = question
                 .other_option
                 .ok_or_else(|| failure("invalid_answers"))?;
@@ -1368,9 +1372,16 @@ async fn agy_select_question(
             row += 1;
         }
         frame = agy_move_cursor(control, &expected, frame, row).await?;
-        let _ = verify_agy_question(&expected, &frame)?;
+        let before = verify_agy_question(&expected, &frame)?.checked.get(index).copied();
         control.write("Space", false, false).await?;
         control.pause(SETTLE, true).await?;
+        let after = control.frame(false, true).await?;
+        let flipped = hangar_core::terminal_state::agy_question(&after.text)
+            .and_then(|now| now.checked.get(index).copied())
+            .is_some_and(|now| Some(now) != before);
+        if !flipped {
+            return Ok(control.unknown("erro_sem_confirmacao_resposta"));
+        }
         return Ok(control.reply(
             RuntimeDisposition::Accepted,
             json!({"ok":true,"submitted":false}),

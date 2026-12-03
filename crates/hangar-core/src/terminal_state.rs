@@ -838,6 +838,8 @@ pub fn agy_question(pane: &str) -> Option<AgyQuestion> {
     while start > 0 && agy_option(lines[start - 1]).is_some() { start -= 1; }
     let raw_options: Vec<String> = lines[start..end].iter().filter_map(|l| agy_option(l)).collect();
     if raw_options.len() < 2 { return None; }
+    // Lista rolada (não começa em "1."): a posição na tela não é o número da opção, e o cartão perderia opções.
+    if !trim(lines[start]).trim_start_matches('>').trim_start().starts_with("1.") { return None; }
     let above = lines[..start].iter().rposition(|l| !trim(l).is_empty())?;
     let question = trim(lines[above]).to_owned();
     if question.is_empty() || agy_is_permission_menu(&lines, above, &question, &raw_options) {

@@ -267,7 +267,8 @@ async fn agy_question_answer_drives_option_and_other_text() {
     let store = InteractionStore::default();
     store.bind(&binding).unwrap();
     let id = store.observe(&binding, &multi_pending.target, Some(multi_pending.semantic)).unwrap().unwrap();
-    let io = Screens::texts(&[multi_1, multi_2]);
+    let multi_2_marked = "Quais módulos?\n  1. [ ] Back\n> 2. [x] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
+    let io = Screens::texts(&[multi_1, multi_2, multi_2_marked]);
     let reply = control(&t, &io, &store, "op5", "select", &json!({
         "interaction_id": id,
         "option": 2
@@ -319,6 +320,18 @@ async fn agy_question_multi_answer_left_open_is_not_accepted_and_other_text_is_o
     }), None).await.unwrap().reply;
     assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
     assert_eq!(io.keys(), ["Enter"]);
+
+    // Texto livre numa múltipla escolha não aperta nada: Enter no "Other" enviaria o menu.
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending_multi.target, Some(pending_multi.semantic.clone())).unwrap().unwrap();
+    let io = Screens::texts(&[multi]);
+    let result = control(&t, &io, &store, "op1c", "answer_questions", &json!({
+        "interaction_id": id,
+        "answers": [{"kind": "text", "value": "Mobile", "labels": ["Mobile"]}]
+    }), None).await;
+    assert!(result.is_err());
+    assert!(io.keys().is_empty());
 
     // O campo da resposta é multilinha; o "Other" do agy recebe uma linha só.
     let single = "Qual banco usar?\n> 1. Postgres\n  2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
