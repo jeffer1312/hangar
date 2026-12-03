@@ -804,18 +804,42 @@ impl Engine {
     }
 
     fn idle(&self) -> bool {
-        // A reaprovação antecipada vencida fica para receber a resposta tardia. Ela só mexe nos
-        // hooks da configuração, enquanto pedidos de turno continuam exigindo confirmação.
         self.deliverable()
-            && self.rpc.values().all(|rpc| {
-                rpc.timed_out
-                    && matches!(rpc.method.as_str(), "hooks/list" | "config/batchWrite")
-                    && rpc.continuation.as_ref().is_some_and(|next| {
-                        next["kind"] == "hook_trust" && next["early"] == true
-                    })
-            })
+            && self.rpc.values().all(idle_rpc)
             && self.answering.is_empty()
             && self.async_questions.pending.is_empty()
+    }
+
+    /// Por que a compactação espera, na ordem de `idle`: o código vai ao diário e a frase à tela.
+    /// Uma condição nova em `idle` sem frase aqui cai em `codex_compact_busy`.
+    fn compact_blocker(&self) -> RuntimeError {
+        let refuse = |code:&str,message:&str| RuntimeError::new(code,message);
+        // Com terminal não há Recarregar: o servidor recusa o reinício.
+        let restart = if self.headless { "recarregue a sessão" } else { "feche e reabra a sessão" };
+        if !self.alive { return refuse("codex_compact_not_alive",&format!("O Codex não está de pé; {restart} antes de compactar.")); }
+        if self.in_progress { return refuse("codex_compact_turn_running","Espere o Codex terminar o turno antes de compactar."); }
+        if !self.headless && !self.subscribed {
+            return refuse("codex_compact_unsubscribed","O Hangar ainda não acompanha esta conversa no Codex; tente de novo em instantes.");
+        }
+        if !self.sendable() { return refuse("codex_compact_not_ready","O Codex ainda está abrindo a conversa; tente de novo em instantes."); }
+        if !self.server_requests.is_empty() { return refuse("codex_compact_request_open","Responda à pergunta ou à permissão aberta antes de compactar."); }
+        if !self.lost_requests.is_empty() {
+            return refuse("codex_compact_request_lost",&format!("Um pedido do Codex ficou sem resposta registrada; {restart} antes de compactar."));
+        }
+        if self.shown_async().is_some() { return refuse("codex_compact_async_question","Responda à pergunta do Codex antes de compactar."); }
+        if !self.async_questions.pending.is_empty() {
+            return refuse("codex_compact_async_answer",&format!("A resposta a uma pergunta do Codex ainda não foi confirmada; tente de novo em instantes ou {restart}."));
+        }
+        if !self.answering.is_empty() { return refuse("codex_compact_answering","Uma resposta ainda está sendo entregue ao Codex; tente de novo em instantes."); }
+        if !self.skill_preparations.is_empty() { return refuse("codex_compact_skill_preparing","O Codex ainda está preparando uma skill; tente de novo em instantes."); }
+        if self.permission_resync || self.permission_restarting {
+            return refuse("codex_compact_permission_change","A troca de permissão ainda não terminou; tente de novo em instantes.");
+        }
+        if let Some(rpc) = self.rpc.values().find(|rpc|!idle_rpc(rpc)) {
+            let late = if rpc.timed_out { " há mais de 30 s" } else { "" };
+            return refuse("codex_compact_rpc_pending",&format!("O Codex não respondeu a {}{late}; tente de novo em instantes ou {restart}.",rpc.method));
+        }
+        refuse("codex_compact_busy","Espere o Codex terminar e responda às perguntas antes de compactar.")
     }
 
     pub fn forget_policy(&mut self,request_id:&RequestId) {
@@ -1763,7 +1787,7 @@ impl Engine {
             }
             OperationKind::Compact => {
                 // Sem assinatura o fim da compactação não chega e a sessão ficaria "Compactando…".
-                if !self.idle() || !self.headless && !self.subscribed { return Err(error("espere o Codex terminar e responda às perguntas antes de compactar")); }
+                if !self.idle() || !self.headless && !self.subscribed { return Err(self.compact_blocker()); }
                 self.send(id,ClientRequest::ThreadCompactStart(wire::ThreadCompactStartParams { thread_id:self.thread_id.clone() }),None,&mut effects);
             }
             OperationKind::Clear => {
@@ -3005,6 +3029,13 @@ fn is_slash_rpc(rpc:&Rpc) -> bool {
 }
 
 fn subscribe_rpc(rpc:&Rpc) -> bool { rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "subscribe") }
+
+/// A reaprovação antecipada vencida fica para receber a resposta tardia. Ela só mexe nos hooks da
+/// configuração, enquanto pedidos de turno continuam exigindo confirmação.
+fn idle_rpc(rpc:&Rpc) -> bool {
+    rpc.timed_out && matches!(rpc.method.as_str(),"hooks/list" | "config/batchWrite")
+        && rpc.continuation.as_ref().is_some_and(|next|next["kind"] == "hook_trust" && next["early"] == true)
+}
 /// O `turn/start` de uma mensagem comum (a resposta assíncrona tem continuação).
 fn input_turn(rpc:&Rpc) -> bool { rpc.method == "turn/start" && rpc.continuation.is_none() }
 /// Operação de cima de uma leitura de catálogo de skills: sem ela nada foi escrito no turno.

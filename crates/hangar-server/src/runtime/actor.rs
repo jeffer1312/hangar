@@ -1165,7 +1165,7 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
             }
             // Compactar também abre trabalho no app-server: recusa como o motor recusa com a sessão ocupada.
             if turn_hold.is_some() && pending.command.kind == OperationKind::Compact {
-                fail_root(&mut roots,&id,RuntimeError::new(TURN_HOLD_BUSY,"espere o Codex terminar e responda às perguntas antes de compactar"));
+                fail_root(&mut roots,&id,RuntimeError::new(TURN_HOLD_BUSY,"A sessão está no meio de uma troca (modo, conta ou reabertura); tente compactar quando terminar."));
                 continue;
             }
             let message = matches!(pending.command.kind,OperationKind::Input | OperationKind::Steer);
@@ -2628,7 +2628,9 @@ async fn run(mut target:RuntimeTarget,queue:QueueActor,connection:Option<Runtime
                         let written = began_writing(&native,&attempts,&preparing,id);
                         let unsent = !written && matches!(pending.command.kind,OperationKind::Input | OperationKind::Steer | OperationKind::DispatchAsyncAnswer)
                             && !rowless(&target.provider,&pending.command);
-                        if crate::warn_limit::allow(Some(&target.key),"deadline") {
+                        // O compactar recusado já respondeu com o motivo: o aviso de "sem resposta" seria falso.
+                        let refused = pending.error.is_some() && pending.command.kind == OperationKind::Compact;
+                        if !refused && crate::warn_limit::allow(Some(&target.key),"deadline") {
                             tracing::warn!(key=%target.key,session=%target.name,operation=%id,unsent,"operação sem resposta em 30 s");
                         }
                         let disposition = if unsent { Disposition::Deferred } else if !written && rowless(&target.provider,&pending.command) { Disposition::Rejected } else { Disposition::Unknown };

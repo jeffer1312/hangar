@@ -441,8 +441,9 @@ export function ChatBody({ serverId, name, askFallback, onBack, deepStack, onOpe
   // Recarregar (Claude): recicla o processo na mesma conversa pra reler MCP/hooks/settings; com
   // terminal, o pane reabre com o comando de hoje. O motivo só existe sem terminal (vem do `state`);
   // sem motivo a ação fica só no "⋯".
-  const recarregavel = currentSession?.provider === 'claude';
   const semTerminal = !!(stateEvent?.headless ?? currentSession?.headless);
+  // Codex com terminal: o servidor recusa o reinício.
+  const recarregavel = currentSession?.provider === 'claude' || (currentSession?.provider === 'codex' && semTerminal);
   // Só o stream da sessão diz `dead`: aí não há para quem escrever, o composer vira o aviso.
   const dead = stateEvent?.state === 'dead';
   useEffect(() => {
