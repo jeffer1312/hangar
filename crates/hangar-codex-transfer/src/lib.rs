@@ -309,15 +309,12 @@ fn resolve_limits(raw: &Value, config: &Value, extended: bool) -> Result<ModelLi
     }
     if !config["model_context_window"].is_null() {
         let configured = positive(&config["model_context_window"])?;
-        if extended {
-            // O 1M do Hangar vale só até o teto do modelo; sem teto conhecido, fica na janela dele.
-            window = configured.min(maximum.unwrap_or(window));
+        // Sem metadados do modelo, só a janela escrita no config.toml passa do fallback; o 1M do Hangar fica nele.
+        window = if raw_window_missing && !extended {
+            configured
         } else {
-            if !raw_window_missing && maximum.is_none() && configured > window {
-                return Err(unknown());
-            }
-            window = configured.min(maximum.unwrap_or(configured));
-        }
+            configured.min(maximum.unwrap_or(window))
+        };
     }
     let percent = if raw["effective_context_window_percent"].is_null() {
         FALLBACK_EFFECTIVE_PCT
