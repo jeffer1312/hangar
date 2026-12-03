@@ -887,7 +887,7 @@ pub const MCP_CAUSES: &[&str] = &[
 pub const CLIENT_CODES: &[&str] = &[
     "route_timeout", "aborted", "type_error", "panic", "rede", "timeout", "silencio", "servidor_fechou", "abertura",
     "http_4xx", "http_5xx", "primeiro_quadro_timeout", "stream_fechado", "stream_interrompido", "json_invalido",
-    "produtor_falhou", "conexao", "sincronia", "par_attach",
+    "produtor_falhou", "conexao", "sincronia", "par_attach", "page",
     "http_2xx", "http_3xx", "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410",
     "http_413", "http_422", "http_429", "http_500", "http_501", "http_502", "http_503", "http_504",
     "js_error", "cancelled", "network", "erro", "server_parked", "server_identity_unconfirmed",
