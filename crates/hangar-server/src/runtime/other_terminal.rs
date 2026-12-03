@@ -216,6 +216,10 @@ mod tests {
             "view": {"public_state": {"state": "idle"}}
         }));
 
+        // Sem observação válida (`None`), nunca autoriza desistir nem soltar a barreira.
+        confirm(&target, &queue, &receipt, &snapshots, None).await.unwrap();
+        assert!(queue.snapshot().await.unwrap().terminal_write_blocked(&target.binding.conversation));
+
         // Com texto ainda preso no composer, não desiste nem solta a barreira.
         let busy_frame = OtherFrame::from_styled(
             "──────────────────────────────\n> mensagem incerta\n──────────────────────────────\n? for shortcuts   auto · Gemini 4 Neon · high\n".into()
@@ -413,6 +417,7 @@ impl OtherHandle {
             )));
             let mut tick = Box::pin(tokio::time::sleep(Duration::ZERO));
             let mut interested = false;
+            let mut observed_at: Option<tokio::time::Instant> = None;
             let flight = Arc::new(AtomicBool::new(false));
             loop {
                 let message = tokio::select! {
@@ -421,15 +426,24 @@ impl OtherHandle {
                         let next=options.preview.as_ref().is_some_and(|preview|preview.interested(&target));
                         if interested && !next {if let Some(preview)=&options.preview {preview.forget(&target);}let mut value=live.borrow().as_deref().cloned().unwrap_or_default();value.preview.clear();value.preview_flags=None;live.send_replace(Some(Arc::new(value)));}
                         interested=next;
-                        if let Err(error)=observer.round(&target,&options,&io,&live,&snapshots,&frames,interested).await {
-                            tracing::warn!(code=%error.code,"observação sem prova; conserva o último retrato");
-                            if matches!(error.code.as_str(),"other_terminal_life_changed"|"other_terminal_conversation_changed"|"other_terminal_conversation_unavailable") && !flight.swap(true,Ordering::SeqCst) {
-                                if let Some(registry)=options.registry.as_ref().and_then(std::sync::Weak::upgrade) {let name=target.name.clone();let flight=flight.clone();tokio::spawn(async move {let _=registry.reconcile_other(&name).await;flight.store(false,Ordering::SeqCst);});}else{flight.store(false,Ordering::SeqCst);}
+                        let round_ok = match observer.round(&target,&options,&io,&live,&snapshots,&frames,interested).await {
+                            Ok(()) => {
+                                observed_at = Some(tokio::time::Instant::now());
+                                true
                             }
-                        }
+                            Err(error) => {
+                                observed_at = None;
+                                tracing::warn!(code=%error.code,"observação sem prova; conserva o último retrato");
+                                if matches!(error.code.as_str(),"other_terminal_life_changed"|"other_terminal_conversation_changed"|"other_terminal_conversation_unavailable") && !flight.swap(true,Ordering::SeqCst) {
+                                    if let Some(registry)=options.registry.as_ref().and_then(std::sync::Weak::upgrade) {let name=target.name.clone();let flight=flight.clone();tokio::spawn(async move {let _=registry.reconcile_other(&name).await;flight.store(false,Ordering::SeqCst);});}else{flight.store(false,Ordering::SeqCst);}
+                                }
+                                false
+                            }
+                        };
                         let frame=frames.borrow().clone();
                         if let Err(error)=dispatch::drain(&target,&queue,&options,&io,&snapshots,frame.as_deref(), &mut deferred_episode).await {tracing::warn!(code=%error.code,"drenagem espera prova; não redigita");}
-                        let _=confirm(&target,&queue,&receipt,&snapshots,frame.as_deref()).await;
+                        let confirm_frame = round_ok.then_some(frame.as_deref()).flatten();
+                        let _=confirm(&target,&queue,&receipt,&snapshots,confirm_frame).await;
                         let cadence=if interested {Duration::from_millis(if live.borrow().as_ref().is_some_and(|state|state.public_state["state"]=="working") {150}else{750})}else{options.tick};
                         tick.as_mut().reset(tokio::time::Instant::now()+cadence);
                         continue;
@@ -622,7 +636,9 @@ impl OtherHandle {
                     Message::Query { kind, response } => {
                         let value = match kind.as_str() {
                             "confirm" => {
-                                let frame = frames.borrow().clone();
+                                let fresh_limit = options.tick.saturating_mul(2).max(Duration::from_secs(5));
+                                let fresh = observed_at.is_some_and(|at| at.elapsed() <= fresh_limit);
+                                let frame = fresh.then(|| frames.borrow().clone()).flatten();
                                 confirm(&target, &queue, &receipt, &snapshots, frame.as_deref()).await
                             }
                             "drain" => {
@@ -1135,7 +1151,8 @@ async fn confirm(
                 }
             }
         }
-    } else if matches!(target.provider, hangar_transcript::Provider::Kimi | hangar_transcript::Provider::Antigravity)
+    } else if (target.provider == hangar_transcript::Provider::Kimi
+        || (target.provider == hangar_transcript::Provider::Antigravity && frame.is_some()))
         && public_state.as_deref() != Some("working")
         && state.unproved_due(sample.epoch_s, UNPROVED_GIVE_UP_AFTER)
     {

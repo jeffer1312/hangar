@@ -226,9 +226,8 @@ fn mcp_tool(args: &Args) -> Option<(String, Args)> {
     }
     let input = match args.get("Arguments") {
         Some(Value::Object(map)) => map.clone(),
-        Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok()
-            .and_then(|v| v.as_object().cloned())
-            .unwrap_or_default(),
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok()?
+            .as_object()?.clone(),
         None | Some(Value::Null) => Args::new(),
         Some(_) => return None,
     };
@@ -373,5 +372,9 @@ mod tests {
             call("call_mcp_tool", json!({"ServerName": "", "ToolName": "sessions"})),
             ("call_mcp_tool".to_owned(), json!({"ServerName": "", "ToolName": "sessions"}))
         );
+        for bad in ["{incompleto", "[]", "\"texto\""] {
+            let args = json!({"ServerName": "hangar", "ToolName": "html_render", "Arguments": bad});
+            assert_eq!(call("call_mcp_tool", args.clone()), ("call_mcp_tool".to_owned(), args));
+        }
     }
 }
