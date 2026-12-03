@@ -31,6 +31,8 @@ pub(super) struct ReaderImages {
     cache: Arc<std::sync::Mutex<State>>,
     budget: usize,
     in_use: Duration,
+    /// Uma poda agendada por documento: sem isso, cada imagem acima do teto abriria a sua cadeia de podas.
+    trim_pending: Arc<std::sync::atomic::AtomicBool>,
     // O servidor tem 8 vagas de leitura e recusa o excedente na hora; a falha ficaria guardada no cache.
     fetches: Arc<tokio::sync::Semaphore>,
 }
@@ -41,7 +43,7 @@ impl Default for ReaderImages {
 
 impl ReaderImages {
     fn with_budget(budget: usize, in_use: Duration) -> Self {
-        Self { cache: Arc::default(), budget, in_use, fetches: Arc::new(tokio::sync::Semaphore::new(4)) }
+        Self { cache: Arc::default(), budget, in_use, trim_pending: Arc::default(), fetches: Arc::new(tokio::sync::Semaphore::new(4)) }
     }
 
     /// Expulsa as menos recentes até caber no teto, poupando `keep` e as desenhadas há menos de `in_use`. Diz se ainda
@@ -65,8 +67,12 @@ impl ReaderImages {
     /// A poda de novo, depois que a proteção das imagens na tela venceu. Diz se ainda passou do teto: quem chama agenda
     /// outra para depois de `in_use`.
     pub fn trim(&self) -> bool {
+        self.trim_pending.store(false, std::sync::atomic::Ordering::SeqCst);
         self.cache.lock().is_ok_and(|mut state| Self::evict(&mut state, self.budget, self.in_use, None))
     }
+
+    /// Reserva a vez de agendar a poda; `false` quando já há uma agendada.
+    pub fn claim_trim(&self) -> bool { !self.trim_pending.swap(true, std::sync::atomic::Ordering::SeqCst) }
 
     pub fn in_use(&self) -> Duration { self.in_use }
 
@@ -105,7 +111,7 @@ impl ReaderImages {
     pub fn mapper(&self, document: String, external: bool, root: Option<PathBuf>, api: Option<Api>, name: String,
         runtime: Arc<Runtime>, tx: async_channel::Sender<Envelope>, connection: u64, id: u64)
         -> impl Fn(&gpui_kit::SharedUri) -> Option<ImageSource> + Send + Sync + 'static {
-        let (cache, budget, in_use, fetches) = (self.cache.clone(), self.budget, self.in_use, self.fetches.clone());
+        let (cache, budget, in_use, fetches, pending) = (self.cache.clone(), self.budget, self.in_use, self.fetches.clone(), self.trim_pending.clone());
         move |uri| {
             let (path, source) = match url::Url::parse(uri).ok().filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some()) {
                 Some(url) => (url.to_string(), Source::Remote(url.to_string())),
@@ -129,8 +135,8 @@ impl ReaderImages {
                 entry.loaded.clone()
             } else {
                 let loaded: LoadedImage = Arc::default();
-                let (target, cache_ref, key_owned, tx, api, name, fetches) =
-                    (loaded.clone(), cache.clone(), key.clone(), tx.clone(), api.clone(), name.clone(), fetches.clone());
+                let (target, cache_ref, key_owned, tx, api, name, fetches, pending) =
+                    (loaded.clone(), cache.clone(), key.clone(), tx.clone(), api.clone(), name.clone(), fetches.clone(), pending.clone());
                 let local = root.clone().filter(|_| matches!(source, Source::Workspace(_)));
                 runtime.spawn(async move {
                     let bytes = match (local, source) {
@@ -151,7 +157,7 @@ impl ReaderImages {
                     }.map_err(|error| gpui_kit::ImageCacheError::Io(Arc::new(std::io::Error::other(error))));
                     let over = Self::finish(&cache_ref, budget, in_use, &key_owned, &target, result);
                     let _ = tx.send(Envelope { connection, selection: None, payload: Payload::FileView(FileReply::ReaderImageReady(id)) }).await;
-                    if over {
+                    if over && !pending.swap(true, std::sync::atomic::Ordering::SeqCst) {
                         tokio::time::sleep(in_use).await;
                         let _ = tx.send(Envelope { connection, selection: None, payload: Payload::FileView(FileReply::ReaderImagesTrim(id)) }).await;
                     }
@@ -327,6 +333,7 @@ mod tests {
         assert_eq!(state.entries.len(), 3);
         assert!(state.evicted.is_empty());
         drop(state);
+        assert!(!images.claim_trim(), "a carga acima do teto já agendou a poda: não abre outra");
         // A proteção venceu (nenhuma desenhada de novo): a poda agendada volta ao teto.
         ReaderImages { in_use: Duration::ZERO, ..images.clone() }.trim();
         let state = images.cache.lock().unwrap();

@@ -384,7 +384,7 @@ impl Hangar {
                 if let Some(doc) = self.files.tabs.iter().find(|tab| tab.id == id).and_then(|tab| tab.content.as_ref()?.as_ref().ok()) {
                     let over = doc.reader_images.trim();
                     doc.reader_images.drop_evicted(window, cx);
-                    if over {
+                    if over && doc.reader_images.claim_trim() {
                         let (tx, connection, wait) = (self.tx.clone(), self.connection, doc.reader_images.in_use());
                         self.runtime.spawn(async move {
                             tokio::time::sleep(wait).await;
