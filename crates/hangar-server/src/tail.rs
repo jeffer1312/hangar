@@ -249,6 +249,8 @@ fn read_backfill(path: &Path, key: &str, provider: Provider, resume: Option<&str
     // O aparelho que volta no meio do turno precisa do começo dele, como o leitor compartilhado.
     if matches!(provider, Provider::Claude | Provider::ClaudeHeadless) {
         seed_parser(path, &mut parser, crate::transcript::turn_seed_start(path, start), start, key);
+    } else if provider == Provider::Antigravity && start > 0 {
+        seed_parser(path, &mut parser, crate::transcript::agy_seed_start(path, start), start, key);
     }
     let (frames, end) = read_frames_before(path, start, Some(cut), &mut parser, key, None, transfer)?;
     Ok((frames, parser, end))
@@ -435,8 +437,16 @@ impl TailState {
     }
 
     /// Sem o relógio das linhas da cauda, a regravação do `claude --resume` sairia ao vivo; o
-    /// leitor do Python começa 200 linhas antes e não a mostra.
+    /// leitor do Python começa 200 linhas antes e não a mostra. No Antigravity, semeia as chamadas
+    /// pendentes do último `PLANNER_RESPONSE` para evitar `Resultado sem chamada` nos `GENERIC`.
     fn seed_rewrite(&mut self, end: u64) {
+        if self.provider == Provider::Antigravity {
+            if end > 0 {
+                let from = crate::transcript::agy_seed_start(&self.path, end);
+                seed_parser(&self.path, &mut self.parser, from, end, &self.key);
+            }
+            return;
+        }
         if !matches!(self.provider, Provider::Claude | Provider::ClaudeHeadless) {
             return;
         }
@@ -880,5 +890,63 @@ mod tests {
     fn shared_tail_drops_resume_rewrite_of_lines_before_the_cut() {
         assert_eq!(live_messages(Provider::Claude), 0);
         assert_eq!(live_messages(Provider::ClaudeHeadless), 0);
+    }
+
+    #[test]
+    fn antigravity_tail_seeds_pending_calls_across_cut_and_backfill() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("transcript_full.jsonl");
+        let planner = serde_json::json!({
+            "step_index": 40,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "tool_calls": [
+                {"name": "run_command", "args": {"CommandLine": "echo 1"}},
+                {"name": "run_command", "args": {"CommandLine": "echo 2"}},
+                {"name": "run_command", "args": {"CommandLine": "echo 3"}}
+            ]
+        });
+        let g1 = serde_json::json!({"step_index": 41, "type": "GENERIC", "status": "DONE", "content": "um"});
+        let g2 = serde_json::json!({"step_index": 42, "type": "GENERIC", "status": "DONE", "content": "dois"});
+        let g3 = serde_json::json!({"step_index": 43, "type": "GENERIC", "status": "DONE", "content": "tres"});
+
+        let first_two = format!("{planner}\n{g1}\n");
+        std::fs::write(&p, &first_two).unwrap();
+        let resume_at = first_two.len() as u64;
+
+        let mut st = TailState {
+            path: p.clone(),
+            key: "k".into(),
+            provider: Provider::Antigravity,
+            generation: 1,
+            pos: None,
+            parser: LineParser::new(Provider::Antigravity).with_path(&p),
+            pending: None,
+            transfer: None,
+        };
+        let cut = st.cut().unwrap();
+        assert_eq!(cut, resume_at);
+
+        // Chegam g2 e g3 depois do corte: o parser semeado pareia ambos sem "Resultado sem chamada".
+        std::fs::OpenOptions::new().append(true).open(&p).unwrap()
+            .write_all(format!("{g2}\n{g3}\n").as_bytes()).unwrap();
+        let (tx, mut rx) = broadcast::channel(16);
+        assert!(st.poll(&tx));
+        let mut live = Vec::new();
+        while let Ok(Out::Tail(_, bytes)) = rx.try_recv() {
+            live.push(String::from_utf8(bytes.to_vec()).unwrap());
+        }
+        assert_eq!(live.len(), 2);
+        assert!(live[0].contains("\"tool_use_id\":\"agy:40:1\""), "{}", live[0]);
+        assert!(live[1].contains("\"tool_use_id\":\"agy:40:2\""), "{}", live[1]);
+
+        // Backfill retomando exatamente em `resume_at` também semeia o PLANNER_RESPONSE anterior.
+        let end = std::fs::metadata(&p).unwrap().len();
+        let frames = backfill(&p, "k", Provider::Antigravity, Some(&format!("k:{resume_at}")), end);
+        assert_eq!(frames.len(), 2);
+        let f0 = String::from_utf8(frames[0].to_vec()).unwrap();
+        let f1 = String::from_utf8(frames[1].to_vec()).unwrap();
+        assert!(f0.contains("\"tool_use_id\":\"agy:40:1\""), "{f0}");
+        assert!(f1.contains("\"tool_use_id\":\"agy:40:2\""), "{f1}");
     }
 }

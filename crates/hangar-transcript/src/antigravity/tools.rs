@@ -7,6 +7,12 @@ type Args = Map<String, Value>;
 
 /// Nome e entrada que o cliente entende; sem tradução, os mesmos da chamada.
 pub(super) fn canonical(name: &str, args: Args) -> (String, Args) {
+    if name == "call_mcp_tool" {
+        if let Some(mapped) = mcp_tool(&args) {
+            return mapped;
+        }
+        return (name.to_owned(), args);
+    }
     let mapped = match name {
         "run_command" => run_command(&args).map(|input| ("Bash", input)),
         "view_file" | "read_file" => read(&args).map(|input| ("Read", input)),
@@ -210,6 +216,25 @@ fn search(args: &Args, pattern: &str, path: &str) -> Option<Args> {
     Some(input)
 }
 
+/// Chamada MCP lazy do `agy` (`call_mcp_tool`) no formato `mcp__<servidor>__<ferramenta>` que os clientes
+/// reconhecem (inclusive `mcp__hangar__html_render`, que vira página renderizada na conversa).
+fn mcp_tool(args: &Args) -> Option<(String, Args)> {
+    let server = text(args, "ServerName")?.trim().to_owned();
+    let tool = text(args, "ToolName")?.trim().to_owned();
+    if server.is_empty() || tool.is_empty() {
+        return None;
+    }
+    let input = match args.get("Arguments") {
+        Some(Value::Object(map)) => map.clone(),
+        Some(Value::String(s)) => serde_json::from_str::<Value>(s).ok()
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default(),
+        None | Some(Value::Null) => Args::new(),
+        Some(_) => return None,
+    };
+    Some((format!("mcp__{server}__{tool}"), input))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,5 +357,21 @@ mod tests {
         for (name, args) in [("update_focus", json!({"focus":"Lendo"})), ("run_command", json!({"Cwd":"/w"})), ("view_file", json!({}))] {
             assert_eq!(call(name, args.clone()), (name.to_owned(), args));
         }
+    }
+
+    #[test]
+    fn call_mcp_tool_uses_the_canonical_mcp_prefix_and_unwraps_arguments() {
+        assert_eq!(
+            call("call_mcp_tool", json!({"ServerName": "hangar", "ToolName": "html_render", "Arguments": {"title": "Tela", "draft": false}})),
+            ("mcp__hangar__html_render".to_owned(), json!({"title": "Tela", "draft": false}))
+        );
+        assert_eq!(
+            call("call_mcp_tool", json!({"ServerName": "hangar", "ToolName": "sessions", "Arguments": "{}"})),
+            ("mcp__hangar__sessions".to_owned(), json!({}))
+        );
+        assert_eq!(
+            call("call_mcp_tool", json!({"ServerName": "", "ToolName": "sessions"})),
+            ("call_mcp_tool".to_owned(), json!({"ServerName": "", "ToolName": "sessions"}))
+        );
     }
 }

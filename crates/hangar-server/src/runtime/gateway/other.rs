@@ -395,18 +395,28 @@ impl RuntimeRegistry {
                 self.other.get()?.opening.lock().await.get(name)?.clone(),
             ),
         };
-        Some(crate::transcript::InternalInfo {
-            provider: life.provider().into(),
-            jsonl: life.transcript().map(PathBuf::from),
-            session_key: life.binding().conversation.clone(),
-            history: json!({"queue":super::super::queue::projection_path(life.projection_dir(),name)}),
-            headless: false,
-            lifecycle_id: Some(life.lifecycle_id()),
-            cwd: Some(match life {
-                OtherDiscoveryState::Ready(target) => target.cwd.into(),
-                OtherDiscoveryState::Opening(opening) => opening.spec.cwd.into(),
-            }),
-        })
+        Some(other_internal_info(name, life))
+    }
+    /// Dados da sessão já adotada com conversa definitiva (fora da abertura e do primeiro uso):
+    /// `/history` e `/events` lêem direto daqui sem disputar a porta de entrada (`ensure_other`).
+    pub async fn other_ready_info(&self, name: &str) -> Option<crate::transcript::InternalInfo> {
+        let target = {
+            let entries = self.entries.lock().await;
+            let mut found = entries.values().filter(|entry| entry.name == name);
+            match (found.next(), found.next()) {
+                (
+                    Some(Entry {
+                        handle: EntryHandle::OtherTerminal { target, .. },
+                        ..
+                    }),
+                    None,
+                ) if !super::super::other_terminal::targets::is_onboarding(target) => {
+                    Some((**target).clone())
+                }
+                _ => None,
+            }
+        }?;
+        Some(other_internal_info(name, OtherDiscoveryState::Ready(target)))
     }
     pub async fn other_opening_key(&self, name: &str) -> Option<String> {
         Some(
@@ -891,6 +901,24 @@ impl RuntimeRegistry {
     }
 }
 
+fn other_internal_info(
+    name: &str,
+    life: OtherDiscoveryState,
+) -> crate::transcript::InternalInfo {
+    crate::transcript::InternalInfo {
+        provider: life.provider().into(),
+        jsonl: life.transcript().map(PathBuf::from),
+        session_key: life.binding().conversation.clone(),
+        history: json!({"queue":super::super::queue::projection_path(life.projection_dir(),name)}),
+        headless: false,
+        lifecycle_id: Some(life.lifecycle_id()),
+        cwd: Some(match life {
+            OtherDiscoveryState::Ready(target) => target.cwd.into(),
+            OtherDiscoveryState::Opening(opening) => opening.spec.cwd.into(),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod transfer_adoption_tests {
     use super::*;
@@ -911,5 +939,101 @@ mod transfer_adoption_tests {
         registry.ingress.hold_transfer("claude",Duration::ZERO).await.unwrap();
         assert!(registry.ensure_other("claude").await.is_none(),"a porta de Claude não é uma sessão Other ocupada");
         registry.ingress.release_transfer("claude");
+    }
+
+    #[tokio::test]
+    async fn other_ready_info_returns_adopted_session_without_blocking_on_transfer_gate() {
+        struct FakeIo;
+        impl crate::runtime::other_terminal::OtherIo for FakeIo {
+            fn prove<'a>(&'a self, _: &'a crate::runtime::other_terminal::OtherTarget) -> futures_util::future::BoxFuture<'a, Result<bool, RuntimeError>> {
+                Box::pin(async { Ok(true) })
+            }
+            fn capture<'a>(&'a self) -> futures_util::future::BoxFuture<'a, Result<crate::runtime::other_terminal::OtherFrame, RuntimeError>> {
+                Box::pin(async { Ok(crate::runtime::other_terminal::OtherFrame::from_styled("> \n".into())) })
+            }
+            fn write<'a>(&'a self, _: &'a crate::runtime::other_terminal::OtherTarget, _: &'a str, _: bool, _: Option<&'a crate::runtime::other_terminal::OtherWriteGuard>) -> futures_util::future::BoxFuture<'a, Result<(), RuntimeError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn kimi_permission(&self) -> futures_util::future::BoxFuture<'_, Result<Option<String>, RuntimeError>> {
+                Box::pin(async { Ok(None) })
+            }
+            fn release<'a>(&'a self) -> futures_util::future::BoxFuture<'a, ()> {
+                Box::pin(async {})
+            }
+        }
+        let root = tempfile::tempdir().unwrap();
+        let registry = Arc::new(RuntimeRegistry::new("fixture".into()));
+        let mut options = OtherOptions::new(
+            crate::terminal_control::TerminalPool::new(),
+            crate::provider_models::inbox::Store::new(),
+            Arc::new(crate::list::procs::SystemProcs::default()),
+            Arc::new(crate::interactions::InteractionStore::default()),
+        );
+        options.tick = Duration::from_secs(60);
+        options.io_override = Some(Arc::new(FakeIo));
+        registry.bind_other(options, OtherDiscovery {
+            find: Arc::new(|_| Box::pin(async { None })),
+            names: Arc::new(|| Box::pin(async { Ok(Vec::new()) })),
+        }).unwrap();
+
+        let transcript = root.path().join("transcript_full.jsonl");
+        std::fs::write(&transcript, b"").unwrap();
+        let mut target = crate::runtime::other_terminal::OtherTarget {
+            key: "life-agy".into(),
+            generation: 1,
+            name: "agy-ready".into(),
+            provider: hangar_transcript::Provider::Antigravity,
+            binding: crate::terminal_input::TerminalBinding {
+                name: "agy-ready".into(),
+                pane: "%9".into(),
+                conversation: "conv-1234".into(),
+                generation: 1,
+                created: 100,
+                mux_argv: vec!["tmux".into()],
+                windows: false,
+                clipboard_lock_path: None,
+            },
+            pane_address: "%9".into(),
+            dirs: crate::list::discover_other::Dirs {
+                home: root.path().to_owned(),
+                claude: root.path().join(".claude"),
+                codex_home: root.path().join(".codex"),
+                pi_sessions: root.path().join(".pi"),
+                omp_config: root.path().join(".omp"),
+                omp_agent: root.path().join(".omp/agent"),
+                kimi_home: root.path().join(".kimi"),
+            },
+            cwd: root.path().to_string_lossy().into_owned(),
+            pane_pid: 100,
+            agent_pid: 101,
+            agent_birth: 100.0,
+            transcript: transcript.clone(),
+            state_path: root.path().join("state.json"),
+            lease_path: root.path().join("state.lock"),
+            projection_dir: root.path().join("queue"),
+            config_dirs: vec![],
+            created: 100.0,
+        };
+        registry.open_other_terminal(target.clone()).await.unwrap();
+
+        // Mesmo com a porta de transferência fechada, `other_ready_info` responde direto.
+        registry.ingress.hold_transfer("agy-ready", Duration::ZERO).await.unwrap();
+        let ready = registry.other_ready_info("agy-ready").await.expect("sessão adotada deve responder direto");
+        assert_eq!(ready.provider, "antigravity");
+        assert_eq!(ready.jsonl.as_deref(), Some(transcript.as_path()));
+        registry.ingress.release_transfer("agy-ready");
+        registry.close_other("agy-ready").await;
+
+        // Vida provisória de onboarding continua exigindo `ensure_other` (retorna None em `other_ready_info`).
+        target.name = "agy-onboard".into();
+        target.key = "life-onboard".into();
+        target.binding.name = "agy-onboard".into();
+        target.binding.conversation = crate::runtime::other_terminal::targets::onboarding_conversation(&target.key);
+        target.state_path = root.path().join("state-ob.json");
+        target.lease_path = root.path().join("state-ob.lock");
+        registry.open_other_terminal(target).await.unwrap();
+        assert!(registry.other_ready_info("agy-onboard").await.is_none());
+        assert!(registry.other_info("agy-onboard").await.is_some());
+        registry.close_other("agy-onboard").await;
     }
 }
