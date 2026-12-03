@@ -672,11 +672,14 @@ impl Hangar {
         Some(out)
     }
 
-    /// "Enviar respostas" no fim da resposta, só com todas as perguntas marcadas: manda o que está no composer pelo
-    /// mesmo Enviar dele, com a prévia do que vai sair ao lado.
+    /// "Enviar respostas" no fim da resposta, só com todas as perguntas marcadas e texto no composer: manda o que está
+    /// nele pelo mesmo Enviar dele.
     /// Sem prévia do rascunho: o composer logo abaixo já mostra o que sai, e a linha não muda de altura ao digitar.
-    fn lettered_send(&self, id: &str, numbers: &[Option<u8>], picks: &std::collections::BTreeMap<Option<u8>, char>, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn lettered_send(&mut self, id: &str, numbers: &[Option<u8>], picks: &std::collections::BTreeMap<Option<u8>, char>, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !crate::lettered_questions::all_picked(numbers, picks) { return None; }
+        // Rascunho apagado: o botão mandaria nada.
+        self.lettered_send_empty = self.composer.read(cx).value().trim().is_empty();
+        if self.lettered_send_empty { return None; }
         let button = Button::new(SharedString::from(format!("lettered-send-{id}"))).primary().small().label(tr("lettered_send"))
             .on_click(cx.listener(|this, _, window, cx| this.submit(false, false, window, cx)));
         Some(div().flex().items_center().pt(px(2.)).child(button).into_any_element())

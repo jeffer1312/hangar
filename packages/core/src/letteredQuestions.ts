@@ -48,18 +48,23 @@ export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
   const ends: number[][] = [];
   let open = false;
   let fence: string | null = null;
+  // Recuo da última opção: a linha mais recuada que ela é um item dela ("  - A) detalhe"), não outra opção.
+  let optionIndent = 0;
   let at = 0;
   while (at < markdown.length) {
     const nl = markdown.indexOf('\n', at);
     const end = nl < 0 ? markdown.length : nl + 1;
-    const line = markdown.slice(at, end).trimStart();
+    const raw = markdown.slice(at, end);
+    const line = raw.trimStart();
+    const indent = raw.length - line.length;
     at = end;
     const marker = FENCES.find((m) => line.startsWith(m));
     if (fence === null && marker) { fence = marker; continue; }
     if (fence !== null && marker === fence) { fence = null; continue; }
     if (fence !== null) { open = false; continue; }
     const number = questionNumber(line);
-    const letter = number === null ? optionLetter(line) : null;
+    const nested = !!ends[ends.length - 1]?.length && indent > optionIndent;
+    const letter = number === null && !nested ? optionLetter(line) : null;
     if (number !== null) {
       groups.push({ number, letters: [] });
       ends.push([]);
@@ -68,6 +73,7 @@ export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
       if (!groups.length) { groups.push({ number: null, letters: [] }); ends.push([]); }
       groups[groups.length - 1].letters.push(letter);
       ends[ends.length - 1].push(end);
+      optionIndent = indent;
       open = true;
     } else if (!line.trim()) {
       open = false;
@@ -108,6 +114,16 @@ export function toggleLettered(picks: LetteredPicks, number: number | null, lett
 
 const edge = (c: string | undefined) => c === undefined || /\s/.test(c);
 
+/** Onde `word` aparece como palavra inteira. */
+function wordAt(text: string, word: string): number | null {
+  for (let at = word ? text.indexOf(word) : -1; at >= 0; at = text.indexOf(word, at + word.length)) {
+    if (edge(text[at - 1]) && edge(text[at + word.length])) return at;
+  }
+  return null;
+}
+
+const joinAround = (head: string, tail: string) => [head.trimEnd(), tail.trimStart()].filter(Boolean).join(' ');
+
 /**
  * O rascunho com `next` no começo: troca `previous` quando o rascunho ainda o tem como palavra, senão põe na frente
  * do que a pessoa escreveu.
@@ -115,16 +131,19 @@ const edge = (c: string | undefined) => c === undefined || /\s/.test(c);
 export function mergeLettered(draft: string, previous: string, next: string): string {
   // A resposta anterior é trocada onde estiver, mesmo que a pessoa tenha escrito antes dela: duas respostas para a
   // mesma pergunta no rascunho se contradizem.
-  let found: number | null = null;
-  for (let at = previous ? draft.indexOf(previous) : -1; at >= 0; at = draft.indexOf(previous, at + previous.length)) {
-    if (edge(draft[at - 1]) && edge(draft[at + previous.length])) { found = at; break; }
+  const found = wordAt(draft, previous);
+  // Troca só o trecho da resposta: as quebras de linha que a pessoa pôs em volta ficam.
+  if (found !== null && next) return draft.slice(0, found) + next + draft.slice(found + previous.length);
+  if (found !== null && found > 0) return joinAround(draft.slice(0, found), draft.slice(found + previous.length));
+  let rest = found !== null ? draft.slice(previous.length) : draft;
+  // A pessoa apagou parte da resposta: o que sobrou dela sai, senão a mesma pergunta ficaria com duas letras.
+  if (found === null) {
+    for (const piece of previous.split(' ')) {
+      const at = wordAt(rest, piece);
+      if (at !== null) rest = joinAround(rest.slice(0, at), rest.slice(at + piece.length));
+    }
   }
-  if (found !== null && found > 0) {
-    const head = draft.slice(0, found).trimEnd();
-    const tail = draft.slice(found + previous.length).trimStart();
-    return [head, next, tail].filter(Boolean).join(' ');
-  }
-  const rest = (found !== null ? draft.slice(previous.length) : draft).trimStart();
+  rest = rest.trimStart();
   if (!next) return rest;
   return rest ? `${next} ${rest}` : next;
 }

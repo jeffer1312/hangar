@@ -127,6 +127,69 @@
           ]
         }
       ]
+    },
+    {
+      "name": "a plain sub-item indented under an option continues it",
+      "text": "Qual?\n- **A) Principal**\n  - A) detalhe\n- **B) Alternativa**\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "options indented under a numbered question",
+      "text": "1. Onde?\n   - A) Aqui\n   - B) Ali\n\n2. Quando?\n   - **A) Hoje**\n   - **B) Amanhã**\n",
+      "expected": [
+        {
+          "number": 1,
+          "letters": [
+            "A",
+            "B"
+          ]
+        },
+        {
+          "number": 2,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    }
+  ],
+  "merges": [
+    {
+      "name": "a replaced answer keeps the line breaks after it",
+      "draft": "1A\n\nObservação",
+      "previous": "1A",
+      "next": "1B",
+      "expected": "1B\n\nObservação"
+    },
+    {
+      "name": "a replaced answer in the middle keeps the separators",
+      "draft": "Nota:\n1A\nfim",
+      "previous": "1A",
+      "next": "1B",
+      "expected": "Nota:\n1B\nfim"
+    },
+    {
+      "name": "what is left of a partly erased answer is replaced",
+      "draft": "1A",
+      "previous": "1A 2B",
+      "next": "1C 2B",
+      "expected": "1C 2B"
+    },
+    {
+      "name": "a partly erased answer keeps what was typed",
+      "draft": "1A obs",
+      "previous": "1A 2B",
+      "next": "1C 2B",
+      "expected": "1C 2B obs"
     }
   ]
 }

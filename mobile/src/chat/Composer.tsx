@@ -10,6 +10,7 @@ import { DraftSaveError, uploadAttachment, type UploadedFields } from '../stores
 import { Icon } from '../ui/Icon';
 import * as m from '../paraglide/messages';
 import { chatStore, filaCount as filaCountOf, submitConversationDraft, isSubmitting, settleDelivered } from '../stores/chat';
+import { recoverLetteredPicks } from '../stores/letteredPicks';
 import { abandonUnknownAttempt, attachInsert, confirmFirstInput, firstInputMessage, readFirstInput, sendFirstInput, useNewConversation, withAttach } from '../stores/newConversation';
 import { useSessions } from '../stores/sessions';
 import { clearDraft, clearRecoverableDraft, draftOfAnotherSession, sameLifeOwner, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, pendingMediaUpload, reusableUploadPath, withoutUpload, writeDraft, writeRecoverableDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
@@ -446,6 +447,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       setText(next);
       setSubmission(null);
       setDraftIssue('');
+      // As letras do envio voltam com o texto dele: sem elas, o próximo toque poria a resposta de novo.
+      recoverLetteredPicks(origin.serverId, origin.name, latest.submission.text);
     } catch (e) {
       setDraftIssue(e instanceof Error ? e.message : m.draft_write_error());
     }

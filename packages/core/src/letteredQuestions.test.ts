@@ -7,6 +7,10 @@ describe('perguntas com letras', () => {
     expect(parseLettered(text)).toEqual(expected);
   });
 
+  it.each(fixtures.merges)('merge: $name', ({ draft, previous, next, expected }) => {
+    expect(mergeLettered(draft, previous, next)).toBe(expected);
+  });
+
   it('o trecho de cada pergunta acaba depois da última opção e da continuação dela', () => {
     const text = '1. Primeira?\n\n**A) Um** desc\n\n**B) Dois**\nsegue a B\n\n2. Segunda?\n**A) X**\n**B) Y**\nFim.';
     const ends = letteredCuts(text).map(([end]) => end);

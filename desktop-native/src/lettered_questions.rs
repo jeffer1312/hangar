@@ -51,11 +51,14 @@ pub fn cuts(markdown: &str) -> Vec<(usize, LetteredQuestion)> {
     let mut ends: Vec<Vec<usize>> = Vec::new();
     let mut open = false;
     let mut fence: Option<&str> = None;
+    // Recuo da última opção: a linha mais recuada que ela é um item dela ("  - A) detalhe"), não outra opção.
+    let mut option_indent = 0;
     let mut at = 0;
     for raw in markdown.split_inclusive('\n') {
         let end = at + raw.len();
         at = end;
         let line = raw.trim_start();
+        let indent = raw.len() - line.len();
         let marker = ["```", "~~~"].into_iter().find(|m| line.starts_with(m));
         match (fence, marker) {
             (None, Some(m)) => { fence = Some(m); continue; }
@@ -67,9 +70,10 @@ pub fn cuts(markdown: &str) -> Vec<(usize, LetteredQuestion)> {
             groups.push(LetteredQuestion { number: Some(number), letters: Vec::new() });
             ends.push(Vec::new());
             open = false;
-        } else if let Some(letter) = option_letter(line) {
+        } else if let Some(letter) = option_letter(line).filter(|_| ends.last().is_none_or(Vec::is_empty) || indent <= option_indent) {
             if groups.is_empty() { groups.push(LetteredQuestion { number: None, letters: Vec::new() }); ends.push(Vec::new()); }
             if let (Some(group), Some(end_of)) = (groups.last_mut(), ends.last_mut()) { group.letters.push(letter); end_of.push(end); }
+            option_indent = indent;
             open = true;
         } else if line.trim().is_empty() {
             open = false;
@@ -103,20 +107,36 @@ pub fn all_picked(numbers: &[Option<u8>], picks: &BTreeMap<Option<u8>, char>) ->
 pub fn merge(draft: &str, previous: &str, next: &str) -> String {
     // A resposta anterior é trocada onde estiver, mesmo que a pessoa tenha escrito antes dela: duas respostas para a
     // mesma pergunta no rascunho se contradizem.
-    let found = (!previous.is_empty()).then(|| draft.match_indices(previous).map(|(at, _)| at).find(|&at| {
-        let end = at + previous.len();
-        draft[..at].chars().next_back().is_none_or(char::is_whitespace) && draft[end..].chars().next().is_none_or(char::is_whitespace)
-    })).flatten();
-    if let Some(at) = found.filter(|&at| at > 0) {
-        let (head, tail) = (draft[..at].trim_end(), draft[at + previous.len()..].trim_start());
-        return [head, next, tail].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    let found = word_at(draft, previous);
+    // Troca só o trecho da resposta: as quebras de linha que a pessoa pôs em volta ficam.
+    if let Some(at) = found && !next.is_empty() { return format!("{}{next}{}", &draft[..at], &draft[at + previous.len()..]); }
+    if let Some(at) = found.filter(|&at| at > 0) { return join_around(&draft[..at], &draft[at + previous.len()..]); }
+    let mut rest = if found.is_some() { &draft[previous.len()..] } else { draft }.to_owned();
+    // A pessoa apagou parte da resposta: o que sobrou dela sai, senão a mesma pergunta ficaria com duas letras.
+    if found.is_none() {
+        for piece in previous.split(' ') {
+            if let Some(at) = word_at(&rest, piece) { rest = join_around(&rest[..at], &rest[at + piece.len()..]); }
+        }
     }
-    let rest = if found.is_some() { &draft[previous.len()..] } else { draft }.trim_start();
+    let rest = rest.trim_start();
     match (next.is_empty(), rest.is_empty()) {
         (true, _) => rest.to_owned(),
         (_, true) => next.to_owned(),
         _ => format!("{next} {rest}"),
     }
+}
+
+/// Onde `word` aparece como palavra inteira.
+fn word_at(text: &str, word: &str) -> Option<usize> {
+    if word.is_empty() { return None; }
+    text.match_indices(word).map(|(at, _)| at).find(|&at| {
+        let end = at + word.len();
+        text[..at].chars().next_back().is_none_or(char::is_whitespace) && text[end..].chars().next().is_none_or(char::is_whitespace)
+    })
+}
+
+fn join_around(head: &str, tail: &str) -> String {
+    [head.trim_end(), tail.trim_start()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -133,6 +153,15 @@ mod tests {
                 letters: q["letters"].as_array().unwrap().iter().map(|l| l.as_str().unwrap().chars().next().unwrap()).collect(),
             }).collect();
             assert_eq!(parse(case["text"].as_str().unwrap()), expected, "{}", case["name"]);
+        }
+    }
+
+    #[test]
+    fn merge_matches_the_shared_cases() {
+        let fixtures: Value = serde_json::from_str(include_str!("../../packages/core/src/letteredQuestions.fixtures.json")).unwrap();
+        for case in fixtures["merges"].as_array().unwrap() {
+            let field = |name: &str| case[name].as_str().unwrap();
+            assert_eq!(merge(field("draft"), field("previous"), field("next")), field("expected"), "{}", field("name"));
         }
     }
 

@@ -1,17 +1,17 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import type { ConversationDraft } from '../stores/drafts';
 
-const store = vi.hoisted(() => ({ draft: null as ConversationDraft | null, updates: 0 }));
+const store = vi.hoisted(() => ({ draft: null as ConversationDraft | null, updates: 0, queueEdit: null as object | null }));
 vi.mock('../stores/drafts', () => ({
   readDraft: () => store.draft,
   writeDraft: (_s: string, _n: string, value: ConversationDraft) => { store.draft = value; },
 }));
 vi.mock('../stores/chat', () => ({
-  chatStore: () => ({ use: { setState: () => { store.updates++; } } }),
+  chatStore: () => ({ use: { setState: () => { store.updates++; }, getState: () => ({ queueEdit: store.queueEdit }) } }),
 }));
 
 const { pickLetter } = await import('./pickLetter');
-const { forgetLetteredPicks, restoreLetteredPicks, useLetteredPicks } = await import('../stores/letteredPicks');
+const { forgetLetteredPicks, parkLetteredPicks, recoverLetteredPicks, restoreLetteredPicks, useLetteredPicks } = await import('../stores/letteredPicks');
 
 const text = () => store.draft?.text;
 const typed = (value: string) => {
@@ -21,6 +21,7 @@ const typed = (value: string) => {
 beforeEach(() => {
   store.draft = null;
   store.updates = 0;
+  store.queueEdit = null;
   useLetteredPicks.setState({}, true);
 });
 
@@ -63,4 +64,28 @@ it('envio que falhou devolve as letras com o texto: o próximo toque troca a res
   restoreLetteredPicks('s', 'n', sent!);
   pickLetter('s', 'n', 'm1', 1, 'C');
   expect(text()).toBe('1C 2B');
+});
+
+it('editando uma mensagem da fila, o toque não marca a letra nem mexe no rascunho guardado', () => {
+  typed('rascunho');
+  store.queueEdit = { entryId: 'q1' };
+  expect(pickLetter('s', 'n', 'm1', 1, 'A')).toBe(false);
+  expect(text()).toBe('rascunho');
+  expect(useLetteredPicks.getState()['s::n']).toBeUndefined();
+  expect(store.updates).toBe(0);
+});
+
+it('o Recuperar traz as letras do envio que falhou, mas não por cima de letras marcadas depois', () => {
+  pickLetter('s', 'n', 'm1', 1, 'A');
+  const sent = forgetLetteredPicks('s', 'n')!;
+  parkLetteredPicks('s', 'n', '1A', sent);
+  recoverLetteredPicks('s', 'n', '1A');
+  expect(useLetteredPicks.getState()['s::n']).toBe(sent);
+
+  forgetLetteredPicks('s', 'n');
+  parkLetteredPicks('s', 'n', '1A', sent);
+  pickLetter('s', 'n', 'm2', null, 'B');
+  const fresh = useLetteredPicks.getState()['s::n'];
+  recoverLetteredPicks('s', 'n', '1A');
+  expect(useLetteredPicks.getState()['s::n']).toBe(fresh);
 });

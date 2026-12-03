@@ -25,3 +25,18 @@ export function forgetLetteredPicks(serverId: string, name: string): LetteredEnt
 export function restoreLetteredPicks(serverId: string, name: string, entry: LetteredEntry): void {
   useLetteredPicks.setState({ [letteredRoute(serverId, name)]: entry });
 }
+
+/** Letras de um envio que falhou com o campo já mexido: o texto fica para o Recuperar, e elas esperam por ele. */
+const parked = new Map<string, { text: string; entry: LetteredEntry }>();
+
+export function parkLetteredPicks(serverId: string, name: string, text: string, entry: LetteredEntry): void {
+  parked.set(letteredRoute(serverId, name), { text, entry });
+}
+
+/** O Recuperar trouxe o texto ao campo: as letras dele voltam, salvo se outras foram marcadas nesse meio-tempo. */
+export function recoverLetteredPicks(serverId: string, name: string, text: string): void {
+  const route = letteredRoute(serverId, name);
+  const kept = parked.get(route);
+  parked.delete(route);
+  if (kept?.text === text && !useLetteredPicks.getState()[route]) restoreLetteredPicks(serverId, name, kept.entry);
+}

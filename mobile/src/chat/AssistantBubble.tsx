@@ -219,8 +219,7 @@ export const AssistantBubble = memo(function AssistantBubble({
   }, [picksKey]);
   const onPick = useCallback((number: number | null, letter: string) => {
     if (!serverId || !sessionName || !eventId) return;
-    haptic.selection();
-    try { pickLetter(serverId, sessionName, eventId, number, letter); } catch (e) {
+    try { if (pickLetter(serverId, sessionName, eventId, number, letter)) haptic.selection(); } catch (e) {
       toast.erro(e instanceof Error ? e.message : String(e));
     }
   }, [serverId, sessionName, eventId]);
