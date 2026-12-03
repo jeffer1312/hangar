@@ -945,19 +945,19 @@ async fn undo(
 ) {
     let Some(saved) = saved else { return };
     swap.failed.insert(name.to_owned());
-    let restored = saved.restore(paths, name, native).await.is_ok();
+    let restore = saved.restore(paths, name, native).await;
+    let restored = restore.is_ok();
     if restored {
         swap.put_back(name, saved.prior.clone());
         if write_pending(paths, &swap.pending).is_err() {
             issues.push(issue("codex_account_plugin_config_failed", json!({"error":"OSError"})));
         }
     }
-    let code = if restored {
-        "codex_account_plugin_origin_conflict"
-    } else {
-        "codex_account_plugin_marketplace_unavailable"
-    };
-    issues.push(issue(code, json!({"marketplace":name})));
+    issues.push(match restore {
+        Ok(()) => issue("codex_account_plugin_origin_conflict", json!({"marketplace":name})),
+        // O motivo diz onde ficou a cópia anterior quando nem a volta deu certo.
+        Err(error) => issue("codex_account_plugin_marketplace_unavailable", json!({"marketplace":name,"error":error})),
+    });
 }
 
 /// O inventário é relido depois das instalações e das habilitações; sucesso da CLI não prova o efeito.
