@@ -29,10 +29,15 @@ export function readSessionSummary(session: AggSession, options: { current_tool:
   return readRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, options), session.tracked);
 }
 
+export type TrackedSummarySession = Pick<
+  AggSession,
+  'serverId' | 'name' | 'state' | 'problema' | 'question' | 'label' | 'last_reply' | 'current_tool' | 'jsonl' | 'tracked'
+> & { outside?: unknown };
+
 /**
  * Atualiza o cache para uma sessão viva e devolve a segunda linha resultante.
  */
-export function keepSessionSummary(session: AggSession, options: { current_tool: boolean }): RowSummary | null {
+export function keepSessionSummary(session: TrackedSummarySession, options: { current_tool: boolean }): RowSummary | null {
   return keepRowSummary(kept, rowSummaryKey(session), session.jsonl, freshRowSummary(session, options), session.tracked);
 }
 
@@ -41,7 +46,7 @@ export function keepSessionSummary(session: AggSession, options: { current_tool:
  * caídas ou de servidores removidos.
  */
 export function trackSessionSummaries(
-  rows: readonly AggSession[],
+  rows: readonly TrackedSummarySession[],
   answeredServerIds: ReadonlySet<string>,
   knownServerIds?: ReadonlySet<string>,
   options: { current_tool: boolean } = { current_tool: currentToolEnabled },

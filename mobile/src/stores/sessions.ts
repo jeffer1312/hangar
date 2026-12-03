@@ -297,12 +297,24 @@ function recompute(set: (p: Partial<SessionsState>) => void) {
   aggCache = { ...stabilizeRows(placeExternalRows(agg)), loading: agg.loading };
   const answered = new Set<string>();
   const known = new Set<string>();
+  const present = new Set(aggCache.rows.map((row) => `${row.serverId}::${row.name}::${row.outside ? 'outside' : ''}`));
+  let trackedRows: (SessionInfo & { serverId: string; outside?: AggSession['outside'] })[] | null = null;
   for (const s of serversCache) {
     known.add(s.id);
     const slot = slots.get(s.id);
-    if (slot?.sessions != null && slot.error !== 'offline') answered.add(s.id);
+    if (slot?.sessions != null && slot.error !== 'offline') {
+      answered.add(s.id);
+      for (const session of slot.sessions) {
+        if (hidden.has(`${s.id}::${session.name}`)) continue;
+        // Sessão omitida por deduplicação global continua viva no segundo servidor: mantém e atualiza o resumo dela.
+        if (!present.has(`${s.id}::${session.name}::`)) {
+          if (!trackedRows) trackedRows = aggCache.rows.slice();
+          trackedRows.push({ ...session, serverId: s.id });
+        }
+      }
+    }
   }
-  trackSessionSummaries(aggCache.rows, answered, known);
+  trackSessionSummaries(trackedRows ?? aggCache.rows, answered, known);
   const byServerRecord: Record<string, AggSession[]> = {};
   for (const b of aggCache.byServer) byServerRecord[b.server.id] = b.sessions;
   const tags: Record<string, TagsEvent> = {};
