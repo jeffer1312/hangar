@@ -27,7 +27,7 @@ export interface FailureRecord {
   capped?: boolean;
   batch?: SampleBatch | null;
   // Versão da máquina na última ocorrência; receptor antigo não manda.
-  last_version?: string;
+  last_version?: string | null;
 }
 
 // O lote de onde veio a amostra: binário, instalação, relógio e ambiente da máquina.

@@ -329,13 +329,13 @@ function Issues({ records, total, days, skipToday }: { records: FailureRecord[];
                 <>
                   {active.length ? <ul className="border-t">{active.slice(0, limit).map(r => row(r))}</ul>
                     : <div className="border-t p-4"><Empty tone="ok">Nenhuma destas falhas apareceu nas últimas {ACTIVE_HOURS} h.</Empty></div>}
-                  {late.length ? (
+                  {stopped.length ? (
                     <section aria-label="Parou de aparecer">
                       <div className="flex flex-wrap items-baseline gap-x-2 border-t bg-muted/40 px-4 py-2 sm:px-5">
                         <h4 className="text-[12.5px] font-medium">Parou de aparecer · {stopped.length}</h4>
                         <span className="text-[12px] text-muted-foreground">Sem nenhuma vez nas últimas {ACTIVE_HOURS} h; cada linha diz o dia e a versão da última vez.</span>
                       </div>
-                      <ul className="border-t">{late.map(r => row(r, true))}</ul>
+                      {late.length ? <ul className="border-t">{late.map(r => row(r, true))}</ul> : null}
                     </section>
                   ) : null}
                 </>

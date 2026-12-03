@@ -396,7 +396,9 @@ async fn summary_in(pool: &mut PgConnection, days: i32) -> Result<serde_json::Va
                     min(first_ts) AS first_ts, max(last_ts) AS last_ts, action, causa, count(*) OVER () AS total, bool_or(capped) AS capped,
                     (array_agg(version ORDER BY last_ts DESC, version DESC))[1] AS last_version
              FROM r GROUP BY event, codigo, etapa, erro_tipo, action, causa
-             ORDER BY machines DESC, count DESC, event, action, causa LIMIT 300),
+             -- O corte guarda primeiro o que apareceu nas últimas 48 h: o painel abre em Ativos agora.
+             ORDER BY max(last_ts) >= (now() AT TIME ZONE 'utc') - interval '48 hours' DESC, machines DESC, count DESC, event, action, causa
+             LIMIT 300),
          s AS (
              SELECT DISTINCT ON (r.event, r.codigo, r.etapa, r.erro_tipo, r.action, r.causa)
                     r.event, r.codigo, r.etapa, r.erro_tipo, r.action, r.causa, r.first_ts, r.fields, r.trail,
