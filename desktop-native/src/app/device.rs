@@ -380,6 +380,7 @@ impl Hangar {
                 if !self.machines.dev_switch_busy() { self.load_dev_mode(cx); }
             }
             Page::Accounts => self.accounts_opened(cx),
+            Page::LimitSwitch => self.limit_switch_opened(cx),
             Page::ResourceCatalog => self.load_resource_catalog(cx),
             Page::Orchestration => self.orchestration_opened(cx),
             Page::Scheduled => self.scheduled_opened(cx),

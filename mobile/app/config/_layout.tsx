@@ -16,6 +16,7 @@ export default function ConfigLayout() {
         }}
       />
       <Stack.Screen name="resource-catalog" options={{ title: m.native_settings_page_resource_catalog() }} />
+      <Stack.Screen name="limit-switch" options={{ title: m.settings_limit_switch() }} />
       <Stack.Screen name="voice" options={{ title: m.native_settings_page_voice() }} />
       <Stack.Screen name="cofre" options={{ title: m.vault_app_title() }} />
     </Stack>

@@ -16,9 +16,102 @@ const REASONING: f32 = 240.;
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::app) enum Pick { Apply, Handoff { credential: String, model: String, effort: Option<String> }, More }
 
-/// Conta Codex que recebe a conversa na troca: `credential` vai no pedido, `account` lê o catálogo.
+/// Conta que recebe a conversa na troca: `credential` vai no pedido, `account`/`config_dir` leem o catálogo.
 #[derive(Clone, Debug, PartialEq)]
-pub(in crate::app) struct HandoffAccount { pub(in crate::app) credential: String, pub(in crate::app) account: String, pub(in crate::app) label: String }
+pub(in crate::app) struct HandoffAccount {
+    pub(in crate::app) provider: String,
+    pub(in crate::app) credential: String,
+    pub(in crate::app) account: String,
+    pub(in crate::app) config_dir: Option<String>,
+    pub(in crate::app) label: String,
+}
+
+pub(super) const HANDOFF_PROVIDERS: [&str; 4] = ["claude", "antigravity", "codex", "kimi"];
+
+pub(super) fn handoff_query(account: &HandoffAccount) -> Vec<(&'static str, String)> {
+    match account.provider.as_str() {
+        "claude" => {
+            let mut q = vec![("provider", "claude".into())];
+            if let Some(dir) = account.config_dir.as_deref().filter(|d| !d.is_empty()) {
+                q.push(("config_dir", dir.to_owned()));
+            }
+            q
+        }
+        "codex" => {
+            let mut q = vec![("provider", "codex".into())];
+            if !account.account.is_empty() {
+                q.push(("codex_account", account.account.clone()));
+            }
+            q
+        }
+        "antigravity" => {
+            let mut q = vec![("provider", "antigravity".into())];
+            if !account.account.is_empty() {
+                q.push(("conta", account.account.clone()));
+            }
+            q
+        }
+        "kimi" => vec![("provider", "kimi".into())],
+        other => vec![("provider", other.to_owned())],
+    }
+}
+
+fn parse_handoff_models(provider: &str, credential: &str, catalog: &Value) -> Vec<Choice> {
+    catalog.get("models").and_then(Value::as_array).into_iter().flatten()
+        .filter(|m| m.get("hidden").and_then(Value::as_bool) != Some(true))
+        .filter_map(|m| {
+            let id = if provider == "kimi" {
+                Some(text(m, "alias")).filter(|s| !s.is_empty()).unwrap_or_else(|| text(m, "id"))
+            } else {
+                Some(text(m, "id")).filter(|s| !s.is_empty())
+                    .or_else(|| Some(text(m, "model")).filter(|s| !s.is_empty()))
+                    .unwrap_or_else(|| text(m, "alias"))
+            };
+            if id.is_empty() { return None; }
+            let label = Some(text(m, "name")).filter(|n| !n.is_empty())
+                .or_else(|| Some(text(m, "label")).filter(|n| !n.is_empty()))
+                .unwrap_or_else(|| id.clone());
+            let detail = Some(text(m, "desc")).filter(|d| !d.is_empty())
+                .unwrap_or_else(|| if provider == "kimi" { text(m, "provider") } else { String::new() });
+            let effort = if provider == "kimi" {
+                None
+            } else {
+                Some(text(m, "default_effort")).filter(|e| !e.is_empty() && !e.eq_ignore_ascii_case("off"))
+            };
+            Some(Choice {
+                label,
+                detail,
+                path: Vec::new(),
+                body: json!({"handoff": id}),
+                current: false,
+                enabled: true,
+                provider: provider.to_owned(),
+                key: format!("{provider}:{id}"),
+                pick: Pick::Handoff { credential: credential.to_owned(), model: id, effort },
+            })
+        }).collect()
+}
+
+fn picker_providers_for(own: &str, can_handoff: bool, accounts: Option<&[HandoffAccount]>, has_accounts_notice: bool) -> Vec<(String, bool)> {
+    let mut tabs = vec![(own.to_owned(), true)];
+    if !can_handoff { return tabs; }
+    let mut added = 0;
+    if let Some(list) = accounts {
+        for provider in HANDOFF_PROVIDERS {
+            if provider == own { continue; }
+            if list.iter().any(|a| a.provider == provider) {
+                tabs.push((provider.to_owned(), true));
+                added += 1;
+            }
+        }
+    }
+    if added == 0 && has_accounts_notice {
+        if let Some(fallback) = HANDOFF_PROVIDERS.into_iter().find(|&p| p != own) {
+            tabs.push((fallback.to_owned(), true));
+        }
+    }
+    tabs
+}
 
 /// Catálogo do Codex lido para a troca, da sessão e da conta em que foi pedido; `read` separa a leitura desta
 /// abertura da de uma abertura anterior que ainda volta.
@@ -158,13 +251,13 @@ impl Hangar {
 
     fn favorite_list(&self) -> &[String] { self.controls.favorites.as_deref().unwrap_or_default() }
 
-    /// O seletor abriu: aba e lista curta voltam ao começo, os favoritos saem do disco na primeira vez e as contas Codex
-    /// são lidas quando a sessão pode levar a conversa ao Codex.
+    /// O seletor abriu: aba e lista curta voltam ao começo, os favoritos saem do disco na primeira vez e as contas dos
+    /// outros harnesses são lidas quando a sessão pode levar a conversa para outro agente.
     pub(super) fn picker_opened(&mut self, cx: &mut Context<Self>) {
         self.controls.picker_tab = None;
         self.controls.picker_more = false;
-        // Cada abertura relê as contas e o catálogo do Codex: uma falha não fica presa, e a conta de mais folga é a de agora.
-        self.controls.handoff = None;
+        // Cada abertura relê as contas e os catálogos de handoff: uma falha não fica presa, e a conta de mais folga é a de agora.
+        self.controls.handoffs.clear();
         // Leitura que falhou não marca carregado: a próxima abertura relê, e nenhuma estrela grava por cima.
         if self.controls.favorites.is_none() { self.controls.favorites = crate::appearance::favorite_models(); }
         self.controls.providers.reset();
@@ -172,90 +265,91 @@ impl Hangar {
         if self.handoff_source_now().is_some() { self.ensure_session_accounts(cx); }
     }
 
-    /// Lê o catálogo do Codex da conta de mais folga quando ele falta: as contas chegam depois da abertura, e quem as
+    /// Lê os catálogos dos demais harnesses elegíveis quando faltam: as contas chegam depois da abertura, e quem as
     /// espera é o desenho do seletor.
     pub(super) fn picker_poll(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.selected_key() else { return };
         // A abertura relê as contas: até a leitura chegar, a lista antiga pode trazer uma conta que ficou cheia.
         if self.session_accounts().loading { return; }
+        let own = self.provider().0.to_owned();
         let accounts = self.handoff_accounts();
-        if let Some(chosen) = self.controls.handoff.as_ref().filter(|h| h.key == key) {
-            // Catálogo já pedido nesta sessão vale enquanto a conta dele seguir apta; a que saiu da lista leva o catálogo junto.
-            if accounts.as_ref().is_none_or(|list| list.iter().any(|a| a.credential == chosen.account.credential)) { return; }
-            self.controls.handoff = None;
-        }
+        self.controls.handoffs.retain(|provider, chosen| {
+            chosen.key == key && *provider != own && accounts.as_ref()
+                .is_none_or(|list| list.iter().any(|a| a.provider == *provider && a.credential == chosen.account.credential))
+        });
         if self.handoff_source_now().is_none() { return; }
-        let Some(account) = accounts.and_then(|list| list.into_iter().next()) else { return };
+        let Some(accounts) = accounts else { return };
         let Some(api) = self.session_api() else { return };
         static READS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let read = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let codex_account = account.account.clone();
-        self.controls.handoff = Some(HandoffCatalog { key: key.clone(), account, read, catalog: None });
-        let (connection, tx) = (self.connection, self.tx.clone());
-        self.runtime.spawn(async move {
-            let result = api.server_read(&["model-options"], &[("provider", "codex"), ("codex_account", codex_account.as_str())], 30).await;
-            let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Reply(key, Reply::HandoffCatalog(read), result) }).await;
-        });
-        cx.notify();
+        let mut spawned = false;
+        for account in accounts {
+            if account.provider == own || self.controls.handoffs.contains_key(&account.provider) { continue; }
+            let read = READS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            let query = handoff_query(&account);
+            let provider = account.provider.clone();
+            self.controls.handoffs.insert(provider, HandoffCatalog { key: key.clone(), account, read, catalog: None });
+            let (connection, tx, api, key) = (self.connection, self.tx.clone(), api.clone(), key.clone());
+            self.runtime.spawn(async move {
+                let pairs: Vec<(&str, &str)> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                let result = api.server_read(&["model-options"], &pairs, 30).await;
+                let _ = tx.send(Envelope { connection, selection: None, payload: Payload::Reply(key, Reply::HandoffCatalog(read), result) }).await;
+            });
+            spawned = true;
+        }
+        if spawned { cx.notify(); }
     }
 
     pub(super) fn receive_handoff_catalog(&mut self, key: SessionKey, read: u64, result: Result<Value, Failure>) {
-        let Some(handoff) = self.controls.handoff.as_mut().filter(|h| h.key == key && h.read == read) else { return };
+        let Some(handoff) = self.controls.handoffs.values_mut().find(|h| h.key == key && h.read == read) else { return };
         handoff.catalog = Some(result.map_err(|error| Self::failure(&error)));
     }
 
-    /// A resposta é da leitura do catálogo do Codex que o seletor ainda espera: uma trocada é descartada.
+    /// A resposta é de uma leitura de catálogo de handoff que o seletor ainda espera: uma trocada é descartada.
     pub(in crate::app) fn handoff_read_current(&self, key: &SessionKey, read: u64) -> bool {
-        self.controls.handoff.as_ref().is_some_and(|h| h.key == *key && h.read == read)
+        self.controls.handoffs.values().any(|h| h.key == *key && h.read == read)
     }
 
-    fn handoff_catalog(&self) -> Option<&HandoffCatalog> {
+    fn handoff_catalog(&self, provider: &str) -> Option<&HandoffCatalog> {
         let key = self.selected_key()?;
-        self.controls.handoff.as_ref().filter(|h| h.key == key)
+        self.controls.handoffs.get(provider).filter(|h| h.key == key)
     }
 
-    /// Os modelos do Codex que podem receber a conversa, como linhas de troca.
+    /// Os modelos dos demais harnesses que podem receber a conversa, como linhas de troca.
     fn handoff_rows(&self) -> Vec<Choice> {
-        let Some(handoff) = self.handoff_catalog() else { return Vec::new() };
-        let Some(Ok(catalog)) = &handoff.catalog else { return Vec::new() };
-        catalog.get("models").and_then(Value::as_array).into_iter().flatten()
-            .filter(|m| m.get("hidden").and_then(Value::as_bool) != Some(true))
-            .filter_map(|m| {
-                let id = text(m, "id");
-                if id.is_empty() { return None; }
-                let label = Some(text(m, "name")).filter(|n| !n.is_empty()).unwrap_or_else(|| id.clone());
-                let effort = Some(text(m, "default_effort")).filter(|e| !e.is_empty());
-                Some(Choice { label, detail: text(m, "desc"), path: Vec::new(), body: json!({"handoff": id}), current: false, enabled: true,
-                    provider: "codex".into(), key: format!("codex:{id}"),
-                    pick: Pick::Handoff { credential: handoff.account.credential.clone(), model: id, effort } })
-            }).collect()
-    }
-
-    /// Abas do trilho: o agente da sessão e, numa sessão Claude que pode trocar, o Codex (desligado sem conta conectada).
-    fn picker_providers(&self) -> Vec<(String, bool)> {
-        let own = self.provider().0.to_owned();
-        let mut tabs = vec![(own, true)];
-        if self.handoff_source_now().is_some() {
-            // Leitura das contas que falhou deixa a aba aberta: é nela que a falha aparece.
-            let usable = self.handoff_accounts().is_some_and(|list| !list.is_empty()) || self.session_accounts_notice().is_some();
-            tabs.push(("codex".into(), usable));
+        let own = self.provider().0;
+        let mut out = Vec::new();
+        for provider in HANDOFF_PROVIDERS {
+            if provider == own { continue; }
+            let Some(handoff) = self.handoff_catalog(provider) else { continue };
+            let Some(Ok(catalog)) = &handoff.catalog else { continue };
+            out.extend(parse_handoff_models(provider, &handoff.account.credential, catalog));
         }
-        tabs
+        out
     }
 
-    /// O que um desenho do seletor precisa, montado uma vez: as linhas do agente e do Codex, a aba e se há favoritos.
+    /// Abas do trilho: o agente da sessão e os demais harnesses com conta disponível (ou aviso de falha na leitura).
+    fn picker_providers(&self) -> Vec<(String, bool)> {
+        let accounts = self.handoff_accounts();
+        picker_providers_for(
+            self.provider().0,
+            self.handoff_source_now().is_some(),
+            accounts.as_deref(),
+            self.session_accounts_notice().is_some(),
+        )
+    }
+
+    /// O que um desenho do seletor precisa, montado uma vez: as linhas do agente e dos demais harnesses, a aba e se há favoritos.
     fn picker_view(&self, catalog: &Value) -> PickerView {
         let (own, handoff) = (self.choices(Ctl::Model, catalog), self.handoff_rows());
         let favorites = self.favorite_list();
         let has_favorites = own.iter().chain(&handoff).any(|c| favorites.contains(&c.key));
-        // A aba à vista: a escolhida, ou os favoritos quando algum está na lista, ou o agente da sessão.
-        // Sem favorito sobrando, a aba de Favoritos sai do trilho e a lista volta ao agente da sessão.
-        // A aba do Codex sem conta apta (a última saiu da lista) ou sem troca possível volta ao agente da sessão: o
-        // esqueleto fica só para a leitura a caminho.
-        let codex_gone = self.provider().0 != "codex"
-            && (self.handoff_source_now().is_none()
-                || (self.handoff_accounts().is_some_and(|list| list.is_empty()) && self.session_accounts_notice().is_none()));
-        let tab = self.controls.picker_tab.clone().filter(|tab| tab != FAVORITES || has_favorites).filter(|tab| tab != "codex" || !codex_gone)
+        let providers = self.picker_providers();
+        let tab = self.controls.picker_tab.clone()
+            .filter(|tab| {
+                if tab == FAVORITES { has_favorites }
+                else if tab == super::providers::TAB { self.provider_picker_available() }
+                else { providers.iter().any(|(p, enabled)| p == tab && *enabled) }
+            })
             .unwrap_or_else(|| if has_favorites { FAVORITES.into() } else { self.provider().0.to_owned() });
         PickerView { own, handoff, tab, has_favorites }
     }
@@ -274,7 +368,9 @@ impl Hangar {
             rows.sort_by_key(|c| favorites.iter().position(|f| *f == c.key));
             rows
         } else {
-            let mut rows = if tab == "codex" && self.provider().0 != "codex" { handoff } else { own };
+            let mut rows = if tab != self.provider().0 {
+                handoff.into_iter().filter(|c| c.provider == tab).collect()
+            } else { own };
             favorites_first(&mut rows, favorites);
             shortened(rows, self.controls.picker_more)
         }
@@ -480,15 +576,30 @@ impl Hangar {
         if let Some(focus) = focus {
             header = focus.label.clone();
             match &focus.pick {
-                Pick::Handoff { credential, model, .. } => {
-                    let entry = self.handoff_catalog().and_then(|h| h.catalog.as_ref()).and_then(|c| c.as_ref().ok())
-                        .and_then(|c| c.get("models").and_then(Value::as_array)).and_then(|models| models.iter().find(|m| text(m, "id") == *model));
+                Pick::Handoff { credential, model, .. } if focus.provider != "kimi" => {
+                    let entry = self.handoff_catalog(&focus.provider).and_then(|h| h.catalog.as_ref()).and_then(|c| c.as_ref().ok())
+                        .and_then(|c| c.get("models").and_then(Value::as_array))
+                        .and_then(|models| models.iter().find(|m| {
+                            text(m, "id") == *model || text(m, "alias") == *model || text(m, "model") == *model
+                        }));
                     let default = entry.map(|m| text(m, "default_effort")).unwrap_or_default();
-                    for effort in entry.and_then(|m| m.get("efforts").and_then(Value::as_array)).into_iter().flatten().filter_map(Value::as_str) {
-                        levels.push((effort.to_owned(), effort == default,
-                            Pick::Handoff { credential: credential.clone(), model: model.clone(), effort: Some(effort.to_owned()) }, Vec::new(), Value::Null));
+                    let listed: Vec<String> = entry.and_then(|m| m.get("efforts").and_then(Value::as_array)).into_iter().flatten()
+                        .filter_map(|e| e.as_str().map(str::to_owned).or_else(|| Some(text(e, "value")).filter(|v| !v.is_empty())))
+                        .filter(|e| !e.eq_ignore_ascii_case("off"))
+                        .collect();
+                    if !listed.is_empty() {
+                        for effort in listed {
+                            levels.push((effort.clone(), effort == default,
+                                Pick::Handoff { credential: credential.clone(), model: model.clone(), effort: Some(effort) }, Vec::new(), Value::Null));
+                        }
+                    } else if focus.provider == "claude" && !focus.label.to_lowercase().contains("haiku") {
+                        for effort in CLAUDE_EFFORTS {
+                            levels.push((effort.to_owned(), effort == default,
+                                Pick::Handoff { credential: credential.clone(), model: model.clone(), effort: Some(effort.to_owned()) }, Vec::new(), Value::Null));
+                        }
                     }
                 }
+                Pick::Handoff { .. } => {}
                 Pick::Apply if provider == "codex" => {
                     let model = focus.body.get("model").and_then(Value::as_str).unwrap_or_default();
                     levels.extend(codex_efforts(catalog, model).into_iter().map(|c| (c.label, c.current, Pick::Apply, c.path, c.body)));
@@ -609,9 +720,11 @@ impl Hangar {
                 self.controls.scroll.scroll_to_item(pick);
             } else { window.request_animation_frame(); }
         }
-        let handoff_tab = !searching && tab == "codex" && self.provider().0 != "codex";
-        let handoff_state = self.handoff_catalog().map(|h| (&h.catalog, h.account.label.clone()));
-        let focus_handoff = rows.get(pick).is_some_and(|c| matches!(c.pick, Pick::Handoff { .. }));
+        let handoff_tab = !searching && tab != FAVORITES && tab != self.provider().0;
+        let focus_handoff_row = rows.get(pick).filter(|c| matches!(c.pick, Pick::Handoff { .. }));
+        let active_handoff_provider = if handoff_tab { Some(tab.as_str()) } else { focus_handoff_row.map(|c| c.provider.as_str()) };
+        let handoff_state = active_handoff_provider.and_then(|p| self.handoff_catalog(p)).map(|h| (&h.catalog, h.account.label.clone()));
+        let focus_handoff = focus_handoff_row.is_some();
         let hint = (handoff_tab || focus_handoff)
             .then(|| handoff_state.as_ref().map(|(_, label)| label.clone())).flatten()
             .map(|label| div().px(px(8.)).pb(px(4.)).text_xs().text_color(theme::muted()).whitespace_normal()
@@ -718,5 +831,102 @@ mod tests {
         favorites_first(&mut rows, &["codex:d".into(), "codex:b".into()]);
         let keys: Vec<&str> = rows.iter().map(|c| c.label.as_str()).collect();
         assert_eq!(keys, ["b", "d", "a", "c"]);
+    }
+
+    #[test]
+    fn handoff_query_passes_provider_specific_params() {
+        let claude = HandoffAccount {
+            provider: "claude".into(), credential: "claude:/home/u/.claude-work".into(),
+            account: String::new(), config_dir: Some("/home/u/.claude-work".into()), label: "Work".into(),
+        };
+        assert_eq!(handoff_query(&claude), vec![("provider", "claude".into()), ("config_dir", "/home/u/.claude-work".into())]);
+        let codex = HandoffAccount {
+            provider: "codex".into(), credential: "codex:/home/u/.codex".into(),
+            account: "default".into(), config_dir: None, label: "Codex".into(),
+        };
+        assert_eq!(handoff_query(&codex), vec![("provider", "codex".into()), ("codex_account", "default".into())]);
+        let agy = HandoffAccount {
+            provider: "antigravity".into(), credential: "antigravity:/home/u/.gemini".into(),
+            account: String::new(), config_dir: None, label: "Agy".into(),
+        };
+        assert_eq!(handoff_query(&agy), vec![("provider", "antigravity".into())]);
+        let agy_extra = HandoffAccount {
+            provider: "antigravity".into(), credential: "antigravity:/home/u/.antigravity-work".into(),
+            account: "work".into(), config_dir: None, label: "Agy Work".into(),
+        };
+        assert_eq!(handoff_query(&agy_extra), vec![("provider", "antigravity".into()), ("conta", "work".into())]);
+        let kimi = HandoffAccount {
+            provider: "kimi".into(), credential: "kimi:managed:kimi-code".into(),
+            account: String::new(), config_dir: None, label: "Kimi".into(),
+        };
+        assert_eq!(handoff_query(&kimi), vec![("provider", "kimi".into())]);
+    }
+
+    #[test]
+    fn handoff_model_parsing_normalizes_all_four_providers() {
+        let claude = json!({"kind": "claude", "models": [
+            {"id": "claude-opus-4-6", "name": "Opus 4.6", "desc": "Mais capaz", "active": true},
+            {"id": "hidden-m", "name": "Hidden", "hidden": true}
+        ]});
+        let rows = parse_handoff_models("claude", "claude:/c", &claude);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].provider, "claude");
+        assert_eq!(rows[0].key, "claude:claude-opus-4-6");
+        assert_eq!(rows[0].label, "Opus 4.6");
+        assert_eq!(rows[0].detail, "Mais capaz");
+        assert_eq!(rows[0].pick, Pick::Handoff { credential: "claude:/c".into(), model: "claude-opus-4-6".into(), effort: None });
+
+        let codex = json!({"kind": "codex", "models": [
+            {"id": "gpt-5.4", "name": "GPT-5.4", "desc": "Rápido", "default_effort": "medium", "efforts": ["low", "medium", "high"]},
+            {"id": "gpt-off", "name": "GPT-Off", "default_effort": "off"}
+        ]});
+        let rows = parse_handoff_models("codex", "codex:/x", &codex);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].key, "codex:gpt-5.4");
+        assert_eq!(rows[0].pick, Pick::Handoff { credential: "codex:/x".into(), model: "gpt-5.4".into(), effort: Some("medium".into()) });
+        assert_eq!(rows[1].pick, Pick::Handoff { credential: "codex:/x".into(), model: "gpt-off".into(), effort: None });
+
+        let agy = json!({"kind": "antigravity", "models": [
+            {"id": "gemini-4-neon-high", "name": "Gemini 4 Neon (High)"}
+        ]});
+        let rows = parse_handoff_models("antigravity", "antigravity:/g", &agy);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, "antigravity:gemini-4-neon-high");
+        assert_eq!(rows[0].label, "Gemini 4 Neon (High)");
+        assert_eq!(rows[0].pick, Pick::Handoff { credential: "antigravity:/g".into(), model: "gemini-4-neon-high".into(), effort: None });
+
+        let kimi = json!({"kind": "kimi", "models": [
+            {"alias": "kimi-code/k2.5", "provider": "kimi-code", "id": "kimi-k2.5", "name": "Kimi K2.5", "default_effort": "off", "efforts": ["off", "low", "high"]}
+        ]});
+        let rows = parse_handoff_models("kimi", "kimi:managed:kimi-code", &kimi);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].key, "kimi:kimi-code/k2.5");
+        assert_eq!(rows[0].label, "Kimi K2.5");
+        assert_eq!(rows[0].pick, Pick::Handoff { credential: "kimi:managed:kimi-code".into(), model: "kimi-code/k2.5".into(), effort: None });
+    }
+
+    #[test]
+    fn picker_providers_shows_current_and_available_handoff_harnesses() {
+        let acc = |provider: &str, id: &str| HandoffAccount {
+            provider: provider.into(), credential: id.into(), account: "default".into(), config_dir: None, label: provider.into(),
+        };
+        let available = vec![acc("claude", "claude:/c"), acc("antigravity", "antigravity:/g"), acc("codex", "codex:/x"), acc("kimi", "kimi:k")];
+        assert_eq!(
+            picker_providers_for("codex", true, Some(&available), false),
+            vec![("codex".into(), true), ("claude".into(), true), ("antigravity".into(), true), ("kimi".into(), true)]
+        );
+        assert_eq!(
+            picker_providers_for("claude", true, Some(&available[..2]), false),
+            vec![("claude".into(), true), ("antigravity".into(), true)]
+        );
+        assert_eq!(
+            picker_providers_for("claude", false, Some(&available), false),
+            vec![("claude".into(), true)]
+        );
+        // Com falha na leitura de contas e nenhuma conta lida, mostra uma aba de aviso para expor o erro.
+        assert_eq!(
+            picker_providers_for("claude", true, Some(&[]), true),
+            vec![("claude".into(), true), ("antigravity".into(), true)]
+        );
     }
 }

@@ -482,11 +482,18 @@ describe('Troca de conta na folha de ajustes real', () => {
     expect(routing.push).not.toHaveBeenCalled();
   });
 
-  it('Codex mostra conta atual sem oferecer troca', async () => {
+  it('Codex mostra conta atual e oferece troca de conta/agente', async () => {
     state.rows[0].provider = 'codex';
     state.rows[0].codex_account = 'route-codex-account';
     const { container } = await mount('codex', 'a', { which: 'account', n: 1 });
     expect(container.textContent).toContain('route-codex-account');
+    expect(container.querySelector('[aria-label="accounts_switch_title"]')).not.toBeNull();
+    expect(routing.push).not.toHaveBeenCalled();
+  });
+
+  it('Pi mostra ajustes sem oferecer troca de conta/agente', async () => {
+    state.rows[0].provider = 'pi';
+    const { container } = await mount('pi', 'a', { which: 'account', n: 1 });
     expect(container.querySelector('[aria-label="accounts_switch_title"]')).toBeNull();
     expect(routing.push).not.toHaveBeenCalled();
   });

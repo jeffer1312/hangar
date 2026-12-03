@@ -2,13 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { Pressable, ScrollView, Text, View, useWindowDimensions } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { useRouter } from 'expo-router';
-import { parseStatusLine, type ClaudeProviderSource } from '@hangar/core';
+import { parseStatusLine, providerName, type ClaudeProviderSource, type Provider } from '@hangar/core';
 import { chatStore } from '../stores/chat';
 import { useSessions } from '../stores/sessions';
 import { useServers } from '../stores/servers';
 import { sessionAccountLabel } from './sessionAccountLabel';
 import { SessionAccountSummary } from './SessionAccountSummary';
 import { ClaudeProviderSettings, useClaudeProviderEngines } from './ClaudeProviderSettings';
+import { ConversationTransfer } from './ConversationTransfer';
 import { AnchoredPanel } from '../ui/AnchoredPanel';
 import { Sheet } from '../ui/Sheet';
 import { UsagePanel } from './UsagePanel';
@@ -41,22 +42,28 @@ const MODE_ICON: Record<string, IconName> = {
   yolo: 'ShieldCheck', manual: 'Hand', auto: 'Sparkles', acceptEdits: 'Pencil', plan: 'Diamond', bypassPermissions: 'Zap', dontAsk: 'ShieldOff',
 };
 const APPROVAL_ICON: Record<string, IconName> = { 'Ask for approval': 'Hand', 'Approve for me': 'Sparkles', 'Full Access': 'Zap' };
+const SWITCHABLE_HARNESSES = new Set(['claude', 'antigravity', 'codex', 'kimi']);
 
 
 export function SessionSettingsButton({ serverId, name, provider, headless, openRequest, tourAnchor }: Props) {
   const router = useRouter();
   const server = useServers((s) => s.servers.find((row) => row.id === serverId) ?? null);
   const session = useSessions((s) => s.rows.find((row) => row.serverId === serverId && row.name === name) ?? null);
-  const canSwitchAccount = (provider === 'claude' || provider === 'antigravity') && session?.guest_kind !== 'pair' && !!server && !server.removed && !server.invite && !server.inviteEnded;
+  const isSwitchableHarness = !!provider && SWITCHABLE_HARNESSES.has(provider);
+  const canSwitchAccount = isSwitchableHarness && session?.guest_kind !== 'pair' && !!server && !server.removed && !server.invite && !server.inviteEnded;
+  const canTransferHarness = canSwitchAccount && !session?.engine && session?.state !== 'dead' && session?.handoff?.state !== 'running' && !!session?.lifecycle_id && !!session?.jsonl;
   const account = session ? sessionAccountLabel(session) : null;
+  const displayedAccount = account ?? (canSwitchAccount && provider ? providerName(provider as Provider) : null);
   const chat = chatStore(serverId, name);
   const statusLine = chat.use((s) => s.statusLine);
+  const stateEvent = chat.use((s) => s.stateEvent);
+  const idle = (stateEvent?.state ?? session?.state) === 'idle';
   // A sessão leva o esforço que a lista resolveu, que vale também sem a barra do Hangar.
   const statusModel = useMemo(() => parseStatusLine(statusLine, session), [statusLine, session]);
   const [chosen, setChosen] = useState<Chosen>({});
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<'model' | 'session' | 'usage'>('model');
-  const [detail, setDetail] = useState<'models' | 'effort' | 'mode' | 'approval' | 'providers' | null>(null);
+  const [detail, setDetail] = useState<'models' | 'effort' | 'mode' | 'approval' | 'providers' | 'transfer' | null>(null);
   const [providerBusy, setProviderBusy] = useState(false);
   const providerInventory = useClaudeProviderEngines(server, open && provider === 'claude' && canSwitchAccount && !!session?.lifecycle_id);
   const source = provider === 'claude' && session?.lifecycle_id && session.jsonl && !session.guest_kind && canSwitchAccount
@@ -128,11 +135,11 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
   };
   const accountHeader = <>
       <Title text={m.cota_conta_ativa()} />
-      {open && account && session && server && !server.removed && !server.invite && !server.inviteEnded ? <SessionAccountSummary
+      {open && displayedAccount && session && server && !server.removed && !server.invite && !server.inviteEnded ? <SessionAccountSummary
         key={JSON.stringify([serverId, name, server.baseUrl, server.token, session.conta, session.engine, session.jsonl])}
-        server={server} session={session} label={account}
+        server={server} session={session} label={displayedAccount}
         onPress={canSwitchAccount ? () => navigateAfterClose(`/s/${encodeURIComponent(serverId)}/${encodeURIComponent(name)}/account`) : undefined} />
-        : account ? <Text style={styles.note}>{account}</Text> : null}
+        : displayedAccount ? <Text style={styles.note}>{displayedAccount}</Text> : null}
       <Separator />
     </>;
   const modeControls = permission.enabled ? <>
@@ -165,14 +172,24 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
       <SessionSettingsFrame height={Math.min(600, height * 0.78) - 16}
         title={detail === 'models' ? m.native_ctl_all_models() : detail === 'effort' ? m.native_new_chat_reasoning()
           : detail === 'mode' ? m.native_ctl_mode_title() : detail === 'approval' ? m.composer_codex_approval()
-          : detail === 'providers' ? m.native_claude_provider_picker() : m.native_session_settings_title()}
+          : detail === 'providers' ? m.native_claude_provider_picker()
+          : detail === 'transfer' ? m.accounts_switch_title() : m.native_session_settings_title()}
         subtitle={`${model.display}${effort.value ? ` · ${effortLabel(effort.value)}` : ''}`}
         tab={detail ? undefined : tab} onTab={next => { setTab(next); setDetail(null); }}
         onBack={detail && (detail !== 'providers' || !providerCatalog) && !providerBusy ? () => setDetail(null) : undefined} onClose={close}
         footer={tab === 'model' && !detail && !effort.hidden ? <SessionSettingsLink label={m.native_new_chat_reasoning()}
           value={effort.value ? effortLabel(effort.value) : '—'} disabled={effort.loading || model.loading} onPress={() => setDetail('effort')} /> : undefined}>
           {tab === 'model' ? <SessionSettingsContent title={!detail ? m.native_ctl_featured_models() : undefined}>
-            {detail === 'providers' ? source && server && providerCatalog
+            {detail === 'transfer' ? server && session
+              ? <ConversationTransfer
+                  server={server}
+                  source={session}
+                  idle={idle}
+                  excludeSameHarness={provider === 'claude'}
+                  onDone={() => { setDetail(null); close(); }}
+                />
+              : <Empty text={m.chat_sessao_encerrada()} />
+            : detail === 'providers' ? source && server && providerCatalog
               ? <ClaudeProviderSettings key={JSON.stringify([serverId, name])} server={server} name={name} source={source}
                   ready={session?.state === 'idle'} inventory={providerCatalog} onBusy={setProviderBusy}
                   onApplied={applyProviderModel} onCancel={() => setDetail(null)}
@@ -193,6 +210,8 @@ export function SessionSettingsButton({ serverId, name, provider, headless, open
               {detail ? model.refresh ? <SmallButton label={m.native_voice_models_refresh()} onPress={() => void model.refresh?.()} /> : null
                 : <>
                   <SessionSettingsLink label={m.native_ctl_all_models()} onPress={() => setDetail('models')} />
+                  {canTransferHarness ?
+                    <SessionSettingsLink label={m.accounts_switch_title()} icon="ArrowLeftRight" onPress={() => setDetail('transfer')} /> : null}
                   {source && open && !providerInventory.result ?
                     <SessionSettingsLink label={m.native_claude_provider_picker()} value={m.comum_carregando()} icon="Cpu" disabled onPress={() => setDetail('providers')} /> : null}
                   {source && providerInventory.result?.inventory?.claude_provider_switch ?

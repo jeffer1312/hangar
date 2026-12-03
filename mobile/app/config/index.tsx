@@ -12,6 +12,7 @@ import { ownServers, useServers } from '../../src/stores/servers';
 import { useSessions } from '../../src/stores/sessions';
 import { useDocsEntry } from '../../src/features/updates/docs';
 import { useWhatsAppSeen } from '../../src/features/config/whatsappSeen';
+import { TourAnchor } from '../../src/features/tour/TourAnchor';
 import * as m from '../../src/paraglide/messages';
 
 type Page = { route: string; icon: IconName; title: () => string; rows: Array<() => string> };
@@ -20,6 +21,7 @@ const UPDATES = '/config/atualizacoes';
 const MANUAL = '/config/manual';
 const STATUS = '/config/status';
 const WHATSAPP = '/config/whatsapp';
+const LIMIT_SWITCH = '/config/limit-switch';
 
 // Ordem e ícones do Rust (settings.rs), sem as páginas só de desktop. `rows` são os
 // títulos de linha que a busca acha, que só abre a página.
@@ -53,6 +55,8 @@ const SERVER: Page[] = [
   { route: '/config/shared-config', icon: 'Layers', title: m.shared_config_title, rows: [] },
   { route: '/config/contas', icon: 'User', title: m.native_settings_page_accounts,
     rows: [m.contas_atualizar, m.contas_secao_claude, m.contas_secao_modelos, m.contas_secao_outros] },
+  { route: LIMIT_SWITCH, icon: 'ArrowLeftRight', title: m.settings_limit_switch,
+    rows: [m.limit_switch_enabled, m.limit_switch_cross_harness, m.limit_switch_order_title, m.limit_switch_accounts_title] },
   { route: '/config/plugins', icon: 'PackageOpen', title: m.plugins_title,
     rows: [m.plugins_tab_installed, m.plugins_tab_discover, m.plugins_tab_marketplaces, m.plugins_check] },
   { route: '/config/integrations', icon: 'Plug', title: m.integrations_title,
@@ -140,9 +144,12 @@ export default function ConfigIndex() {
           {device.map((p) => <SettingsMenuItem key={p.route} icon={p.icon} label={p.title()}
             badge={p.route === UPDATES ? newBadge : undefined} onPress={() => open(p.route)} />)}
           <SettingsMenuGroup title={m.native_settings_group_server()} right={<ServerPicker />} />
-          {SERVER.map((p) => <SettingsMenuItem key={p.route} icon={p.icon} label={p.title()}
-            dot={p.route === STATUS ? statusDot : undefined}
-            badge={p.route === WHATSAPP && !whatsappSeen ? m.native_settings_nav_new() : undefined} onPress={() => open(p.route)} />)}
+          {SERVER.map((p) => {
+            const item = <SettingsMenuItem key={p.route} icon={p.icon} label={p.title()}
+              dot={p.route === STATUS ? statusDot : undefined}
+              badge={p.route === WHATSAPP && !whatsappSeen ? m.native_settings_nav_new() : undefined} onPress={() => open(p.route)} />;
+            return p.route === LIMIT_SWITCH ? <TourAnchor key={p.route} id="settings-limit-switch">{item}</TourAnchor> : item;
+          })}
         </View>
       )}
     </Pagina>

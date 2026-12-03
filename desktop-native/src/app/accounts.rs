@@ -729,6 +729,58 @@ pub(super) fn session_proxy_targets(session: &SessionInfo, credentials: Value, e
     Ok(Some(proxy_account_targets(session, &list, engine)))
 }
 
+fn handoff_quota_pct(c: &Credential) -> Option<f64> {
+    c.read_windows()?
+        .iter()
+        .filter(|w| !w.por_modelo && w.pct.is_finite())
+        .map(|w| w.pct)
+        .reduce(f64::max)
+}
+
+/// Seleciona a melhor conta elegível por harness destino (`claude`, `antigravity`, `codex`, `kimi`):
+/// cota lida de menor uso primeiro, depois sem leitura, excluindo contas com `>= 99%`.
+pub(super) fn select_handoff_accounts(list: &[Credential]) -> Vec<controls::HandoffAccount> {
+    let mut picked = Vec::new();
+    for provider in ["claude", "antigravity", "codex", "kimi"] {
+        let mut candidates: Vec<(Option<f64>, controls::HandoffAccount)> = list.iter().filter_map(|c| {
+            let (account, config_dir) = match provider {
+                "claude" if c.kind == "claude" && c.id.starts_with("claude:") && c.logged_in() == Some(true) => {
+                    let dir = c.path.clone().filter(|p| !p.is_empty())
+                        .or_else(|| c.id.strip_prefix("claude:").map(str::to_owned));
+                    (String::new(), dir)
+                }
+                "antigravity" if c.kind == "antigravity" && c.id.starts_with("antigravity:") && c.logged_in() != Some(false) => {
+                    (antigravity::route_id(c.path.as_deref()), None)
+                }
+                "codex" if c.kind == "codex" && c.id.starts_with("codex:") && c.logged_in() == Some(true) => {
+                    let account = c.codex_account.clone().filter(|a| !a.is_empty())?;
+                    (account, None)
+                }
+                "kimi" if c.id.starts_with("kimi:") => (String::new(), None),
+                _ => return None,
+            };
+            let pct = handoff_quota_pct(c);
+            if pct.is_some_and(|p| p >= 99.) { return None; }
+            let label = c.alias.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| c.name.clone());
+            Some((pct, controls::HandoffAccount {
+                provider: provider.into(),
+                credential: c.id.clone(),
+                account,
+                config_dir,
+                label,
+            }))
+        }).collect();
+        candidates.sort_by(|a, b| {
+            a.0.is_none().cmp(&b.0.is_none())
+                .then_with(|| a.0.unwrap_or(f64::INFINITY).total_cmp(&b.0.unwrap_or(f64::INFINITY)))
+        });
+        if let Some((_, best)) = candidates.into_iter().next() {
+            picked.push(best);
+        }
+    }
+    picked
+}
+
 // Ordenar, filtrar e buscar seguem o `packages/core/src/accountsList.ts`; mudou lá, muda aqui.
 
 /// Sem acento e sem caixa, para a busca e a ordem por nome.
@@ -877,21 +929,11 @@ impl Hangar {
         if !self.session_accounts().loading { self.load_session_accounts(cx); }
     }
 
-    /// Contas Codex conectadas da máquina da sessão, a de mais folga primeiro e sem as cheias: quem recebe a conversa na
+    /// Melhor conta elegível por harness destino (`claude`, `antigravity`, `codex`, `kimi`): quem recebe a conversa na
     /// troca de agente do seletor de modelos. `None` enquanto a lista não chegou; a leitura que falhou é lista vazia.
     pub(super) fn handoff_accounts(&self) -> Option<Vec<controls::HandoffAccount>> {
         let list = match self.session_accounts().value.as_ref()? { Ok(list) => list.as_slice(), Err(_) => &[][..] };
-        let mut out: Vec<(f64, controls::HandoffAccount)> = list.iter()
-            .filter(|c| c.kind == "codex" && c.id.starts_with("codex:") && c.logged_in() == Some(true))
-            .filter_map(|c| {
-                let account = c.codex_account.clone().filter(|a| !a.is_empty())?;
-                // A janela mais cheia da conta, como a lista do backend; sem leitura conta como livre.
-                let pct = c.quota.as_ref().map_or(0., |q| q.windows.iter().filter(|w| !w.por_modelo).map(|w| w.pct).fold(0., f64::max));
-                let label = c.alias.clone().filter(|a| !a.is_empty()).unwrap_or_else(|| c.name.clone());
-                (pct < 99.).then(|| (pct, controls::HandoffAccount { credential: c.id.clone(), account, label }))
-            }).collect();
-        out.sort_by(|a, b| a.0.total_cmp(&b.0));
-        Some(out.into_iter().map(|(_, account)| account).collect())
+        Some(select_handoff_accounts(list))
     }
 
     /// Contas Claude e se há uma Codex, na lista do anel: o que o anel oferece para levar a conversa. `None` enquanto a lista
@@ -2069,5 +2111,45 @@ mod tests {
         let items = [tr_shared("contas_liberar_processo", &[("nome", "?"), ("pid", "1")]),
             tr_shared("contas_liberar_processo", &[("nome", &terminal), ("pid", "2")])];
         assert_eq!(lines, [tr_shared("contas_liberar_processos", &[("lista", &items.join(", "))])]);
+    }
+
+    #[test]
+    fn handoff_accounts_selects_best_account_per_harness_including_antigravity_and_kimi() {
+        let list = vec![
+            // Claude: uma cheia (99%), uma sem leitura, uma lida com 25% e uma deslogada.
+            credential(json!({"id": "claude:/h/.claude-full", "tipo": "claude", "nome": "full", "path": "/h/.claude-full",
+                "login": {"estado": "ok", "loggedIn": true}, "cota": {"estado": "lida", "janelas": [{"rotulo": "5h", "pct": 99.0}]}})),
+            credential(json!({"id": "claude:/h/.claude-unread", "tipo": "claude", "nome": "unread", "path": "/h/.claude-unread",
+                "login": {"estado": "ok", "loggedIn": true}})),
+            credential(json!({"id": "claude:/h/.claude-work", "tipo": "claude", "nome": "work", "apelido": "Trabalho", "path": "/h/.claude-work",
+                "login": {"estado": "ok", "loggedIn": true}, "cota": {"estado": "lida", "janelas": [{"rotulo": "5h", "pct": 25.0}, {"rotulo": "7d", "pct": 10.0}]}})),
+            credential(json!({"id": "claude:/h/.claude-out", "tipo": "claude", "nome": "out", "path": "/h/.claude-out",
+                "login": {"estado": "ok", "loggedIn": false}})),
+            // Antigravity: uma deslogada e uma com cache de login frio (`loggedIn: null`, elegível sob demanda).
+            credential(json!({"id": "antigravity:/h/.gemini-out", "tipo": "antigravity", "nome": "out",
+                "login": {"estado": "ok", "loggedIn": false}})),
+            credential(json!({"id": "antigravity:/h/.gemini", "tipo": "antigravity", "nome": "Padrão",
+                "login": {"estado": "ok", "loggedIn": null}})),
+            // Codex: uma com 70% e outra com 15%.
+            credential(json!({"id": "codex:/h/.codex-a", "tipo": "codex", "nome": "a", "codex_account": "a",
+                "login": {"estado": "ok", "loggedIn": true}, "cota": {"estado": "lida", "janelas": [{"rotulo": "5h", "pct": 70.0}]}})),
+            credential(json!({"id": "codex:/h/.codex-b", "tipo": "codex", "nome": "b", "codex_account": "b",
+                "login": {"estado": "ok", "loggedIn": true}, "cota": {"estado": "lida", "janelas": [{"rotulo": "5h", "pct": 15.0}]}})),
+            // Kimi: sem login, elegível mesmo sem cota lida; outra cheia (100%) ignorada.
+            credential(json!({"id": "kimi:full", "tipo": "chave", "nome": "Kimi Full", "usos": ["kimi_cli"],
+                "cota": {"estado": "lida", "janelas": [{"rotulo": "5h", "pct": 100.0}]}})),
+            credential(json!({"id": "kimi:managed:kimi-code", "tipo": "chave", "nome": "Kimi Code", "usos": ["kimi_cli"]})),
+        ];
+        let picked = super::select_handoff_accounts(&list);
+        let summary: Vec<(&str, &str)> = picked.iter().map(|a| (a.provider.as_str(), a.credential.as_str())).collect();
+        assert_eq!(summary, vec![
+            ("claude", "claude:/h/.claude-work"),
+            ("antigravity", "antigravity:/h/.gemini"),
+            ("codex", "codex:/h/.codex-b"),
+            ("kimi", "kimi:managed:kimi-code"),
+        ]);
+        assert_eq!(picked[0].config_dir.as_deref(), Some("/h/.claude-work"));
+        assert_eq!(picked[0].label, "Trabalho");
+        assert_eq!(picked[2].account, "b");
     }
 }

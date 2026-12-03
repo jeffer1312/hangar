@@ -15,7 +15,7 @@ import {
 } from './share';
 import type { ExternalPair } from './externalPairs';
 import type { TagsChange, TagsDoc } from './tags';
-import type { GroupTag, PairLevel } from './types';
+import type { GroupTag, PairLevel, SessionHandoff } from './types';
 import type { CotaContaResumo } from './cotaResumo';
 import type { Shortcut, ProjectShortcut, ProjectShortcuts } from './shortcuts';
 import type { UsoFiltros, UsoReport } from './uso';
@@ -1612,6 +1612,7 @@ export function passarBastao(
 // a etiqueta do que a fonte informou.
 export interface ModelOption {
   id: string;
+  alias?: string;
   name?: string;
   provider?: string;
   context_length?: number | null;
@@ -5382,12 +5383,93 @@ export function uninstallWhatsApp(s: Server, logout: boolean): Promise<unknown> 
   return postWhatsApp(s, 'uninstall', { confirm: true, logout }, WHATSAPP_UNINSTALL_MS);
 }
 
+export type LimitSwitchHarness = 'claude' | 'antigravity' | 'codex' | 'kimi';
+
+/** Classifica uma credencial da listagem no harness elegível para troca/transferência. */
+export function credentialLimitSwitchHarness(row: Pick<Credencial, 'id' | 'tipo'>): LimitSwitchHarness | null {
+  if (row.id.startsWith('kimi:')) return 'kimi';
+  if ((row.tipo === 'claude' || row.tipo === 'antigravity' || row.tipo === 'codex') && row.id.startsWith(`${row.tipo}:`)) {
+    return row.tipo;
+  }
+  return null;
+}
+
+export interface LimitSwitchConfig {
+  enabled: boolean;
+  allow_cross_harness: boolean;
+  harness_order: LimitSwitchHarness[];
+  disabled_accounts: string[];
+}
+
+/** `GET /api/limit-switch/config`. Servidor antigo sem a rota (404 sem código): `null`. */
+export async function getLimitSwitchConfigForServer(
+  server: Server,
+  fetcher?: typeof fetch,
+): Promise<LimitSwitchConfig | null> {
+  try {
+    return await apiFetchForServer<LimitSwitchConfig>(
+      server,
+      '/api/limit-switch/config',
+      undefined,
+      15_000,
+      true,
+      fetcher,
+    );
+  } catch (e) {
+    const err = e as { status?: number; code?: string } | null;
+    if (err?.status === 404 && !err.code) return null;
+    throw e;
+  }
+}
+
+/** `PUT /api/limit-switch/config`. Grava e devolve a configuração salva pelo servidor. */
+export function saveLimitSwitchConfigForServer(
+  server: Server,
+  config: LimitSwitchConfig,
+  fetcher?: typeof fetch,
+): Promise<LimitSwitchConfig> {
+  return apiFetchForServer<LimitSwitchConfig>(
+    server,
+    '/api/limit-switch/config',
+    { method: 'PUT', body: JSON.stringify(config) },
+    15_000,
+    true,
+    fetcher,
+  );
+}
+
+export type TransferConversationRequest = {
+  credential_id: string;
+  source_life: string;
+  source_jsonl: string;
+  model: string;
+  effort?: string | null;
+  when_idle?: boolean;
+};
+
+export type TransferConversationResult =
+  | {
+      ok: true;
+      pending?: false;
+      provider: LimitSwitchHarness;
+      conta: string;
+      model: string;
+      effort: string | null;
+      transfer_id: string;
+      images_omitted?: boolean;
+    }
+  | {
+      pending: true;
+      ok?: false;
+      handoff: SessionHandoff;
+    };
+
 /** Troca entre agentes; as trocas de conta dentro do mesmo agente usam suas rotas próprias. */
 export function transferConversation(
   name: string,
-  request: { credential_id: string; source_life: string; source_jsonl: string; model: string; effort?: string | null },
+  request: TransferConversationRequest,
   server: Server,
-): Promise<{ ok: boolean; provider: 'claude' | 'codex'; conta: string; model: string; effort: string | null; transfer_id: string }> {
+): Promise<TransferConversationResult> {
   return sessionFetch(server, `/api/sessions/${encodeURIComponent(name)}/conta`, {
     method: 'POST', body: JSON.stringify(request), signal: comTeto(undefined, 720_000),
   });

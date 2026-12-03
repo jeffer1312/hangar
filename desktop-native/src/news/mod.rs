@@ -41,6 +41,7 @@ mod hide_from_list;
 mod group_tags;
 mod image_reveal;
 mod linked_children;
+mod limit_switch;
 mod kimi_permissions;
 mod rename_suggestion;
 mod row_layout;
@@ -151,6 +152,7 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "navegador-abas" => Some(browser_tabs::render),
         "navegador-downloads" => Some(browser_downloads::render),
         "descricao-da-sessao" => Some(session_description::render),
+        "troca-automatica-agentes" => Some(limit_switch::render),
         _ => None,
     }
 }
