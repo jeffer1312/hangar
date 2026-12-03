@@ -47,6 +47,8 @@ impl InputHistory {
     pub fn seed(&mut self, source: &str, prior: &[String], complete: bool) {
         if source.is_empty() || matches!(&self.seeded, SeedState::Complete(seen) if seen == source) { return; }
         let same_partial_with_entries = matches!(&self.seeded, SeedState::Partial { source: seen, had_entries: true } if seen == source);
+        // Transcript novo da mesma sessão (recriada com o nome, /clear) é mais recente que tudo o que já estava.
+        let newer_source = matches!(&self.seeded, SeedState::Partial { source: seen, .. } | SeedState::Complete(seen) if seen != source);
         let prior: Vec<&str> = prior.iter().map(String::as_str).filter(|text| !text.trim().is_empty()).collect();
         if !prior.is_empty() {
             let live: Vec<&str> = self.entries.iter().map(|(_, text)| text.as_str()).collect();
@@ -69,7 +71,13 @@ impl InputHistory {
                     (Some(s), Some(p)) if p > s || (p == s && same_partial_with_entries) => (&[], &prior[p..]),
                     (Some(s), _) => (&prior[..prior.len() - s], &[]),
                     (None, Some(p)) => (&[], &prior[p..]),
-                    (None, None) if same_partial_with_entries => (&[], &prior[..]),
+                    // Janela que deslizou com um envio local ainda fora dela: só o que vem depois do trecho já guardado entra.
+                    (None, None) if same_partial_with_entries || newer_source => {
+                        let known = (1..=max_overlap).rev().find(|&len| {
+                            live.windows(len).any(|window| window.iter().zip(&prior[..len]).all(|(a, b)| same_text(a, b)))
+                        });
+                        (&[], &prior[known.unwrap_or(0)..])
+                    }
                     (None, None) => (&prior[..], &[]),
                 }
             };
@@ -1057,6 +1065,30 @@ mod tests {
         assert_eq!(tie_slide.navigate(true, "ok").as_deref(), Some("faz A"));
         assert_eq!(tie_slide.navigate(true, "faz A").as_deref(), Some("ok"));
         assert_eq!(tie_slide.navigate(true, "ok").as_deref(), Some("ok"));
+
+        // Envio local fora do transcript (em voo ou comando que não vira mensagem) com a janela deslizando não regrava a página.
+        let mut unechoed = InputHistory::default();
+        unechoed.seed("/brain/j/transcript_full.jsonl", &(6..=10).map(|n| format!("Mensagem {n}")).collect::<Vec<_>>(), false);
+        unechoed.record("/compact");
+        unechoed.seed("/brain/j/transcript_full.jsonl", &(7..=10).map(|n| format!("Mensagem {n}")).collect::<Vec<_>>(), false);
+        unechoed.seed("/brain/j/transcript_full.jsonl", &(8..=11).map(|n| format!("Mensagem {n}")).collect::<Vec<_>>(), false);
+        let mut seen = Vec::new();
+        let mut text = String::new();
+        for _ in 0..8 {
+            text = unechoed.navigate(true, &text).unwrap();
+            seen.push(text.clone());
+        }
+        let expected: Vec<String> = ["Mensagem 11", "/compact", "Mensagem 10", "Mensagem 9", "Mensagem 8", "Mensagem 7", "Mensagem 6", "Mensagem 6"]
+            .map(String::from).to_vec();
+        assert_eq!(seen, expected);
+
+        // Transcript novo sem nada em comum (sessão recriada com o mesmo nome) entra depois do que já estava.
+        let mut recreated = InputHistory::default();
+        recreated.seed("/brain/k/transcript_full.jsonl", &["a1".into(), "a2".into()], true);
+        recreated.seed("/brain/l/transcript_full.jsonl", &["n1".into(), "n2".into()], true);
+        assert_eq!(recreated.navigate(true, "").as_deref(), Some("n2"));
+        assert_eq!(recreated.navigate(true, "n2").as_deref(), Some("n1"));
+        assert_eq!(recreated.navigate(true, "n1").as_deref(), Some("a2"));
     }
 
     #[test]
