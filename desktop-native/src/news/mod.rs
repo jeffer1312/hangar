@@ -12,7 +12,6 @@ mod claude_notices;
 mod cliproxy_wizard;
 mod notice_actions;
 mod codex_activity;
-mod codex_hooks;
 mod code_comments;
 mod compact_idle;
 mod composer_history;
@@ -152,7 +151,6 @@ pub fn animation(name: &str) -> Option<NewsAnimation> {
         "navegador-abas" => Some(browser_tabs::render),
         "navegador-downloads" => Some(browser_downloads::render),
         "descricao-da-sessao" => Some(session_description::render),
-        "hooks-no-codex" => Some(codex_hooks::render),
         _ => None,
     }
 }

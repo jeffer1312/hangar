@@ -1,9 +1,8 @@
 ---
 titulo: Você escolhe os hooks do Claude que vão para o Codex
-tipo: novo
+tipo: melhoria
 onde: todos
 experimente: Em Configurações > Harnesses, no Codex, ligue um hook da lista.
-animacao: hooks-no-codex
 ancora: codex-hooks
 ---
 
