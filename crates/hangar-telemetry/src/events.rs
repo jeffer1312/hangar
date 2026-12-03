@@ -375,6 +375,7 @@ pub const SETTINGS: &[(&str, &[&str])] = &[
     ("task_list", ON_OFF),
     ("table_chart", ON_OFF),
     ("ask_highlight", &["accent", "amber"]),
+    ("answer_buttons", &["subtle", "prominent"]),
     ("delivery", &["queue", "direct", "jev", "conversation"]),
     ("hands_free", ON_OFF),
     ("compact_style", ON_OFF),

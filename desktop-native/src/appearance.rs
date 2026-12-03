@@ -144,6 +144,11 @@ pub enum ThinkingTools { None, Search, All }
 #[serde(rename_all = "snake_case")]
 pub enum AskHighlight { Accent, Amber }
 
+/// Botões das letras sob as perguntas da resposta: o discreto de antes ou o destacado, na cor de destaque.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnswerButtons { Subtle, Prominent }
+
 /// Idioma da interface: Sistema segue `HANGAR_NATIVE_LANG`/`LANG`; os outros vencem as variáveis.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -266,6 +271,7 @@ pub struct Appearance {
     /// (`/api/session-options`), e esta cópia só vai, uma vez, a um servidor que ainda não tem a escolha.
     pub claude_code_mode: bool,
     pub ask_highlight: AskHighlight,
+    pub answer_buttons: AnswerButtons,
     /// Geral: também deste computador, no mesmo arquivo; o "Voltar ao padrão" da Aparência não mexe nelas.
     pub language: Language,
     pub currency: Currency,
@@ -306,7 +312,7 @@ const DEFAULT: Appearance = Appearance { panels: Panels::Attached, theme: ThemeM
     font: Font::System, text_size: 100, line_height: 100, column: 100, sidebar_height: SidebarHeight::Full,
     navigation: Navigation::Sidebar, show_remote_tabs: true, sidebar_width: None, ticket_detail_width: None, sidebar_compact: false, tabs_full: false, tab_preview: false, tabs_working_first: false, tabs_recent_first: false, live_corner: [16., 16.],
     side_width: 300., side_browser_width: None, terminal_height: 260.,
-    tool_look: ToolLook::Classic, task_list: false, thinking_tools: ThinkingTools::Search, thinking_collapsed: false, table_chart: false, conversation_beta: false, claude_code_mode: false, ask_highlight: AskHighlight::Accent,
+    tool_look: ToolLook::Classic, task_list: false, thinking_tools: ThinkingTools::Search, thinking_collapsed: false, table_chart: false, conversation_beta: false, claude_code_mode: false, ask_highlight: AskHighlight::Accent, answer_buttons: AnswerButtons::Prominent,
     language: Language::System, currency: Currency::Usd, hands_free: false, skip_chat_confirmations: false, delivery: None, steer_while_working: false, jev_delivery: false, accounts_compact: false, machines_tray_compact: false, sidebar_group: SidebarGroup::None, side_tab: SideTab::Context,
     terminal_font: CodeFont::JetBrainsMono, terminal_size: 12, code_font: CodeFont::JetBrainsMono, code_size: 25, keep_in_tray: false, chrome_autofill: false, full_chrome: false };
 
@@ -343,7 +349,7 @@ impl Appearance {
         Self { panels: self.panels, font: self.font, theme: self.theme, palette: self.palette, desktop_text: self.desktop_text,
             surface_material: self.surface_material,
             background: self.background, background_effect: self.background_effect, background_scope: self.background_scope, wallpaper: self.wallpaper, tool_look: self.tool_look, task_list: self.task_list,
-            thinking_tools: self.thinking_tools, table_chart: self.table_chart, conversation_beta: self.conversation_beta, claude_code_mode: self.claude_code_mode, navigation: self.navigation, show_remote_tabs: self.show_remote_tabs, sidebar_width: self.sidebar_width, ticket_detail_width: self.ticket_detail_width, sidebar_compact: self.sidebar_compact, live_corner: self.live_corner,
+            thinking_tools: self.thinking_tools, table_chart: self.table_chart, answer_buttons: self.answer_buttons, conversation_beta: self.conversation_beta, claude_code_mode: self.claude_code_mode, navigation: self.navigation, show_remote_tabs: self.show_remote_tabs, sidebar_width: self.sidebar_width, ticket_detail_width: self.ticket_detail_width, sidebar_compact: self.sidebar_compact, live_corner: self.live_corner,
             side_width: self.side_width, side_browser_width: self.side_browser_width, terminal_height: self.terminal_height,
             language: self.language, currency: self.currency, hands_free: self.hands_free, skip_chat_confirmations: self.skip_chat_confirmations,
             delivery: self.delivery, steer_while_working: self.steer_while_working, jev_delivery: self.jev_delivery, accounts_compact: self.accounts_compact, machines_tray_compact: self.machines_tray_compact, sidebar_group: self.sidebar_group, side_tab: self.side_tab,
@@ -904,6 +910,15 @@ mod tests {
         let panels = Appearance { side_width: 410., side_browser_width: Some(700.), terminal_height: 500., ..Appearance::default() };
         let kept = panels.reset_keeping_choices();
         assert_eq!((kept.side_width, kept.side_browser_width, kept.terminal_height), (410., Some(700.), 500.));
+    }
+
+    #[test]
+    fn answer_buttons_are_prominent_unless_chosen_and_survive_reset() {
+        let old: Appearance = serde_json::from_str(r#"{"navigation":"conversations"}"#).unwrap();
+        assert_eq!(old.answer_buttons, AnswerButtons::Prominent);
+        let subtle: Appearance = serde_json::from_str(r#"{"answer_buttons":"subtle"}"#).unwrap();
+        assert_eq!(subtle.answer_buttons, AnswerButtons::Subtle);
+        assert_eq!(subtle.reset_keeping_choices().answer_buttons, AnswerButtons::Subtle);
     }
 
     #[test]

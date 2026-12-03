@@ -30,6 +30,13 @@ describe('texto das dicas do celular', () => {
     });
   });
 
+  it('a das letras aponta a primeira linha de letras da conversa e fala do toque que responde', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'lettered-answers', anchor: 'lettered-answers', need: 'none', screen: 'chat' });
+    expect(tourText('lettered-answers')).toEqual({
+      title: m.mobile_tour_tip_lettered_answers_title(), body: m.mobile_tour_tip_lettered_answers_body(),
+    });
+  });
+
   it('nenhuma dica cai no texto de outra', () => {
     const bodies = MOBILE_TIPS.map((tip) => tourText(tip.id).body);
     expect(new Set(bodies).size).toBe(bodies.length);

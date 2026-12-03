@@ -82,6 +82,127 @@
           ]
         }
       ]
+    },
+    {
+      "name": "options as plain list items, without bold",
+      "text": "**7. Como fazer o teste real**\n\n- A) Uma sonda fora do serviço.\n  - O certificado é lido em memória.\n- B) O serviço local inteiro.\n  - exige credencial.\n- Recomendada: A.\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "plain options at the start of the line",
+      "text": "Qual?\nA) Manter\nB) Trocar\nC) Apagar\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B",
+            "C"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a sentence that only starts with a capital letter is not an option",
+      "text": "Antes:\nA) só esta\nE depois nada.\n",
+      "expected": []
+    },
+    {
+      "name": "star and plus bullets with CRLF line ends",
+      "text": "Qual?\r\n* A) Um\r\n+ B) Dois\r\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a plain sub-item indented under an option continues it",
+      "text": "Qual?\n- **A) Principal**\n  - A) detalhe\n- **B) Alternativa**\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "options indented under a numbered question",
+      "text": "1. Onde?\n   - A) Aqui\n   - B) Ali\n\n2. Quando?\n   - **A) Hoje**\n   - **B) Amanhã**\n",
+      "expected": [
+        {
+          "number": 1,
+          "letters": [
+            "A",
+            "B"
+          ]
+        },
+        {
+          "number": 2,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "one-space indent jitter between options keeps both options",
+      "text": "Escolha:\nA) um\n B) dois\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    }
+  ],
+  "merges": [
+    {
+      "name": "a replaced answer keeps the line breaks after it",
+      "draft": "1A\n\nObservação",
+      "previous": "1A",
+      "next": "1B",
+      "expected": "1B\n\nObservação"
+    },
+    {
+      "name": "a replaced answer in the middle keeps the separators",
+      "draft": "Nota:\n1A\nfim",
+      "previous": "1A",
+      "next": "1B",
+      "expected": "Nota:\n1B\nfim"
+    },
+    {
+      "name": "what is left of a partly erased answer is replaced",
+      "draft": "1A",
+      "previous": "1A 2B",
+      "next": "1C 2B",
+      "expected": "1C 2B"
+    },
+    {
+      "name": "a partly erased answer keeps what was typed",
+      "draft": "1A obs",
+      "previous": "1A 2B",
+      "next": "1C 2B",
+      "expected": "1C 2B obs"
     }
   ]
 }

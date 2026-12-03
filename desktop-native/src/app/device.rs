@@ -1435,6 +1435,7 @@ fn settings_values(a: &appearance::Appearance, seen: &crate::tour::state::Seen) 
             std::cmp::Ordering::Less => "small", std::cmp::Ordering::Equal => "normal", std::cmp::Ordering::Greater => "large" },
         "tool_look": wire(a.tool_look), "thinking_tools": wire(a.thinking_tools), "thinking_collapsed": on(a.thinking_collapsed),
         "task_list": on(a.task_list), "table_chart": on(a.table_chart), "ask_highlight": wire(a.ask_highlight),
+        "answer_buttons": wire(a.answer_buttons),
         "delivery": wire(a.delivery_mode()), "hands_free": on(a.hands_free), "compact_style": on(a.compact_style() == *a),
         "navigation": wire(a.navigation), "sidebar_compact": on(a.sidebar_compact), "sidebar_height": wire(a.sidebar_height),
         "sidebar_group": wire(a.sidebar_group), "tabs_full": on(a.tabs_full), "language": wire(a.language),
@@ -1642,6 +1643,7 @@ mod telemetry_tests {
         assert_eq!((get("navigation"), get("delivery"), get("tool_look"), get("tips"), get("tour"), get("compact_style")),
             ("sidebar".into(), "queue".into(), "classic".into(), "on".into(), "skipped".into(), "off".into()));
         assert!(!values.to_string().contains("Fira"), "{values}");
+        assert_eq!(get("answer_buttons"), "prominent");
         assert_eq!((get("row_layout"), get("row_sidebar_summary"), get("row_tabs_machine"), get("row_sidebar_cost")),
             ("default".into(), "line2".into(), "plate".into(), "hidden".into()));
         a = a.compact_style();

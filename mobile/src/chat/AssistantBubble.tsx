@@ -10,7 +10,7 @@ import { toast } from '../ui/Toast';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import type { MarkdownStyle } from 'react-native-enriched-markdown';
 import { useRouter } from 'expo-router';
-import { codeCitation, fileUrlNative, fileAuthHeader, hideAttachmentPaths, lerTabelaMarkdown, linkCodeReferences, parseCodePaths, parseFileLink, parseFilePaths, parseMediaUrls, proposedPlan, planDisplayText, splitMermaidBlocks, buildQuoteRef, quoteAffixesInMarkdown, quoteTooLong } from '@hangar/core';
+import { codeCitation, fileUrlNative, fileAuthHeader, hideAttachmentPaths, lerTabelaMarkdown, letteredComplete, letteredCuts, linkCodeReferences, parseCodePaths, parseFileLink, parseFilePaths, parseMediaUrls, proposedPlan, planDisplayText, splitMermaidBlocks, buildQuoteRef, quoteAffixesInMarkdown, quoteTooLong, type LetteredQuestion } from '@hangar/core';
 import type { TextContextMenuItem, TextSelectionMenuConfig } from 'react-native-enriched-markdown';
 import { MermaidBlock } from './MermaidBlock';
 import { contextRefsKey } from '../stores/contextRefs';
@@ -27,6 +27,11 @@ import { useAparencia } from '../stores/aparencia';
 import { useServers } from '../stores/servers';
 import { useRouteBase } from '../net/routeBase';
 import { thumbWidthFor } from './thumbs';
+import { LetteredLine, LetteredSend } from './LetteredLine';
+import { useComposerSend } from './composerSend';
+import { pickLetter } from './pickLetter';
+import { letteredRoute, useLetteredPicks } from '../stores/letteredPicks';
+import { haptic } from '../ui/haptics';
 
 // Tema completo do unistyles (tokens + base) — UnistylesTheme não é exportado na raiz.
 type TemaApp = UnistylesThemes[keyof UnistylesThemes];
@@ -110,6 +115,8 @@ export function mkMutedMarkdownStyle(t: TemaApp): MarkdownStyle {
   return { ...base, paragraph: { ...base.paragraph, color: t.tokens.text.secondary } };
 }
 
+type Part = { markdown: string; shown: string } | { mermaid: string } | { question: LetteredQuestion };
+
 export const AssistantBubble = memo(function AssistantBubble({
   text,
   sessionName,
@@ -117,6 +124,7 @@ export const AssistantBubble = memo(function AssistantBubble({
   ts,
   eventId,
   canQuote = false,
+  lettered = false,
 }: {
   text: string;
   sessionName?: string;
@@ -126,6 +134,8 @@ export const AssistantBubble = memo(function AssistantBubble({
   eventId?: string;
   /** A tela tem campo de mensagem para enviar a citação. */
   canQuote?: boolean;
+  /** Última resposta com o turno encerrado: as opções em letras viram botões logo abaixo de cada pergunta. */
+  lettered?: boolean;
 }) {
   const { theme } = useUnistyles();
   const router = useRouter();
@@ -173,9 +183,46 @@ export const AssistantBubble = memo(function AssistantBubble({
   // A biblioteca não intercepta bloco por linguagem: a resposta é partida nos ```mermaid e cada
   // diagrama vira imagem entre dois trechos de texto. Esta bolha já é a resposta pronta (a do
   // streaming é a PreviewBubble), então nenhum diagrama é pedido pela metade.
-  const parts = useMemo(() => splitMermaidBlocks(display).map((p) => ('markdown' in p
-    ? { markdown: p.markdown, shown: podeAbrirArquivo ? linkCodeReferences(p.markdown) : p.markdown }
-    : p)), [display, podeAbrirArquivo]);
+  const parts = useMemo((): Part[] => {
+    const text = (piece: string): Part[] => splitMermaidBlocks(piece).map((p) => ('markdown' in p
+      ? { markdown: p.markdown, shown: podeAbrirArquivo ? linkCodeReferences(p.markdown) : p.markdown }
+      : p));
+    if (!lettered) return text(display);
+    // Cada pergunta com as letras logo abaixo dela, para responder lendo, sem descer até o fim da resposta.
+    const out: Part[] = [];
+    let from = 0;
+    for (const [end, question] of [...letteredCuts(display), [display.length, null] as const]) {
+      const piece = display.slice(from, end).trimEnd();
+      if (piece.trim()) out.push(...text(piece));
+      if (question) out.push({ question });
+      from = end;
+    }
+    return out;
+  }, [display, podeAbrirArquivo, lettered]);
+  const firstQuestion = parts.findIndex((p) => 'question' in p);
+  const picksKey = lettered && serverId && sessionName ? letteredRoute(serverId, sessionName) : null;
+  const picks = useLetteredPicks((s) => {
+    const entry = picksKey ? s[picksKey] : undefined;
+    return entry && entry.message === eventId ? entry.picks : undefined;
+  });
+  const prominent = useAparencia((s) => s.answerButtons) !== 'subtle';
+  const complete = useMemo(() => letteredComplete(parts.flatMap((p) => ('question' in p ? [p.question] : [])), picks), [parts, picks]);
+  const [sendingAnswers, setSendingAnswers] = useState(false);
+  const onSendAnswers = useCallback(() => {
+    const composer = picksKey ? useComposerSend.getState()[picksKey] : undefined;
+    if (!composer) return;
+    setSendingAnswers(true);
+    // Sem envio (ditado pendente, envio já em curso), o campo de mensagem diz o porquê; erro inesperado vira aviso.
+    void composer.send().then((sent) => { if (sent) haptic.success(); },
+      (e: unknown) => toast.erro(e instanceof Error ? e.message : String(e)))
+      .finally(() => setSendingAnswers(false));
+  }, [picksKey]);
+  const onPick = useCallback((number: number | null, letter: string) => {
+    if (!serverId || !sessionName || !eventId) return;
+    try { if (pickLetter(serverId, sessionName, eventId, number, letter)) haptic.selection(); } catch (e) {
+      toast.erro(e instanceof Error ? e.message : String(e));
+    }
+  }, [serverId, sessionName, eventId]);
   // "Citar" no menu da seleção: abre o modal de resposta ao trecho; a bandeja só recebe ao confirmar.
   // A seleção é do texto desenhado (sem `**`); prefixo e sufixo saem da fonte, achada sem os marcadores.
   const quotable = !!eventId && canQuote;
@@ -229,10 +276,15 @@ export const AssistantBubble = memo(function AssistantBubble({
   return (
     <View style={[styles.wrap, flashing && { backgroundColor: theme.tokens.accent.dim, borderRadius: theme.base.radius.md }]}>
       {proposed ? <Text style={styles.planLabel}>{m.chat_plan_proposto()}</Text> : null}
-      {parts.map((p, i) => ('mermaid' in p
+      {parts.map((p, i) => ('question' in p
+        ? <LetteredLine key={i} question={p.question} picked={picks?.get(p.question.number)} onPick={onPick} prominent={prominent} tour={i === firstQuestion} />
+        : 'mermaid' in p
         ? <MermaidBlock key={i} source={p.mermaid} serverId={serverId} md={md} />
         : <EnrichedMarkdownText key={i} markdown={p.shown} markdownStyle={md} flavor="github" onLinkPress={onLinkPress}
                                 contextMenuItems={menus[i]} selectionMenuConfig={selectionMenu} />))}
+      {complete && picksKey
+        ? <LetteredSendLive route={picksKey} onSend={onSendAnswers} prominent={prominent} busy={sendingAnswers} />
+        : null}
       {grafico && tabelas.length > 0 ? (
         <View style={styles.tableBlock}>
           <Pressable
@@ -371,3 +423,12 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: theme.base.weight.semibold,
   },
 }));
+
+/** Com uma letra em cada pergunta, o Enviar do campo de mensagem também aparece na bolha, com o que vai sair.
+ *  Só esta peça acompanha o texto digitado: a bolha inteira não redesenha a cada tecla. */
+const LetteredSendLive = memo(function LetteredSendLive({ route, onSend, prominent, busy }: {
+  route: string; onSend: () => void; prominent: boolean; busy: boolean;
+}) {
+  const preview = useComposerSend((s) => s[route]?.text.trim() ?? '');
+  return preview ? <LetteredSend preview={preview} onSend={onSend} prominent={prominent} busy={busy} /> : null;
+});

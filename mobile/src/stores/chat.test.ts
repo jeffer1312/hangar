@@ -6,6 +6,7 @@ import { chatStore, resetCreatedChat, syncChatTranscripts, _resetChatsForTests, 
 import * as m from '../paraglide/messages';
 import { attachDictationPath, readDraft, writeDraft } from './drafts';
 import { takeChatOpenFields } from '../net/chatOpen';
+import { recoverLetteredPicks, useLetteredPicks } from './letteredPicks';
 const disk = vi.hoisted(() => ({ values: new Map<string, string>(), fail: false }));
 vi.mock('react-native-mmkv', () => ({ createMMKV: () => ({
   getString: (key: string) => disk.values.get(key),
@@ -1979,6 +1980,21 @@ test('snapshot incerto com outra edição exige recuperação sem fazer POST', a
   expect(requests).toHaveLength(0);
   expect(isSubmitting('srv1', 'sess')).toBe(false);
   expect(readDraft('srv1', 'sess')).toMatchObject({ text: 'outro', submission: { text: 'oi', status: 'unknown' } });
+});
+
+test('envio com letras que falha com o campo já mexido guarda as letras para o Recuperar', async () => {
+  writeDraft('srv1', 'sess', { version: 1, text: '1A 2B', revision: 1, transcript: null, attachments: [], submission: null });
+  const entry = { message: 'm1', picks: new Map([[1, 'A'], [2, 'B']]), composed: '1A 2B' };
+  useLetteredPicks.setState({ 'srv1::sess': entry });
+  await expect(submitConversationDraft('srv1', 'sess', '1A 2B', async () => {
+    const typedAfter = readDraft('srv1', 'sess')!;
+    writeDraft('srv1', 'sess', { ...typedAfter, text: 'outro', revision: typedAfter.revision + 1 });
+    throw new Error('caiu');
+  })).rejects.toThrow('caiu');
+  expect(readDraft('srv1', 'sess')).toMatchObject({ text: 'outro', submission: { text: '1A 2B', status: 'unknown' } });
+  expect(useLetteredPicks.getState()['srv1::sess']).toBeUndefined();
+  recoverLetteredPicks('srv1', 'sess', '1A 2B');
+  expect(useLetteredPicks.getState()['srv1::sess']).toBe(entry);
 });
 
 test('falha parcial de broadcast conserva detalhe por destino e snapshot incerto', async () => {

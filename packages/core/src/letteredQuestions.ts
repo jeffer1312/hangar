@@ -1,0 +1,149 @@
+/**
+ * Perguntas com opções em letras (`**A) …**`, `- A) …`) na resposta do agente: quais perguntas e letras existem, e a
+ * resposta curta (`1A 2B`) que o composer recebe. Port de `desktop-native/src/lettered_questions.rs`; os casos
+ * ficam em `letteredQuestions.fixtures.json`, lidos pelos dois.
+ */
+export interface LetteredQuestion {
+  number: number | null;
+  letters: string[];
+}
+
+/** Letra escolhida por pergunta (`null` = pergunta única, sem número). */
+export type LetteredPicks = ReadonlyMap<number | null, string>;
+
+const BULLETS = ['- ', '* ', '+ '];
+const FENCES = ['```', '~~~'];
+
+/** `N.`, `**N.` ou `**N)`, com N de 1 a 255. */
+function questionNumber(line: string): number | null {
+  const bold = line.startsWith('**');
+  const rest = bold ? line.slice(2) : line;
+  const digits = /^[0-9]+/.exec(rest)?.[0];
+  if (!digits) return null;
+  const number = Number(digits);
+  if (number < 1 || number > 255) return null;
+  const after = rest[digits.length];
+  return after === '.' || (after === ')' && bold) ? number : null;
+}
+
+/** Opcional `- `, `* ` ou `+ `, opcional `**`, depois `X)` com X de A a F. */
+function optionLetter(line: string): string | null {
+  const bullet = BULLETS.find((b) => line.startsWith(b));
+  let rest = bullet ? line.slice(bullet.length) : line;
+  if (rest.startsWith('**')) rest = rest.slice(2);
+  return /^[A-F]\)/.test(rest) ? rest[0] : null;
+}
+
+export function parseLettered(markdown: string): LetteredQuestion[] {
+  return letteredCuts(markdown).map(([, question]) => question);
+}
+
+/**
+ * Cada pergunta com o fim do trecho dela na fonte: depois da última opção e das linhas que a continuam, até a
+ * linha em branco ou a próxima pergunta. A conversa põe as letras ali, logo abaixo da pergunta.
+ */
+export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
+  const groups: LetteredQuestion[] = [];
+  // Fim de cada letra de cada grupo, e se a opção ainda continua nas linhas seguintes.
+  const ends: number[][] = [];
+  let open = false;
+  let fence: string | null = null;
+  // Recuo da última opção: a linha mais recuada que ela é um item dela ("  - A) detalhe"), não outra opção.
+  let optionIndent = 0;
+  let at = 0;
+  while (at < markdown.length) {
+    const nl = markdown.indexOf('\n', at);
+    const end = nl < 0 ? markdown.length : nl + 1;
+    const raw = markdown.slice(at, end);
+    const line = raw.trimStart();
+    const indent = raw.length - line.length;
+    at = end;
+    const marker = FENCES.find((m) => line.startsWith(m));
+    if (fence === null && marker) { fence = marker; continue; }
+    if (fence !== null && marker === fence) { fence = null; continue; }
+    if (fence !== null) { open = false; continue; }
+    const number = questionNumber(line);
+    const nested = !!ends[ends.length - 1]?.length && indent >= optionIndent + 2;
+    const letter = number === null && !nested ? optionLetter(line) : null;
+    if (number !== null) {
+      groups.push({ number, letters: [] });
+      ends.push([]);
+      open = false;
+    } else if (letter !== null) {
+      if (!groups.length) { groups.push({ number: null, letters: [] }); ends.push([]); }
+      groups[groups.length - 1].letters.push(letter);
+      ends[ends.length - 1].push(end);
+      optionIndent = indent;
+      open = true;
+    } else if (!line.trim()) {
+      open = false;
+    } else if (open) {
+      const last = ends[ends.length - 1];
+      if (last?.length) last[last.length - 1] = end;
+    }
+  }
+  // Só a sequência que começa em A conta; uma letra solta não é escolha.
+  const out: [number, LetteredQuestion][] = [];
+  groups.forEach((group, i) => {
+    let run = 0;
+    while (run < group.letters.length && group.letters[run] === String.fromCharCode(65 + run)) run++;
+    if (run >= 2) out.push([ends[i][run - 1], { number: group.number, letters: group.letters.slice(0, run) }]);
+  });
+  // Uma pergunta só não leva número: o número vinha de uma lista comum antes dela ("1. fiz X").
+  if (out.length === 1) out[0][1].number = null;
+  return out;
+}
+
+export function composeLettered(picks: LetteredPicks): string {
+  return [...picks].sort(([a], [b]) => (a ?? 0) - (b ?? 0))
+    .map(([number, letter]) => (number === null ? letter : `${number}${letter}`)).join(' ');
+}
+
+/** Toda pergunta da resposta tem letra marcada: só então as respostas saem juntas. */
+export function letteredComplete(questions: readonly LetteredQuestion[], picks: LetteredPicks | undefined): boolean {
+  return questions.length > 0 && !!picks && questions.every((q) => picks.has(q.number));
+}
+
+/** Marca a letra, troca a da mesma pergunta ou desmarca quando já era ela. */
+export function toggleLettered(picks: LetteredPicks, number: number | null, letter: string): Map<number | null, string> {
+  const next = new Map(picks);
+  if (next.get(number) === letter) next.delete(number);
+  else next.set(number, letter);
+  return next;
+}
+
+const edge = (c: string | undefined) => c === undefined || /\s/.test(c);
+
+/** Onde `word` aparece como palavra inteira. */
+function wordAt(text: string, word: string): number | null {
+  for (let at = word ? text.indexOf(word) : -1; at >= 0; at = text.indexOf(word, at + word.length)) {
+    if (edge(text[at - 1]) && edge(text[at + word.length])) return at;
+  }
+  return null;
+}
+
+const joinAround = (head: string, tail: string) => [head.trimEnd(), tail.trimStart()].filter(Boolean).join(' ');
+
+/**
+ * O rascunho com `next` no começo: troca `previous` quando o rascunho ainda o tem como palavra, senão põe na frente
+ * do que a pessoa escreveu.
+ */
+export function mergeLettered(draft: string, previous: string, next: string): string {
+  // A resposta anterior é trocada onde estiver, mesmo que a pessoa tenha escrito antes dela: duas respostas para a
+  // mesma pergunta no rascunho se contradizem.
+  const found = wordAt(draft, previous);
+  // Troca só o trecho da resposta: as quebras de linha que a pessoa pôs em volta ficam.
+  if (found !== null && next) return draft.slice(0, found) + next + draft.slice(found + previous.length);
+  if (found !== null && found > 0) return joinAround(draft.slice(0, found), draft.slice(found + previous.length));
+  let rest = found !== null ? draft.slice(previous.length) : draft;
+  // A pessoa apagou parte da resposta: o que sobrou dela sai, senão a mesma pergunta ficaria com duas letras.
+  if (found === null) {
+    for (const piece of previous.split(' ')) {
+      const at = wordAt(rest, piece);
+      if (at !== null) rest = joinAround(rest.slice(0, at), rest.slice(at + piece.length));
+    }
+  }
+  rest = rest.trimStart();
+  if (!next) return rest;
+  return rest ? `${next} ${rest}` : next;
+}

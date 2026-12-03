@@ -29,6 +29,20 @@ const tick = () => new Promise((r) => setTimeout(r, 0));
 describe('aparencia', () => {
   beforeEach(() => { mem.clear(); vi.resetModules(); });
 
+  it('botões de resposta: Destacado sem nada gravado ou com valor desconhecido, e o Discreto fica gravado', async () => {
+    const { useAparencia } = await import('./aparencia');
+    expect(useAparencia.getState().answerButtons).toBe('prominent');
+    useAparencia.getState().setAnswerButtons('subtle');
+    expect(mem.get('aparencia.answerButtons')).toBe('subtle');
+    vi.resetModules();
+    const { useAparencia: restored } = await import('./aparencia');
+    expect(restored.getState().answerButtons).toBe('subtle');
+    mem.set('aparencia.answerButtons', 'neon');
+    vi.resetModules();
+    const { useAparencia: unknown } = await import('./aparencia');
+    expect(unknown.getState().answerButtons).toBe('prominent');
+  });
+
   it('restaura a opção Terminal gravada nas chamadas de ferramenta', async () => {
     const { useAparencia } = await import('./aparencia');
     useAparencia.getState().setFerramentas('terminal');

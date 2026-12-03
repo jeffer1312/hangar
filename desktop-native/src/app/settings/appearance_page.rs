@@ -621,6 +621,15 @@ impl Hangar {
                         this.apply_appearance(next, true, cx);
                     }, cx),
                 false))
+            .child(self.line("settings_answer_buttons", Some(tr("settings_answer_buttons_desc")), true,
+                segmented("answer-buttons", &[tr("settings_answer_buttons_subtle"), tr("settings_answer_buttons_prominent")],
+                    (a.answer_buttons == AnswerButtons::Prominent) as usize, true,
+                    |this: &mut Hangar, index, _: &mut Window, cx| {
+                        let mut next = appearance::get();
+                        next.answer_buttons = if index == 1 { AnswerButtons::Prominent } else { AnswerButtons::Subtle };
+                        this.apply_appearance(next, true, cx);
+                    }, cx),
+                false))
             .when_some(self.render_ignored_notices(cx), |el, list| el.child(list));
 
         const GROUPING: [appearance::SidebarGroup; 3] = [appearance::SidebarGroup::None, appearance::SidebarGroup::Project, appearance::SidebarGroup::Machine];
