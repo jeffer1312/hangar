@@ -616,6 +616,7 @@ impl Hangar {
                         if let Some(key) = this.selected_key() && let Some(arrived) = this.delivery.confirm_history(&key, &events) {
                             this.uncertain_arrived(&key, arrived, window, cx);
                         }
+                        this.seed_input_history(&events, !this.has_older);
                         this.chat.merge_history(events);
                     }
                     (this.loading, this.history_installed) = (false, true);

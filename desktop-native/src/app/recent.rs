@@ -336,11 +336,13 @@ impl Hangar {
             list.sessions.push(session.clone());
         }
         let readable = session.readable();
+        self.clear_input_history(&identity, &session.name);
+        if sent.is_ok() { self.record_input_history(&identity, &session.name, &text); }
         match SessionKey::new(&identity, &session) {
             Some(key) => {
-                if sent.is_ok() { self.input_history.entry(key.clone()).or_default().record(&text); }
                 self.drafts.entry(key.clone()).or_insert_with(|| text.clone());
                 self.delivery.begin(key.clone(), text.clone(), HashSet::new());
+                if sent.is_err() { self.delivery.mark_history(&key, text.clone()); }
                 self.receive_sent(key, text.clone(), text.clone(), sent.clone(), window, cx);
             }
             None => if let Err(error) = &sent {

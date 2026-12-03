@@ -590,7 +590,7 @@ pub async fn input(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectIn
         return answer(&ctx, super::codex::clear(&ctx.target, &text, Some(ctx.st.term.clone())).await);
     }
     if is_codex_compact(&ctx.target.provider, &text) {
-        let result = super::codex::compact(&ctx.target, &text).await;
+        let result = super::codex::compact(&ctx.st, &ctx.name, &ctx.target, &text).await;
         return answer(&ctx, result);
     }
     if super::codex::is_slash_control(&ctx.target.provider, &text) {
@@ -873,7 +873,7 @@ async fn send_bound_target(st:&AppState,name:&str,key:&str,conversation:Option<&
         with_receipt(super::codex::compact_answer(&sent),unproven(&sent))
     }
     else if is_codex_compact(&target.provider,text) {
-        let sent=super::codex::compact_sent(target,text).await;
+        let sent=super::codex::compact_sent(st,name,target,text).await;
         with_receipt(super::codex::compact_answer(&sent),unproven(&sent))
     }
     else if super::codex::is_slash_control(&target.provider, text) {
@@ -947,7 +947,7 @@ async fn write_input_entry(st: &AppState, name: &str, text: &str, steer: bool) -
         }
         // O /compact do Codex é do motor, como no handler.
         Write::Rust(held, target) if is_codex_compact(&target.provider, text) => {
-            let result = super::codex::compact(&target, text).await;
+            let result = super::codex::compact(st, name, &target, text).await;
             drop(held);
             result
         }

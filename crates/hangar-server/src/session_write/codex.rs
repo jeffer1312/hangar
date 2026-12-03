@@ -165,13 +165,20 @@ pub fn compact_answer(sent: &Result<RuntimeReply, RuntimeError>) -> Answer {
 }
 
 /// O `/compact` do Codex com terminal é controle do motor (`thread/compact/start`), nunca texto na fila.
-pub(super) async fn compact(target: &crate::runtime::gateway::WriteTarget, text: &str) -> Answer {
-    compact_answer(&compact_sent(target, text).await)
+pub(super) async fn compact(st: &AppState, name: &str, target: &crate::runtime::gateway::WriteTarget, text: &str) -> Answer {
+    compact_answer(&compact_sent(st, name, target, text).await)
 }
 
-pub(super) async fn compact_sent(target: &crate::runtime::gateway::WriteTarget, text: &str) -> Result<RuntimeReply, RuntimeError> {
+/// A recusa vai ao diário com o código da trava: a tela só mostra a frase, e sem isso a causa se perde.
+pub(super) async fn compact_sent(st: &AppState, name: &str, target: &crate::runtime::gateway::WriteTarget, text: &str) -> Result<RuntimeReply, RuntimeError> {
     if text.trim() != "/compact" { return Err(RuntimeError::new("codex_command", MSG_COMPACT_ARGS)); }
-    target.handle.command(RuntimeCommand { operation_id: random_hex(16), kind: OperationKind::Compact, payload: json!({}) }).await
+    let sent = target.handle.command(RuntimeCommand { operation_id: random_hex(16), kind: OperationKind::Compact, payload: json!({}) }).await;
+    // Turno rodando é a espera comum e já aparece na tela; o resto é trava que precisa de causa no diário.
+    if let Err(error) = &sent && error.code != "codex_compact_turn_running" {
+        st.diag.report_with("rust.codex_compact_refused", name, &error.code, "compactação do Codex recusada",
+            json!({"detalhe": error.message}));
+    }
+    sent
 }
 
 pub(super) fn is_slash_control(provider: &str, text: &str) -> bool {

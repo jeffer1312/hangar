@@ -1,10 +1,20 @@
 use gpui_kit::ImageFormat;
-use crate::api::dto::{CommandInfo, Uploaded};
+use crate::api::dto::{ChatEventExt, CommandInfo, Uploaded};
 
 // Os parsers do core e do backend só reconhecem o marcador em português, qualquer que seja o idioma da tela.
 pub const IMAGE_MARK: &str = "📎 imagem: ";
 pub const FILE_MARK: &str = "📎 arquivo: ";
 const SUGGEST_MAX: usize = 8;
+
+const INPUT_HISTORY_MAX: usize = 10;
+
+#[derive(Default)]
+enum SeedState {
+    #[default]
+    None,
+    Partial { source: String, had_entries: bool },
+    Complete(String),
+}
 
 /// Últimos envios do campo; os rascunhos da navegação não alteram o que foi enviado.
 #[derive(Default)]
@@ -14,6 +24,7 @@ pub struct InputHistory {
     position: Option<u64>,
     draft: String,
     next_id: u64,
+    seeded: SeedState,
 }
 
 impl InputHistory {
@@ -27,8 +38,70 @@ impl InputHistory {
         if text.trim().is_empty() { return; }
         self.next_id += 1;
         self.entries.push((self.next_id, text.to_owned()));
-        if self.entries.len() > 10 { self.entries.remove(0); }
+        if self.entries.len() > INPUT_HISTORY_MAX { self.entries.remove(0); }
         self.edits.retain(|id, _| Some(*id) == self.position || self.entries.iter().any(|(entry, _)| entry == id));
+    }
+
+    /// Semeia o histórico com as mensagens do usuário já carregadas da conversa, sem duplicar envios locais nem
+    /// perder rascunho ou edição em curso.
+    pub fn seed(&mut self, source: &str, prior: &[String], complete: bool) {
+        if source.is_empty() || matches!(&self.seeded, SeedState::Complete(seen) if seen == source) { return; }
+        let same_partial_with_entries = matches!(&self.seeded, SeedState::Partial { source: seen, had_entries: true } if seen == source);
+        // Transcript novo da mesma sessão (recriada com o nome, /clear) é mais recente que tudo o que já estava.
+        let newer_source = matches!(&self.seeded, SeedState::Partial { source: seen, .. } | SeedState::Complete(seen) if seen != source);
+        let prior: Vec<&str> = prior.iter().map(String::as_str).filter(|text| !text.trim().is_empty()).collect();
+        if !prior.is_empty() {
+            let live: Vec<&str> = self.entries.iter().map(|(_, text)| text.as_str()).collect();
+            let same_text = |a: &&str, b: &&str| a.trim() == b.trim();
+            let (before, after): (&[&str], &[&str]) = if live.is_empty() {
+                (&prior[..], &[])
+            } else if let Some(at) = prior.windows(live.len()).rposition(|window| {
+                window.iter().zip(&live).all(|(a, b)| same_text(a, b))
+            }) {
+                (&prior[..at], &prior[at + live.len()..])
+            } else {
+                let max_overlap = prior.len().min(live.len());
+                let suffix_overlap = (1..=max_overlap).rev().find(|&len| {
+                    prior[prior.len() - len..].iter().zip(&live[..len]).all(|(a, b)| same_text(a, b))
+                });
+                let prefix_overlap = (1..=max_overlap).rev().find(|&len| {
+                    live[live.len() - len..].iter().zip(&prior[..len]).all(|(a, b)| same_text(a, b))
+                });
+                match (suffix_overlap, prefix_overlap) {
+                    (Some(s), Some(p)) if p > s || (p == s && same_partial_with_entries) => (&[], &prior[p..]),
+                    (Some(s), _) => (&prior[..prior.len() - s], &[]),
+                    (None, Some(p)) => (&[], &prior[p..]),
+                    // Janela que deslizou com um envio local ainda fora dela: só o que vem depois do trecho já guardado entra.
+                    (None, None) if same_partial_with_entries || newer_source => {
+                        let known = (1..=max_overlap).rev().filter(|_| same_partial_with_entries).find(|&len| {
+                            live.windows(len).any(|window| window.iter().zip(&prior[..len]).all(|(a, b)| same_text(a, b)))
+                        });
+                        (&[], &prior[known.unwrap_or(0)..])
+                    }
+                    (None, None) => (&prior[..], &[]),
+                }
+            };
+            let room = INPUT_HISTORY_MAX.saturating_sub(self.entries.len());
+            let take = before.len().min(room);
+            if take > 0 {
+                let mut prepended = Vec::with_capacity(take + self.entries.len());
+                for &text in &before[before.len() - take..] {
+                    self.next_id += 1;
+                    prepended.push((self.next_id, text.to_owned()));
+                }
+                prepended.append(&mut self.entries);
+                self.entries = prepended;
+            }
+            for &text in after {
+                self.record(text);
+            }
+        }
+        let had_entries = same_partial_with_entries || !prior.is_empty();
+        self.seeded = if complete || self.entries.len() >= INPUT_HISTORY_MAX {
+            SeedState::Complete(source.to_owned())
+        } else {
+            SeedState::Partial { source: source.to_owned(), had_entries }
+        };
     }
 
     pub fn navigate(&mut self, previous: bool, current: &str) -> Option<String> {
@@ -54,6 +127,31 @@ impl InputHistory {
             None => self.draft.clone(),
         })
     }
+}
+
+/// Texto digitado pelo usuário num evento da conversa: ignora recados entre sessões, cartões automáticos,
+/// anexos e referências.
+pub fn history_entry_from_event(event: &crate::api::dto::ChatEvent) -> Option<String> {
+    if event.kind != "user_msg" || event.queued() || event.id.starts_with("held:") { return None; }
+    let body = event.body();
+    if crate::cards::codex_subagent(&body).is_some() || crate::cards::baton(&body).is_some()
+        || body.trim_start().starts_with(crate::cards::BATON_PREFIX) { return None; }
+    let without_marks = parse_marked(&body).map(|marked| marked.caption).unwrap_or(body);
+    if crate::cards::peer_message(&without_marks).is_some() { return None; }
+    let text = if without_marks.contains("<hangar-ref") {
+        let segments = crate::context_refs::parse(&without_marks);
+        if segments.iter().any(|segment| matches!(segment, crate::context_refs::Segment::Ref(_))) {
+            segments.into_iter().filter_map(|segment| match segment {
+                crate::context_refs::Segment::Text(text) => Some(text),
+                crate::context_refs::Segment::Ref(_) => None,
+            }).collect::<String>().trim().to_owned()
+        } else {
+            without_marks
+        }
+    } else {
+        without_marks
+    };
+    (!text.trim().is_empty()).then_some(text)
 }
 
 /// `encodeURIComponent`: o backend decodifica o X-Filename com a mesma regra.
@@ -860,6 +958,164 @@ mod tests {
         assert_eq!(history.navigate(false, "Mensagem 1 editada").as_deref(), Some("Mensagem 2"));
         for expected in 3..=11 { assert_eq!(history.navigate(false, &format!("Mensagem {}", expected - 1)).as_deref(), Some(format!("Mensagem {expected}").as_str())); }
         assert_eq!(history.navigate(false, "Mensagem 11").as_deref(), Some("rascunho"));
+    }
+
+    #[test]
+    fn input_history_seed_loads_prior_messages_without_duplicating_live_sends() {
+        let mut history = InputHistory::default();
+        let all: Vec<String> = (1..=12).map(|n| format!("Mensagem {n}")).collect();
+        history.seed("/brain/a/transcript_full.jsonl", &all, true);
+        let mut text = String::new();
+        for expected in (3..=12).rev() {
+            text = history.navigate(true, &text).unwrap();
+            assert_eq!(text, format!("Mensagem {expected}"));
+        }
+        assert_eq!(history.navigate(true, &text).as_deref(), Some("Mensagem 3"));
+
+        // Primeiro envio já gravado na criação (ex.: Antigravity/Codex/Kimi sem jsonl) não duplica quando o histórico chega.
+        let mut created = InputHistory::default();
+        created.record("Primeira mensagem");
+        created.seed("/brain/b/transcript_full.jsonl", &["Primeira mensagem".into()], true);
+        assert_eq!(created.navigate(true, "rascunho").as_deref(), Some("Primeira mensagem"));
+        assert_eq!(created.navigate(true, "Primeira mensagem").as_deref(), Some("Primeira mensagem"));
+        assert_eq!(created.navigate(false, "Primeira mensagem").as_deref(), Some("rascunho"));
+
+        // Retomada com envio novo: mensagens antigas entram antes do envio local e preservam a navegação aberta.
+        let mut resumed = InputHistory::default();
+        resumed.record("Mensagem 12");
+        assert_eq!(resumed.navigate(true, "rascunho").as_deref(), Some("Mensagem 12"));
+        resumed.seed("/brain/c/transcript_full.jsonl", &all, true);
+        assert_eq!(resumed.navigate(true, "Mensagem 12 editada").as_deref(), Some("Mensagem 11"));
+        assert_eq!(resumed.navigate(false, "Mensagem 11").as_deref(), Some("Mensagem 12 editada"));
+        assert_eq!(resumed.navigate(false, "Mensagem 12 editada").as_deref(), Some("rascunho"));
+    }
+
+    #[test]
+    fn input_history_seed_backfills_second_page_and_stops_once_complete() {
+        let mut history = InputHistory::default();
+        let page1: Vec<String> = (9..=10).map(|n| format!("Mensagem {n}")).collect();
+        let page2: Vec<String> = (1..=10).map(|n| format!("Mensagem {n}")).collect();
+        history.seed("/brain/d/transcript_full.jsonl", &page1, false);
+        history.record("Mensagem 11");
+        history.seed("/brain/d/transcript_full.jsonl", &page2, true);
+        let mut seen = Vec::new();
+        let mut text = String::new();
+        for _ in 0..10 {
+            text = history.navigate(true, &text).unwrap();
+            seen.push(text.clone());
+        }
+        let expected: Vec<String> = (2..=11).rev().map(|n| format!("Mensagem {n}")).collect();
+        assert_eq!(seen, expected);
+
+        // Após completa, nova leitura da mesma fonte (ex.: volta de outra aba com mensagem de outro aparelho) não repete.
+        history.reset_navigation();
+        let later: Vec<String> = (1..=12).map(|n| format!("Mensagem {n}")).collect();
+        history.seed("/brain/d/transcript_full.jsonl", &later, true);
+        assert_eq!(history.navigate(true, "").as_deref(), Some("Mensagem 11"));
+
+        // Antes de completar a página inicial, outra mensagem chegada de fora não duplica as já carregadas.
+        let mut partial = InputHistory::default();
+        partial.seed("/brain/e/transcript_full.jsonl", &["Mensagem 9".into(), "Mensagem 10".into()], false);
+        partial.seed("/brain/e/transcript_full.jsonl", &later, true);
+        let mut seen = Vec::new();
+        let mut text = String::new();
+        for _ in 0..10 {
+            text = partial.navigate(true, &text).unwrap();
+            seen.push(text.clone());
+        }
+        let expected: Vec<String> = (3..=12).rev().map(|n| format!("Mensagem {n}")).collect();
+        assert_eq!(seen, expected);
+
+        // Janela fixa da prévia avançando (`[A, B]` -> `[B, C]`) anexa só `C` em ordem cronológica, sem duplicar `B`.
+        let mut sliding = InputHistory::default();
+        sliding.seed("/brain/f/transcript_full.jsonl", &["A".into(), "B".into()], false);
+        sliding.seed("/brain/f/transcript_full.jsonl", &["B".into(), "C".into()], false);
+        assert_eq!(sliding.navigate(true, "rascunho").as_deref(), Some("C"));
+        assert_eq!(sliding.navigate(true, "C").as_deref(), Some("B"));
+        assert_eq!(sliding.navigate(true, "B").as_deref(), Some("A"));
+        assert_eq!(sliding.navigate(true, "A").as_deref(), Some("A"));
+        assert_eq!(sliding.navigate(false, "A").as_deref(), Some("B"));
+        assert_eq!(sliding.navigate(false, "B").as_deref(), Some("C"));
+        assert_eq!(sliding.navigate(false, "C").as_deref(), Some("rascunho"));
+
+        // Mensagens repetidas: contenção completa (`windows`) vence casamento espúrio de 1 item no sufixo.
+        let mut repeated_backfill = InputHistory::default();
+        repeated_backfill.seed("/brain/g/transcript_full.jsonl", &["ok".into(), "faz A".into()], false);
+        repeated_backfill.seed("/brain/g/transcript_full.jsonl", &["inicio".into(), "ok".into(), "faz A".into(), "ok".into()], true);
+        assert_eq!(repeated_backfill.navigate(true, "").as_deref(), Some("ok"));
+        assert_eq!(repeated_backfill.navigate(true, "ok").as_deref(), Some("faz A"));
+        assert_eq!(repeated_backfill.navigate(true, "faz A").as_deref(), Some("ok"));
+        assert_eq!(repeated_backfill.navigate(true, "ok").as_deref(), Some("inicio"));
+        assert_eq!(repeated_backfill.navigate(true, "inicio").as_deref(), Some("inicio"));
+
+        // Janela deslizante com mensagem repetida nas pontas: casamento maior (ou empate na mesma parcial) vence.
+        let mut repeated_slide = InputHistory::default();
+        repeated_slide.seed("/brain/h/transcript_full.jsonl", &["ok".into(), "ajusta A".into(), "ajusta B".into()], false);
+        repeated_slide.seed("/brain/h/transcript_full.jsonl", &["ajusta A".into(), "ajusta B".into(), "ok".into()], false);
+        assert_eq!(repeated_slide.navigate(true, "").as_deref(), Some("ok"));
+        assert_eq!(repeated_slide.navigate(true, "ok").as_deref(), Some("ajusta B"));
+        assert_eq!(repeated_slide.navigate(true, "ajusta B").as_deref(), Some("ajusta A"));
+        assert_eq!(repeated_slide.navigate(true, "ajusta A").as_deref(), Some("ok"));
+        assert_eq!(repeated_slide.navigate(true, "ok").as_deref(), Some("ok"));
+
+        let mut tie_slide = InputHistory::default();
+        tie_slide.seed("/brain/i/transcript_full.jsonl", &["ok".into(), "faz A".into()], false);
+        tie_slide.seed("/brain/i/transcript_full.jsonl", &["faz A".into(), "ok".into()], false);
+        assert_eq!(tie_slide.navigate(true, "").as_deref(), Some("ok"));
+        assert_eq!(tie_slide.navigate(true, "ok").as_deref(), Some("faz A"));
+        assert_eq!(tie_slide.navigate(true, "faz A").as_deref(), Some("ok"));
+        assert_eq!(tie_slide.navigate(true, "ok").as_deref(), Some("ok"));
+
+        // Envio local fora do transcript (em voo ou comando que não vira mensagem) com a janela deslizando não regrava a página.
+        let mut unechoed = InputHistory::default();
+        unechoed.seed("/brain/j/transcript_full.jsonl", &(6..=10).map(|n| format!("Mensagem {n}")).collect::<Vec<_>>(), false);
+        unechoed.record("/compact");
+        unechoed.seed("/brain/j/transcript_full.jsonl", &(7..=10).map(|n| format!("Mensagem {n}")).collect::<Vec<_>>(), false);
+        unechoed.seed("/brain/j/transcript_full.jsonl", &(8..=11).map(|n| format!("Mensagem {n}")).collect::<Vec<_>>(), false);
+        let mut seen = Vec::new();
+        let mut text = String::new();
+        for _ in 0..8 {
+            text = unechoed.navigate(true, &text).unwrap();
+            seen.push(text.clone());
+        }
+        let expected: Vec<String> = ["Mensagem 11", "/compact", "Mensagem 10", "Mensagem 9", "Mensagem 8", "Mensagem 7", "Mensagem 6", "Mensagem 6"]
+            .map(String::from).to_vec();
+        assert_eq!(seen, expected);
+
+        // Transcript novo sem nada em comum (sessão recriada com o mesmo nome) entra depois do que já estava.
+        let mut recreated = InputHistory::default();
+        recreated.seed("/brain/k/transcript_full.jsonl", &["a1".into(), "a2".into()], true);
+        recreated.seed("/brain/l/transcript_full.jsonl", &["a1".into(), "n2".into()], true);
+        assert_eq!(recreated.navigate(true, "").as_deref(), Some("n2"));
+        assert_eq!(recreated.navigate(true, "n2").as_deref(), Some("a1"));
+        assert_eq!(recreated.navigate(true, "a1").as_deref(), Some("a2"));
+    }
+
+    #[test]
+    fn history_entry_from_event_keeps_user_text_and_drops_relays_and_markup() {
+        use crate::api::dto::ChatEvent;
+        let user = |id: &str, text: &str| ChatEvent { kind: "user_msg".into(), id: id.into(), text: Some(text.into()), ..Default::default() };
+        assert_eq!(history_entry_from_event(&user("u1", "Corrige o agy")).as_deref(), Some("Corrige o agy"));
+        assert_eq!(history_entry_from_event(&user("u2", "Olha o erro — 📎 imagem: /tmp/a.png")).as_deref(), Some("Olha o erro"));
+        assert_eq!(history_entry_from_event(&user("u3", "📎 arquivo: /tmp/a.pdf")), None);
+        assert_eq!(history_entry_from_event(&user("u4", "[de: irma] faz isso")), None);
+        assert_eq!(history_entry_from_event(&user("u5", "[grupo: irma] pronto")), None);
+        assert_eq!(history_entry_from_event(&user("u6", "[painel: grupo de trabalho] aviso")), None);
+        assert_eq!(history_entry_from_event(&user("queued-1", "na fila")), None);
+        let assistant = ChatEvent { kind: "assistant_msg".into(), id: "a1".into(), text: Some("ok".into()), ..Default::default() };
+        assert_eq!(history_entry_from_event(&assistant), None);
+        let quote = crate::context_refs::ContextRef::Quote(crate::context_refs::Quote {
+            source: "a1".into(), before: String::new(), after: String::new(), text: "foo".into(), comment: String::new(),
+        });
+        let quoted = crate::context_refs::compose(std::slice::from_ref(&quote), "Ajusta esse trecho");
+        assert_eq!(history_entry_from_event(&user("u7", &quoted)).as_deref(), Some("Ajusta esse trecho"));
+        let quote_only = crate::context_refs::compose(&[quote], "");
+        assert_eq!(history_entry_from_event(&user("u8", &quote_only)), None);
+        let codex_sub = "<subagent_notification>{\"agent_id\":\"a1\",\"status\":{\"completed\":\"feito\"}}</subagent_notification>";
+        assert_eq!(history_entry_from_event(&user("u9", codex_sub)), None);
+        let baton = "[hangar: passagem de bastão]\nVocê continua o trabalho da sessão `origem`. Leia o plano e o resumo do trabalho em `/tmp/dossie.md`. Ela vinha de Claude — a anterior continua VIVA e NÃO move esses vínculos.";
+        assert_eq!(history_entry_from_event(&user("u10", baton)), None);
+        assert_eq!(history_entry_from_event(&user("held:1", "esperando")), None);
     }
 
     #[test]
