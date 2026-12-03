@@ -296,17 +296,29 @@ async fn agy_question_multi_answer_left_open_is_not_accepted_and_other_text_is_o
     // A marcação muda a tela; o Enter que o agy não consumiu deixa a mesma pergunta aberta, só com [x].
     let multi = "Quais módulos?\n> 1. [ ] Back\n  2. [ ] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
     let marked = "Quais módulos?\n> 1. [x] Back\n  2. [ ] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
-    let pending = super::agy_question_interaction(&hangar_core::terminal_state::agy_question(multi).unwrap());
+    let pending_multi = super::agy_question_interaction(&hangar_core::terminal_state::agy_question(multi).unwrap());
     let store = InteractionStore::default();
     store.bind(&binding).unwrap();
-    let id = store.observe(&binding, &pending.target, Some(pending.semantic)).unwrap().unwrap();
-    let io = Screens::texts(&[multi, marked]);
+    let id = store.observe(&binding, &pending_multi.target, Some(pending_multi.semantic.clone())).unwrap().unwrap();
+    let io = Screens::texts(&[multi, multi, marked]);
     let reply = control(&t, &io, &store, "op1", "answer_questions", &json!({
         "interaction_id": id,
         "answers": [{"kind": "option", "indices": [0], "multi": true, "labels": ["Back"]}]
     }), None).await.unwrap().reply;
     assert_eq!(reply.disposition, RuntimeDisposition::Unknown, "{}", reply.payload);
     assert_eq!(io.keys(), ["Space", "Enter"]);
+
+    // A caixa já marcada por um `/select` aparece na tela de agora, mesmo que o primeiro quadro seja o de antes.
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending_multi.target, Some(pending_multi.semantic.clone())).unwrap().unwrap();
+    let io = Screens::texts(&[multi, marked, &screen("idle.txt")]);
+    let reply = control(&t, &io, &store, "op1b", "answer_questions", &json!({
+        "interaction_id": id,
+        "answers": [{"kind": "option", "indices": [0], "multi": true, "labels": ["Back"]}]
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+    assert_eq!(io.keys(), ["Enter"]);
 
     // O campo da resposta é multilinha; o "Other" do agy recebe uma linha só.
     let single = "Qual banco usar?\n> 1. Postgres\n  2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";

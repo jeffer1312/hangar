@@ -1248,9 +1248,13 @@ async fn agy_answer(
             }
             if question.multi_select {
                 let wanted: BTreeSet<usize> = indices.into_iter().collect();
+                let differs = |shown: &hangar_core::terminal_state::AgyQuestion, index: usize| {
+                    shown.checked.get(index).copied().unwrap_or(false) != wanted.contains(&index)
+                };
+                // O primeiro quadro pode ser o da última rodada do observador, de antes de um `/select` marcar uma caixa.
+                frame = control.frame(false, false).await?;
                 for index in 0..question.options.len() {
-                    let currently = question.checked.get(index).copied().unwrap_or(false);
-                    if currently != wanted.contains(&index) {
+                    if differs(&verify_agy_question(&expected, &frame)?, index) {
                         frame = agy_move_cursor(control, &expected, frame, menu_row(index)).await?;
                         let _ = verify_agy_question(&expected, &frame)?;
                         control.write("Space", false, false).await?;
@@ -1258,7 +1262,10 @@ async fn agy_answer(
                         frame = control.frame(false, false).await?;
                     }
                 }
-                let _ = verify_agy_question(&expected, &frame)?;
+                let shown = verify_agy_question(&expected, &frame)?;
+                if (0..shown.options.len()).any(|index| differs(&shown, index)) {
+                    return Err(failure("erro_opcao_nao_convergiu"));
+                }
                 control.write("Enter", false, true).await?;
             } else {
                 frame = agy_move_cursor(control, &expected, frame, menu_row(indices[0])).await?;
