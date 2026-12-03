@@ -37,6 +37,8 @@ pub const TOPBAR_REVIEWS: &str = "topbar-reviews";
 pub const SIDE_REVIEW: &str = "side-review";
 /// A aba Mídia do painel lateral: mídia e arquivos da conversa aberta.
 pub const SIDE_MEDIA: &str = "side-media";
+/// A aba Perguntas do painel lateral: só existe com pergunta encaixada ou membro do grupo esperando resposta.
+pub const SIDE_QUESTIONS: &str = "side-questions";
 /// O e-mail da conta em Ajustes › Connect, com o cadastrar ou trocar.
 pub const CONNECT_EMAIL: &str = "connect-email";
 /// A lista "Celulares com acesso" em Ajustes › Connect, com cidade e uso de cada um.
@@ -55,7 +57,7 @@ pub const CODEX_HOOKS: &str = "codex-hooks";
 
 pub const ALL: &[&str] = &[NEW_SESSION, TOPBAR_SEARCH, TOPBAR_PRESENCE, COMPOSER, COMPOSER_ACCOUNT, DICTATION_TOGGLE, CTL_MODE,
     CTL_MODEL, QUEUE_PANEL, SESSION_ROW, CITE, TAB_KIDS, RENAME_APPLY, RAIL, COMPOSER_GIT, PICK_ELEMENT, RESOURCE_CATALOG, LIMIT_SWITCH, SCHEDULED_TASKS, TOPBAR_REVIEWS,
-    SIDE_REVIEW, SIDE_MEDIA, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
+    SIDE_REVIEW, SIDE_MEDIA, SIDE_QUESTIONS, ROW_LAYOUT, CONNECT_EMAIL, CONNECT_PHONES, GROUP_TAG, FILTER_CHIPS,
     SESSION_DESCRIPTION, BROWSER_TABS, BROWSER_DOWNLOADS, CODEX_HOOKS];
 
 /// A linha (ou aba) da sessão `name` da máquina `server`, em qualquer modo de navegação.

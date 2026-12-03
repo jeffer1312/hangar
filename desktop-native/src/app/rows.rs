@@ -592,20 +592,11 @@ impl Hangar {
             .map(|p| p.picks.clone()).unwrap_or_default();
         let lines = questions.into_iter().map(|question| {
             let number = question.number;
-            div().flex().flex_wrap().items_center().gap(px(6.))
-                .when_some(number, |el, n| el.child(div().min_w(px(18.)).text_sm().text_color(theme::muted()).child(format!("{n}."))))
-                .children(question.letters.into_iter().map(|letter| {
-                    let on = picks.get(&number) == Some(&letter);
-                    let choice = format!("{}{letter}", number.map(|n| n.to_string()).unwrap_or_default());
-                    let message = id.to_owned();
-                    Button::new(SharedString::from(format!("lettered-{id}-{choice}")))
-                        .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent() } else { theme::boxed() })
-                            .foreground(if on { theme::accent_text() } else { theme::text() }).hover(theme::hover()).active(theme::hover()))
-                        .small().min_w(px(32.)).rounded(px(6.)).border_1().border_color(if on { theme::accent() } else { theme::border_strong() })
-                        .selected(on).label(letter.to_string())
-                        .accessibility_label(tr("lettered_answer").replace("{choice}", &choice))
-                        .on_click(cx.listener(move |this, _, window, cx| this.pick_letter(message.clone(), number, letter, window, cx)))
-                }))
+            lettered_line(number, question.letters.into_iter().map(|letter| {
+                let message = id.to_owned();
+                lettered_button(id, number, letter, picks.get(&number) == Some(&letter), cx)
+                    .on_click(cx.listener(move |this, _, window, cx| this.pick_letter(message.clone(), number, letter, window, cx)))
+            }))
         });
         Some(div().flex().flex_col().gap(px(4.)).children(lines).into_any_element())
     }
@@ -636,6 +627,24 @@ impl Hangar {
         }
         cx.notify();
     }
+}
+
+/// Uma linha de letras: o número da pergunta e os botões dela. A conversa e a miniatura das novidades desenham a mesma.
+pub(crate) fn lettered_line(number: Option<u8>, buttons: impl IntoIterator<Item = Button>) -> Div {
+    div().flex().flex_wrap().items_center().gap(px(6.))
+        .when_some(number, |el, n| el.child(div().min_w(px(18.)).text_sm().text_color(theme::muted()).child(format!("{n}."))))
+        .children(buttons)
+}
+
+/// O botão de uma letra, sem o clique: `on` é a escolhida.
+pub(crate) fn lettered_button(message: &str, number: Option<u8>, letter: char, on: bool, cx: &App) -> Button {
+    let choice = format!("{}{letter}", number.map(|n| n.to_string()).unwrap_or_default());
+    Button::new(SharedString::from(format!("lettered-{message}-{choice}")))
+        .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent() } else { theme::boxed() })
+            .foreground(if on { theme::accent_text() } else { theme::text() }).hover(theme::hover()).active(theme::hover()))
+        .small().min_w(px(32.)).rounded(px(6.)).border_1().border_color(if on { theme::accent() } else { theme::border_strong() })
+        .selected(on).label(letter.to_string())
+        .accessibility_label(tr("lettered_answer").replace("{choice}", &choice))
 }
 
 /// As linhas `from..to` recortadas da fonte, sem o terminador da última (`\n` ou `\r\n`). `starts` é o começo de

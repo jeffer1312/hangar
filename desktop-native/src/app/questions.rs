@@ -70,7 +70,10 @@ const CONTEXT_CHARS: usize = 700;
 
 /// A última fala do agente na cauda da conversa, pelo fim: é ali que ele explica o que pergunta.
 fn member_context(events: &[ChatEvent]) -> Option<String> {
-    let text = events.iter().rev().find(|e| e.kind == "assistant_msg")?.text.as_deref()?.trim();
+    // Só o texto colado à chamada pendente: ferramenta ou resposta no meio é de outro passo, como no servidor.
+    let text = events.iter().rev().skip_while(|e| e.kind == "tool_use")
+        .take_while(|e| !matches!(e.kind.as_str(), "user_msg" | "tool_use" | "tool_result"))
+        .find(|e| e.kind == "assistant_msg")?.text.as_deref()?.trim();
     if text.is_empty() { return None; }
     let chars = text.chars().count();
     if chars <= CONTEXT_CHARS { return Some(text.to_owned()); }
@@ -84,7 +87,7 @@ fn member_context(events: &[ChatEvent]) -> Option<String> {
 fn waiting(session: &SessionInfo) -> bool { session.state == "awaiting_input" || session.pending_questions > 0 }
 
 /// O formulário sem a moldura: o cartão de cima e o painel o emolduram cada um do seu jeito.
-pub(super) struct AskParts { pub progress: String, pub tabs: Option<AnyElement>, pub body: AnyElement, pub footer: AnyElement }
+pub(crate) struct AskParts { pub progress: String, pub tabs: Option<AnyElement>, pub body: AnyElement, pub footer: AnyElement }
 
 /// Pergunta levada ao painel; ao terminar, o painel e a aba voltam como estavam.
 pub(super) struct Dock { fingerprint: String, auto_opened: bool, prev_tab: Option<SideTab> }
@@ -130,21 +133,30 @@ pub(super) fn card(
     max_height: f32,
     on_toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    card_with_toggle(minimized, AskParts { progress, tabs, body, footer }, scroll, max_height, card_toggle(minimized).on_click(on_toggle))
+}
+
+/// O Minimizar (ou Reabrir) do cabeçalho do cartão, sem o clique.
+pub(crate) fn card_toggle(minimized: bool) -> Button {
     let toggle_id = if minimized { "ask-reopen" } else { "ask-minimize" };
-    let header = title(minimized, progress)
-        .child(Button::new(toggle_id).debug_selector(move || toggle_id.into()).small().ghost()
-            .icon(if minimized { IconName::ChevronDown } else { IconName::Minus })
-            .label(tr(if minimized { "ask_reopen" } else { "ask_minimize" })).on_click(on_toggle));
-    frame("ask-card", header, (!minimized).then_some((tabs, body, footer)), scroll, max_height).into_any_element()
+    Button::new(toggle_id).debug_selector(move || toggle_id.into()).small().ghost()
+        .icon(if minimized { IconName::ChevronDown } else { IconName::Minus })
+        .label(tr(if minimized { "ask_reopen" } else { "ask_minimize" }))
+}
+
+/// O cartão com o botão do cabeçalho já montado: a conversa põe o clique, a miniatura das novidades o deixa sem foco.
+pub(crate) fn card_with_toggle(minimized: bool, parts: AskParts, scroll: &ScrollHandle, max_height: f32, toggle: Button) -> AnyElement {
+    let header = title(minimized, parts.progress).child(toggle);
+    frame("ask-card", header, (!minimized).then_some((parts.tabs, parts.body, parts.footer)), scroll, max_height).into_any_element()
 }
 
 /// A mesma pergunta no painel da direita, sem minimizar: lá ela não disputa espaço com a conversa.
-pub(super) fn panel(parts: AskParts, scroll: &ScrollHandle, max_height: f32) -> Stateful<Div> {
+pub(crate) fn panel(parts: AskParts, scroll: &ScrollHandle, max_height: f32) -> Stateful<Div> {
     frame("ask-panel", title(false, parts.progress), Some((parts.tabs, parts.body, parts.footer)), scroll, max_height)
 }
 
 /// Chegada ao painel: desliza da esquerda, aparece e a borda pulsa uma vez.
-fn arrive(form: AnyElement, fingerprint: &str, reduce_motion: bool) -> AnyElement {
+pub(crate) fn arrive(form: AnyElement, fingerprint: &str, reduce_motion: bool) -> AnyElement {
     let el = div().relative().flex().flex_col().min_h_0().child(form);
     if reduce_motion { return el.into_any_element(); }
     el.with_animation(SharedString::from(format!("ask-dock-in-{fingerprint}")), Animation::new(DOCK_ARRIVAL), |el, t| {
@@ -153,6 +165,11 @@ fn arrive(form: AnyElement, fingerprint: &str, reduce_motion: bool) -> AnyElemen
             .child(div().absolute().inset_0().rounded(px(12.)).border_2()
                 .border_color(theme::ask_highlight().opacity((t * std::f32::consts::PI).sin())))
     }).into_any_element()
+}
+
+/// O aviso de uma linha no lugar da pergunta encaixada, sem o clique: a conversa o põe; a miniatura das novidades, não.
+pub(crate) fn docked_back_button() -> Button {
+    Button::new("question-docked-back").small().ghost().icon(IconName::PanelRight).label(tr("question_docked_back"))
 }
 
 const DOCK_ARRIVAL: Duration = Duration::from_millis(1200);
@@ -384,8 +401,7 @@ impl Hangar {
 
     /// O aviso de uma linha no lugar da pergunta encaixada; o clique a traz de volta e desce ao fim.
     pub(super) fn render_question_docked(&self, cx: &mut Context<Self>) -> AnyElement {
-        in_column(div().py_1().child(Button::new("question-docked-back").debug_selector(|| "question-docked-back".into()).small().ghost()
-            .icon(IconName::PanelRight).label(tr("question_docked_back"))
+        in_column(div().py_1().child(docked_back_button().debug_selector(|| "question-docked-back".into())
             .on_click(cx.listener(|this, _, _, cx| this.question_dock_back(cx))))).into_any_element()
     }
 
@@ -485,6 +501,8 @@ mod tests {
         let short = [say("assistant_msg", "antes"), say("assistant_msg", "Qual caminho?"), say("tool_use", "")];
         assert_eq!(member_context(&short).as_deref(), Some("Qual caminho?"));
         assert_eq!(member_context(&[say("user_msg", "oi")]), None);
+        let stale = [say("assistant_msg", "explicação antiga"), say("tool_use", ""), say("tool_result", "ok"), say("tool_use", "")];
+        assert_eq!(member_context(&stale), None, "texto de antes de outra ferramenta não é contexto");
         let long = format!("{}\nlinha inteira final", "x".repeat(CONTEXT_CHARS));
         let shown = member_context(&[say("assistant_msg", &long)]).unwrap();
         assert_eq!(shown, "…\n\nlinha inteira final", "começa na linha inteira depois do corte");

@@ -1858,7 +1858,8 @@ impl Hangar {
             .on_click(cx.listener(|this, _, window, cx| { cx.stop_propagation(); this.close_browser(window, cx); })));
         div().id("side-tabs").role(Role::TabList).aria_label(tr("side_tabs")).flex_1().h_full().min_w_0().flex().gap(px(2.)).overflow_hidden()
             .child(tab("side-tab-context", if orq { tr_shared("orq_tab_title", &[]) } else { tr("side_context") }, SideTab::Context, None, cx))
-            .when(questions > 0, |el| el.child(tab("side-tab-questions", format!("{} · {questions}", tr("questions_tab")), SideTab::Questions, None, cx)))
+            .when(questions > 0, |el| el.child(popup::anchor(tab("side-tab-questions", format!("{} · {questions}", tr("questions_tab")), SideTab::Questions, None, cx),
+                crate::tour::anchors::SIDE_QUESTIONS)))
             .when(readable, |el| el.child(tab("side-tab-files", web("arq_aba"), SideTab::Files, None, cx)))
             .when(readable && !self.open_read_only(), |el| el.child(popup::anchor(tab("side-tab-media", tr("media_tab"), SideTab::Media, None, cx), crate::tour::anchors::SIDE_MEDIA)))
             .when(review, |el| { let badge = self.work_review_tab_badge(cx);

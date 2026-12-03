@@ -96,7 +96,7 @@ mod external;
 mod servers;
 pub(crate) use servers::{ServerEntry, new_id as new_server_id};
 // Partes de vista que a miniatura das novidades (`crate::news`) também desenha.
-pub(crate) use rows::{agent_card, agent_clock};
+pub(crate) use rows::{agent_card, agent_clock, lettered_button, lettered_line};
 pub(crate) use files::comment_card;
 pub(crate) use quotes::ref_chip;
 pub(crate) use desktop_look::{call_button as desktop_call_button, desktop_summary, group_block as desktop_group_block, summary_button as desktop_summary_button};
@@ -191,6 +191,8 @@ mod topbar;
 mod voice_ui;
 mod quotes;
 mod questions;
+pub(crate) use questions::{AskParts, arrive as ask_arrive, card_toggle as ask_card_toggle, card_with_toggle as ask_card_with_toggle,
+    docked_back_button as question_docked_back, panel as ask_panel};
 mod mermaid;
 pub(crate) mod setup;
 /// Variável do ambiente do script com o código de uso único do askpass (`setup::askpass`).
@@ -5699,9 +5701,7 @@ impl Hangar {
         if ask.payload.more_after > 0 {
             progress = format!("{progress} · {}", tr_shared("askq_more_after", &[("n", &ask.payload.more_after.to_string())]));
         }
-        let footer = div().flex().flex_wrap().items_center().gap_2()
-            // Largura mínima faz o aviso descer para uma linha própria no painel estreito, em vez de virar uma letra por linha.
-            .child(div().flex_1().min_w(px(120.)).text_xs().text_color(theme::muted()).child(tr(if ready { "ask_ready" } else { "ask_incomplete" })))
+        let footer = ask_footer(ready)
             .when(tab > 0, |el| {
                 let (fp, form) = (fingerprint.clone(), form.clone());
                 el.child(Button::new("ask-previous").small().ghost().label(tr("ask_previous")).disabled(busy)
@@ -7023,9 +7023,16 @@ fn stream_motion(live: bool) -> gpui_kit::base::TextViewMotion {
         .with_stream_fade_easing(gpui_kit::base::Easing::EaseOut)
 }
 
+/// O começo do rodapé da pergunta, com o aviso de pronto; quem chama põe os botões.
+pub(crate) fn ask_footer(ready: bool) -> Div {
+    div().flex().flex_wrap().items_center().gap_2()
+        // Largura mínima faz o aviso descer para uma linha própria no painel estreito, em vez de virar uma letra por linha.
+        .child(div().flex_1().min_w(px(120.)).text_xs().text_color(theme::muted()).child(tr(if ready { "ask_ready" } else { "ask_incomplete" })))
+}
+
 // A barra fica no recuo à direita do conteúdo, sem cobrir controles; o modo Always mostra que há mais abaixo.
 /// A linha inteira da opção é o controle: rótulo, descrição e prévia recebem o clique e o foco do teclado dele.
-fn ask_option<E: Styled + InteractiveElement + ParentElement + IntoElement>(control: E, option: &AskOption, selected: bool, busy: bool) -> E {
+pub(crate) fn ask_option<E: Styled + InteractiveElement + ParentElement + IntoElement>(control: E, option: &AskOption, selected: bool, busy: bool) -> E {
     // Linha sem caixa em volta: só a escolhida ganha fundo e borda, o que a separa das outras de relance.
     control.w_full().px_3().py_2().rounded_lg().border_1()
         .border_color(if selected { theme::accent().opacity(0.6) } else { transparent_black() })
