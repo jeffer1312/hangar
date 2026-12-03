@@ -29,7 +29,7 @@ pub use history::{history_etag, merged_history, merged_history_with_notices, His
 pub use py::ts_of_iso;
 pub use claude::{hook_failure_reason, is_cli_note, is_command_meta, strip_meta_blocks, RewriteFilter};
 pub use code_mode::ReplLinks;
-pub use history::turn_seed_start;
+pub use history::{agy_seed_start, turn_seed_start};
 pub use codex::is_context_wrapper;
 
 /// O histórico transferido já validou ramo e fronteira; não passa pelo filtro temporal do stream.
@@ -149,9 +149,16 @@ impl LineParser {
         self
     }
 
-    /// Só passa a linha pelo filtro de reescrita, sem gerar evento: o leitor compartilhado começa
-    /// no fim do arquivo e precisa do relógio das linhas anteriores, como o Python que lê a cauda.
+    /// Só passa a linha pelo estado interno do parser, sem gerar evento: o leitor compartilhado começa
+    /// no fim do arquivo e precisa do relógio das linhas anteriores (Claude) e das chamadas abertas (Antigravity).
     pub fn seed(&mut self, line: &[u8], offset: u64) {
+        if self.provider == Provider::Antigravity {
+            self.at_line(offset);
+            if let Some(value) = line_value(line) {
+                self.agy.seed(&value);
+            }
+            return;
+        }
         if !matches!(self.provider, Provider::Claude | Provider::ClaudeHeadless) {
             return;
         }

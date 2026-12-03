@@ -731,6 +731,8 @@ pub fn steer_written_answer(sent: &Result<RuntimeReply, RuntimeError>) -> Answer
         Ok(reply) => match payload_code(reply) {
             Some("steer_question_open") => queue_refused("queue_steer_question_open", MSG_STEER_QUESTION),
             Some("steer_not_pending" | "steer_no_turn") => queue_gone(),
+            // Outro corte em curso costuma levar esta junto; sem prova, a resposta não promete o corte.
+            Some("steer_in_flight") => steered(false),
             _ if reply.disposition == Disposition::Unknown => queue_refused("queue_steer_uncertain", MSG_STEER_UNCERTAIN),
             _ => queue_refused("queue_steer_not_delivered", MSG_STEER_NOT_DELIVERED),
         },
@@ -787,6 +789,14 @@ pub fn steer_after_promote(moved: &Result<Value, RuntimeError>, returned: bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn send_now_during_a_cut_in_progress_is_accepted() {
+        let refused = |code: &str| Ok(RuntimeReply { operation_id: "op".into(), disposition: Disposition::Rejected, payload: json!({"code": code}) });
+        let (status, body) = steer_written_answer(&refused("steer_in_flight"));
+        assert_eq!((status, body["steered"].clone()), (StatusCode::OK, json!(false)));
+        assert_eq!(steer_written_answer(&refused("outro")).1["detail"]["code"], "queue_steer_not_delivered");
+    }
 
     /// Só o "sem turno" de fato conta como parada; o ator que falhou, recusou ou ficou incerto é falha da cascata.
     #[test]

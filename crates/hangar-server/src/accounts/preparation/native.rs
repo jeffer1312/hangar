@@ -20,6 +20,7 @@ use std::{
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 const CONFIG_TIMEOUT: Duration = Duration::from_secs(60);
+const INHERIT_ATTEMPTS: usize = 3;
 
 struct Adapter {
     env: AccountEnvironment,
@@ -37,17 +38,22 @@ pub(super) async fn inherit(service: &AccountService, account: &Account, force: 
         env: service.env.clone(),
         destination: account.home.clone(),
     };
-    hangar_codex_account_sync::prepare(
-        Paths {
-            home: &service.env.home,
-            source: &source,
-            destination: &account.home,
-        },
-        account.is_default,
-        force,
-        &mut adapter,
-    )
-    .await
+    let paths = Paths {
+        home: &service.env.home,
+        source: &source,
+        destination: &account.home,
+    };
+    let mut result = Value::Null;
+    // Uma sessão Codex aberta grava o config.toml no meio do preparo; refazer lê o conteúdo novo.
+    for _ in 0..INHERIT_ATTEMPTS {
+        result = hangar_codex_account_sync::prepare(paths, account.is_default, force, &mut adapter).await;
+        if !result["issues"].as_array().is_some_and(|issues| {
+            issues.iter().any(|issue| issue["code"] == "codex_account_changed_during_prepare")
+        }) {
+            break;
+        }
+    }
+    result
 }
 
 pub(super) async fn pretrust(

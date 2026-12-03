@@ -86,6 +86,9 @@ pub(crate) async fn maintenance(state: Arc<crate::routes::AppState>) {
     crate::pages::routes::spawn_sweep(state.list.clone(), state.pages.clone());
     // Só aqui, pelo mesmo motivo do tmux abaixo: apaga arquivos das contas da máquina. Preso a esta
     // tarefa: parar a manutenção para a poda junto.
+    // Servidor de ensaio não grava nas contas da máquina.
+    let _codex_maintenance = std::env::var_os("CP_RUST_NO_ORPHAN_SWEEP").is_none_or(|value| value != "1")
+        .then(|| crate::AbortOnDrop(tokio::spawn(crate::codex_setup::maintenance::run(state.clone()))));
     let _sidecar_prune = crate::AbortOnDrop(tokio::spawn(crate::sidecar_prune::run(state.clone())));
     // Só aqui, nunca no `serve_until`: os testes sobem servidores contra o tmux de verdade.
     #[cfg(unix)]

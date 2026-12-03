@@ -270,7 +270,8 @@ impl AccountService {
             AccountKey::new(Provider::Codex, &account.home).map_err(|_| AccountError::io())?;
         let guard = self
             .locks
-            .try_acquire(&key, GuardMode::Exclusive)
+            .acquire(&key, GuardMode::Exclusive, self.background_deadline(&key))
+            .await
             .map_err(|_| AccountError::codex(409, "codex_account_in_use", Some("default")))?;
         if self.device_logins.state.lock().unwrap().closing {
             return Err(AccountError::io());

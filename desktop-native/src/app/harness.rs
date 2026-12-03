@@ -122,6 +122,12 @@ struct AccountAuth { email: Option<String> }
 struct CodexOptions { contexto_estendido: bool, compactacao: Option<u64>, #[serde(default)] modelos: Vec<CodexModel> }
 
 #[derive(Clone, Deserialize)]
+struct CodexHook { id: String, name: String, event: String, #[serde(default)] matcher: Option<String>, enabled: bool, #[serde(default)] reason: Option<String> }
+
+#[derive(Deserialize)]
+struct CodexHooks { hooks: Vec<CodexHook> }
+
+#[derive(Clone, Deserialize)]
 struct CodexModel { model: String, max: u64 }
 
 fn account_choice_path() -> Option<std::path::PathBuf> {
@@ -150,7 +156,49 @@ fn remember_account(server: &str, account: &str) -> Result<(), String> {
 }
 
 fn account_issue_text(issue: &AccountIssue) -> String {
-    crate::i18n::tr_web(&issue.code, &issue.params).unwrap_or_else(|| web("codex_account_error_unknown"))
+    let text = crate::i18n::tr_web(&issue.code, &issue.params).unwrap_or_else(|| web("codex_account_error_unknown"));
+    match issue.params.get("plugin").or_else(|| issue.params.get("marketplace")) {
+        Some(target) => format!("{}: {target}", text.trim_end_matches('.')),
+        None => text,
+    }
+}
+
+/// Quando o hook roda, na língua da tela; evento que o app não conhece aparece com o nome dele.
+pub(crate) fn hook_moment(event: &str, matcher: Option<&str>) -> String {
+    let event = match event {
+        "PreToolUse" => web("harness_codex_hook_before_tool"),
+        "PostToolUse" => web("harness_codex_hook_after_tool"),
+        "Stop" => web("harness_codex_hook_turn_end"),
+        "SessionStart" => web("harness_codex_hook_session_start"),
+        "UserPromptSubmit" => web("harness_codex_hook_prompt"),
+        other => other.to_owned(),
+    };
+    match matcher.filter(|matcher| !matcher.is_empty() && *matcher != "*") {
+        Some(matcher) => format!("{event} · {}", matcher.replace('|', ", ")),
+        None => event,
+    }
+}
+
+/// Linha de um hook: nome, quando roda, por que o Codex não o roda e o interruptor.
+pub(crate) fn codex_hook_row(name: &str, moment: String, blocked: Option<String>, switch: Switch) -> Div {
+    let small = || div().text_size(px(12.5)).whitespace_normal().text_color(theme::muted());
+    div().flex().items_center().gap_3().py(px(6.)).border_t_1().border_color(theme::border())
+        .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
+            .child(div().text_sm().font_family(theme::MONO).text_color(theme::text()).whitespace_normal().child(name.to_owned()))
+            .child(small().child(moment))
+            .children(blocked.map(|text| small().text_color(theme::warning_text()).child(text))))
+        .child(switch)
+}
+
+/// O título da lista e quantos estão ligados.
+pub(crate) fn codex_hooks_header(count: Option<(usize, usize)>) -> Div {
+    let small = || div().text_size(px(12.5)).whitespace_normal().text_color(theme::muted());
+    let count = count.map(|(on, total)| web_with("harness_codex_hooks_count", &[("on", on.to_string()), ("total", total.to_string())]));
+    div().flex().flex_col().gap(px(2.))
+        .child(div().flex().items_center().gap_3()
+            .child(div().flex_1().min_w_0().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(web("harness_codex_hooks_title")))
+            .children(count.map(|count| small().flex_shrink_0().child(count))))
+        .child(small().child(web("harness_codex_hooks_help")))
 }
 
 #[derive(Default)]
@@ -202,6 +250,12 @@ pub(in crate::app) struct Harnesses {
     codex_options_seq: u64,
     codex_options_toggling: bool,
     codex_options_error: Option<String>,
+    /// `None` sem erro = carregando; servidor sem a rota não mostra a lista.
+    codex_hooks: Option<Vec<CodexHook>>,
+    codex_hooks_seq: u64,
+    codex_hooks_toggling: Vec<String>,
+    codex_hooks_error: Option<String>,
+    codex_hooks_missing: bool,
     /// O agente cujo painel está aberto ao lado da tabela.
     selected: Option<String>,
     /// Consertos que o "Copiar para todos" ainda vai rodar, um por vez.
@@ -226,6 +280,8 @@ pub(super) enum HarnessReply {
     Accounts(u64, u64, Result<String, String>, Result<Value, Failure>),
     Account(u64, String, bool, Result<Value, Failure>),
     CodexOptions(u64, bool, Result<Value, Failure>),
+    /// Número na fila, o hook gravado (nenhum = leitura) e a resposta.
+    CodexHooks(u64, Option<String>, Result<Value, Failure>),
 }
 
 /// Código do servidor → frase do web; código que o app não conhece aparece cru em vez de sumir.
@@ -393,6 +449,34 @@ impl Hangar {
         let done = self.harness_send_later();
         self.runtime.spawn(async move {
             done(HarnessReply::CodexOptions(seq, false, api.server_read(&["harness", "codex", "opcoes"], &[], 8).await)).await
+        });
+        cx.notify();
+    }
+
+    fn read_codex_hooks(&mut self, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        self.harness.codex_hooks_error = None;
+        self.harness.codex_hooks_seq += 1;
+        let seq = self.harness.codex_hooks_seq;
+        let done = self.harness_send_later();
+        self.runtime.spawn(async move {
+            done(HarnessReply::CodexHooks(seq, None, api.server_read(&["harness", "codex", "hooks"], &[], 8).await)).await
+        });
+        cx.notify();
+    }
+
+    fn toggle_codex_hook(&mut self, id: String, on: bool, cx: &mut Context<Self>) {
+        let Some(api) = self.api.clone() else { return };
+        if self.harness.codex_hooks_toggling.contains(&id) { return; }
+        self.harness.codex_hooks_toggling.push(id.clone());
+        self.harness.codex_hooks_error = None;
+        self.harness.codex_hooks_seq += 1;
+        let seq = self.harness.codex_hooks_seq;
+        let done = self.harness_send_later();
+        self.runtime.spawn(async move {
+            let body = serde_json::json!({ "id": id, "enabled": on });
+            let result = api.server_send(reqwest::Method::POST, &["harness", "codex", "hooks"], Some(body), 8).await;
+            done(HarnessReply::CodexHooks(seq, Some(id), result)).await
         });
         cx.notify();
     }
@@ -587,7 +671,10 @@ impl Hangar {
                     Ok(list) => {
                         let codex_installed = list.iter().any(|cli| cli.id == "codex" && cli.instalado);
                         (self.harness.list, self.harness.error) = (Some(list), None);
-                        if codex_installed { self.read_codex_options(false, cx); }
+                        if codex_installed {
+                            self.read_codex_options(false, cx);
+                            self.read_codex_hooks(cx);
+                        }
                     }
                     Err(error) => self.harness.error = Some(error),
                 }
@@ -727,6 +814,25 @@ impl Hangar {
                     Err(error) => self.harness.account_error = Some(error),
                 }
             }
+            HarnessReply::CodexHooks(seq, written, result) => {
+                if let Some(id) = &written { self.harness.codex_hooks_toggling.retain(|toggling| toggling != id); }
+                if written.is_none() && result.as_ref().is_err_and(|error| error.status == Some(404)) {
+                    self.harness.codex_hooks_missing = true;
+                } else if seq == self.harness.codex_hooks_seq || written.is_some() {
+                    match result.map_err(|error| Self::setting_failure(&error))
+                        .and_then(|value| serde_json::from_value::<CodexHooks>(value).map_err(|_| tr("invalid_response"))) {
+                        Ok(read) if seq == self.harness.codex_hooks_seq => {
+                            (self.harness.codex_hooks, self.harness.codex_hooks_missing) = (Some(read.hooks), false);
+                        }
+                        Ok(_) => self.read_codex_hooks(cx),
+                        Err(error) => {
+                            // A gravação pode ter pegado antes da falha: o servidor relido desempata.
+                            if written.is_some() { self.read_codex_hooks(cx); }
+                            self.harness.codex_hooks_error = Some(error);
+                        }
+                    }
+                }
+            }
             HarnessReply::CodexOptions(seq, write, result) => {
                 if write { self.harness.codex_options_toggling = false; }
                 let parsed = result.map_err(|error| if write && error.status == Some(409) {
@@ -800,6 +906,7 @@ impl Hangar {
             }))
                 // O prazo é lido antes de ligar: quem liga achando que já vale é o engano que ele evita.
                 .child(self.codex_why("memory", "harness_codex_memoria", "harness_codex_memoria_vered", "harness_codex_memoria_prazo", cx))
+                .when(!h.codex_hooks_missing, |el| el.child(self.codex_hooks(cx)))
                 .when(h.account == "default", |el| el.child(codex_status(state)));
         }
         if h.account != "default" { block = block.child(self.codex_account_status()); }
@@ -855,6 +962,38 @@ impl Hangar {
         }
         block.children(h.account_error.as_ref().map(|error| settings_alert_banner(theme::Alert::Danger, error.clone())
             .id("harness-codex-account-error").role(Role::Alert)))
+    }
+
+    /// Hooks pessoais do Claude, ligados um a um: nenhum vai ao Codex sozinho.
+    fn codex_hooks(&self, cx: &mut Context<Self>) -> Div {
+        let h = &self.harness;
+        let small = || div().text_size(px(12.5)).whitespace_normal().text_color(theme::muted());
+        let count = h.codex_hooks.as_ref().filter(|hooks| !hooks.is_empty())
+            .map(|hooks| (hooks.iter().filter(|hook| hook.enabled).count(), hooks.len()));
+        let mut block = div().flex().flex_col().mt(px(6.)).pt(px(8.)).pb(px(6.)).border_t_1().border_color(theme::border())
+            .child(popup::anchor(codex_hooks_header(count).relative(), crate::tour::anchors::CODEX_HOOKS));
+        match &h.codex_hooks {
+            None if h.codex_hooks_error.is_none() => block = block.child(small().id("harness-codex-hooks-loading").role(Role::Status).py(px(6.)).child(tr("loading"))),
+            Some(hooks) if hooks.is_empty() => block = block.child(small().id("harness-codex-hooks-empty").role(Role::Status).py(px(6.)).child(web("harness_codex_hooks_empty"))),
+            Some(hooks) => block = block.children(hooks.iter().map(|hook| {
+                let id = hook.id.clone();
+                let blocked = hook.reason.as_deref().map(|reason| web(match reason {
+                    "tool" => "harness_codex_hook_no_tool", "type" => "harness_codex_hook_no_type", _ => "harness_codex_hook_no_event",
+                }));
+                // O ligado que o Codex não roda ainda pode ser desligado.
+                let locked = h.codex_hooks_toggling.contains(&id) || blocked.is_some() && !hook.enabled;
+                codex_hook_row(&hook.name, hook_moment(&hook.event, hook.matcher.as_deref()), blocked,
+                    Switch::new(SharedString::from(format!("harness-codex-hook-{id}-switch"))).checked(hook.enabled)
+                        .accessibility_label(hook.name.clone()).disabled(locked)
+                        .on_click(cx.listener(move |this, on: &bool, _, cx| this.toggle_codex_hook(id.clone(), *on, cx))))
+            })),
+            None => {}
+        }
+        block.children(h.codex_hooks_error.as_ref().map(|error| div().flex().flex_col().gap_2().py(px(6.))
+            .child(settings_alert_banner(theme::Alert::Danger, if h.codex_hooks.is_none() { web("harness_codex_hooks_error") } else { error.clone() })
+                .id("harness-codex-hooks-error").role(Role::Alert))
+            .when(h.codex_hooks.is_none(), |el| el.child(div().flex().child(Button::new("harness-codex-hooks-retry").outline().small()
+                .label(web("busca_tentar_de_novo")).on_click(cx.listener(|this, _, _, cx| this.read_codex_hooks(cx))))))))
     }
 
     fn codex_options(&self, cx: &mut Context<Self>) -> Div {

@@ -119,7 +119,7 @@
    "text": ""
   },
   "stderr": {
-   "text": "hangar-codex-tui: aprovação never com sandbox read-only não é um modo do app; o modo gravado da sessão fica como estava\nhangar-codex-tui: conferindo os plugins…\nhangar-codex-tui: subindo o app-server do Codex…\n"
+   "text": "hangar-codex-tui: aprovação never com sandbox read-only não é um modo do app; o modo gravado da sessão fica como estava\nhangar-codex-tui: subindo o app-server do Codex…\n"
   },
   "duration_ms": 1684,
   "files": {

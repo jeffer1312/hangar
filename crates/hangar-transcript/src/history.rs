@@ -451,6 +451,55 @@ pub fn turn_seed_start(path: &Path, before: u64) -> u64 {
     }
 }
 
+/// Começo da linha do último `PLANNER_RESPONSE` antes de `before`, para semear as chamadas pendentes
+/// do Antigravity quando a leitura começa no meio de resultados (`GENERIC`) em paralelo.
+pub fn agy_seed_start(path: &Path, before: u64) -> u64 {
+    if before == 0 { return 0; }
+    let Ok(mut f) = File::open(path) else { return before };
+    let mut window = 64 * 1024;
+    loop {
+        let from = before.saturating_sub(window);
+        let mut buf = Vec::new();
+        if f.seek(SeekFrom::Start(from)).and_then(|_| (&mut f).take(before - from).read_to_end(&mut buf)).is_err() {
+            return before;
+        }
+        if let Some(hit) = memchr::memmem::rfind(&buf, b"\"PLANNER_RESPONSE\"") {
+            match buf[..hit].iter().rposition(|&b| b == b'\n') {
+                Some(nl) => return from + nl as u64 + 1,
+                None if from == 0 => return 0,
+                None => {}
+            }
+        } else if from == 0 {
+            return 0;
+        }
+        if window >= TURN_SEED_MAX {
+            return before;
+        }
+        window = (window * 4).min(TURN_SEED_MAX);
+    }
+}
+
+fn seed_agy(path: &Path, agy: &mut super::AgyStream, from: u64, to: u64) {
+    if from >= to { return; }
+    let Ok(file) = File::open(path) else { return };
+    let mut rd = BufReader::new(file);
+    if rd.seek(SeekFrom::Start(from)).is_err() { return; }
+    let mut at = from;
+    let mut raw = Vec::new();
+    while at < to {
+        raw.clear();
+        let n = match rd.read_until(b'\n', &mut raw) {
+            Ok(n) if n > 0 && raw.last() == Some(&b'\n') => n as u64,
+            _ => break,
+        };
+        at += n;
+        let line = String::from_utf8_lossy(&raw);
+        if let Some(value) = pyjson::loads_lossless(strip(&line)) {
+            agy.seed(&value);
+        }
+    }
+}
+
 /// Passa `[from, to)` só pelo fold das notas: a janela do `/history` que começa no meio do turno conta as falhas
 /// desde o começo dele, como a cauda ao vivo. O filtro de reescrita é à parte: não muda o que a janela mostra.
 fn seed_notices(path: &Path, fold: &mut claude::NoticeFold, from: u64, to: u64) {
@@ -560,6 +609,9 @@ fn parse_from(req: &HistoryRequest, offset: u64, start_ts: f64, notices: bool) -
     let mut held_ids = HashSet::new();
     let mut pi = super::PiStream::default();
     let mut agy = super::AgyStream::for_transcript(Some(&req.jsonl));
+    if req.provider == Provider::Antigravity && offset > 0 {
+        seed_agy(&req.jsonl, &mut agy, agy_seed_start(&req.jsonl, offset), offset);
+    }
     let mut repl = super::code_mode::ReplLinks::default();
     let mut raw = Vec::new();
     let mut i = 0u64;

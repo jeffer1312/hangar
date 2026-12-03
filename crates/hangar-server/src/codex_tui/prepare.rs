@@ -111,6 +111,16 @@ pub(crate) async fn run(target: &Target<'_>, screen: &dyn Screen) -> Result<(), 
         Err(Asked::Down(reason)) => return offline(target, reason, screen),
         Err(failed) => return Err(self::reason(failed)),
     };
+    if target.codex_home.join(PREPARED_MARKER).is_file() {
+        if state_of(&first) == Some("partial") { report(&first, screen); }
+        if !matches!(state_of(&first), Some("ready" | "ok" | "running" | "executando")) {
+            // Só pede: o servidor refaz ao fundo, e esta abertura usa o que está gravado.
+            if let Err(failed) = ask(&target.server, reqwest::Method::POST, &path).await {
+                tracing::warn!(code = "codex_prepare_request_failed", reason = %reason(failed), "o novo preparo não foi pedido");
+            }
+        }
+        return Ok(());
+    }
     // Parcial também pede o preparo: o servidor reaproveita o recente e tenta de novo o antigo.
     let result = if matches!(first.get("status").and_then(Value::as_str), Some("ready" | "running")) {
         first
@@ -118,6 +128,14 @@ pub(crate) async fn run(target: &Target<'_>, screen: &dyn Screen) -> Result<(), 
         ask(&target.server, reqwest::Method::POST, &path).await.map_err(reason)?
     };
     wait(result, screen, || ask(&target.server, reqwest::Method::GET, &path)).await
+}
+
+/// As pendências gravadas, sem segurar a abertura.
+fn report(result: &serde_json::Map<String, Value>, screen: &dyn Screen) {
+    for code in issues(result) {
+        screen.say(&format!("pendência do preparo: {code}"));
+    }
+    screen.say("a sessão abre com pendências; confira a sincronização da conta");
 }
 
 /// Servidor fora: só a conta com a marca do preparo abre, com a pasta pré-confiada aqui.
@@ -267,8 +285,17 @@ mod tests {
             Err("o preparo não terminou; confira as pendências da sincronização antes de abrir".into()));
         assert_eq!(lines.all(), ["pendência do preparo: login_ausente"]);
 
-        // Erro HTTP não é servidor fora: não reaproveita a marca.
+        // Já preparada: abre com as pendências gravadas, e o preparo é só pedido.
         std::fs::write(home.path().join(PREPARED_MARKER), "{}").unwrap();
+        for (status, asked, said) in [("running", 1, 0), ("ready", 1, 0), ("error", 2, 0), ("partial", 2, 2)] {
+            let (server, seen) = fake_server(vec![(200, json!({"status": status, "issues": if matches!(status, "error" | "partial") { json!([{"code": "x"}]) } else { json!([]) }})),
+                (202, json!({"status": "running"}))]).await;
+            let lines = Lines::new();
+            assert_eq!(run(&target(home.path(), server), &lines).await, Ok(()), "{status}");
+            assert_eq!((seen.lock().unwrap().len(), lines.all().len()), (asked, said), "{status}");
+        }
+
+        // Erro HTTP não é servidor fora: não reaproveita a marca.
         let (server, _) = fake_server(vec![(500, json!({}))]).await;
         assert_eq!(run(&target(home.path(), server), &Lines::new()).await, Err("HTTP 500".into()));
     }

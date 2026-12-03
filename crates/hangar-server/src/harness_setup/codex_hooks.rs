@@ -5,6 +5,8 @@ use super::hooks::{refers_platform, remove_hook, sync_hook_any};
 use serde_json::{Value, json};
 use std::{fs, path::Path};
 
+const SYNC_ATTEMPTS: usize = 3;
+
 /// No Windows o Codex roda o hook pelo PowerShell, onde `"exe" "arg"` é erro de sintaxe: `& "exe" …`.
 /// O guarda leva o código de saída ao Codex (2 barra); os outros nunca barram.
 pub fn command(program: &Path, mode: &str, windows: bool, guard: bool) -> String {
@@ -32,8 +34,24 @@ fn sync_impl(
     windows: bool,
     checked: bool,
 ) -> Result<Vec<String>, String> {
+    // A integração grava o mesmo arquivo: conteúdo que mudou desde a leitura é lido de novo.
+    for _ in 0..SYNC_ATTEMPTS {
+        if let Some(touched) = sync_once(home, user_home, windows, checked)? {
+            return Ok(touched);
+        }
+    }
+    Err("hooks.json mudou durante a escrita".into())
+}
+
+/// `None` = o arquivo mudou entre a leitura e a escrita; nada foi gravado.
+fn sync_once(
+    home: &Path,
+    user_home: &Path,
+    windows: bool,
+    checked: bool,
+) -> Result<Option<Vec<String>>, String> {
     if !home.is_dir() {
-        return Ok(vec![]);
+        return Ok(Some(vec![]));
     }
     let path = home.join("hooks.json");
     let raw = match fs::read_to_string(&path) {
@@ -50,7 +68,7 @@ fn sync_impl(
         match serde_json::from_str(&raw) {
             Ok(v) => v,
             Err(_) if checked => return Err("hooks.json inválido; hooks preservados".into()),
-            Err(_) => return Ok(vec![]),
+            Err(_) => return Ok(Some(vec![])),
         }
     };
     if !data.is_object()
@@ -61,7 +79,7 @@ fn sync_impl(
         return if checked {
             Err("hooks.json inválido; hooks preservados".into())
         } else {
-            Ok(vec![])
+            Ok(Some(vec![]))
         };
     }
     if data.get("hooks").is_none() {
@@ -71,6 +89,19 @@ fn sync_impl(
     let (allow, _) = crate::codex_setup::hook_command::allow_wrapper()?;
     let touched = reconcile(&mut data, &program, &allow, windows);
     if !touched.is_empty() {
+        if !raw.is_empty() {
+            let backups = crate::codex_setup::status::root(user_home, home).map_err(|error| error.message)?.join("backups");
+            fs::create_dir_all(backups.parent().unwrap_or(&backups)).map_err(|error| error.to_string())?;
+            crate::codex_setup::files::backup_version(&path, raw.as_bytes(), &backups).map_err(|error| error.to_string())?;
+        }
+        let current = match fs::read_to_string(&path) {
+            Ok(current) => current,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => return Err(error.to_string()),
+        };
+        if current != raw {
+            return Ok(None);
+        }
         let resolved = fs::canonicalize(&path).unwrap_or(path);
         super::files::write_preserving(
             &resolved,
@@ -80,7 +111,7 @@ fn sync_impl(
             ),
         )?;
     }
-    Ok(touched)
+    Ok(Some(touched))
 }
 
 /// Os hooks do Hangar num `hooks.json` já lido; devolve os eventos alterados. `allow` é o programa do
@@ -95,31 +126,27 @@ pub fn reconcile(data: &mut Value, program: &Path, allow: &str, windows: bool) -
     // O Python só gravou o script na pasta `backend/hooks` do Hangar; homônimo em outra pasta é pessoal.
     let events: Vec<String> = data["hooks"].as_object().map(|events| events.keys().cloned().collect()).unwrap_or_default();
     for event in &events {
-        mark(event, remove_hook(data, event, &["backend/hooks/state_hook.py", "state-hook"], windows));
+        mark(event, remove_hook(data, event, &["backend/hooks/state_hook.py", "state-hook", "pair-context"], windows));
     }
     let nav = command(program, "nav-hook", windows, false);
     mark("UserPromptSubmit", sync_hook_any(data, "UserPromptSubmit", Some(&nav), None, &["backend/hooks/nav_hook.py", "nav-hook"], windows));
     let guard = command(program, "guard-tmux", windows, true);
     mark("PreToolUse", sync_hook_any(data, "PreToolUse", Some(&guard), Some("Bash"), &["backend/hooks/guard_tmux.py", "guard-tmux"], windows));
-    for (event, changed) in repair_foreign(data, program, allow, windows) {
+    for (event, changed) in repair_foreign(data, allow, windows) {
         mark(&event, changed);
     }
     touched
 }
 
-/// Entradas que vieram do Claude e apontam para o que deixou de existir: o `pair-context` de outro
-/// binário (um de teste) passa ao programa dos hooks, e o `codex-hook-allow.py` de um checkout ao
-/// `codex-hook-allow` do servidor.
-fn repair_foreign(data: &mut Value, program: &Path, allow: &str, windows: bool) -> Vec<(String, bool)> {
+/// O `codex-hook-allow.py` de um checkout, que deixou de existir, passa ao `codex-hook-allow` do servidor.
+fn repair_foreign(data: &mut Value, allow: &str, windows: bool) -> Vec<(String, bool)> {
     let mut touched = Vec::new();
     let Some(events) = data.get_mut("hooks").and_then(Value::as_object_mut) else { return touched };
     for (event, groups) in events.iter_mut() {
         for group in groups.as_array_mut().into_iter().flatten() {
             for hook in group.get_mut("hooks").and_then(Value::as_array_mut).into_iter().flatten() {
                 let Some(text) = hook.get("command").and_then(Value::as_str).map(str::to_owned) else { continue };
-                let replacement = if refers_platform(&json!(text), "pair-context", true, windows) {
-                    with_program(&text, program, windows)
-                } else if refers_platform(&json!(text), "codex-hook-allow.py", true, windows) {
+                let replacement = if refers_platform(&json!(text), "codex-hook-allow.py", true, windows) {
                     let single = json!({"hooks": {"PreToolUse": [{"hooks": [hook.clone()]}]}});
                     let fixed = crate::codex_setup::normalize::hooks(&single, allow, "codex-hook-allow", windows);
                     fixed["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().map(str::to_owned)
@@ -134,23 +161,4 @@ fn repair_foreign(data: &mut Value, program: &Path, allow: &str, windows: bool) 
         }
     }
     touched
-}
-
-/// Troca só o programa (primeiro token, com ou sem `& ` do PowerShell) e mantém os argumentos.
-fn with_program(text: &str, program: &Path, windows: bool) -> Option<String> {
-    let (prefix, rest) = match text.strip_prefix("& ") {
-        Some(rest) if windows => ("& ", rest),
-        _ => ("", text),
-    };
-    let tail = if let Some(quoted) = rest.strip_prefix('"') {
-        &quoted[quoted.find('"')? + 1..]
-    } else {
-        &rest[rest.find(char::is_whitespace)?..]
-    };
-    // Só programa do Hangar: comando pessoal que por acaso cita `pair-context` fica como está.
-    let current = super::hooks::tokens(rest, windows).into_iter().next()?;
-    if !super::hooks::hangar_program(&current) {
-        return None;
-    }
-    Some(format!("{prefix}\"{}\"{tail}", program.display()))
 }

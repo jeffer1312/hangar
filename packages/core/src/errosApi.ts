@@ -163,6 +163,7 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   erro_codex_resposta_invalida: () => m.erro_codex_resposta_invalida(),
   erro_codex_resposta_envio: () => m.erro_codex_resposta_envio(),
   erro_codex_controle: () => m.erro_codex_controle(),
+  erro_codex_hook_unknown: () => m.erro_codex_hook_unknown(),
   erro_plano_removido: () => m.chat_plan_ausente(),
   erro_plano_ilegivel: () => m.chat_plan_erro(),
   // Contas e cotas sem o servidor Rust de pé: não há reserva Python.
