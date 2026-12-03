@@ -1,6 +1,8 @@
 // Página publicada pelo agente (tool html_render do MCP hangar), desenhada no lugar da chamada.
 // `ownTheme`: a página leva as próprias cores e o app não lhe passa o tema.
 // `url`: site de verdade (modo URL); não há HTML para buscar, o app abre o endereço.
+import type { ChatEvent } from './types';
+
 export type HtmlPageRef = { id: string; title: string; height: number | null; heights: Record<string, number>; ownTheme: boolean; url?: string };
 export type PageFetchState = 'loading' | 'ready' | 'error' | 'expired';
 
@@ -46,6 +48,49 @@ export function htmlPageFromResult(toolName: string | null | undefined, result: 
   } catch {
     return null;
   }
+}
+
+// Página anunciada pelo SSE `page` antes de a chamada chegar ao transcript: um script (Code Mode/REPL) só grava as
+// chamadas ao terminar, e a página publicada antes de uma pergunta no mesmo script só aparecia depois da resposta.
+export type LivePage = { page: HtmlPageRef; ts: number | null };
+
+export function parseLivePage(data: string): LivePage | null {
+  try {
+    const d = JSON.parse(data);
+    const page = htmlPageFromResult(typeof d?.tool === 'string' ? d.tool : null, data);
+    return page ? { page, ts: typeof d.ts === 'number' && Number.isFinite(d.ts) ? d.ts : null } : null;
+  } catch {
+    return null;
+  }
+}
+
+const NO_LIVE: readonly LivePage[] = [];
+
+// O que ainda não tem cartão real: some quando um tool_result da conversa carregada traz a página de mesmo id.
+// Publicada antes do início do trecho carregado, o cartão real dela fica no histórico que não veio: não entra.
+// Devolve a mesma lista quando nada sai, para a linha que a desenha não redesenhar.
+export function unseenLivePages(live: readonly LivePage[], events: readonly ChatEvent[]): readonly LivePage[] {
+  if (!live.length) return NO_LIVE;
+  const names = new Map<string, string | null | undefined>();
+  const seen = new Set<string>();
+  let since: number | null = null;
+  for (const ev of events) {
+    if (since === null && ev.ts != null) since = ev.ts;
+    if (ev.kind === 'tool_use' && ev.tool_use_id) names.set(ev.tool_use_id, ev.tool_name);
+  }
+  // Segunda passada: um lote pode trazer o resultado antes da chamada.
+  for (const ev of events) {
+    if (ev.kind !== 'tool_result' || !ev.tool_use_id || ev.is_error) continue;
+    const id = htmlPageFromResult(ev.tool_name ?? names.get(ev.tool_use_id), ev.result)?.id;
+    if (id) seen.add(id);
+  }
+  const out = live.filter((p) => !seen.has(p.page.id) && !(since !== null && p.ts !== null && p.ts < since));
+  return out.length === live.length ? live : out.length ? out : NO_LIVE;
+}
+
+// Replay do hub e reconexão mandam a mesma página de novo: entra uma vez, na ordem de publicação.
+export function addLivePage(live: readonly LivePage[], next: LivePage): readonly LivePage[] {
+  return live.some((p) => p.page.id === next.page.id) ? live : [...live, next];
 }
 
 const clamp = (n: number) => Math.min(MAX, Math.max(MIN, Math.round(n)));

@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use serde_json::Value;
-use crate::{api::dto::{ChatEvent, ChatEventExt, Preview, SessionState}, interaction::Ask};
+use crate::{api::dto::{ChatEvent, ChatEventExt, Preview, SessionState}, app::page_card::{PageRef, page_from_result}, interaction::Ask};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LiveTool { pub name: String, pub input: Value }
@@ -35,6 +35,8 @@ pub struct Chat {
     unsynced: usize,
     /// Última lista do evento `queue`; sem ele, o painel nasce das bolhas da fila.
     pub queue_server: Option<crate::queue_panel::QueuePanel>,
+    /// Páginas do evento `page` que o transcript carregado ainda não trouxe, na ordem de publicação, com a hora dela.
+    pub pending_pages: Vec<(PageRef, f64)>,
     /// Muda a cada evento trocado no lugar, inserido ou removido: quem deriva dos eventos sabe que precisa refazer
     /// mesmo quando o número e o último id continuam iguais.
     version: u64,
@@ -71,6 +73,29 @@ impl Chat {
     pub fn invalidate(&mut self) { self.unsynced = 0; }
 
     pub fn position(&self, id: &str) -> Option<usize> { self.index.get(id).copied() }
+
+    /// Página publicada por um script que ainda roda: a chamada só entra no transcript quando ele termina. A repetida
+    /// (reenvio na reconexão) não duplica.
+    pub fn add_pending_page(&mut self, page: PageRef, ts: f64) {
+        if self.pending_pages.iter().any(|(known, _)| known.id == page.id) { return; }
+        self.pending_pages.push((page, ts));
+        self.settle_pending_pages();
+    }
+
+    /// Sai a pendente que o transcript já mostra e a publicada antes do começo da janela carregada: o resultado dela
+    /// existe, só não veio.
+    pub fn settle_pending_pages(&mut self) {
+        if self.pending_pages.is_empty() { return; }
+        let calls: HashMap<&str, &str> = self.events.iter()
+            .filter(|e| e.kind == "tool_use" && crate::conversation::is_page_call(e.tool_name.as_deref()))
+            .filter_map(|e| Some((e.tool_use_id.as_deref()?, e.tool_name.as_deref()?))).collect();
+        let shown: HashSet<String> = if calls.is_empty() { HashSet::new() } else {
+            self.events.iter().filter(|e| e.kind == "tool_result")
+                .filter_map(|e| page_from_result(calls.get(e.tool_use_id.as_deref()?)?, e.result.as_deref()?)).map(|page| page.id).collect()
+        };
+        let start = self.events.iter().find_map(|e| e.ts);
+        self.pending_pages.retain(|(page, ts)| !shown.contains(&page.id) && start.is_none_or(|start| *ts >= start));
+    }
 
     pub fn apply(&mut self, event: ChatEvent) {
         if event.queued_confirmed == Some(true) {
@@ -485,6 +510,25 @@ mod tests {
 
     fn event(kind: &str, id: &str, text: &str) -> ChatEvent {
         ChatEvent { kind: kind.into(), id: id.into(), text: Some(text.into()), ..Default::default() }
+    }
+
+    #[test]
+    fn pending_page_leaves_when_the_transcript_brings_its_result() {
+        let page = |id: &str| serde_json::from_value::<PageRef>(serde_json::json!({"id": id, "title": "T"})).unwrap();
+        let mut chat = Chat::default();
+        chat.apply(ChatEvent { ts: Some(100.), ..event("user_msg", "u1", "mostra") });
+        chat.add_pending_page(page("p1"), 150.);
+        chat.add_pending_page(page("p1"), 150.);
+        chat.add_pending_page(page("antiga"), 50.);
+        let ids = |chat: &Chat| chat.pending_pages.iter().map(|(p, _)| p.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&chat), ["p1"], "reenvio não duplica; anterior à janela tem o resultado fora dela");
+        chat.apply(ChatEvent { tool_use_id: Some("t1".into()), tool_name: Some("mcp__hangar__html_render".into()), ..event("tool_use", "c1", "") });
+        chat.settle_pending_pages();
+        assert_eq!(ids(&chat), ["p1"], "chamada sem resultado ainda não mostra a página");
+        chat.apply(ChatEvent { tool_use_id: Some("t1".into()), result: Some(r#"{"hangar_page":{"id":"p1","title":"T"}}"#.into()),
+            ..event("tool_result", "r1", "") });
+        chat.settle_pending_pages();
+        assert!(chat.pending_pages.is_empty(), "o cartão do transcript toma o lugar");
     }
 
     #[test]

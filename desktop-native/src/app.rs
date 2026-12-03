@@ -72,7 +72,7 @@ mod recent;
 mod resume_folder;
 mod orq_timeline;
 mod panes;
-mod page_card;
+pub(crate) mod page_card;
 mod page_fullscreen;
 mod queue;
 mod linked_children;
@@ -204,6 +204,8 @@ actions!(hangar, [FocusComposer, OpenSettings, CopyLastReply, FocusSettingsSearc
 const LIVE_THINKING: &str = "__thinking__";
 const LIVE_TOOL: &str = "__tool__";
 const PREVIEW: &str = "__preview__";
+/// Linha da página publicada que o transcript ainda não trouxe (evento `page`), seguida do id da página.
+const PENDING_PAGE: &str = "pending-page:";
 const WORKING: &str = "__working__";
 /// Entrada da linha "trabalhando"; a marca, desenhada fora da conversa, entra no mesmo tempo.
 const WORKING_FADE: Duration = motion::WORKING.duration();
@@ -655,7 +657,7 @@ fn delivery_is_current(connection: u64, selection: Option<u64>, current_connecti
 }
 /// `offset`: onde a fonte deste pedaço começa na fonte inteira da resposta desenhada em pedaços (`{id}#s0`…).
 struct RichText { source: String, view: Entity<TextViewState>, _observer: Subscription, touched: u64, row: String, offset: Option<usize> }
-enum ChatUpdate { Message(ChatEvent), NoticeUpdate(ChatEvent), Preview(Preview), State(SessionState), Question(Option<Ask>), Thinking(String), LiveTool(Option<LiveTool>), CommandOutput(HashMap<String, String>), Reset }
+enum ChatUpdate { Message(ChatEvent), NoticeUpdate(ChatEvent), Preview(Preview), State(SessionState), Question(Option<Ask>), Thinking(String), LiveTool(Option<LiveTool>), CommandOutput(HashMap<String, String>), Page(page_card::PageRef, f64), Reset }
 
 #[derive(Default)]
 struct SystemNotifications {
@@ -3062,6 +3064,10 @@ impl Hangar {
             "ask_question" if data.is_null() => Ok(ChatUpdate::Question(None)),
             "ask_question" => serde_json::from_value(data.clone()).map(|payload| ChatUpdate::Question(Some(Ask::new(payload, &data)))),
             "reset" => Ok(ChatUpdate::Reset),
+            "page" => match page_card::page_from_event(data) {
+                Some((page, ts)) => Ok(ChatUpdate::Page(page, ts)),
+                None => { self.error = Some(tr("invalid_response")); return (false, Changed::Screen); }
+            },
             "suggest" => {
                 self.terminal_suggestion = data.get("text").and_then(Value::as_str).unwrap_or("").to_owned();
                 return (true, Changed::Screen);
@@ -3247,6 +3253,10 @@ impl Hangar {
             ChatUpdate::CommandOutput(output) => {
                 self.chat.command_output = output;
                 self.sync_activity(cx);
+            }
+            ChatUpdate::Page(page, ts) => {
+                self.chat.add_pending_page(page, ts);
+                self.pages.warm(true, window, cx);
             }
             ChatUpdate::Question(ask) => if self.chat.update_ask(ask) {
                 self.ask_form = AskForm::default();
@@ -4581,6 +4591,7 @@ impl Hangar {
 
     fn sync_rows(&mut self, cx: &mut Context<Self>) {
         if self.in_tab_preview {self.sync_tab_preview_rows(cx);return;}
+        self.chat.settle_pending_pages();
         let a = appearance::get();
         let stable = self.chat.take_unsynced();
         self.conversation.require_agent_states(self.provider().0 == "codex");
@@ -4644,6 +4655,8 @@ impl Hangar {
             };
             (id, signature)
         }).unzip();
+        // Publicada dentro de um script que ainda roda: fica depois da última mensagem até o resultado chegar ao transcript.
+        for (page, _) in &self.chat.pending_pages { ids.push(format!("{PENDING_PAGE}{}", page.id)); signatures.push(String::new()); }
         // A bolha local de quem acabou de enviar fica onde a linha do servidor vai entrar: logo depois das mensagens.
         if local_send { ids.push(send_flight::LOCAL_SEND.into()); signatures.push(String::new()); }
         if !self.chat.live_thinking.is_empty() { ids.push(LIVE_THINKING.into()); signatures.push(String::new()); }
@@ -4799,7 +4812,8 @@ impl Hangar {
         let removed: HashSet<_> = self.row_ids[from..].iter().filter(|id| !kept.contains(id)).cloned().collect();
         // Visões fora da lista (plano, diff do painel) usam linha "__…__" e saem só pelo limite do cache.
         self.rich.retain(|_, rich| !removed.contains(&rich.row) || rich.row.starts_with("__"));
-        self.pages.retain_rows(|row| !removed.contains(row), cx);
+        // A página da linha pendente segue viva: o cartão do transcript a assume sem recarregar.
+        self.pages.retain_rows(|row| !removed.contains(row) || row.starts_with(PENDING_PAGE), cx);
         for id in removed {
             self.arrived.remove(&id);
             self.tree_folds.remove(&id);
@@ -4965,6 +4979,10 @@ impl Hangar {
             (WORKING, _) => self.render_working(cx),
             (landing::OPENING, _) => self.render_opening_bubble(cx),
             (send_flight::LOCAL_SEND, _) => self.render_local_send(cx),
+            (pending, _) if pending.starts_with(PENDING_PAGE) => {
+                let page = self.chat.pending_pages.iter().find(|(page, _)| page.id == pending[PENDING_PAGE.len()..]).map(|(page, _)| page.clone());
+                match page { Some(page) => self.render_page_card(id.clone(), page, cx), None => div().into_any_element() }
+            }
             (pin, _) if pin.starts_with(PINNED) => match self.pinned_call(&pin[PINNED.len()..]) {
                 // Sem resultado: o do lançamento em segundo plano não é o fim.
                 Some(call) => self.render_tool(Tool { call, result: None }, &id, cx),

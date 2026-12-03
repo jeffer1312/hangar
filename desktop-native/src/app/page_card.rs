@@ -38,8 +38,21 @@ pub fn page_from_result(tool_name: &str, result: &str) -> Option<PageRef> {
     #[derive(Deserialize)]
     struct Out { hangar_page: PageRef }
     let mut page = serde_json::from_value::<Out>(result_value(result)?).ok()?.hangar_page;
-    page.url = page.url.filter(|u| u.starts_with("http://") || u.starts_with("https://"));
+    page.url = site(page.url);
     Some(page)
+}
+
+/// Evento `page` do SSE: a página publicada antes de o resultado da chamada chegar ao transcript, com a hora da publicação.
+pub fn page_from_event(data: Value) -> Option<(PageRef, f64)> {
+    #[derive(Deserialize)]
+    struct Wire { hangar_page: PageRef, ts: f64 }
+    let Wire { mut hangar_page, ts } = serde_json::from_value(data).ok()?;
+    hangar_page.url = site(hangar_page.url);
+    Some((hangar_page, ts))
+}
+
+fn site(url: Option<String>) -> Option<String> {
+    url.filter(|u| u.starts_with("http://") || u.starts_with("https://"))
 }
 
 fn result_value(result: &str) -> Option<Value> {
@@ -860,16 +873,16 @@ impl Hangar {
         if let Some(engine) = self.page_engine(id) { engine.pointer(kind, at - origin, clicks, modifiers); }
     }
 
-    pub(super) fn render_page_card(&mut self, tool: Tool, page: PageRef, cx: &mut Context<Self>) -> AnyElement {
+    /// `row` é a linha da conversa que desenha o cartão; a pendente (evento `page`) passa a vista à do transcript.
+    pub(super) fn render_page_card(&mut self, row: String, page: PageRef, cx: &mut Context<Self>) -> AnyElement {
         let id = page.id.clone();
-        let row = self.chat.events[tool.call].id.clone();
         let live = self.pages.live;
         self.pages.views.entry(id.clone()).or_insert_with(|| PageView {
-            page: page.clone(), row, state: ViewState::Loading, live, busy: false, html: None, reported: None,
+            page: page.clone(), row: String::new(), state: ViewState::Loading, live, busy: false, html: None, reported: None,
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             running: None,
             parked: false, last_frame: None, shot: None, no_image: false, focus: cx.focus_handle(), gesture: None, origin: Rc::default(), pressed: false, collapsed: false,
-        });
+        }).row = row;
         if let Some(view) = self.pages.views.get(&id).filter(|v| v.collapsed) {
             let title = div().min_w_0().truncate().text_size(px(12.)).text_color(theme::muted()).child(view.page.title.clone());
             let address = view.page.url.clone().map(|url| div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme::faint()).child(url));
@@ -1057,7 +1070,7 @@ fn toggle_button(id: &str, collapsed: bool, cx: &mut Context<Hangar>) -> Button 
 #[cfg(test)]
 mod tests {
     // Sem `super::*`: o glob da gpui_kit traz um `test` próprio que sombreia o `#[test]` da std.
-    use super::{Budget, HostMsg, Miss, PageRef, ViewState, exceptions_line, expandable, frame_height, miss, page_failure, page_from_result,
+    use super::{Budget, HostMsg, Miss, PageRef, ViewState, exceptions_line, expandable, frame_height, miss, page_failure, page_from_event, page_from_result,
         parse_host, scrolls_inside, wheel_latched};
 
     #[test]
@@ -1067,6 +1080,16 @@ mod tests {
         assert!(wheel_latched(ago(100), now), "mesmo gesto: a página não pega a roda");
         assert!(!wheel_latched(ago(500), now), "giro novo com o cursor na página é dela");
         assert!(!wheel_latched(None, now));
+    }
+
+    #[test]
+    fn page_event_keeps_only_web_addresses() {
+        let event = |url: &str| serde_json::json!({"tool": "mcp__hangar__html_render", "ts": 12.5,
+            "hangar_page": {"id": "p1", "title": "T", "url": url}});
+        let (page, ts) = page_from_event(event("https://x.dev")).unwrap();
+        assert_eq!((page.id.as_str(), page.url.as_deref(), ts), ("p1", Some("https://x.dev"), 12.5));
+        assert_eq!(page_from_event(event("javascript:alert(1)")).unwrap().0.url, None);
+        assert!(page_from_event(serde_json::json!({"hangar_page": {"id": "p1", "title": "T"}})).is_none(), "sem hora não vale");
     }
 
     #[test]

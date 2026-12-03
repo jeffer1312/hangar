@@ -50,7 +50,7 @@ const BORDA_DOCK = 20;
 
 // A prévia e o trabalho ao vivo mudam a cada token: assinados aqui, re-renderizam só a lista,
 // não a tela com o Composer e o cabeçalho.
-type LiveListProps = Omit<ComponentProps<typeof MessageList>, 'preview' | 'previewMd' | 'previewFull' | 'pensamento' | 'ferramenta'>
+type LiveListProps = Omit<ComponentProps<typeof MessageList>, 'preview' | 'previewMd' | 'previewFull' | 'pensamento' | 'ferramenta' | 'livePages'>
   & { chat: ReturnType<typeof chatStore> };
 function LiveMessageList({ chat, ...rest }: LiveListProps) {
   const preview = chat.use((s) => s.preview);
@@ -58,7 +58,8 @@ function LiveMessageList({ chat, ...rest }: LiveListProps) {
   const previewFull = chat.use((s) => s.previewFull);
   const pensamento = chat.use((s) => s.pensamento);
   const ferramenta = chat.use((s) => s.ferramenta);
-  return <MessageList {...rest} preview={preview} previewMd={previewMd} previewFull={previewFull} pensamento={pensamento} ferramenta={ferramenta} />;
+  const livePages = chat.use((s) => s.livePages);
+  return <MessageList {...rest} preview={preview} previewMd={previewMd} previewFull={previewFull} pensamento={pensamento} ferramenta={ferramenta} livePages={livePages} />;
 }
 const MemoChatHeader = memo(ChatHeader);
 const MemoComposer = memo(Composer);

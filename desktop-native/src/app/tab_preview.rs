@@ -226,6 +226,8 @@ impl Hangar {
             }
             ChatUpdate::LiveTool(tool)=>{if let Some(tool)=tool {self.chat.update_live_tool(tool);} else {self.chat.live_tool=None;}}
             ChatUpdate::CommandOutput(output)=>self.chat.command_output=output,
+            // A prévia da aba não desenha página: a conversa aberta mostra quando ela vira a selecionada.
+            ChatUpdate::Page(..)=>{},
             ChatUpdate::Reset=>{},
         }
         if self.chat.preview.text.is_empty() {self.visible_preview=Preview::default();}

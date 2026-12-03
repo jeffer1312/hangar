@@ -311,7 +311,7 @@ impl Hangar {
     /// dele na aba Atividade. `None` quando a chamada não é Agent. A página publicada (`html_render`) passa por aqui
     /// pelo mesmo motivo: troca a linha nos três visuais.
     pub(super) fn render_agent_card(&mut self, tool: Tool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if let Some(page) = self.tool_page(tool) { return Some(self.render_page_card(tool, page, cx)); }
+        if let Some(page) = self.tool_page(tool) { let row = self.chat.events[tool.call].id.clone(); return Some(self.render_page_card(row, page, cx)); }
         if let Some(failure) = self.render_page_failure(tool) { return Some(failure); }
         let call = &self.chat.events[tool.call];
         let request = super::activity::agent_request(call)?;
