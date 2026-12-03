@@ -1444,6 +1444,12 @@ impl Hangar {
 
     pub(super) fn subagent_tab_open(&self) -> bool { self.act.active_tab.is_some() }
 
+    /// A aba de subagente à vista, que o encaixe da pergunta devolve depois.
+    pub(super) fn subagent_tab_shown(&self) -> Option<u64> { self.act.active_tab }
+
+    /// Volta à aba de subagente `id`, se ela ainda está aberta.
+    pub(super) fn reopen_subagent_tab(&mut self, id: u64, cx: &mut Context<Self>) { self.select_agent_tab(id, cx); }
+
     /// A aba lembrada desta sessão, se ela tem o que mostrar nela; senão, Contexto.
     pub(super) fn side_tab(&self) -> SideTab {
         let readable = self.selected.as_ref().is_some_and(|s| s.readable());

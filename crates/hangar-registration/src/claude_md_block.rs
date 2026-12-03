@@ -25,7 +25,7 @@ pub fn run(invocation: &Invocation, out: &mut dyn Write, err: &mut dyn Write) ->
         given => given,
     };
     let file = invocation.target_home().join(".claude").join("CLAUDE.md");
-    match update(&file, block) {
+    match update(&file, block, true) {
         Ok(Outcome::Replaced) => {
             let _ = writeln!(out, "ok: bloco Sessões-irmãs ATUALIZADO em {}", file.display());
             0
@@ -34,6 +34,8 @@ pub fn run(invocation: &Invocation, out: &mut dyn Write, err: &mut dyn Write) ->
             let _ = writeln!(out, "ok: bloco Sessões-irmãs ADICIONADO em {}", file.display());
             0
         }
+        // Só a subida pede para não acrescentar.
+        Ok(Outcome::Unmarked) => 0,
         Ok(Outcome::Unclosed) => {
             let _ = writeln!(err, "aviso: {} tem o início do bloco Sessões-irmãs sem o fim; arquivo deixado como está", file.display());
             1
@@ -55,20 +57,22 @@ pub fn refresh(home: &Path) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(format!("não consegui ler {}: {}", file.display(), files::os_error(&error, &file))),
     }
-    match update(&file, BLOCK.trim_end_matches(['\n', '\r']))? {
+    // O marcador sumido entre esta leitura e a de `update` deixa o arquivo como está, sem acrescentar.
+    match update(&file, BLOCK.trim_end_matches(['\n', '\r']), false)? {
         Outcome::Unclosed => Err("CLAUDE.md tem o início do bloco Sessões-irmãs sem o fim".to_owned()),
-        Outcome::Replaced | Outcome::Appended => Ok(()),
+        Outcome::Replaced | Outcome::Appended | Outcome::Unmarked => Ok(()),
     }
 }
 
-enum Outcome { Replaced, Appended, Unclosed }
+enum Outcome { Replaced, Appended, Unmarked, Unclosed }
 
-fn update(file: &Path, block: &str) -> Result<Outcome, String> {
+/// `append`: sem o marcador, o bloco vai para o fim (e o arquivo é criado); sem ele, nada é gravado.
+fn update(file: &Path, block: &str, append: bool) -> Result<Outcome, String> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|error| format!("não consegui criar {}: {}", dir.display(), files::os_error(&error, dir)))?;
     }
     // Link segue link (como o `touch` e o `open` de antes): grava-se no alvo e o link fica.
-    if !file.exists() {
+    if append && !file.exists() {
         std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(file)
             .map_err(|error| format!("não consegui criar {}: {}", file.display(), files::os_error(&error, file)))?;
     }
@@ -86,6 +90,7 @@ fn update(file: &Path, block: &str) -> Result<Outcome, String> {
         files::replace(&target, bytes, mode).map_err(|detail| format!("não consegui gravar {}: {detail}", file.display()))
     };
     if !raw.windows(START.len()).any(|window| window == START.as_bytes()) {
+        if !append { return Ok(Outcome::Unmarked); }
         let eol = if crlf { "\r\n" } else { "\n" };
         let mut whole = raw.clone();
         whole.extend_from_slice(format!("{eol}{block}{eol}").as_bytes());

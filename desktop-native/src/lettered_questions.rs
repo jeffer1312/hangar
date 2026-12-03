@@ -16,17 +16,17 @@ pub struct Picks {
     pub composed: String,
 }
 
-/// `N.`, `**N.` ou `**N)`, com N de 1 a 9.
+/// `N.`, `**N.` ou `**N)`, com N a partir de 1.
 fn question_number(line: &str) -> Option<u8> {
     let (bold, rest) = match line.strip_prefix("**") { Some(rest) => (true, rest), None => (false, line) };
-    let mut chars = rest.chars();
-    let digit = chars.next().filter(|c| ('1'..='9').contains(c))?;
-    match chars.next() {
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let number = rest[..digits].parse::<u8>().ok().filter(|n| *n > 0)?;
+    match rest[digits..].chars().next() {
         Some('.') => {}
         Some(')') if bold => {}
         _ => return None,
     }
-    Some(digit as u8 - b'0')
+    Some(number)
 }
 
 /// Opcional `- `, depois `**X)` com X de A a F.

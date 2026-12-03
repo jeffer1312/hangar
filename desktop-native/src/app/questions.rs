@@ -59,6 +59,7 @@ const SENT_HOLD: Duration = Duration::from_secs(8);
 /// Cauda lida para o contexto; sem fala do agente nela (muitas ferramentas antes da pergunta), uma maior.
 const CONTEXT_TAIL: usize = 20;
 const CONTEXT_TAIL_WIDE: usize = 80;
+const CONTEXT_RETRY: Duration = Duration::from_secs(10);
 
 thread_local! {
     // Formulário vazio para item de membro que já saiu: digital vazia, nenhuma escolha casa com ele.
@@ -90,7 +91,7 @@ fn waiting(session: &SessionInfo) -> bool { session.state == "awaiting_input" ||
 pub(crate) struct AskParts { pub progress: String, pub tabs: Option<AnyElement>, pub body: AnyElement, pub footer: AnyElement }
 
 /// Pergunta levada ao painel; ao terminar, o painel e a aba voltam como estavam.
-pub(super) struct Dock { fingerprint: String, auto_opened: bool, prev_tab: Option<SideTab> }
+pub(super) struct Dock { pub(super) fingerprint: String, auto_opened: bool, prev_tab: Option<SideTab>, prev_subagent: Option<u64>, prev_menu: bool }
 
 /// A pergunta vai ao painel quando está aberta em cima, a conversa foi rolada para longe do fim, a pessoa não a
 /// trouxe de volta e o painel cabe na janela.
@@ -236,7 +237,8 @@ impl Hangar {
             arrive(form, &ask.fingerprint, cx.reduce_motion())
         });
         let members: Vec<(Target, SessionInfo)> = self.waiting_members().into_iter().map(|(t, s)| (t, s.clone())).collect();
-        self.member_asks.retain(|key, _| members.iter().any(|(t, _)| t.id() == *key));
+        // O item com envio em voo fica: recriado ao voltar, aceitaria outro envio e levaria o desfecho do primeiro.
+        self.member_asks.retain(|key, item| item.busy() || members.iter().any(|(t, _)| t.id() == *key));
         if members.is_empty() { return div().flex_1().min_h_0().flex().flex_col().gap_3().p_3().children(form).into_any_element(); }
         let items: Vec<AnyElement> = members.iter().map(|(target, session)| self.render_member_question(target, session, column, window, cx)).collect();
         // Com membros a coluna rola inteira; cada formulário mantém o teto da coluna.
@@ -268,7 +270,8 @@ impl Hangar {
         // Menu de várias marcas (checkbox) pede marcar e confirmar no terminal: fica para a conversa.
         let menu = session.question.clone().zip(session.options.clone().filter(|o| !o.is_empty()))
             .filter(|(_, options)| !options.iter().any(|o| interaction::checkbox(o).is_some()));
-        let answer = match (ask, interaction, menu) {
+        // Sessão só de leitura (par de fora): o servidor recusa a resposta, que fica para a conversa.
+        let answer = match (ask, interaction.filter(|_| !session.read_only()), menu) {
             (Some(ask), Some(id), _) => {
                 let target = AnswerTarget::Member { server: target.server.clone(), name: target.name.clone(), interaction_id: id };
                 Some(self.ask_form_view(&ask, FormRef::Member(key.clone()), target, column, window, cx))
@@ -347,12 +350,13 @@ impl Hangar {
         });
         cx.spawn(async move |this, cx| {
             let Ok(text) = result.await else { return };
+            if text.is_err() { cx.background_executor().timer(CONTEXT_RETRY).await; }
             let _ = this.update(cx, |this, cx| {
                 let Some(item) = this.member_asks.get_mut(&key).filter(|item| item.seen == seen) else { return };
                 match text {
                     Ok(Some(text)) => item.context = Some(cx.new(|cx| TextViewState::markdown(&safe_markdown(&text), cx))),
                     Ok(None) => return,
-                    // Leitura que falhou não vira "sem contexto": o próximo desenho pede de novo.
+                    // Leitura que falhou não vira "sem contexto": depois de `CONTEXT_RETRY`, o próximo desenho pede de novo.
                     Err(()) => item.context_asked = false,
                 }
                 cx.notify();
@@ -429,15 +433,16 @@ impl Hangar {
         // Encaixe velho (a pergunta trocou com a sessão fora da tela): a nova herda o painel e a aba de antes dele.
         let stale = match self.question_dock.get(&key) {
             Some(dock) if dock.fingerprint == ask.fingerprint => return,
-            other => other.map(|dock| (dock.auto_opened, dock.prev_tab)),
+            other => other.map(|dock| (dock.auto_opened, dock.prev_tab, dock.prev_subagent, dock.prev_menu)),
         };
         let minimized = self.ask_form.fingerprint == ask.fingerprint && self.ask_form.minimized;
         let declined = self.question_dock_declined.get(&key) == Some(&ask.fingerprint);
         let fits = self.side.fitted(f32::from(window.viewport_size().width), theme::is_floating(), self.nav_width(), false).is_some();
         if !dock_wanted(minimized, declined, detached, fits) { return; }
         let Some(side_key) = self.side_key() else { return };
-        let (auto_opened, prev_tab) = stale.unwrap_or((!self.side.open, self.side.tabs.get(&side_key).copied()));
-        self.question_dock.insert(key, Dock { fingerprint: ask.fingerprint.clone(), auto_opened, prev_tab });
+        let (auto_opened, prev_tab, prev_subagent, prev_menu) = stale.unwrap_or((!self.side.open, self.side.tabs.get(&side_key).copied(),
+            self.subagent_tab_shown(), self.side_menu_shown()));
+        self.question_dock.insert(key, Dock { fingerprint: ask.fingerprint.clone(), auto_opened, prev_tab, prev_subagent, prev_menu });
         if !self.side.open { self.toggle_side(cx); }
         self.show_side_tab_here(side_key, SideTab::Questions, cx);
         self.redraw_question_areas(cx);
@@ -454,6 +459,13 @@ impl Hangar {
             match dock.prev_tab {
                 Some(tab) => { self.side.tabs.insert(side_key, tab); }
                 None => { self.side.tabs.remove(&side_key); }
+            }
+        }
+        // A aba de subagente ou o menu que estavam por cima voltam, se Perguntas ainda está à vista.
+        if on_questions && self.selected_key().as_ref() == Some(key) && !self.subagent_tab_open() && !self.side_menu_shown() {
+            match dock.prev_subagent {
+                Some(id) => self.reopen_subagent_tab(id, cx),
+                None => self.side.menu = dock.prev_menu,
             }
         }
         if dock.auto_opened && on_questions && self.side.open && self.selected_key().as_ref() == Some(key) { self.toggle_side(cx); }

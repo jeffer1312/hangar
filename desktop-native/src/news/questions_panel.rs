@@ -22,11 +22,11 @@ const STAGE_HEIGHT: f32 = 360.;
 const COMPACT_BELOW: f32 = 300.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Frame { scrolled: f32, docked: bool, picked: bool }
+struct Frame { scrolled: f32, docked: bool, picked: bool, answered: bool }
 
 fn frame(t: f32) -> Frame {
     let scrolled = ((t - SCROLL) / (SCROLL_END - SCROLL)).clamp(0., 1.);
-    Frame { scrolled, docked: (DOCK..ANSWERED).contains(&t), picked: (PICK..ANSWERED).contains(&t) }
+    Frame { scrolled, docked: (DOCK..ANSWERED).contains(&t), picked: (PICK..ANSWERED).contains(&t), answered: t >= ANSWERED }
 }
 
 /// Segundos até o próximo quadro: durante a rolagem, a cada quadro; fora dela, só nos degraus do roteiro.
@@ -73,7 +73,7 @@ fn context_lines() -> Div {
 pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
     let reduce = cx.reduce_motion();
     // Movimento reduzido: a pergunta já no painel, com a resposta marcada e a conversa rolada atrás.
-    let (cycle, now) = if reduce { (0, Frame { scrolled: 1., docked: true, picked: true }) } else {
+    let (cycle, now) = if reduce { (0, Frame { scrolled: 1., docked: true, picked: true, answered: false }) } else {
         let elapsed = started.elapsed().as_secs_f32();
         let t = elapsed % CYCLE;
         super::repaint_in(until_next_step(t), window, cx);
@@ -99,17 +99,17 @@ pub(super) fn render(started: Instant, width: Pixels, window: &mut Window, cx: &
         let messages = div().relative().top(px(SCROLL_BY * crate::motion::ease_out(now.scrolled))).flex().flex_col().gap(px(10.))
             .child(user("news_questions_sample_user")).child(text("news_questions_sample_reply"))
             .child(user("news_questions_sample_user_2")).child(text("news_questions_sample_reply_2"));
-        // No lugar do cartão, o aviso de uma linha que traz a pergunta de volta.
-        let top = if now.docked { div().py_1().child(app::question_docked_back().tab_stop(false)).into_any_element() } else {
-            app::ask_card_with_toggle(false, parts(now.picked), &scroll, 220., app::ask_card_toggle(false).tab_stop(false))
-        };
+        // No lugar do cartão, o aviso de uma linha que traz a pergunta de volta; respondida, nenhum dos dois.
+        let top = if now.docked { Some(div().py_1().child(app::question_docked_back().tab_stop(false)).into_any_element()) }
+            else if now.answered { None }
+            else { Some(app::ask_card_with_toggle(false, parts(now.picked), &scroll, 220., app::ask_card_toggle(false).tab_stop(false))) };
         let field = div().text_size(px(12.)).min_h(px(18.)).truncate().text_color(cx.theme().muted_foreground)
             .child(tr("composer").replace("{agent}", "Claude"));
         let composer = app::composer_card(false).gap(px(6.)).p(px(8.)).pl(px(12.)).rounded(px(12.)).child(field)
             .child(app::composer_control_row([], [], app::send_button("news-questions-send", false, tr("send"), cx).tab_stop(false)));
         let chat = div().flex_1().min_w_0().h_full().flex().flex_col().gap(px(8.)).p(px(10.))
             .child(div().flex_1().min_h_0().overflow_hidden().flex().flex_col().justify_end().child(messages))
-            .child(div().flex_shrink_0().flex().flex_col().child(top))
+            .child(div().flex_shrink_0().flex().flex_col().children(top))
             .child(composer);
         stage.child(chat).child(side)
     };
@@ -125,11 +125,11 @@ mod tests {
 
     #[test]
     fn question_docks_after_scrolling_and_leaves_once_answered() {
-        assert_eq!(frame(0.5), Frame { scrolled: 0., docked: false, picked: false });
+        assert_eq!(frame(0.5), Frame { scrolled: 0., docked: false, picked: false, answered: false });
         assert!(frame(1.45).scrolled > 0. && !frame(1.45).docked);
-        assert_eq!(frame(2.5), Frame { scrolled: 1., docked: true, picked: false });
-        assert_eq!(frame(4.), Frame { scrolled: 1., docked: true, picked: true });
-        assert_eq!(frame(5.), Frame { scrolled: 1., docked: false, picked: false });
+        assert_eq!(frame(2.5), Frame { scrolled: 1., docked: true, picked: false, answered: false });
+        assert_eq!(frame(4.), Frame { scrolled: 1., docked: true, picked: true, answered: false });
+        assert_eq!(frame(5.), Frame { scrolled: 1., docked: false, picked: false, answered: true });
         let close = |a: f32, b: f32| (a - b).abs() < 1e-4;
         assert!(close(until_next_step(0.5), 0.7));
         assert!(close(until_next_step(1.4), 1. / 60.));

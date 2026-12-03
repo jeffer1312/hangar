@@ -464,7 +464,8 @@ impl Watcher {
             && self.question_context.get(child).is_none_or(|(seen, _)| seen != id) {
             let context = read_context(row).await.unwrap_or_else(|e| {
                 report(st, child, "link_question_context_unreadable", "texto da filha antes da pergunta ilegível; o aviso sai sem ele", &io_kind(&e));
-                Some(None)
+                // Fora do cache: a próxima volta lê de novo enquanto o aviso não sai.
+                None
             });
             if let Some(context) = context { self.question_context.insert(child.to_owned(), (id.to_owned(), context)); }
         }

@@ -619,8 +619,10 @@ impl Hangar {
     fn pick_letter(&mut self, message: String, number: Option<u8>, letter: char, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.selected_key() else { return; };
         let entry = self.lettered_picks.entry(key).or_default();
-        // Resposta nova recomeça a escolha.
-        if entry.message != message { *entry = crate::lettered_questions::Picks { message: message.clone(), ..Default::default() }; }
+        // Resposta nova recomeça a escolha; o texto que a anterior pôs no composer segue conhecido, para ser trocado.
+        if entry.message != message {
+            *entry = crate::lettered_questions::Picks { message: message.clone(), composed: std::mem::take(&mut entry.composed), ..Default::default() };
+        }
         if entry.picks.get(&number) == Some(&letter) { entry.picks.remove(&number); } else { entry.picks.insert(number, letter); }
         let next = crate::lettered_questions::compose(&entry.picks);
         let previous = std::mem::replace(&mut entry.composed, next.clone());
