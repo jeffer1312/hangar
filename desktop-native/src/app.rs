@@ -927,6 +927,8 @@ pub struct Hangar {
     // Tabelas que dão gráfico em cada resposta, com a fonte de onde saíram: refeitas só quando a fonte muda.
     tables: HashMap<String, (String, std::rc::Rc<[crate::tables::Table]>)>,
     last_message: Option<usize>,
+    // Letras escolhidas na última resposta com perguntas, por sessão.
+    lettered_picks: HashMap<SessionKey, crate::lettered_questions::Picks>,
     live_clear_epoch: [u64; 2],
     rich: HashMap<String, RichText>,
     // Texto das linhas já preparado, pela chave da linha ou da parte: esvaziado quando o chat muda, e o desenho
@@ -1434,7 +1436,7 @@ impl Hangar {
             hangar_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), kept_expanded: HashMap::new(), orq_days: HashSet::new(),
-            table_column: HashMap::new(), tables: HashMap::new(), last_message: None, live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0,
+            table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0,
             preview_drop_epoch: 0, preview_drop_scheduled: false,
             visible_preview: Preview::default(), preview_cache: PreviewSource::default(), preview_tick_epoch: 0, preview_tick_scheduled: false,
             preview_last_tick: None, preview_carry: 0., preview_deadline: None,
@@ -6679,6 +6681,12 @@ impl Hangar {
             }
             None => Vec::new(),
         };
+        // Letras clicáveis só na última resposta, com o turno encerrado: é ela que espera a escolha.
+        let lettered = match self.conversation.items.get(index) {
+            Some(Item::Event(i)) if plain && id != PREVIEW && !self.in_tab_preview && Some(*i) == self.last_message
+                && self.chat.state.state != "working" => self.chat.events.get(*i).and_then(|e| e.text.clone()),
+            _ => None,
+        }.and_then(|text| self.render_lettered(&id, &text, cx));
         let more = long.then(|| more_button(format!("more-{id}"), open)
             .on_click(cx.listener(move |this, _, _, cx| this.toggle(more_key.clone(), cx))));
         // Hora e copiar sob a mensagem, só ao passar o mouse; a faixa é reservada para a lista não remedir.
@@ -6700,7 +6708,8 @@ impl Hangar {
             .when_some(thumbs, |el, thumbs| el.child(thumbs))
             .children(text)
             .when_some(more, |el, more| el.child(more))
-            .when_some(files, |el, files| el.child(files));
+            .when_some(files, |el, files| el.child(files))
+            .when_some(lettered, |el, lettered| el.child(lettered));
         let landing = self.send_targets_bubble(&id).then(|| self.flight_places.clone());
         // Na linha do usuário o aviso ocupa a faixa de ações: a bolha local, a da fila e a gravada têm a mesma altura,
         // e a troca de uma pela outra não mexe a conversa.

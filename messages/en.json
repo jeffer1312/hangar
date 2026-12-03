@@ -7455,6 +7455,7 @@
   "native_tasks_in_progress": "in progress",
   "native_tasks_completed": "done",
   "native_table_show_chart": "Chart",
+  "native_lettered_answer": "Answer {choice}",
   "native_table_show_table": "Table",
   "native_decimal": ".",
   "native_status_title": "Status",
