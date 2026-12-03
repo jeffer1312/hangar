@@ -48,9 +48,37 @@
       "expected": []
     },
     {
-      "name": "options starting at B are ignored",
+      "name": "options may start at any letter",
       "text": "Escolha:\n**B) um**\n**C) dois**\n",
-      "expected": []
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "B",
+            "C"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "letters keep running across numbered questions",
+      "text": "Desculpa a confusão. O trabalho terminou e os testes passaram. Só faltam duas coisas que dependem de você:\n\n1. **Push** (os 2 commits novos estão só no seu computador):\n- **A) Sobe agora** — mando para o GitHub na branch `main`.\n- **B) Segura** — fica só local por enquanto.\n\n2. **Testar no app de verdade** (para isso preciso trocar o app do Hangar instalado por esta versão):\n- **C) Pode trocar** — compilo, troco o app e confiro a tela de nova conversa, a bandeja e o fora de foco.\n- **D) Não troca** — fica só com os testes automáticos que já passaram.\n\nResponda com duas letras, por exemplo \"A C\".",
+      "expected": [
+        {
+          "number": 1,
+          "letters": [
+            "A",
+            "B"
+          ]
+        },
+        {
+          "number": 2,
+          "letters": [
+            "C",
+            "D"
+          ]
+        }
+      ]
     },
     {
       "name": "a single option is ignored",

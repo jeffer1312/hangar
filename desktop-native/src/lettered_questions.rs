@@ -81,9 +81,10 @@ pub fn cuts(markdown: &str) -> Vec<(usize, LetteredQuestion)> {
             *last = end;
         }
     }
-    // Só a sequência que começa em A conta; uma letra solta não é escolha.
+    // Letras seguidas a partir da primeira, seja qual for (A-B, C-D); uma letra solta não é escolha.
     let mut out: Vec<(usize, LetteredQuestion)> = groups.into_iter().zip(ends).filter_map(|(mut group, ends)| {
-        let run = group.letters.iter().zip('A'..).take_while(|(l, want)| *l == want).count();
+        let first = group.letters.first().copied().unwrap_or('A');
+        let run = group.letters.iter().zip(first..).take_while(|(l, want)| *l == want).count();
         group.letters.truncate(run);
         (run >= 2).then(|| (ends[run - 1], group))
     }).collect();
