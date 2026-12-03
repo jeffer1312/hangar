@@ -34,7 +34,7 @@ impl Hangar {
 
     /// Os membros do grupo da conversa aberta que abrem daqui, por nome, e os que não abrem (máquina sem conexão aqui,
     /// par de fora) como texto; nada sem grupo de dois.
-    fn open_group(&self) -> Option<(Target, Vec<(Target, &SessionInfo)>, Vec<String>)> {
+    pub(super) fn open_group(&self) -> Option<(Target, Vec<(Target, &SessionInfo)>, Vec<String>)> {
         let open = self.selected.as_ref()?;
         // Sem grupo nada a montar: a conta abaixo roda a cada desenho da área do campo.
         if open.pair_gid.as_deref().is_none_or(str::is_empty) && open.peers().is_empty() { return None; }

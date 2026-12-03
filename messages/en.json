@@ -6029,6 +6029,7 @@
   "native_side_hide": "Hide panel",
   "native_side_context": "Context",
   "native_questions_tab": "Questions",
+  "native_questions_member_reply_there": "This question is answered in the session's conversation.",
   "native_question_docked_back": "Question open in the panel · bring it back",
   "native_side_model": "Model",
   "native_side_ctx_used": "Used",

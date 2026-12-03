@@ -902,6 +902,8 @@ pub struct Hangar {
     question_dock: HashMap<SessionKey, questions::Dock>,
     /// Pergunta que a pessoa trouxe de volta do painel: não encaixa de novo antes de a conversa passar pelo fim.
     question_dock_declined: HashMap<SessionKey, String>,
+    /// Perguntas dos outros membros do grupo respondidas pela aba Perguntas, por `servidor::nome`.
+    member_asks: HashMap<String, questions::MemberAsk>,
     ask_drafts: HashMap<String, AskDraft>,
     plans_dismissed: HashSet<String>,
     // Pergunta do transcript aceita pelo backend, por sessão: vale até o `tool_result`, mesmo trocando de seleção.
@@ -1437,7 +1439,7 @@ impl Hangar {
             delivery: DeliveryTracker::default(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
             note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), whatsapp_outbox: HashMap::new(), vault_page: None, integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
-            hangar_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), plan_scroll: Default::default(), plan_view: None,
+            hangar_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), kept_expanded: HashMap::new(), orq_days: HashSet::new(),
             table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0,
@@ -5582,7 +5584,10 @@ impl Hangar {
     /// Abas, corpo e ações de uma pergunta, com o estado em `form` e a resposta indo para `target`.
     fn ask_parts(&mut self, ask: &Ask, form: &questions::FormRef, target: &questions::AnswerTarget, options_max: f32, cx: &mut Context<Self>) -> questions::AskParts {
         use questions::{AnswerTarget, FormRef};
-        let busy = match target { AnswerTarget::Selected => self.selected_key().is_some_and(|key| self.flight.busy(&key)) };
+        let busy = match target {
+            AnswerTarget::Selected => self.selected_key().is_some_and(|key| self.flight.busy(&key)),
+            AnswerTarget::Member { .. } => self.member_ask(form).is_none_or(questions::MemberAsk::busy),
+        };
         let fingerprint = ask.fingerprint.clone();
         let total = ask.payload.questions.len();
         // Várias perguntas: uma por aba, com marca nas respondidas; uma só dispensa a faixa.
@@ -5601,7 +5606,10 @@ impl Hangar {
                 }))
         });
         let scroll_key = format!("{fingerprint}#{tab}");
-        let scroll = match form { FormRef::Selected => &mut self.ask_scroll };
+        let scroll = match form {
+            FormRef::Selected => &mut self.ask_scroll,
+            FormRef::Member(key) => &mut self.member_asks.entry(key.clone()).or_default().options_scroll,
+        };
         let reset = scroll.0 != scroll_key;
         if reset { *scroll = (scroll_key, ScrollHandle::new()); }
         let options_scroll = scroll.1.clone();
@@ -5662,9 +5670,12 @@ impl Hangar {
                 .when(item.is_secret, |el| el.child(div().text_xs().text_color(theme::muted()).child(tr("ask_secret"))))
                 .child(escapes));
         }
-        let ready = match target { AnswerTarget::Selected => self.answer_body(cx).is_some() };
+        let ready = match target {
+            AnswerTarget::Selected => self.answer_body(cx).is_some(),
+            AnswerTarget::Member { .. } => interaction::answer_body(ask, &picks).is_some(),
+        };
         type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
-        let (cancel, send, sending): (OnClick, OnClick, bool) = match target {
+        let (cancel, send, sending): (Option<OnClick>, OnClick, bool) = match target {
             AnswerTarget::Selected => {
                 // Cancelar sempre existe: pergunta assíncrona do Codex só se dispensa (Skip); as demais interrompem o turno.
                 let (action, fp) = if ask.payload.is_async { (Action::Skip, fingerprint.clone()) } else { (Action::Cancel, String::new()) };
@@ -5672,7 +5683,14 @@ impl Hangar {
                 let fp = fingerprint.clone();
                 let send = cx.listener(move |this, _: &ClickEvent, _, cx| this.act(Action::Answer, fp.clone(), cx));
                 let sending = busy && self.selected_key().and_then(|key| self.flight.running(&key).cloned()) == Some(Action::Answer);
-                (Box::new(cancel), Box::new(send), sending)
+                (Some(Box::new(cancel)), Box::new(send), sending)
+            }
+            // Interromper o turno de outra sessão não é da aba: ela só responde.
+            AnswerTarget::Member { .. } => {
+                let sending = self.member_ask(form).is_some_and(|m| m.sending);
+                let (form, ask, target) = (form.clone(), ask.clone(), target.clone());
+                let send = cx.listener(move |this, _: &ClickEvent, _, cx| this.answer_member(&form, &ask, &target, cx));
+                (None, Box::new(send), sending)
             }
         };
         let completed = picks.iter().zip(&ask.payload.questions)
@@ -5682,7 +5700,8 @@ impl Hangar {
             progress = format!("{progress} · {}", tr_shared("askq_more_after", &[("n", &ask.payload.more_after.to_string())]));
         }
         let footer = div().flex().flex_wrap().items_center().gap_2()
-            .child(div().flex_1().min_w_0().text_xs().text_color(theme::muted()).child(tr(if ready { "ask_ready" } else { "ask_incomplete" })))
+            // Largura mínima faz o aviso descer para uma linha própria no painel estreito, em vez de virar uma letra por linha.
+            .child(div().flex_1().min_w(px(120.)).text_xs().text_color(theme::muted()).child(tr(if ready { "ask_ready" } else { "ask_incomplete" })))
             .when(tab > 0, |el| {
                 let (fp, form) = (fingerprint.clone(), form.clone());
                 el.child(Button::new("ask-previous").small().ghost().label(tr("ask_previous")).disabled(busy)
@@ -5690,7 +5709,7 @@ impl Hangar {
                         this.set_ask_tab(&form, &fp, tab - 1, cx);
                     })))
             })
-            .child(Button::new("ask-cancel").small().ghost().label(tr("cancel")).disabled(busy).on_click(cancel))
+            .when_some(cancel, |el, cancel| el.child(Button::new("ask-cancel").small().ghost().label(tr("cancel")).disabled(busy).on_click(cancel)))
             .child(if tab + 1 < total {
                 // Troca de aba só pelo botão ou pela faixa: pular sozinho no clique desorienta.
                 let (fp, form) = (fingerprint.clone(), form.clone());

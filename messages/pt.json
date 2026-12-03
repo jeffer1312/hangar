@@ -6029,6 +6029,7 @@
   "native_side_hide": "Ocultar painel",
   "native_side_context": "Contexto",
   "native_questions_tab": "Perguntas",
+  "native_questions_member_reply_there": "Esta pergunta se responde na conversa da sessão.",
   "native_question_docked_back": "Pergunta aberta no painel · voltar aqui",
   "native_side_model": "Modelo",
   "native_side_ctx_used": "Usado",

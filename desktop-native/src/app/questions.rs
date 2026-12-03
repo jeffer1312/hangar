@@ -1,6 +1,7 @@
 use super::*;
 use gpui_kit::component::input::AnyInputState;
 use crate::appearance::SideTab;
+use super::sidebar::Target;
 
 pub(super) fn new_input(secret: bool, window: &mut Window, cx: &mut App) -> AnyInputState {
     if secret {
@@ -20,13 +21,67 @@ pub(super) fn field(input: &AnyInputState, busy: bool) -> AnyElement {
     div().id("ask-answer").debug_selector(|| "ask-answer".into()).flex_shrink_0().child(field).into_any_element()
 }
 
-/// Onde mora o estado do formulário desenhado. A sessão aberta usa `Hangar::ask_form`.
+/// Onde mora o estado do formulário desenhado. A sessão aberta usa `Hangar::ask_form`; o membro do grupo, o dele em
+/// `Hangar::member_asks`, pela chave `servidor::nome`.
 #[derive(Clone, PartialEq)]
-pub(super) enum FormRef { Selected }
+pub(super) enum FormRef { Selected, Member(String) }
 
-/// Para onde vai a resposta. A sessão aberta segue por `act`, que confere o pedido visto no clique.
+/// Para onde vai a resposta. A sessão aberta segue por `act`, que confere o pedido visto no clique; o membro vai direto
+/// ao servidor dele com o `interaction_id` publicado na linha no desenho.
 #[derive(Clone, PartialEq)]
-pub(super) enum AnswerTarget { Selected }
+pub(super) enum AnswerTarget { Selected, Member { server: String, name: String, interaction_id: String } }
+
+/// A pergunta de outro membro do grupo na aba. `seen` é a identidade da pergunta: trocou, o item recomeça do zero.
+#[derive(Default)]
+pub(super) struct MemberAsk {
+    seen: String,
+    pub(super) form: AskForm,
+    pub(super) options_scroll: (String, ScrollHandle),
+    context: Option<Entity<TextViewState>>,
+    // O contexto já foi pedido; sem conexão com a máquina do membro, fica para o próximo desenho.
+    context_asked: bool,
+    pub(super) sending: bool,
+    // Envio aceito: o item fica parado enquanto a lista não diz que a pergunta acabou, até `SENT_HOLD`.
+    sent_at: Option<Instant>,
+    error: Option<String>,
+}
+
+impl MemberAsk {
+    pub(super) fn busy(&self) -> bool { self.sending || self.sent() }
+
+    fn sent(&self) -> bool { self.sent_at.is_some_and(|at| at.elapsed() < SENT_HOLD) }
+}
+
+/// Envio aceito e a linha ainda pedindo resposta com o mesmo ID depois disso: o servidor não a deu por respondida, e
+/// o item volta a aceitar resposta.
+const SENT_HOLD: Duration = Duration::from_secs(8);
+
+/// Cauda lida para o contexto; sem fala do agente nela (muitas ferramentas antes da pergunta), uma maior.
+const CONTEXT_TAIL: usize = 20;
+const CONTEXT_TAIL_WIDE: usize = 80;
+
+thread_local! {
+    // Formulário vazio para item de membro que já saiu: digital vazia, nenhuma escolha casa com ele.
+    static NO_FORM: &'static AskForm = Box::leak(Box::default());
+}
+
+/// Até onde vai o texto do agente mostrado antes da pergunta de um membro.
+const CONTEXT_CHARS: usize = 700;
+
+/// A última fala do agente na cauda da conversa, pelo fim: é ali que ele explica o que pergunta.
+fn member_context(events: &[ChatEvent]) -> Option<String> {
+    let text = events.iter().rev().find(|e| e.kind == "assistant_msg")?.text.as_deref()?.trim();
+    if text.is_empty() { return None; }
+    let chars = text.chars().count();
+    if chars <= CONTEXT_CHARS { return Some(text.to_owned()); }
+    let cut = text.char_indices().nth(chars - CONTEXT_CHARS).map_or(0, |(at, _)| at);
+    let tail = &text[cut..];
+    // Começa numa linha inteira quando a cauda tem quebra: markdown cortado no meio da linha sai torto.
+    let tail = tail.find('\n').map(|nl| &tail[nl + 1..]).filter(|rest| !rest.trim().is_empty()).unwrap_or(tail);
+    Some(format!("…\n\n{tail}"))
+}
+
+fn waiting(session: &SessionInfo) -> bool { session.state == "awaiting_input" || session.pending_questions > 0 }
 
 /// O formulário sem a moldura: o cartão de cima e o painel o emolduram cada um do seu jeito.
 pub(super) struct AskParts { pub progress: String, pub tabs: Option<AnyElement>, pub body: AnyElement, pub footer: AnyElement }
@@ -105,13 +160,29 @@ const DOCK_ARRIVAL: Duration = Duration::from_millis(1200);
 const SIDE_CHROME: f32 = 120.;
 
 impl Hangar {
-    pub(super) fn form(&self, form: &FormRef) -> &AskForm { match form { FormRef::Selected => &self.ask_form } }
+    // O item do membro existe enquanto ele é desenhado (`render_member_question` o cria antes do formulário), e os cliques
+    // vêm do quadro que o desenhou.
+    pub(super) fn form(&self, form: &FormRef) -> &AskForm {
+        match form { FormRef::Selected => &self.ask_form, FormRef::Member(key) => match self.member_asks.get(key) {
+            Some(item) => &item.form,
+            None => NO_FORM.with(|form| *form),
+        } }
+    }
 
-    pub(super) fn form_mut(&mut self, form: &FormRef) -> &mut AskForm { match form { FormRef::Selected => &mut self.ask_form } }
+    pub(super) fn form_mut(&mut self, form: &FormRef) -> &mut AskForm {
+        match form { FormRef::Selected => &mut self.ask_form, FormRef::Member(key) => &mut self.member_asks.entry(key.clone()).or_default().form }
+    }
+
+    pub(super) fn member_ask(&self, form: &FormRef) -> Option<&MemberAsk> {
+        match form { FormRef::Selected => None, FormRef::Member(key) => self.member_asks.get(key) }
+    }
 
     /// O formulário na moldura do painel, com a altura da coluna inteira.
     pub(super) fn ask_form_view(&mut self, ask: &Ask, form: FormRef, target: AnswerTarget, max_height: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if form == FormRef::Selected { self.sync_ask_form(window, cx); }
+        match &form {
+            FormRef::Selected => self.sync_ask_form(window, cx),
+            FormRef::Member(key) => self.sync_member_form(key, ask, window, cx),
+        }
         // Com a coluna inteira, a lista só rola por dentro quando nem ela cabe.
         let options_max = (max_height - 300.).max(64.);
         let parts = self.ask_parts(ask, &form, &target, options_max, cx);
@@ -120,7 +191,15 @@ impl Hangar {
     }
 
     /// O que a aba Perguntas conta.
-    pub(super) fn question_tab_count(&self) -> usize { usize::from(self.docked_ask().is_some()) }
+    pub(super) fn question_tab_count(&self) -> usize { usize::from(self.docked_ask().is_some()) + self.waiting_members().len() }
+
+    /// Os outros membros do grupo da conversa aberta esperando resposta, quem perguntou há mais tempo primeiro.
+    fn waiting_members(&self) -> Vec<(Target, &SessionInfo)> {
+        let Some((current, members, _)) = self.open_group() else { return Vec::new() };
+        let mut members: Vec<_> = members.into_iter().filter(|(target, session)| *target != current && waiting(session)).collect();
+        members.sort_by(|a, b| a.1.last_activity.unwrap_or(f64::INFINITY).total_cmp(&b.1.last_activity.unwrap_or(f64::INFINITY)));
+        members
+    }
 
     fn docked_ask(&self) -> Option<&Ask> {
         let dock = self.question_dock.get(&self.selected_key()?)?;
@@ -139,7 +218,168 @@ impl Hangar {
             let form = self.ask_form_view(&ask, FormRef::Selected, AnswerTarget::Selected, column, window, cx);
             arrive(form, &ask.fingerprint, cx.reduce_motion())
         });
-        div().flex_1().min_h_0().flex().flex_col().gap_3().p_3().children(form).into_any_element()
+        let members: Vec<(Target, SessionInfo)> = self.waiting_members().into_iter().map(|(t, s)| (t, s.clone())).collect();
+        self.member_asks.retain(|key, _| members.iter().any(|(t, _)| t.id() == *key));
+        if members.is_empty() { return div().flex_1().min_h_0().flex().flex_col().gap_3().p_3().children(form).into_any_element(); }
+        let items: Vec<AnyElement> = members.iter().map(|(target, session)| self.render_member_question(target, session, column, window, cx)).collect();
+        // Com membros a coluna rola inteira; cada formulário mantém o teto da coluna.
+        div().id("side-questions-scroll").flex_1().min_h_0().overflow_y_scroll().flex().flex_col().gap_3().p_3()
+            .children(form).children(items).into_any_element()
+    }
+
+    /// Um membro esperando: quem é, o que o agente disse antes e, quando dá, a resposta ali mesmo.
+    fn render_member_question(&mut self, target: &Target, session: &SessionInfo, column: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let key = target.id();
+        let ask = list_form(session);
+        let interaction = ask.as_ref().and_then(|ask| ask.payload.interaction_id.clone()).or_else(|| session.interaction_id.clone());
+        let seen = interaction.clone().unwrap_or_else(|| json!([session.state, session.question, session.options, session.pending_questions]).to_string());
+        if self.member_asks.get(&key).is_none_or(|item| item.seen != seen) {
+            self.member_asks.insert(key.clone(), MemberAsk { seen: seen.clone(), ..Default::default() });
+        }
+        if !self.member_asks[&key].context_asked { self.load_member_context(&key, &seen, target, cx); }
+        let machine = (target.server != self.open_server()).then(|| self.machine_label(&target.server, cx));
+        let open = target.clone();
+        let header = div().flex().items_center().gap_2()
+            .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(target.name.clone()))
+            .children(machine.map(|label| div().flex_shrink_0().text_xs().text_color(theme::faint()).child(label)))
+            .child(Button::new("member-question-open").small().ghost().label(tr_shared("linked_children_open", &[]))
+                .on_click(cx.listener(move |this, _, window, cx| this.open_target(&open, window, cx))));
+        let item = &self.member_asks[&key];
+        let context = item.context.clone().map(|view| div().rounded_md().bg(theme::raised()).p_3().text_sm()
+            .child(TextView::new(&view).selectable(true).scrollable(false)));
+        let (busy, sending, sent, error) = (item.busy(), item.sending, item.sent(), item.error.clone());
+        // Menu de várias marcas (checkbox) pede marcar e confirmar no terminal: fica para a conversa.
+        let menu = session.question.clone().zip(session.options.clone().filter(|o| !o.is_empty()))
+            .filter(|(_, options)| !options.iter().any(|o| interaction::checkbox(o).is_some()));
+        let answer = match (ask, interaction, menu) {
+            (Some(ask), Some(id), _) => {
+                let target = AnswerTarget::Member { server: target.server.clone(), name: target.name.clone(), interaction_id: id };
+                Some(self.ask_form_view(&ask, FormRef::Member(key.clone()), target, column, window, cx))
+            }
+            (None, Some(id), Some((question, options))) => Some(div().flex().flex_col().gap_2()
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(question))
+                .children(options.iter().enumerate().map(|(i, option)| {
+                    let (key, server, name, id) = (key.clone(), target.server.clone(), target.name.clone(), id.clone());
+                    Button::new(SharedString::from(format!("member-question-option-{i}"))).w_full().disabled(busy).label(format!("{}. {option}", i + 1))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // `/select` conta as opções a partir de 1, como o menu do terminal.
+                            let body = json!({"option": i + 1, "interaction_id": id});
+                            this.send_member(&key, &server, &name, "select", body, Action::Select(i + 1).seconds(), cx);
+                        }))
+                }))
+                .into_any_element()),
+            _ => None,
+        };
+        let has_answer = answer.is_some();
+        let status = if let Some(error) = error { Some((error, theme::danger())) }
+            else if sending { Some((tr("sending"), theme::muted())) }
+            else if sent { Some((tr(if session.ask_form.is_some() { "ask_sent" } else { "option_sent" }), theme::muted())) }
+            else if !has_answer { Some((tr("questions_member_reply_there"), theme::muted())) }
+            else { None };
+        div().id(SharedString::from(format!("member-question-{key}"))).flex().flex_col().gap_2().pt_3().border_t_1().border_color(theme::border())
+            .child(header).children(context).children(answer)
+            .children(status.map(|(text, color)| div().text_xs().text_color(color).child(text)))
+            .into_any_element()
+    }
+
+    /// Campos de texto do formulário de um membro, refeitos quando a pergunta dele muda; sem rascunho nem ditado.
+    fn sync_member_form(&mut self, key: &str, ask: &Ask, window: &mut Window, cx: &mut Context<Self>) {
+        if self.member_asks.get(key).is_some_and(|item| item.form.fingerprint == ask.fingerprint) { return; }
+        let mut form = AskForm { fingerprint: ask.fingerprint.clone(), ..Default::default() };
+        for (index, item) in ask.payload.questions.iter().enumerate() {
+            form.picks.push(Pick::Empty);
+            form.typing.push(item.options.is_empty());
+            let input = new_input(item.is_secret, window, cx);
+            let (key, fp) = (key.to_owned(), form.fingerprint.clone());
+            let changed = match &input {
+                AnyInputState::Input(input) => cx.subscribe(input, move |this, _, event: &InputEvent, cx| this.edit_member_input(&key, &fp, index, event, cx)),
+                AnyInputState::Textarea(input) => cx.subscribe(input, move |this, _, event: &InputEvent, cx| this.edit_member_input(&key, &fp, index, event, cx)),
+                _ => unreachable!("a resposta é um campo simples ou multilinha"),
+            };
+            form._changes.push(changed);
+            form.inputs.push(input);
+        }
+        self.member_asks.entry(key.to_owned()).or_default().form = form;
+    }
+
+    fn edit_member_input(&mut self, key: &str, fingerprint: &str, index: usize, event: &InputEvent, cx: &mut Context<Self>) {
+        let Some(item) = self.member_asks.get_mut(key).filter(|item| item.form.fingerprint == fingerprint) else { return };
+        if matches!(event, InputEvent::Change) && let Some(typing) = item.form.typing.get_mut(index) { *typing = true; }
+        cx.notify();
+    }
+
+    /// O contexto da pergunta: a cauda da conversa do membro, lida uma vez por pergunta. Falha fica sem contexto, com o
+    /// pedido registrado no diário pela própria conexão.
+    fn load_member_context(&mut self, key: &str, seen: &str, target: &Target, cx: &mut Context<Self>) {
+        let Some(api) = self.machine_api(&target.server) else { return };
+        if let Some(item) = self.member_asks.get_mut(key) { item.context_asked = true; }
+        let (key, seen, name) = (key.to_owned(), seen.to_owned(), target.name.clone());
+        let (done, result) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let mut text = None;
+            for limit in [CONTEXT_TAIL, CONTEXT_TAIL_WIDE] {
+                let Ok(history) = api.history(&name, limit, None).await else { break };
+                let events = history.events.unwrap_or_default();
+                text = member_context(&events);
+                // Cauda menor que o pedido já é a conversa inteira: a janela maior não traria nada novo.
+                if text.is_some() || events.len() < limit { break; }
+            }
+            let _ = done.send(text);
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(text)) = result.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                let Some(item) = this.member_asks.get_mut(&key).filter(|item| item.seen == seen) else { return };
+                item.context = Some(cx.new(|cx| TextViewState::markdown(&safe_markdown(&text), cx)));
+                cx.notify();
+            });
+        }).detach();
+    }
+
+    /// Envia a resposta do formulário de um membro com o `interaction_id` publicado na linha no desenho.
+    pub(super) fn answer_member(&mut self, form: &FormRef, ask: &Ask, target: &AnswerTarget, cx: &mut Context<Self>) {
+        let (FormRef::Member(key), AnswerTarget::Member { server, name, interaction_id }) = (form, target) else { return };
+        if self.member_asks.get(key).is_none_or(|item| item.form.fingerprint != ask.fingerprint) { return; }
+        let Some(mut body) = interaction::answer_body(ask, &self.ask_picks(form, cx)) else { return };
+        body["interaction_id"] = json!(interaction_id);
+        self.send_member(key, server, name, "answer", body, Action::Answer.seconds(), cx);
+    }
+
+    /// Um envio por vez por item; a recusa fica no item, e o sucesso o segura até a lista dizer que a pergunta acabou.
+    #[allow(clippy::too_many_arguments)]
+    fn send_member(&mut self, key: &str, server: &str, name: &str, path: &'static str, body: Value, seconds: u64, cx: &mut Context<Self>) {
+        let api = self.machine_api(server);
+        let Some(item) = self.member_asks.get_mut(key).filter(|item| !item.busy()) else { return };
+        let Some(api) = api else {
+            item.error = Some(tr("network_error"));
+            cx.notify();
+            return;
+        };
+        (item.sending, item.error) = (true, None);
+        let (key, seen, name) = (key.to_owned(), item.seen.clone(), name.to_owned());
+        let (done, result) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let _ = done.send(api.request(&name, reqwest::Method::POST, &[path], None, Some(body), seconds).await);
+        });
+        cx.spawn(async move |this, cx| {
+            let result = result.await.unwrap_or_else(|_| Err(Failure::local("network_error")));
+            let accepted = this.update(cx, |this, cx| {
+                let Some(item) = this.member_asks.get_mut(&key).filter(|item| item.seen == seen) else { return false };
+                item.sending = false;
+                let accepted = result.is_ok();
+                match result {
+                    Ok(_) => item.sent_at = Some(Instant::now()),
+                    Err(error) => item.error = Some(Self::failure(&error)),
+                }
+                cx.notify();
+                accepted
+            }).unwrap_or(false);
+            if !accepted { return; }
+            // Sem evento da lista a tela não redesenha sozinha ao fim da espera.
+            cx.background_executor().timer(SENT_HOLD).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        }).detach();
+        cx.notify();
     }
 
     /// O aviso de uma linha no lugar da pergunta encaixada; o clique a traz de volta e desce ao fim.
@@ -236,7 +476,19 @@ impl Hangar {
 
 #[cfg(test)]
 mod tests {
-    use super::{card, field, new_input};
+    use super::{card, field, member_context, new_input, CONTEXT_CHARS};
+    use crate::api::dto::ChatEvent;
+
+    #[test]
+    fn member_context_takes_the_last_agent_text_and_keeps_its_end() {
+        let say = |kind: &str, text: &str| ChatEvent { kind: kind.into(), text: Some(text.into()), ..Default::default() };
+        let short = [say("assistant_msg", "antes"), say("assistant_msg", "Qual caminho?"), say("tool_use", "")];
+        assert_eq!(member_context(&short).as_deref(), Some("Qual caminho?"));
+        assert_eq!(member_context(&[say("user_msg", "oi")]), None);
+        let long = format!("{}\nlinha inteira final", "x".repeat(CONTEXT_CHARS));
+        let shown = member_context(&[say("assistant_msg", &long)]).unwrap();
+        assert_eq!(shown, "…\n\nlinha inteira final", "começa na linha inteira depois do corte");
+    }
     use gpui::{Context, Entity, IntoElement, Modifiers, Render, ScrollHandle, TestAppContext, VisualTestContext, Window, div, point, px, size, prelude::*};
     use gpui_kit::component::input::{AnyInputState, Textarea, TextareaState};
 
