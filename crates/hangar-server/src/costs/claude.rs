@@ -147,6 +147,9 @@ pub fn try_session_rows(ix: &Index, transcript: &Path, areas: &AreaMap, roots: &
     let fold = new_fold(&root);
     let mut rows = Vec::new();
     for path in std::iter::once(transcript.clone()).chain(subagents.files) {
+        // Sessão nova (o Claude só grava o transcript na primeira mensagem) ou subagente apagado depois da
+        // listagem: sem custo ainda, não falha de disco.
+        if matches!(std::fs::metadata(&path), Err(e) if e.kind() == std::io::ErrorKind::NotFound) { continue; }
         let id = ix.try_sync_file(&path, &fold, VERSION, "claude:avulso", areas.signature(), &|entries| areas.area_lines(entries))?;
         rows.extend(ix.read_costs(None, None, Some(id))?);
     }
