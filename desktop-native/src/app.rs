@@ -4529,8 +4529,8 @@ impl Hangar {
                     if current { self.ask_form.finish_answer(&mut self.chat.ask, &snapshot); }
                     // Com identidade a pergunta fica até o servidor publicar a saída, e o encaixe sai junto com ela. Trocada
                     // por outra antes desta resposta, o encaixe já é da nova e fica.
-                    if !current || (self.chat.ask.as_ref().is_none_or(|ask| ask.fingerprint != snapshot)
-                        && self.question_dock.get(&key).is_some_and(|dock| dock.fingerprint == snapshot)) { self.undock_question(&key, cx); }
+                    if self.question_dock.get(&key).is_some_and(|dock| dock.fingerprint == snapshot)
+                        && (!current || self.chat.ask.as_ref().is_none_or(|ask| ask.fingerprint != snapshot)) { self.undock_question(&key, cx); }
                     (tr(if value.get("fallback").and_then(Value::as_bool) == Some(true) { "ask_fallback" } else { "ask_sent" }), false)
                 }
                 Action::Skip => {
