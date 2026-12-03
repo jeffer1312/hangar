@@ -319,7 +319,10 @@ impl RuntimeRegistry {
 
             // Só injeta o dossiê na fila retida depois de confirmar o destino, evitando contaminar a origem em rollback.
             if held {
-                let _ = self.inject_inline_pending_into_queue(name, &next.key, &id).await;
+                // Sem a injeção o dossiê segue pendente e vai na próxima mensagem direta; a falha fica no log.
+                if let Err(cause) = self.inject_inline_pending_into_queue(name, &next.key, &id).await {
+                    tracing::warn!(session = %name, code = %cause.code, "dossiê não entrou na fila retida");
+                }
             }
             self.cleanup_origin_sidecar(name, &current, AgentProvider::Antigravity, surface)
                 .await;
@@ -362,6 +365,7 @@ impl RuntimeRegistry {
     ) -> Result<Value, TransferError> {
         let env = self.codex_environment();
         check_kimi_target(&service, &request.credential_id, cached_only).await?;
+        let model = kimi_transfer_model(&service, &request.credential_id, request.model.as_deref()).await?;
         let handoff = request.when_idle && self.handoff_held(name);
         let held = handoff || self.limit_held(name);
         self.transfer_queue_empty(name, &current.spec.key, held).await?;
@@ -380,7 +384,7 @@ impl RuntimeRegistry {
         next.surface = surface;
         next.account = Account::Default;
         next.account_source = AccountSource::Explicit;
-        next.model = request.model.clone();
+        next.model = Some(model);
         next.effort = None;
         next.service_tier = None;
         next.permission_mode = desired_mode;
@@ -555,7 +559,10 @@ impl RuntimeRegistry {
             }
 
             if held {
-                let _ = self.inject_inline_pending_into_queue(name, &next.key, &id).await;
+                // Sem a injeção o dossiê segue pendente e vai na próxima mensagem direta; a falha fica no log.
+                if let Err(cause) = self.inject_inline_pending_into_queue(name, &next.key, &id).await {
+                    tracing::warn!(session = %name, code = %cause.code, "dossiê não entrou na fila retida");
+                }
             }
             self.cleanup_origin_sidecar(name, &current, AgentProvider::Kimi, surface)
                 .await;
@@ -621,6 +628,11 @@ impl RuntimeRegistry {
         else {
             return Ok(());
         };
+        // O destino herda a chave da origem e só nasce depois da parada dela: antes disso, limpar mataria a origem viva.
+        let private = super::store(&self.codex_environment().home).runtime(&record.id)?;
+        if private["source_stopped"] != true {
+            return Ok(());
+        }
         match dest_provider {
             "claude" => {
                 self.drop_failed_headless(&record.name, &spec.key)
@@ -651,13 +663,20 @@ impl RuntimeRegistry {
                 if let Some((key, generation, _)) = self.antigravity_headless(&record.name).await
                     && key == spec.key
                 {
-                    let _ = self.stop_antigravity_transfer(&record.name, &key, generation).await;
+                    self.stop_antigravity_transfer(&record.name, &key, generation)
+                        .await
+                        .map_err(transfer_error)?;
                 }
                 self.finish_leave_headless(&record.name, &spec.key).await;
-                let _ = self.drop_failed_terminal(&record.name, &spec.key).await;
+                // Saída não comprovada mantém a recuperação pendente: reabrir a origem deixaria dois agentes na conversa.
+                self.drop_failed_terminal(&record.name, &spec.key)
+                    .await
+                    .map_err(transfer_error)?;
             }
             "kimi" => {
-                let _ = self.drop_failed_terminal(&record.name, &spec.key).await;
+                self.drop_failed_terminal(&record.name, &spec.key)
+                    .await
+                    .map_err(transfer_error)?;
             }
             _ => {}
         }
@@ -801,6 +820,10 @@ async fn check_antigravity_target(
             format!("antigravity:{}", dir.display()) == id
         })
         .ok_or_else(|| error("session_transfer_unknown_account").with_status(400))?;
+    // O `agy` grava em `~/.gemini` com qualquer `GEMINI_HOME`: a conta adicional abriria na padrão.
+    if !account.is_default() {
+        return Err(error("erro_conta_antigravity_adicional").with_status(409));
+    }
     let program = crate::runtime::process::resolve_program("agy", &service.env.base)
         .ok_or_else(|| error("session_transfer_native_unavailable"))?;
     let signed = match crate::accounts::antigravity::cached_signed(&account, &service.env.home) {
@@ -901,6 +924,25 @@ pub(super) fn should_cleanup_origin_antigravity_headless(
         && !(dest_provider == AgentProvider::Antigravity && dest_surface == Surface::Headless)
 }
 
+/// O seletor manda aliases de qualquer provedor com a credencial fixa: o modelo pedido vale como veio. Sem ele,
+/// o `default_model` do Kimi pode ser de outro provedor, e a sessão abriria fora da conta escolhida.
+async fn kimi_transfer_model(
+    service: &AccountService,
+    credential_id: &str,
+    requested: Option<&str>,
+) -> Result<String, TransferError> {
+    if let Some(model) = requested {
+        return Ok(model.to_owned());
+    }
+    let (env, credential) = (service.env.clone(), credential_id.to_owned());
+    tokio::task::spawn_blocking(move || {
+        crate::session_write::limit_switch::kimi_alias_for(&env, &credential, None)
+    })
+    .await
+    .map_err(|_| error("session_transfer_account_unavailable"))?
+    .ok_or_else(|| error("session_transfer_unknown_account").with_status(400))
+}
+
 async fn check_kimi_target(service: &AccountService, id: &str, cached_only: bool) -> Result<(), TransferError> {
     if id.strip_prefix("kimi:").is_none_or(|rest| rest.trim().is_empty()) {
         return Err(error("session_transfer_unknown_account").with_status(400));
@@ -936,4 +978,105 @@ async fn check_kimi_target(service: &AccountService, id: &str, cached_only: bool
         return Err(error("session_transfer_account_full"));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn service_at(home: &Path) -> AccountService {
+        let home = home.to_string_lossy().into_owned();
+        AccountService::new(crate::accounts::environment::AccountEnvironment::from_pairs([
+            ("HOME", home.as_str()),
+            ("USERPROFILE", home.as_str()),
+        ]))
+    }
+
+    #[tokio::test]
+    async fn an_additional_antigravity_account_is_refused_before_the_source_stops() {
+        let dir = tempfile::tempdir().unwrap();
+        let extra = dir.path().join(".antigravity-trabalho");
+        std::fs::create_dir_all(&extra).unwrap();
+        std::fs::write(extra.join(hangar_antigravity::paths::MARKER), "{}").unwrap();
+        let id = format!("antigravity:{}", crate::accounts::catalog::resolved(&extra).display());
+        let refused = check_antigravity_target(&service_at(dir.path()), &id, true).await.unwrap_err();
+        assert_eq!((refused.status, refused.code.as_str()), (409, "erro_conta_antigravity_adicional"));
+    }
+
+    #[tokio::test]
+    async fn a_kimi_transfer_without_a_model_opens_on_an_alias_of_the_chosen_provider() {
+        let dir = tempfile::tempdir().unwrap();
+        let kimi_dir = dir.path().join(".kimi-code");
+        std::fs::create_dir_all(&kimi_dir).unwrap();
+        std::fs::write(
+            kimi_dir.join("config.toml"),
+            concat!(
+                "default_model = \"kimi-code/default\"\n",
+                "[models.\"kimi-code/default\"]\n",
+                "provider = \"managed:kimi-code\"\n",
+                "[models.\"custom/alt\"]\n",
+                "provider = \"custom:openrouter\"\n",
+            ),
+        )
+        .unwrap();
+        let service = service_at(dir.path());
+        assert_eq!(
+            kimi_transfer_model(&service, "kimi:custom:openrouter", None).await.unwrap(),
+            "custom/alt",
+            "o default_model é de outro provedor"
+        );
+        assert_eq!(
+            kimi_transfer_model(&service, "kimi:managed:kimi-code", Some("custom/alt")).await.unwrap(),
+            "custom/alt",
+            "o modelo escolhido no seletor vale como veio"
+        );
+        let refused = kimi_transfer_model(&service, "kimi:managed:outro", None).await.unwrap_err();
+        assert_eq!((refused.status, refused.code.as_str()), (400, "session_transfer_unknown_account"));
+    }
+
+    /// Sem a vigia do terminal a limpeza não comprova a saída: quando roda, falha; quando é pulada, passa.
+    #[tokio::test]
+    async fn a_destination_is_only_cleaned_after_the_source_stopped_and_an_unproved_exit_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let runtime = RuntimeRegistry::new("fixture".into()).with_codex_environment(
+            crate::accounts::environment::AccountEnvironment::from_map(
+                [("HOME".into(), home.to_string_lossy().into_owned())].into(),
+            ),
+        );
+        let key = "11111111111111111111111111111111";
+        let origin = json!({"name":"session","provider":"claude","key":key,"cwd":home,"config_dir":home.join(".claude"),
+            "session_id":"12345678-1234-4234-8234-123456789abc","jsonl":home.join("original.jsonl"),"headless":false,
+            "permission_mode":"default"});
+        let spec = crate::session_open::record::claude_from_meta(&origin, "session", 1.0).unwrap();
+        let record = |provider: &str| TransferRecord {
+            id: "61234567-89ab-4cde-8fab-0123456789ab".into(),
+            name: "session".into(),
+            source_life: format!("k:{key}"),
+            phase: TransferPhase::Restoring,
+            source: None,
+            origin_meta: origin.clone(),
+            destination_meta: Some(json!({"provider":provider,"key":key})),
+            boundary: None,
+            error_code: None,
+            inline_pending: None,
+        };
+        let store = super::super::store(home);
+        store.prepare_runtime(&record("claude").id, origin.clone(), json!({})).unwrap();
+        for provider in ["claude", "kimi"] {
+            assert!(
+                runtime.cleanup_failed_destination(&record(provider), &spec).await.is_ok(),
+                "{provider}: a origem com a mesma chave segue viva"
+            );
+        }
+        let mut private = store.runtime(&record("claude").id).unwrap();
+        private["source_stopped"] = json!(true);
+        store.write_runtime(&record("claude").id, &private).unwrap();
+        for provider in ["claude", "kimi"] {
+            assert!(
+                runtime.cleanup_failed_destination(&record(provider), &spec).await.is_err(),
+                "{provider}: saída não comprovada mantém a recuperação pendente"
+            );
+        }
+    }
 }

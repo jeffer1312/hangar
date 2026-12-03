@@ -355,11 +355,9 @@ fn find_inline_pending_id(
             continue;
         }
         let Some(dest) = record.destination_meta.as_ref() else { continue };
-        if dest["provider"].as_str() == Some(provider)
-            && dest["key"].as_str() == Some(key)
-            && record.inline_pending.is_some()
-        {
-            return Some(record.id);
+        // Só a troca mais recente para este destino vale: o dossiê de uma visita anterior nunca é entregue depois.
+        if dest["provider"].as_str() == Some(provider) && dest["key"].as_str() == Some(key) {
+            return record.inline_pending.is_some().then_some(record.id);
         }
     }
     None
@@ -521,6 +519,7 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
     if conversation { payload["conversation"] = json!(true); }
     let sent = target.handle.command(RuntimeCommand { operation_id: operation_id.clone(), kind: OperationKind::Input, payload }).await;
     let delivery_uncertain = unproven(&sent);
+    let unreached = never_reached(&sent);
     let uncertain = include_uncertain && delivery_uncertain;
     let (sent, diary) = classify(&params, &sent);
     report(st, name, diary);
@@ -532,13 +531,7 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
             let result = handle.control(random_hex(16), "steer_entry".into(), payload).await;
             let mut answer = terminal_input_answer(&sent, &result);
             if uncertain { answer.1["uncertain"] = json!(true); }
-            finish_inline_delivery_async(
-                &st.accounts.env.home,
-                inline_action,
-                answer.0.is_success(),
-                delivery_uncertain,
-            )
-            .await;
+            settle_inline_delivery(st, target, inline_action, answer.0.is_success(), delivery_uncertain, unreached, &operation_id).await;
             return (answer, operation_id);
         }
         let promoted = target.handle.command(RuntimeCommand { operation_id: random_hex(16), kind: OperationKind::SteerQueue,
@@ -553,14 +546,28 @@ async fn send_with_entry(st: &AppState, name: &str, target: &WriteTarget, text: 
     // `waiting`: digitada na fila da TUI, que roda no fim do turno; sem fila à vista (`sem_fila`), ela já abriu o turno.
     if unconfirmed { answer.1["delivered"] = json!(false); answer.1["waiting"] = json!(true); }
     if uncertain {answer.1["uncertain"]=json!(true);}
-    finish_inline_delivery_async(
-        &st.accounts.env.home,
-        inline_action,
-        answer.0.is_success(),
-        delivery_uncertain,
-    )
-    .await;
+    settle_inline_delivery(st, target, inline_action, answer.0.is_success(), delivery_uncertain, unreached, &operation_id).await;
     (answer, operation_id)
+}
+
+/// O ator grava a linha com o dossiê antes de drenar: falha depois disso deixa o dossiê na fila, que o
+/// entrega sozinha. Devolvê-lo ao registro faria a próxima mensagem levar uma segunda cópia.
+async fn settle_inline_delivery(st: &AppState, target: &WriteTarget, action: Option<InlineAction>, succeeded: bool, uncertain: bool, unreached: bool, entry_id: &str) {
+    let queued = !succeeded && !uncertain && !unreached && matches!(action, Some(InlineAction::Claim(_)))
+        && entry_keeps_dossier(target.handle.queue(format!("inline-check:{}", random_hex(8)), crate::runtime::queue::Action::Load).await.as_ref().ok(), entry_id);
+    finish_inline_delivery_async(&st.accounts.env.home, action, succeeded, uncertain || queued).await;
+}
+
+/// Linha viva com o id do envio leva o dossiê. Fila ilegível não prova que a linha faltou: como na entrega
+/// incerta, o dossiê não volta.
+fn entry_keeps_dossier(rows: Option<&Value>, entry_id: &str) -> bool {
+    let Some(rows) = rows else { return true };
+    rows.as_array().is_some_and(|rows| rows.iter().any(|row| row["id"] == entry_id && row["desistiu"] != true))
+}
+
+/// O pedido nem chegou ao ator: nada foi gravado na fila.
+fn never_reached(sent: &Result<RuntimeReply, RuntimeError>) -> bool {
+    matches!(sent, Err(error) if matches!(error.code.as_str(), "runtime_stopping" | "runtime_closed"))
 }
 
 /// Quem escreveu e se a escrita conta na telemetria. O `admit` só deixa passar o dono ou um convidado:
@@ -912,16 +919,12 @@ async fn queue_bound_input(st:&AppState,runtime:&crate::runtime::gateway::Runtim
     };
     let result=if other.is_some() {runtime.queue_other_opening(name,key,&effective_text,&random_hex(16)).await.map(|_| ())}
     else {runtime.queue_codex_opening(name,key,text).await};
+    // O dossiê volta ao registro antes de abrir a porta: a próxima entrada precisa encontrá-lo.
+    finish_inline_delivery_async(&st.accounts.env.home, inline_action, result.is_ok(), false).await;
     drop(held);
     match result {
-        Ok(())=>{
-            finish_inline_delivery_async(&st.accounts.env.home, inline_action, true, false).await;
-            (StatusCode::OK,json!({"ok":true,"delivered":false}))
-        }
-        Err(error)=>{
-            finish_inline_delivery_async(&st.accounts.env.home, inline_action, false, false).await;
-            (StatusCode::SERVICE_UNAVAILABLE,detail_body(&error.code,&error.message,json!({})))
-        }
+        Ok(())=>(StatusCode::OK,json!({"ok":true,"delivered":false})),
+        Err(error)=>(StatusCode::SERVICE_UNAVAILABLE,detail_body(&error.code,&error.message,json!({}))),
     }
 }
 
@@ -1433,5 +1436,57 @@ mod broadcast_tests {
         let q2 = open_observed_store(&state_path2, &queue_dir, QueueState::new(key2, 1, "sess-q2", Vec::new())).unwrap();
         assert_eq!(q2.state().rows[0]["text"], "/clear");
         assert!(transfer_store.load(id2).unwrap().unwrap().inline_pending.is_none());
+    }
+
+    #[test]
+    fn dossier_stays_with_the_queued_row_when_the_drain_fails_after_the_append() {
+        // A linha gravada antes da falha da drenagem já leva o dossiê: ele não volta ao registro.
+        let rows = json!([{"id": "op-1", "text": "dossiê\n\noi", "delivered": false}]);
+        assert!(entry_keeps_dossier(Some(&rows), "op-1"));
+        // Linha que não chegou a ser gravada, ou desistida, não leva nada: o dossiê volta.
+        assert!(!entry_keeps_dossier(Some(&json!([])), "op-1"));
+        assert!(!entry_keeps_dossier(Some(&rows), "op-2"));
+        let given_up = json!([{"id": "op-1", "delivered": true, "desistiu": true}]);
+        assert!(!entry_keeps_dossier(Some(&given_up), "op-1"));
+        // Fila ilegível não prova que a linha faltou.
+        assert!(entry_keeps_dossier(None, "op-1"));
+
+        // Recusa antes do ator não grava linha; `queue_io` da drenagem pode ter gravado.
+        assert!(never_reached(&Err(RuntimeError::new("runtime_closed", "x"))));
+        assert!(never_reached(&Err(RuntimeError::new("runtime_stopping", "x"))));
+        assert!(!never_reached(&Err(RuntimeError::new("queue_io", "x"))));
+        assert!(!never_reached(&Ok(RuntimeReply { operation_id: "op-1".into(), disposition: Disposition::Rejected, payload: json!({}) })));
+    }
+
+    #[test]
+    fn a_dossier_left_by_an_earlier_visit_is_never_delivered_after_a_newer_transfer() {
+        use hangar_conversation_transfer::{Store, TransferPhase, TransferRecord};
+
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let store = Store::new(home.join(".hangar/conversation-transfers"));
+        let key = "cccccccccccccccccccccccccccccccc";
+        let record = |id: &str, dossier: &str| TransferRecord {
+            id: id.into(),
+            name: "sess-volta".into(),
+            source_life: format!("k:{key}"),
+            phase: TransferPhase::Complete,
+            source: None,
+            origin_meta: json!({"provider": "claude", "key": key}),
+            destination_meta: Some(json!({"provider": "kimi", "key": key, "lifecycle_id": format!("k:{key}")})),
+            boundary: None,
+            error_code: None,
+            inline_pending: Some(dossier.into()),
+        };
+        // Primeira visita ao Kimi saiu sem mensagem comum; a segunda volta à mesma chave.
+        let (old, new) = ("77777777-7777-4777-8777-777777777777", "88888888-8888-4888-8888-888888888888");
+        store.save(&record(old, "dossiê antigo")).unwrap();
+        store.save(&record(new, "dossiê novo")).unwrap();
+
+        let (first, _) = prepare_inline_delivery(home, "sess-volta", "kimi", key, "Primeira");
+        assert_eq!(first, "dossiê novo\n\nPrimeira");
+        let (second, action) = prepare_inline_delivery(home, "sess-volta", "kimi", key, "Segunda");
+        assert_eq!(second, "Segunda", "o dossiê da visita anterior não entra depois do atual");
+        assert!(action.is_none());
     }
 }

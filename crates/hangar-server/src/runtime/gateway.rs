@@ -825,8 +825,7 @@ impl RuntimeRegistry {
         );
         let Some(dossier) = transfer_store
             .load(transfer_id)
-            .ok()
-            .flatten()
+            .map_err(|_| transfer_unreadable())?
             .and_then(|record| record.inline_pending)
         else {
             return Ok(false);
@@ -3632,6 +3631,11 @@ fn restamp_rows(store:&mut Store,rows:Vec<Value>,carried:bool,exec:&mut dyn FnMu
     Ok(restamped)
 }
 
+/// Registro ilegível não é "sem dossiê": o chamador precisa saber que a injeção não aconteceu.
+fn transfer_unreadable() -> RuntimeError {
+    RuntimeError::new("transfer_record_unreadable", "o registro da transferência está ilegível")
+}
+
 #[derive(Debug, PartialEq, Eq)]
 enum InlineQueueTarget {
     None,
@@ -3679,8 +3683,7 @@ pub(crate) fn inject_inline_into_queue_file(
     );
     let Some(dossier) = transfer_store
         .load(transfer_id)
-        .ok()
-        .flatten()
+        .map_err(|_| transfer_unreadable())?
         .and_then(|record| record.inline_pending)
     else {
         return Ok(false);
@@ -5327,5 +5330,20 @@ pub(crate) mod tests {
         assert!(opened.is_err(),"cano novo que não atende é falha da abertura: {opened:?}");
         assert!(!registry.has_entry(Some(&key),name).await,"sem ator para o cano recém-subido");
         server.abort();
+    }
+
+    #[test]
+    fn an_unreadable_transfer_record_is_an_error_not_a_missing_dossier() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let base = home.join(".hangar/conversation-transfers");
+        std::fs::create_dir_all(&base).unwrap();
+        let id = "55555555-5555-4555-8555-555555555555";
+        std::fs::write(base.join(format!("{id}.json")), b"{").unwrap();
+        let queue_dir = home.join("queue");
+        let error = inject_inline_into_queue_file(&queue_dir, home, "k", id, 0.0).unwrap_err();
+        assert_eq!(error.code, "transfer_record_unreadable");
+        // Registro ausente continua sendo "sem dossiê".
+        assert!(!inject_inline_into_queue_file(&queue_dir, home, "k", "66666666-6666-4666-8666-666666666666", 0.0).unwrap());
     }
 }

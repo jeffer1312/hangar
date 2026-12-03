@@ -164,6 +164,18 @@ fn tree_from(procs:&dyn ProcessView,root:i64) -> Result<Vec<(i64,f64)>,RuntimeEr
     Ok(confirmed)
 }
 
+/// União das árvores de várias raízes. Árvore ilegível é erro: omiti-la deixaria a parada confirmada sem
+/// ter visto esse processo.
+fn trees_from(procs:&dyn ProcessView,roots:impl IntoIterator<Item=i64>) -> Result<Vec<(i64,f64)>,RuntimeError> {
+    let mut lives:Vec<(i64,f64)>=Vec::new();
+    for root in roots.into_iter().filter(|pid|*pid > 0) {
+        for entry in tree_from(procs,root)? {
+            if !lives.iter().any(|(pid,_)|*pid==entry.0) {lives.push(entry);}
+        }
+    }
+    Ok(lives)
+}
+
 fn cleanup_uncertain(detail: &str) -> RuntimeError {
     refused(NEW_ALIVE, &format!("{detail}; nada foi reaberto por cima do Claude sem confirmar a saída"))
 }
@@ -1325,16 +1337,7 @@ impl RuntimeRegistry {
                 stop_tree(lives).await.map_err(Stop::Alive)?;
             },
             Life::Codex { meta, headless, root, pids, .. } => {
-                let mut lives = Vec::new();
-                for pid in pids.iter().copied().chain((*root > 0).then_some(*root)) {
-                    if pid > 0 && let Ok(found) = tree(pid) {
-                        for entry in found {
-                            if !lives.iter().any(|(existing, _)| *existing == entry.0) {
-                                lives.push(entry);
-                            }
-                        }
-                    }
-                }
+                let lives = trees_from(&SystemProcs::default(), pids.iter().copied().chain((*root > 0).then_some(*root))).map_err(before)?;
                 let dir = super::codex_sidecar::dir(&self.codex_environment().home);
                 if *headless {
                     self.close_with_kill(&key, current.generation).await.map_err(Stop::Alive)?;
@@ -1772,5 +1775,26 @@ mod tree_identity_tests {
         assert_eq!(tree_from(&present,1).unwrap_err().code,"lifecycle_process_read");
         let moved=Snapshot {gone:AtomicBool::new(false),permission:false,vanish_on_read:false,moved:true};
         assert_eq!(tree_from(&moved,1).unwrap_err().code,"lifecycle_process_read","um PID vivo fora da árvore não autoriza encerramento");
+    }
+
+    /// Raízes do Codex: 1 (com o filho 2), 5 de nascimento ilegível e 9 já morto.
+    struct CodexRoots;
+    impl ProcessView for CodexRoots {
+        fn children(&self,_:Duration)->std::io::Result<Arc<crate::list::procs::ChildrenMap>> {
+            Ok(Arc::new([(0,vec![1,5]),(1,vec![2])].into()))
+        }
+        fn argv(&self,_:i64)->Vec<String> {Vec::new()}
+        fn cwd(&self,_:i64)->Option<PathBuf> {None}
+        fn env_var(&self,_:i64,_:&str)->std::io::Result<Option<std::ffi::OsString>> {Ok(None)}
+        fn start_time(&self,pid:i64)->Option<f64> {match pid {1=>Some(11.0),2=>Some(12.0),_=>None}}
+        fn recipe(&self,pid:i64)->std::io::Result<crate::list::procs::ProcessRecipe> {
+            let kind=if pid==5 {std::io::ErrorKind::PermissionDenied} else {std::io::ErrorKind::NotFound};
+            Err(kind.into())
+        }
+    }
+    #[test]
+    fn an_unreadable_codex_root_refuses_instead_of_dropping_its_tree() {
+        assert_eq!(trees_from(&CodexRoots,[1,2,9,0]).unwrap(),vec![(1,11.0),(2,12.0)],"morto sai, repetido não duplica");
+        assert_eq!(trees_from(&CodexRoots,[1,5]).unwrap_err().code,"lifecycle_process_read");
     }
 }

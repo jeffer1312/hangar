@@ -280,6 +280,15 @@ async fn other_terminal_respects_queue_held_for_drain_input_and_steer() {
     assert_eq!(reply.payload["code"], "queue_held");
     assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 0, "não pode escrever no terminal com queue_held");
 
+    // Comando de barra não tem linha na fila: com a retenção, também não chega ao terminal de origem.
+    let slash = handle
+        .control("op-held-slash".into(), "input".into(), json!({"text": "/clear"}))
+        .await
+        .unwrap();
+    assert_eq!(slash.disposition, Disposition::Deferred, "comando de barra com queue_held deve ser adiado");
+    assert_eq!(slash.payload["code"], "queue_held");
+    assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 0, "comando de barra não pode escrever com queue_held");
+
     // Drain explícito também não pode drenar enquanto queue_held estiver ativo.
     let _ = handle.drain().await;
     assert_eq!(writes.load(std::sync::atomic::Ordering::SeqCst), 0, "drain não pode drenar com queue_held");

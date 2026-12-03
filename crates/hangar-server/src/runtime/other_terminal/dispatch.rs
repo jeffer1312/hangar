@@ -9,6 +9,14 @@ fn status(value: crate::terminal_input::Disposition) -> Status {
         crate::terminal_input::Disposition::Unknown => Status::Unknown,
     }
 }
+/// A troca de conta ou de agente segurou a fila: nada vai ao terminal de origem.
+fn queue_held(target: &OtherTarget, options: &OtherOptions) -> bool {
+    options
+        .registry
+        .as_ref()
+        .and_then(std::sync::Weak::upgrade)
+        .is_some_and(|registry| registry.queue_held(&target.name))
+}
 pub(super) async fn drain(
     target: &OtherTarget,
     queue: &QueueActor,
@@ -18,12 +26,7 @@ pub(super) async fn drain(
     initial: Option<&OtherFrame>,
     episode: &mut deferred_episode::DeferredEpisode,
 ) -> Result<Value, RuntimeError> {
-    if options
-        .registry
-        .as_ref()
-        .and_then(std::sync::Weak::upgrade)
-        .is_some_and(|registry| registry.queue_held(&target.name))
-    {
+    if queue_held(target, options) {
         return Ok(json!({"attempted": false, "held": true}));
     }
     let native = native::drain(target, queue, options, io, snapshot).await?;
@@ -82,6 +85,10 @@ pub(super) async fn drain(
     .await
     .map_err(|_| failed("receipt_worker"))?
     .map_err(|_| failed("receipt_scan"))?;
+    // A retenção pode nascer durante as esperas acima: conferida de novo antes de reivindicar a linha.
+    if queue_held(target, options) {
+        return Ok(json!({"attempted": false, "held": true}));
+    }
     let claimed = queue
         .exec(
             target.generation,

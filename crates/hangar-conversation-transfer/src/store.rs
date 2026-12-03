@@ -346,6 +346,24 @@ impl Store {
         }
         Ok(pending)
     }
+    /// Grava a fronteira só se ela ainda falta, relendo o registro sob a trava: uma cópia lida antes
+    /// devolveria campos que outra escrita já mudou, como o dossiê já consumido.
+    ///
+    /// # Errors
+    /// Recusa identificador ou fronteira inválidos, ou erro de leitura/gravação.
+    pub fn bind_boundary(&self, id: &str, boundary: ImportBoundary) -> Result<Option<TransferRecord>> {
+        let id = canonical_id(id)?;
+        let _lock = self.lock()?;
+        let Some(mut record) = self.load(&id)? else {
+            return Ok(None);
+        };
+        if record.boundary.is_none() {
+            record.boundary = Some(boundary);
+            record.validate()?;
+            self.save_locked(&record)?;
+        }
+        Ok(Some(record))
+    }
     pub fn for_thread(&self, home: &str, thread: &str) -> Result<Option<TransferRecord>> {
         let key = thread_key(home, thread);
         for id in self.index_ids("thread", &key)?.into_iter().rev() {
@@ -877,5 +895,43 @@ mod tests {
             ..record
         };
         assert!(store.save(&invalid_record).is_err(), "images_omitted não booleano deve falhar");
+    }
+
+    #[test]
+    fn bind_boundary_rereads_the_record_and_never_brings_back_a_taken_dossier() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path().join("transfers"));
+        let id = "22222222-2222-4222-8222-222222222222";
+        store
+            .save(&TransferRecord {
+                id: id.into(),
+                name: "sess-bind".into(),
+                source_life: "k:old".into(),
+                phase: TransferPhase::Complete,
+                source: None,
+                origin_meta: json!({"provider": "claude", "key": "old"}),
+                destination_meta: Some(json!({"provider": "kimi", "key": "new", "lifecycle_id": "k:new"})),
+                boundary: None,
+                error_code: None,
+                inline_pending: Some("dossiê".into()),
+            })
+            .unwrap();
+        let boundary = |thread: &str| ImportBoundary {
+            thread_id: thread.into(),
+            rollout_path: "/wire.jsonl".into(),
+            min_offset: 0,
+            imported_item_ids: Vec::new(),
+            prefix_digest: None,
+        };
+        // A primeira mensagem consome o dossiê enquanto a leitura do histórico vai gravar a fronteira.
+        assert_eq!(store.take_inline_pending(id).unwrap().as_deref(), Some("dossiê"));
+        let bound = store.bind_boundary(id, boundary("conv-1")).unwrap().unwrap();
+        assert!(bound.inline_pending.is_none());
+        assert!(store.load(id).unwrap().unwrap().inline_pending.is_none());
+        assert_eq!(bound.boundary.map(|b| b.thread_id).as_deref(), Some("conv-1"));
+        // Fronteira já gravada não é trocada; registro ausente não é criado.
+        let again = store.bind_boundary(id, boundary("conv-2")).unwrap().unwrap();
+        assert_eq!(again.boundary.map(|b| b.thread_id).as_deref(), Some("conv-1"));
+        assert!(store.bind_boundary("33333333-3333-4333-8333-333333333333", boundary("x")).unwrap().is_none());
     }
 }

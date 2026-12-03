@@ -90,6 +90,11 @@ pub fn expose_claude_paths(mut spent: SpentAccounts) -> SpentAccounts {
     spent
 }
 
+/// Só leitura de cota posterior ao limite mais recente libera a conta; marca sem hora não é liberada por leitura.
+fn latest_at(old: Option<f64>, new: Option<f64>) -> Option<f64> {
+    old.zip(new).map(|(old, new)| old.max(new))
+}
+
 fn merge_spent_mark(old: SpentMark, new: SpentMark) -> SpentMark {
     match (old, new) {
         (
@@ -97,7 +102,7 @@ fn merge_spent_mark(old: SpentMark, new: SpentMark) -> SpentMark {
             SpentMark::Recorded { until: new_u, at: new_at, login: new_login },
         ) => SpentMark::Recorded {
             until: old_u.max(new_u),
-            at: old_at.and(new_at),
+            at: latest_at(old_at, new_at),
             login: old_login.zip(new_login).map(|(a, b)| a.max(b)),
         },
         (_, other) => other,
@@ -166,7 +171,7 @@ impl Spent {
         // limite, o login refeito não a libera.
         let mark = match (spent.get(&key).copied(),mark) {
             (Some(SpentMark::Recorded {until:old,at:old_at,login:old_login}),SpentMark::Recorded {until,at,login}) if old > now =>
-                SpentMark::Recorded {until:until.max(old),at:old_at.and(at),login:old_login.zip(login).map(|(old,new)|old.max(new))},
+                SpentMark::Recorded {until:until.max(old),at:latest_at(old_at,at),login:old_login.zip(login).map(|(old,new)|old.max(new))},
             _=>mark,
         };
         spent.insert(key,mark);
@@ -178,6 +183,12 @@ impl Spent {
     #[cfg(test)]
     pub fn is_spent(&self,dir:&str,now:f64) -> bool {
         self.blocks(dir,None,now)
+    }
+    /// Marca que nenhuma leitura de cota libera: só o prazo (ou, no Claude, o login refeito).
+    fn blocks_until_reset(&self,dir:&str,now:f64) -> bool {
+        let recoverable = self.spent.lock().ok().and_then(|spent|spent.get(&spent_key(dir)).copied())
+            .is_some_and(|mark|matches!(mark,SpentMark::Recorded { at:Some(_),.. }));
+        !recoverable && self.blocks(dir,None,now)
     }
     fn blocks(&self,dir:&str,row:Option<&Value>,now:f64) -> bool {
         let key = spent_key(dir);
@@ -353,12 +364,18 @@ fn transcript_provider_of(provider: AgentProvider) -> Option<crate::transcript::
 
 fn no_room_candidates(
     candidates: &[hangar_limit_switch::Candidate],
+    current_harness: hangar_limit_switch::Harness,
     current_id: &str,
     config: &hangar_limit_switch::LimitSwitchConfig,
 ) -> (&'static str, Vec<(&'static str, String)>) {
+    // Mesmo escopo da escolha: conta que a configuração vetou não é falta de login nem de folga.
     let others: Vec<&hangar_limit_switch::Candidate> = candidates
         .iter()
-        .filter(|c| c.credential_id != current_id && !config.disabled_accounts.iter().any(|d| d == &c.credential_id))
+        .filter(|c| {
+            c.credential_id != current_id
+                && (config.allow_cross_harness || c.harness == current_harness)
+                && !config.disabled_accounts.iter().any(|d| d == &c.credential_id)
+        })
         .collect();
     let (mut no_login, mut gasta, mut unread, mut full) = (0u64, 0u64, 0u64, 0u64);
     for cand in &others {
@@ -441,7 +458,8 @@ pub struct AccountEntry {
 
 /// O que a troca usa do servidor; nos testes, um falso que registra as chamadas.
 pub trait Host: Send + Sync {
-    fn config(&self) -> BoxFuture<'_, hangar_limit_switch::LimitSwitchConfig>;
+    /// `None`: o arquivo existe e não se lê; ele pode guardar "desligada", então nada troca.
+    fn config(&self) -> BoxFuture<'_, Option<hangar_limit_switch::LimitSwitchConfig>>;
     fn spec<'a>(&'a self,name:&'a str) -> BoxFuture<'a,Option<Result<SessionSpec,String>>>;
     /// A pasta de conta Claude de verdade (`None` = a padrão do servidor).
     fn account_dir(&self,config_dir:Option<&str>) -> String;
@@ -564,6 +582,7 @@ impl Switcher {
         }
         // A conta que bateu o limite fica gasta para as outras sessões mesmo barrada; a sessão fica onde está.
         self.spent.mark_limit(&current_id,reset,now,&hit.limit.window);
+        let Some(config) = config else { return Outcome::Stayed("limit_switch_config_unreadable"); };
         if !config.enabled {
             return Outcome::Stayed("limit_switch_disabled");
         }
@@ -632,7 +651,8 @@ impl Switcher {
                     && c.logged_in
                     && c.credential_id != current_id
                     && !normalized_config.disabled_accounts.iter().any(|d| d == &c.credential_id)
-                    && !c.spent
+                    // Marca que a leitura nova libera não veta a própria releitura; depois dela `blocks` vale.
+                    && !self.spent.blocks_until_reset(&c.credential_id, now_pre)
             });
         let candidates = if agy_could_be_target {
             host.refresh_antigravity_quota_if_stale().await;
@@ -652,7 +672,7 @@ impl Switcher {
             hangar_limit_switch::Decision::Switch { target, cross_harness } => (target, cross_harness),
             hangar_limit_switch::Decision::Stay(code) => {
                 if code == "limit_switch_no_room" && crate::warn_limit::allow(Some(name), code) {
-                    let (cause, extra) = no_room_candidates(&candidates, current_id, &normalized_config);
+                    let (cause, extra) = no_room_candidates(&candidates, current_harness, current_id, &normalized_config);
                     crate::telemetry_hooks::report_health(code, cause, hangar_usage_diary::Severity::Warn, Some(name), extra, None);
                 }
                 return Outcome::Stayed(code);
@@ -686,6 +706,18 @@ impl Switcher {
     ) -> Result<(),Outcome> {
         let mut tries = 0;
         loop {
+            // A pessoa pode ter trocado de conta pelo `/conta` nas esperas (catálogos, cotas, sessão ocupada): a
+            // escolha dela vence. Sobra só a janela entre esta leitura e a reabertura.
+            match host.spec(name).await {
+                None=>return Err(Outcome::Stayed("limit_switch_not_rust")),
+                Some(Err(code))=>return Err(Outcome::Failed(code)),
+                Some(Ok(now_spec)) => {
+                    let now_id = spent_key(&host.spec_credential_id(name, &now_spec).await);
+                    if harness_of_provider(now_spec.provider) != Some(current_harness) || now_id != current_id {
+                        return Err(Outcome::Stayed("limit_switch_stale"));
+                    }
+                }
+            }
             tries += 1;
             match reopen().await {
                 Reopen::NotRust=>return Err(Outcome::Stayed("limit_switch_not_rust")),
@@ -702,17 +734,6 @@ impl Switcher {
                         }
                     }
                     host.pause().await;
-                    // A pessoa pode ter trocado de conta pelo `/conta` na espera: a escolha dela vence.
-                    match host.spec(name).await {
-                        None=>return Err(Outcome::Stayed("limit_switch_not_rust")),
-                        Some(Err(code))=>return Err(Outcome::Failed(code)),
-                        Some(Ok(now_spec)) => {
-                            let now_id = spent_key(&host.spec_credential_id(name, &now_spec).await);
-                            if harness_of_provider(now_spec.provider) != Some(current_harness) || now_id != current_id {
-                                return Err(Outcome::Stayed("limit_switch_stale"));
-                            }
-                        }
-                    }
                 },
                 Reopen::Done=>return Ok(()),
             }
@@ -754,7 +775,7 @@ impl Switcher {
             }
         }
         self.mark_refused(hit,&current_id,now);
-        let config = host.config().await;
+        let Some(config) = host.config().await else { return Some(Outcome::Stayed("limit_switch_config_unreadable")); };
         Some(self.move_away(host,&hit.name,&spec,current_harness,&current_id,&config).await)
     }
 
@@ -845,7 +866,7 @@ impl Switcher {
         let problem = match (continued,&outcome) {
             (Some(failed),_)=>Some(failed.map_or(LimitProblem::Clear,|code|LimitProblem::LoginLost { code })),
             (None,Some(Outcome::Capped(cap)))=>Some(LimitProblem::Failed { code:capped_detail(*cap) }),
-            (None,Some(Outcome::Stayed(code @ ("limit_switch_no_room" | "limit_switch_disabled"))))=>Some(LimitProblem::LoginLost { code:(*code).to_owned() }),
+            (None,Some(Outcome::Stayed(code @ ("limit_switch_no_room" | "limit_switch_disabled" | "limit_switch_config_unreadable"))))=>Some(LimitProblem::LoginLost { code:(*code).to_owned() }),
             (None,Some(Outcome::Failed(code) | Outcome::Busy(code)))=>Some(LimitProblem::LoginLost { code:code.clone() }),
             (None,_)=>None,
         };
@@ -872,7 +893,7 @@ impl Switcher {
         // arredondado); a troca que falhou, sem folga ou ocupada tenta de novo no próximo turno parado, e o aviso
         // velho relido é barrado pela conta gasta e pelo `limit_switch_stale`.
         // A conta trocada pela pessoa no meio da espera também esquece: o limite dela é outro.
-        if !matches!(outcome,Outcome::Stayed(code) if !matches!(code,"limit_switch_no_room" | "limit_switch_stale" | "limit_switch_handoff" | "limit_switch_disabled"))
+        if !matches!(outcome,Outcome::Stayed(code) if !matches!(code,"limit_switch_no_room" | "limit_switch_stale" | "limit_switch_handoff" | "limit_switch_disabled" | "limit_switch_config_unreadable"))
             && let Ok(mut handled) = self.handled.lock() {
             handled.remove(&hit.name);
         }
@@ -973,7 +994,7 @@ fn kimi_provider_for_alias(table: &toml::Table, alias: &str) -> Option<String> {
 
 /// O alias que leva o Kimi ao provedor `credential_id`: o padrão salvo, se for dele; senão o `default_model` ou o
 /// primeiro alias do provedor. `None`: nenhum alias usa esse provedor.
-fn kimi_alias_for(
+pub(crate) fn kimi_alias_for(
     env: &crate::accounts::environment::AccountEnvironment,
     credential_id: &str,
     saved: Option<&str>,
@@ -1067,20 +1088,28 @@ where
 }
 
 impl Host for Native {
-    fn config(&self) -> BoxFuture<'_, hangar_limit_switch::LimitSwitchConfig> {
+    fn config(&self) -> BoxFuture<'_, Option<hangar_limit_switch::LimitSwitchConfig>> {
         Box::pin(async move {
             let home = self.st.accounts.env.home.clone();
+            // Só o arquivo ausente vale o padrão (`Store::load`); o ilegível pode ser uma troca desligada.
             match tokio::task::spawn_blocking(move || hangar_limit_switch::Store::for_home(&home).load()).await {
-                Ok(Ok(config)) => config,
+                Ok(Ok(config)) => Some(config),
                 Ok(Err(error)) => {
                     tracing::warn!(
                         code = "limit_switch_config_unreadable",
                         error = &error as &dyn std::error::Error,
-                        "configuração da troca automática ilegível no vigia; usando padrão"
+                        "configuração da troca automática ilegível no vigia; nenhuma troca até ela voltar a se ler"
                     );
-                    hangar_limit_switch::LimitSwitchConfig::default()
+                    None
                 }
-                Err(_) => hangar_limit_switch::LimitSwitchConfig::default(),
+                Err(error) => {
+                    tracing::warn!(
+                        code = "limit_switch_config_unreadable",
+                        error = &error as &dyn std::error::Error,
+                        "leitura da configuração da troca automática interrompida no vigia; nenhuma troca"
+                    );
+                    None
+                }
             }
         })
     }
@@ -1207,7 +1236,8 @@ impl Host for Native {
             let agy_accounts = tokio::task::spawn_blocking(move || {
                 hangar_antigravity::paths::known_accounts(&agy_env.home)
                     .into_iter()
-                    .filter(|account| !account.is_default() || account.data_dir(&agy_env.home).is_dir())
+                    // O `agy` só usa a conta padrão: conta extra seria recusada na transferência.
+                    .filter(|account| account.is_default() && account.data_dir(&agy_env.home).is_dir())
                     .map(|account| {
                         let dir = account.gemini_dir(&agy_env.home);
                         let logged_in = crate::accounts::antigravity::probe_signed(&agy_env, &account) == Some(true);
@@ -1543,6 +1573,43 @@ mod tests {
         for (key,_) in &extra { assert!(hangar_telemetry::events::closed(hangar_telemetry::events::CONTEXT,key,"0").is_some(),"{key}"); }
     }
 
+    /// Duas chaves da mesma conta no arquivo ficam com o limite mais recente: leitura anterior a ele não libera.
+    #[test]
+    fn merged_marks_of_one_account_keep_the_latest_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("limit-spent.json");
+        std::fs::write(&file,r#"{"/a":{"until":5000.0,"at":1500.0},"claude:/a":{"until":5000.0,"at":1000.0}}"#).unwrap();
+        let spent = Spent::at(file);
+        let mut before = quota("/a",60.0);
+        before["ts"] = json!(1200.0);
+        assert!(spent.blocks("/a",Some(&before),2000.0),"leitura anterior ao limite mais recente não libera");
+        let mut after = quota("/a",60.0);
+        after["ts"] = json!(1600.0);
+        assert!(!spent.blocks("/a",Some(&after),2000.0));
+        let merged = merge_spent_mark(SpentMark::Recorded {until:5000.0,at:Some(1500.0),login:None},SpentMark::Recorded {until:4000.0,at:None,login:None});
+        assert!(matches!(merged,SpentMark::Recorded {until,at:None,..} if until == 5000.0),"marca sem hora segue sem liberação por leitura");
+    }
+
+    /// O diagnóstico do `limit_switch_no_room` usa o escopo da escolha: agente fora da troca não vira falta de login.
+    #[test]
+    fn telemetry_no_room_ignores_accounts_the_config_excludes() {
+        use hangar_limit_switch::{Candidate,Harness,LimitSwitchConfig};
+        let cand = |id:&str,harness:Harness,logged_in:bool,max_pct:Option<f64>| Candidate {
+            credential_id:id.to_owned(),harness,label:id.to_owned(),logged_in,spent:false,max_pct,
+        };
+        let candidates = [cand("claude:/a",Harness::Claude,true,Some(100.0)),cand("kimi:b",Harness::Kimi,true,Some(10.0))];
+        let same_only = LimitSwitchConfig { allow_cross_harness:false,..LimitSwitchConfig::default() };
+        let (cause,extra) = no_room_candidates(&candidates,Harness::Claude,"claude:/a",&same_only);
+        assert_eq!(cause,"no_other_account");
+        let band = |key:&str| extra.iter().find(|(k,_)|*k == key).map(|(_,v)|v.clone()).unwrap();
+        assert_eq!((band("accounts"),band("no_login")),("0".to_owned(),"0".to_owned()));
+        let disabled = LimitSwitchConfig { disabled_accounts:vec!["kimi:b".into()],..LimitSwitchConfig::default() };
+        assert_eq!(no_room_candidates(&candidates,Harness::Claude,"claude:/a",&disabled).0,"no_other_account");
+        // Com a troca entre agentes ligada, a conta do outro agente sem login segue contada como tal.
+        let logged_out = [candidates[0].clone(),cand("kimi:b",Harness::Kimi,false,None)];
+        assert_eq!(no_room_candidates(&logged_out,Harness::Claude,"claude:/a",&LimitSwitchConfig::default()).0,"no_login");
+    }
+
     #[test]
     fn a_spent_account_stays_spent_after_a_restart_until_its_reset() {
         let dir = tempfile::tempdir().unwrap();
@@ -1768,12 +1835,16 @@ mod tests {
 
     struct Fake {
         config: Mutex<hangar_limit_switch::LimitSwitchConfig>,
+        /// O arquivo da configuração existe e não se lê.
+        config_unreadable:std::sync::atomic::AtomicBool,
         spec:Mutex<SessionSpec>,
         /// Se preenchida, substitui a derivação automática de contas a partir de `quotas`.
         custom_accounts: Mutex<Option<Vec<AccountEntry>>>,
         /// Defaults de `(model, effort)` por harness destino.
         defaults: Mutex<BTreeMap<hangar_limit_switch::Harness, (Option<String>, Option<String>)>>,
         quotas:Mutex<Result<Vec<Value>,String>>,
+        /// O que a releitura sob demanda do Antigravity grava no lugar das cotas.
+        refreshed_quotas:Mutex<Option<Vec<Value>>>,
         /// Respostas da reabertura/transferência, na ordem; vazia = feita.
         reopens:Mutex<Vec<Reopen>>,
         log:Mutex<Vec<String>>,
@@ -1783,6 +1854,8 @@ mod tests {
         gone:std::sync::atomic::AtomicBool,
         /// A pessoa troca a conta pelo `/conta` durante a espera entre tentativas.
         on_pause:Mutex<Option<String>>,
+        /// A pessoa troca a conta pelo `/conta` enquanto a troca lê o catálogo de contas.
+        on_accounts:Mutex<Option<String>>,
         /// A vida nova nunca recebe o recado.
         undelivered:std::sync::atomic::AtomicBool,
         /// O `/input` do recado recusa.
@@ -1800,10 +1873,10 @@ mod tests {
 
     impl Fake {
         fn new(dir:&str,quotas:Vec<Value>) -> Self {
-            Fake { config: Mutex::new(hangar_limit_switch::LimitSwitchConfig::default()), spec:Mutex::new(spec(claude(dir))),
-                custom_accounts: Mutex::new(None), defaults: Mutex::new(BTreeMap::new()), quotas:Mutex::new(Ok(quotas)),
+            Fake { config: Mutex::new(hangar_limit_switch::LimitSwitchConfig::default()), config_unreadable:Default::default(), spec:Mutex::new(spec(claude(dir))),
+                custom_accounts: Mutex::new(None), defaults: Mutex::new(BTreeMap::new()), quotas:Mutex::new(Ok(quotas)), refreshed_quotas:Mutex::new(None),
                 reopens:Mutex::new(Vec::new()),log:Mutex::new(Vec::new()),diary:Mutex::new(Vec::new()),problems:Mutex::new(Vec::new()),gone:Default::default(),
-                on_pause:Mutex::new(None),undelivered:Default::default(),continue_fails:Default::default(),screen:Mutex::new(String::new()),no_login:Mutex::new(Vec::new()),handoff:Default::default(),
+                on_pause:Mutex::new(None),on_accounts:Mutex::new(None),undelivered:Default::default(),continue_fails:Default::default(),screen:Mutex::new(String::new()),no_login:Mutex::new(Vec::new()),handoff:Default::default(),
                 clock:Mutex::new(1000.0),auto_turn:Mutex::new(Some(false)) }
         }
         fn log(&self) -> Vec<String> { self.log.lock().unwrap().clone() }
@@ -1811,8 +1884,10 @@ mod tests {
     }
 
     impl Host for Fake {
-        fn config(&self) -> BoxFuture<'_, hangar_limit_switch::LimitSwitchConfig> {
-            Box::pin(async move { self.config.lock().unwrap().clone() })
+        fn config(&self) -> BoxFuture<'_, Option<hangar_limit_switch::LimitSwitchConfig>> {
+            Box::pin(async move {
+                (!self.config_unreadable.load(std::sync::atomic::Ordering::Relaxed)).then(||self.config.lock().unwrap().clone())
+            })
         }
         fn spec<'a>(&'a self,_:&'a str) -> BoxFuture<'a,Option<Result<SessionSpec,String>>> {
             Box::pin(async move { (!self.gone.load(std::sync::atomic::Ordering::Relaxed)).then(||Ok(self.spec.lock().unwrap().clone())) })
@@ -1849,6 +1924,7 @@ mod tests {
         }
         fn accounts(&self) -> BoxFuture<'_, Result<Vec<AccountEntry>, String>> {
             Box::pin(async move {
+                if let Some(dir) = self.on_accounts.lock().unwrap().take() { *self.spec.lock().unwrap() = spec(claude(&dir)); }
                 if let Some(custom) = self.custom_accounts.lock().unwrap().clone() {
                     return Ok(custom);
                 }
@@ -1873,7 +1949,10 @@ mod tests {
             })
         }
         fn refresh_antigravity_quota_if_stale(&self) -> BoxFuture<'_, ()> {
-            Box::pin(async move { self.log.lock().unwrap().push("refresh_agy".into()); })
+            Box::pin(async move {
+                self.log.lock().unwrap().push("refresh_agy".into());
+                if let Some(rows) = self.refreshed_quotas.lock().unwrap().take() { *self.quotas.lock().unwrap() = Ok(rows); }
+            })
         }
         fn quotas(&self) -> BoxFuture<'_,Result<Vec<Value>,String>> { Box::pin(async move { self.quotas.lock().unwrap().clone() }) }
         fn harness_defaults(&self, harness: hangar_limit_switch::Harness) -> (Option<String>, Option<String>) {
@@ -2816,6 +2895,71 @@ mod tests {
         assert_eq!(
             *fake.problems.lock().unwrap(),
             vec![LimitProblem::LoginLost { code: "limit_switch_disabled".into() }]
+        );
+    }
+
+    /// A conta escolhida pelo `/conta` enquanto a troca lia o catálogo vence já na primeira tentativa.
+    #[tokio::test]
+    async fn an_account_chosen_before_the_first_attempt_is_not_undone() {
+        let fake = Fake::new("/a",vec![quota("/a",100.0),quota("/c",20.0)]);
+        *fake.on_accounts.lock().unwrap() = Some("/b".into());
+        Switcher::default().handle(&fake,hit("/a",2000.0)).await;
+        assert_eq!(fake.log(),vec!["release"],"nada reabre na conta escolhida pela pessoa");
+        assert_eq!(fake.diary(),vec!["limit_switch_stale"]);
+    }
+
+    /// Marca que a leitura nova libera não veta a releitura do Antigravity; marca de login recusado, que só vence
+    /// no prazo, segue sem releitura.
+    #[tokio::test]
+    async fn a_recoverable_antigravity_mark_still_refreshes_its_quota() {
+        use hangar_limit_switch::Harness;
+        let agy = |ts:f64| { let mut row = provider_quota("antigravity:/agy-default","antigravity",10.0); row["ts"] = json!(ts); row };
+        let accounts = vec![
+            entry("claude:/a", Harness::Claude, "a", true),
+            entry("antigravity:/agy-default", Harness::Antigravity, "Google", true),
+        ];
+        let fake = Fake::new("/a", vec![quota("/a", 100.0), agy(400.0)]);
+        *fake.custom_accounts.lock().unwrap() = Some(accounts.clone());
+        *fake.refreshed_quotas.lock().unwrap() = Some(vec![quota("/a", 100.0), agy(900.0)]);
+        let switcher = Switcher::default();
+        switcher.spent.mark_limit("antigravity:/agy-default", 5000.0, 500.0, "antigravity");
+        switcher.handle(&fake, hit("/a", 2000.0)).await;
+        assert_eq!(
+            fake.log(),
+            vec!["refresh_agy", "transfer antigravity:/agy-default model=- effort=-", "release", "continue"]
+        );
+
+        let fake = Fake::new("/a", vec![quota("/a", 100.0), agy(900.0)]);
+        *fake.custom_accounts.lock().unwrap() = Some(accounts);
+        let switcher = Switcher::default();
+        switcher.spent.mark("antigravity:/agy-default", 5000.0, 500.0);
+        switcher.handle(&fake, hit("/a", 2000.0)).await;
+        assert_eq!(fake.log(), vec!["release"], "login recusado não volta com a cota relida");
+    }
+
+    /// Configuração que existe e não se lê pode guardar "desligada": a conta fica gasta e nada troca.
+    #[tokio::test]
+    async fn an_unreadable_config_marks_the_account_spent_and_never_switches() {
+        let fake = Fake::new("/a", vec![quota("/a", 100.0), quota("/c", 10.0)]);
+        fake.config_unreadable.store(true, std::sync::atomic::Ordering::Relaxed);
+        let switcher = Switcher::default();
+        switcher.handle(&fake, hit("/a", 2000.0)).await;
+        assert_eq!(fake.log(), vec!["release"]);
+        assert_eq!(fake.diary(), vec!["limit_switch_config_unreadable"]);
+        assert!(switcher.spent.is_spent("/a", 1500.0), "a conta que bateu o limite fica gasta para as sessões novas");
+        // Lida de novo, o mesmo aviso troca.
+        fake.config_unreadable.store(false, std::sync::atomic::Ordering::Relaxed);
+        switcher.handle(&fake, hit("/a", 2000.0)).await;
+        assert!(fake.log().iter().any(|line| line == "reopen /c"), "{:?}", fake.log());
+
+        let fake = Fake::new("/a", vec![quota("/a", 10.0), quota("/b", 20.0)]);
+        fake.no_login.lock().unwrap().push("/a".to_owned());
+        fake.config_unreadable.store(true, std::sync::atomic::Ordering::Relaxed);
+        Switcher::default().handle_auth(&fake, refused("/a")).await;
+        assert_eq!(fake.log(), vec!["release"]);
+        assert_eq!(
+            *fake.problems.lock().unwrap(),
+            vec![LimitProblem::LoginLost { code: "limit_switch_config_unreadable".into() }]
         );
     }
 }

@@ -299,6 +299,9 @@ mod tests {
             &target.transcript,
             "{\"type\":\"USER_INPUT\",\"content\":\"oi\"}\n{\"type\":\"ERROR_MESSAGE\",\"error\":\"API error (attempt 1): RESOURCE_EXHAUSTED. Resets in 45m.\"}\n",
         ).unwrap();
+        // A falha foi gravada muito antes de o observador a ler: o prazo conta da gravação.
+        std::fs::File::options().write(true).open(&target.transcript).unwrap()
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000)).unwrap();
 
         let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("test".into()));
         let (sink, mut hits) = tokio::sync::mpsc::unbounded_channel();
@@ -323,7 +326,7 @@ mod tests {
         assert_eq!(hit.provider, "antigravity");
         assert_eq!(hit.account, None, "a conta vem do spec no vigia, não do alvo");
         assert_eq!(hit.limit.window, "antigravity");
-        assert!(hit.limit.resets_at.is_some());
+        assert_eq!(hit.limit.resets_at, Some(1_000_000.0 + 45.0 * 60.0));
 
         // Segunda rodada no mesmo erro parado não deve emitir novamente.
         observer.round(&target, &options, &io, &live, &snapshots, &frames, false).await.unwrap();
@@ -429,6 +432,87 @@ mod tests {
             hits.try_recv().is_err(),
             "erro 429 intermediário seguido de resposta real do assistente não pode disparar LimitHit"
         );
+    }
+
+    #[tokio::test]
+    async fn kimi_terminal_limit_hit_names_the_account_of_the_model_that_failed() {
+        let root = tempfile::tempdir().unwrap();
+        let mut target = target();
+        target.name = "kimi-switched".into();
+        target.provider = hangar_transcript::Provider::Kimi;
+        target.dirs.home = root.path().to_path_buf();
+        target.dirs.kimi_home = root.path().join(".kimi-code");
+        std::fs::create_dir_all(&target.dirs.kimi_home).unwrap();
+        std::fs::write(
+            target.dirs.kimi_home.join("config.toml"),
+            "[models.\"kimi-code/k3\"]\nprovider = \"managed:kimi-code\"\n[models.\"other/m\"]\nprovider = \"apikey\"\n",
+        ).unwrap();
+        target.transcript = root.path().join("wire.jsonl");
+        // O 429 veio no modelo A; a troca para B foi gravada antes de o observador ler.
+        std::fs::write(
+            &target.transcript,
+            concat!(
+                "{\"type\":\"profile.bind\",\"agentId\":\"main\",\"modelAlias\":\"kimi-code/k3\"}\n",
+                "{\"type\":\"turn.prompt\",\"agentId\":\"main\",\"time\":1000000}\n",
+                "{\"type\":\"api.error\",\"agentId\":\"main\",\"statusCode\":429,\"message\":\"HTTP 429 rate limit exceeded\"}\n",
+                "{\"type\":\"turn.ended\",\"agentId\":\"main\",\"time\":1001000}\n",
+                "{\"type\":\"config.update\",\"agentId\":\"main\",\"modelAlias\":\"other/m\"}\n"
+            ),
+        ).unwrap();
+
+        let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("test".into()));
+        let (sink, mut hits) = tokio::sync::mpsc::unbounded_channel();
+        registry.set_limit_sink(sink);
+        let mut options = OtherOptions::new(
+            crate::terminal_control::TerminalPool::new(),
+            crate::provider_models::inbox::Store::new(),
+            Arc::new(crate::list::procs::SystemProcs::default()),
+            Arc::new(crate::interactions::InteractionStore::default()),
+        );
+        options.registry = Some(Arc::downgrade(&registry));
+        let mut observer = Observer::new(&target, &options).unwrap();
+        let io: Arc<dyn OtherIo> = Arc::new(CountingIo::default());
+        let live = tokio::sync::watch::channel(None).0;
+        let snapshots = tokio::sync::watch::channel(snapshot_value(&target, &[], None)).0;
+        let frames = tokio::sync::watch::channel(None).0;
+
+        observer.round(&target, &options, &io, &live, &snapshots, &frames, false).await.unwrap();
+        let hit = hits.try_recv().expect("esperava LimitHit para Kimi com terminal");
+        assert_eq!(hit.account.as_deref(), Some("kimi:managed:kimi-code"), "a conta de B não bateu o limite");
+    }
+
+    #[tokio::test]
+    async fn kimi_terminal_limit_from_a_previous_life_is_not_read() {
+        let root = tempfile::tempdir().unwrap();
+        let mut target = target();
+        target.provider = hangar_transcript::Provider::Kimi;
+        target.dirs.home = root.path().to_path_buf();
+        target.dirs.kimi_home = root.path().join(".kimi-code");
+        target.transcript = root.path().join("wire.jsonl");
+        std::fs::write(
+            &target.transcript,
+            concat!(
+                "{\"type\":\"turn.prompt\",\"agentId\":\"main\",\"time\":1000000}\n",
+                "{\"type\":\"api.error\",\"agentId\":\"main\",\"statusCode\":429,\"message\":\"HTTP 429 rate limit exceeded\"}\n",
+                "{\"type\":\"turn.ended\",\"agentId\":\"main\",\"time\":1001000}\n"
+            ),
+        ).unwrap();
+        let options = OtherOptions::new(
+            crate::terminal_control::TerminalPool::new(),
+            crate::provider_models::inbox::Store::new(),
+            Arc::new(crate::list::procs::SystemProcs::default()),
+            Arc::new(crate::interactions::InteractionStore::default()),
+        );
+        let io: Arc<dyn OtherIo> = Arc::new(CountingIo::default());
+
+        target.agent_birth = 999.0;
+        let (observed, _) = Observer::new(&target, &options).unwrap().read(&target, &io, false).await.unwrap();
+        assert_eq!(observed.kimi_limit_error.as_deref(), Some("HTTP 429 rate limit exceeded"));
+
+        // Processo novo retomando a mesma conversa: a leitura recomeça do início do arquivo.
+        target.agent_birth = 2000.0;
+        let (observed, _) = Observer::new(&target, &options).unwrap().read(&target, &io, false).await.unwrap();
+        assert_eq!(observed.kimi_limit_error, None, "o 429 da vida anterior pediria outra troca");
     }
 }
 
@@ -674,6 +758,20 @@ impl OtherHandle {
                         let result = async {
                             if kind == "input" {
                                 if let Some(text) = payload["text"].as_str().filter(|text| text.trim_start().starts_with('/')) {
+                                    // Comando de barra não tem linha na fila: com a fila retida pela troca, ele cairia na
+                                    // origem (um `/clear` esvaziaria a conversa que está indo embora).
+                                    if options
+                                        .registry
+                                        .as_ref()
+                                        .and_then(std::sync::Weak::upgrade)
+                                        .is_some_and(|registry| registry.queue_held(&target.name))
+                                    {
+                                        return Ok(RuntimeReply {
+                                            operation_id: id,
+                                            disposition: Disposition::Deferred,
+                                            payload: json!({"code": "queue_held", "queued": false}),
+                                        });
+                                    }
                                     let frame = frames.borrow().clone();
                                     return dispatch::direct_prompt(&target, &options, &io, &id, text, frame.as_deref(), &mut deferred_episode).await;
                                 }
@@ -1218,12 +1316,20 @@ impl Observer {
                 // até o próximo pedido. A tentativa que o `agy` recupera não conta.
                 if target.provider == hangar_transcript::Provider::Antigravity && observed.state.state == "idle" && observed.state.problema.is_none() {
                     let (band, transcript) = (self.agy_tool.clone(), target.transcript.clone());
-                    let failure = tokio::task::spawn_blocking(move || band.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).failure(&transcript))
+                    let failure = tokio::task::spawn_blocking(move || {
+                        let failure = band.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).failure(&transcript)?;
+                        // A falha fecha o turno: a data do transcript é a hora dela (ou logo depois), não a desta rodada,
+                        // que pode vir muito depois (servidor que subiu de novo).
+                        let written = std::fs::metadata(&transcript).and_then(|metadata| metadata.modified()).ok()
+                            .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|at| at.as_secs_f64());
+                        Some((failure, written))
+                    })
                         .await.unwrap_or_else(|_| {
                             tracing::warn!(code = "agy_live_task_failed", "falha do turno do Antigravity não lida nesta rodada");
                             None
                         });
-                    if let Some(detail) = failure {
+                    if let Some((detail, written)) = failure {
                         observed.state.problema = Some("headless_turno_erro".into());
                         observed.state.problema_detalhe = Some(detail.clone());
                         if hangar_antigravity::acp::is_quota_limit_error(&detail)
@@ -1231,8 +1337,9 @@ impl Observer {
                         {
                             self.limit_emitted = Some((self.working_revision, detail.clone()));
                             if let Some(registry) = options.registry.as_ref().and_then(std::sync::Weak::upgrade) {
+                                let failed_at = written.map_or(observed.now, |at| at.min(observed.now));
                                 let resets_at = hangar_antigravity::acp::quota_limit_reset_secs(&detail)
-                                    .map(|secs| observed.now + secs);
+                                    .map(|secs| failed_at + secs);
                                 // Sem a conta: o alvo não sabe em qual conta do Antigravity a sessão roda, e o vigia
                                 // a tira do spec.
                                 registry.usage_limit(super::gateway::LimitHit {

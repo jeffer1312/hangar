@@ -159,7 +159,13 @@ pub fn portable_dossier(
                 texts.push(text.to_owned());
             }
         }
-        let text = strip_inline_dossier(&texts.join("\n"));
+        let joined = texts.join("\n");
+        // O envelope só é injetado no pedido da pessoa; a resposta que o cita fica inteira.
+        let text = if role == "user" {
+            strip_inline_dossier(&joined)
+        } else {
+            joined
+        };
         if text.trim().is_empty() {
             continue;
         }
@@ -202,40 +208,35 @@ pub fn render_inline_dossier(transfer_id: &str, context: &ImportedContext) -> St
     }
 }
 
-/// Remove o bloco `<hangar-handoff-context ...>...</hangar-handoff-context>` e linhas em branco seguintes.
+/// Remove o envelope `<hangar-handoff-context ...>...</hangar-handoff-context>` do começo do texto e as linhas em
+/// branco seguintes.
+///
+/// O Hangar só injeta o envelope prefixando o pedido; a tag em qualquer outro ponto é citação da pessoa e fica.
 pub fn strip_inline_dossier(text: &str) -> String {
-    let mut output = String::with_capacity(text.len());
-    let mut cursor = 0usize;
-    while let Some(rel_start) = text[cursor..].find(HANDOFF_OPEN_PREFIX) {
-        let start = cursor + rel_start;
-        let after_prefix = start + HANDOFF_OPEN_PREFIX.len();
-        let valid_tag_boundary = text[after_prefix..]
-            .chars()
-            .next()
-            .is_some_and(|ch| ch == '>' || ch.is_whitespace());
-        if !valid_tag_boundary {
-            output.push_str(&text[cursor..after_prefix]);
-            cursor = after_prefix;
-            continue;
-        }
-        let line_end = text[after_prefix..]
-            .find('\n')
-            .map_or(text.len(), |offset| after_prefix + offset);
-        let Some(rel_open_end) = text[after_prefix..line_end].find('>') else {
-            output.push_str(&text[cursor..after_prefix]);
-            cursor = after_prefix;
-            continue;
-        };
-        let content_start = after_prefix + rel_open_end + 1;
-        let Some(rel_close) = text[content_start..].find(HANDOFF_CLOSE_TAG) else {
-            break;
-        };
-        output.push_str(&text[cursor..start]);
-        let after_close = content_start + rel_close + HANDOFF_CLOSE_TAG.len();
-        cursor = skip_following_blank_lines(text, after_close);
+    let start = text.len() - text.trim_start().len();
+    let mut cursor = start;
+    // Trocas encadeadas podem empilhar envelopes no começo.
+    while let Some(end) = leading_envelope_end(&text[cursor..]) {
+        cursor = skip_following_blank_lines(text, cursor + end);
     }
-    output.push_str(&text[cursor..]);
-    output
+    if cursor == start {
+        return text.to_owned();
+    }
+    format!("{}{}", &text[..start], &text[cursor..])
+}
+
+/// Fim do envelope que abre o texto: a tag de abertura numa linha só e a primeira tag de fechamento depois dela,
+/// que é a real porque `render_inline_dossier` neutraliza as do corpo.
+fn leading_envelope_end(text: &str) -> Option<usize> {
+    let after_prefix = HANDOFF_OPEN_PREFIX.len();
+    let rest = text.strip_prefix(HANDOFF_OPEN_PREFIX)?;
+    if !rest.chars().next().is_some_and(|ch| ch == '>' || ch.is_whitespace()) {
+        return None;
+    }
+    let line_end = rest.find('\n').unwrap_or(rest.len());
+    let content_start = after_prefix + rest[..line_end].find('>')? + 1;
+    let close = text[content_start..].find(HANDOFF_CLOSE_TAG)?;
+    Some(content_start + close + HANDOFF_CLOSE_TAG.len())
 }
 
 /// Serializa a seleção para uma conversa Claude retomável, sem iniciar um turno novo.
@@ -701,8 +702,9 @@ mod tests {
             strip_inline_dossier("Mensagem comum\n\nSem bloco"),
             "Mensagem comum\n\nSem bloco"
         );
+        // Fora do começo é citação da pessoa, não envelope injetado.
         let middle = format!("Antes\n{rendered}\n\nDepois");
-        assert_eq!(strip_inline_dossier(&middle), "Antes\nDepois");
+        assert_eq!(strip_inline_dossier(&middle), middle);
     }
 
     #[test]
@@ -766,15 +768,45 @@ mod tests {
     #[test]
     fn strip_inline_dossier_ignores_unclosed_opening_tag_across_lines_and_strips_real_block() {
         let input = concat!(
-            "Comentário com <hangar-handoff-context sem fechar na linha\n",
             "<hangar-handoff-context transfer_id=\"tr-real\">\n",
             "Contexto interno\n",
             "</hangar-handoff-context>\n\n",
+            "Comentário com <hangar-handoff-context sem fechar na linha\n",
             "Mensagem real"
         );
         assert_eq!(
             strip_inline_dossier(input),
             "Comentário com <hangar-handoff-context sem fechar na linha\nMensagem real"
         );
+        let unclosed = "<hangar-handoff-context transfer_id=\"x\">\nsem fechamento";
+        assert_eq!(strip_inline_dossier(unclosed), unclosed);
+    }
+
+    #[test]
+    fn quoted_handoff_tags_survive_and_only_the_leading_envelopes_are_removed() {
+        let quoted = "Explique <hangar-handoff-context transfer_id=\"x\">exemplo</hangar-handoff-context> no código";
+        assert_eq!(strip_inline_dossier(quoted), quoted);
+        let stacked = format!(
+            "<hangar-handoff-context transfer_id=\"tr-2\">\nNovo\n</hangar-handoff-context>\n\n<hangar-handoff-context from=\"claude\" transfer_id=\"tr-1\">\nAntigo\n</hangar-handoff-context>\n\n{quoted}"
+        );
+        assert_eq!(strip_inline_dossier(&stacked), quoted);
+
+        let records = [
+            json!({"uuid":"u1","parentUuid":null,"type":"user","message":{"role":"user","content":format!("<hangar-handoff-context transfer_id=\"tr-1\">\nDossiê antigo\n</hangar-handoff-context>\n\n{quoted}")}}),
+            json!({"uuid":"a1","parentUuid":"u1","type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"<hangar-handoff-context transfer_id=\"y\">\nresposta citada\n</hangar-handoff-context>"}]}}),
+        ];
+        let raw = records.iter().map(|r| format!("{r}\n")).collect::<String>();
+        let header = DossierHeader {
+            cwd: "/projeto".into(),
+            source_provider: "kimi".into(),
+            source_path: "/origem/kimi.jsonl".into(),
+            ..DossierHeader::default()
+        };
+        let dossier = portable_dossier(raw.as_bytes(), &header, DEFAULT_HISTORY_BUDGET)
+            .expect("dossiê válido");
+        let encoded = serde_json::to_string(&dossier.items).expect("serializar");
+        assert!(!encoded.contains("Dossiê antigo"));
+        assert!(encoded.contains("exemplo</hangar-handoff-context> no código"));
+        assert!(encoded.contains("resposta citada"));
     }
 }

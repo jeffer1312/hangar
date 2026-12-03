@@ -869,3 +869,71 @@ fn inline_transfer_validates_lifecycle_and_binds_boundary_against_recreated_sess
         "LiveContext pós-/clear não pode herdar filtro da transferência anterior"
     );
 }
+
+#[test]
+fn queued_rows_of_an_inline_transfer_hide_the_dossier_and_match_the_stripped_transcript() {
+    use hangar_conversation_transfer::{ConversationSource, Store, TransferPhase, TransferRecord};
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let source = home.join("source.jsonl");
+    let source_bytes = encoded(&[
+        json!({"uuid":"u1","parentUuid":null,"type":"user","timestamp":"2026-12-02T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Antes da troca"}]}}),
+    ]);
+    std::fs::write(&source, &source_bytes).unwrap();
+    let kimi_dir = home.join("kimi-sessions/h/session_99999999-9999-4999-8999-999999999999/agents/main");
+    std::fs::create_dir_all(&kimi_dir).unwrap();
+    let kimi_path = kimi_dir.join("wire.jsonl");
+    let dossier = "<hangar-handoff-context transfer_id=\"55555555-5555-4555-8555-555555555555\">\nDossiê da fila\n</hangar-handoff-context>";
+    let delivered = format!("{dossier}\n\nRode os testes");
+    std::fs::write(
+        &kimi_path,
+        encoded(&[
+            json!({"type":"context.append_message","time":1767225700000_i64,"message":{"id":"m1","role":"user","origin":{"kind":"user"},"content":[{"type":"text","text":delivered}]}}),
+        ]),
+    )
+    .unwrap();
+    let id = "55555555-5555-4555-8555-555555555555";
+    Store::new(home.join(".hangar/conversation-transfers"))
+        .save(&TransferRecord {
+            id: id.into(),
+            name: "sess-fila".into(),
+            source_life: "k:key-fila".into(),
+            phase: TransferPhase::Complete,
+            source: Some(ConversationSource {
+                path: source.to_string_lossy().into_owned(),
+                provider: "claude".into(),
+                digest: sha(&source_bytes),
+                selected_uuids: vec!["u1".into()],
+            }),
+            origin_meta: json!({"provider":"claude","key":"key-fila"}),
+            destination_meta: Some(json!({"provider":"kimi","key":"key-fila","lifecycle_id":"k:key-fila"})),
+            boundary: None,
+            error_code: None,
+            inline_pending: None,
+        })
+        .unwrap();
+    // Uma linha já entregue (o transcript a confirma, sem `confirmed` na fila) e outra ainda esperando.
+    let queue = home.join("queue.jsonl");
+    std::fs::write(
+        &queue,
+        encoded(&[
+            json!({"id":"q1","text":delivered,"ts":1767225690.0,"delivered":true}),
+            json!({"id":"q2","text":format!("{dossier}\n\nOutro pedido"),"ts":1767225800.0,"delivered":false}),
+        ]),
+    )
+    .unwrap();
+    let info = InternalInfo {
+        provider: "kimi".into(),
+        jsonl: Some(kimi_path),
+        session_key: "session_99999999-9999-4999-8999-999999999999".into(),
+        history: json!({"queue": queue}),
+        headless: false,
+        lifecycle_id: Some("k:key-fila".into()),
+        cwd: None,
+    };
+    let events = published_history(home, "sess-fila", &info, 20).unwrap().expect("histórico composto do Kimi");
+    let texts: Vec<&str> = events.iter().filter_map(|e| e.text.as_deref()).collect();
+    assert_eq!(texts, ["Antes da troca", "Rode os testes", "Outro pedido"]);
+    assert_eq!(events.last().map(|e| e.id.as_str()), Some("queued-q2"));
+}

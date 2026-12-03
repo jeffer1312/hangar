@@ -41,6 +41,24 @@ fn strip_inline_event(event: &mut ChatEvent) {
     }
 }
 
+/// A fila guarda a mensagem com o dossiê na frente: a chave do texto cru também confirma a linha dela.
+fn commit_inline_keys(event: &ChatEvent, committed: &mut HashMap<String, f64>) {
+    if event.kind != ChatKind::UserMsg {
+        return;
+    }
+    let Some(text) = event.text.as_deref() else { return };
+    if hangar_conversation_transfer::strip_inline_dossier(text) == text {
+        return;
+    }
+    let ts = event.ts.unwrap_or(0.);
+    for key in crate::transcript::history::chaves_de_commit(text) {
+        let value = committed.entry(key).or_default();
+        if ts > *value {
+            *value = ts;
+        }
+    }
+}
+
 fn inline_life_matches(dest_meta: &Value, lifecycle_id: Option<&str>) -> bool {
     let dest_key = dest_meta["key"].as_str().filter(|s| !s.is_empty());
     let dest_life = dest_meta["lifecycle_id"].as_str().filter(|s| !s.is_empty());
@@ -60,22 +78,20 @@ fn inline_life_matches(dest_meta: &Value, lifecycle_id: Option<&str>) -> bool {
 
 fn bind_inline_boundary(home: &Path, id: &str, conversation: &str, path: &Path) -> Option<Value> {
     let st = hangar_conversation_transfer::Store::new(store(home));
-    let mut record = st.load(id).ok()??;
-    if record.boundary.is_some() {
-        return serde_json::to_value(record).ok();
-    }
-    record.boundary = Some(hangar_conversation_transfer::ImportBoundary {
-        thread_id: conversation.to_owned(),
-        rollout_path: path.to_string_lossy().into_owned(),
-        min_offset: 0,
-        imported_item_ids: Vec::new(),
-        prefix_digest: None,
-    });
-    if st.save(&record).is_ok() {
-        serde_json::to_value(record).ok()
-    } else {
-        None
-    }
+    // Sob a trava do registro: gravar uma cópia lida antes devolveria o dossiê que a entrada já consumiu.
+    let record = st
+        .bind_boundary(
+            id,
+            hangar_conversation_transfer::ImportBoundary {
+                thread_id: conversation.to_owned(),
+                rollout_path: path.to_string_lossy().into_owned(),
+                min_offset: 0,
+                imported_item_ids: Vec::new(),
+                prefix_digest: None,
+            },
+        )
+        .ok()??;
+    serde_json::to_value(record).ok()
 }
 
 fn latest_inline_for_session(
@@ -346,6 +362,7 @@ fn read_inline_transfer(row: &SessionRow, home: &Path, info: &InternalInfo, limi
                 let mut events = parser.feed(&line, pos);
                 for event in &mut events {
                     event.ts = Some(event.ts.filter(|t| *t != 0.).unwrap_or(previous));
+                    commit_inline_keys(event, &mut committed);
                     strip_inline_event(event);
                 }
                 super::absorb(events, previous, pos, &mut items, &mut committed);
@@ -355,6 +372,7 @@ fn read_inline_transfer(row: &SessionRow, home: &Path, info: &InternalInfo, limi
             let mut flushed = parser.flush();
             for event in &mut flushed {
                 event.ts = Some(event.ts.filter(|t| *t != 0.).unwrap_or(previous));
+                commit_inline_keys(event, &mut committed);
                 strip_inline_event(event);
             }
             if !flushed.is_empty() {
@@ -365,7 +383,12 @@ fn read_inline_transfer(row: &SessionRow, home: &Path, info: &InternalInfo, limi
         })?,
         _ => (Vec::new(), HashMap::new(), previous),
     };
+    let queued_from = items.len();
     super::merge_queue(info, &mut items, &committed, previous, start)?;
+    // A linha da fila guarda o texto com o dossiê; a bolha pendente mostra só o que a pessoa escreveu.
+    for (_, _, event) in &mut items[queued_from..] {
+        strip_inline_event(event);
+    }
     retain_latest(&mut items, limit);
     old.extend(items.into_iter().map(|(_, _, event)| event));
     let cut = old.len().saturating_sub(limit);

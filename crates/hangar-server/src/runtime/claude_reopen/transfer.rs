@@ -56,14 +56,39 @@ pub(crate) struct Request {
     #[serde(default)]
     pub when_idle: bool,
 }
+
+/// Destino da transferência; validação e despacho leem a mesma classificação.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Claude,
+    Codex,
+    Antigravity,
+    Kimi,
+}
+
+fn target(credential_id: &str) -> Option<Target> {
+    [
+        ("claude:", Target::Claude),
+        ("codex:", Target::Codex),
+        ("antigravity:", Target::Antigravity),
+        ("kimi:", Target::Kimi),
+    ]
+    .into_iter()
+    .find_map(|(prefix, target)| {
+        credential_id
+            .strip_prefix(prefix)
+            .is_some_and(|rest| !rest.trim().is_empty())
+            .then_some(target)
+    })
+}
+
 impl Request {
+    fn target(&self) -> Option<Target> {
+        target(&self.credential_id)
+    }
+
     pub(crate) fn valid(&self) -> bool {
-        let valid_target = ["claude:", "codex:", "antigravity:", "kimi:"].iter().any(|prefix| {
-            self.credential_id
-                .strip_prefix(prefix)
-                .is_some_and(|rest| !rest.trim().is_empty())
-        });
-        valid_target
+        self.target().is_some()
             && !self.source_life.is_empty()
             && !self.source_jsonl.is_empty()
             && self.model.as_ref().is_none_or(|m| !m.trim().is_empty())
@@ -174,10 +199,22 @@ fn strip_inline_from_normalized_line(line: &str) -> Result<String, TransferError
     Ok(encoded)
 }
 
+/// O dossiê inline vai no texto do primeiro pedido; achar o id dele no transcript prova que a
+/// conversa atual é a que recebeu a transferência. O transcript é JSON, com as aspas escapadas.
+fn carries_inline_dossier(transcript: &str, transfer_id: &str) -> bool {
+    [
+        format!("transfer_id=\\\"{transfer_id}\\\""),
+        format!("transfer_id=\"{transfer_id}\""),
+    ]
+    .iter()
+    .any(|needle| transcript.contains(needle.as_str()))
+}
+
 fn find_previous_transfer(
     store: &Store,
     name: &str,
     provider: crate::session_open::AgentProvider,
+    source: &Path,
     sid: &str,
     lifecycle_id: &str,
     codex_home: Option<&str>,
@@ -208,17 +245,32 @@ fn find_previous_transfer(
     if matches!(provider, P::Antigravity | P::Kimi) {
         let base_life = hangar_api::session::runtime_key(Some(lifecycle_id))
             .map(|key| format!("k:{key}"));
+        let mut transcript: Option<String> = None;
         for candidate in [Some(lifecycle_id), base_life.as_deref()] {
             let Some(life) = candidate.filter(|s| !s.is_empty()) else {
                 continue;
             };
-            if let Some(record) = store.for_session(name, Some(life), None, None, false)?
-                && eligible(&record)
-                && record
-                    .boundary
-                    .as_ref()
-                    .is_none_or(|b| b.thread_id.is_empty() || b.thread_id == sid)
-            {
+            let Some(record) = store.for_session(name, Some(life), None, None, false)? else {
+                continue;
+            };
+            if !eligible(&record) {
+                continue;
+            }
+            // `k:K` ignora a geração: sem fronteira, outra conversa da mesma chave herdaria o histórico.
+            let same_conversation = match record.boundary.as_ref() {
+                Some(b) if !b.thread_id.is_empty() => b.thread_id == sid,
+                // Dossiê ainda não entregue vai para a conversa que estiver nesta chave.
+                _ if record.inline_pending.is_some() => true,
+                _ => {
+                    let text = transcript.get_or_insert_with(|| {
+                        std::fs::read(source)
+                            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                            .unwrap_or_default()
+                    });
+                    carries_inline_dossier(text.as_str(), &record.id)
+                }
+            };
+            if same_conversation {
                 return Ok(Some(record));
             }
         }
@@ -242,7 +294,8 @@ fn compose_source_bytes(
     use crate::session_open::AgentProvider as P;
     use hangar_conversation_transfer::SourceProvider as SP;
 
-    let previous = find_previous_transfer(store, name, provider, sid, lifecycle_id, codex_home)?;
+    let previous =
+        find_previous_transfer(store, name, provider, source, sid, lifecycle_id, codex_home)?;
 
     match provider {
         P::Claude => {
@@ -1174,14 +1227,19 @@ impl RuntimeRegistry {
             return Err(error("session_transfer_source_changed"));
         }
         let canonical = permission(&current)?;
-        if request.credential_id.starts_with("claude:") {
-            return self.transfer_to_claude(name,request,service,models,store,current,source,canonical,cached_only).await;
-        }
-        if request.credential_id.starts_with("antigravity:") {
-            return self.transfer_to_antigravity(name,request,service,store,current,source,canonical,cached_only).await;
-        }
-        if request.credential_id.starts_with("kimi:") {
-            return self.transfer_to_kimi(name,request,service,store,current,source,canonical,cached_only).await;
+        match request.target() {
+            Some(Target::Claude) => {
+                return self.transfer_to_claude(name,request,service,models,store,current,source,canonical,cached_only).await;
+            }
+            Some(Target::Antigravity) => {
+                return self.transfer_to_antigravity(name,request,service,store,current,source,canonical,cached_only).await;
+            }
+            Some(Target::Kimi) => {
+                return self.transfer_to_kimi(name,request,service,store,current,source,canonical,cached_only).await;
+            }
+            Some(Target::Codex) => {}
+            // Quem chama já passou por `valid`; destino desconhecido nunca cai no Codex.
+            None => return Err(error("session_transfer_unknown_account").with_status(400)),
         }
         let (permission, collaboration) = map_to_codex_permission(canonical);
         let (account, codex_version) = check_target(&service, &request.credential_id, cached_only).await?;
@@ -2457,6 +2515,22 @@ esac
     }
 
     #[test]
+    fn dispatch_and_validation_classify_the_same_target() {
+        for (cred, expected) in [
+            ("claude:/home/u/.claude", Some(Target::Claude)),
+            ("codex:/home/u/.codex", Some(Target::Codex)),
+            ("antigravity:/home/u/.gemini", Some(Target::Antigravity)),
+            ("kimi:managed:kimi-code", Some(Target::Kimi)),
+            ("pi:/x", None),
+            ("codex: ", None),
+        ] {
+            assert_eq!(target(cred), expected, "{cred}");
+            let body = json!({"credential_id":cred,"source_life":"k:key","source_jsonl":"/source.jsonl"});
+            assert_eq!(serde_json::from_value::<Request>(body).unwrap().valid(), expected.is_some(), "{cred}");
+        }
+    }
+
+    #[test]
     fn transfer_body_accepts_all_four_harness_credential_prefixes() {
         for cred in [
             "claude:/home/u/.claude",
@@ -2821,6 +2895,74 @@ esac
         assert!(kimi_text.contains("\"subtype\":\"hangar_handoff\""), "Kimi deve incluir marcador handoff: {kimi_text}");
         assert!(kimi_text.contains("Conclua o módulo D"), "Kimi deve incluir turno novo: {kimi_text}");
         assert!(!kimi_text.contains("DOSSIE_KIMI"), "Kimi deve remover dossiê inline: {kimi_text}");
+    }
+
+    #[test]
+    fn boundaryless_kimi_transfer_is_not_inherited_by_another_conversation_of_the_same_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let store = Store::new(home.join(".hangar/conversation-transfers"));
+        let kimi_key = "abcdef0123456789abcdef0123456789";
+        let transfer_id = "44444444-4444-4444-8444-444444444444";
+        store
+            .save(&TransferRecord {
+                id: transfer_id.into(),
+                name: "sess-kimi".into(),
+                source_life: "k:old".into(),
+                phase: TransferPhase::Complete,
+                source: Some(hangar_conversation_transfer::ConversationSource {
+                    path: home.join("prev.jsonl").to_string_lossy().into_owned(),
+                    provider: "claude".into(),
+                    digest: digest(b"prev"),
+                    selected_uuids: vec!["u1".into()],
+                }),
+                origin_meta: json!({"provider":"claude","model":"opus","key":"old"}),
+                destination_meta: Some(json!({"provider":"kimi","model":"kimi-k3.1","key":kimi_key,"lifecycle_id":format!("k:{kimi_key}")})),
+                boundary: None,
+                error_code: None,
+                inline_pending: None,
+            })
+            .unwrap();
+        // Outra geração da mesma chave: só a busca por `k:K` alcança o registro.
+        let life = format!("k:{kimi_key}:g:2");
+        let find = |path: &Path, sid: &str| {
+            find_previous_transfer(
+                &store,
+                "sess-kimi",
+                crate::session_open::AgentProvider::Kimi,
+                path,
+                sid,
+                &life,
+                None,
+            )
+            .unwrap()
+            .map(|record| record.id)
+        };
+        let user_row = |text: &str| {
+            format!(
+                "{}\n",
+                json!({"type":"context.append_message","time":1767225700000_i64,"message":{"id":"m1","role":"user","origin":{"kind":"user"},"content":[{"type":"text","text":text}]}})
+            )
+        };
+
+        let other = home.join("other.jsonl");
+        std::fs::write(&other, user_row("Conversa nova sem dossiê")).unwrap();
+        assert_eq!(find(&other, "session_other"), None, "outra conversa da chave não herda o histórico");
+
+        let landed = home.join("landed.jsonl");
+        let prompt = format!(
+            "<hangar-handoff-context transfer_id=\"{transfer_id}\">\nDOSSIE\n</hangar-handoff-context>\n\nSiga"
+        );
+        std::fs::write(&landed, user_row(&prompt)).unwrap();
+        assert_eq!(find(&landed, "session_landed").as_deref(), Some(transfer_id));
+
+        // Dossiê ainda não entregue: a conversa atual da chave é a que vai recebê-lo.
+        assert!(
+            store
+                .set_inline_pending(transfer_id, format!("<hangar-handoff-context transfer_id=\"{transfer_id}\">\n</hangar-handoff-context>"))
+                .unwrap()
+        );
+        assert_eq!(find(&other, "session_other").as_deref(), Some(transfer_id));
     }
 
     #[test]

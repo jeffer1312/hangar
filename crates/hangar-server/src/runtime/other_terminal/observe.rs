@@ -184,11 +184,17 @@ pub(super) fn read(
     if target.provider == hangar_transcript::Provider::Kimi
         && let Ok(facts) = cache.kimi_wire.read(&target.transcript).cloned()
     {
-        kimi_limit_error = facts.limit_error.clone();
+        // Erro gravado antes deste processo nascer é da vida anterior: a mesma conversa retomada não pede outra troca.
+        kimi_limit_error = facts
+            .limit_error
+            .clone()
+            .filter(|_| facts.limit_error_ms.is_none_or(|ms| ms / 1000.0 >= target.agent_birth));
         let config = cache.kimi_config.get(&target.dirs.kimi_home.join("config.toml"), |bytes| {
             std::str::from_utf8(bytes).ok()?.parse().ok()
         });
-        kimi_account = super::kimi_status::credential_id(&facts, config);
+        // O limite é da conta do modelo ativo quando o erro foi gravado, não do escolhido depois.
+        let alias = if kimi_limit_error.is_some() { facts.limit_error_alias.as_deref() } else { facts.alias.as_deref() };
+        kimi_account = super::kimi_status::credential_id(alias, config);
     }
     Ok(Observation {
         state,
