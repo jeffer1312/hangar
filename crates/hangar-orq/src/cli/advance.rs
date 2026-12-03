@@ -94,7 +94,9 @@ fn passes(d: &Path, cfg: &Value) -> Result<Vec<String>, Failure> {
     let result = locked_passes(d, cfg, &again, &lock_path, &lock);
     // Fechar não basta: um filho que outra thread acabou de criar divide este descritor até o exec,
     // e com ele a trava, e a passada seguinte a acharia presa.
-    lock.unlock()?;
+    if let Err(error) = lock.unlock() {
+        follow::journal_or_warn(d, &format!("advance: lock not released before closing: {error}"));
+    }
     result
 }
 
