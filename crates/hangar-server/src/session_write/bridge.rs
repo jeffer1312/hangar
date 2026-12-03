@@ -39,12 +39,11 @@ pub async fn delete(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     let (children, unchecked) = children_to_stop(&st, &name, owner).await;
     // A chave antes do kill (depois dele o pane não a diz mais); os arquivos do cofre saem só no sucesso.
     let vault_files = crate::vault::files::before_close(&st, &name).await;
-    let closed_key = listed_key(&st, &name).await;
     if let Some(closed) = runtime.close_other(&name).await {
         match closed {
             Ok(body) => {
                 if let Some(files) = vault_files { files.done(); }
-                forget_session_indexes(&st, &name, closed_key.as_deref());
+                forget_session_indexes(&st, &name);
                 closed_line(&st, &name, owner, req.headers(), peer);
                 let mut stopped = unchecked;
                 stopped.extend(stop_children(&st, children).await);
@@ -105,7 +104,7 @@ pub async fn delete(State(st): State<Arc<AppState>>, ConnectInfo(peer): ConnectI
     let mut leave = match st.groups.clone() { Some(groups) => leave_stopping_children(&st, &groups, &name, "session_closed", children).await, None => Vec::new() };
     leave.extend(unchecked);
     crate::groups::link_orphans::closed(&st, &name).await;
-    cleanup.extend(after_close(&st, &name, closed_key.as_deref()).await);
+    cleanup.extend(after_close(&st, &name).await);
     let mut response = super::json_response(StatusCode::OK, json!({"ok": true, "warning": null}));
     crate::routes::cors(req.headers(), response.headers_mut());
     with_warnings(&name, response, leave, cleanup).await
@@ -161,19 +160,10 @@ async fn listed_transcript(st: &AppState, name: &str) -> Option<std::path::PathB
     st.list.discovered_session(name).await.ok().flatten().and_then(|(row, _)| row.jsonl).map(std::path::PathBuf::from)
 }
 
-/// Chave do spec da sessão antes do encerramento (para limpar `DESCRIPTIONS` e `OPEN` mesmo em sessão com terminal).
-async fn listed_key(st: &AppState, name: &str) -> Option<String> {
-    let life = st.list.discovered_session(name).await.ok().flatten().and_then(|(row, _)| row.lifecycle_id);
-    crate::dictation::rename_suggestion::key_of(st, name, life.as_deref()).await
-}
-
-fn forget_session_indexes(st: &AppState, name: &str, key: Option<&str>) {
+/// O spec da sessão fechada fica no disco (retomada): descrição e sugestão saem só com ele, em `record::remove`.
+fn forget_session_indexes(st: &AppState, name: &str) {
     st.side.hubs.forget_pages(name);
     crate::dictation::rename_suggestion::forget_pane_key(name);
-    if let (Some(dirs), Some(key)) = (st.list.env().dirs.as_ref(), key) {
-        crate::session_description::forget(&dirs.home, key);
-        crate::dictation::rename_suggestion::forget(&dirs.home, key);
-    }
 }
 
 /// As descendentes ligadas que o fechamento para: só no fechamento do dono, porque o convidado alcança a
@@ -286,7 +276,7 @@ fn close_line_by(name: &str, owner: bool, headers: &axum::http::HeaderMap, peer:
 
 /// Depois de o Rust encerrar a sessão: revoga os convites e some da lista. A saída do grupo é de quem chamou.
 /// Devolve os avisos do que falhou: o fechamento segue, e a pessoa fica sabendo.
-async fn after_close(st: &Arc<AppState>, name: &str, key: Option<&str>) -> Vec<Value> {
+async fn after_close(st: &Arc<AppState>, name: &str) -> Vec<Value> {
     let mut warnings = Vec::new();
     if let Some(share) = st.share.clone() {
         match share.store.revoke_session(name, None) {
@@ -305,7 +295,7 @@ async fn after_close(st: &Arc<AppState>, name: &str, key: Option<&str>) -> Vec<V
         tracing::error!(session = %name, code = "loop_forget_failed", kind = ?error.kind(), "loop da sessão encerrada não saiu");
         warnings.push(cleanup_failed(st, name, "loop_forget_failed", "o loop da sessão encerrada não saiu"));
     }
-    forget_session_indexes(st, name, key);
+    forget_session_indexes(st, name);
     st.list.forget(name);
     st.list.invalidate();
     warnings

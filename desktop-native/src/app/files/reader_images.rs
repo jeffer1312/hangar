@@ -44,30 +44,14 @@ impl ReaderImages {
         Self { cache: Arc::default(), budget, in_use, fetches: Arc::new(tokio::sync::Semaphore::new(4)) }
     }
 
-    fn finish(state: &std::sync::Mutex<State>, budget: usize, in_use: Duration, key: &str, target: &LoadedImage,
-        result: Result<Arc<RenderImage>, gpui_kit::ImageCacheError>) {
-        let cost = match &result {
-            Ok(image) => crate::media::image_bytes(image),
-            Err(_) => ERROR_BYTES,
-        };
-        if let Ok(mut slot) = target.lock() { *slot = Some(result); }
-        let Ok(mut guard) = state.lock() else { return };
-        let state = &mut *guard;
-        let Some(entry) = state.entries.get_mut(key) else {
-            // A entrada já saiu do cache (ex.: aba fechada ou evicted): devolve a imagem para o atlas soltar.
-            if let Ok(mut slot) = target.lock() && let Some(Ok(image)) = slot.take() { state.evicted.push(image); }
-            return;
-        };
-        if !Arc::ptr_eq(&entry.loaded, target) { return; }
-        state.bytes = state.bytes.saturating_sub(entry.bytes).saturating_add(cost);
-        entry.bytes = cost;
-        state.tick += 1;
-        entry.touched = state.tick;
+    /// Expulsa as menos recentes até caber no teto, poupando `keep` e as desenhadas há menos de `in_use`. Diz se ainda
+    /// passou do teto (só por imagens na tela).
+    fn evict(state: &mut State, budget: usize, in_use: Duration, keep: Option<&str>) -> bool {
         while state.bytes > budget {
             let Some(victim) = state.entries.iter()
-                .filter(|(k, e)| k.as_str() != key && e.bytes > 0 && e.drawn.elapsed() >= in_use)
+                .filter(|(k, e)| Some(k.as_str()) != keep && e.bytes > 0 && e.drawn.elapsed() >= in_use)
                 .min_by_key(|(_, e)| e.touched)
-                .map(|(k, _)| k.clone()) else { break };
+                .map(|(k, _)| k.clone()) else { return true };
             if let Some(old) = state.entries.remove(&victim) {
                 state.bytes = state.bytes.saturating_sub(old.bytes);
                 if let Ok(slot) = old.loaded.lock() && let Some(Ok(image)) = slot.as_ref() {
@@ -75,6 +59,35 @@ impl ReaderImages {
                 }
             }
         }
+        false
+    }
+
+    /// A poda de novo, depois que a proteção das imagens na tela venceu.
+    pub fn trim(&self) {
+        if let Ok(mut state) = self.cache.lock() { Self::evict(&mut state, self.budget, self.in_use, None); }
+    }
+
+    /// Diz se o cache ficou acima do teto por imagens na tela: quem chama agenda um `trim` para depois de `in_use`.
+    fn finish(state: &std::sync::Mutex<State>, budget: usize, in_use: Duration, key: &str, target: &LoadedImage,
+        result: Result<Arc<RenderImage>, gpui_kit::ImageCacheError>) -> bool {
+        let cost = match &result {
+            Ok(image) => crate::media::image_bytes(image),
+            Err(_) => ERROR_BYTES,
+        };
+        if let Ok(mut slot) = target.lock() { *slot = Some(result); }
+        let Ok(mut guard) = state.lock() else { return false };
+        let state = &mut *guard;
+        let Some(entry) = state.entries.get_mut(key) else {
+            // A entrada já saiu do cache (ex.: aba fechada ou evicted): devolve a imagem para o atlas soltar.
+            if let Ok(mut slot) = target.lock() && let Some(Ok(image)) = slot.take() { state.evicted.push(image); }
+            return false;
+        };
+        if !Arc::ptr_eq(&entry.loaded, target) { return false; }
+        state.bytes = state.bytes.saturating_sub(entry.bytes).saturating_add(cost);
+        entry.bytes = cost;
+        state.tick += 1;
+        entry.touched = state.tick;
+        Self::evict(state, budget, in_use, Some(key))
     }
 
     fn read_local(root: &Path, path: &str) -> Result<Vec<u8>, String> {
@@ -133,8 +146,12 @@ impl ReaderImages {
                             .await.ok().flatten().ok_or_else(|| tr(UNREADABLE_PICTURE)),
                         Err(error) => Err(error),
                     }.map_err(|error| gpui_kit::ImageCacheError::Io(Arc::new(std::io::Error::other(error))));
-                    Self::finish(&cache_ref, budget, in_use, &key_owned, &target, result);
+                    let over = Self::finish(&cache_ref, budget, in_use, &key_owned, &target, result);
                     let _ = tx.send(Envelope { connection, selection: None, payload: Payload::FileView(FileReply::ReaderImageReady(id)) }).await;
+                    if over {
+                        tokio::time::sleep(in_use).await;
+                        let _ = tx.send(Envelope { connection, selection: None, payload: Payload::FileView(FileReply::ReaderImagesTrim(id)) }).await;
+                    }
                 });
                 state.entries.insert(key, Entry { loaded: loaded.clone(), bytes: 0, touched: tick, drawn: Instant::now() });
                 loaded
@@ -306,6 +323,13 @@ mod tests {
         let state = images.cache.lock().unwrap();
         assert_eq!(state.entries.len(), 3);
         assert!(state.evicted.is_empty());
+        drop(state);
+        // A proteção venceu (nenhuma desenhada de novo): a poda agendada volta ao teto.
+        ReaderImages { in_use: Duration::ZERO, ..images.clone() }.trim();
+        let state = images.cache.lock().unwrap();
+        assert!(state.bytes <= 2048);
+        assert_eq!(state.entries.len(), 2);
+        assert_eq!(state.evicted.len(), 1);
         drop(state);
         drop(mapper);
         std::fs::remove_dir_all(root).unwrap();

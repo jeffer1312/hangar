@@ -280,7 +280,6 @@ impl AppState {
             diag: crate::diag::DiagClient::new(),
         };
         mods.bind_hubs(side.hubs.downgrade());
-        list.bind_hubs(side.hubs.downgrade());
         let diag = side.diag.clone();
         let state = Arc::new(crate::state::live::StateEnv::new(terminal.clone(), list.clone(), diag.clone()));
         list.set_permissions(state.permissions.clone());

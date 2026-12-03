@@ -105,6 +105,9 @@ impl Hangar {
         self.close_tab_preview(cx);
         if let Some(old) = self.tab_preview_wallpaper.take() { cx.drop_image(old, Some(window)); }
         self.tab_preview_wallpaper_loading = false;
+        // Fundo que ainda carregava não volta com a janela escondida: a volta da bandeja carrega de novo.
+        self.backdrop_seq += 1;
+        self.backdrop_pending = false;
         self.set_backdrop(None, window, cx);
         if let Some(old) = crate::effects::clear() { cx.drop_image(old, Some(window)); }
         self.prune_session_media(None, window, cx);

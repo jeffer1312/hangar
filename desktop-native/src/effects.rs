@@ -19,10 +19,14 @@ type Entry = ((BackgroundEffect, bool), Arc<RenderImage>);
 struct Cached {
     digest: [u8; 32],
     entry: Option<Entry>,
+    /// Sobe a cada `clear`: decodificação que começou antes não grava por cima da limpeza.
+    generation: u64,
 }
 
 /// Retém apenas a variante ativa e o digest SHA-256 do arquivo fonte (sem segurar os bytes crus nem variantes antigas).
-static CACHE: Mutex<Cached> = Mutex::new(Cached { digest: [0; 32], entry: None });
+static CACHE: Mutex<Cached> = Mutex::new(Cached { digest: [0; 32], entry: None, generation: 0 });
+/// Uma decodificação por vez; a interface só pega o `CACHE`, que nunca fica preso esperando uma.
+static LOADING: Mutex<()> = Mutex::new(());
 
 fn key(effect: BackgroundEffect, light: bool) -> (BackgroundEffect, bool) {
     (effect, light && !matches!(effect, BackgroundEffect::None | BackgroundEffect::Dither))
@@ -41,11 +45,18 @@ pub fn load(path: &Path, effect: BackgroundEffect, light: bool) -> Result<Arc<Re
     if bytes.len() as u64 > crate::media::BACKDROP_MAX_BYTES { return Err("backdrop_too_big"); }
     let digest = sha256(&bytes);
     let key = key(effect, light);
-    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if cache.digest == digest && let Some((k, image)) = &cache.entry && *k == key { return Ok(image.clone()); }
+    let _loading = LOADING.lock().unwrap_or_else(|e| e.into_inner());
+    let generation = {
+        let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.digest == digest && let Some((k, image)) = &cache.entry && *k == key { return Ok(image.clone()); }
+        cache.generation
+    };
     let image = crate::media::decode(&bytes, 2560, 2560, Some(key)).ok_or("backdrop_invalid")?;
-    cache.digest = digest;
-    cache.entry = Some((key, image.clone()));
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.generation == generation {
+        cache.digest = digest;
+        cache.entry = Some((key, image.clone()));
+    }
     Ok(image)
 }
 
@@ -53,6 +64,7 @@ pub fn load(path: &Path, effect: BackgroundEffect, light: bool) -> Result<Arc<Re
 pub fn clear() -> Option<Arc<RenderImage>> {
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     cache.digest = [0; 32];
+    cache.generation += 1;
     cache.entry.take().map(|(_, image)| image)
 }
 

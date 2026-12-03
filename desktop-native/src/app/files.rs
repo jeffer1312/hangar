@@ -69,6 +69,7 @@ pub(super) enum FileReply {
     Picture(u64, Result<Arc<RenderImage>, Failure>),
     Link(u64, String),
     ReaderImageReady(u64),
+    ReaderImagesTrim(u64),
     Refresh(u64, u64, bool, Result<Content, Failure>),
 }
 
@@ -376,6 +377,14 @@ impl Hangar {
                     }
                 }
                 cx.notify();
+                return;
+            }
+            // Sem refazer o layout: o que ainda está na tela não é pedido de novo só por causa da poda.
+            FileReply::ReaderImagesTrim(id) => {
+                if let Some(doc) = self.files.tabs.iter().find(|tab| tab.id == id).and_then(|tab| tab.content.as_ref()?.as_ref().ok()) {
+                    doc.reader_images.trim();
+                    doc.reader_images.drop_evicted(window, cx);
+                }
                 return;
             }
             FileReply::Picture(id, result) => {

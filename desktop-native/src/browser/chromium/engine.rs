@@ -229,6 +229,8 @@ fn decode_png_into(bytes: &[u8], pixels: &mut Vec<u8>) -> Result<(u32, u32), Str
     let (width, height) = decoder.dimensions();
     let count = (width as usize).checked_mul(height as usize).ok_or("quadro PNG grande demais")?;
     let rgba_len = count.checked_mul(4).ok_or("quadro PNG grande demais")?;
+    // O mesmo teto que o decodificador do `image` aplica sozinho, antes de alocar.
+    if rgba_len > 512 * 1024 * 1024 { return Err("quadro PNG grande demais".into()); }
     match decoder.color_type() {
         ColorType::Rgba8 => {
             pixels.resize(rgba_len, 0);

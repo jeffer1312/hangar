@@ -954,6 +954,8 @@ pub struct Hangar {
     /// Arquivos citados na conversa conferidos no servidor: os que não abrem ficam sem chip.
     cites: CiteCheck,
     render_tick: u64,
+    /// `render_tick` no começo do desenho da conversa: o `rich` tocado depois dele está neste quadro.
+    rich_frame: u64,
     preview_drop_epoch: u64,
     preview_drop_scheduled: bool,
     visible_preview: Preview,
@@ -1453,7 +1455,7 @@ impl Hangar {
             hangar_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), member_asks: HashMap::new(), own_question_context: None, plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), kept_expanded: HashMap::new(), orq_days: HashSet::new(),
-            table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), sent_picks: HashMap::new(), lettered_send_empty: true, live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0,
+            table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), sent_picks: HashMap::new(), lettered_send_empty: true, live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0, rich_frame: 0,
             preview_drop_epoch: 0, preview_drop_scheduled: false,
             visible_preview: Preview::default(), preview_cache: PreviewSource::default(), preview_tick_epoch: 0, preview_tick_scheduled: false,
             preview_last_tick: None, preview_carry: 0., preview_deadline: None,
@@ -4997,19 +4999,13 @@ impl Hangar {
 
     /// Retém em `media`, `media_reveal` e `full_images` só o que pertence à sessão `keep` (`None` limpa tudo).
     pub(super) fn prune_session_media(&mut self, keep: Option<&SessionKey>, window: &mut Window, cx: &mut Context<Self>) {
-        let evicted = match keep {
-            Some(key) => self.media.retain(|(owner, _)| owner == key),
-            None => self.media.clear(),
-        };
-        for image in evicted { cx.drop_image(image, Some(window)); }
-        let full_evicted = match keep {
-            Some(key) => self.full_images.borrow_mut().retain(|(owner, _)| owner == key),
-            None => self.full_images.borrow_mut().clear(),
-        };
+        let kept = |owner: &SessionKey| keep.is_some_and(|key| owner == key);
+        for image in self.media.retain(|(owner, _)| kept(owner)) { cx.drop_image(image, Some(window)); }
+        let full_evicted = self.full_images.borrow_mut().retain(|(owner, _)| kept(owner));
         for image in full_evicted { cx.drop_image(image, Some(window)); }
         let mut reveal_drop = Vec::new();
         self.media_reveal.retain(|(owner, _), (_, _, frames)| {
-            if keep.is_some_and(|key| owner == key) { return true; }
+            if kept(owner) { return true; }
             reveal_drop.extend(frames.drain(..));
             false
         });
@@ -5028,8 +5024,12 @@ impl Hangar {
             }
             return rich.view.clone();
         }
+        // Só sai quem não foi pedido neste desenho: expulsar um que o mesmo quadro ainda pede refaria o markdown a cada quadro.
         if self.rich.len() >= RICH_MAX {
-            if let Some(old) = self.rich.iter().min_by_key(|(_, v)| v.touched).map(|(id, _)| id.clone()) { self.rich.remove(&old); }
+            let frame = self.rich_frame;
+            if let Some(old) = self.rich.iter().filter(|(_, v)| v.touched <= frame).min_by_key(|(_, v)| v.touched).map(|(id, _)| id.clone()) {
+                self.rich.remove(&old);
+            }
         }
         let view = cx.new(|cx| TextViewState::markdown(&source, cx));
         api::open_trace(|| format!("markdown start {row} {} bytes", source.len()));
@@ -8864,6 +8864,7 @@ impl Hangar {
     fn render_conversation_area(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // A miniatura só conta como vista quando a conversa é desenhada: guardada entre quadros, ela segue na tela.
         self.media.next_frame();
+        self.rich_frame = self.render_tick;
         api::open_trace(|| format!("conversation render rows={} loading={}", self.row_ids.len(), self.loading));
         if api::open_trace_on() { window.on_next_frame(|_, _| api::open_trace(|| "next frame".into())); }
         self.chat_open_rendered(window);

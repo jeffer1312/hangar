@@ -327,12 +327,13 @@ impl<K: Eq + Hash + Clone + std::fmt::Debug> MediaCache<K> {
         true
     }
 
-    /// Mantém apenas as chaves que satisfazem `keep` e devolve as imagens removidas para liberar do atlas da GPU.
+    /// Mantém apenas as chaves que satisfazem `keep` e devolve as imagens removidas para liberar do atlas da GPU. Busca
+    /// em curso fica (não pesa): sem ela, voltar à sessão antes da resposta buscaria a mesma imagem de novo.
     pub fn retain(&mut self, mut keep: impl FnMut(&K) -> bool) -> Vec<Arc<RenderImage>> {
         let mut evicted = Vec::new();
         let bytes = &mut self.bytes;
         self.map.retain(|key, entry| {
-            if keep(key) { return true; }
+            if keep(key) || matches!(entry.state, MediaState::Loading) { return true; }
             *bytes -= cost(&entry.state);
             if let MediaState::Image(image) = &entry.state { evicted.push(image.clone()); }
             false
@@ -354,6 +355,17 @@ mod tests {
     use core::prelude::v1::test;
 
     fn picture(side: u32) -> MediaState { MediaState::Image(Arc::new(RenderImage::new(vec![Frame::new(RgbaImage::new(side, side))]))) }
+
+    #[test]
+    fn retain_keeps_fetches_in_flight_so_coming_back_does_not_fetch_again() {
+        let mut cache = MediaCache::with_budget(1 << 20);
+        cache.start("carregando");
+        assert!(cache.insert("pronta", picture(4)).is_empty());
+        let dropped = cache.retain(|_| false);
+        assert_eq!(dropped.len(), 1, "a imagem pronta sai para o atlas soltar");
+        assert!(cache.contains(&"carregando"));
+        assert!(!cache.contains(&"pronta"));
+    }
 
     #[test]
     fn reveal_grows_from_the_center_and_ends_opaque() {
