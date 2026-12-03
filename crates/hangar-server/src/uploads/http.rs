@@ -48,8 +48,7 @@ fn modified_s(meta: &std::fs::Metadata) -> Option<f64> {
 }
 
 fn transcript_started_s(path: &std::path::Path) -> Option<f64> {
-    let meta = std::fs::metadata(path).ok()?;
-    let at = meta.created().or_else(|_| meta.modified()).ok()?;
+    let at = std::fs::metadata(path).ok()?.created().ok()?;
     at.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs_f64())
 }
 

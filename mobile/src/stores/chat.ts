@@ -163,8 +163,10 @@ export interface ChatApi {
   openAsk: (payload: AskQuestionPayload, piId?: string | null) => void;
   closeAsk: () => void;
   markAskDismissed: () => void;
+  // Geração da conversa (incrementada em reset/rebind) para descartar respostas atrasadas como `steerSession`.
+  generation: () => number;
   // Resposta do "mandar agora": marca as entregues e, com a fila já baixada, tira as bolhas na hora.
-  applySteer: (result: { promoted?: boolean; queued_ids?: string[] }) => void;
+  applySteer: (result: { promoted?: boolean; queued_ids?: string[] }, expectedGen?: number) => void;
   // Painel "Na fila". Entrar na edição devolve o texto do composer; toda saída dela passa por `dropQueueEdit`, que
   // deixa em `queueEditExit` o texto do campo (sem ele, o rascunho guardado).
   startQueueEdit: (id: string, draft: string) => string;
@@ -1049,7 +1051,9 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     return currentQueuePanel(s.queuePanel, s.events).entries;
   };
 
+  let convGen = 0;
   function resetConversation() {
+    convGen++;
     identity = undefined;
     histGen++;
     histAbort?.abort();
@@ -1077,6 +1081,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   }
 
   function rebindConversation() {
+    convGen++;
     histGen++;
     sseAttempt++;
     histAbort?.abort();
@@ -1274,9 +1279,11 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       useChatStore.setState({ askOpen: false, askPayload: null, ...(askPiId ? { askPiDismissed: askPiId, askPiId: null } : {}) });
     },
     showDeliveryFeedback,
+    generation: () => convGen,
     // O user_msg real só chega no fim do turno: sem tirar as "queued-" aqui, o chip seguia aceso
     // sobre uma fila que já foi.
-    applySteer(result) {
+    applySteer(result, expectedGen) {
+      if (replaceOnHistory || (expectedGen !== undefined && expectedGen !== convGen)) return;
       const sent = new Set(result.queued_ids ?? []);
       let events = useChatStore.getState().events;
       if (sent.size) events = events.map((e) => (sent.has(e.id) ? { ...e, queued_delivered: true } : e));

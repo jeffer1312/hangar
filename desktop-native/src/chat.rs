@@ -271,9 +271,14 @@ impl Chat {
         self.settled_tool = None;
         self.ask = None;
         self.ask_seen = false;
+        self.state.options = None;
+        self.state.interaction_id = None;
+        self.state.question = None;
         self.command_output.clear();
         self.turn_done = None;
         self.queue_server = None;
+        // Baixas da vida anterior saem agora; qualquer baixa recebida depois (durante o GET novo) sobrevive ao `replace_history`.
+        self.removed.clear();
         self.orphan_pages.extend(self.pending_pages.drain(..).map(|(p, _)| p.id));
     }
 
@@ -281,9 +286,9 @@ impl Chat {
     pub fn replace_history(&mut self, history: Vec<ChatEvent>) {
         let live = (self.preview.clone(), self.live_thinking.clone(), self.live_tool.clone(),
             self.settled_thinking.clone(), self.settled_tool.clone(), (self.preview_ended, self.preview_seen, self.thinking_ended, self.thinking_seen));
+        let history: Vec<_> = history.into_iter().filter(|e| !self.removed.contains(&e.id)).collect();
         self.events.clear();
         self.index.clear();
-        self.removed.clear();
         self.claimed_real.clear();
         self.unsynced = 0;
         self.version = next_version();
@@ -1052,15 +1057,26 @@ mod tests {
         let mut chat = Chat::default();
         chat.apply(event("user_msg", "claude-1", "oi"));
         chat.apply(event("assistant_msg", "claude-2", "olá"));
+        chat.state.options = Some(vec!["1. Sim".into(), "2. Não".into()]);
+        chat.state.interaction_id = Some("int-old".into());
+        chat.state.question = Some("Antiga?".into());
+        chat.retire("queued-old");
         chat.update_preview(Preview { text: "parcial".into(), ..Default::default() });
         chat.clear_transient();
         assert_eq!(chat.events.len(), 2, "mensagens permanecem visíveis durante a troca");
         assert!(chat.preview.text.is_empty());
+        assert!(chat.state.options.is_none());
+        assert!(chat.state.interaction_id.is_none());
+        assert!(chat.state.question.is_none());
 
+        // Baixa recebida enquanto o novo histórico está em voo filtra a entrada cancelada no replace_history;
+        // já a baixa da vida anterior (queued-old) foi descartada no clear_transient.
+        chat.retire("queued-cancelled");
         let divider = ChatEvent { kind: "handoff".into(), id: "handoff:t1".into(), ..Default::default() };
         chat.replace_history(vec![
             event("user_msg", "transfer:claude:claude-1", "oi"),
             event("assistant_msg", "transfer:claude:claude-2", "olá"),
+            event("user_msg", "queued-cancelled", "cancelada"),
             divider,
         ]);
         let ids: Vec<&str> = chat.events.iter().map(|e| e.id.as_str()).collect();

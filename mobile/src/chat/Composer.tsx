@@ -1360,7 +1360,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
     try {
       const server = useServers.getState().servers.find((s) => s.id === serverId);
       if (!server) { setError(m.chat_servidor_removido()); return; }
-      chat.applySteer(await steerSession(name, undefined, server));
+      const gen = chat.generation();
+      chat.applySteer(await steerSession(name, undefined, server), gen);
     } catch (e) {
       const status = (e as { status?: number } | null)?.status;
       setError(status === 409 ? m.composer_fila_erro() : e instanceof Error ? e.message : m.composer_fila_erro());

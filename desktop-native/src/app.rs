@@ -824,7 +824,7 @@ pub struct Hangar {
     stream_caught_up: bool,
     /// Retido até o stream assentar, para o estado, o mod e a fila não empurrarem a conversa depois.
     held_history: Option<Envelope>,
-    pending_chat: Vec<ChatUpdate>,
+    pending_chat: Vec<(ChatUpdate, Instant)>,
     history_limit: usize,
     has_older: bool,
     etag: Option<String>,
@@ -2113,8 +2113,8 @@ impl Hangar {
 
     /// Mais 400 eventos para trás: pelo botão ou pela rolagem que chega ao topo.
     pub(crate) fn load_older(&mut self, cx: &mut Context<Self>) {
-        // Zero é o histórico inteiro, já carregado pela busca.
-        if self.history_limit == 0 { return; }
+        // Zero é o histórico inteiro, já carregado pela busca; substituição pendente primeiro instala o histórico novo.
+        if self.history_limit == 0 || self.replace_on_history { return; }
         self.history_limit = self.history_limit.saturating_add(400);
         self.etag = None;
         self.load_history(cx);
@@ -2455,7 +2455,7 @@ impl Hangar {
                 if is_chat {
                     api::open_trace(|| "sse online".into());
                     self.system_notifications.reset_stream();
-                    self.pending_chat.retain(|update| !matches!(update, ChatUpdate::State(_)));
+                    self.pending_chat.retain(|(update, _)| !matches!(update, ChatUpdate::State(_)));
                     self.chat_online = true;
                     self.error = None;
                     if !self.history_started { self.load_history(cx); }
@@ -2643,7 +2643,9 @@ impl Hangar {
                         keep_end = !first && limit == HISTORY_PAGE;
                         self.history_installed = true;
                         if !self.replace_on_history {
-                            for update in std::mem::take(&mut self.pending_chat) { self.apply_chat_update(update, window, cx); }
+                            for (update, received_at) in std::mem::take(&mut self.pending_chat) {
+                                self.apply_chat_update(update, received_at, window, cx);
+                            }
                         }
                         api::open_trace(|| "pending applied".into());
                         // Stream que caiu enquanto a página vinha: o aviso dele fica.
@@ -2686,12 +2688,31 @@ impl Hangar {
                                 });
                             }
                         }
-                        // Primeira página (ou troca de harness) que falhou antes do stream conectar: o `Online` pede de novo.
-                        if !self.chat_online && (!self.history_installed || self.replace_on_history) { self.history_started = false; }
-                        else {
-                            self.replace_on_history = false;
+                        // Substituição de histórico que falhou: mantém `replace_on_history` e `pending_chat` retidos
+                        // (para nunca aplicar quadros do novo harness sobre as mensagens antigas) e reintenta o GET.
+                        if self.replace_on_history {
+                            self.history_started = false;
+                            if self.chat_online {
+                                let (selection, revision) = (self.selection, self.revision);
+                                cx.spawn_in(window, async move |this, cx| {
+                                    cx.background_executor().timer(Duration::from_secs(2)).await;
+                                    let _ = this.update_in(cx, |this, _window, cx| {
+                                        if this.selection == selection && this.revision == revision
+                                            && this.replace_on_history && !this.history_started
+                                        {
+                                            this.load_history(cx);
+                                        }
+                                    });
+                                }).detach();
+                            }
+                        } else if !self.chat_online && !self.history_installed {
+                            // Primeira página que falhou antes do stream conectar: o `Online` pede de novo.
+                            self.history_started = false;
+                        } else {
                             self.history_installed = true;
-                            for update in std::mem::take(&mut self.pending_chat) { self.apply_chat_update(update, window, cx); }
+                            for (update, received_at) in std::mem::take(&mut self.pending_chat) {
+                                self.apply_chat_update(update, received_at, window, cx);
+                            }
                         }
                         self.error = Some(Self::failure(&error));
                     }
@@ -2971,13 +2992,18 @@ impl Hangar {
         let gone = servers::left_list(&self.sessions, &sessions);
         let closed = !gone.is_empty();
         self.sessions = sessions;
-        // Rascunho digitado antes do histórico existir vai à chave dele também fora da seleção: reaberta, a sessão o acha.
+        // Rascunho e anexos adicionados antes do histórico existir vão à chave dele também fora da seleção: reaberta, a sessão os acha.
         if let Some(server) = self.server.clone() {
             for session in &self.sessions {
-                // Destino com texto (mesma vida religada) fica como está, e o de antes não se perde.
-                if let Some((from, to)) = SessionKey::opening_to_transcript(&server, session)
-                    && !self.drafts.contains_key(&to)
-                    && let Some(draft) = self.drafts.remove(&from) { self.drafts.insert(to, draft); }
+                // Destino com texto ou anexos (mesma vida religada) fica como está, e o de antes não se perde.
+                if let Some((from, to)) = SessionKey::opening_to_transcript(&server, session) {
+                    if !self.drafts.contains_key(&to)
+                        && let Some(draft) = self.drafts.remove(&from) { self.drafts.insert(to.clone(), draft); }
+                    if !self.attachments.contains_key(&to)
+                        && let Some(list) = self.attachments.remove(&from) { self.attachments.insert(to.clone(), list); }
+                    if !self.uploading.contains_key(&to)
+                        && let Some(batch) = self.uploading.remove(&from) { self.uploading.insert(to, batch); }
+                }
             }
         }
         self.recents_sessions_changed(closed, cx);
@@ -3306,7 +3332,7 @@ impl Hangar {
             Err(_) => { self.error = Some(tr("invalid_response")); return (false, Changed::Screen); }
         };
         if (!self.history_installed || self.replace_on_history) && !matches!(update, ChatUpdate::Reset) {
-            self.pending_chat.push(update);
+            self.pending_chat.push((update, Instant::now()));
             return (true, Changed::Nothing);
         }
         if self.in_tab_preview {
@@ -3322,11 +3348,11 @@ impl Hangar {
             ChatUpdate::Preview(_) | ChatUpdate::Thinking(_) | ChatUpdate::LiveTool(_) => Changed::Tail,
             _ => Changed::Rows,
         };
-        self.apply_chat_update(update, window, cx);
+        self.apply_chat_update(update, Instant::now(), window, cx);
         (true, changed)
     }
 
-    fn apply_chat_update(&mut self, update: ChatUpdate, window: &mut Window, cx: &mut Context<Self>) {
+    fn apply_chat_update(&mut self, update: ChatUpdate, received_at: Instant, window: &mut Window, cx: &mut Context<Self>) {
         match update {
             // Nota que já existia com o total novo: sem ela na tela, entraria como nota nova no fim da conversa. Aplicada
             // depois do histórico (fica em `pending_chat` enquanto ele carrega).
@@ -3352,7 +3378,7 @@ impl Hangar {
                 if self.chat.state.state != "working" { self.defer_preview_drop(cx); }
             }
             ChatUpdate::State(state) => {
-                let notice = self.system_notifications.advance(&state.state, Instant::now());
+                let notice = self.system_notifications.advance(&state.state, received_at);
                 if self.history_installed && self.chat_online && self.system_notifications.finished.is_some() && !window.is_window_active() {
                     if let (Some(message), Some(session), Some(prefs)) = (notice, &self.selected, &self.system_notifications.prefs) {
                         if !prefs.suppressed(&session.name, chrono::Local::now().time()) {

@@ -307,11 +307,7 @@ fn resolve_limits(raw: &Value, config: &Value) -> Result<ModelLimits, TransferEr
     }
     if !config["model_context_window"].is_null() {
         let configured = positive(&config["model_context_window"])?;
-        window = match maximum {
-            Some(max) => configured.min(max),
-            None if raw_window_missing => configured,
-            None => configured.min(window),
-        };
+        window = configured.min(maximum.unwrap_or(window));
     }
     let percent = if raw["effective_context_window_percent"].is_null() {
         FALLBACK_EFFECTIVE_PCT
@@ -875,11 +871,32 @@ mod tests {
             "session_transfer_model_media_unsupported"
         );
 
-        let configured = resolve_limits(&json!({}), &json!({"model_context_window": 200_000}))
-            .expect("configuração explícita de janela continua válida no fallback");
+        let narrowed = resolve_limits(&json!({}), &json!({"model_context_window": 100_000}))
+            .expect("configuração menor que o fallback continua restringindo a janela");
         assert_eq!(
-            (configured.context, configured.usable, configured.compact),
-            (200_000, 190_000, 180_000)
+            (narrowed.context, narrowed.usable, narrowed.compact),
+            (100_000, 95_000, 90_000)
+        );
+
+        // Sem metadados do modelo no catálogo, o padrão de 1M não pode aprovar acima do fallback seguro de 128k.
+        let extended_without_meta = resolve_limits(
+            &json!({}),
+            &json!({"model_context_window": 1_000_000, "model_auto_compact_token_limit": 900_000}),
+        )
+        .expect("padrão de 1M sem metadados cai no fallback conservador");
+        assert_eq!(
+            (
+                extended_without_meta.context,
+                extended_without_meta.usable,
+                extended_without_meta.compact
+            ),
+            (128_000, 121_600, 115_200)
+        );
+        assert_eq!(
+            check_budget(&[], &extended_without_meta, 115_000)
+                .unwrap_err()
+                .code,
+            "session_transfer_context_budget_exceeded"
         );
 
         for invalid in [json!(0), json!(-1), json!(true), json!(1.5)] {
