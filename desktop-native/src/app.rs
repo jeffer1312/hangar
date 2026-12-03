@@ -87,6 +87,7 @@ mod mention;
 mod server_config;
 mod scheduled;
 mod worktree_settings;
+mod limit_switch;
 mod placement;
 mod auto_hide;
 mod invite;
@@ -1077,6 +1078,7 @@ pub struct Hangar {
     server_config: server_config::ServerConfig,
     scheduled: scheduled::Scheduled,
     worktree_settings: worktree_settings::WorktreeSettings,
+    limit_switch: limit_switch::LimitSwitchSettings,
     placement: placement::PlacementSettings,
     auto_hide: auto_hide::AutoHidePage,
     sync: sync::Sync,
@@ -1452,7 +1454,7 @@ impl Hangar {
             desktop_note: None,
             palette_seq: 0, backdrop_seq: 0, backdrop_pending: false, backdrop: None, backdrop_note: None, backdrop_busy: None, grain: crate::media::grain(),
             device: device::Device::new(window, cx), accounts: accounts::Accounts::default(), resource_catalog: Default::default(), orchestration: orchestration::Orchestration::default(), orq_history: None, orq_history_serial: 0, home_usage: Default::default(), recents: Default::default(), reopen: None, shortcuts: shortcuts::Shortcuts::default(),
-            worktree_settings: worktree_settings::WorktreeSettings::default(), placement: Default::default(), auto_hide: Default::default(),
+            worktree_settings: worktree_settings::WorktreeSettings::default(), limit_switch: Default::default(), placement: Default::default(), auto_hide: Default::default(),
             server_config: server_config::ServerConfig::default(), scheduled: scheduled::Scheduled::default(), harness: harness::Harnesses::default(), sync: sync::Sync::default(), guests: guests::Guests::default(), sign_in: sign_in::SignIn::default(), connect: connect::Connect::default(), devices: devices::Devices::default(), shared: shared_config::SharedConfig::default(), machines: machines::Machines::default(),
             costs: Default::default(), worktrees: Default::default(), reviews: Default::default(), mission: Default::default(), artifacts: Default::default(), usage_stats: Default::default(), search: Default::default(), topbar: Default::default(), computer: computer::Computer::default(), whatsapp: whatsapp::WhatsApp::default(), new_session: None, sidebar, machines_tray,
             terminal: None, terminal_serial: 0,
@@ -9276,6 +9278,7 @@ impl Hangar {
     pub(crate) fn show_news(&mut self, note: crate::tour::Note, window: &mut Window, cx: &mut Context<Self>) {
         if note.anchor == crate::tour::anchors::SCHEDULED_TASKS { self.open_settings(settings::Page::Scheduled, window, cx); }
         if note.anchor == crate::tour::anchors::RESOURCE_CATALOG { self.open_settings(settings::Page::ResourceCatalog, window, cx); }
+        if note.anchor == crate::tour::anchors::LIMIT_SWITCH { self.open_settings(settings::Page::LimitSwitch, window, cx); }
         self.tour.show_news(note);
         cx.notify();
     }

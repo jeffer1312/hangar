@@ -23,6 +23,13 @@ describe('texto das dicas do celular', () => {
     });
   });
 
+  it('a da troca automática aponta o item das configurações e fala da troca entre agentes', () => {
+    expect(MOBILE_TIPS).toContainEqual({ id: 'limit_switch', anchor: 'settings-limit-switch', need: 'none', screen: 'settings' });
+    expect(tourText('limit_switch')).toEqual({
+      title: m.mobile_tour_tip_limit_switch_title(), body: m.mobile_tour_tip_limit_switch_body(),
+    });
+  });
+
   it('nenhuma dica cai no texto de outra', () => {
     const bodies = MOBILE_TIPS.map((tip) => tourText(tip.id).body);
     expect(new Set(bodies).size).toBe(bodies.length);

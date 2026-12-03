@@ -18,6 +18,7 @@ pub mod handoff;
 pub mod input;
 pub(crate) mod delivery_timing;
 pub mod limit_switch;
+pub mod limit_switch_routes;
 mod model_effort;
 pub mod permissions;
 pub mod relaunch;

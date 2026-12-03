@@ -90,13 +90,13 @@ pub(super) struct Controls {
     focus: Option<(FocusHandle, Subscription)>,
     // A lista rola até a linha destacada uma vez por abertura, no primeiro desenho com ela.
     revealed: std::cell::Cell<bool>,
-    // Seletor de modelos: aba do trilho escolhida, lista curta expandida, favoritos lidos do disco e o catálogo do Codex
-    // que recebe a conversa na troca.
+    // Seletor de modelos: aba do trilho escolhida, lista curta expandida, favoritos lidos do disco e os catálogos dos
+    // outros harnesses que podem receber a conversa na troca.
     picker_tab: Option<String>,
     picker_more: bool,
     providers: providers::ProviderPicker,
     favorites: Option<Vec<String>>,
-    handoff: Option<picker::HandoffCatalog>,
+    handoffs: std::collections::BTreeMap<String, picker::HandoffCatalog>,
     // O atalho de permissão pediu o ciclo que ainda não conhecia: a leitura que chegar anda tantos modos quantas
     // teclas foram dadas enquanto ela não vinha.
     cycle_after_read: Option<(SessionKey, usize)>,

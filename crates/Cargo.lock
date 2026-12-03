@@ -2150,6 +2150,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "hangar-limit-switch"
+version = "0.1.0"
+dependencies = [
+ "hangar-core",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "hangar-local-server"
 version = "0.1.0"
 dependencies = [
@@ -2643,6 +2654,7 @@ dependencies = [
  "hangar-integrations",
  "hangar-interaction-policy",
  "hangar-interactions",
+ "hangar-limit-switch",
  "hangar-local-server",
  "hangar-mcp-stdio",
  "hangar-mission",

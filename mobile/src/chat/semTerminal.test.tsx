@@ -547,13 +547,13 @@ describe('ações e atualização da conversa na rota', () => {
       } finally { act(() => root.unmount()); }
     });
 
-    it('chip de Codex nativo mantém os ajustes porque a troca só existe para Claude e seus motores', async () => {
+    it('chip de Codex nativo abre a folha de ajustes com troca de conta/agente habilitada', async () => {
       sessionsState.rows[2] = { ...sessionsState.rows[2], provider: 'codex', conta: 'codex:/home/test/.codex-route-account' };
       const { container, root } = await render(createElement(ChatScreen));
       try {
         await openFooter(container, 'route-account');
         expect(routerPush).not.toHaveBeenCalled();
-        expect(button(panel(container)! as HTMLElement, 'accounts_switch_title')).toBeUndefined();
+        expect(button(panel(container)! as HTMLElement, 'accounts_switch_title')).toBeDefined();
       } finally { act(() => root.unmount()); }
     });
 

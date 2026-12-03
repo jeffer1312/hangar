@@ -353,6 +353,7 @@ impl RuntimeRegistry {
                 // pôs na fila, a sessão nunca sai daqui. A entrega é a mesma da rota de entrada, com a fila e a
                 // prova de sempre; enquanto o pane não está pronto, ela adia e a próxima volta tenta de novo.
                 if opening.spec.provider == crate::session_open::AgentProvider::Antigravity
+                    && !self.queue_held(name)
                     && crate::push::watch::undelivered(&opening.dirs.claude, name)
                 {
                     match super::super::other_terminal::storage::open((&opening).into()).await {
@@ -431,6 +432,28 @@ impl RuntimeRegistry {
                 .clone(),
         )
     }
+    pub(crate) async fn apply_other_opening_permission_mode(
+        &self,
+        name: &str,
+        key: &str,
+        mode: &str,
+    ) -> Result<bool, RuntimeError> {
+        let Some(config) = self.other.get() else {
+            return Ok(false);
+        };
+        let Some(opening) = config
+            .opening
+            .lock()
+            .await
+            .get(name)
+            .filter(|opening| opening.spec.key == key)
+            .cloned()
+        else {
+            return Ok(false);
+        };
+        super::super::other_terminal::set_opening_permission_mode(&opening, &config.options, mode)
+            .await
+    }
     pub async fn queue_other_opening(
         &self,
         name: &str,
@@ -498,7 +521,11 @@ impl RuntimeRegistry {
                     )
                     .map_err(|_| failure("queue_io"))?;
                 let queue = QueueActor::start(store, lease);
-                let sent = super::super::other_terminal::send_opening(&opening, &queue, &config.options).await;
+                let sent = if self.queue_held(name) {
+                    Ok(())
+                } else {
+                    super::super::other_terminal::send_opening(&opening, &queue, &config.options).await
+                };
                 queue.shutdown().await.map_err(|_| failure("queue_io"))?;
                 sent?;
                 config.opening.lock().await.insert(name.into(), opening);

@@ -65,11 +65,14 @@ impl Target {
     pub(super) fn id(&self) -> String { format!("{}::{}", self.server, self.name) }
 }
 
-/// Sessão Claude numa conta Anthropic, legível e sem troca em curso: o que a transferência e a troca de agente
-/// exigem da origem, e a identidade dela (vida e transcript) que vai no pedido.
+/// Sessão em um dos quatro harnesses suportados, legível e sem troca em curso: o que a transferência e a troca de
+/// agente exigem da origem, e a identidade dela (vida e transcript) que vai no pedido.
 fn transfer_identity<'a>(session: &'a SessionInfo, phases_ok: &[&str]) -> Option<(&'a str, &'a str)> {
-    if !matches!(session.provider.as_str(), "claude" | "antigravity") || session.engine.as_deref().is_some_and(|e| !e.is_empty()) || session.uses_engine_account()
-        || session.read_only() || session.tracked == Some(false)
+    if !matches!(session.provider.as_str(), "claude" | "antigravity" | "codex" | "kimi")
+        || session.engine.as_deref().is_some_and(|e| !e.is_empty())
+        || session.uses_engine_account()
+        || session.read_only()
+        || session.tracked == Some(false)
         || (session.provider == "claude" && !session.conta.as_deref().is_some_and(|c| c.starts_with("claude:")))
         || session.transfer_phase.as_deref().is_some_and(|p| !phases_ok.contains(&p)) { return None; }
     let life = session.lifecycle_id.as_deref().filter(|s| s.len() > 2 && (s.starts_with("k:") || s.starts_with("t:")))?;
@@ -80,13 +83,14 @@ fn transfer_identity<'a>(session: &'a SessionInfo, phases_ok: &[&str]) -> Option
 /// Origem da troca de agente pelo seletor de modelos: a mesma da transferência, sem exigir a sessão parada. Com ela
 /// trabalhando ou esperando resposta, o servidor segura a fila e troca quando o turno acaba.
 pub(super) fn handoff_source(session: &SessionInfo) -> Option<(&str, &str)> {
-    if session.provider != "claude" || session.state == "dead" || session.handoff.as_ref().is_some_and(|h| h.state == hangar_api::session::HandoffState::Running) { return None; }
+    if session.state == "dead" || session.handoff.as_ref().is_some_and(|h| h.state == hangar_api::session::HandoffState::Running) { return None; }
     transfer_identity(session, &["rejected", "rolled_back", "complete"])
 }
 
 /// O servidor confere as guardas novamente; a tela só oferece uma origem identificável e parada.
 pub(super) fn transfer_source(session: &SessionInfo) -> Option<(&str, &str)> {
-    if (session.provider == "antigravity" && session.state != "idle") || !matches!(session.state.as_str(), "idle" | "dead") || session.pending_questions != 0 || session.question.is_some()
+    if (session.provider != "claude" && session.state != "idle") || !matches!(session.state.as_str(), "idle" | "dead")
+        || session.pending_questions != 0 || session.question.is_some()
         || session.options.as_ref().is_some_and(|o| !o.is_empty()) { return None; }
     transfer_identity(session, &["rejected", "rolled_back"])
 }
@@ -2888,6 +2892,59 @@ mod tests {
         source.lifecycle_id = Some("t:original".into());
         source.jsonl = None;
         assert!(super::transfer_source(&source).is_none());
+    }
+
+    #[test]
+    fn handoff_source_accepts_all_four_harnesses_and_keeps_guards() {
+        for (provider, conta) in [
+            ("claude", Some("claude:/home/u/.claude")),
+            ("antigravity", Some("antigravity:/home/u/.gemini")),
+            ("codex", Some("codex:/home/u/.codex")),
+            ("kimi", Some("kimi:managed:kimi-code")),
+        ] {
+            let mut session = SessionInfo {
+                provider: provider.into(),
+                name: format!("sess-{provider}"),
+                state: "working".into(),
+                conta: conta.map(str::to_owned),
+                lifecycle_id: Some("k:life".into()),
+                jsonl: Some("/tmp/session.jsonl".into()),
+                ..Default::default()
+            };
+            assert_eq!(super::handoff_source(&session), Some(("k:life", "/tmp/session.jsonl")), "{provider} trabalhando deve aceitar handoff");
+            session.state = "awaiting_input".into();
+            assert!(super::handoff_source(&session).is_some(), "{provider} aguardando entrada deve aceitar handoff");
+            session.state = "dead".into();
+            assert!(super::handoff_source(&session).is_none(), "{provider} morta não pode fazer handoff");
+            session.state = "idle".into();
+            session.handoff = Some(hangar_api::session::Handoff {
+                provider: "codex".into(),
+                account: String::new(),
+                model: Some("gpt-5.4".into()),
+                effort: None,
+                state: hangar_api::session::HandoffState::Running,
+                code: None,
+            });
+            assert!(super::handoff_source(&session).is_none(), "{provider} com handoff Running não pode iniciar outro");
+            session.handoff = None;
+            session.engine = Some("proxy".into());
+            assert!(super::handoff_source(&session).is_none(), "{provider} com motor externo fica fora");
+            session.engine = None;
+            session.guest_kind = Some("pair".into());
+            assert!(super::handoff_source(&session).is_none(), "{provider} read_only fica fora");
+            session.guest_kind = None;
+            session.tracked = Some(false);
+            assert!(super::handoff_source(&session).is_none(), "{provider} não rastreada fica fora");
+        }
+        let pi = SessionInfo {
+            provider: "pi".into(),
+            name: "sess-pi".into(),
+            state: "idle".into(),
+            lifecycle_id: Some("k:life".into()),
+            jsonl: Some("/tmp/pi.jsonl".into()),
+            ..Default::default()
+        };
+        assert!(super::handoff_source(&pi).is_none(), "pi não participa do handoff multi-harness");
     }
 
     #[test]

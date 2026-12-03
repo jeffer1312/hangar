@@ -159,8 +159,9 @@ pub struct Engine {
     resumed:bool,
     /// O turno foi cancelado (Parar ou silêncio): não recomeça sozinho nem segura comando de fundo.
     stopping:bool,
-    /// Falha do modelo que o agy manda como texto: vira o aviso do turno quando ele termina.
-    turn_failure:Option<String>,
+    /// Falha do modelo que o agy manda como texto: vira o aviso do turno quando ele termina. Com a hora em que chegou:
+    /// o prazo da cota conta dela, não do fim do turno, que pode vir bem depois.
+    turn_failure:Option<(String,f64)>,
     /// A abertura já pediu o modo uma vez nesta vida: recusado, segue sem ele (com nota).
     boot_mode_tried:bool,
     last_event:f64,
@@ -714,7 +715,7 @@ impl Engine {
                         }
                         if let Some(text) = self.preview.append(&piece,now) { self.publish("preview",text,effects); }
                     }
-                    acp::Event::TurnFailed(detail) => self.turn_failure = Some(detail),
+                    acp::Event::TurnFailed(detail) => self.turn_failure = Some((detail,self.clock.epoch_s)),
                     acp::Event::ThoughtDelta(piece) => if let Some(text) = self.thinking.append(&piece,now) { self.publish("thinking",text,effects); },
                     acp::Event::ToolStarted { id,title,name,input,kind } => {
                         self.turn_failure = None;
@@ -884,10 +885,10 @@ impl Engine {
         if !self.held { self.clear_live(effects); }
         // O agy encerra as permissões do turno junto com ele.
         for (id,_) in std::mem::take(&mut self.server_requests) { self.request_epochs.remove(&id); self.answering.remove(&id); }
-        let failure = line.get("error").filter(|e|!e.is_null()).map(|e|e["message"].as_str().unwrap_or("o turno falhou").to_owned());
+        let failure = line.get("error").filter(|e|!e.is_null()).map(|e|(e["message"].as_str().unwrap_or("o turno falhou").to_owned(),self.clock.epoch_s));
         let failure = failure.or_else(||self.turn_failure.take());
         // 404 depois que o modelo já respondeu é falha passageira do Google: o agy segue com um "continue", uma vez por pedido.
-        if failure.as_deref().is_some_and(not_found) && self.turn_output && !self.resumed && !self.held && !stopped {
+        if failure.as_ref().is_some_and(|(detail,_)|not_found(detail)) && self.turn_output && !self.resumed && !self.held && !stopped {
             self.resumed = true; self.turn_output = false;
             self.note("O Antigravity teve uma falha passageira (404) no meio da resposta; o Hangar pediu para ele continuar.".into(),effects);
             let params = json!({"sessionId":self.conversation,"prompt":[{"type":"text","text":"continue"}]});
@@ -896,13 +897,24 @@ impl Engine {
             effects.push(Effect::StateChanged);
             return;
         }
-        if let Some(detail) = failure {
+        if let Some((detail,failed_at)) = failure {
+            if acp::is_quota_limit_error(&detail) {
+                let resets_at = acp::quota_limit_reset_secs(&detail).map(|secs| failed_at + secs);
+                effects.push(Effect::UsageLimit {
+                    limit: UsageLimit { window: "antigravity".into(), resets_at },
+                });
+            }
             self.put_problem("headless_turno_erro",Some(detail.chars().take(300).collect()));
         } else {
             if self.state.problema.as_deref() == Some("headless_turno_erro") { self.state.problema = None; self.state.problema_detalhe = None; }
             match line["result"]["stopReason"].as_str() {
                 // O agy só usa `refusal` para a cota esgotada.
-                Some("refusal") => self.put_problem("headless_turno_erro",Some("Cota do Antigravity esgotada".into())),
+                Some("refusal") => {
+                    self.put_problem("headless_turno_erro",Some("Cota do Antigravity esgotada".into()));
+                    effects.push(Effect::UsageLimit {
+                        limit: UsageLimit { window: "antigravity".into(), resets_at: None },
+                    });
+                }
                 Some("max_tokens") => self.note("O turno parou no limite de tokens da resposta.".into(),effects),
                 Some("max_turn_requests") => self.note("O turno parou no limite de passos do Antigravity.".into(),effects),
                 _ => {}
@@ -1759,5 +1771,48 @@ mod tests {
         assert_eq!(replies(&done),[("sm".to_owned(),Disposition::Accepted)]);
         assert!(done.iter().any(|e|matches!(e,Effect::Policy { payload,.. } if payload["model"] == "gemini-4-neon-xhigh")));
         assert_eq!(command(&mut engine,"sx",OperationKind::SetModel,json!({"model":"nao-existe"})).unwrap_err().code,"antigravity_model_invalid");
+    }
+
+    #[test]
+    fn quota_limit_or_refusal_emits_usage_limit_effect_and_network_error_does_not() {
+        let mut engine = opened(json!({}));
+        command(&mut engine, "in1", OperationKind::Input, json!({"text": "a"})).unwrap();
+        written(&mut engine, "in1");
+        let quota = "\n⚠ agent executor error: generating and executing: transport error (ResourceExhausted, HTTP 429): Individual quota reached. Resets in 3h5m1s.\n";
+        let chunk = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":OPENED,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":quota}}}});
+        feed(&mut engine, chunk, 2.0);
+        let ended = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}), 1000.0);
+        // O prazo conta da hora do erro (t=2), não do fim do turno (t=1000).
+        assert!(
+            ended.iter().any(|e| matches!(
+                e,
+                Effect::UsageLimit { limit }
+                    if limit.window == "antigravity" && limit.resets_at == Some(2.0 + 3.0 * 3600.0 + 5.0 * 60.0 + 1.0)
+            )),
+            "esperava Effect::UsageLimit com reset calculado: {ended:?}"
+        );
+
+        command(&mut engine, "in2", OperationKind::Input, json!({"text": "b"})).unwrap();
+        written(&mut engine, "in2");
+        let refusal = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"refusal"}}), 2000.0);
+        assert!(
+            refusal.iter().any(|e| matches!(
+                e,
+                Effect::UsageLimit { limit }
+                    if limit.window == "antigravity" && limit.resets_at.is_none()
+            )),
+            "stopReason refusal deve emitir Effect::UsageLimit: {refusal:?}"
+        );
+
+        command(&mut engine, "in3", OperationKind::Input, json!({"text": "c"})).unwrap();
+        written(&mut engine, "in3");
+        let net = "\n⚠ agent executor error: generating and executing: request failed: Post \"https://x\": Bad Gateway\n";
+        let net_chunk = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":OPENED,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":net}}}});
+        feed(&mut engine, net_chunk, 2001.0);
+        let net_end = feed(&mut engine, json!({"jsonrpc":"2.0","id":0,"result":{"stopReason":"end_turn"}}), 2002.0);
+        assert!(
+            !net_end.iter().any(|e| matches!(e, Effect::UsageLimit { .. })),
+            "erro de rede não deve emitir Effect::UsageLimit: {net_end:?}"
+        );
     }
 }

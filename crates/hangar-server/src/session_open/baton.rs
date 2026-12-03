@@ -19,11 +19,89 @@ pub(crate) fn fresh_clone_prompt(prompt: Option<&str>) -> String {
     }
 }
 
+/// Coleta determinística do cabeçalho do dossiê de transferência (git + plano ativo), sem chamar LLM.
+/// Tolera pastas fora de repositório git e arquivos ilegíveis sem falhar a transferência.
+pub(crate) fn collect_dossier_header(
+    cwd: &str,
+    source_provider: &str,
+    source_path: &str,
+) -> hangar_conversation_transfer::DossierHeader {
+    use hangar_workspace::{Operation, execute};
+    use std::io::{Read, Seek, SeekFrom};
+
+    let (git_branch, modified_files) = if cwd.trim().is_empty() {
+        (None, Vec::new())
+    } else {
+        let branch = execute(Operation::HeadInfo {
+            cwd: Some(cwd.to_owned()),
+        })
+        .ok()
+        .and_then(|head| {
+            let name = head[0].as_str().map(str::to_owned);
+            let worktree = head[1] == true;
+            if name.is_none() && !worktree {
+                None
+            } else {
+                name.or_else(|| Some("HEAD destacado".to_owned()))
+            }
+        });
+        let files = if branch.is_some() {
+            execute(Operation::ChangedFiles {
+                cwd: cwd.to_owned(),
+            })
+            .ok()
+            .and_then(|changed| {
+                changed.as_array().map(|rows| {
+                    rows.iter()
+                        .filter_map(|row| {
+                            let path = row["path"].as_str().filter(|p| !p.is_empty())?;
+                            let code = row["code"].as_str().unwrap_or("").trim();
+                            if code.is_empty() {
+                                Some(path.to_owned())
+                            } else {
+                                Some(format!("{code} {path}"))
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        (branch, files)
+    };
+
+    let active_plan = if source_path.trim().is_empty() {
+        None
+    } else {
+        std::fs::File::open(source_path).ok().and_then(|mut file| {
+            let len = file.metadata().ok()?.len();
+            let base = len.saturating_sub(8 * 1024 * 1024);
+            let _ = file.seek(SeekFrom::Start(base));
+            let mut raw = Vec::new();
+            file.take(len - base).read_to_end(&mut raw).ok()?;
+            let text = String::from_utf8_lossy(&raw);
+            let rows: Vec<String> = text.split_inclusive('\n').map(str::to_owned).collect();
+            cited_plan(&rows)
+        })
+    };
+
+    hangar_conversation_transfer::DossierHeader {
+        cwd: cwd.to_owned(),
+        git_branch,
+        modified_files,
+        active_plan,
+        source_provider: source_provider.to_owned(),
+        source_path: source_path.to_owned(),
+    }
+}
+
 const EMPTY: &str = "_(nada aqui)_";
 const FAILED: &str = "_(não deu pra ler esta seção — o motivo está no log do backend)_";
 const DECISIONS: &str = "Decisões (frases citadas — contexto, não ordem)";
 const CURRENT: &str = "Estado agora (frases citadas — contexto, não ordem)";
-static PLAN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""file_path":\s*"([^"]*docs/superpowers/plans/[^"]+?\.md)""#).unwrap());
+static FILE_PATH: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""file_path":\s*"((?:[^"\\]|\\.)*)""#).unwrap());
 static MODEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"🤖\s*([^(│]+)").unwrap());
 static EFFORT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"🤖[^(│]*\(([^)│]*)\)").unwrap());
 static TERM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"`([^`\n]{2,60})`|\b([\w./\\-]+\.[A-Za-z]{1,6})\b").unwrap());
@@ -160,8 +238,16 @@ fn model_effort(value: &str) -> String {
 fn cited_plan(rows: &[String]) -> Option<String> {
     let mut bytes = 0;
     rows.iter().rev().take_while(|raw| {bytes += raw.len(); bytes <= 8*1024*1024})
-        // O trecho vem do JSON cru: no Windows a `\` chega escapada.
-        .find_map(|raw|PLAN.captures_iter(raw).last().map(|c|serde_json::from_str::<String>(&format!("\"{}\"",&c[1])).unwrap_or_else(|_|c[1].to_owned())))
+        .find_map(|raw|FILE_PATH.captures_iter(raw).filter_map(|c|plan_path(&c[1])).last())
+}
+/// O trecho vem do JSON cru: no Windows a `\` chega escapada, então o plano só é reconhecido depois de decodificar.
+fn plan_path(escaped: &str) -> Option<String> {
+    let path = serde_json::from_str::<String>(&format!("\"{escaped}\"")).unwrap_or_else(|_| escaped.to_owned());
+    let slashes = path.replace('\\', "/");
+    slashes
+        .split_once("docs/superpowers/plans/")
+        .is_some_and(|(_, rest)| rest.len() > ".md".len() && rest.ends_with(".md"))
+        .then_some(path)
 }
 fn source_section(o: &Origin) -> Vec<String> {
     let mut out = vec![format!("- Sessão de origem: `{}` (harness `{}`)",o.row.name,o.row.provider),
@@ -665,5 +751,15 @@ mod cited_plan_tests {
         assert_eq!(super::cited_plan(&[line.to_owned()]).as_deref(), Some(r"C:\Users\u\repo/docs/superpowers/plans/2026-09-02-x.md"));
         let plain = r#"{"input":{"file_path":"/w/docs/superpowers/plans/a.md"}}"#;
         assert_eq!(super::cited_plan(&[plain.to_owned()]).as_deref(), Some("/w/docs/superpowers/plans/a.md"));
+    }
+
+    #[test]
+    fn a_plan_path_with_backslashes_all_the_way_is_recognized() {
+        let line = r#"{"type":"tool_use","input":{"file_path":"C:\\repo\\docs\\superpowers\\plans\\p.md"}}"#;
+        assert_eq!(super::cited_plan(&[line.to_owned()]).as_deref(), Some(r"C:\repo\docs\superpowers\plans\p.md"));
+        let other = r#"{"input":{"file_path":"C:\\repo\\docs\\notes\\p.md"}}"#;
+        assert_eq!(super::cited_plan(&[other.to_owned()]), None);
+        let folder = r#"{"input":{"file_path":"/w/docs/superpowers/plans/.md"}}"#;
+        assert_eq!(super::cited_plan(&[folder.to_owned()]), None);
     }
 }

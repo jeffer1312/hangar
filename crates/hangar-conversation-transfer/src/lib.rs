@@ -12,11 +12,13 @@ pub use conversion::{
     serialized_batches,
 };
 pub use error::TransferError;
+pub use portable::{
+    DEFAULT_HISTORY_BUDGET, DossierHeader, MAX_HISTORY_BYTES, claude_history, portable_context,
+    portable_dossier, portable_dossier_snapshot, portable_snapshot, render_inline_dossier,
+    strip_inline_dossier,
+};
+pub use sources::{SourceProvider, compose_snapshot, normalize_source};
 pub use store::{
     ConversationSource, ImportBoundary, IncompleteScan, Store, TransferPhase, TransferRecord,
     canonical_id, digest, map_permission, prepare_origin, verify_source,
 };
-
-pub use sources::{SourceProvider, compose_snapshot, normalize_source};
-
-pub use portable::{DEFAULT_HISTORY_BUDGET, MAX_HISTORY_BYTES, claude_history, portable_context, portable_snapshot};

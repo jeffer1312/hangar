@@ -88,6 +88,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   // A linha sob o nome parece só texto: ninguém adivinha que tocar nela edita a descrição.
   { id: 'session-description', anchor: 'session-description', need: 'none', screen: 'chat' },
   { id: 'codex-hooks', anchor: 'codex-hooks', need: 'none', screen: 'settings' },
+  // A troca automática entre agentes fica na seção Servidor das configurações.
+  { id: 'limit_switch', anchor: 'settings-limit-switch', need: 'none', screen: 'settings' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

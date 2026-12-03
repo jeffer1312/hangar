@@ -10,12 +10,13 @@ use super::discover::Problems;
 use super::discover_other::Dirs;
 
 const TERMINAL: [&str; 3] = ["complete", "rejected", "rolled_back"];
+const SOURCE_PROVIDERS: [&str; 4] = ["claude", "antigravity", "codex", "kimi"];
 const PHASES: [&str; 9] = ["preparing", "source_stopped", "imported", "publishing", "complete", "restoring",
     "restore_failed", "rejected", "rolled_back"];
-const META_FIELDS: [&str; 29] = ["name", "provider", "cwd", "jsonl", "session_id", "key", "config_dir", "headless",
+const META_FIELDS: [&str; 30] = ["name", "provider", "cwd", "jsonl", "session_id", "key", "config_dir", "headless",
     "engine", "model", "effort", "context_window", "permission_mode", "previous_non_plan", "subagent_model", "jev",
     "thread_id", "rollout_path", "codex_home", "codex_account", "lifecycle_id", "endpoint", "app_pid", "tui_pid",
-    "launcher_pid", "pane_id", "pane_pid", "tool_output_token_limit", "transfer_id"];
+    "launcher_pid", "pane_id", "pane_pid", "tool_output_token_limit", "transfer_id", "images_omitted"];
 
 #[derive(Clone, Debug)]
 pub struct Record {
@@ -94,7 +95,7 @@ fn metadata(v: &Value) -> Result<Map<String, Value>, String> {
         if !META_FIELDS.contains(&key.as_str()) { return Err("transfer_record_meta".into()); }
         if item.is_null() { continue; }
         let ok = match key.as_str() {
-            "headless" | "jev" => item.is_boolean(),
+            "headless" | "jev" | "images_omitted" => item.is_boolean(),
             "context_window" | "app_pid" | "tui_pid" | "launcher_pid" | "pane_pid" | "tool_output_token_limit" => item.is_i64() || item.is_u64(),
             _ => item.is_string(),
         };
@@ -106,13 +107,23 @@ fn metadata(v: &Value) -> Result<Map<String, Value>, String> {
 /// `_decode`: o registro inteiro, recusado ao primeiro campo fora da forma.
 fn decode(v: &Value) -> Result<Record, String> {
     let data = v.as_object().ok_or("transfer_record_fields")?;
-    exact(data, &["id", "name", "source_life", "phase", "source", "origin_meta", "destination_meta", "boundary", "error_code"])?;
+    let required = ["id", "name", "source_life", "phase", "source", "origin_meta", "destination_meta", "boundary", "error_code"];
+    if required.iter().any(|field| !data.contains_key(*field))
+        || data.keys().any(|key| !required.contains(&key.as_str()) && key != "inline_pending")
+    {
+        return Err("transfer_record_fields".into());
+    }
+    if let Some(inline) = data.get("inline_pending") && !inline.is_null() {
+        string(inline)?;
+    }
     let mut source_path = None;
     if !data["source"].is_null() {
         let s = data["source"].as_object().ok_or("transfer_record_fields")?;
         exact(s, &["path", "provider", "digest", "selected_uuids"])?;
         digest(&s["digest"])?;
-        if s["provider"] != "claude" { return Err("transfer_record_source".into()); }
+        if !s["provider"].as_str().is_some_and(|p| SOURCE_PROVIDERS.contains(&p)) {
+            return Err("transfer_record_source".into());
+        }
         let uuids = s["selected_uuids"].as_array().ok_or("transfer_record_list")?;
         for u in uuids { string(u)?; }
         source_path = Some(string(&s["path"])?);
@@ -258,7 +269,7 @@ fn for_session(reader: &mut Reader, home: &Path, row: &SessionRow, parked: bool)
             return Ok(Some(r));
         }
     }
-    if matches!(row.provider.as_str(),"claude" | "codex") && let Some(path) = row.jsonl.as_deref() {
+    if SOURCE_PROVIDERS.contains(&row.provider.as_str()) && let Some(path) = row.jsonl.as_deref() {
         let conversation = crate::locate::session_key(path);
         if let Some(record) = hangar_conversation_transfer::Store::new(reader.base.clone()).for_conversation(&row.provider,&conversation)
             .map_err(|e|e.code)? {
@@ -364,12 +375,18 @@ pub fn transfers(rows: &[SessionRow], dirs: &Dirs) -> Result<(Vec<SessionRow>, H
         let origin = &r.origin;
         row.cwd = origin.get("cwd").and_then(Value::as_str).map(str::to_owned);
         row.jsonl = origin.get("jsonl").and_then(Value::as_str).map(str::to_owned).or_else(||r.source_path.clone());
-        row.provider = origin.get("provider").and_then(Value::as_str).filter(|p| matches!(*p,"claude" | "antigravity")).unwrap_or("claude").into();
+        row.provider = origin.get("provider").and_then(Value::as_str).filter(|p| SOURCE_PROVIDERS.contains(p)).unwrap_or("claude").into();
         row.headless = origin.get("headless").and_then(Value::as_bool).unwrap_or(false);
         row.engine = origin.get("engine").and_then(Value::as_str).map(str::to_owned);
-        row.codex_home = None;
-        let cdir = origin.get("config_dir").and_then(text).map(PathBuf::from).unwrap_or_else(|| dirs.home.join(".claude"));
-        row.conta = Some(format!("{}:{}", row.provider, super::links::resolve_lenient(&cdir).to_string_lossy()));
+        row.codex_home = origin.get("codex_home").and_then(text).map(str::to_owned);
+        row.conta = match row.provider.as_str() {
+            "codex" => row.codex_home.as_deref().map(|h| format!("codex:{}", super::links::resolve_lenient(Path::new(h)).to_string_lossy())),
+            "kimi" => origin.get("config_dir").and_then(text).map(|v| if v.starts_with("kimi:") { v.to_owned() } else { format!("kimi:{v}") }),
+            _ => {
+                let cdir = origin.get("config_dir").and_then(text).map(PathBuf::from).unwrap_or_else(|| dirs.home.join(".claude"));
+                Some(format!("{}:{}", row.provider, super::links::resolve_lenient(&cdir).to_string_lossy()))
+            }
+        };
         row.lifecycle_id = Some(r.source_life.clone());
         row.transfer_id = Some(r.id.clone());
         row.transfer_phase = Some(r.phase.clone());
@@ -380,4 +397,75 @@ pub fn transfers(rows: &[SessionRow], dirs: &Dirs) -> Result<(Vec<SessionRow>, H
     let frozen = touched.iter().filter(|r| r.transfer_phase.as_deref().is_some_and(|p| !TERMINAL.contains(&p)))
         .map(|r| r.name.clone()).collect();
     Ok((touched, frozen))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sample_record(source_provider: &str) -> Value {
+        json!({
+            "id": "11111111-1111-4111-8111-111111111111",
+            "name": "sessao",
+            "source_life": "k:key",
+            "phase": "complete",
+            "source": {
+                "path": "/tmp/snapshot.jsonl",
+                "provider": source_provider,
+                "digest": "a".repeat(64),
+                "selected_uuids": ["u1"]
+            },
+            "origin_meta": {"provider": source_provider, "key": "key"},
+            "destination_meta": {"provider": "antigravity", "key": "key", "lifecycle_id": "k:key"},
+            "boundary": null,
+            "error_code": null
+        })
+    }
+
+    #[test]
+    fn decode_accepts_legacy_nine_fields_and_inline_pending_for_all_four_providers() {
+        for provider in ["claude", "antigravity", "codex", "kimi"] {
+            let legacy = sample_record(provider);
+            let decoded = decode(&legacy).unwrap_or_else(|e| panic!("provedor {provider} legado deve decodificar: {e}"));
+            assert_eq!(decoded.phase, "complete");
+
+            let mut with_inline = legacy.clone();
+            with_inline["inline_pending"] = json!("<hangar-handoff-context transfer_id=\"1\">\ndossiê\n</hangar-handoff-context>");
+            assert!(decode(&with_inline).is_ok(), "inline_pending string deve ser aceito para {provider}");
+
+            let mut with_null = legacy;
+            with_null["inline_pending"] = Value::Null;
+            assert!(decode(&with_null).is_ok(), "inline_pending nulo deve ser aceito para {provider}");
+        }
+
+        let unknown = sample_record("pi");
+        assert_eq!(decode(&unknown).unwrap_err(), "transfer_record_source");
+
+        let mut empty_inline = sample_record("claude");
+        empty_inline["inline_pending"] = json!("");
+        assert!(decode(&empty_inline).is_err(), "inline_pending vazio deve ser recusado");
+
+        let mut bad_type_inline = sample_record("claude");
+        bad_type_inline["inline_pending"] = json!(123);
+        assert!(decode(&bad_type_inline).is_err(), "inline_pending numérico deve ser recusado");
+
+        let mut extra = sample_record("claude");
+        extra["desconhecido"] = json!(true);
+        assert_eq!(decode(&extra).unwrap_err(), "transfer_record_fields");
+    }
+
+    #[test]
+    fn decode_accepts_images_omitted_boolean_and_rejects_non_boolean() {
+        let mut with_omitted = sample_record("claude");
+        with_omitted["destination_meta"]["images_omitted"] = json!(true);
+        assert!(
+            decode(&with_omitted).is_ok(),
+            "images_omitted booleano deve ser aceito em destination_meta"
+        );
+
+        let mut bad = sample_record("claude");
+        bad["destination_meta"]["images_omitted"] = json!("sim");
+        assert_eq!(decode(&bad).unwrap_err(), "transfer_record_meta");
+    }
 }
