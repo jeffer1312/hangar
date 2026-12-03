@@ -788,6 +788,11 @@ fn agy_is_other_option(option: &str) -> bool {
         || lower.starts_with("other:")
         || lower == "other..."
         || lower == "other…"
+        || lower == "write-in"
+        || lower.starts_with("write-in.")
+        || lower.starts_with("write-in…")
+        || lower.starts_with("write-in ")
+        || lower.starts_with("write-in:")
         || lower.starts_with("type something")
 }
 
@@ -845,7 +850,14 @@ pub fn agy_question(pane: &str) -> Option<AgyQuestion> {
     let mut first = above;
     while first > 0 && above - first < 5 {
         let prev = trim(lines[first - 1]);
-        if prev.is_empty() || agy_is_separator(prev) || prev == "Requesting permission for:" { break; }
+        if prev.is_empty()
+            || agy_is_separator(prev)
+            || prev == "Requesting permission for:"
+            || prev.contains("↑/↓ Navigate")
+            || agy_option(lines[first - 1]).is_some()
+        {
+            break;
+        }
         first -= 1;
     }
     let question = lines[first..=above].iter().map(|l| trim(l)).collect::<Vec<_>>().join(" ");
@@ -868,8 +880,12 @@ pub fn agy_question(pane: &str) -> Option<AgyQuestion> {
             checked.push(is_checked);
         }
     }
-    // Sem "Other" e sem multi-select só vira pergunta quando não parece menu genérico de confirmação.
-    if options.is_empty() || (other_option.is_none() && !multi_select) {
+    let has_question_banner = lines[..first].iter().rposition(|l| agy_is_separator(l))
+        .filter(|&sep| lines[sep + 1..first].iter().all(|l| trim(l).is_empty()))
+        .and_then(|sep| lines[..sep].iter().rev().find(|l| !trim(l).is_empty()))
+        .is_some_and(|l| trim(l) == "Question");
+    // Sem "Other"/"Write-in", sem multi-select e sem o cabeçalho "Question", não assume que é formulário de pergunta.
+    if options.is_empty() || (other_option.is_none() && !multi_select && !has_question_banner) {
         return None;
     }
     Some(AgyQuestion { question, options, checked, other_option, multi_select })

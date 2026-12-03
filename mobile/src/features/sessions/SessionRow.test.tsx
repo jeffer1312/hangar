@@ -79,6 +79,7 @@ vi.mock('../../paraglide/messages', async (importOriginal) => ({
 
 import { useUnistyles } from 'react-native-unistyles';
 import { SessionRow } from './SessionRow';
+import { clearKeptRowSummaries, trackSessionSummaries } from './keptSummary';
 import { useRowOptions } from '../../stores/rowOptions';
 import { ROW_OPTIONS, type RowOption } from '@hangar/core';
 import * as msg from '../../paraglide/messages';
@@ -106,7 +107,7 @@ async function render(session: AggSession, extra: Record<string, unknown> = {}) 
 }
 
 describe('SessionRow', () => {
-  afterEach(() => { Platform.OS = 'android'; });
+  afterEach(() => { Platform.OS = 'android'; clearKeptRowSummaries(); });
 
   it.each([false, true])('ícone de computador antecede o servidor sem mudar sua cor ou anúncio (compact=%s)', async (compact) => {
     const session: AggSession = { ...base, name: 'api', worktree: true, worktree_path: '/repo/api', branch: 'fix/api' };
@@ -673,11 +674,79 @@ describe('SessionRow', () => {
     expect(container.querySelector('[aria-label^="sessao_worktree"]')).toBeNull();
     act(() => root.unmount());
   });
+
+  it('mantém a segunda linha do card quando a atividade some entre etapas e só limpa ao trocar de conversa', async () => {
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const noop = () => {};
+    const draw = (session: AggSession) => {
+      trackSessionSummaries([session], new Set([session.serverId]), new Set([session.serverId]));
+      return act(async () =>
+        root.render(createElement(SessionRow, { session, mostrarServidor: false, onPress: noop })),
+      );
+    };
+    try {
+      await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'working', label: 'Loading...', jsonl: '/a.pb' });
+      let subtitle = Array.from(container.querySelectorAll('span')).find(el => el.textContent === 'Loading...') as HTMLElement | undefined;
+      expect(subtitle).toBeDefined();
+      expect(subtitle?.style.fontStyle).toBe('italic');
+
+      // Label some no poll seguinte: mantém o texto para o card não encolher.
+      await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'working', label: null, jsonl: '/a.pb' });
+      subtitle = Array.from(container.querySelectorAll('span')).find(el => el.textContent === 'Loading...') as HTMLElement | undefined;
+      expect(subtitle).toBeDefined();
+      expect(subtitle?.style.fontStyle).toBe('italic');
+
+      // Turno encerra antes da resposta chegar: mantém o texto, agora sem itálico.
+      await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'idle', label: null, last_reply: null, jsonl: '/a.pb' });
+      subtitle = Array.from(container.querySelectorAll('span')).find(el => el.textContent === 'Loading...') as HTMLElement | undefined;
+      expect(subtitle).toBeDefined();
+      expect(subtitle?.style.fontStyle).not.toBe('italic');
+
+      // Resposta chega e se mantém (com ◆) quando o próximo turno começa ainda sem atividade.
+      await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'idle', last_reply: 'Pronto.', jsonl: '/a.pb' });
+      expect(container.textContent).toContain('◆ Pronto.');
+      await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'working', label: null, last_reply: null, jsonl: '/a.pb' });
+      expect(container.textContent).toContain('◆ Pronto.');
+
+      // Pergunta aberta fica em destaque; respondida e mantida no vão perde o destaque âmbar.
+      await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'awaiting_input', question: 'Confirmar?', jsonl: '/a.pb' });
+      subtitle = Array.from(container.querySelectorAll('span')).find(el => el.textContent === 'Confirmar?') as HTMLElement | undefined;
+      expect(subtitle?.style.color).toBe(useUnistyles().theme.tokens.pill.input.fg);
+      await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'working', question: null, label: null, jsonl: '/a.pb' });
+      subtitle = Array.from(container.querySelectorAll('span')).find(el => el.textContent === 'Confirmar?') as HTMLElement | undefined;
+      expect(subtitle).toBeDefined();
+      expect(subtitle?.style.color).toBe(useUnistyles().theme.tokens.text.muted);
+
+      // Troca de conversa (/clear) limpa a segunda linha antiga (tanto por jsonl novo quanto por jsonl null + tracked false).
+      await draw({ ...base, name: 'PM-20206', provider: 'antigravity', state: 'idle', last_reply: null, jsonl: null, tracked: false });
+      expect(container.textContent).not.toContain('Confirmar?');
+
+      // Render de prévia/animação fora do store não contamina o cache global.
+      await act(async () =>
+        root.render(createElement(SessionRow, {
+          session: { ...base, serverId: 'news', name: 'sample', state: 'working', label: 'Amostra', jsonl: null },
+          mostrarServidor: false,
+          onPress: noop,
+        })),
+      );
+      await act(async () =>
+        root.render(createElement(SessionRow, {
+          session: { ...base, serverId: 'news', name: 'sample', state: 'idle', label: null, last_reply: null, jsonl: null },
+          mostrarServidor: false,
+          onPress: noop,
+        })),
+      );
+      expect(container.textContent).not.toContain('Amostra');
+    } finally {
+      act(() => root.unmount());
+    }
+  });
 });
 
 describe('melhorias opcionais da linha', () => {
   const only = (...on: RowOption[]) => useRowOptions.setState({ options: Object.fromEntries(ROW_OPTIONS.map((o) => [o, on.includes(o)])) as never });
-  afterEach(() => only());
+  afterEach(() => { only(); clearKeptRowSummaries(); });
   const texts = (container: HTMLElement) => Array.from(container.querySelectorAll('span')).map((el) => el.textContent);
 
   it('o que está fazendo agora troca o "Pensando…" só com a opção ligada', async () => {

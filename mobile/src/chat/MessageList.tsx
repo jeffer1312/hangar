@@ -30,7 +30,7 @@ import { flashQuoteSource } from '../stores/quoteFlash';
 import { chatJumpRoute, consumeChatJump, JUMP_TTL_MS, useChatJump } from '../stores/chatJump';
 import { ConversationGallery, type ConversationGalleryHandle } from './ConversationGallery';
 import { GalleryContext } from './galleryContext';
-import { echoInQueuePanel, hexParaRgb, planDisplayText, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent } from '@hangar/core';
+import { echoInQueuePanel, hexParaRgb, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent } from '@hangar/core';
 import { useAparencia } from '../stores/aparencia';
 import { TaskList } from './TaskList';
 import { sameMessage, type PendingMsg } from './pending';
@@ -129,6 +129,12 @@ export function MessageList({
   const { theme } = useUnistyles();
   const { width } = useWindowDimensions();
   const [boxWidth, setBoxWidth] = useState<number | null>(null);
+  // Largura da coluna (Aparência › Texto da conversa): abaixo de 100% a conversa estreita no meio.
+  const recuo = conversationInset(boxWidth ?? width, theme.conversa.coluna, theme.base.space[4], maxReading);
+  const taskColsCap = taskColumns(
+    Math.max(0, (boxWidth ?? width) - 2 * (theme.base.space[4] + Math.max(0, recuo)) - 2 * theme.base.space[3] - 2),
+    3,
+  );
   const previous = useRef<ConversationProjection | null>(null);
   // O eco preso a uma entrada da fila é a mensagem na tela: a bolha `queued-` dela fica fora, como a do painel.
   const hiddenQueue = useMemo(() => {
@@ -273,7 +279,7 @@ export function MessageList({
       case 'fold':
         return <ToolGroup parts={item.parts} summary={item.summary} resultOf={item.resultOf!} onAbrir={abrirDetalhe} onExpand={preserveExpansion ? pauseForToolGroup : undefined} look={look} pluginServers={session?.plugin_tool_servers ?? undefined} />;
       case 'tasks':
-        return <TaskList tasks={item.tasks} />;
+        return <TaskList tasks={item.tasks} columns={taskColsCap} />;
       case 'page':
         return <HtmlPageCard page={item.page} sessionName={sessionName ?? ''} serverId={serverId} />;
       case 'event': {
@@ -313,7 +319,7 @@ export function MessageList({
         return nunca;
       }
     }
-  }, [abrirDetalhe, sessionName, serverId, look, working, session?.provider, session?.headless, session?.plugin_tool_servers, stateEvent?.problema, goToQuote, canQuote, preserveExpansion, pauseForToolGroup, fixes]);
+  }, [abrirDetalhe, sessionName, serverId, look, working, session?.provider, session?.headless, session?.plugin_tool_servers, stateEvent?.problema, goToQuote, canQuote, preserveExpansion, pauseForToolGroup, fixes, taskColsCap]);
   const renderItem = useCallback(({ item }: { item: MessageRow }) => {
     const row = renderRow(item);
     const arrived = arrivals.current.at.get(item.id);
@@ -452,8 +458,6 @@ export function MessageList({
     void lista.current?.scrollToEnd({ animated: look !== 'terminal' });
   }, [stopGesture, resumeFollowing, look]);
 
-  // Largura da coluna (Aparência › Texto da conversa): abaixo de 100% a conversa estreita no meio.
-  const recuo = conversationInset(boxWidth ?? width, theme.conversa.coluna, theme.base.space[4], maxReading);
   const elevado = hexParaRgb(theme.tokens.bg.elevated);
 
   return (

@@ -137,6 +137,33 @@ fn agy_question_separates_ask_question_from_permissions_and_extracts_other() {
         other_option: Some(3),
         multi_select: true,
     }));
+
+    // Captura real do agy: a opção de texto livre é "Write-in..." e há o cabeçalho "Question" acima do separador.
+    let write_in = "Question\n────────────────────────────────────────────────────────────\n\nQuestion 1/2: Quantos Story Points gravar na PM-19474?\n\n> 1. 2 (Recomendado)\n  2. 1\n  3. 3\n  4. 5\n  5. Write-in...\n\n  ↑/↓ Navigate · → Next · enter Select · esc Skip\n";
+    assert_eq!(agy_question(write_in), Some(AgyQuestion {
+        question: "Question 1/2: Quantos Story Points gravar na PM-19474?".into(),
+        options: vec!["2 (Recomendado)".into(), "1".into(), "3".into(), "5".into()],
+        checked: vec![false, false, false, false],
+        other_option: Some(5),
+        multi_select: false,
+    }));
+
+    // Banner "Question" acima do separador identifica pergunta mesmo sem opção Write-in/Other.
+    let banner_only = "Question\n────────────────────\n\nContinuar com o plano?\n\n> 1. Sim\n  2. Não\n\n  ↑/↓ Navigate · enter Select\n";
+    assert_eq!(agy_question(banner_only), Some(AgyQuestion {
+        question: "Continuar com o plano?".into(),
+        options: vec!["Sim".into(), "Não".into()],
+        checked: vec![false, false],
+        other_option: None,
+        multi_select: false,
+    }));
+
+    // Um banner "Question" antigo no scrollback não pode contaminar um menu comum sem separador próprio,
+    // mesmo quando o menu novo começa colado ao rodapé do menu anterior sem linha em branco.
+    let stale_banner_in_scrollback = "Question\n────────────────────\n\nPergunta anterior?\nRespondida.\n\nChoose a model\n\n> 1. Fast\n  2. Pro\n\n  ↑/↓ Navigate · enter Select\n";
+    assert_eq!(agy_question(stale_banner_in_scrollback), None);
+    let stale_banner_no_blank = "Question\n────────────────────\nPergunta anterior?\n> 1. Sim\n  2. Não\n  ↑/↓ Navigate · enter Select\nChoose a model\n> 1. Fast\n  2. Pro\n  ↑/↓ Navigate · enter Select\n";
+    assert_eq!(agy_question(stale_banner_no_blank), None);
 }
 
 /// Antes dos Termos, o primeiro uso pede o esquema de cores: as opções vêm da coluna da esquerda, sem a amostra.

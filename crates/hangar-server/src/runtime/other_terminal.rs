@@ -541,6 +541,8 @@ pub struct OtherOpening {
     pub binding: TerminalBinding,
     pub pane_address: String,
     pub projection_dir: PathBuf,
+    /// `true` quando o bilhete desta vida foi limpo por `/clear` (ex.: `agy` voltando ao estado sem conversa).
+    pub cleared: bool,
 }
 impl OtherOpening {
     pub fn lifecycle_id(&self) -> String {
@@ -773,7 +775,43 @@ impl OtherHandle {
                                         });
                                     }
                                     let frame = frames.borrow().clone();
-                                    return dispatch::direct_prompt(&target, &options, &io, &id, text, frame.as_deref(), &mut deferred_episode).await;
+                                    let sent_at = crate::provider_hooks::timestamp();
+                                    let reply = dispatch::direct_prompt(&target, &options, &io, &id, text, frame.as_deref(), &mut deferred_episode).await?;
+                                    if target.provider == hangar_transcript::Provider::Antigravity
+                                        && text.split_whitespace().next() == Some("/clear")
+                                        && reply.disposition == Disposition::Accepted
+                                    {
+                                        let pane = target.binding.pane.clone();
+                                        let pane_pid = target.pane_pid;
+                                        let dirs = target.dirs.clone();
+                                        let processes = options.processes.clone();
+                                        let marked = tokio::task::spawn_blocking(move || {
+                                            let path = crate::list::discover_other::agy_ticket_path(&pane, Some(pane_pid), &*processes, &dirs);
+                                            crate::provider_hooks::clear_agy_ticket_after(&path, sent_at)
+                                        }).await;
+                                        match marked {
+                                            Ok(Ok(false)) => tracing::debug!(session = %target.name, "bilhete do agy regravado depois do /clear: vínculo mais novo fica"),
+                                            Ok(Ok(true)) => {
+                                                if !flight.swap(true, Ordering::SeqCst) {
+                                                    if let Some(registry) = options.registry.as_ref().and_then(std::sync::Weak::upgrade) {
+                                                        let name = target.name.clone();
+                                                        let flight = flight.clone();
+                                                        tokio::spawn(async move {
+                                                            if let Some(Err(error)) = registry.reconcile_other(&name).await {
+                                                                tracing::warn!(session = %name, code = %error.code, "reconciliação do /clear no agy falhou");
+                                                            }
+                                                            flight.store(false, Ordering::SeqCst);
+                                                        });
+                                                    } else {
+                                                        flight.store(false, Ordering::SeqCst);
+                                                    }
+                                                }
+                                            }
+                                            Ok(Err(code)) => tracing::warn!(session = %target.name, code, "bilhete do /clear no agy não gravado"),
+                                            Err(_) => tracing::warn!(session = %target.name, "worker do bilhete do /clear no agy caiu"),
+                                        }
+                                    }
+                                    return Ok(reply);
                                 }
                                 match payload["text"]
                                     .as_str()

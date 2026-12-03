@@ -56,10 +56,11 @@ vi.mock('react-native', async (original) => {
 import { SessionsBar } from './SessionsBar';
 import { SessionChip } from './SessionChip';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../workReview/summaries';
+import { clearKeptRowSummaries, trackSessionSummaries } from '../sessions/keptSummary';
 import { useUnistyles } from 'react-native-unistyles';
 import * as m from '../../paraglide/messages';
 import { useRowOptions } from '../../stores/rowOptions';
-import { groupColor, ROW_OPTIONS, TAG_COLOR_HEX, type RowOption } from '@hangar/core';
+import { defaultRowLayout, findPiece, groupColor, moveItem, ROW_OPTIONS, TAG_COLOR_HEX, type RowOption } from '@hangar/core';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const session: AggSession = { name: 'api', serverId: 'nb', serverLabel: 'Notebook', serverColor: '#999', state: 'idle', last_activity: 1 };
@@ -71,6 +72,7 @@ beforeEach(() => {
   state.tabsDetail = 'compact';
   state.tabsWorkingFirst = false; state.tabsRecentFirst = false; state.servers = []; state.activeId = 'nb';
   clearWorkReviewSummaries();
+  clearKeptRowSummaries();
   state.retain.mockReturnValue(state.release);
   container = document.createElement('div'); root = createRoot(container);
 });
@@ -417,5 +419,26 @@ describe('melhorias opcionais na barra do tablet', () => {
   it('a barra lateral diz às linhas qual é a máquina em uso, para "Máquina só quando é de fora"', () => {
     render('left');
     expect(container.querySelector('button[data-here]')?.getAttribute('data-here')).toBe('nb');
+  });
+
+  it('SessionChip mantém o resumo guardado quando a atividade some entre etapas', () => {
+    const moved = moveItem(defaultRowLayout(true).tabs, findPiece(defaultRowLayout(true).tabs, 'summary')!, ['below', 0]);
+    if (!moved.ok) throw new Error(moved.refusal.kind);
+    const onPick = vi.fn();
+    const draw = (next: AggSession) => {
+      trackSessionSummaries([next], new Set([next.serverId]), new Set([next.serverId]));
+      act(() => root.render(createElement(SessionChip, { session: next, full: true, selected: undefined, onPick, layout: moved.view })));
+    };
+    draw({ ...session, state: 'working', label: 'Running command...', jsonl: '/a.pb' });
+    expect(container.textContent).toContain('Running command...');
+    draw({ ...session, state: 'working', label: null, jsonl: '/a.pb' });
+    expect(container.textContent).toContain('Running command...');
+    // Sessão caída não ressuscita o resumo de antes da queda.
+    draw({ ...session, state: 'dead', problema: 'headless_caiu', label: null, jsonl: '/a.pb' });
+    expect(container.textContent).not.toContain('Running command...');
+    // Troca de conversa limpa o resumo guardado.
+    draw({ ...session, state: 'working', label: 'Running command...', jsonl: '/a.pb' });
+    draw({ ...session, state: 'idle', last_reply: null, jsonl: '/b.pb' });
+    expect(container.textContent).not.toContain('Running command...');
   });
 });

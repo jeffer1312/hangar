@@ -56,6 +56,7 @@ fn opening(root: &Path) -> OtherOpening {
         config_dirs: vec![root.join(".claude")],
         pane_pid: Some(123),
         agent: None,
+        cleared: false,
     }
 }
 fn target(root: &Path) -> OtherTarget {
@@ -1231,4 +1232,49 @@ async fn other_lifecycle_first_input_creates_transcript_then_confirms_the_origin
         assert_eq!(*io.writes.lock().unwrap(), ["NATIVE_PROOF_1", "Enter"]);
         registry.shutdown().await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn other_lifecycle_agy_clear_returns_to_opening_and_adopts_the_next_conversation() {
+    let root = tempfile::tempdir().unwrap();
+    let mut ready_old = target(root.path());
+    ready_old.provider = hangar_transcript::Provider::Antigravity;
+    ready_old.binding.conversation = "conv-old".into();
+    ready_old.transcript = root.path().join("conv-old.jsonl");
+    std::fs::write(&ready_old.transcript, b"").unwrap();
+    let source = Arc::new(Mutex::new(Some(OtherDiscoveryState::Ready(ready_old.clone()))));
+    let io = Io::live();
+    let (registry, _) = registry(root.path(), io.clone(), source.clone(), None);
+    registry.adopt_now("pi-a").await;
+    assert_eq!(registry.other_info("pi-a").await.unwrap().jsonl.as_deref(), Some(ready_old.transcript.as_path()));
+
+    // /clear no agy limpa o bilhete e devolve Opening com cleared=true no mesmo processo (pid/birth).
+    // Tanto adopt_now (`adopt_other_discovered`) quanto reconcile_other devem fechar a vida Ready anterior.
+    let mut cleared = opening(root.path());
+    cleared.spec.provider = serde_json::from_value(json!("antigravity")).unwrap();
+    cleared.agent = Some(OtherProcess { pid: ready_old.agent_pid, birth: ready_old.agent_birth });
+    cleared.cleared = true;
+    *source.lock().unwrap() = Some(OtherDiscoveryState::Opening(cleared));
+    registry.adopt_now("pi-a").await;
+    let after_clear = registry.other_info("pi-a").await.expect("sessão volta para Opening");
+    assert_eq!(after_clear.jsonl, None, "após /clear o jsonl antigo deve sair da sessão");
+    assert!(after_clear.session_key.is_empty());
+
+    // A próxima mensagem enviada em Opening cria a nova conversa e promove de volta para Ready.
+    let mut ready_new = ready_old.clone();
+    ready_new.binding.conversation = "conv-new".into();
+    ready_new.transcript = root.path().join("conv-new.jsonl");
+    *io.first_input.lock().unwrap() = Some((ready_new.clone(), source.clone()));
+    let reply = registry.queue_other_opening("pi-a", KEY, "oi depois do clear", "after-clear-id").await.unwrap();
+    assert_eq!(reply["queue_id"], "after-clear-id");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if registry.other_info("pi-a").await.and_then(|info| info.jsonl) == Some(ready_new.transcript.clone()) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }).await.unwrap();
+    assert_eq!(registry.other_info("pi-a").await.unwrap().session_key, "conv-new");
+    registry.shutdown().await.unwrap();
 }

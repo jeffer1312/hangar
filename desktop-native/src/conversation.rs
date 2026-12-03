@@ -186,7 +186,10 @@ pub fn build(events: &[ChatEvent], view: View, pinned: &HashSet<usize>) -> Vec<I
     flush_thinking(&mut thinking, &mut items);
     if let Some((at, id)) = tasks {
         let tasks = fold_tasks(events, &paired);
-        if !tasks.is_empty() { items.insert(at, Item::Tasks { id, tasks }); }
+        if !tasks.is_empty() {
+            let slot = if has_open_tasks(&tasks) { active_tasks_slot(&items) } else { at };
+            items.insert(slot, Item::Tasks { id, tasks });
+        }
     }
     let mut seen = HashSet::new();
     items.retain(|item| seen.insert(item.id(events)));
@@ -195,6 +198,28 @@ pub fn build(events: &[ChatEvent], view: View, pinned: &HashSet<usize>) -> Vec<I
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskStatus { Pending, InProgress, Completed, Skipped, Failed }
+
+/// Ainda há ao menos um passo em aberto (nem concluído nem pulado): a lista continua acompanhando o fim da conversa.
+pub fn has_open_tasks(tasks: &[Task]) -> bool {
+    tasks.iter().any(|t| !matches!(t.status, TaskStatus::Completed | TaskStatus::Skipped))
+}
+
+/// Posição da lista de tarefas enquanto há passos abertos: no fim da conversa, logo acima do bloco de ações atual
+/// (e do raciocínio imediatamente antes dele), para não sumir lá em cima durante o turno.
+pub(crate) fn active_tasks_slot(items: &[Item]) -> usize {
+    active_tasks_slot_of(items.len(), |i| &items[i])
+}
+
+pub(crate) fn active_tasks_slot_of<'a>(len: usize, item_at: impl Fn(usize) -> &'a Item) -> usize {
+    let mut at = len;
+    if len > 0 && matches!(item_at(len - 1), Item::Group { .. } | Item::Tool(_) | Item::Thinking { .. } | Item::Orphan(_)) {
+        at -= 1;
+        if at > 0 && matches!(item_at(at - 1), Item::Thinking { .. }) && !matches!(item_at(at), Item::Thinking { .. }) {
+            at -= 1;
+        }
+    }
+    at
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Task {
@@ -942,11 +967,53 @@ mod tests {
         ];
         let items = super::build(&events, View { tasks: true, ..View::default() }, &HashSet::new());
         let tasks = fold_tasks(&events, &pair_results(&events).0);
-        assert_eq!(items, vec![Item::Event(0), Item::Event(5), Item::Tasks { id: "tasks-c1".into(), tasks: tasks.clone() }, Item::Event(8)]);
+        // Com passo pendente, a lista acompanha o fim do chat para não sumir lá em cima.
+        assert_eq!(items, vec![Item::Event(0), Item::Event(5), Item::Event(8), Item::Tasks { id: "tasks-c1".into(), tasks: tasks.clone() }]);
         assert_eq!(tasks.iter().map(|t| (t.key.as_str(), t.subject.as_str(), t.status)).collect::<Vec<_>>(),
             [("1", "Ler", TaskStatus::Completed), ("2", "Trocar", TaskStatus::Pending)]);
         // Sem a opção, as chamadas de tarefa continuam como ferramentas.
         assert!(build(&events).iter().any(|item| matches!(item, Item::Tool(Tool { call: 1, .. }))));
+    }
+
+    #[test]
+    fn open_task_list_stays_at_the_bottom_above_trailing_actions_and_settles_when_done() {
+        let todo = |id: &str, statuses: &[(&str, &str)]| with_input(
+            call(id, id, "TodoWrite"),
+            json!({"todos": statuses.iter().map(|(c, s)| json!({"content": c, "status": s})).collect::<Vec<_>>()}),
+        );
+        let events = vec![
+            ev("user_msg", "u1"),
+            todo("td1", &[("Passo 1", "completed"), ("Passo 2", "in_progress")]), answered("rtd1", "td1", "OK"),
+            call("b1", "b1", "Read"), answered("rb1", "b1", "ok"),
+            ev("user_msg", "u2"),
+            call("b2", "b2", "Read"), answered("rb2", "b2", "ok"),
+            call("b3", "b3", "Bash"), answered("rb3", "b3", "ok"),
+        ];
+        let view = View::for_look(ToolLook::Terminal, ThinkingTools::Search, true);
+        let items = super::build(&events, view, &HashSet::new());
+        // Acima do grupo final de ações (`b2`, `b3`), depois da mensagem `u2`.
+        assert!(matches!(items.as_slice(), [
+            Item::Event(0),
+            Item::Group { .. },
+            Item::Event(5),
+            Item::Tasks { .. },
+            Item::Group { .. },
+        ]), "esperava Tasks logo acima do grupo final de ações, veio {items:?}");
+
+        // Concluídos todos os passos, a lista fica na posição da chamada que fechou o último passo.
+        let mut done = events;
+        done.push(todo("td2", &[("Passo 1", "completed"), ("Passo 2", "completed")]));
+        done.push(answered("rtd2", "td2", "OK"));
+        done.push(ev("assistant_msg", "fim"));
+        let items = super::build(&done, view, &HashSet::new());
+        assert!(matches!(items.as_slice(), [
+            Item::Event(0),
+            Item::Group { .. },
+            Item::Event(5),
+            Item::Group { .. },
+            Item::Tasks { .. },
+            Item::Event(12),
+        ]), "concluída, a lista deve ficar na posição do último update, veio {items:?}");
     }
 
     #[test]

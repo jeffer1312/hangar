@@ -1784,6 +1784,22 @@ mod tests {
         std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
     }
 
+    /// Aloca uma porta efêmera e abre o listener, retentando se outro teste paralelo tomar a porta nesse instante.
+    async fn open_free_port(rig: &Rig, remote: bool, avoid: Option<u16>) -> u16 {
+        for _ in 0..8 {
+            let port = free_port();
+            if Some(port) == avoid {
+                continue;
+            }
+            match rig.service.open(open_request(port, remote)).await {
+                Ok(()) => return port,
+                Err(err) if err.code == "erro_login_port_busy" => continue,
+                Err(err) => panic!("open falhou inesperadamente: {err:?}"),
+            }
+        }
+        panic!("não encontrou porta livre após 8 tentativas");
+    }
+
     fn open_request(port: u16, remote: bool) -> OpenRequest {
         OpenRequest {
             url: LINK.replacen("34047", &port.to_string(), 1),
@@ -1847,16 +1863,26 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_launch_frees_the_port() {
-        let (rig, port) = (rig(true), free_port());
-        assert_eq!(rig.service.open(open_request(port, true)).await.unwrap_err().code, "erro_login_browser_failed");
+        let rig = rig(true);
+        let (port, err) = 'pick: {
+            for _ in 0..8 {
+                let port = free_port();
+                let err = rig.service.open(open_request(port, true)).await.unwrap_err();
+                if err.code != "erro_login_port_busy" {
+                    break 'pick (port, err);
+                }
+            }
+            panic!("não encontrou porta livre após 8 tentativas");
+        };
+        assert_eq!(err.code, "erro_login_browser_failed");
         assert!(port_free(port).await);
         assert_eq!(rig.service.result("op1"), None);
     }
 
     #[tokio::test]
     async fn the_listener_keeps_only_the_right_callback_and_closes() {
-        let (rig, port) = (rig(false), free_port());
-        rig.service.open(open_request(port, true)).await.unwrap();
+        let rig = rig(false);
+        let port = open_free_port(&rig, true, None).await;
         assert_eq!(rig.service.result("op1"), None);
 
         assert!(send(port, get("/favicon.ico")).await.starts_with("HTTP/1.1 404"));
@@ -1879,8 +1905,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_abandoned_listener_closes_at_the_cap() {
-        let (rig, port) = (rig(false), free_port());
-        rig.service.open(open_request(port, true)).await.unwrap();
+        let rig = rig(false);
+        let port = open_free_port(&rig, true, None).await;
         assert!(std::net::TcpListener::bind(("127.0.0.1", port)).is_err());
         tokio::time::sleep(LISTEN_CAP + std::time::Duration::from_secs(1)).await;
         assert!(port_free(port).await);
@@ -1888,9 +1914,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_new_open_replaces_the_same_operation() {
-        let (rig, first, second) = (rig(false), free_port(), free_port());
-        rig.service.open(open_request(first, true)).await.unwrap();
-        rig.service.open(open_request(second, true)).await.unwrap();
+        let rig = rig(false);
+        let first = open_free_port(&rig, true, None).await;
+        let second = open_free_port(&rig, true, Some(first)).await;
+        assert_ne!(first, second);
         assert!(port_free(first).await);
         assert!(std::net::TcpListener::bind(("127.0.0.1", second)).is_err());
     }
