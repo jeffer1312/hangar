@@ -126,6 +126,11 @@ fn reclaim(lock: &Path) -> std::io::Result<()> {
     if !stale(lock) {
         return Ok(());
     }
+    take_if_stale(lock)
+}
+
+/// Move a trava, reconfere a data na pasta movida e só então a apaga; ainda nova, volta para o lugar.
+fn take_if_stale(lock: &Path) -> std::io::Result<()> {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
     let mut grave = lock.as_os_str().to_owned();
     // Termina em `.lock` para quem procura pastas de conta em `~/.claude*` não a tomar por uma.
@@ -205,15 +210,31 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "nada fica para trás");
     }
 
-    /// Entre julgar a trava vencida e tirá-la, outro processo a recuperou e pôs a dele: essa volta intacta.
+    /// A trava que outra etapa já recuperou não é mexida.
     #[test]
-    fn reclaim_gives_back_a_lock_that_turned_fresh() {
+    fn reclaim_leaves_a_lock_that_is_fresh_again() {
         let dir = tempfile::tempdir().unwrap();
         let lock = lock_path(&dir.path().join(".claude.json"));
         std::fs::create_dir(&lock).unwrap();
         let before = std::fs::metadata(&lock).unwrap().modified().unwrap();
         reclaim(&lock).unwrap();
         assert_eq!(std::fs::metadata(&lock).unwrap().modified().unwrap(), before);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "nenhuma cópia ao lado");
+    }
+
+    /// Entre julgar a trava vencida e movê-la, outro processo a recuperou e pôs a dele: a pasta movida está
+    /// nova e volta, a mesma pasta, com a mesma data.
+    #[cfg(unix)]
+    #[test]
+    fn take_gives_back_a_lock_that_turned_fresh() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let lock = lock_path(&dir.path().join(".claude.json"));
+        std::fs::create_dir(&lock).unwrap();
+        let before = std::fs::metadata(&lock).unwrap();
+        take_if_stale(&lock).unwrap();
+        let after = std::fs::metadata(&lock).unwrap();
+        assert_eq!((after.ino(), after.modified().unwrap()), (before.ino(), before.modified().unwrap()));
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "nenhuma cópia ao lado");
     }
 
