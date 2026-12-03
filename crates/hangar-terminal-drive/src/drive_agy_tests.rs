@@ -227,7 +227,7 @@ async fn agy_question_answer_drives_option_and_other_text() {
     let store = InteractionStore::default();
     store.bind(&binding).unwrap();
     let id = store.observe(&binding, &pending.target, Some(pending.semantic.clone())).unwrap().unwrap();
-    let io = Screens::texts(&[screen_1, screen_3, done]);
+    let io = Screens::texts(&[screen_1, screen_3, screen_3, done]);
     let reply = control(&t, &io, &store, "op2", "answer_questions", &json!({
         "interaction_id": id,
         "answers": [{"kind": "text", "value": "Firebird", "labels": ["Firebird"]}]
@@ -258,6 +258,30 @@ async fn agy_question_answer_drives_option_and_other_text() {
     }), None).await.unwrap().reply;
     assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
     assert_eq!(io.keys(), ["Down", "Enter"]);
+
+    // Em múltipla escolha, `/select` só alterna (`Space`, sem enviar) e `/select_submit` envia (`Enter`).
+    let multi_1 = "Quais módulos?\n> 1. [ ] Back\n  2. [ ] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
+    let multi_2 = "Quais módulos?\n  1. [ ] Back\n> 2. [ ] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
+    let multi_q = hangar_core::terminal_state::agy_question(multi_1).unwrap();
+    let multi_pending = super::agy_question_interaction(&multi_q);
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &multi_pending.target, Some(multi_pending.semantic)).unwrap().unwrap();
+    let io = Screens::texts(&[multi_1, multi_2]);
+    let reply = control(&t, &io, &store, "op5", "select", &json!({
+        "interaction_id": id,
+        "option": 2
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+    assert_eq!(reply.payload["submitted"], false);
+    assert_eq!(io.keys(), ["Down", "Space"]);
+
+    let io = Screens::texts(&[multi_2, done]);
+    let reply = control(&t, &io, &store, "op6", "select_submit", &json!({
+        "interaction_id": id
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+    assert_eq!(io.keys(), ["Enter"]);
 }
 
 async fn run_kimi(io: &Screens, kind: &str, payload: Value) -> RuntimeReply {

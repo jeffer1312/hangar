@@ -273,6 +273,28 @@ fn percent_decode(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// Fim do destino de um link Markdown logo após `](`, suportando `<...>` e parênteses balanceados (sem cruzar `\n`).
+fn markdown_link_dest_end(rest: &str) -> Option<usize> {
+    if let Some(after_lt) = rest.strip_prefix('<') {
+        let close = after_lt.find(['>', '\n'])?;
+        if after_lt.as_bytes()[close] == b'>' && after_lt[close + 1..].starts_with(')') {
+            return Some(1 + close + 1);
+        }
+        return None;
+    }
+    let mut depth = 0usize;
+    for (i, b) in rest.bytes().enumerate() {
+        match b {
+            b'\n' => return None,
+            b'(' => depth += 1,
+            b')' if depth == 0 => return Some(i),
+            b')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Caminhos citados com extensão conhecida: absolutos (`/`, `~/`, `C:\`), relativos com diretório e links Markdown `file:///...`.
 pub fn cited_paths(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
@@ -289,7 +311,7 @@ pub fn cited_paths(text: &str) -> Vec<String> {
             let rest = &text[i + 1..];
             if let Some(close) = rest.find(['[', ']', '\n']).filter(|&c| rest[c..].starts_with("](")) {
                 let target_start = i + 1 + close + 2;
-                if let Some(end_rel) = text[target_start..].find([')', '\n']).filter(|&e| text.as_bytes()[target_start + e] == b')') {
+                if let Some(end_rel) = markdown_link_dest_end(&text[target_start..]) {
                     let target = &text[target_start..target_start + end_rel];
                     if let Some((path, line)) = parse_file_url(target) {
                         let ext = extension(&path);
@@ -337,7 +359,7 @@ fn hidden_at(line: &str, at: usize, hidden: &[String]) -> Option<(usize, String)
         let inner = &rest[bang + 1..];
         let close = inner.find(['[', ']', '\n']).filter(|i| inner[*i..].starts_with(']'))?;
         let target = inner[close..].strip_prefix("](")?;
-        if let Some(end_paren) = target.find([')', '\n']).filter(|&e| target.as_bytes()[e] == b')') {
+        if let Some(end_paren) = markdown_link_dest_end(target) {
             if let Some((decoded, line)) = parse_file_url(&target[..end_paren]) {
                 if !(line.is_some() && is_text_data(&decoded)) && hidden.iter().any(|path| path == &decoded) {
                     return Some((bang + 1 + close + 2 + end_paren + 1, inner[..close].to_owned()));
@@ -594,7 +616,7 @@ pub fn citation_markdown_resumed(source: &str, dead: &dyn Fn(&str) -> bool, hidd
             let link = rest.starts_with('[').then(|| {
                 let close = rest.find(']')?;
                 if !rest[close..].starts_with("](") { return None; }
-                let end = rest[close + 2..].find(')')? + close + 2;
+                let end = markdown_link_dest_end(&rest[close + 2..])? + close + 2;
                 Some((end + 1, &rest[close + 2..end]))
             }).flatten();
             let protected = code.or(link);
@@ -970,6 +992,13 @@ mod tests {
         );
         assert!(mapped.contains("Veja log.txt e o erro em ["), "{mapped}");
         assert!(mapped.contains("line=42"), "{mapped}");
+
+        // Parênteses balanceados e delimitadores `<...>` no destino Markdown preservam o caminho inteiro.
+        let parens = "Veja [copia](file:///x/a%20(1).pdf) e [doc](<file:///x/b (2).pdf>) e [src](file:///x/mod(1).rs#L7).";
+        assert_eq!(cited_paths(parens), vec!["/x/a (1).pdf", "/x/b (2).pdf"]);
+        let parens_chips = citation_markdown(parens);
+        assert_eq!(citation_paths(&parens_chips), vec!["/x/mod(1).rs"]);
+        assert!(parens_chips.contains("line=7"), "{parens_chips}");
     }
 
     #[test]
