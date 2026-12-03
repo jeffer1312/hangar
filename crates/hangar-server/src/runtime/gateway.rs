@@ -2319,7 +2319,6 @@ impl RuntimeRegistry {
             },
             _=>None,
         };
-        if let Some(plugin) = &self.plugin { plugin.forget(key).map_err(|error|failure(error.0))?; }
         // Processo que o Rust não comprova ser desta vida: o ator para e a sessão sai daqui, mas nada é
         // morto (`killed: false`); quem pediu decide.
         let mut foreign = false;
@@ -2381,6 +2380,11 @@ impl RuntimeRegistry {
             },
             _=>handle.stop().await,
         };
+        // Só depois das recusas que deixam o ator vivo: antes, a sessão seguia aberta com o plugin recusado.
+        // Depois de o ator parar não há volta: a falha da loja vai ao log e o fechamento segue.
+        if let Some(plugin) = &self.plugin && let Err(error) = plugin.forget(key) {
+            tracing::warn!(key,code=error.0,"loja do plugin não esqueceu a vida fechada");
+        }
         if let Err(error) = stopped {
             // `stop` sempre junta a tarefa do ator: se ele saiu por erro, a posse acaba com ele. Sem
             // isto a entrada morta ficava para sempre, a sessão não reabria e o retrato de eventos
@@ -4304,6 +4308,21 @@ pub(crate) mod tests {
         registry.entries.lock().await.insert("B".into(),Entry {generation:7,handle:EntryHandle::Terminal {target:target.clone(),handle:handle.clone()},lease_path:target.lease_path.clone(),name:"same".into(),mods_life:0,provider:"claude".into(),account_key:None,relaunch:None,settings_owner:None,
             mode_source:crate::terminal_facts::ModeSource {binding:crate::terminal_facts::LocalTerminalFacts::binding(&target),transcript:target.transcript.clone(),confirmed:None},live:registry.live_sender("same"),runtime_target:None,cano_birth:None,auto_respawn:None,respawn_inflight:false});
         (target,handle)
+    }
+
+    /// Fechar que recusa antes de parar o ator (pane ilegível) deixa a sessão viva aqui: o plugin dela segue atendido.
+    #[tokio::test]
+    async fn refused_close_keeps_the_plugin_of_the_live_session() {
+        let dir=tempfile::tempdir().unwrap();
+        let plugin=Arc::new(crate::plugin::Store::new(Arc::new(crate::interactions::InteractionStore::default())));
+        let registry=RuntimeRegistry::new("instance".into()).with_plugin(plugin.clone());
+        let (target,handle)=claude_terminal_entry(&registry,dir.path(),std::process::id()).await;
+        registry.bind_plugin("same").await.unwrap();
+        let binding=crate::terminal_facts::LocalTerminalFacts::binding(&target);
+        assert!(registry.close_with_kill("B",7).await.is_err(),"sem multiplexador o fechamento recusa");
+        assert!(registry.has_entry(None,"same").await,"a sessão segue aberta aqui");
+        assert!(plugin.waiting(&binding).is_ok(),"o plugin da sessão viva não fica sem vínculo");
+        handle.stop().await.unwrap();
     }
 
     /// Disco falhando na primeira ou na segunda linha, a escrita que falha gravada ou não e as seguintes todas
