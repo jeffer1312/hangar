@@ -263,6 +263,17 @@ export function MessageList({
   const working = stateEvent?.state === 'working';
   const desde = !working ? null : projection.lastSent === null ? turnSeen
     : turnSeen === null ? projection.lastSent : Math.max(projection.lastSent, turnSeen);
+  // Letras clicáveis só na última resposta, com o turno encerrado e campo para receber a escolha: é ela que espera.
+  const letteredId = useMemo(() => {
+    if (!canQuote || working) return null;
+    for (let i = events.length - 1; i >= 0; i--) {
+      const ev = events[i];
+      if (ev.kind === 'assistant_msg') return isNoticeLine(ev) ? null : ev.id;
+      if (ev.kind === 'user_msg' && !ev.id.startsWith('queued-') && !ev.id.startsWith('held:')) return null;
+    }
+    return null;
+    // `eventsRevision`: o store pode trocar o conteúdo sem trocar a lista.
+  }, [events, eventsRevision, canQuote, working]);
   const ferramentaEv = useMemo<ChatEvent | null>(
     () => (ferramenta ? { kind: 'tool_use', id: 'ferramenta-viva', tool_name: ferramenta.nome, tool_input: ferramenta.input } : null),
     [ferramenta],
@@ -291,7 +302,7 @@ export function MessageList({
         }
         if (ev.kind === 'handoff') return <HandoffLine event={ev} />;
         if (ev.kind === 'assistant_msg') {
-          return <AssistantBubble text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} canQuote={canQuote} />;
+          return <AssistantBubble text={ev.text ?? ''} sessionName={sessionName} serverId={serverId} ts={ev.ts} eventId={ev.id} canQuote={canQuote} lettered={ev.id === letteredId} />;
         }
         if (ev.kind === 'notice') {
           if (ev.orq) return <OrqTimelineEntry event={ev} serverId={serverId} sessionName={sessionName} dayTs={item.dayTs} />;
@@ -313,7 +324,7 @@ export function MessageList({
         return nunca;
       }
     }
-  }, [abrirDetalhe, sessionName, serverId, look, working, session?.provider, session?.headless, session?.plugin_tool_servers, stateEvent?.problema, goToQuote, canQuote, preserveExpansion, pauseForToolGroup, fixes]);
+  }, [abrirDetalhe, sessionName, serverId, look, working, session?.provider, session?.headless, session?.plugin_tool_servers, stateEvent?.problema, goToQuote, canQuote, letteredId, preserveExpansion, pauseForToolGroup, fixes]);
   const renderItem = useCallback(({ item }: { item: MessageRow }) => {
     const row = renderRow(item);
     const arrived = arrivals.current.at.get(item.id);

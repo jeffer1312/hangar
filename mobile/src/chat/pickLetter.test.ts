@@ -1,0 +1,55 @@
+import { beforeEach, expect, it, vi } from 'vitest';
+import type { ConversationDraft } from '../stores/drafts';
+
+const store = vi.hoisted(() => ({ draft: null as ConversationDraft | null, updates: 0 }));
+vi.mock('../stores/drafts', () => ({
+  readDraft: () => store.draft,
+  writeDraft: (_s: string, _n: string, value: ConversationDraft) => { store.draft = value; },
+}));
+vi.mock('../stores/chat', () => ({
+  chatStore: () => ({ use: { setState: () => { store.updates++; } } }),
+}));
+
+const { pickLetter } = await import('./pickLetter');
+const { forgetLetteredPicks, useLetteredPicks } = await import('../stores/letteredPicks');
+
+const text = () => store.draft?.text;
+const typed = (value: string) => {
+  store.draft = { version: 1, text: value, revision: 1, transcript: null, attachments: [], submission: null };
+};
+
+beforeEach(() => {
+  store.draft = null;
+  store.updates = 0;
+  useLetteredPicks.setState({}, true);
+});
+
+it('cada toque marca, troca ou desmarca a letra e o campo acompanha, sem perder o que foi digitado', () => {
+  typed('obs');
+  pickLetter('s', 'n', 'm1', 1, 'A');
+  expect(text()).toBe('1A obs');
+  pickLetter('s', 'n', 'm1', 2, 'B');
+  expect(text()).toBe('1A 2B obs');
+  pickLetter('s', 'n', 'm1', 1, 'C');
+  expect(text()).toBe('1C 2B obs');
+  pickLetter('s', 'n', 'm1', 1, 'C');
+  expect(text()).toBe('2B obs');
+  expect(store.updates).toBe(4);
+  expect(useLetteredPicks.getState()['s::n'].picks.get(2)).toBe('B');
+});
+
+it('resposta nova recomeça a escolha e troca o texto que a anterior pôs no campo', () => {
+  pickLetter('s', 'n', 'm1', null, 'A');
+  expect(text()).toBe('A');
+  pickLetter('s', 'n', 'm2', null, 'B');
+  expect(text()).toBe('B');
+  expect([...useLetteredPicks.getState()['s::n'].picks]).toEqual([[null, 'B']]);
+});
+
+it('depois do envio, o que a pessoa digitar igual à resposta não é trocado', () => {
+  pickLetter('s', 'n', 'm1', null, 'A');
+  forgetLetteredPicks('s', 'n');
+  typed('A sim');
+  pickLetter('s', 'n', 'm1', null, 'B');
+  expect(text()).toBe('B A sim');
+});

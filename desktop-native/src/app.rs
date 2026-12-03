@@ -1797,6 +1797,10 @@ impl Hangar {
         for view in [self.new_chat.clone(), self.new_session.clone()].into_iter().flatten() {
             view.update(cx, |view, cx| view.server_back(window, cx));
         }
+        // A atualização automática reinicia o servidor sem passar pelo app: a versão relida abre "O que chegou".
+        if let Some(updater) = cx.try_global::<crate::update::Handle>().map(|handle| handle.0.clone()) {
+            updater.update(cx, |updater, cx| updater.refresh(cx));
+        }
     }
 
     /// Silenciar, horas quietas e atalhos globais da máquina da conversa aberta: são deles que o aviso e o painel falam.
@@ -3393,6 +3397,10 @@ impl Hangar {
                     && self.suggest_dismissed.as_deref() != Some(text.as_str()));
                 if open && !self.slash_open { self.ensure_commands(true, cx); }
                 self.slash_open = open;
+                // A prévia do "Enviar respostas" mostra o rascunho: com todas as letras marcadas, a conversa acompanha o que se digita.
+                if self.selected_key().is_some_and(|key| self.lettered_picks.get(&key).is_some_and(|p| p.complete)) {
+                    self.redraw(panes::Area::Conversation, cx);
+                }
                 // A prévia é desenhada na raiz, fora da área de baixo.
                 if self.in_tab_preview { cx.notify(); } else { self.redraw(panes::Area::Bottom, cx); }
             }

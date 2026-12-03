@@ -82,6 +82,51 @@
           ]
         }
       ]
+    },
+    {
+      "name": "options as plain list items, without bold",
+      "text": "**7. Como fazer o teste real**\n\n- A) Uma sonda fora do serviço.\n  - O certificado é lido em memória.\n- B) O serviço local inteiro.\n  - exige credencial.\n- Recomendada: A.\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "plain options at the start of the line",
+      "text": "Qual?\nA) Manter\nB) Trocar\nC) Apagar\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B",
+            "C"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a sentence that only starts with a capital letter is not an option",
+      "text": "Antes:\nA) só esta\nE depois nada.\n",
+      "expected": []
+    },
+    {
+      "name": "star and plus bullets with CRLF line ends",
+      "text": "Qual?\r\n* A) Um\r\n+ B) Dois\r\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
     }
   ]
 }

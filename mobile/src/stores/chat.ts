@@ -58,6 +58,7 @@ import { bindQueued, ECHO_SETTLE_MS, QUEUE_APPEAR_MS, reconcilePending, sameMess
 import { useServers } from './servers';
 import { openingChat } from '../net/chatOpen';
 import { clearDraft, deliveredDraft, readDictation, readDraft, writeDraft, type ConversationDraft } from './drafts';
+import { forgetLetteredPicks } from './letteredPicks';
 import { CONTROL_CONSUMED, QUEUED_INSTEAD, sendWithDelivery, type DeliveryFeedback, type QueueSendMode } from '../chat/queueDelivery';
 
 // Store vivo do chat de UMA sessão — porte do núcleo de frontend/src/screens/Chat.svelte
@@ -1336,6 +1337,8 @@ export async function submitConversationDraft(serverId: string, name: string, te
     // A fila já mostra a mensagem: texto e áudios enviados saem do campo antes da resposta.
     writeDraft(serverId, name, { ...current, submission,
       ...(fromField ? { text: '', revision: current.revision + 1, ...(current.recordings ? { recordings: [] } : {}) } : {}) });
+    // A resposta das letras saiu com o texto: o destaque some e o que for digitado depois não é tomado por ela.
+    if (fromField) forgetLetteredPicks(serverId, name);
     notify();
     const settle = (status: 'unknown' | 'rejected' | null) => {
       const latest = readDraft(serverId, name);

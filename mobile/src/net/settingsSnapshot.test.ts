@@ -4,14 +4,14 @@ import { settingsValues, type SettingsInput } from './settingsSnapshot';
 
 const base: SettingsInput = {
   theme: 'system', background: 'flat', backgroundEffect: 'none', palette: 'classic', reading: 'auto', textScale: 1, defaultTextScale: 1,
-  toolLook: 'claudeDesktop', thinkingTools: 'tudo', taskList: true, tableChart: false, askHighlight: 'amber',
+  toolLook: 'claudeDesktop', thinkingTools: 'tudo', taskList: true, tableChart: false, askHighlight: 'amber', answerButtons: 'subtle',
   listGroup: 'server', listOrganize: 'conversations', homeScreen: 'newConversation', delivery: 'queued', handsFree: false, language: 'pt',
 };
 
 it('normaliza para os nomes do desktop e da lista do servidor', () => {
   expect(settingsValues(base)).toEqual({
     theme: 'auto', background: 'plain', background_effect: 'none', palette: 'classic', reading: 'auto', text_size: 'normal',
-    tool_look: 'claude_desktop', thinking_tools: 'all', task_list: 'on', table_chart: 'off', ask_highlight: 'amber',
+    tool_look: 'claude_desktop', thinking_tools: 'all', task_list: 'on', table_chart: 'off', ask_highlight: 'amber', answer_buttons: 'subtle',
     list_group: 'server', list_organize: 'conversations', home_screen: 'new_conversation', delivery: 'queue',
     hands_free: 'off', language: 'pt',
   });

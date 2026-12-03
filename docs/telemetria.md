@@ -166,6 +166,7 @@ o aviso. Se um celular ou PC alternar entre três máquinas no mesmo dia, pode a
 | `thinking_tools` | `none`, `search`, `all` | PC, celular |
 | `thinking_collapsed`, `task_list`, `table_chart` | `on`, `off` | PC (`task_list` e `table_chart` também no celular) |
 | `ask_highlight` | `accent`, `amber` | PC, celular |
+| `answer_buttons` | `subtle`, `prominent`: os botões das letras sob as perguntas da resposta | PC, celular |
 | `delivery` | `queue`, `direct`, `jev`, `conversation` | PC, celular |
 | `hands_free` | `on`, `off` | PC, celular |
 | `navigation` | `tabs`, `bottom_tabs`, `conversations`, `sidebar` | PC |

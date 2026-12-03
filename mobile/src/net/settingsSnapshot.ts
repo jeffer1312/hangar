@@ -1,5 +1,5 @@
 import { rowLayoutTelemetry, type GroupBy, type PensamentoTools, type RowLayout, type RowOption } from '@hangar/core';
-import type { Ferramentas, Fundo, HomeScreen, Idioma, Leitura, Organizar, Tema, DestaquePergunta } from '../stores/aparencia';
+import type { AnswerButtons, Ferramentas, Fundo, HomeScreen, Idioma, Leitura, Organizar, Tema, DestaquePergunta } from '../stores/aparencia';
 import type { SessionsBarPlacement } from '../stores/tabletPrefs';
 import type { DeliveryMode } from '../chat/queueDelivery';
 
@@ -17,6 +17,7 @@ export interface SettingsInput {
   taskList: boolean;
   tableChart: boolean;
   askHighlight: DestaquePergunta;
+  answerButtons: AnswerButtons;
   listGroup: GroupBy;
   listOrganize: Organizar;
   homeScreen: HomeScreen;
@@ -48,6 +49,7 @@ export function settingsValues(s: SettingsInput): Record<string, string> {
     task_list: on(s.taskList),
     table_chart: on(s.tableChart),
     ask_highlight: s.askHighlight,
+    answer_buttons: s.answerButtons,
     list_group: s.listGroup,
     list_organize: s.listOrganize,
     home_screen: s.homeScreen === 'newConversation' ? 'new_conversation' : s.homeScreen,

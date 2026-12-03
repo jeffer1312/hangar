@@ -34,7 +34,8 @@ vi.mock('../stores/aparencia', () => ({ useAparencia: (select: (s: unknown) => u
 vi.mock('../ui/Icon', () => ({ Icon: () => null }));
 // Só a casca visual é substituída; lista, notas, ação, store e API da fila são os reais.
 vi.mock('./UserBubble', () => ({ UserBubble: ({ text }: { text: string }) => createElement('span', { 'data-user': true }, text) }));
-vi.mock('./AssistantBubble', () => ({ AssistantBubble: () => null, mkMarkdownStyle: () => ({}) }));
+vi.mock('./AssistantBubble', () => ({ AssistantBubble: ({ eventId, lettered }: { eventId?: string; lettered?: boolean }) =>
+  (lettered ? createElement('i', { 'data-lettered': eventId }) : null), mkMarkdownStyle: () => ({}) }));
 vi.mock('react-native-enriched-markdown', () => ({ EnrichedMarkdownText: ({ markdown }: { markdown: string }) => createElement('article', null, markdown) }));
 vi.mock('../ui/Sheet', () => ({ Sheet: ({ children }: { children: ReactNode }) => createElement('section', null, children) }));
 vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
@@ -698,4 +699,21 @@ it('servidor removido aparece na própria bolha e desmontar limpa o timer local'
   expect(vi.getTimerCount()).toBe(2);
   act(() => root.render(null));
   expect(vi.getTimerCount()).toBe(1);
+});
+
+it('letras só na última resposta, com o turno encerrado e campo para responder', () => {
+  const events: ChatEvent[] = [
+    { id: 'a1', kind: 'assistant_msg', text: 'Qual?\nA) Um\nB) Dois' },
+    { id: 'u1', kind: 'user_msg', text: 'A' },
+    { id: 'a2', kind: 'assistant_msg', text: 'E agora?\nA) Um\nB) Dois' },
+    // A mensagem que espera na fila ainda não respondeu: a pergunta continua a última.
+    { id: 'queued-x', kind: 'user_msg', text: 'depois' },
+  ];
+  const lettered = (extra: Partial<Props>) => {
+    const { container } = mount(createElement(MessageList, props(events, extra)));
+    return [...container.querySelectorAll('[data-lettered]')].map((el) => el.getAttribute('data-lettered'));
+  };
+  expect(lettered({ canQuote: true, stateEvent: { session: 'sess', state: 'idle' } })).toEqual(['a2']);
+  expect(lettered({ canQuote: true })).toEqual([]);
+  expect(lettered({ canQuote: false, stateEvent: { session: 'sess', state: 'idle' } })).toEqual([]);
 });

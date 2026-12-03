@@ -14,6 +14,8 @@ pub struct Picks {
     pub message: String,
     pub picks: BTreeMap<Option<u8>, char>,
     pub composed: String,
+    /// Toda pergunta da resposta tem letra: só então o rascunho digitado aparece na prévia do "Enviar respostas".
+    pub complete: bool,
 }
 
 /// `N.`, `**N.` ou `**N)`, com N a partir de 1.
@@ -29,9 +31,11 @@ fn question_number(line: &str) -> Option<u8> {
     Some(number)
 }
 
-/// Opcional `- `, depois `**X)` com X de A a F.
+/// Opcional `- `, `* ` ou `+ `, opcional `**`, depois `X)` com X de A a F: muitos agentes escrevem a opção como
+/// item de lista, sem negrito.
 fn option_letter(line: &str) -> Option<char> {
-    let rest = line.strip_prefix("- ").unwrap_or(line).strip_prefix("**")?;
+    let rest = ["- ", "* ", "+ "].into_iter().find_map(|bullet| line.strip_prefix(bullet)).unwrap_or(line);
+    let rest = rest.strip_prefix("**").unwrap_or(rest);
     let mut chars = rest.chars();
     let letter = chars.next().filter(|c| ('A'..='F').contains(c))?;
     (chars.next() == Some(')')).then_some(letter)
@@ -91,8 +95,13 @@ pub fn compose(picks: &BTreeMap<Option<u8>, char>) -> String {
         .collect::<Vec<_>>().join(" ")
 }
 
-/// O rascunho com `next` no começo: troca `previous` quando o rascunho ainda começa por ele, senão põe na frente
-/// do que a pessoa escreveu.
+/// Toda pergunta da resposta tem letra marcada: só então o "Enviar respostas" aparece.
+pub fn all_picked(numbers: &[Option<u8>], picks: &BTreeMap<Option<u8>, char>) -> bool {
+    !numbers.is_empty() && numbers.iter().all(|number| picks.contains_key(number))
+}
+
+/// O rascunho com `next`: troca `previous` onde ele estiver como palavra inteira, senão põe `next` na frente do
+/// que a pessoa escreveu.
 pub fn merge(draft: &str, previous: &str, next: &str) -> String {
     // A resposta anterior é trocada onde estiver, mesmo que a pessoa tenha escrito antes dela: duas respostas para a
     // mesma pergunta no rascunho se contradizem.
@@ -142,6 +151,15 @@ mod tests {
         assert_eq!(compose(&BTreeMap::from([(Some(1), 'A'), (Some(2), 'B')])), "1A 2B");
         assert_eq!(compose(&BTreeMap::from([(None, 'B')])), "B");
         assert_eq!(compose(&BTreeMap::new()), "");
+    }
+
+    #[test]
+    fn all_picked_needs_a_letter_for_every_question() {
+        let picks = BTreeMap::from([(Some(1), 'A')]);
+        assert!(!all_picked(&[Some(1), Some(2)], &picks));
+        assert!(all_picked(&[Some(1), Some(2)], &BTreeMap::from([(Some(1), 'A'), (Some(2), 'B')])));
+        assert!(all_picked(&[None], &BTreeMap::from([(None, 'B')])));
+        assert!(!all_picked(&[], &BTreeMap::new()));
     }
 
     #[test]

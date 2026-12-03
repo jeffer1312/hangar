@@ -90,6 +90,8 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'codex-hooks', anchor: 'codex-hooks', need: 'none', screen: 'settings' },
   // A troca automática entre agentes fica na seção Servidor das configurações.
   { id: 'limit_switch', anchor: 'settings-limit-switch', need: 'none', screen: 'settings' },
+  // Os botões de letra parecem enfeite da resposta: a dica diz que tocar responde.
+  { id: 'lettered-answers', anchor: 'lettered-answers', need: 'none', screen: 'chat' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

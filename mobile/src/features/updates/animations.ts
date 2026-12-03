@@ -51,6 +51,7 @@ import { RowLayoutAnimation } from './RowLayoutAnimation';
 import { GroupTagsAnimation } from './GroupTagsAnimation';
 import { SessionDescriptionAnimation } from './SessionDescriptionAnimation';
 import { LimitSwitchAnimation } from './LimitSwitchAnimation';
+import { LetteredAnswersAnimation } from './LetteredAnswersAnimation';
 
 // Miniaturas feitas dos componentes reais (ex.: src/chat/ComposerField.tsx) entram aqui pelo nome da novidade.
 const animations: Record<string, ComponentType<{ width: number }>> = {
@@ -106,6 +107,7 @@ const animations: Record<string, ComponentType<{ width: number }>> = {
   'grupos-cores-etiquetas': GroupTagsAnimation,
   'descricao-da-sessao': SessionDescriptionAnimation,
   'troca-automatica-agentes': LimitSwitchAnimation,
+  'letras-clicaveis': LetteredAnswersAnimation,
 };
 
 export const animationFor = (name: string | null): ComponentType<{ width: number }> | null =>
