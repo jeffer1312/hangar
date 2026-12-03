@@ -28,9 +28,10 @@ try:
    if incoming.startswith('\x1b') and len(incoming)<6: break
    c=incoming[0]; incoming=incoming[1:]
    if c=='\r':
-    messages.append(text); open(sys.argv[1],'w',encoding='utf-8').write(json.dumps(messages,ensure_ascii=False)); text=''
-    # Como o Claude: o envio devolve o guardado ao composer.
-    if stash is not None: text=stash; stash=None
+    # Como o Claude: Enter com o campo vazio não envia nada, e o envio devolve o guardado ao composer.
+    if text:
+     messages.append(text); open(sys.argv[1],'w',encoding='utf-8').write(json.dumps(messages,ensure_ascii=False)); text=''
+     if stash is not None: text=stash; stash=None
    elif c=='\x13':
     # Ctrl+S: uma vaga só; com texto guarda (por cima do que houver), vazio devolve.
     if text: stash=text; text=''
