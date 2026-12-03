@@ -226,8 +226,8 @@ impl Hangar {
             }
             ChatUpdate::LiveTool(tool)=>{if let Some(tool)=tool {self.chat.update_live_tool(tool);} else {self.chat.live_tool=None;}}
             ChatUpdate::CommandOutput(output)=>self.chat.command_output=output,
-            // A prévia da aba não desenha página: a conversa aberta mostra quando ela vira a selecionada.
-            ChatUpdate::Page(..)=>{},
+            // A conversa incorporada também tem pergunta aberta: o mock publicado no mesmo script aparece já.
+            ChatUpdate::Page(page,ts)=>{self.chat.add_pending_page(page,ts);self.pages.warm(true,window,cx);}
             ChatUpdate::Reset=>{},
         }
         if self.chat.preview.text.is_empty() {self.visible_preview=Preview::default();}
@@ -536,6 +536,7 @@ impl Hangar {
     /// conferência de citações).
     pub(super) fn sync_tab_preview_rows(&mut self, cx: &mut Context<Self>) {
         let a = appearance::get();
+        self.chat.settle_pending_pages();
         let stable = self.chat.take_unsynced();
         let delta = self.conversation.update(&self.chat.events, stable, conversation::View::for_look(a.tool_look, a.thinking_tools, a.task_list));
         self.sync_row_ids(Some(delta), cx);
