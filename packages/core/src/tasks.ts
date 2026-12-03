@@ -121,7 +121,7 @@ export function foldTasks(
         const occurrence = (seenSubjects.get(subject) ?? 0) + 1;
         seenSubjects.set(subject, occurrence);
         next.push({
-          id: occurrence === 1 ? `todo:${subject}` : `todo:${subject}#${occurrence}`,
+          id: `todo:${occurrence}:${subject}`,
           subject,
           description: comoTexto(item['description']),
           activeForm: comoTexto(item['activeForm']),

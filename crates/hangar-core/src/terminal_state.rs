@@ -850,7 +850,14 @@ pub fn agy_question(pane: &str) -> Option<AgyQuestion> {
     let mut first = above;
     while first > 0 && above - first < 5 {
         let prev = trim(lines[first - 1]);
-        if prev.is_empty() || agy_is_separator(prev) || prev == "Requesting permission for:" { break; }
+        if prev.is_empty()
+            || agy_is_separator(prev)
+            || prev == "Requesting permission for:"
+            || prev.contains("↑/↓ Navigate")
+            || agy_option(lines[first - 1]).is_some()
+        {
+            break;
+        }
         first -= 1;
     }
     let question = lines[first..=above].iter().map(|l| trim(l)).collect::<Vec<_>>().join(" ");

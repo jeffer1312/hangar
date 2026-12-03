@@ -106,27 +106,34 @@ describe('foldTasks', () => {
       ]),
     ], resultados([]));
     expect(out.map((t) => ({ id: t.id, subject: t.subject, activeForm: t.activeForm, status: t.status }))).toEqual([
-      { id: 'todo:Ler', subject: 'Ler', activeForm: '', status: 'completed' },
-      { id: 'todo:Editar', subject: 'Editar', activeForm: 'Editando', status: 'in_progress' },
-      { id: 'todo:Pular', subject: 'Pular', activeForm: '', status: 'skipped' },
-      { id: 'todo:Falhou', subject: 'Falhou', activeForm: '', status: 'failed' },
+      { id: 'todo:1:Ler', subject: 'Ler', activeForm: '', status: 'completed' },
+      { id: 'todo:1:Editar', subject: 'Editar', activeForm: 'Editando', status: 'in_progress' },
+      { id: 'todo:1:Pular', subject: 'Pular', activeForm: '', status: 'skipped' },
+      { id: 'todo:1:Falhou', subject: 'Falhou', activeForm: '', status: 'failed' },
     ]);
     expect(contarTasks(out)).toEqual({ feitas: 2, total: 4 });
     expect(hasOpenTasks(out)).toBe(true);
     expect(hasOpenTasks([
-      { id: 'todo:A', subject: 'A', description: '', activeForm: '', status: 'completed' },
-      { id: 'todo:B', subject: 'B', description: '', activeForm: '', status: 'skipped' },
+      { id: 'todo:1:A', subject: 'A', description: '', activeForm: '', status: 'completed' },
+      { id: 'todo:1:B', subject: 'B', description: '', activeForm: '', status: 'skipped' },
     ])).toBe(false);
 
-    // Remover ou reordenar preserva o ID estável por assunto e desempata títulos repetidos.
-    const reordered = foldTasks([
+    // Transição entre dois TodoWrite (remoção + reordenação) preserva o ID da tarefa sobrevivente
+    // e não colide quando há títulos repetidos junto com sufixo `#2`.
+    const afterTransition = foldTasks([
+      todo([
+        { content: 'Ler', status: 'completed' },
+        { content: 'Editar', status: 'in_progress' },
+      ]),
       todo([
         { content: 'Editar', status: 'in_progress' },
-        { content: 'Revisar', status: 'pending' },
-        { content: 'Revisar', status: 'pending' },
+        { content: 'A', status: 'pending' },
+        { content: 'A', status: 'pending' },
+        { content: 'A#2', status: 'pending' },
       ]),
     ], resultados([]));
-    expect(reordered.map((t) => t.id)).toEqual(['todo:Editar', 'todo:Revisar', 'todo:Revisar#2']);
+    expect(afterTransition.map((t) => t.id)).toEqual(['todo:1:Editar', 'todo:1:A', 'todo:2:A', 'todo:1:A#2']);
+    expect(new Set(afterTransition.map((t) => t.id)).size).toBe(afterTransition.length);
 
     // Aceita `todos` serializado como string JSON (alinhado a activity.ts e ao app nativo).
     const serialized: ChatEvent = {
@@ -137,7 +144,7 @@ describe('foldTasks', () => {
       tool_input: { todos: JSON.stringify([{ content: 'Serializado', status: 'in_progress' }]) },
     };
     expect(foldTasks([serialized], resultados([]))).toEqual([
-      { id: 'todo:Serializado', subject: 'Serializado', description: '', activeForm: '', status: 'in_progress' },
+      { id: 'todo:1:Serializado', subject: 'Serializado', description: '', activeForm: '', status: 'in_progress' },
     ]);
   });
 });

@@ -158,9 +158,12 @@ fn agy_question_separates_ask_question_from_permissions_and_extracts_other() {
         multi_select: false,
     }));
 
-    // Um banner "Question" antigo no scrollback não pode contaminar um menu comum sem separador próprio.
+    // Um banner "Question" antigo no scrollback não pode contaminar um menu comum sem separador próprio,
+    // mesmo quando o menu novo começa colado ao rodapé do menu anterior sem linha em branco.
     let stale_banner_in_scrollback = "Question\n────────────────────\n\nPergunta anterior?\nRespondida.\n\nChoose a model\n\n> 1. Fast\n  2. Pro\n\n  ↑/↓ Navigate · enter Select\n";
     assert_eq!(agy_question(stale_banner_in_scrollback), None);
+    let stale_banner_no_blank = "Question\n────────────────────\nPergunta anterior?\n> 1. Sim\n  2. Não\n  ↑/↓ Navigate · enter Select\nChoose a model\n> 1. Fast\n  2. Pro\n  ↑/↓ Navigate · enter Select\n";
+    assert_eq!(agy_question(stale_banner_no_blank), None);
 }
 
 /// Antes dos Termos, o primeiro uso pede o esquema de cores: as opções vêm da coluna da esquerda, sem a amostra.
