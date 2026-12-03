@@ -2627,6 +2627,42 @@ test('rebind após 4xx no SSE limpa sseRecusado e não abre SSE enquanto o novo 
   chat.release();
 });
 
+test('rebind com /history falhando lê de novo sozinho e só então abre o SSE', async () => {
+  vi.useFakeTimers();
+  try {
+    let call = 0;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        call++;
+        if (call === 1) return new Response(JSON.stringify([ev({ id: 'claude:1', text: 'oi' })]), { status: 200 });
+        if (call === 2) return new Response(JSON.stringify({ detail: 'indisponível' }), { status: 503 });
+        return new Response(
+          JSON.stringify([ev({ id: 'transfer:claude:1', text: 'oi' }), ev({ id: 'handoff:1', kind: 'handoff', text: '' })]),
+          { status: 200 },
+        );
+      }),
+    );
+    const chat = chatStore('srv1', 'sess');
+    chat.setIdentity({ provider: 'claude', jsonl: '/p/a.jsonl', lifecycle_id: 'k:1' });
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    const sseBefore = created.length;
+
+    chat.setIdentity({ provider: 'codex', jsonl: '/p/rollout.jsonl', lifecycle_id: 'k:1' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(created.length).toBe(sseBefore);
+
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(chat.use.getState().events.map((e) => e.id)).toEqual(['transfer:claude:1', 'handoff:1']);
+    expect(chat.use.getState().error).toBe('');
+    expect(created.length).toBe(sseBefore + 1);
+    chat.release();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 test('applySteer atrasado de antes do rebind não ressuscita bolha antiga', async () => {
   historyResponses = [
     [ev({ id: 'claude:1', text: 'oi' }), ev({ id: 'queued-a', text: 'fila', queued_delivered: false })],

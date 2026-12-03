@@ -2625,7 +2625,10 @@ impl Hangar {
                                 && self.selected.as_ref().is_some_and(in_active_handoff);
                             if !mid_handoff { self.seed_input_history(&events, !self.has_older); }
                             if self.replace_on_history {
-                                if !mid_handoff {
+                                if mid_handoff {
+                                    self.history_started = false;
+                                    self.schedule_replace_retry(window, cx);
+                                } else {
                                     self.replace_on_history = false;
                                     self.replace_retry = 0;
                                     replaced = true;
@@ -2699,27 +2702,10 @@ impl Hangar {
                             }
                         }
                         // Substituição de histórico que falhou: mantém `replace_on_history` e `pending_chat` retidos
-                        // (para nunca aplicar quadros do novo harness sobre as mensagens antigas) e reintenta o GET
-                        // com backoff limitado enquanto o SSE estiver online.
+                        // (para nunca aplicar quadros do novo harness sobre as mensagens antigas) e lê de novo.
                         if self.replace_on_history {
                             self.history_started = false;
-                            if self.chat_online && self.replace_retry < 3 {
-                                let delay = Duration::from_secs(2u64 << self.replace_retry);
-                                self.replace_retry += 1;
-                                let (selection, revision) = (self.selection, self.revision);
-                                cx.spawn_in(window, async move |this, cx| {
-                                    cx.background_executor().timer(delay).await;
-                                    let _ = this.update_in(cx, |this, _window, cx| {
-                                        if this.selection == selection && this.revision == revision
-                                            && this.chat_online && this.replace_on_history && !this.history_started
-                                        {
-                                            let has_rows = !this.chat.events.is_empty() || !this.row_ids.is_empty();
-                                            this.load_history(cx);
-                                            if has_rows { this.loading = false; }
-                                        }
-                                    });
-                                }).detach();
-                            }
+                            self.schedule_replace_retry(window, cx);
                         } else if !self.chat_online && !self.history_installed {
                             // Primeira página que falhou antes do stream conectar: o `Online` pede de novo.
                             self.history_started = false;
@@ -3084,6 +3070,27 @@ impl Hangar {
         let draft = self.composer_draft(cx);
         self.drafts.insert(to, draft);
         Some(from)
+    }
+
+    /// Substituição de histórico pendente (GET falhou ou veio vazio no meio da troca): lê de novo com espera crescente,
+    /// sem desistir, para os quadros retidos em `pending_chat` não ficarem presos. Stream fora: o `Online` lê de novo.
+    fn schedule_replace_retry(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.chat_online { return; }
+        let delay = Duration::from_secs(2u64 << self.replace_retry.min(4));
+        self.replace_retry = self.replace_retry.saturating_add(1);
+        let (selection, revision) = (self.selection, self.revision);
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let _ = this.update_in(cx, |this, _window, cx| {
+                if this.selection == selection && this.revision == revision
+                    && this.chat_online && this.replace_on_history && !this.history_started
+                {
+                    let has_rows = !this.chat.events.is_empty() || !this.row_ids.is_empty();
+                    this.load_history(cx);
+                    if has_rows { this.loading = false; }
+                }
+            });
+        }).detach();
     }
 
     /// Troca de harness ou nascimento do primeiro transcript na mesma conversa: mantém as mensagens na tela,
@@ -3517,13 +3524,13 @@ impl Hangar {
                 self.cancel_preview_drop();
                 self.clear_visible_preview();
                 self.pending_chat.clear();
-                self.replace_on_history = true;
+                self.replace_on_history = had_rows;
                 self.replace_retry = 0;
                 self.history_started = false;
                 self.history_installed = had_rows;
                 self.etag = None;
                 self.load_history(cx);
-                self.loading = false;
+                if had_rows { self.loading = false; }
             }
         }
     }

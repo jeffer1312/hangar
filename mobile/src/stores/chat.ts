@@ -434,6 +434,12 @@ function criarChatStore(serverId: string, name: string): ChatApi {
           ? err.message
           : m.chat_nao_carregou_historico();
       useChatStore.setState({ error: msg, loading: false });
+      // Na troca de harness o SSE só abre depois do histórico novo: sem esta nova leitura, nada mais reconecta.
+      if (replaceOnHistory) {
+        clearTimeout(retryTimer);
+        retryTimer = setTimeout(() => { if (alive && foreground && g === histGen) sincronizar(); }, retryDelay);
+        retryDelay = Math.min(retryDelay * 2, SSE_RETRY_MAX_MS);
+      }
     }
   }
 
