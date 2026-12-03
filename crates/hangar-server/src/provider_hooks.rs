@@ -253,6 +253,8 @@ fn agy_state(input: Result<&[u8], &'static str>) -> ExitCode {
 
 /// A statusline do `agy`: guarda a cota e o retrato da conversa (janela de contexto, modelo, modo, estado e
 /// subagentes) e não imprime nada, para a barra padrão seguir sozinha.
+/// Quando o `agy` volta ao estado sem conversa (`/clear`), a statusline chega com `conversation_id` vazio:
+/// se havia conversa ligada a este pane, o bilhete `.hangar-agy/<pane>.json` é marcado como limpo.
 fn agy_statusline(input: Result<&[u8], &'static str>) -> ExitCode {
     let recorded: Result<bool, String> = input.map_err(str::to_owned)
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).map_err(|_| "invalid_json".to_owned()))
@@ -264,6 +266,14 @@ fn agy_statusline(input: Result<&[u8], &'static str>) -> ExitCode {
             if let Err(error) = hangar_antigravity::status::record(&value, &account.data_dir(&home)) {
                 log_failure("agy_statusline_error.log", &format!("status_write_failed:{:?}", error.kind()));
             }
+            if let Err(code) = clear_agy_ticket_if_empty(
+                &value,
+                &marker_base(&home),
+                std::env::var("TMUX_PANE").ok().as_deref(),
+                std::env::var("PSMUX_SESSION").ok().as_deref(),
+            ) {
+                log_failure("agy_statusline_error.log", code);
+            }
             hangar_antigravity::quota::record(&value, &account.quota_path(&home), now.as_secs_f64())
                 .map_err(|error| format!("quota_write_failed:{:?}", error.kind()))
         });
@@ -271,6 +281,39 @@ fn agy_statusline(input: Result<&[u8], &'static str>) -> ExitCode {
         log_failure("agy_statusline_error.log", &code);
     }
     ExitCode::SUCCESS
+}
+
+/// Marca o bilhete `.hangar-agy/<pane>.json` como limpo (`/clear`), descartando o vínculo anterior.
+pub(crate) fn mark_agy_ticket_cleared(path: &Path) -> Result<(), &'static str> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|_| "marker_directory_failed")?;
+    }
+    let payload = json!({
+        "session_id": Value::Null,
+        "cleared": true,
+        "ts": timestamp(),
+    });
+    crate::runtime::queue::atomic_write(
+        path,
+        &serde_json::to_vec(&payload).map_err(|_| "marker_encoding_failed")?,
+    )
+    .map_err(|_| "marker_write_failed")
+}
+
+/// Quando a statusline do `agy` chega sem conversa ativa (`conversation_id` e `session_id` vazios) num pane
+/// que tinha bilhete ligado a uma conversa, marca esse bilhete como limpo para o Hangar refletir o `/clear`.
+fn clear_agy_ticket_if_empty(value: &Value, base: &Path, pane: Option<&str>, psmux: Option<&str>) -> Result<(), &'static str> {
+    let key = pane_key(pane, psmux);
+    if key.is_empty() { return Ok(()); }
+    let has_conversation = value["conversation_id"].as_str().is_some_and(|s| !s.is_empty())
+        || value["session_id"].as_str().is_some_and(|s| !s.is_empty());
+    if has_conversation { return Ok(()); }
+    let path = base.join(".hangar-agy").join(format!("{key}.json"));
+    let Ok(raw) = fs::read(&path) else { return Ok(()); };
+    let Ok(existing) = serde_json::from_slice::<Value>(&raw) else { return Ok(()); };
+    let had_session = existing["session_id"].as_str().is_some_and(|s| !s.is_empty());
+    if !had_session { return Ok(()); }
+    mark_agy_ticket_cleared(&path)
 }
 
 fn write_kimi(

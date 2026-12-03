@@ -541,6 +541,8 @@ pub struct OtherOpening {
     pub binding: TerminalBinding,
     pub pane_address: String,
     pub projection_dir: PathBuf,
+    /// `true` quando o bilhete desta vida foi limpo por `/clear` (ex.: `agy` voltando ao estado sem conversa).
+    pub cleared: bool,
 }
 impl OtherOpening {
     pub fn lifecycle_id(&self) -> String {
@@ -773,7 +775,39 @@ impl OtherHandle {
                                         });
                                     }
                                     let frame = frames.borrow().clone();
-                                    return dispatch::direct_prompt(&target, &options, &io, &id, text, frame.as_deref(), &mut deferred_episode).await;
+                                    let reply = dispatch::direct_prompt(&target, &options, &io, &id, text, frame.as_deref(), &mut deferred_episode).await?;
+                                    if target.provider == hangar_transcript::Provider::Antigravity
+                                        && text.split_whitespace().next() == Some("/clear")
+                                        && reply.disposition == Disposition::Accepted
+                                    {
+                                        let pane = target.binding.pane.clone();
+                                        let pane_pid = target.pane_pid;
+                                        let dirs = target.dirs.clone();
+                                        let processes = options.processes.clone();
+                                        let marked = tokio::task::spawn_blocking(move || {
+                                            let path = crate::list::discover_other::agy_ticket_path(&pane, Some(pane_pid), &*processes, &dirs);
+                                            crate::provider_hooks::mark_agy_ticket_cleared(&path)
+                                        }).await;
+                                        match marked {
+                                            Ok(Ok(())) => {
+                                                if !flight.swap(true, Ordering::SeqCst) {
+                                                    if let Some(registry) = options.registry.as_ref().and_then(std::sync::Weak::upgrade) {
+                                                        let name = target.name.clone();
+                                                        let flight = flight.clone();
+                                                        tokio::spawn(async move {
+                                                            let _ = registry.reconcile_other(&name).await;
+                                                            flight.store(false, Ordering::SeqCst);
+                                                        });
+                                                    } else {
+                                                        flight.store(false, Ordering::SeqCst);
+                                                    }
+                                                }
+                                            }
+                                            Ok(Err(code)) => tracing::warn!(session = %target.name, code, "bilhete do /clear no agy não gravado"),
+                                            Err(_) => tracing::warn!(session = %target.name, "worker do bilhete do /clear no agy caiu"),
+                                        }
+                                    }
+                                    return Ok(reply);
                                 }
                                 match payload["text"]
                                     .as_str()

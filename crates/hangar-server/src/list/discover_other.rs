@@ -343,35 +343,47 @@ fn kimi_transcript(pane_id: &str, pid: Option<i64>, cwd: &str, procs: &dyn Proce
 /// O transcript do `agy` pelo bilhete do hook (`.hangar-agy/<pane>.json`). O caminho é recalculado pela conta do
 /// processo (`GEMINI_HOME`), nunca tirado do bilhete: o id passa pela conferência de UUID antes de virar caminho.
 /// Sem bilhete desta vida do pane, vale a conversa retomada (`agy --conversation <id>`): o hook só grava o bilhete no
-/// primeiro pedido.
+/// primeiro pedido. Depois de `/clear`, o bilhete fica explicitamente limpo e não cai no `--conversation` do argv.
 fn agy_transcript(pane_id: &str, pid: Option<i64>, procs: &dyn ProcessView, dirs: &Dirs, problems: &mut Problems) -> Option<String> {
     let sid = match agy_ticket_conversation(pane_id, pid, procs, dirs, problems) {
         AgyTicket::Valid(sid) => sid,
         AgyTicket::Absent => pid.and_then(|p| agy_resumed_conversation(&procs.argv(p)))?,
-        // Bilhete que não dá para datar pode ser de outra conversa aberta na TUI: o argv mostraria a antiga.
-        AgyTicket::Undated => return None,
+        // Bilhete limpo (/clear) ou sem data para conferir: não cai na conversa antiga do argv.
+        AgyTicket::Cleared | AgyTicket::Undated => return None,
     };
     let account = pid.and_then(|p| env(procs, p, "GEMINI_HOME"))
         .map_or_else(hangar_antigravity::Account::default, |home| hangar_antigravity::Account::extra(PathBuf::from(home)));
     account.transcript_path(&dirs.home, &sid).map(|p| p.to_string_lossy().into_owned())
 }
 
-enum AgyTicket { Valid(String), Absent, Undated }
+enum AgyTicket { Valid(String), Cleared, Absent, Undated }
+
+/// Caminho do bilhete `.hangar-agy/<chave>.json` do pane, igual ao usado pelos hooks do `agy`.
+pub(crate) fn agy_ticket_path(pane_id: &str, pid: Option<i64>, procs: &dyn ProcessView, dirs: &Dirs) -> PathBuf {
+    let base = pid.and_then(|p| config_dir_of(procs, p)).unwrap_or_else(|| dirs.default_claude());
+    base.join(".hangar-agy").join(format!("{}.json", ticket_key(pane_id, pid, procs)))
+}
+
+/// `true` quando o bilhete desta vida do pane foi explicitamente limpo por `/clear`.
+pub(crate) fn agy_ticket_cleared(pane_id: &str, pid: Option<i64>, procs: &dyn ProcessView, dirs: &Dirs) -> bool {
+    matches!(agy_ticket_conversation(pane_id, pid, procs, dirs, &mut Problems::default()), AgyTicket::Cleared)
+}
 
 /// O bilhete do hook gravado nesta vida do pane. Ausente, ilegível ou de antes do nascimento do processo é `Absent`;
-/// bilhete válido sem nascimento ou sem `ts` para conferir é `Undated`.
+/// bilhete limpo (`/clear`) desta vida é `Cleared`; bilhete válido sem nascimento ou sem `ts` para conferir é `Undated`.
 fn agy_ticket_conversation(pane_id: &str, pid: Option<i64>, procs: &dyn ProcessView, dirs: &Dirs, problems: &mut Problems) -> AgyTicket {
-    let base = pid.and_then(|p| config_dir_of(procs, p)).unwrap_or_else(|| dirs.default_claude());
-    let ticket = base.join(".hangar-agy").join(format!("{}.json", ticket_key(pane_id, pid, procs)));
+    let ticket = agy_ticket_path(pane_id, pid, procs, dirs);
     let Some(data) = ticket_object(&ticket, problems) else { return AgyTicket::Absent };
-    let Some(sid) = data.get("session_id").and_then(Value::as_str).filter(|s| hangar_antigravity::paths::valid_conversation_id(s))
-        else { return AgyTicket::Absent };
+    let cleared = data.get("cleared") == Some(&Value::Bool(true));
+    let sid = data.get("session_id").and_then(Value::as_str).filter(|s| hangar_antigravity::paths::valid_conversation_id(s));
+    if !cleared && sid.is_none() { return AgyTicket::Absent; }
     let born = pid.and_then(|p| procs.start_time(p));
     match (born, number(data.get("ts"))) {
         (None, _) => { warn_limited(pane_id, "list_agy_ticket_refused", "nascimento"); AgyTicket::Undated }
         (_, None) => { warn_limited(pane_id, "list_agy_ticket_refused", "ts"); AgyTicket::Undated }
         (Some(born), Some(ts)) if ts < born - TICKET_SLACK => AgyTicket::Absent,
-        _ => AgyTicket::Valid(sid.to_owned()),
+        _ if cleared => AgyTicket::Cleared,
+        _ => AgyTicket::Valid(sid.unwrap().to_owned()),
     }
 }
 
@@ -1062,6 +1074,13 @@ mod tests {
         assert_eq!(found(&pane), Some(path(RESUMED)), "bilhete de antes do nascimento do pane não vale");
         write(&ticket, &serde_json::json!({"session_id": OTHER, "ts": 150.0}).to_string());
         assert_eq!(found(&pane), Some(path(OTHER)), "o bilhete desta vida vence: a pessoa abriu outra conversa na TUI");
+        // /clear na TUI marca o bilhete como limpo: sem conversa ativa, sem cair de volta no --conversation do argv.
+        write(&ticket, &serde_json::json!({"session_id": serde_json::Value::Null, "cleared": true, "ts": 160.0}).to_string());
+        assert_eq!(found(&pane), None, "bilhete limpo (/clear) descarta o --conversation retomado");
+        // Bilhete limpo de vida anterior (ts < born) não apaga a conversa retomada na nova vida.
+        write(&ticket, &serde_json::json!({"session_id": serde_json::Value::Null, "cleared": true, "ts": 50.0}).to_string());
+        assert_eq!(found(&pane), Some(path(RESUMED)), "bilhete limpo antigo não vale na nova vida");
+        write(&ticket, &serde_json::json!({"session_id": OTHER, "ts": 150.0}).to_string());
         assert_eq!(found(&AgyPane { born: None, ..pane.clone() }), None, "bilhete sem nascimento para conferir não cai na conversa antiga");
         std::fs::remove_file(&ticket).unwrap();
         let at = |argv: &[&str]| found(&AgyPane { argv: argv.iter().map(|a| (*a).to_owned()).collect(), born: Some(100.0) });

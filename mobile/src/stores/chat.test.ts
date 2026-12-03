@@ -179,6 +179,25 @@ test('criação confirmada e troca de transcript isolam mensagens e quadros atra
   } finally { vi.useRealTimers(); }
 });
 
+test('voltar a jsonl null com tracked false (/clear do agy) limpa a conversa aberta e recarrega ao nascer a nova', async () => {
+  vi.useFakeTimers();
+  try {
+    historyResponses = [[ev({ id: 'old:1', text: 'Antes do clear' })], [], [ev({ id: 'new:1', text: 'Depois do clear' })]];
+    const chat = chatStore('srv1', 'agy-clear');
+    syncChatTranscripts([{ serverId: 'srv1', name: 'agy-clear', jsonl: '/old.jsonl', tracked: true }]);
+    chat.retain();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chat.use.getState().events.map(event => event.id)).toEqual(['old:1']);
+    syncChatTranscripts([{ serverId: 'srv1', name: 'agy-clear', jsonl: null, tracked: false }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chat.use.getState().events).toEqual([]);
+    syncChatTranscripts([{ serverId: 'srv1', name: 'agy-clear', jsonl: '/new.jsonl', tracked: true }]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(chat.use.getState().events.map(event => event.id)).toEqual(['new:1']);
+    chat.release();
+  } finally { vi.useRealTimers(); }
+});
+
 test('identidade recebida antes de abrir o chat separa a próxima vida e preserva SSE durante GET vazio', async () => {
   syncChatTranscripts([{ serverId: 'srv1', name: 'projeto', jsonl: '/old', lifecycle_id: 'old' }]);
   historyResponses = [[ev({ id: 'old:1' })]];

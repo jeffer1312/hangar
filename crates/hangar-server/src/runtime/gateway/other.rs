@@ -566,8 +566,10 @@ impl RuntimeRegistry {
                 _ => None,
             })
             .ok_or_else(|| failure("runtime_binding"))?;
+        let cleared_to_opening = matches!(&next, Some(OtherDiscoveryState::Opening(opening)) if opening.cleared);
         if let Some(OtherDiscoveryState::Opening(opening)) = &next
             && !super::super::other_terminal::targets::is_onboarding(&old)
+            && !opening.cleared
         {
             if opening.agent.as_ref().is_some_and(|agent| {
                 agent.pid == old.agent_pid
@@ -594,7 +596,9 @@ impl RuntimeRegistry {
         }
         self.close_locked(&old.key, old.generation, false).await?;
         match next {
-            Some(OtherDiscoveryState::Opening(opening)) if super::super::other_terminal::targets::is_onboarding(&old) => {
+            Some(OtherDiscoveryState::Opening(opening))
+                if super::super::other_terminal::targets::is_onboarding(&old) || cleared_to_opening =>
+            {
                 if let Some(config) = self.other.get() {
                     config.opening.lock().await.insert(name.into(), opening);
                     config.wake.notify_one();

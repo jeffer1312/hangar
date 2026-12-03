@@ -235,7 +235,7 @@ async fn resolve(
             .unwrap_or(selected.cwd.clone()),
         processes.clone(),
     );
-    let (agent, cwd, source) = tokio::task::spawn_blocking(move || -> Result<_, RuntimeError> {
+    let (agent, cwd, source, cleared) = tokio::task::spawn_blocking(move || -> Result<_, RuntimeError> {
         let agent = match pid {
             Some(pid) => {
                 let argv = reader
@@ -268,7 +268,15 @@ async fn resolve(
             &dirs,
             &mut Default::default(),
         );
-        Ok((agent, cwd, source))
+        let cleared = source.is_none()
+            && kind == hangar_transcript::Provider::Antigravity
+            && crate::list::discover_other::agy_ticket_cleared(
+                &pane.pane_id,
+                pane.pid.map(i64::from),
+                &*reader,
+                &dirs,
+            );
+        Ok((agent, cwd, source, cleared))
     })
     .await
     .map_err(|_| failed("other_terminal_process_worker"))??;
@@ -378,6 +386,7 @@ async fn resolve(
             config_dirs: (*context.config_dirs).clone(),
             pane_pid: selected.pid.map(i64::from),
             agent,
+            cleared,
         }))
     }
 }
