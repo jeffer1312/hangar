@@ -167,37 +167,28 @@ fn run(index: Index, tx: Sender<Wake>, rx: Receiver<Wake>) {
     let mut next_pass = Pass::Full;
     loop {
         // O observador nasce antes da passada: escrita feita durante ela não se perde.
+        let before = watch.built_for.clone();
         rewatch(&index, &tx, &mut watch);
-        match next_pass {
-            Pass::None => {}
-            Pass::Full => {
-                if let Err(e) = index.update() {
-                    tracing::warn!(error = %e, "passada do índice da busca falhou");
-                }
-                let used = watch.built_for.clone();
-                rewatch(&index, &tx, &mut watch);
-                // Conta que entrou no catálogo durante a passada: os arquivos dela ficaram fora, e o
-                // observador novo só vê escrita futura.
-                if watch.built_for.is_some() && watch.built_for != used {
-                    next_pass = Pass::Full;
-                    continue;
-                }
+        // Catálogo mudou desde a última passada: só a completa tira a conta que saiu e lê a que entrou.
+        if matches!(next_pass, Pass::Paths(_)) && watch.built_for.is_some() && watch.built_for != before {
+            next_pass = Pass::Full;
+        }
+        let result = match next_pass {
+            Pass::None => None,
+            Pass::Full => Some(index.update()),
+            Pass::Paths(paths) => Some(index.update_paths(&paths)),
+        };
+        if let Some(result) = result {
+            if let Err(e) = result {
+                tracing::warn!(error = %e, "passada do índice da busca falhou");
             }
-            Pass::Paths(paths) => {
-                let result = if index.ready() {
-                    index.update_paths(&paths)
-                } else {
-                    index.update()
-                };
-                if let Err(e) = result {
-                    tracing::warn!(error = %e, "passada incremental do índice da busca falhou");
-                }
-                let used = watch.built_for.clone();
-                rewatch(&index, &tx, &mut watch);
-                if watch.built_for.is_some() && watch.built_for != used {
-                    next_pass = Pass::Full;
-                    continue;
-                }
+            let used = watch.built_for.clone();
+            rewatch(&index, &tx, &mut watch);
+            // Conta que entrou no catálogo durante a passada: os arquivos dela ficaram fora, e o
+            // observador novo só vê escrita futura.
+            if watch.built_for.is_some() && watch.built_for != used {
+                next_pass = Pass::Full;
+                continue;
             }
         }
         next_pass = loop {

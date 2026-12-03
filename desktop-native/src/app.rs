@@ -2016,10 +2016,6 @@ impl Hangar {
         self.controls.on_select();
         self.reset_subagent_count();
         self.selected = Some(session.clone());
-        // Com uma sessão aberta a tela de nova conversa sai do ar: descartá-la encerra o timer do prewarm.
-        if self.new_chat.as_ref().is_some_and(|view| !view.read(cx).creating) {
-            self.new_chat = None;
-        }
         self.tour_dirty = true;
         self.sync_artifacts_owner(cx);
         self.voice_session_opened();
