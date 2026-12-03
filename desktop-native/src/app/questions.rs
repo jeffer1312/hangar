@@ -455,6 +455,8 @@ impl Hangar {
         let side_key = format!("{}::{}", super::servers::norm(&key.server), key.name);
         // A pessoa escolheu outra aba durante o encaixe: o painel fica aberto nela.
         let on_questions = self.side.tabs.get(&side_key) == Some(&SideTab::Questions);
+        // Subagente ou menu aberto por cima durante o encaixe também é escolha da pessoa: nada volta nem fecha.
+        let shown = on_questions && self.selected_key().as_ref() == Some(key) && !self.subagent_tab_open() && !self.side_menu_shown();
         if on_questions {
             match dock.prev_tab {
                 Some(tab) => { self.side.tabs.insert(side_key, tab); }
@@ -462,13 +464,13 @@ impl Hangar {
             }
         }
         // A aba de subagente ou o menu que estavam por cima voltam, se Perguntas ainda está à vista.
-        if on_questions && self.selected_key().as_ref() == Some(key) && !self.subagent_tab_open() && !self.side_menu_shown() {
+        if shown {
             match dock.prev_subagent {
                 Some(id) => self.reopen_subagent_tab(id, cx),
                 None => self.side.menu = dock.prev_menu,
             }
         }
-        if dock.auto_opened && on_questions && self.side.open && self.selected_key().as_ref() == Some(key) { self.toggle_side(cx); }
+        if dock.auto_opened && shown && self.side.open { self.toggle_side(cx); }
         self.sync_activity(cx);
         self.redraw_question_areas(cx);
     }

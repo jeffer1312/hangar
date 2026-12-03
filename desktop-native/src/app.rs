@@ -3733,6 +3733,8 @@ impl Hangar {
     fn clear_sent_field(&mut self, key: &SessionKey, window: &mut Window, cx: &mut Context<Self>) {
         self.input_history.entry(key.clone()).or_default().reset_navigation();
         self.drafts.remove(key);
+        // A resposta das letras saiu com o texto: o destaque some e o que for digitado depois não é tomado por ela.
+        if self.lettered_picks.remove(key).is_some() { self.redraw(panes::Area::Conversation, cx); }
         self.composer.update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
