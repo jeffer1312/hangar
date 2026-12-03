@@ -253,6 +253,8 @@ fn agy_state(input: Result<&[u8], &'static str>) -> ExitCode {
 
 /// A statusline do `agy`: guarda a cota e o retrato da conversa (janela de contexto, modelo, modo, estado e
 /// subagentes) e não imprime nada, para a barra padrão seguir sozinha.
+/// Quando o `agy` volta ao estado sem conversa (`/clear`), a statusline chega com `conversation_id` vazio:
+/// se havia conversa ligada a este pane, o bilhete `.hangar-agy/<pane>.json` é marcado como limpo.
 fn agy_statusline(input: Result<&[u8], &'static str>) -> ExitCode {
     let recorded: Result<bool, String> = input.map_err(str::to_owned)
         .and_then(|bytes| serde_json::from_slice::<Value>(bytes).map_err(|_| "invalid_json".to_owned()))
@@ -264,6 +266,14 @@ fn agy_statusline(input: Result<&[u8], &'static str>) -> ExitCode {
             if let Err(error) = hangar_antigravity::status::record(&value, &account.data_dir(&home)) {
                 log_failure("agy_statusline_error.log", &format!("status_write_failed:{:?}", error.kind()));
             }
+            if let Err(code) = clear_agy_ticket_if_empty(
+                &value,
+                &marker_base(&home),
+                std::env::var("TMUX_PANE").ok().as_deref(),
+                std::env::var("PSMUX_SESSION").ok().as_deref(),
+            ) {
+                log_failure("agy_statusline_error.log", code);
+            }
             hangar_antigravity::quota::record(&value, &account.quota_path(&home), now.as_secs_f64())
                 .map_err(|error| format!("quota_write_failed:{:?}", error.kind()))
         });
@@ -272,6 +282,66 @@ fn agy_statusline(input: Result<&[u8], &'static str>) -> ExitCode {
     }
     ExitCode::SUCCESS
 }
+
+/// Marca o bilhete `.hangar-agy/<pane>.json` como limpo (`/clear`), descartando o vínculo anterior.
+/// `bound_ts` é o `ts` do bilhete que estava ligado: a descoberta só aceita a limpeza se ele for desta vida do `agy`.
+pub(crate) fn mark_agy_ticket_cleared(path: &Path, bound_ts: Option<f64>) -> Result<(), &'static str> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|_| "marker_directory_failed")?;
+    }
+    let mut payload = json!({
+        "session_id": Value::Null,
+        "cleared": true,
+        "ts": timestamp(),
+    });
+    if let Some(bound) = bound_ts {
+        payload["bound_ts"] = json!(bound);
+    }
+    crate::runtime::queue::atomic_write(
+        path,
+        &serde_json::to_vec(&payload).map_err(|_| "marker_encoding_failed")?,
+    )
+    .map_err(|_| "marker_write_failed")
+}
+
+/// `/clear` aceito pelo Hangar: marca o bilhete como limpo, salvo quando ele foi regravado depois do envio
+/// (`sent_at`), que é um vínculo mais novo que o `/clear`. `false` quando não marcou.
+pub(crate) fn clear_agy_ticket_after(path: &Path, sent_at: f64) -> Result<bool, &'static str> {
+    let newer = fs::read(path).ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .and_then(|ticket| ticket["ts"].as_f64())
+        .is_some_and(|ts| ts > sent_at);
+    if newer { return Ok(false); }
+    mark_agy_ticket_cleared(path, None).map(|()| true)
+}
+
+/// Quando a statusline do `agy` chega sem conversa ativa (`conversation_id` e `session_id` vazios) num pane
+/// que tinha bilhete ligado a uma conversa, marca esse bilhete como limpo para o Hangar refletir o `/clear`.
+fn clear_agy_ticket_if_empty(value: &Value, base: &Path, pane: Option<&str>, psmux: Option<&str>) -> Result<(), &'static str> {
+    let key = pane_key(pane, psmux);
+    if key.is_empty() { return Ok(()); }
+    let has_conversation = value["conversation_id"].as_str().is_some_and(|s| !s.is_empty())
+        || value["session_id"].as_str().is_some_and(|s| !s.is_empty());
+    if has_conversation { return Ok(()); }
+    let path = base.join(".hangar-agy").join(format!("{key}.json"));
+    let raw = match fs::read(&path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(_) => return Err("agy_ticket_unreadable"),
+    };
+    let existing = serde_json::from_slice::<Value>(&raw).map_err(|_| "agy_ticket_unreadable")?;
+    let had_session = existing["session_id"].as_str().is_some_and(|s| !s.is_empty());
+    if !had_session { return Ok(()); }
+    let bound_ts = existing["ts"].as_f64();
+    // Vínculo gravado há instantes pode ser mais novo que o retrato desta statusline: a próxima, ainda vazia, limpa.
+    if bound_ts.is_some_and(|ts| ts > timestamp() - AGY_TICKET_SETTLE) { return Ok(()); }
+    // A statusline também chega vazia logo que o `agy` abre, antes de retomar a conversa: o `ts` do bilhete diz
+    // à descoberta se o vínculo limpo era desta vida ou de uma anterior.
+    mark_agy_ticket_cleared(&path, bound_ts)
+}
+
+/// Segundos que um vínculo novo do bilhete fica a salvo da limpeza pela statusline (que chega a cada poucos segundos).
+const AGY_TICKET_SETTLE: f64 = 5.0;
 
 fn write_kimi(
     value: &Value,
@@ -345,10 +415,14 @@ fn write_agy(value: &Value, base: &Path, pane: Option<&str>, psmux: Option<&str>
     if let Some(state) = state {
         marker(base, ".hangar-state", conversation, &json!({"state": state, "ts": timestamp()}))?;
     }
-    // Bilhete ausente é a primeira vez do pane; ilegível, a conferência do subagente não roda e o log diz por quê.
+    // Bilhete ausente ou limpo (`/clear`) não tem conversa vinculada; ilegível, a conferência do subagente não roda e o log diz por quê.
     let bound = match fs::read(base.join(".hangar-agy").join(format!("{key}.json"))) {
-        Ok(raw) => serde_json::from_slice::<Value>(&raw).ok().and_then(|ticket| ticket["session_id"].as_str().map(str::to_owned))
-            .or_else(|| { log_failure("agy_hook_error.log", "agy_ticket_unreadable"); None }),
+        Ok(raw) => match serde_json::from_slice::<Value>(&raw) {
+            Ok(ticket) if ticket["cleared"] == Value::Bool(true) => None,
+            Ok(ticket) => ticket["session_id"].as_str().map(str::to_owned)
+                .or_else(|| { log_failure("agy_hook_error.log", "agy_ticket_unreadable"); None }),
+            Err(_) => { log_failure("agy_hook_error.log", "agy_ticket_unreadable"); None }
+        },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => { log_failure("agy_hook_error.log", "agy_ticket_unreadable"); None }
     }.filter(|bound| bound != conversation);
@@ -402,7 +476,7 @@ fn pane_key(pane: Option<&str>, psmux: Option<&str>) -> String {
     pane.unwrap_or_default().trim_start_matches('%').to_owned()
 }
 
-fn timestamp() -> f64 {
+pub(crate) fn timestamp() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -1735,4 +1809,21 @@ fn named_character(chars: &[char], i: &mut usize) -> Option<u32> {
     }
     *i = end + 1;
     Some(u32::from(character))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn hangar_clear_spares_a_ticket_rewritten_after_it_was_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".hangar-agy/7.json");
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, br#"{"session_id":"b","ts":200.0}"#).unwrap();
+        let read = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(super::clear_agy_ticket_after(&path, 100.0), Ok(false), "vínculo gravado depois do /clear fica");
+        assert_eq!(read()["session_id"], "b");
+        assert_eq!(super::clear_agy_ticket_after(&path, 300.0), Ok(true));
+        assert_eq!(read()["cleared"], true);
+        assert!(read()["session_id"].is_null());
+    }
 }

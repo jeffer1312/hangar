@@ -1,5 +1,5 @@
 import {
-  agruparConversa, entraNoPensamento, foldTasks, hiddenByQueuePanel, htmlPageFromResult,
+  agruparConversa, entraNoPensamento, foldTasks, hasOpenTasks, hiddenByQueuePanel, htmlPageFromResult,
   isHtmlRenderTool, type ChatEvent, type PensamentoTools, type QueuePanel,
 } from '@hangar/core';
 import { accumulateFoldSummary, appendFoldSummary, foldConversation, updateFoldSummary, type ConversationRow, type FoldSummary } from './tools/fold';
@@ -48,7 +48,21 @@ export interface ConversationProjection {
   duplicateIds: boolean;
 }
 
-const isTask = (ev: ChatEvent) => ev.kind === 'tool_use' && (ev.tool_name === 'TaskCreate' || ev.tool_name === 'TaskUpdate');
+const isTask = (ev: ChatEvent) => ev.kind === 'tool_use' && (ev.tool_name === 'TaskCreate' || ev.tool_name === 'TaskUpdate' || ev.tool_name === 'TodoWrite');
+
+/** Enquanto há passos abertos, a lista fica no fim da conversa, logo acima do bloco final de ações. */
+function activeTasksSlot(rows: readonly MessageRow[]): number {
+  let at = rows.length;
+  const last = rows[at - 1];
+  if (last?.type === 'fold' || last?.type === 'page') {
+    at -= 1;
+    const prev = rows[at - 1];
+    if (prev?.type === 'fold' && prev.source === 'pensamento' && (last.type !== 'fold' || last.source !== 'pensamento')) {
+      at -= 1;
+    }
+  }
+  return at;
+}
 const visible = (ev: ChatEvent) => ev.kind === 'user_msg' ? !!ev.text || !!ev.image_count : ev.kind !== 'assistant_msg' || !!ev.text;
 const resultOf = (results: Map<string, ChatEvent>) => (ev: ChatEvent) => results.get(ev.tool_use_id ?? '') ?? null;
 const emptyGroup = (): GroupState => ({ mode: null, count: 0, first: '' });
@@ -275,10 +289,12 @@ export function projectConversation(before: ConversationProjection | null, input
   next.data = rows;
   if (input.tasksEnabled && next.tasks.length) {
     next.data = rows.slice();
-    const index = next.taskAnchor === null ? -1 : next.eventRows.get(next.taskAnchor) ?? -1;
+    const index = hasOpenTasks(next.tasks)
+      ? activeTasksSlot(rows)
+      : (next.taskAnchor === null ? -1 : next.eventRows.get(next.taskAnchor) ?? -1) + 1;
     const previous = before?.data.find((row) => row.type === 'tasks');
     const taskRow: MessageRow = previous?.type === 'tasks' && previous.tasks === next.tasks ? previous : { type: 'tasks', id: 'tasks', tasks: next.tasks };
-    next.data.splice(index + 1, 0, taskRow);
+    next.data.splice(index, 0, taskRow);
   }
   return next;
 }

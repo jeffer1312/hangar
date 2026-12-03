@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { ROW_OPTIONS, type RowOption } from '@hangar/core';
+import { setKeptSummaryCurrentTool } from '../features/sessions/keptSummary';
 import { prefs } from './prefs';
 
 export type RowOptions = Record<RowOption, boolean>;
@@ -28,15 +29,20 @@ interface RowOptionsState {
   enableAll: () => void;
 }
 
+const initialOptions = read();
+setKeptSummaryCurrentTool(initialOptions.current_tool);
+
 /** Melhorias opcionais da lista de sessões (as mesmas chaves do nativo); todas nascem desligadas. */
 export const useRowOptions = create<RowOptionsState>((set, get) => ({
-  options: read(),
+  options: initialOptions,
   setOption: (option, on) => {
     save(option, on);
+    if (option === 'current_tool') setKeptSummaryCurrentTool(on);
     set({ options: { ...get().options, [option]: on } });
   },
   enableAll: () => {
     for (const option of ROW_OPTIONS) save(option, true);
+    setKeptSummaryCurrentTool(true);
     set({ options: allOptions(true) });
   },
 }));

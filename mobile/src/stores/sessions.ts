@@ -7,6 +7,7 @@ import { useServers } from './servers';
 import { checkPeer } from '../features/machines/api';
 import { parseNoticeIgnores } from '../features/notices/notices';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../features/workReview/summaries';
+import { clearKeptRowSummaries, trackSessionSummaries } from '../features/sessions/keptSummary';
 import * as m from '../paraglide/messages';
 import { appStartedAt } from '../net/appStart';
 
@@ -294,6 +295,26 @@ function recompute(set: (p: Partial<SessionsState>) => void) {
   hidden = sweepHidden(hidden, slots);
   const agg = aggregateSessions(serversCache, slots, hidden);
   aggCache = { ...stabilizeRows(placeExternalRows(agg)), loading: agg.loading };
+  const answered = new Set<string>();
+  const known = new Set<string>();
+  const present = new Set(aggCache.rows.map((row) => `${row.serverId}::${row.name}::${row.outside ? 'outside' : ''}`));
+  let trackedRows: (SessionInfo & { serverId: string; outside?: AggSession['outside'] })[] | null = null;
+  for (const s of serversCache) {
+    known.add(s.id);
+    const slot = slots.get(s.id);
+    if (slot?.sessions != null && slot.error !== 'offline') {
+      answered.add(s.id);
+      for (const session of slot.sessions) {
+        if (hidden.has(`${s.id}::${session.name}`)) continue;
+        // Sessão omitida por deduplicação global continua viva no segundo servidor: mantém e atualiza o resumo dela.
+        if (!present.has(`${s.id}::${session.name}::`)) {
+          if (!trackedRows) trackedRows = aggCache.rows.slice();
+          trackedRows.push({ ...session, serverId: s.id });
+        }
+      }
+    }
+  }
+  trackSessionSummaries(trackedRows ?? aggCache.rows, answered, known);
   const byServerRecord: Record<string, AggSession[]> = {};
   for (const b of aggCache.byServer) byServerRecord[b.server.id] = b.sessions;
   const tags: Record<string, TagsEvent> = {};
@@ -806,6 +827,7 @@ function stop(set: (p: Partial<SessionsState>) => void) {
   whatsappOutboxRaw.clear();
   workReviewsRaw.clear();
   clearWorkReviewSummaries();
+  clearKeptRowSummaries();
   set({ vault: {}, integrationApprovals: {}, whatsappOutbox: {} });
   for (const [id, status] of refused) slots.set(id, { sessions: null, error: refusedError(status) });
   // hidden mantém? Não — limpa ao parar para próximo retain começar limpo
@@ -909,6 +931,7 @@ export function _resetSessionsForTests() {
   whatsappOutboxRaw.clear();
   workReviewsRaw.clear();
   clearWorkReviewSummaries();
+  clearKeptRowSummaries();
   hidden = new Map<string, string | null>();
   serversCache = [];
   aggCache = { rows: [], byServer: [], loading: false };

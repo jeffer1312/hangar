@@ -149,7 +149,7 @@ export function filaCount(state: Pick<ChatState, 'events' | 'pending'>, provider
 
 export interface ChatApi {
   resetConversation: () => void;
-  setIdentity: (identity: { jsonl?: string | null; lifecycle_id?: string | null; provider?: string | null; headless?: boolean }) => void;
+  setIdentity: (identity: { jsonl?: string | null; tracked?: boolean; lifecycle_id?: string | null; provider?: string | null; headless?: boolean }) => void;
   use: UseBoundStore<StoreApi<ChatState>>;
   retain: () => void;
   release: () => void;
@@ -236,7 +236,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   let sseAttempt = 0;
   let alive = false;
   let refs = 0;
-  let identity: { jsonl?: string | null; lifecycle_id?: string | null; provider?: string | null; headless?: boolean } | undefined;
+  let identity: { jsonl?: string | null; tracked?: boolean; lifecycle_id?: string | null; provider?: string | null; headless?: boolean } | undefined;
   // A conversa já estava no aparelho quando a tela abriu: desenhada antes da resposta do servidor.
   let openedWarm = false;
   let releaseTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1070,12 +1070,18 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     use: useChatStore,
     resetConversation,
     setIdentity(next) {
-      if (identity && (identity.jsonl && next.jsonl && next.jsonl !== identity.jsonl
+      // Só o Antigravity volta a `jsonl: null` num `/clear`; nos outros a linha sem transcript é um vão passageiro.
+      const cleared = Boolean(identity?.jsonl) && next.jsonl === null && next.tracked === false
+        && (next.provider || identity?.provider) === 'antigravity';
+      if (identity && (cleared
+          || identity.jsonl && next.jsonl && next.jsonl !== identity.jsonl
           || identity.lifecycle_id && next.lifecycle_id && next.lifecycle_id !== identity.lifecycle_id
           || identity.provider && next.provider && next.provider !== identity.provider)) resetConversation();
       else if (!identity?.jsonl && next.jsonl && baseLoaded && alive && foreground) void loadHistory();
       // Linha sem um campo não apaga o que já se sabia: o próximo valor diferente ainda reinicia a conversa.
-      identity = { jsonl: next.jsonl || identity?.jsonl, lifecycle_id: next.lifecycle_id || identity?.lifecycle_id, provider: next.provider || identity?.provider,
+      // Só `jsonl: null` com `tracked: false` (/clear voltando para Opening sem arquivo novo) zera o jsonl guardado.
+      identity = { jsonl: cleared ? null : (next.jsonl || identity?.jsonl), tracked: next.tracked ?? identity?.tracked,
+        lifecycle_id: next.lifecycle_id || identity?.lifecycle_id, provider: next.provider || identity?.provider,
         headless: next.headless ?? identity?.headless };
     },
     historyLoaded: () => baseLoaded,
@@ -1408,10 +1414,10 @@ export function resetCreatedChat(serverId: string, name: string): void {
   chats.get(`${serverId}::${name}`)?.resetConversation();
 }
 
-export function syncChatTranscripts(rows: readonly { serverId: string; name: string; jsonl?: string | null; lifecycle_id?: string | null; provider?: string | null; headless?: boolean }[]): void {
+export function syncChatTranscripts(rows: readonly { serverId: string; name: string; jsonl?: string | null; tracked?: boolean; lifecycle_id?: string | null; provider?: string | null; headless?: boolean }[]): void {
   for (const row of rows) {
     const key = `${row.serverId}::${row.name}`;
-    const identity = { jsonl: row.jsonl ?? null, lifecycle_id: row.lifecycle_id, provider: row.provider, headless: !!row.headless };
+    const identity = { jsonl: row.jsonl ?? null, tracked: row.tracked, lifecycle_id: row.lifecycle_id, provider: row.provider, headless: !!row.headless };
     chatIdentities.set(key, identity);
     chats.get(key)?.setIdentity(identity);
   }

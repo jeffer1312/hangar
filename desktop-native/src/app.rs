@@ -4981,6 +4981,23 @@ impl Hangar {
         })
     }
 
+    /// Largura interna disponível para a lista de tarefas dentro da coluna da conversa.
+    pub(super) fn task_list_width(&self, window: &Window) -> f32 {
+        if self.in_tab_preview { return 360.; }
+        let a = appearance::get();
+        let viewport = f32::from(window.viewport_size().width);
+        let sidebar = if a.navigation.tabs() { 0. }
+            else if self.rail() { sidebar::RAIL_WIDTH } else { a.full_sidebar_width() };
+        let side = self.side_width(window).unwrap_or(0.);
+        // No layout flutuante o corpo tem margem de 10 px e 10 px entre a conversa e o painel lateral.
+        let floating = if theme::is_floating() { 20. + if side > 0. { 10. } else { 0. } } else { 0. };
+        let area = (viewport - sidebar - side - floating - 32.).max(0.);
+        let scale = a.column as f32 / 100.;
+        let ceiling = if viewport >= 1900. { 1440. } else if viewport >= 1600. { 1320. } else { 1200. };
+        let col = (area * scale.min(1.)).min(ceiling * scale);
+        (col - 2. * column_padding() - 24.).max(0.)
+    }
+
     fn render_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(id) = self.row_ids.get(index).cloned() else { return div().into_any_element(); };
         // A mensagem que espera no painel "Na fila" não é bolha da conversa: a linha fica sem altura.
@@ -5026,7 +5043,7 @@ impl Hangar {
             (_, Some(Item::Orphan(result))) => self.render_orphan(result, &id, cx),
             (_, Some(Item::Group { tools, .. })) => self.render_group(&id, &tools, cx),
             (_, Some(Item::Thinking { parts, .. })) => self.render_thinking(&id, &parts, cx),
-            (_, Some(Item::Tasks { tasks, .. })) => self.render_tasks(&id, &tasks, cx),
+            (_, Some(Item::Tasks { tasks, .. })) => self.render_tasks(&id, &tasks, window, cx),
             (_, None) => div().into_any_element(),
         };
         if self.tree_motion { motion::request_frame(window, cx); }

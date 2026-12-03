@@ -2,8 +2,8 @@ import * as m from './paraglide/messages';
 
 // Reconstrução da lista de tarefas do agente a partir do transcript.
 //
-// Diferente do TodoWrite (que mandava a lista INTEIRA a cada chamada), o TaskCreate/TaskUpdate do
-// Claude Code é INCREMENTAL — medido no transcript desta máquina em 2026-08-11:
+// Diferente do TodoWrite (que manda a lista INTEIRA a cada chamada, usado também pelo `update_steps`
+// do Antigravity), o TaskCreate/TaskUpdate do Claude Code é INCREMENTAL:
 //
 //   tool_use  TaskCreate {"subject": "...", "description": "...", "activeForm": "..."}
 //   result    "Task #2 created successfully: <subject>"          <- o id só existe AQUI
@@ -14,7 +14,7 @@ import * as m from './paraglide/messages';
 // uma função pura testável, e não um `$derived` escondido dentro do componente.
 import type { ChatEvent } from './types';
 
-export type TaskStatus = 'pending' | 'in_progress' | 'completed';
+export type TaskStatus = 'pending' | 'in_progress' | 'completed' | 'skipped' | 'failed';
 
 export interface Task {
   id: string;
@@ -32,6 +32,19 @@ function comoTexto(v: unknown): string {
   return typeof v === 'string' ? v : '';
 }
 
+function parseTaskStatus(raw: string): TaskStatus | null {
+  switch (raw) {
+    case 'pending':
+    case 'in_progress':
+    case 'completed':
+    case 'skipped':
+    case 'failed':
+      return raw;
+    default:
+      return null;
+  }
+}
+
 /**
  * Dobra os eventos numa lista de tarefas, na ordem em que foram criadas.
  *
@@ -45,7 +58,7 @@ export function foldTasks(
 ): Task[] {
   const porId = new Map<string, Task>();
   const semId: Task[] = [];
-  const ordem: Task[] = [];
+  let ordem: Task[] = [];
 
   for (const ev of events) {
     if (ev.kind !== 'tool_use') continue;
@@ -78,13 +91,44 @@ export function foldTasks(
         if (i >= 0) ordem.splice(i, 1);
         continue;
       }
-      if (st === 'pending' || st === 'in_progress' || st === 'completed') alvo.status = st;
+      const parsed = parseTaskStatus(st);
+      if (parsed) alvo.status = parsed;
       const novoSubject = comoTexto(input['subject']);
       if (novoSubject) alvo.subject = novoSubject;
       const novaDesc = comoTexto(input['description']);
       if (novaDesc) alvo.description = novaDesc;
       const novoActive = comoTexto(input['activeForm']);
       if (novoActive) alvo.activeForm = novoActive;
+      continue;
+    }
+
+    if (ev.tool_name === 'TodoWrite') {
+      let todos: unknown = input['todos'];
+      if (typeof todos === 'string') {
+        try { todos = JSON.parse(todos); } catch { continue; }
+      }
+      if (!Array.isArray(todos)) continue;
+      porId.clear();
+      semId.length = 0;
+      const next: Task[] = [];
+      const seenSubjects = new Map<string, number>();
+      for (const raw of todos) {
+        if (!raw || typeof raw !== 'object') continue;
+        const item = raw as Record<string, unknown>;
+        const st = comoTexto(item['status']);
+        if (st === 'deleted') continue;
+        const subject = comoTexto(item['content']) || comoTexto(item['subject']) || m.tasks_sem_titulo();
+        const occurrence = (seenSubjects.get(subject) ?? 0) + 1;
+        seenSubjects.set(subject, occurrence);
+        next.push({
+          id: `todo:${occurrence}:${subject}`,
+          subject,
+          description: comoTexto(item['description']),
+          activeForm: comoTexto(item['activeForm']),
+          status: parseTaskStatus(st) ?? 'pending',
+        });
+      }
+      ordem = next;
     }
   }
 
@@ -92,7 +136,22 @@ export function foldTasks(
   return ordem;
 }
 
-/** Contagem pro cabeçalho ("2/5"). */
-export function contarTasks(tasks: Task[]): { feitas: number; total: number } {
-  return { feitas: tasks.filter((t) => t.status === 'completed').length, total: tasks.length };
+/** Contagem pro cabeçalho ("2/5"): concluídas e puladas saem dos passos restantes. */
+export function contarTasks(tasks: readonly Task[]): { feitas: number; total: number } {
+  return {
+    feitas: tasks.filter((t) => t.status === 'completed' || t.status === 'skipped').length,
+    total: tasks.length,
+  };
+}
+
+/** Ainda há ao menos um passo em aberto (nem concluído nem pulado). */
+export function hasOpenTasks(tasks: readonly Task[]): boolean {
+  return tasks.some((t) => t.status !== 'completed' && t.status !== 'skipped');
+}
+
+/** Quantas colunas de passos cabem na largura útil do chat sem espremer os títulos. */
+export function taskColumns(availableWidth: number, count: number): number {
+  if (count <= 1 || availableWidth < 560) return 1;
+  if (count === 2 || availableWidth < 880) return 2;
+  return 3;
 }

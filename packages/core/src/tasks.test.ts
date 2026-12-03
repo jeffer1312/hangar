@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { foldTasks, contarTasks, type Task } from './tasks';
+import { foldTasks, contarTasks, hasOpenTasks, taskColumns, type Task } from './tasks';
 import type { ChatEvent } from './types';
 
 // Helpers no shape REAL medido no transcript (ver o cabeçalho de tasks.ts).
@@ -89,6 +89,75 @@ describe('foldTasks', () => {
     const out = foldTasks([c, update('1', { status: 'coisa-nova-do-futuro' })],
       resultados([[c.tool_use_id!, 'Task #1 created successfully: A']]));
     expect(out[0].status).toBe('pending');
+  });
+
+  it('dobra TodoWrite inteiro (usado pelo update_steps do Antigravity) com skipped e failed', () => {
+    const todo = (todos: Record<string, unknown>[]): ChatEvent => ({
+      id: 'td1', kind: 'tool_use', tool_use_id: 'tu-td1', tool_name: 'TodoWrite',
+      tool_input: { todos },
+    } as ChatEvent);
+    const out = foldTasks([
+      create('antiga'),
+      todo([
+        { content: 'Ler', status: 'completed' },
+        { content: 'Editar', activeForm: 'Editando', status: 'in_progress' },
+        { content: 'Pular', status: 'skipped' },
+        { content: 'Falhou', status: 'failed' },
+      ]),
+    ], resultados([]));
+    expect(out.map((t) => ({ id: t.id, subject: t.subject, activeForm: t.activeForm, status: t.status }))).toEqual([
+      { id: 'todo:1:Ler', subject: 'Ler', activeForm: '', status: 'completed' },
+      { id: 'todo:1:Editar', subject: 'Editar', activeForm: 'Editando', status: 'in_progress' },
+      { id: 'todo:1:Pular', subject: 'Pular', activeForm: '', status: 'skipped' },
+      { id: 'todo:1:Falhou', subject: 'Falhou', activeForm: '', status: 'failed' },
+    ]);
+    expect(contarTasks(out)).toEqual({ feitas: 2, total: 4 });
+    expect(hasOpenTasks(out)).toBe(true);
+    expect(hasOpenTasks([
+      { id: 'todo:1:A', subject: 'A', description: '', activeForm: '', status: 'completed' },
+      { id: 'todo:1:B', subject: 'B', description: '', activeForm: '', status: 'skipped' },
+    ])).toBe(false);
+
+    // Transição entre dois TodoWrite (remoção + reordenação) preserva o ID da tarefa sobrevivente
+    // e não colide quando há títulos repetidos junto com sufixo `#2`.
+    const afterTransition = foldTasks([
+      todo([
+        { content: 'Ler', status: 'completed' },
+        { content: 'Editar', status: 'in_progress' },
+      ]),
+      todo([
+        { content: 'Editar', status: 'in_progress' },
+        { content: 'A', status: 'pending' },
+        { content: 'A', status: 'pending' },
+        { content: 'A#2', status: 'pending' },
+      ]),
+    ], resultados([]));
+    expect(afterTransition.map((t) => t.id)).toEqual(['todo:1:Editar', 'todo:1:A', 'todo:2:A', 'todo:1:A#2']);
+    expect(new Set(afterTransition.map((t) => t.id)).size).toBe(afterTransition.length);
+
+    // Aceita `todos` serializado como string JSON (alinhado a activity.ts e ao app nativo).
+    const serialized: ChatEvent = {
+      id: 'todo-str',
+      kind: 'tool_use',
+      tool_name: 'TodoWrite',
+      tool_use_id: 'todo-str',
+      tool_input: { todos: JSON.stringify([{ content: 'Serializado', status: 'in_progress' }]) },
+    };
+    expect(foldTasks([serialized], resultados([]))).toEqual([
+      { id: 'todo:1:Serializado', subject: 'Serializado', description: '', activeForm: '', status: 'in_progress' },
+    ]);
+  });
+});
+
+describe('taskColumns', () => {
+  it('escolhe 1, 2 ou 3 colunas conforme a largura disponível e a quantidade de passos', () => {
+    expect(taskColumns(360, 9)).toBe(1);
+    expect(taskColumns(559, 9)).toBe(1);
+    expect(taskColumns(560, 1)).toBe(1);
+    expect(taskColumns(560, 2)).toBe(2);
+    expect(taskColumns(720, 9)).toBe(2);
+    expect(taskColumns(880, 2)).toBe(2);
+    expect(taskColumns(880, 9)).toBe(3);
   });
 });
 

@@ -342,10 +342,11 @@ impl RuntimeRegistry {
                     && opening.binding.name == name
                     && opening.spec.surface == crate::session_open::Surface::Terminal =>
             {
-                // A tela do primeiro uso saiu: a vida provisória fecha e a sessão volta a esperar a conversa.
-                let onboarding = self.entries.lock().await.values().any(|entry| entry.name == name
-                    && matches!(&entry.handle, EntryHandle::OtherTerminal { target, .. } if super::super::other_terminal::targets::is_onboarding(target)));
-                if onboarding {
+                // A tela do primeiro uso saiu ou o bilhete foi limpo por `/clear`: fecha a vida anterior e volta a esperar a conversa.
+                let needs_reconcile = self.entries.lock().await.values().any(|entry| entry.name == name
+                    && matches!(&entry.handle, EntryHandle::OtherTerminal { target, .. }
+                        if opening.cleared || super::super::other_terminal::targets::is_onboarding(target)));
+                if needs_reconcile {
                     return Some(self.reconcile_other_entered(name, Some(OtherDiscoveryState::Opening(opening))).await
                         .and(Err(failure("other_terminal_starting"))));
                 }
@@ -566,8 +567,10 @@ impl RuntimeRegistry {
                 _ => None,
             })
             .ok_or_else(|| failure("runtime_binding"))?;
+        let cleared_to_opening = matches!(&next, Some(OtherDiscoveryState::Opening(opening)) if opening.cleared);
         if let Some(OtherDiscoveryState::Opening(opening)) = &next
             && !super::super::other_terminal::targets::is_onboarding(&old)
+            && !opening.cleared
         {
             if opening.agent.as_ref().is_some_and(|agent| {
                 agent.pid == old.agent_pid
@@ -594,7 +597,9 @@ impl RuntimeRegistry {
         }
         self.close_locked(&old.key, old.generation, false).await?;
         match next {
-            Some(OtherDiscoveryState::Opening(opening)) if super::super::other_terminal::targets::is_onboarding(&old) => {
+            Some(OtherDiscoveryState::Opening(opening))
+                if super::super::other_terminal::targets::is_onboarding(&old) || cleared_to_opening =>
+            {
                 if let Some(config) = self.other.get() {
                     config.opening.lock().await.insert(name.into(), opening);
                     config.wake.notify_one();

@@ -67,6 +67,39 @@ it('reativar tarefas recompõe a lista e oculta as chamadas sem novos eventos', 
   expect(before.tasks).toEqual([]);
 });
 
+it('TodoWrite com passos abertos fica embaixo acima do bloco final de ações e assenta quando tudo conclui', () => {
+  const todo = (id: string, todos: { content: string; status: string }[]) => tool(id, 'TodoWrite', { todos });
+  const events = [
+    message('m1'),
+    todo('td1', [{ content: 'Passo 1', status: 'completed' }, { content: 'Passo 2', status: 'in_progress' }]),
+    result('td1'),
+    tool('b1', 'Read'), result('b1'),
+    message('m2'),
+    tool('b2', 'Read'), result('b2'),
+    tool('b3', 'Bash'), result('b3'),
+  ];
+  const open = projectConversation(null, input(events, { tasksEnabled: true, everyRun: true }));
+  expect(open.data.map((row) => row.type)).toEqual(['event', 'fold', 'event', 'tasks', 'fold']);
+
+  const done = projectConversation(open, input([
+    ...events,
+    todo('td2', [{ content: 'Passo 1', status: 'completed' }, { content: 'Passo 2', status: 'completed' }]),
+    result('td2'),
+    message('fim'),
+  ], { tasksEnabled: true, everyRun: true }));
+  expect(done.data.map((row) => row.type)).toEqual(['event', 'fold', 'event', 'fold', 'tasks', 'event']);
+
+  // Página publicada no fim da conversa também fica abaixo da lista de tarefas em aberto.
+  const withPage = projectConversation(null, input([
+    message('m1'),
+    todo('td1', [{ content: 'Passo 1', status: 'in_progress' }]),
+    result('td1'),
+    tool('html', 'mcp__hangar__html_render'),
+    pageResult('html'),
+  ], { tasksEnabled: true, pagesEnabled: true }));
+  expect(withPage.data.map((row) => row.type)).toEqual(['event', 'tasks', 'page']);
+});
+
 it('resultado tardio atualiza todas as ocorrências da mesma chamada sem tocar vizinhas', () => {
   const first = { ...tool('first'), tool_use_id: 'shared' };
   const second = { ...tool('second'), tool_use_id: 'shared' };

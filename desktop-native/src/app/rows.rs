@@ -458,7 +458,7 @@ impl Hangar {
 
     /// Lista de tarefas do agente, no lugar das chamadas TaskCreate/TaskUpdate: anel de progresso, quanto falta
     /// e os passos. O passo em andamento mostra o que o agente diz que está fazendo.
-    pub(super) fn render_tasks(&mut self, row: &str, tasks: &[Task], cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_tasks(&mut self, row: &str, tasks: &[Task], window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let done = tasks.iter().filter(|t| matches!(t.status, TaskStatus::Completed | TaskStatus::Skipped)).count();
         let left = tasks.len() - done;
         let label = if left == 0 { tr("tasks_all_done") } else { counted("tasks_left", left) };
@@ -521,11 +521,29 @@ impl Hangar {
                     .text_color(theme::muted()).whitespace_normal().child(task.description.clone())))
                 .into_any_element()
         }).collect() };
-        // Respiro próprio: vizinho de uma tabela de chamadas, a borda de um encostava na do outro.
-        div().w_full().max_w(px(380.)).my(px(6.)).flex().flex_col().gap(px(6.)).px(px(12.)).py(px(10.)).rounded(px(12.))
+        let cols = task_columns(self.task_list_width(window), steps.len());
+        let body = if cols <= 1 {
+            div().w_full().flex().flex_col().gap(px(2.)).children(steps)
+        } else {
+            let mut iter = steps.into_iter();
+            let mut rows = Vec::new();
+            loop {
+                let chunk: Vec<AnyElement> = iter.by_ref().take(cols).collect();
+                if chunk.is_empty() { break; }
+                let pad = cols - chunk.len();
+                rows.push(
+                    div().w_full().flex().items_start().gap(px(8.))
+                        .children(chunk.into_iter().map(|step| div().flex_1().min_w_0().child(step)))
+                        .children((0..pad).map(|_| div().flex_1().min_w_0())),
+                );
+            }
+            div().w_full().flex().flex_col().gap(px(2.)).children(rows)
+        };
+        // Ocupa toda a largura da coluna da conversa como uma mensagem normal, dividindo os passos em colunas.
+        div().w_full().my(px(6.)).flex().flex_col().gap(px(6.)).px(px(12.)).py(px(10.)).rounded(px(12.))
             .border_1().border_color(theme::border()).bg(theme::boxed())
             .child(header)
-            .when(!steps.is_empty(), |el| el.child(div().flex().flex_col().gap(px(2.)).children(steps)))
+            .when(!minimized && !tasks.is_empty(), |el| el.child(body))
             .into_any_element()
     }
 
@@ -737,8 +755,27 @@ fn line_piece<'a>(markdown: &'a str, starts: &[usize], from: usize, to: usize) -
     slice.strip_suffix('\r').unwrap_or(slice)
 }
 
+/// Quantas colunas de passos cabem na largura útil da conversa sem espremer os títulos.
+pub(super) fn task_columns(available_width: f32, count: usize) -> usize {
+    if count <= 1 || available_width < 560. { 1 }
+    else if count == 2 || available_width < 880. { 2 }
+    else { 3 }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn task_columns_scales_with_width_and_step_count() {
+        assert_eq!(super::task_columns(360., 9), 1);
+        assert_eq!(super::task_columns(559., 9), 1);
+        assert_eq!(super::task_columns(560., 1), 1);
+        assert_eq!(super::task_columns(560., 2), 2);
+        assert_eq!(super::task_columns(720., 9), 2);
+        assert_eq!(super::task_columns(880., 2), 2);
+        assert_eq!(super::task_columns(880., 9), 3);
+        assert_eq!(super::task_columns(1200., 9), 3);
+    }
+
     #[test]
     fn line_piece_drops_the_line_terminator() {
         for md in ["a\nb\nc\n", "a\r\nb\r\nc\r\n"] {
