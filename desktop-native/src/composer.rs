@@ -73,7 +73,7 @@ impl InputHistory {
                     (None, Some(p)) => (&[], &prior[p..]),
                     // Janela que deslizou com um envio local ainda fora dela: só o que vem depois do trecho já guardado entra.
                     (None, None) if same_partial_with_entries || newer_source => {
-                        let known = (1..=max_overlap).rev().find(|&len| {
+                        let known = (1..=max_overlap).rev().filter(|_| same_partial_with_entries).find(|&len| {
                             live.windows(len).any(|window| window.iter().zip(&prior[..len]).all(|(a, b)| same_text(a, b)))
                         });
                         (&[], &prior[known.unwrap_or(0)..])
@@ -1085,10 +1085,10 @@ mod tests {
         // Transcript novo sem nada em comum (sessão recriada com o mesmo nome) entra depois do que já estava.
         let mut recreated = InputHistory::default();
         recreated.seed("/brain/k/transcript_full.jsonl", &["a1".into(), "a2".into()], true);
-        recreated.seed("/brain/l/transcript_full.jsonl", &["n1".into(), "n2".into()], true);
+        recreated.seed("/brain/l/transcript_full.jsonl", &["a1".into(), "n2".into()], true);
         assert_eq!(recreated.navigate(true, "").as_deref(), Some("n2"));
-        assert_eq!(recreated.navigate(true, "n2").as_deref(), Some("n1"));
-        assert_eq!(recreated.navigate(true, "n1").as_deref(), Some("a2"));
+        assert_eq!(recreated.navigate(true, "n2").as_deref(), Some("a1"));
+        assert_eq!(recreated.navigate(true, "a1").as_deref(), Some("a2"));
     }
 
     #[test]
