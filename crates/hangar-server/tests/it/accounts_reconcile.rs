@@ -1512,8 +1512,8 @@ fn the_change_goes_into_the_linked_shared_file_in_place() {
     assert!(std::fs::symlink_metadata(home.join(".claude/CLAUDE.md")).unwrap().file_type().is_symlink());
 }
 
-/// D21: sem a trava do `.claude.json` da conta o espelho dos MCP grava sem ela, e o log diz qual trava
-/// e por quê.
+/// D21: com a trava do `.claude.json` da conta presa por outro processo o espelho dos MCP grava sem ela,
+/// e o log diz qual trava e por quê.
 #[test]
 fn the_mcp_mirror_without_the_config_lock_writes_and_warns() {
     #[derive(Clone)] struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
@@ -1524,6 +1524,9 @@ fn the_mcp_mirror_without_the_config_lock_writes_and_warns() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().canonicalize().unwrap();
     stale_config_lock(&home);
+    let lock = home.join(".claude-conta2/.claude.json.lock");
+    std::fs::remove_dir(&lock).unwrap();
+    mkdirs(&lock);
     let file = home.join(".claude-conta2/.claude.json");
     let output = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let capture = Capture(output.clone());
@@ -1534,7 +1537,7 @@ fn the_mcp_mirror_without_the_config_lock_writes_and_warns() {
     assert_eq!(copy["mcpServers"], json!({"tavily": {}}), "o espelho grava sem a trava");
     let text = String::from_utf8(output.lock().unwrap().clone()).unwrap();
     let line = text.lines().find(|l| l.contains("WARN") && l.contains(&file.display().to_string())).unwrap_or_default();
-    assert!(line.contains("trava largada"), "o aviso diz o arquivo e o motivo: {text}");
+    assert!(line.contains("trava ocupada"), "o aviso diz o arquivo e o motivo: {text}");
 }
 
 /// U9(e): variável de ambiente fora do UTF-8 não derruba o comando.

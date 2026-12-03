@@ -86,6 +86,10 @@ impl AgyStream {
             }
             Some("PLANNER_RESPONSE") => {
                 self.pending.clear();
+                if let Some(thinking) = value["thinking"].as_str().map(py::strip).filter(|t| !t.is_empty()) {
+                    events.push(ChatEvent { ts, text: Some(thinking.to_owned()),
+                        ..event(ChatKind::Thinking, format!("agy:{step}:thinking")) });
+                }
                 if !py::strip(content).is_empty() {
                     events.push(ChatEvent { ts, text: Some(content.to_owned()), cache_read: value["cache_read_tokens"].as_u64(),
                         ..event(ChatKind::AssistantMsg, format!("agy:{step}")) });
@@ -581,6 +585,24 @@ mod tests {
         assert_eq!(events[0].kind, ChatKind::AssistantMsg);
         assert_eq!(events[0].text.as_deref(), Some("ok prova 1"));
         assert_eq!(events[0].cache_read, Some(12));
+    }
+
+    #[test]
+    fn planner_thinking_becomes_a_thinking_event_before_content_and_tools() {
+        let events = feed_all(&[json!({
+            "step_index": 9,
+            "type": "PLANNER_RESPONSE",
+            "status": "DONE",
+            "thinking": "Analisando o parser.\n\n",
+            "content": "Encontrei a causa.",
+            "tool_calls": [{"name": "read_file", "args": {"Path": "/w/a.rs"}}]
+        })]);
+        assert_eq!(events.len(), 3);
+        assert_eq!(events[0].kind, ChatKind::Thinking);
+        assert_eq!(events[0].id, "agy:9:thinking");
+        assert_eq!(events[0].text.as_deref(), Some("Analisando o parser."));
+        assert_eq!(events[1].kind, ChatKind::AssistantMsg);
+        assert_eq!(events[2].kind, ChatKind::ToolUse);
     }
 
     #[test]

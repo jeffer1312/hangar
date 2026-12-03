@@ -157,6 +157,8 @@ const RECORDS = ((): Omit<FailureRecord, "daily" | "count" | "first" | "last">[]
     batch: { version: "0.44.1", commit: "dev", install: null, os: "linux", clock_skew_s: null, machine: {} } }),
 })))();
 
+const STOPPED: Record<number, number> = { 0: 4, 6: 3, 13: 6 };
+
 const LOGS: [string, string, string][] = [
   ["error", "hangar_server::runtime::claude", "cano fechou antes do fim do turno (exit 137)"],
   ["warn", "hangar_server::list::bridge", "lista sem fatos do plugin por 3 s; mantida a última rodada boa"],
@@ -196,12 +198,13 @@ export function summary(days: number): Summary {
     const d: { day: string; count: number }[] = [];
     for (let i = days - 1; i >= 0; i--) {
       const n = (i + k) % (k % 3 + 2) === 0 ? int(1, 3 + (k % 4) * 2) : 0;
-      if (n && !(k === 3 && i > 14)) d.push({ day: dayOf(i), count: n });
+      // As de STOPPED pararam de aparecer há alguns dias: vão para o grupo de baixo do "Ativos agora".
+      if (n && !(k === 3 && i > 14) && !(i < (STOPPED[k] ?? 0))) d.push({ day: dayOf(i), count: n });
     }
     const count = d.reduce((s, x) => s + x.count, 0) || 1;
     const first = (d[0]?.day ?? dayOf(0)) + " 08:" + String(10 + k).padStart(2, "0") + ":03";
     const last = (d.at(-1)?.day ?? dayOf(0)) + " " + String(9 + (k % 12)).padStart(2, "0") + ":4" + (k % 10) + ":17";
-    return { ...r, count, daily: d, first, last, sample_at: last, fields: Object.fromEntries(Object.entries(r.fields ?? {}).filter(([, v]) => typeof v === "string")) };
+    return { ...r, count, daily: d, first, last, sample_at: last, last_version: STOPPED[k] ? r.versions[0] : r.versions.at(-1), fields: Object.fromEntries(Object.entries(r.fields ?? {}).filter(([, v]) => typeof v === "string")) };
   }).sort((a, b) => b.machines - a.machines || b.count - a.count);
   const logs: LogLine[] = LOGS.map(([level, target, message], k) => ({ level: level as "error" | "warn", target, message,
     count: [412, 96, 33, 210, 58, 7, 1204, 19, 4, 61][k], machines: [12, 9, 4, 6, 10, 2, 21, 5, 1, 3][k],

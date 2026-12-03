@@ -838,7 +838,7 @@ mod tests {
         assert_eq!(**row, json!({
             "level": "error", "event": event, "codigo": "erro_pasta", "etapa": "abrir", "erro_tipo": null, "action": null,
             "count": 7, "machines": 2, "versions": ["0.42.0", "0.43.0"], "os": ["linux", "windows"],
-            "first": format!("{yesterday} 10:00:00"), "last": format!("{today} 13:00:00"),
+            "first": format!("{yesterday} 10:00:00"), "last": format!("{today} 13:00:00"), "last_version": "0.42.0",
             "sample_at": format!("{today} 09:30:00"),
             "fields": {"codigo": "erro_pasta", "etapa": "abrir", "detalhe": "amostra"}, "trail": ["app.visivel", "busca.abrir"],
             "daily": [{"day": yesterday, "count": 2}, {"day": today, "count": 5}],

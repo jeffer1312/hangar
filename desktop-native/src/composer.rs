@@ -235,7 +235,101 @@ fn drive(text: &str) -> bool {
     b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
 }
 
-/// Caminhos citados com extensão conhecida: absolutos (`/`, `~/`, `C:\`) e relativos com diretório.
+/// Converte um destino `file:///...` (de link Markdown, como os do Antigravity) em caminho local e linha opcional (`#L10` / `#L10-L20`).
+fn parse_file_url(raw: &str) -> Option<(String, Option<u32>)> {
+    let raw = link_destination(raw);
+    if !raw.starts_with("file://") { return None; }
+    let parsed = url::Url::parse(raw).ok().filter(|u| u.scheme() == "file")?;
+    if !matches!(parsed.host_str(), None | Some("") | Some("localhost")) { return None; }
+    let mut path = percent_decode(parsed.path())?;
+    let bytes = path.as_bytes();
+    if bytes.len() > 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':' && bytes[3] == b'/' {
+        path.remove(0);
+    }
+    if path.is_empty() || path.contains(['\0', '\n', '\r']) { return None; }
+    let line = parsed.fragment().and_then(|frag| {
+        let digits = frag.strip_prefix('L').or_else(|| frag.strip_prefix('l')).unwrap_or(frag);
+        let digits = digits.split('-').next().unwrap_or(digits);
+        digits.parse::<u32>().ok().filter(|n| *n > 0)
+    });
+    Some((path, line))
+}
+
+fn percent_decode(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = ((bytes[i + 1] as char).to_digit(16), (bytes[i + 2] as char).to_digit(16))
+        {
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// O destino de um link Markdown sem `<>` e sem título (`[a](file:///x.pdf "t")`). Espaço sem aspas depois
+/// fica no destino: modelo escreve `file:///tmp/meu doc.pdf` sem codificar.
+fn link_destination(raw: &str) -> &str {
+    let raw = raw.trim();
+    if let Some(inside) = raw.strip_prefix('<') {
+        return inside.split_once('>').map_or(raw, |(dest, _)| dest.trim());
+    }
+    for quote in ['"', '\''] {
+        if let Some(body) = raw.strip_suffix(quote)
+            && let Some(open) = body.rfind(quote)
+            && body[..open].ends_with([' ', '\t'])
+        {
+            return body[..open].trim_end();
+        }
+    }
+    raw
+}
+
+/// Onde fecha o link depois do destino: `)` direto ou depois de um título entre aspas (`"t")`).
+fn link_title_end(after: &str) -> Option<usize> {
+    let blank = |s: &str| s.len() - s.trim_start_matches([' ', '\t']).len();
+    let gap = blank(after);
+    let tail = &after[gap..];
+    let title = match *tail.as_bytes().first()? {
+        b')' => 0,
+        quote @ (b'"' | b'\'') => {
+            let shut = tail[1..].find([quote as char, '\n'])? + 1;
+            if tail.as_bytes()[shut] != quote { return None; }
+            shut + 1 + blank(&tail[shut + 1..])
+        }
+        _ => return None,
+    };
+    tail[title..].starts_with(')').then_some(gap + title)
+}
+
+/// Fim do destino de um link Markdown logo após `](`, suportando `<...>` e parênteses balanceados (sem cruzar `\n`).
+fn markdown_link_dest_end(rest: &str) -> Option<usize> {
+    if let Some(after_lt) = rest.strip_prefix('<') {
+        let close = after_lt.find(['>', '\n'])?;
+        if after_lt.as_bytes()[close] != b'>' { return None; }
+        let after = &after_lt[close + 1..];
+        return link_title_end(after).map(|end| 1 + close + 1 + end);
+    }
+    let mut depth = 0usize;
+    for (i, b) in rest.bytes().enumerate() {
+        match b {
+            b'\n' => return None,
+            b'(' => depth += 1,
+            b')' if depth == 0 => return Some(i),
+            b')' => depth -= 1,
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Caminhos citados com extensão conhecida: absolutos (`/`, `~/`, `C:\`), relativos com diretório e links Markdown `file:///...`.
 pub fn cited_paths(text: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     // csv/txt seguido de `:linha` é referência a código (chip), não anexo.
@@ -247,6 +341,23 @@ pub fn cited_paths(text: &str) -> Vec<String> {
     let mut skip_to = 0;
     for (i, ch) in text.char_indices() {
         if i < skip_to { continue; }
+        if ch == '[' {
+            let rest = &text[i + 1..];
+            if let Some(close) = rest.find(['[', ']', '\n']).filter(|&c| rest[c..].starts_with("](")) {
+                let target_start = i + 1 + close + 2;
+                if let Some(end_rel) = markdown_link_dest_end(&text[target_start..]) {
+                    let target = &text[target_start..target_start + end_rel];
+                    if let Some((path, line)) = parse_file_url(target) {
+                        let ext = extension(&path);
+                        if EXTS.contains(&ext.as_str()) && !(line.is_some() && is_text_data(&path)) {
+                            push(&path, target_start + end_rel + 1);
+                        }
+                        skip_to = target_start + end_rel + 1;
+                        continue;
+                    }
+                }
+            }
+        }
         let absolute = ch == '/' || (ch == '~' && text[i + 1..].starts_with('/')) || drive(&text[i..]);
         // `*` antes vale: caminho em negrito (`**/tmp/x.jpg**`) também é citado.
         if absolute && prev(i).is_none_or(|p| !(p.is_alphanumeric() || "_.~:/".contains(p))) {
@@ -282,6 +393,13 @@ fn hidden_at(line: &str, at: usize, hidden: &[String]) -> Option<(usize, String)
         let inner = &rest[bang + 1..];
         let close = inner.find(['[', ']', '\n']).filter(|i| inner[*i..].starts_with(']'))?;
         let target = inner[close..].strip_prefix("](")?;
+        if let Some(end_paren) = markdown_link_dest_end(target) {
+            if let Some((decoded, line)) = parse_file_url(&target[..end_paren]) {
+                if !(line.is_some() && is_text_data(&decoded)) && hidden.iter().any(|path| path == &decoded) {
+                    return Some((bang + 1 + close + 2 + end_paren + 1, inner[..close].to_owned()));
+                }
+            }
+        }
         for path in hidden {
             for (open, shut) in [("<", ">)"), ("", ")")] {
                 if target.strip_prefix(open).and_then(|t| t.strip_prefix(path.as_str())).is_some_and(|t| t.starts_with(shut)) {
@@ -425,8 +543,12 @@ fn citation_line(tail: &str) -> (Option<u32>, usize) {
 }
 
 fn inline_reference(value: &str, link: bool) -> Option<CodeReference> {
-    let value = value.strip_prefix('<').and_then(|s| s.strip_suffix('>')).unwrap_or(value);
-    if value.is_empty() || value.starts_with(['#', '?']) || value.contains("://") { return None; }
+    let value = if link { link_destination(value) } else { value.strip_prefix('<').and_then(|s| s.strip_suffix('>')).unwrap_or(value) };
+    if value.is_empty() || value.starts_with(['#', '?']) { return None; }
+    if link && let Some((path, line)) = parse_file_url(value) {
+        return Some(CodeReference { path, line, start: 0, end: value.len() });
+    }
+    if value.contains("://") { return None; }
     let suffix = value.rfind(':').and_then(|_| value.char_indices().find_map(|(at, c)| {
         let (line, used) = citation_line(&value[at..]);
         (c == ':' && used > 0 && at + used == value.len()).then_some((at, line))
@@ -528,7 +650,7 @@ pub fn citation_markdown_resumed(source: &str, dead: &dyn Fn(&str) -> bool, hidd
             let link = rest.starts_with('[').then(|| {
                 let close = rest.find(']')?;
                 if !rest[close..].starts_with("](") { return None; }
-                let end = rest[close + 2..].find(')')? + close + 2;
+                let end = markdown_link_dest_end(&rest[close + 2..])? + close + 2;
                 Some((end + 1, &rest[close + 2..end]))
             }).flatten();
             let protected = code.or(link);
@@ -874,6 +996,48 @@ mod tests {
         let code = "[fonte](src/main.rs) `/tmp/config.py:12`";
         assert!(cited_paths(code).is_empty());
         assert_eq!(citation_markdown(code).matches("hangar-file:").count(), 2);
+    }
+
+    #[test]
+    fn markdown_file_urls_become_attachments_for_documents_and_chips_for_code() {
+        let md = "- [atestado.pdf](file:///home/u/docs/atestado%20final.pdf)\n- ![print](file:///tmp/tela.png)\n- [main.rs](file:///home/u/src/main.rs#L10-L20)";
+        assert_eq!(cited_paths(md), vec!["/home/u/docs/atestado final.pdf", "/tmp/tela.png"]);
+        let chips = citation_markdown(md);
+        assert_eq!(citation_paths(&chips), vec!["/home/u/src/main.rs"]);
+        assert!(chips.contains("line=10"), "{chips}");
+        let hidden = attachment_paths(md);
+        let cleaned = citation_markdown_mapped(
+            "Veja [atestado.pdf](file:///home/u/docs/atestado%20final.pdf) aqui.",
+            &|_| false,
+            &hidden,
+            &mut crate::source_map::Edits::default(),
+        );
+        assert_eq!(cleaned, "Veja atestado.pdf aqui.");
+
+        // Literal `%` no nome continua reconhecido; citação `.txt` com `#L` não vira anexo nem perde o chip.
+        let tricky = "Veja [relatorio 100%.pdf](file:///home/u/relatorio_100%.pdf), [docs/notes.txt](file:///home/u/docs/notes.txt#L10), [log.txt](file:///tmp/log.txt) e [log.txt](file:///tmp/log.txt#L42).";
+        assert_eq!(cited_paths(tricky), vec!["/home/u/relatorio_100%.pdf", "/tmp/log.txt"]);
+        let hidden_tricky = attachment_paths(tricky);
+        let mapped = citation_markdown_mapped(
+            "Veja [log.txt](file:///tmp/log.txt) e o erro em [log.txt](file:///tmp/log.txt#L42).",
+            &|_| false,
+            &hidden_tricky,
+            &mut crate::source_map::Edits::default(),
+        );
+        assert!(mapped.contains("Veja log.txt e o erro em ["), "{mapped}");
+        assert!(mapped.contains("line=42"), "{mapped}");
+
+        // Parênteses balanceados e delimitadores `<...>` no destino Markdown preservam o caminho inteiro.
+        let parens = "Veja [copia](file:///x/a%20(1).pdf) e [doc](<file:///x/b (2).pdf>) e [src](file:///x/mod(1).rs#L7).";
+        assert_eq!(cited_paths(parens), vec!["/x/a (1).pdf", "/x/b (2).pdf"]);
+        let parens_chips = citation_markdown(parens);
+        assert_eq!(citation_paths(&parens_chips), vec!["/x/mod(1).rs"]);
+        assert!(parens_chips.contains("line=7"), "{parens_chips}");
+
+        // O título do link não entra no caminho.
+        let titled = "Veja [a](file:///tmp/a.pdf \"Atestado\") e [b](<file:///tmp/b c.pdf> \"t\").";
+        assert_eq!(cited_paths(titled), vec!["/tmp/a.pdf", "/tmp/b c.pdf"]);
+        assert_eq!(cited_paths("[c](file:///tmp/meu doc.pdf)"), vec!["/tmp/meu doc.pdf"]);
     }
 
     #[test]

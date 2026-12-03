@@ -994,14 +994,14 @@ impl Hub {
             && value["interaction_id"].is_null() && value["codex_question"]["interaction_id"].is_null()
             && value["problema_detalhe"].as_str().is_some_and(crate::list::bridge::interaction_unidentified);
         if unidentified {
-            crate::problem_gate::report_hidden(&self.ctx.diag, &self.name, crate::state::facts::UNAVAILABLE, value["problema_detalhe"].as_str());
+            crate::problem_gate::report_hidden(&self.ctx.diag, &self.name, crate::state::facts::UNAVAILABLE, value["problema_detalhe"].as_str(), None);
             value["problema"] = crate::list::bridge::INTERACTION_UNAVAILABLE.into();
             value["problema_detalhe"] = serde_json::Value::Null;
         }
         let hidden = value["problema"].as_str().filter(|code| crate::problem_gate::diagnostic(code, value["state"].as_str().unwrap_or("")))
             .map(str::to_owned);
         if let Some(code) = &hidden {
-            crate::problem_gate::report_hidden(&self.ctx.diag, &self.name, code, value["problema_detalhe"].as_str());
+            crate::problem_gate::report_hidden(&self.ctx.diag, &self.name, code, value["problema_detalhe"].as_str(), None);
             value["problema"] = serde_json::Value::Null;
             value["problema_detalhe"] = serde_json::Value::Null;
         }

@@ -170,7 +170,15 @@ pub(super) fn read(
         && state.state == "awaiting_input"
         && let Some(options) = &state.options
     {
-        pending = Some(menu_interaction(state.question.clone(), options.clone()));
+        if target.provider == hangar_transcript::Provider::Antigravity
+            && let Some(question) = hangar_core::terminal_state::agy_question(pane)
+        {
+            state.question = Some(question.question.clone());
+            state.options = Some(question.options.clone());
+            pending = Some(hangar_terminal_drive::agy_question_interaction(&question));
+        } else {
+            pending = Some(menu_interaction(state.question.clone(), options.clone()));
+        }
     }
     let files = if interested {
         cache

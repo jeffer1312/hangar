@@ -1758,6 +1758,14 @@ com snapshot, digest e fronteira conferidos; não são reconstruídas dos evento
 A decisão aprovada bloqueia mutações durante transferência e mantém o redirecionamento nativo
 de worktrees na retomada. Sem Rust não há reserva Python: o transporte autenticado preexistente
 conserva seu 503; a rota retirada sem esse transporte recebe o 404/405 padrão daquela porta.
+
+**Link `file://` codificado também é citação (03/12/2026).** O Antigravity cita arquivos como
+`[a](file:///home/u/%C3%81rea%20de%20trabalho/a.pdf)`, e o app nativo pede o caminho decodificado
+(`/home/u/Área de trabalho/a.pdf`), que não aparece escrito assim na conversa: Abrir e Baixar davam
+403 em todo caminho com espaço ou acento. A checagem (`hangar-workspace`, `citations.rs`) passou a
+aceitar também um link `file://` cuja forma decodificada (sem host local, sem `#`/`?`, com `%XX`)
+seja exatamente o caminho pedido. Só o caminho inteiro vale; um link para `a (1).pdf` não autoriza
+`a.pdf`. Decisão do dono no PR #692.
 `/api/uso` também foi retirado inteiro do Python, incluindo dimensões não
 Git; o relatório Rust completo permanece. A versão do processo Python é publicada pelo Rust a
 partir da raiz do mesmo comando lançador, vinculada ao PID e nascimento; sem vínculo confirmado,
@@ -4839,6 +4847,12 @@ reserva não gasta cota.
   subida do servidor limpa tudo em qualquer sistema; a saída limpa descarta as vivas.
 - Vida: renovação a cada 30 s, expira em 90 s sem renovação e em 10 min no máximo (configuração
   velha); 1 por tela (`client_id`), 3 por servidor.
+- Conta sem login (`erro_conta_sem_login`): o cliente para de pedir naquela conta até a pessoa
+  escolher outra ou sair da tela e voltar; no nativo, confere de novo a cada 5 min, porque o login
+  costuma ser feito no terminal com a tela aberta. Sem isso o nativo renovava a recusa a cada 30 s (797 vezes
+  num dia numa máquina Windows, telemetria de 02 e 03/12/2026), e cada pedido também gravava
+  `open_quota_unknown`, porque o `resolve_open` lê a cota antes de o começo da abertura recusar o
+  login. O PWA e o Expo (`PrewarmReserve`) já esperavam o corpo mudar depois de qualquer 4xx.
 - O cano descarta o que o Claude emite sem cliente: não há estado "pronta"; adotar cedo só ganha menos.
 
 **Rastros.** O descarte mata o grupo do processo (~55 ms) e apaga o jsonl só se não tiver linha

@@ -1633,11 +1633,10 @@ fn pretrust_writes_without_a_lock_that_never_frees() {
     assert!(lock.is_dir(), "a trava de outro processo fica onde estava");
 }
 
-/// Trava vencida (processo morto): a confiança grava sem ela e não a apaga; apagar pelo caminho
-/// levaria junto a trava nova de quem a recuperou no meio.
+/// Trava vencida (processo morto): a confiança a recupera, grava com ela e a solta.
 #[cfg(unix)]
 #[test]
-fn pretrust_leaves_a_stale_lock_alone() {
+fn pretrust_recovers_a_stale_lock() {
     let home = tempfile::tempdir().unwrap();
     let file = home.path().join(".claude.json");
     std::fs::write(&file, r#"{"projects": {}}"#).unwrap();
@@ -1649,7 +1648,7 @@ fn pretrust_leaves_a_stale_lock_alone() {
     claude::pretrust(&file, "/x", false).unwrap();
     let data: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     assert_eq!(data["projects"]["/x"]["hasTrustDialogAccepted"], true);
-    assert_eq!(std::fs::metadata(&lock).unwrap().modified().unwrap(), old, "a trava vencida fica como estava");
+    assert!(!lock.exists(), "a trava vencida saiu e a da confiança saiu com ela");
 }
 
 /// `_pretrust_cwd` e `default_model.drop_foreign` (test_registry, test_default_model): a pasta

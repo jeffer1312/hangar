@@ -758,9 +758,121 @@ fn agy_terms_question(lines: &[&str]) -> Option<TerminalQuestion> {
     Some(TerminalQuestion { question: Some(body.join("\n")), options: AGY_TERMS_OPTIONS.iter().map(|o| (*o).to_owned()).collect() })
 }
 
+/// Pergunta estruturada do `agy` lida da tela do terminal (diferente de permissão, Termos e onboarding).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AgyQuestion {
+    pub question: String,
+    /// Opções de escolha (sem a opção "Other", que vira campo livre no formulário).
+    pub options: Vec<String>,
+    /// Estado inicial (marcado/desmarcado) de cada opção em `options` quando `multi_select` é verdadeiro.
+    pub checked: Vec<bool>,
+    /// Índice 1-based da opção "Other" no menu do terminal, quando presente.
+    pub other_option: Option<usize>,
+    pub multi_select: bool,
+}
+
 fn agy_option(line: &str) -> Option<String> {
     static OPTION: LazyLock<Regex> = LazyLock::new(|| terminal_regex(r"^\s*>?\s*\d+\.\s+(.*\S)\s*$"));
     OPTION.captures(line).map(|c| c[1].to_owned())
+}
+
+fn agy_option_number(line: &str) -> Option<usize> {
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| terminal_regex(r"^\s*>?\s*(\d+)\.\s"));
+    NUMBER.captures(line).and_then(|c| c[1].parse().ok())
+}
+
+fn agy_is_other_option(option: &str) -> bool {
+    let lower = trim(option).to_ascii_lowercase();
+    lower == "other"
+        || lower.starts_with("other (")
+        || lower.starts_with("other:")
+        || lower == "other..."
+        || lower == "other…"
+        || lower.starts_with("type something")
+}
+
+fn agy_strip_checkbox(option: &str) -> Option<(bool, String)> {
+    let trimmed = trim(option);
+    for (prefix, checked) in [("[x] ", true), ("[X] ", true), ("[ ] ", false), ("☑ ", true), ("☐ ", false), ("☒ ", true)] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return Some((checked, trim(rest).to_owned()));
+        }
+    }
+    None
+}
+
+fn agy_is_separator(line: &str) -> bool {
+    let trimmed = trim(line);
+    trimmed.chars().count() >= 4 && trimmed.chars().all(|c| matches!(c, '─' | '-' | '━' | '═'))
+}
+
+fn agy_is_permission_menu(lines: &[&str], above: usize, question: &str, options: &[String]) -> bool {
+    // Só olha o bloco do menu atual (após o último separador horizontal), evitando falso positivo de logs antigos.
+    let block_start = lines[..above].iter().rposition(|l| agy_is_separator(l)).map_or(0, |at| at + 1);
+    if lines[block_start..above].iter().any(|l| trim(l) == "Requesting permission for:") {
+        return true;
+    }
+    // Sem o marcador, o título sozinho não basta: "Allow the cache to be cleared?" é pergunta comum.
+    let q_lower = question.to_ascii_lowercase();
+    let titled = q_lower.starts_with("run this command") || q_lower.starts_with("allow ") || q_lower.starts_with("permitir");
+    titled && options.iter().any(|opt| {
+        let lower = opt.to_ascii_lowercase();
+        lower.starts_with("yes, run command")
+            || lower.starts_with("yes, and always allow")
+            || lower.starts_with("allow once")
+            || lower.starts_with("allow always")
+    })
+}
+
+/// Detecta uma pergunta `ask_question` na tela do `agy` (menu numerado fora de permissão/Termos/onboarding),
+/// separando a opção "Other" e eventuais caixas de seleção múltipla para o cartão de perguntas do Hangar.
+pub fn agy_question(pane: &str) -> Option<AgyQuestion> {
+    let lines = lines(pane);
+    if agy_terms_question(&lines).is_some() || agy_onboarding_list(pane).is_some() {
+        return None;
+    }
+    let nav = lines.iter().rposition(|l| l.contains("↑/↓ Navigate"))?;
+    let mut end = nav;
+    while end > 0 && trim(lines[end - 1]).is_empty() { end -= 1; }
+    let mut start = end;
+    while start > 0 && agy_option(lines[start - 1]).is_some() { start -= 1; }
+    let raw_options: Vec<String> = lines[start..end].iter().filter_map(|l| agy_option(l)).collect();
+    if raw_options.len() < 2 { return None; }
+    // A linha na tela tem de ser o número da opção (1, 2, 3…): lista rolada ou com buraco vira menu comum.
+    if !lines[start..end].iter().enumerate().all(|(row, line)| agy_option_number(line) == Some(row + 1)) { return None; }
+    let above = lines[..start].iter().rposition(|l| !trim(l).is_empty())?;
+    // O enunciado longo quebra em várias linhas: junta o parágrafo até a linha em branco ou o separador.
+    let mut first = above;
+    while first > 0 && above - first < 5 {
+        let prev = trim(lines[first - 1]);
+        if prev.is_empty() || agy_is_separator(prev) || prev == "Requesting permission for:" { break; }
+        first -= 1;
+    }
+    let question = lines[first..=above].iter().map(|l| trim(l)).collect::<Vec<_>>().join(" ");
+    if question.is_empty() || agy_is_permission_menu(&lines, first, trim(lines[first]), &raw_options) {
+        return None;
+    }
+    let mut multi_select = false;
+    let mut options = Vec::new();
+    let mut checked = Vec::new();
+    let mut other_option = None;
+    for (idx, raw) in raw_options.iter().enumerate() {
+        let (is_checked, label) = match agy_strip_checkbox(raw) {
+            Some((state, text)) => { multi_select = true; (state, text) }
+            None => (false, raw.clone()),
+        };
+        if agy_is_other_option(&label) {
+            other_option = Some(idx + 1);
+        } else if !label.is_empty() {
+            options.push(label);
+            checked.push(is_checked);
+        }
+    }
+    // Sem "Other" e sem multi-select só vira pergunta quando não parece menu genérico de confirmação.
+    if options.is_empty() || (other_option.is_none() && !multi_select) {
+        return None;
+    }
+    Some(AgyQuestion { question, options, checked, other_option, multi_select })
 }
 
 fn agy_menu(lines: &[&str]) -> Option<TerminalQuestion> {

@@ -72,7 +72,8 @@ fn recent(values: Vec<String>, limit: usize) -> Vec<String> {
 
 enum Kind {
     /// `longer`: os outros caminhos pedidos que começam por este. Onde um deles casa, este não conta.
-    Cited { escaped: String, longer: Vec<String> },
+    /// `path`: o caminho pedido, que também vale escrito como link `file://` com `%XX` (o Antigravity escreve assim).
+    Cited { escaped: String, longer: Vec<String>, path: String },
     /// `relative`: só existe para nome sem pasta.
     Mentions { name: String, suffix: String, relative: Option<regex::Regex> },
 }
@@ -96,10 +97,13 @@ impl Query {
         let Query { kind, found, .. } = self;
         let text = line.text;
         match kind {
-            Kind::Cited { escaped, longer } => {
+            Kind::Cited { escaped, longer, path } => {
                 let mut from = 0;
                 loop {
                     let Some(at) = text[from..].find(escaped.as_str()).map(|at| from + at) else {
+                        if cited_as_file_url(text, path) {
+                            break;
+                        }
                         return;
                     };
                     if !longer.iter().any(|other| text[at..].starts_with(other.as_str())) {
@@ -296,7 +300,10 @@ fn any_needle(queries: &[Query]) -> Option<regex::bytes::Regex> {
     if queries.iter().any(|query| query.needle().contains('\u{FFFD}')) {
         return None;
     }
-    let needles = queries.iter().map(|query| regex::escape(query.needle())).collect::<Vec<_>>();
+    let mut needles = queries.iter().map(|query| regex::escape(query.needle())).collect::<Vec<_>>();
+    if queries.iter().any(|query| matches!(query.kind, Kind::Cited { .. })) {
+        needles.push(regex::escape("file://"));
+    }
     // Sem o erro no log: ele pode trazer o padrão, que é feito dos caminhos procurados.
     regex::bytes::Regex::new(&needles.join("|"))
         .inspect_err(|_| tracing::warn!(code = "citations_needle_pattern_failed", queries = queries.len(), "padrão das perguntas não coube; a leitura segue sem o atalho"))
@@ -409,7 +416,7 @@ fn ask(jsonl: Transcript<'_>, cited: &[String], mentioned: &[String]) -> (Value,
     wanted.dedup();
     let mut queries = wanted
         .iter()
-        .map(|(escaped, _)| {
+        .map(|(escaped, path)| {
             // Na mesma posição vale o caminho mais longo: os que começam por este o escondem ali.
             let longer = wanted
                 .iter()
@@ -418,7 +425,7 @@ fn ask(jsonl: Transcript<'_>, cited: &[String], mentioned: &[String]) -> (Value,
                 .collect::<Vec<_>>();
             Query {
                 key: format!("cited\0{escaped}\0{}", longer.join("\0")),
-                kind: Kind::Cited { escaped: escaped.clone(), longer },
+                kind: Kind::Cited { escaped: escaped.clone(), longer, path: path.clone() },
                 found: Found::default(),
             }
         })
@@ -453,6 +460,85 @@ fn ask(jsonl: Transcript<'_>, cited: &[String], mentioned: &[String]) -> (Value,
         })
         .collect();
     (Value::Object(map), mentions)
+}
+/// O caminho pedido escrito como link `file://` codificado, lido como o cliente lê: destino inteiro (com espaço
+/// dentro de `<...>` ou antes do `)`), sem host local, sem `#`/`?`, sem `.`/`..` e com `%XX` decodificado.
+/// Só o caminho inteiro vale.
+fn cited_as_file_url(text: &str, path: &str) -> bool {
+    text.match_indices("file://").any(|(at, scheme)| {
+        let angled = text[..at].ends_with('<');
+        // Espaço só fica no caminho dentro de `<...>` ou do destino de um link Markdown; solto no texto, termina.
+        let linked = angled || text[..at].ends_with("](");
+        let rest = &text[at + scheme.len()..];
+        let rest = rest.strip_prefix("localhost").unwrap_or(rest);
+        let mut depth = 0usize;
+        let end = rest
+            .char_indices()
+            .find(|&(_, c)| match c {
+                '>' | '\n' => true,
+                _ if angled => false,
+                '(' => {
+                    depth += 1;
+                    false
+                }
+                ')' if depth > 0 => {
+                    depth -= 1;
+                    false
+                }
+                _ => c == ')' || (!linked && c.is_whitespace()) || "\"\\]<".contains(c),
+            })
+            .map_or(rest.len(), |(end, _)| end);
+        let token = rest[..end].split(['#', '?']).next().unwrap_or_default().trim_end();
+        // O parser do cliente troca `\\` por `/`: com ela no link, o arquivo aberto seria outro.
+        if !token.starts_with('/') || !token.contains('%') || token.contains('\\') {
+            return false;
+        }
+        percent_decoded(&without_dot_segments(token)).is_some_and(|decoded| {
+            let local = match decoded.as_bytes() {
+                [b'/', drive, b':', b'/', ..] if drive.is_ascii_alphabetic() => &decoded[1..],
+                _ => decoded.as_str(),
+            };
+            local == path
+        })
+    })
+}
+/// `.` e `..` (também `%2e`) saem como o parser de URL do cliente tira.
+fn without_dot_segments(path: &str) -> String {
+    let mut kept: Vec<&str> = Vec::new();
+    for segment in path.split('/').skip(1) {
+        match segment.to_ascii_lowercase().as_str() {
+            "." | "%2e" => {}
+            // A letra da unidade (`C:`) nunca sai, como no parser do cliente.
+            ".." | ".%2e" | "%2e." | "%2e%2e" => {
+                if !(kept.len() == 1 && is_drive(kept[0])) {
+                    kept.pop();
+                }
+            }
+            _ => kept.push(segment),
+        }
+    }
+    format!("/{}", kept.join("/"))
+}
+fn is_drive(segment: &str) -> bool {
+    matches!(segment.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic())
+}
+fn percent_decoded(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |at: usize| bytes.get(at).and_then(|b| (*b as char).to_digit(16));
+        if bytes[i] == b'%'
+            && let (Some(high), Some(low)) = (hex(i + 1), hex(i + 2))
+        {
+            out.push((high * 16 + low) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 fn json_escaped(text: &str) -> String {
     let quoted = serde_json::to_string(text).unwrap_or_default();
@@ -660,6 +746,28 @@ mod tests {
         READ.with(|total| total.set(0));
         run();
         READ.with(|total| total.get())
+    }
+
+    #[test]
+    fn a_percent_encoded_file_link_cites_exactly_the_decoded_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let jsonl = dir.path().join("c.jsonl");
+        let path = "/home/u/Área de trabalho/a (1).pdf".to_owned();
+        let sibling = "/home/u/Área de trabalho/a.pdf".to_owned();
+        append(&jsonl, &row("/proj", "nada aqui"));
+        append(&jsonl, &row("/proj/a", "[a](file:///home/u/%C3%81rea%20de%20trabalho/a%20(1).pdf#L2)"));
+        assert_eq!(cited(&jsonl, &[path.clone(), sibling]), json!({path: ["/proj/a"]}));
+        let spaced = "/home/u/Área de trabalho/b.pdf".to_owned();
+        let parent = "/tmp/a b.pdf".to_owned();
+        append(&jsonl, &row("/proj/b", "[b](<file:///home/u/%C3%81rea de trabalho/b.pdf>) e [c](file:///tmp/sub/../a%20b.pdf \"t\")"));
+        assert_eq!(cited(&jsonl, &[spaced.clone(), parent.clone()]), json!({spaced: ["/proj/b"], parent: ["/proj/b"]}));
+        assert_eq!(cwds(Transcript::Rows(&[row("/w", "<file:///tmp/a\\b%20c.pdf>")]), &["/tmp/a\\b c.pdf".to_owned()]), json!({}));
+        assert_eq!(cwds(Transcript::Rows(&[row("/w", "[d](file:///C:/../etc/d%20e.pdf)")]), &["/etc/d e.pdf".to_owned()]), json!({}));
+        let prose = "/tmp/solto e.pdf".to_owned();
+        assert_eq!(cwds(Transcript::Rows(&[row("/w", "veja file:///tmp/solto%20e.pdf agora")]), &[prose.clone()]), json!({prose: ["/w"]}));
+        let windows = "C:/Users/Ana Lu/x.pdf".to_owned();
+        let rows = [row("/w", "[x](file:///C:/Users/Ana%20Lu/x.pdf)")];
+        assert_eq!(cwds(Transcript::Rows(&rows), &[windows.clone()]), json!({windows: ["/w"]}));
     }
 
     #[test]
