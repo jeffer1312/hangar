@@ -94,10 +94,17 @@ pub fn compose(picks: &BTreeMap<Option<u8>, char>) -> String {
 /// O rascunho com `next` no começo: troca `previous` quando o rascunho ainda começa por ele, senão põe na frente
 /// do que a pessoa escreveu.
 pub fn merge(draft: &str, previous: &str, next: &str) -> String {
-    let rest = match draft.strip_prefix(previous) {
-        Some(rest) if !previous.is_empty() && (rest.is_empty() || rest.starts_with(char::is_whitespace)) => rest,
-        _ => draft,
-    }.trim_start();
+    // A resposta anterior é trocada onde estiver, mesmo que a pessoa tenha escrito antes dela: duas respostas para a
+    // mesma pergunta no rascunho se contradizem.
+    let found = (!previous.is_empty()).then(|| draft.match_indices(previous).map(|(at, _)| at).find(|&at| {
+        let end = at + previous.len();
+        draft[..at].chars().next_back().is_none_or(char::is_whitespace) && draft[end..].chars().next().is_none_or(char::is_whitespace)
+    })).flatten();
+    if let Some(at) = found.filter(|&at| at > 0) {
+        let (head, tail) = (draft[..at].trim_end(), draft[at + previous.len()..].trim_start());
+        return [head, next, tail].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+    }
+    let rest = if found.is_some() { &draft[previous.len()..] } else { draft }.trim_start();
     match (next.is_empty(), rest.is_empty()) {
         (true, _) => rest.to_owned(),
         (_, true) => next.to_owned(),
@@ -145,5 +152,7 @@ mod tests {
         assert_eq!(merge("1A obs", "1A", ""), "obs");
         // A pessoa apagou o texto gerado e escreveu outro que só começa igual.
         assert_eq!(merge("Abacaxi", "A", "B"), "B Abacaxi");
+        assert_eq!(merge("Nota: 1A", "1A", "1B"), "Nota: 1B", "a resposta que a pessoa empurrou para depois é trocada no lugar");
+        assert_eq!(merge("Nota: 1A fim", "1A", ""), "Nota: fim");
     }
 }
