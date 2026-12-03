@@ -91,6 +91,12 @@ describe('keepRowSummary', () => {
     expect(keepRowSummary(cache, key, undefined, working)).toEqual(working);
     expect(keepRowSummary(cache, key, 'a.jsonl', null)).toEqual(working);
     expect(keepRowSummary(cache, key, 'b.jsonl', null)).toBeNull();
+
+    // Se o resumo nasceu com jsonl ausente, vincula ao primeiro jsonl que chegar para descartar na troca.
+    const lateKey = rowSummaryKey({ serverId: 'casa', name: 'agy-late' });
+    expect(keepRowSummary(cache, lateKey, null, working)).toEqual(working);
+    expect(keepRowSummary(cache, lateKey, 'a.jsonl', null)).toEqual(working);
+    expect(keepRowSummary(cache, lateKey, 'b.jsonl', null)).toBeNull();
   });
 
   it('separa sessões próprias e de par externo com mesmo nome', () => {

@@ -106,17 +106,27 @@ describe('foldTasks', () => {
       ]),
     ], resultados([]));
     expect(out.map((t) => ({ id: t.id, subject: t.subject, activeForm: t.activeForm, status: t.status }))).toEqual([
-      { id: 'todo:0', subject: 'Ler', activeForm: '', status: 'completed' },
-      { id: 'todo:1', subject: 'Editar', activeForm: 'Editando', status: 'in_progress' },
-      { id: 'todo:2', subject: 'Pular', activeForm: '', status: 'skipped' },
-      { id: 'todo:3', subject: 'Falhou', activeForm: '', status: 'failed' },
+      { id: 'todo:Ler', subject: 'Ler', activeForm: '', status: 'completed' },
+      { id: 'todo:Editar', subject: 'Editar', activeForm: 'Editando', status: 'in_progress' },
+      { id: 'todo:Pular', subject: 'Pular', activeForm: '', status: 'skipped' },
+      { id: 'todo:Falhou', subject: 'Falhou', activeForm: '', status: 'failed' },
     ]);
     expect(contarTasks(out)).toEqual({ feitas: 2, total: 4 });
     expect(hasOpenTasks(out)).toBe(true);
     expect(hasOpenTasks([
-      { id: 'todo:0', subject: 'A', description: '', activeForm: '', status: 'completed' },
-      { id: 'todo:1', subject: 'B', description: '', activeForm: '', status: 'skipped' },
+      { id: 'todo:A', subject: 'A', description: '', activeForm: '', status: 'completed' },
+      { id: 'todo:B', subject: 'B', description: '', activeForm: '', status: 'skipped' },
     ])).toBe(false);
+
+    // Remover ou reordenar preserva o ID estável por assunto e desempata títulos repetidos.
+    const reordered = foldTasks([
+      todo([
+        { content: 'Editar', status: 'in_progress' },
+        { content: 'Revisar', status: 'pending' },
+        { content: 'Revisar', status: 'pending' },
+      ]),
+    ], resultados([]));
+    expect(reordered.map((t) => t.id)).toEqual(['todo:Editar', 'todo:Revisar', 'todo:Revisar#2']);
 
     // Aceita `todos` serializado como string JSON (alinhado a activity.ts e ao app nativo).
     const serialized: ChatEvent = {
@@ -127,7 +137,7 @@ describe('foldTasks', () => {
       tool_input: { todos: JSON.stringify([{ content: 'Serializado', status: 'in_progress' }]) },
     };
     expect(foldTasks([serialized], resultados([]))).toEqual([
-      { id: 'todo:0', subject: 'Serializado', description: '', activeForm: '', status: 'in_progress' },
+      { id: 'todo:Serializado', subject: 'Serializado', description: '', activeForm: '', status: 'in_progress' },
     ]);
   });
 });

@@ -88,6 +88,16 @@ it('TodoWrite com passos abertos fica embaixo acima do bloco final de ações e 
     message('fim'),
   ], { tasksEnabled: true, everyRun: true }));
   expect(done.data.map((row) => row.type)).toEqual(['event', 'fold', 'event', 'fold', 'tasks', 'event']);
+
+  // Página publicada no fim da conversa também fica abaixo da lista de tarefas em aberto.
+  const withPage = projectConversation(null, input([
+    message('m1'),
+    todo('td1', [{ content: 'Passo 1', status: 'in_progress' }]),
+    result('td1'),
+    tool('html', 'mcp__hangar__html_render'),
+    pageResult('html'),
+  ], { tasksEnabled: true, pagesEnabled: true }));
+  expect(withPage.data.map((row) => row.type)).toEqual(['event', 'tasks', 'page']);
 });
 
 it('resultado tardio atualiza todas as ocorrências da mesma chamada sem tocar vizinhas', () => {

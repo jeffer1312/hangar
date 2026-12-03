@@ -40,6 +40,7 @@ pub struct Incremental {
     seen: HashSet<String>,
     first_task: Option<String>,
     task_frontier: Option<usize>,
+    task_item: Option<(usize, usize)>,
     tasks: Vec<Task>,
 }
 
@@ -129,7 +130,7 @@ impl Incremental {
         // O resultado de um create pode validar updates antigos e mover o bloco único de tarefas.
         // Enquanto houver passos abertos, o bloco acompanha o fim do chat (logo acima da ação atual).
         let was_open = view.tasks && !self.tasks.is_empty() && has_open_tasks(&self.tasks);
-        let previous_task_item_start = self.items.iter().position(|it| matches!(it, Item::Tasks { .. })).map(|pos| self.starts[pos]);
+        let previous_task_item_start = self.task_item.map(|(_, start)| start);
         if view.tasks && tasks_changed {
             self.tasks = fold_tasks(events, &self.paired);
             if let Some(start) = previous_task_frontier { boundary = boundary.min(start); }
@@ -151,9 +152,15 @@ impl Incremental {
         for id in self.ids.drain(from..) { self.seen.remove(&id); }
         self.items.truncate(from);
         self.starts.truncate(from);
+        if self.task_item.is_some_and(|(pos, _)| pos >= from) {
+            self.task_item = None;
+        }
         for (start, item) in self.build_suffix(events, boundary, view) {
             let id = item.id(events);
             if !self.seen.insert(id.clone()) { continue; }
+            if matches!(item, Item::Tasks { .. }) {
+                self.task_item = Some((self.items.len(), start));
+            }
             self.starts.push(start);
             self.ids.push(id);
             self.items.push(item);

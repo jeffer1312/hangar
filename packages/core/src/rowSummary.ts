@@ -92,7 +92,11 @@ export function keepRowSummary(
     }
     return fresh;
   }
-  return cache.get(key)?.summary ?? null;
+  const existing = cache.get(key);
+  if (existing && transcript && existing.jsonl === null) {
+    cache.set(key, { jsonl: transcript, summary: existing.summary });
+  }
+  return existing?.summary ?? null;
 }
 
 /**

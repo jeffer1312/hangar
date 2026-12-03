@@ -299,7 +299,8 @@ function recompute(set: (p: Partial<SessionsState>) => void) {
   const known = new Set<string>();
   for (const s of serversCache) {
     known.add(s.id);
-    if (slots.get(s.id)?.sessions != null) answered.add(s.id);
+    const slot = slots.get(s.id);
+    if (slot?.sessions != null && slot.error !== 'offline') answered.add(s.id);
   }
   trackSessionSummaries(aggCache.rows, answered, known);
   const byServerRecord: Record<string, AggSession[]> = {};

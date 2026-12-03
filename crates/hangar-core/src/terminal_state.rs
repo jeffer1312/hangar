@@ -874,6 +874,7 @@ pub fn agy_question(pane: &str) -> Option<AgyQuestion> {
         }
     }
     let has_question_banner = lines[..first].iter().rposition(|l| agy_is_separator(l))
+        .filter(|&sep| lines[sep + 1..first].iter().all(|l| trim(l).is_empty()))
         .and_then(|sep| lines[..sep].iter().rev().find(|l| !trim(l).is_empty()))
         .is_some_and(|l| trim(l) == "Question");
     // Sem "Other"/"Write-in", sem multi-select e sem o cabeçalho "Question", não assume que é formulário de pergunta.

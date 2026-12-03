@@ -762,7 +762,7 @@ mod tests {
     }
     fn fast(target: Target, channel: Arc<FakeChannel>) -> LoginTarget {
         LoginTarget { target, channel, pacing: BrowserPacing {
-            link_wait: Duration::from_millis(200),
+            link_wait: Duration::from_secs(5),
             link_poll: Duration::from_millis(5),
             result_poll: Duration::from_millis(5),
             result_cap: Duration::from_secs(10),
@@ -802,7 +802,9 @@ mod tests {
         let (_root, service, key) = logged_out_service();
         let (client, _observed) = recorder();
         let channel = Arc::new(FakeChannel::default());
-        service.start_claude_login_to("work", client.clone(), Some(fast(profile_target(), channel.clone()))).await.unwrap();
+        let mut missing = fast(profile_target(), channel.clone());
+        missing.pacing.link_wait = Duration::from_millis(80);
+        service.start_claude_login_to("work", client.clone(), Some(missing)).await.unwrap();
         let operation = operation_of(&service, &key).await;
         let url_name = service.sidecar(&key, &login_browser::url_file_name(&operation)).unwrap().file_name().unwrap().to_string_lossy().into_owned();
         let script = service.sidecar(&key, &login_browser::browser_script(login_browser::current_platform(), &operation, &url_name).unwrap().0).unwrap();
@@ -859,7 +861,9 @@ mod tests {
         assert_eq!(step["browser"]["reason"], "erro_login_machine_unreachable");
         assert_eq!(step["etapa"], "aguardando");
         let channel = Arc::new(FakeChannel::default());
-        service.start_claude_login_to("work", client.clone(), Some(fast(profile_target(), channel.clone()))).await.unwrap();
+        let mut missing = fast(profile_target(), channel.clone());
+        missing.pacing.link_wait = Duration::from_millis(80);
+        service.start_claude_login_to("work", client.clone(), Some(missing)).await.unwrap();
         let step = browser_state(&service, &client, "error").await;
         assert_eq!(step["browser"]["reason"], "erro_login_link_missing");
         assert_eq!(step["etapa"], "aguardando");

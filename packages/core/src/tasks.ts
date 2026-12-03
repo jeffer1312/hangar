@@ -111,14 +111,17 @@ export function foldTasks(
       porId.clear();
       semId.length = 0;
       const next: Task[] = [];
+      const seenSubjects = new Map<string, number>();
       for (const raw of todos) {
         if (!raw || typeof raw !== 'object') continue;
         const item = raw as Record<string, unknown>;
         const st = comoTexto(item['status']);
         if (st === 'deleted') continue;
         const subject = comoTexto(item['content']) || comoTexto(item['subject']) || m.tasks_sem_titulo();
+        const occurrence = (seenSubjects.get(subject) ?? 0) + 1;
+        seenSubjects.set(subject, occurrence);
         next.push({
-          id: `todo:${next.length}`,
+          id: occurrence === 1 ? `todo:${subject}` : `todo:${subject}#${occurrence}`,
           subject,
           description: comoTexto(item['description']),
           activeForm: comoTexto(item['activeForm']),

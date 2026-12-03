@@ -54,10 +54,10 @@ const isTask = (ev: ChatEvent) => ev.kind === 'tool_use' && (ev.tool_name === 'T
 function activeTasksSlot(rows: readonly MessageRow[]): number {
   let at = rows.length;
   const last = rows[at - 1];
-  if (last?.type === 'fold') {
+  if (last?.type === 'fold' || last?.type === 'page') {
     at -= 1;
     const prev = rows[at - 1];
-    if (prev?.type === 'fold' && prev.source === 'pensamento' && last.source !== 'pensamento') {
+    if (prev?.type === 'fold' && prev.source === 'pensamento' && (last.type !== 'fold' || last.source !== 'pensamento')) {
       at -= 1;
     }
   }

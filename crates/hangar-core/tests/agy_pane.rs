@@ -157,6 +157,10 @@ fn agy_question_separates_ask_question_from_permissions_and_extracts_other() {
         other_option: None,
         multi_select: false,
     }));
+
+    // Um banner "Question" antigo no scrollback não pode contaminar um menu comum sem separador próprio.
+    let stale_banner_in_scrollback = "Question\n────────────────────\n\nPergunta anterior?\nRespondida.\n\nChoose a model\n\n> 1. Fast\n  2. Pro\n\n  ↑/↓ Navigate · enter Select\n";
+    assert_eq!(agy_question(stale_banner_in_scrollback), None);
 }
 
 /// Antes dos Termos, o primeiro uso pede o esquema de cores: as opções vêm da coluna da esquerda, sem a amostra.
