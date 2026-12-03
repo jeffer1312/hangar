@@ -7,8 +7,7 @@ use hangar_delegation::guidance::MARKER;
 const CATALOG: &str = include_str!("../../src/mcp/catalog.json");
 const MCP: &str = include_str!("../../src/mcp/mod.rs");
 const HELP: &str = include_str!("../../../hangar-send/src/help.txt");
-// Caminho a partir da raiz: é por ele que o `scripts/gate-areas.py` acha quem lê o script.
-const INSTALL: &str = include_str!("../../../../scripts/install-hangar-send.sh");
+const BLOCK: &str = include_str!("../../../hangar-registration/src/claude_md_block.md");
 
 fn new_session_description() -> String {
     let tools: serde_json::Value = serde_json::from_str(CATALOG).expect("catalog.json legível");
@@ -24,7 +23,7 @@ fn every_surface_carries_the_delegation_marker() {
     let surfaces = [
         ("descrição do new_session (catalog.json)", new_session_description()),
         ("hangar-send/src/help.txt", HELP.to_owned()),
-        ("scripts/install-hangar-send.sh", INSTALL.to_owned()),
+        ("bloco Sessões-irmãs (claude_md_block.md)", BLOCK.to_owned()),
     ];
     for (name, text) in &surfaces {
         assert!(text.contains(MARKER), "{name} sem a marca {MARKER:?}");

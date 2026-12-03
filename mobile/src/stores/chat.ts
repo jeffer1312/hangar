@@ -47,6 +47,10 @@ import {
   isInputRefusal,
   isSlashCommand,
   type ContextRef,
+  addLivePage,
+  parseLivePage,
+  unseenLivePages,
+  type LivePage,
 } from '@hangar/core';
 import type { ChatEvent, StateEvent, PreviewEvent, AskQuestionPayload, StatsEvent, EventSourceLike, Server, QueuePanel, QueueEdit } from '@hangar/core';
 import * as m from '../paraglide/messages';
@@ -102,6 +106,8 @@ export interface ChatState {
   // Quando a virada para `working` foi vista ao vivo (ms epoch); null = aberta no meio do turno.
   turnSeen: number | null;
   askPayload: AskQuestionPayload | null;
+  // Páginas do SSE `page` ainda sem o tool_result no transcript: o cartão delas espera no fim da conversa.
+  livePages: readonly LivePage[];
   askOpen: boolean;
   askPiId: string | null;
   askPiDismissed: string | null;
@@ -191,6 +197,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     ferramenta: null,
     turnSeen: null,
     askPayload: null,
+    livePages: [],
     askOpen: false,
     askPiId: null,
     askPiDismissed: null,
@@ -737,8 +744,12 @@ function criarChatStore(serverId: string, name: string): ChatApi {
             ? { pending: curPending.map((p) => ({ ...p, solid: true })) }
             : {};
         prevState = ev.state;
+        // Sessão parada: as páginas que esperavam o transcript saem (script interrompido nunca grava o resultado).
+        const waiting = useChatStore.getState().livePages;
+        const livePages = waiting.length ? unseenLivePages(waiting, useChatStore.getState().events, ev.state) : waiting;
         useChatStore.setState({
           stateEvent: ev,
+          livePages,
           statusLine: ev.status_line ?? null,
           turnSeen,
           ...solidPatch,
@@ -881,6 +892,15 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       }
     });
 
+    // O replay do hub repete as últimas páginas a cada conexão: entram uma vez, e as que já têm cartão real saem.
+    es.addEventListener('page', (e) => {
+      const page = parseLivePage(e.data as string);
+      if (!page) { quadroFalhou('page'); return; }
+      const s = useChatStore.getState();
+      const livePages = unseenLivePages(addLivePage(s.livePages, page), s.events, s.stateEvent?.state ?? null);
+      if (livePages !== s.livePages) useChatStore.setState({ livePages });
+    });
+
     es.addEventListener('reset', () => {
       pluginUiRaw = null;
       useChatStore.setState({ pluginUi: null, pluginUiError: null });
@@ -913,6 +933,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
         previewMd: false,
         previewFull: false,
         askPayload: null,
+        livePages: [],
         askOpen: false,
         askPiId: null,
         askPiDismissed: null,

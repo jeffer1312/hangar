@@ -9,9 +9,17 @@ use std::time::Duration;
 use crate::env::ProcessEnv;
 use crate::Account;
 
-pub(crate) const SIGNED_OUT: &str = "sign in";
+const SIGNED_OUT: &str = "sign in";
+/// Com o login perdido o `agy` começa o login do Google e imprime o link em vez de responder.
+const LOGIN_PROMPT: &str = "log in with google";
+
+pub(crate) fn signed_out(text: &str) -> bool {
+    let text = text.to_lowercase();
+    text.contains(SIGNED_OUT) || text.contains(LOGIN_PROMPT)
+}
 
 fn command(program: &Path, cwd: &Path, env: &ProcessEnv) -> Command {
+    let env = env.clone().without_browser();
     let mut cmd = Command::new(program);
     cmd.current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for key in &env.unset { cmd.env_remove(key); }
@@ -70,7 +78,7 @@ fn model_lines(text: &str) -> Vec<(String, String)> {
 }
 
 fn answer(success: bool, text: &str) -> Option<bool> {
-    if text.to_lowercase().contains(SIGNED_OUT) { return Some(false); }
+    if signed_out(text) { return Some(false); }
     (success && text.lines().any(|l| l.contains('\t'))).then_some(true)
 }
 
@@ -123,6 +131,7 @@ mod tests {
     fn the_models_answer_says_if_there_is_a_login() {
         assert_eq!(answer(true, "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\n"), Some(true));
         assert_eq!(answer(false, "Fetching available models...\nError: Please sign in to view available models."), Some(false));
+        assert_eq!(answer(false, "Open this link in a browser to log in with Google:\nhttps://accounts.google.com/o/oauth2/auth?x"), Some(false));
         assert_eq!(answer(false, "boom"), None);
     }
 

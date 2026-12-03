@@ -85,12 +85,32 @@ fn passes(d: &Path, cfg: &Value) -> Result<Vec<String>, Failure> {
     fs::OpenOptions::new().create(true).append(true).open(&again)?;
     let lock_path = d.join("advance.lock");
     // Sem truncar ao abrir: quem acha a trava presa não apaga o pid de quem a segura.
-    let mut lock = fs::OpenOptions::new().create(true).write(true).truncate(false).open(&lock_path)?;
+    let lock = fs::OpenOptions::new().create(true).write(true).truncate(false).open(&lock_path)?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(fs::TryLockError::WouldBlock) => return Ok(Vec::new()),
         Err(fs::TryLockError::Error(error)) => return Err(error.into()),
     }
+    let lock = Held { file: lock, dir: d };
+    locked_passes(d, cfg, &again, &lock_path, &lock.file)
+}
+
+/// Fechar não basta: um filho que outra thread acabou de criar divide o descritor até o exec, e
+/// com ele a trava, e a passada seguinte a acharia presa.
+struct Held<'a> {
+    file: fs::File,
+    dir: &'a Path,
+}
+
+impl Drop for Held<'_> {
+    fn drop(&mut self) {
+        if let Err(error) = self.file.unlock() {
+            follow::journal_or_warn(self.dir, &format!("advance: lock not released before closing: {error}"));
+        }
+    }
+}
+
+fn locked_passes(d: &Path, cfg: &Value, again: &Path, lock_path: &Path, mut lock: &fs::File) -> Result<Vec<String>, Failure> {
     // O pid diz quem segura; a idade do arquivo é o que o Hangar e o vigia leem como "trabalhando".
     lock.set_len(0)?;
     lock.seek(SeekFrom::Start(0))?;
@@ -100,8 +120,8 @@ fn passes(d: &Path, cfg: &Value) -> Result<Vec<String>, Failure> {
     // Marca deixada entre a última conferência e o fim da trava espera o próximo gatilho (no pior
     // caso, o ciclo do vigia).
     while again.exists() {
-        fs::remove_file(&again)?;
-        super::check::touch(&lock_path);
+        fs::remove_file(again)?;
+        super::check::touch(lock_path);
         let crashed = match catch_unwind(AssertUnwindSafe(|| one_pass(d, cfg, &mut acts))) {
             Ok(Ok(true)) => None,
             Ok(Ok(false)) => break,

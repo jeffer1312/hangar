@@ -1,0 +1,87 @@
+{
+  "cases": [
+    {
+      "name": "single question",
+      "text": "Qual caminho?\n\n**A) Manter** — sem mudança\n\n**B) Trocar** — refaz\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "three numbered questions",
+      "text": "1. Onde?\n**A) Aqui**\n**B) Ali**\n**C) Lá**\n\n**2.** Quando?\n**A) Hoje**\n**B) Amanhã**\n\n**3)** Quem?\n- **A) Eu**\n- **B) Você**\n- **C) Ninguém**\n",
+      "expected": [
+        {
+          "number": 1,
+          "letters": [
+            "A",
+            "B",
+            "C"
+          ]
+        },
+        {
+          "number": 2,
+          "letters": [
+            "A",
+            "B"
+          ]
+        },
+        {
+          "number": 3,
+          "letters": [
+            "A",
+            "B",
+            "C"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "letters inside a fenced block are ignored",
+      "text": "Exemplo:\n```\n**A) um**\n**B) dois**\n```\n",
+      "expected": []
+    },
+    {
+      "name": "options starting at B are ignored",
+      "text": "Escolha:\n**B) um**\n**C) dois**\n",
+      "expected": []
+    },
+    {
+      "name": "a single option is ignored",
+      "text": "Escolha:\n**A) só esta**\n",
+      "expected": []
+    },
+    {
+      "name": "list marker before the option",
+      "text": "Escolha:\n- **A) um**\n- **B) dois**\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a plain numbered list before a single question",
+      "text": "Feito:\n1. Li o código\n2. Escrevi o plano\n\nQual caminho?\n\n**A) Rápido**\nFaz já.\n\n**B) Completo**\nFaz tudo.",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
+    }
+  ]
+}

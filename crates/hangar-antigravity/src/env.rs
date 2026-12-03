@@ -36,6 +36,18 @@ impl ProcessEnv {
         command.extend(argv);
         command
     }
+
+    /// Sem tela e com `BROWSER` mudo: sem login guardado o `agy` abre sozinho o navegador da máquina, e o login
+    /// é a pessoa quem pede, pela tela de contas.
+    pub fn without_browser(mut self) -> Self {
+        for key in ["DISPLAY", "WAYLAND_DISPLAY"] {
+            if !self.unset.iter().any(|k| k == key) { self.unset.push(key.to_owned()); }
+        }
+        self.unset.retain(|k| k != "BROWSER");
+        self.set.retain(|(k, _)| k != "BROWSER");
+        self.set.push(("BROWSER".to_owned(), "true".to_owned()));
+        self
+    }
 }
 
 /// `inherited` são os nomes do ambiente de quem lança: entram no `unset` os que casam com os prefixos.
@@ -85,6 +97,15 @@ mod tests {
         assert_eq!(value(&env, "SSH_CONNECTION"), Some(SEPARATE_LOGIN));
         assert_eq!(value(&env, "AGY_ACP_FORCE_FILE_STORAGE"), Some("1"));
         assert!(!env.unset.iter().any(|k| k == "GEMINI_HOME" || k == "SSH_CONNECTION" || k == "AGY_ACP_FORCE_FILE_STORAGE"));
+    }
+
+    #[test]
+    fn without_browser_drops_the_display_and_mutes_browser() {
+        let env = process_env(&Account::default(), []).without_browser();
+        assert_eq!(env.set.iter().filter(|(k, _)| k == "BROWSER").map(|(_, v)| v.as_str()).collect::<Vec<_>>(), ["true"]);
+        assert!(!env.unset.contains(&"BROWSER".to_owned()));
+        assert!(env.unset.contains(&"DISPLAY".to_owned()) && env.unset.contains(&"WAYLAND_DISPLAY".to_owned()));
+        assert_eq!(value(&env, "AGY_CLI_DISABLE_AUTO_UPDATE"), Some("1"));
     }
 
     #[test]

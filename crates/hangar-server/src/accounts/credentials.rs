@@ -228,7 +228,8 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
     let snapshots = futures_util::future::join_all(codex.map(|account| codex_snapshot(&state, account, force, bridge.as_ref())));
     let quotas = async {
         let start = std::time::Instant::now();
-        service.refresh_agy_on_request(force).await;
+        // Só o Atualizar roda o agy: a pílula do nativo relê esta lista sozinha a cada 5 min.
+        if force { service.refresh_agy_on_request(true).await; }
         let deadline = super::quotas::CLIENT_DEADLINE.saturating_sub(start.elapsed());
         let (result, late) = service.quotas_within(bridge.clone(), force, deadline, Some(config.clone())).await;
         if late {

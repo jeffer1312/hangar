@@ -311,7 +311,7 @@ impl Hangar {
     /// dele na aba Atividade. `None` quando a chamada não é Agent. A página publicada (`html_render`) passa por aqui
     /// pelo mesmo motivo: troca a linha nos três visuais.
     pub(super) fn render_agent_card(&mut self, tool: Tool, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if let Some(page) = self.tool_page(tool) { return Some(self.render_page_card(tool, page, cx)); }
+        if let Some(page) = self.tool_page(tool) { let row = self.chat.events[tool.call].id.clone(); return Some(self.render_page_card(row, page, cx)); }
         if let Some(failure) = self.render_page_failure(tool) { return Some(failure); }
         let call = &self.chat.events[tool.call];
         let request = super::activity::agent_request(call)?;
@@ -616,6 +616,80 @@ impl Hangar {
         out
     }
 
+    /// Uma linha por pergunta com opções em letras, presa ao fim da resposta; nada quando ela não tem perguntas.
+    pub(super) fn render_lettered(&mut self, id: &str, text: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let questions = crate::lettered_questions::parse(text);
+        if questions.is_empty() { return None; }
+        let picks = self.selected_key().and_then(|key| self.lettered_picks.get(&key)).filter(|p| p.message == id)
+            .map(|p| p.picks.clone()).unwrap_or_default();
+        let lines = questions.into_iter().map(|question| {
+            let number = question.number;
+            lettered_line(number, question.letters.into_iter().map(|letter| {
+                let message = id.to_owned();
+                lettered_button(id, number, letter, picks.get(&number) == Some(&letter), cx)
+                    .on_click(cx.listener(move |this, _, window, cx| this.pick_letter(message.clone(), number, letter, window, cx)))
+            }))
+        });
+        Some(div().flex().flex_col().gap(px(4.)).children(lines).into_any_element())
+    }
+
+    /// A resposta em trechos, cada pergunta seguida das letras dela; nada quando ela não tem perguntas.
+    pub(super) fn render_lettered_inline(&mut self, id: &str, markdown: &str, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
+        let cuts = crate::lettered_questions::cuts(markdown);
+        if cuts.is_empty() { return None; }
+        let picks = self.selected_key().and_then(|key| self.lettered_picks.get(&key)).filter(|p| p.message == id)
+            .map(|p| p.picks.clone()).unwrap_or_default();
+        // A resposta inteira desenhada antes (turno em andamento) não fica de sobra: a citação procuraria nela.
+        self.rich.remove(id);
+        let mut out = Vec::new();
+        let mut from = 0;
+        let pieces = cuts.into_iter().map(|(end, q)| (end, Some(q))).chain(std::iter::once((markdown.len(), None)));
+        for (n, (end, question)) in pieces.enumerate() {
+            let source = markdown[from..end].trim_end().to_owned();
+            if !source.trim().is_empty() {
+                let key = format!("{id}#q{n}");
+                let view = self.text_view(&key, id, source, cx);
+                // A citação de um trecho volta à posição dele na resposta inteira.
+                if let Some(rich) = self.rich.get_mut(&key) { rich.offset = Some(from); }
+                let extensions = self.answer_extensions(&key, cx);
+                out.push(chat_text_runnable(&view, cx, Some(cx.weak_entity()), &key).on_link_click(open_web_link)
+                    .markdown_extensions(extensions).into_any_element());
+            }
+            if let Some(question) = question {
+                let number = question.number;
+                // Logo abaixo da pergunta o número já está à vista: a linha leva só as letras.
+                out.push(lettered_line(None, question.letters.into_iter().map(|letter| {
+                    let message = id.to_owned();
+                    lettered_button(id, number, letter, picks.get(&number) == Some(&letter), cx)
+                        .on_click(cx.listener(move |this, _, window, cx| this.pick_letter(message.clone(), number, letter, window, cx)))
+                })).into_any_element());
+            }
+            from = end;
+        }
+        Some(out)
+    }
+
+    /// Marca, troca ou desmarca a letra e põe a resposta montada no começo do composer.
+    fn pick_letter(&mut self, message: String, number: Option<u8>, letter: char, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(key) = self.selected_key() else { return; };
+        let entry = self.lettered_picks.entry(key).or_default();
+        // Resposta nova recomeça a escolha; o texto que a anterior pôs no composer segue conhecido, para ser trocado.
+        if entry.message != message {
+            *entry = crate::lettered_questions::Picks { message: message.clone(), composed: std::mem::take(&mut entry.composed), ..Default::default() };
+        }
+        if entry.picks.get(&number) == Some(&letter) { entry.picks.remove(&number); } else { entry.picks.insert(number, letter); }
+        let next = crate::lettered_questions::compose(&entry.picks);
+        let previous = std::mem::replace(&mut entry.composed, next.clone());
+        self.composer.update(cx, |input, cx| {
+            let draft = input.value().to_string();
+            input.set_value(crate::lettered_questions::merge(&draft, &previous, &next), window, cx);
+            input.focus(window, cx);
+        });
+        // O `set_value` não emite `Change`: quem depende do rascunho é avisado aqui.
+        self.composer_event(&InputEvent::Change, window, cx);
+        self.toggle_redraw(&format!("{message}#lettered"), cx);
+    }
+
     /// Mudança dentro de uma linha que não abre nem fecha nada (a coluna do gráfico): só remede e redesenha.
     fn toggle_redraw(&mut self, key: &str, cx: &mut Context<Self>) {
         if let Some(row) = self.row_ids.iter().position(|id| key.strip_prefix(id.as_str()).is_some_and(|rest| rest.starts_with('#'))) {
@@ -623,6 +697,24 @@ impl Hangar {
         }
         cx.notify();
     }
+}
+
+/// Uma linha de letras: o número da pergunta e os botões dela. A conversa e a miniatura das novidades desenham a mesma.
+pub(crate) fn lettered_line(number: Option<u8>, buttons: impl IntoIterator<Item = Button>) -> Div {
+    div().flex().flex_wrap().items_center().gap(px(6.))
+        .when_some(number, |el, n| el.child(div().min_w(px(18.)).text_sm().text_color(theme::muted()).child(format!("{n}."))))
+        .children(buttons)
+}
+
+/// O botão de uma letra, sem o clique: `on` é a escolhida.
+pub(crate) fn lettered_button(message: &str, number: Option<u8>, letter: char, on: bool, cx: &App) -> Button {
+    let choice = format!("{}{letter}", number.map(|n| n.to_string()).unwrap_or_default());
+    Button::new(SharedString::from(format!("lettered-{message}-{choice}")))
+        .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent() } else { theme::boxed() })
+            .foreground(if on { theme::accent_text() } else { theme::text() }).hover(theme::hover()).active(theme::hover()))
+        .small().min_w(px(32.)).rounded(px(6.)).border_1().border_color(if on { theme::accent() } else { theme::border_strong() })
+        .selected(on).label(letter.to_string())
+        .accessibility_label(tr("lettered_answer").replace("{choice}", &choice))
 }
 
 /// As linhas `from..to` recortadas da fonte, sem o terminador da última (`\n` ou `\r\n`). `starts` é o começo de

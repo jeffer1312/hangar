@@ -1,6 +1,7 @@
 //! `hangar-server claude-md-block`: o bloco Sessões-irmãs no `~/.claude/CLAUDE.md` (as contas o
-//! linkam). O texto vem pela entrada padrão: ele mora no heredoc do `install-hangar-send.sh`. Com o
-//! marcador de início, cada trecho entre os marcadores vira o bloco; sem, o bloco vai para o fim.
+//! linkam). O texto mora em `claude_md_block.md`, compilado no binário; a entrada padrão, quando traz
+//! texto, vence. Com o marcador de início, cada trecho entre os marcadores vira o bloco; sem, o bloco
+//! vai para o fim.
 use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
@@ -10,20 +11,21 @@ use crate::{Invocation, files};
 /// Nome antigo de propósito: trocar o marcador duplicaria o bloco nas máquinas que já o têm.
 pub const START: &str = "<!-- claude-pocket:sessoes-irmas:start -->";
 pub const END: &str = "<!-- claude-pocket:sessoes-irmas:end -->";
+/// O bloco desta versão: o servidor o regrava ao subir, então a atualização por pacote o leva.
+pub const BLOCK: &str = include_str!("claude_md_block.md");
 
 pub fn cli(args: &[String]) -> ExitCode {
     crate::cli(args, "claude-md-block", true, run)
 }
 
 pub fn run(invocation: &Invocation, out: &mut dyn Write, err: &mut dyn Write) -> u8 {
-    let block = String::from_utf8_lossy(&invocation.stdin);
-    let block = block.trim_end_matches(['\n', '\r']);
-    if block.is_empty() {
-        let _ = writeln!(err, "erro: o texto do bloco Sessões-irmãs não chegou pela entrada padrão");
-        return 2;
-    }
+    let stdin = String::from_utf8_lossy(&invocation.stdin);
+    let block = match stdin.trim_end_matches(['\n', '\r']) {
+        "" => BLOCK.trim_end_matches(['\n', '\r']),
+        given => given,
+    };
     let file = invocation.target_home().join(".claude").join("CLAUDE.md");
-    match update(&file, block) {
+    match update(&file, block, true) {
         Ok(Outcome::Replaced) => {
             let _ = writeln!(out, "ok: bloco Sessões-irmãs ATUALIZADO em {}", file.display());
             0
@@ -32,6 +34,8 @@ pub fn run(invocation: &Invocation, out: &mut dyn Write, err: &mut dyn Write) ->
             let _ = writeln!(out, "ok: bloco Sessões-irmãs ADICIONADO em {}", file.display());
             0
         }
+        // Só a subida pede para não acrescentar.
+        Ok(Outcome::Unmarked) => 0,
         Ok(Outcome::Unclosed) => {
             let _ = writeln!(err, "aviso: {} tem o início do bloco Sessões-irmãs sem o fim; arquivo deixado como está", file.display());
             1
@@ -43,14 +47,32 @@ pub fn run(invocation: &Invocation, out: &mut dyn Write, err: &mut dyn Write) ->
     }
 }
 
-enum Outcome { Replaced, Appended, Unclosed }
+/// Na subida do servidor: só troca o bloco que o instalador já marcou, e só quando o texto mudou. Acrescentar
+/// fica com o instalador: um CLAUDE.md escrito à mão com a seção sem marcas ganharia uma segunda cópia.
+pub fn refresh(home: &Path) -> Result<(), String> {
+    let file = home.join(".claude").join("CLAUDE.md");
+    match std::fs::read(&file) {
+        Ok(raw) if raw.windows(START.len()).any(|window| window == START.as_bytes()) => {}
+        Ok(_) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("não consegui ler {}: {}", file.display(), files::os_error(&error, &file))),
+    }
+    // O marcador sumido entre esta leitura e a de `update` deixa o arquivo como está, sem acrescentar.
+    match update(&file, BLOCK.trim_end_matches(['\n', '\r']), false)? {
+        Outcome::Unclosed => Err("CLAUDE.md tem o início do bloco Sessões-irmãs sem o fim".to_owned()),
+        Outcome::Replaced | Outcome::Appended | Outcome::Unmarked => Ok(()),
+    }
+}
 
-fn update(file: &Path, block: &str) -> Result<Outcome, String> {
+enum Outcome { Replaced, Appended, Unmarked, Unclosed }
+
+/// `append`: sem o marcador, o bloco vai para o fim (e o arquivo é criado); sem ele, nada é gravado.
+fn update(file: &Path, block: &str, append: bool) -> Result<Outcome, String> {
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir).map_err(|error| format!("não consegui criar {}: {}", dir.display(), files::os_error(&error, dir)))?;
     }
     // Link segue link (como o `touch` e o `open` de antes): grava-se no alvo e o link fica.
-    if !file.exists() {
+    if append && !file.exists() {
         std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(file)
             .map_err(|error| format!("não consegui criar {}: {}", file.display(), files::os_error(&error, file)))?;
     }
@@ -68,6 +90,7 @@ fn update(file: &Path, block: &str) -> Result<Outcome, String> {
         files::replace(&target, bytes, mode).map_err(|detail| format!("não consegui gravar {}: {detail}", file.display()))
     };
     if !raw.windows(START.len()).any(|window| window == START.as_bytes()) {
+        if !append { return Ok(Outcome::Unmarked); }
         let eol = if crlf { "\r\n" } else { "\n" };
         let mut whole = raw.clone();
         whole.extend_from_slice(format!("{eol}{block}{eol}").as_bytes());

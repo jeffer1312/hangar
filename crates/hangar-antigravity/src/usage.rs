@@ -1,5 +1,5 @@
 //! A cota da conta pelo `/usage` do próprio `agy` (`agy -p /usage --output-format json`): resposta local do CLI,
-//! sem turno do modelo e sem cota gasta. Roda só a pedido (tela de contas, Atualizar, fim de turno do `agy acp`),
+//! sem turno do modelo e sem cota gasta. Roda só a pedido (Atualizar, fim de turno do `agy acp`, troca por limite),
 //! nunca por relógio: os Termos permitem o `agy` sem modificação em modo headless chamado por outro programa, e o
 //! que o fórum desaconselha é consulta periódica sem ninguém usando. Grava no arquivo da statusline (`quota::record`).
 use std::ops::Not;
@@ -73,7 +73,7 @@ fn attempt(program: &Path, path: &Path, env: &ProcessEnv, now: &impl Fn() -> f64
     };
     let quota = match if ok { parse(&text) } else { Err("o agy saiu com erro") } {
         Ok(quota) => quota,
-        Err(_) if text.to_lowercase().contains(crate::probe::SIGNED_OUT) => return Outcome::SignedOut,
+        Err(_) if crate::probe::signed_out(&text) => return Outcome::SignedOut,
         // A saída crua pode trazer o e-mail da conta: ao log vai só o tamanho.
         Err(reason) => return Outcome::Failed("agy_usage_unreadable", format!("{reason} ({} caracteres)", text.chars().count())),
     };

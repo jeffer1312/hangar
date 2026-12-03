@@ -39,7 +39,7 @@ import { PlanActions } from './PlanActions';
 import { askPayloadFromToolUse, canChooseSurface, setSessionDescription, codexSubagentState, fetchSessionsForServer, isOrq, matchAgentSubagent, selectOptionForServer, submitSelectedForServer, interrupt, recarregarSessao, setModoExecucao, implementCodexPlan, setPermissionMode, projectSubagentActivity, subagentEnded } from '@hangar/core';
 import { agentIdentities } from '../features/activity/agentModel';
 import { createEventProjection } from './eventProjection';
-import type { Provider, SessionInfo } from '@hangar/core';
+import type { LivePage, Provider, SessionInfo } from '@hangar/core';
 import * as m from '../paraglide/messages';
 import { toast } from '../ui/Toast';
 import { haptic } from '../ui/haptics';
@@ -47,10 +47,11 @@ import { haptic } from '../ui/haptics';
 // Tela de chat de uma sessão: histórico janelado + SSE ao vivo (store chat.ts).
 // A conversa para antes da curva de baixo da caixa: senão o texto vaza pelos cantos arredondados.
 const BORDA_DOCK = 20;
+const NO_LIVE_PAGES: readonly LivePage[] = [];
 
 // A prévia e o trabalho ao vivo mudam a cada token: assinados aqui, re-renderizam só a lista,
 // não a tela com o Composer e o cabeçalho.
-type LiveListProps = Omit<ComponentProps<typeof MessageList>, 'preview' | 'previewMd' | 'previewFull' | 'pensamento' | 'ferramenta'>
+type LiveListProps = Omit<ComponentProps<typeof MessageList>, 'preview' | 'previewMd' | 'previewFull' | 'pensamento' | 'ferramenta' | 'livePages'>
   & { chat: ReturnType<typeof chatStore> };
 function LiveMessageList({ chat, ...rest }: LiveListProps) {
   const preview = chat.use((s) => s.preview);
@@ -58,7 +59,9 @@ function LiveMessageList({ chat, ...rest }: LiveListProps) {
   const previewFull = chat.use((s) => s.previewFull);
   const pensamento = chat.use((s) => s.pensamento);
   const ferramenta = chat.use((s) => s.ferramenta);
-  return <MessageList {...rest} preview={preview} previewMd={previewMd} previewFull={previewFull} pensamento={pensamento} ferramenta={ferramenta} />;
+  // Antes do histórico inicial não há como saber se o transcript já traz o cartão.
+  const livePages = chat.use((s) => (s.loading ? NO_LIVE_PAGES : s.livePages));
+  return <MessageList {...rest} preview={preview} previewMd={previewMd} previewFull={previewFull} pensamento={pensamento} ferramenta={ferramenta} livePages={livePages} />;
 }
 const MemoChatHeader = memo(ChatHeader);
 const MemoComposer = memo(Composer);

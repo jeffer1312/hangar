@@ -137,7 +137,12 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
         return fail("erro_pagina_sem_transcript", "a sessão ainda não tem transcript");
     };
     let key = info.session_key;
-    if let Some(url) = site { return publish_site(st, key, jsonl, title, height.unwrap_or(URL_HEIGHT), url).await; }
+    let conv = PathBuf::from(&jsonl);
+    if let Some(url) = site {
+        let out = publish_site(st, key.clone(), jsonl, title, height.unwrap_or(URL_HEIGHT), url).await;
+        announce(st, &b.session, &key, &conv, &out);
+        return out;
+    }
     let (pages, chromium, draft, own_theme, html) = (st.pages.clone(), st.chromium, b.draft, b.own_theme, b.html.unwrap_or_default());
     let (key2, title2) = (key.clone(), title.clone());
     // Imagens, tema e gravação leem e escrevem disco: fora da thread do runtime.
@@ -194,7 +199,17 @@ async fn publish(st: &AppState, b: PublishBody) -> Value {
         if unpainted { out["result"]["draft"]["warning"] = json!(UNPAINTED); }
         return out;
     }
-    published(json!({"id": id, "title": title, "height": height, "heights": heights, "own_theme": own_theme}), &console, browser, browser_reason, unpainted)
+    let out = published(json!({"id": id, "title": title, "height": height, "heights": heights, "own_theme": own_theme}), &console, browser, browser_reason, unpainted);
+    announce(st, &b.session, &key, &conv, &out);
+    out
+}
+
+/// A página publicada vai já ao chat do dono: o agente que publica de dentro de um script só tem o `tool_result`
+/// gravado no transcript quando o script termina, e a pergunta feita no mesmo script chegaria antes do mock.
+fn announce(st: &AppState, name: &str, key: &str, jsonl: &std::path::Path, out: &Value) {
+    let Some(page) = out["result"].get("hangar_page") else { return };
+    let data = json!({"tool": "mcp__hangar__html_render", "hangar_page": page, "ts": crate::queue_feed::wall_now()});
+    st.side.hubs.publish_page(name, key, jsonl, &data.to_string());
 }
 
 /// Resposta da página publicada; o `console` da medição deixa o erro de script à vista de quem publicou.

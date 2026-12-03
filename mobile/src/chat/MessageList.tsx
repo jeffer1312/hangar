@@ -30,7 +30,7 @@ import { flashQuoteSource } from '../stores/quoteFlash';
 import { chatJumpRoute, consumeChatJump, JUMP_TTL_MS, useChatJump } from '../stores/chatJump';
 import { ConversationGallery, type ConversationGalleryHandle } from './ConversationGallery';
 import { GalleryContext } from './galleryContext';
-import { echoInQueuePanel, hexParaRgb, planDisplayText, taskColumns, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent } from '@hangar/core';
+import { echoInQueuePanel, hexParaRgb, planDisplayText, taskColumns, unseenLivePages, type LivePage, type AgentRun, type ChatEvent, type QueuePanel, type SessionInfo, type StateEvent } from '@hangar/core';
 import { useAparencia } from '../stores/aparencia';
 import { TaskList } from './TaskList';
 import { sameMessage, type PendingMsg } from './pending';
@@ -75,12 +75,15 @@ interface Props {
   onAbrirAgentes?: () => void;
   // Mensagens que esperam a vez no painel "Na fila": a bolha delas sai da conversa até a entrega.
   queuePanel?: QueuePanel;
+  // Páginas do SSE `page` ainda sem a chamada no transcript (script que não terminou): cartão no fim da conversa.
+  livePages?: readonly LivePage[];
   // A tela tem campo de mensagem: só então o menu da seleção oferece "Citar" (sem campo, a citação
   // iria para uma bandeja que ninguém envia).
   canQuote?: boolean;
 }
 
 const SEM_AGENTES: AgentRun[] = [];
+const SEM_PAGINAS: readonly LivePage[] = [];
 
 const keyOf = (row: ConversationRow) => row.id;
 
@@ -110,6 +113,7 @@ export function MessageList({
   agentSubagents,
   onAbrirAgentes,
   queuePanel,
+  livePages = SEM_PAGINAS,
   canQuote = false,
 }: Props) {
   const codex = session?.provider === 'codex';
@@ -125,6 +129,7 @@ export function MessageList({
   const { theme } = useUnistyles();
   const { width } = useWindowDimensions();
   const [boxWidth, setBoxWidth] = useState<number | null>(null);
+  // Largura da coluna (Aparência › Texto da conversa): abaixo de 100% a conversa estreita no meio.
   const recuo = conversationInset(boxWidth ?? width, theme.conversa.coluna, theme.base.space[4], maxReading);
   const taskColsCap = taskColumns(
     Math.max(0, (boxWidth ?? width) - 2 * (theme.base.space[4] + Math.max(0, recuo)) - 2 * theme.base.space[3] - 2),
@@ -143,6 +148,10 @@ export function MessageList({
     events, eventsRevision, pref, merge: look === 'tree', everyRun, tasksEnabled: tarefasLigadas,
     pagesEnabled: !!sessionName, running: new Set(agentesRodando.map((a) => a.id)), queuePanel: hiddenQueue,
   });
+  // Quando o tool_result da página entra no transcript, o cartão real toma o lugar do que esperava aqui.
+  // Só num turno: sem estado lido ainda, ou com a sessão parada, o transcript manda.
+  const turnState = stateEvent?.state || null;
+  const waitingPages = useMemo(() => (sessionName && turnState ? unseenLivePages(livePages, events, turnState) : SEM_PAGINAS), [sessionName, livePages, events, turnState]);
   // Render descartado ou repetido não publica o seu cache nem modifica o snapshot anterior.
   useLayoutEffect(() => { previous.current = projection; }, [projection]);
   const data = projection.data;
@@ -407,6 +416,7 @@ export function MessageList({
   const pendingCount = pending.length;
   const rowCount = data.length;
   const hasPreview = !!visiblePreview;
+  const waitingPageCount = waitingPages.length;
   useEffect(() => {
     if (dragging.current) { skippedWhileDragging.current = true; return; }
     if (!reading.current.atEnd || toolGroupPausedRef.current) return;
@@ -417,7 +427,7 @@ export function MessageList({
     const frame = requestAnimationFrame(keepAtEnd);
     const later = setTimeout(keepAtEnd, 250);
     return () => { cancelAnimationFrame(frame); clearTimeout(later); };
-  }, [bottomInset, pendingCount, rowCount, hasPreview]);
+  }, [bottomInset, pendingCount, rowCount, hasPreview, waitingPageCount]);
   // Modal "Responder ao trecho" desta conversa: guarda o ponto ao abrir (o teclado e a bandeja mudam
   // a altura da lista enquanto ele está aberto) e volta a ele ao fechar; "Finalizar" vai ao fim.
   useEffect(() => {
@@ -505,6 +515,9 @@ export function MessageList({
               mensagem real vai entrar, e não pula quando ela chega. */}
           {pending.filter((p) => p.solid && !p.queue).map((p) => (
             <PendingEcho key={p.id} echo={p} route={route} sessionName={sessionName} serverId={serverId} onQuoteClick={goToQuote} />
+          ))}
+          {waitingPages.map((p) => (
+            <HtmlPageCard key={`live-${p.page.id}`} page={p.page} sessionName={sessionName ?? ''} serverId={serverId} />
           ))}
           {/* Mesma ordem do fim da conversa na PWA: o trabalho em voo, depois o que a pessoa mandou. */}
           {pensamento ? <PensamentoVivo texto={pensamento} /> : null}
