@@ -1243,7 +1243,7 @@ type HubMap = Mutex<HashMap<String, (Arc<Hub>, usize)>>;
 /// Por sessão: a conversa das páginas (chave e transcript, que o `/clear` troca mantendo a chave) e os quadros
 /// `page`, do mais velho ao mais novo. Fica fora do hub porque a página pode sair sem ninguém com o chat aberto.
 // ponytail: uma entrada por nome que já publicou desde a subida (no máximo 8 quadros pequenos); limpar no fechamento se pesar.
-type RecentPages = Mutex<HashMap<String, (String, PathBuf, VecDeque<Bytes>)>>;
+type RecentPages = Mutex<HashMap<String, VecDeque<(String, PathBuf, Bytes)>>>;
 
 /// Hubs vivos por nome de sessão, com a contagem de aparelhos.
 #[derive(Clone, Default)]
@@ -1312,12 +1312,11 @@ impl Hubs {
         let frame = sse_frame("page", data, None);
         {
             let mut pages = self.2.lock().unwrap_or_else(|e| e.into_inner());
-            let slot = pages.entry(name.to_owned()).or_insert_with(|| (key.to_owned(), jsonl.to_owned(), VecDeque::new()));
-            // Outra conversa (`/clear` troca só o transcript; sessão nova com o mesmo nome troca a chave): as páginas
-            // da anterior não voltam.
-            if slot.0 != key || slot.1 != jsonl { *slot = (key.to_owned(), jsonl.to_owned(), VecDeque::new()); }
-            slot.2.push_back(frame.clone());
-            if slot.2.len() > PAGES_KEPT { slot.2.pop_front(); }
+            // Cada página guarda a conversa dela (`/clear` troca só o transcript; sessão nova com o mesmo nome troca a
+            // chave): o reenvio filtra, e uma publicação atrasada da conversa anterior não apaga as da atual.
+            let slot = pages.entry(name.to_owned()).or_default();
+            slot.push_back((key.to_owned(), jsonl.to_owned(), frame.clone()));
+            if slot.len() > PAGES_KEPT { slot.pop_front(); }
         }
         let hub = self.0.lock().unwrap().get(name).map(|(hub, _)| hub.clone());
         if let Some(hub) = hub {
@@ -1330,7 +1329,7 @@ impl Hubs {
     /// As páginas da conversa `key`/`jsonl` da sessão, na ordem em que saíram.
     fn recent_pages(&self, name: &str, key: &str, jsonl: &Path) -> Vec<Bytes> {
         let pages = self.2.lock().unwrap_or_else(|e| e.into_inner());
-        pages.get(name).filter(|(k, j, _)| k == key && j == jsonl).map(|(_, _, frames)| frames.iter().cloned().collect()).unwrap_or_default()
+        pages.get(name).into_iter().flatten().filter(|(k, j, _)| k == key && j == jsonl).map(|(_, _, frame)| frame.clone()).collect()
     }
 
     /// Evento do próprio Rust (interface dos mods) para o hub da sessão. Sem aparelho não há hub, e o
@@ -1585,6 +1584,8 @@ mod tests {
             loop { if let Ok(Out::Side(f)) = rx.recv().await && f.starts_with(b"event: page\r\n") { return f; } }
         }).await.unwrap();
         assert!(String::from_utf8_lossy(&live).contains("\"p3\""));
+        let replay = ctx.hubs.recent_pages("pages", "conv", &jsonl);
+        assert_eq!(replay.len(), 3, "a publicação atrasada de antes do /clear não apaga as da conversa atual");
         lease.hub.close();
     }
 
