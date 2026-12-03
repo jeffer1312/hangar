@@ -952,7 +952,9 @@ fn relay_answer_text(child: &str, closure: Option<&Closure>) -> String {
     plain(&match closure {
         Some(Closure::Answer(answer)) => format!("Respondida pelo dono na filha {child}: {}. Não repita nem mande à filha.", answer.trim_end_matches('.')),
         Some(Closure::Secret) => format!("Respondida pelo dono na filha {child} (resposta omitida: pergunta secreta). Não repita nem mande à filha."),
-        Some(Closure::Declined) | None => format!("Encerrada na filha {child} sem resposta. Não repita nem mande à filha."),
+        Some(Closure::Declined) => format!("Encerrada na filha {child} sem resposta. Não repita nem mande à filha."),
+        // Sem o resultado lido, não dá para dizer que ninguém respondeu: o dono pode ter respondido por outro cliente.
+        None => format!("Fechada na filha {child}; se houve resposta, ela vem no recado final da filha. Não repita nem mande à filha."),
     })
 }
 
@@ -961,7 +963,8 @@ fn answered_message(child: &str, id: &str, closure: Option<&Closure>) -> String 
     let what = match closure {
         Some(Closure::Answer(answer)) => format!("foi respondida pelo dono na filha: {}", answer.trim_end_matches('.')),
         Some(Closure::Secret) => "foi respondida pelo dono na filha (resposta omitida: pergunta secreta)".to_owned(),
-        Some(Closure::Declined) | None => "foi encerrada na filha sem resposta".to_owned(),
+        Some(Closure::Declined) => "foi encerrada na filha sem resposta".to_owned(),
+        None => "foi fechada na filha; se houve resposta, ela vem no recado final da filha".to_owned(),
     };
     format!("[de: {child}] a pergunta (interaction_id {id}) {what}. Não responda nem repita.")
 }
