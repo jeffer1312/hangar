@@ -1452,6 +1452,7 @@ impl Hangar {
             SideTab::Browser if key.is_some_and(|k| self.side.browser_open.contains(&k)) => SideTab::Browser,
             SideTab::Review if self.work_review_tab_shown() => SideTab::Review,
             SideTab::Ports if self.ports_tab_open() => SideTab::Ports,
+            SideTab::Questions if self.question_tab_count() > 0 => SideTab::Questions,
             _ => SideTab::Context,
         }
     }
@@ -1494,8 +1495,8 @@ impl Hangar {
         self.act.pending_tab = None;
         self.act.tab_error = None;
         if let Some(key) = self.side_key() { self.side.tabs.insert(key, tab); }
-        // A Revisão só existe nas sessões ligadas a ticket: vira padrão das outras não, fica só na desta.
-        if !matches!(tab, SideTab::Review | SideTab::Ports) && appearance::get().side_tab != tab { self.apply_appearance(appearance::Appearance { side_tab: tab, ..appearance::get() }, true, cx); }
+        // Revisão, Portas e Perguntas existem só enquanto a sessão tem o que mostrar nelas: não viram padrão das outras.
+        if !matches!(tab, SideTab::Review | SideTab::Ports | SideTab::Questions) && appearance::get().side_tab != tab { self.apply_appearance(appearance::Appearance { side_tab: tab, ..appearance::get() }, true, cx); }
         if self.side_tab() == SideTab::Files { self.show_tree(true, Some(window), cx); }
         self.sync_activity(cx);
         cx.notify();
@@ -1845,6 +1846,7 @@ impl Hangar {
         let git = readable && self.selected.as_ref().is_some_and(super::sidebar::has_git);
         let orq = self.selected.as_ref().is_some_and(SessionInfo::orq);
         let review = self.work_review_tab_shown();
+        let questions = self.question_tab_count();
         let current = (self.act.active_tab.is_none() && !self.side_menu_shown()).then(|| self.side_tab());
         let tab = |id: &'static str, label: String, which: SideTab, extra: Option<AnyElement>, cx: &mut Context<Self>| {
             let selected = current == Some(which);
@@ -1856,6 +1858,7 @@ impl Hangar {
             .on_click(cx.listener(|this, _, window, cx| { cx.stop_propagation(); this.close_browser(window, cx); })));
         div().id("side-tabs").role(Role::TabList).aria_label(tr("side_tabs")).flex_1().h_full().min_w_0().flex().gap(px(2.)).overflow_hidden()
             .child(tab("side-tab-context", if orq { tr_shared("orq_tab_title", &[]) } else { tr("side_context") }, SideTab::Context, None, cx))
+            .when(questions > 0, |el| el.child(tab("side-tab-questions", format!("{} · {questions}", tr("questions_tab")), SideTab::Questions, None, cx)))
             .when(readable, |el| el.child(tab("side-tab-files", web("arq_aba"), SideTab::Files, None, cx)))
             .when(readable && !self.open_read_only(), |el| el.child(popup::anchor(tab("side-tab-media", tr("media_tab"), SideTab::Media, None, cx), crate::tour::anchors::SIDE_MEDIA)))
             .when(review, |el| { let badge = self.work_review_tab_badge(cx);

@@ -898,6 +898,10 @@ pub struct Hangar {
     /// Relógio do "rodando · N min": redesenha a cada 30 s enquanto há um No Hangar vivo.
     live_clock: Option<Task<()>>,
     ask_form: AskForm,
+    /// Pergunta levada ao painel por sessão, enquanto a conversa está rolada para cima.
+    question_dock: HashMap<SessionKey, questions::Dock>,
+    /// Pergunta que a pessoa trouxe de volta do painel: não encaixa de novo antes de a conversa passar pelo fim.
+    question_dock_declined: HashMap<SessionKey, String>,
     ask_drafts: HashMap<String, AskDraft>,
     plans_dismissed: HashSet<String>,
     // Pergunta do transcript aceita pelo backend, por sessão: vale até o `tool_result`, mesmo trocando de seleção.
@@ -1433,7 +1437,7 @@ impl Hangar {
             delivery: DeliveryTracker::default(), stopping: HashSet::new(), stop_feedback: HashMap::new(), drafts: HashMap::new(), input_history: HashMap::new(),
             flight: InFlight::default(), action_feedback: HashMap::new(), jev_note_at: HashMap::new(), file_cards: HashMap::new(), downloads: Default::default(), queue: Default::default(), send_flight: None, local_send: None, local_queue: None, idle_sends: Vec::new(), send_landed: Vec::new(),
             note_slide: Default::default(), note_last: None, flight_places: Default::default(), live_terms: Vec::new(), keyring: HashMap::new(), vault: HashMap::new(), integrations: HashMap::new(), whatsapp_outbox: HashMap::new(), vault_page: None, integrations_page: None, plugins_page: None, guide: Default::default(), rename_suggest: Default::default(), session_description: Default::default(), tags: HashMap::new(), notice_ignores: HashMap::new(), work_reviews: HashMap::new(), work_review: Default::default(), notice_acted: HashMap::new(), question_open: None, question_card: None,
-            hangar_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), plan_scroll: Default::default(), plan_view: None,
+            hangar_open: false, hangar_focus: cx.focus_handle(), hangar_error: None, live_clock: None, ask_form: AskForm::default(), ask_drafts: HashMap::new(), plans_dismissed: HashSet::new(), answered_tools: HashSet::new(), answering: HashMap::new(), ask_scroll: Default::default(), question_dock: HashMap::new(), question_dock_declined: HashMap::new(), plan_scroll: Default::default(), plan_view: None,
             plan_review: Default::default(),
             list_state, rail_hover: None, follow: Default::default(), row_ids: Vec::new(), row_signatures: Vec::new(), conversation: Default::default(), row_assets: Vec::new(), expanded: HashSet::new(), kept_expanded: HashMap::new(), orq_days: HashSet::new(),
             table_column: HashMap::new(), tables: HashMap::new(), last_message: None, lettered_picks: HashMap::new(), live_clear_epoch: [0; 2], rich: HashMap::new(), prepared: HashMap::new(), cites: CiteCheck::default(), render_tick: 0,
@@ -2958,6 +2962,7 @@ impl Hangar {
         // Depois do `follow_open`: a aberta que fechou de vez já saiu da seleção; a que troca de conta segue nela.
         let server = self.active_key();
         self.forget_closed(&server, &gone);
+        self.forget_closed_questions(&server, &gone);
         self.sidebar_sessions_changed(window, cx);
         self.tour_planner.list_read();
         self.tour_dirty = true;
@@ -3210,6 +3215,7 @@ impl Hangar {
                 let native_changed = self.chat.state.codex_subagents != state.codex_subagents;
                 // Com a entrega parada a mensagem espera no painel, não na conversa: a linha dela muda sem evento novo.
                 let stalled_changed = (self.chat.state.problema.as_deref() == Some(STALLED)) != (state.problema.as_deref() == Some(STALLED));
+                let had_ask = self.chat.ask.is_some();
                 self.chat.update_state(state);
                 if native_changed { self.sync_codex_subagents(cx); self.sync_rows(cx); }
                 if stalled_changed {
@@ -3224,6 +3230,7 @@ impl Hangar {
                 if finished { self.discover_plan(); }
                 if resumed { self.controls.clear_plan_preview(); }
                 if self.chat.ask.is_none() { self.ask_form = AskForm::default(); }
+                if had_ask && self.chat.ask.is_none() { self.question_changed(cx); }
                 if self.chat.state.state == "working" { self.cancel_preview_drop(); }
                 else {
                     self.defer_preview_drop(cx);
@@ -3235,7 +3242,10 @@ impl Hangar {
                 self.chat.command_output = output;
                 self.sync_activity(cx);
             }
-            ChatUpdate::Question(ask) => if self.chat.update_ask(ask) { self.ask_form = AskForm::default(); },
+            ChatUpdate::Question(ask) => if self.chat.update_ask(ask) {
+                self.ask_form = AskForm::default();
+                self.question_changed(cx);
+            },
             ChatUpdate::Thinking(text) => {
                 if self.chat.update_live_thinking(text) { self.live_clear_epoch[Live::Thinking as usize] += 1; }
                 // Quadro que chega depois da parada não tem outro estado para tirá-lo.
@@ -4431,7 +4441,7 @@ impl Hangar {
     fn answer_body(&self, cx: &Context<Self>) -> Option<Value> {
         let ask = self.chat.ask.as_ref()?;
         if self.ask_form.fingerprint != ask.fingerprint { return None; }
-        let mut body = interaction::answer_body(ask, &self.ask_picks(cx))?;
+        let mut body = interaction::answer_body(ask, &self.ask_picks(&questions::FormRef::Selected, cx))?;
         // A identidade da pergunta já comprova a relação com o trabalho: o Jev não precisa inferi-la. No Codex o
         // `turn/steer` não corta o turno, então "Na conversa" também orienta.
         let steers = match appearance::get().delivery_mode() {
@@ -4446,10 +4456,11 @@ impl Hangar {
     }
 
     /// Escolhas do formulário com o texto digitado no lugar de quem está digitando.
-    fn ask_picks(&self, cx: &Context<Self>) -> Vec<Pick> {
-        self.ask_form.picks.iter().enumerate().map(|(i, pick)| {
-            if self.ask_form.typing.get(i) == Some(&true) {
-                Pick::Text(self.ask_form.inputs.get(i).map(|input| input.value(cx).to_string()).unwrap_or_default())
+    fn ask_picks(&self, form: &questions::FormRef, cx: &Context<Self>) -> Vec<Pick> {
+        let state = self.form(form);
+        state.picks.iter().enumerate().map(|(i, pick)| {
+            if state.typing.get(i) == Some(&true) {
+                Pick::Text(state.inputs.get(i).map(|input| input.value(cx).to_string()).unwrap_or_default())
             } else { pick.clone() }
         }).collect()
     }
@@ -4512,6 +4523,8 @@ impl Hangar {
                     if let Some(tool) = answering { self.answered_tools.insert((key.clone(), tool)); }
                     if let Some(ask) = self.chat.ask.as_ref().filter(|ask| current && ask.fingerprint == snapshot) { self.ask_drafts.remove(&draft_key(ask)); }
                     if current { self.ask_form.finish_answer(&mut self.chat.ask, &snapshot); }
+                    // Com identidade a pergunta fica até o servidor publicar a saída, e o encaixe sai junto com ela.
+                    if !current || self.chat.ask.as_ref().is_none_or(|ask| ask.fingerprint != snapshot) { self.undock_question(&key, cx); }
                     (tr(if value.get("fallback").and_then(Value::as_bool) == Some(true) { "ask_fallback" } else { "ask_sent" }), false)
                 }
                 Action::Skip => {
@@ -4519,6 +4532,7 @@ impl Hangar {
                         self.ask_drafts.remove(&draft_key(ask));
                         self.chat.ask = None;
                         self.ask_form = AskForm::default();
+                        self.question_changed(cx);
                     }
                     (tr("ask_skipped"), false)
                 }
@@ -4568,16 +4582,18 @@ impl Hangar {
         self.sync_row_ids(Some(delta), cx);
         api::open_trace(|| format!("sync_rows prepared {} rows", self.row_ids.len()));
         self.check_cites(delta.stable_events, cx);
-        self.sync_transcript_question();
+        if self.sync_transcript_question() { self.question_changed(cx); }
     }
 
-    fn sync_transcript_question(&mut self) {
+    /// Devolve se a pergunta mudou.
+    fn sync_transcript_question(&mut self) -> bool {
         let provider = self.provider().0.to_owned();
         if matches!(provider.as_str(), "pi" | "omp" | "kimi") {
             let derived = interaction::ask_from_events(&self.chat.events, &provider)
                 .filter(|ask| !ask.tool_use_id.as_deref().is_some_and(|id| self.tool_answered(id)));
-            if self.chat.update_ask(derived) { self.ask_form = AskForm::default(); }
+            if self.chat.update_ask(derived) { self.ask_form = AskForm::default(); return true; }
         }
+        false
     }
 
     /// Só as linhas do fim (pensamento, ferramenta e prévia ao vivo, trabalhando, agentes fixos) mudaram: os eventos são
@@ -5487,10 +5503,11 @@ impl Hangar {
         self.ask_drafts.insert(draft_key(ask), draft);
     }
 
-    fn set_ask_tab(&mut self, fingerprint: &str, tab: usize, cx: &mut Context<Self>) {
-        if self.ask_form.fingerprint != fingerprint { return; }
-        self.ask_form.tab = tab;
-        self.save_ask_draft(cx);
+    fn set_ask_tab(&mut self, form: &questions::FormRef, fingerprint: &str, tab: usize, cx: &mut Context<Self>) {
+        let state = self.form_mut(form);
+        if state.fingerprint != fingerprint { return; }
+        state.tab = tab;
+        if *form == questions::FormRef::Selected { self.save_ask_draft(cx); }
         cx.notify();
     }
 
@@ -5505,24 +5522,23 @@ impl Hangar {
 
     /// O campo livre com o nome da opção escolhida e o foco: o resto da resposta é o que a opção pediu para escrever.
     /// O que já estava escrito fica depois do nome.
-    fn ask_write_from_option(&mut self, fingerprint: &str, index: usize, prefix: String, window: &mut Window, cx: &mut Context<Self>) {
-        if self.ask_form.fingerprint != fingerprint { return; }
-        let Some(input) = self.ask_form.inputs.get(index).cloned() else { return };
-        let others: Vec<String> = self.chat.ask.as_ref().and_then(|ask| ask.payload.questions.get(index))
-            .map(|item| item.options.iter().filter(|o| interaction::asks_for_text(o)).map(interaction::text_prefix).collect())
-            .unwrap_or_default();
+    #[allow(clippy::too_many_arguments)]
+    fn ask_write_from_option(&mut self, form: &questions::FormRef, fingerprint: &str, index: usize, prefix: String, others: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        let state = self.form(form);
+        if state.fingerprint != fingerprint { return; }
+        let Some(input) = state.inputs.get(index).cloned() else { return };
         match &input {
             AnyInputState::Input(state) => state.update(cx, |s, cx| {
-                if let Some(text) = interaction::text_from_option(&s.value(), &prefix, &others) { s.set_value(text, window, cx); }
+                if let Some(text) = interaction::text_from_option(&s.value(), &prefix, others) { s.set_value(text, window, cx); }
                 s.focus(window, cx);
             }),
             AnyInputState::Textarea(state) => state.update(cx, |s, cx| {
-                if let Some(text) = interaction::text_from_option(&s.value(), &prefix, &others) { s.set_value(text, window, cx); }
+                if let Some(text) = interaction::text_from_option(&s.value(), &prefix, others) { s.set_value(text, window, cx); }
                 s.focus(window, cx);
             }),
             _ => {}
         }
-        self.set_pick(fingerprint, index, None, true, cx);
+        self.set_pick(form, fingerprint, index, None, true, cx);
     }
 
     /// Texto que entrou no campo sem digitação (ditado): conta como resposta escrita, como `edit_ask_input`.
@@ -5533,55 +5549,80 @@ impl Hangar {
         cx.notify();
     }
 
-    fn set_pick(&mut self, fingerprint: &str, index: usize, pick: Option<Pick>, typing: bool, cx: &mut Context<Self>) {
-        if self.ask_form.fingerprint != fingerprint || index >= self.ask_form.picks.len() { return; }
-        if let Some(pick) = pick { self.ask_form.picks[index] = pick; }
-        self.ask_form.typing[index] = typing;
-        self.save_ask_draft(cx);
+    fn set_pick(&mut self, form: &questions::FormRef, fingerprint: &str, index: usize, pick: Option<Pick>, typing: bool, cx: &mut Context<Self>) {
+        let state = self.form_mut(form);
+        if state.fingerprint != fingerprint || index >= state.picks.len() { return; }
+        if let Some(pick) = pick { state.picks[index] = pick; }
+        state.typing[index] = typing;
+        if *form == questions::FormRef::Selected { self.save_ask_draft(cx); }
         cx.notify();
     }
 
-    fn render_ask(&mut self, busy: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// O cartão de cima do compositor; encaixada no painel, a pergunta é desenhada por `ask_form_view`.
+    fn render_ask(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.sync_ask_form(window, cx);
         let ask = self.chat.ask.clone()?;
+        // A lista cede espaço para o campo e as ações quando a janela é baixa.
+        let options_max = (f32::from(window.viewport_size().height) - 680.).clamp(64., 190.);
+        let parts = self.ask_parts(&ask, &questions::FormRef::Selected, &questions::AnswerTarget::Selected, options_max, cx);
+        let minimized = self.ask_form.minimized;
+        Some(in_column_with(questions::card(minimized, parts.progress, parts.tabs, parts.body, parts.footer,
+            // O `py_2` do `in_column` abaixo fica fora do cartão, dentro da área.
+            &self.ask_form.body_scroll, self.question_space_height(true, window) - 16.,
+            cx.listener(|this, _, window, cx| {
+                this.ask_form.minimized = !this.ask_form.minimized;
+                // O campo sai da árvore ao recolher: o foco volta para um controle que continua visível.
+                this.composer.update(cx, |input, cx| input.focus(window, cx));
+                // Reaberta com a conversa rolada, a pergunta pode ir ao painel: quem decide é o desenho da conversa.
+                this.redraw(panes::Area::Conversation, cx);
+                cx.notify();
+            })), true).py_2().into_any_element())
+    }
+
+    /// Abas, corpo e ações de uma pergunta, com o estado em `form` e a resposta indo para `target`.
+    fn ask_parts(&mut self, ask: &Ask, form: &questions::FormRef, target: &questions::AnswerTarget, options_max: f32, cx: &mut Context<Self>) -> questions::AskParts {
+        use questions::{AnswerTarget, FormRef};
+        let busy = match target { AnswerTarget::Selected => self.selected_key().is_some_and(|key| self.flight.busy(&key)) };
         let fingerprint = ask.fingerprint.clone();
         let total = ask.payload.questions.len();
         // Várias perguntas: uma por aba, com marca nas respondidas; uma só dispensa a faixa.
-        let tab = self.ask_form.tab.min(total.saturating_sub(1));
+        let tab = self.form(form).tab.min(total.saturating_sub(1));
+        let picks = self.ask_picks(form, cx);
         let tabs = (total > 1).then(|| {
-            let picks = self.ask_picks(cx);
             let tabs = ask.payload.questions.iter().enumerate().map(|(qi, item)| {
-                let done = picks.get(qi).is_some_and(|pick| interaction::answer(&ask, item, pick).is_some());
+                let done = picks.get(qi).is_some_and(|pick| interaction::answer(ask, item, pick).is_some());
                 let label = if item.header.is_empty() { tr("ask_tab").replace("{n}", &(qi + 1).to_string()) } else { item.header.clone() };
                 Tab::new().label(label).when(done, |tab| tab.prefix(chrome::small_icon(IconName::Check, 12., theme::success())))
             }).collect::<Vec<_>>();
-            let fp = fingerprint.clone();
+            let (fp, form) = (fingerprint.clone(), form.clone());
             TabBar::new("ask-tabs").underline().small().selected_index(tab).children(tabs)
                 .on_click(cx.listener(move |this, index: &usize, _, cx| {
-                    this.set_ask_tab(&fp, *index, cx);
+                    this.set_ask_tab(&form, &fp, *index, cx);
                 }))
         });
         let scroll_key = format!("{fingerprint}#{tab}");
-        if self.ask_scroll.0 != scroll_key {
-            self.ask_scroll = (scroll_key, ScrollHandle::new());
-            self.ask_form.body_scroll = ScrollHandle::new();
-        }
-        // A lista cede espaço para o campo e as ações quando a janela é baixa.
-        let options_max = (f32::from(window.viewport_size().height) - 680.).clamp(64., 190.);
+        let scroll = match form { FormRef::Selected => &mut self.ask_scroll };
+        let reset = scroll.0 != scroll_key;
+        if reset { *scroll = (scroll_key, ScrollHandle::new()); }
+        let options_scroll = scroll.1.clone();
+        if reset { self.form_mut(form).body_scroll = ScrollHandle::new(); }
         let mut body = div().flex().flex_col().gap_3();
         for (qi, item) in ask.payload.questions.iter().enumerate().filter(|(qi, _)| *qi == tab) {
-            let pick = self.ask_form.picks.get(qi).cloned().unwrap_or(Pick::Empty);
-            let typing = self.ask_form.typing.get(qi) == Some(&true);
+            let state = self.form(form);
+            let pick = state.picks.get(qi).cloned().unwrap_or(Pick::Empty);
+            let typing = state.typing.get(qi) == Some(&true);
+            let input = ask.allows_text(item).then(|| state.inputs.get(qi).cloned()).flatten();
             let chosen = |i: usize| !typing && matches!(&pick, Pick::Options(list) if list.contains(&i));
+            let others: std::rc::Rc<[String]> = item.options.iter().filter(|o| interaction::asks_for_text(o)).map(interaction::text_prefix).collect();
             let mut options = div().flex().flex_col().gap_1();
             for (oi, option) in item.options.iter().enumerate() {
-                let (fp, current, entry) = (fingerprint.clone(), pick.clone(), item.clone());
+                let (fp, current, entry, form, others) = (fingerprint.clone(), pick.clone(), item.clone(), form.clone(), others.clone());
                 // Opção que pede o complemento escrito ("Canal (digite qual)"): o campo livre recebe o nome dela e o foco.
                 let write = (!item.multi_select && ask.allows_text(item) && interaction::asks_for_text(option)).then(|| interaction::text_prefix(option));
                 let on_pick = cx.listener(move |this, _: &bool, window, cx| {
                     let next = interaction::toggle(&entry, &current, oi);
-                    this.set_pick(&fp, qi, Some(next), false, cx);
-                    if let Some(prefix) = write.clone() { this.ask_write_from_option(&fp, qi, prefix, window, cx); }
+                    this.set_pick(&form, &fp, qi, Some(next), false, cx);
+                    if let Some(prefix) = write.clone() { this.ask_write_from_option(&form, &fp, qi, prefix, &others, window, cx); }
                 });
                 let id = SharedString::from(format!("ask-{qi}-{oi}"));
                 options = options.child(if item.multi_select {
@@ -5592,24 +5633,25 @@ impl Hangar {
             }
             let mut escapes = div().flex().flex_wrap().gap_2();
             if ask.allows_chat() {
-                let fp = fingerprint.clone();
+                let (fp, form) = (fingerprint.clone(), form.clone());
                 escapes = escapes.child(Button::new(SharedString::from(format!("ask-chat-{qi}"))).xsmall().ghost().toggled(!typing && pick == Pick::Chat).disabled(busy)
-                    .label(tr("ask_chat")).on_click(cx.listener(move |this, _, _, cx| this.set_pick(&fp, qi, Some(Pick::Chat), false, cx))));
+                    .label(tr("ask_chat")).on_click(cx.listener(move |this, _, _, cx| this.set_pick(&form, &fp, qi, Some(Pick::Chat), false, cx))));
             }
-            let input = ask.allows_text(item).then(|| self.ask_form.inputs.get(qi).cloned()).flatten();
+            // O ditado do compositor só escreve no formulário da sessão aberta.
+            let dictation = *form == FormRef::Selected;
             body = body.child(div().flex().flex_col().gap_2()
                 .when(total == 1 && !item.header.is_empty(), |el| el.child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme::muted())
                     .child(item.header.clone())))
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(item.question.clone()))
                 .when(item.multi_select, |el| el.child(div().text_xs().text_color(theme::muted()).child(tr("ask_multi"))))
-                .when(!item.options.is_empty(), |el| el.child(scrolled("ask-scroll", &self.ask_scroll.1, options_max, options)))
+                .when(!item.options.is_empty(), |el| el.child(scrolled("ask-scroll", &options_scroll, options_max, options)))
                 .when_some(input, |el, input| el.child(div().flex().flex_col().flex_shrink_0().gap_2().mt_1()
                     .child(div().text_xs().text_color(if typing { theme::accent() } else { theme::muted() })
                         .child(tr(if typing { "ask_written" } else { "ask_write" })))
                     // Microfone ao lado do campo: o ditado do compositor, com o texto caindo aqui.
                     .child(div().flex().items_start().gap_2()
                         .child(div().flex_1().min_w_0().child(questions::field(&input, busy)))
-                        .when(!item.is_secret, |el| {
+                        .when(dictation && !item.is_secret, |el| {
                             let (field, recording) = (input.clone(), self.dictating_into(&input));
                             el.child(Button::new(SharedString::from(format!("ask-mic-{qi}"))).small().ghost().disabled(busy)
                                 .icon(if recording { IconName::Square } else { IconName::Mic }).toggled(recording)
@@ -5620,52 +5662,46 @@ impl Hangar {
                 .when(item.is_secret, |el| el.child(div().text_xs().text_color(theme::muted()).child(tr("ask_secret"))))
                 .child(escapes));
         }
-        let ready = self.answer_body(cx).is_some();
-        // Cancelar sempre existe: pergunta assíncrona do Codex só se dispensa (Skip); as demais interrompem o turno.
-        let cancel = {
-            let (action, fp) = if ask.payload.is_async { (Action::Skip, fingerprint.clone()) } else { (Action::Cancel, String::new()) };
-            Button::new("ask-cancel").small().ghost().label(tr("cancel")).disabled(busy)
-                .on_click(cx.listener(move |this, _, _, cx| this.act(action.clone(), fp.clone(), cx)))
+        let ready = match target { AnswerTarget::Selected => self.answer_body(cx).is_some() };
+        type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+        let (cancel, send, sending): (OnClick, OnClick, bool) = match target {
+            AnswerTarget::Selected => {
+                // Cancelar sempre existe: pergunta assíncrona do Codex só se dispensa (Skip); as demais interrompem o turno.
+                let (action, fp) = if ask.payload.is_async { (Action::Skip, fingerprint.clone()) } else { (Action::Cancel, String::new()) };
+                let cancel = cx.listener(move |this, _: &ClickEvent, _, cx| this.act(action.clone(), fp.clone(), cx));
+                let fp = fingerprint.clone();
+                let send = cx.listener(move |this, _: &ClickEvent, _, cx| this.act(Action::Answer, fp.clone(), cx));
+                let sending = busy && self.selected_key().and_then(|key| self.flight.running(&key).cloned()) == Some(Action::Answer);
+                (Box::new(cancel), Box::new(send), sending)
+            }
         };
-        let fp = fingerprint.clone();
-        let sending = busy && self.selected_key().and_then(|key| self.flight.running(&key).cloned()) == Some(Action::Answer);
-        let tabs = tabs.map(IntoElement::into_any_element);
-        let body = body.into_any_element();
-        let completed = self.ask_picks(cx).iter().zip(&ask.payload.questions)
-            .filter(|(pick, item)| interaction::answer(&ask, item, pick).is_some()).count();
+        let completed = picks.iter().zip(&ask.payload.questions)
+            .filter(|(pick, item)| interaction::answer(ask, item, pick).is_some()).count();
         let mut progress = tr("ask_progress").replace("{done}", &completed.to_string()).replace("{total}", &total.to_string());
         if ask.payload.more_after > 0 {
             progress = format!("{progress} · {}", tr_shared("askq_more_after", &[("n", &ask.payload.more_after.to_string())]));
         }
-        let minimized = self.ask_form.minimized;
-        Some(in_column_with(questions::card(minimized, progress, tabs, body,
-            div().flex().flex_wrap().items_center().gap_2()
-                .child(div().flex_1().min_w_0().text_xs().text_color(theme::muted()).child(tr(if ready { "ask_ready" } else { "ask_incomplete" })))
-                .when(tab > 0, |el| {
-                    let fp = fingerprint.clone();
-                    el.child(Button::new("ask-previous").small().ghost().label(tr("ask_previous")).disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.set_ask_tab(&fp, tab - 1, cx);
-                        })))
-                })
-                .child(cancel)
-                .child(if tab + 1 < total {
-                    // Troca de aba só pelo botão ou pela faixa: pular sozinho no clique desorienta.
-                    Button::new("ask-next").small().primary().label(tr("ask_next")).disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_ask_tab(&fp, tab + 1, cx)))
-                } else {
-                    Button::new("ask-send").small().primary().label(tr(if sending { "sending" } else { "ask_send" })).disabled(busy || !ready)
-                        .on_click(cx.listener(move |this, _, _, cx| this.act(Action::Answer, fp.clone(), cx)))
-                })
-                .into_any_element(),
-            // O `py_2` do `in_column` abaixo fica fora do cartão, dentro da área.
-            &self.ask_form.body_scroll, self.question_space_height(true, window) - 16.,
-            cx.listener(|this, _, window, cx| {
-                this.ask_form.minimized = !this.ask_form.minimized;
-                // O campo sai da árvore ao recolher: o foco volta para um controle que continua visível.
-                this.composer.update(cx, |input, cx| input.focus(window, cx));
-                cx.notify();
-            })), true).py_2().into_any_element())
+        let footer = div().flex().flex_wrap().items_center().gap_2()
+            .child(div().flex_1().min_w_0().text_xs().text_color(theme::muted()).child(tr(if ready { "ask_ready" } else { "ask_incomplete" })))
+            .when(tab > 0, |el| {
+                let (fp, form) = (fingerprint.clone(), form.clone());
+                el.child(Button::new("ask-previous").small().ghost().label(tr("ask_previous")).disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_ask_tab(&form, &fp, tab - 1, cx);
+                    })))
+            })
+            .child(Button::new("ask-cancel").small().ghost().label(tr("cancel")).disabled(busy).on_click(cancel))
+            .child(if tab + 1 < total {
+                // Troca de aba só pelo botão ou pela faixa: pular sozinho no clique desorienta.
+                let (fp, form) = (fingerprint.clone(), form.clone());
+                Button::new("ask-next").small().primary().label(tr("ask_next")).disabled(busy)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_ask_tab(&form, &fp, tab + 1, cx)))
+            } else {
+                Button::new("ask-send").small().primary().label(tr(if sending { "sending" } else { "ask_send" })).disabled(busy || !ready)
+                    .on_click(send)
+            })
+            .into_any_element();
+        questions::AskParts { progress, tabs: tabs.map(IntoElement::into_any_element), body: body.into_any_element(), footer }
     }
 
     fn render_options(&mut self, busy: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -8699,6 +8735,7 @@ impl Hangar {
                         .when(self.follow_detached(), |el| el.child(self.render_jump_pill(cx)))
                         .children(self.render_find(cx)));
                     self.schedule_scroll(window, cx);
+                    self.sync_question_dock(window, cx);
                 }
             }
         } else { content = content.child(self.render_new_chat(window, cx)); }
@@ -9040,13 +9077,15 @@ impl Hangar {
         let server = self.open_server();
         let pane_shown = self.selected.as_ref()
             .is_some_and(|s| self.terminal.as_ref().is_some_and(|panel| panel.shows_pane_of(&server, &s.name)));
-        let card = if readable && !read_only {
-            self.render_ask(busy, window, cx).or_else(|| if pane_shown { None } else { self.render_options(busy, window, cx) })
+        // Pergunta encaixada no painel: aqui fica só o aviso, e o mod não volta antes de ela terminar.
+        let docked = readable && !read_only && self.question_docked(window);
+        let card = if readable && !read_only && !docked {
+            self.render_ask(window, cx).or_else(|| if pane_shown { None } else { self.render_options(busy, window, cx) })
         } else { None };
         // A faixa da troca não cede ao cartão nem ao plano: o Cancelar segue à vista com a pergunta aberta, e a falha
         // aparece acima das ações do plano.
         let handoff_band = if readable && !read_only { self.render_handoff_band(cx) } else { None };
-        let plan_bar = if readable && !read_only && card.is_none() {
+        let plan_bar = if readable && !read_only && card.is_none() && !docked {
             self.render_plan_bar(busy, cx).or_else(|| self.render_headless_plan(cx)).or_else(|| self.render_plan_preview(cx))
                 .or_else(|| self.render_rename_suggestion(cx))
         } else { None };
@@ -9058,12 +9097,12 @@ impl Hangar {
             .and_then(|ask| ask.tool_use_id).is_some_and(|id| self.tool_answered(&id));
         // Menu de uma pergunta nativa aberta ou recém-respondida: o card é quem responde, sem aviso de terminal.
         let ask_pane = self.chat.ask_pane();
-        let pending = card.is_none() && !pane_shown && !answered && !ask_pane && !prethread_open && (self.chat.state.state == "awaiting_input" || self.chat.state.login);
+        let pending = card.is_none() && !docked && !pane_shown && !answered && !ask_pane && !prethread_open && (self.chat.state.state == "awaiting_input" || self.chat.state.login);
         let interaction = card.or_else(|| pending.then(|| in_column(div().py_2().text_sm().text_color(theme::warning())
             .child(tr("pending_question"))
             .when_some(self.chat.state.question.clone(), |el, question| el.child(div().text_color(theme::text()).child(question))))
             .into_any_element()));
-        let plugin_space = self.render_plugin_space(interaction, readable, window, cx);
+        let plugin_space = self.render_plugin_space(interaction, readable, docked, window, cx);
         // Faixas e avisos entre a conversa e o compositor ficam na mesma coluna das mensagens. Sem espaço, encolhem e
         // rolam por dentro (a faixa do mod cede primeiro): o erro com o "tentar de novo" continua alcançável.
         // A nota de ação entra e sai pela altura, que é fixa (uma linha; o texto inteiro fica na dica): a raiz conta a
@@ -9111,21 +9150,25 @@ impl Hangar {
     }
 
     /// Uma área só: pergunta e mod nunca são empilhados, e a troca mantém a altura do painel aberto.
-    fn render_plugin_space(&mut self, question: Option<AnyElement>, readable: bool, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn render_plugin_space(&mut self, question: Option<AnyElement>, readable: bool, docked: bool, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use crate::plugin_ui::presentation::{Display, Presentation};
         let ids = if readable { crate::plugin_ui::pane_ids(&self.plugin_panes) } else { Vec::new() };
         let active = crate::plugin_ui::active_pane(&ids, &self.plugin_shown, self.plugin_local_tab.as_deref());
         let key = self.selected_key();
         let mut default = Presentation::default();
         let presentation = key.map(|key| self.plugin_presentations.entry(key).or_default()).unwrap_or(&mut default);
-        let display = presentation.display(active.is_some(), question.is_some());
+        let display = match presentation.display(active.is_some(), question.is_some()) {
+            Display::Panel if docked => Display::Minimized,
+            display => display,
+        };
         let reserve = presentation.reserves_panel(active.is_some());
         let next_question = question.as_ref().map(|_| (self.selected_key(), question_focus_snapshot(self.chat.ask.as_ref(), &self.chat.state)));
         let changed = self.plugin_question_seen != next_question;
         self.plugin_question_seen = next_question;
         if changed {
             if question.is_some() { self.plugin_question_focus.focus(window, cx); }
-            else if self.plugin_question_focus.contains_focused(window, cx) {
+            // Indo ao painel, o campo da pergunta é o mesmo e segue com o foco: mandá-lo ao compositor tiraria o cursor.
+            else if !docked && self.plugin_question_focus.contains_focused(window, cx) {
                 if self.selected.as_ref().is_some_and(|session| session.takes_messages()) {
                     self.composer.update(cx, |input, cx| input.focus(window, cx));
                 } else { self.root_focus.focus(window, cx); }
@@ -9161,25 +9204,27 @@ impl Hangar {
                     .when(!title.is_empty(), |el| el.child(chrome::small_icon(IconName::ChevronRight, 12., theme::faint()))
                         .child(div().min_w_0().truncate().font_family(theme::MONO).text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(title)))
                     .child(div().flex_1())
-                    .child(chrome::icon_button("plugin-restore", IconName::ChevronDown, tr("plugin_restore"), cx)
-                        .on_click(cx.listener(|this, _, window, cx| this.open_plugin(None, window, cx))))
+                    // Com a pergunta no painel o mod só volta quando ela termina: restaurar agora não teria efeito na tela.
+                    .when(!docked, |el| el.child(chrome::icon_button("plugin-restore", IconName::ChevronDown, tr("plugin_restore"), cx)
+                        .on_click(cx.listener(|this, _, window, cx| this.open_plugin(None, window, cx)))))
                     .child(chrome::icon_button("plugin-settings", IconName::Settings, tr("beta_mod_settings"), cx)
                         .on_click(cx.listener(|this, _, window, cx| this.open_settings(settings::Page::Plugins, window, cx)))))
                     .into_any_element())
             }
             Display::Minimized => Some(in_column(div().id("plugin-minimized").flex().items_center().gap_2().py_2()
                 .child(div().flex_1().text_xs().text_color(theme::muted()).child(tr("plugin_minimized")))
-                .child(Button::new("plugin-restore").small().outline().label(tr("plugin_restore"))
+                .when(!docked, |el| el.child(Button::new("plugin-restore").small().outline().label(tr("plugin_restore"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_plugin(None, window, cx);
-                    })))).into_any_element()),
+                    }))))).into_any_element()),
             Display::None => None,
         };
         let children = self.render_linked_children(window, cx).map(|el| in_column(el).into_any_element());
         // Sem espaço, a faixa rola por dentro e fica com uma linha à vista, em vez de sumir.
         let band = readable.then(|| crate::plugin_ui::band(&self.plugin_band, &self.plugin_view(cx), height)).flatten()
             .map(|band| in_column_with(band, true).min_h(px(BAND_MIN_HEIGHT)).into_any_element());
-        space.into_iter().chain(children).chain(band).collect()
+        let back = docked.then(|| self.render_question_docked(cx));
+        space.into_iter().chain(back).chain(children).chain(band).collect()
     }
 
     /// O painel direito abrindo ou fechando na mesma conversa: a largura dele e quanto está à vista (0 a 1), pedindo

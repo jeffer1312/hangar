@@ -1382,6 +1382,7 @@ impl Hangar {
                     // A revisão ganha a altura inteira do painel, com o recuo das seções do Contexto.
                     Some(SideTab::Review) => div().id("side-review-scroll").track_scroll(&self.work_review.scroll).flex_1().min_h_0().overflow_y_scroll()
                         .child(div().px_4().py(px(14.)).children(review_body)).into_any_element(),
+                    Some(SideTab::Questions) => self.render_side_questions(window, cx),
                     Some(SideTab::Ports) => div().id("side-ports-scroll").flex_1().min_h_0().overflow_y_scroll()
                         .child(div().px_4().py(px(14.)).child(self.render_ports_tab(window, cx))).into_any_element(),
                     Some(SideTab::Browser) => match self.remote_browser_shown() {

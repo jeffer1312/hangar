@@ -6028,6 +6028,8 @@
   "native_side_show": "Show panel",
   "native_side_hide": "Hide panel",
   "native_side_context": "Context",
+  "native_questions_tab": "Questions",
+  "native_question_docked_back": "Question open in the panel · bring it back",
   "native_side_model": "Model",
   "native_side_ctx_used": "Used",
   "native_side_ctx_of": "{used} of {total}",
