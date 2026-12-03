@@ -878,7 +878,8 @@ fn queued_rows_of_an_inline_transfer_hide_the_dossier_and_match_the_stripped_tra
     let home = dir.path();
     let source = home.join("source.jsonl");
     let source_bytes = encoded(&[
-        json!({"uuid":"u1","parentUuid":null,"type":"user","timestamp":"2026-12-02T10:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Antes da troca"}]}}),
+        // A origem começa antes do destino e da fila: linha da fila mais antiga que a origem é de outra sessão e some.
+        json!({"uuid":"u1","parentUuid":null,"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{"role":"user","content":[{"type":"text","text":"Antes da troca"}]}}),
     ]);
     std::fs::write(&source, &source_bytes).unwrap();
     let kimi_dir = home.join("kimi-sessions/h/session_99999999-9999-4999-8999-999999999999/agents/main");
