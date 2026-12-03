@@ -63,7 +63,7 @@ export function letteredCuts(markdown: string): [number, LetteredQuestion][] {
     if (fence !== null && marker === fence) { fence = null; continue; }
     if (fence !== null) { open = false; continue; }
     const number = questionNumber(line);
-    const nested = !!ends[ends.length - 1]?.length && indent > optionIndent;
+    const nested = !!ends[ends.length - 1]?.length && indent >= optionIndent + 2;
     const letter = number === null && !nested ? optionLetter(line) : null;
     if (number !== null) {
       groups.push({ number, letters: [] });

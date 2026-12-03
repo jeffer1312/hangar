@@ -70,7 +70,7 @@ pub fn cuts(markdown: &str) -> Vec<(usize, LetteredQuestion)> {
             groups.push(LetteredQuestion { number: Some(number), letters: Vec::new() });
             ends.push(Vec::new());
             open = false;
-        } else if let Some(letter) = option_letter(line).filter(|_| ends.last().is_none_or(Vec::is_empty) || indent <= option_indent) {
+        } else if let Some(letter) = option_letter(line).filter(|_| ends.last().is_none_or(Vec::is_empty) || indent < option_indent + 2) {
             if groups.is_empty() { groups.push(LetteredQuestion { number: None, letters: Vec::new() }); ends.push(Vec::new()); }
             if let (Some(group), Some(end_of)) = (groups.last_mut(), ends.last_mut()) { group.letters.push(letter); end_of.push(end); }
             option_indent = indent;

@@ -160,6 +160,19 @@
           ]
         }
       ]
+    },
+    {
+      "name": "one-space indent jitter between options keeps both options",
+      "text": "Escolha:\nA) um\n B) dois\n",
+      "expected": [
+        {
+          "number": null,
+          "letters": [
+            "A",
+            "B"
+          ]
+        }
+      ]
     }
   ],
   "merges": [
