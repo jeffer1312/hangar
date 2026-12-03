@@ -837,7 +837,7 @@ pub struct Hangar {
     stopping: HashSet<SessionKey>,
     stop_feedback: HashMap<SessionKey, (String, bool)>,
     drafts: HashMap<SessionKey, String>,
-    input_history: HashMap<SessionKey, composer::InputHistory>,
+    input_history: HashMap<sidebar::Target, composer::InputHistory>,
     flight: InFlight,
     action_feedback: HashMap<SessionKey, (String, bool)>,
     /// Quando a nota do Jev de cada conversa entrou: o prazo de uma nota não apaga a seguinte, de mesmo texto.
@@ -2620,9 +2620,11 @@ impl Hangar {
                             if let Some(key) = self.selected_key() && let Some(arrived) = self.delivery.confirm_history(&key, &events) {
                                 self.uncertain_arrived(&key, arrived, window, cx);
                             }
+                            // Troca de harness em curso ainda pode devolver lista vazia por um instante: mantém o que está na tela.
+                            let mid_handoff = self.replace_on_history && events.is_empty()
+                                && self.selected.as_ref().is_some_and(in_active_handoff);
+                            if !mid_handoff { self.seed_input_history(&events, !self.has_older); }
                             if self.replace_on_history {
-                                // Troca de harness em curso ainda pode devolver lista vazia por um instante: mantém o que está na tela.
-                                let mid_handoff = events.is_empty() && self.selected.as_ref().is_some_and(in_active_handoff);
                                 if !mid_handoff {
                                     self.replace_on_history = false;
                                     self.replace_retry = 0;
@@ -3074,7 +3076,6 @@ impl Hangar {
         let (from, to) = (SessionKey::for_open_chat(&server, old)?, SessionKey::for_open_chat(&server, new)?);
         if from == to { return None; }
         self.delivery.rekey(&from, &to);
-        if let Some(history) = self.input_history.remove(&from) { self.input_history.insert(to.clone(), history); }
         if let Some(list) = self.attachments.remove(&from) { self.attachments.insert(to.clone(), list); }
         self.rekey_context_refs(&from, &to);
         if let Some(batch) = self.uploading.remove(&from) { self.uploading.insert(to.clone(), batch); }
@@ -3735,11 +3736,37 @@ impl Hangar {
         }
     }
 
+    fn history_target(server: &str, name: &str) -> sidebar::Target {
+        sidebar::Target::new(&servers::norm(server), name)
+    }
+
+    pub(super) fn record_input_history(&mut self, server: &str, name: &str, text: &str) {
+        self.input_history.entry(Self::history_target(server, name)).or_default().record(text);
+    }
+
+    pub(super) fn reset_input_history_nav(&mut self, server: &str, name: &str) {
+        if let Some(history) = self.input_history.get_mut(&Self::history_target(server, name)) {
+            history.reset_navigation();
+        }
+    }
+
+    pub(super) fn clear_input_history(&mut self, server: &str, name: &str) {
+        self.input_history.remove(&Self::history_target(server, name));
+    }
+
+    pub(super) fn seed_input_history(&mut self, events: &[ChatEvent], complete: bool) {
+        let Some(session) = self.selected.as_ref().filter(|s| !s.orq() && !s.read_only()) else { return; };
+        let Some(source) = session.jsonl.as_deref().filter(|jsonl| !jsonl.is_empty()) else { return; };
+        let Some(target) = self.selected_target() else { return; };
+        let prior: Vec<String> = events.iter().filter_map(composer::history_entry_from_event).collect();
+        self.input_history.entry(target).or_default().seed(source, &prior, complete);
+    }
+
     /// O envio saiu: o histórico ganha o texto, e o rascunho, o campo, as citações e os anexos que ainda o guardam
     /// (iguais) saem.
     fn clear_sent(&mut self, key: &SessionKey, history: Option<String>, draft: Option<&String>, text: &str, window: &mut Window,
         cx: &mut Context<Self>) {
-        if let Some(field) = history { self.input_history.entry(key.clone()).or_default().record(&field); }
+        if let Some(field) = history { self.record_input_history(&key.server, &key.name, &field); }
         if let Some(draft) = draft {
             if self.drafts.get(key).is_some_and(|saved| saved == draft) { self.drafts.remove(key); }
             let current = self.selected_key().as_ref() == Some(key);
@@ -3958,7 +3985,7 @@ impl Hangar {
 
     /// Texto que saiu do campo no Enter não fica nele nem no rascunho guardado da conversa.
     fn clear_sent_field(&mut self, key: &SessionKey, window: &mut Window, cx: &mut Context<Self>) {
-        self.input_history.entry(key.clone()).or_default().reset_navigation();
+        self.reset_input_history_nav(&key.server, &key.name);
         self.drafts.remove(key);
         // A resposta das letras saiu com o texto: o destaque some e o que for digitado depois não é tomado por ela.
         if let Some(picks) = self.lettered_picks.remove(key) {
@@ -4585,7 +4612,7 @@ impl Hangar {
         let text = format!("/{}", command.name);
         if self.deliver(key.clone(), text.clone(), draft, false, known, None, cx) {
             self.delivery.mark_history(&key, text);
-            self.input_history.entry(key).or_default().reset_navigation();
+            self.reset_input_history_nav(&key.server, &key.name);
         }
     }
 
@@ -6753,7 +6780,7 @@ impl Hangar {
             return;
         }
         if self.queue_edit_active() || self.connection_dialog { return; }
-        let Some(key) = self.selected_key() else { return; };
+        let Some(target) = self.selected_target() else { return; };
         let input = self.composer.read(cx);
         if !input.selected_range().is_empty() { return; }
         let text = input.value().to_string();
@@ -6771,7 +6798,7 @@ impl Hangar {
             _ => cursor == edge,
         };
         if !boundary { return; }
-        let Some(text) = self.input_history.get_mut(&key).and_then(|history| history.navigate(step < 0, &text)) else { return; };
+        let Some(text) = self.input_history.get_mut(&target).and_then(|history| history.navigate(step < 0, &text)) else { return; };
         self.composer.update(cx, |input, cx| {
             let end = text.len();
             input.set_value(text, window, cx);

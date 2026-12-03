@@ -4109,18 +4109,23 @@ impl Hangar {
         if let Some(list) = self.remote.get_mut(&target).filter(|l| l.loaded && !l.sessions.iter().any(|s| s.name == session.name)) {
             list.sessions.push(session.clone());
         }
+        // Sessão nova começa sem o histórico de uma anterior encerrada com o mesmo nome, qualquer que seja o harness.
+        self.clear_input_history(&server, &session.name);
+        if let Some((_, text, _, result)) = first.as_ref() && result.is_ok() {
+            self.record_input_history(&server, &session.name, text);
+        }
         // Sessão ainda sem transcript não tem chave: a primeira mensagem que falhou não tem onde esperar.
         let unkeyed = first.as_ref().filter(|_| SessionKey::new(&server, &session).is_none())
             .and_then(|(_, text, _, result)| result.as_ref().err().map(|error| (text.clone(), Self::failure(error))));
         // Chaves e seleção valem só na máquina onde a sessão nasceu.
         if let Some((_, text, message, result)) = first.as_ref()
             && let Some(key) = SessionKey::new(&server, &session) {
-            if result.is_ok() { self.input_history.entry(key.clone()).or_default().record(text); }
             self.drafts.entry(key.clone()).or_insert_with(|| text.clone());
             if result.is_err() && self.selected_key().as_ref() == Some(&key) && self.composer.read(cx).value().is_empty() {
                 self.composer.update(cx, |input, cx| input.set_value(text.clone(), window, cx));
             }
             self.delivery.begin(key.clone(), message.clone(), HashSet::new());
+            if result.is_err() { self.delivery.mark_history(&key, text.clone()); }
             self.receive_sent(key.clone(), message.clone(), text.clone(), result.clone(), window, cx);
             // Não entregues, os anexos da tela sem sessão ficam no campo da sessão nova, para mandar de novo.
             if result.is_err() && let Some(list) = self.attachments.remove(&new_chat_key()) {
