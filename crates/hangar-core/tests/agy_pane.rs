@@ -1,5 +1,5 @@
 //! A tela do `agy` capturada de verdade (agy 1.5.15, 23/11/2026).
-use hangar_core::terminal_state::{AGY_TERMS_OPTIONS, AgyTerms, AgyTermsFocus, AgyTermsKey, agy_analyze, agy_login_screen, agy_onboarding_list, agy_terms, agy_terms_key};
+use hangar_core::terminal_state::{AGY_TERMS_OPTIONS, AgyQuestion, AgyTerms, AgyTermsFocus, AgyTermsKey, agy_analyze, agy_login_screen, agy_onboarding_list, agy_question, agy_terms, agy_terms_key};
 
 fn fixture(name: &str) -> String {
     std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy").join(name)).unwrap()
@@ -106,6 +106,37 @@ fn the_terms_screen_is_a_question_and_the_hangar_reads_the_checkbox_and_the_focu
     assert_eq!(agy_terms(&fixture("terms-done.txt")), Some(AgyTerms { checked: true, focus: AgyTermsFocus::Done }));
     assert_eq!(agy_terms(&fixture("idle.txt")), None);
     assert_eq!(agy_terms(&fixture("permission.txt")), None);
+}
+
+#[test]
+fn agy_question_separates_ask_question_from_permissions_and_extracts_other() {
+    assert_eq!(agy_question(&fixture("permission.txt")), None);
+    assert_eq!(agy_question(&fixture("terms.txt")), None);
+    assert_eq!(agy_question(&fixture("onboarding-colors.txt")), None);
+    assert_eq!(agy_question("Qual?\n> 4. A\n  5. B\n  6. Other\n\n  ↑/↓ Navigate · Enter Select\n"), None, "lista rolada");
+    assert_eq!(agy_question("Qual?\n> 1. A\n  3. B\n  4. Other\n\n  ↑/↓ Navigate · Enter Select\n"), None, "numeração com buraco");
+    let allow = agy_question("Allow the cache to be cleared?\n> 1. Yes\n  2. No, cancel\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n");
+    assert_eq!(allow.map(|q| q.options), Some(vec!["Yes".to_owned(), "No, cancel".to_owned()]), "título com Allow sem o marcador é pergunta");
+    let wrapped = agy_question("saída anterior\n\nWhich database should we use for the audit logs\nin production?\n> 1. Postgres\n  2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n");
+    assert_eq!(wrapped.map(|q| q.question).as_deref(), Some("Which database should we use for the audit logs in production?"));
+
+    let single = "Requesting permission for:\n  old command\n────────────────────\nQual banco de dados prefere?\n> 1. (Recommended) Postgres\n  2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
+    assert_eq!(agy_question(single), Some(AgyQuestion {
+        question: "Qual banco de dados prefere?".into(),
+        options: vec!["(Recommended) Postgres".into(), "SQLite".into()],
+        checked: vec![false, false],
+        other_option: Some(3),
+        multi_select: false,
+    }));
+
+    let multi = "Quais módulos incluir?\n> 1. [x] Backend\n  2. [ ] Frontend\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle · Enter Submit\n";
+    assert_eq!(agy_question(multi), Some(AgyQuestion {
+        question: "Quais módulos incluir?".into(),
+        options: vec!["Backend".into(), "Frontend".into()],
+        checked: vec![true, false],
+        other_option: Some(3),
+        multi_select: true,
+    }));
 }
 
 /// Antes dos Termos, o primeiro uso pede o esquema de cores: as opções vêm da coluna da esquerda, sem a amostra.

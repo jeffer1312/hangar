@@ -19,6 +19,7 @@ pub(super) fn canonical(name: &str, args: Args) -> (String, Args) {
         "write_to_file" | "write_file" => write(&args).map(|input| ("Write", input)),
         "replace_file_content" | "multi_replace_file_content" | "edit_file" => edit(&args),
         "update_steps" => steps(&args).map(|input| ("TodoWrite", input)),
+        "ask_question" => ask_question(&args).map(|input| ("AskUserQuestion", input)),
         "invoke_subagent" => subagents(&args).or_else(|| subagent(&args)),
         "exit_plan_mode" => text(&args, "plan").map(|plan| ("ExitPlanMode", object([("plan", plan.into())]))),
         "enter_plan_mode" => text(&args, "reason").map(|reason| ("EnterPlanMode", object([("reason", reason.into())]))),
@@ -155,6 +156,31 @@ fn steps(args: &Args) -> Option<Args> {
         Some(json!({"content": title, "status": status}))
     }).collect::<Vec<_>>();
     Some(object([("todos", todos.into())]))
+}
+
+/// Perguntas de múltipla escolha do `agy` no formato do `AskUserQuestion` compartilhado pelos clientes.
+fn ask_question(args: &Args) -> Option<Args> {
+    let questions = list(args, "questions")?.iter().filter_map(|item| {
+        let question = item.get("question")?.as_str()?.trim();
+        if question.is_empty() { return None; }
+        let header = item.get("header").and_then(Value::as_str).unwrap_or("");
+        let multi = item.get("is_multi_select").or_else(|| item.get("multi_select")).or_else(|| item.get("multiSelect"))
+            .is_some_and(|v| matches!(v, Value::Bool(true)) || v.as_str().is_some_and(|s| s.eq_ignore_ascii_case("true")));
+        let options = item.get("options").and_then(Value::as_array)?.iter().filter_map(|opt| match opt {
+            Value::String(label) if !label.trim().is_empty() => Some(json!({"label": label.trim(), "description": ""})),
+            Value::Object(map) => {
+                let label = map.get("label").and_then(Value::as_str)?.trim();
+                if label.is_empty() { return None; }
+                let description = map.get("description").and_then(Value::as_str).unwrap_or("").trim();
+                Some(json!({"label": label, "description": description}))
+            }
+            _ => None,
+        }).collect::<Vec<_>>();
+        if options.is_empty() { return None; }
+        Some(json!({"question": question, "header": header, "multi_select": multi, "options": options}))
+    }).collect::<Vec<_>>();
+    if questions.is_empty() { return None; }
+    Some(object([("questions", questions.into())]))
 }
 
 /// Uma chamada pode lançar vários subagentes: um vira `Agent`, vários, `AgentSwarm` (um resultado para todos).
@@ -304,6 +330,29 @@ mod tests {
         let (name, input) = call("update_steps", json!({"steps":[{"title":"Ler","status":"done"},{"title":"Editar","status":"in_progress"},{"title":"Testar","status":"skipped"}]}));
         assert_eq!(name, "TodoWrite");
         assert_eq!(input, json!({"todos":[{"content":"Ler","status":"completed"},{"content":"Editar","status":"in_progress"},{"content":"Testar","status":"skipped"}]}));
+    }
+
+    #[test]
+    fn ask_question_becomes_ask_user_question() {
+        let (name, input) = call("ask_question", json!({
+            "questions": [{
+                "question": "Qual banco usar?",
+                "is_multi_select": true,
+                "options": ["(Recommended) Postgres", "SQLite"]
+            }]
+        }));
+        assert_eq!(name, "AskUserQuestion");
+        assert_eq!(input, json!({
+            "questions": [{
+                "question": "Qual banco usar?",
+                "header": "",
+                "multi_select": true,
+                "options": [
+                    {"label": "(Recommended) Postgres", "description": ""},
+                    {"label": "SQLite", "description": ""}
+                ]
+            }]
+        }));
     }
 
     #[test]

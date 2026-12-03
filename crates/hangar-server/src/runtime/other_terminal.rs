@@ -1298,7 +1298,14 @@ impl Observer {
                         .map_err(crate::interactions::runtime_error)?;
                     observed.state.interaction_id = id.clone();
                     if pending.target.kind == crate::interactions::InteractionKind::Question {
-                        observed.state.codex_question=Some(json!({"interaction_id":id,"questions":question_payload(&pending.questions)}).as_object().unwrap().clone());
+                        let mut form = json!({
+                            "interaction_id": id,
+                            "questions": question_payload(&pending.questions),
+                        });
+                        if target.provider == hangar_transcript::Provider::Antigravity {
+                            form["provider"] = json!("antigravity");
+                        }
+                        observed.state.codex_question = form.as_object().cloned();
                     }
                 }
                 let progress = observed.state.state == "working"
@@ -1513,7 +1520,25 @@ fn inbox_line(target: &OtherTarget, inbox: &crate::provider_models::inbox::Store
 }
 
 fn question_payload(questions: &[Value]) -> Vec<Value> {
-    questions.iter().map(|question|json!({"header":question["header"].as_str().unwrap_or(""),"question":question["question"].as_str().unwrap_or(""),"multiSelect":question["multiSelect"].as_bool().unwrap_or(false),"options":question["options"].as_array().into_iter().flatten().map(|option|json!({"label":option["label"].as_str().unwrap_or(""),"description":option["description"].as_str().unwrap_or(""),"preview":option["preview"].as_str().unwrap_or("")})).collect::<Vec<_>>()})).collect()
+    questions.iter().map(|question| {
+        let multi = question["multiSelect"].as_bool()
+            .or_else(|| question["multi_select"].as_bool())
+            .unwrap_or(false);
+        let mut obj = json!({
+            "header": question["header"].as_str().unwrap_or(""),
+            "question": question["question"].as_str().unwrap_or(""),
+            "multiSelect": multi,
+            "options": question["options"].as_array().into_iter().flatten().map(|option| json!({
+                "label": option["label"].as_str().unwrap_or(""),
+                "description": option["description"].as_str().unwrap_or(""),
+                "preview": option["preview"].as_str().unwrap_or("")
+            })).collect::<Vec<_>>()
+        });
+        if let Some(is_other) = question["isOther"].as_bool().or_else(|| question["is_other"].as_bool()) {
+            obj["isOther"] = json!(is_other);
+        }
+        obj
+    }).collect()
 }
 const UNPROVED_GIVE_UP_AFTER: f64 = 30.0;
 

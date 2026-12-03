@@ -195,6 +195,175 @@ async fn agy_steer_without_the_queued_hint_presses_nothing() {
     assert!(io.keys().is_empty());
 }
 
+#[tokio::test(start_paused = true)]
+async fn agy_question_answer_drives_option_and_other_text() {
+    let screen_1 = "Qual banco usar?\n> 1. Postgres\n  2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
+    let screen_2 = "Qual banco usar?\n  1. Postgres\n> 2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
+    let screen_3 = "Qual banco usar?\n  1. Postgres\n  2. SQLite\n> 3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
+    let done = &screen("idle.txt");
+
+    let t = target();
+    let binding = hangar_interactions::InteractionBinding {
+        key: t.key.clone(),
+        conversation: t.binding.conversation.clone(),
+        generation: t.generation,
+    };
+    let q = hangar_core::terminal_state::agy_question(screen_1).unwrap();
+    let pending = super::agy_question_interaction(&q);
+
+    // Escolha de opção numerada (SQLite = índice 1 -> linha 2).
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending.target, Some(pending.semantic.clone())).unwrap().unwrap();
+    // A primeira leitura pode ser o quadro guardado; cursor e caixas vêm da segunda.
+    let io = Screens::texts(&[screen_1, screen_1, screen_2, done]);
+    let reply = control(&t, &io, &store, "op1", "answer_questions", &json!({
+        "interaction_id": id,
+        "answers": [{"kind": "option", "indices": [1], "multi": false, "labels": ["SQLite"]}]
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+    assert_eq!(io.keys(), ["Down", "Enter"]);
+
+    // Texto livre na opção "Other" (linha 3).
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending.target, Some(pending.semantic.clone())).unwrap().unwrap();
+    let editor = "Qual banco usar?\n  1. Postgres\n  2. SQLite\n> 3. Other: \n\n  Enter Submit · Esc Cancel\n";
+    let io = Screens::texts(&[screen_1, screen_1, screen_3, editor, done]);
+    let reply = control(&t, &io, &store, "op2", "answer_questions", &json!({
+        "interaction_id": id,
+        "answers": [{"kind": "text", "value": "Firebird", "labels": ["Firebird"]}]
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+    assert_eq!(io.keys(), ["Down", "Down", "Enter", "Firebird", "Enter"]);
+
+    // O Enter no "Other" não abriu o campo (tela igual): nada é digitado e o resultado fica incerto.
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending.target, Some(pending.semantic.clone())).unwrap().unwrap();
+    let io = Screens::texts(&[screen_1, screen_1, screen_3, screen_3]);
+    let reply = control(&t, &io, &store, "op2b", "answer_questions", &json!({
+        "interaction_id": id,
+        "answers": [{"kind": "text", "value": "Firebird", "labels": ["Firebird"]}]
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Unknown, "{}", reply.payload);
+    assert_eq!(io.keys(), ["Down", "Down", "Enter"]);
+
+    // Avanço imediato para uma segunda pergunta confirma a entrega da primeira.
+    let next_question = "Qual tema prefere?\n> 1. Escuro\n  2. Claro\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending.target, Some(pending.semantic.clone())).unwrap().unwrap();
+    let io = Screens::texts(&[screen_1, screen_1, next_question]);
+    let reply = control(&t, &io, &store, "op3", "answer_questions", &json!({
+        "interaction_id": id,
+        "answers": [{"kind": "option", "indices": [0], "multi": false, "labels": ["Postgres"]}]
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+
+    // `/select` também responde pergunta `agy_question` sem cair em `erro_sem_pergunta_kimi`.
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending.target, Some(pending.semantic)).unwrap().unwrap();
+    let io = Screens::texts(&[screen_1, screen_1, screen_2, done]);
+    let reply = control(&t, &io, &store, "op4", "select", &json!({
+        "interaction_id": id,
+        "option": 2
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+    assert_eq!(io.keys(), ["Down", "Enter"]);
+
+    // Em múltipla escolha, `/select` só alterna (`Space`, sem enviar) e `/select_submit` envia (`Enter`).
+    let multi_1 = "Quais módulos?\n> 1. [ ] Back\n  2. [ ] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
+    let multi_2 = "Quais módulos?\n  1. [ ] Back\n> 2. [ ] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
+    let multi_q = hangar_core::terminal_state::agy_question(multi_1).unwrap();
+    let multi_pending = super::agy_question_interaction(&multi_q);
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &multi_pending.target, Some(multi_pending.semantic)).unwrap().unwrap();
+    let multi_2_marked = "Quais módulos?\n  1. [ ] Back\n> 2. [x] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
+    let io = Screens::texts(&[multi_1, multi_1, multi_2, multi_2_marked]);
+    let reply = control(&t, &io, &store, "op5", "select", &json!({
+        "interaction_id": id,
+        "option": 2
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+    assert_eq!(reply.payload["submitted"], false);
+    assert_eq!(io.keys(), ["Down", "Space"]);
+
+    let io = Screens::texts(&[multi_2, done]);
+    let reply = control(&t, &io, &store, "op6", "select_submit", &json!({
+        "interaction_id": id
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+    assert_eq!(io.keys(), ["Enter"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn agy_question_multi_answer_left_open_is_not_accepted_and_other_text_is_one_line() {
+    let t = target();
+    let binding = hangar_interactions::InteractionBinding {
+        key: t.key.clone(),
+        conversation: t.binding.conversation.clone(),
+        generation: t.generation,
+    };
+
+    // A marcação muda a tela; o Enter que o agy não consumiu deixa a mesma pergunta aberta, só com [x].
+    let multi = "Quais módulos?\n> 1. [ ] Back\n  2. [ ] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
+    let marked = "Quais módulos?\n> 1. [x] Back\n  2. [ ] Front\n  3. Other\n\n  ↑/↓ Navigate · Space Toggle\n";
+    let pending_multi = super::agy_question_interaction(&hangar_core::terminal_state::agy_question(multi).unwrap());
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending_multi.target, Some(pending_multi.semantic.clone())).unwrap().unwrap();
+    let io = Screens::texts(&[multi, multi, marked]);
+    let reply = control(&t, &io, &store, "op1", "answer_questions", &json!({
+        "interaction_id": id,
+        "answers": [{"kind": "option", "indices": [0], "multi": true, "labels": ["Back"]}]
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Unknown, "{}", reply.payload);
+    assert_eq!(io.keys(), ["Space", "Enter"]);
+
+    // A caixa já marcada por um `/select` aparece na tela de agora, mesmo que o primeiro quadro seja o de antes.
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending_multi.target, Some(pending_multi.semantic.clone())).unwrap().unwrap();
+    let io = Screens::texts(&[multi, marked, &screen("idle.txt")]);
+    let reply = control(&t, &io, &store, "op1b", "answer_questions", &json!({
+        "interaction_id": id,
+        "answers": [{"kind": "option", "indices": [0], "multi": true, "labels": ["Back"]}]
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+    assert_eq!(io.keys(), ["Enter"]);
+
+    // Texto livre numa múltipla escolha não aperta nada: Enter no "Other" enviaria o menu.
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending_multi.target, Some(pending_multi.semantic.clone())).unwrap().unwrap();
+    let io = Screens::texts(&[multi]);
+    let result = control(&t, &io, &store, "op1c", "answer_questions", &json!({
+        "interaction_id": id,
+        "answers": [{"kind": "text", "value": "Mobile", "labels": ["Mobile"]}]
+    }), None).await;
+    assert!(result.is_err());
+    assert!(io.keys().is_empty());
+
+    // O campo da resposta é multilinha; o "Other" do agy recebe uma linha só.
+    let single = "Qual banco usar?\n> 1. Postgres\n  2. SQLite\n  3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
+    let on_other = "Qual banco usar?\n  1. Postgres\n  2. SQLite\n> 3. Other\n\n  ↑/↓ Navigate · Enter Select\n";
+    let pending = super::agy_question_interaction(&hangar_core::terminal_state::agy_question(single).unwrap());
+    let store = InteractionStore::default();
+    store.bind(&binding).unwrap();
+    let id = store.observe(&binding, &pending.target, Some(pending.semantic)).unwrap().unwrap();
+    let editor = "Qual banco usar?\n  1. Postgres\n  2. SQLite\n> 3. Other: \n\n  Enter Submit · Esc Cancel\n";
+    let io = Screens::texts(&[single, single, on_other, editor, &screen("idle.txt")]);
+    let reply = control(&t, &io, &store, "op2", "answer_questions", &json!({
+        "interaction_id": id,
+        "answers": [{"kind": "text", "value": "Firebird\ncom réplica", "labels": ["Firebird"]}]
+    }), None).await.unwrap().reply;
+    assert_eq!(reply.disposition, RuntimeDisposition::Accepted, "{}", reply.payload);
+    assert_eq!(io.keys(), ["Down", "Down", "Enter", "Firebird com réplica", "Enter"]);
+}
+
 async fn run_kimi(io: &Screens, kind: &str, payload: Value) -> RuntimeReply {
     let mut target = target();
     target.provider = hangar_transcript::Provider::Kimi;

@@ -8566,25 +8566,48 @@ impl Hangar {
             else { self.render_sidebar(selected_name.as_deref(), window, cx) }
     }
 
-    /// Conversa sem mensagens: a marca do harness, o título e o convite, no meio da área.
+    /// Conversa sem mensagens (ou aguardando a primeira mensagem / iniciando): a marca do harness,
+    /// pílulas de contexto (modelo e pasta) e o convite, centralizados para todos os providers.
     fn render_empty_chat(&self) -> Div {
         let provider = self.provider().0;
-        let (color, glyph) = theme::provider(provider);
-        // Superfície dos menus por baixo da marca: sobre o papel de parede a cor do harness sozinha some.
-        let mark = div().size(px(48.)).rounded(px(14.)).bg(theme::popup_fill(theme::raised())).border_1().border_color(theme::glass_border())
-            .shadow(theme::popover_shadow()).flex().items_center().justify_center().text_color(color)
-            .map(|el| match chrome::provider_logo(provider, 26., color) {
-                Some(logo) => el.child(logo),
-                None => el.text_size(px(20.)).font_weight(FontWeight::BOLD).child(glyph),
-            });
-        // Sem compositor, o convite a escrever vira o caminho até quem recebe.
         let hint = if self.selected.as_ref().is_some_and(SessionInfo::orq) { tr_shared("erro_sessao_orq", &[]) }
             else { tr("empty_chat_hint").replace("{agent}", agent_name(provider)) };
+        self.render_empty_chat_with(tr("empty_chat"), hint)
+    }
+
+    fn render_empty_chat_with(&self, title: String, hint: String) -> Div {
+        let provider = self.provider().0;
+        let (color, glyph) = theme::provider(provider);
+        // Superfície dos menus por baixo da marca com contorno sutil na cor do harness.
+        let mark = div().size(px(56.)).rounded(px(16.)).bg(theme::popup_fill(theme::raised()))
+            .border_1().border_color(color.opacity(0.35))
+            .shadow(theme::popover_shadow()).flex().items_center().justify_center().text_color(color)
+            .map(|el| match chrome::provider_logo(provider, 32., color) {
+                Some(logo) => el.child(logo),
+                None => el.text_size(px(24.)).font_weight(FontWeight::BOLD).child(glyph),
+            });
+        let pill = |text: String, accent: bool| {
+            div().px(px(8.)).py(px(2.)).rounded(px(999.)).border_1()
+                .border_color(if accent { color.opacity(0.30) } else { theme::border() })
+                .bg(if accent { color.opacity(0.10) } else { theme::boxed() })
+                .text_xs().text_color(if accent { color } else { theme::muted() })
+                .child(text)
+        };
+        let mut meta: Vec<AnyElement> = vec![pill(agent_name(provider).to_owned(), true).into_any_element()];
+        if let Some(selected) = self.selected.as_ref() {
+            if let Some(model) = selected.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
+                meta.push(pill(model.to_owned(), false).into_any_element());
+            }
+            if let Some(cwd) = selected.cwd.as_deref().and_then(|c| c.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next()).filter(|d| !d.is_empty()) {
+                meta.push(pill(cwd.to_owned(), false).into_any_element());
+            }
+        }
         div().flex_1().px_6().pb_6().flex().flex_col().items_center().justify_center().gap_3()
             .child(mark)
+            .child(div().flex().flex_wrap().items_center().justify_center().gap(px(6.)).children(meta))
             .child(div().flex().flex_col().items_center().gap_1()
-                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tr("empty_chat")))
-                .child(div().max_w(px(360.)).text_sm().text_center().text_color(theme::muted())
+                .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
+                .child(div().max_w(px(380.)).text_sm().text_center().text_color(theme::muted())
                     .child(hint)))
     }
 
@@ -8650,9 +8673,10 @@ impl Hangar {
                 let hint = if sent { tr_shared("chat_mensagem_enviada_kimi", &[]) }
                     else if selected.provider == "antigravity" { tr("chat_send_first_antigravity") }
                     else { tr_shared("chat_envie_primeira_kimi", &[]) };
-                content = content.child(div().flex_1().p_6().text_color(theme::muted()).child(hint));
+                content = content.child(self.render_empty_chat_with(tr("empty_chat"), hint));
             } else if !selected.readable() {
-                content = content.child(div().flex_1().p_6().text_color(theme::muted()).child(tr(if selected.tracked == Some(false) { "untracked" } else { "starting" })));
+                let hint = tr(if selected.tracked == Some(false) { "untracked" } else { "starting" });
+                content = content.child(self.render_empty_chat_with(agent_name(&selected.provider).to_owned(), hint));
             } else {
                 if self.row_ids.is_empty() && self.loading {
                     content = content.child(render_history_skeleton());
@@ -9032,7 +9056,12 @@ impl Hangar {
         let pane_shown = self.selected.as_ref()
             .is_some_and(|s| self.terminal.as_ref().is_some_and(|panel| panel.shows_pane_of(&server, &s.name)));
         let card = if readable && !read_only {
-            self.render_ask(busy, window, cx).or_else(|| if pane_shown { None } else { self.render_options(busy, window, cx) })
+            let plan_pending = !pane_shown && interaction::plan_review(&self.chat.events, &self.chat.state, self.provider().0).is_some();
+            if plan_pending {
+                self.render_options(busy, window, cx).or_else(|| self.render_ask(busy, window, cx))
+            } else {
+                self.render_ask(busy, window, cx).or_else(|| if pane_shown { None } else { self.render_options(busy, window, cx) })
+            }
         } else { None };
         // A faixa da troca não cede ao cartão nem ao plano: o Cancelar segue à vista com a pergunta aberta, e a falha
         // aparece acima das ações do plano.

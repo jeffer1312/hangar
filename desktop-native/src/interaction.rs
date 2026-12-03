@@ -12,7 +12,7 @@ pub struct PlanReview {
 
 /// A aprovação é da chamada atual, nunca de uma resposta antiga que também mencione um plano.
 pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, provider: &str) -> Option<PlanReview> {
-    if provider != "claude" || state.state != "awaiting_input" || state.question.is_none()
+    if !matches!(provider, "claude" | "antigravity") || state.state != "awaiting_input" || state.question.is_none()
         || state.options.as_ref().is_none_or(|options| options.is_empty()) { return None; }
     let pending = state.claude_plan_pending.as_ref();
     let pending_id = pending.and_then(|p| p.get("tool_use_id")).and_then(Value::as_str).filter(|id| !id.is_empty());
@@ -27,7 +27,10 @@ pub fn plan_review(events: &[ChatEvent], state: &crate::api::dto::SessionState, 
             path: text(pending.and_then(|p| p.get("path"))).or_else(|| text(matching.and_then(|e| e.tool_input.as_ref()?.get("planFilePath")))) });
     }
     let question = state.question.as_deref()?.trim();
-    if pending.is_none() && !(question.starts_with("Claude has written up a plan") || question == "Would you like to proceed?" || question == "Ready to code?") { return None; }
+    let plan_prompt = question.starts_with("Claude has written up a plan")
+        || question == "Would you like to proceed?"
+        || question == "Ready to code?";
+    if pending.is_none() && !plan_prompt { return None; }
     let mut answered = HashSet::new();
     for event in events.iter().rev() {
         if event.kind == "user_msg" && !event.id.starts_with("queued-") { break; }
@@ -96,8 +99,14 @@ impl Ask {
         Self { payload, fingerprint: key.to_string(), tool_use_id: None }
     }
     pub fn codex(&self) -> bool { self.payload.provider.as_deref() == Some("codex") }
-    pub fn allows_text(&self, item: &AskItem) -> bool { !self.codex() || item.is_other || item.options.is_empty() }
-    pub fn allows_chat(&self) -> bool { !self.codex() }
+    pub fn antigravity(&self) -> bool { self.payload.provider.as_deref() == Some("antigravity") }
+    pub fn allows_text(&self, item: &AskItem) -> bool {
+        if self.codex() { item.is_other || item.options.is_empty() }
+        // No agy, Enter na linha "Other" de uma múltipla escolha envia o menu inteiro: não há campo para digitar.
+        else if self.antigravity() { (item.is_other && !item.multi_select) || item.options.is_empty() }
+        else { true }
+    }
+    pub fn allows_chat(&self) -> bool { !self.codex() && !self.antigravity() }
 }
 
 /// Pi, omp e Kimi não mandam `ask_question`: a pergunta pendente é o último `tool_use` da ferramenta
@@ -608,6 +617,32 @@ mod tests {
         assert_eq!(answer_body(&b, &[Pick::Options(vec![0])]).unwrap()["interaction_id"], "interaction-b");
         assert_eq!(skip_body(&a).unwrap(), json!({"request_id": 7, "interaction_id": "interaction-a"}));
         assert_eq!(skip_body(&b).unwrap()["interaction_id"], "interaction-b");
+    }
+
+    #[test]
+    fn antigravity_ask_respects_is_other_and_plan_review_accepts_exit_plan_mode() {
+        let agy_no_other = ask(Some("antigravity"), None, vec![item(false, false, &["A", "B"])]);
+        assert!(!agy_no_other.allows_text(&agy_no_other.payload.questions[0]));
+        assert!(!agy_no_other.allows_chat());
+        let agy_with_other = ask(Some("antigravity"), None, vec![item(false, true, &["A", "B"])]);
+        assert!(agy_with_other.allows_text(&agy_with_other.payload.questions[0]));
+        let agy_multi_other = ask(Some("antigravity"), None, vec![item(true, true, &["A", "B"])]);
+        assert!(!agy_multi_other.allows_text(&agy_multi_other.payload.questions[0]));
+
+        let events = vec![tool("tool_use", "agy:3:0", "ExitPlanMode", json!({"plan": "1. Fazer A\n2. Fazer B"}))];
+        let state = crate::api::dto::SessionState {
+            state: "awaiting_input".into(),
+            question: Some("Would you like to proceed?".into()),
+            options: Some(vec!["Approve".into(), "Reject".into()]),
+            ..Default::default()
+        };
+        let review = plan_review(&events, &state, "antigravity").expect("plano do Antigravity deve abrir revisão");
+        assert_eq!(review.tool_id, "agy:3:0");
+        assert_eq!(review.plan, "1. Fazer A\n2. Fazer B");
+        for other in ["Do you want me to explain the changes?", "Allow write to implementation_plan.md?", "Do you want to proceed with this command?", "Permitir: Update the plan?"] {
+            let state = crate::api::dto::SessionState { question: Some(other.into()), ..state.clone() };
+            assert!(plan_review(&events, &state, "antigravity").is_none(), "{other}");
+        }
     }
 
     #[test]

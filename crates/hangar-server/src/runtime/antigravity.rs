@@ -40,6 +40,10 @@ fn text(value:&Value) -> Option<String> { value.as_str().filter(|s|!s.is_empty()
 /// Pergunta do agente: vem pelo mesmo pedido da permissão, mas as opções são respostas, não aprovações.
 fn is_question(request:&Value) -> bool { request["params"]["toolCall"]["toolCallId"].as_str().is_some_and(|id|id.starts_with("interaction_")) }
 
+fn request_kind(request:&Value) -> InteractionKind {
+    if is_question(request) { InteractionKind::Question } else { InteractionKind::Approval }
+}
+
 enum Answer { Option(String), Cancel }
 
 const SCHEDULE_TITLES:[&str;2] = ["Run schedule","Running schedule"];
@@ -285,13 +289,30 @@ impl Engine {
         state.label = self.booting.as_ref().map(|_|"Abrindo a conversa…".into());
         // A pílula de modo lê o campo do Claude, como no Antigravity com terminal.
         state.claude_permission_mode = Some(self.permission_mode.name().into());
-        state.question = None; state.options = None;
+        state.question = None; state.options = None; state.codex_question = None;
         if let Some((_,request)) = asked {
             let params = &request["params"];
             let title = params["toolCall"]["title"].as_str().map(str::trim).filter(|t|!t.is_empty());
-            state.question = Some(if is_question(request) { title.unwrap_or("Escolha uma opção.").to_owned() }
-                else { title.map_or_else(||"O Antigravity pede permissão para agir".to_owned(),|title|format!("Permitir: {title}?")) });
-            state.options = Some(answers(request).into_iter().map(|(label,_)|label).collect());
+            let question_text = if is_question(request) { title.unwrap_or("Escolha uma opção.").to_owned() }
+                else { title.map_or_else(||"O Antigravity pede permissão para agir".to_owned(),|title|format!("Permitir: {title}?")) };
+            let option_labels: Vec<String> = answers(request).into_iter().map(|(label,_)|label).collect();
+            if is_question(request) && !option_labels.is_empty() {
+                let ask_options: Vec<Value> = option_labels.iter().map(|label| json!({
+                    "label": label, "description": "", "preview": ""
+                })).collect();
+                state.codex_question = json!({
+                    "provider": "antigravity",
+                    "questions": [{
+                        "header": "",
+                        "question": question_text,
+                        "multiSelect": false,
+                        "isOther": false,
+                        "options": ask_options
+                    }]
+                }).as_object().cloned();
+            }
+            state.question = Some(question_text);
+            state.options = Some(option_labels);
         }
         state
     }
@@ -304,12 +325,17 @@ impl Engine {
             let (key,store) = self.interactions.as_ref().filter(|_|!self.conversation.is_empty()).ok_or(InteractionError::Unavailable)?;
             let (id,request) = self.server_requests.first().ok_or(InteractionError::Unavailable)?;
             let revision = self.request_epochs.get(id).ok_or(InteractionError::Unavailable)?.to_string();
-            store.observe_revision(&self.binding(key),&native_target(InteractionKind::Approval,&self.conversation,&json!(id)),Some(request.clone()),Some(revision))?
+            store.observe_revision(&self.binding(key),&native_target(request_kind(request),&self.conversation,&json!(id)),Some(request.clone()),Some(revision))?
                 .ok_or(InteractionError::Unavailable)
         })();
         match id {
-            Ok(id) => state.interaction_id = Some(id),
-            Err(error) => { crate::interactions::mark_unidentified(state,error); state.options = None; state.interaction_id = None; }
+            Ok(id) => {
+                if let Some(question) = state.codex_question.as_mut() {
+                    question.insert("interaction_id".into(), json!(id));
+                }
+                state.interaction_id = Some(id);
+            }
+            Err(error) => { crate::interactions::mark_unidentified(state,error); state.options = None; state.codex_question = None; state.interaction_id = None; }
         }
     }
 
@@ -332,7 +358,7 @@ impl Engine {
     fn check_request(&self,expected:&ExpectedInteraction,id:&RequestId,request:&Value) -> Result<(),RuntimeError> {
         if self.answering.contains(id) { return Err(runtime_error(InteractionError::Changed)); }
         let revision = self.request_epochs.get(id).ok_or_else(||runtime_error(InteractionError::Unavailable))?.to_string();
-        expected.check(&native_target(InteractionKind::Approval,&self.conversation,&json!(id)),request,Some(&revision)).map_err(runtime_error)
+        expected.check(&native_target(request_kind(request),&self.conversation,&json!(id)),request,Some(&revision)).map_err(runtime_error)
     }
 
     pub fn write_interaction(&self,id:&str) -> Option<&ExpectedInteraction> { self.wires.get(id)?.interaction.as_ref() }
@@ -341,7 +367,7 @@ impl Engine {
         let native = expected.native_id(None).ok()?;
         let (id,request) = self.server_requests.iter().find(|(id,_)|json!(id) == native)?;
         let (key,_) = self.interactions.as_ref()?;
-        Some(ExpectedInteraction { binding:self.binding(key),target:native_target(InteractionKind::Approval,&self.conversation,&native),
+        Some(ExpectedInteraction { binding:self.binding(key),target:native_target(request_kind(request),&self.conversation,&native),
             interaction_id:expected.interaction_id.clone(),semantic:request.clone(),source_revision:Some(self.request_epochs.get(id)?.to_string()) })
     }
 
@@ -352,7 +378,7 @@ impl Engine {
             let native = expected.native_id(None).map_err(runtime_error)?;
             let (id,request) = self.server_requests.iter().find(|(id,_)|json!(id) == native).ok_or_else(||runtime_error(InteractionError::Changed))?;
             let revision = self.request_epochs.get(id).ok_or_else(||runtime_error(InteractionError::Changed))?.to_string();
-            expected.check(&native_target(InteractionKind::Approval,&self.conversation,&native),request,Some(&revision)).map_err(runtime_error)
+            expected.check(&native_target(request_kind(request),&self.conversation,&native),request,Some(&revision)).map_err(runtime_error)
         };
         check().err()
     }
@@ -539,11 +565,40 @@ impl Engine {
             K::Select => {
                 let expected = self.expected(&payload)?;
                 let (id,request) = self.server_requests.iter()
-                    .find(|(id,_)|native_target(InteractionKind::Approval,&self.conversation,&json!(id)) == expected.target)
+                    .find(|(id,request)|native_target(request_kind(request),&self.conversation,&json!(id)) == expected.target)
                     .cloned().ok_or_else(||runtime_error(InteractionError::Changed))?;
                 self.check_request(&expected,&id,&request)?;
                 let outcome = match payload["option"].as_u64().and_then(|n|n.checked_sub(1)).and_then(|n|answers(&request).into_iter().nth(n as usize)) {
                     Some((_,Answer::Option(id))) => json!({"outcome":"selected","optionId":id}),
+                    Some((_,Answer::Cancel)) => json!({"outcome":"cancelled"}),
+                    None => return Err(error("antigravity_answer_invalid","opção fora da pergunta")),
+                };
+                self.answering.insert(id.clone());
+                self.wires.insert(operation_id.clone(),Wire { kind:WireKind::Answer,request_id:None,server_request:Some(id.clone()),
+                    server_epoch:self.request_epochs.get(&id).copied(),interaction:Some(expected),final_result:false });
+                effects.push(Effect::Write { frame:json!({"jsonrpc":"2.0","id":id,"result":{"outcome":outcome}}),
+                    operation_id:Some(operation_id.clone()) });
+            }
+            K::AnswerQuestions => {
+                let expected = self.expected(&payload)?;
+                if expected.target.kind != InteractionKind::Question {
+                    return Err(error("antigravity_answer_invalid","o pedido atual não é uma pergunta"));
+                }
+                let (id,request) = self.server_requests.iter()
+                    .find(|(id,request)|native_target(request_kind(request),&self.conversation,&json!(id)) == expected.target)
+                    .cloned().ok_or_else(||runtime_error(InteractionError::Changed))?;
+                if !is_question(&request) { return Err(error("antigravity_answer_invalid","o pedido atual não é uma pergunta")); }
+                self.check_request(&expected,&id,&request)?;
+                let list = payload["answers"].as_array().filter(|a| a.len() == 1)
+                    .ok_or_else(||error("antigravity_answer_invalid","resposta inválida para a pergunta"))?;
+                let first = &list[0];
+                let index = first["indices"].as_array()
+                    .filter(|indices| first["kind"] == "option" && indices.len() == 1)
+                    .and_then(|indices| indices[0].as_u64())
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or_else(||error("antigravity_answer_invalid","opção fora da pergunta"))?;
+                let outcome = match answers(&request).into_iter().nth(index) {
+                    Some((_,Answer::Option(option_id))) => json!({"outcome":"selected","optionId":option_id}),
                     Some((_,Answer::Cancel)) => json!({"outcome":"cancelled"}),
                     None => return Err(error("antigravity_answer_invalid","opção fora da pergunta")),
                 };
@@ -1386,8 +1441,27 @@ mod tests {
         let card = engine.view();
         assert_eq!(card["question"],"Qual banco usar?");
         assert_eq!(card["options"],json!(["Postgres","SQLite"]));
+        assert_eq!(card["codex_question"]["provider"], "antigravity");
+        assert_eq!(card["codex_question"]["interaction_id"], card["interaction_id"]);
+        assert_eq!(card["codex_question"]["questions"][0]["question"], "Qual banco usar?");
         let answer = select(&mut engine,"s1",2);
         assert_eq!(frames(&answer)[0]["result"]["outcome"],json!({"outcome":"selected","optionId":"sq"}));
+    }
+
+    #[test]
+    fn a_native_question_can_be_answered_via_answer_questions() {
+        let mut engine = opened(json!({}));
+        command(&mut engine,"in1",OperationKind::Input,json!({"text":"a"})).unwrap();
+        written(&mut engine,"in1");
+        feed(&mut engine,permission(json!({"toolCallId":"interaction_2","title":"Qual tema?"}),
+            json!([{"optionId":"dark","name":"Escuro","kind":"allow_once"},{"optionId":"light","name":"Claro","kind":"allow_once"}])),2.0);
+        let card = engine.view();
+        let interaction = card["codex_question"]["interaction_id"].as_str().expect("interaction_id no formulário").to_owned();
+        let reply = command(&mut engine, "a1", OperationKind::AnswerQuestions, json!({
+            "interaction_id": interaction,
+            "answers": [{"kind": "option", "indices": [1], "multi": false, "labels": ["Claro"]}]
+        })).unwrap();
+        assert_eq!(frames(&reply)[0]["result"]["outcome"], json!({"outcome": "selected", "optionId": "light"}));
     }
 
     #[test]
