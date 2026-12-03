@@ -7,6 +7,8 @@ import { useServers } from './servers';
 import { checkPeer } from '../features/machines/api';
 import { parseNoticeIgnores } from '../features/notices/notices';
 import { clearWorkReviewSummaries, setWorkReviewSummaries } from '../features/workReview/summaries';
+import { clearKeptRowSummaries, trackSessionSummaries } from '../features/sessions/keptSummary';
+import { useRowOptions } from './rowOptions';
 import * as m from '../paraglide/messages';
 import { appStartedAt } from '../net/appStart';
 
@@ -294,6 +296,9 @@ function recompute(set: (p: Partial<SessionsState>) => void) {
   hidden = sweepHidden(hidden, slots);
   const agg = aggregateSessions(serversCache, slots, hidden);
   aggCache = { ...stabilizeRows(placeExternalRows(agg)), loading: agg.loading };
+  const answered = new Set<string>();
+  for (const s of serversCache) if (slots.get(s.id)?.sessions != null) answered.add(s.id);
+  trackSessionSummaries(aggCache.rows, answered, useRowOptions.getState().options);
   const byServerRecord: Record<string, AggSession[]> = {};
   for (const b of aggCache.byServer) byServerRecord[b.server.id] = b.sessions;
   const tags: Record<string, TagsEvent> = {};
@@ -806,6 +811,7 @@ function stop(set: (p: Partial<SessionsState>) => void) {
   whatsappOutboxRaw.clear();
   workReviewsRaw.clear();
   clearWorkReviewSummaries();
+  clearKeptRowSummaries();
   set({ vault: {}, integrationApprovals: {}, whatsappOutbox: {} });
   for (const [id, status] of refused) slots.set(id, { sessions: null, error: refusedError(status) });
   // hidden mantém? Não — limpa ao parar para próximo retain começar limpo
@@ -909,6 +915,7 @@ export function _resetSessionsForTests() {
   whatsappOutboxRaw.clear();
   workReviewsRaw.clear();
   clearWorkReviewSummaries();
+  clearKeptRowSummaries();
   hidden = new Map<string, string | null>();
   serversCache = [];
   aggCache = { rows: [], byServer: [], loading: false };

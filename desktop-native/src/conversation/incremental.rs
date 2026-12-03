@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use serde_json::Value;
 use super::{Activity, ActivityTask, AgentRun, Item, ShellRun, Task, TaskStatus, Tool, View,
-    command_label, fold_tasks, is_agent_call, is_page_call, is_task_call, joins_thinking, loose_id,
+    active_tasks_slot, command_label, fold_tasks, has_open_tasks, is_agent_call, is_page_call, is_task_call, joins_thinking, loose_id,
     task_status, tool_key, whole_list, word_after, shown_agent_id, agent_run, codex_agent_identity,
     is_codex_agent_spawn, is_codex_agent_followup, GROUP_MIN};
 use crate::api::dto::ChatEvent;
@@ -127,9 +127,25 @@ impl Incremental {
             self.pinned = pinned;
         }
         // O resultado de um create pode validar updates antigos e mover o bloco único de tarefas.
+        // Enquanto houver passos abertos, o bloco acompanha o fim do chat (logo acima da ação atual).
+        let was_open = view.tasks && !self.tasks.is_empty() && has_open_tasks(&self.tasks);
+        let previous_task_item_start = self.items.iter().position(|it| matches!(it, Item::Tasks { .. })).map(|pos| self.starts[pos]);
         if view.tasks && tasks_changed {
             self.tasks = fold_tasks(events, &self.paired);
             if let Some(start) = previous_task_frontier { boundary = boundary.min(start); }
+        }
+        let is_open = view.tasks && !self.tasks.is_empty() && has_open_tasks(&self.tasks);
+        if view.tasks && (tasks_changed || was_open || is_open) {
+            if let Some(start) = previous_task_item_start { boundary = boundary.min(start); }
+            if !is_open && let Some(start) = self.task_frontier { boundary = boundary.min(start); }
+            if is_open {
+                let tail_start = self.items.iter().enumerate().rev()
+                    .filter(|(_, it)| !matches!(it, Item::Tasks { .. }))
+                    .take(2)
+                    .last()
+                    .map(|(idx, _)| self.starts[idx]);
+                if let Some(start) = tail_start { boundary = boundary.min(start); }
+            }
         }
         let from = self.starts.partition_point(|start| *start < boundary);
         for id in self.ids.drain(from..) { self.seen.remove(&id); }
@@ -196,8 +212,16 @@ impl Incremental {
         }
         flush_run(&mut run, &mut items);
         flush_thinking(&mut thinking, &mut items);
-        if let Some((at, start)) = tasks_at && !self.tasks.is_empty() {
-            items.insert(at, (start, Item::Tasks { id: self.first_task.clone().expect("chamada de tarefa registrada"), tasks: self.tasks.clone() }));
+        if view.tasks && !self.tasks.is_empty() && let Some(id) = self.first_task.clone() {
+            if has_open_tasks(&self.tasks) {
+                let plain: Vec<Item> = items.iter().map(|(_, item)| item.clone()).collect();
+                let slot = active_tasks_slot(&plain);
+                let item_start = items.get(slot).map(|(s, _)| *s)
+                    .unwrap_or_else(|| items.last().map_or(start, |(s, _)| *s));
+                items.insert(slot, (item_start, Item::Tasks { id, tasks: self.tasks.clone() }));
+            } else if let Some((at, task_start)) = tasks_at {
+                items.insert(at, (task_start, Item::Tasks { id, tasks: self.tasks.clone() }));
+            }
         }
         items
     }

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { foldTasks, contarTasks, type Task } from './tasks';
+import { foldTasks, contarTasks, hasOpenTasks, taskColumns, type Task } from './tasks';
 import type { ChatEvent } from './types';
 
 // Helpers no shape REAL medido no transcript (ver o cabeçalho de tasks.ts).
@@ -89,6 +89,46 @@ describe('foldTasks', () => {
     const out = foldTasks([c, update('1', { status: 'coisa-nova-do-futuro' })],
       resultados([[c.tool_use_id!, 'Task #1 created successfully: A']]));
     expect(out[0].status).toBe('pending');
+  });
+
+  it('dobra TodoWrite inteiro (usado pelo update_steps do Antigravity) com skipped e failed', () => {
+    const todo = (todos: Record<string, unknown>[]): ChatEvent => ({
+      id: 'td1', kind: 'tool_use', tool_use_id: 'tu-td1', tool_name: 'TodoWrite',
+      tool_input: { todos },
+    } as ChatEvent);
+    const out = foldTasks([
+      create('antiga'),
+      todo([
+        { content: 'Ler', status: 'completed' },
+        { content: 'Editar', activeForm: 'Editando', status: 'in_progress' },
+        { content: 'Pular', status: 'skipped' },
+        { content: 'Falhou', status: 'failed' },
+      ]),
+    ], resultados([]));
+    expect(out.map((t) => ({ id: t.id, subject: t.subject, activeForm: t.activeForm, status: t.status }))).toEqual([
+      { id: 'todo:0', subject: 'Ler', activeForm: '', status: 'completed' },
+      { id: 'todo:1', subject: 'Editar', activeForm: 'Editando', status: 'in_progress' },
+      { id: 'todo:2', subject: 'Pular', activeForm: '', status: 'skipped' },
+      { id: 'todo:3', subject: 'Falhou', activeForm: '', status: 'failed' },
+    ]);
+    expect(contarTasks(out)).toEqual({ feitas: 2, total: 4 });
+    expect(hasOpenTasks(out)).toBe(true);
+    expect(hasOpenTasks([
+      { id: 'todo:0', subject: 'A', description: '', activeForm: '', status: 'completed' },
+      { id: 'todo:1', subject: 'B', description: '', activeForm: '', status: 'skipped' },
+    ])).toBe(false);
+  });
+});
+
+describe('taskColumns', () => {
+  it('escolhe 1, 2 ou 3 colunas conforme a largura disponível e a quantidade de passos', () => {
+    expect(taskColumns(360, 9)).toBe(1);
+    expect(taskColumns(559, 9)).toBe(1);
+    expect(taskColumns(560, 1)).toBe(1);
+    expect(taskColumns(560, 2)).toBe(2);
+    expect(taskColumns(720, 9)).toBe(2);
+    expect(taskColumns(880, 2)).toBe(2);
+    expect(taskColumns(880, 9)).toBe(3);
   });
 });
 

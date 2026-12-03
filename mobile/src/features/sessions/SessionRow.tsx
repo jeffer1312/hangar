@@ -3,7 +3,7 @@ import { ActionSheetIOS, Platform, Pressable, Text, View, type ViewStyle } from 
 import { MenuView, type NativeActionEvent } from '@react-native-menu/menu';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import * as Haptics from 'expo-haptics';
-import { currentActivity, cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pairExternals, providerName, relativeTime, rotuloEstado, sessionContextPct, tagHex, trimGroupPrefix, untrackedReason, visibleLines, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
+import { cwdParts, intlLocale, isFallenSession, isOrq, loopBadge, pairExternals, providerName, relativeTime, rotuloEstado, sessionContextPct, tagHex, trimGroupPrefix, untrackedReason, visibleLines, worktreeLabel, type AggSession, type PairExternal, type RowLook, type RowPiece, type RowViewLayout } from '@hangar/core';
 import { Chip, type Tone } from '../../ui/Chip';
 import { SessionAvatar } from './SessionAvatar';
 import { HeadlessSignal } from './HeadlessSignal';
@@ -26,6 +26,7 @@ import { AskFill } from '../../ui/AskFill';
 import { accountChip } from './accountChip';
 import { useRowView, type RowFlash } from '../../stores/rowLayout';
 import { lookOf, moreParts, RowLines, type Parts } from './rowParts';
+import { keepSessionSummary } from './keptSummary';
 
 // LOOP_TONE_COLOR do core é CSS var (`var(--accent)`) — não serve em RN; o tom vira `Chip tone`.
 const TOM_DO_LOOP: Record<'ok' | 'warn' | 'attention' | 'muted', Tone> = {
@@ -205,9 +206,11 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   const cwd = cwdParts(s.cwd);
   const loop = loopBadge(s.loop_status, s.loop_iter, s.loop_max);
   const pendingQuestions = s.pending_questions ?? 0;
-  const reply = s.state === 'idle' ? s.last_reply : null;
-  const working = s.state === 'working' ? currentActivity(s, options) ?? s.label : null;
-  const sub = (fallen ? problemLabel(s.problema) : null) ?? s.question ?? (s.state === 'working' ? working : reply) ?? null;
+  const fallenSub = fallen ? problemLabel(s.problema) : null;
+  const kept = fallen ? null : keepSessionSummary(s, options);
+  const sub = fallenSub ?? kept?.text ?? null;
+  const subKind = fallenSub ? 'problem' : kept?.kind ?? null;
+  const openQuestion = Boolean(s.question?.trim());
   const shownName = trim ? trimGroupPrefix(s.name, groupCode) : s.name;
   const engineLabel = !orq && s.provider === 'claude' ? s.engine : null;
   const providerLabel = orq ? null : [providerName(s.provider), engineLabel].filter(Boolean).join(', ');
@@ -270,11 +273,13 @@ export const SessionRow = memo(function SessionRow({ session: s, mostrarServidor
   if (sub) {
     parts.summary = {
       node: <Text
-        style={[styles.sub, styles.subShrink, fallen ? { color: theme.tokens.pill.dead.fg } : s.question ? { color: theme.tokens.pill.input.fg }
-          : s.state === 'working' ? { color: theme.tokens.text.secondary, fontStyle: 'italic' } : { color: muted }]}
+        style={[styles.sub, styles.subShrink, subKind === 'problem' ? { color: theme.tokens.pill.dead.fg }
+          : subKind === 'question' && openQuestion ? { color: theme.tokens.pill.input.fg }
+          : subKind === 'working' && s.state === 'working' ? { color: theme.tokens.text.secondary, fontStyle: 'italic' }
+          : { color: muted }]}
         numberOfLines={lookOf(view, 'summary') === 'two_lines' ? 2 : 1}
       >
-        {reply && !s.question && !fallen ? '◆ ' : ''}
+        {subKind === 'reply' ? '◆ ' : ''}
         {sub}
       </Text>,
       join: 'gap',
