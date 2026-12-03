@@ -256,8 +256,8 @@ pub struct ListBridge {
     /// Listas do dono abertas no hub: o retrato pedido de fora manda a mesma contagem, senão a
     /// pergunta ao Python alternaria de chave e a presença do app mudaria a cada pedido.
     owner_clients: AtomicU32,
-    /// Última rodada em que cada nome estava na lista (e a chave do spec, quando conhecida): sumido há `FORGET_AFTER`, os caches dele saem.
-    seen: Mutex<HashMap<String, (Instant, Option<String>)>>,
+    /// Última rodada em que cada nome estava na lista: sumido há `FORGET_AFTER`, os caches dele saem.
+    seen: Mutex<HashMap<String, Instant>>,
     /// Hubs de conversa para limpar páginas recentes (`RecentPages`) quando uma sessão encerra.
     hubs: std::sync::OnceLock<crate::side::WeakHubs>,
     /// Trava assíncrona = um por vez: quem chega durante a varredura espera e reaproveita o resultado.
@@ -1021,13 +1021,11 @@ impl ListBridge {
     fn prune_gone(&self, rows: &[SessionRow], now: Instant) {
         let mut seen = lock(&self.seen);
         for row in rows {
-            let key = super::links::runtime_key(row.lifecycle_id.as_deref()).map(str::to_owned)
-                .or_else(|| seen.get(&row.name).and_then(|(_, k)| k.clone()));
-            seen.insert(row.name.clone(), (now, key));
+            seen.insert(row.name.clone(), now);
         }
-        let expired: Vec<String> = seen.iter().filter(|(_, (at, _))| now.duration_since(*at) >= FORGET_AFTER).map(|(n, _)| n.clone()).collect();
-        drop(seen);
+        let expired: Vec<String> = seen.iter().filter(|(_, at)| now.duration_since(**at) >= FORGET_AFTER).map(|(n, _)| n.clone()).collect();
         for name in expired {
+            seen.remove(&name);
             self.forget(&name);
         }
     }
@@ -1059,10 +1057,6 @@ impl ListBridge {
         lock(&self.problems).remove(name);
         if let Some(hubs) = self.hubs.get().and_then(crate::side::WeakHubs::upgrade) { hubs.forget_pages(name); }
         crate::dictation::rename_suggestion::forget_pane_key(name);
-        if let Some((_, Some(key))) = lock(&self.seen).remove(name) && let Some(dirs) = self.env.dirs.as_ref() {
-            crate::session_description::forget(&dirs.home, &key);
-            crate::dictation::rename_suggestion::forget(&dirs.home, &key);
-        }
         let c = &self.caches;
         let n = name.to_owned();
         c.resolver.apply({ let n = n.clone(); move |r| r.forget(&n) });
@@ -1072,9 +1066,6 @@ impl ListBridge {
                 d.context.forget(&n);
                 d.agy.forget(&n);
                 d.replies.forget(&n);
-                d.limits.forget(&n);
-                d.refusals.forget(&n);
-                d.stops.forget(&n);
                 d.tools.forget(&n);
             }
         });

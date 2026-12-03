@@ -7,11 +7,15 @@ type LoadedImage = Arc<std::sync::Mutex<Option<Result<Arc<RenderImage>, gpui_kit
 /// Teto em bytes das imagens decodificadas de um documento aberto no leitor.
 const BUDGET: usize = 32 * 1024 * 1024;
 const ERROR_BYTES: usize = 1024;
+/// O leitor pede cada imagem desenhada a cada desenho: a pedida há menos que isso está na tela e não sai, senão
+/// o próximo desenho a buscaria de novo e expulsaria outra, sem fim.
+const IN_USE: Duration = Duration::from_secs(2);
 
 struct Entry {
     loaded: LoadedImage,
     bytes: usize,
     touched: u64,
+    drawn: Instant,
 }
 
 #[derive(Default)]
@@ -26,20 +30,21 @@ struct State {
 pub(super) struct ReaderImages {
     cache: Arc<std::sync::Mutex<State>>,
     budget: usize,
+    in_use: Duration,
     // O servidor tem 8 vagas de leitura e recusa o excedente na hora; a falha ficaria guardada no cache.
     fetches: Arc<tokio::sync::Semaphore>,
 }
 
 impl Default for ReaderImages {
-    fn default() -> Self { Self::with_budget(BUDGET) }
+    fn default() -> Self { Self::with_budget(BUDGET, IN_USE) }
 }
 
 impl ReaderImages {
-    fn with_budget(budget: usize) -> Self {
-        Self { cache: Arc::default(), budget, fetches: Arc::new(tokio::sync::Semaphore::new(4)) }
+    fn with_budget(budget: usize, in_use: Duration) -> Self {
+        Self { cache: Arc::default(), budget, in_use, fetches: Arc::new(tokio::sync::Semaphore::new(4)) }
     }
 
-    fn finish(state: &std::sync::Mutex<State>, budget: usize, key: &str, target: &LoadedImage,
+    fn finish(state: &std::sync::Mutex<State>, budget: usize, in_use: Duration, key: &str, target: &LoadedImage,
         result: Result<Arc<RenderImage>, gpui_kit::ImageCacheError>) {
         let cost = match &result {
             Ok(image) => crate::media::image_bytes(image),
@@ -60,7 +65,7 @@ impl ReaderImages {
         entry.touched = state.tick;
         while state.bytes > budget {
             let Some(victim) = state.entries.iter()
-                .filter(|(k, e)| k.as_str() != key && e.bytes > 0)
+                .filter(|(k, e)| k.as_str() != key && e.bytes > 0 && e.drawn.elapsed() >= in_use)
                 .min_by_key(|(_, e)| e.touched)
                 .map(|(k, _)| k.clone()) else { break };
             if let Some(old) = state.entries.remove(&victim) {
@@ -84,7 +89,7 @@ impl ReaderImages {
     pub fn mapper(&self, document: String, external: bool, root: Option<PathBuf>, api: Option<Api>, name: String,
         runtime: Arc<Runtime>, tx: async_channel::Sender<Envelope>, connection: u64, id: u64)
         -> impl Fn(&gpui_kit::SharedUri) -> Option<ImageSource> + Send + Sync + 'static {
-        let (cache, budget, fetches) = (self.cache.clone(), self.budget, self.fetches.clone());
+        let (cache, budget, in_use, fetches) = (self.cache.clone(), self.budget, self.in_use, self.fetches.clone());
         move |uri| {
             let (path, source) = match url::Url::parse(uri).ok().filter(|url| matches!(url.scheme(), "http" | "https") && url.host_str().is_some()) {
                 Some(url) => (url.to_string(), Source::Remote(url.to_string())),
@@ -104,6 +109,7 @@ impl ReaderImages {
             let tick = state.tick;
             let loaded = if let Some(entry) = state.entries.get_mut(&key) {
                 entry.touched = tick;
+                entry.drawn = Instant::now();
                 entry.loaded.clone()
             } else {
                 let loaded: LoadedImage = Arc::default();
@@ -127,10 +133,10 @@ impl ReaderImages {
                             .await.ok().flatten().ok_or_else(|| tr(UNREADABLE_PICTURE)),
                         Err(error) => Err(error),
                     }.map_err(|error| gpui_kit::ImageCacheError::Io(Arc::new(std::io::Error::other(error))));
-                    Self::finish(&cache_ref, budget, &key_owned, &target, result);
+                    Self::finish(&cache_ref, budget, in_use, &key_owned, &target, result);
                     let _ = tx.send(Envelope { connection, selection: None, payload: Payload::FileView(FileReply::ReaderImageReady(id)) }).await;
                 });
-                state.entries.insert(key, Entry { loaded: loaded.clone(), bytes: 0, touched: tick });
+                state.entries.insert(key, Entry { loaded: loaded.clone(), bytes: 0, touched: tick, drawn: Instant::now() });
                 loaded
             };
             Some(ImageSource::Custom(Arc::new(move |_, _| loaded.lock().ok().and_then(|loaded| loaded.clone()))))
@@ -260,7 +266,7 @@ mod tests {
         for name in ["a.png", "b.png", "c.png"] {
             image::RgbaImage::new(16, 16).save(root.join("docs").join(name)).unwrap(); // 1024 B RGBA cada
         }
-        let images = ReaderImages::with_budget(2048); // cabem 2 de 16×16
+        let images = ReaderImages::with_budget(2048, Duration::ZERO); // cabem 2 de 16×16, nenhuma na tela
         let runtime = Arc::new(Runtime::new().unwrap());
         let (tx, rx) = async_channel::unbounded();
         let mapper = images.mapper("docs/guide.md".into(), false, Some(root.clone()), None, "fixture".into(), runtime.clone(), tx, 1, 7);
@@ -277,6 +283,29 @@ mod tests {
         assert!(state.entries.keys().any(|k| k.ends_with("docs/c.png")));
         assert!(!state.entries.keys().any(|k| k.ends_with("docs/b.png")));
         assert_eq!(state.evicted.len(), 1);
+        drop(state);
+        drop(mapper);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn images_on_screen_stay_even_over_the_budget() {
+        use super::*;
+        let root = std::env::temp_dir().join(format!("hangar-reader-in-use-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("docs")).unwrap();
+        for name in ["a.png", "b.png", "c.png"] {
+            image::RgbaImage::new(16, 16).save(root.join("docs").join(name)).unwrap(); // 1024 B RGBA cada
+        }
+        // Teto de 2 imagens, mas as três foram pedidas pelo desenho agora: nenhuma sai, senão o próximo desenho a relê.
+        let images = ReaderImages::with_budget(2048, Duration::from_secs(3600));
+        let runtime = Arc::new(Runtime::new().unwrap());
+        let (tx, rx) = async_channel::unbounded();
+        let mapper = images.mapper("docs/guide.md".into(), false, Some(root.clone()), None, "fixture".into(), runtime.clone(), tx, 1, 7);
+        let wait = || runtime.block_on(async { tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await.unwrap().unwrap() });
+        for name in ["a.png", "b.png", "c.png"] { assert!(mapper(&name.into()).is_some()); wait(); }
+        let state = images.cache.lock().unwrap();
+        assert_eq!(state.entries.len(), 3);
+        assert!(state.evicted.is_empty());
         drop(state);
         drop(mapper);
         std::fs::remove_dir_all(root).unwrap();

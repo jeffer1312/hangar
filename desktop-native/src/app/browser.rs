@@ -3636,12 +3636,15 @@ impl Hangar {
     }
 
     /// Remove navegadores (locais e remotos) de sessões que saíram de uma lista boa da máquina `server`. A sessão
-    /// aberta e as que estão trocando de conta ficam, pois somem brevemente da lista e voltam.
+    /// aberta e as que estão trocando de conta ou de nome ficam, pois somem brevemente da lista e podem voltar.
     pub(super) fn forget_closed_browsers(&mut self, server: &str, gone: &[String], cx: &mut Context<Self>) {
         if gone.is_empty() { return; }
         let open = self.selected.as_ref().filter(|_| self.open_server() == server).map(|s| s.name.as_str());
-        let moving = |name: &str| self.sidebar.moving.contains_key(&super::sidebar::Target::new(server, name));
-        let keys = closed_browser_keys(server, gone, open, moving);
+        let busy = |name: &str| {
+            let target = super::sidebar::Target::new(server, name);
+            self.sidebar.moving.contains_key(&target) || self.is_renaming(&target)
+        };
+        let keys = closed_browser_keys(server, gone, open, busy);
         for key in keys {
             #[cfg(not(target_os = "macos"))]
             self.drop_browser(&key, cx);
@@ -3654,9 +3657,9 @@ impl Hangar {
 }
 
 /// Chaves `server::name` elegíveis para poda quando `gone` sai da lista da máquina `server`.
-fn closed_browser_keys(server: &str, gone: &[String], open: Option<&str>, moving: impl Fn(&str) -> bool) -> Vec<String> {
+fn closed_browser_keys(server: &str, gone: &[String], open: Option<&str>, busy: impl Fn(&str) -> bool) -> Vec<String> {
     gone.iter()
-        .filter(|name| open != Some(name.as_str()) && !moving(name.as_str()))
+        .filter(|name| open != Some(name.as_str()) && !busy(name.as_str()))
         .map(|name| format!("{server}::{name}"))
         .collect()
 }
@@ -4104,9 +4107,9 @@ mod tab_tests {
     }
 
     #[test]
-    fn closed_browser_keys_skips_open_and_moving_sessions() {
-        let gone = vec!["aberta".to_owned(), "trocando".to_owned(), "fechada".to_owned()];
-        let keys = super::closed_browser_keys("http://127.0.0.1:8765", &gone, Some("aberta"), |n| n == "trocando");
+    fn closed_browser_keys_skips_open_moving_and_renaming_sessions() {
+        let gone = vec!["aberta".to_owned(), "trocando".to_owned(), "renomeando".to_owned(), "fechada".to_owned()];
+        let keys = super::closed_browser_keys("http://127.0.0.1:8765", &gone, Some("aberta"), |n| n == "trocando" || n == "renomeando");
         assert_eq!(keys, vec!["http://127.0.0.1:8765::fechada".to_owned()]);
     }
 }

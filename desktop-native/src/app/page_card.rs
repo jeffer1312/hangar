@@ -418,7 +418,9 @@ impl Pages {
     fn release_warm_if_idle(&mut self) {
         #[cfg(target_os = "linux")]
         {
-            let loading_page = self.views.values().any(|v| v.live && v.page.url.is_none() && !v.collapsed && !v.parked && v.busy);
+            // HTML já chegou e o motor ainda não nasceu também é carregando: o motor sobe no próximo desenho.
+            let loading_page = self.views.values().any(|v| v.live && v.page.url.is_none() && !v.collapsed && !v.parked
+                && (v.busy || (v.html.is_some() && v.running.is_none())));
             if !loading_page { self.warm = None; }
         }
     }
