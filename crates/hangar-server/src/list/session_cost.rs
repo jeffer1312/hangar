@@ -108,10 +108,10 @@ impl SessionCosts {
             let Some(transcript) = row.jsonl.clone().filter(|jsonl| !jsonl.is_empty()) else { continue };
             let entry = entries.entry(transcript.clone()).or_default();
             let version = version(files(&mut entry.listed, Path::new(&transcript)));
-            // Transcript ainda não gravado: nada a contar até ele aparecer, e a versão nova pede a conta.
+            // Transcript ainda não gravado (ou apagado): sem custo, e a versão nova pede a conta quando ele aparecer.
             if version.first().is_some_and(|(_, key)| key.is_none())
                 && matches!(std::fs::metadata(&transcript), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-                row.cost_usd = entry.cost;
+                row.cost_usd = None;
                 live.insert(transcript);
                 continue;
             }
@@ -203,8 +203,12 @@ mod tests {
         let costs = SessionCosts::default();
         costs.bind(collector);
         let mut rows = vec![row("nova", &transcript, None)];
+        lock(&costs.entries).entry(transcript.to_str().unwrap().to_owned()).or_default().cost = Some(1.0);
         costs.fill(&mut rows, true);
-        assert_eq!(rows[0].cost_usd, None);
-        assert!(!lock(&costs.entries)[transcript.to_str().unwrap()].busy, "sem transcript, nenhuma conta na fila");
+        assert_eq!(rows[0].cost_usd, None, "transcript apagado não mostra o custo de antes");
+        let entries = lock(&costs.entries);
+        let entry = &entries[transcript.to_str().unwrap()];
+        // Os três mudam juntos sob a trava quando a conta roda: com a conta pedida, um deles fica marcado.
+        assert!(!entry.busy && entry.done.is_none() && entry.retry_at.is_none(), "sem transcript, nenhuma conta pedida");
     }
 }

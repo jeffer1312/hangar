@@ -327,6 +327,17 @@ fn claude_session_not_written_yet_has_no_cost_and_no_disk_failure() {
 }
 
 #[test]
+fn claude_session_without_transcript_has_no_partial_cost_from_subagents() {
+    let dir = tempfile::tempdir().unwrap();
+    let transcript = dir.path().join("projects/-repo/s1.jsonl");
+    std::fs::create_dir_all(dir.path().join("projects/-repo/s1/subagents")).unwrap();
+    std::fs::write(dir.path().join("projects/-repo/s1/subagents/agent-x.jsonl"), claude_response("b", json!({"output_tokens": 1_000_000}))).unwrap();
+    let areas = AreaMap::load(&dir.path().join("missing-areas.json"));
+    let index = Index::open(&dir.path().join("index")).unwrap();
+    assert!(claude::try_session_rows(&index, &transcript, &areas, &[]).unwrap().is_empty());
+}
+
+#[test]
 fn claude_session_without_rate_has_no_cost() {
     let dir = tempfile::tempdir().unwrap();
     let transcript = dir.path().join("projects/-repo/s1.jsonl");
