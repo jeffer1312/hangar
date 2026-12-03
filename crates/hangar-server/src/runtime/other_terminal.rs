@@ -786,7 +786,7 @@ impl OtherHandle {
                                         let processes = options.processes.clone();
                                         let marked = tokio::task::spawn_blocking(move || {
                                             let path = crate::list::discover_other::agy_ticket_path(&pane, Some(pane_pid), &*processes, &dirs);
-                                            crate::provider_hooks::mark_agy_ticket_cleared(&path)
+                                            crate::provider_hooks::mark_agy_ticket_cleared(&path, None)
                                         }).await;
                                         match marked {
                                             Ok(Ok(())) => {

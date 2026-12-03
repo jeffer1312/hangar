@@ -383,6 +383,8 @@ fn agy_ticket_conversation(pane_id: &str, pid: Option<i64>, procs: &dyn ProcessV
         (_, None) => { warn_limited(pane_id, "list_agy_ticket_refused", "ts"); AgyTicket::Undated }
         (Some(born), Some(ts)) if ts < born - TICKET_SLACK => AgyTicket::Absent,
         _ => match (cleared, sid) {
+            // A statusline limpou um vínculo de vida anterior (agy recém-aberto, ainda sem conversa): não é `/clear`.
+            (true, _) if born.zip(number(data.get("bound_ts"))).is_some_and(|(born, bound)| bound < born - TICKET_SLACK) => AgyTicket::Absent,
             (true, _) => AgyTicket::Cleared,
             (false, Some(sid)) => AgyTicket::Valid(sid.to_owned()),
             (false, None) => AgyTicket::Absent,
@@ -1083,6 +1085,11 @@ mod tests {
         // Bilhete limpo de vida anterior (ts < born) não apaga a conversa retomada na nova vida.
         write(&ticket, &serde_json::json!({"session_id": serde_json::Value::Null, "cleared": true, "ts": 50.0}).to_string());
         assert_eq!(found(&pane), Some(path(RESUMED)), "bilhete limpo antigo não vale na nova vida");
+        // A statusline vazia do agy recém-reaberto limpa o vínculo da vida anterior: o --conversation continua valendo.
+        write(&ticket, &serde_json::json!({"session_id": serde_json::Value::Null, "cleared": true, "ts": 160.0, "bound_ts": 50.0}).to_string());
+        assert_eq!(found(&pane), Some(path(RESUMED)), "limpeza de vínculo de vida anterior não é /clear");
+        write(&ticket, &serde_json::json!({"session_id": serde_json::Value::Null, "cleared": true, "ts": 160.0, "bound_ts": 150.0}).to_string());
+        assert_eq!(found(&pane), None, "limpeza de vínculo desta vida é /clear");
         write(&ticket, &serde_json::json!({"session_id": OTHER, "ts": 150.0}).to_string());
         assert_eq!(found(&AgyPane { born: None, ..pane.clone() }), None, "bilhete sem nascimento para conferir não cai na conversa antiga");
         std::fs::remove_file(&ticket).unwrap();

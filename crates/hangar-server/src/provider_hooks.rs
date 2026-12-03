@@ -284,15 +284,19 @@ fn agy_statusline(input: Result<&[u8], &'static str>) -> ExitCode {
 }
 
 /// Marca o bilhete `.hangar-agy/<pane>.json` como limpo (`/clear`), descartando o vínculo anterior.
-pub(crate) fn mark_agy_ticket_cleared(path: &Path) -> Result<(), &'static str> {
+/// `bound_ts` é o `ts` do bilhete que estava ligado: a descoberta só aceita a limpeza se ele for desta vida do `agy`.
+pub(crate) fn mark_agy_ticket_cleared(path: &Path, bound_ts: Option<f64>) -> Result<(), &'static str> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|_| "marker_directory_failed")?;
     }
-    let payload = json!({
+    let mut payload = json!({
         "session_id": Value::Null,
         "cleared": true,
         "ts": timestamp(),
     });
+    if let Some(bound) = bound_ts {
+        payload["bound_ts"] = json!(bound);
+    }
     crate::runtime::queue::atomic_write(
         path,
         &serde_json::to_vec(&payload).map_err(|_| "marker_encoding_failed")?,
@@ -317,7 +321,9 @@ fn clear_agy_ticket_if_empty(value: &Value, base: &Path, pane: Option<&str>, psm
     let existing = serde_json::from_slice::<Value>(&raw).map_err(|_| "agy_ticket_unreadable")?;
     let had_session = existing["session_id"].as_str().is_some_and(|s| !s.is_empty());
     if !had_session { return Ok(()); }
-    mark_agy_ticket_cleared(&path)
+    // A statusline também chega vazia logo que o `agy` abre, antes de retomar a conversa: o `ts` do bilhete diz
+    // à descoberta se o vínculo limpo era desta vida ou de uma anterior.
+    mark_agy_ticket_cleared(&path, existing["ts"].as_f64())
 }
 
 fn write_kimi(

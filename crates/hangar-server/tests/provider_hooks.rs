@@ -1774,6 +1774,7 @@ fn provider_hooks_agy_statusline_records_the_quota_and_prints_nothing() {
     let after: Value = serde_json::from_slice(&std::fs::read(&ticket_path).unwrap()).unwrap();
     assert_eq!(after["cleared"], true, "statusline sem conversation_id deve marcar o bilhete como limpo: {after}");
     assert!(after["session_id"].is_null());
+    assert_eq!(after["bound_ts"], before["ts"], "a marca guarda de quando era o vínculo limpo: {after}");
     // A conversa nova após /clear sobrescreve o bilhete limpo sem registrar falso erro `agy_ticket_unreadable`.
     let next_id = "ad3c395b-2111-43db-921a-7e4ae4322624";
     let next_hook = json!({
