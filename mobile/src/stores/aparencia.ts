@@ -22,6 +22,8 @@ export type Leitura = 'auto' | 'none' | 'text' | 'sheet';
 /** Como a chamada de ferramenta aparece na conversa (ToolLook do Rust). */
 export type Ferramentas = 'classic' | 'chips' | 'tree' | 'terminal' | 'claudeDesktop';
 export type DestaquePergunta = 'accent' | 'amber';
+/** Letras para responder às perguntas do agente: `subtle` é o botão cinza, só a letra. */
+export type AnswerButtons = 'subtle' | 'prominent';
 /** Gaveta da tela inicial: sessões agrupadas ou conversas (vivas e fechadas) por recência. */
 export type Organizar = 'sessions' | 'conversations';
 export type HomeScreen = 'sessions' | 'newConversation';
@@ -32,6 +34,7 @@ const PALETAS: Paleta[] = ['classic', 'neutral'];
 const LEITURAS: Leitura[] = ['auto', 'none', 'text', 'sheet'];
 const FERRAMENTAS: Ferramentas[] = ['classic', 'chips', 'tree', 'terminal', 'claudeDesktop'];
 const DESTAQUES: DestaquePergunta[] = ['accent', 'amber'];
+const ANSWER_BUTTONS: AnswerButtons[] = ['subtle', 'prominent'];
 const AGRUPAR: GroupBy[] = ['none', 'server', 'project'];
 const ORGANIZAR: Organizar[] = ['sessions', 'conversations'];
 const HOME_SCREENS: HomeScreen[] = ['sessions', 'newConversation'];
@@ -58,6 +61,7 @@ const K_FERRAMENTAS = 'aparencia.ferramentas';
 const K_TAREFAS = 'aparencia.tarefas';
 const K_GRAFICO = 'aparencia.graficoTabela';
 const K_DESTAQUE_PERGUNTA = 'aparencia.destaquePergunta';
+const K_ANSWER_BUTTONS = 'aparencia.answerButtons';
 
 // Padrões do Rust (appearance.rs DEFAULT), salvo onde o celular já tinha comportamento próprio:
 // Árvore era o único desenho das ferramentas aqui e o botão Gráfico sempre aparecia.
@@ -220,6 +224,8 @@ interface Aparencia {
   setGraficoTabela: (v: boolean) => void;
   destaquePergunta: DestaquePergunta;
   setDestaquePergunta: (v: DestaquePergunta) => void;
+  answerButtons: AnswerButtons;
+  setAnswerButtons: (v: AnswerButtons) => void;
   /** "Estilo: Compacto": texto, entrelinha, código, coluna e ferramentas em Árvore. */
   aplicarCompacto: () => void;
   /** "Voltar ao padrão" do Rust: não mexe em tema, paleta, fundo nem no jeito da conversa. */
@@ -358,6 +364,8 @@ export const useAparencia = create<Aparencia>((set, get) => {
     setGraficoTabela: (v) => { prefs.set(K_GRAFICO, v); set({ graficoTabela: v }); },
     destaquePergunta: lerOpcao(K_DESTAQUE_PERGUNTA, DESTAQUES, 'accent'),
     setDestaquePergunta: (v) => { prefs.set(K_DESTAQUE_PERGUNTA, v); set({ destaquePergunta: v }); },
+    answerButtons: lerOpcao(K_ANSWER_BUTTONS, ANSWER_BUTTONS, 'prominent'),
+    setAnswerButtons: (v) => { prefs.set(K_ANSWER_BUTTONS, v); set({ answerButtons: v }); },
     aplicarCompacto: () => {
       get().setFerramentas('tree');
       get().setConversa(CONVERSA_COMPACTA);

@@ -10,6 +10,7 @@ import { DraftSaveError, uploadAttachment, type UploadedFields } from '../stores
 import { Icon } from '../ui/Icon';
 import * as m from '../paraglide/messages';
 import { chatStore, filaCount as filaCountOf, submitConversationDraft, isSubmitting, settleDelivered } from '../stores/chat';
+import { recoverLetteredPicks } from '../stores/letteredPicks';
 import { abandonUnknownAttempt, attachInsert, confirmFirstInput, firstInputMessage, readFirstInput, sendFirstInput, useNewConversation, withAttach } from '../stores/newConversation';
 import { useSessions } from '../stores/sessions';
 import { clearDraft, clearRecoverableDraft, draftOfAnotherSession, sameLifeOwner, readDraft, readRecoverableDraft, resolveDraftTranscript, removeDraftRecording, pendingMediaUpload, reusableUploadPath, withoutUpload, writeDraft, writeRecoverableDraft, clearDictation, readDictation, writeDictation, recoverDictation, applyReadyDictation, associateDictationTranscript, type ConversationDraft, type DraftAttachment, type DictationDraft } from '../stores/drafts';
@@ -42,6 +43,7 @@ import { AttachSheet } from '../ui/AttachSheet';
 import { AttachmentPreview } from '../ui/AttachmentPreview';
 import { ContextRefTray } from '../ui/ContextRefTray';
 import { CiteReplyModal } from './CiteReplyModal';
+import { useComposerSend } from './composerSend';
 import { composeWithContextRefs, refsForMessage, splitContextRefs } from '@hangar/core';
 import { contextRefsKey, contextRefsSnapshot, removeSentContextRefs, useContextRefsFor, type DraftContextRef } from '../stores/contextRefs';
 import type { PastedFile } from '@mattermost/react-native-paste-input';
@@ -445,6 +447,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       setText(next);
       setSubmission(null);
       setDraftIssue('');
+      // As letras do envio voltam com o texto dele: sem elas, o próximo toque poria a resposta de novo.
+      recoverLetteredPicks(origin.serverId, origin.name, latest.submission.text);
     } catch (e) {
       setDraftIssue(e instanceof Error ? e.message : m.draft_write_error());
     }
@@ -568,6 +572,8 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
   }, [origin, persistText, setPendingAttachments]);
   const [sending, setSending] = useState(false);
   const sendingRef = useRef(false);
+  // O envio pedido pelo "Enviar respostas" das letras: só ele lê se a mensagem saiu.
+  const sentOkRef = useRef(false);
   const [uploading, setUploading] = useState(false);
   const steeringRef = useRef(false);
   const [steering, setSteering] = useState(false);
@@ -891,6 +897,7 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       } else {
         await sendText(finalText, sentRevision, true, timing ?? null, fallbackNotice);
       }
+      sentOkRef.current = true;
       removeSentContextRefs(refsKey, sentRefs);
       setBar(null);
       // Só saem os enviados: colar durante o envio acrescenta um que ainda espera a vez.
@@ -919,6 +926,30 @@ export function Composer({ serverId, name, draft, returned, onReturnedAdopted, s
       sendingRef.current = false;
     }
   }, [text, sending, uploading, chat, sendText, limparUndo, cancelarAuto, pendingAttachments, setPendingAttachments, serverId, name, firstInputId, pairPeers, sendToPair, persistText, persistDraft, origin, submissionBlocksSend, isClaude, setBar, queueEdit, navigation, refs, refsKey, deliveryTiming, jevFallback, startUpload, recordUpload, reducedMotion]);
+
+  // O "Enviar respostas" das letras usa este mesmo Enviar, com o que estiver no campo. Em edição da fila o botão
+  // do campo é o Atualizar: aí as letras ficam sem o Enviar.
+  const handleSendRef = useRef(handleSend);
+  useEffect(() => { handleSendRef.current = handleSend; }, [handleSend]);
+  const sendForAnswers = useCallback(async () => {
+    sentOkRef.current = false;
+    await handleSendRef.current();
+    return sentOkRef.current;
+  }, []);
+  useEffect(() => {
+    const route = `${serverId}::${name}`;
+    const mine = useComposerSend.getState()[route]?.send === sendForAnswers;
+    if (queueEdit) {
+      if (mine) useComposerSend.setState((s) => { const { [route]: _gone, ...rest } = s; return rest; }, true);
+      return;
+    }
+    useComposerSend.setState({ [route]: { text, send: sendForAnswers } });
+  }, [serverId, name, text, queueEdit, sendForAnswers]);
+  useEffect(() => () => {
+    const route = `${serverId}::${name}`;
+    if (useComposerSend.getState()[route]?.send !== sendForAnswers) return;
+    useComposerSend.setState((s) => { const { [route]: _gone, ...rest } = s; return rest; }, true);
+  }, [serverId, name, sendForAnswers]);
 
   // auto-envio: contagem de 3s
   const iniciarAuto = useCallback(

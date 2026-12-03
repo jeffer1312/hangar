@@ -622,6 +622,7 @@ impl Hangar {
         if questions.is_empty() { return None; }
         let picks = self.selected_key().and_then(|key| self.lettered_picks.get(&key)).filter(|p| p.message == id)
             .map(|p| p.picks.clone()).unwrap_or_default();
+        let send = self.lettered_send(id, &questions.iter().map(|q| q.number).collect::<Vec<_>>(), &picks, cx);
         let lines = questions.into_iter().map(|question| {
             let number = question.number;
             lettered_line(number, question.letters.into_iter().map(|letter| {
@@ -630,7 +631,7 @@ impl Hangar {
                     .on_click(cx.listener(move |this, _, window, cx| this.pick_letter(message.clone(), number, letter, window, cx)))
             }))
         });
-        Some(div().flex().flex_col().gap(px(4.)).children(lines).into_any_element())
+        Some(div().flex().flex_col().gap(px(4.)).children(lines).children(send).into_any_element())
     }
 
     /// A resposta em trechos, cada pergunta seguida das letras dela; nada quando ela não tem perguntas.
@@ -639,6 +640,7 @@ impl Hangar {
         if cuts.is_empty() { return None; }
         let picks = self.selected_key().and_then(|key| self.lettered_picks.get(&key)).filter(|p| p.message == id)
             .map(|p| p.picks.clone()).unwrap_or_default();
+        let numbers: Vec<Option<u8>> = cuts.iter().map(|(_, q)| q.number).collect();
         // A resposta inteira desenhada antes (turno em andamento) não fica de sobra: a citação procuraria nela.
         self.rich.remove(id);
         let mut out = Vec::new();
@@ -666,7 +668,21 @@ impl Hangar {
             }
             from = end;
         }
+        out.extend(self.lettered_send(id, &numbers, &picks, cx));
         Some(out)
+    }
+
+    /// "Enviar respostas" no fim da resposta, só com todas as perguntas marcadas e texto no composer: manda o que está
+    /// nele pelo mesmo Enviar dele.
+    /// Sem prévia do rascunho: o composer logo abaixo já mostra o que sai, e a linha não muda de altura ao digitar.
+    fn lettered_send(&mut self, id: &str, numbers: &[Option<u8>], picks: &std::collections::BTreeMap<Option<u8>, char>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !crate::lettered_questions::all_picked(numbers, picks) { return None; }
+        // Rascunho apagado: o botão mandaria nada.
+        self.lettered_send_empty = self.composer.read(cx).value().trim().is_empty();
+        if self.lettered_send_empty { return None; }
+        let button = Button::new(SharedString::from(format!("lettered-send-{id}"))).primary().small().label(tr("lettered_send"))
+            .on_click(cx.listener(|this, _, window, cx| this.submit(false, false, window, cx)));
+        Some(div().flex().items_center().pt(px(2.)).child(button).into_any_element())
     }
 
     /// Marca, troca ou desmarca a letra e põe a resposta montada no começo do composer.
@@ -699,22 +715,37 @@ impl Hangar {
     }
 }
 
-/// Uma linha de letras: o número da pergunta e os botões dela. A conversa e a miniatura das novidades desenham a mesma.
+fn prominent_letters() -> bool { appearance::get().answer_buttons == appearance::AnswerButtons::Prominent }
+
+/// Uma linha de letras: o número da pergunta e os botões dela, e no Destacado o "Responder:" antes deles. A conversa e
+/// a miniatura das novidades desenham a mesma.
 pub(crate) fn lettered_line(number: Option<u8>, buttons: impl IntoIterator<Item = Button>) -> Div {
     div().flex().flex_wrap().items_center().gap(px(6.))
         .when_some(number, |el, n| el.child(div().min_w(px(18.)).text_sm().text_color(theme::muted()).child(format!("{n}."))))
+        .when(prominent_letters(), |el| el.child(div().text_sm().text_color(theme::muted()).child(tr("lettered_reply"))))
         .children(buttons)
 }
 
 /// O botão de uma letra, sem o clique: `on` é a escolhida.
 pub(crate) fn lettered_button(message: &str, number: Option<u8>, letter: char, on: bool, cx: &App) -> Button {
     let choice = format!("{}{letter}", number.map(|n| n.to_string()).unwrap_or_default());
-    Button::new(SharedString::from(format!("lettered-{message}-{choice}")))
+    let id = SharedString::from(format!("lettered-{message}-{choice}"));
+    let label = tr("lettered_answer").replace("{choice}", &choice);
+    if prominent_letters() {
+        let accent = theme::accent();
+        // Escolhida: cheia na cor de destaque, com a tinta que lê sobre ela.
+        let (fill, ink, hover) = if on { (accent, theme::on_accent(), accent) } else { (accent.opacity(0.12), accent, accent.opacity(0.2)) };
+        return Button::new(id)
+            .custom(ButtonCustomVariant::new(cx).color(fill).foreground(ink).hover(hover).active(if on { accent } else { accent.opacity(0.28) }))
+            .small().h(px(30.)).min_w(px(36.)).rounded(px(8.)).border_1().border_color(if on { accent } else { accent.opacity(0.55) })
+            .font_weight(FontWeight::SEMIBOLD).selected(on).label(letter.to_string()).accessibility_label(label);
+    }
+    Button::new(id)
         .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent() } else { theme::boxed() })
             .foreground(if on { theme::accent_text() } else { theme::text() }).hover(theme::hover()).active(theme::hover()))
         .small().min_w(px(32.)).rounded(px(6.)).border_1().border_color(if on { theme::accent() } else { theme::border_strong() })
         .selected(on).label(letter.to_string())
-        .accessibility_label(tr("lettered_answer").replace("{choice}", &choice))
+        .accessibility_label(label)
 }
 
 /// As linhas `from..to` recortadas da fonte, sem o terminador da última (`\n` ou `\r\n`). `starts` é o começo de

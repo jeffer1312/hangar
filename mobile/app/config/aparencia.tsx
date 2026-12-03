@@ -30,6 +30,7 @@ import {
   CONVERSA_COMPACTA,
   leituraEmVigor,
   useAparencia,
+  type AnswerButtons,
   type DestaquePergunta,
   type Ferramentas,
   type Fundo,
@@ -90,6 +91,7 @@ export default function Aparencia() {
   const tarefas = useAparencia((s) => s.tarefas);
   const graficoTabela = useAparencia((s) => s.graficoTabela);
   const destaquePergunta = useAparencia((s) => s.destaquePergunta);
+  const answerButtons = useAparencia((s) => s.answerButtons);
   const organizar = useAparencia((s) => s.organizar);
   const homeScreen = useAparencia((s) => s.homeScreen);
   const placement = useTabletPrefs((s) => s.placement);
@@ -170,6 +172,10 @@ export default function Aparencia() {
   const DESTAQUES: ReadonlyArray<Option<DestaquePergunta>> = [
     { v: 'accent', label: m.native_settings_ask_highlight_accent() },
     { v: 'amber', label: m.native_settings_ask_highlight_amber() },
+  ];
+  const ANSWER_BUTTONS: ReadonlyArray<Option<AnswerButtons>> = [
+    { v: 'subtle', label: m.mobile_settings_answer_buttons_subtle() },
+    { v: 'prominent', label: m.mobile_settings_answer_buttons_prominent() },
   ];
   const HOME_SCREENS: ReadonlyArray<Option<HomeScreen>> = [
     { v: 'sessions', label: m.home_open_app_sessions() },
@@ -508,6 +514,14 @@ export default function Aparencia() {
             value={destaquePergunta}
             onChange={(v) => ap().setDestaquePergunta(v)}
             label={m.native_settings_ask_highlight()}
+          />
+        </SettingsRow>
+        <SettingsRow title={m.mobile_settings_answer_buttons()} description={m.mobile_settings_answer_buttons_desc()}>
+          <Segmented
+            options={ANSWER_BUTTONS}
+            value={answerButtons}
+            onChange={(v) => ap().setAnswerButtons(v)}
+            label={m.mobile_settings_answer_buttons()}
           />
         </SettingsRow>
         <SettingsRow title={m.aparencia_organizar_sessoes()} description={m.aparencia_organizar_dica()}>
