@@ -15,14 +15,8 @@ const CALLBACK_ENCODED: &str = "redirect_uri=https%3A%2F%2Fantigravity.google%2F
 const TAIL_LINES: usize = 8;
 
 /// Argumentos e ambiente do processo de login: sem tela, nada abre navegador na máquina.
-pub fn command(mut env: ProcessEnv) -> (Vec<String>, ProcessEnv) {
-    for key in ["DISPLAY", "WAYLAND_DISPLAY"] {
-        if !env.unset.iter().any(|k| k == key) { env.unset.push(key.to_owned()); }
-    }
-    env.unset.retain(|k| k != "BROWSER");
-    env.set.retain(|(k, _)| k != "BROWSER");
-    env.set.push(("BROWSER".to_owned(), "true".to_owned()));
-    (vec!["acp".to_owned(), "--login".to_owned()], env)
+pub fn command(env: ProcessEnv) -> (Vec<String>, ProcessEnv) {
+    (vec!["acp".to_owned(), "--login".to_owned()], env.without_browser())
 }
 
 /// O link de login numa linha da saída, se for o do Google com volta para a página do Antigravity.

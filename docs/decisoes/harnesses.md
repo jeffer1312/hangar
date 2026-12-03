@@ -104,9 +104,13 @@ só aponta para cá); a medição que sustenta cada uma mora na entrada de mesmo
   cada mudança de estado e o comando grava `hangar-quota.json` na pasta da conta sem imprimir nada; a lista
   de cotas lê esse arquivo a cada pedido, e janela com `reset_time` vencido volta zerada. Statusline da
   pessoa fica, e a conta fica sem cota. O `agy -p /usage --output-format json` (`hangar-antigravity/src/usage.rs`)
-  grava no mesmo arquivo, só a pedido: as rotas `/api/cotas` e `/api/credenciais` com a leitura guardada mais velha
-  que 1 min (esperam até 3 s antes de responder), o Atualizar (`forcar`; de novo só depois de 5 s) e o fim de turno do
-  `agy acp` da conta padrão. A leitura interna de cotas (sonho, abertura, troca de conta) só lê o arquivo. Uma chamada por vez no servidor (trava
+  grava no mesmo arquivo, só a pedido: o Atualizar das rotas `/api/cotas` e `/api/credenciais` (`forcar`; espera até
+  3 s antes de responder; de novo só depois de 5 s), a troca por limite com a leitura guardada mais velha que 1 min e o
+  fim de turno do `agy acp` da conta padrão. A leitura comum dessas rotas só lê o arquivo: a pílula de conta do nativo
+  as relê a cada 5 min, e o `/usage` nelas virava consulta por relógio. A leitura interna de cotas (sonho, abertura,
+  troca de conta) também só lê o arquivo. Toda consulta do `agy` em segundo plano (`--version`, `models`, `/usage`,
+  logout) roda sem tela e com `BROWSER` mudo (`ProcessEnv::without_browser`): sem login guardado o `agy` abria o
+  login do Google no navegador da máquina sozinho; quem pede login é a pessoa, pela tela de contas. Uma chamada por vez no servidor (trava
   em memória do processo; sem ser o Atualizar, quem pede com outra em curso não espera); falha também espera 1 min,
   contado do fim dela; `agy` abaixo de `version::MIN` ou sem versão lida não recebe o `/usage`; nunca por relógio próprio. O grupo do Gemini
   vira `5h`/`7d` gerais e os outros grupos janelas por modelo (sem ele, todos ficam por modelo); sair da conta pelo
@@ -1622,8 +1626,8 @@ Medido no `agy` 1.5.16, Linux, em sessões abertas pelo Hangar desta máquina.
   `/usage` (tópicos 203283 e 203779, 23/11) são de antes da mudança e de conta sem selo de funcionário; a mesma
   conta disse em 12/11 (tópico 199703) que `/usage` a pedido, ao abrir a tela, é permitido e por relógio não. O
   único funcionário com selo (chunduriv, tópico 185992, 30/09) excluiu só "unattended high-frequency polling loop".
-- **Desenho:** o `/usage` roda só por ação de alguém (tela que lê cotas ou credenciais, Atualizar, fim de turno do
-  `agy acp`), com a leitura de menos de 1 min reaproveitada e uma chamada por vez, e só com o `agy` na versão mínima do
+- **Desenho:** o `/usage` roda só por ação de alguém (Atualizar, fim de turno do `agy acp`; abrir a tela só lê o
+  arquivo desde 03/12, porque a pílula do nativo relê as credenciais a cada 5 min), com a leitura de menos de 1 min reaproveitada e uma chamada por vez, e só com o `agy` na versão mínima do
   Hangar: antes da 1.1.11 o `-p "/usage"` iria ao modelo como pedido. A changelog do CLI 1.1.11 diz
   que o `-p "/usage"` responde sem turno, sem gastar cota e sem deixar conversa. O `agy acp` não traz a cota da
   conta (o `usage_update` é só a janela de contexto). Ler o token do `agy` e chamar a API de cota do Google
