@@ -599,9 +599,10 @@ impl Hangar {
                     let choice = format!("{}{letter}", number.map(|n| n.to_string()).unwrap_or_default());
                     let message = id.to_owned();
                     Button::new(SharedString::from(format!("lettered-{id}-{choice}")))
-                        .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent_dim() } else { theme::boxed() })
-                            .foreground(if on { theme::accent_text() } else { theme::muted() }).hover(theme::hover()).active(theme::hover()))
-                        .small().rounded(px(6.)).selected(on).label(letter.to_string())
+                        .custom(ButtonCustomVariant::new(cx).color(if on { theme::accent() } else { theme::boxed() })
+                            .foreground(if on { theme::accent_text() } else { theme::text() }).hover(theme::hover()).active(theme::hover()))
+                        .small().min_w(px(32.)).rounded(px(6.)).border_1().border_color(if on { theme::accent() } else { theme::border_strong() })
+                        .selected(on).label(letter.to_string())
                         .accessibility_label(tr("lettered_answer").replace("{choice}", &choice))
                         .on_click(cx.listener(move |this, _, window, cx| this.pick_letter(message.clone(), number, letter, window, cx)))
                 }))
