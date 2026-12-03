@@ -114,7 +114,7 @@ export const VALUES: Record<string, Record<string, string>> = {
     unbound_live_missing: "ator ainda sem estado", unbound_live_error: "ator com erro", unbound_binding_missing: "estado sem vínculo",
     unbound_binding_key: "vínculo de outra chave", unbound_binding_generation: "vínculo de outra geração",
     conversation_mismatch: "vínculo de outra conversa", life_mismatch: "estado de outra vida",
-    live_binding_changed: "estado do ator de outra vida", display_unconfirmed: "estado do ator sem confirmação" },
+    live_binding_changed: "estado do ator de outra vida" },
   result: { updated: "atualizou", updated_manual: "atualizou (à mão)", up_to_date: "já estava em dia", failed: "falhou" },
   step: { download: "baixar", swap: "trocar a versão", steps: "rodar os passos", restart: "reiniciar", other: "outra" },
   route: { principal: "endereço principal", rede_local: "rede local", tailscale: "Tailscale", connect: "Hangar Connect",

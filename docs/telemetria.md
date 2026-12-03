@@ -321,10 +321,12 @@ processo que morreu (`lock_abandoned`), causas fechadas de domínio (`empty_file
 `env_invalid`, `file_changed`, `file_displaced`, `not_migrated`, `config_unreadable`, `accounts_unavailable`,
 `target_unavailable`, recusas `queue_*` da fila do runtime e classes de divergência do psmux) e o status HTTP de erro (`http_404`, `http_503`; os outros como `http_4xx` e
 `http_5xx`). O `state_feed_binding_unavailable` (o estado de uma sessão aberta não provou a conversa) diz qual conferência
-recusou: sem entrada da sessão no registro (`no_runtime_entry`), as recusas `unbound_*` da entrada (as mesmas da tabela
-acima), vínculo de outra conversa (`conversation_mismatch`), de outra vida do Pi, omp, Kimi ou Antigravity
-(`life_mismatch`), a vista do ator de outra vida que a do registro (`live_binding_changed`) ou a vista do ator sem o retrato
-do registro que a confirme (`display_unconfirmed`). Sessão Claude sem terminal parada (sem entrada no registro) ou abrindo (sem estado do ator) não conta. Aviso que traz o erro só como texto sai `other`. Só esses nomes saem: a mensagem, o texto do erro, os
+recusou: sem entrada da sessão no registro (`no_runtime_entry`), a recusa da entrada (`unbound_duplicate_name`,
+`unbound_terminal_stale`, `unbound_conversation_empty`, `unbound_live_error`, `unbound_binding_key`,
+`unbound_binding_generation`, como na tabela acima), estado do ator sem vínculo (`unbound_binding_missing`, também do Pi,
+omp, Kimi e Antigravity), vínculo de outra conversa (`conversation_mismatch`), de outra vida do Pi, omp, Kimi ou
+Antigravity (`life_mismatch`) ou a vista do ator de outra vida que a do registro (`live_binding_changed`). Sessão Claude
+sem terminal abrindo (entrada sem estado do ator), parada ou encerrada com erro (fora do registro) não conta. Aviso que traz o erro só como texto sai `other`. Só esses nomes saem: a mensagem, o texto do erro, os
 outros campos e o nome da sessão nunca são lidos.
 
 ### Falhas e trilha

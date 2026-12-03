@@ -944,7 +944,7 @@ pub const WARN_CAUSES: &[&str] = &[
     "cli_failed", "empty_servers", "non_utf8", "crlf", "trailing_newline", "line_count", "order", "field_diff",
     "no_runtime_entry", "unbound_duplicate_name", "unbound_terminal_stale", "unbound_conversation_empty",
     "unbound_live_missing", "unbound_live_error", "unbound_binding_missing", "unbound_binding_key",
-    "unbound_binding_generation", "conversation_mismatch", "life_mismatch", "live_binding_changed", "display_unconfirmed",
+    "unbound_binding_generation", "conversation_mismatch", "life_mismatch", "live_binding_changed",
     "http_400", "http_401", "http_403", "http_404", "http_405", "http_408", "http_409", "http_410", "http_413",
     "http_422", "http_429", "http_4xx", "http_500", "http_501", "http_502", "http_503", "http_504", "http_5xx",
     "other",

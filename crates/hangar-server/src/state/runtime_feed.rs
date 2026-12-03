@@ -236,11 +236,14 @@ impl RuntimeFeed {
             }),
             _ => None,
         };
-        let runtime_binding = runtime_check.clone().and_then(Result::ok);
+        let runtime_refusal = runtime_check.as_ref().and_then(|check| check.as_ref().err().copied());
+        let runtime_binding = runtime_check.and_then(Result::ok);
         let value = self.live.as_mut().map(|rx| rx.borrow_and_update().clone());
-        // Sessão parada (sem entrada) ou abrindo (entrada sem estado do ator): sem vínculo é o normal dela.
-        if let Some(Err(cause)) = runtime_check
-            && (matches!(value, Some(Some(_))) || !matches!(cause, "no_runtime_entry" | "unbound_live_missing"))
+        // Normal, não aviso: abrindo (entrada sem estado do ator) e, sem ator em pé, a sessão parada ou
+        // encerrada com erro (fora do registro; o erro já sai na tela).
+        let actor_up = matches!(&value, Some(Some(live)) if live.error.is_none());
+        if let Some(cause) = runtime_refusal
+            && cause != "unbound_live_missing" && (actor_up || cause != "no_runtime_entry")
             && crate::warn_limit::allow(Some(&self.name), "state_feed_binding_unavailable") {
             let cause = hangar_core::warn_cause::WarnCause::new(cause);
             tracing::warn!(session = self.name.as_str(), code = "state_feed_binding_unavailable",
@@ -304,7 +307,9 @@ impl RuntimeFeed {
                 let state = if !live_binding_changed && own && let Some((code, message)) = &live.error {
                     feed_problem(&self.name, self.headless, code, message)
                 } else {
-                    let cause = if live_binding_changed { "live_binding_changed" } else { view_cause(live.binding.as_ref()).unwrap_or("display_unconfirmed") };
+                    let cause = if live_binding_changed { "live_binding_changed" } else {
+                        view_cause(live.binding.as_ref()).or(runtime_refusal).unwrap_or("other")
+                    };
                     return unproven("state_feed_binding_unavailable", Some(cause), "o estado não prova a conversa atual");
                 };
                 (state, Default::default())
@@ -932,39 +937,40 @@ mod tests {
     }
     impl Log { fn text(&self) -> String { String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned() } }
 
-    /// O log desta thread e o contador `server_warn` da telemetria, como no servidor.
+    /// O log desta thread: o assinante é só dela, nada de outro teste entra.
     fn capture_warnings() -> (Log, tracing::subscriber::DefaultGuard) {
-        use tracing_subscriber::layer::SubscriberExt;
-        crate::telemetry_hooks::installed_for_test();
         let log = Log::default();
         let writer = log.clone();
-        let subscriber = tracing_subscriber::registry()
-            .with(tracing_subscriber::fmt::layer().without_time().with_ansi(false).with_writer(move || writer.clone()))
-            .with(crate::telemetry_hooks::WarnCounter);
+        let subscriber = tracing_subscriber::fmt().without_time().with_ansi(false).with_writer(move || writer.clone()).finish();
         (log, tracing::subscriber::set_default(subscriber))
     }
 
-    /// Causas contadas em `server_warn` para `state_feed_binding_unavailable`.
-    fn binding_warn_causes() -> Vec<String> {
-        crate::telemetry_hooks::installed_for_test().counters().into_iter()
-            .filter(|c| c.event == hangar_telemetry::events::Event::ServerWarn.as_str()
-                && c.dims.get("code").map(String::as_str) == Some("state_feed_binding_unavailable"))
-            .filter_map(|c| c.dims.get("cause").cloned()).collect()
+    fn binding_log(log: &Log) -> Vec<String> {
+        log.text().lines().filter(|line| line.contains("code=\"state_feed_binding_unavailable\"")).map(str::to_owned).collect()
     }
 
-    /// Claude parado não tem ator nem entrada no registro: é o normal dele, não vínculo perdido.
+    /// Claude parado não tem ator nem entrada no registro: é o normal dele, não vínculo perdido. O
+    /// ator que volta sem entrada avisa pelo mesmo ponto, o que prova que o log captura o aviso.
     #[tokio::test]
     async fn parked_claude_does_not_warn_that_the_binding_is_unavailable() {
+        use crate::interactions::InteractionBinding;
         let f = fixture_of("parked-no-warn", Provider::ClaudeHeadless, None);
         let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("feed-parked-no-warn".into()));
+        let (tx, rx) = channel(None);
         let (log, _guard) = capture_warnings();
-        let mut feed = RuntimeFeed::new(&f.lease.hub, Some(registry.live("parked-no-warn")), f.published.clone(), None)
-            .with_registry(Some(registry));
+        let mut feed = RuntimeFeed::new(&f.lease.hub, Some(rx), f.published.clone(), None).with_registry(Some(registry));
         assert!(feed.round().await);
-        assert!(!log.text().contains("state_feed_binding_unavailable"), "{}", log.text());
+        assert!(binding_log(&log).is_empty(), "{}", log.text());
+        tx.send_replace(Some(Arc::new(LiveState { error: Some(("cano_saiu".into(), "a vida acabou".into())), ..live("idle") })));
+        assert!(feed.round().await);
+        assert!(binding_log(&log).is_empty(), "encerrada com erro, fora do registro: {}", log.text());
+        let binding = InteractionBinding { key: "k".into(), conversation: "sid".into(), generation: 1 };
+        tx.send_replace(Some(Arc::new(LiveState { binding: Some(binding), ..live("working") })));
+        assert!(feed.round().await);
+        assert!(binding_log(&log).iter().any(|line| line.contains("cause=no_runtime_entry")), "{}", log.text());
     }
 
-    /// Ator vivo sem entrada no registro: o aviso da rodada e o estado não provado dizem a causa fechada.
+    /// Ator vivo sem entrada no registro: o aviso da rodada e o estado não provado levam a causa do registro.
     #[tokio::test]
     async fn unproven_claude_binding_reports_its_closed_cause() {
         use crate::interactions::InteractionBinding;
@@ -972,13 +978,12 @@ mod tests {
         let registry = Arc::new(crate::runtime::gateway::RuntimeRegistry::new("feed-unbound-cause".into()));
         let binding = InteractionBinding { key: "k".into(), conversation: "sid".into(), generation: 1 };
         let (_tx, rx) = channel(Some(LiveState { binding: Some(binding), ..live("working") }));
-        let (_log, _guard) = capture_warnings();
+        let (log, _guard) = capture_warnings();
         let mut feed = RuntimeFeed::new(&f.lease.hub, Some(rx), f.published.clone(), None).with_registry(Some(registry));
         assert!(feed.round().await);
-        let causes = binding_warn_causes();
-        for cause in ["no_runtime_entry", "display_unconfirmed"] {
-            assert!(causes.iter().any(|c| c == cause), "falta {cause} em {causes:?}");
-        }
+        let lines = binding_log(&log);
+        assert_eq!(lines.len(), 2, "{}", log.text());
+        assert!(lines.iter().all(|line| line.contains("cause=no_runtime_entry")), "{lines:?}");
     }
 
     /// Pi com estado de outra vida: a causa diz que a vida não bate.
@@ -988,10 +993,20 @@ mod tests {
         let f = fixture_of("life-cause", Provider::Pi, Some("outra-vida".into()));
         let binding = InteractionBinding { key: "k".into(), conversation: "sid".into(), generation: 1 };
         let (_tx, rx) = channel(Some(LiveState { binding: Some(binding), ..live("working") }));
-        let (_log, _guard) = capture_warnings();
+        let (log, _guard) = capture_warnings();
         let mut feed = RuntimeFeed::new(&f.lease.hub, Some(rx), f.published.clone(), None);
         assert!(feed.round().await);
-        assert!(binding_warn_causes().iter().any(|c| c == "life_mismatch"), "{:?}", binding_warn_causes());
+        assert!(binding_log(&log).iter().any(|line| line.contains("cause=life_mismatch")), "{}", log.text());
+    }
+
+    /// Toda causa que o feed manda é nome do contador; fora da lista ela sairia `other`.
+    #[test]
+    fn every_binding_cause_is_a_warn_cause() {
+        for cause in ["no_runtime_entry", "unbound_duplicate_name", "unbound_terminal_stale", "unbound_conversation_empty",
+            "unbound_live_error", "unbound_binding_missing", "unbound_binding_key", "unbound_binding_generation",
+            "conversation_mismatch", "life_mismatch", "live_binding_changed"] {
+            assert!(hangar_telemetry::events::WARN_CAUSES.contains(&cause), "{cause}");
+        }
     }
 
     #[tokio::test(start_paused = true)]
