@@ -1806,7 +1806,7 @@ impl Hangar {
                         self.sidebar.renaming.remove(&target);
                         let new = Target::new(&target.server, value.get("name").and_then(Value::as_str).unwrap_or(new));
                         if let Some(history) = self.input_history.remove(&target) {
-                            self.input_history.insert(new.clone(), history);
+                            self.input_history.entry(new.clone()).or_insert(history);
                         }
                         // A principal escolhida à mão segue o nome novo; o servidor já trocou o `lead` do grupo.
                         if self.sidebar.group_leads.values().any(|lead| *lead == target) {

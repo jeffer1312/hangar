@@ -53,25 +53,24 @@ impl InputHistory {
             let same_text = |a: &&str, b: &&str| a.trim() == b.trim();
             let (before, after): (&[&str], &[&str]) = if live.is_empty() {
                 (&prior[..], &[])
+            } else if let Some(at) = prior.windows(live.len()).rposition(|window| {
+                window.iter().zip(&live).all(|(a, b)| same_text(a, b))
+            }) {
+                (&prior[..at], &prior[at + live.len()..])
             } else {
                 let max_overlap = prior.len().min(live.len());
                 let suffix_overlap = (1..=max_overlap).rev().find(|&len| {
                     prior[prior.len() - len..].iter().zip(&live[..len]).all(|(a, b)| same_text(a, b))
                 });
-                if let Some(len) = suffix_overlap {
-                    (&prior[..prior.len() - len], &[])
-                } else if let Some(at) = prior.windows(live.len()).rposition(|window| {
-                    window.iter().zip(&live).all(|(a, b)| same_text(a, b))
-                }) {
-                    (&prior[..at], &prior[at + live.len()..])
-                } else if let Some(len) = (1..=max_overlap).rev().find(|&len| {
+                let prefix_overlap = (1..=max_overlap).rev().find(|&len| {
                     live[live.len() - len..].iter().zip(&prior[..len]).all(|(a, b)| same_text(a, b))
-                }) {
-                    (&[], &prior[len..])
-                } else if same_partial_with_entries {
-                    (&[], &prior[..])
-                } else {
-                    (&prior[..], &[])
+                });
+                match (suffix_overlap, prefix_overlap) {
+                    (Some(s), Some(p)) if p > s || (p == s && same_partial_with_entries) => (&[], &prior[p..]),
+                    (Some(s), _) => (&prior[..prior.len() - s], &[]),
+                    (None, Some(p)) => (&[], &prior[p..]),
+                    (None, None) if same_partial_with_entries => (&[], &prior[..]),
+                    (None, None) => (&prior[..], &[]),
                 }
             };
             let room = INPUT_HISTORY_MAX.saturating_sub(self.entries.len());
@@ -122,10 +121,13 @@ impl InputHistory {
     }
 }
 
-/// Texto digitado pelo usuário num evento da conversa: ignora recados entre sessões, tira anexos e referências.
+/// Texto digitado pelo usuário num evento da conversa: ignora recados entre sessões, cartões automáticos,
+/// anexos e referências.
 pub fn history_entry_from_event(event: &crate::api::dto::ChatEvent) -> Option<String> {
-    if event.kind != "user_msg" || event.queued() { return None; }
+    if event.kind != "user_msg" || event.queued() || event.id.starts_with("held:") { return None; }
     let body = event.body();
+    if crate::cards::codex_subagent(&body).is_some() || crate::cards::baton(&body).is_some()
+        || body.trim_start().starts_with(crate::cards::BATON_PREFIX) { return None; }
     let without_marks = parse_marked(&body).map(|marked| marked.caption).unwrap_or(body);
     if crate::cards::peer_message(&without_marks).is_some() { return None; }
     let text = if without_marks.contains("<hangar-ref") {
@@ -1027,6 +1029,34 @@ mod tests {
         assert_eq!(sliding.navigate(false, "A").as_deref(), Some("B"));
         assert_eq!(sliding.navigate(false, "B").as_deref(), Some("C"));
         assert_eq!(sliding.navigate(false, "C").as_deref(), Some("rascunho"));
+
+        // Mensagens repetidas: contenção completa (`windows`) vence casamento espúrio de 1 item no sufixo.
+        let mut repeated_backfill = InputHistory::default();
+        repeated_backfill.seed("/brain/g/transcript_full.jsonl", &["ok".into(), "faz A".into()], false);
+        repeated_backfill.seed("/brain/g/transcript_full.jsonl", &["inicio".into(), "ok".into(), "faz A".into(), "ok".into()], true);
+        assert_eq!(repeated_backfill.navigate(true, "").as_deref(), Some("ok"));
+        assert_eq!(repeated_backfill.navigate(true, "ok").as_deref(), Some("faz A"));
+        assert_eq!(repeated_backfill.navigate(true, "faz A").as_deref(), Some("ok"));
+        assert_eq!(repeated_backfill.navigate(true, "ok").as_deref(), Some("inicio"));
+        assert_eq!(repeated_backfill.navigate(true, "inicio").as_deref(), Some("inicio"));
+
+        // Janela deslizante com mensagem repetida nas pontas: casamento maior (ou empate na mesma parcial) vence.
+        let mut repeated_slide = InputHistory::default();
+        repeated_slide.seed("/brain/h/transcript_full.jsonl", &["ok".into(), "ajusta A".into(), "ajusta B".into()], false);
+        repeated_slide.seed("/brain/h/transcript_full.jsonl", &["ajusta A".into(), "ajusta B".into(), "ok".into()], false);
+        assert_eq!(repeated_slide.navigate(true, "").as_deref(), Some("ok"));
+        assert_eq!(repeated_slide.navigate(true, "ok").as_deref(), Some("ajusta B"));
+        assert_eq!(repeated_slide.navigate(true, "ajusta B").as_deref(), Some("ajusta A"));
+        assert_eq!(repeated_slide.navigate(true, "ajusta A").as_deref(), Some("ok"));
+        assert_eq!(repeated_slide.navigate(true, "ok").as_deref(), Some("ok"));
+
+        let mut tie_slide = InputHistory::default();
+        tie_slide.seed("/brain/i/transcript_full.jsonl", &["ok".into(), "faz A".into()], false);
+        tie_slide.seed("/brain/i/transcript_full.jsonl", &["faz A".into(), "ok".into()], false);
+        assert_eq!(tie_slide.navigate(true, "").as_deref(), Some("ok"));
+        assert_eq!(tie_slide.navigate(true, "ok").as_deref(), Some("faz A"));
+        assert_eq!(tie_slide.navigate(true, "faz A").as_deref(), Some("ok"));
+        assert_eq!(tie_slide.navigate(true, "ok").as_deref(), Some("ok"));
     }
 
     #[test]
@@ -1049,6 +1079,11 @@ mod tests {
         assert_eq!(history_entry_from_event(&user("u7", &quoted)).as_deref(), Some("Ajusta esse trecho"));
         let quote_only = crate::context_refs::compose(&[quote], "");
         assert_eq!(history_entry_from_event(&user("u8", &quote_only)), None);
+        let codex_sub = "<subagent_notification>{\"agent_id\":\"a1\",\"status\":{\"completed\":\"feito\"}}</subagent_notification>";
+        assert_eq!(history_entry_from_event(&user("u9", codex_sub)), None);
+        let baton = "[hangar: passagem de bastão]\nVocê continua o trabalho da sessão `origem`. Leia o plano e o resumo do trabalho em `/tmp/dossie.md`. Ela vinha de Claude — a anterior continua VIVA e NÃO move esses vínculos.";
+        assert_eq!(history_entry_from_event(&user("u10", baton)), None);
+        assert_eq!(history_entry_from_event(&user("held:1", "esperando")), None);
     }
 
     #[test]
