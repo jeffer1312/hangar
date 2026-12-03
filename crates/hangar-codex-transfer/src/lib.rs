@@ -307,10 +307,11 @@ fn resolve_limits(raw: &Value, config: &Value) -> Result<ModelLimits, TransferEr
     }
     if !config["model_context_window"].is_null() {
         let configured = positive(&config["model_context_window"])?;
-        if !raw_window_missing && maximum.is_none() && configured > window {
-            return Err(unknown());
-        }
-        window = configured.min(maximum.unwrap_or(configured));
+        window = match maximum {
+            Some(max) => configured.min(max),
+            None if raw_window_missing => configured,
+            None => configured.min(window),
+        };
     }
     let percent = if raw["effective_context_window_percent"].is_null() {
         FALLBACK_EFFECTIVE_PCT
@@ -378,8 +379,15 @@ fn check_budget(
         + images as u128 * 10000
         + instructions as u128
         + (limits.context - limits.usable) as u128;
-    if estimate >= limits.usable.min(limits.compact) as u128 {
-        return Err(error("session_transfer_context_budget_exceeded"));
+    let available = limits.usable.min(limits.compact);
+    if estimate >= available as u128 {
+        let estimated = u64::try_from(estimate).unwrap_or(u64::MAX);
+        return Err(
+            error("session_transfer_context_budget_exceeded").with_params(json!({
+                "estimated": estimated,
+                "limit": available,
+            })),
+        );
     }
     Ok(())
 }
@@ -824,6 +832,23 @@ mod tests {
             .is_ok()
         );
         assert!(check_budget(&[], &limits, 85000).is_err());
+        let exceeded = check_budget(&[], &limits, 85000).unwrap_err();
+        assert_eq!(exceeded.code, "session_transfer_context_budget_exceeded");
+        assert_eq!(exceeded.params["estimated"], json!(90002));
+        assert_eq!(exceeded.params["limit"], json!(90000));
+        // 1M configurado no Hangar usa max_context_window do modelo e, sem teto extra, limita à janela dele.
+        let extended = resolve_limits(
+            &json!({"context_window": 500_000, "max_context_window": 872_000, "effective_context_window_percent": 95}),
+            &json!({"model_context_window": 1_000_000, "model_auto_compact_token_limit": 900_000}),
+        )
+        .unwrap();
+        assert_eq!((extended.context, extended.usable, extended.compact), (872_000, 828_400, 784_800));
+        let capped = resolve_limits(
+            &json!({"context_window": 272_000, "effective_context_window_percent": 95}),
+            &json!({"model_context_window": 1_000_000, "model_auto_compact_token_limit": 900_000}),
+        )
+        .unwrap();
+        assert_eq!(capped.context, 272_000);
         for invalid in [json!(0), json!(-1), json!(true), json!(1.5)] {
             assert!(resolve_limits(&raw, &json!({"model_context_window":invalid})).is_err());
         }

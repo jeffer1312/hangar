@@ -22,6 +22,15 @@ export interface EnvelopeErro {
  * Resolve params aninhados: envelope {code, params, msg} ou {sessao, erro}; tambem arrays
  * (avisos compostos); sem isto o Paraglide renderizaria [object Object] no template.
  */
+function formatContextTokens(count: number): string {
+  if (count >= 1_000_000) {
+    const tenths = Math.round(count / 100_000);
+    return tenths % 10 === 0 ? `${tenths / 10}M` : `${(tenths / 10).toFixed(1)}M`;
+  }
+  if (count >= 1_000) return `${Math.round(count / 1_000)}k`;
+  return String(Math.round(count));
+}
+
 function fmtParam(v: unknown): string {
   if (Array.isArray(v)) return v.map(fmtParam).join('; ');
   if (v && typeof v === 'object') {
@@ -652,6 +661,17 @@ const ERROS: Record<string, (params: Parametros) => string> = {
   erro_mod_convidado: () => m.erro_mod_convidado(),
   // Troca de agente em curso: o Python recusa com este código, e o Rust o repassa nas rotas dos mods.
   session_transfer_busy: () => m.session_transfer_busy(),
+  session_transfer_context_budget_exceeded: (p) => {
+    const estimated = Number(p.estimated);
+    const limit = Number(p.limit);
+    if (Number.isFinite(estimated) && estimated > 0 && Number.isFinite(limit) && limit > 0) {
+      return m.session_transfer_context_budget_exceeded_detail({
+        estimated: formatContextTokens(estimated),
+        limit: formatContextTokens(limit),
+      });
+    }
+    return m.session_transfer_context_budget_exceeded();
+  },
   session_transfer_gate_unavailable: () => m.session_transfer_gate_unavailable(),
   session_transfer_resume_unsupported: () => m.session_transfer_resume_unsupported(),
   // Falhas da ponte e do runtime que a tela mostra sem que se saiba se a ação aconteceu.

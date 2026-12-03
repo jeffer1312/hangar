@@ -2547,3 +2547,24 @@ describe('envio incerto que a conversa confirma', () => {
     expect(readDraft('srv1', 'sess')).toBeNull();
   });
 });
+
+test('trocar de harness mantém a conversa visível até o novo histórico chegar com o aviso', async () => {
+  historyResponses = [
+    [ev({ id: 'claude:1', text: 'oi' })],
+    [ev({ id: 'transfer:claude:1', text: 'oi' }), ev({ id: 'handoff:1', kind: 'handoff', text: '' })],
+  ];
+  const chat = chatStore('srv1', 'sess');
+  chat.setIdentity({ provider: 'claude', jsonl: '/p/a.jsonl', lifecycle_id: 'k:1' });
+  chat.retain();
+  await tick();
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['claude:1']);
+
+  chat.setIdentity({ provider: 'codex', jsonl: '/p/rollout.jsonl', lifecycle_id: 'k:1' });
+  // Antes do novo histórico voltar, a tela não esvazia nem mostra carregando.
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['claude:1']);
+  expect(chat.use.getState().loading).toBe(false);
+
+  await tick();
+  expect(chat.use.getState().events.map((e) => e.id)).toEqual(['transfer:claude:1', 'handoff:1']);
+  chat.release();
+});

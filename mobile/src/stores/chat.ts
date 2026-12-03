@@ -226,6 +226,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
   let foreground = foregroundAtual;
   // Com base carregada a volta pede só a cauda; sem ela (primeira carga falhou, reset) recarrega tudo.
   let baseLoaded = false;
+  let replaceOnHistory = false;
   // Conversa trocada: os ids guardados por envio anterior a isto eram da outra.
   let resetAt = 0;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
@@ -401,17 +402,22 @@ function criarChatStore(serverId: string, name: string): ChatApi {
 
   async function loadHistory(): Promise<void> {
     const { g, signal } = novaLeitura();
+    const replacing = replaceOnHistory;
     const cachedEvents = new Set(useChatStore.getState().events);
     try {
       const target = destino();
       if (!target) throw new Error(m.chat_servidor_removido());
       const tail = await getHistory(name, TAIL_FIRST, signal, undefined, target);
       if (g !== histGen) return;
-      // O SSE continua chegando durante o GET, inclusive logo após /clear.
-      const merged = mergeHistoryWithLiveRetiring(tail, useChatStore.getState().events,
-        { cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true });
+      replaceOnHistory = false;
+      // O SSE continua chegando durante o GET, inclusive logo após /clear ou troca de harness.
+      const base = replacing
+        ? useChatStore.getState().events.filter((event) => !cachedEvents.has(event))
+        : useChatStore.getState().events;
+      const merged = mergeHistoryWithLiveRetiring(tail, base,
+        { cachedEvents: replacing ? new Set() : cachedEvents, removedIds: retiredQueuedIds, retireQueuedFromCurrent: true });
       for (const id of merged.retired) retiredQueuedIds.add(id);
-      aplicarEvents(tail.length ? merged.events : useChatStore.getState().events.filter(event => !cachedEvents.has(event)));
+      aplicarEvents(tail.length ? merged.events : base.filter((event) => replacing || !cachedEvents.has(event)));
       baseLoaded = true;
       useChatStore.setState({ error: '', olderFailed: '' });
       // Histórico antigo NÃO vem automático (diferente da PWA): entra sob demanda no
@@ -909,6 +915,7 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       lastEventId = null;
       etag = null;
       baseLoaded = false;
+      replaceOnHistory = false;
       resetAt = Date.now();
       retiredQueuedIds.clear();
       prevState = null;
@@ -1057,12 +1064,61 @@ function criarChatStore(serverId: string, name: string): ChatApi {
     lastEventId = null;
     etag = null;
     baseLoaded = false;
+    replaceOnHistory = false;
     resetAt = Date.now();
     retiredQueuedIds.clear();
     prevState = null;
     previewMd = false;
     previewFull = false;
     publishEvents([], 'rebuild', { ...useChatStore.getInitialState(), eventsRevision: useChatStore.getState().eventsRevision + 1 });
+    sincronizar();
+  }
+
+  function rebindConversation() {
+    histGen++;
+    histAbort?.abort();
+    es?.close();
+    es = null;
+    clearTimeout(retryTimer);
+    clearTimeout(queueAbsentTimer);
+    clearTimeout(pensamentoTimer);
+    clearTimeout(ferramentaTimer);
+    cancelPreviewDrop();
+    dropQueuedPreview();
+    lastEventId = null;
+    etag = null;
+    baseLoaded = false;
+    replaceOnHistory = true;
+    resetAt = Date.now();
+    retiredQueuedIds.clear();
+    prevState = null;
+    previewMd = false;
+    previewFull = false;
+    useChatStore.setState({
+      pluginUi: null,
+      pluginUiError: null,
+      pensamento: '',
+      ferramenta: null,
+      turnSeen: null,
+      stateEvent: null,
+      commandOutput: {},
+      statusLine: null,
+      stats: null,
+      preview: '',
+      previewMd: false,
+      previewFull: false,
+      askPayload: null,
+      livePages: [],
+      askOpen: false,
+      askPiId: null,
+      askPiDismissed: null,
+      queuePanel: null,
+      queueEdit: null,
+      queueEditExit: null,
+      error: '',
+      olderFailed: '',
+      loading: false,
+    });
     sincronizar();
   }
 
@@ -1073,10 +1129,11 @@ function criarChatStore(serverId: string, name: string): ChatApi {
       // Só o Antigravity volta a `jsonl: null` num `/clear`; nos outros a linha sem transcript é um vão passageiro.
       const cleared = Boolean(identity?.jsonl) && next.jsonl === null && next.tracked === false
         && (next.provider || identity?.provider) === 'antigravity';
-      if (identity && (cleared
+      const harnessChanged = Boolean(identity?.provider && next.provider && next.provider !== identity.provider);
+      if (identity && harnessChanged) rebindConversation();
+      else if (identity && (cleared
           || identity.jsonl && next.jsonl && next.jsonl !== identity.jsonl
-          || identity.lifecycle_id && next.lifecycle_id && next.lifecycle_id !== identity.lifecycle_id
-          || identity.provider && next.provider && next.provider !== identity.provider)) resetConversation();
+          || identity.lifecycle_id && next.lifecycle_id && next.lifecycle_id !== identity.lifecycle_id)) resetConversation();
       else if (!identity?.jsonl && next.jsonl && baseLoaded && alive && foreground) void loadHistory();
       // Linha sem um campo não apaga o que já se sabia: o próximo valor diferente ainda reinicia a conversa.
       // Só `jsonl: null` com `tracked: false` (/clear voltando para Opening sem arquivo novo) zera o jsonl guardado.

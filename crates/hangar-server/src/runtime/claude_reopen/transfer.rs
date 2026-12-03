@@ -821,6 +821,11 @@ impl ImportClient {
         let mut command = service
             .codex_command()
             .ok_or_else(|| error("session_transfer_native_unavailable"))?;
+        let runtime_cfg = crate::runtime::codex_launch::runtime_config(&service.env);
+        let context_args: Vec<String> = crate::runtime::codex_launch::context_overrides(&account.home, &runtime_cfg)
+            .into_iter()
+            .flat_map(|value| ["-c".to_owned(), value])
+            .collect();
         command
             .args([
                 "app-server",
@@ -828,6 +833,7 @@ impl ImportClient {
                 "-c",
                 &format!("tool_output_token_limit={limit}"),
             ])
+            .args(&context_args)
             .env_clear()
             .envs(service.env.codex(account))
             .env("CP_SESSION_NAME", &record.name)

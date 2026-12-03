@@ -47,6 +47,12 @@ fn modified_s(meta: &std::fs::Metadata) -> Option<f64> {
     meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs_f64())
 }
 
+fn transcript_started_s(path: &std::path::Path) -> Option<f64> {
+    let meta = std::fs::metadata(path).ok()?;
+    let at = meta.created().or_else(|_| meta.modified()).ok()?;
+    at.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs_f64())
+}
+
 fn response(value: Value, status: u16) -> Response {
     crate::session_write::json_response(StatusCode::from_u16(status).unwrap(), value)
 }
@@ -162,13 +168,23 @@ pub(super) async fn facts(
     };
     // Sessão sem transcript ainda cai no nome: anexo mandado nela fica para trás num rename.
     let session = if info.session_key.is_empty() { name.to_owned() } else { info.session_key };
-    let transcript = (info.provider == "antigravity").then_some(info.jsonl.as_deref()).flatten();
-    let fallback = transcript.filter(|_| session != name).and_then(hangar_antigravity::paths::conversation_started)
+    let transcript = info.jsonl.as_deref();
+    let agy_transcript = (info.provider == "antigravity").then_some(transcript).flatten();
+    let started = agy_transcript
+        .and_then(hangar_antigravity::paths::conversation_started)
+        .or_else(|| {
+            (info.provider == "kimi")
+                .then_some(transcript)
+                .flatten()
+                .and_then(transcript_started_s)
+        });
+    let fallback = started
+        .filter(|_| session != name)
         .map(|started| Fallback { name: name.to_owned(), started });
     Ok(Facts {
         cwd,
         fallback,
-        agy: transcript.and_then(hangar_antigravity::paths::place_of_transcript),
+        agy: agy_transcript.and_then(hangar_antigravity::paths::place_of_transcript),
         session,
         root: st.hangar_dir.join("uploads"),
         retention: retention(st).await,
