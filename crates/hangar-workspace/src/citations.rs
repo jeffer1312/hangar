@@ -467,6 +467,8 @@ fn ask(jsonl: Transcript<'_>, cited: &[String], mentioned: &[String]) -> (Value,
 fn cited_as_file_url(text: &str, path: &str) -> bool {
     text.match_indices("file://").any(|(at, scheme)| {
         let angled = text[..at].ends_with('<');
+        // Espaço só fica no caminho dentro de `<...>` ou do destino de um link Markdown; solto no texto, termina.
+        let linked = angled || text[..at].ends_with("](");
         let rest = &text[at + scheme.len()..];
         let rest = rest.strip_prefix("localhost").unwrap_or(rest);
         let mut depth = 0usize;
@@ -483,11 +485,12 @@ fn cited_as_file_url(text: &str, path: &str) -> bool {
                     depth -= 1;
                     false
                 }
-                _ => c == ')' || "\"\\]<".contains(c),
+                _ => c == ')' || (!linked && c.is_whitespace()) || "\"\\]<".contains(c),
             })
             .map_or(rest.len(), |(end, _)| end);
         let token = rest[..end].split(['#', '?']).next().unwrap_or_default().trim_end();
-        if !token.starts_with('/') || !token.contains('%') {
+        // O parser do cliente troca `\\` por `/`: com ela no link, o arquivo aberto seria outro.
+        if !token.starts_with('/') || !token.contains('%') || token.contains('\\') {
             return false;
         }
         percent_decoded(&without_dot_segments(token)).is_some_and(|decoded| {
@@ -505,13 +508,19 @@ fn without_dot_segments(path: &str) -> String {
     for segment in path.split('/').skip(1) {
         match segment.to_ascii_lowercase().as_str() {
             "." | "%2e" => {}
+            // A letra da unidade (`C:`) nunca sai, como no parser do cliente.
             ".." | ".%2e" | "%2e." | "%2e%2e" => {
-                kept.pop();
+                if !(kept.len() == 1 && is_drive(kept[0])) {
+                    kept.pop();
+                }
             }
             _ => kept.push(segment),
         }
     }
     format!("/{}", kept.join("/"))
+}
+fn is_drive(segment: &str) -> bool {
+    matches!(segment.as_bytes(), [letter, b':'] if letter.is_ascii_alphabetic())
 }
 fn percent_decoded(text: &str) -> Option<String> {
     let bytes = text.as_bytes();
@@ -752,6 +761,10 @@ mod tests {
         let parent = "/tmp/a b.pdf".to_owned();
         append(&jsonl, &row("/proj/b", "[b](<file:///home/u/%C3%81rea de trabalho/b.pdf>) e [c](file:///tmp/sub/../a%20b.pdf \"t\")"));
         assert_eq!(cited(&jsonl, &[spaced.clone(), parent.clone()]), json!({spaced: ["/proj/b"], parent: ["/proj/b"]}));
+        assert_eq!(cwds(Transcript::Rows(&[row("/w", "<file:///tmp/a\\b%20c.pdf>")]), &["/tmp/a\\b c.pdf".to_owned()]), json!({}));
+        assert_eq!(cwds(Transcript::Rows(&[row("/w", "[d](file:///C:/../etc/d%20e.pdf)")]), &["/etc/d e.pdf".to_owned()]), json!({}));
+        let prose = "/tmp/solto e.pdf".to_owned();
+        assert_eq!(cwds(Transcript::Rows(&[row("/w", "veja file:///tmp/solto%20e.pdf agora")]), &[prose.clone()]), json!({prose: ["/w"]}));
         let windows = "C:/Users/Ana Lu/x.pdf".to_owned();
         let rows = [row("/w", "[x](file:///C:/Users/Ana%20Lu/x.pdf)")];
         assert_eq!(cwds(Transcript::Rows(&rows), &[windows.clone()]), json!({windows: ["/w"]}));

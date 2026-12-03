@@ -821,7 +821,6 @@ fn agy_is_permission_menu(lines: &[&str], above: usize, question: &str, options:
             || lower.starts_with("yes, and always allow")
             || lower.starts_with("allow once")
             || lower.starts_with("allow always")
-            || lower == "no, cancel"
     })
 }
 
