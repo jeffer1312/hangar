@@ -48,6 +48,13 @@ describe('página ao vivo (SSE page)', () => {
     expect(unseenLivePages(list, [], 'working')).toBe(list);
   });
 
+  it('página de um turno anterior (script interrompido) fica de fora; mensagem na fila não abre turno', () => {
+    const list = [live('anterior', 180), live('atual', 210)];
+    const user = (id: string, ts: number): ChatEvent => ({ kind: 'user_msg', id, ts });
+    const events = [call('t1', 50), user('m2', 200), user('queued-x', 300)];
+    expect(unseenLivePages(list, events, 'working').map((p) => p.page.id)).toEqual(['atual']);
+  });
+
   it('só num turno: parada, o transcript manda; estado ainda não lido não decide', () => {
     const list = [live('a')];
     expect(unseenLivePages(list, [call('t1')], 'awaiting_input')).toBe(list);

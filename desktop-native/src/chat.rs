@@ -100,7 +100,11 @@ impl Chat {
             self.events.iter().filter(|e| e.kind == "tool_result")
                 .filter_map(|e| page_from_result(calls.get(e.tool_use_id.as_deref()?)?, e.result.as_deref()?)).map(|page| page.id).collect()
         };
-        let start = self.events.iter().find_map(|e| e.ts);
+        // Começo do turno: a última mensagem da pessoa que chegou ao agente (a da fila ainda não chegou). A página de
+        // antes dela é de um turno que já acabou, com script interrompido, e voltaria pelo reenvio da reconexão.
+        let start = self.events.iter().rev()
+            .find(|e| e.kind == "user_msg" && e.ts.is_some() && !e.id.starts_with("queued-") && !e.id.starts_with("pending"))
+            .and_then(|e| e.ts).or_else(|| self.events.iter().find_map(|e| e.ts));
         let stopped = !self.state.state.is_empty() && !self.in_turn();
         let orphans = &mut self.orphan_pages;
         self.pending_pages.retain(|(page, ts)| {
@@ -557,6 +561,14 @@ mod tests {
         chat.add_pending_page(page("p3"), 170.);
         assert!(chat.pending_pages.is_empty(), "parada, o transcript manda");
         assert_eq!(chat.orphan_pages, ["p3"], "sem vista, soltar não custa nada");
+        // Turno novo: a página de um script interrompido no turno anterior não volta pelo reenvio da reconexão.
+        chat.orphan_pages.clear();
+        chat.update_state(SessionState { state: "working".into(), ..Default::default() });
+        chat.apply(ChatEvent { ts: Some(200.), ..event("user_msg", "u2", "outra") });
+        chat.apply(ChatEvent { ts: Some(300.), ..event("user_msg", "queued-x", "na fila") });
+        chat.add_pending_page(page("do-turno-anterior"), 180.);
+        chat.add_pending_page(page("deste-turno"), 210.);
+        assert_eq!(ids(&chat), ["deste-turno"], "a mensagem na fila não conta como começo do turno");
     }
 
     #[test]

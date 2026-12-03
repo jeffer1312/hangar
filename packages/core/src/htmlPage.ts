@@ -77,8 +77,12 @@ export function unseenLivePages(live: readonly LivePage[], events: readonly Chat
   const names = new Map<string, string | null | undefined>();
   const seen = new Set<string>();
   let since: number | null = null;
+  let turn: number | null = null;
   for (const ev of events) {
     if (since === null && ev.ts != null) since = ev.ts;
+    // Começo do turno: a última mensagem da pessoa que chegou ao agente. A página de antes dela é de um turno que
+    // acabou com o script interrompido e voltaria pelo reenvio da reconexão.
+    if (ev.kind === 'user_msg' && ev.ts != null && !ev.id.startsWith('queued-') && !ev.id.startsWith('pending')) turn = ev.ts;
     if (ev.kind === 'tool_use' && ev.tool_use_id) names.set(ev.tool_use_id, ev.tool_name);
   }
   // Segunda passada: um lote pode trazer o resultado antes da chamada.
@@ -87,6 +91,7 @@ export function unseenLivePages(live: readonly LivePage[], events: readonly Chat
     const id = htmlPageFromResult(ev.tool_name ?? names.get(ev.tool_use_id), ev.result)?.id;
     if (id) seen.add(id);
   }
+  if (turn !== null) since = turn;
   const out = live.filter((p) => !seen.has(p.page.id) && !(since !== null && p.ts !== null && p.ts < since));
   return out.length === live.length ? live : out.length ? out : NO_LIVE;
 }
