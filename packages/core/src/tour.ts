@@ -87,6 +87,7 @@ export const MOBILE_TIPS: readonly TourStep[] = [
   { id: 'filter-chips', anchor: 'filter-chips', need: 'none', screen: 'home' },
   // A linha sob o nome parece só texto: ninguém adivinha que tocar nela edita a descrição.
   { id: 'session-description', anchor: 'session-description', need: 'none', screen: 'chat' },
+  { id: 'codex-hooks', anchor: 'codex-hooks', need: 'none', screen: 'settings' },
 ];
 
 /** Dica nascida de um passo que não cabia na hora: id próprio para não se confundir com as dicas. */

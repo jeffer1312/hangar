@@ -22,6 +22,8 @@ pub trait CodexSetup: Send + Sync {
     fn status(&self) -> Result<Value, String>;
     fn inherit(self: Arc<Self>, account: Account, force: bool) -> futures_util::future::BoxFuture<'static, Result<Value, String>>;
     fn trust_project(self: Arc<Self>, account: Account, cwd: String) -> futures_util::future::BoxFuture<'static, Result<(), String>>;
+    /// Uma abertura passou: a manutenção ao fundo confere se a fonte mudou.
+    fn wake(&self) {}
 }
 impl CodexSetup for crate::codex_setup::service::Service {
     fn update(self: Arc<Self>, force: bool) -> futures_util::future::BoxFuture<'static, Result<Value, String>> {
@@ -48,6 +50,7 @@ impl CodexSetup for crate::codex_setup::service::Service {
     fn trust_project(self: Arc<Self>, account: Account, cwd: String) -> futures_util::future::BoxFuture<'static, Result<(), String>> {
         Box::pin(async move { native::pretrust(&self.accounts, &account, &cwd).await })
     }
+    fn wake(&self) { self.wake.notify_one(); }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -65,6 +68,8 @@ pub struct PrepareRequest {
 #[derive(Clone)]
 pub struct PreparationState {
     pub running: bool,
+    /// Manutenção: o resultado anterior segue publicado enquanto ela roda.
+    pub background: bool,
     pub force_pending: bool,
     pub result: Value,
 }
@@ -73,6 +78,9 @@ pub type PreparationGates = super::locks::KeyedGates;
 pub const PREPARED_MARKER: &str = ".hangar-prepared-v1";
 /// O mesmo `_RETENTATIVA` de `codex_integracao.py`.
 const PARTIAL_RETRY: Duration = Duration::from_secs(300);
+/// Abaixo dos 5 s que o lançador dá a cada pedido.
+const PROJECT_WAIT: Duration = Duration::from_secs(2);
+const BACKGROUND_WAIT: Duration = Duration::from_secs(20);
 
 pub fn running() -> Value {
     json!({"status":"running","trust_pending":false,"issues":[],"etapa":null})
@@ -116,9 +124,20 @@ impl AccountService {
     }
 
     pub async fn prepare_for_session(
-        &self, account: &Account, bridge: AccountsBridge, deadline: tokio::time::Instant,
+        &self, account: &Account, bridge: AccountsBridge, budget: Duration,
     ) -> Result<Value, AccountError> {
+        let deadline = tokio::time::Instant::now() + budget;
+        let prepared = Self::prepared(account);
         let mut status = self.prepare(account, bridge.clone(), false, None).await?;
+        // Só a primeira vez de uma conta segura a abertura; depois, o preparo segue ao fundo.
+        if prepared {
+            if let Ok(setup) = self.codex_preparation_service() { setup.wake(); }
+            if status["status"] == "running" {
+                let key = AccountKey::new(Provider::Codex, &account.home).map_err(|_| AccountError::io())?;
+                status = self.stored_status(account, &key);
+            }
+            return Ok(status);
+        }
         loop {
             if tokio::time::Instant::now() >= deadline {
                 return Err(AccountError::new(503,"codex_account_preparing",
@@ -135,6 +154,11 @@ impl AccountService {
             tokio::time::sleep_until((tokio::time::Instant::now()+Duration::from_millis(200)).min(deadline)).await;
             status = self.preparation_status(account,&bridge).await;
         }
+    }
+
+    /// Algum preparo desta conta já terminou; falha e rodada em andamento não desfazem isso.
+    pub(crate) fn prepared(account: &Account) -> bool {
+        account.home.join(PREPARED_MARKER).is_file()
     }
 
     fn preparation_gate(&self, key: &AccountKey) -> Arc<tokio::sync::Mutex<()>> {
@@ -226,7 +250,7 @@ impl AccountService {
         };
         if let Some(state) = self.preparations.lock().unwrap().get(&key) {
             let mut result = state.result.clone();
-            if state.running && result["etapa"] != "principal" {
+            if state.running && !state.background && result["etapa"] != "principal" {
                 let current = self.stored_status(account, &key);
                 if current["status"] == "running" { result["etapa"] = current["etapa"].clone(); }
             }
@@ -257,6 +281,7 @@ impl AccountService {
                     key.clone(),
                     PreparationState {
                         running: true,
+                        background: false,
                         force_pending: self.force_path(&key).is_ok_and(|path| path.exists()),
                         result: running(),
                     },
@@ -297,6 +322,30 @@ impl AccountService {
         force: bool,
         cwd: Option<String>,
     ) -> Result<Value, AccountError> {
+        self.begin(account, bridge, force, false, cwd).await
+    }
+    /// Refaz a conta pronta sem forçar a rodada da padrão, e volta quando terminar.
+    pub async fn refresh(&self, account: &Account, bridge: AccountsBridge) -> Result<Value, AccountError> {
+        let key = AccountKey::new(Provider::Codex, &account.home).map_err(|_| AccountError::io())?;
+        self.begin(account, bridge.clone(), false, true, None).await?;
+        while self.preparations.lock().unwrap().get(&key).is_some_and(|state| state.running) {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        Ok(self.preparation_status(account, &bridge).await)
+    }
+    /// Até quando esperar a guarda exclusiva: a manutenção ao fundo não é motivo de recusa.
+    pub(crate) fn background_deadline(&self, key: &AccountKey) -> std::time::Instant {
+        let background = self.preparations.lock().unwrap().get(key).is_some_and(|state| state.running && state.background);
+        std::time::Instant::now() + if background { BACKGROUND_WAIT } else { Duration::ZERO }
+    }
+    async fn begin(
+        &self,
+        account: &Account,
+        bridge: AccountsBridge,
+        force: bool,
+        refresh: bool,
+        cwd: Option<String>,
+    ) -> Result<Value, AccountError> {
         if cwd
             .as_ref()
             .is_some_and(|value| !Path::new(value).is_absolute() || !Path::new(value).is_dir())
@@ -317,34 +366,38 @@ impl AccountService {
         self.resolve(Provider::Codex, &account.id)?;
         let force_pending = self.force_path(&key)?.try_exists().map_err(|_| AccountError::io())?;
         let marker = account.home.join(PREPARED_MARKER);
-        let prepared = if !force && !force_pending && marker.is_file() {
+        let prepared = if !force && !refresh && !force_pending && marker.is_file() {
             self.preparation_status(account, &bridge).await
         } else {
             Value::Null
         };
+        let stored = refresh.then(|| self.stored_status(account, &key));
         {
             let mut states = self.preparations.lock().unwrap();
             if let Some(state) = states.get_mut(&key).filter(|state| state.running) {
                 state.force_pending |= force;
                 if force {
                     Self::persist(&self.force_path(&key)?, &json!(true))?;
+                    if std::mem::take(&mut state.background) {
+                        state.result = running();
+                    }
                 }
                 return Ok(state.result.clone());
             }
             if prepared["status"] == "ready" || (prepared["status"] == "partial" && Self::recent(&marker)) {
                 return Ok(prepared);
             }
-            match std::fs::remove_file(&marker) {
-                Ok(())=>{},
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound=>{},
-                Err(_)=>return Err(AccountError::io()),
-            }
+            // Arquivo parado em "running" é de uma rodada que caiu, não um resultado a manter.
+            let previous = stored
+                .map(|stored| states.get(&key).map_or(stored, |state| state.result.clone()))
+                .filter(|value| value["status"] != "running");
             states.insert(
                 key.clone(),
                 PreparationState {
                     running: true,
+                    background: previous.is_some(),
                     force_pending: self.force_path(&key).is_ok_and(|path| path.exists()),
-                    result: running(),
+                    result: previous.unwrap_or_else(running),
                 },
             );
         }
@@ -396,6 +449,7 @@ impl AccountService {
                         result = failed("account_prepare_state_failed");
                     }
                     state.running = false;
+                    state.background = false;
                     state.force_pending = false;
                     state.result = result;
                     return;
@@ -421,6 +475,35 @@ impl AccountService {
                 "pasta de trabalho inválida",
                 json!({}),
             ));
+        }
+        // Sem o portão nem a trava da integração: uma rodada ao fundo não segura a abertura.
+        if Self::prepared(account) {
+            let (account_home, home, directory) = (account.clone(), account.home.clone(), cwd.clone());
+            tokio::task::spawn_blocking(move || crate::session_open::codex::pretrust(&home, &directory))
+                .await
+                .map_err(|_| AccountError::io())?;
+            let setup = self.codex_preparation_service()?;
+            let key = AccountKey::new(Provider::Codex, &account.home).map_err(|_| AccountError::io())?;
+            match self.locks.try_acquire(&key, GuardMode::Shared) {
+                Ok(guard) => {
+                    let project = tokio::spawn(async move {
+                        // Excluir a conta espera a última escrita.
+                        let _guard = guard;
+                        if setup.project(account_home, cwd).await.is_err() {
+                            tracing::warn!(code="codex_project_instructions_failed", "instruções do projeto não foram preparadas");
+                        }
+                    });
+                    // Quem espera é a abertura: instruções lentas terminam ao fundo.
+                    match tokio::time::timeout(PROJECT_WAIT, project).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => tracing::warn!(code="codex_project_instructions_failed", %error, "a tarefa das instruções do projeto caiu"),
+                        Err(_) => tracing::info!(code="codex_project_instructions_late", "instruções do projeto seguem ao fundo"),
+                    }
+                }
+                // Conta em exclusão: a abertura não depende das instruções do projeto.
+                Err(error) => tracing::warn!(code="codex_project_instructions_failed", ?error, "conta ocupada; instruções do projeto não foram preparadas"),
+            }
+            return Ok(self.preparation_status(account, &bridge).await);
         }
         let (service, account) = (self.clone(), account.clone());
         tokio::spawn(async move {
@@ -478,7 +561,7 @@ impl AccountService {
         // Obtido antes de gravar `prepare.json`: sem o serviço, nenhuma operação fica registrada.
         let setup = self.codex_preparation_service()?;
         let source = if cwd.is_none() {
-            if let Some(state) = self.preparations.lock().unwrap().get_mut(&key) {
+            if let Some(state) = self.preparations.lock().unwrap().get_mut(&key).filter(|state| !state.background) {
                 state.result["etapa"] = json!("principal");
             }
             Some(setup.clone().update(force).await
@@ -500,7 +583,7 @@ impl AccountService {
         if force {
             self.clear_force(&request.key)?;
         }
-        if let Some(state) = self.preparations.lock().unwrap().get_mut(&request.key) {
+        if let Some(state) = self.preparations.lock().unwrap().get_mut(&request.key).filter(|state| !state.background) {
             state.result["etapa"] = Value::Null;
         }
         let result = if let Some(cwd) = &request.cwd {

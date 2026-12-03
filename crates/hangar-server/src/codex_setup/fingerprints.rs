@@ -248,6 +248,9 @@ pub fn compute(
             }
         }
     }
+    if phase == "fragments" {
+        paths.insert(super::personal_hooks::path(&env.home));
+    }
     if phase == "plugins" {
         paths.extend([
             env.home.join(".claude/plugins/installed_plugins.json"),
@@ -406,7 +409,7 @@ pub fn compute(
         }
     }
     let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
-    digest.update(b"codex-phases-v1claude-only-hooks-v1");
+    digest.update(b"codex-phases-v1claude-only-hooks-v2");
     digest.update(&files::bytes(&values)?);
     for path in paths {
         let text = match std::fs::metadata(&path) {

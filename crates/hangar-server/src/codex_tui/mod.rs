@@ -1,5 +1,5 @@
 //! `hangar-server codex-tui`: o lançador da sessão Codex com terminal, o comando que o pane roda.
-//! Prepara a conta pela API do servidor, atualiza o Codex e os marketplaces, sobe o `codex app-server`
+//! Prepara a conta pela API do servidor, atualiza o Codex, sobe o `codex app-server`
 //! numa porta de loopback, aceita os hooks sincronizados pelo Hangar e roda a TUI em primeiro plano,
 //! filha deste processo: é o que deixa o lançador derrubar o app-server quando a TUI sai. Grava e
 //! apaga o arquivo da sessão (`~/.hangar/codex-sessions/<nome>.json`) com a mesma trava do servidor.
@@ -15,7 +15,6 @@ mod app_server;
 pub(crate) mod args;
 pub mod close;
 mod hooks;
-mod marketplaces;
 mod plan;
 mod prepare;
 mod session;
@@ -31,8 +30,6 @@ use std::time::Duration;
 use crate::accounts::environment::{Account, AccountEnvironment};
 use crate::accounts::{AccountService, Provider};
 use crate::runtime::codex_sidecar;
-
-pub(crate) use marketplaces::{due as marketplaces_due, failed_lines as marketplaces_failed_lines, mark_done as marketplaces_done};
 
 /// O prefixo que a lista do servidor e as telas leem no pane.
 pub(crate) const PREFIX: &str = "hangar-codex-tui: ";
@@ -270,8 +267,6 @@ async fn flow(raw: &[String], env: &[(String, String)], life: &mut session::Life
     stages.mark("porta_e_token");
     update::Update::new(&home, &child_env).run(&screen).await;
     stages.mark("atualizacao");
-    marketplaces::run(&child_env, &screen).await;
-    stages.mark("plugins");
     let diary = app_server::Diary::new(&plan.name, hangar_core::paths::log_base());
     let Some(codex) = crate::runtime::process::resolve_program("codex", &child_env) else {
         diary.failure(&app_server::Failure::new("criar_processo", "abrir_app_server").kind("FileNotFoundError"), &mut app_server::Tail::none());
@@ -349,7 +344,7 @@ fn sync_enabled(home: &Path) -> bool {
     }
 }
 
-/// O ambiente de todos os filhos (app-server, TUI, npm, marketplaces): o do pane com a identidade
+/// O ambiente de todos os filhos (app-server, TUI, npm): o do pane com a identidade
 /// da sessão, filtrado pela conta. A adicional não herda identidade da principal.
 fn child_environment(env: &[(String, String)], plan: &plan::Plan) -> BTreeMap<String, String> {
     let mut pairs: Vec<(String, String)> = env.to_vec();

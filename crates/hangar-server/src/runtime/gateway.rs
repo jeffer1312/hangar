@@ -333,7 +333,6 @@ pub(super) async fn launch_if_needed(policy:&PolicyClient,target:&mut RuntimeTar
     }).await.map_err(|_|failure("launch_job"))??;
     if target.provider == "codex" {
         policy.prepare_codex(env.get("CODEX_HOME").ok_or_else(||failure("codex_account_invalid"))?).await?;
-        upgrade_marketplaces(&program,&env).await;
     }
     let cwd = target.metadata["cwd"].as_str().filter(|cwd|!cwd.is_empty()).ok_or_else(||failure("launch_cwd"))?;
     let spec = process::LaunchSpec { provider:process::Provider::from_str(&target.provider).ok_or_else(||failure("runtime_provider"))?,
@@ -359,32 +358,6 @@ pub(super) async fn launch_if_needed(policy:&PolicyClient,target:&mut RuntimeTar
     target.metadata["cano"] = value;
     Ok(Some(cano))
 }
-/// Ao subir, o app-server confere os marketplaces git sozinho e reinstala o plugin que mudou com a
-/// sessão já aberta, recusando os hooks dele até a reaprovação; conferidos antes, ele não acha nada
-/// novo. Falha não impede a abertura: o Codex confere depois e o ator reaprova o que mudar.
-async fn upgrade_marketplaces(program:&[String],env:&std::collections::BTreeMap<String,String>) {
-    if !crate::codex_tui::marketplaces_due(env) { return; }
-    let Some(codex) = program.first().and_then(|name|process::resolve_program(name,env.iter())) else { return };
-    let mut command = tokio::process::Command::new(codex);
-    command.args(["plugin","marketplace","upgrade","--json"]).env_clear().envs(env)
-        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::piped()).kill_on_drop(true);
-    #[cfg(windows)]
-    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    match tokio::time::timeout(MARKETPLACES_TIMEOUT,command.output()).await {
-        // Código 0 com marketplace que falhou não conta como conferida: a próxima subida tenta de novo.
-        Ok(Ok(out)) if out.status.success() && crate::codex_tui::marketplaces_failed_lines(&String::from_utf8_lossy(&out.stderr)).is_empty() =>
-            crate::codex_tui::marketplaces_done(env),
-        Ok(Ok(out)) => {
-            let failed = crate::codex_tui::marketplaces_failed_lines(&String::from_utf8_lossy(&out.stderr));
-            tracing::warn!(code=?out.status.code(),detail=%failed.first().map_or("",String::as_str),"codex: conferência dos marketplaces falhou");
-        }
-        Ok(Err(err)) => tracing::warn!(kind=?err.kind(),"codex: conferência dos marketplaces não rodou"),
-        Err(_) => tracing::warn!("codex: conferência dos marketplaces passou do prazo"),
-    }
-}
-/// Sem rede, o `git fetch` não pode segurar a sessão; o ator cobre o resto.
-const MARKETPLACES_TIMEOUT:Duration = Duration::from_secs(20);
-
 /// Marca da configuração que o `claude -p` leu ao nascer: o botão Recarregar e a adoção da reserva
 /// pré-aquecida comparam com ela. Bloqueante.
 pub(crate) fn claude_config_stamp(config_dir:Option<&str>) -> Option<String> {
@@ -3191,6 +3164,16 @@ impl RuntimeRegistry {
         let sessions = entries.values().filter(|entry| entry.account_key.as_ref().is_some_and(|account| account == key))
             .map(|entry| entry.name.clone()).collect();
         crate::accounts::UsageFacts { complete: true, sessions, ..Default::default() }
+    }
+
+    /// Alguma sessão Codex da conta com turno em andamento. Ator que não responde não segura a manutenção.
+    pub(crate) async fn codex_working(&self,key:&crate::accounts::AccountKey) -> bool {
+        let handles:Vec<_> = self.entries.lock().await.values()
+            .filter(|entry|entry.provider == "codex" && entry.account_key.as_ref() == Some(key)).map(|entry|entry.handle.clone()).collect();
+        for handle in handles {
+            if tokio::time::timeout(Duration::from_secs(5),handle.view()).await.is_ok_and(|view|view.is_ok_and(|view|view["in_progress"] == true)) { return true; }
+        }
+        false
     }
 
     pub async fn refresh_hooks(&self,key:&crate::accounts::AccountKey) -> Value {

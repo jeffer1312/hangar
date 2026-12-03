@@ -19,13 +19,16 @@ pub struct Service {
     mutations:Mutex<Mutations>,
     state:super::phase::State,
     rounds:Mutex<Option<Round>>,
+    pub(crate) wake:tokio::sync::Notify,
+    /// Escolha de hook que ainda não chegou às contas adicionais; vale mesmo com a sincronização desligada.
+    pub(crate) hooks_changed:std::sync::atomic::AtomicBool,
     runner:Option<Arc<dyn RoundRunner>>,
     #[cfg(test)]
     before_start:Option<Arc<dyn Fn(&str)+Send+Sync>>,
 }
 impl Service {
     pub fn new(accounts:AccountService,config:RuntimeConfig,repo:PathBuf,runtime:Option<Arc<RuntimeRegistry>>)->Arc<Self>{
-        Arc::new(Self{accounts,config,repo,runtime,mutations:Mutex::new(Mutations::default()),state:super::phase::State::new(status::snapshot()),rounds:Mutex::new(None),runner:None,#[cfg(test)] before_start:None})
+        Arc::new(Self{accounts,config,repo,runtime,mutations:Mutex::new(Mutations::default()),state:super::phase::State::new(status::snapshot()),rounds:Mutex::new(None),wake:tokio::sync::Notify::new(),hooks_changed:std::sync::atomic::AtomicBool::new(false),runner:None,#[cfg(test)] before_start:None})
     }
     pub async fn session(self:&Arc<Self>)->Result<Value,String>{
         if super::sync_enabled(&self.config)&&self.needs_reconcile()?{self.start("sessao",false).await}else{self.status()}
@@ -36,13 +39,27 @@ impl Service {
         status["memoria"]=json!(crate::orchestration::truthy(&self.config.get("codex_memory_import")));status
     }
     pub async fn start(self:&Arc<Self>,reason:&str,force:bool)->Result<Value,String>{self.start_round(reason,force).map(|(status,_)|status)}
+    /// Rodada que lê o que foi gravado agora: com outra em curso, começa uma depois dela.
+    pub async fn start_again(self:&Arc<Self>,reason:&'static str)->Result<Value,String>{
+        let busy=self.current_round().filter(|round|round.result.borrow().is_none());
+        let status=self.start(reason,false).await?;
+        if let Some(round)=busy{
+            let service=self.clone();
+            let mut mutations=self.mutations.lock().unwrap_or_else(|e|e.into_inner());
+            if mutations.closed{return Err("serviço Codex encerrado".into());}
+            mutations.tasks.push(tokio::spawn(async move{
+                let _=Self::wait_round(round).await;
+                if let Err(error)=service.start(reason,false).await{tracing::warn!(code="codex_personal_hooks_round",%error,"a rodada depois da atual não começou");}
+            }));
+        }
+        Ok(status)
+    }
     fn start_round(self:&Arc<Self>,reason:&str,force:bool)->Result<(Value,Round),String>{
         #[cfg(test)] if let Some(hook)=&self.before_start{hook(reason);}
         let mut mutations=self.mutations.lock().unwrap_or_else(|e|e.into_inner());
         if mutations.closed{return Err("serviço Codex encerrado".into());}
         let mut rounds=self.rounds.lock().unwrap_or_else(|e|e.into_inner());
         if let Some(round)=rounds.as_ref().filter(|round|round.result.borrow().is_none()){return Ok((self.status()?,round.clone()));}
-        match std::fs::remove_file(self.accounts.env.codex_default.join(PREPARED_MARKER)){Ok(())=>{},Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},Err(e)=>return Err(e.to_string())}
         let mut state=self.status()?;state["estado"]=json!("executando");state["etapa"]=super::messages::message("etapa_aguardando",&serde_json::Map::new()).expect("Mensagem versionada");
         self.state.update(|current|crate::orchestration::codec::discard(std::mem::replace(current,state)));
         let initial=self.status()?;
@@ -80,6 +97,12 @@ impl Service {
             if let Some(round)=self.current_round().filter(|round|round.result.borrow().is_none()){Self::wait_round(round).await?;}
         }
         self.status()
+    }
+    /// Uma rodada da padrão que começou depois da que está em curso: ela já leu o que foi gravado antes.
+    pub(crate) async fn round_after_current(self:&Arc<Self>,reason:&str)->Result<(),String>{
+        if let Some(round)=self.current_round().filter(|round|round.result.borrow().is_none()){Self::wait_round(round).await?;}
+        let (status,round)=self.start_round(reason,false)?;crate::orchestration::codec::discard(status);
+        Self::wait_round(round).await
     }
     fn current_round(&self)->Option<Round>{self.rounds.lock().unwrap_or_else(|e|e.into_inner()).clone()}
     async fn wait_round(mut round:Round)->Result<(),String>{loop{if let Some(result)=round.result.borrow().clone(){return result;}round.result.changed().await.map_err(|_|"rodada Codex interrompida".to_owned())?;}}

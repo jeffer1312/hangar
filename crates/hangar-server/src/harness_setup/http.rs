@@ -14,6 +14,8 @@ pub const TABLE: &[(&str, &str)] = &[
     ("/api/harness", "GET"),
     ("/api/harness/codex/opcoes", "GET"),
     ("/api/harness/codex/opcoes", "POST"),
+    ("/api/harness/codex/hooks", "GET"),
+    ("/api/harness/codex/hooks", "POST"),
     ("/api/harness/codex/integracao", "GET"),
     ("/api/harness/codex/integracao", "POST"),
     ("/api/harness/codex/integracao/sessao", "POST"),
@@ -22,7 +24,7 @@ pub const TABLE: &[(&str, &str)] = &[
     ("/api/harness/conserto/{id_:path}", "POST"),
 ];
 pub fn matches(path: &str) -> bool {
-    path.trim_end_matches('/') == "/api/harness/codex/opcoes" || integration_path(path) || path == "/api/harness"
+    matches!(path.trim_end_matches('/'), "/api/harness/codex/opcoes" | "/api/harness/codex/hooks") || integration_path(path) || path == "/api/harness"
         || path == "/api/harness/"
         || path == "/api/harness/instalar"
         || path.starts_with("/api/harness/instalar/")
