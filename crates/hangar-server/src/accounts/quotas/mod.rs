@@ -48,7 +48,8 @@ pub async fn public(state: Arc<crate::routes::AppState>, request: Request) -> Re
         Err(error) => return response(Err(error)),
     };
     let start = std::time::Instant::now();
-    state.accounts.refresh_agy_on_request(force).await;
+    // Só o Atualizar roda o agy: a pílula do nativo relê esta lista sozinha.
+    if force { state.accounts.refresh_agy_on_request(true).await; }
     let deadline = CLIENT_DEADLINE.saturating_sub(start.elapsed());
     let (result, late) = state.accounts.quotas_within(Some(bridge), force, deadline, None).await;
     if late {
@@ -353,8 +354,8 @@ impl AccountService {
         Some(value)
     }
 
-    /// O `/usage` da conta padrão a pedido de uma tela (lista de cotas ou credenciais, `force` no Atualizar), antes
-    /// da leitura; espera no máximo `AGY_WAIT`, e o que passar disso aparece no pedido seguinte.
+    /// O `/usage` da conta padrão antes da leitura: o Atualizar das telas (`force`) e a troca por limite;
+    /// espera no máximo `AGY_WAIT`, e o que passar disso aparece no pedido seguinte.
     pub async fn refresh_agy_on_request(&self, force: bool) {
         let account = hangar_antigravity::Account::default();
         if !account.data_dir(&self.env.home).is_dir() { return; }
